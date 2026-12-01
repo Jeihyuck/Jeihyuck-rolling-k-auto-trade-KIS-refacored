@@ -6,7 +6,9 @@ import pytest
 
 
 @pytest.mark.parametrize("locked", [True, False])
-def test_entry_engine_does_not_lookup_cold_or_unverified_new_candidates(monkeypatch, locked):
+@pytest.mark.parametrize("publish_priority", [True, False])
+def test_entry_engine_does_not_lookup_cold_or_unverified_new_candidates(
+        monkeypatch, locked, publish_priority):
     from trader.us.db import repos
     from trader.us.entry_timing import opening_observer
     from trader.us.pb1.us_entry_engine import generate_entry_intents
@@ -44,7 +46,8 @@ def test_entry_engine_does_not_lookup_cold_or_unverified_new_candidates(monkeypa
         None, Prices(), set(), 10000, 0, 10000,
         now=datetime(2026,11,25,10,10,tzinfo=ZoneInfo("America/New_York")),
         watchlist_entries=candidates, current_position_symbols=set(),
-        max_new_entries=3, diagnostics=diagnostics)
+        max_new_entries=3, diagnostics=diagnostics,
+        publish_priority=publish_priority)
     assert intents == []
     assert requested == [f"P{i:02d}" for i in range(8)] if locked else requested == []
     blocked={x["symbol"] for x in diagnostics["blocked"]
