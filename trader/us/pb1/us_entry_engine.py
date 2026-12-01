@@ -1077,11 +1077,16 @@ def generate_entry_intents(
             # The transient execution manifest must not allocate HOT/WARM
             # event slots to an unrelated held-position ADD or COLD symbol.
             # Those independent ADD intents remain eligible in candidates.
+            def _is_locked_collection_candidate(candidate):
+                try:
+                    return (
+                        str(candidate[1]).upper().strip(),
+                        normalize_us_exchange(candidate[2]),
+                    ) in _frozen
+                except (TypeError, ValueError, IndexError):
+                    return False
             _collection_candidates = (
-                [c for c in candidates if (
-                    str(c[1]).upper().strip(),
-                    normalize_us_exchange(c[2]),
-                ) in _frozen]
+                [c for c in candidates if _is_locked_collection_candidate(c)]
                 if _locked_prep_required else candidates
             )
             _priority_stats = publish_preminute_candidates(
