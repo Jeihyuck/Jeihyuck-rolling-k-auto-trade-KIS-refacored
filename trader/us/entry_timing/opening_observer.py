@@ -725,12 +725,11 @@ def collection_priorities(*, env, scope, trade_date, pairs, now_epoch=None,
         fallback, prep_state = load_preminute_priority(**verified_kw, prep_only=True,
                                                         verified_prep_contract=contract)
         if prep_state == "PREP_VALID":
-            if changed:
-                # Revalidate the execution list against the NEW universe;
-                # old removed symbols cannot survive as collection targets.
-                lanes, state = load_preminute_priority(**verified_kw)
-            if state == "VALID":
-                return merge_collection_priorities(lanes, fallback), "VALID"
+            # A verified PREP universe is the immutable *collection* authority
+            # for this date. Execution tick priorities must never admit COLD
+            # or displace a locked symbol (even while their 180s TTL is valid).
+            LOG.debug("[US_1M][PREP_LOCK_CONSUMED] date=%s hot=%d warm=%d",
+                      trade_date, len(fallback["HOT"]), len(fallback["WARM"]))
             return fallback, prep_state
         if changed or allow_prep_rebind:
             return {"HOT": [], "WARM": [], "COLD": []}, "PREP_REBIND_UNVERIFIED"
@@ -802,7 +801,7 @@ def _minute_repair_targets(db, *, trade_date, symbol, requested_at):
 
 def collect_hot_minutes(client, db, *, symbol, exchange, trade_date,
                         repair_due: bool, still_hot, max_pages: int = 4, clock=None) -> dict:
-    """Latest first, then bounded native historical pages only for a HOT symbol."""
+    """Latest first, then bounded native pages for a locked HOT/WARM symbol."""
     cursor = ""
     seen = set()
     requests = changed = 0
@@ -938,9 +937,9 @@ def _run_hot_quote_observer(*, stop, session_valid, env, scope, trade_date,
                         now_epoch=now.timestamp(), allow_prep_rebind=continuous)
                     if state in {"VALID", "PREP_VALID"}:
                         poll_hot_events(db, env=env, scope=scope, trade_date=trade_date,
-                                        hot_pairs=lanes["HOT"], now_et=now, quote_reader=quote_reader,
+                                        hot_pairs=lanes["HOT"] + lanes["WARM"], now_et=now, quote_reader=quote_reader,
                                         seen=seen, live_clock=lambda: datetime.now(NY))
-                        if collection_rank is not None and time.monotonic()>=next_rank_refresh:
+                        if False and collection_rank is not None and time.monotonic()>=next_rank_refresh:
                             next_rank_refresh=time.monotonic()+2.0
                             swap=refresh_collection_rank(db,rank=collection_rank,lanes=lanes,env=env,
                                 scope=scope,trade_date=trade_date,now_et=now,
@@ -994,6 +993,8 @@ def run_observer(*, env: str, trade_date: str, scope: str,
     client = KisUSClient(env="practice", offline=False)
     ws_on = os.getenv("US_WS_COLLECTOR_ENABLED", "0") == "1"
     next_subscription_refresh = 0.0
+    # Eight eligible symbols x seven-second ordinary slots = 56s
+    # before HTTP/server delay; measure misses instead of asserting SLA.
     interval = max(6.0, float(min_interval_sec))
     start = time.monotonic()
     next_poll = 0.0
@@ -1002,9 +1003,9 @@ def run_observer(*, env: str, trade_date: str, scope: str,
     from trader.us.entry_timing.hot_event_evaluator import CollectionRankState, collection_manifest
     collection_rank=CollectionRankState()
     def dynamic_lanes(lanes):
-        epoch=time.time()
-        manifest=collection_manifest(env=env,scope=scope,trade_date=trade_date,now_epoch=epoch)
-        return collection_rank.apply(lanes,manifest["generation"],epoch) if manifest else lanes
+        # PREP membership and tier stay fixed all day. Price-specific hints
+        # can change assessment urgency, never the locked collection lanes.
+        return lanes
     pointer = 0
     priority_offsets = {"HOT": 0, "WARM": 0, "COLD": 0}
     last_priority_state = None
@@ -1129,7 +1130,7 @@ def run_observer(*, env: str, trade_date: str, scope: str,
                             and live.time() < close_time and state in {"VALID", "PREP_VALID"}
                             and (symbol, exchange) in current[tier])
                 promoted = tier == "HOT" and (symbol, exchange) in promoted_hot
-                repair_due = tier == "HOT" and (promoted or time.monotonic() >= next_repair_by_symbol.get(symbol, 0.0))
+                repair_due = promoted or time.monotonic() >= next_repair_by_symbol.get(symbol, 0.0)
                 # A failed/deferred native read must not consume the repair
                 # cooldown. A newly promoted HOT symbol gets its first backfill
                 # on a HOT slot without increasing the WARM/COLD request quota.
@@ -1142,7 +1143,7 @@ def run_observer(*, env: str, trade_date: str, scope: str,
                     LOG.info("[US_OPENING_OBSERVER][HOT_ATTEMPT_INTERVAL] symbol=%s interval_sec=%s target_sec=60",
                              symbol, "UNKNOWN" if previous_attempt is None else round(attempted_at-previous_attempt, 3))
                 result = collect_hot_minutes(client, db, symbol=symbol, exchange=exchange,
-                    trade_date=trade_date, repair_due=repair_due, still_hot=_still_hot, max_pages=4 if tier == "HOT" else 1)
+                    trade_date=trade_date, repair_due=repair_due, still_hot=_still_hot, max_pages=4 if tier == "HOT" else 2)
                 delay = repair_retry_delay(result) if repair_due else None
                 if delay is not None:
                     next_repair_by_symbol[symbol] = time.monotonic() + delay
@@ -1151,8 +1152,8 @@ def run_observer(*, env: str, trade_date: str, scope: str,
                              symbol,result["missing_targets"],result["conflict_targets"],delay)
                 elif promoted:
                     LOG.info("[US_OPENING_OBSERVER][PROMOTION_REPAIR_DEFERRED] symbol=%s", symbol)
-                LOG.info("[US_OPENING_OBSERVER][BAR_UPDATE] symbol=%s new_rows=%d requests=%d "
-                         "source=KIS_OVERSEAS_1M action=NO_ORDER", symbol, result["changed"], result["requests"])
+                LOG.info("[US_OPENING_OBSERVER][BAR_UPDATE] symbol=%s tier=%s new_rows=%d requests=%d "
+                         "source=KIS_OVERSEAS_1M action=NO_ORDER", symbol, tier, result["changed"], result["requests"])
                 from trader.marketdata.opening_range_intelligence import analyze_opening_range
                 summary = analyze_opening_range(
                     market="US", trade_date=trade_date, now=datetime.now(NY),
