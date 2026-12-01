@@ -163,3 +163,50 @@ def test_runner_consumes_latest_events_at_tick_boundary_and_not_in_reconcile_fen
     assert '"events": _kr416_tick_event["events"]' in boundary
     idle = source[source.index("_fenced_wakes = _kr_reconcile_fenced_protective_wakes("):]
     assert 'elif (result_status != "BLOCKED_RECONCILE"' in idle
+
+
+def test_0855_preflight_distinguishes_owner_ipc_from_actual_fresh_book(monkeypatch):
+    from scripts import kr_opening_observer as obs
+    class ReadOnly:
+        env = "practice"
+        CANO = "12345678"
+        ACNT_PRDT_CD = "01"
+        def _inquire_balance_page(self, fk, nk):
+            return {"rt_cd": "0", "output1": [], "output2": [{"dnca_tot_amt": "100"}]}
+    priority = {"state": "PREP_COLLECTION_ACTIVE", "hot": ["000001"], "warm": ["000006"]}
+    kis = ReadOnly()
+    health = obs.locked_preopen_transport_health(
+        kis=kis, priority=priority, account_scope=SCOPE,
+        observed_at=at(8, 55), ws_service=object(), http_enabled=lambda: True,
+        read_owner=lambda *a, **kw: (True, None))
+    assert health["rest"] == "AUTHENTICATED_GET_OK"
+    assert health["ws"] == "OWNER_REACHABLE_BOOK_WAIT"
+    assert health["state"] == "DATA_WAIT"
+    assert health["order_authorization"] is False
+    assert kis._kr_stage_deadline is None
+    from trader.kr import executable_quote
+    monkeypatch.setattr(executable_quote, "verified_price", lambda *a, **kw: True)
+    monkeypatch.setattr(executable_quote, "complete_book", lambda *a, **kw: True)
+    health = obs.locked_preopen_transport_health(
+        kis=kis, priority=priority, account_scope=SCOPE,
+        observed_at=at(8, 55), ws_service=object(), http_enabled=lambda: True,
+        read_owner=lambda *a, **kw: (True, {"source": "KIS_WEBSOCKET"}))
+    assert health["state"] == "TRANSPORT_READY"
+    assert health["order_authorization"] is False
+
+
+def test_0855_preflight_rejects_stub_wrong_account_and_after_open():
+    from scripts import kr_opening_observer as obs
+    class Stub:
+        env = "practice"
+        CANO = "12345678"
+        ACNT_PRDT_CD = "01"
+        def _inquire_balance_page(self, fk, nk):
+            return {"rt_cd": "0", "_diag_stub": True, "output1": [], "output2": [{}]}
+    args = dict(kis=Stub(), priority={"state": "PREP_COLLECTION_ACTIVE", "hot": ["000001"], "warm": []},
+                account_scope=SCOPE, observed_at=at(8, 55), ws_service=object(),
+                read_owner=lambda *a, **kw: (False, None), http_enabled=lambda: True)
+    assert obs.locked_preopen_transport_health(**args)["rest"] == "RESPONSE_UNVERIFIED"
+    assert obs.locked_preopen_transport_health(**{**args, "observed_at": at(9, 0)})["rest"] == "UNVERIFIED"
+    assert obs.locked_preopen_transport_health(**{**args, "account_scope": "practice:99999999:01"})["rest"] == "UNVERIFIED"
+    assert obs.locked_preopen_transport_health(**{**args, "http_enabled": lambda: False})["rest"] == "HTTP_DISABLED"
