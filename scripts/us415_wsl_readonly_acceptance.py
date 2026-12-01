@@ -93,8 +93,10 @@ def evaluate(*, trade_date: str, expected_sha: str) -> tuple[dict, int]:
         report["last_persisted_observation_utc"] = latest[0] if latest else None
     now = datetime.now(NY)
     report["observed_at_utc"] = datetime.now(timezone.utc).isoformat()
-    report["market_session_opening_closed"] = (
-        now.date().isoformat() == trade_date and (now.hour, now.minute) >= (10, 0))
+    from datetime import time
+    opening_end = datetime.combine(date.fromisoformat(trade_date),
+                                   time(10, 0), tzinfo=NY)
+    report["market_session_opening_closed"] = now >= opening_end
     if not report["market_session_opening_closed"]:
         report["status"] = "PENDING_OPENING_SESSION_OR_DIFFERENT_DATE"
         return report, 3
