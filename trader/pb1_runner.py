@@ -8918,12 +8918,62 @@ def _run_nontrading_smoke_if_needed(
 
 def _run_loop(*, args: argparse.Namespace) -> None:
     from trader.kr.quote_wake import QuoteWakeState, wait_for_quote_wake
+    from trader.kr.entry_priority_queue import locked_mode as _kr416_locked
+    from trader.kr.locked_minute_events import read_new_verified_events
+    from trader.account_state import get_account_key as _kr416_scope
     quote_wake_state = QuoteWakeState()
     loop_interval = _parse_int_env("PB1_LOOP_INTERVAL_SEC", 60)
     _run_loop_minutes, _loop_max_minutes, max_seconds, _ = _resolve_loop_limits()
     now = _get_now_kst()
     session_started_at = now
     session_kind = _resolve_session_kind()
+    # A minute event is NOT BUY authority. It shortens idle between SERIAL
+    # canonical PB1 runs while the existing session advisory lock stays owned.
+    _kr416_seen: dict[str, str] = {}
+    _kr416_pending: dict | None = None
+    _kr416_minute_enabled = (
+        _kr416_locked()
+        and str(os.getenv("KIS_ENV") or "practice").lower() == "practice"
+        and str(os.getenv("STRATEGY_ENV") or "practice").lower() == "practice"
+        and session_kind in {"am", "afternoon", "pm"}
+    )
+
+    def _kr416_minute_probe():
+        nonlocal _kr416_pending
+        if not _kr416_minute_enabled:
+            return None
+        checked_at = _get_now_kst()
+        try:
+            events = read_new_verified_events(
+                date=checked_at.date().isoformat(),
+                account_scope=_kr416_scope(env="practice"), now=checked_at,
+                seen=_kr416_seen,
+            )
+            if not events:
+                return None
+            # The canonical full PB1 pass can assess all current locked members.
+            # Consume the simultaneous hints together; do not create one KIS
+            # BUY request per bar or bypass the normal duplicate-order gate.
+            for event in events:
+                _kr416_seen[event["code"]] = event["bar_ts"]
+            first = events[0]
+            _kr416_pending = {
+                "code": first["code"], "bar_ts": first["bar_ts"],
+                "event_count": len(events), "started": time_mod.monotonic(),
+            }
+            logger.info(
+                "[KR_MINUTE_EVALUATION] code=%s tier=%s bar=%s events=%s "
+                "action=SERIAL_CANONICAL_TICK order_authorization=0",
+                first["code"], first["tier"], first["bar_ts"], len(events),
+            )
+            return {"code": first["code"], "latest_bar_ts": first["bar_ts"],
+                    "kind": "LOCKED_COMPLETED_MINUTE", "is_order_authorization": False}
+        except Exception as exc:
+            logger.warning(
+                "[KR_MINUTE_EVALUATION] state=DATA_WAIT error_type=%s "
+                "action=KEEP_EXISTING_SCHEDULE", type(exc).__name__)
+            return None
+
     session_end_dt = _resolve_session_end_dt(now)
     loop_deadline = session_end_dt
 
@@ -9323,6 +9373,20 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     clear_kr_tick_deadline()
                     os.environ.pop("KR_TICK_ORIGIN_MONOTONIC", None)
                 last_tick_metrics = dict(metrics or {})
+                if _kr416_pending is not None:
+                    _entry_event = _kr416_pending
+                    logger.info(
+                        "[KR_EVENT_TO_ORDER] code=%s bar_ts=%s event_count=%s "
+                        "canonical_tick_status=%s api_submitted=%s accepted=%s "
+                        "filled=%s latency_ms=%.2f independent_broker_post=0",
+                        _entry_event["code"], _entry_event["bar_ts"],
+                        _entry_event["event_count"], result_status,
+                        int(last_tick_metrics.get("api_submitted", 0) or 0),
+                        int(last_tick_metrics.get("accepted", 0) or 0),
+                        int(last_tick_metrics.get("filled", 0) or 0),
+                        (time_mod.monotonic() - _entry_event["started"]) * 1000,
+                    )
+                    _kr416_pending = None
                 session_metrics["ticks_completed"] += 1
                 session_metrics["buy_orders"] += int(last_tick_metrics.get("buy_orders", 0) or 0)
                 session_metrics["sell_orders"] += int(last_tick_metrics.get("sell_orders", 0) or 0)
@@ -9488,7 +9552,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                             and os.getenv("PB1_PENDING_RECONCILE_ONLY", "0") != "1"
                             and os.getenv("KR_PB1_PROTECTIVE_WAKE_ENABLED", "1") == "1") else []
                     )
-                    if _entry_wakes or _protective_wakes:
+                    if _entry_wakes or _protective_wakes or _kr416_minute_enabled:
                         # Same authoritative writer and fresh broker gates;
                         # protection gets the first read-only polling slot.
                         wake = wait_for_quote_wake(
@@ -9496,6 +9560,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                             state=quote_wake_state, seconds=sleep_for,
                             session_end=session_end_dt, now=_get_now_kst,
                             monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                            minute_probe=_kr416_minute_probe if _kr416_minute_enabled else None,
                         )
                         if wake:
                             logger.info("[KR][QUOTE_WAKE][SERIAL_REEVALUATE] code=%s bar=%s kind=%s order_authorization=0",
