@@ -27,6 +27,8 @@ def wake_hint_for_order(*, raw: str | None, code: str,
                 or not isinstance(payload.get("events"), list)):
             return None
         normalized = str(code or "").strip().removeprefix("A").zfill(6)
+        latest = None
+        latest_trace = None
         for event in payload["events"]:
             if not isinstance(event, dict):
                 continue
@@ -34,14 +36,22 @@ def wake_hint_for_order(*, raw: str | None, code: str,
                     or event.get("tier") not in {"HOT", "WARM"}
                     or event.get("is_order_authorization") is not False
                     or not isinstance(event.get("proof_sha256"), str)
-                    or len(event["proof_sha256"]) != 64):
+                    or len(event["proof_sha256"]) != 64
+                    or any(ch not in "0123456789abcdefABCDEF"
+                           for ch in event["proof_sha256"])):
                 continue
-            candle = datetime.fromisoformat(event["bar_ts"])
+            try:
+                candle = datetime.fromisoformat(event["bar_ts"])
+            except (ValueError, TypeError, KeyError):
+                continue
             if (candle.tzinfo is None
                     or candle.astimezone(KST).date().isoformat() != trade_date
                     or not 60 <= (now - candle).total_seconds() <= 180):
                 continue
-            return {
+            if latest is not None and candle <= latest:
+                continue
+            latest = candle
+            latest_trace = {
                 "version": "kr416_wake_hint_v1", "trade_date": trade_date,
                 "code": normalized, "tier": event["tier"],
                 "bar_ts": candle.isoformat(),
@@ -50,6 +60,7 @@ def wake_hint_for_order(*, raw: str | None, code: str,
                 "link_type": "WAKE_HINT_NOT_CAUSAL_PROOF",
                 "is_order_authorization": False,
             }
+        return latest_trace
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return None
     return None
