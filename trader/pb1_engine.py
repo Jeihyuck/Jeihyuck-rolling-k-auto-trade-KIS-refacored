@@ -19390,6 +19390,52 @@ class PB1Engine:
                     len(scan_members),
                 )
                 raise RuntimeError("FINAL30_INPUT_ROWS_MISMATCH")
+            # KR416: keep the original 30-row contract for market/risk context,
+            # but run STANDARD new-entry work only for immutable PREP HOT/WARM.
+            # This is after protective exits; preserve ADD and CLOSE behavior.
+            if (
+                os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+                and self.STRATEGY_NAME == "pb1_pullback_close"
+                and str(self.env).lower() == "practice"
+                and self._is_kr_equity_context()
+                and str(getattr(self, "session_kind", "")).lower() in {"am", "afternoon", "pm"}
+                and not allow_add_to_existing
+            ):
+                from trader.kr.entry_priority_queue import locked_new_entry_scan_codes
+                try:
+                    _locked_scan = locked_new_entry_scan_codes(
+                        date=str(self._today), account_scope=get_account_key(env=self.env),
+                        now=now_kst(), final30_codes=final30_codes,
+                    )
+                except Exception:
+                    logger.exception("[KR416][ENTRY_SCAN] state=PREP_LOCK_UNAVAILABLE")
+                    _locked_scan = {"state": "PREP_LOCK_UNAVAILABLE", "codes": []}
+                _locked_codes = set(_locked_scan["codes"])
+                scan_members = [member for member in scan_members
+                                if member["code"] in _locked_codes]
+                scan_source = "final30_locked_hot_warm"
+                logger.info(
+                    "[KR416][ENTRY_SCAN] state=%s canonical_rows=%s scan_rows=%s codes=%s "
+                    "order_authorization=0",
+                    _locked_scan["state"], len(final30_codes), len(scan_members),
+                    [member["code"] for member in scan_members],
+                )
+                if not scan_members:
+                    _lock_reason = "KR_" + str(_locked_scan["state"])
+                    if _locked_scan["state"] == "PREP_LOCK_SCAN_ACTIVE":
+                        _lock_reason = "KR_PREP_LOCK_NO_ELIGIBLE_MEMBERS"
+                    _lock_blocked = Counter({_lock_reason: 1})
+                    _emit_entry_summary([], [], _lock_blocked)
+                    _emit_entry_decision("SKIP", reason=_lock_reason, ok_setups=0,
+                                         blocked_by=_lock_blocked)
+                    _set_run_summary_payload(
+                        scanned=0, setup_ok=0, relax_ok=0, score_ok=0, risk_ok=0,
+                        sized_ok=0, buyable_ok=0, order_candidates=0, submitted=0,
+                        api_submitted=0, blocked_reasons_counter=_lock_blocked,
+                        no_trade_reason=_lock_reason,
+                    )
+                    self._log_tick_price_cache_summary()
+                    return self._finalize_run_result(status="OK_NO_TRADE", notes=_lock_reason)
         else:
             scan_members, scan_source = self._resolve_scan_members_for_entry(
                 universe_members=universe_members,
