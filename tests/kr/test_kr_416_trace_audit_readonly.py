@@ -1,0 +1,54 @@
+"""KR416 DB trace audit keeps broker original inquiry as mandatory external proof."""
+from scripts.kr416_trace_audit_readonly import classify_db_lifecycle
+
+
+def order(status="FILLED"):
+    return {
+        "order_id": "id-1", "client_order_key": "key-1",
+        "kis_odno": "00009999", "code": "000006", "side": "BUY",
+        "status": status, "qty": 3,
+        "request_json": {
+            "kr416_wake_hint": {
+                "code": "000006", "bar_ts": "2026-12-01T09:30:00+09:00",
+                "tier": "WARM", "link_type": "WAKE_HINT_NOT_CAUSAL_PROOF",
+                "is_order_authorization": False,
+            },
+        },
+    }
+
+
+def fill(qty=3, **kw):
+    return {"order_id": "id-1", "kis_odno": "00009999", "code": "000006",
+            "side": "BUY", "qty": qty, **kw}
+
+
+def test_full_db_fill_still_requires_original_kis_read_only_proof():
+    observed = classify_db_lifecycle(order(), [fill(1), fill(2)])
+    assert observed["status"] == "DB_FILLED_BROKER_ORIGINAL_UNVERIFIED"
+    assert observed["db_filled_qty"] == 3 and observed["fill_rows"] == 2
+    assert observed["broker_original_verified"] is False
+
+
+def test_status_filled_with_missing_fill_is_evidence_mismatch():
+    observed = classify_db_lifecycle(order(), [])
+    assert observed["status"] == "IMPLEMENTATION_EVIDENCE_MISMATCH"
+
+
+def test_same_symbol_but_wrong_kis_order_or_side_cannot_claim_fill():
+    wrong = fill()
+    wrong["kis_odno"] = "99999999"
+    observed = classify_db_lifecycle(order(), [wrong])
+    assert observed["status"] == "IMPLEMENTATION_EVIDENCE_MISMATCH"
+    assert observed["conflicting_fill_rows"] == 1
+
+
+def test_order_trace_without_hint_does_not_claim_provenance():
+    row = order()
+    row["request_json"] = {}
+    assert classify_db_lifecycle(row, [fill()])["status"] == "NO_NATIVE_MINUTE_TRACE"
+
+
+def test_unfilled_ack_is_not_broker_fill():
+    result = classify_db_lifecycle(order(status="ACKED"), [])
+    assert result["status"] == "ACK_PENDING_FILL"
+    assert result["db_filled_qty"] == 0
