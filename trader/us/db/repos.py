@@ -9199,6 +9199,50 @@ def load_pending_order_symbols_for_side(*, symbols: list[str], side: str,
     return {str(symbol).strip().upper() for symbol in rows}
 
 
+
+def load_us_prep_entry_admission_snapshot(*, symbols: list[str], trade_date: str) -> dict:
+    """Strict, single-transaction US practice PREP position/order snapshot.
+
+    This is a candidate *screen*, not a KIS balance or order authorization.
+    A missing epoch/database is an error, never evidence of zero holdings or
+    outstanding orders. Live canonical order gates must revalidate all facts.
+    """
+    requested = sorted({str(x or "").strip().upper() for x in symbols if str(x or "").strip()})
+    if not trade_date or len(requested) > 30:
+        raise ValueError("US_PREP_ENTRY_SNAPSHOT_SCOPE_INVALID")
+    if not requested:
+        return {"held": set(), "pending": set()}
+    engine = _get_engine_or_none()
+    if engine is None:
+        raise RuntimeError("US_PREP_ENTRY_SNAPSHOT_DB_UNAVAILABLE")
+    with engine.begin() as conn:
+        epoch = _active_us_epoch(conn, required=True)
+        if not epoch:
+            raise RuntimeError("US_PREP_ENTRY_SNAPSHOT_EPOCH_UNAVAILABLE")
+        # Most recent row per symbol must include qty=0 tombstones; filtering
+        # positive qty before DISTINCT ON could revive an already sold holding.
+        positions = conn.execute(text("""
+            SELECT DISTINCT ON (symbol) symbol, qty
+            FROM us_positions
+            WHERE symbol = ANY(:symbols) AND as_of <= CAST(:td AS date)
+              AND trading_epoch_id = :epoch_id
+            ORDER BY symbol, as_of DESC, created_at DESC, id DESC
+        """), {"symbols": requested, "td": trade_date, "epoch_id": epoch}).all()
+        held = {str(row[0]).strip().upper() for row in positions if int(row[1] or 0) > 0}
+        pending_rows = conn.execute(text("""
+            SELECT DISTINCT symbol FROM us_orders
+            WHERE symbol = ANY(:symbols) AND side IN ('BUY','SELL')
+              AND trade_date = CAST(:td AS date)
+              AND status = ANY(:statuses) AND dry_run = FALSE
+              AND trading_epoch_id = :epoch_id
+        """), {"symbols": requested, "td": trade_date, "epoch_id": epoch,
+               "statuses": ["ACK","SUBMITTED","PENDING","PARTIALLY_FILLED",
+                            "RECONCILE_PENDING","ACK_DB_FAILED"]}).scalars().all()
+        pending = {str(sym).strip().upper() for sym in pending_rows}
+    return {"held": held, "pending": pending}
+
+
+
 def find_recent_sell_ack(symbol: str, trade_date: str | None = None) -> dict | None:
     """Find the most recent same-day SELL ACK-like order for no-balance reconciliation."""
     statuses = {"ACK", "SUBMITTED", "PENDING", "PARTIALLY_FILLED", "RECONCILE_PENDING", "ACK_DB_FAILED"}
