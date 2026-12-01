@@ -8953,6 +8953,12 @@ def _run_loop(*, args: argparse.Namespace) -> None:
             _kr416_pending = {
                 "code": first["code"], "bar_ts": first["bar_ts"],
                 "event_count": len(events),
+                "events": [
+                    {k: row.get(k) for k in
+                     ("code", "tier", "bar_ts", "proof_sha256",
+                      "is_order_authorization")}
+                    for row in events
+                ],
                 "started": min(row["captured_monotonic"] for row in events),
             }
             logger.info(
@@ -9348,6 +9354,17 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 tick_started_monotonic = time_mod.monotonic()
                 os.environ["KR_TICK_ORIGIN_MONOTONIC"] = f"{tick_started_monotonic:.9f}"
                 set_kr_tick_deadline(tick_deadline_monotonic)
+                # Context is provenance ONLY; neither a BUY permit nor a
+                # replacement for the fresh canonical pre-submit checks.
+                if _kr416_pending is not None:
+                    os.environ["KR416_MINUTE_WAKE_JSON"] = json.dumps({
+                        "env": "practice", "owner": "PB1",
+                        "trade_date": now.date().isoformat(),
+                        "is_order_authorization": False,
+                        "events": _kr416_pending["events"],
+                    }, sort_keys=True)
+                else:
+                    os.environ.pop("KR416_MINUTE_WAKE_JSON", None)
                 _tick_result_status_for_latency = "TIMEOUT_OR_FAILURE"
                 try:
                     _touched, _did_work, metrics, last_phase, result_status = _run_once_with_hard_timeout(
@@ -9388,6 +9405,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         )
                     clear_kr_tick_deadline()
                     os.environ.pop("KR_TICK_ORIGIN_MONOTONIC", None)
+                    os.environ.pop("KR416_MINUTE_WAKE_JSON", None)
                 last_tick_metrics = dict(metrics or {})
                 if _kr416_pending is not None:
                     _entry_event = _kr416_pending
