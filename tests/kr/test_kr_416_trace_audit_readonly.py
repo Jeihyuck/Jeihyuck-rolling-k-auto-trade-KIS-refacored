@@ -52,3 +52,20 @@ def test_unfilled_ack_is_not_broker_fill():
     result = classify_db_lifecycle(order(status="ACKED"), [])
     assert result["status"] == "ACK_PENDING_FILL"
     assert result["db_filled_qty"] == 0
+
+
+def test_partial_fill_must_not_be_reported_as_fully_filled():
+    result = classify_db_lifecycle(order(status="PARTIAL_FILLED"), [fill(1)])
+    assert result["status"] == "DB_PARTIAL_FILL_BROKER_ORIGINAL_UNVERIFIED"
+    assert result["db_filled_qty"] == 1 and result["ordered_qty"] == 3
+    assert result["broker_original_verified"] is False
+
+
+def test_invalid_fill_quantity_and_missing_intent_key_are_mismatches():
+    assert classify_db_lifecycle(order(), [fill(4), fill(-1)])["status"] == "IMPLEMENTATION_EVIDENCE_MISMATCH"
+    assert classify_db_lifecycle(order(), [fill("bad")])["status"] == "IMPLEMENTATION_EVIDENCE_MISMATCH"
+    assert classify_db_lifecycle({**order(), "client_order_key": ""}, [fill()])["status"] == "IMPLEMENTATION_EVIDENCE_MISMATCH"
+
+
+def test_accepted_without_fill_is_pending_not_completed():
+    assert classify_db_lifecycle(order(status="ACCEPTED"), [])["status"] == "ACK_PENDING_FILL"
