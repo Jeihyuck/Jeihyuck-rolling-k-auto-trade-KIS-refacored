@@ -3593,7 +3593,7 @@ def main() -> int:
             from trader.kr.entry_priority_queue import publish_prep_collection
             observation = publish_prep_collection(
                 date=trade_date.isoformat(), account_scope=get_account_key(env=env),
-                now=now_kst())
+                now=now_kst(), prep_run_id=str(run_id))
             logger.info("[PREP][COLLECTION_PRIORITY] state=%s hot=%s warm=%s order_authorization=0",
                         observation["state"], observation.get("hot", []), observation.get("warm", []))
         except Exception:
