@@ -765,7 +765,8 @@ def collection_priorities(*, env, scope, trade_date, pairs, now_epoch=None,
 
 
 def locked_prep_entry_pairs(*, env: str, scope: str, trade_date: str,
-                            base: str | Path = "runtime/private") -> set[tuple[str, str]]:
+                            base: str | Path = "runtime/private",
+                            now_epoch: float | None = None) -> set[tuple[str, str]]:
     """Fail closed unless PREP-scored rows and scoped day-long lock agree.
 
     Collection selection is not order permission. A canonical entry tick still
@@ -783,7 +784,7 @@ def locked_prep_entry_pairs(*, env: str, scope: str, trade_date: str,
     pairs = standard_entry_pairs(rows)
     lanes, state = load_preminute_priority(
         env=env, scope=scope, trade_date=trade_date, pairs=pairs,
-        base=base, prep_only=True, verified_prep_contract=contract)
+        base=base, now_epoch=now_epoch, prep_only=True, verified_prep_contract=contract)
     if state != "PREP_VALID" or len(lanes["HOT"]) > 4 or len(lanes["WARM"]) > 4:
         raise ValueError("US_LOCKED_PREP_NOT_VERIFIED")
     frozen = set(lanes["HOT"] + lanes["WARM"])
