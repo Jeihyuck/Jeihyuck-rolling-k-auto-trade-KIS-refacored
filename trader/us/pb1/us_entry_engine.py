@@ -992,15 +992,22 @@ def generate_entry_intents(
     if _locked_prep_required:
         from trader.us.symbols import normalize_us_exchange
         from trader.us.entry_timing.opening_observer import locked_prep_entry_pairs
-        try:
-            _frozen = locked_prep_entry_pairs(
-                env="practice",
-                scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE")).strip(),
-                trade_date=_resolve_us_trade_date(now))
-            _lock_state = "PREP_VALID"
-        except (OSError, ValueError, TypeError, KeyError, ImportError) as exc:
+        _scope = str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
+        if not _scope:
             _frozen = set()
-            _lock_state = "PREP_UNAVAILABLE_" + type(exc).__name__
+            _lock_state = "PREP_SCOPE_MISSING"
+            logger.error("[US_ENTRY][PREP_SCOPE_MISSING] action=BLOCK_NEW_BUY "
+                         "held_add_policy=unchanged observer=not_authority")
+        else:
+            try:
+                _frozen = locked_prep_entry_pairs(
+                    env="practice",
+                    scope=_scope,
+                    trade_date=_resolve_us_trade_date(now))
+                _lock_state = "PREP_VALID"
+            except (OSError, ValueError, TypeError, KeyError, ImportError) as exc:
+                _frozen = set()
+                _lock_state = "PREP_UNAVAILABLE_" + type(exc).__name__
         _retained = []
         for _candidate in candidates:
             _position = (_candidate[4] or {}).get("position_state")
