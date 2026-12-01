@@ -982,8 +982,12 @@ def generate_entry_intents(
         os.getenv("KIS_ENV", "practice").lower() == "practice"
         # Observer collection may be paused, but the scoped BUY admission
         # must remain active: disabling a reader never unlocks COLD buys.
-        and str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
+        # An enabled lock MUST NOT be disabled merely because the observer or
+        # account-scope bootstrap failed. In that case frozen lookup fails
+        # closed for NEW BUY; held ADD keeps its existing independent gates.
         and os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "1") == "1"
+        and (str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
+             or os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED") == "1")
     )
     if _locked_prep_required:
         from trader.us.symbols import normalize_us_exchange
