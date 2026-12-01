@@ -252,7 +252,7 @@ def test_continuous_observer_singleton_does_not_start_second_collector(tmp_path,
         os.close(fd)
     assert observer.main() == 0
     assert len(calls) == 1 and calls[0]["continuous"] is True
-    assert calls[0]["max_runtime_sec"] == 8 * 3600
+    assert calls[0]["max_runtime_sec"] == 12 * 3600  # PREP-to-close observer longevity
 
 
 def test_early_close_caps_us_trading_sessions_but_not_close_reconciliation():
