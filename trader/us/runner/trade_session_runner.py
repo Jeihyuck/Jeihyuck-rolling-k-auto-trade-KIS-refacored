@@ -1514,6 +1514,7 @@ def run_trade_session(
         _hot_idle_wait=None
         _hot_focus=None
         _hot_not_before=0.0
+        _minute_consumed={}  # exact native-minute identities persist across ticks
         _protective_tick_count = 0
         warn_count = 0
         consecutive_errors = 0
@@ -2802,7 +2803,8 @@ def run_trade_session(
                         _hot_poll=(make_locked_minute_slot_poll(
                             env=env,
                             scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip(),
-                            trade_date=trade_date,not_before_monotonic=_hot_not_before)
+                            trade_date=trade_date,not_before_monotonic=_hot_not_before,
+                            consumed=_minute_consumed)
                             if _locked_minute_mode else
                             make_hot_slot_poll(_hot_idle_wait,env=env,
                                 scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip(),
