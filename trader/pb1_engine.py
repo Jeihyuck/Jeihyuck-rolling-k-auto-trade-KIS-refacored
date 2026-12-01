@@ -5971,10 +5971,10 @@ class PB1Engine:
             and str(cf.code).removeprefix("A").zfill(6) != "122630"
         ):
             try:
-                from trader.account_state import get_account_key
+                from trader.account_state import get_account_key as _locked_get_account_key
                 from trader.kr.entry_priority_queue import locked_new_entry_reason
                 _prep_reason = locked_new_entry_reason(
-                    date=str(self._today), account_scope=get_account_key(env=self.env),
+                    date=str(self._today), account_scope=_locked_get_account_key(env=self.env),
                     code=cf.code, now=self._now_kst)
             except Exception as _prep_exc:
                 logger.exception(
