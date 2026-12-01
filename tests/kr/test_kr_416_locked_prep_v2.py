@@ -505,3 +505,19 @@ def test_new_entry_scan_is_before_canonical_candidate_computation():
     assert begin < scan < compute
     assert "and not allow_add_to_existing" in source[begin:scan]
     assert "scan_members = [member for member in scan_members" in source[scan:compute]
+
+
+def test_deferred_scanner_uses_locked_subset_without_replacing_full_final30():
+    from pathlib import Path
+    source = Path("trader/pb1_runner.py").read_text()
+    start = source.index("def _kr_entry_scan_after_exit(")
+    finish = source.index("engine_runner._kr_deferred_entry_scan =", start)
+    scanner = source[start:finish]
+    bound = scanner.index("locked_new_entry_scan_codes(")
+    execute = scanner.index("entry_signals_result = scan_all_strategies(")
+    assert bound < execute
+    assert "and not PB1_ALLOW_ADD_TO_EXISTING" in scanner[:bound]
+    assert 'scanner_final30_df = precomputed_final30_df' in scanner[:bound]
+    assert 'scanner_final30_df = scanner_final30_df.loc[' in scanner[bound:execute]
+    assert 'precomputed_final30_df=scanner_final30_df' in scanner[execute:]
+    assert 'watchlist=watchlist_members' in scanner[execute:]
