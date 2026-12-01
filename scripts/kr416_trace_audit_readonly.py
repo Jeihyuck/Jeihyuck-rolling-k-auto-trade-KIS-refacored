@@ -95,6 +95,82 @@ def classify_db_lifecycle(order: dict, fills: list[dict]) -> dict:
     }
 
 
+def _normalized_broker_no(value: Any) -> str:
+    return str(value or "").strip().lstrip("0") or "0"
+
+
+def verify_original_kis_record(record: dict, original_rows: list[dict]) -> dict:
+    """Read-only broker evidence: strict trade date/order no/code/side/quantity.
+
+    This evidence is NOT sufficient for OPERATION PASS by itself; runtime SHA,
+    PREP lock, native proof, ordering and exact fill reconciliation also matter.
+    """
+    if record.get("status") != "DB_FILLED_BROKER_ORIGINAL_UNVERIFIED":
+        return {**record, "broker_original_verified": False}
+    key = _normalized_broker_no(record.get("kis_odno"))
+    matches = [
+        row for row in original_rows
+        if _normalized_broker_no(row.get("odno")) == key
+        and str(row.get("pdno") or "").removeprefix("A").zfill(6)
+        == str(record.get("code") or "").removeprefix("A").zfill(6)
+        and str(row.get("sll_buy_dvsn_cd") or "") == "02"
+    ]
+    if not matches or key == "0":
+        return {**record, "broker_original_verified": False,
+                "broker_proof_status": "KIS_ORIGINAL_NOT_MATCHED"}
+    try:
+        totals = [int(row["tot_ccld_qty"]) for row in matches
+                  if str(row.get("tot_ccld_qty") or "").isdigit()]
+        qty = max(totals) if totals else sum(
+            int(row.get("ccld_qty") or 0) for row in matches)
+    except (ValueError, TypeError):
+        qty = 0
+    verified = qty >= int(record["db_filled_qty"]) > 0
+    return {**record, "broker_original_verified": verified,
+            "broker_proof_status": (
+                "KIS_ORIGINAL_MATCHED" if verified
+                else "KIS_ORIGINAL_QTY_MISMATCH"),
+            "kis_original_filled_qty": qty}
+
+
+def fetch_kis_original_practice(*, trade_date: date) -> list[dict]:
+    """Explicit opt-in; GET only. Reject DIAG stubs, account or paging uncertainty."""
+    from trader.kis_wrapper import KisAPI, kis_http_enabled
+    if not kis_http_enabled():
+        raise RuntimeError("KIS_HTTP_DISABLED_NO_BROKER_EVIDENCE")
+    kis = KisAPI(kis_env="practice")
+    if str(getattr(kis, "env", "")).lower() != "practice":
+        raise RuntimeError("KIS_ENV_NOT_PRACTICE")
+    collected = []
+    fk = nk = ""
+    seen_cursors = set()
+    for _ in range(10):
+        response = kis.inquire_daily_ccld(
+            start_date=trade_date.strftime("%Y%m%d"),
+            end_date=trade_date.strftime("%Y%m%d"),
+            ctx_area_fk100=fk, ctx_area_nk100=nk,
+        )
+        if (not isinstance(response, dict)
+                or str(response.get("rt_cd")) != "0"
+                or response.get("_diag_stub")
+                or response.get("_fill_source") == "daily_ccld_fail_open"):
+            raise RuntimeError("KIS_ORIGINAL_UNAVAILABLE_OR_STUB")
+        rows = response.get("output1")
+        if not isinstance(rows, list) or not all(isinstance(x, dict) for x in rows):
+            raise RuntimeError("KIS_ORIGINAL_MALFORMED")
+        collected.extend(rows)
+        next_fk = str(response.get("ctx_area_fk100") or "")
+        next_nk = str(response.get("ctx_area_nk100") or "")
+        if not next_fk and not next_nk:
+            return collected
+        cursor = (next_fk, next_nk)
+        if cursor in seen_cursors:
+            raise RuntimeError("KIS_ORIGINAL_PAGINATION_LOOP")
+        seen_cursors.add(cursor)
+        fk, nk = cursor
+    raise RuntimeError("KIS_ORIGINAL_PAGINATION_INCOMPLETE")
+
+
 def query_readonly(*, trade_date: date, engine=None) -> dict:
     """Always use a READ ONLY transaction; never update order or position state."""
     own_engine = engine is None
@@ -135,8 +211,18 @@ def query_readonly(*, trade_date: date, engine=None) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--trade-date", type=date.fromisoformat, required=True)
+    parser.add_argument("--with-kis", action="store_true",
+                        help="Opt in to readonly original KIS practice GET; never POST")
     args = parser.parse_args()
     report = query_readonly(trade_date=args.trade_date)
+    if args.with_kis:
+        raw = fetch_kis_original_practice(trade_date=args.trade_date)
+        report["evidence"] = [verify_original_kis_record(row, raw)
+                              for row in report["evidence"]]
+        report["broker_original_verified"] = bool(report["evidence"]) and all(
+            row.get("broker_original_verified") is True
+            for row in report["evidence"]
+        )
     print(json.dumps(report, ensure_ascii=False, sort_keys=True, default=str))
     # Audit is diagnostically useful but CANNOT certify a KIS original.
     return 2 if not report["traced_orders"] else 0
