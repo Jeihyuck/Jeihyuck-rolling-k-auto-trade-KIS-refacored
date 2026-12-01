@@ -91,3 +91,75 @@ def test_runner_monitor_only_assists_serial_writer_and_has_protective_priority()
     assert "event_to_order_attribution=UNVERIFIED" in runner
     assert "if protective_targets:" in quote_wake
     assert "if minute_probe is not None:" in quote_wake
+
+
+def test_serial_boundary_coalesces_latest_per_symbol_and_drops_stale_or_wrong_owner():
+    from trader.kr.minute_event_monitor import coalesce_fresh_notifications
+    events = [
+        verified("000006", at(9, 30)),
+        verified("000006", at(9, 31)),
+        verified("000007", at(9, 31)),
+        verified("000008", at(9, 28)),
+        verified("000009", at(9, 32)),
+        verified("122630", at(9, 31)),
+        {**verified("000010", at(9, 31)), "is_order_authorization": True},
+        {**verified("000011", at(9, 31)), "tier": "COLD"},
+    ]
+    selected = coalesce_fresh_notifications(events, now=at(9, 32, 10), date=DAY)
+    assert [(row["code"], row["bar_ts"]) for row in selected] == [
+        ("000006", at(9, 31).isoformat()), ("000007", at(9, 31).isoformat())]
+    assert coalesce_fresh_notifications(events, now=at(15, 5), date=DAY) == []
+    assert coalesce_fresh_notifications(events, now=at(9, 32, 10), date="2026-11-30") == []
+
+
+def test_active_checkpoint_reaches_last_warm_without_increasing_probe_batch():
+    from trader.kr.quote_wake import ActiveEntryYield, QuoteWakeState
+    state = QuoteWakeState()
+    state.locked_minute_monitor = object()
+    targets = [{"code": f"{i:06d}", "account_scope": SCOPE,
+                "is_order_authorization": False} for i in range(1, 11)]
+    visited = []
+    def probe(target, now):
+        visited.append(target["code"])
+        if target["code"] == "000010":
+            return {"code": target["code"], "latest_bar_ts": at(9, 30).isoformat(),
+                    "is_order_authorization": False}
+    active = ActiveEntryYield(state, probe=probe)
+    for slot in range(4):
+        before = len(visited)
+        hit = active.check(targets, now=lambda: at(9, 31, 10),
+                           monotonic=lambda: float(slot * 2))
+        assert len(visited) - before <= 3
+        if hit:
+            break
+    assert hit["code"] == "000010"
+    assert hit["is_order_authorization"] is False
+    assert set(visited) == {target["code"] for target in targets}
+    assert QuoteWakeState().select_targets(targets, lane="active") == targets[:3]
+
+
+def test_active_and_idle_round_robin_are_independent():
+    from trader.kr.quote_wake import QuoteWakeState
+    state = QuoteWakeState()
+    state.locked_minute_monitor = object()
+    targets = list(range(10))
+    assert state.select_targets(targets, lane="active") == [0, 1, 2]
+    assert state.select_targets(targets, lane="active") == [3, 4, 5]
+    assert state.select_targets(targets, lane="idle") == [0, 1, 2]
+    assert state.select_targets(targets, lane="active") == [6, 7, 8]
+    assert state.select_targets(targets, lane="active") == [9, 0, 1]
+
+
+def test_runner_consumes_latest_events_at_tick_boundary_and_not_in_reconcile_fence():
+    source = Path("trader/pb1_runner.py").read_text()
+    start = source.index("# Also consume events at every normal serial tick boundary")
+    end = source.index("_run_once_with_hard_timeout(", start)
+    boundary = source[start:end]
+    assert 'last_result_status != "BLOCKED_RECONCILE"' in boundary
+    assert 'os.getenv("PB1_PENDING_RECONCILE_ONLY", "0") != "1"' in boundary
+    assert "_kr416_minute_probe()" in boundary
+    assert "_kr416_tick_event = _kr416_pending" in boundary
+    assert "_kr416_pending = None" in boundary
+    assert '"events": _kr416_tick_event["events"]' in boundary
+    idle = source[source.index("_fenced_wakes = _kr_reconcile_fenced_protective_wakes("):]
+    assert 'elif (result_status != "BLOCKED_RECONCILE"' in idle
