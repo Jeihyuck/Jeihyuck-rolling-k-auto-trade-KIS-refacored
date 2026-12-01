@@ -19397,7 +19397,8 @@ class PB1Engine:
                 os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
                 and self.STRATEGY_NAME == "pb1_pullback_close"
                 and str(self.env).lower() == "practice"
-                and self._is_kr_equity_context()
+                and (self._is_kr_equity_context()
+                     or str(getattr(self, "final30_source", "")).lower() == "kr_canonical_artifact")
                 and str(getattr(self, "session_kind", "")).lower() in {"am", "afternoon", "pm"}
                 and not allow_add_to_existing
             ):
