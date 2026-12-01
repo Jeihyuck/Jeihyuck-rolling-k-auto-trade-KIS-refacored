@@ -409,3 +409,61 @@ def test_hot_repair_cooldown_requires_actual_coverage_not_http_success():
         ({"requests":1,"missing_targets":0,"conflict_targets":0},120.0),
     ]:
         assert repair_retry_delay(result)==expected
+
+
+def test_daily_prep_lock_is_immutable_and_hot_warm_reader_has_exact_eight(tmp_path, monkeypatch):
+    import json
+    import pytest
+    from trader.us import path_contract
+    from trader.us.prep_contract import _compute_final30_hash
+    from trader.us.entry_timing.opening_observer import (
+        locked_prep_entry_pairs, publish_prep_collection_priority
+    )
+    rows = [{"symbol": sym, "exchange": exch, "score_final": 100-i,
+             "rank_final30": i+1} for i, (sym, exch) in enumerate(_pairs(18))]
+    contract = {"market":"US", "env":"practice", "trade_date":DAY,
+                "contract_ok":True, "run_revision":"a"*40,
+                "final30_hash":_compute_final30_hash({"final30_scored":rows})}
+    source = tmp_path / "scored.json"
+    contract_path = tmp_path / "contract.json"
+    source.write_text(json.dumps({"trade_date":DAY,"env":"practice",
+                                  "final30_scored":rows}), encoding="utf-8")
+    contract_path.write_text(json.dumps(contract), encoding="utf-8")
+    monkeypatch.setattr(path_contract,"us_final30_scored_path",lambda td:source)
+    monkeypatch.setattr(path_contract,"us_prep_contract_path",lambda td:contract_path)
+    before = datetime(2026,10,28,8,30,tzinfo=NY).timestamp()
+    kw=dict(env="practice",scope="account:epoch",trade_date=DAY,
+            base=tmp_path,now_epoch=before)
+    initial = publish_prep_collection_priority(rows=rows,contract=contract,**kw)
+    assert (initial["hot"],initial["warm"]) == (4,4)
+    assert locked_prep_entry_pairs(env="practice",scope="account:epoch",
+                                   trade_date=DAY,base=tmp_path) == set(_pairs(8))
+    with pytest.raises(ValueError,match="PREP_NOT_VERIFIED"):
+        locked_prep_entry_pairs(env="practice",scope="wrong:epoch",
+                                trade_date=DAY,base=tmp_path)
+    repeat=publish_prep_collection_priority(rows=rows,contract=contract,
+                                            **dict(kw,now_epoch=before+60))
+    assert repeat["generation"] == initial["generation"]
+    rotated=list(rows)
+    rotated[0],rotated[8]=rotated[8],rotated[0]
+    other=dict(contract,final30_hash=_compute_final30_hash({"final30_scored":rotated}))
+    with pytest.raises(ValueError,match="PREP_LOCK_CONFLICT"):
+        publish_prep_collection_priority(rows=rotated,contract=other,
+                                         **dict(kw,now_epoch=before+120))
+    assert locked_prep_entry_pairs(env="practice",scope="account:epoch",
+                                   trade_date=DAY,base=tmp_path) == set(_pairs(8))
+
+
+def test_late_session_gap_detection_includes_midday_missing_native_minutes(tmp_path):
+    from trader.us.entry_timing.opening_observer import _minute_repair_targets
+    path=store_path(env="practice",account_scope="account:epoch",trade_date=DAY,base=tmp_path)
+    db=open_store(path)
+    try:
+        at=datetime(2026,10,28,13,5,tzinfo=NY)
+        missing,conflicts=_minute_repair_targets(
+            db,trade_date=DAY,symbol="P00",requested_at=at)
+        assert datetime(2026,10,28,9,31,tzinfo=NY).isoformat() in missing
+        assert datetime(2026,10,28,12,0,tzinfo=NY).isoformat() in missing
+        assert len(missing)==215 and not conflicts
+    finally:
+        db.close()
