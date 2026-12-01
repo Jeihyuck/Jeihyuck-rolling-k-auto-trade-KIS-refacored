@@ -1,4 +1,4 @@
-"""Bounded HOT price opportunity evaluation: no broker routing or authority."""
+"""Bounded HOT/WARM price opportunity evaluation: no broker routing or authority."""
 from __future__ import annotations
 from datetime import datetime, timedelta
 import hashlib
@@ -11,12 +11,12 @@ LOG = logging.getLogger(__name__)
 
 
 def _execution_hot_pairs(payload):
-    """Collection promotion alone cannot authorize an execution HOT hint."""
+    """Only strategy-owned execution HOT/WARM members can produce nonauthorizing hints."""
     inputs = payload["hot_event_inputs"]
     if not isinstance(inputs, dict):
         raise ValueError("invalid HOT inputs")
     symbols, hot = set(), set()
-    for lane, cap in (("hot", 4), ("warm", 8), ("cold", 30)):
+    for lane, cap in (("hot", 4), ("warm", 4), ("cold", 30)):
         entries = payload[lane]
         if not isinstance(entries, list) or len(entries) > cap:
             raise ValueError("invalid execution lane")
@@ -26,7 +26,7 @@ def _execution_hot_pairs(payload):
                     or exchange not in {"NASDAQ", "NYSE", "AMEX"}):
                 raise ValueError("invalid execution symbol")
             symbols.add(symbol)
-            if lane == "hot" and symbol != "TQQQ" and isinstance(inputs.get(symbol), dict):
+            if lane in {"hot", "warm"} and symbol != "TQQQ" and isinstance(inputs.get(symbol), dict):
                 hot.add((symbol, exchange))
     if len(symbols) > 30:
         raise ValueError("execution shortlist exceeds Final30")
@@ -208,7 +208,7 @@ def poll_hot_events(db, *, env, scope, trade_date, hot_pairs, now_et,
     from datetime import date
     from zoneinfo import ZoneInfo
     ny=ZoneInfo("America/New_York")
-    if env != "practice" or not scope or len(hot_pairs)>4 or now_et.tzinfo is None:
+    if env != "practice" or not scope or len(hot_pairs)>8 or now_et.tzinfo is None:
         return []
     now_et=now_et.astimezone(ny)
     day=date.fromisoformat(trade_date)
@@ -379,7 +379,7 @@ def read_hot_retry_hints(*, env, scope, trade_date, generation, waiting,
                 AND observed_epoch BETWEEN ? AND ? AND quote_received_epoch BETWEEN ? AND ?
                 AND observed_epoch>=quote_received_epoch AND observed_epoch-quote_received_epoch<=5
                 AND length(event_id)>0 AND ("""+pair_filter+""")
-                ORDER BY observed_epoch DESC,symbol,exchange LIMIT 4""",
+                ORDER BY observed_epoch DESC,symbol,exchange LIMIT 8""",
                 (trade_date,generation,now_epoch-5,now_epoch,now_epoch-5,now_epoch,*params)).fetchall()
         still_eligible=eligible_pairs()
         return {(symbol,exchange) for symbol,exchange,at,received,event_id in rows
@@ -440,7 +440,7 @@ def make_hot_slot_poll(waiting, *, env, scope, trade_date, not_before_monotonic=
     if (env!="practice" or not scope or not isinstance(waiting,dict)
             or set(waiting)!={"generation","pairs"} or not isinstance(waiting["generation"],str)
             or not waiting["generation"] or not isinstance(waiting["pairs"],list)
-            or not 1<=len(waiting["pairs"])<=4):
+            or not 1<=len(waiting["pairs"])<=8):
         return None
     pairs=set()
     for item in waiting["pairs"]:
@@ -497,7 +497,7 @@ def select_focused_hot_rows(rows, focus, *, env, scope, trade_date, now_epoch,
             or not isinstance(focus,dict) or set(focus)!={"kind","generation","pairs"}
             or focus["kind"]!="hot_slot" or not isinstance(focus["generation"],str)
             or not focus["generation"] or not isinstance(focus["pairs"],list)
-            or not 1<=len(focus["pairs"])<=4):
+            or not 1<=len(focus["pairs"])<=8):
         return []
     pairs=set()
     for item in focus["pairs"]:
