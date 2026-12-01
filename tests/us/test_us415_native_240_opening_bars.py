@@ -8,7 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from trader.us.entry_timing.opening_observer import (
-    load_bars, open_store, persist_bars, store_path,
+    load_bars, open_store, persist_bars, store_path, opening_locked_coverage,
 )
 from trader.us.entry_timing.opportunity import opening_coverage
 
@@ -52,6 +52,18 @@ def test_eight_locked_symbols_have_240_verified_completed_native_bars(tmp_path):
         assert total == 240
         assert sum(len(load_bars(db, trade_date=DAY, symbol=s))
                    for s in symbols) == 240
+        locked = {"HOT": [(s, "NYSE") for s in symbols[:4]],
+                  "WARM": [(s, "NYSE") for s in symbols[4:]], "COLD": []}
+        all_eight = opening_locked_coverage(db, trade_date=DAY, lanes=locked)
+        assert all_eight["state"] == "COMPLETE_FOR_SELECTED"
+        assert all_eight["selected"] == 8 and all_eight["observed"] == 240
+        assert all_eight["missing"] == 0 and all_eight["target_8x30_met"]
+        # PREP may legitimately select fewer than eight; never fabricate
+        # a replacement or call a 210-bar day a failed eight-symbol trade.
+        seven = {**locked, "WARM": locked["WARM"][:-1]}
+        partial = opening_locked_coverage(db, trade_date=DAY, lanes=seven)
+        assert partial["state"] == "COMPLETE_FOR_SELECTED"
+        assert partial["observed"] == 210 and not partial["target_8x30_met"]
         # Repeated native observations may not double-count a completed bar.
         duplicate = persist_bars(
             db, trade_date=DAY, symbol=symbols[0], owner="US_STANDARD",
@@ -82,6 +94,10 @@ def test_missing_or_incomplete_native_minute_never_becomes_a_synthetic_bar(tmp_p
         stored = load_bars(db, trade_date=DAY, symbol="US00")
         assert opening_coverage(stored, DAY)["observed_1m"] == 29
         assert opening_coverage(stored, DAY)["missing_1m"] == 1
+        incomplete = opening_locked_coverage(db, trade_date=DAY,
+            lanes={"HOT": [("US00", "NYSE")], "WARM": [], "COLD": []})
+        assert incomplete["state"] == "DATA_WAIT"
+        assert incomplete["observed"] == 29 and incomplete["missing"] == 1
         assert persist_bars(
             db, trade_date=DAY, symbol="TQQQ", owner="US_STANDARD",
             native_rows=raw, now_et=CLOSE) == 0
