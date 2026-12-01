@@ -790,6 +790,79 @@ def log_locked_opening_report(*, priority: dict, account_scope: str,
             "complete": complete, "symbols": len(codes)}
 
 
+def locked_preopen_transport_health(*, kis, priority: dict, account_scope: str,
+                                    observed_at: datetime, ws_service=None,
+                                    read_owner=None, http_enabled=None) -> dict:
+    """08:55-09:00 diagnostics only: actual REST GET and shared WS owner IPC.
+
+    No subscription, order permit, candle fabrication or portfolio inference.
+    A preopen market with no fresh quote is WAIT, not a false transport PASS.
+    """
+    state = {"rest": "UNVERIFIED", "ws": "UNVERIFIED", "state": "DATA_WAIT",
+             "order_authorization": False}
+    if (observed_at.tzinfo is None
+            or not dtime(8, 55) <= observed_at.astimezone(KST).time() < dtime(9, 0)
+            or priority.get("state") != "PREP_COLLECTION_ACTIVE"
+            or str(getattr(kis, "env", "")).lower() != "practice"
+            or get_account_key(env="practice", kis=kis) != account_scope
+            or any(not part.isdigit() for part in account_scope.split(":")[1:])):
+        return state
+    from trader.kis_wrapper import kis_http_enabled
+    if (http_enabled or kis_http_enabled)():
+        previous_deadline = getattr(kis, "_kr_stage_deadline", None)
+        deadline = time.monotonic() + 8.0
+        try:
+            kis._kr_stage_deadline = min(previous_deadline, deadline) if previous_deadline is not None else deadline
+            # One original authenticated balance GET. This proves transport
+            # only, not a complete balance snapshot; PREP retains that duty.
+            payload = kis._inquire_balance_page("", "")
+            if (isinstance(payload, dict) and str(payload.get("rt_cd")) == "0"
+                    and not payload.get("_stub") and not payload.get("_diag_stub")
+                    and isinstance(payload.get("output1"), list)
+                    and payload.get("output2") and time.monotonic() <= deadline):
+                state["rest"] = "AUTHENTICATED_GET_OK"
+            else:
+                state["rest"] = "RESPONSE_UNVERIFIED"
+        except Exception:
+            state["rest"] = "GET_FAILED"
+        finally:
+            kis._kr_stage_deadline = previous_deadline
+    else:
+        state["rest"] = "HTTP_DISABLED"
+    try:
+        from trader.marketdata.kis_ws_price import get_kis_ws_price_service
+        from trader.marketdata.kr_ws_shared import read_owner_quote
+        from trader.kr.executable_quote import verified_price, complete_book
+        service = ws_service if ws_service is not None else get_kis_ws_price_service()
+        reader = read_owner or read_owner_quote
+        codes = list(priority.get("hot") or []) + list(priority.get("warm") or [])
+        owner_count = quote_count = 0
+        for code in codes[:10]:
+            owner, quote = reader(service, code, max_age_sec=5, timeout_sec=.12,
+                                  required_fields=("last", "bid", "ask"))
+            owner_count += int(bool(owner))
+            if (owner and isinstance(quote, dict)
+                    and quote.get("source") == "KIS_WEBSOCKET"
+                    and verified_price(quote, code, now=now_kst().timestamp())
+                    and complete_book(quote)):
+                quote_count += 1
+        state["ws_owner_symbols"] = owner_count
+        state["ws_fresh_book_symbols"] = quote_count
+        state["expected_symbols"] = len(codes)
+        if codes and quote_count == len(codes):
+            state["ws"] = "ALL_LOCKED_FRESH_BOOKS"
+        elif owner_count:
+            state["ws"] = "OWNER_REACHABLE_BOOK_WAIT"
+        else:
+            state["ws"] = "OWNER_UNAVAILABLE"
+    except Exception:
+        state["ws"] = "OWNER_PROBE_FAILED"
+    if (state["rest"] == "AUTHENTICATED_GET_OK"
+            and state["ws"] == "ALL_LOCKED_FRESH_BOOKS"):
+        state["state"] = "TRANSPORT_READY"
+    return state
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true")
@@ -837,6 +910,8 @@ def main() -> None:
     last_idle_key = None
     last_idle_logged_at = 0.0
     opening_reported = False
+    next_preopen_health = 0.0
+    preopen_health_ready = False
     scope = get_account_key(env="practice")
     logger.info(
         "[KR][OPENING_OBSERVER][COLLECTOR_BOOT] date=%s module=%s interval_sec=%s planner_wake_sec=%.1f hot_period_sec=%s warm_period_sec=%s "
@@ -871,9 +946,16 @@ def main() -> None:
                             "read_only=1 preopen=%s locked=%s",
                             len(codes), int(preopen), int(locked_mode()))
             if preopen:
-                # Validate the same-day scope and initialize the existing
-                # read-only authenticated client before 09:00. No minute,
-                # orderbook, order or new WS subscription is made here.
+                if (locked_mode() and not preopen_health_ready
+                        and time.monotonic() >= next_preopen_health):
+                    next_preopen_health = time.monotonic() + 30.0
+                    health = locked_preopen_transport_health(
+                        kis=kis, priority=priority, account_scope=scope,
+                        observed_at=now)
+                    preopen_health_ready = health["state"] == "TRANSPORT_READY"
+                    logger.info("[KR416][0855_TRANSPORT_PREFLIGHT] date=%s evidence=%s "
+                                "action=KEEP_EXISTING_GATES order_authorization=0",
+                                today, json.dumps(health, sort_keys=True))
                 time.sleep(2.0)
                 continue
             # COLD remains in the signed Final30 universe and continues to
