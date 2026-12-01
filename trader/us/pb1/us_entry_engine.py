@@ -980,7 +980,8 @@ def generate_entry_intents(
         # The focused canonical retry deliberately disables *publication*.
         # It MUST NOT disable the independent immutable universe admission.
         os.getenv("KIS_ENV", "practice").lower() == "practice"
-        and os.getenv("US_OPENING_OBSERVER_ENABLED", "0") == "1"
+        # Observer collection may be paused, but the scoped BUY admission
+        # must remain active: disabling a reader never unlocks COLD buys.
         and str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
         and os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "1") == "1"
     )
