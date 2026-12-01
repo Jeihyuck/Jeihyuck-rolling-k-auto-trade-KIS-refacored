@@ -430,3 +430,35 @@ def test_active_epoch_rotation_invalidates_new_buy_only(prepared, monkeypatch):
     ) == "KR_PREP_LOCK_MISSING_OR_INVALID"
     assert pq.collection_priorities(
         date=DAY, account_scope=SCOPE, now=at(10, 0))["hot"] == published["hot"]
+
+
+def test_repaired_native_proof_refreshes_unconsumed_minute_without_replay(prepared, monkeypatch):
+    from trader.kr import locked_minute_events as events
+    _, locked = prepared
+    code = locked["warm"][0]
+    now = at(9, 31) + timedelta(seconds=8)
+    original = _native_proof(code, at(9, 30))
+    repaired = {**original, "sha256": "repaired-durable-proof"}
+    assert events.publish_completed_minute(
+        date=DAY, account_scope=SCOPE, code=code, observed_at=now,
+        proof=original)["state"] == "PUBLISHED"
+    monkeypatch.setattr(events, "load_opening_proof", lambda **kw: repaired)
+    assert events.read_new_verified_events(
+        date=DAY, account_scope=SCOPE, now=now, seen={}) == []
+    assert events.publish_completed_minute(
+        date=DAY, account_scope=SCOPE, code=code, observed_at=now,
+        proof=repaired)["state"] == "PUBLISHED"
+    rows = events.read_new_verified_events(
+        date=DAY, account_scope=SCOPE, now=now, seen={})
+    assert len(rows) == 1
+    assert rows[0]["proof_sha256"] == repaired["sha256"]
+    assert rows[0]["is_order_authorization"] is False
+    assert events.read_new_verified_events(
+        date=DAY, account_scope=SCOPE, now=now,
+        seen={code: rows[0]["bar_ts"]}) == []
+    assert events.publish_completed_minute(
+        date=DAY, account_scope=SCOPE, code=code, observed_at=now,
+        proof=repaired)["state"] == "UNCHANGED"
+    assert events.publish_completed_minute(
+        date=DAY, account_scope=SCOPE, code=code, observed_at=now,
+        proof=_native_proof(code, at(9, 29)))["state"] == "UNCHANGED"
