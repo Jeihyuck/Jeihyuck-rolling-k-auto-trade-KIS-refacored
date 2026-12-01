@@ -15,7 +15,8 @@ NY = ZoneInfo("America/New_York")
 
 def _case(tmp_path):
     rows = [{"symbol": f"S{i:02d}", "exchange": "NYSE", "score_final": 100 - i,
-             "rank_final30": i + 1, "strategy_owner": "US_STANDARD"} for i in range(12)]
+             "rank_final30": i + 1, "strategy_owner": "US_STANDARD",
+             "entry_style_selected": "ENTRY_PULLBACK"} for i in range(12)]
     contract = {"market": "US", "env": "practice", "trade_date": DAY,
                 "contract_ok": True, "entry_can_proceed": 1,
                 "run_revision": "c" * 40,
@@ -105,3 +106,25 @@ def test_tampered_locked_tier_metadata_fails_verification(tmp_path, monkeypatch)
         base=tmp_path, now_epoch=kw["now_epoch"] + 10,
         pairs=pairs, prep_only=True, verified_prep_contract=kw["contract"])
     assert state == "INVALID" and not any(lanes.values())
+
+
+def test_prep_skips_untradable_new_style_without_changing_rank_policy(
+        tmp_path, monkeypatch):
+    """Generic/corrupt new BUY cannot use one of the immutable eight slots."""
+    from trader.us.db import repos
+    monkeypatch.setenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "1")
+    monkeypatch.setattr(repos, "load_us_prep_entry_admission_snapshot",
+                        lambda **kw: {"held": set(), "pending": set()})
+    kw = _case(tmp_path)
+    kw["rows"][0]["entry_style_selected"] = "SKIP"
+    kw["rows"][1]["entry_style_selected"] = "ENTRY_VCP"
+    from trader.us.prep_contract import _compute_final30_hash
+    kw["contract"]["final30_hash"] = _compute_final30_hash(
+        {"final30_scored": kw["rows"]})
+    stats = observer.publish_prep_collection_priority(**kw)
+    manifest = json.loads(_prep_path(kw).read_text(encoding="utf-8"))
+    selected = [m["symbol"] for m in manifest["members"]]
+    assert stats["hot"] == 4 and stats["warm"] == 4
+    assert "S00" not in selected
+    assert "S01" in selected  # VCP remains an existing supported family
+    assert all(m["entry_style"] != "SKIP" for m in manifest["members"])
