@@ -2818,7 +2818,13 @@ def run_trade_session(
                         # wait for a second normal tick just to acknowledge
                         # an already-completed native minute. Protective SELL
                         # polls run first via combine_idle_polls.
-                        _short_wakeup=_idle_poll()
+                        try:
+                            _short_wakeup=_idle_poll()
+                        except Exception as _minute_poll_exc:
+                            logger.warning("[US_1M][SERIAL_POLL_UNAVAILABLE] "
+                                           "error_type=%s action=NO_ORDER",
+                                           type(_minute_poll_exc).__name__)
+                            _short_wakeup=None
                         if _short_wakeup is not None:
                             if (isinstance(_short_wakeup,dict)
                                     and _short_wakeup.get("kind")=="hot_slot"):
