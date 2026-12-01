@@ -421,6 +421,35 @@ def locked_prep_entry_codes(*, date: str, account_scope: str,
     return frozenset(locked["hot"] + locked["warm"]) if locked else frozenset()
 
 
+def locked_new_entry_scan_codes(*, date: str, account_scope: str,
+                                now: datetime, final30_codes: Iterable[str]) -> dict:
+    """Select only the frozen PREP members, preserving canonical Final30 order.
+
+    This is a work-selection fence, not a timing/risk/broker authorization.
+    Validate the complete original Final30 before narrowing work. Never refill,
+    rank again, change tiers, or substitute COLD members on invalid evidence.
+    """
+    result = {"codes": [], "is_order_authorization": False}
+    canonical = list(final30_codes)
+    if (len(canonical) != 30 or len(set(canonical)) != 30
+            or any(_code(code) != code for code in canonical)):
+        return {**result, "state": "FINAL30_INPUT_MISMATCH"}
+    if (now.tzinfo is None or now.astimezone(KST).date().isoformat() != date
+            or not _collection_scope_ok(account_scope)):
+        return {**result, "state": "PREP_LOCK_SCOPE_INVALID"}
+    if now.astimezone(KST).time() < datetime.strptime("09:30", "%H:%M").time():
+        return {**result, "state": "PREP_LOCK_OPENING_30MIN"}
+    lock = load_prep_collection(date=date, account_scope=account_scope, now=now,
+                                verify_active_epoch=True)
+    if not lock:
+        return {**result, "state": "PREP_LOCK_MISSING_OR_INVALID"}
+    members = set(lock["hot"] + lock["warm"])
+    if set(canonical) != members | set(lock["cold"]):
+        return {**result, "state": "FINAL30_INPUT_MISMATCH"}
+    return {**result, "state": "PREP_LOCK_SCAN_ACTIVE",
+            "codes": [code for code in canonical if code in members]}
+
+
 def locked_new_entry_reason(*, date: str, account_scope: str, code: str,
                             now: datetime) -> str | None:
     """A necessary admission fence for STANDARD PB1 NEW BUY; never authorizes it."""
