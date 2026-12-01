@@ -46,7 +46,11 @@ kr_pb1_entry_timing_defaults() {
     # The old quote-only parallel SHADOW must not mask the mandatory
     # completed KIS 1m ENFORCE gate or be mistaken for live BUY authorization.
     export KR_PB1_ENTRY_TIMING_SHADOW_ENABLED=0
-    # KR P0: opt in only in the approved practice launcher; real/US unaffected.\n    export KR_LOCKED_PREP_UNIVERSE_ENABLED="${KR_LOCKED_PREP_UNIVERSE_ENABLED:-1}"\n    export KR_DYNAMIC_COLLECTION_PRIORITY_ENABLED=0\n    export KR_COLD_DISCOVERY_ENABLED=0\n    export KR_PB1_OPENING_OBSERVER_ENABLED="${KR_PB1_OPENING_OBSERVER_ENABLED:-1}"
+    # KR P0: opt in only in the approved practice launcher; real/US unaffected.
+    export KR_LOCKED_PREP_UNIVERSE_ENABLED="${KR_LOCKED_PREP_UNIVERSE_ENABLED:-1}"
+    export KR_DYNAMIC_COLLECTION_PRIORITY_ENABLED=0
+    export KR_COLD_DISCOVERY_ENABLED=0
+    export KR_PB1_OPENING_OBSERVER_ENABLED="${KR_PB1_OPENING_OBSERVER_ENABLED:-1}"
     if [[ "$KR_PB1_ENTRY_TIMING_MODE" == "OFF" ]]; then
       export KR_PB1_OPENING_OBSERVER_ENABLED=0
     fi
