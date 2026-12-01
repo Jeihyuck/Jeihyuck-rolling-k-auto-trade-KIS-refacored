@@ -462,3 +462,46 @@ def test_repaired_native_proof_refreshes_unconsumed_minute_without_replay(prepar
     assert events.publish_completed_minute(
         date=DAY, account_scope=SCOPE, code=code, observed_at=now,
         proof=_native_proof(code, at(9, 29)))["state"] == "UNCHANGED"
+
+
+def test_new_entry_scan_only_frozen_members_preserves_final30_order(prepared):
+    _, published = prepared
+    # Canonical order is independent of HOT/WARM collection lane ordering.
+    canonical = [f"{i:06d}" for i in range(30, 0, -1)]
+    result = pq.locked_new_entry_scan_codes(
+        date=DAY, account_scope=SCOPE, now=at(10, 0), final30_codes=canonical)
+    members = set(published["hot"] + published["warm"])
+    assert result["state"] == "PREP_LOCK_SCAN_ACTIVE"
+    assert result["codes"] == [code for code in canonical if code in members]
+    assert len(result["codes"]) == 10
+    assert result["is_order_authorization"] is False
+    assert pq.locked_new_entry_scan_codes(
+        date=DAY, account_scope=SCOPE, now=at(9, 29),
+        final30_codes=canonical)["codes"] == []
+    assert pq.locked_new_entry_scan_codes(
+        date=DAY, account_scope=SCOPE, now=at(10, 0),
+        final30_codes=canonical[:-1] + ["999999"])["state"] == "FINAL30_INPUT_MISMATCH"
+    assert pq.locked_new_entry_scan_codes(
+        date=DAY, account_scope="practice:99999999:01", now=at(10, 0),
+        final30_codes=canonical)["codes"] == []
+
+
+def test_new_entry_scan_fails_closed_after_epoch_rotation(prepared, monkeypatch):
+    canonical = [f"{i:06d}" for i in range(1, 31)]
+    monkeypatch.setattr(pq, "_verified_active_epoch", lambda **kw: "epoch-rotated")
+    result = pq.locked_new_entry_scan_codes(
+        date=DAY, account_scope=SCOPE, now=at(10, 0), final30_codes=canonical)
+    assert result["state"] == "PREP_LOCK_MISSING_OR_INVALID"
+    assert result["codes"] == []
+    assert result["is_order_authorization"] is False
+
+
+def test_new_entry_scan_is_before_canonical_candidate_computation():
+    from pathlib import Path
+    source = Path("trader/pb1_engine.py").read_text()
+    begin = source.index("raise RuntimeError(\"FINAL30_INPUT_ROWS_MISMATCH\")")
+    scan = source.index("locked_new_entry_scan_codes(", begin)
+    compute = source.index("self._compute_candidates_from_codes(scan_input_codes)", scan)
+    assert begin < scan < compute
+    assert "and not allow_add_to_existing" in source[begin:scan]
+    assert "scan_members = [member for member in scan_members" in source[scan:compute]
