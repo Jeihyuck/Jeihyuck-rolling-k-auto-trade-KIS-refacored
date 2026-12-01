@@ -11832,7 +11832,9 @@ class PB1Engine:
         # risk/entry reevaluation. It NEVER permits or submits an order.
         _kr416_wake = None
         if (os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
-                and str(self.env).lower() == "practice"):
+                and str(self.env).lower() == "practice"
+                and str(getattr(self, "STRATEGY_NAME", "")) == "pb1_pullback_close"
+                and str(cf.code).removeprefix("A").zfill(6) != "122630"):
             try:
                 from trader.kr.minute_order_trace import wake_hint_for_order
                 _kr416_wake = wake_hint_for_order(
