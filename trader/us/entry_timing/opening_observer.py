@@ -393,7 +393,7 @@ def priority_manifest_path(*, env: str, scope: str, trade_date: str,
 
 def publish_preminute_candidates(
     *, env: str, scope: str, trade_date: str, candidates: list[tuple],
-    now_epoch: float | None = None, hot_limit: int = 4, warm_limit: int = 8,
+    now_epoch: float | None = None, hot_limit: int = 4, warm_limit: int = 4,
     base: str | Path = "runtime/private", prep_contract: dict | None = None,
 ) -> dict:
     """Publish a non-authorizing, pre-1m shortlist without KIS network I/O.
@@ -506,7 +506,7 @@ def publish_preminute_candidates(
                 pass
     hot_keys = {(row["symbol"],row["exchange"]) for row in hot}
     remaining = [row for row in ranked if (row["symbol"],row["exchange"]) not in hot_keys]
-    warm = remaining[:max(0, min(8, int(warm_limit)))]
+    warm = remaining[:max(0, min(4, int(warm_limit)))]
     payload = {
         "schema": "US_PREMINUTE_PRIORITY_V1", "env": env,
         "owner": "US_STANDARD", "trade_date": trade_date,
@@ -661,7 +661,7 @@ def load_preminute_priority(
             return fallback, "STALE"
         lanes: dict[str, list[tuple[str, str]]] = {"HOT": [], "WARM": [], "COLD": []}
         selected = set()
-        for lane, cap in (("HOT", 4), ("WARM", 8), ("COLD", 30)):
+        for lane, cap in (("HOT", 4), ("WARM", 4), ("COLD", 30)):
             rows = payload.get(lane.lower())
             if not isinstance(rows, list) or len(rows) > cap:
                 return fallback, "INVALID"
@@ -690,7 +690,7 @@ def merge_collection_priorities(execution, prep):
         execution["HOT"] + execution["WARM"] +
         prep["HOT"] + prep["WARM"] + execution["COLD"] + prep["COLD"]
     ))[:30]
-    return {"HOT": ranked[:4], "WARM": ranked[4:12], "COLD": ranked[12:]}
+    return {"HOT": ranked[:4], "WARM": ranked[4:8], "COLD": ranked[8:]}
 
 
 def collection_priorities(*, env, scope, trade_date, pairs, now_epoch=None,
@@ -748,17 +748,17 @@ def next_priority_pair(
     now_mono: float | None = None,
     poll_interval_sec: float = 10.0,
 ) -> tuple[tuple[str, str], str] | None:
-    """V2 4:1:1; prioritize HOT attempt deadlines without adding requests.
+    """Alternate HOT/WARM; never schedule COLD entry collection.
 
     Attempt time is scheduling evidence, not proof of a fresh completed bar.
     An overdue established symbol wins over repeated promotions. The next
     ordinary HOT slot still honors unattempted promotions and rotation.
     """
-    if any(len(lanes.get(tier) or []) > cap for tier, cap in (("HOT", 4), ("WARM", 8), ("COLD", 30))):
+    if any(len(lanes.get(tier) or []) > cap for tier, cap in (("HOT", 4), ("WARM", 4), ("COLD", 30))):
         return None
-    schedule = ("HOT", "HOT", "HOT", "HOT", "WARM", "COLD")
+    schedule = ("HOT", "WARM")
     preferred = schedule[slot % len(schedule)]
-    tier = preferred if lanes.get(preferred) else "HOT"
+    tier = preferred if lanes.get(preferred) else ("WARM" if preferred == "HOT" else "HOT")
     lane = lanes.get(tier) or []
     if not lane:
         return None
