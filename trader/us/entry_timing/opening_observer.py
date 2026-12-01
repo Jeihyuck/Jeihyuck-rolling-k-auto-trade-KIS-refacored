@@ -696,11 +696,23 @@ def publish_prep_collection_priority(*, env, scope, trade_date, rows, contract,
     elif strict:
         LOG.info("[US_PREP][ELIGIBILITY_BLOCK] date=%s reason=prep_entry_gate",
                  trade_date)
+    from trader.us.pb1.us_explain import validate_tradable_us_entry_style
     candidates = []
     for row in sorted(rows, key=lambda x: int(x.get("rank_final30") or 999)):
         meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
         symbol = str(row.get("symbol") or "").strip().upper()
         owner = str(row.get("strategy_owner") or meta.get("strategy_owner") or "US_STANDARD").upper()
+        # Use the SAME established strategy-family validator as the
+        # canonical PB1 preflight. No new scoring or threshold is introduced.
+        # A held ADD retains its original lifecycle style and is not rejected
+        # merely because today's Final30 lacks a new-entry family.
+        style_valid, selected_style = validate_tradable_us_entry_style(
+            row.get("entry_style_selected") or meta.get("entry_style_selected")
+            or row.get("entry_style") or meta.get("entry_style"))
+        if strict and symbol not in held and not style_valid:
+            LOG.info("[US_PREP][ELIGIBILITY_EXCLUDED] symbol=%s "
+                     "reason=untradable_new_entry_style family=%s", symbol, selected_style)
+            continue
         if strict and (int(contract.get("entry_can_proceed", 0) or 0) != 1
                        or owner != "US_STANDARD" or symbol in pending):
             if symbol in pending:
