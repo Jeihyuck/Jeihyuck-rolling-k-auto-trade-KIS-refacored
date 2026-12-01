@@ -861,6 +861,7 @@ def collect_hot_minutes(client, db, *, symbol, exchange, trade_date,
     cursor = ""
     seen = set()
     requests = changed = 0
+    native_received = parsed_completed = 0
     missing = conflicts = None
     clock = clock or time.monotonic
     deadline = clock() + 8.0
@@ -874,6 +875,9 @@ def collect_hot_minutes(client, db, *, symbol, exchange, trade_date,
         requested_at = page["requested_at"].astimezone(NY)
         if requested_at.date().isoformat() != trade_date:
             break
+        native_received += len(page["rows"])
+        parsed_completed += len(normalize_bars(page["rows"], trade_date=trade_date,
+                                                now_et=requested_at))
         changed += persist_bars(db, trade_date=trade_date, symbol=symbol,
                                 owner="US_STANDARD", native_rows=page["rows"],
                                 now_et=requested_at, observation_id=page["observation_id"],
@@ -897,6 +901,7 @@ def collect_hot_minutes(client, db, *, symbol, exchange, trade_date,
         LOG.info("[US_OPENING_OBSERVER][HISTORICAL_REPAIR] symbol=%s cursor=%s targets=%d",
                  symbol, cursor, len(targets))
     return {"requests": requests, "changed": changed,
+            "native_received": native_received, "parsed_completed": parsed_completed,
             "missing_targets": len(missing) if missing is not None else None,
             "conflict_targets": len(conflicts) if conflicts is not None else None}
 
@@ -1203,14 +1208,14 @@ def run_observer(*, env: str, trade_date: str, scope: str,
                 elif promoted:
                     LOG.info("[US_OPENING_OBSERVER][PROMOTION_REPAIR_DEFERRED] symbol=%s", symbol)
                 _verified = load_bars(db, trade_date=trade_date, symbol=symbol)
-                _expected = min(390, max(0, int((datetime.now(NY) -
-                    datetime.combine(datetime.fromisoformat(trade_date).date(),
-                                     datetime.strptime("09:30", "%H:%M").time(),
-                                     tzinfo=NY)).total_seconds() // 60)))
+                _now = datetime.now(NY)
+                _opening = _now.replace(hour=9, minute=30, second=0, microsecond=0)
+                _expected = min(390, max(0, int((_now - _opening).total_seconds() // 60)))
                 LOG.info("[US_1M][DATA_PIPELINE_PROOF] symbol=%s tier=%s native_requests=%d "
-                         "new_verified_rows=%d entry_reader_rows=%d expected_opening=%d "
-                         "source=KIS_OVERSEAS_1M action=NO_ORDER",
-                         symbol, tier, result["requests"], result["changed"],
+                         "native_received=%d parsed_completed=%d new_verified_rows=%d "
+                         "entry_reader_rows=%d expected_opening=%d source=KIS_OVERSEAS_1M action=NO_ORDER",
+                         symbol, tier, result["requests"], result["native_received"],
+                         result["parsed_completed"], result["changed"],
                          len(_verified), min(30, _expected))
                 LOG.info("[US_1M][COLLECTION_PROGRESS] symbol=%s tier=%s "
                          "expected_bars=%d verified_bars=%d missing_targets=%s conflict_targets=%s",
