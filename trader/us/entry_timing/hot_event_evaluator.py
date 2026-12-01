@@ -431,7 +431,7 @@ def iter_candidates_with_hot_retries(candidates, *, waiting, ready_reader):
 def make_locked_minute_slot_poll(*, env, scope, trade_date,
                                  not_before_monotonic=0,
                                  base="runtime/private", clock=None,
-                                 monotonic=None):
+                                 monotonic=None, consumed=None):
     """Read-only, one-shot-per-completed-native-minute canonical BUY wakeup.
 
     No BUY decision or broker action happens in this poll. A trusted PREP lock,
@@ -450,7 +450,10 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
     from trader.us.entry_timing.opportunity import effective_mode
     if env != "practice" or not scope or not trade_date:
         return None
-    consumed = {}
+    if consumed is None:
+        consumed = {}
+    elif not isinstance(consumed, dict):
+        return None
     epoch_clock = clock or time.time
     mono = monotonic or time.monotonic
 
