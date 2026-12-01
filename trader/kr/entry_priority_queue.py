@@ -542,6 +542,12 @@ def publish_prep_collection(*, date: str, account_scope: str,
                 return {"state": "PREP_COLLECTION_ALREADY_LOCKED",
                         "hot": existing["hot"], "warm": existing["warm"],
                         "universe_hash": existing["universe_hash"]}
+            # A missed premarket lock is not permission to select the universe
+            # using intraday evidence. A valid existing lock is still reusable.
+            if locked_mode() and now.time() >= datetime.strptime("09:00", "%H:%M").time():
+                LOG.error("[KR_UNIVERSE_CONTINUITY] state=PREMARKET_LOCK_MISSING "
+                          "action=BLOCK_NEW_BUY date=%s", date)
+                return {"state": "PREP_COLLECTION_AFTER_OPEN", "hot": [], "warm": []}
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                              prefix="prep-collection-", suffix=".tmp",
                                              delete=False) as out:
@@ -597,6 +603,10 @@ def load_prep_collection(*, date: str, account_scope: str,
                 or raw.get("prep_contract_hash") != prep["contract_hash"]
                 or not sha or raw.get("code_sha") != sha
                 or digest != sha256(_canonical(raw)).hexdigest()
+                or (locked_mode() and (
+                    datetime.fromisoformat(raw["created_at_kst"]).astimezone(KST).date().isoformat() != date
+                    or datetime.fromisoformat(raw["created_at_kst"]).astimezone(KST).time()
+                        >= datetime.strptime("09:00", "%H:%M").time()))
                 or not datetime.fromisoformat(raw["created_at_kst"]) <= now < datetime.fromisoformat(raw["expires_at_kst"])
                 or len(hot) > HOT_TARGET or len(warm) > WARM_TARGET
                 or "122630" in hot + warm or len(groups) != 30
