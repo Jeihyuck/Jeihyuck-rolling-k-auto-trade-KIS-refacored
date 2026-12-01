@@ -129,3 +129,18 @@ def test_unverified_practice_scope_rejected(monkeypatch):
     monkeypatch.setattr(audit, "get_account_key", lambda **kw: "practice:unknown:01")
     with pytest.raises(RuntimeError, match="ACCOUNT_SCOPE_UNVERIFIED"):
         audit._practice_scope()
+
+
+def test_partial_original_kis_proof_never_claims_full_fill():
+    record = classify_db_lifecycle(order(status="PARTIAL_FILLED"), [fill(1)])
+    original = {"ord_dt": "20261201", "odno": "00009999", "pdno": "000006",
+                "sll_buy_dvsn_cd": "02", "tot_ccld_qty": "1"}
+    partial = verify_original_kis_record(record, [original, original])
+    assert partial["broker_partial_verified"] is True
+    assert partial["broker_original_verified"] is False
+    assert partial["broker_proof_status"] == "KIS_ORIGINAL_PARTIAL_MATCHED"
+    assert partial["kis_original_filled_qty"] == 1
+    assert verify_original_kis_record(record, [
+        {**original, "tot_ccld_qty": "3"}])["broker_partial_verified"] is False
+    assert verify_original_kis_record(record, [
+        {**original, "tot_ccld_qty": "2"}])["broker_partial_verified"] is False

@@ -6105,7 +6105,7 @@ class PB1Engine:
             # a wake hint. The observer never creates execution authority.
             if os.getenv("KR_PB1_QUOTE_WAKE_ENABLED", "1") == "1":
                 try:
-                    from trader.kr.quote_wake import make_wait_target
+                    from trader.kr.quote_wake import make_wait_target, remember_wait_target
                     _wake_target = make_wait_target(
                         code=str(cf.code).zfill(6), style=_timing_style,
                         setup_ok=bool((cf.features or {}).get("setup_ok", cf.setup_ok)),
@@ -6116,9 +6116,11 @@ class PB1Engine:
                     )
                     if _wake_target:
                         _targets = getattr(self, "_kr_quote_wake_targets", {})
-                        if len(_targets) < 3 or _wake_target["code"] in _targets:
-                            _targets[_wake_target["code"]] = _wake_target
-                            self._kr_quote_wake_targets = _targets
+                        remember_wait_target(
+                            _targets, _wake_target,
+                            locked=os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1",
+                        )
+                        self._kr_quote_wake_targets = _targets
                 except Exception:
                     logger.warning("[KR][QUOTE_WAKE][HINT_UNAVAILABLE] code=%s action=KEEP_NORMAL_TIMING_GATE", cf.code)
             logger.info(

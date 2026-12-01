@@ -54,6 +54,19 @@ def make_wait_target(*, code, style, setup_ok, trigger_ok, pivot, timing, now, a
             "created_at": now.isoformat(), "is_order_authorization": False}
 
 
+def remember_wait_target(targets, target, *, locked: bool):
+    """Retain all frozen HOT/WARM WAITs, but preserve legacy capacity of three.
+
+    Admission/membership was checked by canonical pre-submit; this is only
+    non-authorizing wake metadata. Each actual poll still visits at most three.
+    """
+    if target is None or target.get("is_order_authorization") is not False:
+        return
+    code = target["code"]
+    if code in targets or len(targets) < (10 if locked else 3):
+        targets[code] = target
+
+
 class QuoteWakeState:
     def __init__(self):
         self.seen = OrderedDict()

@@ -253,3 +253,23 @@ def test_canonical_minute_preempt_is_wired_to_pre_submit_only_and_sell_first():
     import inspect
     runner = inspect.getsource(_kr_active_entry_yield_resume)
     assert "_kr_fresh_policy_wait_resume" in runner
+
+
+def test_production_wait_registry_retains_all_locked_members_without_legacy_expansion():
+    from trader.kr.quote_wake import remember_wait_target, QuoteWakeState
+    locked, legacy = {}, {}
+    for i in range(1, 12):
+        target = {"code": f"{i:06d}", "account_scope": SCOPE,
+                  "is_order_authorization": False, "revision": 1}
+        remember_wait_target(locked, target, locked=True)
+        remember_wait_target(legacy, target, locked=False)
+    assert list(locked) == [f"{i:06d}" for i in range(1, 11)]
+    assert list(legacy) == ["000001", "000002", "000003"]
+    remember_wait_target(locked, {**locked["000010"], "revision": 2}, locked=True)
+    assert locked["000010"]["revision"] == 2
+    remember_wait_target(locked, {"code": "000001", "is_order_authorization": True}, locked=True)
+    assert locked["000001"]["is_order_authorization"] is False
+    state = QuoteWakeState()
+    state.locked_minute_monitor = object()
+    assert {t["code"] for _ in range(4) for t in state.select_targets(locked.values(), lane="active")} == set(locked)
+    assert "remember_wait_target(" in Path("trader/pb1_engine.py").read_text()

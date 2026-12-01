@@ -107,8 +107,11 @@ def verify_original_kis_record(record: dict, original_rows: list[dict]) -> dict:
     This evidence is NOT sufficient for OPERATION PASS by itself; runtime SHA,
     PREP lock, native proof, ordering and exact fill reconciliation also matter.
     """
-    if record.get("status") != "DB_FILLED_BROKER_ORIGINAL_UNVERIFIED":
-        return {**record, "broker_original_verified": False}
+    full = record.get("status") == "DB_FILLED_BROKER_ORIGINAL_UNVERIFIED"
+    partial = record.get("status") == "DB_PARTIAL_FILL_BROKER_ORIGINAL_UNVERIFIED"
+    if not (full or partial):
+        return {**record, "broker_original_verified": False,
+                "broker_partial_verified": False}
     key = _normalized_broker_no(record.get("kis_odno"))
     try:
         expected_date = date.fromisoformat(record["trade_date"])
@@ -137,14 +140,18 @@ def verify_original_kis_record(record: dict, original_rows: list[dict]) -> dict:
         if any(value < 0 for value in totals):
             raise ValueError("negative cumulative quantity")
         qty = max(totals)
-        verified = qty == int(record["db_filled_qty"]) == int(record["ordered_qty"]) and qty > 0
+        requested, recorded = int(record["ordered_qty"]), int(record["db_filled_qty"])
+        verified = full and qty == recorded == requested and qty > 0
+        partial_verified = partial and 0 < qty == recorded < requested
     except (ValueError, TypeError, KeyError, OverflowError):
         qty = 0
-        verified = False
+        verified = partial_verified = False
     return {**record, "broker_original_verified": verified,
+            "broker_partial_verified": partial_verified,
             "broker_proof_status": (
-                "KIS_ORIGINAL_MATCHED" if verified
-                else "KIS_ORIGINAL_QTY_MISMATCH"),
+                "KIS_ORIGINAL_MATCHED" if verified else
+                "KIS_ORIGINAL_PARTIAL_MATCHED" if partial_verified else
+                "KIS_ORIGINAL_QTY_MISMATCH"),
             "kis_original_filled_qty": qty}
 
 
