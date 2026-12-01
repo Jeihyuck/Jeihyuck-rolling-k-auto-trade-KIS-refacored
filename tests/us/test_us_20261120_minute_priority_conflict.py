@@ -379,9 +379,7 @@ def test_locked_hot_warm_rotation_ignores_cold_and_honors_hot_deadlines():
     pairs = _pairs(14)
     lanes = {"HOT": pairs[:4], "WARM": pairs[4:8], "COLD": pairs[8:]}
     offsets = {}
-    attempts = {pairs[0]: 0.0}
-    observed = [next_priority_pair(lanes, slot=slot, offsets=offsets,
-                last_hot_attempt=attempts, now_mono=100.0, poll_interval_sec=7.0)
+    observed = [next_priority_pair(lanes, slot=slot, offsets=offsets)
                 for slot in range(16)]
     assert all(result is not None and result[1] in {"HOT", "WARM"} for result in observed)
     assert set(pair for pair, tier in observed if tier == "HOT") == set(lanes["HOT"])
