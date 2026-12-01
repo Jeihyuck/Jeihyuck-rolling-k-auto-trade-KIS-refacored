@@ -443,7 +443,8 @@ def locked_new_entry_reason(*, date: str, account_scope: str, code: str,
 
 def publish_prep_collection(*, date: str, account_scope: str,
                             now: datetime | None = None,
-                            prep_run_id: str | None = None) -> dict:
+                            prep_run_id: str | None = None,
+                            eligibility_proof: dict | None = None) -> dict:
     now = (now or datetime.now(KST)).astimezone(KST)
     prep = _prep_snapshot(date)
     sha = _current_sha()
@@ -460,7 +461,16 @@ def publish_prep_collection(*, date: str, account_scope: str,
     producer_run = str(prep_run_id or prep["prep_run_id"] or "").strip()
     if locked_mode() and not producer_run:
         return {"state": "PREP_RUN_ID_UNVERIFIED", "hot": [], "warm": []}
-    ranked = _prep_collection_rank(prep["rows"])
+    exclusion = set()
+    if locked_mode():
+        proof = eligibility_proof or {}
+        if (not isinstance(proof, dict) or proof.get("verified") is not True
+                or proof.get("is_order_authorization") is not False):
+            LOG.error("[KR_PREP_HOT_WARM_LOCKED] state=ELIGIBILITY_UNVERIFIED action=BLOCK_NEW_BUY")
+            return {"state": "PREP_ELIGIBILITY_UNVERIFIED", "hot": [], "warm": []}
+        exclusion = set(_unique(proof.get("excluded_codes") or []))
+        exclusion.add("122630")
+    ranked = [c for c in _prep_collection_rank(prep["rows"]) if c not in exclusion]
     body = _snapshot(date=date, account_scope=account_scope, prep=prep,
                      hot=ranked[:HOT_TARGET], warm=ranked[HOT_TARGET:HOT_TARGET+WARM_TARGET],
                      source="PREP_COLLECTION_ONLY", stage="PREP", now=now, code_sha=sha)
@@ -479,6 +489,9 @@ def publish_prep_collection(*, date: str, account_scope: str,
                                       microsecond=0).isoformat(),
         "selection_reason": "FINAL30_WITHIN_STYLE_SCORE_ROUND_ROBIN",
         "immutable": True,
+        "eligibility_verified": bool(locked_mode()),
+        "eligibility_source": (eligibility_proof or {}).get("reason") if locked_mode() else None,
+        "excluded_count": len(exclusion),
     })
     body["sha256"] = sha256(_canonical(body)).hexdigest()
     path = prep_collection_path(date, account_scope)
@@ -538,6 +551,7 @@ def load_prep_collection(*, date: str, account_scope: str,
                 or raw.get("stage") != "PREP" or raw.get("owner") != "PB1"
                 or raw.get("env") != "practice" or raw.get("trade_date") != date
                 or raw.get("market") != "KR" or raw.get("immutable") is not True
+                or (locked_mode() and raw.get("eligibility_verified") is not True)
                 or raw.get("account_product_code") != account_scope.rsplit(":", 1)[-1]
                 or not isinstance(raw.get("epoch"), str) or not raw.get("epoch")
                 or not raw.get("prep_run_id")
