@@ -57,6 +57,28 @@ def make_wait_target(*, code, style, setup_ok, trigger_ok, pivot, timing, now, a
 class QuoteWakeState:
     def __init__(self):
         self.seen = OrderedDict()
+        self.locked_minute_monitor = None
+        self._active_cursor = 0
+        self._idle_cursor = 0
+
+    def select_targets(self, targets, *, lane):
+        """Bound each probe to three, but do not starve later locked WAITs.
+
+        Only enabled in the locked practice loop; legacy policy unchanged.
+        This selects existing canonical PRICE_WAIT targets, not new symbols
+        or BUY permits. Every result must pass the original fresh READY test.
+        """
+        targets = list(targets)
+        if self.locked_minute_monitor is None:
+            return targets[:3]
+        candidates = targets[:10]
+        if not candidates:
+            return []
+        attr = "_active_cursor" if lane == "active" else "_idle_cursor"
+        start = getattr(self, attr) % len(candidates)
+        ordered = candidates[start:] + candidates[:start]
+        setattr(self, attr, (start + min(3, len(candidates))) % len(candidates))
+        return ordered[:3]
 
     def accept(self, target, bar):
         # A single completed minute must dedupe even if its ISO offset differs.
@@ -242,7 +264,7 @@ def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic,
                 # An event bus fault cannot change the canonical BUY/SELL path.
                 pass
         # At most three selected symbols, no new subscription or REST I/O.
-        for target in targets[:3]:
+        for target in state.select_targets(targets, lane="idle"):
             if monotonic() >= deadline or now() >= session_end:
                 return None
             try:
@@ -369,7 +391,7 @@ class ActiveEntryYield:
         if started < self.next_poll:
             return None
         self.next_poll = started + self.interval
-        for target in list(targets)[:3]:
+        for target in self.state.select_targets(targets, lane="active"):
             try:
                 before = now()
                 if before.tzinfo is None or not time(9,30) <= before.astimezone(KST).time() < time(15,5):
