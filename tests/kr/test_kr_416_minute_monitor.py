@@ -210,3 +210,46 @@ def test_0855_preflight_rejects_stub_wrong_account_and_after_open():
     assert obs.locked_preopen_transport_health(**{**args, "observed_at": at(9, 0)})["rest"] == "UNVERIFIED"
     assert obs.locked_preopen_transport_health(**{**args, "account_scope": "practice:99999999:01"})["rest"] == "UNVERIFIED"
     assert obs.locked_preopen_transport_health(**{**args, "http_enabled": lambda: False})["rest"] == "HTTP_DISABLED"
+
+
+def test_locked_minute_preempt_does_not_drain_and_latches_until_finalize():
+    from trader.kr.minute_event_monitor import LockedMinutePreSubmitYield
+    monitor = LockedMinuteMonitor(date=DAY, account_scope=SCOPE,
+                                  reader=lambda **_: [verified("000006", at(9, 30))])
+    gate = LockedMinutePreSubmitYield(monitor, already_woken=False)
+    assert gate.check(now=at(9, 31)) is None
+    monitor.observe_once(at(9, 31, 5))
+    hit = gate.check(now=at(9, 31, 6))
+    assert hit["code"] == "000006" and hit["is_order_authorization"] is False
+    assert monitor.snapshot()["delivered"] == 0
+    # Do not turn a partial candidate list into an actionable list if the
+    # event expires before the outer checkpoint finalizes the current tick.
+    assert gate.check(now=at(9, 34)) == hit
+    assert monitor.take_fresh(at(9, 31, 7))[0]["code"] == "000006"
+
+
+def test_locked_minute_preempt_does_not_restart_a_woken_tick_or_use_stale_events():
+    from trader.kr.minute_event_monitor import LockedMinutePreSubmitYield
+    monitor = LockedMinuteMonitor(date=DAY, account_scope=SCOPE,
+                                  reader=lambda **_: [verified("000006", at(9, 30))])
+    monitor.observe_once(at(9, 31, 5))
+    assert LockedMinutePreSubmitYield(monitor, already_woken=True).check(now=at(9, 31, 6)) is None
+    assert LockedMinutePreSubmitYield(monitor, already_woken=False).check(now=at(9, 34)) is None
+    assert monitor.snapshot()["delivered"] == 0
+
+
+def test_canonical_minute_preempt_is_wired_to_pre_submit_only_and_sell_first():
+    from trader.pb1_runner import _kr_active_entry_yield_resume
+    source = Path("trader/pb1_engine.py").read_text()
+    checkpoint = source.split("    def _kr_pre_submit_checkpoint(self):", 1)[1].split(
+        "    def _compute_candidates_from_codes", 1)[0]
+    assert checkpoint.index("self._kr_protection_checkpoint()") < checkpoint.index("minute.check(")
+    assert "checkpoint=self._kr_pre_submit_checkpoint" in source
+    assert "if self._kr_pre_submit_checkpoint():" in source
+    assert 'already_woken=bool(os.getenv("KR416_MINUTE_WAKE_JSON"))' in source
+    assert "protective_checkpoint=self._kr_protection_checkpoint" in source
+    assert "action=END_ENTRY_BEFORE_SUBMIT order_authorization=0" in source
+    # The runner's existing clean zero-submit resume guard remains mandatory.
+    import inspect
+    runner = inspect.getsource(_kr_active_entry_yield_resume)
+    assert "_kr_fresh_policy_wait_resume" in runner

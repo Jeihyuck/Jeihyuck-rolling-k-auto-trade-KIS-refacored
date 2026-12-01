@@ -126,6 +126,13 @@ class LockedMinuteMonitor:
                          symbol, event.get("tier"), stamp)
         return accepted
 
+    def peek_fresh(self, at: datetime | None = None) -> list[dict]:
+        """Non-consuming snapshot for safe pre-submit cooperative yield only."""
+        now = at or self.clock()
+        with self._lock:
+            pending = list(self._pending)
+        return coalesce_fresh_notifications(pending, now=now, date=self.date)
+
     def take_fresh(self, at: datetime | None = None) -> list[dict]:
         """Transfer notifications to the *single* canonical writer.
 
@@ -176,3 +183,28 @@ class LockedMinuteMonitor:
             self._worker.join(timeout=3)
         LOG.info("[KR_MINUTE_MONITOR][FINAL] metrics=%s order_authorization=0",
                  self.snapshot())
+
+
+class LockedMinutePreSubmitYield:
+    """One cooperative restart before any broker submit, never a BUY permit.
+
+    Only a normal tick without a boundary wake may defer. A tick already
+    servicing a wake must finish its canonical gates, even if newer minutes
+    arrive, to avoid endless restart starvation. Latch the first observation
+    until the caller finalizes; do not drain the serial boundary queue.
+    """
+
+    def __init__(self, monitor: LockedMinuteMonitor, *, already_woken: bool):
+        self.monitor = monitor
+        self.enabled = not already_woken
+        self.hit = None
+
+    def check(self, *, now: datetime):
+        if not self.enabled:
+            return None
+        if self.hit is not None:
+            return self.hit
+        events = self.monitor.peek_fresh(now)
+        if events:
+            self.hit = {**events[0], "is_order_authorization": False}
+        return self.hit

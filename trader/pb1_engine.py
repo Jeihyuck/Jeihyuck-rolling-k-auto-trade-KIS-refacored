@@ -16235,11 +16235,12 @@ class PB1Engine:
                 finally:
                     engine.dispose()
 
-            if (getattr(self, "_kr_protective_yield_monitor", None) is not None
+            if ((getattr(self, "_kr_protective_yield_monitor", None) is not None
+                    or getattr(getattr(self, "_kr416_minute_preempt", None), "enabled", False))
                     and os.getenv("KR_PB1_PROTECTIVE_DAILY_READ_ENABLED", "1") == "1"):
                 from trader.kr.quote_wake import protective_daily_read
                 completed, bulk_map = protective_daily_read(
-                    _load_private_daily, checkpoint=self._kr_protection_checkpoint,
+                    _load_private_daily, checkpoint=self._kr_pre_submit_checkpoint,
                 )
                 if not completed:
                     logger.info("[KR][PB1][OHLCV][BATCH_PRELOAD][DEFERRED] action=NO_CACHE_WRITE")
@@ -16762,6 +16763,18 @@ class PB1Engine:
         monitor = getattr(self, "_kr_protective_yield_monitor", None)
         return monitor.check(now=now_kst(), monotonic=time.monotonic()) if monitor else None
 
+    def _kr_pre_submit_checkpoint(self):
+        """Only used at existing zero-submit entry checkpoints; SELL first."""
+        protection = self._kr_protection_checkpoint()
+        if protection:
+            return "KR_PROTECTIVE_REEVALUATION_REQUIRED", protection
+        minute = getattr(self, "_kr416_minute_preempt", None)
+        if minute is not None:
+            hit = minute.check(now=now_kst())
+            if hit:
+                return "KR_ENTRY_EVENT_REEVALUATION_REQUIRED", hit
+        return None
+
     def _compute_candidates_from_codes(self, codes: list[str]) -> list[CandidateFeature]:
         # ── [KR][PB1] scope guard + batch OHLCV preload ─────────────────────
         # 한국장 PB1 trade 모드일 때 final30 코드 전체를 단일 DB 커넥션으로
@@ -16787,7 +16800,7 @@ class PB1Engine:
             logger.info("[KR_LATENCY][ENTRY_DAILY_PRELOAD] requested=%s needed=%s",
                         len(codes or []), len(preload_codes))
             self._kr_pb1_batch_preload_ohlcv(preload_codes, days=60)
-            if self._kr_protection_checkpoint():
+            if self._kr_pre_submit_checkpoint():
                 return []  # caller finalizes before BUY, not a missing-data verdict
 
         code_market = {
@@ -16803,7 +16816,7 @@ class PB1Engine:
             "VCP": {"scanned": 0, "ok": 0, "reasons": []},
         }
         for raw_code in codes or []:
-            if self._kr_protection_checkpoint():
+            if self._kr_pre_submit_checkpoint():
                 break  # caller discards partial shortlist; no BUY submitted
             code = str(raw_code or "").zfill(6)
             if not code:
@@ -19210,6 +19223,7 @@ class PB1Engine:
         # Existing order authority and reconciliation remain unchanged.
         self._kr_protective_yield_monitor = None
         self._kr_active_entry_yield = None
+        self._kr416_minute_preempt = None
         self._kr_quote_wake_targets = {}
         if (
             self.env == "practice" and self.STRATEGY_NAME == "pb1_pullback_close"
@@ -19236,6 +19250,14 @@ class PB1Engine:
                         and os.getenv("KR_PB1_ACTIVE_QUOTE_WAKE_ENABLED", "1") == "1"):
                     from trader.kr.quote_wake import ActiveEntryYield
                     self._kr_active_entry_yield = ActiveEntryYield(_active_state)
+                    _minute_monitor = getattr(_active_state, "locked_minute_monitor", None)
+                    if (_minute_monitor is not None
+                            and os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"):
+                        from trader.kr.minute_event_monitor import LockedMinutePreSubmitYield
+                        self._kr416_minute_preempt = LockedMinutePreSubmitYield(
+                            _minute_monitor,
+                            already_woken=bool(os.getenv("KR416_MINUTE_WAKE_JSON")),
+                        )
                 _hint_now = now_kst()
                 _hints = [hint for ev in getattr(self, "_exit_evaluations", []) or []
                           if (hint := make_protective_target(ev, _hint_now))]
@@ -19251,14 +19273,21 @@ class PB1Engine:
                         self._kr_protective_yield_monitor = ProtectiveYield(_hints)
 
         def _yield_to_kr_protection():
-            hit = self._kr_protection_checkpoint()
-            if not hit:
+            pending = self._kr_pre_submit_checkpoint()
+            if not pending:
                 return None
-            reason = "KR_PROTECTIVE_REEVALUATION_REQUIRED"
-            logger.warning(
-                "[KR][PROTECTIVE_YIELD] code=%s action=END_ENTRY_BEFORE_SUBMIT "
-                "order_authorization=0", hit["code"],
-            )
+            reason, hit = pending
+            if reason == "KR_PROTECTIVE_REEVALUATION_REQUIRED":
+                logger.warning(
+                    "[KR][PROTECTIVE_YIELD] code=%s action=END_ENTRY_BEFORE_SUBMIT "
+                    "order_authorization=0", hit["code"],
+                )
+            else:
+                logger.info(
+                    "[KR416][MINUTE_PREEMPT] code=%s bar_ts=%s "
+                    "action=END_ENTRY_BEFORE_SUBMIT order_authorization=0",
+                    hit["code"], hit["bar_ts"],
+                )
             blocked = Counter({reason: 1})
             _emit_entry_summary([], [], blocked)
             _emit_entry_decision("SKIP", reason=reason, ok_setups=0, blocked_by=blocked)
