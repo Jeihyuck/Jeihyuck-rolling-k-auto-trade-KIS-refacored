@@ -710,6 +710,61 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
     }
 
 
+def log_locked_opening_report(*, priority: dict, account_scope: str,
+                              observed_at: datetime) -> dict:
+    """09:30 local durable proof audit; missing minutes are never fabricated."""
+    codes = list(priority.get("hot") or []) + list(priority.get("warm") or [])
+    names = {r["code"]: str(r.get("name") or "")
+             for r in priority.get("selected_records") or []}
+    verified_total = 0
+    complete = 0
+    for code in codes:
+        try:
+            proof = load_opening_proof(
+                env="practice", account_scope=account_scope, code=code,
+                now=observed_at, max_age_seconds=None)
+            coverage = inspect_completed_bar_coverage(
+                rows=(proof or {}).get("bars") or [], now=observed_at,
+                source_conflicts=(proof or {}).get("source_conflicts"))
+            actual = int(coverage.get("opening_count") or 0)
+            # A conflict can invalidate a superficially present minute: report
+            # it explicitly rather than proclaiming a valid 30/30 range.
+            conflicting = len((proof or {}).get("source_conflicts") or [])
+            valid = actual == 30 and conflicting == 0
+            verified_total += actual
+            complete += int(valid)
+            tier = "HOT" if code in priority.get("hot", []) else "WARM"
+            logger.info(
+                "[KR_COLLECTION_PROGRESS] code=%s name=%s tier=%s "
+                "expected_opening=30 actual_opening=%d missing=%d "
+                "conflicts=%d latest_bar_age_sec=%s state=%s",
+                code, names.get(code, ""), tier, actual, max(0, 30 - actual),
+                conflicting, coverage.get("latest_bar_age_sec"),
+                "PRICE_WAIT" if valid else "DATA_WAIT",
+            )
+            if valid:
+                logger.info(
+                    "[KR_OPENING_ANALYSIS_COMPLETE] code=%s name=%s tier=%s "
+                    "real_completed_bars=30 order_authorization=0",
+                    code, names.get(code, ""), tier,
+                )
+        except Exception as exc:
+            logger.warning(
+                "[KR_COLLECTION_PROGRESS] code=%s name=%s expected_opening=30 "
+                "actual_opening=UNKNOWN state=DATA_WAIT error=%s",
+                code, names.get(code, ""), type(exc).__name__,
+            )
+    logger.info(
+        "[KR_OPENING_REPORT] expected_total=%d actual_verified_total=%d "
+        "complete_symbols=%d/%d missing_or_conflicted_symbols=%d "
+        "universe_hash=%s source=PERSISTED_KIS_MINUTES",
+        len(codes) * 30, verified_total, complete, len(codes),
+        len(codes) - complete, priority.get("universe_hash"),
+    )
+    return {"expected": len(codes) * 30, "actual": verified_total,
+            "complete": complete, "symbols": len(codes)}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true")
@@ -757,6 +812,7 @@ def main() -> None:
     last_capacity_warning_key = None
     last_idle_key = None
     last_idle_logged_at = 0.0
+    opening_reported = False
     scope = get_account_key(env="practice")
     logger.info(
         "[KR][OPENING_OBSERVER][COLLECTOR_BOOT] date=%s module=%s interval_sec=%s planner_wake_sec=%.1f hot_period_sec=%s warm_period_sec=%s "
@@ -873,9 +929,24 @@ def main() -> None:
                               refresh_clock=now_kst,
                               observation_styles=priority.get("observation_styles"),
                               discovery_only=discovery_only)
+            if (locked_mode() and not opening_reported
+                    and now_kst().time() >= dtime(9, 30)):
+                log_locked_opening_report(
+                    priority=priority, account_scope=scope, observed_at=now_kst())
+                opening_reported = True
             for code, outcome in result.get("symbol_outcomes", {}).items():
                 if not locked_mode():
                     promotion.observe(code, outcome.get("opening_intelligence") or {})
+                else:
+                    _names = {r["code"]: r.get("name") or ""
+                              for r in priority.get("selected_records") or []}
+                    logger.info(
+                        "[KR_UNIVERSE_CONTINUITY] code=%s name=%s tier=%s "
+                        "universe_hash=%s observed_state=%s order_authorization=0",
+                        code, _names.get(code, ""),
+                        "HOT" if code in priority["hot"] else "WARM",
+                        priority.get("universe_hash"), outcome["state"],
+                    )
                 tier = next(
                     (name for name in ("hot", "warm", "cold")
                      if code in priority[name]), "unknown",
