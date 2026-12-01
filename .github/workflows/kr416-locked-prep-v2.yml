@@ -5,6 +5,9 @@ on:
     paths:
       - "trader/kr/entry_priority_queue.py"
       - "trader/kr/locked_minute_events.py"
+      - "trader/kr/prep_eligibility.py"
+      - "trader/prep_runner.py"
+      - "scripts/wsl/run-kr-prep.sh"
       - "trader/kr/quote_wake.py"
       - "trader/pb1_runner.py"
       - "trader/pb1_engine.py"
@@ -42,8 +45,8 @@ jobs:
           python -m pip install pytest pytest-mock
       - name: Compile read-only collector, PREP and canonical gate
         run: |
-          python -m py_compile trader/kr/entry_priority_queue.py trader/kr/locked_minute_events.py trader/kr/quote_wake.py scripts/kr_opening_observer.py trader/pb1_engine.py trader/pb1_runner.py tests/kr/test_kr_416_locked_prep_v2.py
-          bash -n scripts/wsl/kr-entry-timing-activation.sh
+          python -m py_compile trader/kr/entry_priority_queue.py trader/kr/prep_eligibility.py trader/prep_runner.py trader/kr/locked_minute_events.py trader/kr/quote_wake.py scripts/kr_opening_observer.py trader/pb1_engine.py trader/pb1_runner.py tests/kr/test_kr_416_locked_prep_v2.py
+          bash -n scripts/wsl/kr-entry-timing-activation.sh scripts/wsl/run-kr-prep.sh scripts/wsl/run-kr-am.sh scripts/wsl/run-kr-afternoon.sh
       - name: Locked-universe invariants and legacy regressions
         run: |
           python -m pytest -q -rs \
