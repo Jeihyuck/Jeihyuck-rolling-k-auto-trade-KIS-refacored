@@ -7,14 +7,15 @@ import pytest
 
 @pytest.mark.parametrize("locked", [True, False])
 @pytest.mark.parametrize("publish_priority", [True, False])
+@pytest.mark.parametrize("observer_enabled", [True, False])
 def test_entry_engine_does_not_lookup_cold_or_unverified_new_candidates(
-        monkeypatch, locked, publish_priority):
+        monkeypatch, locked, publish_priority, observer_enabled):
     from trader.us.db import repos
     from trader.us.entry_timing import opening_observer
     from trader.us.pb1.us_entry_engine import generate_entry_intents
 
     monkeypatch.setenv("KIS_ENV", "practice")
-    monkeypatch.setenv("US_OPENING_OBSERVER_ENABLED", "1")
+    monkeypatch.setenv("US_OPENING_OBSERVER_ENABLED", "1" if observer_enabled else "0")
     monkeypatch.setenv("US_ENTRY_WINDOW_SCOPE", "account:epoch")
     monkeypatch.setenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "1")
     monkeypatch.setenv("US_MIN_ENTRY_SCORE", "0.01")
