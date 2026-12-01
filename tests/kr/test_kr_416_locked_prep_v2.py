@@ -173,3 +173,160 @@ def test_locked_prep_practice_activation_is_real_shell_exports():
     assert "export KR_DYNAMIC_COLLECTION_PRIORITY_ENABLED=0\n" in source
     assert "export KR_COLD_DISCOVERY_ENABLED=0\n" in source
     assert 'export KR_PB1_OPENING_OBSERVER_ENABLED="${KR_PB1_OPENING_OBSERVER_ENABLED:-1}"' in source
+
+def _native_proof(code, stamp, *, conflicts=None):
+    return {
+        "code": code, "env": "practice", "trade_date": DAY,
+        "source": "KIS_FHKST03010200", "sha256": "native-attested-proof",
+        "bars": [{"timestamp": stamp.isoformat(), "open": 100, "high": 101,
+                  "low": 99, "close": 100, "volume": 10}],
+        "source_conflicts": conflicts or [],
+    }
+
+
+def test_warm_completed_minute_is_published_without_hot_promotion(prepared, monkeypatch):
+    from trader.kr import locked_minute_events as events
+    _, locked = prepared
+    warm = locked["warm"][0]
+    stamp = at(9, 30)
+    observed = at(9, 31) + timedelta(seconds=8)
+    proof = _native_proof(warm, stamp)
+    monkeypatch.setattr(events, "load_opening_proof", lambda **kw: proof)
+    before = pq.prep_collection_path(DAY, SCOPE).read_bytes()
+    result = events.publish_completed_minute(
+        date=DAY, account_scope=SCOPE, code=warm,
+        observed_at=observed, proof=proof)
+    assert result["state"] == "PUBLISHED" and result["tier"] == "WARM"
+    assert result["is_order_authorization"] is False
+    seen = {}
+    events_read = events.read_new_verified_events(
+        date=DAY, account_scope=SCOPE, now=observed, seen=seen)
+    assert len(events_read) == 1
+    assert events_read[0]["code"] == warm
+    assert events_read[0]["tier"] == "WARM"
+    seen[warm] = events_read[0]["bar_ts"]
+    assert events.read_new_verified_events(
+        date=DAY, account_scope=SCOPE, now=observed, seen=seen) == []
+    assert events.publish_completed_minute(
+        date=DAY, account_scope=SCOPE, code=warm,
+        observed_at=observed, proof=proof)["state"] == "UNCHANGED"
+    assert pq.prep_collection_path(DAY, SCOPE).read_bytes() == before
+
+
+def test_event_never_admits_cold_unfinished_or_conflicting_bar(prepared):
+    from trader.kr import locked_minute_events as events
+    _, locked = prepared
+    now = at(9, 31)
+    stamp = at(9, 30)
+    warm = locked["warm"][0]
+    assert events.publish_completed_minute(
+        date=DAY, account_scope=SCOPE, code="000030",
+        observed_at=now, proof=_native_proof("000030", stamp))["state"] == "OUTSIDE_LOCK"
+    assert events.publish_completed_minute(
+        date=DAY, account_scope=SCOPE, code=warm,
+        observed_at=now, proof=_native_proof(warm, at(9, 31)))["state"] == "DATA_WAIT"
+    assert events.publish_completed_minute(
+        date=DAY, account_scope=SCOPE, code=warm,
+        observed_at=now, proof=_native_proof(warm, stamp, conflicts=["09:30"]))["state"] == "UNVERIFIED_PROOF"
+    assert events.publish_completed_minute(
+        date=DAY, account_scope=SCOPE, code=warm,
+        observed_at=at(9, 29), proof=_native_proof(warm, at(9, 28)))["state"] == "OUT_OF_SCOPE"
+
+
+def test_minute_event_scope_and_integrity_cannot_trigger_new_buy(prepared, monkeypatch):
+    from trader.kr import locked_minute_events as events
+    _, locked = prepared
+    code = locked["hot"][0]
+    now = at(9, 31) + timedelta(seconds=5)
+    proof = _native_proof(code, at(9, 30))
+    monkeypatch.setattr(events, "load_opening_proof", lambda **kw: proof)
+    assert events.publish_completed_minute(
+        date=DAY, account_scope=SCOPE, code=code, observed_at=now, proof=proof)["state"] == "PUBLISHED"
+    assert events.read_new_verified_events(
+        date=DAY, account_scope="practice:87654321:01", now=now, seen={}) == []
+    path = events.event_path(date=DAY, account_scope=SCOPE)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["events"][code]["bar_ts"] = at(9, 28).isoformat()
+    path.write_text(json.dumps(raw))
+    assert events.read_new_verified_events(
+        date=DAY, account_scope=SCOPE, now=now, seen={}) == []
+    assert events.publish_completed_minute(
+        date=DAY, account_scope=SCOPE, code=code,
+        observed_at=now + timedelta(minutes=1), proof=_native_proof(code, at(9, 31))
+    )["state"] == "EVENT_STORE_UNTRUSTED"
+
+
+def test_native_proof_readback_must_match_event_and_be_fresh(prepared, monkeypatch):
+    from trader.kr import locked_minute_events as events
+    _, locked = prepared
+    code = locked["hot"][0]
+    now = at(9, 31) + timedelta(seconds=8)
+    proof = _native_proof(code, at(9, 30))
+    assert events.publish_completed_minute(
+        date=DAY, account_scope=SCOPE, code=code, observed_at=now,
+        proof=proof)["state"] == "PUBLISHED"
+    monkeypatch.setattr(events, "load_opening_proof", lambda **kw: None)
+    assert events.read_new_verified_events(
+        date=DAY, account_scope=SCOPE, now=now, seen={}) == []
+    monkeypatch.setattr(events, "load_opening_proof",
+                        lambda **kw: {**proof, "sha256": "changed-after-save"})
+    assert events.read_new_verified_events(
+        date=DAY, account_scope=SCOPE, now=now, seen={}) == []
+    monkeypatch.setattr(events, "load_opening_proof", lambda **kw: proof)
+    assert events.read_new_verified_events(
+        date=DAY, account_scope=SCOPE, now=at(9, 34), seen={}) == []
+
+
+def test_minute_wake_shortens_idle_but_never_authorizes_order():
+    from trader.kr.quote_wake import QuoteWakeState, wait_for_quote_wake
+    current = at(9, 31) + timedelta(seconds=5)
+    calls = []
+    elapsed = [0.0]
+    def probe():
+        calls.append("minute")
+        return {"code": "000006", "kind": "LOCKED_COMPLETED_MINUTE",
+                "latest_bar_ts": at(9, 30).isoformat(),
+                "is_order_authorization": False}
+    wake = wait_for_quote_wake(
+        targets=[], state=QuoteWakeState(), seconds=10,
+        session_end=at(10, 0),
+        now=lambda: current + timedelta(seconds=elapsed[0]),
+        monotonic=lambda: elapsed[0],
+        sleep=lambda t: elapsed.__setitem__(0, elapsed[0] + t),
+        minute_probe=probe,
+    )
+    assert wake and wake["kind"] == "LOCKED_COMPLETED_MINUTE"
+    assert wake["is_order_authorization"] is False
+    assert calls == ["minute"] and elapsed[0] == 0
+
+
+def test_minute_event_does_not_preempt_protective_sell_wake():
+    from trader.kr.quote_wake import QuoteWakeState, wait_for_quote_wake
+    now = at(9, 31)
+    protective = {"code": "000001", "kind": "PROTECTIVE_HARD_STOP_HINT",
+                  "is_order_authorization": False}
+    order = []
+    result = wait_for_quote_wake(
+        targets=[], state=QuoteWakeState(), seconds=3,
+        session_end=at(10, 0), now=lambda: now,
+        monotonic=lambda: 0.0, sleep=lambda t: None,
+        protective_targets=[protective],
+        protective_probe=lambda *_: (order.append("protect"), protective)[1],
+        minute_probe=lambda: order.append("minute"),
+    )
+    assert result == protective
+    assert order == ["protect"]
+
+
+def test_minute_bus_has_no_order_api_and_pb1_runner_uses_serial_writer():
+    from pathlib import Path
+    bus = Path("trader/kr/locked_minute_events.py").read_text()
+    observer = Path("scripts/kr_opening_observer.py").read_text()
+    runner = Path("trader/pb1_runner.py").read_text()
+    assert "get_intraday_candles_today" not in bus
+    assert "submit_order" not in bus
+    assert "place_order" not in bus
+    assert "publish_completed_minute(" in observer
+    assert "minute_probe=_kr416_minute_probe" in runner
+    assert "try_acquire_lock(lock_conn" in runner
+    assert "run_once(" in runner
