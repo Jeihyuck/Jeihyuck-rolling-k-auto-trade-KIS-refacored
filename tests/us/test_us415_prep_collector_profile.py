@@ -32,7 +32,7 @@ def test_prep_profile_enables_readonly_collection_but_never_arms_broker():
                  "US_LOCKED_PREP_UNIVERSE_ENABLED", "US_OPENING_OBSERVER_BAR_FETCH_ENABLED"):
         env.pop(name, None)
     script = """source scripts/wsl/us-entry-timing-paper-defaults.sh
-printf 'FLAGS=%s,%s,%s,%s,%s,%s' "${US_OPENING_OBSERVER_ENABLED}" "${US_OPENING_OBSERVER_BAR_FETCH_ENABLED}" "${US_WS_COLLECTOR_ENABLED}" "${US_LOCKED_PREP_UNIVERSE_ENABLED}" "${US_ORDER_ARMED}" "${ALLOW_REAL_ORDER}" "${US_ENTRY_OPPORTUNITY_MODE}" "${US_ENTRY_OPPORTUNITY_APPROVED}" """
+printf 'FLAGS=%s,%s,%s,%s,%s,%s,%s,%s' "${US_OPENING_OBSERVER_ENABLED}" "${US_OPENING_OBSERVER_BAR_FETCH_ENABLED}" "${US_WS_COLLECTOR_ENABLED}" "${US_LOCKED_PREP_UNIVERSE_ENABLED}" "${US_ORDER_ARMED}" "${ALLOW_REAL_ORDER}" "${US_ENTRY_OPPORTUNITY_MODE}" "${US_ENTRY_OPPORTUNITY_APPROVED}" """
     result = subprocess.run(["bash", "-c", script], cwd=ROOT, env=env,
                             check=True, capture_output=True, text=True)
     assert "FLAGS=1,1,1,1,0,0,ENFORCE,1" in result.stdout
