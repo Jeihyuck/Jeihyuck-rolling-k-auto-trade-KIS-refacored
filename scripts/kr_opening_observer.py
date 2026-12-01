@@ -799,14 +799,13 @@ def main() -> None:
     # subset. Per-symbol periods still bound REST demand; no all-Final30
     # scan, and an explicit slower interval continues to slow polling.
     configured_period = max(15.0, float(args.interval_sec))
-    planner_wake_sec = min(10.0 if locked_mode() else 15.0, configured_period)
-    schedule = (CandidateSchedule(
-        max_batch=4, hot_sec=max(60, int(configured_period)),
-        warm_sec=max(60, int(configured_period)),
-    ) if locked_mode() else CandidateSchedule(
-        max_batch=6, hot_sec=max(45, int(configured_period)),
-        warm_sec=max(180, int(configured_period)),
-    ))
+    planner_wake_sec = min(15.0, configured_period)
+    schedule = CandidateSchedule(max_batch=6, hot_sec=max(45, int(configured_period)),
+                                  warm_sec=max(180, int(configured_period)))
+    if locked_mode():
+        planner_wake_sec = min(10.0, configured_period)
+        schedule = CandidateSchedule(max_batch=4, hot_sec=max(60, int(configured_period)),
+                                     warm_sec=max(60, int(configured_period)))
     promotion = ObservationPromotion()
     cold_discovery = ColdDiscovery()
     last_capacity_warning_key = None
