@@ -561,6 +561,30 @@ def publish_preminute_candidates(
                        selection_reason="PREP_FINAL30_EXISTING_RANK",
                        position_and_quantity_state="PROVISIONAL_UNVERIFIED")
         path = path.with_suffix(".prep.json")
+    if prep_contract is not None and path.exists():
+        # The day-long PREP lock is immutable. A second PREP cannot silently
+        # swap its eight candidates even if a new 180s execution shortlist or
+        # process restart would otherwise allow a rebind.
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+            immutable = ("schema", "market", "kind", "owner", "env",
+                         "trade_date", "scope_sha256", "final30_digest",
+                         "prep_contract_hash", "source_code_sha",
+                         "hot", "warm", "cold", "is_order_authorization")
+            if not all(previous.get(k) == payload.get(k) for k in immutable):
+                raise ValueError("US_PREP_LOCK_CONFLICT")
+            if (float(previous.get("expires_epoch", 0)) != payload["expires_epoch"]
+                    or float(previous.get("created_epoch", 0)) > epoch + 5):
+                raise ValueError("US_PREP_LOCK_TIME_CONFLICT")
+            LOG.info("[US_PREP][HOT_WARM_LOCKED] date=%s hot=%d warm=%d preserved=1",
+                     trade_date, len(payload["hot"]), len(payload["warm"]))
+            return {"hot": len(payload["hot"]), "warm": len(payload["warm"]),
+                    "generation": previous["generation"]}
+        except (OSError, TypeError, KeyError, json.JSONDecodeError) as exc:
+            raise ValueError("US_PREP_LOCK_UNREADABLE") from exc
+    if prep_contract is not None:
+        LOG.info("[US_PREP][HOT_WARM_LOCKED] date=%s hot=%d warm=%d preserved=0",
+                 trade_date, len(payload["hot"]), len(payload["warm"]))
     temp_name = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -968,14 +992,8 @@ def _run_hot_quote_observer(*, stop, session_valid, env, scope, trade_date,
                         poll_hot_events(db, env=env, scope=scope, trade_date=trade_date,
                                         hot_pairs=lanes["HOT"] + lanes["WARM"], now_et=now, quote_reader=quote_reader,
                                         seen=seen, live_clock=lambda: datetime.now(NY))
-                        if False and collection_rank is not None and time.monotonic()>=next_rank_refresh:
-                            next_rank_refresh=time.monotonic()+2.0
-                            swap=refresh_collection_rank(db,rank=collection_rank,lanes=lanes,env=env,
-                                scope=scope,trade_date=trade_date,now_et=now,
-                                quote_many=lambda items:get_quotes_many(items,env=env,max_age_sec=5,timeout_sec=.2),
-                                live_clock=lambda:datetime.now(NY))
-                            if swap:
-                                LOG.info("[US_OPENING_OBSERVER][DYNAMIC_COLLECTION_HOT] demote=%s promote=%s action=NO_ORDER",*swap)
+                        # No intraday dynamic re-ranking: PREP membership and
+                        # HOT/WARM tiers remain locked for this session.
                     else:
                         seen.clear()
                 except Exception as exc:
