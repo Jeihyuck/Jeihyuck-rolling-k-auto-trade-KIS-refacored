@@ -445,8 +445,8 @@ def test_daily_prep_lock_is_immutable_and_hot_warm_reader_has_exact_eight(tmp_pa
     repeat=publish_prep_collection_priority(rows=rows,contract=contract,
                                             **dict(kw,now_epoch=before+60))
     assert repeat["generation"] == initial["generation"]
-    rotated=list(rows)
-    rotated[0],rotated[8]=rotated[8],rotated[0]
+    rotated=[dict(x) for x in rows]
+    rotated[0]["rank_final30"], rotated[8]["rank_final30"] = 9, 1
     other=dict(contract,final30_hash=_compute_final30_hash({"final30_scored":rotated}))
     with pytest.raises(ValueError,match="PREP_LOCK_CONFLICT"):
         publish_prep_collection_priority(rows=rotated,contract=other,
