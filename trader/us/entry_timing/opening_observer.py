@@ -756,6 +756,28 @@ def load_preminute_priority(
                     return fallback, "INVALID"
                 selected.add(sym)
                 lanes[lane].append((sym, exch))
+        if prep_only:
+            # A lock is not verified by its names alone: selected metadata
+            # must be tamper-evident and follow the exact same immutable tiers.
+            members = payload.get("members")
+            expected = [(tier, pair) for tier in ("HOT", "WARM")
+                        for pair in lanes[tier]]
+            if not isinstance(members, list) or len(members) != len(expected):
+                return fallback, "INVALID"
+            for member, (tier, pair) in zip(members, expected):
+                if (not isinstance(member, dict)
+                        or member.get("tier") != tier
+                        or (member.get("symbol"), member.get("exchange")) != pair
+                        or member.get("strategy_owner") != "US_STANDARD"
+                        or member.get("eligibility_reason") not in {
+                            "DB_EPOCH_PENDING_POSITION_SCREENED", "PROVISIONAL_UNVERIFIED"
+                        }):
+                    return fallback, "INVALID"
+            digest = hashlib.sha256(json.dumps(
+                members, sort_keys=True, separators=(",", ":"), allow_nan=False
+            ).encode()).hexdigest()
+            if payload.get("member_digest") != digest:
+                return fallback, "INVALID"
         return lanes, "PREP_VALID" if prep_only else "VALID"
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
         return fallback, "INVALID"
