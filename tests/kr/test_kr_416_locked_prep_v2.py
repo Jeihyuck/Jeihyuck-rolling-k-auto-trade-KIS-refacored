@@ -156,3 +156,20 @@ def test_observer_has_no_intraday_cold_or_tier_mutation_in_locked_mode():
     assert "if not locked_mode() and os.getenv(\"KR_DYNAMIC_COLLECTION_PRIORITY_ENABLED\"" in source
     assert "if (not locked_mode() and not selected" in source
     assert "if not locked_mode():\n                    promotion.observe" in source
+
+def test_locked_collects_until_full_regular_close_and_preserves_legacy_cutoff(prepared):
+    from scripts import kr_opening_observer as observer
+    from datetime import time as dtime
+
+    assert observer.collection_session_close() == dtime(15, 30)
+    assert pq.locked_new_entry_reason(date=DAY, account_scope=SCOPE,
+                                      code="000006", now=at(15, 29)) is None
+
+
+def test_locked_prep_practice_activation_is_real_shell_exports():
+    from pathlib import Path
+    source = Path("scripts/wsl/kr-entry-timing-activation.sh").read_text()
+    assert 'export KR_LOCKED_PREP_UNIVERSE_ENABLED="${KR_LOCKED_PREP_UNIVERSE_ENABLED:-1}"' in source
+    assert "export KR_DYNAMIC_COLLECTION_PRIORITY_ENABLED=0\n" in source
+    assert "export KR_COLD_DISCOVERY_ENABLED=0\n" in source
+    assert 'export KR_PB1_OPENING_OBSERVER_ENABLED="${KR_PB1_OPENING_OBSERVER_ENABLED:-1}"' in source
