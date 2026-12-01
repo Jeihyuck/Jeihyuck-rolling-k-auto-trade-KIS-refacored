@@ -180,7 +180,8 @@ def _native_proof(code, stamp, *, conflicts=None):
     return {
         "code": code, "env": "practice", "trade_date": DAY,
         "source": "KIS_FHKST03010200", "sha256": "native-attested-proof",
-        "bars": [{"timestamp": stamp.isoformat(), "open": 100, "high": 101,
+        "bars": [{"date": DAY, "time": stamp.strftime("%H%M%S"),
+                  "timestamp": stamp.isoformat(), "open": 100, "high": 101,
                   "low": 99, "close": 100, "volume": 10}],
         "source_conflicts": conflicts or [],
     }
