@@ -7,6 +7,7 @@ on:
       - "trader/kr/locked_minute_events.py"
       - "trader/kr/minute_event_monitor.py"
       - "trader/kr/minute_order_trace.py"
+      - "scripts/kr416_trace_audit_readonly.py"
       - "trader/kr/prep_eligibility.py"
       - "trader/prep_runner.py"
       - "scripts/wsl/run-kr-prep.sh"
@@ -18,6 +19,7 @@ on:
       - "tests/kr/test_kr_416_locked_prep_v2.py"
       - "tests/kr/test_kr_416_minute_monitor.py"
       - "tests/kr/test_kr_416_minute_order_trace.py"
+      - "tests/kr/test_kr_416_trace_audit_readonly.py"
       - ".github/workflows/kr416-locked-prep-v2.yml"
   workflow_dispatch:
 
@@ -49,7 +51,7 @@ jobs:
           python -m pip install pytest pytest-mock
       - name: Compile read-only collector, PREP and canonical gate
         run: |
-          python -m py_compile trader/kr/entry_priority_queue.py trader/kr/prep_eligibility.py trader/prep_runner.py trader/kr/locked_minute_events.py trader/kr/minute_event_monitor.py trader/kr/minute_order_trace.py trader/kr/quote_wake.py scripts/kr_opening_observer.py trader/pb1_engine.py trader/pb1_runner.py tests/kr/test_kr_416_locked_prep_v2.py tests/kr/test_kr_416_minute_monitor.py tests/kr/test_kr_416_minute_order_trace.py
+          python -m py_compile trader/kr/entry_priority_queue.py trader/kr/prep_eligibility.py trader/prep_runner.py trader/kr/locked_minute_events.py trader/kr/minute_event_monitor.py trader/kr/minute_order_trace.py trader/kr/quote_wake.py scripts/kr_opening_observer.py trader/pb1_engine.py trader/pb1_runner.py tests/kr/test_kr_416_locked_prep_v2.py tests/kr/test_kr_416_minute_monitor.py tests/kr/test_kr_416_minute_order_trace.py tests/kr/test_kr_416_trace_audit_readonly.py scripts/kr416_trace_audit_readonly.py
           bash -n scripts/wsl/kr-entry-timing-activation.sh scripts/wsl/run-kr-prep.sh scripts/wsl/run-kr-am.sh scripts/wsl/run-kr-afternoon.sh
       - name: Locked-universe invariants and legacy regressions
         run: |
@@ -57,6 +59,7 @@ jobs:
             tests/kr/test_kr_416_locked_prep_v2.py \
             tests/kr/test_kr_416_minute_monitor.py \
             tests/kr/test_kr_416_minute_order_trace.py \
+            tests/kr/test_kr_416_trace_audit_readonly.py \
             tests/kr/test_kr_quote_wake_20261127.py \
             tests/kr/test_kr_prep_collection_20261127.py \
             tests/kr/test_kr_pb1_minute_priority_queue.py \
