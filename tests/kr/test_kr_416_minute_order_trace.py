@@ -53,3 +53,22 @@ def test_canonical_order_boundary_persists_provenance_without_alternative_submit
     assert "submit_order" not in trace and "place_order" not in trace
     assert 'os.environ["KR416_MINUTE_WAKE_JSON"]' in runner
     assert 'os.environ.pop("KR416_MINUTE_WAKE_JSON", None)' in runner
+
+
+def test_newest_valid_minute_wins_even_after_malformed_or_nonhex_hint():
+    now = datetime(2026, 12, 1, 9, 32, 5, tzinfo=KST)
+    payload = json.loads(raw())
+    first = payload["events"][0]
+    latest = {**first, "bar_ts": "2026-12-01T09:31:00+09:00",
+              "proof_sha256": "b" * 64}
+    payload["events"] = [
+        {**first, "bar_ts": "bad"},
+        first,
+        latest,
+        {**latest, "proof_sha256": "z" * 64},
+    ]
+    trace = wake_hint_for_order(raw=json.dumps(payload), code="000006",
+                                trade_date="2026-12-01", now=now)
+    assert trace["bar_ts"] == latest["bar_ts"]
+    assert trace["proof_sha256"] == latest["proof_sha256"]
+    assert trace["is_order_authorization"] is False
