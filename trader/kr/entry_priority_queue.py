@@ -553,8 +553,9 @@ def load_prep_collection(*, date: str, account_scope: str,
                 or raw.get("market") != "KR" or raw.get("immutable") is not True
                 or (locked_mode() and raw.get("eligibility_verified") is not True)
                 or raw.get("account_product_code") != account_scope.rsplit(":", 1)[-1]
-                or not isinstance(raw.get("epoch"), str) or not raw.get("epoch")
-                or not raw.get("prep_run_id")
+                or (locked_mode() and (
+                    not isinstance(raw.get("epoch"), str) or not raw.get("epoch")
+                    or not raw.get("prep_run_id")))
                 or (prep["prep_run_id"] and raw.get("prep_run_id") != prep["prep_run_id"])
                 or raw.get("selected_records") != _selected_records(prep["rows"], hot, warm)
                 or raw.get("universe_hash") != _locked_universe_hash(
