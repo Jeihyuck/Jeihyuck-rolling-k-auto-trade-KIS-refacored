@@ -93,11 +93,24 @@ def classify_db_lifecycle(order: dict, fills: list[dict]) -> dict:
         state = "ACK_PENDING_FILL"
     else:
         state = "NO_MATCHING_FILL"
+    from trader.kr.minute_order_trace import elapsed_evidence_ms
+    wake = payload.get("kr416_wake_hint")
+    capture = None
+    if (isinstance(wake, dict) and wake.get("is_order_authorization") is False
+            and wake.get("code") == identity["code"].removeprefix("A").zfill(6)
+            and wake.get("trade_date") == hint.get("trade_date")
+            and wake.get("bar_ts") == hint.get("bar_ts")
+            and wake.get("link_type") == "WAKE_HINT_NOT_CAUSAL_PROOF"):
+        capture = wake.get("captured_at")
     return {
         **identity, "bar_ts": hint.get("bar_ts"), "tier": hint.get("tier"),
         "trade_date": hint.get("trade_date"),
         "trace_source": "CANONICAL_PRE_SUBMIT" if ready is not None else "WAKE_HINT",
         "decision_at": hint.get("decision_at"),
+        "capture_to_db_intent_ms": elapsed_evidence_ms(capture, order.get("created_at")),
+        "capture_to_db_ack_ms": elapsed_evidence_ms(capture, order.get("acked_at")),
+        "decision_to_db_intent_ms": elapsed_evidence_ms(hint.get("decision_at"), order.get("created_at")),
+        "latency_basis": "EXACT_SYMBOL_AND_BAR_DB_TIMESTAMPS_NOT_CAUSAL_PROOF",
         "status": state, "db_status": status, "ordered_qty": requested,
         "db_filled_qty": qty, "fill_rows": len(exact),
         "conflicting_fill_rows": conflicts,
@@ -236,7 +249,8 @@ def query_readonly(*, trade_date: date, engine=None) -> dict:
             conn.exec_driver_sql("SET TRANSACTION READ ONLY")
             orders = conn.execute(text("""
                 SELECT o.order_id, o.client_order_key, o.kis_odno, o.code, o.side, o.strategy,
-                       o.status, o.qty, o.request_json, o.trading_epoch_id
+                       o.status, o.qty, o.request_json, o.trading_epoch_id,
+                       o.stage, o.created_at, o.acked_at
                 FROM orders o
                 JOIN trading_epochs e ON e.trading_epoch_id = o.trading_epoch_id
                     AND e.env = o.env
@@ -248,10 +262,15 @@ def query_readonly(*, trade_date: date, engine=None) -> dict:
             if len(orders) > 1000:
                 raise RuntimeError("KR416_AUDIT_ORDER_LIMIT_EXCEEDED")
             entries = []
+            untraced = []
             for row in orders:
                 order = dict(row)
+                if str(order.get("stage") or "").upper() in {"PB1-CLOSE", "PB1-ADD"}:
+                    continue
                 request = _json_object(order.get("request_json"))
                 if not any(k in request for k in ("kr416_canonical_ready", "kr416_wake_hint")):
+                    untraced.append({"code": str(order.get("code") or ""),
+                                     "trading_epoch_id": str(order.get("trading_epoch_id") or "")})
                     continue
                 fills = conn.execute(text("""
                     SELECT order_id, kis_odno, code, side, qty, price, filled_at,
@@ -266,15 +285,80 @@ def query_readonly(*, trade_date: date, engine=None) -> dict:
                 if record.get("trade_date") != trade_date.isoformat():
                     record.update(status="TRACE_TRADE_DATE_UNVERIFIED",
                                   broker_original_verified=False)
-                entries.append({**record, "lifecycle_state": lifecycle_state(record)})
+                entries.append({**record, "lifecycle_state": lifecycle_state(record),
+                                "trading_epoch_id": str(order.get("trading_epoch_id") or "")})
         return {"trade_date": trade_date.isoformat(), "env": "practice",
                 "read_only": True, "traced_orders": len(entries),
                 "broker_original_verified": False,
                 "operation_pass": False,
+                "untraced_orders": untraced,
                 "evidence": entries}
     finally:
         if own_engine:
             db.dispose()
+
+
+def project_locked_symbols(*, lock: dict, now: datetime, events: list[dict],
+                           records: list[dict], untraced: list[dict]) -> list[dict]:
+    """Read-only state projection. A collector can never downgrade an order.
+
+    Scope is the verified current PREP epoch and its frozen membership. READY
+    evidence is recorded inside the canonical intent; a persisted intent is
+    already ORDER_PENDING. A fresh native event alone is only PRICE_WAIT
+    (awaiting canonical price/risk evaluation), never permission.
+    """
+    if lock.get("state") != "PREP_COLLECTION_ACTIVE" or not lock.get("epoch") or now.tzinfo is None:
+        return []
+    current = now.astimezone(KST).time()
+    result = []
+    for tier in ("hot", "warm"):
+        for code in lock.get(tier, []):
+            matching = [r for r in records if r.get("code") == code
+                        and r.get("trading_epoch_id") == lock["epoch"]]
+            unknown = any(r.get("code") == code and r.get("trading_epoch_id") == lock["epoch"]
+                          for r in untraced)
+            states = {lifecycle_state(r) for r in matching}
+            if "FILLED" in states:
+                state, reason = "FILLED", "EXACT_DB_AND_ORIGINAL_KIS"
+            elif "ORDER_PENDING" in states:
+                state, reason = "ORDER_PENDING", "DURABLE_ORDER_NOT_FULLY_VERIFIED"
+            elif unknown or "DATA_WAIT" in states:
+                state, reason = "DATA_WAIT", "ORDER_EVIDENCE_UNVERIFIED"
+            elif "TERMINAL_NO_FILL" in states:
+                state, reason = "TERMINAL_NO_FILL", "AUTHORITATIVE_TERMINAL_ORDER"
+            elif current < time(9, 0):
+                state, reason = "LOCKED", "IMMUTABLE_PREP"
+            elif current < time(9, 30):
+                state, reason = "COLLECTING", "OPENING_WINDOW"
+            elif any(e.get("code") == code and e.get("tier") == tier.upper()
+                     and e.get("is_order_authorization") is False for e in events):
+                state, reason = "PRICE_WAIT", "NATIVE_EVENT_AWAITING_CANONICAL_EVALUATION"
+            else:
+                state, reason = "DATA_WAIT", "NO_FRESH_VERIFIED_NATIVE_EVENT"
+            result.append({"code": code, "tier": tier.upper(), "state": state,
+                           "reason": reason, "is_order_authorization": False})
+    return result
+
+
+def session_state_readonly(*, report: dict, trade_date: date) -> dict:
+    """Current session only; never backdate a manifest or substitute a later SHA."""
+    from trader.kr.entry_priority_queue import load_prep_collection, locked_mode
+    from trader.kr.locked_minute_events import read_new_verified_events
+    now = datetime.now(KST)
+    if now.date() != trade_date or not locked_mode():
+        return {"state": "SESSION_SCOPE_UNVERIFIED", "symbols": []}
+    scope = _practice_scope()
+    lock = load_prep_collection(date=trade_date.isoformat(), account_scope=scope,
+                                now=now, verify_active_epoch=True)
+    if not lock:
+        return {"state": "PREP_LOCK_UNVERIFIED", "symbols": []}
+    events = read_new_verified_events(date=trade_date.isoformat(), account_scope=scope,
+                                      now=now, seen={})
+    return {"state": "READONLY_SESSION_SNAPSHOT", "observed_at": now.isoformat(),
+            "universe_hash": lock["universe_hash"],
+            "symbols": project_locked_symbols(lock=lock, now=now, events=events,
+                                                records=report["evidence"],
+                                                untraced=report["untraced_orders"])}
 
 
 def main() -> int:
@@ -282,6 +366,8 @@ def main() -> int:
     parser.add_argument("--trade-date", type=date.fromisoformat, required=True)
     parser.add_argument("--with-kis", action="store_true",
                         help="Opt in to readonly original KIS practice GET; never POST")
+    parser.add_argument("--session-state", action="store_true",
+                        help="Add read-only current verified HOT/WARM state projection")
     args = parser.parse_args()
     report = query_readonly(trade_date=args.trade_date)
     if args.with_kis:
@@ -293,6 +379,8 @@ def main() -> int:
             row.get("broker_original_verified") is True
             for row in report["evidence"]
         )
+    if args.session_state:
+        report["session_state"] = session_state_readonly(report=report, trade_date=args.trade_date)
     print(json.dumps(report, ensure_ascii=False, sort_keys=True, default=str))
     # Zero means the requested evidence check succeeded, never OPERATION PASS.
     if not report["traced_orders"]:

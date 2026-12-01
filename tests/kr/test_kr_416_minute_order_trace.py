@@ -108,3 +108,19 @@ def test_locked_intent_persistence_never_falls_through_to_best_effort():
     assert segment.index("if _kr416_locked_entry:") < segment.index('if policy == "best_effort":')
     assert "raise" in segment[:segment.index('if policy == "best_effort":')]
     assert 'request_payload["kr416_canonical_ready"] = _kr416_ready' in source
+
+
+def test_capture_latency_only_uses_same_bar_and_valid_timestamps():
+    from trader.kr.minute_order_trace import elapsed_evidence_ms
+    now = datetime(2026, 12, 1, 9, 31, 5, tzinfo=KST)
+    payload = json.loads(raw())
+    payload["events"][0]["captured_at"] = "2026-12-01T09:31:02+09:00"
+    hint = wake_hint_for_order(raw=json.dumps(payload), code="000006",
+                               trade_date="2026-12-01", now=now)
+    assert elapsed_evidence_ms(hint["captured_at"], now) == 3000
+    assert elapsed_evidence_ms(now, hint["captured_at"]) is None
+    payload["events"][0]["captured_at"] = "2026-12-01T09:31:10+09:00"
+    hint = wake_hint_for_order(raw=json.dumps(payload), code="000006",
+                               trade_date="2026-12-01", now=now)
+    assert "captured_at" not in hint
+    assert elapsed_evidence_ms(None, now) is None

@@ -9003,7 +9003,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 "raw_events": events,
                 "events": [
                     {k: row.get(k) for k in
-                     ("code", "tier", "bar_ts", "proof_sha256",
+                     ("code", "tier", "bar_ts", "proof_sha256", "captured_at",
                       "is_order_authorization")}
                     for row in events
                 ],

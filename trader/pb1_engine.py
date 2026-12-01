@@ -11988,11 +11988,13 @@ class PB1Engine:
                         "broker_ack=0 order_authorization=0",
                         cf.code, effective_client_order_key, order_id)
         if _kr416_wake is not None:
+            from trader.kr.minute_order_trace import elapsed_evidence_ms
             logger.info("[KR_EVENT_TO_ORDER][INTENT] code=%s bar_ts=%s "
                         "client_order_key=%s order_id=%s link=WAKE_HINT_NOT_CAUSAL_PROOF "
-                        "state=INTENT_PERSISTED",
+                        "state=INTENT_PERSISTED capture_to_intent_return_ms=%s",
                         cf.code, _kr416_wake["bar_ts"],
-                        effective_client_order_key, order_id)
+                        effective_client_order_key, order_id,
+                        elapsed_evidence_ms(_kr416_wake.get("captured_at"), now_kst()))
         logger.info(
             "[ENTRY][META][SAVE] code=%s entry_reason=%s decision_family=%s stop=%s pivot=%s score=%s",
             display_code,
@@ -12403,12 +12405,15 @@ class PB1Engine:
         )
         ok = bool(is_order_accepted(resp, kis_env=self.env))
         if _kr416_wake is not None:
+            from trader.kr.minute_order_trace import elapsed_evidence_ms
             logger.info("[KR_EVENT_TO_ORDER][BROKER] code=%s bar_ts=%s "
                         "client_order_key=%s kis_odno=%s api_submitted=%s "
-                        "broker_accepted=%s state=FILL_RECONCILIATION_PENDING",
+                        "broker_accepted=%s state=FILL_RECONCILIATION_PENDING "
+                        "capture_to_broker_result_ms=%s",
                         cf.code, _kr416_wake["bar_ts"],
                         effective_client_order_key, kis_odno,
-                        int(status.get("api_submitted", 0) or 0), int(ok))
+                        int(status.get("api_submitted", 0) or 0), int(ok),
+                        elapsed_evidence_ms(_kr416_wake.get("captured_at"), now_kst()))
         rt_cd = resp.get("rt_cd") if isinstance(resp, dict) else None
         msg_cd = resp.get("msg_cd") if isinstance(resp, dict) else None
         msg1 = resp.get("msg1") if isinstance(resp, dict) else None

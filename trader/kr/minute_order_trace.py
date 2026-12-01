@@ -60,6 +60,18 @@ def wake_hint_for_order(*, raw: str | None, code: str,
                 "link_type": "WAKE_HINT_NOT_CAUSAL_PROOF",
                 "is_order_authorization": False,
             }
+            # Optional capture time comes from the same native monitor, not
+            # the tick's overall start. Reject clock reversal or stale data.
+            capture = event.get("captured_at")
+            if capture:
+                try:
+                    captured = datetime.fromisoformat(capture)
+                    if (captured.tzinfo is not None
+                            and 60 <= (captured - candle).total_seconds() <= 180
+                            and 0 <= (now - captured).total_seconds() <= 180):
+                        latest_trace["captured_at"] = captured.isoformat()
+                except (ValueError, TypeError, OverflowError):
+                    pass
         return latest_trace
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return None
@@ -98,3 +110,16 @@ def canonical_ready_evidence(*, code: str, trade_date: str, now: datetime,
 
 def timing_wait_state(timing_state) -> str:
     return "PRICE_WAIT" if timing_state in {"WAIT", "READY_SHADOW"} else "DATA_WAIT"
+
+
+def elapsed_evidence_ms(start, end) -> float | None:
+    """Only real timezone-aware observations in chronological order."""
+    try:
+        left = datetime.fromisoformat(start) if isinstance(start, str) else start
+        right = datetime.fromisoformat(end) if isinstance(end, str) else end
+        if left.tzinfo is None or right.tzinfo is None:
+            return None
+        elapsed = (right - left).total_seconds()
+        return round(elapsed * 1000, 2) if 0 <= elapsed <= 86400 else None
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        return None

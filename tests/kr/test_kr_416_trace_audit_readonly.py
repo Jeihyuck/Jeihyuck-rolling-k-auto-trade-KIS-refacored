@@ -163,3 +163,31 @@ def test_canonical_trace_without_wake_and_order_state_requires_original_fill():
     assert lifecycle_state(verify_original_kis_record(observed, [])) == "ORDER_PENDING"
     assert lifecycle_state(classify_db_lifecycle(row, [])) == "DATA_WAIT"
     assert lifecycle_state(classify_db_lifecycle(order("ACKED"), [])) == "ORDER_PENDING"
+
+
+def test_locked_symbol_projection_never_downgrades_pending_or_filled():
+    from datetime import datetime
+    from trader.kr.opening_bar_contract import KST
+    from scripts.kr416_trace_audit_readonly import project_locked_symbols
+    lock = {"state": "PREP_COLLECTION_ACTIVE", "epoch": "e1",
+            "hot": ["000006", "000007"], "warm": ["000008", "000009"]}
+    now = datetime(2026, 12, 1, 10, 0, tzinfo=KST)
+    records = [
+        {"code": "000006", "trading_epoch_id": "e1",
+         "status": "DB_FILLED_BROKER_ORIGINAL_UNVERIFIED", "broker_original_verified": True},
+        {"code": "000007", "trading_epoch_id": "e1", "status": "ACK_PENDING_FILL"},
+        {"code": "000008", "trading_epoch_id": "old",
+         "status": "DB_FILLED_BROKER_ORIGINAL_UNVERIFIED", "broker_original_verified": True},
+    ]
+    events = [{"code": code, "tier": tier, "is_order_authorization": False}
+              for code, tier in [("000006", "HOT"), ("000007", "HOT"), ("000008", "WARM")]]
+    states = project_locked_symbols(lock=lock, now=now, events=events, records=records,
+                                   untraced=[{"code": "000009", "trading_epoch_id": "e1"}])
+    assert [(r["code"], r["state"]) for r in states] == [
+        ("000006", "FILLED"), ("000007", "ORDER_PENDING"),
+        ("000008", "PRICE_WAIT"), ("000009", "DATA_WAIT")]
+    assert all(r["is_order_authorization"] is False for r in states)
+    for hour, minute, state in [(8, 55, "LOCKED"), (9, 10, "COLLECTING"), (9, 31, "DATA_WAIT")]:
+        rows = project_locked_symbols(lock=lock, now=now.replace(hour=hour, minute=minute),
+                                      events=[], records=[], untraced=[])
+        assert all(r["state"] == state for r in rows)
