@@ -2785,7 +2785,8 @@ def run_trade_session(
                         and not tick_result.get("orders")
                         and not tick_result.get("entry_intents")
                         and not tick_result.get("exit_intents"))
-                    if (sleep_sec>5 and (_hot_idle_wait or _locked_minute_mode)
+                    if ((sleep_sec>5 or _locked_minute_mode)
+                            and (_hot_idle_wait or _locked_minute_mode)
                             and not offline and max_ticks==0
                             and not resolved_signal_only and kis_order_allowed and env=="practice"
                             and _reconcile_mode=="WORKER" and not _unreaped_child_seen
@@ -2810,6 +2811,27 @@ def run_trade_session(
                                 scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip(),
                                 trade_date=trade_date,not_before_monotonic=_hot_not_before))
                         _idle_poll=combine_idle_polls(_idle_poll,_hot_poll)
+                    if (_locked_minute_mode and sleep_sec<=5
+                            and _idle_poll is not None):
+                        # A normal Tick that consumed its whole 180s interval
+                        # still offers one serial read-only event check; never
+                        # wait for a second normal tick just to acknowledge
+                        # an already-completed native minute. Protective SELL
+                        # polls run first via combine_idle_polls.
+                        _short_wakeup=_idle_poll()
+                        if _short_wakeup is not None:
+                            if (isinstance(_short_wakeup,dict)
+                                    and _short_wakeup.get("kind")=="hot_slot"):
+                                _hot_focus=_short_wakeup
+                                _hot_not_before=time_mod.monotonic()+2.0
+                                _hot_idle_wait=None
+                                logger.info("[US_1M][SERIAL_READY_AFTER_TICK] pairs=%s "
+                                            "action=CANONICAL_RECHECK",
+                                            _short_wakeup.get("pairs"))
+                            else:
+                                _protective_wakeup=_short_wakeup
+                                _hot_idle_wait=None
+                            continue
                     if _idle_poll is not None:
                         if _protective_slot_deadline is None:
                             _protective_slot_deadline=time_mod.monotonic()+sleep_sec
@@ -2817,7 +2839,10 @@ def run_trade_session(
                         if isinstance(_protective_wakeup,dict) and _protective_wakeup.get("kind")=="hot_slot":
                             # Consume the already scheduled normal slot, not an extra
                             # BUY tick. No chain advance before its original boundary.
-                            _hot_not_before=_protective_slot_deadline
+                            _hot_not_before=(
+                                time_mod.monotonic()+2.0
+                                if _locked_minute_mode
+                                else _protective_slot_deadline)
                             _hot_focus=_protective_wakeup
                             logger.info("[US_HOT_EVENT][NORMAL_SLOT_ADVANCED] pairs=%s action=CANONICAL_TICK",_protective_wakeup.get("pairs"))
                             _protective_wakeup=None
