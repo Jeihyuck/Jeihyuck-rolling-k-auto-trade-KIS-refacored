@@ -844,7 +844,9 @@ def _minute_repair_targets(db, *, trade_date, symbol, requested_at):
         "SELECT DISTINCT minute_et FROM bar_conflicts WHERE trade_date=? AND symbol=? "
         "AND owner='US_STANDARD' AND status='UNRESOLVED'", (trade_date, symbol.upper()))}
     opening = requested_at.replace(hour=9, minute=30, second=0, microsecond=0)
-    elapsed = min(30, max(0, int((requested_at-opening).total_seconds() // 60)))
+    # Detect gaps across the *whole* regular session, not just the opening
+    # 30 and latest four minutes; actual repair I/O remains capped per slot.
+    elapsed = min(390, max(0, int((requested_at-opening).total_seconds() // 60)))
     expected = {(opening + timedelta(minutes=i)).isoformat() for i in range(elapsed)}
     latest_boundary = requested_at.replace(second=0, microsecond=0)
     expected.update(at.isoformat() for i in range(1,5)
@@ -1199,12 +1201,24 @@ def run_observer(*, env: str, trade_date: str, scope: str,
                              symbol,result["missing_targets"],result["conflict_targets"],delay)
                 elif promoted:
                     LOG.info("[US_OPENING_OBSERVER][PROMOTION_REPAIR_DEFERRED] symbol=%s", symbol)
-                LOG.info("[US_OPENING_OBSERVER][BAR_UPDATE] symbol=%s tier=%s new_rows=%d requests=%d "
-                         "source=KIS_OVERSEAS_1M action=NO_ORDER", symbol, tier, result["changed"], result["requests"])
+                _verified = load_bars(db, trade_date=trade_date, symbol=symbol)
+                _expected = min(390, max(0, int((datetime.now(NY) -
+                    datetime.combine(datetime.fromisoformat(trade_date).date(),
+                                     datetime.strptime("09:30", "%H:%M").time(),
+                                     tzinfo=NY)).total_seconds() // 60)))
+                LOG.info("[US_1M][DATA_PIPELINE_PROOF] symbol=%s tier=%s native_requests=%d "
+                         "new_verified_rows=%d entry_reader_rows=%d expected_opening=%d "
+                         "source=KIS_OVERSEAS_1M action=NO_ORDER",
+                         symbol, tier, result["requests"], result["changed"],
+                         len(_verified), min(30, _expected))
+                LOG.info("[US_1M][COLLECTION_PROGRESS] symbol=%s tier=%s "
+                         "expected_bars=%d verified_bars=%d missing_targets=%s conflict_targets=%s",
+                         symbol, tier, _expected, len(_verified),
+                         result["missing_targets"], result["conflict_targets"])
                 from trader.marketdata.opening_range_intelligence import analyze_opening_range
                 summary = analyze_opening_range(
                     market="US", trade_date=trade_date, now=datetime.now(NY),
-                    bars=load_bars(db, trade_date=trade_date, symbol=symbol),
+                    bars=_verified,
                     # Market-specific structural target must be provided by
                     # the actual strategy adapter before a ceiling is emitted.
                     quote=quote or {},
