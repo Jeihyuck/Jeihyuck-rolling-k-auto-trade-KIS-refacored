@@ -11828,6 +11828,23 @@ class PB1Engine:
                 "order_intent_ts": self._now_kst.isoformat(),
             }),
         }
+        # Correlation metadata ONLY: the validated minute woke a canonical
+        # risk/entry reevaluation. It NEVER permits or submits an order.
+        _kr416_wake = None
+        if (os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+                and str(self.env).lower() == "practice"):
+            try:
+                from trader.kr.minute_order_trace import wake_hint_for_order
+                _kr416_wake = wake_hint_for_order(
+                    raw=os.getenv("KR416_MINUTE_WAKE_JSON"),
+                    code=cf.code, trade_date=str(self._today), now=self._now_kst,
+                )
+            except Exception as _kr416_exc:
+                logger.warning("[KR_EVENT_TO_ORDER] code=%s state=TRACE_UNAVAILABLE "
+                               "reason=%s order_authorization=0",
+                               cf.code, type(_kr416_exc).__name__)
+            if _kr416_wake is not None:
+                request_payload["kr416_wake_hint"] = _kr416_wake
         logger.info("[ORDER][BASELINE] code=%s side=BUY snapshot_id=%s pre_qty=%s requested_qty=%s",
                     cf.code, request_payload.get("balance_snapshot_id"), pre_order_holding_qty, qty)
         # An intent becomes a blocking CREATED row before KIS is contacted.
@@ -11932,6 +11949,12 @@ class PB1Engine:
         if not hasattr(self, "_intents_created"):
             self._intents_created = []
         self._intents_created.append(cf.code)
+        if _kr416_wake is not None:
+            logger.info("[KR_EVENT_TO_ORDER][INTENT] code=%s bar_ts=%s "
+                        "client_order_key=%s order_id=%s link=WAKE_HINT_NOT_CAUSAL_PROOF "
+                        "state=INTENT_PERSISTED",
+                        cf.code, _kr416_wake["bar_ts"],
+                        effective_client_order_key, order_id)
         logger.info(
             "[ENTRY][META][SAVE] code=%s entry_reason=%s decision_family=%s stop=%s pivot=%s score=%s",
             display_code,
@@ -12341,6 +12364,13 @@ class PB1Engine:
             payload_json={"entry_plan": plan, "entry_meta": entry_meta, "entry_exit_plan": entry_exit_plan_dict, "trace_id": entry_meta.get("trace_id"), "kis_odno": kis_odno},
         )
         ok = bool(is_order_accepted(resp, kis_env=self.env))
+        if _kr416_wake is not None:
+            logger.info("[KR_EVENT_TO_ORDER][BROKER] code=%s bar_ts=%s "
+                        "client_order_key=%s kis_odno=%s api_submitted=%s "
+                        "broker_accepted=%s state=FILL_RECONCILIATION_PENDING",
+                        cf.code, _kr416_wake["bar_ts"],
+                        effective_client_order_key, kis_odno,
+                        int(status.get("api_submitted", 0) or 0), int(ok))
         rt_cd = resp.get("rt_cd") if isinstance(resp, dict) else None
         msg_cd = resp.get("msg_cd") if isinstance(resp, dict) else None
         msg1 = resp.get("msg1") if isinstance(resp, dict) else None
