@@ -1074,11 +1074,21 @@ def generate_entry_intents(
     ):
         try:
             from trader.us.entry_timing.opening_observer import publish_preminute_candidates
+            # The transient execution manifest must not allocate HOT/WARM
+            # event slots to an unrelated held-position ADD or COLD symbol.
+            # Those independent ADD intents remain eligible in candidates.
+            _collection_candidates = (
+                [c for c in candidates if (
+                    str(c[1]).upper().strip(),
+                    normalize_us_exchange(c[2]),
+                ) in _frozen]
+                if _locked_prep_required else candidates
+            )
             _priority_stats = publish_preminute_candidates(
                 env="practice",
                 scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE")).strip(),
                 trade_date=_resolve_us_trade_date(now),
-                candidates=candidates,
+                candidates=_collection_candidates,
             )
             _hot_retry_generation = _priority_stats["generation"]
             logger.info(
