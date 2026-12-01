@@ -431,7 +431,12 @@ def publish_preminute_candidates(
             continue
         seen.add(sym)
         ranked.append({"symbol": sym, "exchange": exchange, "score": score_value,
-                       "position_state": str(meta.get("position_state") or "")})
+                       "position_state": str(meta.get("position_state") or ""),
+                       "rank_final30": meta.get("rank_final30"),
+                       "entry_style": str(meta.get("entry_style_selected") or
+                                          meta.get("entry_style") or ""),
+                       "eligibility_reason": str(meta.get("prep_eligibility_reason") or
+                                                 "PROVISIONAL_UNVERIFIED")})
     # Event evaluation only uses strategy-owned preminute metadata.
     # Never infer an entry family from PREP rank or publish an order intent.
     from trader.us.pb1.us_explain import normalize_us_entry_style
@@ -553,11 +558,29 @@ def publish_preminute_candidates(
         close = datetime.combine(day, regular_close_time_for_date(day), tzinfo=NY).timestamp()
         if not is_us_trading_day(day) or epoch >= close:
             raise ValueError("PREP_COLLECTION_OUTSIDE_SESSION")
+        members = [
+            {"symbol": row["symbol"], "exchange": row["exchange"],
+             "tier": tier, "rank_final30": row["rank_final30"],
+             "score": row["score"], "entry_style": row["entry_style"],
+             "position_state": row["position_state"],
+             "eligibility_reason": row["eligibility_reason"],
+             "strategy_owner": "US_STANDARD"}
+            for tier, items in (("HOT", hot), ("WARM", warm))
+            for row in items
+        ]
+        member_digest = hashlib.sha256(json.dumps(
+            members, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()).hexdigest()
         payload.update(schema="US_PREP_COLLECTION_PRIORITY_V2", market="US",
                        kind="COLLECTION_PRIORITY", expires_epoch=close,
                        final30_digest=prep_contract["final30_hash"],
                        prep_contract_hash=_prep_collection_contract_hash(prep_contract),
                        source_code_sha=prep_contract["run_revision"],
+                       prep_run_id=str(prep_contract.get("run_id") or ""),
+                       trading_epoch_id=scope.rsplit(":", 1)[-1],
+                       universe_version="US_PREP_COLLECTION_PRIORITY_V2",
+                       selected_at=datetime.fromtimestamp(epoch, NY).isoformat(),
+                       members=members, member_digest=member_digest,
                        selection_reason="PREP_FINAL30_EXISTING_RANK",
                        position_and_quantity_state=(
                            "DB_EPOCH_PENDING_POSITION_SCREENED"
@@ -573,7 +596,8 @@ def publish_preminute_candidates(
             immutable = ("schema", "market", "kind", "owner", "env",
                          "trade_date", "scope_sha256", "final30_digest",
                          "prep_contract_hash", "source_code_sha",
-                         "hot", "warm", "cold", "is_order_authorization")
+                         "hot", "warm", "cold", "members", "member_digest",
+                         "is_order_authorization")
             if not all(previous.get(k) == payload.get(k) for k in immutable):
                 raise ValueError("US_PREP_LOCK_CONFLICT")
             if (float(previous.get("expires_epoch", 0)) != payload["expires_epoch"]
