@@ -1,0 +1,55 @@
+"""KR416 non-authorizing wake-hint provenance for persisted PB1 BUY intents.
+
+A wake hint is ONLY an observation that caused a fresh canonical reevaluation.
+It never implies policy READY, BUY permission, API submission, ACK or fill.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+import json
+
+from trader.kr.opening_bar_contract import KST
+
+
+def wake_hint_for_order(*, raw: str | None, code: str,
+                        trade_date: str, now: datetime) -> dict | None:
+    """Return evidence metadata only when its owner, date, code and age match."""
+    if now.tzinfo is None:
+        return None
+    try:
+        payload = json.loads(raw or "")
+        if (not isinstance(payload, dict)
+                or payload.get("env") != "practice"
+                or payload.get("owner") != "PB1"
+                or payload.get("trade_date") != trade_date
+                or trade_date != now.astimezone(KST).date().isoformat()
+                or payload.get("is_order_authorization") is not False
+                or not isinstance(payload.get("events"), list)):
+            return None
+        normalized = str(code or "").strip().removeprefix("A").zfill(6)
+        for event in payload["events"]:
+            if not isinstance(event, dict):
+                continue
+            if (event.get("code") != normalized
+                    or event.get("tier") not in {"HOT", "WARM"}
+                    or event.get("is_order_authorization") is not False
+                    or not isinstance(event.get("proof_sha256"), str)
+                    or len(event["proof_sha256"]) != 64):
+                continue
+            candle = datetime.fromisoformat(event["bar_ts"])
+            if (candle.tzinfo is None
+                    or candle.astimezone(KST).date().isoformat() != trade_date
+                    or not 60 <= (now - candle).total_seconds() <= 180):
+                continue
+            return {
+                "version": "kr416_wake_hint_v1", "trade_date": trade_date,
+                "code": normalized, "tier": event["tier"],
+                "bar_ts": candle.isoformat(),
+                "proof_sha256": event["proof_sha256"],
+                "source": "READONLY_NATIVE_COMPLETED_MINUTE_WAKE",
+                "link_type": "WAKE_HINT_NOT_CAUSAL_PROOF",
+                "is_order_authorization": False,
+            }
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return None
+    return None
