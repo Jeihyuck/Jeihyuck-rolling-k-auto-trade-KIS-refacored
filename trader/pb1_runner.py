@@ -8968,6 +8968,16 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 "action=KEEP_EXISTING_SCHEDULE", type(exc).__name__)
             return None
 
+    def _kr416_wait_success(seconds: float) -> None:
+        # Keep reconcile-fenced protective-only polling structurally separate.
+        # This success path is a read-only SERIAL minute recheck wake.
+        wait_for_quote_wake(
+            targets=[], state=quote_wake_state, seconds=seconds,
+            session_end=session_end_dt, now=_get_now_kst,
+            monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+            minute_probe=_kr416_minute_probe,
+        )
+
     session_end_dt = _resolve_session_end_dt(now)
     loop_deadline = session_end_dt
 
@@ -9610,12 +9620,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 elif _kr416_minute_enabled and _kr416_monitor is not None:
                     # Success path (including ticks with orders) also honors
                     # newly captured minutes, not only NO_TRADE resume.
-                    wait_for_quote_wake(
-                        targets=[], state=quote_wake_state, seconds=sleep_for,
-                        session_end=session_end_dt, now=_get_now_kst,
-                        monotonic=time_mod.monotonic, sleep=time_mod.sleep,
-                        minute_probe=_kr416_minute_probe,
-                    )
+                    _kr416_wait_success(sleep_for)
                 else:
                     time_mod.sleep(sleep_for)
                 continue
