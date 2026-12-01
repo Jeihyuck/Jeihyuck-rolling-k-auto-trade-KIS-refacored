@@ -7946,7 +7946,47 @@ def run_once(
                     elif universe_ctx:
                         locked_watchlist_members = list(universe_ctx.members or [])
                     watchlist_members = locked_watchlist_members
-                    
+                    scanner_final30_df = precomputed_final30_df
+                    from trader.config import PB1_ALLOW_ADD_TO_EXISTING
+                    _kr416_scan_scope = (
+                        os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+                        and str(env_effective).lower() == "practice"
+                        and getattr(engine_runner, "STRATEGY_NAME", "") == "pb1_pullback_close"
+                        and str(getattr(engine_runner, "session_kind", "")).lower()
+                            in {"am", "afternoon", "pm"}
+                        and (engine_runner._is_kr_equity_context()
+                             or str(getattr(engine_runner, "final30_source", "")).lower()
+                                 == "kr_canonical_artifact")
+                        and not PB1_ALLOW_ADD_TO_EXISTING
+                    )
+                    if _kr416_scan_scope:
+                        from trader.kr.entry_priority_queue import locked_new_entry_scan_codes
+                        _scan_contract = locked_new_entry_scan_codes(
+                            date=str(trade_date), account_scope=get_account_key(env=env_effective),
+                            now=now_kst(), final30_codes=[
+                                str(row.get("code") or "").zfill(6)
+                                for row in locked_watchlist_members
+                            ],
+                        )
+                        _scan_codes = set(_scan_contract["codes"])
+                        watchlist_members = [
+                            row for row in locked_watchlist_members
+                            if str(row.get("code") or "").zfill(6) in _scan_codes
+                        ]
+                        if scanner_final30_df is not None and not scanner_final30_df.empty:
+                            scanner_final30_df = scanner_final30_df.loc[
+                                scanner_final30_df["code"].astype(str).str.zfill(6).isin(_scan_codes)
+                            ].copy()
+                        logger.info(
+                            "[KR416][RUNNER_SCAN] state=%s original_rows=%s selected_rows=%s "
+                            "order_authorization=0",
+                            _scan_contract["state"], len(locked_watchlist_members),
+                            len(watchlist_members),
+                        )
+                        if not watchlist_members:
+                            logger.info("[ENTRY_SCAN][AFTER_EXIT][END] elapsed_sec=%.3f",
+                                        time_mod.monotonic() - scan_started)
+                            return
                     if watchlist_members:
                         logger.info("[ENTRY_SCAN] start scanning %s symbols", len(watchlist_members))
                         
@@ -7988,7 +8028,7 @@ def run_once(
                         entry_signals_result = scan_all_strategies(
                             watchlist=watchlist_members,
                             ohlcv_provider=ohlcv_provider_for_entry,
-                            precomputed_final30_df=precomputed_final30_df,
+                            precomputed_final30_df=scanner_final30_df,
                             trade_precomputed_only=trade_precomputed_only,
                             data_metrics=(engine_runner._data_metrics if engine_runner else None),
                         )
