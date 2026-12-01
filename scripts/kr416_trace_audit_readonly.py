@@ -53,16 +53,36 @@ def classify_db_lifecycle(order: dict, fills: list[dict]) -> dict:
             conflicts += 1
             continue
         exact.append(fill)
-    qty = sum(max(0, int(x.get("qty") or 0)) for x in exact)
-    requested = int(order.get("qty") or 0)
+    qty = 0
+    invalid_qty = False
+    try:
+        requested = int(order.get("qty") or 0)
+    except (ValueError, TypeError, OverflowError):
+        requested = 0
+    for row in exact:
+        try:
+            fill_qty = int(row.get("qty") or 0)
+            if fill_qty <= 0:
+                invalid_qty = True
+            else:
+                qty += fill_qty
+        except (ValueError, TypeError, OverflowError):
+            invalid_qty = True
     status = str(order.get("status") or "").upper()
-    if conflicts or (status == "FILLED" and qty != requested) or qty > requested:
+    if (conflicts or invalid_qty or requested <= 0
+            or not identity["order_id"] or not identity["client_order_key"]
+            or str(order.get("side") or "").upper() != "BUY"
+            or (status == "FILLED" and qty != requested)
+            or qty > requested):
         state = "IMPLEMENTATION_EVIDENCE_MISMATCH"
     elif not identity["kis_odno"]:
         state = "BROKER_ACK_UNVERIFIED"
-    elif qty > 0:
+    elif qty == requested:
         state = "DB_FILLED_BROKER_ORIGINAL_UNVERIFIED"
-    elif status in {"ACKED", "SUBMITTED", "OPEN", "PARTIAL"}:
+    elif qty > 0:
+        state = "DB_PARTIAL_FILL_BROKER_ORIGINAL_UNVERIFIED"
+    elif status in {"ACKED", "ACCEPTED", "SUBMITTED", "OPEN", "PARTIAL",
+                    "PARTIAL_FILLED", "UNRESOLVED_ACK"}:
         state = "ACK_PENDING_FILL"
     else:
         state = "NO_MATCHING_FILL"
