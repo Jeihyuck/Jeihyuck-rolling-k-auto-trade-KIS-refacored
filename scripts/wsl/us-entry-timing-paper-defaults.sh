@@ -8,6 +8,15 @@
 if [[ "${WSL_RUN_SESSION:-}" == "prep" &&
       "${KIS_ENV:-}" == "practice" &&
       "${US_OFFLINE:-0}" != "1" ]]; then
+  # The long-lived read-only PREP child needs the same evaluation mode as
+  # TRADE, otherwise inherited SHADOW/approval=0 silently disables HOT/WARM
+  # events even after AM starts. Explicit OFF is a hard opt-out.
+  case "${US_ENTRY_OPPORTUNITY_MODE:-ENFORCE}" in
+    SHADOW|shadow|Shadow) export US_ENTRY_OPPORTUNITY_MODE="ENFORCE" ;;
+    ENFORCE|OFF) export US_ENTRY_OPPORTUNITY_MODE="${US_ENTRY_OPPORTUNITY_MODE:-ENFORCE}" ;;
+    *) export US_ENTRY_OPPORTUNITY_MODE="OFF" ;;
+  esac
+  export US_ENTRY_OPPORTUNITY_APPROVED="${US_ENTRY_OPPORTUNITY_APPROVED:-1}"
   export US_LOCKED_PREP_UNIVERSE_ENABLED="${US_LOCKED_PREP_UNIVERSE_ENABLED:-1}"
   export US_OPENING_OBSERVER_ENABLED="${US_OPENING_OBSERVER_ENABLED:-1}"
   export US_OPENING_OBSERVER_BAR_FETCH_ENABLED="${US_OPENING_OBSERVER_BAR_FETCH_ENABLED:-1}"
