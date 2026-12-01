@@ -80,3 +80,31 @@ def test_wake_lineage_never_touches_infinite_sleeve_or_other_owners():
     assert 'STRATEGY_NAME' in segment
     assert 'pb1_pullback_close' in segment
     assert '!= "122630"' in segment
+
+
+def test_canonical_ready_evidence_is_not_dependent_on_wake_and_rejects_stale():
+    from trader.kr.minute_order_trace import canonical_ready_evidence, timing_wait_state
+    now = datetime(2026, 12, 1, 9, 31, 5, tzinfo=KST)
+    evidence = dict(state="READY_SHADOW", mode="ENFORCE", approved=True,
+                    latest_bar_ts="2026-12-01T09:30:00+09:00",
+                    evaluated_at_kst=now.isoformat(), is_order_authorization=False)
+    args = dict(code="000006", trade_date="2026-12-01", now=now, stage="PB1-AM")
+    result = canonical_ready_evidence(**args, timing=evidence)
+    assert result["state"] == "READY" and result["is_order_authorization"] is False
+    for patch in ({"state": "WAIT"}, {"mode": "SHADOW"}, {"approved": False},
+                  {"latest_bar_ts": "2026-12-01T09:25:00+09:00"},
+                  {"is_order_authorization": True}):
+        assert canonical_ready_evidence(**args, timing={**evidence, **patch}) is None
+    assert canonical_ready_evidence(**{**args, "stage": "PB1-CLOSE"}, timing=evidence) is None
+    assert timing_wait_state("UNKNOWN") == "DATA_WAIT"
+    assert timing_wait_state("WAIT") == "PRICE_WAIT"
+
+
+def test_locked_intent_persistence_never_falls_through_to_best_effort():
+    source = Path("trader/pb1_engine.py").read_text()
+    source = source[source.index("    def _place_entry("):]
+    start = source.index('logger.exception("[PB1][ENTRY][DB_FAIL]')
+    segment = source[start:source.index("if not created:", start)]
+    assert segment.index("if _kr416_locked_entry:") < segment.index('if policy == "best_effort":')
+    assert "raise" in segment[:segment.index('if policy == "best_effort":')]
+    assert 'request_payload["kr416_canonical_ready"] = _kr416_ready' in source

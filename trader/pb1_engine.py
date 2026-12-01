@@ -11680,6 +11680,13 @@ class PB1Engine:
             if pre_submit.blocking_stage == "pre_submit_timing":
                 status["timing_state"] = pre_submit.context.get("timing_state")
                 status["timing_reason"] = pre_submit.context.get("timing_reason")
+                if (os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+                        and self.env == "practice" and self.STRATEGY_NAME == "pb1_pullback_close"):
+                    from trader.kr.minute_order_trace import timing_wait_state
+                    logger.info("[KR_ENTRY_STATE_TRANSITION] code=%s state=%s reason=%s "
+                                "source=CANONICAL_PRE_SUBMIT order_authorization=0",
+                                cf.code, timing_wait_state(status["timing_state"]),
+                                status["timing_reason"] or final_reason)
             status["submit_terminal_status"] = "SKIPPED_BY_POLICY"
             status["terminal_event"] = "FINAL_SKIP"
             return status
@@ -11833,6 +11840,12 @@ class PB1Engine:
         # Correlation metadata ONLY: the validated minute woke a canonical
         # risk/entry reevaluation. It NEVER permits or submits an order.
         _kr416_wake = None
+        _kr416_ready = None
+        _kr416_locked_entry = (os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+                and str(self.env).lower() == "practice"
+                and str(getattr(self, "STRATEGY_NAME", "")) == "pb1_pullback_close"
+                and str(cf.code).removeprefix("A").zfill(6) != "122630"
+                and str(stage or "").upper() not in {"PB1-CLOSE", "PB1-ADD"})
         if (os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
                 and str(self.env).lower() == "practice"
                 and str(getattr(self, "STRATEGY_NAME", "")) == "pb1_pullback_close"
@@ -11841,14 +11854,26 @@ class PB1Engine:
                 from trader.kr.minute_order_trace import wake_hint_for_order
                 _kr416_wake = wake_hint_for_order(
                     raw=os.getenv("KR416_MINUTE_WAKE_JSON"),
-                    code=cf.code, trade_date=str(self._today), now=self._now_kst,
+                    code=cf.code, trade_date=str(self._today), now=now_kst(),
                 )
+                if _kr416_locked_entry:
+                    from trader.kr.minute_order_trace import canonical_ready_evidence
+                    _kr416_ready = canonical_ready_evidence(
+                        code=cf.code, trade_date=str(self._today), now=now_kst(),
+                        timing=(cf.features or {}).get("entry_timing_evidence") or {},
+                        stage=stage,
+                    )
             except Exception as _kr416_exc:
                 logger.warning("[KR_EVENT_TO_ORDER] code=%s state=TRACE_UNAVAILABLE "
                                "reason=%s order_authorization=0",
                                cf.code, type(_kr416_exc).__name__)
             if _kr416_wake is not None:
                 request_payload["kr416_wake_hint"] = _kr416_wake
+            if _kr416_ready is not None:
+                request_payload["kr416_canonical_ready"] = _kr416_ready
+                logger.info("[KR_ENTRY_STATE_TRANSITION] code=%s state=READY bar_ts=%s "
+                            "source=CANONICAL_PRE_SUBMIT order_authorization=0",
+                            cf.code, _kr416_ready["bar_ts"])
         logger.info("[ORDER][BASELINE] code=%s side=BUY snapshot_id=%s pre_qty=%s requested_qty=%s",
                     cf.code, request_payload.get("balance_snapshot_id"), pre_order_holding_qty, qty)
         # An intent becomes a blocking CREATED row before KIS is contacted.
@@ -11912,6 +11937,10 @@ class PB1Engine:
         except Exception as exc:
             policy = os.getenv("DB_FAIL_POLICY", "halt").lower()
             logger.exception("[PB1][ENTRY][DB_FAIL] code=%s policy=%s err=%s", display_code, policy, exc)
+            if _kr416_locked_entry:
+                logger.error("[KR_ENTRY_STATE_TRANSITION] code=%s state=DATA_WAIT "
+                             "reason=DURABLE_INTENT_UNAVAILABLE order_authorization=0", cf.code)
+                raise
             if policy == "best_effort":
                 self._spool_db_fail(
                     "entry_intent",
@@ -11953,6 +11982,11 @@ class PB1Engine:
         if not hasattr(self, "_intents_created"):
             self._intents_created = []
         self._intents_created.append(cf.code)
+        if _kr416_locked_entry:
+            logger.info("[KR_ENTRY_STATE_TRANSITION] code=%s state=ORDER_PENDING "
+                        "client_order_key=%s order_id=%s source=DURABLE_INTENT "
+                        "broker_ack=0 order_authorization=0",
+                        cf.code, effective_client_order_key, order_id)
         if _kr416_wake is not None:
             logger.info("[KR_EVENT_TO_ORDER][INTENT] code=%s bar_ts=%s "
                         "client_order_key=%s order_id=%s link=WAKE_HINT_NOT_CAUSAL_PROOF "

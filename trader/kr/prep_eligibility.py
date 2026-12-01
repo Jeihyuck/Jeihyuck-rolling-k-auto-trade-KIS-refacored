@@ -28,6 +28,10 @@ def collect_prep_eligibility(*, env: str, account_scope: str,
                 or not isinstance(balance.get("output1"), list)
                 or not balance.get("output2")):
             return {"verified": False, "reason": "BROKER_BALANCE_UNVERIFIED"}
+        if (str(balance.get("rt_cd", "0")) != "0"
+                or str(balance.get("ctx_area_fk100") or "").strip()
+                or str(balance.get("ctx_area_nk100") or "").strip()):
+            return {"verified": False, "reason": "BROKER_BALANCE_PAGINATION_OR_STATUS_UNVERIFIED"}
         summary = balance.get("output2")
         summary = summary[0] if isinstance(summary, list) and summary else summary
         if not isinstance(summary, dict) or not any(

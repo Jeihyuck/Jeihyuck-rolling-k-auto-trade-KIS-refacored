@@ -550,3 +550,21 @@ def test_late_lock_rejected_even_if_integrity_digest_is_valid(prepared):
     raw["sha256"] = sha256(pq._canonical(raw)).hexdigest()
     path.write_text(json.dumps(raw))
     assert pq.load_prep_collection(date=DAY, account_scope=SCOPE, now=at(10, 0)) is None
+
+
+def test_prep_rejects_incomplete_balance_pagination_before_order_lookup(monkeypatch):
+    from trader.kr import prep_eligibility as e
+    from trader.db import repos
+    monkeypatch.setattr(e, "get_account_key", lambda **kw: SCOPE)
+    class Orders:
+        def __init__(self, engine): raise AssertionError("must stop before ledger")
+    monkeypatch.setattr(repos, "OrdersRepo", Orders)
+    class KIS:
+        def __init__(self, **patch): self.patch = patch
+        def inquire_balance_all(self):
+            return {"output1": [], "output2": [{"dnca_tot_amt": "1000000"}], **self.patch}
+    for patch in ({"ctx_area_fk100": "NEXT"}, {"ctx_area_nk100": "NEXT"}, {"rt_cd": "1"}):
+        result = e.collect_prep_eligibility(env="practice", account_scope=SCOPE,
+                                             engine=object(), kis=KIS(**patch))
+        assert result["verified"] is False
+        assert result["reason"] == "BROKER_BALANCE_PAGINATION_OR_STATUS_UNVERIFIED"

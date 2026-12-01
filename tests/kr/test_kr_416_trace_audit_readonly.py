@@ -144,3 +144,22 @@ def test_partial_original_kis_proof_never_claims_full_fill():
         {**original, "tot_ccld_qty": "3"}])["broker_partial_verified"] is False
     assert verify_original_kis_record(record, [
         {**original, "tot_ccld_qty": "2"}])["broker_partial_verified"] is False
+
+
+def test_canonical_trace_without_wake_and_order_state_requires_original_fill():
+    from scripts.kr416_trace_audit_readonly import lifecycle_state
+    row = order()
+    row["request_json"] = {"kr416_canonical_ready": {
+        "version": "kr416_canonical_ready_v1", "state": "READY",
+        "source": "CANONICAL_PRE_SUBMIT", "code": "000006",
+        "bar_ts": "2026-12-01T09:30:00+09:00", "trade_date": "2026-12-01",
+        "decision_at": "2026-12-01T09:31:00+09:00", "is_order_authorization": False}}
+    observed = classify_db_lifecycle(row, [fill(3)])
+    assert observed["trace_source"] == "CANONICAL_PRE_SUBMIT"
+    assert lifecycle_state(observed) == "ORDER_PENDING"
+    original = {"ord_dt": "20261201", "odno": "00009999", "pdno": "000006",
+                "sll_buy_dvsn_cd": "02", "tot_ccld_qty": "3"}
+    assert lifecycle_state(verify_original_kis_record(observed, [original])) == "FILLED"
+    assert lifecycle_state(verify_original_kis_record(observed, [])) == "ORDER_PENDING"
+    assert lifecycle_state(classify_db_lifecycle(row, [])) == "DATA_WAIT"
+    assert lifecycle_state(classify_db_lifecycle(order("ACKED"), [])) == "ORDER_PENDING"

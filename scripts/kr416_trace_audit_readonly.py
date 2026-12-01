@@ -36,12 +36,18 @@ def classify_db_lifecycle(order: dict, fills: list[dict]) -> dict:
         "kis_odno": str(order.get("kis_odno") or ""),
         "code": str(order.get("code") or ""),
     }
-    hint = _json_object(order.get("request_json")).get("kr416_wake_hint")
+    payload = _json_object(order.get("request_json"))
+    ready = payload.get("kr416_canonical_ready")
+    hint = ready if ready is not None else payload.get("kr416_wake_hint")
     if not isinstance(hint, dict) or hint.get("is_order_authorization") is not False:
         return {**identity, "status": "NO_NATIVE_MINUTE_TRACE",
                 "broker_original_verified": False}
     if (hint.get("code") != identity["code"].removeprefix("A").zfill(6)
-            or hint.get("link_type") != "WAKE_HINT_NOT_CAUSAL_PROOF"):
+            or (ready is None and hint.get("link_type") != "WAKE_HINT_NOT_CAUSAL_PROOF")
+            or (ready is not None and (
+                ready.get("version") != "kr416_canonical_ready_v1"
+                or ready.get("state") != "READY"
+                or ready.get("source") != "CANONICAL_PRE_SUBMIT"))):
         return {**identity, "status": "TRACE_IDENTITY_CONFLICT",
                 "broker_original_verified": False}
     exact = []
@@ -90,11 +96,26 @@ def classify_db_lifecycle(order: dict, fills: list[dict]) -> dict:
     return {
         **identity, "bar_ts": hint.get("bar_ts"), "tier": hint.get("tier"),
         "trade_date": hint.get("trade_date"),
+        "trace_source": "CANONICAL_PRE_SUBMIT" if ready is not None else "WAKE_HINT",
+        "decision_at": hint.get("decision_at"),
         "status": state, "db_status": status, "ordered_qty": requested,
         "db_filled_qty": qty, "fill_rows": len(exact),
         "conflicting_fill_rows": conflicts,
         "broker_original_verified": False,
     }
+
+
+def lifecycle_state(record: dict) -> str:
+    """Projection from authoritative order/fill evidence, not a second ledger."""
+    state = record.get("status")
+    if state == "DB_FILLED_BROKER_ORIGINAL_UNVERIFIED" and record.get("broker_original_verified") is True:
+        return "FILLED"
+    if state in {"DB_FILLED_BROKER_ORIGINAL_UNVERIFIED", "DB_PARTIAL_FILL_BROKER_ORIGINAL_UNVERIFIED",
+                 "ACK_PENDING_FILL", "BROKER_ACK_UNVERIFIED"}:
+        return "ORDER_PENDING"
+    if record.get("db_status") in {"REJECTED", "CANCELLED", "CANCELED", "ERROR"} and state == "NO_MATCHING_FILL":
+        return "TERMINAL_NO_FILL"
+    return "DATA_WAIT"
 
 
 def _normalized_broker_no(value: Any) -> str:
@@ -229,7 +250,8 @@ def query_readonly(*, trade_date: date, engine=None) -> dict:
             entries = []
             for row in orders:
                 order = dict(row)
-                if not isinstance(_json_object(order.get("request_json")).get("kr416_wake_hint"), dict):
+                request = _json_object(order.get("request_json"))
+                if not any(k in request for k in ("kr416_canonical_ready", "kr416_wake_hint")):
                     continue
                 fills = conn.execute(text("""
                     SELECT order_id, kis_odno, code, side, qty, price, filled_at,
@@ -244,7 +266,7 @@ def query_readonly(*, trade_date: date, engine=None) -> dict:
                 if record.get("trade_date") != trade_date.isoformat():
                     record.update(status="TRACE_TRADE_DATE_UNVERIFIED",
                                   broker_original_verified=False)
-                entries.append(record)
+                entries.append({**record, "lifecycle_state": lifecycle_state(record)})
         return {"trade_date": trade_date.isoformat(), "env": "practice",
                 "read_only": True, "traced_orders": len(entries),
                 "broker_original_verified": False,
@@ -264,8 +286,9 @@ def main() -> int:
     report = query_readonly(trade_date=args.trade_date)
     if args.with_kis:
         raw = fetch_kis_original_practice(trade_date=args.trade_date)
-        report["evidence"] = [verify_original_kis_record(row, raw)
-                              for row in report["evidence"]]
+        verified = [verify_original_kis_record(row, raw) for row in report["evidence"]]
+        report["evidence"] = [{**row, "lifecycle_state": lifecycle_state(row)}
+                              for row in verified]
         report["broker_original_verified"] = bool(report["evidence"]) and all(
             row.get("broker_original_verified") is True
             for row in report["evidence"]

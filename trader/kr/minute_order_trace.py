@@ -64,3 +64,37 @@ def wake_hint_for_order(*, raw: str | None, code: str,
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return None
     return None
+
+
+def canonical_ready_evidence(*, code: str, trade_date: str, now: datetime,
+                             timing: dict, stage: str) -> dict | None:
+    """Historical canonical gate evidence, including non-wake BUY ticks."""
+    try:
+        symbol = str(code).removeprefix("A").zfill(6)
+        if (len(symbol) != 6 or not symbol.isascii() or not symbol.isdigit()
+                or symbol == "122630" or stage.upper() in {"PB1-CLOSE", "PB1-ADD"}
+                or now.tzinfo is None or now.astimezone(KST).date().isoformat() != trade_date
+                or timing.get("state") != "READY_SHADOW"
+                or timing.get("mode") != "ENFORCE" or timing.get("approved") is not True
+                or timing.get("is_order_authorization") is not False):
+            return None
+        bar = datetime.fromisoformat(timing["latest_bar_ts"])
+        evaluated = datetime.fromisoformat(timing["evaluated_at_kst"])
+        if (bar.tzinfo is None or evaluated.tzinfo is None
+                or bar.astimezone(KST).date().isoformat() != trade_date
+                or not 60 <= (evaluated - bar).total_seconds() <= 180
+                or not 0 <= (now - evaluated).total_seconds() <= 180
+                or not 60 <= (now - bar).total_seconds() <= 180):
+            return None
+        return {"version": "kr416_canonical_ready_v1", "trade_date": trade_date,
+                "code": symbol, "bar_ts": bar.isoformat(),
+                "decision_at": evaluated.isoformat(), "recorded_at": now.isoformat(),
+                "state": "READY", "stage": stage,
+                "reason": timing.get("reason"), "source": "CANONICAL_PRE_SUBMIT",
+                "is_order_authorization": False}
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return None
+
+
+def timing_wait_state(timing_state) -> str:
+    return "PRICE_WAIT" if timing_state in {"WAIT", "READY_SHADOW"} else "DATA_WAIT"

@@ -984,6 +984,11 @@ def main() -> None:
                     int(health["all_180s_possible_at_slot_capacity"]),
                 )
             last_capacity_warning_key = warning_key
+            if (locked_mode() and not opening_reported
+                    and now.time() >= dtime(9, 30)):
+                log_locked_opening_report(
+                    priority=priority, account_scope=scope, observed_at=now)
+                opening_reported = True
             selected = schedule.select(native_priority, now)
             discovery_only = False
             if (not locked_mode() and not selected and os.getenv("KR_DYNAMIC_COLLECTION_PRIORITY_ENABLED", "1") == "1"
@@ -1031,15 +1036,14 @@ def main() -> None:
                 priority["state"], len(priority["hot"]), len(priority["warm"]),
                 len(priority["cold"]), selected, len(codes), "PREP_COLD_DISCOVERY" if discovery_only else "HOT_WARM_ONLY",
             )
+            if locked_mode():
+                for code in selected:
+                    logger.info("[KR_ENTRY_STATE_TRANSITION] code=%s state=COLLECTING "
+                                "source=NATIVE_OBSERVER order_authorization=0", code)
             result = run_once(kis=kis, codes=selected, observed_at=now,
                               refresh_clock=now_kst,
                               observation_styles=priority.get("observation_styles"),
                               discovery_only=discovery_only)
-            if (locked_mode() and not opening_reported
-                    and now_kst().time() >= dtime(9, 30)):
-                log_locked_opening_report(
-                    priority=priority, account_scope=scope, observed_at=now_kst())
-                opening_reported = True
             for code, outcome in result.get("symbol_outcomes", {}).items():
                 if not locked_mode():
                     promotion.observe(code, outcome.get("opening_intelligence") or {})
