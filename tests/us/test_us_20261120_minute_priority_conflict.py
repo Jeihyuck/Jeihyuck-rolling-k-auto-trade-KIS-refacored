@@ -88,7 +88,7 @@ def test_manifest_candidate_pub_consume_fairness_and_ttl(tmp_path):
         base=tmp_path,
     )
     assert published["hot"] == 4
-    assert published["warm"] == 8
+    assert published["warm"] == 4
     assert priority_manifest_path(
         env="practice", scope="scope:epoch", trade_date=DAY,
         base=tmp_path,
@@ -98,14 +98,14 @@ def test_manifest_candidate_pub_consume_fairness_and_ttl(tmp_path):
         pairs=pairs, now_epoch=1002.0, base=tmp_path,
     )
     assert state == "VALID"
-    assert tuple(map(len, (lanes["HOT"], lanes["WARM"], lanes["COLD"]))) == (4, 8, 6)
+    assert tuple(map(len, (lanes["HOT"], lanes["WARM"], lanes["COLD"]))) == (4, 4, 10)
     offsets = {"HOT": 0, "WARM": 0, "COLD": 0}
     counts = {"HOT": 0, "WARM": 0, "COLD": 0}
     for slot in range(60):
         pair, tier = next_priority_pair(lanes, slot=slot, offsets=offsets)
         assert pair in pairs
         counts[tier] += 1
-    assert counts == {"HOT": 40, "WARM": 10, "COLD": 10}
+    assert counts == {"HOT": 30, "WARM": 30, "COLD": 0}
     assert len({p[0] for p in lanes["HOT"]}) == 4
     stale_lanes, stale = load_preminute_priority(
         env="practice", scope="scope:epoch", trade_date=DAY,
@@ -154,10 +154,10 @@ def test_zero_candidates_does_not_publish_fake_coverage_or_cross_owner(tmp_path)
 
 
 def test_native_priority_limits_lower_tier_slots_and_rejects_overcap():
-    lanes = {"HOT": [], "WARM": _pairs(5), "COLD": _pairs(6)}
-    assert next_priority_pair(lanes, slot=0, offsets={}) is None
+    lanes = {"HOT": [], "WARM": _pairs(4), "COLD": _pairs(6)}
+    assert next_priority_pair(lanes, slot=0, offsets={})[1] == "WARM"
     assert next_priority_pair(lanes, slot=4, offsets={})[1] == "WARM"
-    assert next_priority_pair(lanes, slot=5, offsets={})[1] == "COLD"
+    assert next_priority_pair(lanes, slot=5, offsets={})[1] == "WARM"
     assert next_priority_pair({"HOT": _pairs(5)}, slot=0, offsets={}) is None
     assert next_priority_pair({"WARM": _pairs(9)}, slot=4, offsets={}) is None
 
@@ -282,7 +282,7 @@ def test_prep_collection_manifest_survives_preopen_ttl_and_rejects_wrong_contrac
                   now_epoch=before+3600, base=tmp_path, prep_only=True)
     lanes, state = load_preminute_priority(**kwargs, verified_prep_contract=contract)
     assert state == "PREP_VALID"
-    assert list(map(len, (lanes["HOT"],lanes["WARM"],lanes["COLD"]))) == [4,8,6]
+    assert list(map(len, (lanes["HOT"],lanes["WARM"],lanes["COLD"]))) == [4,4,10]
     bad = dict(contract, run_revision="b"*40)
     assert load_preminute_priority(**kwargs, verified_prep_contract=bad)[1] == "INVALID"
     with pytest.raises(ValueError):
@@ -293,13 +293,13 @@ def test_prep_collection_manifest_survives_preopen_ttl_and_rejects_wrong_contrac
 def test_collection_manifest_merge_is_observation_only_and_preserves_caps():
     from trader.us.entry_timing.opening_observer import merge_collection_priorities
     pairs=_pairs(18)
-    prep={"HOT":pairs[:4],"WARM":pairs[4:12],"COLD":pairs[12:]}
+    prep={"HOT":pairs[:4],"WARM":pairs[4:8],"COLD":pairs[8:]}
     empty={"HOT":[],"WARM":[],"COLD":[]}
     assert merge_collection_priorities(empty,prep)==prep
     execution={"HOT":[pairs[15]],"WARM":[pairs[16]],"COLD":[]}
     merged=merge_collection_priorities(execution,prep)
     assert merged["HOT"][:2]==pairs[15:17]
-    assert [len(merged[k]) for k in ("HOT","WARM","COLD")]==[4,8,6]
+    assert [len(merged[k]) for k in ("HOT","WARM","COLD")]==[4,4,10]
     assert set(sum(merged.values(),[]))==set(pairs)
 
 
@@ -375,49 +375,28 @@ def test_continuous_collection_rebind_requires_exact_recovered_prep_contract(tmp
         assert status == "PREP_REBIND_UNVERIFIED" and not any(lanes.values())
 
 
-def test_promoted_hot_gets_next_hot_slot_without_using_warm_cold_quota():
+def test_locked_hot_warm_rotation_ignores_cold_and_honors_hot_deadlines():
     pairs = _pairs(14)
-    lanes = {"HOT": pairs[:4], "WARM": pairs[4:12], "COLD": pairs[12:]}
-    promoted = {pairs[3]}
+    lanes = {"HOT": pairs[:4], "WARM": pairs[4:8], "COLD": pairs[8:]}
     offsets = {}
-    assert next_priority_pair(lanes, slot=0, offsets=offsets, promoted_hot=promoted) == (pairs[3], "HOT")
-    assert next_priority_pair(lanes, slot=4, offsets=offsets, promoted_hot=promoted)[1] == "WARM"
-    assert next_priority_pair(lanes, slot=5, offsets=offsets, promoted_hot=promoted)[1] == "COLD"
-    promoted.clear()
-    assert next_priority_pair(lanes, slot=6, offsets=offsets, promoted_hot=promoted) == (pairs[1], "HOT")
+    attempts = {pairs[0]: 0.0}
+    observed = [next_priority_pair(lanes, slot=slot, offsets=offsets,
+                last_hot_attempt=attempts, now_mono=100.0, poll_interval_sec=7.0)
+                for slot in range(16)]
+    assert all(result is not None and result[1] in {"HOT", "WARM"} for result in observed)
+    assert set(pair for pair, tier in observed if tier == "HOT") == set(lanes["HOT"])
+    assert set(pair for pair, tier in observed if tier == "WARM") == set(lanes["WARM"])
+    assert not (set(pair for pair, _ in observed) & set(lanes["COLD"]))
+    assert next_priority_pair(lanes, slot=0, offsets={},
+        last_hot_attempt={pairs[0]:0.0}, now_mono=100.0)[0] == pairs[0]
 
 
-def test_demoted_symbol_cannot_be_polled_as_hot():
-    pairs = _pairs(6)
-    lanes = {"HOT": pairs[:4], "WARM": pairs[4:], "COLD": []}
-    assert next_priority_pair(lanes, slot=0, offsets={}, promoted_hot={pairs[5]}) == (pairs[0], "HOT")
-
-
-def test_hot_deadline_prevents_repeated_promotion_starvation_without_extra_slots():
-    pairs = _pairs(14)
-    lanes = {"HOT": pairs[:4], "WARM": pairs[4:12], "COLD": pairs[12:]}
-    attempts = {pairs[0]: 0.0, pairs[1]: 10.0, pairs[2]: 20.0}
-    offsets = {}
-    # New promotion cannot displace an established HOT symbol nearing its
-    # next collection deadline; the promotion receives the next free HOT slot.
-    options = dict(lanes=lanes, offsets=offsets, promoted_hot={pairs[3]},
-                   last_hot_attempt=attempts, poll_interval_sec=10.0)
-    assert next_priority_pair(slot=0, now_mono=55, **options) == (pairs[0], "HOT")
-    attempts[pairs[0]] = 55.0
-    assert next_priority_pair(slot=1, now_mono=65, **options) == (pairs[1], "HOT")
-    attempts[pairs[1]] = 65.0
-    assert next_priority_pair(slot=2, now_mono=66, **options) == (pairs[3], "HOT")
-    attempts[pairs[3]] = 66.0
-    assert next_priority_pair(slot=3, now_mono=75, **options) == (pairs[2], "HOT")
-    assert next_priority_pair(slot=4, now_mono=85, **options)[1] == "WARM"
-    assert next_priority_pair(slot=5, now_mono=95, **options)[1] == "COLD"
-
-
-def test_hot_deadline_scheduling_never_picks_demoted_symbol():
-    pairs = _pairs(6)
+def test_bad_promoted_or_demoted_symbol_never_enters_hot():
+    pairs = _pairs(8)
     lanes = {"HOT": pairs[:4], "WARM": pairs[4:], "COLD": []}
     selected, tier = next_priority_pair(lanes, slot=0, offsets={},
-        promoted_hot={pairs[5]}, last_hot_attempt={pairs[5]:0.0}, now_mono=100)
+        promoted_hot={("FORGED", "NYSE")}, last_hot_attempt={("FORGED","NYSE"):0.0},
+        now_mono=100)
     assert selected in lanes["HOT"] and tier == "HOT"
 
 
