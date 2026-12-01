@@ -24,7 +24,7 @@ from trader.kr.opening_bar_contract import (
 )
 from trader.runtime_paths import repo_root
 from trader.time_utils import now_kst
-from trader.kr.entry_priority_queue import CandidateSchedule, observer_collection_priorities
+from trader.kr.entry_priority_queue import CandidateSchedule, observer_collection_priorities, locked_mode, locked_prep_entry_codes
 from trader.kr.opening_intelligence import analyze_opening, ObservationPromotion, ColdDiscovery
 
 logger = logging.getLogger(__name__)
@@ -522,6 +522,22 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
                 rows=persisted["bars"], now=proof_now,
                 source_conflicts=persisted.get("source_conflicts"),
             )
+            logger.info(
+                "[KR_DATA_PIPELINE_PROOF] code=%s native_rows=%d "
+                "stored_bars=%d new_bars=%s opening_verified=%s "
+                "last_completed_age_sec=%s readback=OK action=NO_ORDER",
+                code, len(data), len(persisted["bars"]), result.get("new_bars"),
+                coverage.get("opening_count"), coverage.get("latest_bar_age_sec"),
+            )
+            if proof_now.time() >= dtime(9, 30):
+                logger.info(
+                    "[KR_COLLECTION_PROGRESS] code=%s expected_opening=30 "
+                    "actual_verified_opening=%s unobserved_opening=%s "
+                    "source_conflicts=%s action=DATA_WAIT_IF_INCOMPLETE",
+                    code, coverage.get("opening_count"),
+                    len(coverage.get("opening_unobserved_minutes") or []),
+                    len(persisted.get("source_conflicts") or []),
+                )
             # The opening anchor can cover up to the early session; only
             # request the 09:15 repair anchor if that first replay still left
             # unobserved original minutes. A full proof needs no extra read.
@@ -708,8 +724,14 @@ def main() -> None:
     from trader.kis_wrapper import KisAPI
     today = args.date or now_kst().date().isoformat()
     if args.once:
-        # --once is the strict diagnostic: missing/invalid Final30 is an error.
-        codes = final30_codes(trade_date=today, filename=args.final30_file)
+        if locked_mode():
+            scope = get_account_key(env="practice")
+            codes = sorted(locked_prep_entry_codes(date=today, account_scope=scope,
+                                                   now=now_kst()))
+            if not codes:
+                raise RuntimeError("KR_PREP_LOCK_INVALID_NO_NATIVE_COLLECTION")
+        else:
+            codes = final30_codes(trade_date=today, filename=args.final30_file)
         kis = KisAPI(kis_env="practice")
         print(json.dumps(run_once(kis=kis, codes=codes, observed_at=now_kst()), ensure_ascii=False))
         return
@@ -722,9 +744,14 @@ def main() -> None:
     # subset. Per-symbol periods still bound REST demand; no all-Final30
     # scan, and an explicit slower interval continues to slow polling.
     configured_period = max(15.0, float(args.interval_sec))
-    planner_wake_sec = min(15.0, configured_period)
-    schedule = CandidateSchedule(max_batch=6, hot_sec=max(45, int(configured_period)),
-                                 warm_sec=max(180, int(configured_period)))
+    planner_wake_sec = min(10.0 if locked_mode() else 15.0, configured_period)
+    schedule = (CandidateSchedule(
+        max_batch=4, hot_sec=max(60, int(configured_period)),
+        warm_sec=max(60, int(configured_period)),
+    ) if locked_mode() else CandidateSchedule(
+        max_batch=6, hot_sec=max(45, int(configured_period)),
+        warm_sec=max(180, int(configured_period)),
+    ))
     promotion = ObservationPromotion()
     cold_discovery = ColdDiscovery()
     last_capacity_warning_key = None
@@ -749,7 +776,7 @@ def main() -> None:
         try:
             priority = observer_collection_priorities(date=today, account_scope=scope, now=now,
                                              final30_file=args.final30_file)
-            if priority["state"] == "INVALID_PREP":
+            if priority["state"] in {"INVALID_PREP", "PREP_LOCK_INVALID"}:
                 logger.warning("[KR][OPENING_OBSERVER][WAIT_PREP] verified_final30=0 action=RETRY_SAME_DAY_READ_ONLY")
                 time.sleep(10.0)
                 continue
@@ -760,8 +787,9 @@ def main() -> None:
                 candidate_codes = final30_codes(trade_date=today, filename=args.final30_file)
                 candidate_kis = KisAPI(kis_env="practice")
                 codes, kis = candidate_codes, candidate_kis
-                logger.info("[KR][OPENING_OBSERVER][PREP_READY] final30=%s role=READ_ONLY preopen=%s",
-                            len(codes), int(preopen))
+                logger.info("[KR_COLLECTOR_READY] final30=%s scope=KR_PRACTICE "
+                            "read_only=1 preopen=%s locked=%s",
+                            len(codes), int(preopen), int(locked_mode()))
             if preopen:
                 # Validate the same-day scope and initialize the existing
                 # read-only authenticated client before 09:00. No minute,
@@ -772,7 +800,7 @@ def main() -> None:
             # receive low-cost PB1 pre-minute evaluation. Native collection
             # remains HOT/WARM first; bounded PREP-only discovery uses spare
             # capacity with the same low-priority broker admission controls.
-            if os.getenv("KR_DYNAMIC_COLLECTION_PRIORITY_ENABLED", "1") == "1":
+            if not locked_mode() and os.getenv("KR_DYNAMIC_COLLECTION_PRIORITY_ENABLED", "1") == "1":
                 priority = promotion.apply(priority, now)
             native_priority = {**priority, "cold": []}
             health = schedule.diagnostics(
@@ -796,7 +824,7 @@ def main() -> None:
             last_capacity_warning_key = warning_key
             selected = schedule.select(native_priority, now)
             discovery_only = False
-            if (not selected and os.getenv("KR_DYNAMIC_COLLECTION_PRIORITY_ENABLED", "1") == "1"
+            if (not locked_mode() and not selected and os.getenv("KR_DYNAMIC_COLLECTION_PRIORITY_ENABLED", "1") == "1"
                     and os.getenv("KR_COLD_DISCOVERY_ENABLED", "1") == "1"
                     and os.getenv("KR_PB1_KIS_OBSERVER_BUDGET_ENABLED") == "1"
                     and os.getenv("KR_SHARED_HTTP_BUDGET_ENABLED") == "1"):
@@ -821,7 +849,7 @@ def main() -> None:
                 monotonic_now = time.monotonic()
                 if (idle_key != last_idle_key
                         or monotonic_now - last_idle_logged_at >= 180.0):
-                    severity = (logging.ERROR if priority["state"] == "PREP_FALLBACK"
+                    severity = (logging.ERROR if priority["state"] in {"PREP_FALLBACK", "PREP_LOCK_INVALID"}
                                 else logging.INFO)
                     logger.log(
                         severity,
@@ -846,7 +874,8 @@ def main() -> None:
                               observation_styles=priority.get("observation_styles"),
                               discovery_only=discovery_only)
             for code, outcome in result.get("symbol_outcomes", {}).items():
-                promotion.observe(code, outcome.get("opening_intelligence") or {})
+                if not locked_mode():
+                    promotion.observe(code, outcome.get("opening_intelligence") or {})
                 tier = next(
                     (name for name in ("hot", "warm", "cold")
                      if code in priority[name]), "unknown",
