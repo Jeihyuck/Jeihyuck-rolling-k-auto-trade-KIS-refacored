@@ -1017,7 +1017,7 @@ def _run_hot_quote_observer(*, stop, session_valid, env, scope, trade_date,
 def run_observer(*, env: str, trade_date: str, scope: str,
                  parent_pid: int, watchlist: list[dict],
                  min_interval_sec: float = 10.0,
-                 max_runtime_sec: float = 180.0 * 60.0,
+                 max_runtime_sec: float = 12.0 * 60.0 * 60.0,
                  continuous: bool = False) -> int:
     if env != "practice" or (not continuous and parent_pid < 2):
         return 2
