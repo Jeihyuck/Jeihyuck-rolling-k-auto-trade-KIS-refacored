@@ -120,13 +120,24 @@ def publish_completed_minute(*, date: str, account_scope: str, code: str,
                     "order_authorization": False, "events": {},
                 }
             prior = body["events"].get(symbol) or {}
+            if not isinstance(prior, dict):
+                return {"state": "EVENT_STORE_UNTRUSTED"}
             prior_ts = prior.get("bar_ts")
             if prior_ts is not None:
                 try:
                     previous = datetime.fromisoformat(prior_ts)
-                except ValueError:
+                    if previous.tzinfo is None:
+                        return {"state": "EVENT_STORE_UNTRUSTED"}
+                except (ValueError, TypeError):
                     return {"state": "EVENT_STORE_UNTRUSTED"}
-                if latest <= previous:
+                # A native-proof repair/readback can change the stored digest
+                # without advancing the latest completed minute. Refresh that
+                # notification, but never replay an older bar or re-authorize
+                # a minute already consumed (the reader dedupes by bar_ts).
+                if latest < previous or (
+                    latest == previous
+                    and prior.get("proof_sha256") == event["proof_sha256"]
+                ):
                     return {"state": "UNCHANGED", "code": symbol, "tier": tier}
             body["events"][symbol] = event
             body.pop("sha256", None)
@@ -175,7 +186,7 @@ def read_new_verified_events(*, date: str, account_scope: str,
     for symbol, event in body["events"].items():
         tier = ("HOT" if symbol in lock["hot"] else
                 "WARM" if symbol in lock["warm"] else None)
-        if (tier is None or event.get("code") != symbol
+        if (not isinstance(event, dict) or tier is None or event.get("code") != symbol
                 or event.get("tier") != tier
                 or event.get("is_order_authorization") is not False):
             continue
