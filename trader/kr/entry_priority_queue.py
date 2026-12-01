@@ -26,7 +26,7 @@ LOG = logging.getLogger(__name__)
 
 
 def locked_mode() -> bool:
-    return os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "1") == "1"
+    return os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
 
 
 
