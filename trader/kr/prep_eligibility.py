@@ -28,6 +28,13 @@ def collect_prep_eligibility(*, env: str, account_scope: str,
                 or not isinstance(balance.get("output1"), list)
                 or not balance.get("output2")):
             return {"verified": False, "reason": "BROKER_BALANCE_UNVERIFIED"}
+        summary = balance.get("output2")
+        summary = summary[0] if isinstance(summary, list) and summary else summary
+        if not isinstance(summary, dict) or not any(
+            k in summary for k in ("dnca_tot_amt", "scts_evlu_amt",
+                                   "pchs_amt_smtl_amt", "tot_evlu_amt")
+        ):
+            return {"verified": False, "reason": "BROKER_BALANCE_SUMMARY_UNVERIFIED"}
         held = set()
         for row in balance["output1"]:
             if not isinstance(row, dict):
