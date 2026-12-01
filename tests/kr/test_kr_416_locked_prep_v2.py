@@ -42,7 +42,7 @@ def prepared(tmp_path, monkeypatch):
         "contract_hash": "same-day-final30", "prep_run_id": "prep-001",
     }), encoding="utf-8")
     morning = datetime(2026, 12, 1, 8, 10, tzinfo=KST)
-    published = pq.publish_prep_collection(date=DAY, account_scope=SCOPE, now=morning, prep_run_id="prep-001")
+    published = pq.publish_prep_collection(date=DAY, account_scope=SCOPE, now=morning, prep_run_id="prep-001", eligibility_proof={"verified": True, "reason": "test_verified_broker_ledger", "excluded_codes": [], "is_order_authorization": False})
     assert published["state"] == "PREP_COLLECTION_PUBLISHED"
     return target, published
 
@@ -86,7 +86,7 @@ def test_restart_afternoon_and_pb1_attempt_cannot_override_fixed_tiers(prepared)
         assert observed["hot"] == published["hot"]
         assert observed["warm"] == published["warm"]
         assert observed["universe_hash"] == published["universe_hash"]
-    again = pq.publish_prep_collection(date=DAY, account_scope=SCOPE, now=later, prep_run_id="prep-001")
+    again = pq.publish_prep_collection(date=DAY, account_scope=SCOPE, now=later, prep_run_id="prep-001", eligibility_proof={"verified": True, "reason": "test_verified_broker_ledger", "excluded_codes": [], "is_order_authorization": False})
     assert again["state"] == "PREP_COLLECTION_ALREADY_LOCKED"
     assert pq.prep_collection_path(DAY, SCOPE).read_bytes() == original
 
@@ -112,7 +112,7 @@ def test_fail_closed_on_tamper_without_reselection_or_replacement(prepared):
                                       code=published["hot"][0],
                                       now=at(10, 0)) == "KR_PREP_LOCK_MISSING_OR_INVALID"
     assert pq.publish_prep_collection(date=DAY, account_scope=SCOPE,
-                                      now=at(11, 0), prep_run_id="prep-001")["state"] == "PREP_COLLECTION_LOCK_INVALID"
+                                      now=at(11, 0), prep_run_id="prep-001", eligibility_proof={"verified": True, "reason": "test_verified_broker_ledger", "excluded_codes": [], "is_order_authorization": False})["state"] == "PREP_COLLECTION_LOCK_INVALID"
     assert json.loads(source.read_text())["warm"] == ["000030"]
     # Even a correctly checksummed PREP cannot survive a changed Final30 source.
     # Mutate the source after lock: it MUST NOT automatically generate new slots.
@@ -332,3 +332,100 @@ def test_minute_bus_has_no_order_api_and_pb1_runner_uses_serial_writer():
     assert "minute_probe=_kr416_minute_probe" in runner
     assert "try_acquire_lock(lock_conn" in runner
     assert "run_once(" in runner
+
+def test_prep_missing_broker_eligibility_rejects_initial_lock(tmp_path, monkeypatch):
+    path, _ = None, None
+    # Reuse verified fixture state without the original lock to exercise a
+    # fresh PREP attempt that must be blocked on unknown account evidence.
+    monkeypatch.setattr(pq, "repo_root", lambda: tmp_path)
+    monkeypatch.setattr(pq, "_current_sha", lambda: "a" * 40)
+    monkeypatch.setattr(pq, "_verified_active_epoch", lambda **kw: "epoch-test")
+    monkeypatch.setenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "1")
+    final = pq.final30_path(DAY)
+    final.parent.mkdir(parents=True)
+    rows = [{"code": f"{i:06d}", "rank_final30": i,
+             "entry_style_selected": "ENTRY_PULLBACK", "pullback_score": 100 - i}
+            for i in range(1, 31)]
+    final.write_text(json.dumps({"trade_date": DAY, "market": "KR",
+                                 "env": "practice", "as_of": "2026-11-30", "rows": rows}))
+    final.with_name("prep_contract.json").write_text(json.dumps({
+        "trade_date": DAY, "market": "KR", "env": "practice",
+        "contract_ok": True, "trade_can_proceed": True,
+        "final30_rows": 30, "expected_as_of": "2026-11-30",
+        "actual_as_of": "2026-11-30", "contract_hash": "verified",
+    }))
+    rejected = pq.publish_prep_collection(
+        date=DAY, account_scope=SCOPE, now=at(8, 0),
+        prep_run_id="prep-001", eligibility_proof=None)
+    assert rejected["state"] == "PREP_ELIGIBILITY_UNVERIFIED"
+    assert not pq.prep_collection_path(DAY, SCOPE).exists()
+    published = pq.publish_prep_collection(
+        date=DAY, account_scope=SCOPE, now=at(8, 1), prep_run_id="prep-001",
+        eligibility_proof={"verified": True, "reason": "mocked_broker_and_db",
+                           "excluded_codes": ["000001", "000002", "000003",
+                                              "000004", "000005", "000006",
+                                              "000007", "000008", "000009",
+                                              "000010", "000011", "000012",
+                                              "000013", "000014", "000015",
+                                              "000016", "000017", "000018",
+                                              "000019", "000020", "000021",
+                                              "000022", "000023", "000024",
+                                              "000025", "000026"],
+                           "is_order_authorization": False})
+    assert published["state"] == "PREP_COLLECTION_PUBLISHED"
+    assert published["hot"] == ["000027", "000028", "000029", "000030"]
+    assert published["warm"] == []  # Never force-fill missing eligible members.
+
+
+def test_broker_prep_eligibility_excludes_holdings_and_nonterminal_buys(monkeypatch):
+    from trader.kr import prep_eligibility as e
+    from trader.db import repos
+    from trader import account_state
+    class KIS:
+        CANO = "12345678"
+        ACNT_PRDT_CD = "01"
+        def inquire_balance_all(self):
+            return {"output1": [
+                {"pdno": "000001", "hldg_qty": "2"},
+                {"pdno": "000002", "hldg_qty": "0"}],
+                "output2": [{"dnca_tot_amt": "1000000"}]}
+    class Orders:
+        def __init__(self, engine): pass
+        def get_open_orders(self, *args, **kw):
+            assert kw["side"] == "BUY" and kw["include_stale"] is True
+            assert kw["fail_open"] is False
+            return [{"code": "000003", "status": "UNRESOLVED_ACK"}]
+    monkeypatch.setattr(repos, "OrdersRepo", Orders)
+    monkeypatch.setattr(account_state, "get_account_key",
+                        lambda **kw: SCOPE)
+    # Function imported get_account_key at import time; patch the module too.
+    monkeypatch.setattr(e, "get_account_key", lambda **kw: SCOPE)
+    state = e.collect_prep_eligibility(
+        env="practice", account_scope=SCOPE, engine=object(), kis=KIS())
+    assert state["verified"] is True
+    assert state["is_order_authorization"] is False
+    assert set(state["excluded_codes"]) == {"000001", "000003", "122630"}
+    monkeypatch.setattr(e, "get_account_key", lambda **kw: "practice:00000000:01")
+    assert e.collect_prep_eligibility(
+        env="practice", account_scope=SCOPE, engine=object(), kis=KIS()
+    )["reason"] == "BROKER_ACCOUNT_SCOPE_MISMATCH"
+    class Stub(KIS):
+        def inquire_balance_all(self):
+            return {"_stub": True, "output1": [], "output2": [{}]}
+    monkeypatch.setattr(e, "get_account_key", lambda **kw: SCOPE)
+    assert e.collect_prep_eligibility(
+        env="practice", account_scope=SCOPE, engine=object(), kis=Stub()
+    )["verified"] is False
+
+
+def test_active_epoch_rotation_invalidates_new_buy_only(prepared, monkeypatch):
+    _, published = prepared
+    code = published["hot"][0]
+    assert pq.locked_new_entry_reason(
+        date=DAY, account_scope=SCOPE, code=code, now=at(10, 0)) is None
+    monkeypatch.setattr(pq, "_verified_active_epoch", lambda **kw: "epoch-ROTATED")
+    assert pq.locked_new_entry_reason(
+        date=DAY, account_scope=SCOPE, code=code, now=at(10, 0)
+    ) == "KR_PREP_LOCK_MISSING_OR_INVALID"
+    assert pq.collection_priorities(
+        date=DAY, account_scope=SCOPE, now=at(10, 0))["hot"] == published["hot"]
