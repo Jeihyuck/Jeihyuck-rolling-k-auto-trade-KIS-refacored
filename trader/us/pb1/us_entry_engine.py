@@ -973,6 +973,58 @@ def generate_entry_intents(
     # Sort candidates by score (descending)
     candidates.sort(key=lambda x: x[0], reverse=True)
     
+    # PREP's scoped day-long lock controls the US_STANDARD *new entry*
+    # universe; held-position ADD stays on the existing independent policy.
+    # An unavailable/mismatched PREP is not permission to buy from COLD.
+    _locked_prep_required = bool(
+        # The focused canonical retry deliberately disables *publication*.
+        # It MUST NOT disable the independent immutable universe admission.
+        os.getenv("KIS_ENV", "practice").lower() == "practice"
+        # Observer collection may be paused, but the scoped BUY admission
+        # must remain active: disabling a reader never unlocks COLD buys.
+        # An enabled lock MUST NOT be disabled merely because the observer or
+        # account-scope bootstrap failed. In that case frozen lookup fails
+        # closed for NEW BUY; held ADD keeps its existing independent gates.
+        and os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "1") == "1"
+        and (str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
+             or os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED") == "1")
+    )
+    if _locked_prep_required:
+        from trader.us.symbols import normalize_us_exchange
+        from trader.us.entry_timing.opening_observer import locked_prep_entry_pairs
+        _scope = str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
+        if not _scope:
+            _frozen = set()
+            _lock_state = "PREP_SCOPE_MISSING"
+            logger.error("[US_ENTRY][PREP_SCOPE_MISSING] action=BLOCK_NEW_BUY "
+                         "held_add_policy=unchanged observer=not_authority")
+        else:
+            try:
+                _frozen = locked_prep_entry_pairs(
+                    env="practice",
+                    scope=_scope,
+                    trade_date=_resolve_us_trade_date(now))
+                _lock_state = "PREP_VALID"
+            except (OSError, ValueError, TypeError, KeyError, ImportError) as exc:
+                _frozen = set()
+                _lock_state = "PREP_UNAVAILABLE_" + type(exc).__name__
+        _retained = []
+        for _candidate in candidates:
+            _position = (_candidate[4] or {}).get("position_state")
+            try:
+                _key = (str(_candidate[1]).upper().strip(),
+                        normalize_us_exchange(_candidate[2]))
+            except (TypeError, ValueError):
+                _key = None
+            if _position == "HELD" or _key in _frozen:
+                _retained.append(_candidate)
+            else:
+                track_skip(_candidate[1], "outside_locked_prep_hot_warm",
+                           {"lock_state": _lock_state})
+        candidates = _retained
+        logger.info("[US_ENTRY][PREP_LOCK_ENFORCED] state=%s locked=%d retained=%d",
+                    _lock_state, len(_frozen), len(candidates))
+
     # Price lookup plan logging: 보유/신규 후보를 분리해 top8이 보유종목으로만 채워지는 것을 방지한다.
     total_candidates = len(candidates)
     candidates_needing_price = sum(1 for c in candidates if c[3] is None)
@@ -1033,11 +1085,26 @@ def generate_entry_intents(
     ):
         try:
             from trader.us.entry_timing.opening_observer import publish_preminute_candidates
+            # The transient execution manifest must not allocate HOT/WARM
+            # event slots to an unrelated held-position ADD or COLD symbol.
+            # Those independent ADD intents remain eligible in candidates.
+            def _is_locked_collection_candidate(candidate):
+                try:
+                    return (
+                        str(candidate[1]).upper().strip(),
+                        normalize_us_exchange(candidate[2]),
+                    ) in _frozen
+                except (TypeError, ValueError, IndexError):
+                    return False
+            _collection_candidates = (
+                [c for c in candidates if _is_locked_collection_candidate(c)]
+                if _locked_prep_required else candidates
+            )
             _priority_stats = publish_preminute_candidates(
                 env="practice",
                 scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE")).strip(),
                 trade_date=_resolve_us_trade_date(now),
-                candidates=candidates,
+                candidates=_collection_candidates,
             )
             _hot_retry_generation = _priority_stats["generation"]
             logger.info(
@@ -1204,6 +1271,18 @@ def generate_entry_intents(
 
         position_state_for_order = position_state or (entry_meta or {}).get("position_state", "NOT_HELD")
         position_action = "ADD_TO_EXISTING_BUY" if position_state_for_order == "HELD" else "NEW_POSITION_BUY"
+        if _locked_prep_required and position_action == "NEW_POSITION_BUY":
+            from zoneinfo import ZoneInfo
+            _et = (now or datetime.now(ZoneInfo("America/New_York")))
+            if _et.tzinfo is None:
+                track_skip(symbol, "opening_window_clock_unverified")
+                continue
+            _et = _et.astimezone(ZoneInfo("America/New_York"))
+            if (_et.date().isoformat() != _resolve_us_trade_date(now)
+                    or (_et.hour, _et.minute) < (10, 0)):
+                track_skip(symbol, "opening_30m_analysis_no_new_buy",
+                           {"observed_at_et": _et.isoformat()})
+                continue
         # Price-aware observation is separate from PREP eligibility and the
         # time-only opening BUY block. It consumes ALREADY-PERSISTED native KIS
         # minute bars with bounded local read; never fetches historical REST

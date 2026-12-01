@@ -1514,6 +1514,7 @@ def run_trade_session(
         _hot_idle_wait=None
         _hot_focus=None
         _hot_not_before=0.0
+        _minute_consumed={}  # exact native-minute identities persist across ticks
         _protective_tick_count = 0
         warn_count = 0
         consecutive_errors = 0
@@ -2770,7 +2771,23 @@ def run_trade_session(
                         from trader.us.runner.protective_entry_interrupt import make_idle_hard_stop_poll
                         _idle_poll=make_idle_hard_stop_poll(_remaining_protective_watch,trade_date=trade_date,env=env)
                     _hot_poll=None
-                    if (sleep_sec>5 and _hot_idle_wait and not offline and max_ticks==0
+                    _locked_minute_mode=os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED","0")=="1"
+                    # A completed native 1m can request a focused canonical
+                    # reassessment even if the last ordinary Tick did not
+                    # publish a WAIT-only hot list. Never start a second writer,
+                    # and never put BUY ahead of an outstanding SELL/reconcile.
+                    _minute_safe_result=(
+                        isinstance(tick_result,dict)
+                        and tick_result.get("status")=="OK_NO_TRADE"
+                        and tick_result.get("runtime_integrity_status")=="OK"
+                        and tick_result.get("entry_liveness_status")=="OK"
+                        and tick_result.get("exit_route_reconcile_required") is False
+                        and not tick_result.get("orders")
+                        and not tick_result.get("entry_intents")
+                        and not tick_result.get("exit_intents"))
+                    if ((sleep_sec>5 or _locked_minute_mode)
+                            and (_hot_idle_wait or _locked_minute_mode)
+                            and not offline and max_ticks==0
                             and not resolved_signal_only and kis_order_allowed and env=="practice"
                             and _reconcile_mode=="WORKER" and not _unreaped_child_seen
                             and session_execution_mode=="NORMAL" and not timeout_entry_block
@@ -2778,12 +2795,49 @@ def run_trade_session(
                             and bool(prep_guard_result.get("exit_can_proceed",True))
                             and os.getenv("US_DISABLE_TICK_PROCESS_ISOLATION")!="1"
                             and os.getenv("WSL_RUN_MARKET","").upper()=="US"
-                            and os.getenv("US_HOT_EVENT_RETRY_ENABLED","1")=="1"):
-                        from trader.us.entry_timing.hot_event_evaluator import make_hot_slot_poll,combine_idle_polls
-                        _hot_poll=make_hot_slot_poll(_hot_idle_wait,env=env,
+                            and os.getenv("US_HOT_EVENT_RETRY_ENABLED","1")=="1"
+                            and (not _locked_minute_mode or _minute_safe_result)):
+                        from trader.us.entry_timing.hot_event_evaluator import (
+                            make_hot_slot_poll, make_locked_minute_slot_poll,
+                            combine_idle_polls,
+                        )
+                        _hot_poll=(make_locked_minute_slot_poll(
+                            env=env,
                             scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip(),
-                            trade_date=trade_date,not_before_monotonic=_hot_not_before)
+                            trade_date=trade_date,not_before_monotonic=_hot_not_before,
+                            consumed=_minute_consumed)
+                            if _locked_minute_mode else
+                            make_hot_slot_poll(_hot_idle_wait,env=env,
+                                scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip(),
+                                trade_date=trade_date,not_before_monotonic=_hot_not_before))
                         _idle_poll=combine_idle_polls(_idle_poll,_hot_poll)
+                    if (_locked_minute_mode and sleep_sec<=5
+                            and _idle_poll is not None):
+                        # A normal Tick that consumed its whole 180s interval
+                        # still offers one serial read-only event check; never
+                        # wait for a second normal tick just to acknowledge
+                        # an already-completed native minute. Protective SELL
+                        # polls run first via combine_idle_polls.
+                        try:
+                            _short_wakeup=_idle_poll()
+                        except Exception as _minute_poll_exc:
+                            logger.warning("[US_1M][SERIAL_POLL_UNAVAILABLE] "
+                                           "error_type=%s action=NO_ORDER",
+                                           type(_minute_poll_exc).__name__)
+                            _short_wakeup=None
+                        if _short_wakeup is not None:
+                            if (isinstance(_short_wakeup,dict)
+                                    and _short_wakeup.get("kind")=="hot_slot"):
+                                _hot_focus=_short_wakeup
+                                _hot_not_before=time_mod.monotonic()+2.0
+                                _hot_idle_wait=None
+                                logger.info("[US_1M][SERIAL_READY_AFTER_TICK] pairs=%s "
+                                            "action=CANONICAL_RECHECK",
+                                            _short_wakeup.get("pairs"))
+                            else:
+                                _protective_wakeup=_short_wakeup
+                                _hot_idle_wait=None
+                            continue
                     if _idle_poll is not None:
                         if _protective_slot_deadline is None:
                             _protective_slot_deadline=time_mod.monotonic()+sleep_sec
@@ -2791,7 +2845,10 @@ def run_trade_session(
                         if isinstance(_protective_wakeup,dict) and _protective_wakeup.get("kind")=="hot_slot":
                             # Consume the already scheduled normal slot, not an extra
                             # BUY tick. No chain advance before its original boundary.
-                            _hot_not_before=_protective_slot_deadline
+                            _hot_not_before=(
+                                time_mod.monotonic()+2.0
+                                if _locked_minute_mode
+                                else _protective_slot_deadline)
                             _hot_focus=_protective_wakeup
                             logger.info("[US_HOT_EVENT][NORMAL_SLOT_ADVANCED] pairs=%s action=CANONICAL_TICK",_protective_wakeup.get("pairs"))
                             _protective_wakeup=None

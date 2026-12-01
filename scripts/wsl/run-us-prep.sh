@@ -82,6 +82,11 @@ export US_RUN_SOURCE="${US_RUN_SOURCE:-WINDOWS_SCHEDULE}"
 export WSL_RUN_MARKET="US"
 export WSL_RUN_SESSION="prep"
 
+# PREP must enable the read-only post-PREP minute observer before the
+# Python PREP publisher runs. This sources collector flags only; it never
+# arms a KIS order or changes the PREP scan's own WS ownership.
+source scripts/wsl/us-entry-timing-paper-defaults.sh >> "$LOG_FILE" 2>&1
+
 # Use the same practice policy in PREP and trading, including ATR prewarm.
 source scripts/wsl/us-swing-v3-paper-defaults.sh >> "$LOG_FILE" 2>&1
 

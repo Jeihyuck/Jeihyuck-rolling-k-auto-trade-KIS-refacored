@@ -1,4 +1,4 @@
-"""Bounded HOT price opportunity evaluation: no broker routing or authority."""
+"""Bounded HOT/WARM price opportunity evaluation: no broker routing or authority."""
 from __future__ import annotations
 from datetime import datetime, timedelta
 import hashlib
@@ -11,12 +11,12 @@ LOG = logging.getLogger(__name__)
 
 
 def _execution_hot_pairs(payload):
-    """Collection promotion alone cannot authorize an execution HOT hint."""
+    """Only strategy-owned execution HOT/WARM members can produce nonauthorizing hints."""
     inputs = payload["hot_event_inputs"]
     if not isinstance(inputs, dict):
         raise ValueError("invalid HOT inputs")
     symbols, hot = set(), set()
-    for lane, cap in (("hot", 4), ("warm", 8), ("cold", 30)):
+    for lane, cap in (("hot", 4), ("warm", 4), ("cold", 30)):
         entries = payload[lane]
         if not isinstance(entries, list) or len(entries) > cap:
             raise ValueError("invalid execution lane")
@@ -26,7 +26,7 @@ def _execution_hot_pairs(payload):
                     or exchange not in {"NASDAQ", "NYSE", "AMEX"}):
                 raise ValueError("invalid execution symbol")
             symbols.add(symbol)
-            if lane == "hot" and symbol != "TQQQ" and isinstance(inputs.get(symbol), dict):
+            if lane in {"hot", "warm"} and symbol != "TQQQ" and isinstance(inputs.get(symbol), dict):
                 hot.add((symbol, exchange))
     if len(symbols) > 30:
         raise ValueError("execution shortlist exceeds Final30")
@@ -208,7 +208,7 @@ def poll_hot_events(db, *, env, scope, trade_date, hot_pairs, now_et,
     from datetime import date
     from zoneinfo import ZoneInfo
     ny=ZoneInfo("America/New_York")
-    if env != "practice" or not scope or len(hot_pairs)>4 or now_et.tzinfo is None:
+    if env != "practice" or not scope or len(hot_pairs)>8 or now_et.tzinfo is None:
         return []
     now_et=now_et.astimezone(ny)
     day=date.fromisoformat(trade_date)
@@ -379,7 +379,7 @@ def read_hot_retry_hints(*, env, scope, trade_date, generation, waiting,
                 AND observed_epoch BETWEEN ? AND ? AND quote_received_epoch BETWEEN ? AND ?
                 AND observed_epoch>=quote_received_epoch AND observed_epoch-quote_received_epoch<=5
                 AND length(event_id)>0 AND ("""+pair_filter+""")
-                ORDER BY observed_epoch DESC,symbol,exchange LIMIT 4""",
+                ORDER BY observed_epoch DESC,symbol,exchange LIMIT 8""",
                 (trade_date,generation,now_epoch-5,now_epoch,now_epoch-5,now_epoch,*params)).fetchall()
         still_eligible=eligible_pairs()
         return {(symbol,exchange) for symbol,exchange,at,received,event_id in rows
@@ -427,6 +427,111 @@ def iter_candidates_with_hot_retries(candidates, *, waiting, ready_reader):
     yield from ready_retries()
 
 
+
+def make_locked_minute_slot_poll(*, env, scope, trade_date,
+                                 not_before_monotonic=0,
+                                 base="runtime/private", clock=None,
+                                 monotonic=None, consumed=None):
+    """Read-only, one-shot-per-completed-native-minute canonical BUY wakeup.
+
+    No BUY decision or broker action happens in this poll. A trusted PREP lock,
+    fresh execution-owner READY hint, completed KIS native minute, and same
+    session/account/epoch are necessary. The existing serial session child
+    will re-evaluate strategy, cash, risk, reservation, price and broker gates.
+    """
+    import sqlite3
+    import time
+    from contextlib import closing
+    from datetime import datetime, timedelta
+    from trader.us.market_calendar import now_ny, is_us_regular_market_open
+    from trader.us.entry_timing.opening_observer import (
+        locked_prep_entry_pairs, store_path,
+    )
+    from trader.us.entry_timing.opportunity import effective_mode
+    if env != "practice" or not scope or not trade_date:
+        return None
+    if consumed is None:
+        consumed = {}
+    elif not isinstance(consumed, dict):
+        return None
+    epoch_clock = clock or time.time
+    mono = monotonic or time.monotonic
+
+    def poll():
+        if mono() < not_before_monotonic or effective_mode() != "ENFORCE":
+            return None
+        at = now_ny()
+        if (at.tzinfo is None or at.date().isoformat() != trade_date
+                or (at.hour, at.minute) < (10, 0)
+                or not is_us_regular_market_open(at)):
+            return None
+        now_epoch = epoch_clock()
+        try:
+            frozen = locked_prep_entry_pairs(
+                env=env, scope=scope, trade_date=trade_date,
+                base=base, now_epoch=now_epoch)
+            if not frozen or len(frozen) > 8:
+                return None
+            manifest = collection_manifest(
+                env=env, scope=scope, trade_date=trade_date,
+                now_epoch=now_epoch, base=base)
+            if not manifest:
+                return None
+            ready = read_hot_retry_hints(
+                env=env, scope=scope, trade_date=trade_date,
+                generation=manifest["generation"], waiting=frozen,
+                now_epoch=now_epoch, base=base)
+            if not ready:
+                return None
+            path = store_path(env=env, account_scope=scope,
+                              trade_date=trade_date, base=base)
+            if not path.is_file():
+                return None
+            fresh_pairs = []
+            with closing(sqlite3.connect(
+                    "file:" + str(path.resolve()) + "?mode=ro",
+                    uri=True, timeout=0.025)) as db:
+                for symbol, exchange in sorted(set(ready) & frozen):
+                    row = db.execute("""
+                        SELECT b.minute_et FROM verified_bars b
+                        WHERE b.trade_date=? AND b.symbol=? AND b.owner='US_STANDARD'
+                          AND b.source='KIS_OVERSEAS_1M'
+                          AND NOT EXISTS (
+                             SELECT 1 FROM bar_conflicts c
+                             WHERE c.trade_date=b.trade_date AND c.symbol=b.symbol
+                               AND c.owner=b.owner AND c.minute_et=b.minute_et
+                               AND c.source=b.source AND c.status='UNRESOLVED')
+                        ORDER BY b.minute_et DESC LIMIT 1
+                    """, (trade_date, symbol)).fetchone()
+                    if not row:
+                        continue
+                    minute_et = datetime.fromisoformat(row[0])
+                    if (minute_et.tzinfo is None or minute_et.date() != at.date()
+                            or not timedelta(0) <= at - (minute_et + timedelta(minutes=1))
+                            <= timedelta(seconds=180)
+                            or consumed.get((symbol, exchange)) == row[0]):
+                        continue
+                    fresh_pairs.append((symbol, exchange, row[0]))
+            if not fresh_pairs:
+                return None
+            # Consume only an observed native minute; a fresh later minute
+            # can be evaluated again, but the same one never spins a BUY loop.
+            for symbol, exchange, minute in fresh_pairs:
+                consumed[(symbol, exchange)] = minute
+            LOG.info("[US_1M][MINUTE_EVALUATION] count=%d generation=%s "
+                     "action=SERIAL_CANONICAL_RECHECK",
+                     len(fresh_pairs), manifest["generation"])
+            return {"kind": "hot_slot", "generation": manifest["generation"],
+                    "pairs": [[symbol, exchange]
+                              for symbol, exchange, _ in fresh_pairs]}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError,
+                OverflowError, sqlite3.Error) as exc:
+            LOG.debug("[US_1M][MINUTE_POLL_WAIT] error_type=%s", type(exc).__name__)
+            return None
+    return poll
+
+
+
 def make_hot_slot_poll(waiting, *, env, scope, trade_date, not_before_monotonic=0,
                        base="runtime/private", epoch_clock=None, monotonic=None):
     """A fresh prior-WAIT hint may advance ONE existing normal session slot.
@@ -440,7 +545,7 @@ def make_hot_slot_poll(waiting, *, env, scope, trade_date, not_before_monotonic=
     if (env!="practice" or not scope or not isinstance(waiting,dict)
             or set(waiting)!={"generation","pairs"} or not isinstance(waiting["generation"],str)
             or not waiting["generation"] or not isinstance(waiting["pairs"],list)
-            or not 1<=len(waiting["pairs"])<=4):
+            or not 1<=len(waiting["pairs"])<=8):
         return None
     pairs=set()
     for item in waiting["pairs"]:
@@ -497,7 +602,7 @@ def select_focused_hot_rows(rows, focus, *, env, scope, trade_date, now_epoch,
             or not isinstance(focus,dict) or set(focus)!={"kind","generation","pairs"}
             or focus["kind"]!="hot_slot" or not isinstance(focus["generation"],str)
             or not focus["generation"] or not isinstance(focus["pairs"],list)
-            or not 1<=len(focus["pairs"])<=4):
+            or not 1<=len(focus["pairs"])<=8):
         return []
     pairs=set()
     for item in focus["pairs"]:

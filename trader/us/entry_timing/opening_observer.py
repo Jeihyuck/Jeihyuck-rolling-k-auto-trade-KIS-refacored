@@ -272,6 +272,40 @@ def load_bars(db: sqlite3.Connection, *, trade_date: str, symbol: str,
     return [json.loads(row[0]) for row in reversed(rows)]
 
 
+
+def opening_locked_coverage(db: sqlite3.Connection, *, trade_date: str,
+                            lanes: dict) -> dict:
+    """Read-only aggregate coverage for immutable HOT/WARM native 1m bars.
+
+    This is persisted local evidence, not a KIS transport receipt or an order
+    permission. Never fill missing data from quote samples.
+    """
+    from trader.us.entry_timing.opportunity import opening_coverage
+    selected = list(lanes.get("HOT") or []) + list(lanes.get("WARM") or [])
+    if len(selected) > 8 or len(set(selected)) != len(selected):
+        raise ValueError("US415_OPENING_LOCK_SCOPE_INVALID")
+    counts = []
+    for symbol, _exchange in selected:
+        if not symbol or symbol == "TQQQ":
+            raise ValueError("US415_OPENING_OWNER_INVALID")
+        bars = load_bars(db, trade_date=trade_date, symbol=symbol,
+                         owner="US_STANDARD")
+        coverage = opening_coverage(bars, trade_date)
+        counts.append({"symbol": symbol, "observed": coverage["observed_1m"],
+                       "missing": coverage["missing_1m"],
+                       "opening_high": coverage["opening_high"],
+                       "opening_low": coverage["opening_low"]})
+    present = sum(row["observed"] for row in counts)
+    target = 30 * len(selected)
+    return {"state": ("COMPLETE_FOR_SELECTED" if selected and present == target
+                      else "DATA_WAIT"),
+            "selected": len(selected), "observed": present,
+            "expected_selected": target, "missing": target - present,
+            "target_8x30_met": len(selected) == 8 and present == 240,
+            "symbols": counts}
+
+
+
 def persist_ws_sample(db: sqlite3.Connection, *, trade_date: str,
                       symbol: str, quote: dict, owner: str = "US_STANDARD") -> bool:
     """Audit-only WS quote. The reader must never call these values OHLCV."""
@@ -393,7 +427,7 @@ def priority_manifest_path(*, env: str, scope: str, trade_date: str,
 
 def publish_preminute_candidates(
     *, env: str, scope: str, trade_date: str, candidates: list[tuple],
-    now_epoch: float | None = None, hot_limit: int = 4, warm_limit: int = 8,
+    now_epoch: float | None = None, hot_limit: int = 4, warm_limit: int = 4,
     base: str | Path = "runtime/private", prep_contract: dict | None = None,
 ) -> dict:
     """Publish a non-authorizing, pre-1m shortlist without KIS network I/O.
@@ -431,7 +465,12 @@ def publish_preminute_candidates(
             continue
         seen.add(sym)
         ranked.append({"symbol": sym, "exchange": exchange, "score": score_value,
-                       "position_state": str(meta.get("position_state") or "")})
+                       "position_state": str(meta.get("position_state") or ""),
+                       "rank_final30": meta.get("rank_final30"),
+                       "entry_style": str(meta.get("entry_style_selected") or
+                                          meta.get("entry_style") or ""),
+                       "eligibility_reason": str(meta.get("prep_eligibility_reason") or
+                                                 "PROVISIONAL_UNVERIFIED")})
     # Event evaluation only uses strategy-owned preminute metadata.
     # Never infer an entry family from PREP rank or publish an order intent.
     from trader.us.pb1.us_explain import normalize_us_entry_style
@@ -506,7 +545,7 @@ def publish_preminute_candidates(
                 pass
     hot_keys = {(row["symbol"],row["exchange"]) for row in hot}
     remaining = [row for row in ranked if (row["symbol"],row["exchange"]) not in hot_keys]
-    warm = remaining[:max(0, min(8, int(warm_limit)))]
+    warm = remaining[:max(0, min(4, int(warm_limit)))]
     payload = {
         "schema": "US_PREMINUTE_PRIORITY_V1", "env": env,
         "owner": "US_STANDARD", "trade_date": trade_date,
@@ -553,14 +592,60 @@ def publish_preminute_candidates(
         close = datetime.combine(day, regular_close_time_for_date(day), tzinfo=NY).timestamp()
         if not is_us_trading_day(day) or epoch >= close:
             raise ValueError("PREP_COLLECTION_OUTSIDE_SESSION")
+        members = [
+            {"symbol": row["symbol"], "exchange": row["exchange"],
+             "tier": tier, "rank_final30": row["rank_final30"],
+             "score": row["score"], "entry_style": row["entry_style"],
+             "position_state": row["position_state"],
+             "eligibility_reason": row["eligibility_reason"],
+             "strategy_owner": "US_STANDARD"}
+            for tier, items in (("HOT", hot), ("WARM", warm))
+            for row in items
+        ]
+        member_digest = hashlib.sha256(json.dumps(
+            members, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()).hexdigest()
         payload.update(schema="US_PREP_COLLECTION_PRIORITY_V2", market="US",
                        kind="COLLECTION_PRIORITY", expires_epoch=close,
                        final30_digest=prep_contract["final30_hash"],
                        prep_contract_hash=_prep_collection_contract_hash(prep_contract),
                        source_code_sha=prep_contract["run_revision"],
+                       prep_run_id=str(prep_contract.get("run_id") or ""),
+                       trading_epoch_id=scope.rsplit(":", 1)[-1],
+                       universe_version="US_PREP_COLLECTION_PRIORITY_V2",
+                       selected_at=datetime.fromtimestamp(epoch, NY).isoformat(),
+                       members=members, member_digest=member_digest,
                        selection_reason="PREP_FINAL30_EXISTING_RANK",
-                       position_and_quantity_state="PROVISIONAL_UNVERIFIED")
+                       position_and_quantity_state=(
+                           "DB_EPOCH_PENDING_POSITION_SCREENED"
+                           if os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+                           else "PROVISIONAL_UNVERIFIED"))
         path = path.with_suffix(".prep.json")
+    if prep_contract is not None and path.exists():
+        # The day-long PREP lock is immutable. A second PREP cannot silently
+        # swap its eight candidates even if a new 180s execution shortlist or
+        # process restart would otherwise allow a rebind.
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+            immutable = ("schema", "market", "kind", "owner", "env",
+                         "trade_date", "scope_sha256", "final30_digest",
+                         "prep_contract_hash", "source_code_sha",
+                         "hot", "warm", "cold", "members", "member_digest",
+                         "is_order_authorization")
+            if not all(previous.get(k) == payload.get(k) for k in immutable):
+                raise ValueError("US_PREP_LOCK_CONFLICT")
+            if (float(previous.get("expires_epoch", 0)) != payload["expires_epoch"]
+                    or float(previous.get("created_epoch", 0)) > epoch + 5):
+                raise ValueError("US_PREP_LOCK_TIME_CONFLICT")
+            LOG.info("[US_PREP][HOT_WARM_LOCKED] date=%s hot=%d warm=%d preserved=1",
+                     trade_date, len(payload["hot"]), len(payload["warm"]))
+            return {"hot": len(payload["hot"]), "warm": len(payload["warm"]),
+                    "generation": previous["generation"]}
+        except (OSError, TypeError, KeyError, json.JSONDecodeError) as exc:
+            raise ValueError("US_PREP_LOCK_UNREADABLE") from exc
+    if prep_contract is not None:
+        LOG.info("[US_PREP][HOT_WARM_LOCKED] date=%s hot=%d warm=%d preserved=0",
+                 trade_date, len(payload["hot"]), len(payload["warm"]))
     temp_name = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -596,13 +681,56 @@ def publish_prep_collection_priority(*, env, scope, trade_date, rows, contract,
             or not contract.get("run_revision") or contract["run_revision"] == "unknown"
             or contract.get("final30_hash") != _compute_final30_hash({"final30_scored": rows})):
         raise ValueError("PREP_COLLECTION_CONTRACT_INVALID")
+    # In approved US practice sessions the PREP shortlist is screened against
+    # a fresh, active-epoch durable snapshot. It is NOT a KIS authorization:
+    # the canonical live BUY path still rechecks positions, orders, and risk.
+    strict = env == "practice" and os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+    held, pending = set(), set()
+    if strict and int(contract.get("entry_can_proceed", 0) or 0) == 1:
+        from trader.us.db.repos import load_us_prep_entry_admission_snapshot
+        symbols = [str(row.get("symbol") or "").strip().upper() for row in rows
+                   if isinstance(row, dict)]
+        snapshot = load_us_prep_entry_admission_snapshot(
+            symbols=symbols, trade_date=trade_date)
+        held, pending = snapshot["held"], snapshot["pending"]
+    elif strict:
+        LOG.info("[US_PREP][ELIGIBILITY_BLOCK] date=%s reason=prep_entry_gate",
+                 trade_date)
+    from trader.us.pb1.us_explain import validate_tradable_us_entry_style
     candidates = []
     for row in sorted(rows, key=lambda x: int(x.get("rank_final30") or 999)):
         meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+        symbol = str(row.get("symbol") or "").strip().upper()
+        owner = str(row.get("strategy_owner") or meta.get("strategy_owner") or "US_STANDARD").upper()
+        # Use the SAME established strategy-family validator as the
+        # canonical PB1 preflight. No new scoring or threshold is introduced.
+        # A held ADD retains its original lifecycle style and is not rejected
+        # merely because today's Final30 lacks a new-entry family.
+        style_valid, selected_style = validate_tradable_us_entry_style(
+            row.get("entry_style_selected") or meta.get("entry_style_selected")
+            or row.get("entry_style") or meta.get("entry_style"))
+        if strict and symbol not in held and not style_valid:
+            LOG.info("[US_PREP][ELIGIBILITY_EXCLUDED] symbol=%s "
+                     "reason=untradable_new_entry_style family=%s", symbol, selected_style)
+            continue
+        if strict and (int(contract.get("entry_can_proceed", 0) or 0) != 1
+                       or owner != "US_STANDARD" or symbol in pending):
+            if symbol in pending:
+                LOG.info("[US_PREP][ELIGIBILITY_EXCLUDED] symbol=%s reason=pending_order",
+                         symbol)
+            continue
         candidates.append((row.get("score_final") or row.get("final_score") or row.get("score"),
                            row.get("symbol"), row.get("exchange"), None,
-                           {**meta, "strategy_owner": row.get("strategy_owner") or meta.get("strategy_owner") or "US_STANDARD",
-                            "position_state": "PROVISIONAL_UNKNOWN"}))
+                           {**meta, "strategy_owner": owner,
+                            "rank_final30": row.get("rank_final30"),
+                            "entry_style_selected": row.get("entry_style_selected") or meta.get("entry_style_selected"),
+                            "position_state": ("HELD" if symbol in held else "NOT_HELD")
+                                              if strict else "PROVISIONAL_UNKNOWN",
+                            "prep_eligibility_reason": "DB_EPOCH_PENDING_POSITION_SCREENED"
+                                                       if strict else "PROVISIONAL_UNVERIFIED"}))
+    LOG.info("[US_PREP][ELIGIBILITY_SNAPSHOT] date=%s strict=%d final30=%d "
+             "eligible=%d held=%d pending=%d",
+             trade_date, int(strict), len(rows), len(candidates), len(held), len(pending))
     return publish_preminute_candidates(env=env, scope=scope, trade_date=trade_date,
                candidates=candidates, now_epoch=now_epoch, base=base, prep_contract=contract)
 
@@ -661,7 +789,7 @@ def load_preminute_priority(
             return fallback, "STALE"
         lanes: dict[str, list[tuple[str, str]]] = {"HOT": [], "WARM": [], "COLD": []}
         selected = set()
-        for lane, cap in (("HOT", 4), ("WARM", 8), ("COLD", 30)):
+        for lane, cap in (("HOT", 4), ("WARM", 4), ("COLD", 30)):
             rows = payload.get(lane.lower())
             if not isinstance(rows, list) or len(rows) > cap:
                 return fallback, "INVALID"
@@ -674,6 +802,28 @@ def load_preminute_priority(
                     return fallback, "INVALID"
                 selected.add(sym)
                 lanes[lane].append((sym, exch))
+        if prep_only:
+            # A lock is not verified by its names alone: selected metadata
+            # must be tamper-evident and follow the exact same immutable tiers.
+            members = payload.get("members")
+            expected = [(tier, pair) for tier in ("HOT", "WARM")
+                        for pair in lanes[tier]]
+            if not isinstance(members, list) or len(members) != len(expected):
+                return fallback, "INVALID"
+            for member, (tier, pair) in zip(members, expected):
+                if (not isinstance(member, dict)
+                        or member.get("tier") != tier
+                        or (member.get("symbol"), member.get("exchange")) != pair
+                        or member.get("strategy_owner") != "US_STANDARD"
+                        or member.get("eligibility_reason") not in {
+                            "DB_EPOCH_PENDING_POSITION_SCREENED", "PROVISIONAL_UNVERIFIED"
+                        }):
+                    return fallback, "INVALID"
+            digest = hashlib.sha256(json.dumps(
+                members, sort_keys=True, separators=(",", ":"), allow_nan=False
+            ).encode()).hexdigest()
+            if payload.get("member_digest") != digest:
+                return fallback, "INVALID"
         return lanes, "PREP_VALID" if prep_only else "VALID"
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
         return fallback, "INVALID"
@@ -690,7 +840,7 @@ def merge_collection_priorities(execution, prep):
         execution["HOT"] + execution["WARM"] +
         prep["HOT"] + prep["WARM"] + execution["COLD"] + prep["COLD"]
     ))[:30]
-    return {"HOT": ranked[:4], "WARM": ranked[4:12], "COLD": ranked[12:]}
+    return {"HOT": ranked[:4], "WARM": ranked[4:8], "COLD": ranked[8:]}
 
 
 def collection_priorities(*, env, scope, trade_date, pairs, now_epoch=None,
@@ -725,12 +875,11 @@ def collection_priorities(*, env, scope, trade_date, pairs, now_epoch=None,
         fallback, prep_state = load_preminute_priority(**verified_kw, prep_only=True,
                                                         verified_prep_contract=contract)
         if prep_state == "PREP_VALID":
-            if changed:
-                # Revalidate the execution list against the NEW universe;
-                # old removed symbols cannot survive as collection targets.
-                lanes, state = load_preminute_priority(**verified_kw)
-            if state == "VALID":
-                return merge_collection_priorities(lanes, fallback), "VALID"
+            # A verified PREP universe is the immutable *collection* authority
+            # for this date. Execution tick priorities must never admit COLD
+            # or displace a locked symbol (even while their 180s TTL is valid).
+            LOG.debug("[US_1M][PREP_LOCK_CONSUMED] date=%s hot=%d warm=%d",
+                      trade_date, len(fallback["HOT"]), len(fallback["WARM"]))
             return fallback, prep_state
         if changed or allow_prep_rebind:
             return {"HOT": [], "WARM": [], "COLD": []}, "PREP_REBIND_UNVERIFIED"
@@ -738,6 +887,36 @@ def collection_priorities(*, env, scope, trade_date, pairs, now_epoch=None,
         if allow_prep_rebind:
             return {"HOT": [], "WARM": [], "COLD": []}, "PREP_REBIND_UNVERIFIED"
     return lanes, state
+
+
+
+def locked_prep_entry_pairs(*, env: str, scope: str, trade_date: str,
+                            base: str | Path = "runtime/private",
+                            now_epoch: float | None = None) -> set[tuple[str, str]]:
+    """Fail closed unless PREP-scored rows and scoped day-long lock agree.
+
+    Collection selection is not order permission. A canonical entry tick still
+    checks the fresh position, strategy, risk, account reservation and broker.
+    """
+    from trader.us.path_contract import us_prep_contract_path, us_final30_scored_path
+    from trader.us.prep_contract import _compute_final30_hash
+    contract = json.loads(us_prep_contract_path(trade_date).read_text(encoding="utf-8"))
+    scored = json.loads(us_final30_scored_path(trade_date).read_text(encoding="utf-8"))
+    rows = scored["final30_scored"]
+    if (not isinstance(rows, list) or len(rows) > 30
+            or scored.get("trade_date") != trade_date or scored.get("env") != env
+            or contract.get("final30_hash") != _compute_final30_hash({"final30_scored": rows})):
+        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID")
+    pairs = standard_entry_pairs(rows)
+    lanes, state = load_preminute_priority(
+        env=env, scope=scope, trade_date=trade_date, pairs=pairs,
+        base=base, now_epoch=now_epoch, prep_only=True, verified_prep_contract=contract)
+    if state != "PREP_VALID" or len(lanes["HOT"]) > 4 or len(lanes["WARM"]) > 4:
+        raise ValueError("US_LOCKED_PREP_NOT_VERIFIED")
+    frozen = set(lanes["HOT"] + lanes["WARM"])
+    if len(frozen) != len(lanes["HOT"]) + len(lanes["WARM"]) or len(frozen) > 8:
+        raise ValueError("US_LOCKED_PREP_DUPLICATE_OR_OVERCAP")
+    return frozen
 
 
 def next_priority_pair(
@@ -748,17 +927,17 @@ def next_priority_pair(
     now_mono: float | None = None,
     poll_interval_sec: float = 10.0,
 ) -> tuple[tuple[str, str], str] | None:
-    """V2 4:1:1; prioritize HOT attempt deadlines without adding requests.
+    """Alternate HOT/WARM; never schedule COLD entry collection.
 
     Attempt time is scheduling evidence, not proof of a fresh completed bar.
     An overdue established symbol wins over repeated promotions. The next
     ordinary HOT slot still honors unattempted promotions and rotation.
     """
-    if any(len(lanes.get(tier) or []) > cap for tier, cap in (("HOT", 4), ("WARM", 8), ("COLD", 30))):
+    if any(len(lanes.get(tier) or []) > cap for tier, cap in (("HOT", 4), ("WARM", 4), ("COLD", 30))):
         return None
-    schedule = ("HOT", "HOT", "HOT", "HOT", "WARM", "COLD")
+    schedule = ("HOT", "WARM")
     preferred = schedule[slot % len(schedule)]
-    tier = preferred if lanes.get(preferred) else "HOT"
+    tier = preferred if lanes.get(preferred) else ("WARM" if preferred == "HOT" else "HOT")
     lane = lanes.get(tier) or []
     if not lane:
         return None
@@ -792,7 +971,9 @@ def _minute_repair_targets(db, *, trade_date, symbol, requested_at):
         "SELECT DISTINCT minute_et FROM bar_conflicts WHERE trade_date=? AND symbol=? "
         "AND owner='US_STANDARD' AND status='UNRESOLVED'", (trade_date, symbol.upper()))}
     opening = requested_at.replace(hour=9, minute=30, second=0, microsecond=0)
-    elapsed = min(30, max(0, int((requested_at-opening).total_seconds() // 60)))
+    # Detect gaps across the *whole* regular session, not just the opening
+    # 30 and latest four minutes; actual repair I/O remains capped per slot.
+    elapsed = min(390, max(0, int((requested_at-opening).total_seconds() // 60)))
     expected = {(opening + timedelta(minutes=i)).isoformat() for i in range(elapsed)}
     latest_boundary = requested_at.replace(second=0, microsecond=0)
     expected.update(at.isoformat() for i in range(1,5)
@@ -802,10 +983,11 @@ def _minute_repair_targets(db, *, trade_date, symbol, requested_at):
 
 def collect_hot_minutes(client, db, *, symbol, exchange, trade_date,
                         repair_due: bool, still_hot, max_pages: int = 4, clock=None) -> dict:
-    """Latest first, then bounded native historical pages only for a HOT symbol."""
+    """Latest first, then bounded native pages for a locked HOT/WARM symbol."""
     cursor = ""
     seen = set()
     requests = changed = 0
+    native_received = parsed_completed = 0
     missing = conflicts = None
     clock = clock or time.monotonic
     deadline = clock() + 8.0
@@ -819,6 +1001,9 @@ def collect_hot_minutes(client, db, *, symbol, exchange, trade_date,
         requested_at = page["requested_at"].astimezone(NY)
         if requested_at.date().isoformat() != trade_date:
             break
+        native_received += len(page["rows"])
+        parsed_completed += len(normalize_bars(page["rows"], trade_date=trade_date,
+                                                now_et=requested_at))
         changed += persist_bars(db, trade_date=trade_date, symbol=symbol,
                                 owner="US_STANDARD", native_rows=page["rows"],
                                 now_et=requested_at, observation_id=page["observation_id"],
@@ -842,6 +1027,7 @@ def collect_hot_minutes(client, db, *, symbol, exchange, trade_date,
         LOG.info("[US_OPENING_OBSERVER][HISTORICAL_REPAIR] symbol=%s cursor=%s targets=%d",
                  symbol, cursor, len(targets))
     return {"requests": requests, "changed": changed,
+            "native_received": native_received, "parsed_completed": parsed_completed,
             "missing_targets": len(missing) if missing is not None else None,
             "conflict_targets": len(conflicts) if conflicts is not None else None}
 
@@ -938,16 +1124,10 @@ def _run_hot_quote_observer(*, stop, session_valid, env, scope, trade_date,
                         now_epoch=now.timestamp(), allow_prep_rebind=continuous)
                     if state in {"VALID", "PREP_VALID"}:
                         poll_hot_events(db, env=env, scope=scope, trade_date=trade_date,
-                                        hot_pairs=lanes["HOT"], now_et=now, quote_reader=quote_reader,
+                                        hot_pairs=lanes["HOT"] + lanes["WARM"], now_et=now, quote_reader=quote_reader,
                                         seen=seen, live_clock=lambda: datetime.now(NY))
-                        if collection_rank is not None and time.monotonic()>=next_rank_refresh:
-                            next_rank_refresh=time.monotonic()+2.0
-                            swap=refresh_collection_rank(db,rank=collection_rank,lanes=lanes,env=env,
-                                scope=scope,trade_date=trade_date,now_et=now,
-                                quote_many=lambda items:get_quotes_many(items,env=env,max_age_sec=5,timeout_sec=.2),
-                                live_clock=lambda:datetime.now(NY))
-                            if swap:
-                                LOG.info("[US_OPENING_OBSERVER][DYNAMIC_COLLECTION_HOT] demote=%s promote=%s action=NO_ORDER",*swap)
+                        # No intraday dynamic re-ranking: PREP membership and
+                        # HOT/WARM tiers remain locked for this session.
                     else:
                         seen.clear()
                 except Exception as exc:
@@ -963,7 +1143,7 @@ def _run_hot_quote_observer(*, stop, session_valid, env, scope, trade_date,
 def run_observer(*, env: str, trade_date: str, scope: str,
                  parent_pid: int, watchlist: list[dict],
                  min_interval_sec: float = 10.0,
-                 max_runtime_sec: float = 180.0 * 60.0,
+                 max_runtime_sec: float = 12.0 * 60.0 * 60.0,
                  continuous: bool = False) -> int:
     if env != "practice" or (not continuous and parent_pid < 2):
         return 2
@@ -994,6 +1174,9 @@ def run_observer(*, env: str, trade_date: str, scope: str,
     client = KisUSClient(env="practice", offline=False)
     ws_on = os.getenv("US_WS_COLLECTOR_ENABLED", "0") == "1"
     next_subscription_refresh = 0.0
+    next_opening_audit = 0.0
+    # Eight eligible symbols x seven-second ordinary slots = 56s
+    # before HTTP/server delay; measure misses instead of asserting SLA.
     interval = max(6.0, float(min_interval_sec))
     start = time.monotonic()
     next_poll = 0.0
@@ -1002,9 +1185,9 @@ def run_observer(*, env: str, trade_date: str, scope: str,
     from trader.us.entry_timing.hot_event_evaluator import CollectionRankState, collection_manifest
     collection_rank=CollectionRankState()
     def dynamic_lanes(lanes):
-        epoch=time.time()
-        manifest=collection_manifest(env=env,scope=scope,trade_date=trade_date,now_epoch=epoch)
-        return collection_rank.apply(lanes,manifest["generation"],epoch) if manifest else lanes
+        # PREP membership and tier stay fixed all day. Price-specific hints
+        # can change assessment urgency, never the locked collection lanes.
+        return lanes
     pointer = 0
     priority_offsets = {"HOT": 0, "WARM": 0, "COLD": 0}
     last_priority_state = None
@@ -1065,6 +1248,20 @@ def run_observer(*, env: str, trade_date: str, scope: str,
                 pairs=pairs, now_epoch=time.time(), allow_prep_rebind=continuous,
             )
             lanes=dynamic_lanes(lanes)
+            # Real persisted bar coverage across all selected members, not
+            # just the one symbol fetched in this rate-limited collector slot.
+            if ((now_et.hour, now_et.minute) >= (10, 0)
+                    and priority_state == "PREP_VALID"
+                    and time.monotonic() >= next_opening_audit):
+                next_opening_audit = time.monotonic() + 60.0
+                try:
+                    coverage = opening_locked_coverage(
+                        db, trade_date=trade_date, lanes=lanes)
+                    LOG.info("[US_1M][OPENING_COVERAGE] payload=%s",
+                             json.dumps(coverage, sort_keys=True, allow_nan=False))
+                except (ValueError, OSError, sqlite3.Error) as exc:
+                    LOG.warning("[US_1M][OPENING_COVERAGE_UNAVAILABLE] type=%s "
+                                "action=DATA_WAIT", type(exc).__name__)
             if ws_on and time.monotonic() >= next_subscription_refresh:
                 try:
                     ensure_started(env=env, offline=False)
@@ -1129,7 +1326,7 @@ def run_observer(*, env: str, trade_date: str, scope: str,
                             and live.time() < close_time and state in {"VALID", "PREP_VALID"}
                             and (symbol, exchange) in current[tier])
                 promoted = tier == "HOT" and (symbol, exchange) in promoted_hot
-                repair_due = tier == "HOT" and (promoted or time.monotonic() >= next_repair_by_symbol.get(symbol, 0.0))
+                repair_due = promoted or time.monotonic() >= next_repair_by_symbol.get(symbol, 0.0)
                 # A failed/deferred native read must not consume the repair
                 # cooldown. A newly promoted HOT symbol gets its first backfill
                 # on a HOT slot without increasing the WARM/COLD request quota.
@@ -1142,7 +1339,7 @@ def run_observer(*, env: str, trade_date: str, scope: str,
                     LOG.info("[US_OPENING_OBSERVER][HOT_ATTEMPT_INTERVAL] symbol=%s interval_sec=%s target_sec=60",
                              symbol, "UNKNOWN" if previous_attempt is None else round(attempted_at-previous_attempt, 3))
                 result = collect_hot_minutes(client, db, symbol=symbol, exchange=exchange,
-                    trade_date=trade_date, repair_due=repair_due, still_hot=_still_hot, max_pages=4 if tier == "HOT" else 1)
+                    trade_date=trade_date, repair_due=repair_due, still_hot=_still_hot, max_pages=4 if tier == "HOT" else 2)
                 delay = repair_retry_delay(result) if repair_due else None
                 if delay is not None:
                     next_repair_by_symbol[symbol] = time.monotonic() + delay
@@ -1151,12 +1348,24 @@ def run_observer(*, env: str, trade_date: str, scope: str,
                              symbol,result["missing_targets"],result["conflict_targets"],delay)
                 elif promoted:
                     LOG.info("[US_OPENING_OBSERVER][PROMOTION_REPAIR_DEFERRED] symbol=%s", symbol)
-                LOG.info("[US_OPENING_OBSERVER][BAR_UPDATE] symbol=%s new_rows=%d requests=%d "
-                         "source=KIS_OVERSEAS_1M action=NO_ORDER", symbol, result["changed"], result["requests"])
+                _verified = load_bars(db, trade_date=trade_date, symbol=symbol)
+                _now = datetime.now(NY)
+                _opening = _now.replace(hour=9, minute=30, second=0, microsecond=0)
+                _expected = min(390, max(0, int((_now - _opening).total_seconds() // 60)))
+                LOG.info("[US_1M][DATA_PIPELINE_PROOF] symbol=%s tier=%s native_requests=%d "
+                         "native_received=%d parsed_completed=%d new_verified_rows=%d "
+                         "entry_reader_rows=%d expected_opening=%d source=KIS_OVERSEAS_1M action=NO_ORDER",
+                         symbol, tier, result["requests"], result["native_received"],
+                         result["parsed_completed"], result["changed"],
+                         len(_verified), min(30, _expected))
+                LOG.info("[US_1M][COLLECTION_PROGRESS] symbol=%s tier=%s "
+                         "expected_bars=%d verified_bars=%d missing_targets=%s conflict_targets=%s",
+                         symbol, tier, _expected, len(_verified),
+                         result["missing_targets"], result["conflict_targets"])
                 from trader.marketdata.opening_range_intelligence import analyze_opening_range
                 summary = analyze_opening_range(
                     market="US", trade_date=trade_date, now=datetime.now(NY),
-                    bars=load_bars(db, trade_date=trade_date, symbol=symbol),
+                    bars=_verified,
                     # Market-specific structural target must be provided by
                     # the actual strategy adapter before a ceiling is emitted.
                     quote=quote or {},
@@ -1207,7 +1416,10 @@ def main() -> int:
         except BlockingIOError:
             LOG.info("[US_OPENING_OBSERVER][ALREADY_RUNNING] action=NO_COLLECTION")
             return 0
-        return run_observer(**kwargs, continuous=True, max_runtime_sec=8*3600)
+        # PREP starts after daily candidate scans; early recovery must not
+        # exhaust an arbitrary 8-hour daemon cap before normal market close.
+        # The actual exchange close, date and active epoch still terminate it.
+        return run_observer(**kwargs, continuous=True, max_runtime_sec=12*3600)
     finally:
         os.close(fd)
 

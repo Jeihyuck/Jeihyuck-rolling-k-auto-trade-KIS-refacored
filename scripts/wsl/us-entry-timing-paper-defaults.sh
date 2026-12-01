@@ -3,7 +3,27 @@
 # Read-only observer and WS data gathering are not order permissions.
 # Explicit OFF safety overrides remain; legacy SHADOW is upgraded to ENFORCE.
 # Real accounts, offline, dry-run and signal-only sessions are not auto-armed.
-if [[ "${KIS_ENV:-}" == "practice" &&
+# PREP launches only a separate GET-only observer AFTER the Final30 run;
+# enabling its collector here never arms orders or owns the PREP scan's WS.
+if [[ "${WSL_RUN_SESSION:-}" == "prep" &&
+      "${KIS_ENV:-}" == "practice" &&
+      "${US_OFFLINE:-0}" != "1" ]]; then
+  # The long-lived read-only PREP child needs the same evaluation mode as
+  # TRADE, otherwise inherited SHADOW/approval=0 silently disables HOT/WARM
+  # events even after AM starts. Explicit OFF is a hard opt-out.
+  case "${US_ENTRY_OPPORTUNITY_MODE:-ENFORCE}" in
+    SHADOW|shadow|Shadow) export US_ENTRY_OPPORTUNITY_MODE="ENFORCE" ;;
+    ENFORCE|OFF) export US_ENTRY_OPPORTUNITY_MODE="${US_ENTRY_OPPORTUNITY_MODE:-ENFORCE}" ;;
+    *) export US_ENTRY_OPPORTUNITY_MODE="OFF" ;;
+  esac
+  export US_ENTRY_OPPORTUNITY_APPROVED="${US_ENTRY_OPPORTUNITY_APPROVED:-1}"
+  export US_LOCKED_PREP_UNIVERSE_ENABLED="${US_LOCKED_PREP_UNIVERSE_ENABLED:-1}"
+  export US_OPENING_OBSERVER_ENABLED="${US_OPENING_OBSERVER_ENABLED:-1}"
+  export US_OPENING_OBSERVER_BAR_FETCH_ENABLED="${US_OPENING_OBSERVER_BAR_FETCH_ENABLED:-1}"
+  export US_WS_COLLECTOR_ENABLED="${US_WS_COLLECTOR_ENABLED:-1}"
+  export US_OPENING_OBSERVER_INTERVAL_SEC="${US_OPENING_OBSERVER_INTERVAL_SEC:-7}"
+  echo "[US_ENTRY_TIMING][PREP_COLLECTION_PROFILE] observer=${US_OPENING_OBSERVER_ENABLED} bars=${US_OPENING_OBSERVER_BAR_FETCH_ENABLED} ws=${US_WS_COLLECTOR_ENABLED} order_permission=unchanged"
+elif [[ "${KIS_ENV:-}" == "practice" &&
       "${US_PAPER_TRADING_ENABLED:-0}" == "1" &&
       "${DRY_RUN:-1}" == "0" &&
       "${US_OFFLINE:-0}" != "1" &&
@@ -26,10 +46,11 @@ if [[ "${KIS_ENV:-}" == "practice" &&
       ;;
   esac
   export US_ENTRY_OPPORTUNITY_APPROVED="${US_ENTRY_OPPORTUNITY_APPROVED:-1}"
+  export US_LOCKED_PREP_UNIVERSE_ENABLED="${US_LOCKED_PREP_UNIVERSE_ENABLED:-1}"
   export US_OPENING_OBSERVER_ENABLED="${US_OPENING_OBSERVER_ENABLED:-1}"
   export US_OPENING_OBSERVER_BAR_FETCH_ENABLED="${US_OPENING_OBSERVER_BAR_FETCH_ENABLED:-1}"
   export US_WS_COLLECTOR_ENABLED="${US_WS_COLLECTOR_ENABLED:-1}"
-  export US_OPENING_OBSERVER_INTERVAL_SEC="${US_OPENING_OBSERVER_INTERVAL_SEC:-10}"
+  export US_OPENING_OBSERVER_INTERVAL_SEC="${US_OPENING_OBSERVER_INTERVAL_SEC:-7}"
   # Use a per-symbol wall-clock observation in approved practice sessions;
   # offline/fixed-time replay retains its injected deterministic timestamp.
   export US_ENTRY_OPPORTUNITY_LIVE_CLOCK="1"

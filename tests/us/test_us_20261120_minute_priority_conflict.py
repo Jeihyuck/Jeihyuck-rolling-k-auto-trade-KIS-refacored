@@ -88,7 +88,7 @@ def test_manifest_candidate_pub_consume_fairness_and_ttl(tmp_path):
         base=tmp_path,
     )
     assert published["hot"] == 4
-    assert published["warm"] == 8
+    assert published["warm"] == 4
     assert priority_manifest_path(
         env="practice", scope="scope:epoch", trade_date=DAY,
         base=tmp_path,
@@ -98,14 +98,14 @@ def test_manifest_candidate_pub_consume_fairness_and_ttl(tmp_path):
         pairs=pairs, now_epoch=1002.0, base=tmp_path,
     )
     assert state == "VALID"
-    assert tuple(map(len, (lanes["HOT"], lanes["WARM"], lanes["COLD"]))) == (4, 8, 6)
+    assert tuple(map(len, (lanes["HOT"], lanes["WARM"], lanes["COLD"]))) == (4, 4, 10)
     offsets = {"HOT": 0, "WARM": 0, "COLD": 0}
     counts = {"HOT": 0, "WARM": 0, "COLD": 0}
     for slot in range(60):
         pair, tier = next_priority_pair(lanes, slot=slot, offsets=offsets)
         assert pair in pairs
         counts[tier] += 1
-    assert counts == {"HOT": 40, "WARM": 10, "COLD": 10}
+    assert counts == {"HOT": 30, "WARM": 30, "COLD": 0}
     assert len({p[0] for p in lanes["HOT"]}) == 4
     stale_lanes, stale = load_preminute_priority(
         env="practice", scope="scope:epoch", trade_date=DAY,
@@ -154,10 +154,10 @@ def test_zero_candidates_does_not_publish_fake_coverage_or_cross_owner(tmp_path)
 
 
 def test_native_priority_limits_lower_tier_slots_and_rejects_overcap():
-    lanes = {"HOT": [], "WARM": _pairs(5), "COLD": _pairs(6)}
-    assert next_priority_pair(lanes, slot=0, offsets={}) is None
+    lanes = {"HOT": [], "WARM": _pairs(4), "COLD": _pairs(6)}
+    assert next_priority_pair(lanes, slot=0, offsets={})[1] == "WARM"
     assert next_priority_pair(lanes, slot=4, offsets={})[1] == "WARM"
-    assert next_priority_pair(lanes, slot=5, offsets={})[1] == "COLD"
+    assert next_priority_pair(lanes, slot=5, offsets={})[1] == "WARM"
     assert next_priority_pair({"HOT": _pairs(5)}, slot=0, offsets={}) is None
     assert next_priority_pair({"WARM": _pairs(9)}, slot=4, offsets={}) is None
 
@@ -252,7 +252,7 @@ def test_continuous_observer_singleton_does_not_start_second_collector(tmp_path,
         os.close(fd)
     assert observer.main() == 0
     assert len(calls) == 1 and calls[0]["continuous"] is True
-    assert calls[0]["max_runtime_sec"] == 8 * 3600
+    assert calls[0]["max_runtime_sec"] == 12 * 3600  # PREP-to-close observer longevity
 
 
 def test_early_close_caps_us_trading_sessions_but_not_close_reconciliation():
@@ -282,7 +282,7 @@ def test_prep_collection_manifest_survives_preopen_ttl_and_rejects_wrong_contrac
                   now_epoch=before+3600, base=tmp_path, prep_only=True)
     lanes, state = load_preminute_priority(**kwargs, verified_prep_contract=contract)
     assert state == "PREP_VALID"
-    assert list(map(len, (lanes["HOT"],lanes["WARM"],lanes["COLD"]))) == [4,8,6]
+    assert list(map(len, (lanes["HOT"],lanes["WARM"],lanes["COLD"]))) == [4,4,10]
     bad = dict(contract, run_revision="b"*40)
     assert load_preminute_priority(**kwargs, verified_prep_contract=bad)[1] == "INVALID"
     with pytest.raises(ValueError):
@@ -293,13 +293,13 @@ def test_prep_collection_manifest_survives_preopen_ttl_and_rejects_wrong_contrac
 def test_collection_manifest_merge_is_observation_only_and_preserves_caps():
     from trader.us.entry_timing.opening_observer import merge_collection_priorities
     pairs=_pairs(18)
-    prep={"HOT":pairs[:4],"WARM":pairs[4:12],"COLD":pairs[12:]}
+    prep={"HOT":pairs[:4],"WARM":pairs[4:8],"COLD":pairs[8:]}
     empty={"HOT":[],"WARM":[],"COLD":[]}
     assert merge_collection_priorities(empty,prep)==prep
     execution={"HOT":[pairs[15]],"WARM":[pairs[16]],"COLD":[]}
     merged=merge_collection_priorities(execution,prep)
     assert merged["HOT"][:2]==pairs[15:17]
-    assert [len(merged[k]) for k in ("HOT","WARM","COLD")]==[4,8,6]
+    assert [len(merged[k]) for k in ("HOT","WARM","COLD")]==[4,4,10]
     assert set(sum(merged.values(),[]))==set(pairs)
 
 
@@ -375,49 +375,26 @@ def test_continuous_collection_rebind_requires_exact_recovered_prep_contract(tmp
         assert status == "PREP_REBIND_UNVERIFIED" and not any(lanes.values())
 
 
-def test_promoted_hot_gets_next_hot_slot_without_using_warm_cold_quota():
+def test_locked_hot_warm_rotation_ignores_cold_and_honors_hot_deadlines():
     pairs = _pairs(14)
-    lanes = {"HOT": pairs[:4], "WARM": pairs[4:12], "COLD": pairs[12:]}
-    promoted = {pairs[3]}
+    lanes = {"HOT": pairs[:4], "WARM": pairs[4:8], "COLD": pairs[8:]}
     offsets = {}
-    assert next_priority_pair(lanes, slot=0, offsets=offsets, promoted_hot=promoted) == (pairs[3], "HOT")
-    assert next_priority_pair(lanes, slot=4, offsets=offsets, promoted_hot=promoted)[1] == "WARM"
-    assert next_priority_pair(lanes, slot=5, offsets=offsets, promoted_hot=promoted)[1] == "COLD"
-    promoted.clear()
-    assert next_priority_pair(lanes, slot=6, offsets=offsets, promoted_hot=promoted) == (pairs[1], "HOT")
+    observed = [next_priority_pair(lanes, slot=slot, offsets=offsets)
+                for slot in range(16)]
+    assert all(result is not None and result[1] in {"HOT", "WARM"} for result in observed)
+    assert set(pair for pair, tier in observed if tier == "HOT") == set(lanes["HOT"])
+    assert set(pair for pair, tier in observed if tier == "WARM") == set(lanes["WARM"])
+    assert not (set(pair for pair, _ in observed) & set(lanes["COLD"]))
+    assert next_priority_pair(lanes, slot=0, offsets={},
+        last_hot_attempt={pairs[0]:0.0}, now_mono=100.0)[0] == pairs[0]
 
 
-def test_demoted_symbol_cannot_be_polled_as_hot():
-    pairs = _pairs(6)
-    lanes = {"HOT": pairs[:4], "WARM": pairs[4:], "COLD": []}
-    assert next_priority_pair(lanes, slot=0, offsets={}, promoted_hot={pairs[5]}) == (pairs[0], "HOT")
-
-
-def test_hot_deadline_prevents_repeated_promotion_starvation_without_extra_slots():
-    pairs = _pairs(14)
-    lanes = {"HOT": pairs[:4], "WARM": pairs[4:12], "COLD": pairs[12:]}
-    attempts = {pairs[0]: 0.0, pairs[1]: 10.0, pairs[2]: 20.0}
-    offsets = {}
-    # New promotion cannot displace an established HOT symbol nearing its
-    # next collection deadline; the promotion receives the next free HOT slot.
-    options = dict(lanes=lanes, offsets=offsets, promoted_hot={pairs[3]},
-                   last_hot_attempt=attempts, poll_interval_sec=10.0)
-    assert next_priority_pair(slot=0, now_mono=55, **options) == (pairs[0], "HOT")
-    attempts[pairs[0]] = 55.0
-    assert next_priority_pair(slot=1, now_mono=65, **options) == (pairs[1], "HOT")
-    attempts[pairs[1]] = 65.0
-    assert next_priority_pair(slot=2, now_mono=66, **options) == (pairs[3], "HOT")
-    attempts[pairs[3]] = 66.0
-    assert next_priority_pair(slot=3, now_mono=75, **options) == (pairs[2], "HOT")
-    assert next_priority_pair(slot=4, now_mono=85, **options)[1] == "WARM"
-    assert next_priority_pair(slot=5, now_mono=95, **options)[1] == "COLD"
-
-
-def test_hot_deadline_scheduling_never_picks_demoted_symbol():
-    pairs = _pairs(6)
+def test_bad_promoted_or_demoted_symbol_never_enters_hot():
+    pairs = _pairs(8)
     lanes = {"HOT": pairs[:4], "WARM": pairs[4:], "COLD": []}
     selected, tier = next_priority_pair(lanes, slot=0, offsets={},
-        promoted_hot={pairs[5]}, last_hot_attempt={pairs[5]:0.0}, now_mono=100)
+        promoted_hot={("FORGED", "NYSE")}, last_hot_attempt={("FORGED","NYSE"):0.0},
+        now_mono=100)
     assert selected in lanes["HOT"] and tier == "HOT"
 
 
@@ -432,3 +409,63 @@ def test_hot_repair_cooldown_requires_actual_coverage_not_http_success():
         ({"requests":1,"missing_targets":0,"conflict_targets":0},120.0),
     ]:
         assert repair_retry_delay(result)==expected
+
+
+def test_daily_prep_lock_is_immutable_and_hot_warm_reader_has_exact_eight(tmp_path, monkeypatch):
+    import json
+    import pytest
+    from trader.us import path_contract
+    from trader.us.prep_contract import _compute_final30_hash
+    from trader.us.entry_timing.opening_observer import (
+        locked_prep_entry_pairs, publish_prep_collection_priority
+    )
+    rows = [{"symbol": sym, "exchange": exch, "score_final": 100-i,
+             "rank_final30": i+1} for i, (sym, exch) in enumerate(_pairs(18))]
+    contract = {"market":"US", "env":"practice", "trade_date":DAY,
+                "contract_ok":True, "run_revision":"a"*40,
+                "final30_hash":_compute_final30_hash({"final30_scored":rows})}
+    source = tmp_path / "scored.json"
+    contract_path = tmp_path / "contract.json"
+    source.write_text(json.dumps({"trade_date":DAY,"env":"practice",
+                                  "final30_scored":rows}), encoding="utf-8")
+    contract_path.write_text(json.dumps(contract), encoding="utf-8")
+    monkeypatch.setattr(path_contract,"us_final30_scored_path",lambda td:source)
+    monkeypatch.setattr(path_contract,"us_prep_contract_path",lambda td:contract_path)
+    before = datetime(2026,10,28,8,30,tzinfo=NY).timestamp()
+    kw=dict(env="practice",scope="account:epoch",trade_date=DAY,
+            base=tmp_path,now_epoch=before)
+    initial = publish_prep_collection_priority(rows=rows,contract=contract,**kw)
+    assert (initial["hot"],initial["warm"]) == (4,4)
+    assert locked_prep_entry_pairs(env="practice",scope="account:epoch",
+                                   trade_date=DAY,base=tmp_path,
+                                   now_epoch=before+60) == set(_pairs(8))
+    with pytest.raises(ValueError,match="PREP_NOT_VERIFIED"):
+        locked_prep_entry_pairs(env="practice",scope="wrong:epoch",
+                                trade_date=DAY,base=tmp_path,now_epoch=before+60)
+    repeat=publish_prep_collection_priority(rows=rows,contract=contract,
+                                            **dict(kw,now_epoch=before+60))
+    assert repeat["generation"] == initial["generation"]
+    rotated=[dict(x) for x in rows]
+    rotated[0]["rank_final30"], rotated[8]["rank_final30"] = 9, 1
+    other=dict(contract,final30_hash=_compute_final30_hash({"final30_scored":rotated}))
+    with pytest.raises(ValueError,match="PREP_LOCK_CONFLICT"):
+        publish_prep_collection_priority(rows=rotated,contract=other,
+                                         **dict(kw,now_epoch=before+120))
+    assert locked_prep_entry_pairs(env="practice",scope="account:epoch",
+                                   trade_date=DAY,base=tmp_path,
+                                   now_epoch=before+60) == set(_pairs(8))
+
+
+def test_late_session_gap_detection_includes_midday_missing_native_minutes(tmp_path):
+    from trader.us.entry_timing.opening_observer import _minute_repair_targets
+    path=store_path(env="practice",account_scope="account:epoch",trade_date=DAY,base=tmp_path)
+    db=open_store(path)
+    try:
+        at=datetime(2026,10,28,13,5,tzinfo=NY)
+        missing,conflicts=_minute_repair_targets(
+            db,trade_date=DAY,symbol="P00",requested_at=at)
+        assert datetime(2026,10,28,9,31,tzinfo=NY).isoformat() in missing
+        assert datetime(2026,10,28,12,0,tzinfo=NY).isoformat() in missing
+        assert len(missing)==215 and not conflicts
+    finally:
+        db.close()
