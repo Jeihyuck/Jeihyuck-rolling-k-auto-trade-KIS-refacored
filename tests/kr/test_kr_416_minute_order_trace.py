@@ -72,3 +72,11 @@ def test_newest_valid_minute_wins_even_after_malformed_or_nonhex_hint():
     assert trace["bar_ts"] == latest["bar_ts"]
     assert trace["proof_sha256"] == latest["proof_sha256"]
     assert trace["is_order_authorization"] is False
+
+
+def test_wake_lineage_never_touches_infinite_sleeve_or_other_owners():
+    engine = Path("trader/pb1_engine.py").read_text()
+    segment = engine.split('from trader.kr.minute_order_trace import wake_hint_for_order')[0][-500:]
+    assert 'STRATEGY_NAME' in segment
+    assert 'pb1_pullback_close' in segment
+    assert '!= "122630"' in segment
