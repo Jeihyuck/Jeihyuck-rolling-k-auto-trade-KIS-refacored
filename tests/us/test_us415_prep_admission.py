@@ -50,6 +50,12 @@ def test_prep_rejects_pending_and_keeps_locked_members_immutable(tmp_path, monke
     assert "S01" not in selected and "S02" not in selected
     assert "S03" not in manifest["hot"]  # held ADD cannot displace fresh NEW
     assert manifest["position_and_quantity_state"] == "DB_EPOCH_PENDING_POSITION_SCREENED"
+    assert len(manifest["members"]) == 8
+    assert all(m["tier"] in {"HOT", "WARM"} and m["strategy_owner"] == "US_STANDARD"
+               and m["eligibility_reason"] == "DB_EPOCH_PENDING_POSITION_SCREENED"
+               and isinstance(m["score"], (int, float)) for m in manifest["members"])
+    assert manifest["trading_epoch_id"] == "epoch"
+    assert manifest["universe_version"] == "US_PREP_COLLECTION_PRIORITY_V2"
     snapshot["pending"] = {"S04"}
     with pytest.raises(ValueError, match="US_PREP_LOCK_CONFLICT"):
         observer.publish_prep_collection_priority(
@@ -80,3 +86,22 @@ def test_prep_entry_block_creates_no_normal_entry_candidates(tmp_path, monkeypat
     assert (stats["hot"], stats["warm"]) == (0, 0)
     manifest = json.loads(_prep_path(kw).read_text(encoding="utf-8"))
     assert manifest["hot"] == [] and manifest["warm"] == []
+
+
+def test_tampered_locked_tier_metadata_fails_verification(tmp_path, monkeypatch):
+    from trader.us.db import repos
+    monkeypatch.setenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "1")
+    monkeypatch.setattr(repos, "load_us_prep_entry_admission_snapshot",
+                        lambda **kw: {"held": set(), "pending": set()})
+    kw = _case(tmp_path)
+    observer.publish_prep_collection_priority(**kw)
+    path = _prep_path(kw)
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["members"][4]["tier"] = "HOT"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    pairs = observer.standard_entry_pairs(kw["rows"])
+    lanes, state = observer.load_preminute_priority(
+        env="practice", scope=kw["scope"], trade_date=DAY,
+        base=tmp_path, now_epoch=kw["now_epoch"] + 10,
+        pairs=pairs, prep_only=True, verified_prep_contract=kw["contract"])
+    assert state == "INVALID" and not any(lanes.values())
