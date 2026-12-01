@@ -384,6 +384,16 @@ def _locked_universe_hash(*, date: str, account_scope: str, digest: str,
     })).hexdigest()
 
 
+def _verified_active_epoch(*, account_scope: str) -> str:
+    # Actual database trading epoch, NEVER the account product code.
+    from trader.db.trading_epoch import active_trading_epoch_id
+    value = active_trading_epoch_id(
+        env="practice", account_id=account_scope, required=True)
+    if not value:
+        raise RuntimeError("KR_PREP_ACTIVE_TRADING_EPOCH_MISSING")
+    return str(value)
+
+
 def _selected_records(rows: list[dict], hot: list[str], warm: list[str]) -> list[dict]:
     by_code = {_code(row.get("code")): row for row in rows if isinstance(row, dict)}
     records = []
@@ -420,7 +430,10 @@ def locked_new_entry_reason(*, date: str, account_scope: str, code: str,
         return "KR_PREP_LOCK_OPENING_30MIN"
     if not _collection_scope_ok(account_scope):
         return "KR_PREP_LOCK_SCOPE_INVALID"
-    locked = load_prep_collection(date=date, account_scope=account_scope, now=now)
+    locked = load_prep_collection(
+        date=date, account_scope=account_scope, now=now,
+        verify_active_epoch=True,
+    )
     if locked is None:
         return "KR_PREP_LOCK_MISSING_OR_INVALID"
     if _code(code) not in set(locked["hot"] + locked["warm"]):
@@ -429,7 +442,8 @@ def locked_new_entry_reason(*, date: str, account_scope: str, code: str,
 
 
 def publish_prep_collection(*, date: str, account_scope: str,
-                            now: datetime | None = None) -> dict:
+                            now: datetime | None = None,
+                            prep_run_id: str | None = None) -> dict:
     now = (now or datetime.now(KST)).astimezone(KST)
     prep = _prep_snapshot(date)
     sha = _current_sha()
@@ -437,6 +451,15 @@ def publish_prep_collection(*, date: str, account_scope: str,
             or not prep["contract_hash"] or len(sha) != 40
             or now.date().isoformat() != date):
         return {"state": "INVALID_PREP_COLLECTION_SCOPE"}
+    try:
+        epoch = _verified_active_epoch(account_scope=account_scope) if locked_mode() else ""
+    except Exception as exc:
+        LOG.error("[KR_PREP_HOT_WARM_LOCKED] state=EPOCH_UNVERIFIED error=%s action=BLOCK_NEW_BUY",
+                  type(exc).__name__)
+        return {"state": "PREP_EPOCH_UNVERIFIED", "hot": [], "warm": []}
+    producer_run = str(prep_run_id or prep["prep_run_id"] or "").strip()
+    if locked_mode() and not producer_run:
+        return {"state": "PREP_RUN_ID_UNVERIFIED", "hot": [], "warm": []}
     ranked = _prep_collection_rank(prep["rows"])
     body = _snapshot(date=date, account_scope=account_scope, prep=prep,
                      hot=ranked[:HOT_TARGET], warm=ranked[HOT_TARGET:HOT_TARGET+WARM_TARGET],
@@ -445,8 +468,9 @@ def publish_prep_collection(*, date: str, account_scope: str,
     hot, warm = body["hot"], body["warm"]
     body.update({
         "version": PREP_COLLECTION_VERSION, "market": "KR",
-        "epoch": account_scope.rsplit(":", 1)[-1],
-        "prep_run_id": prep["prep_run_id"],
+        "account_product_code": account_scope.rsplit(":", 1)[-1],
+        "epoch": epoch,
+        "prep_run_id": producer_run,
         "universe_hash": _locked_universe_hash(
             date=date, account_scope=account_scope, digest=prep["final30_digest"],
             hot=hot, warm=warm),
@@ -496,7 +520,8 @@ def publish_prep_collection(*, date: str, account_scope: str,
 
 
 def load_prep_collection(*, date: str, account_scope: str,
-                         now: datetime, final30_file: str | None = None) -> dict | None:
+                         now: datetime, final30_file: str | None = None,
+                         verify_active_epoch: bool = False) -> dict | None:
     if not _collection_scope_ok(account_scope):
         return None
     prep = _prep_snapshot(date, filename=final30_file)
@@ -513,8 +538,11 @@ def load_prep_collection(*, date: str, account_scope: str,
                 or raw.get("stage") != "PREP" or raw.get("owner") != "PB1"
                 or raw.get("env") != "practice" or raw.get("trade_date") != date
                 or raw.get("market") != "KR" or raw.get("immutable") is not True
-                or raw.get("epoch") != account_scope.rsplit(":", 1)[-1]
-                or raw.get("prep_run_id") != prep["prep_run_id"]
+                or raw.get("account_product_code") != account_scope.rsplit(":", 1)[-1]
+                or not isinstance(raw.get("epoch"), str) or not raw.get("epoch")
+                or not raw.get("prep_run_id")
+                or (prep["prep_run_id"] and raw.get("prep_run_id") != prep["prep_run_id"])
+                or raw.get("selected_records") != _selected_records(prep["rows"], hot, warm)
                 or raw.get("universe_hash") != _locked_universe_hash(
                     date=date, account_scope=account_scope,
                     digest=prep["final30_digest"], hot=hot, warm=warm)
@@ -530,9 +558,17 @@ def load_prep_collection(*, date: str, account_scope: str,
                 or "122630" in hot + warm or len(groups) != 30
                 or len(set(groups)) != 30 or set(groups) != set(prep["codes"])):
             return None
+        if verify_active_epoch:
+            try:
+                if raw["epoch"] != _verified_active_epoch(account_scope=account_scope):
+                    return None
+            except Exception:
+                return None
         return {"state": "PREP_COLLECTION_ACTIVE", "hot": hot, "warm": warm, "cold": cold,
                 "code_sha": sha, "final30_digest": prep["final30_digest"],
                 "universe_hash": raw["universe_hash"],
+                "epoch": raw["epoch"],
+                "prep_run_id": raw["prep_run_id"],
                 "selected_records": raw["selected_records"],
                 "observation_styles": _observation_styles(prep["rows"]),
                 "is_order_authorization": False}
