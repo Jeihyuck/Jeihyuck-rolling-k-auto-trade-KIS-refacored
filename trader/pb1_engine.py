@@ -5958,6 +5958,39 @@ class PB1Engine:
                     blocking_stage="pre_submit_contract",
                     context={"code": cf.code},
                 )
+        # KR P0 V2: the PREP HOT/WARM contract is a necessary NEW BUY
+        # membership fence, NOT a reason to change Final30 or strategy thresholds.
+        # ADD, SELL, other owners and separate KR_INFINITE are not modified.
+        if (
+            os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+            and str(getattr(self, "STRATEGY_NAME", "")) == "pb1_pullback_close"
+            and str(getattr(self, "env", "")).lower() == "practice"
+            and not allow_add_to_existing
+            and str(stage or "").upper() != "PB1-CLOSE"
+            and _is_kr_stock_code(cf.code)
+            and str(cf.code).removeprefix("A").zfill(6) != "122630"
+        ):
+            try:
+                from trader.account_state import get_account_key
+                from trader.kr.entry_priority_queue import locked_new_entry_reason
+                _prep_reason = locked_new_entry_reason(
+                    date=str(self._today), account_scope=get_account_key(env=self.env),
+                    code=cf.code, now=self._now_kst)
+            except Exception as _prep_exc:
+                logger.exception(
+                    "[KR_UNIVERSE_CONTINUITY] code=%s error=%s action=BLOCK_NEW_BUY",
+                    cf.code, type(_prep_exc).__name__)
+                _prep_reason = "KR_PREP_LOCK_UNAVAILABLE"
+            if _prep_reason is not None:
+                logger.warning(
+                    "[KR_UNIVERSE_CONTINUITY] code=%s stage=%s reason=%s "
+                    "action=BLOCK_NEW_BUY_SELL_UNCHANGED",
+                    cf.code, stage, _prep_reason)
+                return UnifiedGateDecision(
+                    ok=False, reason_codes=[_prep_reason],
+                    blocking_stage="pre_submit_prep_lock",
+                    context={"code": cf.code, "stage": stage},
+                )
         opening_blocked, buy_start = self._is_kr_opening_buy_blocked(self._now_kst)
         if opening_blocked:
             display_code = self._display_code(cf.code)
