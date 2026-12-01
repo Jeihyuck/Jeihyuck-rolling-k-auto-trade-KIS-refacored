@@ -521,3 +521,32 @@ def test_deferred_scanner_uses_locked_subset_without_replacing_full_final30():
     assert 'scanner_final30_df = scanner_final30_df.loc[' in scanner[bound:execute]
     assert 'precomputed_final30_df=scanner_final30_df' in scanner[execute:]
     assert 'watchlist=watchlist_members' in scanner[execute:]
+
+
+def test_missed_premarket_lock_cannot_select_intraday(prepared):
+    _, published = prepared
+    lock = pq.prep_collection_path(DAY, SCOPE)
+    lock.unlink()
+    proof = {"verified": True, "reason": "test_verified_broker_ledger",
+             "excluded_codes": [], "is_order_authorization": False}
+    for now in (at(9, 0), at(9, 30), at(14, 0)):
+        result = pq.publish_prep_collection(
+            date=DAY, account_scope=SCOPE, now=now,
+            prep_run_id="prep-001", eligibility_proof=proof)
+        assert result["state"] == "PREP_COLLECTION_AFTER_OPEN"
+        assert result["hot"] == result["warm"] == []
+        assert not lock.exists()
+        assert pq.locked_new_entry_reason(
+            date=DAY, account_scope=SCOPE, code=published["hot"][0], now=at(10, 0)
+        ) == "KR_PREP_LOCK_MISSING_OR_INVALID"
+
+
+def test_late_lock_rejected_even_if_integrity_digest_is_valid(prepared):
+    from hashlib import sha256
+    path = pq.prep_collection_path(DAY, SCOPE)
+    raw = json.loads(path.read_text())
+    raw["created_at_kst"] = at(9, 0).isoformat()
+    raw.pop("sha256")
+    raw["sha256"] = sha256(pq._canonical(raw)).hexdigest()
+    path.write_text(json.dumps(raw))
+    assert pq.load_prep_collection(date=DAY, account_scope=SCOPE, now=at(10, 0)) is None
