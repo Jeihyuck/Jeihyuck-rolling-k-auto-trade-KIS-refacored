@@ -32,13 +32,21 @@ def test_readonly_minute_event_one_wakeup_per_verified_bar(tmp_path, monkeypatch
             native_rows=[row], now_et=now[0]) == 1
     try:
         persist("10:05")
+        consumed = {}
         poll = hot.make_locked_minute_slot_poll(
             env="practice", scope="account:epoch", trade_date=day,
-            base=tmp_path, clock=lambda: now[0].timestamp(), monotonic=lambda: 10)
+            base=tmp_path, clock=lambda: now[0].timestamp(), monotonic=lambda: 10,
+            consumed=consumed)
         first = poll()
         assert first == {"kind": "hot_slot", "generation": "g",
                          "pairs": [["AAA", "NYSE"]]}
         assert poll() is None  # same completed native minute cannot spin
+        # A new focused canonical Tick must not reset the same-day event ID.
+        same_session_poll = hot.make_locked_minute_slot_poll(
+            env="practice", scope="account:epoch", trade_date=day,
+            base=tmp_path, clock=lambda: now[0].timestamp(), monotonic=lambda: 10,
+            consumed=consumed)
+        assert same_session_poll() is None
         now[0] = datetime(2026, 12, 1, 10, 8, 10,
                           tzinfo=ZoneInfo("America/New_York"))
         persist("10:07")
