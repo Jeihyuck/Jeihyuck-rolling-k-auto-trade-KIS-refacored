@@ -5958,6 +5958,39 @@ class PB1Engine:
                     blocking_stage="pre_submit_contract",
                     context={"code": cf.code},
                 )
+        # KR P0 V2: the PREP HOT/WARM contract is a necessary NEW BUY
+        # membership fence, NOT a reason to change Final30 or strategy thresholds.
+        # ADD, SELL, other owners and separate KR_INFINITE are not modified.
+        if (
+            os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+            and str(getattr(self, "STRATEGY_NAME", "")) == "pb1_pullback_close"
+            and str(getattr(self, "env", "")).lower() == "practice"
+            and not allow_add_to_existing
+            and str(stage or "").upper() != "PB1-CLOSE"
+            and _is_kr_stock_code(cf.code)
+            and str(cf.code).removeprefix("A").zfill(6) != "122630"
+        ):
+            try:
+                from trader.account_state import get_account_key as _locked_get_account_key
+                from trader.kr.entry_priority_queue import locked_new_entry_reason
+                _prep_reason = locked_new_entry_reason(
+                    date=str(self._today), account_scope=_locked_get_account_key(env=self.env),
+                    code=cf.code, now=self._now_kst)
+            except Exception as _prep_exc:
+                logger.exception(
+                    "[KR_UNIVERSE_CONTINUITY] code=%s error=%s action=BLOCK_NEW_BUY",
+                    cf.code, type(_prep_exc).__name__)
+                _prep_reason = "KR_PREP_LOCK_UNAVAILABLE"
+            if _prep_reason is not None:
+                logger.warning(
+                    "[KR_UNIVERSE_CONTINUITY] code=%s stage=%s reason=%s "
+                    "action=BLOCK_NEW_BUY_SELL_UNCHANGED",
+                    cf.code, stage, _prep_reason)
+                return UnifiedGateDecision(
+                    ok=False, reason_codes=[_prep_reason],
+                    blocking_stage="pre_submit_prep_lock",
+                    context={"code": cf.code, "stage": stage},
+                )
         opening_blocked, buy_start = self._is_kr_opening_buy_blocked(self._now_kst)
         if opening_blocked:
             display_code = self._display_code(cf.code)
@@ -6072,7 +6105,7 @@ class PB1Engine:
             # a wake hint. The observer never creates execution authority.
             if os.getenv("KR_PB1_QUOTE_WAKE_ENABLED", "1") == "1":
                 try:
-                    from trader.kr.quote_wake import make_wait_target
+                    from trader.kr.quote_wake import make_wait_target, remember_wait_target
                     _wake_target = make_wait_target(
                         code=str(cf.code).zfill(6), style=_timing_style,
                         setup_ok=bool((cf.features or {}).get("setup_ok", cf.setup_ok)),
@@ -6083,9 +6116,11 @@ class PB1Engine:
                     )
                     if _wake_target:
                         _targets = getattr(self, "_kr_quote_wake_targets", {})
-                        if len(_targets) < 3 or _wake_target["code"] in _targets:
-                            _targets[_wake_target["code"]] = _wake_target
-                            self._kr_quote_wake_targets = _targets
+                        remember_wait_target(
+                            _targets, _wake_target,
+                            locked=os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1",
+                        )
+                        self._kr_quote_wake_targets = _targets
                 except Exception:
                     logger.warning("[KR][QUOTE_WAKE][HINT_UNAVAILABLE] code=%s action=KEEP_NORMAL_TIMING_GATE", cf.code)
             logger.info(
@@ -11645,6 +11680,13 @@ class PB1Engine:
             if pre_submit.blocking_stage == "pre_submit_timing":
                 status["timing_state"] = pre_submit.context.get("timing_state")
                 status["timing_reason"] = pre_submit.context.get("timing_reason")
+                if (os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+                        and self.env == "practice" and self.STRATEGY_NAME == "pb1_pullback_close"):
+                    from trader.kr.minute_order_trace import timing_wait_state
+                    logger.info("[KR_ENTRY_STATE_TRANSITION] code=%s state=%s reason=%s "
+                                "source=CANONICAL_PRE_SUBMIT order_authorization=0",
+                                cf.code, timing_wait_state(status["timing_state"]),
+                                status["timing_reason"] or final_reason)
             status["submit_terminal_status"] = "SKIPPED_BY_POLICY"
             status["terminal_event"] = "FINAL_SKIP"
             return status
@@ -11795,6 +11837,43 @@ class PB1Engine:
                 "order_intent_ts": self._now_kst.isoformat(),
             }),
         }
+        # Correlation metadata ONLY: the validated minute woke a canonical
+        # risk/entry reevaluation. It NEVER permits or submits an order.
+        _kr416_wake = None
+        _kr416_ready = None
+        _kr416_locked_entry = (os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+                and str(self.env).lower() == "practice"
+                and str(getattr(self, "STRATEGY_NAME", "")) == "pb1_pullback_close"
+                and str(cf.code).removeprefix("A").zfill(6) != "122630"
+                and str(stage or "").upper() not in {"PB1-CLOSE", "PB1-ADD"})
+        if (os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+                and str(self.env).lower() == "practice"
+                and str(getattr(self, "STRATEGY_NAME", "")) == "pb1_pullback_close"
+                and str(cf.code).removeprefix("A").zfill(6) != "122630"):
+            try:
+                from trader.kr.minute_order_trace import wake_hint_for_order
+                _kr416_wake = wake_hint_for_order(
+                    raw=os.getenv("KR416_MINUTE_WAKE_JSON"),
+                    code=cf.code, trade_date=str(self._today), now=now_kst(),
+                )
+                if _kr416_locked_entry:
+                    from trader.kr.minute_order_trace import canonical_ready_evidence
+                    _kr416_ready = canonical_ready_evidence(
+                        code=cf.code, trade_date=str(self._today), now=now_kst(),
+                        timing=(cf.features or {}).get("entry_timing_evidence") or {},
+                        stage=stage,
+                    )
+            except Exception as _kr416_exc:
+                logger.warning("[KR_EVENT_TO_ORDER] code=%s state=TRACE_UNAVAILABLE "
+                               "reason=%s order_authorization=0",
+                               cf.code, type(_kr416_exc).__name__)
+            if _kr416_wake is not None:
+                request_payload["kr416_wake_hint"] = _kr416_wake
+            if _kr416_ready is not None:
+                request_payload["kr416_canonical_ready"] = _kr416_ready
+                logger.info("[KR_ENTRY_STATE_TRANSITION] code=%s state=READY bar_ts=%s "
+                            "source=CANONICAL_PRE_SUBMIT order_authorization=0",
+                            cf.code, _kr416_ready["bar_ts"])
         logger.info("[ORDER][BASELINE] code=%s side=BUY snapshot_id=%s pre_qty=%s requested_qty=%s",
                     cf.code, request_payload.get("balance_snapshot_id"), pre_order_holding_qty, qty)
         # An intent becomes a blocking CREATED row before KIS is contacted.
@@ -11858,6 +11937,10 @@ class PB1Engine:
         except Exception as exc:
             policy = os.getenv("DB_FAIL_POLICY", "halt").lower()
             logger.exception("[PB1][ENTRY][DB_FAIL] code=%s policy=%s err=%s", display_code, policy, exc)
+            if _kr416_locked_entry:
+                logger.error("[KR_ENTRY_STATE_TRANSITION] code=%s state=DATA_WAIT "
+                             "reason=DURABLE_INTENT_UNAVAILABLE order_authorization=0", cf.code)
+                raise
             if policy == "best_effort":
                 self._spool_db_fail(
                     "entry_intent",
@@ -11899,6 +11982,19 @@ class PB1Engine:
         if not hasattr(self, "_intents_created"):
             self._intents_created = []
         self._intents_created.append(cf.code)
+        if _kr416_locked_entry:
+            logger.info("[KR_ENTRY_STATE_TRANSITION] code=%s state=ORDER_PENDING "
+                        "client_order_key=%s order_id=%s source=DURABLE_INTENT "
+                        "broker_ack=0 order_authorization=0",
+                        cf.code, effective_client_order_key, order_id)
+        if _kr416_wake is not None:
+            from trader.kr.minute_order_trace import elapsed_evidence_ms
+            logger.info("[KR_EVENT_TO_ORDER][INTENT] code=%s bar_ts=%s "
+                        "client_order_key=%s order_id=%s link=WAKE_HINT_NOT_CAUSAL_PROOF "
+                        "state=INTENT_PERSISTED capture_to_intent_return_ms=%s",
+                        cf.code, _kr416_wake["bar_ts"],
+                        effective_client_order_key, order_id,
+                        elapsed_evidence_ms(_kr416_wake.get("captured_at"), now_kst()))
         logger.info(
             "[ENTRY][META][SAVE] code=%s entry_reason=%s decision_family=%s stop=%s pivot=%s score=%s",
             display_code,
@@ -12308,6 +12404,16 @@ class PB1Engine:
             payload_json={"entry_plan": plan, "entry_meta": entry_meta, "entry_exit_plan": entry_exit_plan_dict, "trace_id": entry_meta.get("trace_id"), "kis_odno": kis_odno},
         )
         ok = bool(is_order_accepted(resp, kis_env=self.env))
+        if _kr416_wake is not None:
+            from trader.kr.minute_order_trace import elapsed_evidence_ms
+            logger.info("[KR_EVENT_TO_ORDER][BROKER] code=%s bar_ts=%s "
+                        "client_order_key=%s kis_odno=%s api_submitted=%s "
+                        "broker_accepted=%s state=FILL_RECONCILIATION_PENDING "
+                        "capture_to_broker_result_ms=%s",
+                        cf.code, _kr416_wake["bar_ts"],
+                        effective_client_order_key, kis_odno,
+                        int(status.get("api_submitted", 0) or 0), int(ok),
+                        elapsed_evidence_ms(_kr416_wake.get("captured_at"), now_kst()))
         rt_cd = resp.get("rt_cd") if isinstance(resp, dict) else None
         msg_cd = resp.get("msg_cd") if isinstance(resp, dict) else None
         msg1 = resp.get("msg1") if isinstance(resp, dict) else None
@@ -16170,11 +16276,12 @@ class PB1Engine:
                 finally:
                     engine.dispose()
 
-            if (getattr(self, "_kr_protective_yield_monitor", None) is not None
+            if ((getattr(self, "_kr_protective_yield_monitor", None) is not None
+                    or getattr(getattr(self, "_kr416_minute_preempt", None), "enabled", False))
                     and os.getenv("KR_PB1_PROTECTIVE_DAILY_READ_ENABLED", "1") == "1"):
                 from trader.kr.quote_wake import protective_daily_read
                 completed, bulk_map = protective_daily_read(
-                    _load_private_daily, checkpoint=self._kr_protection_checkpoint,
+                    _load_private_daily, checkpoint=self._kr_pre_submit_checkpoint,
                 )
                 if not completed:
                     logger.info("[KR][PB1][OHLCV][BATCH_PRELOAD][DEFERRED] action=NO_CACHE_WRITE")
@@ -16697,6 +16804,18 @@ class PB1Engine:
         monitor = getattr(self, "_kr_protective_yield_monitor", None)
         return monitor.check(now=now_kst(), monotonic=time.monotonic()) if monitor else None
 
+    def _kr_pre_submit_checkpoint(self):
+        """Only used at existing zero-submit entry checkpoints; SELL first."""
+        protection = self._kr_protection_checkpoint()
+        if protection:
+            return "KR_PROTECTIVE_REEVALUATION_REQUIRED", protection
+        minute = getattr(self, "_kr416_minute_preempt", None)
+        if minute is not None:
+            hit = minute.check(now=now_kst())
+            if hit:
+                return "KR_ENTRY_EVENT_REEVALUATION_REQUIRED", hit
+        return None
+
     def _compute_candidates_from_codes(self, codes: list[str]) -> list[CandidateFeature]:
         # ── [KR][PB1] scope guard + batch OHLCV preload ─────────────────────
         # 한국장 PB1 trade 모드일 때 final30 코드 전체를 단일 DB 커넥션으로
@@ -16722,7 +16841,7 @@ class PB1Engine:
             logger.info("[KR_LATENCY][ENTRY_DAILY_PRELOAD] requested=%s needed=%s",
                         len(codes or []), len(preload_codes))
             self._kr_pb1_batch_preload_ohlcv(preload_codes, days=60)
-            if self._kr_protection_checkpoint():
+            if self._kr_pre_submit_checkpoint():
                 return []  # caller finalizes before BUY, not a missing-data verdict
 
         code_market = {
@@ -16738,7 +16857,7 @@ class PB1Engine:
             "VCP": {"scanned": 0, "ok": 0, "reasons": []},
         }
         for raw_code in codes or []:
-            if self._kr_protection_checkpoint():
+            if self._kr_pre_submit_checkpoint():
                 break  # caller discards partial shortlist; no BUY submitted
             code = str(raw_code or "").zfill(6)
             if not code:
@@ -19145,6 +19264,7 @@ class PB1Engine:
         # Existing order authority and reconciliation remain unchanged.
         self._kr_protective_yield_monitor = None
         self._kr_active_entry_yield = None
+        self._kr416_minute_preempt = None
         self._kr_quote_wake_targets = {}
         if (
             self.env == "practice" and self.STRATEGY_NAME == "pb1_pullback_close"
@@ -19171,6 +19291,14 @@ class PB1Engine:
                         and os.getenv("KR_PB1_ACTIVE_QUOTE_WAKE_ENABLED", "1") == "1"):
                     from trader.kr.quote_wake import ActiveEntryYield
                     self._kr_active_entry_yield = ActiveEntryYield(_active_state)
+                    _minute_monitor = getattr(_active_state, "locked_minute_monitor", None)
+                    if (_minute_monitor is not None
+                            and os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"):
+                        from trader.kr.minute_event_monitor import LockedMinutePreSubmitYield
+                        self._kr416_minute_preempt = LockedMinutePreSubmitYield(
+                            _minute_monitor,
+                            already_woken=bool(os.getenv("KR416_MINUTE_WAKE_JSON")),
+                        )
                 _hint_now = now_kst()
                 _hints = [hint for ev in getattr(self, "_exit_evaluations", []) or []
                           if (hint := make_protective_target(ev, _hint_now))]
@@ -19186,14 +19314,21 @@ class PB1Engine:
                         self._kr_protective_yield_monitor = ProtectiveYield(_hints)
 
         def _yield_to_kr_protection():
-            hit = self._kr_protection_checkpoint()
-            if not hit:
+            pending = self._kr_pre_submit_checkpoint()
+            if not pending:
                 return None
-            reason = "KR_PROTECTIVE_REEVALUATION_REQUIRED"
-            logger.warning(
-                "[KR][PROTECTIVE_YIELD] code=%s action=END_ENTRY_BEFORE_SUBMIT "
-                "order_authorization=0", hit["code"],
-            )
+            reason, hit = pending
+            if reason == "KR_PROTECTIVE_REEVALUATION_REQUIRED":
+                logger.warning(
+                    "[KR][PROTECTIVE_YIELD] code=%s action=END_ENTRY_BEFORE_SUBMIT "
+                    "order_authorization=0", hit["code"],
+                )
+            else:
+                logger.info(
+                    "[KR416][MINUTE_PREEMPT] code=%s bar_ts=%s "
+                    "action=END_ENTRY_BEFORE_SUBMIT order_authorization=0",
+                    hit["code"], hit["bar_ts"],
+                )
             blocked = Counter({reason: 1})
             _emit_entry_summary([], [], blocked)
             _emit_entry_decision("SKIP", reason=reason, ok_setups=0, blocked_by=blocked)
@@ -19325,6 +19460,53 @@ class PB1Engine:
                     len(scan_members),
                 )
                 raise RuntimeError("FINAL30_INPUT_ROWS_MISMATCH")
+            # KR416: keep the original 30-row contract for market/risk context,
+            # but run STANDARD new-entry work only for immutable PREP HOT/WARM.
+            # This is after protective exits; preserve ADD and CLOSE behavior.
+            if (
+                os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+                and self.STRATEGY_NAME == "pb1_pullback_close"
+                and str(self.env).lower() == "practice"
+                and (self._is_kr_equity_context()
+                     or str(getattr(self, "final30_source", "")).lower() == "kr_canonical_artifact")
+                and str(getattr(self, "session_kind", "")).lower() in {"am", "afternoon", "pm"}
+                and not allow_add_to_existing
+            ):
+                from trader.kr.entry_priority_queue import locked_new_entry_scan_codes
+                try:
+                    _locked_scan = locked_new_entry_scan_codes(
+                        date=str(self._today), account_scope=get_account_key(env=self.env),
+                        now=now_kst(), final30_codes=final30_codes,
+                    )
+                except Exception:
+                    logger.exception("[KR416][ENTRY_SCAN] state=PREP_LOCK_UNAVAILABLE")
+                    _locked_scan = {"state": "PREP_LOCK_UNAVAILABLE", "codes": []}
+                _locked_codes = set(_locked_scan["codes"])
+                scan_members = [member for member in scan_members
+                                if member["code"] in _locked_codes]
+                scan_source = "final30_locked_hot_warm"
+                logger.info(
+                    "[KR416][ENTRY_SCAN] state=%s canonical_rows=%s scan_rows=%s codes=%s "
+                    "order_authorization=0",
+                    _locked_scan["state"], len(final30_codes), len(scan_members),
+                    [member["code"] for member in scan_members],
+                )
+                if not scan_members:
+                    _lock_reason = "KR_" + str(_locked_scan["state"])
+                    if _locked_scan["state"] == "PREP_LOCK_SCAN_ACTIVE":
+                        _lock_reason = "KR_PREP_LOCK_NO_ELIGIBLE_MEMBERS"
+                    _lock_blocked = Counter({_lock_reason: 1})
+                    _emit_entry_summary([], [], _lock_blocked)
+                    _emit_entry_decision("SKIP", reason=_lock_reason, ok_setups=0,
+                                         blocked_by=_lock_blocked)
+                    _set_run_summary_payload(
+                        scanned=0, setup_ok=0, relax_ok=0, score_ok=0, risk_ok=0,
+                        sized_ok=0, buyable_ok=0, order_candidates=0, submitted=0,
+                        api_submitted=0, blocked_reasons_counter=_lock_blocked,
+                        no_trade_reason=_lock_reason,
+                    )
+                    self._log_tick_price_cache_summary()
+                    return self._finalize_run_result(status="OK_NO_TRADE", notes=_lock_reason)
         else:
             scan_members, scan_source = self._resolve_scan_members_for_entry(
                 universe_members=universe_members,

@@ -10,6 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Iterable
 import json
+import logging
 import os
 import subprocess
 import tempfile
@@ -21,6 +22,12 @@ VERSION = "kr_pb1_minute_priority_v1"
 HOT_TARGET = 5
 WARM_TARGET = 5
 TTL_SECONDS = 360
+LOG = logging.getLogger(__name__)
+
+
+def locked_mode() -> bool:
+    return os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+
 
 
 def _canonical(value: dict) -> bytes:
@@ -110,7 +117,9 @@ def _prep_snapshot(date: str, filename: str | None = None) -> dict | None:
                     return None
         contract_hash = str(contracts[0].get("contract_hash") or "")
         return {"codes": codes, "contract_hash": contract_hash,
-                "rows": rows, "final30_digest": sha256(payload_bytes).hexdigest()}
+                "rows": rows, "final30_digest": sha256(payload_bytes).hexdigest(),
+                "prep_run_id": str(contracts[0].get("prep_run_id")
+                                   or contracts[0].get("run_id") or "")}
     except (ValueError, TypeError, OSError, KeyError):
         return None
 
@@ -201,6 +210,14 @@ def publish_pb1_priority(*, date: str, account_scope: str,
     Other strategy owners must not call this publisher.
     """
     now = (now or datetime.now(KST)).astimezone(KST)
+    if locked_mode() and _collection_scope_ok(account_scope):
+        locked = load_prep_collection(date=date, account_scope=account_scope, now=now)
+        if locked is None:
+            return {"state": "PREP_LOCK_INVALID", "hot": [], "warm": [],
+                    "reason": "DAILY_LOCK_REQUIRED"}
+        return {"state": "PUBLISHED", "hot": locked["hot"], "warm": locked["warm"],
+                "universe_hash": locked["universe_hash"],
+                "source": "IMMUTABLE_PREP", "is_order_authorization": False}
     prep = _prep_snapshot(date)
     if prep is None or now.date().isoformat() != date:
         return {"state": "PREP_INVALID"}
@@ -243,6 +260,16 @@ def publish_pb1_priority(*, date: str, account_scope: str,
             "count": len(prep["codes"]), "path": str(path)}
 
 
+def observer_collection_priorities_locked(*, date: str, account_scope: str,
+                                          now: datetime, final30_file: str | None = None) -> dict:
+    seed = load_prep_collection(date=date, account_scope=account_scope,
+                                now=now, final30_file=final30_file)
+    return seed if seed is not None else {
+        "state": "PREP_LOCK_INVALID", "reason": "MISSING_OR_INVALID_DAILY_LOCK",
+        "hot": [], "warm": [], "cold": [], "is_order_authorization": False,
+    }
+
+
 def collection_priorities(*, date: str, account_scope: str,
                           now: datetime | None = None,
                           final30_file: str | None = None) -> dict:
@@ -252,6 +279,10 @@ def collection_priorities(*, date: str, account_scope: str,
     A PREP fallback only changes how an independent *read-only* collector works.
     """
     now = (now or datetime.now(KST)).astimezone(KST)
+    if locked_mode() and _collection_scope_ok(account_scope):
+        return observer_collection_priorities_locked(
+            date=date, account_scope=account_scope, now=now,
+            final30_file=final30_file)
     prep = _prep_snapshot(date, filename=final30_file)
     if prep is None or now.date().isoformat() != date:
         return {"state": "INVALID_PREP", "hot": [], "warm": [], "cold": []}
@@ -344,8 +375,105 @@ def _prep_collection_rank(rows: list[dict]) -> list[str]:
     return _unique(result)
 
 
+def _locked_universe_hash(*, date: str, account_scope: str, digest: str,
+                          hot: list[str], warm: list[str]) -> str:
+    return sha256(_canonical({
+        "date": date, "market": "KR", "env": "practice",
+        "account_scope_hash": _scope_digest(account_scope),
+        "owner": "PB1", "final30_digest": digest, "hot": hot, "warm": warm,
+    })).hexdigest()
+
+
+def _verified_active_epoch(*, account_scope: str) -> str:
+    # Actual database trading epoch, NEVER the account product code.
+    from trader.db.trading_epoch import active_trading_epoch_id
+    value = active_trading_epoch_id(
+        env="practice", account_id=account_scope, required=True)
+    if not value:
+        raise RuntimeError("KR_PREP_ACTIVE_TRADING_EPOCH_MISSING")
+    return str(value)
+
+
+def _selected_records(rows: list[dict], hot: list[str], warm: list[str]) -> list[dict]:
+    by_code = {_code(row.get("code")): row for row in rows if isinstance(row, dict)}
+    records = []
+    for tier, members in (("HOT", hot), ("WARM", warm)):
+        for code in members:
+            row = by_code[code]
+            style = str(row.get("entry_style_selected") or "")
+            family = style.upper().removeprefix("ENTRY_").split("_")[0]
+            records.append({
+                "code": code, "name": str(row.get("name") or row.get("stock_name")
+                                         or row.get("prdt_name") or ""),
+                "rank_final30": row.get("rank_final30"),
+                "score": row.get(family.lower() + "_score"),
+                "entry_style_selected": style, "tier": tier,
+                "selection_reason": "EXISTING_PREP_STYLE_SCORE",
+            })
+    return records
+
+
+def locked_prep_entry_codes(*, date: str, account_scope: str,
+                            now: datetime | None = None) -> frozenset[str]:
+    """Scope-checked whitelist for a separate BUY admission gate; NOT an order permit."""
+    locked = load_prep_collection(date=date, account_scope=account_scope,
+                                  now=now or datetime.now(KST))
+    return frozenset(locked["hot"] + locked["warm"]) if locked else frozenset()
+
+
+def locked_new_entry_scan_codes(*, date: str, account_scope: str,
+                                now: datetime, final30_codes: Iterable[str]) -> dict:
+    """Select only the frozen PREP members, preserving canonical Final30 order.
+
+    This is a work-selection fence, not a timing/risk/broker authorization.
+    Validate the complete original Final30 before narrowing work. Never refill,
+    rank again, change tiers, or substitute COLD members on invalid evidence.
+    """
+    result = {"codes": [], "is_order_authorization": False}
+    canonical = list(final30_codes)
+    if (len(canonical) != 30 or len(set(canonical)) != 30
+            or any(_code(code) != code for code in canonical)):
+        return {**result, "state": "FINAL30_INPUT_MISMATCH"}
+    if (now.tzinfo is None or now.astimezone(KST).date().isoformat() != date
+            or not _collection_scope_ok(account_scope)):
+        return {**result, "state": "PREP_LOCK_SCOPE_INVALID"}
+    if now.astimezone(KST).time() < datetime.strptime("09:30", "%H:%M").time():
+        return {**result, "state": "PREP_LOCK_OPENING_30MIN"}
+    lock = load_prep_collection(date=date, account_scope=account_scope, now=now,
+                                verify_active_epoch=True)
+    if not lock:
+        return {**result, "state": "PREP_LOCK_MISSING_OR_INVALID"}
+    members = set(lock["hot"] + lock["warm"])
+    if set(canonical) != members | set(lock["cold"]):
+        return {**result, "state": "FINAL30_INPUT_MISMATCH"}
+    return {**result, "state": "PREP_LOCK_SCAN_ACTIVE",
+            "codes": [code for code in canonical if code in members]}
+
+
+def locked_new_entry_reason(*, date: str, account_scope: str, code: str,
+                            now: datetime) -> str | None:
+    """A necessary admission fence for STANDARD PB1 NEW BUY; never authorizes it."""
+    if now.tzinfo is None or now.astimezone(KST).date().isoformat() != date:
+        return "KR_PREP_LOCK_CLOCK_INVALID"
+    if now.astimezone(KST).time() < datetime.strptime("09:30", "%H:%M").time():
+        return "KR_PREP_LOCK_OPENING_30MIN"
+    if not _collection_scope_ok(account_scope):
+        return "KR_PREP_LOCK_SCOPE_INVALID"
+    locked = load_prep_collection(
+        date=date, account_scope=account_scope, now=now,
+        verify_active_epoch=True,
+    )
+    if locked is None:
+        return "KR_PREP_LOCK_MISSING_OR_INVALID"
+    if _code(code) not in set(locked["hot"] + locked["warm"]):
+        return "KR_PREP_LOCK_OUTSIDE_HOT_WARM"
+    return None
+
+
 def publish_prep_collection(*, date: str, account_scope: str,
-                            now: datetime | None = None) -> dict:
+                            now: datetime | None = None,
+                            prep_run_id: str | None = None,
+                            eligibility_proof: dict | None = None) -> dict:
     now = (now or datetime.now(KST)).astimezone(KST)
     prep = _prep_snapshot(date)
     sha = _current_sha()
@@ -353,34 +481,95 @@ def publish_prep_collection(*, date: str, account_scope: str,
             or not prep["contract_hash"] or len(sha) != 40
             or now.date().isoformat() != date):
         return {"state": "INVALID_PREP_COLLECTION_SCOPE"}
-    ranked = _prep_collection_rank(prep["rows"])
+    try:
+        epoch = _verified_active_epoch(account_scope=account_scope) if locked_mode() else ""
+    except Exception as exc:
+        LOG.error("[KR_PREP_HOT_WARM_LOCKED] state=EPOCH_UNVERIFIED error=%s action=BLOCK_NEW_BUY",
+                  type(exc).__name__)
+        return {"state": "PREP_EPOCH_UNVERIFIED", "hot": [], "warm": []}
+    producer_run = str(prep_run_id or prep["prep_run_id"] or "").strip()
+    if locked_mode() and not producer_run:
+        return {"state": "PREP_RUN_ID_UNVERIFIED", "hot": [], "warm": []}
+    exclusion = set()
+    if locked_mode():
+        proof = eligibility_proof or {}
+        if (not isinstance(proof, dict) or proof.get("verified") is not True
+                or proof.get("is_order_authorization") is not False):
+            LOG.error("[KR_PREP_HOT_WARM_LOCKED] state=ELIGIBILITY_UNVERIFIED action=BLOCK_NEW_BUY")
+            return {"state": "PREP_ELIGIBILITY_UNVERIFIED", "hot": [], "warm": []}
+        exclusion = set(_unique(proof.get("excluded_codes") or []))
+        exclusion.add("122630")
+    ranked = [c for c in _prep_collection_rank(prep["rows"]) if c not in exclusion]
     body = _snapshot(date=date, account_scope=account_scope, prep=prep,
                      hot=ranked[:HOT_TARGET], warm=ranked[HOT_TARGET:HOT_TARGET+WARM_TARGET],
                      source="PREP_COLLECTION_ONLY", stage="PREP", now=now, code_sha=sha)
     body.pop("sha256")
-    body["version"] = PREP_COLLECTION_VERSION
-    body["expires_at_kst"] = now.replace(hour=15, minute=6, second=0, microsecond=0).isoformat()
-    body["selection_reason"] = "FINAL30_WITHIN_STYLE_SCORE_ROUND_ROBIN"
+    hot, warm = body["hot"], body["warm"]
+    body.update({
+        "version": PREP_COLLECTION_VERSION, "market": "KR",
+        "account_product_code": account_scope.rsplit(":", 1)[-1],
+        "epoch": epoch,
+        "prep_run_id": producer_run,
+        "universe_hash": _locked_universe_hash(
+            date=date, account_scope=account_scope, digest=prep["final30_digest"],
+            hot=hot, warm=warm),
+        "selected_records": _selected_records(prep["rows"], hot, warm),
+        "expires_at_kst": now.replace(hour=15, minute=31, second=0,
+                                      microsecond=0).isoformat(),
+        "selection_reason": "FINAL30_WITHIN_STYLE_SCORE_ROUND_ROBIN",
+        "immutable": True,
+        "eligibility_verified": bool(locked_mode()),
+        "eligibility_source": (eligibility_proof or {}).get("reason") if locked_mode() else None,
+        "excluded_count": len(exclusion),
+    })
     body["sha256"] = sha256(_canonical(body)).hexdigest()
     path = prep_collection_path(date, account_scope)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                         prefix="prep-collection-", delete=False) as out:
-            tmp = out.name
-            json.dump(body, out, ensure_ascii=False, sort_keys=True)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(tmp, path)
-    finally:
-        if tmp and os.path.exists(tmp):
-            os.unlink(tmp)
-    return {"state": "PREP_COLLECTION_PUBLISHED", "hot": body["hot"], "warm": body["warm"]}
+    import fcntl
+    with path.with_suffix(".lock").open("a+b") as lock:
+        try:
+            _acquire_opening_proof_lock(lock, timeout_seconds=2.0)
+        except OpeningProofLockTimeout:
+            return {"state": "PREP_COLLECTION_LOCK_TIMEOUT", "hot": [], "warm": []}
+        tmp = None
+        try:
+            if path.exists():
+                existing = load_prep_collection(date=date, account_scope=account_scope, now=now)
+                if existing is None:
+                    LOG.error("[KR_UNIVERSE_CONTINUITY] state=INVALID_LOCK action=BLOCK_NEW_BUY date=%s", date)
+                    return {"state": "PREP_COLLECTION_LOCK_INVALID", "hot": [], "warm": []}
+                LOG.info("[KR_UNIVERSE_CONTINUITY] state=UNCHANGED hash=%s", existing["universe_hash"])
+                return {"state": "PREP_COLLECTION_ALREADY_LOCKED",
+                        "hot": existing["hot"], "warm": existing["warm"],
+                        "universe_hash": existing["universe_hash"]}
+            # A missed premarket lock is not permission to select the universe
+            # using intraday evidence. A valid existing lock is still reusable.
+            if locked_mode() and now.time() >= datetime.strptime("09:00", "%H:%M").time():
+                LOG.error("[KR_UNIVERSE_CONTINUITY] state=PREMARKET_LOCK_MISSING "
+                          "action=BLOCK_NEW_BUY date=%s", date)
+                return {"state": "PREP_COLLECTION_AFTER_OPEN", "hot": [], "warm": []}
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                             prefix="prep-collection-", suffix=".tmp",
+                                             delete=False) as out:
+                tmp = out.name
+                json.dump(body, out, ensure_ascii=False, sort_keys=True)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(tmp, path)
+        finally:
+            if tmp and os.path.exists(tmp):
+                os.unlink(tmp)
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    LOG.info("[KR_PREP_HOT_WARM_LOCKED] trade_date=%s hot=%s warm=%s "
+             "universe_hash=%s owner=PB1 order_authorization=0",
+             date, hot, warm, body["universe_hash"])
+    return {"state": "PREP_COLLECTION_PUBLISHED", "hot": hot, "warm": warm,
+            "universe_hash": body["universe_hash"]}
 
 
 def load_prep_collection(*, date: str, account_scope: str,
-                         now: datetime, final30_file: str | None = None) -> dict | None:
+                         now: datetime, final30_file: str | None = None,
+                         verify_active_epoch: bool = False) -> dict | None:
     if not _collection_scope_ok(account_scope):
         return None
     prep = _prep_snapshot(date, filename=final30_file)
@@ -396,19 +585,45 @@ def load_prep_collection(*, date: str, account_scope: str,
                 or raw.get("source") != "PREP_COLLECTION_ONLY"
                 or raw.get("stage") != "PREP" or raw.get("owner") != "PB1"
                 or raw.get("env") != "practice" or raw.get("trade_date") != date
+                or raw.get("market") != "KR" or raw.get("immutable") is not True
+                or (locked_mode() and raw.get("eligibility_verified") is not True)
+                or raw.get("account_product_code") != account_scope.rsplit(":", 1)[-1]
+                or (locked_mode() and (
+                    not isinstance(raw.get("epoch"), str) or not raw.get("epoch")
+                    or not raw.get("prep_run_id")))
+                or (prep["prep_run_id"] and raw.get("prep_run_id") != prep["prep_run_id"])
+                or raw.get("selected_records") != _selected_records(prep["rows"], hot, warm)
+                or raw.get("universe_hash") != _locked_universe_hash(
+                    date=date, account_scope=account_scope,
+                    digest=prep["final30_digest"], hot=hot, warm=warm)
+                or [r.get("code") for r in raw.get("selected_records", [])] != hot + warm
                 or raw.get("account_scope_hash") != _scope_digest(account_scope)
                 or raw.get("is_order_authorization") is not False
                 or raw.get("final30_digest") != prep["final30_digest"]
                 or raw.get("prep_contract_hash") != prep["contract_hash"]
                 or not sha or raw.get("code_sha") != sha
                 or digest != sha256(_canonical(raw)).hexdigest()
+                or (locked_mode() and (
+                    datetime.fromisoformat(raw["created_at_kst"]).astimezone(KST).date().isoformat() != date
+                    or datetime.fromisoformat(raw["created_at_kst"]).astimezone(KST).time()
+                        >= datetime.strptime("09:00", "%H:%M").time()))
                 or not datetime.fromisoformat(raw["created_at_kst"]) <= now < datetime.fromisoformat(raw["expires_at_kst"])
                 or len(hot) > HOT_TARGET or len(warm) > WARM_TARGET
                 or "122630" in hot + warm or len(groups) != 30
                 or len(set(groups)) != 30 or set(groups) != set(prep["codes"])):
             return None
+        if verify_active_epoch:
+            try:
+                if raw["epoch"] != _verified_active_epoch(account_scope=account_scope):
+                    return None
+            except Exception:
+                return None
         return {"state": "PREP_COLLECTION_ACTIVE", "hot": hot, "warm": warm, "cold": cold,
                 "code_sha": sha, "final30_digest": prep["final30_digest"],
+                "universe_hash": raw["universe_hash"],
+                "epoch": raw["epoch"],
+                "prep_run_id": raw["prep_run_id"],
+                "selected_records": raw["selected_records"],
                 "observation_styles": _observation_styles(prep["rows"]),
                 "is_order_authorization": False}
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -417,6 +632,13 @@ def load_prep_collection(*, date: str, account_scope: str,
 
 def observer_collection_priorities(*, date: str, account_scope: str, now: datetime,
                                    final30_file: str | None = None) -> dict:
+    if locked_mode() and _collection_scope_ok(account_scope):
+        seed = load_prep_collection(date=date, account_scope=account_scope,
+                                    now=now, final30_file=final30_file)
+        return seed if seed is not None else {
+            "state": "PREP_LOCK_INVALID", "reason": "MISSING_OR_INVALID_DAILY_LOCK",
+            "hot": [], "warm": [], "cold": [], "is_order_authorization": False,
+        }
     execution = collection_priorities(date=date, account_scope=account_scope, now=now,
                                       final30_file=final30_file)
     if (os.getenv("KR_PREP_COLLECTION_PRIORITY_ENABLED", "1") != "1"

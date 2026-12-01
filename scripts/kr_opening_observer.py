@@ -24,10 +24,15 @@ from trader.kr.opening_bar_contract import (
 )
 from trader.runtime_paths import repo_root
 from trader.time_utils import now_kst
-from trader.kr.entry_priority_queue import CandidateSchedule, observer_collection_priorities
+from trader.kr.entry_priority_queue import CandidateSchedule, observer_collection_priorities, locked_mode, locked_prep_entry_codes
 from trader.kr.opening_intelligence import analyze_opening, ObservationPromotion, ColdDiscovery
 
 logger = logging.getLogger(__name__)
+
+
+def collection_session_close() -> dtime:
+    """Locked KR collector continues through regular close; legacy scope unchanged."""
+    return dtime(15, 30) if locked_mode() else dtime(15, 5)
 
 
 def final30_codes(*, trade_date: str, filename: str | None = None) -> list[str]:
@@ -346,7 +351,7 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
              discovery_only: bool = False) -> dict:
     """No order methods are called; all I/O is read-only KIS and local proofs."""
     observed_at = observed_at.astimezone(KST)
-    if not dtime(9, 0) <= observed_at.time() <= dtime(15, 5):
+    if not dtime(9, 0) <= observed_at.time() <= collection_session_close():
         return {"state": "OUTSIDE_SESSION", "completed": 0, "unknown": len(codes)}
     scope = get_account_key(env="practice")
     done, unknown, coverage_ok, missing_vwap = 0, 0, 0, 0
@@ -359,7 +364,7 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
         # query every subsequent symbol at the previous batch's clock.
         if refresh_clock is not None:
             observed_at = refresh_clock().astimezone(KST)
-            if observed_at.date() != session_date or not dtime(9, 0) <= observed_at.time() <= dtime(15, 5):
+            if observed_at.date() != session_date or not dtime(9, 0) <= observed_at.time() <= collection_session_close():
                 break
         symbol_started = time.monotonic()
         if str(code).zfill(6) == "122630":
@@ -424,7 +429,7 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
             for index, anchor in enumerate(anchors):
                 try:
                     request_at = (refresh_clock().astimezone(KST) if refresh_clock else observed_at)
-                    if request_at.date() != session_date or request_at.time() > dtime(15, 5):
+                    if request_at.date() != session_date or request_at.time() > collection_session_close():
                         break
                     if index and data and anchor not in conflict_anchors:
                         # Most KIS latest-window responses contain multiple
@@ -518,10 +523,46 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
             )
             if persisted is None:
                 raise RuntimeError("OPENING_PROOF_PERSISTED_READBACK_FAILED")
+            if locked_mode() and not discovery_only:
+                # An observer can ONLY notify the existing serial PB1 owner;
+                # it never submits, authorizes or retries KIS BUY itself.
+                from trader.kr.locked_minute_events import publish_completed_minute
+                try:
+                    _minute_event = publish_completed_minute(
+                        date=proof_now.date().isoformat(), account_scope=scope,
+                        code=code, observed_at=proof_now, proof=persisted,
+                    )
+                    logger.info(
+                        "[KR_ENTRY_STATE_TRANSITION] code=%s state=%s "
+                        "tier_immutable=1 order_authorization=0",
+                        code, _minute_event.get("state"),
+                    )
+                except Exception as _event_exc:
+                    logger.warning(
+                        "[KR_MINUTE_EVALUATION] code=%s state=DATA_WAIT "
+                        "error_type=%s action=RETRY_NEXT_COMPLETED_BAR",
+                        code, type(_event_exc).__name__,
+                    )
             coverage = inspect_completed_bar_coverage(
                 rows=persisted["bars"], now=proof_now,
                 source_conflicts=persisted.get("source_conflicts"),
             )
+            logger.info(
+                "[KR_DATA_PIPELINE_PROOF] code=%s native_rows=%d "
+                "stored_bars=%d new_bars=%s opening_verified=%s "
+                "last_completed_age_sec=%s readback=OK action=NO_ORDER",
+                code, len(data), len(persisted["bars"]), result.get("new_bars"),
+                coverage.get("opening_count"), coverage.get("latest_bar_age_sec"),
+            )
+            if proof_now.time() >= dtime(9, 30):
+                logger.info(
+                    "[KR_COLLECTION_PROGRESS] code=%s expected_opening=30 "
+                    "actual_verified_opening=%s unobserved_opening=%s "
+                    "source_conflicts=%s action=DATA_WAIT_IF_INCOMPLETE",
+                    code, coverage.get("opening_count"),
+                    len(coverage.get("opening_unobserved_minutes") or []),
+                    len(persisted.get("source_conflicts") or []),
+                )
             # The opening anchor can cover up to the early session; only
             # request the 09:15 repair anchor if that first replay still left
             # unobserved original minutes. A full proof needs no extra read.
@@ -694,6 +735,134 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
     }
 
 
+def log_locked_opening_report(*, priority: dict, account_scope: str,
+                              observed_at: datetime) -> dict:
+    """09:30 local durable proof audit; missing minutes are never fabricated."""
+    codes = list(priority.get("hot") or []) + list(priority.get("warm") or [])
+    names = {r["code"]: str(r.get("name") or "")
+             for r in priority.get("selected_records") or []}
+    verified_total = 0
+    complete = 0
+    for code in codes:
+        try:
+            proof = load_opening_proof(
+                env="practice", account_scope=account_scope, code=code,
+                now=observed_at, max_age_seconds=None)
+            coverage = inspect_completed_bar_coverage(
+                rows=(proof or {}).get("bars") or [], now=observed_at,
+                source_conflicts=(proof or {}).get("source_conflicts"))
+            actual = int(coverage.get("opening_count") or 0)
+            # A conflict can invalidate a superficially present minute: report
+            # it explicitly rather than proclaiming a valid 30/30 range.
+            conflicting = len((proof or {}).get("source_conflicts") or [])
+            valid = actual == 30 and conflicting == 0
+            verified_total += actual
+            complete += int(valid)
+            tier = "HOT" if code in priority.get("hot", []) else "WARM"
+            logger.info(
+                "[KR_COLLECTION_PROGRESS] code=%s name=%s tier=%s "
+                "expected_opening=30 actual_opening=%d missing=%d "
+                "conflicts=%d latest_bar_age_sec=%s state=%s",
+                code, names.get(code, ""), tier, actual, max(0, 30 - actual),
+                conflicting, coverage.get("latest_bar_age_sec"),
+                "PRICE_WAIT" if valid else "DATA_WAIT",
+            )
+            if valid:
+                logger.info(
+                    "[KR_OPENING_ANALYSIS_COMPLETE] code=%s name=%s tier=%s "
+                    "real_completed_bars=30 order_authorization=0",
+                    code, names.get(code, ""), tier,
+                )
+        except Exception as exc:
+            logger.warning(
+                "[KR_COLLECTION_PROGRESS] code=%s name=%s expected_opening=30 "
+                "actual_opening=UNKNOWN state=DATA_WAIT error=%s",
+                code, names.get(code, ""), type(exc).__name__,
+            )
+    logger.info(
+        "[KR_OPENING_REPORT] expected_total=%d actual_verified_total=%d "
+        "complete_symbols=%d/%d missing_or_conflicted_symbols=%d "
+        "universe_hash=%s source=PERSISTED_KIS_MINUTES",
+        len(codes) * 30, verified_total, complete, len(codes),
+        len(codes) - complete, priority.get("universe_hash"),
+    )
+    return {"expected": len(codes) * 30, "actual": verified_total,
+            "complete": complete, "symbols": len(codes)}
+
+
+def locked_preopen_transport_health(*, kis, priority: dict, account_scope: str,
+                                    observed_at: datetime, ws_service=None,
+                                    read_owner=None, http_enabled=None) -> dict:
+    """08:55-09:00 diagnostics only: actual REST GET and shared WS owner IPC.
+
+    No subscription, order permit, candle fabrication or portfolio inference.
+    A preopen market with no fresh quote is WAIT, not a false transport PASS.
+    """
+    state = {"rest": "UNVERIFIED", "ws": "UNVERIFIED", "state": "DATA_WAIT",
+             "order_authorization": False}
+    if (observed_at.tzinfo is None
+            or not dtime(8, 55) <= observed_at.astimezone(KST).time() < dtime(9, 0)
+            or priority.get("state") != "PREP_COLLECTION_ACTIVE"
+            or str(getattr(kis, "env", "")).lower() != "practice"
+            or get_account_key(env="practice", kis=kis) != account_scope
+            or any(not part.isdigit() for part in account_scope.split(":")[1:])):
+        return state
+    from trader.kis_wrapper import kis_http_enabled
+    if (http_enabled or kis_http_enabled)():
+        previous_deadline = getattr(kis, "_kr_stage_deadline", None)
+        deadline = time.monotonic() + 8.0
+        try:
+            kis._kr_stage_deadline = min(previous_deadline, deadline) if previous_deadline is not None else deadline
+            # One original authenticated balance GET. This proves transport
+            # only, not a complete balance snapshot; PREP retains that duty.
+            payload = kis._inquire_balance_page("", "")
+            if (isinstance(payload, dict) and str(payload.get("rt_cd")) == "0"
+                    and not payload.get("_stub") and not payload.get("_diag_stub")
+                    and isinstance(payload.get("output1"), list)
+                    and payload.get("output2") and time.monotonic() <= deadline):
+                state["rest"] = "AUTHENTICATED_GET_OK"
+            else:
+                state["rest"] = "RESPONSE_UNVERIFIED"
+        except Exception:
+            state["rest"] = "GET_FAILED"
+        finally:
+            kis._kr_stage_deadline = previous_deadline
+    else:
+        state["rest"] = "HTTP_DISABLED"
+    try:
+        from trader.marketdata.kis_ws_price import get_kis_ws_price_service
+        from trader.marketdata.kr_ws_shared import read_owner_quote
+        from trader.kr.executable_quote import verified_price, complete_book
+        service = ws_service if ws_service is not None else get_kis_ws_price_service()
+        reader = read_owner or read_owner_quote
+        codes = list(priority.get("hot") or []) + list(priority.get("warm") or [])
+        owner_count = quote_count = 0
+        for code in codes[:10]:
+            owner, quote = reader(service, code, max_age_sec=5, timeout_sec=.12,
+                                  required_fields=("last", "bid", "ask"))
+            owner_count += int(bool(owner))
+            if (owner and isinstance(quote, dict)
+                    and quote.get("source") == "KIS_WEBSOCKET"
+                    and verified_price(quote, code, now=now_kst().timestamp())
+                    and complete_book(quote)):
+                quote_count += 1
+        state["ws_owner_symbols"] = owner_count
+        state["ws_fresh_book_symbols"] = quote_count
+        state["expected_symbols"] = len(codes)
+        if codes and quote_count == len(codes):
+            state["ws"] = "ALL_LOCKED_FRESH_BOOKS"
+        elif owner_count:
+            state["ws"] = "OWNER_REACHABLE_BOOK_WAIT"
+        else:
+            state["ws"] = "OWNER_UNAVAILABLE"
+    except Exception:
+        state["ws"] = "OWNER_PROBE_FAILED"
+    if (state["rest"] == "AUTHENTICATED_GET_OK"
+            and state["ws"] == "ALL_LOCKED_FRESH_BOOKS"):
+        state["state"] = "TRANSPORT_READY"
+    return state
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true")
@@ -708,8 +877,14 @@ def main() -> None:
     from trader.kis_wrapper import KisAPI
     today = args.date or now_kst().date().isoformat()
     if args.once:
-        # --once is the strict diagnostic: missing/invalid Final30 is an error.
-        codes = final30_codes(trade_date=today, filename=args.final30_file)
+        if locked_mode():
+            scope = get_account_key(env="practice")
+            codes = sorted(locked_prep_entry_codes(date=today, account_scope=scope,
+                                                   now=now_kst()))
+            if not codes:
+                raise RuntimeError("KR_PREP_LOCK_INVALID_NO_NATIVE_COLLECTION")
+        else:
+            codes = final30_codes(trade_date=today, filename=args.final30_file)
         kis = KisAPI(kis_env="practice")
         print(json.dumps(run_once(kis=kis, codes=codes, observed_at=now_kst()), ensure_ascii=False))
         return
@@ -724,12 +899,19 @@ def main() -> None:
     configured_period = max(15.0, float(args.interval_sec))
     planner_wake_sec = min(15.0, configured_period)
     schedule = CandidateSchedule(max_batch=6, hot_sec=max(45, int(configured_period)),
-                                 warm_sec=max(180, int(configured_period)))
+                                  warm_sec=max(180, int(configured_period)))
+    if locked_mode():
+        planner_wake_sec = min(10.0, configured_period)
+        schedule = CandidateSchedule(max_batch=4, hot_sec=max(60, int(configured_period)),
+                                     warm_sec=max(60, int(configured_period)))
     promotion = ObservationPromotion()
     cold_discovery = ColdDiscovery()
     last_capacity_warning_key = None
     last_idle_key = None
     last_idle_logged_at = 0.0
+    opening_reported = False
+    next_preopen_health = 0.0
+    preopen_health_ready = False
     scope = get_account_key(env="practice")
     logger.info(
         "[KR][OPENING_OBSERVER][COLLECTOR_BOOT] date=%s module=%s interval_sec=%s planner_wake_sec=%.1f hot_period_sec=%s warm_period_sec=%s "
@@ -738,7 +920,7 @@ def main() -> None:
     )
     while True:
         now = now_kst()
-        if now.date().isoformat() != today or now.time() > dtime(15, 5):
+        if now.date().isoformat() != today or now.time() > collection_session_close():
             break
         preopen = now.time() < dtime(9, 0)
         if preopen and (now.time() < dtime(8, 55)
@@ -749,7 +931,7 @@ def main() -> None:
         try:
             priority = observer_collection_priorities(date=today, account_scope=scope, now=now,
                                              final30_file=args.final30_file)
-            if priority["state"] == "INVALID_PREP":
+            if priority["state"] in {"INVALID_PREP", "PREP_LOCK_INVALID"}:
                 logger.warning("[KR][OPENING_OBSERVER][WAIT_PREP] verified_final30=0 action=RETRY_SAME_DAY_READ_ONLY")
                 time.sleep(10.0)
                 continue
@@ -760,19 +942,27 @@ def main() -> None:
                 candidate_codes = final30_codes(trade_date=today, filename=args.final30_file)
                 candidate_kis = KisAPI(kis_env="practice")
                 codes, kis = candidate_codes, candidate_kis
-                logger.info("[KR][OPENING_OBSERVER][PREP_READY] final30=%s role=READ_ONLY preopen=%s",
-                            len(codes), int(preopen))
+                logger.info("[KR_COLLECTOR_READY] final30=%s scope=KR_PRACTICE "
+                            "read_only=1 preopen=%s locked=%s",
+                            len(codes), int(preopen), int(locked_mode()))
             if preopen:
-                # Validate the same-day scope and initialize the existing
-                # read-only authenticated client before 09:00. No minute,
-                # orderbook, order or new WS subscription is made here.
+                if (locked_mode() and not preopen_health_ready
+                        and time.monotonic() >= next_preopen_health):
+                    next_preopen_health = time.monotonic() + 30.0
+                    health = locked_preopen_transport_health(
+                        kis=kis, priority=priority, account_scope=scope,
+                        observed_at=now)
+                    preopen_health_ready = health["state"] == "TRANSPORT_READY"
+                    logger.info("[KR416][0855_TRANSPORT_PREFLIGHT] date=%s evidence=%s "
+                                "action=KEEP_EXISTING_GATES order_authorization=0",
+                                today, json.dumps(health, sort_keys=True))
                 time.sleep(2.0)
                 continue
             # COLD remains in the signed Final30 universe and continues to
             # receive low-cost PB1 pre-minute evaluation. Native collection
             # remains HOT/WARM first; bounded PREP-only discovery uses spare
             # capacity with the same low-priority broker admission controls.
-            if os.getenv("KR_DYNAMIC_COLLECTION_PRIORITY_ENABLED", "1") == "1":
+            if not locked_mode() and os.getenv("KR_DYNAMIC_COLLECTION_PRIORITY_ENABLED", "1") == "1":
                 priority = promotion.apply(priority, now)
             native_priority = {**priority, "cold": []}
             health = schedule.diagnostics(
@@ -794,9 +984,14 @@ def main() -> None:
                     int(health["all_180s_possible_at_slot_capacity"]),
                 )
             last_capacity_warning_key = warning_key
+            if (locked_mode() and not opening_reported
+                    and now.time() >= dtime(9, 30)):
+                log_locked_opening_report(
+                    priority=priority, account_scope=scope, observed_at=now)
+                opening_reported = True
             selected = schedule.select(native_priority, now)
             discovery_only = False
-            if (not selected and os.getenv("KR_DYNAMIC_COLLECTION_PRIORITY_ENABLED", "1") == "1"
+            if (not locked_mode() and not selected and os.getenv("KR_DYNAMIC_COLLECTION_PRIORITY_ENABLED", "1") == "1"
                     and os.getenv("KR_COLD_DISCOVERY_ENABLED", "1") == "1"
                     and os.getenv("KR_PB1_KIS_OBSERVER_BUDGET_ENABLED") == "1"
                     and os.getenv("KR_SHARED_HTTP_BUDGET_ENABLED") == "1"):
@@ -821,7 +1016,7 @@ def main() -> None:
                 monotonic_now = time.monotonic()
                 if (idle_key != last_idle_key
                         or monotonic_now - last_idle_logged_at >= 180.0):
-                    severity = (logging.ERROR if priority["state"] == "PREP_FALLBACK"
+                    severity = (logging.ERROR if priority["state"] in {"PREP_FALLBACK", "PREP_LOCK_INVALID"}
                                 else logging.INFO)
                     logger.log(
                         severity,
@@ -841,12 +1036,27 @@ def main() -> None:
                 priority["state"], len(priority["hot"]), len(priority["warm"]),
                 len(priority["cold"]), selected, len(codes), "PREP_COLD_DISCOVERY" if discovery_only else "HOT_WARM_ONLY",
             )
+            if locked_mode():
+                for code in selected:
+                    logger.info("[KR_ENTRY_STATE_TRANSITION] code=%s state=COLLECTING "
+                                "source=NATIVE_OBSERVER order_authorization=0", code)
             result = run_once(kis=kis, codes=selected, observed_at=now,
                               refresh_clock=now_kst,
                               observation_styles=priority.get("observation_styles"),
                               discovery_only=discovery_only)
             for code, outcome in result.get("symbol_outcomes", {}).items():
-                promotion.observe(code, outcome.get("opening_intelligence") or {})
+                if not locked_mode():
+                    promotion.observe(code, outcome.get("opening_intelligence") or {})
+                else:
+                    _names = {r["code"]: r.get("name") or ""
+                              for r in priority.get("selected_records") or []}
+                    logger.info(
+                        "[KR_UNIVERSE_CONTINUITY] code=%s name=%s tier=%s "
+                        "universe_hash=%s observed_state=%s order_authorization=0",
+                        code, _names.get(code, ""),
+                        "HOT" if code in priority["hot"] else "WARM",
+                        priority.get("universe_hash"), outcome["state"],
+                    )
                 tier = next(
                     (name for name in ("hot", "warm", "cold")
                      if code in priority[name]), "unknown",

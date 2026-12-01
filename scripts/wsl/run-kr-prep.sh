@@ -77,6 +77,14 @@ export KIS_ENV="${KIS_ENV:-practice}"
 # deploy preflight; reassert the KR-only contract here so stale 50m .env
 # values cannot override preflight. Real account capital remains unchanged.
 if [[ "$STRATEGY_ENV" == "practice" && "$KIS_ENV" == "practice" ]]; then
+  # Immutable KR PREP requires an authenticated READ-ONLY broker balance.
+  # AUTO disables KIS HTTP under STRATEGY_MODE=PREP; explicitly allow data
+  # only for this practice PREP while DISABLE_LIVE_TRADING=1/DRY_RUN=1 remains.
+  export KR_LOCKED_PREP_UNIVERSE_ENABLED="${KR_LOCKED_PREP_UNIVERSE_ENABLED:-1}"
+  export KR_PREP_COLLECTION_PRIORITY_ENABLED=1
+  if [[ "$KR_LOCKED_PREP_UNIVERSE_ENABLED" == "1" && "${KIS_HTTP_ENABLED:-AUTO}" == "AUTO" ]]; then
+    export KIS_HTTP_ENABLED=1
+  fi
   export PAPER_MAX_CAPITAL_KRW=100000000
   export EXPECTED_PRACTICE_CAPITAL_KRW=100000000
   echo "[KR_CAPITAL][FINAL] expected=100000000 cap=100000000 session=${WSL_RUN_SESSION:-unknown}"

@@ -3590,12 +3590,23 @@ def main() -> int:
             and os.getenv("KR_PREP_COLLECTION_PRIORITY_ENABLED", "1") == "1"):
         try:
             from trader.account_state import get_account_key
-            from trader.kr.entry_priority_queue import publish_prep_collection
+            from trader.kr.entry_priority_queue import publish_prep_collection, locked_mode
+            from trader.kr.prep_eligibility import collect_prep_eligibility
+            _scope = get_account_key(env=env)
+            _eligibility = (
+                collect_prep_eligibility(
+                    env=env, account_scope=_scope, engine=engine)
+                if locked_mode() else None
+            )
             observation = publish_prep_collection(
-                date=trade_date.isoformat(), account_scope=get_account_key(env=env),
-                now=now_kst())
-            logger.info("[PREP][COLLECTION_PRIORITY] state=%s hot=%s warm=%s order_authorization=0",
-                        observation["state"], observation.get("hot", []), observation.get("warm", []))
+                date=trade_date.isoformat(), account_scope=_scope,
+                now=now_kst(), prep_run_id=str(run_id),
+                eligibility_proof=_eligibility)
+            logger.info("[PREP][COLLECTION_PRIORITY] state=%s hot=%s warm=%s "
+                        "eligibility_proven=%s eligibility_reason=%s order_authorization=0",
+                        observation["state"], observation.get("hot", []), observation.get("warm", []),
+                        int(bool((_eligibility or {}).get("verified"))),
+                        (_eligibility or {}).get("reason", "LEGACY_NO_LOCK"))
         except Exception:
             logger.exception("[PREP][COLLECTION_PRIORITY][FAIL] action=KEEP_EXISTING_EXECUTION_GATE")
     logger.info("[PREP][EXIT] status=%s", final_status)

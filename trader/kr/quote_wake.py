@@ -54,9 +54,44 @@ def make_wait_target(*, code, style, setup_ok, trigger_ok, pivot, timing, now, a
             "created_at": now.isoformat(), "is_order_authorization": False}
 
 
+def remember_wait_target(targets, target, *, locked: bool):
+    """Retain all frozen HOT/WARM WAITs, but preserve legacy capacity of three.
+
+    Admission/membership was checked by canonical pre-submit; this is only
+    non-authorizing wake metadata. Each actual poll still visits at most three.
+    """
+    if target is None or target.get("is_order_authorization") is not False:
+        return
+    code = target["code"]
+    if code in targets or len(targets) < (10 if locked else 3):
+        targets[code] = target
+
+
 class QuoteWakeState:
     def __init__(self):
         self.seen = OrderedDict()
+        self.locked_minute_monitor = None
+        self._active_cursor = 0
+        self._idle_cursor = 0
+
+    def select_targets(self, targets, *, lane):
+        """Bound each probe to three, but do not starve later locked WAITs.
+
+        Only enabled in the locked practice loop; legacy policy unchanged.
+        This selects existing canonical PRICE_WAIT targets, not new symbols
+        or BUY permits. Every result must pass the original fresh READY test.
+        """
+        targets = list(targets)
+        if self.locked_minute_monitor is None:
+            return targets[:3]
+        candidates = targets[:10]
+        if not candidates:
+            return []
+        attr = "_active_cursor" if lane == "active" else "_idle_cursor"
+        start = getattr(self, attr) % len(candidates)
+        ordered = candidates[start:] + candidates[:start]
+        setattr(self, attr, (start + min(3, len(candidates))) % len(candidates))
+        return ordered[:3]
 
     def accept(self, target, bar):
         # A single completed minute must dedupe even if its ISO offset differs.
@@ -200,7 +235,8 @@ def _valid_entry_wake(target, result, before, after):
 
 def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic, sleep,
                         probe=probe_wait_target, protective_targets=(),
-                        protective_probe=probe_protective_targets):
+                        protective_probe=probe_protective_targets,
+                        minute_probe=None):
     deadline = monotonic() + max(0.0, float(seconds))
     while True:
         remaining = min(deadline-monotonic(), (session_end-now()).total_seconds())
@@ -220,8 +256,28 @@ def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic,
                     return result
             except Exception:
                 pass
+        # The locked observer's verified completed-minute bus is non-authorizing.
+        # Keep protective checks first; a signal only wakes the SERIAL runner,
+        # which must rerun every original broker/owner/risk/order check.
+        if minute_probe is not None:
+            try:
+                before = now()
+                wake = minute_probe()
+                after = now()
+                if monotonic() >= deadline or after >= session_end:
+                    return None
+                if (isinstance(wake, dict)
+                        and wake.get("kind") == "LOCKED_COMPLETED_MINUTE"
+                        and wake.get("is_order_authorization") is False
+                        and before.tzinfo is not None and after.tzinfo is not None
+                        and before.astimezone(KST).date() == after.astimezone(KST).date()
+                        and time(9, 30) <= after.astimezone(KST).time() < time(15, 5)):
+                    return wake
+            except Exception:
+                # An event bus fault cannot change the canonical BUY/SELL path.
+                pass
         # At most three selected symbols, no new subscription or REST I/O.
-        for target in targets[:3]:
+        for target in state.select_targets(targets, lane="idle"):
             if monotonic() >= deadline or now() >= session_end:
                 return None
             try:
@@ -348,7 +404,7 @@ class ActiveEntryYield:
         if started < self.next_poll:
             return None
         self.next_poll = started + self.interval
-        for target in list(targets)[:3]:
+        for target in self.state.select_targets(targets, lane="active"):
             try:
                 before = now()
                 if before.tzinfo is None or not time(9,30) <= before.astimezone(KST).time() < time(15,5):
