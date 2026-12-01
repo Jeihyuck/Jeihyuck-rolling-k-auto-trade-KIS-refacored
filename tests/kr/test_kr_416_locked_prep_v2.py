@@ -230,7 +230,7 @@ def test_event_never_admits_cold_unfinished_or_conflicting_bar(prepared):
         observed_at=now, proof=_native_proof(warm, at(9, 31)))["state"] == "DATA_WAIT"
     assert events.publish_completed_minute(
         date=DAY, account_scope=SCOPE, code=warm,
-        observed_at=now, proof=_native_proof(warm, stamp, conflicts=["09:30"]))["state"] == "UNVERIFIED_PROOF"
+        observed_at=now, proof=_native_proof(warm, stamp, conflicts=[stamp.isoformat()]))["state"] == "UNVERIFIED_PROOF"
     assert events.publish_completed_minute(
         date=DAY, account_scope=SCOPE, code=warm,
         observed_at=at(9, 29), proof=_native_proof(warm, at(9, 28)))["state"] == "OUT_OF_SCOPE"
