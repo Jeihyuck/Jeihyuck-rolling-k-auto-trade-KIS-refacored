@@ -19,6 +19,38 @@ from trader.kr.opening_bar_contract import KST
 LOG = logging.getLogger(__name__)
 
 
+def coalesce_fresh_notifications(events, *, now: datetime, date: str) -> list[dict]:
+    """Keep the latest verified observation per symbol at a serial boundary.
+
+    Does not authorize an order or carry a previous candidate decision.
+    Retain capture time for queue-delay measurement. Older observations and
+    evidence outside the current trading session cannot be attributed to a BUY.
+    """
+    if (now.tzinfo is None or now.astimezone(KST).date().isoformat() != date
+            or not dtime(9, 30) <= now.astimezone(KST).time() < dtime(15, 5)):
+        return []
+    latest = {}
+    for event in events:
+        try:
+            if (not isinstance(event, dict)
+                    or event.get("is_order_authorization") is not False
+                    or event.get("tier") not in {"HOT", "WARM"}):
+                continue
+            code = event["code"]
+            if not isinstance(code, str) or len(code) != 6 or not code.isascii() or not code.isdigit() or code == "122630":
+                continue
+            bar = datetime.fromisoformat(event["bar_ts"])
+            if (bar.tzinfo is None or bar.astimezone(KST).date().isoformat() != date
+                    or not 60 <= (now - bar).total_seconds() <= 180):
+                continue
+            if code not in latest or bar > latest[code][0]:
+                latest[code] = (bar, dict(event))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    return [entry[1] for entry in sorted(latest.values(),
+            key=lambda entry: (entry[0], entry[1]["code"]))]
+
+
 class LockedMinuteMonitor:
     """Verify every observable native minute while the serial writer is busy.
 
