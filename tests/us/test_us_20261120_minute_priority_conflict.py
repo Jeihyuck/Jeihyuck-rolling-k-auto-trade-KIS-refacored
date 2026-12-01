@@ -437,10 +437,11 @@ def test_daily_prep_lock_is_immutable_and_hot_warm_reader_has_exact_eight(tmp_pa
     initial = publish_prep_collection_priority(rows=rows,contract=contract,**kw)
     assert (initial["hot"],initial["warm"]) == (4,4)
     assert locked_prep_entry_pairs(env="practice",scope="account:epoch",
-                                   trade_date=DAY,base=tmp_path) == set(_pairs(8))
+                                   trade_date=DAY,base=tmp_path,
+                                   now_epoch=before+60) == set(_pairs(8))
     with pytest.raises(ValueError,match="PREP_NOT_VERIFIED"):
         locked_prep_entry_pairs(env="practice",scope="wrong:epoch",
-                                trade_date=DAY,base=tmp_path)
+                                trade_date=DAY,base=tmp_path,now_epoch=before+60)
     repeat=publish_prep_collection_priority(rows=rows,contract=contract,
                                             **dict(kw,now_epoch=before+60))
     assert repeat["generation"] == initial["generation"]
@@ -451,7 +452,8 @@ def test_daily_prep_lock_is_immutable_and_hot_warm_reader_has_exact_eight(tmp_pa
         publish_prep_collection_priority(rows=rotated,contract=other,
                                          **dict(kw,now_epoch=before+120))
     assert locked_prep_entry_pairs(env="practice",scope="account:epoch",
-                                   trade_date=DAY,base=tmp_path) == set(_pairs(8))
+                                   trade_date=DAY,base=tmp_path,
+                                   now_epoch=before+60) == set(_pairs(8))
 
 
 def test_late_session_gap_detection_includes_midday_missing_native_minutes(tmp_path):
