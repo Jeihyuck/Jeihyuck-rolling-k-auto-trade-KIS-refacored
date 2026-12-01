@@ -1355,7 +1355,10 @@ def main() -> int:
         except BlockingIOError:
             LOG.info("[US_OPENING_OBSERVER][ALREADY_RUNNING] action=NO_COLLECTION")
             return 0
-        return run_observer(**kwargs, continuous=True, max_runtime_sec=8*3600)
+        # PREP starts after daily candidate scans; early recovery must not
+        # exhaust an arbitrary 8-hour daemon cap before normal market close.
+        # The actual exchange close, date and active epoch still terminate it.
+        return run_observer(**kwargs, continuous=True, max_runtime_sec=12*3600)
     finally:
         os.close(fd)
 
