@@ -272,6 +272,40 @@ def load_bars(db: sqlite3.Connection, *, trade_date: str, symbol: str,
     return [json.loads(row[0]) for row in reversed(rows)]
 
 
+
+def opening_locked_coverage(db: sqlite3.Connection, *, trade_date: str,
+                            lanes: dict) -> dict:
+    """Read-only aggregate coverage for immutable HOT/WARM native 1m bars.
+
+    This is persisted local evidence, not a KIS transport receipt or an order
+    permission. Never fill missing data from quote samples.
+    """
+    from trader.us.entry_timing.opportunity import opening_coverage
+    selected = list(lanes.get("HOT") or []) + list(lanes.get("WARM") or [])
+    if len(selected) > 8 or len(set(selected)) != len(selected):
+        raise ValueError("US415_OPENING_LOCK_SCOPE_INVALID")
+    counts = []
+    for symbol, _exchange in selected:
+        if not symbol or symbol == "TQQQ":
+            raise ValueError("US415_OPENING_OWNER_INVALID")
+        bars = load_bars(db, trade_date=trade_date, symbol=symbol,
+                         owner="US_STANDARD")
+        coverage = opening_coverage(bars, trade_date)
+        counts.append({"symbol": symbol, "observed": coverage["observed_1m"],
+                       "missing": coverage["missing_1m"],
+                       "opening_high": coverage["opening_high"],
+                       "opening_low": coverage["opening_low"]})
+    present = sum(row["observed"] for row in counts)
+    target = 30 * len(selected)
+    return {"state": ("COMPLETE_FOR_SELECTED" if selected and present == target
+                      else "DATA_WAIT"),
+            "selected": len(selected), "observed": present,
+            "expected_selected": target, "missing": target - present,
+            "target_8x30_met": len(selected) == 8 and present == 240,
+            "symbols": counts}
+
+
+
 def persist_ws_sample(db: sqlite3.Connection, *, trade_date: str,
                       symbol: str, quote: dict, owner: str = "US_STANDARD") -> bool:
     """Audit-only WS quote. The reader must never call these values OHLCV."""
@@ -1128,6 +1162,7 @@ def run_observer(*, env: str, trade_date: str, scope: str,
     client = KisUSClient(env="practice", offline=False)
     ws_on = os.getenv("US_WS_COLLECTOR_ENABLED", "0") == "1"
     next_subscription_refresh = 0.0
+    next_opening_audit = 0.0
     # Eight eligible symbols x seven-second ordinary slots = 56s
     # before HTTP/server delay; measure misses instead of asserting SLA.
     interval = max(6.0, float(min_interval_sec))
@@ -1201,6 +1236,20 @@ def run_observer(*, env: str, trade_date: str, scope: str,
                 pairs=pairs, now_epoch=time.time(), allow_prep_rebind=continuous,
             )
             lanes=dynamic_lanes(lanes)
+            # Real persisted bar coverage across all selected members, not
+            # just the one symbol fetched in this rate-limited collector slot.
+            if ((now_et.hour, now_et.minute) >= (10, 0)
+                    and priority_state == "PREP_VALID"
+                    and time.monotonic() >= next_opening_audit):
+                next_opening_audit = time.monotonic() + 60.0
+                try:
+                    coverage = opening_locked_coverage(
+                        db, trade_date=trade_date, lanes=lanes)
+                    LOG.info("[US_1M][OPENING_COVERAGE] payload=%s",
+                             json.dumps(coverage, sort_keys=True, allow_nan=False))
+                except (ValueError, OSError, sqlite3.Error) as exc:
+                    LOG.warning("[US_1M][OPENING_COVERAGE_UNAVAILABLE] type=%s "
+                                "action=DATA_WAIT", type(exc).__name__)
             if ws_on and time.monotonic() >= next_subscription_refresh:
                 try:
                     ensure_started(env=env, offline=False)
