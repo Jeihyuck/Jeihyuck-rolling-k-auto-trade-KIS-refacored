@@ -488,7 +488,7 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
             with closing(sqlite3.connect(
                     "file:" + str(path.resolve()) + "?mode=ro",
                     uri=True, timeout=0.025)) as db:
-                for symbol, exchange in sorted(ready):
+                for symbol, exchange in sorted(set(ready) & frozen):
                     row = db.execute("""
                         SELECT b.minute_et FROM verified_bars b
                         WHERE b.trade_date=? AND b.symbol=? AND b.owner='US_STANDARD'
