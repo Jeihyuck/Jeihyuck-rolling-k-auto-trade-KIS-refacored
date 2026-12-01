@@ -411,6 +411,23 @@ def locked_prep_entry_codes(*, date: str, account_scope: str,
     return frozenset(locked["hot"] + locked["warm"]) if locked else frozenset()
 
 
+def locked_new_entry_reason(*, date: str, account_scope: str, code: str,
+                            now: datetime) -> str | None:
+    """A necessary admission fence for STANDARD PB1 NEW BUY; never authorizes it."""
+    if now.tzinfo is None or now.astimezone(KST).date().isoformat() != date:
+        return "KR_PREP_LOCK_CLOCK_INVALID"
+    if now.astimezone(KST).time() < datetime.strptime("09:30", "%H:%M").time():
+        return "KR_PREP_LOCK_OPENING_30MIN"
+    if not _collection_scope_ok(account_scope):
+        return "KR_PREP_LOCK_SCOPE_INVALID"
+    locked = load_prep_collection(date=date, account_scope=account_scope, now=now)
+    if locked is None:
+        return "KR_PREP_LOCK_MISSING_OR_INVALID"
+    if _code(code) not in set(locked["hot"] + locked["warm"]):
+        return "KR_PREP_LOCK_OUTSIDE_HOT_WARM"
+    return None
+
+
 def publish_prep_collection(*, date: str, account_scope: str,
                             now: datetime | None = None) -> dict:
     now = (now or datetime.now(KST)).astimezone(KST)
