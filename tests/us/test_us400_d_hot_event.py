@@ -291,10 +291,12 @@ def test_identical_republication_keeps_only_fresh_cross_tick_hot_hint(tmp_path,m
         db.close()
 
 
-def test_collection_only_warm_promotion_cannot_emit_or_consume_execution_hot_hint(tmp_path,monkeypatch):
+def test_warm_member_can_emit_non_authorizing_retry_hint_without_hot_promotion(tmp_path,monkeypatch):
     from trader.us.entry_timing import opportunity
     from trader.us.entry_timing.hot_event_evaluator import read_hot_retry_hints
     monkeypatch.setattr(opportunity,"effective_mode",lambda:"ENFORCE")
+    monkeypatch.setattr(opportunity,"evaluate_price_opportunity",lambda **kw:
+        {"state":"READY","reason":"test_only","facts":{},"broker_authorized":False})
     now=datetime(2026,11,25,10,10,tzinfo=ZoneInfo("America/New_York"))
     scope=dict(env="practice",scope="scope:epoch",trade_date=now.date().isoformat(),base=tmp_path)
     manifest=observer.publish_preminute_candidates(**scope,now_epoch=now.timestamp()-1,
@@ -303,18 +305,17 @@ def test_collection_only_warm_promotion_cannot_emit_or_consume_execution_hot_hin
     db=observer.open_store(observer.store_path(env=scope["env"],account_scope=scope["scope"],
         trade_date=scope["trade_date"],base=tmp_path))
     try:
-        # A collection fallback or stale caller can label EEE HOT, but the
-        # current canonical execution manifest places EEE in WARM.
-        def quote(*args):
-            raise AssertionError("WARM cannot consume execution quote")
-        assert poll_hot_events(db,**scope,hot_pairs=[("EEE","NYSE")],now_et=now,
-            quote_reader=quote,seen={})==[]
-        db.execute("INSERT INTO hot_retry_events VALUES (?,?,?,?,?,?,?,?)",
-            (scope["trade_date"],"EEE","NYSE",manifest["generation"],"old-ready",
-             now.timestamp(),now.timestamp()-1,"READY"))
-        db.commit()
+        quote={"bid":99.9,"ask":100.0,"last":100.0,"received_at":now.timestamp()-1,
+               "collector_generation":"g1","source":"KIS_WEBSOCKET_COLLECTOR"}
+        result=poll_hot_events(db,**scope,hot_pairs=[("EEE","NYSE")],now_et=now,
+            quote_reader=lambda *args: dict(quote),seen={})
+        assert len(result)==1 and result[0]["symbol"]=="EEE"
+        assert result[0]["is_order_authorization"] is False
         assert read_hot_retry_hints(**scope,generation=manifest["generation"],
-            waiting={("EEE","NYSE")},now_epoch=now.timestamp())==set()
+            waiting={("EEE","NYSE")},now_epoch=now.timestamp())=={("EEE","NYSE")}
+        assert ("EEE","NYSE") not in observer.load_preminute_priority(
+            **scope,pairs=[(s,"NYSE") for s in ("AAA","BBB","CCC","DDD","EEE")],
+            now_epoch=now.timestamp())[0]["HOT"]
     finally:
         db.close()
 
