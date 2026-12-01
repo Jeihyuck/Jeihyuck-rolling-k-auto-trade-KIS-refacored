@@ -1,0 +1,50 @@
+name: KR416 Locked PREP HOT WARM P0
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - "trader/kr/entry_priority_queue.py"
+      - "trader/pb1_engine.py"
+      - "scripts/kr_opening_observer.py"
+      - "scripts/wsl/kr-entry-timing-activation.sh"
+      - "tests/kr/test_kr_416_locked_prep_v2.py"
+      - ".github/workflows/kr416-locked-prep-v2.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  immutable-prep-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      STRATEGY_ENV: practice
+      KIS_ENV: practice
+      MARKET: KR
+      REGION: KR
+      ALLOW_REAL_ORDER: "0"
+      DISABLE_LIVE_TRADING: "1"
+      NO_TRADE: "1"
+      PYTHONPATH: "."
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install offline test dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pytest pytest-mock
+      - name: Compile read-only collector, PREP and canonical gate
+        run: |
+          python -m py_compile trader/kr/entry_priority_queue.py scripts/kr_opening_observer.py trader/pb1_engine.py tests/kr/test_kr_416_locked_prep_v2.py
+          bash -n scripts/wsl/kr-entry-timing-activation.sh
+      - name: Locked-universe invariants and legacy regressions
+        run: |
+          python -m pytest -q -rs \
+            tests/kr/test_kr_416_locked_prep_v2.py \
+            tests/kr/test_kr_prep_collection_20261127.py \
+            tests/kr/test_kr_pb1_minute_priority_queue.py \
+            tests/kr/test_kr_20261110_timing_activation_cjenm.py
