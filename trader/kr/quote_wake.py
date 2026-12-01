@@ -200,7 +200,8 @@ def _valid_entry_wake(target, result, before, after):
 
 def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic, sleep,
                         probe=probe_wait_target, protective_targets=(),
-                        protective_probe=probe_protective_targets):
+                        protective_probe=probe_protective_targets,
+                        minute_probe=None):
     deadline = monotonic() + max(0.0, float(seconds))
     while True:
         remaining = min(deadline-monotonic(), (session_end-now()).total_seconds())
@@ -219,6 +220,26 @@ def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic,
                         and result.get("code") in {t["code"] for t in protective_targets[:10]}):
                     return result
             except Exception:
+                pass
+        # The locked observer's verified completed-minute bus is non-authorizing.
+        # Keep protective checks first; a signal only wakes the SERIAL runner,
+        # which must rerun every original broker/owner/risk/order check.
+        if minute_probe is not None:
+            try:
+                before = now()
+                wake = minute_probe()
+                after = now()
+                if monotonic() >= deadline or after >= session_end:
+                    return None
+                if (isinstance(wake, dict)
+                        and wake.get("kind") == "LOCKED_COMPLETED_MINUTE"
+                        and wake.get("is_order_authorization") is False
+                        and before.tzinfo is not None and after.tzinfo is not None
+                        and before.astimezone(KST).date() == after.astimezone(KST).date()
+                        and time(9, 30) <= after.astimezone(KST).time() < time(15, 5)):
+                    return wake
+            except Exception:
+                # An event bus fault cannot change the canonical BUY/SELL path.
                 pass
         # At most three selected symbols, no new subscription or REST I/O.
         for target in targets[:3]:
