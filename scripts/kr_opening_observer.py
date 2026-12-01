@@ -523,6 +523,26 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
             )
             if persisted is None:
                 raise RuntimeError("OPENING_PROOF_PERSISTED_READBACK_FAILED")
+            if locked_mode() and not discovery_only:
+                # An observer can ONLY notify the existing serial PB1 owner;
+                # it never submits, authorizes or retries KIS BUY itself.
+                from trader.kr.locked_minute_events import publish_completed_minute
+                try:
+                    _minute_event = publish_completed_minute(
+                        date=proof_now.date().isoformat(), account_scope=scope,
+                        code=code, observed_at=proof_now, proof=persisted,
+                    )
+                    logger.info(
+                        "[KR_ENTRY_STATE_TRANSITION] code=%s state=%s "
+                        "tier_immutable=1 order_authorization=0",
+                        code, _minute_event.get("state"),
+                    )
+                except Exception as _event_exc:
+                    logger.warning(
+                        "[KR_MINUTE_EVALUATION] code=%s state=DATA_WAIT "
+                        "error_type=%s action=RETRY_NEXT_COMPLETED_BAR",
+                        code, type(_event_exc).__name__,
+                    )
             coverage = inspect_completed_bar_coverage(
                 rows=persisted["bars"], now=proof_now,
                 source_conflicts=persisted.get("source_conflicts"),
