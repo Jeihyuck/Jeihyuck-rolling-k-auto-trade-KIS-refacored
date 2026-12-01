@@ -30,6 +30,11 @@ from trader.kr.opening_intelligence import analyze_opening, ObservationPromotion
 logger = logging.getLogger(__name__)
 
 
+def collection_session_close() -> dtime:
+    """Locked KR collector continues through regular close; legacy scope unchanged."""
+    return dtime(15, 30) if locked_mode() else dtime(15, 5)
+
+
 def final30_codes(*, trade_date: str, filename: str | None = None) -> list[str]:
     """Read the exact PREP canonical Final30 with its sibling dated contract.
 
@@ -346,7 +351,7 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
              discovery_only: bool = False) -> dict:
     """No order methods are called; all I/O is read-only KIS and local proofs."""
     observed_at = observed_at.astimezone(KST)
-    if not dtime(9, 0) <= observed_at.time() <= dtime(15, 5):
+    if not dtime(9, 0) <= observed_at.time() <= collection_session_close():
         return {"state": "OUTSIDE_SESSION", "completed": 0, "unknown": len(codes)}
     scope = get_account_key(env="practice")
     done, unknown, coverage_ok, missing_vwap = 0, 0, 0, 0
@@ -359,7 +364,7 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
         # query every subsequent symbol at the previous batch's clock.
         if refresh_clock is not None:
             observed_at = refresh_clock().astimezone(KST)
-            if observed_at.date() != session_date or not dtime(9, 0) <= observed_at.time() <= dtime(15, 5):
+            if observed_at.date() != session_date or not dtime(9, 0) <= observed_at.time() <= collection_session_close():
                 break
         symbol_started = time.monotonic()
         if str(code).zfill(6) == "122630":
@@ -424,7 +429,7 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
             for index, anchor in enumerate(anchors):
                 try:
                     request_at = (refresh_clock().astimezone(KST) if refresh_clock else observed_at)
-                    if request_at.date() != session_date or request_at.time() > dtime(15, 5):
+                    if request_at.date() != session_date or request_at.time() > collection_session_close():
                         break
                     if index and data and anchor not in conflict_anchors:
                         # Most KIS latest-window responses contain multiple
@@ -820,7 +825,7 @@ def main() -> None:
     )
     while True:
         now = now_kst()
-        if now.date().isoformat() != today or now.time() > dtime(15, 5):
+        if now.date().isoformat() != today or now.time() > collection_session_close():
             break
         preopen = now.time() < dtime(9, 0)
         if preopen and (now.time() < dtime(8, 55)
