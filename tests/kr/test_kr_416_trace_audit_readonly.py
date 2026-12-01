@@ -10,6 +10,7 @@ def order(status="FILLED"):
         "request_json": {
             "kr416_wake_hint": {
                 "code": "000006", "bar_ts": "2026-12-01T09:30:00+09:00",
+                "trade_date": "2026-12-01",
                 "tier": "WARM", "link_type": "WAKE_HINT_NOT_CAUSAL_PROOF",
                 "is_order_authorization": False,
             },
@@ -73,20 +74,58 @@ def test_accepted_without_fill_is_pending_not_completed():
 
 def test_original_kis_exact_order_code_buy_and_quantity():
     record = classify_db_lifecycle(order(), [fill(3)])
-    original = [{"odno": "00009999", "pdno": "000006",
+    original = [{"ord_dt": "20261201", "odno": "00009999", "pdno": "000006",
                  "sll_buy_dvsn_cd": "02", "tot_ccld_qty": "3"}]
     ok = verify_original_kis_record(record, original)
     assert ok["broker_original_verified"] is True
     assert ok["kis_original_filled_qty"] == 3
     assert verify_original_kis_record(record, [
-        {"odno": "00009999", "pdno": "000006",
+        {"ord_dt": "20261201", "odno": "00009999", "pdno": "000006",
          "sll_buy_dvsn_cd": "01", "tot_ccld_qty": "3"},
     ])["broker_original_verified"] is False
     assert verify_original_kis_record(record, [
-        {"odno": "00009999", "pdno": "000007",
+        {"ord_dt": "20261201", "odno": "00009999", "pdno": "000007",
          "sll_buy_dvsn_cd": "02", "tot_ccld_qty": "3"},
     ])["broker_original_verified"] is False
     assert verify_original_kis_record(record, [
-        {"odno": "00009999", "pdno": "000006",
+        {"ord_dt": "20261201", "odno": "00009999", "pdno": "000006",
          "sll_buy_dvsn_cd": "02", "tot_ccld_qty": "2"},
     ])["broker_original_verified"] is False
+
+
+def test_original_kis_order_number_reuse_wrong_day_and_excess_quantity_rejected():
+    record = classify_db_lifecycle(order(), [fill(3)])
+    original = {"ord_dt": "20261201", "odno": "00009999", "pdno": "000006",
+                "sll_buy_dvsn_cd": "02", "tot_ccld_qty": "3"}
+    for override in ({"ord_dt": "20261130"}, {"ord_dt": ""},
+                     {"tot_ccld_qty": "4"}, {"tot_ccld_qty": "-1"}):
+        assert verify_original_kis_record(record, [
+            {**original, **override},
+        ])["broker_original_verified"] is False
+    assert verify_original_kis_record(record, [original, original])[
+        "broker_original_verified"] is True
+    partial = {**original, "tot_ccld_qty": "2"}
+    assert verify_original_kis_record(record, [partial, partial])[
+        "broker_original_verified"] is False
+    missing_cumulative = {k: v for k, v in original.items() if k != "tot_ccld_qty"}
+    missing_cumulative["ccld_qty"] = "3"
+    assert verify_original_kis_record(record, [missing_cumulative])[
+        "broker_original_verified"] is False
+
+
+def test_trace_day_must_match_native_bar_day():
+    record = classify_db_lifecycle(order(), [fill(3)])
+    original = {"ord_dt": "20261201", "odno": "00009999", "pdno": "000006",
+                "sll_buy_dvsn_cd": "02", "tot_ccld_qty": "3"}
+    for trace_date in ("20261130", None):
+        assert verify_original_kis_record(
+            {**record, "trade_date": trace_date}, [original],
+        )["broker_original_verified"] is False
+
+
+def test_unverified_practice_scope_rejected(monkeypatch):
+    import pytest
+    from scripts import kr416_trace_audit_readonly as audit
+    monkeypatch.setattr(audit, "get_account_key", lambda **kw: "practice:unknown:01")
+    with pytest.raises(RuntimeError, match="ACCOUNT_SCOPE_UNVERIFIED"):
+        audit._practice_scope()
