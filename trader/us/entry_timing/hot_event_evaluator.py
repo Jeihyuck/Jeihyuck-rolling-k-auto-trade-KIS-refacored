@@ -427,6 +427,108 @@ def iter_candidates_with_hot_retries(candidates, *, waiting, ready_reader):
     yield from ready_retries()
 
 
+
+def make_locked_minute_slot_poll(*, env, scope, trade_date,
+                                 not_before_monotonic=0,
+                                 base="runtime/private", clock=None,
+                                 monotonic=None):
+    """Read-only, one-shot-per-completed-native-minute canonical BUY wakeup.
+
+    No BUY decision or broker action happens in this poll. A trusted PREP lock,
+    fresh execution-owner READY hint, completed KIS native minute, and same
+    session/account/epoch are necessary. The existing serial session child
+    will re-evaluate strategy, cash, risk, reservation, price and broker gates.
+    """
+    import sqlite3
+    import time
+    from contextlib import closing
+    from datetime import datetime, timedelta
+    from trader.us.market_calendar import now_ny, is_us_regular_market_open
+    from trader.us.entry_timing.opening_observer import (
+        locked_prep_entry_pairs, store_path,
+    )
+    from trader.us.entry_timing.opportunity import effective_mode
+    if env != "practice" or not scope or not trade_date:
+        return None
+    consumed = {}
+    epoch_clock = clock or time.time
+    mono = monotonic or time.monotonic
+
+    def poll():
+        if mono() < not_before_monotonic or effective_mode() != "ENFORCE":
+            return None
+        at = now_ny()
+        if (at.tzinfo is None or at.date().isoformat() != trade_date
+                or (at.hour, at.minute) < (10, 0)
+                or not is_us_regular_market_open(at)):
+            return None
+        now_epoch = epoch_clock()
+        try:
+            frozen = locked_prep_entry_pairs(
+                env=env, scope=scope, trade_date=trade_date,
+                base=base, now_epoch=now_epoch)
+            if not frozen or len(frozen) > 8:
+                return None
+            manifest = collection_manifest(
+                env=env, scope=scope, trade_date=trade_date,
+                now_epoch=now_epoch, base=base)
+            if not manifest:
+                return None
+            ready = read_hot_retry_hints(
+                env=env, scope=scope, trade_date=trade_date,
+                generation=manifest["generation"], waiting=frozen,
+                now_epoch=now_epoch, base=base)
+            if not ready:
+                return None
+            path = store_path(env=env, account_scope=scope,
+                              trade_date=trade_date, base=base)
+            if not path.is_file():
+                return None
+            fresh_pairs = []
+            with closing(sqlite3.connect(
+                    "file:" + str(path.resolve()) + "?mode=ro",
+                    uri=True, timeout=0.025)) as db:
+                for symbol, exchange in sorted(ready):
+                    row = db.execute("""
+                        SELECT b.minute_et FROM verified_bars b
+                        WHERE b.trade_date=? AND b.symbol=? AND b.owner='US_STANDARD'
+                          AND b.source='KIS_OVERSEAS_1M'
+                          AND NOT EXISTS (
+                             SELECT 1 FROM bar_conflicts c
+                             WHERE c.trade_date=b.trade_date AND c.symbol=b.symbol
+                               AND c.owner=b.owner AND c.minute_et=b.minute_et
+                               AND c.source=b.source AND c.status='UNRESOLVED')
+                        ORDER BY b.minute_et DESC LIMIT 1
+                    """, (trade_date, symbol)).fetchone()
+                    if not row:
+                        continue
+                    minute_et = datetime.fromisoformat(row[0])
+                    if (minute_et.tzinfo is None or minute_et.date() != at.date()
+                            or not timedelta(0) <= at - (minute_et + timedelta(minutes=1))
+                            <= timedelta(seconds=180)
+                            or consumed.get((symbol, exchange)) == row[0]):
+                        continue
+                    fresh_pairs.append((symbol, exchange, row[0]))
+            if not fresh_pairs:
+                return None
+            # Consume only an observed native minute; a fresh later minute
+            # can be evaluated again, but the same one never spins a BUY loop.
+            for symbol, exchange, minute in fresh_pairs:
+                consumed[(symbol, exchange)] = minute
+            LOG.info("[US_1M][MINUTE_EVALUATION] count=%d generation=%s "
+                     "action=SERIAL_CANONICAL_RECHECK",
+                     len(fresh_pairs), manifest["generation"])
+            return {"kind": "hot_slot", "generation": manifest["generation"],
+                    "pairs": [[symbol, exchange]
+                              for symbol, exchange, _ in fresh_pairs]}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError,
+                OverflowError, sqlite3.Error) as exc:
+            LOG.debug("[US_1M][MINUTE_POLL_WAIT] error_type=%s", type(exc).__name__)
+            return None
+    return poll
+
+
+
 def make_hot_slot_poll(waiting, *, env, scope, trade_date, not_before_monotonic=0,
                        base="runtime/private", epoch_clock=None, monotonic=None):
     """A fresh prior-WAIT hint may advance ONE existing normal session slot.
