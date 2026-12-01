@@ -80,7 +80,6 @@ def publish_completed_minute(*, date: str, account_scope: str, code: str,
             or proof.get("code") != symbol
             or proof.get("trade_date") != date
             or proof.get("source") != "KIS_FHKST03010200"
-            or bool(proof.get("source_conflicts"))
             or not proof.get("sha256")):
         return {"state": "UNVERIFIED_PROOF"}
     bars = clean_completed_bars(proof.get("bars") or [], now)
@@ -92,6 +91,8 @@ def publish_completed_minute(*, date: str, account_scope: str, code: str,
             or latest + timedelta(minutes=1) > now
             or (now - latest).total_seconds() > 180):
         return {"state": "STALE_OR_UNFINISHED"}
+    if latest.isoformat() in set(proof.get("source_conflicts") or []):
+        return {"state": "UNVERIFIED_PROOF"}
     event = {
         "code": symbol, "tier": tier,
         "bar_ts": latest.isoformat(), "proof_sha256": proof["sha256"],
@@ -191,7 +192,7 @@ def read_new_verified_events(*, date: str, account_scope: str,
                 code=symbol, now=now, max_age_seconds=180,
             )
             if (not proof or proof.get("sha256") != event.get("proof_sha256")
-                    or proof.get("source_conflicts")):
+                    or timestamp in set(proof.get("source_conflicts") or [])):
                 continue
             bars = clean_completed_bars(proof.get("bars") or [], now)
             if not bars or bars[-1].get("timestamp") != timestamp:
