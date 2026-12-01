@@ -18,6 +18,7 @@ SCOPE = "practice:12345678:01"
 def prepared(tmp_path, monkeypatch):
     monkeypatch.setattr(pq, "repo_root", lambda: tmp_path)
     monkeypatch.setattr(pq, "_current_sha", lambda: "a" * 40)
+    monkeypatch.setattr(pq, "_verified_active_epoch", lambda **kw: "epoch-practice-001")
     monkeypatch.setenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "1")
     monkeypatch.setenv("KR_PREP_COLLECTION_PRIORITY_ENABLED", "1")
     target = pq.final30_path(DAY)
@@ -41,7 +42,7 @@ def prepared(tmp_path, monkeypatch):
         "contract_hash": "same-day-final30", "prep_run_id": "prep-001",
     }), encoding="utf-8")
     morning = datetime(2026, 12, 1, 8, 10, tzinfo=KST)
-    published = pq.publish_prep_collection(date=DAY, account_scope=SCOPE, now=morning)
+    published = pq.publish_prep_collection(date=DAY, account_scope=SCOPE, now=morning, prep_run_id="prep-001")
     assert published["state"] == "PREP_COLLECTION_PUBLISHED"
     return target, published
 
@@ -63,7 +64,8 @@ def test_lock_contains_exact_prep_members_metadata_and_universe_hash(prepared):
     assert locked["selected_records"][0]["entry_style_selected"] == "ENTRY_PULLBACK"
     raw = json.loads(pq.prep_collection_path(DAY, SCOPE).read_text())
     assert raw["immutable"] and raw["market"] == "KR"
-    assert raw["epoch"] == "01" and raw["prep_run_id"] == "prep-001"
+    assert raw["account_product_code"] == "01"
+    assert raw["epoch"] == "epoch-practice-001" and raw["prep_run_id"] == "prep-001"
     assert raw["is_order_authorization"] is False
 
 
@@ -84,7 +86,7 @@ def test_restart_afternoon_and_pb1_attempt_cannot_override_fixed_tiers(prepared)
         assert observed["hot"] == published["hot"]
         assert observed["warm"] == published["warm"]
         assert observed["universe_hash"] == published["universe_hash"]
-    again = pq.publish_prep_collection(date=DAY, account_scope=SCOPE, now=later)
+    again = pq.publish_prep_collection(date=DAY, account_scope=SCOPE, now=later, prep_run_id="prep-001")
     assert again["state"] == "PREP_COLLECTION_ALREADY_LOCKED"
     assert pq.prep_collection_path(DAY, SCOPE).read_bytes() == original
 
@@ -110,7 +112,7 @@ def test_fail_closed_on_tamper_without_reselection_or_replacement(prepared):
                                       code=published["hot"][0],
                                       now=at(10, 0)) == "KR_PREP_LOCK_MISSING_OR_INVALID"
     assert pq.publish_prep_collection(date=DAY, account_scope=SCOPE,
-                                      now=at(11, 0))["state"] == "PREP_COLLECTION_LOCK_INVALID"
+                                      now=at(11, 0), prep_run_id="prep-001")["state"] == "PREP_COLLECTION_LOCK_INVALID"
     assert json.loads(source.read_text())["warm"] == ["000030"]
     # Even a correctly checksummed PREP cannot survive a changed Final30 source.
     # Mutate the source after lock: it MUST NOT automatically generate new slots.
