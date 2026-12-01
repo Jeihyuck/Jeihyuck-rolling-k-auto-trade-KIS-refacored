@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from trader.account_state import get_account_key
 from trader.db import make_engine
 from trader.kr.opening_bar_contract import KST
 
@@ -88,6 +89,7 @@ def classify_db_lifecycle(order: dict, fills: list[dict]) -> dict:
         state = "NO_MATCHING_FILL"
     return {
         **identity, "bar_ts": hint.get("bar_ts"), "tier": hint.get("tier"),
+        "trade_date": hint.get("trade_date"),
         "status": state, "db_status": status, "ordered_qty": requested,
         "db_filled_qty": qty, "fill_rows": len(exact),
         "conflicting_fill_rows": conflicts,
@@ -108,9 +110,19 @@ def verify_original_kis_record(record: dict, original_rows: list[dict]) -> dict:
     if record.get("status") != "DB_FILLED_BROKER_ORIGINAL_UNVERIFIED":
         return {**record, "broker_original_verified": False}
     key = _normalized_broker_no(record.get("kis_odno"))
+    try:
+        expected_date = date.fromisoformat(record["trade_date"])
+        bar = datetime.fromisoformat(record["bar_ts"])
+        if bar.tzinfo is None or bar.astimezone(KST).date() != expected_date:
+            raise ValueError("trace date mismatch")
+    except (ValueError, TypeError, KeyError):
+        return {**record, "broker_original_verified": False,
+                "broker_proof_status": "TRACE_TRADE_DATE_UNVERIFIED"}
     matches = [
         row for row in original_rows
-        if _normalized_broker_no(row.get("odno")) == key
+        if isinstance(row, dict)
+        and str(row.get("ord_dt") or "") == expected_date.strftime("%Y%m%d")
+        and _normalized_broker_no(row.get("odno")) == key
         and str(row.get("pdno") or "").removeprefix("A").zfill(6)
         == str(record.get("code") or "").removeprefix("A").zfill(6)
         and str(row.get("sll_buy_dvsn_cd") or "") == "02"
@@ -119,18 +131,29 @@ def verify_original_kis_record(record: dict, original_rows: list[dict]) -> dict:
         return {**record, "broker_original_verified": False,
                 "broker_proof_status": "KIS_ORIGINAL_NOT_MATCHED"}
     try:
-        totals = [int(row["tot_ccld_qty"]) for row in matches
-                  if str(row.get("tot_ccld_qty") or "").isdigit()]
-        qty = max(totals) if totals else sum(
-            int(row.get("ccld_qty") or 0) for row in matches)
-    except (ValueError, TypeError):
+        # KIS cumulative quantities are authoritative. Do not sum rows without
+        # unique execution IDs: duplicate pages could falsely prove a full fill.
+        totals = [int(row["tot_ccld_qty"]) for row in matches]
+        if any(value < 0 for value in totals):
+            raise ValueError("negative cumulative quantity")
+        qty = max(totals)
+        verified = qty == int(record["db_filled_qty"]) == int(record["ordered_qty"]) and qty > 0
+    except (ValueError, TypeError, KeyError, OverflowError):
         qty = 0
-    verified = qty >= int(record["db_filled_qty"]) > 0
+        verified = False
     return {**record, "broker_original_verified": verified,
             "broker_proof_status": (
                 "KIS_ORIGINAL_MATCHED" if verified
                 else "KIS_ORIGINAL_QTY_MISMATCH"),
             "kis_original_filled_qty": qty}
+
+
+def _practice_scope() -> str:
+    scope = get_account_key(env="practice")
+    parts = scope.split(":")
+    if len(parts) != 3 or parts[0] != "practice" or not all(p.isdigit() for p in parts[1:]):
+        raise RuntimeError("KIS_PRACTICE_ACCOUNT_SCOPE_UNVERIFIED")
+    return scope
 
 
 def fetch_kis_original_practice(*, trade_date: date) -> list[dict]:
@@ -141,6 +164,8 @@ def fetch_kis_original_practice(*, trade_date: date) -> list[dict]:
     kis = KisAPI(kis_env="practice")
     if str(getattr(kis, "env", "")).lower() != "practice":
         raise RuntimeError("KIS_ENV_NOT_PRACTICE")
+    if get_account_key(env="practice", kis=kis) != _practice_scope():
+        raise RuntimeError("KIS_ORIGINAL_ACCOUNT_SCOPE_MISMATCH")
     collected = []
     fk = nk = ""
     seen_cursors = set()
@@ -173,6 +198,7 @@ def fetch_kis_original_practice(*, trade_date: date) -> list[dict]:
 
 def query_readonly(*, trade_date: date, engine=None) -> dict:
     """Always use a READ ONLY transaction; never update order or position state."""
+    account_scope = _practice_scope()
     own_engine = engine is None
     db = engine or make_engine()
     start = datetime.combine(trade_date, time.min, tzinfo=KST)
@@ -181,23 +207,37 @@ def query_readonly(*, trade_date: date, engine=None) -> dict:
         with db.connect() as conn:
             conn.exec_driver_sql("SET TRANSACTION READ ONLY")
             orders = conn.execute(text("""
-                SELECT order_id, client_order_key, kis_odno, code, side, strategy,
-                       status, qty, request_json
-                FROM orders
-                WHERE env = 'practice' AND created_at >= :start AND created_at < :end
-                  AND side = 'BUY'
-                ORDER BY created_at ASC LIMIT 1000
-            """), {"start": start, "end": end}).mappings().all()
+                SELECT o.order_id, o.client_order_key, o.kis_odno, o.code, o.side, o.strategy,
+                       o.status, o.qty, o.request_json, o.trading_epoch_id
+                FROM orders o
+                JOIN trading_epochs e ON e.trading_epoch_id = o.trading_epoch_id
+                    AND e.env = o.env
+                WHERE o.env = 'practice' AND e.account_id = :account_scope
+                  AND o.created_at >= :start AND o.created_at < :end
+                  AND o.side = 'BUY' AND o.strategy = 'pb1_pullback_close'
+                ORDER BY o.created_at ASC LIMIT 1001
+            """), {"start": start, "end": end, "account_scope": account_scope}).mappings().all()
+            if len(orders) > 1000:
+                raise RuntimeError("KR416_AUDIT_ORDER_LIMIT_EXCEEDED")
             entries = []
             for row in orders:
                 order = dict(row)
                 if not isinstance(_json_object(order.get("request_json")).get("kr416_wake_hint"), dict):
                     continue
                 fills = conn.execute(text("""
-                    SELECT order_id, kis_odno, code, side, qty, price, filled_at
+                    SELECT order_id, kis_odno, code, side, qty, price, filled_at,
+                           trading_epoch_id
                     FROM fills WHERE env = 'practice' AND order_id = :oid
                 """), {"oid": str(row["order_id"])}).mappings().all()
-                entries.append(classify_db_lifecycle(order, list(map(dict, fills))))
+                record = classify_db_lifecycle(order, list(map(dict, fills)))
+                if any(fill.get("trading_epoch_id") != order.get("trading_epoch_id")
+                       for fill in fills):
+                    record.update(status="IMPLEMENTATION_EVIDENCE_MISMATCH",
+                                  broker_original_verified=False)
+                if record.get("trade_date") != trade_date.isoformat():
+                    record.update(status="TRACE_TRADE_DATE_UNVERIFIED",
+                                  broker_original_verified=False)
+                entries.append(record)
         return {"trade_date": trade_date.isoformat(), "env": "practice",
                 "read_only": True, "traced_orders": len(entries),
                 "broker_original_verified": False,
@@ -224,8 +264,12 @@ def main() -> int:
             for row in report["evidence"]
         )
     print(json.dumps(report, ensure_ascii=False, sort_keys=True, default=str))
-    # Audit is diagnostically useful but CANNOT certify a KIS original.
-    return 2 if not report["traced_orders"] else 0
+    # Zero means the requested evidence check succeeded, never OPERATION PASS.
+    if not report["traced_orders"]:
+        return 2
+    if args.with_kis and not report["broker_original_verified"]:
+        return 3
+    return 0
 
 
 if __name__ == "__main__":
