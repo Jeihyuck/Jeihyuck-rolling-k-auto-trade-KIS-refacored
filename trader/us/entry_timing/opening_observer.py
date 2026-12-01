@@ -559,7 +559,10 @@ def publish_preminute_candidates(
                        prep_contract_hash=_prep_collection_contract_hash(prep_contract),
                        source_code_sha=prep_contract["run_revision"],
                        selection_reason="PREP_FINAL30_EXISTING_RANK",
-                       position_and_quantity_state="PROVISIONAL_UNVERIFIED")
+                       position_and_quantity_state=(
+                           "DB_EPOCH_PENDING_POSITION_SCREENED"
+                           if os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+                           else "PROVISIONAL_UNVERIFIED"))
         path = path.with_suffix(".prep.json")
     if prep_contract is not None and path.exists():
         # The day-long PREP lock is immutable. A second PREP cannot silently
@@ -620,13 +623,44 @@ def publish_prep_collection_priority(*, env, scope, trade_date, rows, contract,
             or not contract.get("run_revision") or contract["run_revision"] == "unknown"
             or contract.get("final30_hash") != _compute_final30_hash({"final30_scored": rows})):
         raise ValueError("PREP_COLLECTION_CONTRACT_INVALID")
+    # In approved US practice sessions the PREP shortlist is screened against
+    # a fresh, active-epoch durable snapshot. It is NOT a KIS authorization:
+    # the canonical live BUY path still rechecks positions, orders, and risk.
+    strict = env == "practice" and os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+    held, pending = set(), set()
+    if strict and int(contract.get("entry_can_proceed", 0) or 0) == 1:
+        from trader.us.db.repos import load_us_prep_entry_admission_snapshot
+        symbols = [str(row.get("symbol") or "").strip().upper() for row in rows
+                   if isinstance(row, dict)]
+        snapshot = load_us_prep_entry_admission_snapshot(
+            symbols=symbols, trade_date=trade_date)
+        held, pending = snapshot["held"], snapshot["pending"]
+    elif strict:
+        LOG.info("[US_PREP][ELIGIBILITY_BLOCK] date=%s reason=prep_entry_gate",
+                 trade_date)
     candidates = []
     for row in sorted(rows, key=lambda x: int(x.get("rank_final30") or 999)):
         meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+        symbol = str(row.get("symbol") or "").strip().upper()
+        owner = str(row.get("strategy_owner") or meta.get("strategy_owner") or "US_STANDARD").upper()
+        if strict and (int(contract.get("entry_can_proceed", 0) or 0) != 1
+                       or owner != "US_STANDARD" or symbol in pending):
+            if symbol in pending:
+                LOG.info("[US_PREP][ELIGIBILITY_EXCLUDED] symbol=%s reason=pending_order",
+                         symbol)
+            continue
         candidates.append((row.get("score_final") or row.get("final_score") or row.get("score"),
                            row.get("symbol"), row.get("exchange"), None,
-                           {**meta, "strategy_owner": row.get("strategy_owner") or meta.get("strategy_owner") or "US_STANDARD",
-                            "position_state": "PROVISIONAL_UNKNOWN"}))
+                           {**meta, "strategy_owner": owner,
+                            "rank_final30": row.get("rank_final30"),
+                            "entry_style_selected": row.get("entry_style_selected") or meta.get("entry_style_selected"),
+                            "position_state": ("HELD" if symbol in held else "NOT_HELD")
+                                              if strict else "PROVISIONAL_UNKNOWN",
+                            "prep_eligibility_reason": "DB_EPOCH_PENDING_POSITION_SCREENED"
+                                                       if strict else "PROVISIONAL_UNVERIFIED"}))
+    LOG.info("[US_PREP][ELIGIBILITY_SNAPSHOT] date=%s strict=%d final30=%d "
+             "eligible=%d held=%d pending=%d",
+             trade_date, int(strict), len(rows), len(candidates), len(held), len(pending))
     return publish_preminute_candidates(env=env, scope=scope, trade_date=trade_date,
                candidates=candidates, now_epoch=now_epoch, base=base, prep_contract=contract)
 
