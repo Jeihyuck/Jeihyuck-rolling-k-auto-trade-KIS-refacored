@@ -1,5 +1,5 @@
 """KR416 DB trace audit keeps broker original inquiry as mandatory external proof."""
-from scripts.kr416_trace_audit_readonly import classify_db_lifecycle
+from scripts.kr416_trace_audit_readonly import classify_db_lifecycle, verify_original_kis_record
 
 
 def order(status="FILLED"):
@@ -69,3 +69,24 @@ def test_invalid_fill_quantity_and_missing_intent_key_are_mismatches():
 
 def test_accepted_without_fill_is_pending_not_completed():
     assert classify_db_lifecycle(order(status="ACCEPTED"), [])["status"] == "ACK_PENDING_FILL"
+
+
+def test_original_kis_exact_order_code_buy_and_quantity():
+    record = classify_db_lifecycle(order(), [fill(3)])
+    original = [{"odno": "00009999", "pdno": "000006",
+                 "sll_buy_dvsn_cd": "02", "tot_ccld_qty": "3"}]
+    ok = verify_original_kis_record(record, original)
+    assert ok["broker_original_verified"] is True
+    assert ok["kis_original_filled_qty"] == 3
+    assert verify_original_kis_record(record, [
+        {"odno": "00009999", "pdno": "000006",
+         "sll_buy_dvsn_cd": "01", "tot_ccld_qty": "3"},
+    ])["broker_original_verified"] is False
+    assert verify_original_kis_record(record, [
+        {"odno": "00009999", "pdno": "000007",
+         "sll_buy_dvsn_cd": "02", "tot_ccld_qty": "3"},
+    ])["broker_original_verified"] is False
+    assert verify_original_kis_record(record, [
+        {"odno": "00009999", "pdno": "000006",
+         "sll_buy_dvsn_cd": "02", "tot_ccld_qty": "2"},
+    ])["broker_original_verified"] is False
