@@ -3316,7 +3316,7 @@ def run_trade_session(
             regime_block_report.get("trade_block_reason")
             or final_tick.get("trade_block_reason")
             or final_tick.get("entry_degraded_reason")
-            or (final_reason if final_status in {"FAILED", "SKIP"} else "")
+            or (final_reason if (str(final_status).startswith("FAILED") or final_status == "SKIP") else "")
         )
         report_payload = {
             "session_run_id": session_run_id,
@@ -3556,10 +3556,10 @@ def run_trade_session(
             "expected_min_ticks": expected_min_ticks,
             "normal_tick_count": _normal_tick_count,
             "protective_tick_count": _protective_tick_count,
-            "liveness_status": "FAILED" if (session in {"am", "afternoon"} and actual_is_trading_day and tick_count == 0) else ("FAILED_EARLY_TERMINATION" if (expected_min_ticks and _normal_tick_count < expected_min_ticks and final_status == "FAILED") else "OK"),
+            "liveness_status": "FAILED" if (session in {"am", "afternoon"} and actual_is_trading_day and tick_count == 0) else ("FAILED_EARLY_TERMINATION" if (expected_min_ticks and _normal_tick_count < expected_min_ticks and str(final_status).startswith("FAILED")) else ("FAILED" if str(final_status).startswith("FAILED") else "OK")),
             "last_liveness_event": _last_liveness_event,
             "has_session_finally": True,
-            "probable_liveness_cause": ("FAILED_PREP_GUARD" if str(final_reason).startswith("prep_guard") else "NO_TICK_EXECUTED") if (session in {"am", "afternoon"} and actual_is_trading_day and tick_count == 0) else ((root_cause or final_reason) if (expected_min_ticks and _normal_tick_count < expected_min_ticks and final_status == "FAILED") else ""),
+            "probable_liveness_cause": ("FAILED_PREP_GUARD" if str(final_reason).startswith("prep_guard") else "NO_TICK_EXECUTED") if (session in {"am", "afternoon"} and actual_is_trading_day and tick_count == 0) else ((root_cause or final_reason) if str(final_status).startswith("FAILED") else ""),
             "root_cause": root_cause,
             "surface_reason": surface_reason,
             "received_signal": _signal_name(_received_signal),
