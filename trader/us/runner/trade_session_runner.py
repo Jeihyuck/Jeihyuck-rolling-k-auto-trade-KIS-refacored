@@ -1553,7 +1553,19 @@ def run_trade_session(
         _hot_idle_wait=None
         _hot_focus=None
         _hot_not_before=0.0
-        _minute_consumed={}  # exact native-minute identities persist across ticks
+        _minute_consumed={}  # session cache; SQLite journal survives restarts
+        _verified_minute_scope=""
+        if (env == "practice" and not offline and not force_now
+                and os.getenv("WSL_RUN_MARKET","").upper()=="US"):
+            try:
+                from trader.us.entry_timing.opening_observer import resolve_locked_scope
+                _verified_minute_scope=resolve_locked_scope(
+                    env=env,
+                    supplied_scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip() or None,
+                )
+            except Exception as _minute_scope_exc:
+                logger.warning("[US_1M][LOCK_SCOPE_UNVERIFIED] type=%s entry=BLOCK exit=UNCHANGED",
+                               type(_minute_scope_exc).__name__)
         _protective_tick_count = 0
         warn_count = 0
         consecutive_errors = 0
@@ -2472,7 +2484,12 @@ def run_trade_session(
                     # on a provably pre-router failure release for retry.
                     if isinstance(_focus_for_tick, dict) and _focus_for_tick.get("kind") == "minute_slot":
                         from trader.us.entry_timing.hot_event_evaluator import acknowledge_locked_minute_slot
-                        acknowledge_locked_minute_slot(_focus_for_tick, _minute_consumed, tick_result)
+                        acknowledge_locked_minute_slot(
+                            _focus_for_tick, _minute_consumed, tick_result,
+                            env=env, scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
+                                or _verified_minute_scope,
+                            trade_date=trade_date,
+                        )
                     results.append(tick_result)
                     final_tick = tick_result
                     tick_completed += 1
@@ -2589,7 +2606,12 @@ def run_trade_session(
                 except Exception as timeout_exc:
                     if isinstance(_focus_for_tick, dict) and _focus_for_tick.get("kind") == "minute_slot":
                         from trader.us.entry_timing.hot_event_evaluator import acknowledge_locked_minute_slot
-                        acknowledge_locked_minute_slot(_focus_for_tick, _minute_consumed)
+                        acknowledge_locked_minute_slot(
+                            _focus_for_tick, _minute_consumed,
+                            env=env, scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
+                                or _verified_minute_scope,
+                            trade_date=trade_date,
+                        )
                     logger.info("[US400_RUNTIME][FAILURE] payload=%s", json.dumps({
                         **_acceptance_scope, "error_type": type(timeout_exc).__name__,
                         "wall_sec": max(0.0, time_mod.monotonic()-_acceptance_started),
@@ -2725,7 +2747,12 @@ def run_trade_session(
                 except Exception as exc:
                     if isinstance(_focus_for_tick, dict) and _focus_for_tick.get("kind") == "minute_slot":
                         from trader.us.entry_timing.hot_event_evaluator import acknowledge_locked_minute_slot
-                        acknowledge_locked_minute_slot(_focus_for_tick, _minute_consumed)
+                        acknowledge_locked_minute_slot(
+                            _focus_for_tick, _minute_consumed,
+                            env=env, scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
+                                or _verified_minute_scope,
+                            trade_date=trade_date,
+                        )
                     consecutive_errors += 1
                     warn_count += 1
                     logger.warning(
@@ -2831,15 +2858,11 @@ def run_trade_session(
                     # reassessment even if the last ordinary Tick did not
                     # publish a WAIT-only hot list. Never start a second writer,
                     # and never put BUY ahead of an outstanding SELL/reconcile.
-                    _minute_safe_result=(
-                        isinstance(tick_result,dict)
-                        and tick_result.get("status")=="OK_NO_TRADE"
-                        and tick_result.get("runtime_integrity_status")=="OK"
-                        and tick_result.get("entry_liveness_status")=="OK"
-                        and tick_result.get("exit_route_reconcile_required") is False
-                        and not tick_result.get("orders")
-                        and not tick_result.get("entry_intents")
-                        and not tick_result.get("exit_intents"))
+                    # V3: A previous normal BUY/SELL is NOT a reason to
+                    # skip later native-minute analysis. The new canonical
+                    # child still obeys durable Claim/Attempt, Stage4,
+                    # broker uncertainty and protective-SELL priority.
+                    _minute_safe_result=True
                     if ((sleep_sec>5 or _locked_minute_mode)
                             and (_hot_idle_wait or _locked_minute_mode)
                             and not offline and max_ticks==0
@@ -2858,7 +2881,7 @@ def run_trade_session(
                         )
                         _hot_poll=(make_locked_minute_slot_poll(
                             env=env,
-                            scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip(),
+                            scope=_verified_minute_scope,
                             trade_date=trade_date,not_before_monotonic=_hot_not_before,
                             consumed=_minute_consumed)
                             if _locked_minute_mode else
