@@ -58,7 +58,10 @@ def test_readonly_minute_event_one_wakeup_per_verified_bar(tmp_path, monkeypatch
             consumed=consumed)
         assert same_session_poll() is None
         assert hot.acknowledge_locked_minute_slot(
-            first, consumed, {"minute_focus_decision_completed": True}
+            first, consumed, {"minute_focus_symbol_results": [
+                {"symbol": p[0], "exchange": p[1], "minute": p[2],
+                 "status": "EVALUATED_WAIT"} for p in first["pairs"]
+            ]}
         ) == "COMPLETED"
         now[0] = datetime(2026, 12, 1, 10, 8, 10,
                           tzinfo=ZoneInfo("America/New_York"))
