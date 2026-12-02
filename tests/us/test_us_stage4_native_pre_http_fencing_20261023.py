@@ -138,13 +138,13 @@ def test_late_boundary_fences_before_broker_http(monkeypatch, gate_failure):
     assert result["requires_reconcile"] is False
     assert client.http_calls == 0
     assert events == ["BROKER_SUBMIT_STARTED", "BROKER_SUBMIT_ABORTED_PRE_IO"]
-    # The post-DB fence is intentionally after durable SUBMITTED observation;
-    # the broker still sees zero HTTP calls and the journal proves pre-I/O abort.
+    # US P0 December fix: any stale Stage4 proof detected by either
+    # CREATED-only pre-quote check must fail before durable SUBMITTED.
+    # No native HTTP, no invented ACK, no invalid transition: even the
+    # post-claim second Stage4 check now happens while still CREATED.
+    assert not any(x.get("state") == "SUBMITTED" for x in observed)
     if gate_failure == "stale_after_claim":
-        assert any(x.get("state") == "SUBMITTED" for x in observed)
         assert len(stage4_checks) == 2
-    else:
-        assert not any(x.get("state") == "SUBMITTED" for x in observed)
 
 
 def test_stage4_health_accepts_uuid_hex_and_hyphenated_database_value(monkeypatch):
