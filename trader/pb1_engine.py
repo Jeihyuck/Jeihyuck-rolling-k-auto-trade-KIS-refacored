@@ -14324,6 +14324,16 @@ class PB1Engine:
                         ret_pct=ret_pct, peak_pct=_max_pnl, now=_day_now,
                         entry_day=_day_entry, stop_hit=stop_hit, evidence=_day_evidence,
                     )
+                    if horizon_result.get("reason") == "EXIT_DAY_FORCE_CLOSE" and qty > 0:
+                        # This marker is an observation of an OPEN obligation,
+                        # not proof of a submitted order or a completed fill.
+                        # The frozen DAY contract carries the duty into the
+                        # next session; exact settlement alone closes it.
+                        horizon_result["update_meta"] = {
+                            "day_exit_state": "DAY_EXIT_PENDING",
+                            "day_exit_observed_at_kst": _day_now.isoformat(),
+                            "day_exit_observed_remaining_qty": qty,
+                        }
                     # Suppress the old profit/trail decision when V2 is HOLD;
                     # the dedicated account-risk overlay and hard stops remain.
                     final_reason = str(horizon_result["reason"])
