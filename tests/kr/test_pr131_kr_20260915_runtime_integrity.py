@@ -329,3 +329,53 @@ def test_kr_infinite_historical_zero_fill_pending_expires_then_tp2_rearms(monkey
     assert result.submitted
     assert kis.sell_calls == [3]
     assert [observation["state"] for observation in repo.claim_observations] == ["ACKED"]
+
+def test_cj_enm_partial_sell_missing_balance_row_preserves_ack_and_position() -> None:
+    """A 9-share SELL against 39 shares must not become a fictitious 39-share delta."""
+    install_kr_20260915_runtime_integrity()
+    engine = _db()
+    schema = schema_for_engine(engine)
+    repo, positions, fills = OrdersRepo(engine), PositionsRepo(engine), FillsRepo(engine)
+    epoch_id, cycle_id, order_id, position_id = (str(uuid4()) for _ in range(4))
+    _epoch(engine, epoch_id)
+    ts = now_kst()
+    with engine.begin() as conn:
+        conn.execute(sa.insert(schema.positions).values(
+            position_id=position_id, position_cycle_id=cycle_id,
+            portfolio_epoch_id=epoch_id, opened_at=ts, position_origin="SYSTEM",
+            env="practice", strategy="pb1_pullback_close", sid=1, mode=1,
+            code="035760", market="KOSDAQ", qty=39, avg_buy_price=50694.9,
+            total_cost=39 * 50694.9, realized_pnl=0.0, status="OPEN",
+            entry_meta_json={}, entry_exit_plan_json={}, position_meta={},
+        ))
+        conn.execute(sa.insert(schema.orders).values(
+            order_id=order_id, position_cycle_id=cycle_id, portfolio_epoch_id=epoch_id,
+            env="practice", strategy="pb1_pullback_close", sid=1, mode=1,
+            code="035760", market="KOSDAQ", side="SELL", ord_type="MARKET", qty=9,
+            stage="KR_US_TP1", client_order_key="cj-enm-partial-tp1", status="ACKED",
+            kis_odno="0000004755", broker_order_id="0000004755",
+            request_json={
+                "requested_qty": 9, "submitted_qty": 9, "pre_order_holding_qty": 39,
+                "pre_order_orderable_qty": 39, "pre_order_avg_price": 50694.9,
+                "trade_session": "am", "profit_capture_stage": "tp1",
+            },
+            response_json={"rt_cd": "0"}, created_at=ts, submitted_at=ts, acked_at=ts,
+        ))
+    result = _promote_open_buy_orders_from_holdings(
+        env="practice", strategy="pb1_pullback_close", ctx_run_id=None,
+        tick_ts=ts, holdings_rows=[], orders_repo=repo, fills_repo=fills,
+        positions_repo=positions,
+    )
+    assert result == {"orders": 0, "fills": 0, "codes": []}
+    with engine.connect() as conn:
+        order = conn.execute(sa.select(schema.orders).where(
+            schema.orders.c.order_id == order_id
+        )).mappings().one()
+        position = conn.execute(sa.select(schema.positions).where(
+            schema.positions.c.position_id == position_id
+        )).mappings().one()
+        assert order["status"] == "ACKED"
+        assert order["response_json"] == {"rt_cd": "0"}
+        assert position["qty"] == 39
+        assert position["realized_pnl"] == 0
+        assert conn.execute(sa.select(sa.func.count()).select_from(schema.fills)).scalar_one() == 0
