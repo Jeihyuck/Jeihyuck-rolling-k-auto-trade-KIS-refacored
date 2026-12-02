@@ -435,8 +435,8 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
     """Read-only, one-shot-per-completed-native-minute canonical BUY wakeup.
 
     No BUY decision or broker action happens in this poll. A trusted PREP lock,
-    fresh execution-owner READY hint, completed KIS native minute, and same
-    session/account/epoch are necessary. The existing serial session child
+    a completed KIS native minute and the same session/account/epoch are
+    necessary. A minute remains IN_FLIGHT until canonical Tick acknowledgment. The existing serial session child
     will re-evaluate strategy, cash, risk, reservation, price and broker gates.
     """
     import sqlite3
@@ -517,18 +517,22 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
                     if not row:
                         continue
                     minute_et = datetime.fromisoformat(row[0])
+                    prior = consumed.get((symbol, exchange))
                     if (minute_et.tzinfo is None or minute_et.date() != at.date()
                             or not timedelta(0) <= at - (minute_et + timedelta(minutes=1))
                             <= timedelta(seconds=180)
-                            or consumed.get((symbol, exchange)) == row[0]):
+                            or (isinstance(prior, dict) and (
+                                prior.get("state") in {"IN_FLIGHT", "UNCERTAIN"}
+                                or prior.get("minute") == row[0]))
+                            or prior == row[0]):
                         continue
                     fresh_pairs.append((symbol, exchange, row[0]))
             if not fresh_pairs:
                 return None
-            # Consume only an observed native minute; a fresh later minute
-            # can be evaluated again, but the same one never spins a BUY loop.
+            # Reserve dispatch, not completion. Only child acknowledgment
+            # may mark DONE; uncertainty never enables a duplicate BUY.
             for symbol, exchange, minute in fresh_pairs:
-                consumed[(symbol, exchange)] = minute
+                consumed[(symbol, exchange)] = {"minute": minute, "state": "IN_FLIGHT"}
             LOG.info("[US_1M][MINUTE_EVALUATION] count=%d generation=%s "
                      "action=SERIAL_CANONICAL_RECHECK",
                      len(fresh_pairs), manifest["generation"])
@@ -542,6 +546,56 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
     return poll
 
 
+
+
+
+def acknowledge_locked_minute_slot(focus, consumed, child_result=None):
+    """Finalize one reserved native-minute dispatch with canonical child proof.
+
+    COMPLETE consumes. SAFE_RETRY requires explicit no-order evidence from
+    the child. A missing result, timeout, or ambiguous submit is UNCERTAIN:
+    retain the fence, never silently replay that exact focused minute.
+    """
+    if not isinstance(focus, dict) or focus.get("kind") != "minute_slot":
+        return "NOT_MINUTE_SLOT"
+    if not isinstance(consumed, dict):
+        return "INVALID_STATE"
+    pairs = focus.get("pairs")
+    if not isinstance(pairs, list) or not pairs:
+        return "INVALID_FOCUS"
+    keys = []
+    for pair in pairs:
+        if (not isinstance(pair, list) or len(pair) != 3
+                or not all(isinstance(v, str) for v in pair)):
+            return "INVALID_FOCUS"
+        key = (pair[0], pair[1])
+        record = consumed.get(key)
+        if (not isinstance(record, dict)
+                or record.get("minute") != pair[2]
+                or record.get("state") != "IN_FLIGHT"):
+            return "IDENTITY_MISMATCH"
+        keys.append(key)
+    outcome = "UNCERTAIN"
+    if isinstance(child_result, dict):
+        if child_result.get("minute_focus_decision_completed") is True:
+            outcome = "COMPLETED"
+        elif (child_result.get("minute_focus_safe_retry") is True
+                and not child_result.get("orders")
+                and not child_result.get("entry_intents")
+                and not child_result.get("exit_intents")
+                and not child_result.get("orders_sent")
+                and not child_result.get("orders_ack")
+                and not child_result.get("exit_route_reconcile_required")):
+            outcome = "SAFE_RETRY"
+    for key in keys:
+        if outcome == "SAFE_RETRY":
+            consumed.pop(key, None)
+        else:
+            consumed[key]["state"] = (
+                "DONE" if outcome == "COMPLETED" else "UNCERTAIN"
+            )
+    LOG.info("[US_1M][MINUTE_ACK] outcome=%s count=%d", outcome, len(keys))
+    return outcome
 
 
 def select_focused_minute_rows(rows, focus, *, env, scope, trade_date,
