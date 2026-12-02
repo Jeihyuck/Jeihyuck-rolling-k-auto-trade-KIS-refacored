@@ -1625,6 +1625,30 @@ def run_trade_session(
                     "status=RECOVERY_UNRESOLVED error_type=%s action=CONTINUE",
                     type(exc).__name__,
                 )
+        # Start a dead day-scoped read-only fill receiver at AM/Afternoon
+        # even if the earlier PREP receiver exited.  This collector survives
+        # normal parent death; Stage4 remains the only economic state writer.
+        if (_reconcile_mode == "WORKER" and env == "practice"
+                and not offline and not resolved_signal_only):
+            try:
+                from trader.us.execution.independent_fill_collector import (
+                    start_fill_evidence_collector,
+                )
+                _fill_reader_child = start_fill_evidence_collector(
+                    env=env, trade_date=trade_date,
+                )
+                if _fill_reader_child is not None:
+                    logger.info(
+                        "[US_SESSION][INDEPENDENT_FILL_READER_START] pid=%s "
+                        "broker_submit=0 economic_writer=0",
+                        _fill_reader_child.pid,
+                    )
+            except Exception as _fill_reader_exc:
+                logger.warning(
+                    "[US_SESSION][FILL_READER_UNAVAILABLE] type=%s "
+                    "fallback=EXISTING_STAGE4_GET",
+                    type(_fill_reader_exc).__name__,
+                )
         if _reconcile_mode in {"SHADOW", "RESERVATION_ONLY", "WORKER"}:
             if str(env).lower() != "practice" or os.getenv("KIS_ENV", "practice").lower() != "practice":
                 raise RuntimeError("US_RECONCILE_CHILD_PRACTICE_ONLY")
