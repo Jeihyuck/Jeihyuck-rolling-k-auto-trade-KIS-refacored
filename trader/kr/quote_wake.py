@@ -236,7 +236,7 @@ def _valid_entry_wake(target, result, before, after):
 def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic, sleep,
                         probe=probe_wait_target, protective_targets=(),
                         protective_probe=probe_protective_targets,
-                        minute_probe=None):
+                        minute_probe=None, fill_probe=None):
     deadline = monotonic() + max(0.0, float(seconds))
     while True:
         remaining = min(deadline-monotonic(), (session_end-now()).total_seconds())
@@ -254,6 +254,17 @@ def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic,
                         and result.get("is_order_authorization") is False
                         and result.get("code") in {t["code"] for t in protective_targets[:10]}):
                     return result
+            except Exception:
+                pass
+        # Native fill evidence wakes the same serial writer, including when
+        # BUY is reconciliation-fenced. It does not clear a risk/claim fence.
+        if fill_probe is not None:
+            try:
+                hit=fill_probe()
+                if (isinstance(hit,dict) and hit.get("kind")=="KR_FILL_EVIDENCE_PENDING"
+                        and hit.get("is_order_authorization") is False
+                        and monotonic()<deadline and now()<session_end):
+                    return hit
             except Exception:
                 pass
         # The locked observer's verified completed-minute bus is non-authorizing.

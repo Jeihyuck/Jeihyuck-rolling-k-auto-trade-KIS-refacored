@@ -2898,6 +2898,9 @@ class PB1Engine:
         providers.append(KRXOHLCVProvider())
         self.ohlcv_provider = ChainOHLCVProvider(providers, env=env)
         self._now_kst = now_kst_value or now_kst()
+        # Unit/replay callers can inject a deterministic time. The canonical
+        # runtime runner replaces this with the actual live KST clock.
+        self._kr_day_v2_clock = now_kst if now_kst_value is None else lambda: self._now_kst
         self._today = self._now_kst.date().isoformat()
         derived_default = None
         if universe_context and getattr(universe_context, "as_of_date", None):
@@ -7965,6 +7968,11 @@ class PB1Engine:
         # legitimate only when the final SWING owner is explicit and frozen.
         # Existing position contracts are never rewritten here.
         if is_kr and is_practice:
+            if (getattr(self, "STRATEGY_NAME", "") == "pb1_pullback_close"
+                    and str(cf.code).removeprefix("A").zfill(6) != "122630"
+                    and plan_dict.get("trade_horizon") == "DAY_TRADE"):
+                from trader.kr.day_trade_v2 import freeze_plan
+                plan_dict = freeze_plan(plan_dict)
             from trader.kr.final_entry_contract_proof import (
                 build_final_entry_contract_proof,
                 verify_final_entry_contract_proof,
@@ -8354,7 +8362,9 @@ class PB1Engine:
         logger.info("[SELL_SESSION_BLOCK][REGISTER] code=%s reason=SELL_ACCEPTED order_id=%s", self._display_code(code_key), order_id or "")
 
     def _durable_sell_block(self, *, code: str, position_cycle_id: str | None = None,
-                            exit_stage: str | None = None) -> tuple[bool, dict[str, Any] | None]:
+                            exit_stage: str | None = None,
+                            day_v2_native_stages_proven: bool = False,
+                            day_v2_contract_active: bool = False) -> tuple[bool, dict[str, Any] | None]:
         """Read the order ledger; instance dictionaries are only a fast cache."""
         try:
             rows = self.orders_repo.list_today_orders(self.env, side="SELL", code=str(code).zfill(6), status_exclude=())
@@ -8385,10 +8395,45 @@ class PB1Engine:
                 request = {}
             row_session = str(request.get("trade_session") or "").lower()
             row_session = {"am": "morning", "pm": "day", "afternoon": "day"}.get(row_session, row_session)
-            if row_session and row_session != session:
+            # Frozen DAY positions retain the same economic lifecycle across
+            # AM/PM/close sessions. Never discard an unresolved same-cycle
+            # sell just because the runner has changed session.
+            day_cycle_guard = bool(day_v2_contract_active
+                                   and position_cycle_id
+                                   and self.env == "practice"
+                                   and self.STRATEGY_NAME == "pb1_pullback_close"
+                                   and str(code).zfill(6) != "122630"
+                                   and (not row_cycle or row_cycle == str(position_cycle_id)))
+            if row_session and row_session != session and not day_cycle_guard:
                 continue
             prior_stage = str(row.get("stage") or request.get("exit_stage") or "")
             prior_status = str(row.get("status") or "").upper()
+            if (day_v2_contract_active and row_cycle == str(position_cycle_id or "")
+                    and row_cycle and prior_status in {"CANCELLED", "CANCELED", "CANCEL"}):
+                from trader.kr.day_trade_cancel import persisted_cancel_proof, is_day_v2_sell
+                response = row.get("response_json")
+                proof = (persisted_cancel_proof(row, response)
+                         if isinstance(response, dict) and is_day_v2_sell(row, request) else None)
+                fresh = bool(self._authoritative_balance
+                             and self._authoritative_balance.freshness is BalanceFreshness.FRESH)
+                remaining = self._authoritative_balance.holding_qty(code) if fresh else 0
+                prior_pre_qty = int(request.get("pre_order_holding_qty") or 0)
+                transition = (str(exit_stage or "").upper() == "FULL_EXIT"
+                              or (day_v2_native_stages_proven and (
+                                  prior_stage == exit_stage or legal_next_exit_stage(prior_stage, exit_stage)
+                                  or (prior_stage == "TP1" and exit_stage == "TP3"))))
+                if (proof is None or not fresh or not 0 < remaining <= prior_pre_qty - proof["filled_qty"]
+                        or not transition):
+                    return True, dict(row)
+                # Exact terminal cancellation has no live remainder. The
+                # claim/pretrade/broker gates still run for the retry.
+                self._session_sell_blocked_codes.pop(str(code).zfill(6), None)
+                self._session_sell_accepted_codes.pop(str(code).zfill(6), None)
+                submitted = getattr(self, "session_exit_submitted_codes", None)
+                if isinstance(submitted, set):
+                    submitted.discard(str(code).zfill(6))
+                    submitted.discard(self._display_code(code))
+                continue
             if (prior_stage == "TP1" and str(exit_stage or "").upper() == "TP2"
                     and prior_status not in {"FILLED", "PARTIAL_FILLED", "FILLED_QTY_CONFIRMED_PRICE_UNRESOLVED"}):
                 logger.info("[SELL_STAGE_BLOCK] code=%s prior_stage=TP1 prior_status=%s requested_stage=TP2 reason=execution_unconfirmed",
@@ -8445,7 +8490,10 @@ class PB1Engine:
                         submitted.discard(self._display_code(code))
                     continue
                 if (prior_completed and prior_balance_proven and prior_stage and exit_stage
-                        and legal_next_exit_stage(prior_stage, exit_stage)):
+                        and (legal_next_exit_stage(prior_stage, exit_stage)
+                             or (day_v2_native_stages_proven and prior_status == "FILLED"
+                                 and prior_stage == "TP1" and exit_stage == "TP3"
+                                 and request.get("exit_reason") == "EXIT_DAY_TP1"))):
                     self._session_sell_blocked_codes.pop(str(code).zfill(6), None)
                     self._session_sell_accepted_codes.pop(str(code).zfill(6), None)
                     # The third same-session fence must follow the very same
@@ -11305,6 +11353,40 @@ class PB1Engine:
             ),
         )
 
+    def _try_kr_fast_ack_settlement(self, *, code: str, side: str, kis_odno: str | None,
+                                    client_key: str) -> None:
+        """One bounded positive-only probe after durable ACK, no order POST.
+        
+        It never releases an unresolved fence or authorizes another BUY.
+        Any missing evidence remains for the normal reconciliation lane.
+        """
+        if (not getattr(self, "_kr_fast_ack_settlement_enabled", False)
+                or self.env != "practice" or self.STRATEGY_NAME != "pb1_pullback_close"
+                or self.dry_run or not self.intended_live or self.force_block_live
+                or str(code).zfill(6) == "122630"
+                or not str(kis_odno or "").isdigit() or not client_key):
+            return
+        started = time.monotonic()
+        try:
+            from trader.reconcile_kis import reconcile_today
+            from trader.run_context import RunContext
+            ctx = RunContext(account_env=self.env, exec_mode="DIAG",
+                             strategy=self.STRATEGY_NAME, dry_run=False, run_id=self.run_id)
+            result = reconcile_today(
+                engine=self.orders_repo.engine, kis=self.kis, ctx=ctx,
+                target_ack=(str(code).zfill(6), side, str(kis_odno), str(client_key)),
+            )
+            logger.info(
+                "[KR_LATENCY][ACK_FAST_SETTLE] code=%s side=%s odno=%s elapsed_ms=%.3f new_fills=%s target_only=%s",
+                code, side, kis_odno, (time.monotonic() - started) * 1000.0,
+                result.get("fills"), int(bool(result.get("target_only"))),
+            )
+        except Exception:
+            logger.exception(
+                "[KR_LATENCY][ACK_FAST_SETTLE_DEFERRED] code=%s side=%s odno=%s action=KEEP_DURABLE_ACK_RECONCILE_LATER",
+                code, side, kis_odno,
+            )
+
     def _record_pb1_submit_observation(
         self,
         client_order_key: str,
@@ -11657,6 +11739,12 @@ class PB1Engine:
             qty=qty,
             stage=stage,
         )
+        if entry_exit_plan_dict.get("day_trade_v2") and int(getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)().strftime("%H%M")) >= 1500:
+            self._log_final_skip(cf=cf, reason_code="KR_DAY_V2_LATE_BUY",
+                                 reason_detail="15:00 KST cutoff", stage=stage, price=record_price)
+            status.update(skipped=1, skipped_reason="KR_DAY_V2_LATE_BUY",
+                          submit_terminal_status="SKIPPED_BY_POLICY", terminal_event="FINAL_SKIP")
+            return status
         code_key = str(cf.code or "").zfill(6)
         gate_snapshot = (getattr(self, "_buyable_gate_context", {}) or {}).get(code_key, {})
         pre_submit = self._resolve_entry_pre_submit(
@@ -11788,6 +11876,14 @@ class PB1Engine:
         _eh_r = max(_eh_entry_px - _eh_stop_px, _eh_entry_px * 0.02) if (_eh_stop_px > 0 and _eh_entry_px > 0) else 0.0
         _eh_tp1 = round(_eh_entry_px + _eh_r * 2.0, 2) if _eh_r > 0 else 0.0
         _eh_tp2 = round(_eh_entry_px + _eh_r * 3.0, 2) if _eh_r > 0 else 0.0
+        if entry_exit_plan_dict.get("day_trade_v2"):
+            _eh_book = "DAY_BOOK"
+            # These prices are intent-time diagnostics. The frozen percentage
+            # policy is evaluated against the actual broker BUY average.
+            _eh_tp1 = round(_eh_entry_px * 1.015, 2)
+            _eh_tp2 = round(_eh_entry_px * 1.03, 2)
+            entry_meta["planned_tp3_price"] = round(_eh_entry_px * 1.05, 2)
+            entry_meta["day_trade_policy_version"] = entry_exit_plan_dict["day_trade_v2"]["version"]
         logger.info(
             "[ENTRY][HORIZON] code=%s style=%s horizon=%s book=%s exit_policy=%s",
             display_code, identity.get("entry_style_selected"), _eh_horizon, _eh_book, _eh_exit_fam,
@@ -12228,6 +12324,10 @@ class PB1Engine:
         kis_odno = None
         submit_exc: Exception | None = None
         try:
+            # Recheck at the native POST boundary, not merely on intent creation.
+            # Existing local-failure path releases the proven pre-POST claim.
+            if entry_exit_plan_dict.get("day_trade_v2") and int(getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)().strftime("%H%M")) >= 1500:
+                raise ValueError("KR_DAY_V2_LATE_BUY")
             if order_type == "LIMIT":
                 raw_submit_price = float(limit_price)
                 final_price, tick_size = normalize_kr_order_price(raw_submit_price, side="BUY")
@@ -12493,6 +12593,8 @@ class PB1Engine:
                 try:
                     self.orders_repo.mark_acked(self.env, kis_odno, resp, entry_meta_json=entry_meta)
                     logger.info("[ORDER][DB_ACK][OK] code=%s kis_odno=%s", cf.code, kis_odno)
+                    self._try_kr_fast_ack_settlement(code=cf.code, side="BUY", kis_odno=kis_odno,
+                                                     client_key=effective_client_order_key or "")
                 except Exception as _ack_exc:
                     _soft_ack = os.getenv("PB1_ORDER_DB_ACK_FAIL_SOFT", "1") == "1"
                     logger.warning(
@@ -12612,6 +12714,15 @@ class PB1Engine:
                 "[PB1][ADD][BLOCK] code=%s reason=KR_ADD_PARENT_CONTRACT_MISSING cycle=%s epoch=%s sha=%s",
                 display_code, parent_cycle, parent_epoch, parent_contract_sha,
             )
+            return
+
+        # DAY V2 applies its cutoff to every BUY, including pyramiding.
+        # Existing SWING/CORE and legacy DAY policies remain untouched.
+        from trader.kr.day_trade_v2 import buy_cutoff_reached
+        _day_v2_add = (self.env == "practice" and self.STRATEGY_NAME == "pb1_pullback_close"
+                       and "day_trade_v2" in parent_plan)
+        if _day_v2_add and buy_cutoff_reached(getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)()):
+            logger.info("[PB1][ADD][BLOCK] code=%s reason=KR_DAY_V2_LATE_BUY", display_code)
             return
 
         add_request = {
@@ -12738,6 +12849,10 @@ class PB1Engine:
         kis_odno = None
         submit_exc: Exception | None = None
         try:
+            # A long tick can cross 15:00 after its initial intent check.
+            # Existing local pre-submit failure handling releases the claim.
+            if _day_v2_add and buy_cutoff_reached(getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)()):
+                raise ValueError("KR_DAY_V2_LATE_BUY")
             resp = self.kis.buy_stock_limit(code, qty, float(limit_price))
             kis_odno = (resp.get("output") or {}).get("ODNO") if isinstance(resp, dict) else None
         except Exception as exc:
@@ -12823,6 +12938,8 @@ class PB1Engine:
             try:
                 self.orders_repo.mark_acked(self.env, kis_odno, resp)
                 logger.info("[ORDER][DB_ACK][OK][ADD_BUY] code=%s kis_odno=%s", code, kis_odno)
+                self._try_kr_fast_ack_settlement(code=code, side="BUY", kis_odno=kis_odno,
+                                                 client_key=client_key)
             except Exception as _add_ack_exc:
                 _soft_ack = os.getenv("PB1_ORDER_DB_ACK_FAIL_SOFT", "1") == "1"
                 logger.warning(
@@ -13059,6 +13176,12 @@ class PB1Engine:
             qty=int(cf.planned_qty or 0),
             stage="PB1-CLOSE",
         )
+        if entry_exit_plan_dict.get("day_trade_v2") and int(getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)().strftime("%H%M")) >= 1500:
+            self._log_final_skip(cf=cf, reason_code="KR_DAY_V2_LATE_BUY",
+                                 reason_detail="15:00 KST cutoff", stage="PB1-CLOSE", price=float(cap or 0.0))
+            status.update(skipped=1, skipped_reason="KR_DAY_V2_LATE_BUY",
+                          submit_terminal_status="SKIPPED_BY_POLICY", terminal_event="FINAL_SKIP")
+            return status
         entry_meta = self._build_entry_metadata(cf, entry_price_planned=float(cap or 0.0))
         entry_meta.update(plan_entry_meta)
         # ── [ENTRY][HORIZON] / [ENTRY][RISK_UNIT] 태깅 ───────────────────────
@@ -13070,6 +13193,14 @@ class PB1Engine:
         _eh_r = max(_eh_entry_px - _eh_stop_px, _eh_entry_px * 0.02) if (_eh_stop_px > 0 and _eh_entry_px > 0) else 0.0
         _eh_tp1 = round(_eh_entry_px + _eh_r * 2.0, 2) if _eh_r > 0 else 0.0
         _eh_tp2 = round(_eh_entry_px + _eh_r * 3.0, 2) if _eh_r > 0 else 0.0
+        if entry_exit_plan_dict.get("day_trade_v2"):
+            _eh_book = "DAY_BOOK"
+            # These prices are intent-time diagnostics. The frozen percentage
+            # policy is evaluated against the actual broker BUY average.
+            _eh_tp1 = round(_eh_entry_px * 1.015, 2)
+            _eh_tp2 = round(_eh_entry_px * 1.03, 2)
+            entry_meta["planned_tp3_price"] = round(_eh_entry_px * 1.05, 2)
+            entry_meta["day_trade_policy_version"] = entry_exit_plan_dict["day_trade_v2"]["version"]
         logger.info(
             "[ENTRY][HORIZON] code=%s style=%s horizon=%s book=%s exit_policy=%s",
             display_code, identity.get("entry_style_selected"), _eh_horizon, _eh_book, _eh_exit_fam,
@@ -13281,6 +13412,8 @@ class PB1Engine:
         kis_odno = None
         submit_exc: Exception | None = None
         try:
+            if entry_exit_plan_dict.get("day_trade_v2") and int(getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)().strftime("%H%M")) >= 1500:
+                raise ValueError("KR_DAY_V2_LATE_BUY")
             status["submit_attempted"] = 1
             logger.info("[ORDER][API_REQUEST] code=%s name=%s qty=%s price=%s order_type=LIMIT", cf.code, str(self._name_for_code(cf.code) or cf.features.get("name") or cf.code), cf.planned_qty, float(cap or 0.0))
             raw_submit_price = float(cap)
@@ -13487,6 +13620,8 @@ class PB1Engine:
             try:
                 self.orders_repo.mark_acked(self.env, kis_odno, resp, entry_meta_json=entry_meta)
                 logger.info("[ORDER][DB_ACK][OK][CLOSE_ENTRY] code=%s kis_odno=%s", cf.code, kis_odno)
+                self._try_kr_fast_ack_settlement(code=cf.code, side="BUY", kis_odno=kis_odno,
+                                                 client_key=effective_client_order_key or "")
             except Exception as _ack_exc:
                 _soft_ack = os.getenv("PB1_ORDER_DB_ACK_FAIL_SOFT", "1") == "1"
                 logger.warning(
@@ -13574,7 +13709,20 @@ class PB1Engine:
             self._session_no_sellable_codes.pop(code, None)
             self.no_sellable_qty_terminal_codes.discard(display_code)
             session_blocked, session_block_reason = False, ""
-        if session_blocked:
+        # The in-memory ACK cache must not prevent the canonical durable
+        # stage/claim gate from even evaluating a new DAY V2 exit.  Do not
+        # clear it here: an unconfirmed ACK still blocks at the durable gate
+        # and the later cache gate. Only a proven transition can clear it.
+        _day_v2_defer_ack_cache = False
+        if (session_blocked and session_block_reason == "SELL_ACCEPTED"
+                and self.env == "practice" and self.STRATEGY_NAME == "pb1_pullback_close"
+                and code != "122630" and pos.get("position_cycle_id")):
+            from trader.kr.day_trade_v2 import frozen_plan
+            try:
+                _day_v2_defer_ack_cache = frozen_plan(pos) is not None
+            except ValueError:
+                pass
+        if session_blocked and not _day_v2_defer_ack_cache:
             logger.info(
                 "[SELL_SESSION_BLOCK][SKIP] code=%s reason=%s action=skip_resubmit",
                 display_code, session_block_reason or "SESSION_SELL_BLOCKED",
@@ -14127,6 +14275,7 @@ class PB1Engine:
         regime_str = str(getattr(self, "_regime", None) or "")
         _kr_us_tp_context: dict[str, Any] | None = None
         _kr_us_tp_contract_active = False
+        _day_v2_active = False
 
         # holding_minutes 계산 (당일 보유 시간)
         _holding_minutes: float = 0.0
@@ -14206,8 +14355,56 @@ class PB1Engine:
             } else horizon_exit_family
 
             if _active_family == "INTRADAY_PROFIT_PROTECT":
+                # Only new frozen KR practice DAY contracts opt into V2.
+                # A malformed V2 contract cannot fall back to the legacy trail.
+                from trader.kr.day_trade_v2 import frozen_plan as _frozen_day_v2, decide as _decide_day_v2, native_quantities as _day_native_quantities
+                _day_plan = None
+                _day_v2_invalid = False
+                if self.env == "practice" and self.STRATEGY_NAME == "pb1_pullback_close" and code != "122630":
+                    try:
+                        _day_plan = _frozen_day_v2(pos)
+                    except ValueError:
+                        _day_v2_invalid = True
+                        logger.exception("[KR_DAY_V2][CONTRACT_INVALID] code=%s action=PROTECTIVE_EXITS_ONLY", code)
+                _day_v2_active = _day_plan is not None or _day_v2_invalid
+                if _day_v2_active:
+                    _day_now = getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)()
+                    _day_entry = entry_ts.date() if entry_ts is not None else None
+                    _day_evidence = None
+                    _day_force = bool(stop_hit or ret_pct <= -2.0 or
+                                      int(_day_now.strftime("%H%M")) >= 1505 or
+                                      (_day_entry is not None and _day_entry < _day_now.date()))
+                    if not _day_force and _day_plan is not None:
+                        try:
+                            _day_evidence = _day_native_quantities(
+                                self.orders_repo.engine, position=pos, env=self.env, plan=_day_plan,
+                            )
+                        except Exception:
+                            logger.exception("[KR_DAY_V2][NATIVE_PROOF_UNAVAILABLE] code=%s", code)
+                    horizon_result = _decide_day_v2(
+                        qty=qty, orderable=int(pos.get("orderable_qty") if pos.get("orderable_qty") is not None else qty),
+                        ret_pct=ret_pct, peak_pct=_max_pnl, now=_day_now,
+                        entry_day=_day_entry, stop_hit=stop_hit, evidence=_day_evidence,
+                    )
+                    if horizon_result.get("reason") == "EXIT_DAY_FORCE_CLOSE" and qty > 0:
+                        # This marker is an observation of an OPEN obligation,
+                        # not proof of a submitted order or a completed fill.
+                        # The frozen DAY contract carries the duty into the
+                        # next session; exact settlement alone closes it.
+                        horizon_result["update_meta"] = {
+                            "day_exit_state": "DAY_EXIT_PENDING",
+                            "day_exit_observed_at_kst": _day_now.isoformat(),
+                            "day_exit_observed_remaining_qty": qty,
+                        }
+                    # Suppress the old profit/trail decision when V2 is HOLD;
+                    # the dedicated account-risk overlay and hard stops remain.
+                    final_reason = str(horizon_result["reason"])
+                    ordered_reasons = [final_reason]
+                    exit_policy = {**exit_policy, "exit_ok": bool(horizon_result["exit_ok"]), "final_reason": final_reason}
+                    logger.info("[KR_DAY_V2][DECISION] code=%s reason=%s qty=%s proof=%s",
+                                code, final_reason, horizon_result["qty"], int(_day_evidence is not None))
                 # SWING_BOOK인데 INTRADAY_PROFIT_PROTECT family가 배정되면 guard가 block했어도 여기서 재확인
-                if position_book in {"SWING_BOOK", "CORE_BOOK"} and _same_day and not stop_hit:
+                elif position_book in {"SWING_BOOK", "CORE_BOOK"} and _same_day and not stop_hit:
                     logger.info(
                         "[EXIT][ROUTER] code=%s book=%s INTRADAY_PROTECT → SWING_STAGED_EXIT (same_day override)",
                         display_code, position_book,
@@ -14479,6 +14676,8 @@ class PB1Engine:
 
         signal_hit = bool(stop_hit or trail_hit or ma20_break or ma50_break or time_stop_hit or risk_off_hit
                           or _paper_stop36_signal or _kr_us_tp_context)
+        if _day_v2_active:
+            signal_hit = bool(exit_policy.get("exit_ok"))
         eval_reason = final_reason if (signal_hit or _policy_missing_contract) else "NO_EXIT_SIGNAL"
 
         entry_exit_plan = pos.get("entry_exit_plan_json")
@@ -14552,7 +14751,7 @@ class PB1Engine:
                 and _allow_overlay_window):
             pos_for_overlay = {**pos, "code": code, "qty": qty, "orderable_qty": int(pos.get("orderable_qty") or qty), "unrealized_pnl_pct": ret_pct / 100.0, "market_value_krw": float(mark or 0.0) * qty}
             strong_exit_active = bool(exit_policy.get("exit_ok")) and final_reason in {"EXIT_HARD_STOP", "EXIT_TRAIL", "EXIT_MA20_BREAK", "EXIT_MA50_BREAK", "EXIT_DAY_STOP_LOSS", "EXIT_CORE_HARD_STOP", "EXIT_FORCE_EOD"}
-            if not strong_exit_active:
+            if not strong_exit_active and not (_day_v2_active and final_reason == "EXIT_DAY_FORCE_CLOSE"):
                 snapshot = getattr(self, "_kr_regime_snapshot", None)
                 trimmed_this_tick = getattr(self, "_kr_defense_trim_symbols_this_tick", set())
                 max_trim_symbols = int(os.getenv("KR_DEFENSE_MAX_TRIM_SYMBOLS_PER_TICK", "3"))
@@ -14569,7 +14768,7 @@ class PB1Engine:
                 if kr_trim:
                     trimmed_this_tick.add(code)
                     self._kr_defense_trim_symbols_this_tick = trimmed_this_tick
-                kr_tp = [] if (kr_trim or _kr_us_tp_contract_active) else generate_kr_profit_capture_intents([pos_for_overlay], overlay)
+                kr_tp = [] if (kr_trim or _kr_us_tp_contract_active or _day_v2_active) else generate_kr_profit_capture_intents([pos_for_overlay], overlay)
                 kr_intent = (kr_trim or kr_tp or [None])[0]
                 if kr_intent:
                     final_reason = str(kr_intent.get("reason") or final_reason)
@@ -14855,6 +15054,9 @@ class PB1Engine:
             code=code_key,
             position_cycle_id=_cycle_id,
             exit_stage=policy_exit_stage,
+            **({"day_v2_contract_active": True,
+                "day_v2_native_stages_proven": _day_evidence is not None}
+               if _day_v2_active and _day_plan is not None else {}),
         )
         if durable_blocked:
             exit_eval_payload["order_skip_reasons"] = ["SELL_ALREADY_ACCEPTED_THIS_SESSION"]
@@ -15635,6 +15837,18 @@ class PB1Engine:
             msg1,
         )
         exit_eval_payload["order_result"] = self._format_order_result_reason(resp if isinstance(resp, dict) else None)
+        # This is the actual native SELL response boundary, not an earlier
+        # legacy signal evaluation. ACK is still not a confirmed fill.
+        exit_eval_payload["terminal_event"] = (
+            "API_RESULT" if ok or str(rt_cd or "").strip() not in {"", "0"}
+            else "ORDER_SUBMIT_UNRESOLVED"
+        )
+        exit_eval_payload["legacy_eval_reason"] = exit_eval_payload.get("eval_reason")
+        exit_eval_payload["signal_hit"] = True
+        exit_eval_payload["eval_reason"] = exit_eval.primary_reason
+        exit_eval_payload["decision_reason"] = exit_eval.primary_reason
+        exit_eval_payload["reasons"] = [exit_eval.primary_reason] + list(exit_eval.secondary_reasons)
+        exit_eval_payload["broker_acknowledged"] = bool(ok)
         logger.info(
             "[TRADE][ORDER][SELL] code=%s name=%s oid=%s qty=%s price=%.2f result=%s",
             code,
@@ -15663,6 +15877,8 @@ class PB1Engine:
             try:
                 self.orders_repo.mark_acked(self.env, kis_odno, resp)
                 logger.info("[ORDER][DB_ACK][OK][SELL] code=%s kis_odno=%s", code, kis_odno)
+                self._try_kr_fast_ack_settlement(code=code, side="SELL", kis_odno=kis_odno,
+                                                 client_key=client_key)
             except Exception as _sell_ack_exc:
                 _soft_ack = os.getenv("PB1_ORDER_DB_ACK_FAIL_SOFT", "1") == "1"
                 logger.warning(

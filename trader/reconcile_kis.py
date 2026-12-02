@@ -366,7 +366,12 @@ def _parse_execution_time_with_source(row: dict) -> tuple[datetime, str]:
     filled_time = _first_value(row, ["ccld_tmd", "trd_tmd"])
     filled_date = _first_value(row, ["ccld_dt", "trd_dt", "ord_dt"])
     if filled_date and filled_time:
-        return _parse_date_time({"ord_dt": filled_date, "ord_tmd": filled_time}), "KIS_EXECUTION_TIMESTAMP"
+        day, clock = str(filled_date).replace("-",""), str(filled_time).replace(":","")
+        if len(day)==8 and len(clock)==6 and day.isascii() and clock.isascii() and day.isdigit() and clock.isdigit():
+            try:
+                return datetime.strptime(day+clock,"%Y%m%d%H%M%S").replace(tzinfo=ZoneInfo("Asia/Seoul")), "KIS_EXECUTION_TIMESTAMP"
+            except ValueError:
+                pass
     return _parse_date_time(row), "ORDER_TIME_PROXY"
 
 
@@ -875,6 +880,27 @@ def _promote_open_buy_orders_from_holdings(
             submitted_qty = order_qty
         if requested_qty <= 0:
             requested_qty = submitted_qty
+
+        # Missing symbol is not proof that a partial SELL filled. Preserve the
+        # proven legacy FULL_EXIT baseline recovery (PR131); it confirms only
+        # quantity, not price. The caller must supply an authenticated balance.
+        if side == "SELL" and code not in qty_by_code:
+            exact_legacy_full_exit = (
+                status in {"ACKED", "ACCEPTED", "PARTIAL_FILLED"}
+                and str(order.get("stage") or "").upper() == "FULL_EXIT"
+                and request_json.get("recovered_baseline_source") == "EXACT_OPEN_LIFECYCLE_FULL_EXIT"
+                and bool(order.get("position_cycle_id") and order.get("portfolio_epoch_id"))
+                and bool(str(order.get("kis_odno") or order.get("broker_order_id") or "").strip())
+                and pre_order_holding_qty == submitted_qty == order_qty
+                and submitted_qty > 0
+            )
+            if not exact_legacy_full_exit:
+                logger.warning(
+                    "[RECONCILE][SELL][HOLDING_ROW_ABSENT] code=%s order_id=%s "
+                    "status=%s action=KEEP_PENDING_EXACT_CCLD_REQUIRED",
+                    code, order.get("order_id"), status,
+                )
+                continue
 
         if pre_order_holding_qty is None and holding_qty > 0:
             orders_repo.upsert_reconciled_order(
@@ -1766,7 +1792,11 @@ def _defer_native_priced_buy_claim(
     )
 
 
-def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | None = None, require_authoritative: bool = False, strict_sell_targets: dict[str, tuple[str, int]] | None = None, strict_sell_order_ids: dict[str, str] | None = None, strict_sell_epoch_id: str | None = None) -> dict[str, object]:
+def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | None = None, require_authoritative: bool = False, strict_sell_targets: dict[str, tuple[str, int]] | None = None, strict_sell_order_ids: dict[str, str] | None = None, strict_sell_epoch_id: str | None = None, target_ack: tuple[str, str, str, str] | None = None, _inbox_evidence: tuple[dict, dict] | None = None) -> dict[str, object]:
+    # Target is (symbol, side, native ODNO, durable client key). This is
+    # positive-only fast settlement, NOT a complete account truth result.
+    if target_ack is not None and (require_authoritative or strict_sell_targets is not None or strict_sell_order_ids is not None):
+        raise ValueError("KR_TARGET_ACK_SCOPE_CONFLICT")
     if strict_sell_order_ids is not None and (
         strict_sell_targets is None or not strict_sell_epoch_id
         or set(strict_sell_order_ids) != set(strict_sell_targets)
@@ -1790,9 +1820,36 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
     if trade_date is not None and not isinstance(trade_date, date):
         raise TypeError("trade_date must be a datetime.date")
     today = (trade_date or now_kst().date()).strftime("%Y%m%d")
+    if target_ack is not None:
+        if (env != "practice" or strategy != "pb1_pullback_close" or kr_scope is None
+                or today != now_kst().strftime("%Y%m%d")
+                or len(target_ack) != 4
+                or target_ack[0] == "122630" or len(target_ack[0]) != 6
+                or not target_ack[0].isdigit() or target_ack[1] not in {"BUY", "SELL"}
+                or not target_ack[2].isdigit() or not target_ack[3]):
+            raise ValueError("KR_TARGET_ACK_SCOPE_UNPROVEN")
+    if _inbox_evidence is not None and target_ack is None:
+        raise ValueError("KR_INBOX_TARGET_REQUIRED")
+    if (target_ack is None and not require_authoritative and strict_sell_targets is None
+            and trade_date is None and env == "practice" and strategy == "pb1_pullback_close"
+            and kr_scope is not None and os.getenv("WSL_RUN_MARKET") == "KR"
+            and os.getenv("KR_FILL_EVIDENCE_COLLECTOR_ENABLED", "1") == "1"):
+        try:
+            from trader.kr.fill_evidence_inbox import drain
+            drain(engine=engine,kis=kis,ctx=ctx,scope=kr_scope,day=now_kst().date())
+        except Exception as exc:
+            logger.warning("[KR_FILL_INBOX][REPLAY_DEFERRED] type=%s action=CANONICAL_FULL_RECONCILE",type(exc).__name__)
     degraded_reason: str | None = None
+    _ccld_started = time.monotonic()
     try:
-        if require_authoritative:
+        if _inbox_evidence is not None:
+            from trader.kr.fill_evidence_inbox import native_economics, scope_key
+            ident, raw = _inbox_evidence
+            if (ident.get("scope") != scope_key(kr_scope,now_kst().date())
+                    or native_economics(raw,ident) is None):
+                raise ValueError("KR_INBOX_EVIDENCE_SCOPE")
+            resp = {"rt_cd":"0","output1":[raw]}
+        elif require_authoritative:
             # Complete pagination is required for a replay claiming to repair
             # missing KIS SELL economics. A partial page/HTTP timeout is never
             # proof that an order did not fill; retain its unresolved fence.
@@ -1800,15 +1857,29 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             resp = _daily_ccld_all_pages_for_date(
                 kis, trade_date or now_kst().date(),
             )
+        elif target_ack is not None:
+            resp = kis.inquire_daily_ccld(start_date=today, end_date=today,
+                                         exact_symbol=target_ack[0], exact_order_no=target_ack[2])
         else:
             resp = kis.inquire_daily_ccld(start_date=today, end_date=today)
     except KisTemporaryError as exc:
         logger.warning("[RECONCILE][DEGRADED] temporary error: %s", exc)
         degraded_reason = "temporary"
         resp = {"output1": [], "output2": []}
+    _ccld_fetch_ms = (time.monotonic() - _ccld_started) * 1000.0
+    logger.info(
+        "[KR_LATENCY][CCLD_FETCH] date=%s elapsed_ms=%.3f authoritative=%s degraded=%s",
+        today, _ccld_fetch_ms, int(require_authoritative), degraded_reason,
+    )
     if not isinstance(resp, dict):
         degraded_reason = degraded_reason or "invalid_response"
         resp = {"output1": [], "output2": []}
+    if target_ack is not None and (
+        str(resp.get("rt_cd") or "") != "0" or resp.get("_diag_stub")
+        or resp.get("_stub") or resp.get("_ccld_status")
+    ):
+        return {"ok": False, "target_only": True, "fills": 0, "orders": 0,
+                "reason": "KR_TARGET_ACK_BROKER_UNVERIFIED"}
     if require_authoritative and (
         str(resp.get("rt_cd") or "") != "0"
         or not resp.get("_sep29_complete")
@@ -1849,11 +1920,29 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
     verified_infinite_owner_orders = 0
     filled_codes: list[str] = []
     execution_claim_observation_failures: list[dict[str, str]] = []
+    _ccld_apply_started = time.monotonic()
     for row in rows or []:
         broker_row = dict(row or {}) if isinstance(row, dict) else {"kis_row": row}
         raw_code = _first_value(broker_row, ["pdno", "stck_shrn_iscd", "code"])
         code = _normalize_code(raw_code)
         side = _parse_side(broker_row)
+        if target_ack is not None:
+            actual_odno = str(_first_value(broker_row, ["odno", "ODNO", "ordno"]) or "").strip()
+            actual_date = str(_first_value(broker_row, ["ord_dt", "trd_dt", "ccld_dt", "ord_date", "date"]) or "").replace("-", "")
+            positive_qty = _to_int(_first_value(broker_row, ["tot_ccld_qty", "ccld_qty", "filled_qty"])) or 0
+            positive_price = _to_float(_first_value(broker_row, ["ccld_prc", "avg_prvs", "filled_price"])) or 0.0
+            positive_notional = _to_float(_first_value(broker_row, ["tot_ccld_amt"])) or 0.0
+            # The fast ACK probe stays positive-only. The durable inbox may
+            # carry an exact zero-fill DAY SELL terminal cancellation, never
+            # an ACK/absence or generic zero-quantity row.
+            zero_day_cancel = bool(_inbox_evidence is not None
+                and _inbox_evidence[0].get("day_v2_cancel") is True
+                and side == "SELL" and positive_qty == 0)
+            if (code != target_ack[0] or side != target_ack[1]
+                    or not actual_odno.isdigit() or actual_odno.zfill(10) != target_ack[2].zfill(10)
+                    or actual_date != today or (not zero_day_cancel and (
+                        positive_qty <= 0 or not (positive_price > 0 or positive_notional > 0)))):
+                continue
         if strict_sell_targets is not None:
             expected_target = strict_sell_targets.get(code)
             source_no = str(_first_value(broker_row, ["odno", "ODNO", "ordno"]) or "").strip().zfill(10)
@@ -1906,6 +1995,16 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                 )
                 if kr_scope is not None:
                     raise RuntimeError("KR_RECONCILE_SOURCE_LOOKUP_UNVERIFIED") from exc
+        if target_ack is not None and (
+            not source_order or source_order.get("client_order_key") != target_ack[3]
+            or source_order.get("strategy") != "pb1_pullback_close"
+            or not source_order.get("position_cycle_id") or not source_order.get("portfolio_epoch_id")
+        ):
+            raise RuntimeError("KR_TARGET_ACK_DURABLE_SOURCE_MISMATCH")
+        if _inbox_evidence is not None:
+            from trader.kr.fill_evidence_inbox import native_identity
+            if native_identity(source_order,kr_scope,now_kst().date()) != _inbox_evidence[0]:
+                raise RuntimeError("KR_INBOX_DURABLE_IDENTITY_CHANGED")
         # KR_INFINITE writes an independent durable intent/fill journal. A
         # fully authenticated KIS row owned by that sleeve must not be
         # synthesized into the PB1 orders/fills ledger. Conversely, any
@@ -2082,6 +2181,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         if strict_sell_targets is not None and cumulative_sell_evidence is None:
             raise RuntimeError("KR_CUMULATIVE_REPAIR_ECONOMIC_PROOF_MISSING")
         tp_cancel_proof = None
+        day_cancel_proof = None
         if cumulative_sell_evidence is not None:
             if _kr_source_has_individual_sell_fills(
                 fills_repo=fills_repo, source_order=source_order, env=env,
@@ -2131,6 +2231,70 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                     scope=kr_scope,
                 ):
                     raise RuntimeError("KR_RECONCILE_SOURCE_SCOPE_PREWRITE_REJECTED")
+        # DAY V2 cancellation uses the same native KIS quantity validator,
+        # but never the US-aligned TP strategy journal. The canonical claim
+        # and exact-cycle SELL writer remain authoritative.
+        from trader.kr.day_trade_cancel import (
+            is_day_v2_sell, exact_cancel_proof, terminalize_applied_cancel,
+        )
+        if (source_order and side == "SELL"
+                and is_day_v2_sell(source_order, request_json)
+                and (status in {"CANCELLED", "CANCELED", "CANCEL"}
+                     or (_to_int(broker_row.get("cncl_cfrm_qty")) or 0) > 0)):
+            from decimal import Decimal, InvalidOperation
+            try:
+                if (kr_scope is None or not isinstance(engine, sa.engine.Engine)
+                        or str(resp.get("rt_cd") or "") != "0"
+                        or resp.get("_diag_stub") or resp.get("_stub")
+                        or str(ccld_status).lower() != "ok"):
+                    raise ValueError("KR_DAY_CANCEL_BROKER_SCOPE_UNVERIFIED")
+                proof = exact_cancel_proof(broker_row, order=source_order, trade_date=order_time.date())
+                if proof is None:
+                    raise ValueError("KR_DAY_CANCEL_NATIVE_PROOF_INVALID")
+                native_qty = int(proof["filled_qty"])
+                previous = int(source_response.get("confirmed_fill_qty") or 0)
+                if native_qty < previous:
+                    raise ValueError("KR_DAY_CANCEL_CUMULATIVE_REGRESSION")
+                if native_qty == previous:
+                    terminalize_applied_cancel(
+                        engine=engine, orders_repo=orders_repo, scope=kr_scope,
+                        source_order=source_order, source_response=source_response,
+                        request_json=request_json, broker_row=broker_row, proof=proof,
+                        order_time=order_time, reconcile_run_id=reconcile_run_id,
+                    )
+                    order_count += 1
+                    logger.info("[KR_DAY_V2][TERMINAL_CANCEL] code=%s qty=%s", code, native_qty)
+                    continue
+                if cumulative_sell_evidence is not None:
+                    # Positive cumulative delta and terminal claim transition
+                    # use the existing shared atomic/legacy transaction.
+                    if int(cumulative_sell_evidence["qty"]) != native_qty:
+                        raise ValueError("KR_DAY_CANCEL_CUMULATIVE_MISMATCH")
+                    day_cancel_proof = proof
+                    status = "CANCELLED"
+                else:
+                    # With an individual execution, commit the new fill
+                    # before releasing its cancelled remainder on replay.
+                    fill_id = str(broker_row.get("ccld_no") or "").strip()
+                    execution_qty = _to_int(broker_row.get("ccld_qty"))
+                    execution_price = Decimal(str(broker_row.get("ccld_prc")))
+                    native_amount = Decimal(str(broker_row["tot_ccld_amt"]))
+                    prior_amount = Decimal(str(source_response.get("confirmed_fill_notional") or 0))
+                    if (execution_qty != native_qty-previous or not fill_id
+                            or fill_id in (source_response.get("applied_broker_fill_ids") or [])
+                            or not execution_price.is_finite() or execution_price <= 0
+                            or not prior_amount.is_finite() or prior_amount < 0
+                            or not native_amount.is_finite()
+                            or native_amount != prior_amount + execution_qty*execution_price):
+                        raise ValueError("KR_DAY_CANCEL_NEW_INDIVIDUAL_UNVERIFIED")
+                    status = "PARTIAL_FILLED"
+            except Exception as exc:
+                logger.exception("[KR_DAY_V2][TERMINAL_CANCEL_BLOCK] code=%s", code)
+                execution_claim_observation_failures.append({
+                    "client_order_key": client_order_key,
+                    "error": "kr_day_terminal_cancel:" + type(exc).__name__,
+                })
+                continue
         # A cancellation and its last previously unseen individual fill can
         # arrive in the same row. First settle only the exactly proven new
         # execution using the existing atomic priced-fill lane. On replay,
@@ -2490,6 +2654,8 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                     evidence_digest=(
                         f"daily_ccld_cumulative:{trade_id}:cancelled:{tp_cancel_proof['cancelled_qty']}"
                         if tp_cancel_proof is not None else
+                        f"daily_ccld_cumulative:{trade_id}:cancelled:{day_cancel_proof['cancelled_qty']}"
+                        if day_cancel_proof is not None else
                         f"daily_ccld_cumulative:{trade_id}" if (cumulative_sell_evidence or cumulative_buy_evidence)
                         else f"daily_ccld:{trade_id}"
                     ),
@@ -3048,6 +3214,9 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                             if cumulative_sell_evidence else source_response.get("broker_cumulative_evidence_type")
                         ),
                         "applied_broker_fill_ids": sorted(sell_applied_ids),
+                        **({"day_v2_terminal_cancellation_proof": day_cancel_proof,
+                            "day_v2_cancellation_row": dict(broker_row)}
+                           if day_cancel_proof is not None else {}),
                         "source_order_id": (source_order or {}).get("order_id"),
                         "source_client_order_key": (source_order or {}).get("client_order_key"),
                     },
@@ -3269,7 +3438,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                         claim_snapshot = orders_repo.record_execution_claim_for_order(
                             str(source_order.get("client_order_key") or ""),
                             state=(
-                                "CANCELLED" if tp_cancel_proof is not None else
+                                "CANCELLED" if (tp_cancel_proof is not None or day_cancel_proof is not None) else
                                 "FILLED"
                                 if next_confirmed_qty >= int(source_order.get("qty") or qty or 0)
                                 else "PARTIALLY_FILLED"
@@ -3471,6 +3640,21 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                     filled_qty=cumulative_filled_qty,
                 )
 
+    if target_ack is not None:
+        # Do not run account-wide historical claim recovery/health for an
+        # individual positive probe. Regular reconciliation still owns that
+        # work and every normal BUY authorization uses its complete evidence.
+        logger.info(
+            "[KR_LATENCY][ACK_TARGET_SETTLEMENT] code=%s side=%s odno=%s fetch_ms=%.3f apply_ms=%.3f orders=%s fills=%s",
+            target_ack[0], target_ack[1], target_ack[2], _ccld_fetch_ms,
+            (time.monotonic() - _ccld_apply_started) * 1000.0, order_count, fill_count,
+        )
+        return {
+            "ok": bool(order_count and not execution_claim_observation_failures),
+            "target_only": True, "orders": order_count, "fills": fill_count,
+            "filled_codes": filled_codes, "execution_claim_observation_failures": len(execution_claim_observation_failures),
+        }
+
     # Repair only claims with a durable, explicit before-KIS-request error.
     # The normal submit path already attempts release_before_submit, but a DB
     # failure there may leave the action IN_FLIGHT across restart.  Missing
@@ -3575,6 +3759,11 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             "execution_claim_observation_failures": execution_claim_observation_failures,
         },
     )
+    _ccld_apply_ms = (time.monotonic() - _ccld_apply_started) * 1000.0
+    logger.info(
+        "[KR_LATENCY][CCLD_APPLY] date=%s rows=%s orders=%s new_fills=%s elapsed_ms=%.3f",
+        today, len(rows or []), order_count, fill_count, _ccld_apply_ms,
+    )
     logger.info("[RECONCILE][DONE] env=%s orders=%s fills=%s source=%s", env, order_count, fill_count, "daily_ccld")
     reconcile_repo.append_log(
         env=env,
@@ -3584,6 +3773,8 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         details_json={
             "orders": order_count,
             "fills": fill_count,
+            "ccld_fetch_ms": round(_ccld_fetch_ms, 3),
+            "ccld_apply_and_health_ms": round(_ccld_apply_ms, 3),
             "degraded": degraded_reason,
             "execution_claim_observation_failures": execution_claim_observation_failures,
         },
@@ -3750,13 +3941,28 @@ def reconcile_kis(
     fills_repo = FillsRepo(engine)
     positions_repo = PositionsRepo(engine)
     _kr_promotion_started = time.monotonic()
+    # Freshness alone cannot prove a complete authenticated holdings list.
+    # Never infer execution quantities from a DIAG stub or a partial page.
+    promotion_balance_complete = bool(
+        not holdings_error and fresh_balance_proven
+        and isinstance(snapshot, dict)
+        and not snapshot.get("_diag_stub") and not snapshot.get("_stub")
+        and not str(snapshot.get("ctx_area_fk100") or "").strip()
+        and not str(snapshot.get("ctx_area_nk100") or "").strip()
+    )
+    if historical_recovery and not promotion_balance_complete:
+        logger.warning(
+            "[KR_RECONCILE][HOLDINGS_PROMOTION_DEFERRED] reason=INCOMPLETE_OR_UNVERIFIED_BALANCE "
+            "action=EXACT_CCLD_ONLY"
+        )
     promoted = (
         _promote_open_buy_orders_from_holdings(
             env=env, strategy=strategy, ctx_run_id=reconcile_run_id,
             tick_ts=tick_ts, holdings_rows=holdings_rows,
             orders_repo=orders_repo, fills_repo=fills_repo,
             positions_repo=positions_repo,
-        ) if historical_recovery else {"orders": 0, "fills": 0, "codes": []}
+        ) if historical_recovery and promotion_balance_complete
+        else {"orders": 0, "fills": 0, "codes": []}
     )
     logger.info(
         "[KR_RECONCILE][PROMOTION_AFTER_BROKER] elapsed_ms=%.1f",

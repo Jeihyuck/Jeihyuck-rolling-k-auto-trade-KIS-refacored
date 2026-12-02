@@ -913,6 +913,10 @@ def main() -> None:
     next_preopen_health = 0.0
     preopen_health_ready = False
     scope = get_account_key(env="practice")
+    _prep_mirror = None
+    if locked_mode():
+        from trader.kr.prep_evidence_mirror import start as start_prep_mirror
+        _prep_mirror = start_prep_mirror(day=today,account_scope=scope,final30_file=args.final30_file)
     logger.info(
         "[KR][OPENING_OBSERVER][COLLECTOR_BOOT] date=%s module=%s interval_sec=%s planner_wake_sec=%.1f hot_period_sec=%s warm_period_sec=%s "
         "collection_scope=VERIFIED_HOT_WARM_WITH_BOUNDED_PREP_COLD",
@@ -1094,6 +1098,12 @@ def main() -> None:
             result["native_request_failures"],
         )
         time.sleep(max(1.0, planner_wake_sec - elapsed))
+    if _prep_mirror is not None:
+        # Read-only observer is already outside regular collection. Give the
+        # independent mirror one bounded final audit opportunity.
+        _stop, _thread = _prep_mirror
+        _thread.join(timeout=45)
+        _stop.set()
 
 
 if __name__ == "__main__":

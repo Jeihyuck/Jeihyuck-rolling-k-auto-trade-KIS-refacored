@@ -78,6 +78,11 @@ class LockedMinuteMonitor:
         self._verified = 0
         self._delivered = 0
         self._expired = 0
+        self._expired_superseded = 0
+        self._expired_latest = 0
+        self._delivery_ms_total = 0
+        self._delivery_ms_max = 0
+        self._delivery_measured = 0
         self._dropped = 0
         self._errors = 0
 
@@ -151,18 +156,45 @@ class LockedMinuteMonitor:
                     age = (now - stamp).total_seconds()
                     if stamp.tzinfo is None or age < 60 or age > 180:
                         self._expired += 1
+                        # Preserve the legacy total while distinguishing a
+                        # newer observation of the same symbol from a latest
+                        # observation that actually missed the serial boundary.
+                        try:
+                            newest = datetime.fromisoformat(self._seen.get(event["code"], ""))
+                            superseded = newest.tzinfo is not None and newest > stamp
+                        except (ValueError, KeyError, TypeError):
+                            superseded = False
+                        if superseded:
+                            self._expired_superseded += 1
+                        else:
+                            self._expired_latest += 1
                         continue
                 except (ValueError, KeyError, TypeError):
                     self._expired += 1
+                    self._expired_latest += 1
                     continue
                 result.append(event)
+                try:
+                    captured = datetime.fromisoformat(event["captured_at"])
+                    wait_ms = int(max(0.0, (now - captured).total_seconds()) * 1000)
+                    self._delivery_ms_total += wait_ms
+                    self._delivery_ms_max = max(self._delivery_ms_max, wait_ms)
+                    self._delivery_measured += 1
+                    LOG.info("[KR_MINUTE_MONITOR][DELIVERY] code=%s bar_ts=%s queue_ms=%s order_authorization=0",
+                             event["code"], event["bar_ts"], wait_ms)
+                except (ValueError, KeyError, TypeError):
+                    pass
             self._delivered += len(result)
         return result
 
     def snapshot(self) -> dict[str, int]:
         with self._lock:
             return {"verified": self._verified, "delivered": self._delivered,
-                    "expired": self._expired, "dropped": self._dropped,
+                    "expired": self._expired, "expired_superseded": self._expired_superseded,
+                    "expired_latest": self._expired_latest, "dropped": self._dropped,
+                    "delivery_measured": self._delivery_measured,
+                    "delivery_ms_total": self._delivery_ms_total,
+                    "delivery_ms_max": self._delivery_ms_max,
                     "errors": self._errors, "pending": len(self._pending)}
 
     def _run(self) -> None:

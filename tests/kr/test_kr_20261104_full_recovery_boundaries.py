@@ -374,3 +374,18 @@ def test_postgres_scoped_original_and_protective_open_orders(monkeypatch):
             with admin.connect() as conn:
                 conn.exec_driver_sql(f'DROP DATABASE "{name}" WITH (FORCE)')
         admin.dispose()
+
+
+def test_all_kr_trading_wrappers_capture_bounded_kill_evidence_without_retry():
+    import subprocess
+    for session in ("am","afternoon","close"):
+        path=Path("scripts/wsl") / f"run-kr-{session}.sh"
+        subprocess.run(["bash","-n",str(path)],check=True)
+        source=path.read_text()
+        assert "timeout --verbose --kill-after=30s" in source
+        assert 'if [[ "$rc" -eq 124 ]]; then' in source
+        assert "SESSION_KILLED_UNVERIFIED" in source
+        assert 'timeout --kill-after=2s 15s bash "$SCRIPT_DIR/collect-kr-exit137-evidence.sh"' in source
+        assert "[KILL_EVIDENCE][INCOMPLETE]" in source
+        assert source.count("python -m trader.kr.runner.trade_session_runner --session")==1
+        assert 'exit $rc' in source

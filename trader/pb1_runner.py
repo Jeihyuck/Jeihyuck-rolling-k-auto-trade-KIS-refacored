@@ -3309,7 +3309,22 @@ def _write_session_result_file(payload: dict[str, Any], *, engine=None, env: str
             payload.setdefault(key, value)
         out = Path(path)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        # Preserve the prior complete result on interruption; publish a
+        # fresh inode only after the full payload is written and synced.
+        import tempfile
+        tmp_name=None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=out.parent,
+                                              prefix=".pb1-result-",delete=False) as tmp:
+                tmp_name=tmp.name
+                json.dump(payload,tmp,ensure_ascii=False,indent=2,default=str)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp_name,out)
+            tmp_name=None
+        finally:
+            if tmp_name is not None:
+                Path(tmp_name).unlink(missing_ok=True)
         logger.info(
             "[PB1][SESSION_RESULT][WRITE_OK] path=%s status=%s sell_orders_ack=%s buy_orders=%s",
             path, payload.get("status"), payload.get("sell_orders_ack"), payload.get("buy_orders"),
@@ -6510,7 +6525,7 @@ def run_once(
         fresh_balance_succeeded = False
         if kis is not None:
             try:
-                fresh_close_balance = kis.get_balance() or {}
+                fresh_close_balance = kis.get_balance(force=True) or {}
                 if isinstance(fresh_close_balance, dict):
                     if "output1" in fresh_close_balance:
                         holdings_for_policy = list(fresh_close_balance.get("output1") or [])
@@ -6652,6 +6667,20 @@ def run_once(
             accepted_policy_sells, int(postsubmit_reconcile_ok),
             settlement_metrics["native_priced_sell_gap_count"],
         )
+        if close_audit_attempted and env_effective=="practice" and os.getenv("WSL_RUN_MARKET")=="KR":
+            try:
+                from trader.kr.day_close_audit import audit as audit_day_close
+                day_metrics=audit_day_close(engine=engine,kis=kis,env=env_effective,now=now_kst())
+            except Exception as exc:
+                day_metrics={"day_close_state":"DAY_EXIT_UNVERIFIED","day_close_pending":1}
+                logger.error("[KR_DAY_V2][CLOSE_AUDIT_FAIL] type=%s",type(exc).__name__)
+            settlement_metrics.update(day_metrics)
+            if day_metrics["day_close_pending"]:
+                settlement_metrics["economic_settlement_pending"]=1
+                settlement_metrics["economic_settlement_state"]="ECONOMIC_SETTLEMENT_PENDING"
+            logger.warning("[KR_DAY_V2][CLOSE_AUDIT] state=%s pending=%s codes=%s",
+                           day_metrics["day_close_state"],day_metrics["day_close_pending"],
+                           day_metrics.get("day_close_codes",[]))
         close_run_repo.finish_run(
             close_run_id,
             status="PENDING_SETTLEMENT" if settlement_metrics["economic_settlement_pending"] else "OK",
@@ -7719,7 +7748,7 @@ def run_once(
                 holdings_for_policy = list(balance_snapshot_raw.get("output1") or balance_snapshot_raw.get("holdings") or [])
             if kis is not None:
                 try:
-                    fresh_close_balance = kis.get_balance() or {}
+                    fresh_close_balance = kis.get_balance(force=True) or {}
                     if isinstance(fresh_close_balance, dict):
                         if "output1" in fresh_close_balance:
                             holdings_for_policy = list(fresh_close_balance.get("output1") or [])
@@ -7897,6 +7926,15 @@ def run_once(
                     }
                 ),
             },
+        )
+        # Fresh KST at the actual day-policy / native order boundary; a long
+        # serial tick must not open a new DAY position after the cutoff.
+        engine_runner._kr_day_v2_clock = now_kst
+        # The bounded ACK probe is restricted to the authenticated KR practice
+        # owner. It never replaces the full post-submit reconcile or risk gate.
+        engine_runner._kr_fast_ack_settlement_enabled = bool(
+            env_effective == "practice" and intended_live and not dry_run_for_engine
+            and os.getenv("KR_FAST_ACK_SETTLEMENT_ENABLED", "1") == "1"
         )
         logger.info("[TRADE][ENGINE_BOOT][OK] engine=PB1Engine")
         
@@ -8977,6 +9015,15 @@ def _run_loop(*, args: argparse.Namespace) -> None:
         and session_kind in {"am", "afternoon", "pm"}
     )
     _kr416_monitor = None
+    _kr_fill_path = None
+    _kr_fill_key = None
+    _kr_fill_seen = set()
+
+    def _kr_fill_probe():
+        if _kr_fill_path is None:
+            return None
+        from trader.kr.fill_evidence_inbox import pending_wake
+        return pending_wake(_kr_fill_path,_kr_fill_key,_kr_fill_seen)
 
     def _kr416_minute_probe():
         nonlocal _kr416_pending
@@ -9022,15 +9069,25 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 "action=KEEP_EXISTING_SCHEDULE", type(exc).__name__)
             return None
 
-    def _kr416_wait_success(seconds: float) -> None:
-        # Keep reconcile-fenced protective-only polling structurally separate.
-        # This success path is a read-only SERIAL minute recheck wake.
-        wait_for_quote_wake(
-            targets=[], state=quote_wake_state, seconds=seconds,
-            session_end=session_end_dt, now=_get_now_kst,
-            monotonic=time_mod.monotonic, sleep=time_mod.sleep,
-            minute_probe=_kr416_minute_probe,
-        )
+    def _kr416_wait_success(seconds: float, *, include_minute: bool = True) -> None:
+        # Only the unfenced success lane may consume a BUY minute hint.
+        # The fill-only fallback wakes settlement without entry authorization.
+        if include_minute:
+            wait_for_quote_wake(
+                targets=[], state=quote_wake_state, seconds=seconds,
+                session_end=session_end_dt, now=_get_now_kst,
+                monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                minute_probe=_kr416_minute_probe,
+                fill_probe=_kr_fill_probe,
+            )
+        else:
+            # No minute callback exists on the reconciliation-fenced route.
+            wait_for_quote_wake(
+                targets=[], state=quote_wake_state, seconds=seconds,
+                session_end=session_end_dt, now=_get_now_kst,
+                monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                fill_probe=_kr_fill_probe,
+            )
 
     session_end_dt = _resolve_session_end_dt(now)
     loop_deadline = session_end_dt
@@ -9177,6 +9234,21 @@ def _run_loop(*, args: argparse.Namespace) -> None:
             _kr416_monitor.start()
             quote_wake_state.locked_minute_monitor = _kr416_monitor
         _ensure_bootstrap_migrations(engine)
+        if session_kind in {"am", "afternoon", "pm"}:
+            try:
+                from trader.kr.independent_fill_collector import start as start_fill_collector
+                start_fill_collector(engine=engine,env=ctx.env,day=_get_now_kst().date())
+                if (ctx.env=="practice" and os.getenv("WSL_RUN_MARKET")=="KR"
+                        and os.getenv("KR_FILL_EVIDENCE_COLLECTOR_ENABLED","1")=="1"):
+                    from trader.kr.recovery_scope_20261104 import resolve_kr_recovery_scope
+                    from trader.kr.fill_evidence_inbox import inbox_path, scope_key
+                    _fill_scope=resolve_kr_recovery_scope(engine=engine,env=ctx.env)
+                    if _fill_scope is not None:
+                        _fill_day=_get_now_kst().date()
+                        _kr_fill_path=inbox_path(_fill_scope,_fill_day)
+                        _kr_fill_key=scope_key(_fill_scope,_fill_day)
+            except Exception as exc:
+                logger.warning("[KR_FILL_INBOX][START_DEFERRED] type=%s",type(exc).__name__)
         _write_change_flag(False, ["init"])
         trade_start_ts = time_mod.monotonic()
         loop_started_ts = trade_start_ts
@@ -9645,7 +9717,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                             and os.getenv("PB1_PENDING_RECONCILE_ONLY", "0") != "1"
                             and os.getenv("KR_PB1_PROTECTIVE_WAKE_ENABLED", "1") == "1") else []
                     )
-                    if _entry_wakes or _protective_wakes or _kr416_minute_enabled:
+                    if _entry_wakes or _protective_wakes or _kr416_minute_enabled or _kr_fill_path is not None:
                         # Same authoritative writer and fresh broker gates;
                         # protection gets the first read-only polling slot.
                         wake = wait_for_quote_wake(
@@ -9656,6 +9728,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                             minute_probe=(_kr416_minute_probe if _kr416_minute_enabled
                                       and os.getenv("PB1_PENDING_RECONCILE_ONLY", "0") != "1"
                                       else None),
+                            fill_probe=_kr_fill_probe,
                         )
                         if wake:
                             logger.info("[KR][QUOTE_WAKE][SERIAL_REEVALUATE] code=%s bar=%s kind=%s order_authorization=0",
@@ -9684,13 +9757,14 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     session_kind=session_kind, status=result_status, metrics=last_tick_metrics,
                 )
                 if _fenced_wakes:
-                    # Preserve the existing BUY fence. Only a fresh hard-stop
-                    # observation can shorten idle, with one canonical writer.
+                    # Preserve the existing BUY fence. Only protective or
+                    # settlement evidence can shorten idle in this lane.
                     wake = wait_for_quote_wake(
                         targets=[], protective_targets=_fenced_wakes,
                         state=quote_wake_state, seconds=sleep_for,
                         session_end=session_end_dt, now=_get_now_kst,
                         monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                        fill_probe=_kr_fill_probe,
                     )
                     if wake:
                         logger.info("[KR][PROTECTIVE_WAKE][RECONCILE_FENCED] code=%s "
@@ -9701,6 +9775,8 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     # Success path (including ticks with orders) also honors
                     # newly captured minutes, not only NO_TRADE resume.
                     _kr416_wait_success(sleep_for)
+                elif _kr_fill_path is not None:
+                    _kr416_wait_success(sleep_for, include_minute=False)
                 else:
                     time_mod.sleep(sleep_for)
                 continue

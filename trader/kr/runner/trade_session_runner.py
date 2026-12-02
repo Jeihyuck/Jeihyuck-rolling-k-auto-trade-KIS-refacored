@@ -532,6 +532,28 @@ def load_pb1_session_result(path: Path) -> dict[str, Any]:
         logger.warning("[KR_SESSION][PB1_RESULT][LOAD_WARN] path=%s err=%s", path, exc)
         return {}
 
+def _pb1_result_revision(path: Path) -> tuple | None:
+    try:
+        st=path.stat()
+        return (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+    except FileNotFoundError:
+        return None
+
+
+def load_current_pb1_session_result(path: Path, previous_revision: tuple | None) -> dict[str, Any]:
+    """Never treat a previous same-day attempt or torn result as current."""
+    try:
+        revision=_pb1_result_revision(path)
+        if revision is None or revision==previous_revision:
+            return {}
+        result=load_pb1_session_result(path)
+        if _pb1_result_revision(path)!=revision or not str(result.get("status") or "").strip():
+            return {}
+        return result
+    except OSError:
+        return {}
+
+
 def extract_sell_orders_ack(result: dict | None) -> int:
     """Extract acknowledged sell orders from actual PB1/session result; never read PB1_SELL_ORDERS_ACK."""
     if not isinstance(result, dict):
@@ -827,6 +849,7 @@ def _run_pb1_session(session: str, env: str) -> dict[str, Any]:
     logger.info("[KR_SESSION][PB1_ENV_CLEAR] cleared=PB1_LAST_RESULT_STATUS,PB1_LAST_EXIT_REASON")
     pb1_result_path = ROOT / "runtime/kr/session" / ctx.trade_date.isoformat() / session / "pb1_result.json"
     pb1_result_path.parent.mkdir(parents=True, exist_ok=True)
+    previous_result_revision=_pb1_result_revision(pb1_result_path)
     os.environ["PB1_SESSION_RESULT_PATH"] = str(pb1_result_path)
     try:
         sys.argv = ["kr-pb1-session", "--window", window, "--phase", "auto", "--env", env]
@@ -847,9 +870,9 @@ def _run_pb1_session(session: str, env: str) -> dict[str, Any]:
             delegated_step,
         )
     session_end_entry_allowed = infinite_allow_entry and str(os.getenv("ENTRY_ALLOWED", "1")) == "1" and str(os.getenv("ORDER_ALLOWED", "1")) == "1"
-    pb1_result_present = pb1_result_path.exists()
+    pb1_result = load_current_pb1_session_result(pb1_result_path,previous_result_revision)
+    pb1_result_present = bool(pb1_result)
     if pb1_result_present:
-        pb1_result = load_pb1_session_result(pb1_result_path)
         logger.info(
             "[KR_SESSION][PB1_RESULT][LOAD_OK] path=%s keys=%s sell_orders_ack=%s",
             pb1_result_path, sorted(pb1_result.keys()), extract_sell_orders_ack(pb1_result),
