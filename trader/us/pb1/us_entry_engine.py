@@ -991,8 +991,19 @@ def generate_entry_intents(
     )
     if _locked_prep_required:
         from trader.us.symbols import normalize_us_exchange
-        from trader.us.entry_timing.opening_observer import locked_prep_entry_pairs
+        from trader.us.entry_timing.opening_observer import (
+            canonical_locked_prep_scope, locked_prep_entry_pairs,
+        )
         _scope = str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
+        if not _scope:
+            # The observer is a read-only collector, not the authority that
+            # grants a NEW BUY. The PREP writer and entry reader must derive
+            # the same scope from broker configuration + active trading epoch.
+            try:
+                _scope = canonical_locked_prep_scope(env="practice")
+                logger.info("[US_ENTRY][PREP_SCOPE_RECOVERED] source=canonical_account_epoch")
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+                _scope = ""
         if not _scope:
             _frozen = set()
             _lock_state = "PREP_SCOPE_MISSING"
@@ -1007,7 +1018,9 @@ def generate_entry_intents(
                 _lock_state = "PREP_VALID"
             except (OSError, ValueError, TypeError, KeyError, ImportError) as exc:
                 _frozen = set()
-                _lock_state = "PREP_UNAVAILABLE_" + type(exc).__name__
+                _code = str(exc)
+                _lock_state = (_code if _code.startswith("PREP_LOCK_")
+                               else "PREP_UNAVAILABLE_" + type(exc).__name__)
         _retained = []
         for _candidate in candidates:
             _position = (_candidate[4] or {}).get("position_state")
