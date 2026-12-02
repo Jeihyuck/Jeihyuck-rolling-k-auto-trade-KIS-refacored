@@ -543,6 +543,10 @@ def main() -> int:
     logger.info("[US_STAGE4][WORKER_BOOT] observed_at_utc=%s generation=%s trade_date=%s session_run_id=%s", datetime.now(timezone.utc).isoformat(), generation, args.trade_date, args.session_run_id)
     from trader.us.execution.stage4_phase_latency import RollingStage4Latency
     ready_window = RollingStage4Latency(size=128)
+    logger.info(
+        "[US_STAGE4][RECOVERY_BOUNDARY_ONLY] historical=AM_START_AND_CLOSE "
+        "current_day_reconcile=EVERY_CYCLE no_intra_session_deferred_tp=1"
+    )
     last_ready_mono: float | None = None
     # Hold only the dedicated one-writer advisory lock. It is distinct from
     # the short-lived trade reservation leases, so it does not hold KIS HTTP.
@@ -612,14 +616,16 @@ def main() -> int:
                          "pending_order_count":result["pending_count"],
                          "active_claim_count":result["unresolved_count"]},
                     )
-                    try:
-                        run_deferred_recovery_once(
-                            provider=provider, trade_date=args.trade_date,
-                            current_orders_only=True,
-                        )
-                    except Exception as exc:
-                        logger.warning("[US_STAGE4][CURRENT_STOP_RECOVERY_FAILED] type=%s",
-                                       type(exc).__name__)
+                    # P08: historical/TP settlement recovery is an AM-start
+                    # and Close-boundary responsibility, not part of the
+                    # ten-second authoritative READY heartbeat. Even a
+                    # single original-date KIS query can stall this writer
+                    # beyond the strict 30-second freshness lease and fence
+                    # unrelated normal SELLs. The current-day fill, ACK,
+                    # claim and reservation reconciliation above continues
+                    # on EVERY cycle with all existing failure fences.
+                    # Do not run deferred historical recovery here.
+
                 except Exception as exc:
                     logger.exception("[US_STAGE4][RECONCILE_FAILURE] cycle_id=%s elapsed_ms=%.1f type=%s",cycle_id,(time.monotonic()-started)*1000.0,type(exc).__name__)
                     with engine.begin() as conn:
