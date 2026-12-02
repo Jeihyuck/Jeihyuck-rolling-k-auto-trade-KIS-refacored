@@ -918,9 +918,18 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
                         stats["hot"], stats["warm"])
             if (os.getenv("US_OPENING_OBSERVER_ENABLED", "0") == "1"
                     and os.getenv("US_ENTRY_OPPORTUNITY_MODE", "SHADOW").upper() in {"SHADOW","ENFORCE"}):
-                child = start_prep_observer(env=env, scope=scope, trade_date=trade_date, rows=final30_scored)
-                if child is not None:
-                    logger.info("[US_PREP][OPENING_OBSERVER_STARTED] pid=%s read_only=1", child.pid)
+                try:
+                    child = start_prep_observer(env=env, scope=scope, trade_date=trade_date,
+                                                rows=final30_scored)
+                    if child is not None:
+                        logger.info("[US_PREP][OPENING_OBSERVER_STARTED] pid=%s read_only=1", child.pid)
+                except Exception as observer_exc:
+                    # Collection/observer outage cannot erase a verified
+                    # immutable PREP universe or block unrelated protective
+                    # exits. Minute evidence remains WAIT until collected.
+                    logger.warning("[US_PREP][OPENING_OBSERVER_START_UNAVAILABLE] type=%s "
+                                   "action=KEEP_LOCKED_MEMBERS_DATA_WAIT",
+                                   type(observer_exc).__name__)
         except Exception as exc:
             logger.error("[US_PREP][COLLECTION_PRIORITY_UNAVAILABLE] type=%s action=NO_NEW_BUY",
                          type(exc).__name__)
