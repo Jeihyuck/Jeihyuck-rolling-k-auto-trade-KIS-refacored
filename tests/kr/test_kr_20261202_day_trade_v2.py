@@ -184,3 +184,15 @@ def test_add_on_checks_day_cutoff_at_both_order_boundaries():
     assert source.index("if _day_v2_add and buy_cutoff_reached(") < source.index("create_intent_idempotent(")
     assert source.rindex("if _day_v2_add and buy_cutoff_reached(") < source.index("self.kis.buy_stock_limit(")
     assert "release_execution_claim_before_submit_for_order(client_key)" in source
+
+
+def test_day_v2_ack_cache_defers_to_durable_gate_without_clearing():
+    import inspect
+    from trader.pb1_engine import PB1Engine
+    source = inspect.getsource(PB1Engine._plan_exit_event)
+    early = source.split("_day_v2_defer_ack_cache = False", 1)[1].split("_pos_meta = ", 1)[0]
+    assert 'session_block_reason == "SELL_ACCEPTED"' in early
+    assert "frozen_plan(pos) is not None" in early
+    assert "if session_blocked and not _day_v2_defer_ack_cache:" in early
+    assert ".pop(" not in early and ".clear(" not in early
+    assert source.index("self._durable_sell_block(") < source.index("if code_key in self._session_sell_blocked_codes:")

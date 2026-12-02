@@ -13673,7 +13673,20 @@ class PB1Engine:
             self._session_no_sellable_codes.pop(code, None)
             self.no_sellable_qty_terminal_codes.discard(display_code)
             session_blocked, session_block_reason = False, ""
-        if session_blocked:
+        # The in-memory ACK cache must not prevent the canonical durable
+        # stage/claim gate from even evaluating a new DAY V2 exit.  Do not
+        # clear it here: an unconfirmed ACK still blocks at the durable gate
+        # and the later cache gate. Only a proven transition can clear it.
+        _day_v2_defer_ack_cache = False
+        if (session_blocked and session_block_reason == "SELL_ACCEPTED"
+                and self.env == "practice" and self.STRATEGY_NAME == "pb1_pullback_close"
+                and code != "122630" and pos.get("position_cycle_id")):
+            from trader.kr.day_trade_v2 import frozen_plan
+            try:
+                _day_v2_defer_ack_cache = frozen_plan(pos) is not None
+            except ValueError:
+                pass
+        if session_blocked and not _day_v2_defer_ack_cache:
             logger.info(
                 "[SELL_SESSION_BLOCK][SKIP] code=%s reason=%s action=skip_resubmit",
                 display_code, session_block_reason or "SESSION_SELL_BLOCKED",
