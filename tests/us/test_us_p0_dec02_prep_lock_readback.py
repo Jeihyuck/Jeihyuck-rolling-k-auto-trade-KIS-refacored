@@ -77,3 +77,35 @@ def test_written_but_unreadable_prep_is_never_reported_as_success(
                                        "INVALID"))
     with pytest.raises(ValueError, match="PREP_LOCK_READBACK_FAILED"):
         observer.publish_prep_collection_priority(**kw)
+
+
+def test_actual_entry_engine_reader_reopens_persisted_final30_and_lock(
+        tmp_path, monkeypatch):
+    import json
+    from trader.us import runtime_paths as us_paths
+    monkeypatch.setenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0")
+    monkeypatch.setattr(us_paths, "_PROJECT_ROOT", tmp_path)
+    kw = _case(tmp_path)
+    final30_path = us_paths.us_final30_scored_path(DAY)
+    contract_path = us_paths.us_prep_contract_path(DAY)
+    final30_path.parent.mkdir(parents=True)
+    final30_path.write_text(json.dumps({
+        "trade_date": DAY, "env": "practice",
+        "final30_scored": kw["rows"],
+    }), encoding="utf-8")
+    contract_path.write_text(json.dumps(kw["contract"]), encoding="utf-8")
+    observer.publish_prep_collection_priority(**kw)
+    verified = observer.locked_prep_entry_pairs(
+        env="practice", scope=kw["scope"], trade_date=DAY,
+        base=tmp_path, now_epoch=kw["now_epoch"],
+    )
+    assert verified == {(row["symbol"], row["exchange"])
+                        for row in kw["rows"]}
+    tampered = json.loads(final30_path.read_text(encoding="utf-8"))
+    tampered["final30_scored"][0]["symbol"] = "CHANGED"
+    final30_path.write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(ValueError, match="US_LOCKED_PREP_SOURCE_INVALID"):
+        observer.locked_prep_entry_pairs(
+            env="practice", scope=kw["scope"], trade_date=DAY,
+            base=tmp_path, now_epoch=kw["now_epoch"],
+        )
