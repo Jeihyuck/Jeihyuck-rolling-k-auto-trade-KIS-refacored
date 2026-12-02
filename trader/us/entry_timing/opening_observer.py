@@ -26,6 +26,19 @@ LOG = logging.getLogger(__name__)
 NY = ZoneInfo("America/New_York")
 
 
+def canonical_locked_prep_scope(*, env: str = "practice") -> str:
+    """Exactly one PREP/entry account+active-epoch identity, independent of observer env."""
+    from trader.us.utils.session_guard import _child_fence_scope
+    from trader.db.trading_epoch import active_trading_epoch_id
+    if env != "practice":
+        raise ValueError("PREP_LOCK_ENV_MISMATCH")
+    account = _child_fence_scope(env)
+    epoch = active_trading_epoch_id(env=env, required=True)
+    if not epoch:
+        raise ValueError("PREP_LOCK_EPOCH_UNVERIFIED")
+    return str(account) + ":" + str(epoch)
+
+
 def store_path(*, env: str, account_scope: str, trade_date: str,
                base: str | Path = "runtime/private") -> Path:
     if env != "practice" or not account_scope or len(trade_date) != 10:
