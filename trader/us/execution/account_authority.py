@@ -237,6 +237,34 @@ class AccountExecutionAuthority:
         self, *, attempt_id: str, client_order_key: str,
         strategy_owner: str, symbol: str, side: str, qty: int,
     ) -> None:
+        """Require CREATED, before the one-way native submit transition."""
+        self._assert_submit_authority(
+            attempt_id=attempt_id, client_order_key=client_order_key,
+            strategy_owner=strategy_owner, symbol=symbol, side=side,
+            qty=qty, required_attempt_state="CREATED",
+        )
+
+    def assert_submitted_http_authority(
+        self, *, attempt_id: str, client_order_key: str,
+        strategy_owner: str, symbol: str, side: str, qty: int,
+    ) -> None:
+        """Require SUBMITTED after the exact Attempt was durably transitioned.
+
+        This is deliberately distinct from CREATED validation: it cannot
+        authorize a different Attempt, unknown broker result or released
+        account reservation.
+        """
+        self._assert_submit_authority(
+            attempt_id=attempt_id, client_order_key=client_order_key,
+            strategy_owner=strategy_owner, symbol=symbol, side=side,
+            qty=qty, required_attempt_state="SUBMITTED",
+        )
+
+    def _assert_submit_authority(
+        self, *, attempt_id: str, client_order_key: str,
+        strategy_owner: str, symbol: str, side: str, qty: int,
+        required_attempt_state: str,
+    ) -> None:
         """Fail closed at the *native HTTP boundary*, not just order planning.
 
         Acquire the account-wide advisory transaction lock so a changed
@@ -244,6 +272,8 @@ class AccountExecutionAuthority:
         No KIS call occurs here. An unresolved/terminalized reservation, stale
         Attempt, or cross-account/owner identity cannot submit.
         """
+        if required_attempt_state not in {"CREATED", "SUBMITTED"}:
+            raise AuthorityUnavailable("US_SUBMIT_AUTHORITY_STATE_CONTRACT_INVALID")
         if not attempt_id or not client_order_key or not strategy_owner:
             raise AuthorityUnavailable("US_SUBMIT_AUTHORITY_IDENTITY_MISSING")
         with self.engine.begin() as conn:
@@ -279,7 +309,7 @@ class AccountExecutionAuthority:
                     "symbol":symbol.upper(), "side":side.upper(),
                     "client_order_key":client_order_key, "active_attempt_id":attempt_id,
                     "claim_owner":strategy_owner.upper(), "action_state":"IN_FLIGHT",
-                    "attempt_state":"CREATED"}
+                    "attempt_state":required_attempt_state}
                 mismatches.extend(k for k,v in expected.items() if str(row[k]) != v)
                 for k in ("requested_qty","attempt_qty"):
                     if int(row[k]) != int(qty):
