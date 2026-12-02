@@ -4732,6 +4732,12 @@ def run_trade_tick(
                               and kis_order_allowed and env=="practice"
                               and os.getenv("WSL_RUN_MARKET","").upper()=="US"
                               and os.getenv("US_HOT_EVENT_RETRY_ENABLED","1")=="1") else []
+                        # Only the canonical input selector can set this
+                        # marker, never the parent poll or a forged hint.
+                        _minute_focus_selection_completed = (
+                            isinstance(hot_focus, dict)
+                            and hot_focus.get("kind") == "minute_slot"
+                        )
                         logger.info("[US_1M][FOCUSED_CANONICAL_INPUT] kind=%s count=%d "
                                     "action=RECHECK_ALL_BUY_GATES",
                                     hot_focus.get("kind") if isinstance(hot_focus, dict) else "INVALID",
@@ -6014,8 +6020,34 @@ def run_trade_tick(
                 "exit_route_reconcile_required":exit_route_reconcile_required,
                 "exit_route_liveness_failure":exit_route_liveness_failure,
                 "entry_degraded_reason":entry_degraded_reason})
+    _minute_focus_checked = bool(
+        isinstance(hot_focus, dict)
+        and hot_focus.get("kind") == "minute_slot"
+        and locals().get("_minute_focus_selection_completed", False)
+    )
+    # Canonical risk/exit guards still run. An ambiguous outcome is never
+    # acknowledged as complete or replay-safe; the parent retains its lease.
+    _minute_focus_completed = bool(
+        _minute_focus_checked and not entry_degraded
+        and entry_eval_error_count == 0
+        and not exit_route_reconcile_required
+        and str(status).startswith("OK")
+        and runtime_integrity_status == "OK"
+    )
+    # Explicit pre-route evaluation failure with ZERO planned/routed intents,
+    # ZERO broker orders and no reconcile uncertainty is the only retry class.
+    _minute_focus_safe_retry = bool(
+        _minute_focus_checked and not _minute_focus_completed
+        and str(status) == "OK_NO_TRADE_ENTRY_DEGRADED"
+        and int(routing_intents_total) == 0
+        and not orders and int(orders_sent) == 0 and int(ack_cnt) == 0
+        and int(entry_intents_count) == 0 and int(exit_intents_count) == 0
+        and not exit_route_reconcile_required
+    )
     return {
         **latency_metrics,
+        "minute_focus_decision_completed": _minute_focus_completed,
+        "minute_focus_safe_retry": _minute_focus_safe_retry,
         "_entry_profit_followup":_entry_profit_followup,
         "_protective_idle_watch":_protective_idle_watch,
         "_hot_idle_wait":_hot_wait,
