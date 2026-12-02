@@ -297,6 +297,46 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
     from trader.us.execution.stage4_phase_latency import Stage4PhaseTimer
     phase = Stage4PhaseTimer()
     fill_receipt_commit_metrics = None
+    # P14/P18: drain independently collected, broker-authenticated cumulative
+    # execution proof FIRST.  This is still the SAME singleton Stage4 economic
+    # writer and SAME atomic PostgreSQL save_fills_with_result().  A reader
+    # process NEVER mutates us_orders/us_fills/claims/positions.  If there is
+    # an inbox failure, retain the proof and use the ordinary KIS query below;
+    # neither ACK nor a local SQLite row alone authorizes a fill.
+    try:
+        from trader.us.execution.fill_evidence_inbox import (
+            connect_inbox, drain_verified_snapshots, identity_key, inbox_path,
+        )
+        inbox_key = identity_key(
+            env=scope["env"], account_id=scope["account_id"],
+            epoch_id=scope["trading_epoch_id"], trade_date=trade_date,
+        )
+        pending_path = inbox_path(
+            env=scope["env"], account_id=scope["account_id"],
+            epoch_id=scope["trading_epoch_id"], trade_date=trade_date,
+        )
+        if pending_path.is_file():
+            with connect_inbox(pending_path) as inbox:
+                from trader.us.db.repos import save_fills_with_result as _settle_inbox
+                evidence_result = drain_verified_snapshots(
+                    inbox, scope_key=inbox_key,
+                    persist=lambda rows: _settle_inbox(rows, trade_date=trade_date),
+                )
+            logger.info(
+                "[US_STAGE4][FILL_EVIDENCE_DRAIN] status=%s committed=%s "
+                "remaining=%s writer=SINGLE_STAGE4",
+                evidence_result["status"], evidence_result["settled"],
+                evidence_result["remaining"],
+            )
+    except Exception as _inbox_exc:
+        # The fallback KIS GET and its own authoritative PG reconciliation
+        # remain available; never mark inbox evidence as committed on failure.
+        logger.warning(
+            "[US_STAGE4][FILL_EVIDENCE_PENDING] type=%s "
+            "fallback=AUTHORITATIVE_CURRENT_DAY_GET",
+            type(_inbox_exc).__name__,
+        )
+    phase.mark("independent_fill_evidence_settlement")
     # The Stage4 worker can fetch current KIS fills BEFORE latching original
     # historical evidence. The read-only GET cannot mutate DB, so it does
     # not consume the historical snapshot's strict 15s replay/READY budget.
