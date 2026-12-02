@@ -212,3 +212,36 @@ def test_prep_source_failures_are_classified_before_any_buy(
             env="practice", scope=kw["scope"], trade_date=DAY,
             base=tmp_path, now_epoch=clock + 1,
         )
+
+
+
+def test_prep_observer_child_inputs_share_repo_root_after_cwd_switch(
+        tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import subprocess
+    root = tmp_path / "repository"
+    root.mkdir()
+    nested = tmp_path / "unrelated-cwd"
+    nested.mkdir()
+    monkeypatch.setattr(observer, "_US_PROJECT_ROOT", root)
+    monkeypatch.chdir(nested)
+    spawned = []
+
+    def fake_popen(args, **kwargs):
+        spawned.append((args, kwargs))
+        return SimpleNamespace(pid=999)
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    rows = [{"symbol": "X00", "exchange": "NYSE"}]
+    launched = observer.start_prep_observer(
+        env="practice", scope="scope:epoch", trade_date=DAY,
+        rows=rows, now_et=datetime(2026, 12, 1, 8, 30, tzinfo=NY),
+    )
+    assert launched.pid == 999 and len(spawned) == 1
+    args, kwargs = spawned[0]
+    watchlist_path = Path(args[args.index("--watchlist-file")+1])
+    assert watchlist_path.is_absolute()
+    assert watchlist_path.parent == root / "runtime/private"
+    assert json.loads(watchlist_path.read_text(encoding="utf-8")) == rows
+    assert Path(kwargs["stdout"].name).parent == root / "runtime/logs"
+    assert kwargs["env"]["US_KIS_ORDER_ALLOWED"] == "0"
