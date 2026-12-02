@@ -377,3 +377,21 @@ def test_single_writer_wakes_on_proof_without_inventing_ack_or_db_settlement(tmp
         assert not has_pending_evidence(path, scope_key=SCOPE)
     finally:
         db.close()
+
+
+def test_stage4_real_parent_pid_required_for_single_writer_restart():
+    from trader.us.execution.authoritative_reconcile_worker import session_parent_alive
+    assert session_parent_alive(expected_pid=9001, observed_ppid=9001)
+    assert not session_parent_alive(expected_pid=9001, observed_ppid=1)
+    assert not session_parent_alive(expected_pid=9001, observed_ppid=9002)
+    assert not session_parent_alive(expected_pid=0, observed_ppid=9001)
+
+
+def test_us_trade_session_passes_parent_pid_to_existing_stage4_child():
+    from pathlib import Path
+    # The single writer's existing Stage4 path, not a second economic daemon,
+    # must have an authoritative parent process identity before it holds lock.
+    root = Path(__file__).resolve().parents[2]
+    src = (root / "trader/us/runner/trade_session_runner.py").read_text()
+    assert '"--parent-pid", str(os.getpid())' in src
+    assert '"--session-run-id", session_run_id' in src
