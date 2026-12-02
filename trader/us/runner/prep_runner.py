@@ -934,9 +934,20 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
             if (not _strict_locked_prep or _prep_lock_verified) and (
                     os.getenv("US_OPENING_OBSERVER_ENABLED", "0") == "1"
                     and os.getenv("US_ENTRY_OPPORTUNITY_MODE", "SHADOW").upper() in {"SHADOW","ENFORCE"}):
-                child = start_prep_observer(env=env, scope=scope, trade_date=trade_date, rows=final30_scored)
-                if child is not None:
-                    logger.info("[US_PREP][OPENING_OBSERVER_STARTED] pid=%s read_only=1", child.pid)
+                try:
+                    child = start_prep_observer(
+                        env=env, scope=scope, trade_date=trade_date,
+                        rows=final30_scored,
+                    )
+                    if child is not None:
+                        logger.info("[US_PREP][OPENING_OBSERVER_STARTED] pid=%s read_only=1", child.pid)
+                except Exception as observer_exc:
+                    # A collector process failure must not corrupt or
+                    # invalidate the already verified immutable PREP lock.
+                    # No fresh native 1m data means DATA_WAIT, not a buy.
+                    logger.warning("[US_PREP][OPENING_OBSERVER_START_UNAVAILABLE] "
+                                   "type=%s action=DATA_WAIT_KEEP_VERIFIED_LOCK",
+                                   type(observer_exc).__name__)
         except Exception as exc:
             logger.error("[US_PREP][COLLECTION_PRIORITY_UNAVAILABLE] type=%s", type(exc).__name__)
             if _strict_locked_prep:
