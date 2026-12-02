@@ -31,6 +31,15 @@ def merge_close_audit_debt(outcome: dict, audit: dict) -> dict:
             "close_remaining_gaps": routes}
 
 
+def merge_day_close_debt(outcome: dict, day_audit: dict) -> dict:
+    """Post-close observation may report debt, never authorize a new SELL."""
+    state=day_audit.get("day_close_state")
+    proven=(state in {"DAY_ZERO_OBSERVED","NOT_APPLICABLE"}
+            and day_audit.get("day_close_pending")==0)
+    return {**outcome, "state":outcome.get("state") if proven else "BATCH_WITH_PENDING",
+            "day_close_audit":day_audit, "day_close_verified":proven}
+
+
 def main() -> int:
     if not (
         os.getenv("KIS_ENV", "").lower() == "practice"
@@ -99,6 +108,17 @@ def main() -> int:
         except Exception as exc:
             outcome = {**outcome, "state": "BATCH_WITH_PENDING",
                        "close_audit_verified": False, "close_audit_error": type(exc).__name__}
+        # Reuse the existing post-trading maintenance child. No extra
+        # order writer, no automatic cancellation or replacement order.
+        # A pre-15:30 result stays pending; the audit must never sleep
+        # through the auction or extend the trading session's deadline.
+        try:
+            from trader.kr.day_close_audit import audit as audit_day_close
+            day_audit=audit_day_close(engine=engine,kis=kis,env=ctx.env,now=now_kst())
+        except Exception as exc:
+            day_audit={"day_close_state":"DAY_EXIT_UNVERIFIED","day_close_pending":1,
+                       "error_type":type(exc).__name__}
+        outcome=merge_day_close_debt(outcome,day_audit)
         runs.finish_run(
             ctx.run_id,
             status=("OK" if outcome.get("state") in

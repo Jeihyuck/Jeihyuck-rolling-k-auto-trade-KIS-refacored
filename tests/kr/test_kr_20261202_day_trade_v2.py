@@ -287,3 +287,15 @@ def test_day_zero_before_close_cannot_complete_obligation():
     assert early["day_close_pending"]==1
     assert "MARKET_CLOSE_NOT_YET_OBSERVED" in early["day_close_reasons"]
     assert evaluate_obligations([closed],[],{},now=at.replace(minute=30))["day_close_state"]=="DAY_ZERO_OBSERVED"
+
+
+def test_post_close_maintenance_preserves_day_and_historical_debt():
+    from scripts.kr_cross_day_sell_reconcile_close import merge_day_close_debt
+    complete={"state":"BATCH_COMPLETE"}
+    zero={"day_close_state":"DAY_ZERO_OBSERVED","day_close_pending":0}
+    pending={"day_close_state":"DAY_EXIT_PENDING","day_close_pending":1}
+    assert merge_day_close_debt(complete,zero)["state"]=="BATCH_COMPLETE"
+    assert merge_day_close_debt(complete,pending)["state"]=="BATCH_WITH_PENDING"
+    assert merge_day_close_debt(complete,{})["state"]=="BATCH_WITH_PENDING"
+    assert merge_day_close_debt({"state":"BATCH_WITH_PENDING"},zero)["state"]=="BATCH_WITH_PENDING"
+    assert merge_day_close_debt(complete,{"day_close_state":"DAY_ZERO_OBSERVED"})["state"]=="BATCH_WITH_PENDING"
