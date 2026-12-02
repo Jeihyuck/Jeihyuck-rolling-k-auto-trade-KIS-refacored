@@ -136,6 +136,17 @@ def test_native_stage_progression_requires_exact_active_cycle_and_fill(monkeypat
         ))
     assert native_quantities(engine, position={**pos,"qty":5}, env="practice", plan=plan) == (7,(2,0,0))
     assert native_quantities(engine, position={**pos,"qty":5,"trading_epoch_id":str(uuid4())}, env="practice", plan=plan) is None
+    # A FILLED marker cannot advance TP when native cumulative fills disagree
+    # with the submitted quantity, even if response and position agree.
+    with engine.begin() as conn:
+        conn.execute(sa.update(schema.orders).where(schema.orders.c.order_id==sell_id).values(qty=3))
+    assert native_quantities(engine, position={**pos,"qty":5}, env="practice", plan=plan) is None
+    with engine.begin() as conn:
+        conn.execute(sa.update(schema.orders).where(schema.orders.c.order_id==sell_id).values(status="CANCELLED"))
+    assert native_quantities(engine, position={**pos,"qty":5}, env="practice", plan=plan) == (7,(2,0,0))
+    with engine.begin() as conn:
+        conn.execute(sa.update(schema.orders).where(schema.orders.c.order_id==sell_id).values(qty=1))
+    assert native_quantities(engine, position={**pos,"qty":5}, env="practice", plan=plan) is None
 
 
 def test_out_of_order_stage_evidence_cannot_enable_profit_sale():

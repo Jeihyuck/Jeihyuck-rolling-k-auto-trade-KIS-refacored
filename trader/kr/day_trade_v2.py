@@ -202,7 +202,13 @@ def native_quantities(engine, *, position: Mapping[str, Any], env: str,
                 return None
             seen.add(ident)
             quantity += q
-        if quantity != int(response.get("confirmed_fill_qty") or 0):
+        requested = int(row.get("qty") or 0)
+        # A terminal FILLED order must have exactly its requested quantity.
+        # A CANCELLED order may have a verified partial execution, but never
+        # an overfill. Do not advance a TP stage using contradictory evidence.
+        if (requested <= 0 or quantity > requested
+                or (status == "FILLED" and quantity != requested)
+                or quantity != int(response.get("confirmed_fill_qty") or 0)):
             return None
         if side == "BUY":
             if request.get("entry_exit_plan") != dict(plan):

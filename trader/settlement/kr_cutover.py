@@ -152,6 +152,9 @@ def load_kr_runtime_release_for_scope(
     except Exception:
         return _blocked_release("release_proof_file_unreadable")
 
+    if not isinstance(payload, dict):
+        return _blocked_release("release_proof_invalid_type")
+
     for field, expected in (
         ("market", "KR"),
         ("env", env),
@@ -176,7 +179,9 @@ def load_kr_runtime_release_for_scope(
     proof_values = payload.get("proofs")
     if not isinstance(proof_values, dict):
         return _blocked_release("release_proofs_missing")
-    flags = {name: bool(proof_values.get(name)) for name in REQUIRED_PROOFS}
+    # JSON strings such as "false" and numbers are not independent proof.
+    # A writer cutover requires actual JSON boolean true for every gate.
+    flags = {name: proof_values.get(name) is True for name in REQUIRED_PROOFS}
 
     current_revision = str(
         os.getenv("KR_RUN_REVISION")

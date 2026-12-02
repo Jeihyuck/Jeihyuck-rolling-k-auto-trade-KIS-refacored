@@ -350,3 +350,40 @@ def test_production_atomic_buy_uses_decision_notional_not_current_execution_pric
     assert "incremental_daily_qty > 0" in source
     assert "buy_notional_delta > 0" in source
     assert "atomic_writer_active" in source
+
+
+@pytest.mark.parametrize("bad_value", ["false", "true", 1, [], {}])
+def test_runtime_release_refuses_nonboolean_proof(monkeypatch, tmp_path, bad_value):
+    from trader.settlement.core import settle_atomic
+    from trader.settlement.release_gate import REQUIRED_PROOFS
+
+    engine = _engine()
+    obs = _obs()
+    settle_atomic(engine, obs, lambda *_: None)
+    revision = "d" * 40
+    proofs = {name: True for name in REQUIRED_PROOFS}
+    proofs["run_revision_matches"] = bad_value
+    proof_path = tmp_path / "kr-invalid-proof.json"
+    proof_path.write_text(json.dumps({
+        "market": "KR", "env": obs.env,
+        "trading_epoch_id": obs.trading_epoch_id,
+        "account_scope": obs.account_scope, "run_revision": revision,
+        "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+        "proofs": proofs,
+    }), encoding="utf-8")
+    monkeypatch.setenv("NULLIM_KR_SETTLEMENT_ACTIVATE", "1")
+    monkeypatch.setenv("NULLIM_KR_SETTLEMENT_RELEASE_PROOF_FILE", str(proof_path))
+    monkeypatch.setenv("KR_RUN_REVISION", revision)
+    decision = load_kr_runtime_release(engine, obs)
+    assert decision.writer_allowed is False
+    assert "run_revision_matches" in decision.missing
+
+
+def test_runtime_release_refuses_nonobject_proof(monkeypatch, tmp_path):
+    proof_path = tmp_path / "kr-invalid-proof.json"
+    proof_path.write_text("[]", encoding="utf-8")
+    monkeypatch.setenv("NULLIM_KR_SETTLEMENT_ACTIVATE", "1")
+    monkeypatch.setenv("NULLIM_KR_SETTLEMENT_RELEASE_PROOF_FILE", str(proof_path))
+    decision = load_kr_runtime_release(_engine(), _obs())
+    assert decision.writer_allowed is False
+    assert "release_proof_invalid_type" in decision.missing
