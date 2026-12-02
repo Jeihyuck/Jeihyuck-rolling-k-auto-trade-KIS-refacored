@@ -3785,13 +3785,27 @@ def reconcile_kis(
     fills_repo = FillsRepo(engine)
     positions_repo = PositionsRepo(engine)
     _kr_promotion_started = time.monotonic()
+    # Freshness alone cannot prove a complete authenticated holdings list.
+    # Never infer execution quantities from a DIAG stub or a partial page.
+    promotion_balance_complete = bool(
+        not holdings_error and fresh_balance_proven
+        and isinstance(snapshot, dict)
+        and not snapshot.get("_diag_stub") and not snapshot.get("_stub")
+        and not str(snapshot.get("ctx_area_fk100") or "").strip()
+        and not str(snapshot.get("ctx_area_nk100") or "").strip()
+    )
+    if historical_recovery and not promotion_balance_complete:
+        logger.warning(
+            "[KR_RECONCILE][HOLDINGS_PROMOTION_DEFERRED] reason=INCOMPLETE_OR_UNVERIFIED_BALANCE "
+            "action=EXACT_CCLD_ONLY"
+        )
     promoted = (
         _promote_open_buy_orders_from_holdings(
             env=env, strategy=strategy, ctx_run_id=reconcile_run_id,
             tick_ts=tick_ts, holdings_rows=holdings_rows,
             orders_repo=orders_repo, fills_repo=fills_repo,
             positions_repo=positions_repo,
-        ) if historical_recovery and not holdings_error and fresh_balance_proven
+        ) if historical_recovery and promotion_balance_complete
         else {"orders": 0, "fills": 0, "codes": []}
     )
     logger.info(
