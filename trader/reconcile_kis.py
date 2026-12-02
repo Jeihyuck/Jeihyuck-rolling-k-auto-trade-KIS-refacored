@@ -1812,6 +1812,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         raise TypeError("trade_date must be a datetime.date")
     today = (trade_date or now_kst().date()).strftime("%Y%m%d")
     degraded_reason: str | None = None
+    _ccld_started = time.monotonic()
     try:
         if require_authoritative:
             # Complete pagination is required for a replay claiming to repair
@@ -1827,6 +1828,11 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         logger.warning("[RECONCILE][DEGRADED] temporary error: %s", exc)
         degraded_reason = "temporary"
         resp = {"output1": [], "output2": []}
+    _ccld_fetch_ms = (time.monotonic() - _ccld_started) * 1000.0
+    logger.info(
+        "[KR_LATENCY][CCLD_FETCH] date=%s elapsed_ms=%.3f authoritative=%s degraded=%s",
+        today, _ccld_fetch_ms, int(require_authoritative), degraded_reason,
+    )
     if not isinstance(resp, dict):
         degraded_reason = degraded_reason or "invalid_response"
         resp = {"output1": [], "output2": []}
@@ -1870,6 +1876,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
     verified_infinite_owner_orders = 0
     filled_codes: list[str] = []
     execution_claim_observation_failures: list[dict[str, str]] = []
+    _ccld_apply_started = time.monotonic()
     for row in rows or []:
         broker_row = dict(row or {}) if isinstance(row, dict) else {"kis_row": row}
         raw_code = _first_value(broker_row, ["pdno", "stck_shrn_iscd", "code"])
@@ -3596,6 +3603,11 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             "execution_claim_observation_failures": execution_claim_observation_failures,
         },
     )
+    _ccld_apply_ms = (time.monotonic() - _ccld_apply_started) * 1000.0
+    logger.info(
+        "[KR_LATENCY][CCLD_APPLY] date=%s rows=%s orders=%s new_fills=%s elapsed_ms=%.3f",
+        today, len(rows or []), order_count, fill_count, _ccld_apply_ms,
+    )
     logger.info("[RECONCILE][DONE] env=%s orders=%s fills=%s source=%s", env, order_count, fill_count, "daily_ccld")
     reconcile_repo.append_log(
         env=env,
@@ -3605,6 +3617,8 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         details_json={
             "orders": order_count,
             "fills": fill_count,
+            "ccld_fetch_ms": round(_ccld_fetch_ms, 3),
+            "ccld_apply_and_health_ms": round(_ccld_apply_ms, 3),
             "degraded": degraded_reason,
             "execution_claim_observation_failures": execution_claim_observation_failures,
         },
