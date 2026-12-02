@@ -1208,6 +1208,85 @@ def collect_hot_minutes(client, db, *, symbol, exchange, trade_date,
             "conflict_targets": len(conflicts) if conflicts is not None else None}
 
 
+
+def collect_locked_native_minute_batch(
+    *, pairs, client_factory, db, trade_date, still_eligible,
+    deadline_sec: float = 9.0, max_workers: int = 2,
+    monotonic=None,
+) -> dict:
+    """P02: one native KIS 1m GET per frozen member, one SQLite writer.
+
+    Network GETs can overlap within strict caps, but KIS clients are NOT
+    shared across threads (their request deadline is mutable). Every GET
+    still uses the account-wide shared limiter, which yields to urgent SELL.
+    This reduces serial per-symbol slot delay; it is not a <=5s SLA promise.
+    An incomplete/failed request stays visibly missing, never synthesized.
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    mono = monotonic or time.monotonic
+    eligible = list(dict.fromkeys(pairs or []))
+    if (not eligible or len(eligible) > 8
+            or any(not isinstance(pair, tuple) or len(pair) != 2
+                   or not all(isinstance(v, str) and v for v in pair)
+                   for pair in eligible)
+            or not callable(client_factory) or not callable(still_eligible)):
+        return {"status": "INVALID_LOCKED_BATCH", "requested": 0, "persisted": 0,
+                "failed": 0, "deferred": 0}
+    deadline = mono() + max(1.0, min(12.0, float(deadline_sec)))
+    workers = max(1, min(4, int(max_workers)))
+    selected = [pair for pair in eligible if still_eligible(pair)]
+    if not selected:
+        return {"status": "NO_VERIFIED_MEMBERS", "requested": 0,
+                "persisted": 0, "failed": 0, "deferred": 0}
+
+    def fetch(pair):
+        if not still_eligible(pair) or mono() >= deadline:
+            return pair, None
+        # A separate native client per task prevents sharing mutable
+        # _stage_deadline or token state across network threads.
+        client = client_factory()
+        return pair, client.get_us_intraday_1m_page(
+            pair[0], pair[1], deadline_monotonic=deadline,
+        )
+
+    requested = persisted = failed = deferred = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(fetch, pair): pair for pair in selected}
+        for future in as_completed(futures):
+            pair = futures[future]
+            try:
+                fetched, page = future.result()
+                if fetched != pair or page is None:
+                    deferred += 1
+                    continue
+                requested += 1
+                if (not still_eligible(pair) or
+                        page["requested_at"].astimezone(NY).date().isoformat() != trade_date):
+                    deferred += 1
+                    continue
+                persisted += persist_bars(
+                    db, trade_date=trade_date, symbol=pair[0],
+                    owner="US_STANDARD", native_rows=page["rows"],
+                    now_et=page["requested_at"].astimezone(NY),
+                    observation_id=page["observation_id"],
+                    observed_epoch=page["observed_epoch"],
+                )
+            except Exception as exc:
+                failed += 1
+                LOG.warning(
+                    "[US_1M][LOCKED_BATCH_MEMBER_UNVERIFIED] symbol=%s type=%s "
+                    "action=NO_ORDER",
+                    pair[0], type(exc).__name__,
+                )
+    return {
+        "status": "OK" if not failed and not deferred else "PARTIAL",
+        "members": len(selected), "requested": requested,
+        "persisted": persisted, "failed": failed, "deferred": deferred,
+        "elapsed_ms": round(max(0.0, mono() - (deadline - max(1.0, min(12.0, float(deadline_sec))))) * 1000, 1),
+    }
+
+
+
 def repair_retry_delay(result):
     """A successful GET is not proof of repaired coverage.
 
