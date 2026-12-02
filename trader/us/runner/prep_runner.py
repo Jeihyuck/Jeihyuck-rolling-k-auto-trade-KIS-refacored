@@ -948,6 +948,30 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
                     logger.warning("[US_PREP][OPENING_OBSERVER_START_UNAVAILABLE] "
                                    "type=%s action=DATA_WAIT_KEEP_VERIFIED_LOCK",
                                    type(observer_exc).__name__)
+            # P18 independent current-day fill *evidence* receiver.  PREP
+            # spawns this read-only daemon before AM so a terminated session
+            # cannot destroy already received KIS proof.  Duplicate launchers
+            # are excluded by a per-account/epoch/day Linux process lock.
+            # The sole PostgreSQL economic writer stays with Stage4.
+            try:
+                from trader.us.execution.independent_fill_collector import (
+                    start_fill_evidence_collector,
+                )
+                receiver = start_fill_evidence_collector(
+                    env=env, trade_date=trade_date,
+                )
+                if receiver is not None:
+                    logger.info(
+                        "[US_PREP][FILL_EVIDENCE_READER_START] pid=%s "
+                        "order_writer=0 durable_inbox=1",
+                        receiver.pid,
+                    )
+            except Exception as fill_reader_exc:
+                logger.warning(
+                    "[US_PREP][FILL_EVIDENCE_READER_UNAVAILABLE] type=%s "
+                    "action=CONTINUE_PREP_KEEP_ORDER_FENCES",
+                    type(fill_reader_exc).__name__,
+                )
         except Exception as exc:
             logger.error("[US_PREP][COLLECTION_PRIORITY_UNAVAILABLE] type=%s", type(exc).__name__)
             if _strict_locked_prep:
