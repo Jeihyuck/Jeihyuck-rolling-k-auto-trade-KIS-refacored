@@ -1452,7 +1452,11 @@ def run_trade_session(
                 _obs_key = _opening_hashlib.sha256(
                     (str(env) + ":" + _obs_scope).encode()
                 ).hexdigest()[:20]
-                _obs_dir = Path("runtime/private")
+                from trader.us.entry_timing.opening_observer import store_path
+                _obs_dir = store_path(
+                    env="practice", account_scope=_obs_scope,
+                    trade_date=trade_date,
+                ).parent
                 _obs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
                 _obs_file = _obs_dir / (
                     "us-opening-watchlist-" + _obs_key + "-" + trade_date + ".json"
@@ -1469,7 +1473,8 @@ def run_trade_session(
                 with os.fdopen(_obs_fd, "w", encoding="utf-8") as _obs_handle:
                     json.dump(_obs_rows, _obs_handle)
                 _obs_temp.replace(_obs_file)
-                _obs_log_dir = Path("runtime/logs")
+                from trader.us.runtime_paths import _PROJECT_ROOT as _us_project_root
+                _obs_log_dir = _us_project_root / "runtime/logs"
                 _obs_log_dir.mkdir(parents=True, exist_ok=True)
                 _obs_log_path = _obs_log_dir / (
                     "us-opening-observer-" + trade_date + "-" + _obs_key + ".log"
