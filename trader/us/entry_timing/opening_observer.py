@@ -875,6 +875,7 @@ def load_preminute_priority(
             close = datetime.combine(day, regular_close_time_for_date(day), tzinfo=NY).timestamp()
             c = verified_prep_contract or {}
             if (not is_us_trading_day(day) or expires != close
+                    or payload.get("trading_epoch_id") != scope.rsplit(":", 1)[-1]
                     or payload.get("market") != "US" or payload.get("kind") != "COLLECTION_PRIORITY"
                     or c.get("contract_ok") is not True or c.get("env") != env
                     or c.get("trade_date") != trade_date or c.get("market") != "US"
