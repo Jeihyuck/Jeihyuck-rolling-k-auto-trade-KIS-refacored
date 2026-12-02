@@ -5096,3 +5096,45 @@ def test_pg_verified_legacy_snapshot_runtime_handoff_without_new_cycle(pg_engine
         assert stored["qty"] == 1
         assert stored["position_cycle_id"] == "different-canonical-cycle"
         assert stored["meta"]["entry_exit_contract_sha256"] == contract["sha256"]
+
+
+def test_us421_p13_real_postgres_unknown_broker_execution_never_uses_order_or_observed_time(pg_engine):
+    """KIS order-cumulative proof updates money/qty but cannot invent a fill clock."""
+    from sqlalchemy import text
+    import trader.us.db.repos as repos
+    with pg_engine.begin() as conn:
+        conn.execute(text("""INSERT INTO us_orders
+            (trade_date,client_order_key,symbol,exchange,side,qty_requested,
+             qty_filled,avg_price_usd,order_no,status,meta)
+            VALUES ('2026-12-01','p13-clock-proof-421','GME','NYSE','SELL',2,
+                    0,NULL,'p13-order-421','ACK','{}'::jsonb)"""))
+    result = repos.mark_order_filled_by_reconcile(
+        order_no="p13-order-421",
+        client_order_key="p13-clock-proof-421",
+        symbol="GME", side="SELL", filled_qty=2, requested_qty=2,
+        cumulative_filled_qty=2, avg_price_usd=24.25,
+        evidence_type="KIS_ORDER_CUMULATIVE_ACTUAL", source="fills_by_order_no",
+        trade_date="2026-12-01",
+        meta={
+            "order_timestamp": "2026-12-02T00:00:00+09:00",
+            "order_timestamp_source": "KIS_INQUIRE_CCNL_ORD_DT_ORD_TMD",
+            "broker_observed_at": "2026-12-01T15:00:05+00:00",
+        },
+    )
+    assert result["status"] == "OK"
+    with pg_engine.begin() as conn:
+        fill = conn.execute(text("""
+            SELECT qty, filled_at, created_at, meta FROM us_fills
+            WHERE trade_date='2026-12-01' AND order_no='p13-order-421'
+        """)).mappings().one()
+        order = conn.execute(text("""
+            SELECT qty_filled,status FROM us_orders
+            WHERE client_order_key='p13-clock-proof-421'
+        """)).mappings().one()
+    assert fill["qty"] == 2
+    assert fill["filled_at"] is None
+    assert fill["created_at"] is not None
+    assert fill["meta"]["broker_execution_time_status"] == "UNKNOWN_KIS_ORDER_CUMULATIVE"
+    assert fill["meta"].get("broker_executed_at") is None
+    assert order["qty_filled"] == 2
+    assert order["status"] == "FILLED"
