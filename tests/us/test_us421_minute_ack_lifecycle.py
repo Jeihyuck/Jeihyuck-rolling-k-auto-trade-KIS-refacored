@@ -202,6 +202,7 @@ def test_canonical_evaluation_classifier_marks_missing_and_preblocked_separately
         eligible_rows=[{"symbol": "A"}, {"symbol": "B"}],
         blocked_rows=[{"symbol": "C", "reason": "risk_policy"}],
         entry_intents=[{"symbol": "B", "side": "BUY"}],
+        evaluated_symbols=["A", "B"],
         engine_completed=True,
     )
     assert [x["status"] for x in rows] == [
@@ -220,3 +221,20 @@ def test_generic_success_boolean_never_completes_unproven_symbol():
         focus, state, {"minute_focus_decision_completed": True}
     ) == "UNCERTAIN"
     assert state[("AAA", "NYSE")]["state"] == "UNCERTAIN"
+
+
+def test_symbol_short_circuit_tail_is_not_reported_as_evaluated():
+    focus = {"kind": "minute_slot", "generation": "same-locked",
+             "pairs": [[f"M{i}", "NYSE", f"minute-{i}"] for i in range(8)]}
+    eligible = [{"symbol": f"M{i}", "exchange": "NYSE"} for i in range(8)]
+    rows = hot.classify_locked_minute_symbol_results(
+        focus, eligible_rows=eligible,
+        evaluated_symbols=[f"M{i}" for i in range(5)],
+        entry_intents=[{"symbol": "M2", "side": "BUY"}],
+        engine_completed=True,
+    )
+    assert [x["status"] for x in rows[:5]] == [
+        "EVALUATED_WAIT", "EVALUATED_WAIT", "EVALUATED_READY",
+        "EVALUATED_WAIT", "EVALUATED_WAIT",
+    ]
+    assert [x["status"] for x in rows[5:]] == ["NOT_EVALUATED"] * 3
