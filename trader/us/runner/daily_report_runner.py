@@ -33,6 +33,20 @@ def worsen_consistency(current: str, new: str) -> str:
     return new if _CONSISTENCY_SEVERITY.get(new, 3) > _CONSISTENCY_SEVERITY.get(current, 0) else current
 
 
+def _scheduled_session_ended_failed(row: dict | None) -> bool:
+    """A healthy last Tick is not proof of full AM/Afternoon coverage.
+
+    The scheduler's final session/liveness outcome is independent of its
+    execution-health dimensions. Do not mistake explicit SKIP for a failure.
+    """
+    if not isinstance(row, dict):
+        return False
+    return any(
+        str(row.get(field) or "").upper().startswith("FAILED")
+        for field in ("liveness_status", "final_status", "status")
+    )
+
+
 def _broker_recovery_health_errors(health: dict | None) -> list[str]:
     if not isinstance(health, dict) or health.get("available") is not True:
         return ["BROKER_RECOVERY_HEALTH_UNAVAILABLE"]
@@ -1965,10 +1979,7 @@ def run_daily_report(
         # A clean Tick cannot prove the unattended hours were covered.
         _session_liveness = str(_row.get("liveness_status") or "").upper()
         _session_final = str(_row.get("final_status") or _row.get("status") or "").upper()
-        _early_termination_bad = (
-            _session_liveness.startswith("FAILED")
-            or _session_final.startswith("FAILED")
-        )
+        _early_termination_bad = _scheduled_session_ended_failed(_row)
         _sell_bad = _sell_status in {"LIVENESS_DEGRADED", "RECONCILE_REQUIRED"} or bool(_row.get("exit_route_liveness_failure"))
         _reconcile_bad = _reconcile_status == "RECONCILE_REQUIRED" or _runtime_status == "RECONCILE_REQUIRED"
         _entry_bad = _entry_status == "LIVENESS_DEGRADED" or bool(_row.get("entry_degraded"))
