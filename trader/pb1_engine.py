@@ -11317,6 +11317,40 @@ class PB1Engine:
             ),
         )
 
+    def _try_kr_fast_ack_settlement(self, *, code: str, side: str, kis_odno: str | None,
+                                    client_key: str) -> None:
+        """One bounded positive-only probe after durable ACK, no order POST.
+        
+        It never releases an unresolved fence or authorizes another BUY.
+        Any missing evidence remains for the normal reconciliation lane.
+        """
+        if (not getattr(self, "_kr_fast_ack_settlement_enabled", False)
+                or self.env != "practice" or self.STRATEGY_NAME != "pb1_pullback_close"
+                or self.dry_run or not self.intended_live or self.force_block_live
+                or str(code).zfill(6) == "122630"
+                or not str(kis_odno or "").isdigit() or not client_key):
+            return
+        started = time.monotonic()
+        try:
+            from trader.reconcile_kis import reconcile_today
+            from trader.run_context import RunContext
+            ctx = RunContext(account_env=self.env, exec_mode="DIAG",
+                             strategy=self.STRATEGY_NAME, dry_run=False, run_id=self.run_id)
+            result = reconcile_today(
+                engine=self.orders_repo.engine, kis=self.kis, ctx=ctx,
+                target_ack=(str(code).zfill(6), side, str(kis_odno), str(client_key)),
+            )
+            logger.info(
+                "[KR_LATENCY][ACK_FAST_SETTLE] code=%s side=%s odno=%s elapsed_ms=%.3f new_fills=%s target_only=%s",
+                code, side, kis_odno, (time.monotonic() - started) * 1000.0,
+                result.get("fills"), int(bool(result.get("target_only"))),
+            )
+        except Exception:
+            logger.exception(
+                "[KR_LATENCY][ACK_FAST_SETTLE_DEFERRED] code=%s side=%s odno=%s action=KEEP_DURABLE_ACK_RECONCILE_LATER",
+                code, side, kis_odno,
+            )
+
     def _record_pb1_submit_observation(
         self,
         client_order_key: str,
@@ -12515,6 +12549,8 @@ class PB1Engine:
                 try:
                     self.orders_repo.mark_acked(self.env, kis_odno, resp, entry_meta_json=entry_meta)
                     logger.info("[ORDER][DB_ACK][OK] code=%s kis_odno=%s", cf.code, kis_odno)
+                    self._try_kr_fast_ack_settlement(code=cf.code, side="BUY", kis_odno=kis_odno,
+                                                     client_key=effective_client_order_key or "")
                 except Exception as _ack_exc:
                     _soft_ack = os.getenv("PB1_ORDER_DB_ACK_FAIL_SOFT", "1") == "1"
                     logger.warning(
@@ -12845,6 +12881,8 @@ class PB1Engine:
             try:
                 self.orders_repo.mark_acked(self.env, kis_odno, resp)
                 logger.info("[ORDER][DB_ACK][OK][ADD_BUY] code=%s kis_odno=%s", code, kis_odno)
+                self._try_kr_fast_ack_settlement(code=code, side="BUY", kis_odno=kis_odno,
+                                                 client_key=client_key)
             except Exception as _add_ack_exc:
                 _soft_ack = os.getenv("PB1_ORDER_DB_ACK_FAIL_SOFT", "1") == "1"
                 logger.warning(
@@ -13517,6 +13555,8 @@ class PB1Engine:
             try:
                 self.orders_repo.mark_acked(self.env, kis_odno, resp, entry_meta_json=entry_meta)
                 logger.info("[ORDER][DB_ACK][OK][CLOSE_ENTRY] code=%s kis_odno=%s", cf.code, kis_odno)
+                self._try_kr_fast_ack_settlement(code=cf.code, side="BUY", kis_odno=kis_odno,
+                                                 client_key=effective_client_order_key or "")
             except Exception as _ack_exc:
                 _soft_ack = os.getenv("PB1_ORDER_DB_ACK_FAIL_SOFT", "1") == "1"
                 logger.warning(
@@ -15749,6 +15789,8 @@ class PB1Engine:
             try:
                 self.orders_repo.mark_acked(self.env, kis_odno, resp)
                 logger.info("[ORDER][DB_ACK][OK][SELL] code=%s kis_odno=%s", code, kis_odno)
+                self._try_kr_fast_ack_settlement(code=code, side="SELL", kis_odno=kis_odno,
+                                                 client_key=client_key)
             except Exception as _sell_ack_exc:
                 _soft_ack = os.getenv("PB1_ORDER_DB_ACK_FAIL_SOFT", "1") == "1"
                 logger.warning(
