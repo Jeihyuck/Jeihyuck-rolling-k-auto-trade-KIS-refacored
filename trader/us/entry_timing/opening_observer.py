@@ -93,6 +93,19 @@ def open_store(path: Path) -> sqlite3.Connection:
         response_ids_json TEXT NOT NULL,
         PRIMARY KEY (trade_date,symbol,owner,minute_et,resolved_epoch)
     );
+    -- P03 analysis-events are NOT order/claim authority. Durable across
+    -- AM/Afternoon and process restarts: never replay an uncertain minute
+    -- merely because a session-local set was reset.
+    CREATE TABLE IF NOT EXISTS minute_analysis_ledger (
+        trade_date TEXT NOT NULL, generation TEXT NOT NULL,
+        symbol TEXT NOT NULL, exchange TEXT NOT NULL,
+        minute_et TEXT NOT NULL, state TEXT NOT NULL,
+        dispatched_at_utc TEXT NOT NULL,
+        acknowledged_at_utc TEXT,
+        PRIMARY KEY(trade_date,generation,symbol,exchange,minute_et)
+    );
+    CREATE INDEX IF NOT EXISTS ix_us_minute_analysis_latest
+      ON minute_analysis_ledger(trade_date,generation,symbol,exchange,minute_et);
     CREATE TABLE IF NOT EXISTS hot_retry_events (
         trade_date TEXT NOT NULL, symbol TEXT NOT NULL, exchange TEXT NOT NULL,
         manifest_generation TEXT NOT NULL, event_id TEXT NOT NULL,
