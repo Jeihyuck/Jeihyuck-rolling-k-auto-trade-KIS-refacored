@@ -209,3 +209,56 @@ def _inbox_latency(samples: list[float], unknown: int, negative: int) -> dict:
 
 def pending_evidence_count(db: sqlite3.Connection) -> int:
     return int(db.execute("SELECT COUNT(*) FROM broker_evidence WHERE settled_state='PENDING'").fetchone()[0])
+
+
+def read_only_inbox_health(
+    *, env: str, account_id: str, epoch_id: str,
+    trade_date: str, base: Path | None = None,
+) -> dict:
+    """Close/read-only scope evidence; absence is UNKNOWN, never pending=0."""
+    path = inbox_path(env=env, account_id=account_id,
+                      epoch_id=epoch_id, trade_date=trade_date, base=base)
+    if path.is_symlink():
+        return {"status": "INVALID_SYMLINK", "pending": None}
+    if not path.is_file():
+        return {"status": "NOT_PRESENT", "pending": None, "committed": None}
+    key = identity_key(env=env, account_id=account_id,
+                       epoch_id=epoch_id, trade_date=trade_date)
+    from contextlib import closing
+    try:
+        # Do not create a missing file or start a SQLite writer at Close.
+        with closing(sqlite3.connect("file:" + path.as_posix() + "?mode=ro",
+                                     uri=True, timeout=2.0)) as db:
+            rows = db.execute(
+                """SELECT identity_key,settled_state,received_at_utc,committed_at_utc
+                     FROM broker_evidence"""
+            ).fetchall()
+    except sqlite3.Error:
+        return {"status": "READ_UNVERIFIED", "pending": None, "committed": None}
+    if any(row[0] != key for row in rows):
+        return {"status": "FOREIGN_SCOPE", "pending": None, "committed": None}
+    pending = sum(row[1] == "PENDING" for row in rows)
+    committed = sum(row[1] == "COMMITTED" for row in rows)
+    samples = []
+    unknown = 0
+    for _, state, received, settled in rows:
+        if state != "COMMITTED":
+            continue
+        try:
+            a = datetime.fromisoformat(received.replace("Z", "+00:00"))
+            b = datetime.fromisoformat(settled.replace("Z", "+00:00"))
+            if a.tzinfo is None or b.tzinfo is None:
+                unknown += 1
+                continue
+            ms = (b - a).total_seconds() * 1000.0
+            if ms >= 0:
+                samples.append(ms)
+            else:
+                unknown += 1
+        except (TypeError, ValueError, AttributeError):
+            unknown += 1
+    return {
+        "status": "PENDING_SETTLEMENT" if pending else "OK",
+        "pending": pending, "committed": committed,
+        "receipt_to_commit": _inbox_latency(samples, unknown, 0),
+    }
