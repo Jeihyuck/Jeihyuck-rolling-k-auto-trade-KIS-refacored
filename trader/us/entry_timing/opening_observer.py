@@ -31,7 +31,12 @@ def store_path(*, env: str, account_scope: str, trade_date: str,
     if env != "practice" or not account_scope or len(trade_date) != 10:
         raise ValueError("observer_requires_practice_account_scope_and_day")
     digest = hashlib.sha256((env + ":" + account_scope).encode()).hexdigest()[:20]
-    root = Path(base)
+    root = Path(base).expanduser()
+    if not root.is_absolute():
+        # PREP/observer/order processes may run from different CWDs.
+        # One absolute repository path is the only day-lock source of truth.
+        root = Path(__file__).resolve().parents[3] / root
+    root = root.resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     return root / ("us-entry-window-" + digest + "-" + trade_date + ".sqlite3")
 
@@ -731,8 +736,32 @@ def publish_prep_collection_priority(*, env, scope, trade_date, rows, contract,
     LOG.info("[US_PREP][ELIGIBILITY_SNAPSHOT] date=%s strict=%d final30=%d "
              "eligible=%d held=%d pending=%d",
              trade_date, int(strict), len(rows), len(candidates), len(held), len(pending))
-    return publish_preminute_candidates(env=env, scope=scope, trade_date=trade_date,
-               candidates=candidates, now_epoch=now_epoch, base=base, prep_contract=contract)
+    stats = publish_preminute_candidates(
+        env=env, scope=scope, trade_date=trade_date, candidates=candidates,
+        now_epoch=now_epoch, base=base, prep_contract=contract,
+    )
+    # PREP success is the canonical engine reader returning the *same* tiers,
+    # not merely a successful write or observer startup.
+    lanes, state = load_preminute_priority(
+        env=env, scope=scope, trade_date=trade_date,
+        pairs=standard_entry_pairs(rows), now_epoch=now_epoch,
+        base=base, prep_only=True, verified_prep_contract=contract,
+    )
+    expected = json.loads(priority_manifest_path(
+        env=env, scope=scope, trade_date=trade_date,
+        base=base).with_suffix(".prep.json").read_text(encoding="utf-8"))
+    expected_hot = [(row["symbol"], row["exchange"]) for row in expected["hot"]]
+    expected_warm = [(row["symbol"], row["exchange"]) for row in expected["warm"]]
+    if (state != "PREP_VALID" or lanes["HOT"] != expected_hot
+            or lanes["WARM"] != expected_warm
+            or len(lanes["HOT"]) != stats["hot"]
+            or len(lanes["WARM"]) != stats["warm"]):
+        LOG.error("[US_PREP][LOCK_READBACK_FAILED] date=%s state=%s action=BLOCK_NEW_BUY",
+                  trade_date, state)
+        raise ValueError("PREP_LOCK_READBACK_FAILED")
+    LOG.info("[US_PREP][LOCK_VERIFIED] date=%s hot=%d warm=%d",
+             trade_date, stats["hot"], stats["warm"])
+    return stats
 
 
 def load_preminute_priority(
