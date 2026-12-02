@@ -989,6 +989,67 @@ def collection_priorities(*, env, scope, trade_date, pairs, now_epoch=None,
 
 
 
+
+def diagnose_locked_prep_readback_failure(*, env: str, scope: str,
+                                          trade_date: str, contract: dict,
+                                          now_epoch: float | None = None,
+                                          base: str | Path = "runtime/private") -> str:
+    """Classify immutable PREP failure without granting or altering BUY rights.
+
+    This is diagnostic only: the canonical reader below still rejects every
+    non-PREP_VALID lock. Never log raw account identity, broker payloads or
+    the original manifest JSON.
+    """
+    try:
+        path = priority_manifest_path(
+            env=env, scope=scope, trade_date=trade_date, base=base,
+        ).with_suffix(".prep.json")
+        if not path.is_file():
+            return "PREP_LOCK_FILE_MISSING"
+        if path.stat().st_size > 65536:
+            return "PREP_LOCK_SCHEMA_INVALID"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if (not isinstance(payload, dict) or
+                payload.get("schema") != "US_PREP_COLLECTION_PRIORITY_V2" or
+                payload.get("owner") != "US_STANDARD" or
+                payload.get("env") != env or
+                payload.get("market") != "US" or
+                payload.get("kind") != "COLLECTION_PRIORITY"):
+            return "PREP_LOCK_SCHEMA_INVALID"
+        if payload.get("trade_date") != trade_date:
+            return "PREP_LOCK_DATE_MISMATCH"
+        if payload.get("trading_epoch_id") != scope.rsplit(":", 1)[-1]:
+            return "PREP_LOCK_EPOCH_MISMATCH"
+        expected_scope_hash = hashlib.sha256((env + ":" + scope).encode()).hexdigest()
+        if payload.get("scope_sha256") != expected_scope_hash:
+            return "PREP_LOCK_ACCOUNT_MISMATCH"
+        now = time.time() if now_epoch is None else float(now_epoch)
+        if not math.isfinite(now):
+            return "PREP_LOCK_SCHEMA_INVALID"
+        created, expiry = float(payload["created_epoch"]), float(payload["expires_epoch"])
+        if not all(math.isfinite(x) for x in (created, expiry)):
+            return "PREP_LOCK_SCHEMA_INVALID"
+        if expiry < now:
+            return "PREP_LOCK_EXPIRED"
+        if payload.get("final30_digest") != contract.get("final30_hash"):
+            return "PREP_LOCK_FINAL30_HASH_MISMATCH"
+        if payload.get("prep_contract_hash") != _prep_collection_contract_hash(contract):
+            return "PREP_LOCK_CONTRACT_HASH_MISMATCH"
+        members = payload.get("members")
+        if not isinstance(members, list):
+            return "PREP_LOCK_SCHEMA_INVALID"
+        expected_hash = hashlib.sha256(json.dumps(
+            members, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()).hexdigest()
+        if payload.get("member_digest") != expected_hash:
+            return "PREP_LOCK_MEMBER_HASH_MISMATCH"
+        return "PREP_LOCK_READBACK_FAILED"
+    except (OSError, ValueError, TypeError, KeyError, OverflowError,
+            AttributeError, json.JSONDecodeError):
+        return "PREP_LOCK_SCHEMA_INVALID"
+
+
+
 def locked_prep_entry_pairs(*, env: str, scope: str, trade_date: str,
                             base: str | Path = "runtime/private",
                             now_epoch: float | None = None) -> set[tuple[str, str]]:
@@ -1011,7 +1072,13 @@ def locked_prep_entry_pairs(*, env: str, scope: str, trade_date: str,
         env=env, scope=scope, trade_date=trade_date, pairs=pairs,
         base=base, now_epoch=now_epoch, prep_only=True, verified_prep_contract=contract)
     if state != "PREP_VALID" or len(lanes["HOT"]) > 4 or len(lanes["WARM"]) > 4:
-        raise ValueError("US_LOCKED_PREP_NOT_VERIFIED")
+        reason = diagnose_locked_prep_readback_failure(
+            env=env, scope=scope, trade_date=trade_date, contract=contract,
+            now_epoch=now_epoch, base=base,
+        )
+        LOG.error("[US_ENTRY][PREP_LOCK_NOT_VERIFIED] code=%s action=BLOCK_STANDARD_NEW_BUY",
+                  reason)
+        raise ValueError("US_LOCKED_PREP_NOT_VERIFIED:" + reason)
     frozen = set(lanes["HOT"] + lanes["WARM"])
     if len(frozen) != len(lanes["HOT"]) + len(lanes["WARM"]) or len(frozen) > 8:
         raise ValueError("US_LOCKED_PREP_DUPLICATE_OR_OVERCAP")
