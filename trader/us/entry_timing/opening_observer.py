@@ -1305,6 +1305,7 @@ def collect_locked_native_minute_batch(
         }
     requested = persisted = failed = deferred = 0
     overdue = 0
+    processed_futures = set()
     pool = ThreadPoolExecutor(max_workers=workers)
     futures = {}
     # Completion callbacks retain the guard until every physical task has
@@ -1332,6 +1333,7 @@ def collect_locked_native_minute_batch(
                 futures, timeout=max(0.0, deadline - mono()),
             ):
                 pair = futures[future]
+                processed_futures.add(future)
                 try:
                     fetched, page = future.result()
                     if fetched != pair or page is None:
@@ -1359,11 +1361,13 @@ def collect_locked_native_minute_batch(
                     )
         except FutureTimeout:
             overdue = sum(not f.done() for f in futures)
-            deferred += overdue
+            # A completed result not yet handled by the SQLite writer is
+            # ALSO unverified; never report a false 8/8 or OK.
+            deferred += len(futures) - len(processed_futures)
             LOG.warning(
-                "[US_1M][BATCH_DEADLINE] overdue=%d total=%d "
+                "[US_1M][BATCH_DEADLINE] overdue=%d unpersisted=%d total=%d "
                 "action=SKIP_OVERDUE_NO_SYNTHETIC_BAR_NO_OVERLAP",
-                overdue, len(futures),
+                overdue, len(futures) - len(processed_futures), len(futures),
             )
     finally:
         # Timeout must NOT block on still-running workers. Their per-request
