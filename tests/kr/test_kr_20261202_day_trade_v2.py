@@ -141,8 +141,19 @@ def test_native_stage_progression_requires_exact_active_cycle_and_fill(monkeypat
     with engine.begin() as conn:
         conn.execute(sa.update(schema.orders).where(schema.orders.c.order_id==sell_id).values(qty=3))
     assert native_quantities(engine, position={**pos,"qty":5}, env="practice", plan=plan) is None
+    from trader.kr.day_trade_cancel import exact_cancel_proof
+    raw_cancel = {"pdno":"108490", "sll_buy_dvsn_cd":"01", "ord_dt":"20261202",
+                  "odno":"0000000002", "cncl_yn":"N", "ord_qty":"3",
+                  "tot_ccld_qty":"2", "cncl_cfrm_qty":"1", "rjct_qty":"0",
+                  "rmn_qty":"0", "tot_ccld_amt":"609000", "avg_prvs":"304500"}
+    proof = exact_cancel_proof(raw_cancel, order={"code":"108490","kis_odno":"0000000002","qty":3}, trade_date=at.date())
+    assert proof is not None
     with engine.begin() as conn:
         conn.execute(sa.update(schema.orders).where(schema.orders.c.order_id==sell_id).values(status="CANCELLED"))
+    assert native_quantities(engine, position={**pos,"qty":5}, env="practice", plan=plan) is None
+    with engine.begin() as conn:
+        conn.execute(sa.update(schema.orders).where(schema.orders.c.order_id==sell_id).values(
+            response_json={**raw_cancel, "confirmed_fill_qty":2, "day_v2_terminal_cancellation_proof":proof}))
     assert native_quantities(engine, position={**pos,"qty":5}, env="practice", plan=plan) == (7,(2,0,0))
     with engine.begin() as conn:
         conn.execute(sa.update(schema.orders).where(schema.orders.c.order_id==sell_id).values(qty=1))

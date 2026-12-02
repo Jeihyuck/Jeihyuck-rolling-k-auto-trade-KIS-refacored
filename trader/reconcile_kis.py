@@ -2148,6 +2148,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         if strict_sell_targets is not None and cumulative_sell_evidence is None:
             raise RuntimeError("KR_CUMULATIVE_REPAIR_ECONOMIC_PROOF_MISSING")
         tp_cancel_proof = None
+        day_cancel_proof = None
         if cumulative_sell_evidence is not None:
             if _kr_source_has_individual_sell_fills(
                 fills_repo=fills_repo, source_order=source_order, env=env,
@@ -2197,6 +2198,70 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                     scope=kr_scope,
                 ):
                     raise RuntimeError("KR_RECONCILE_SOURCE_SCOPE_PREWRITE_REJECTED")
+        # DAY V2 cancellation uses the same native KIS quantity validator,
+        # but never the US-aligned TP strategy journal. The canonical claim
+        # and exact-cycle SELL writer remain authoritative.
+        from trader.kr.day_trade_cancel import (
+            is_day_v2_sell, exact_cancel_proof, terminalize_applied_cancel,
+        )
+        if (source_order and side == "SELL"
+                and is_day_v2_sell(source_order, request_json)
+                and (status in {"CANCELLED", "CANCELED", "CANCEL"}
+                     or (_to_int(broker_row.get("cncl_cfrm_qty")) or 0) > 0)):
+            from decimal import Decimal, InvalidOperation
+            try:
+                if (kr_scope is None or not isinstance(engine, sa.engine.Engine)
+                        or str(resp.get("rt_cd") or "") != "0"
+                        or resp.get("_diag_stub") or resp.get("_stub")
+                        or str(ccld_status).lower() != "ok"):
+                    raise ValueError("KR_DAY_CANCEL_BROKER_SCOPE_UNVERIFIED")
+                proof = exact_cancel_proof(broker_row, order=source_order, trade_date=order_time.date())
+                if proof is None:
+                    raise ValueError("KR_DAY_CANCEL_NATIVE_PROOF_INVALID")
+                native_qty = int(proof["filled_qty"])
+                previous = int(source_response.get("confirmed_fill_qty") or 0)
+                if native_qty < previous:
+                    raise ValueError("KR_DAY_CANCEL_CUMULATIVE_REGRESSION")
+                if native_qty == previous:
+                    terminalize_applied_cancel(
+                        engine=engine, orders_repo=orders_repo, scope=kr_scope,
+                        source_order=source_order, source_response=source_response,
+                        request_json=request_json, broker_row=broker_row, proof=proof,
+                        order_time=order_time, reconcile_run_id=reconcile_run_id,
+                    )
+                    order_count += 1
+                    logger.info("[KR_DAY_V2][TERMINAL_CANCEL] code=%s qty=%s", code, native_qty)
+                    continue
+                if cumulative_sell_evidence is not None:
+                    # Positive cumulative delta and terminal claim transition
+                    # use the existing shared atomic/legacy transaction.
+                    if int(cumulative_sell_evidence["qty"]) != native_qty:
+                        raise ValueError("KR_DAY_CANCEL_CUMULATIVE_MISMATCH")
+                    day_cancel_proof = proof
+                    status = "CANCELLED"
+                else:
+                    # With an individual execution, commit the new fill
+                    # before releasing its cancelled remainder on replay.
+                    fill_id = str(broker_row.get("ccld_no") or "").strip()
+                    execution_qty = _to_int(broker_row.get("ccld_qty"))
+                    execution_price = Decimal(str(broker_row.get("ccld_prc")))
+                    native_amount = Decimal(str(broker_row["tot_ccld_amt"]))
+                    prior_amount = Decimal(str(source_response.get("confirmed_fill_notional") or 0))
+                    if (execution_qty != native_qty-previous or not fill_id
+                            or fill_id in (source_response.get("applied_broker_fill_ids") or [])
+                            or not execution_price.is_finite() or execution_price <= 0
+                            or not prior_amount.is_finite() or prior_amount < 0
+                            or not native_amount.is_finite()
+                            or native_amount != prior_amount + execution_qty*execution_price):
+                        raise ValueError("KR_DAY_CANCEL_NEW_INDIVIDUAL_UNVERIFIED")
+                    status = "PARTIAL_FILLED"
+            except Exception as exc:
+                logger.exception("[KR_DAY_V2][TERMINAL_CANCEL_BLOCK] code=%s", code)
+                execution_claim_observation_failures.append({
+                    "client_order_key": client_order_key,
+                    "error": "kr_day_terminal_cancel:" + type(exc).__name__,
+                })
+                continue
         # A cancellation and its last previously unseen individual fill can
         # arrive in the same row. First settle only the exactly proven new
         # execution using the existing atomic priced-fill lane. On replay,
@@ -2556,6 +2621,8 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                     evidence_digest=(
                         f"daily_ccld_cumulative:{trade_id}:cancelled:{tp_cancel_proof['cancelled_qty']}"
                         if tp_cancel_proof is not None else
+                        f"daily_ccld_cumulative:{trade_id}:cancelled:{day_cancel_proof['cancelled_qty']}"
+                        if day_cancel_proof is not None else
                         f"daily_ccld_cumulative:{trade_id}" if (cumulative_sell_evidence or cumulative_buy_evidence)
                         else f"daily_ccld:{trade_id}"
                     ),
@@ -3114,6 +3181,8 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                             if cumulative_sell_evidence else source_response.get("broker_cumulative_evidence_type")
                         ),
                         "applied_broker_fill_ids": sorted(sell_applied_ids),
+                        **({"day_v2_terminal_cancellation_proof": day_cancel_proof}
+                           if day_cancel_proof is not None else {}),
                         "source_order_id": (source_order or {}).get("order_id"),
                         "source_client_order_key": (source_order or {}).get("client_order_key"),
                     },
@@ -3335,7 +3404,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                         claim_snapshot = orders_repo.record_execution_claim_for_order(
                             str(source_order.get("client_order_key") or ""),
                             state=(
-                                "CANCELLED" if tp_cancel_proof is not None else
+                                "CANCELLED" if (tp_cancel_proof is not None or day_cancel_proof is not None) else
                                 "FILLED"
                                 if next_confirmed_qty >= int(source_order.get("qty") or qty or 0)
                                 else "PARTIALLY_FILLED"
