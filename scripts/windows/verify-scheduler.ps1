@@ -78,7 +78,10 @@ foreach($name in $expected.Keys) {
   $argumentOk=$null -eq $requiredArg -or $a.Contains($expectedArgFragment)
   $triggerStart=if($trigs.Count -eq 1){"$($trigs[0].StartBoundary)"}else{'none'}
   $triggerWeeks=if($trigs.Count -eq 1){$trigs[0].WeeksInterval}else{0}
-  $restartOk=(!$e[2] -or $null -eq $task.Settings.RestartCount -or [int]$task.Settings.RestartCount -eq 0)
+  # Only the two US trading sessions may retry; the Linux launcher still
+  # verifies the original NY cutoff, session locks and single Stage4 writer.
+  $restartExpected=if($name -in @("PB1 US AM WSL", "PB1 US Afternoon WSL")){2}elseif($e[2]){0}else{$null}
+  $restartOk=if($null -eq $restartExpected){$true}else{[int]$task.Settings.RestartCount -eq $restartExpected}
 
   $checks=[ordered]@{
     TaskPath=(New-NullimCheck -Ok ($task.TaskPath -eq '\') -Expected '\' -Actual $task.TaskPath)
@@ -99,7 +102,7 @@ foreach($name in $expected.Keys) {
     RunOnlyIfIdle=(New-NullimCheck -Ok (-not $task.Settings.RunOnlyIfIdle) -Expected $false -Actual $task.Settings.RunOnlyIfIdle)
     DisallowStartIfOnBatteries=(New-NullimCheck -Ok (-not $task.Settings.DisallowStartIfOnBatteries) -Expected $false -Actual $task.Settings.DisallowStartIfOnBatteries)
     StopIfGoingOnBatteries=(New-NullimCheck -Ok (-not $task.Settings.StopIfGoingOnBatteries) -Expected $false -Actual $task.Settings.StopIfGoingOnBatteries)
-    RestartCount=(New-NullimCheck -Ok $restartOk -Expected 'null_or_0' -Actual $task.Settings.RestartCount)
+    RestartCount=(New-NullimCheck -Ok $restartOk -Expected $(if($null -eq $restartExpected){'unspecified'}else{$restartExpected}) -Actual $task.Settings.RestartCount)
   }
 
   $taskConfigOk=$true
