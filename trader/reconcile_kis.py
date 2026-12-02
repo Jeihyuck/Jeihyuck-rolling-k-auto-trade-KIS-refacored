@@ -644,6 +644,19 @@ def _promote_open_buy_orders_from_holdings(
         code = _normalize_code(order.get("code"))
         if not code:
             continue
+        # An absent balance row is not proof of a zero balance or a SELL
+        # execution. In particular CJ ENM 2026-12-01 had pre=39, submitted=9
+        # and an absent row: legacy promotion recorded a fictitious delta=39.
+        # Keep the durable order/claim untouched for exact daily-ccld recovery.
+        # Terminal saved-proof repairs retain their existing separate checks.
+        if (side == "SELL" and code not in qty_by_code
+                and status not in {"FILLED", "FILLED_QTY_CONFIRMED_PRICE_UNRESOLVED"}):
+            logger.warning(
+                "[RECONCILE][SELL][HOLDING_ROW_ABSENT] code=%s order_id=%s "
+                "status=%s action=KEEP_PENDING_EXACT_CCLD_REQUIRED",
+                code, order.get("order_id"), status,
+            )
+            continue
         holding_qty = int(qty_by_code.get(code) or 0)
         if side == "BUY" and holding_qty <= 0:
             continue
