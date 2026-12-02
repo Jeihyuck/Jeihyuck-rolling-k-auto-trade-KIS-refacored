@@ -8459,7 +8459,13 @@ class PositionsRepo:
                 account_id=account_key, sid=sid, mode=mode, strategy=strategy)
             for row in holdings or []:
                 try:
-                    code = str(row.get("pdno") or row.get("code") or "").zfill(6)
+                    code = str(row.get("pdno") or row.get("code") or "").removeprefix("A").zfill(6)
+                    if env == "practice" and strategy == "pb1_pullback_close" and code == "122630":
+                        # Reserved KR_INFINITE inventory must not become a PB1
+                        # imported lifecycle. Existing stale rows remain visible
+                        # for evidence-based repair, not a fabricated SELL.
+                        logger.warning("[KR_OWNER][PB1_HOLDINGS_IMPORT_BLOCK] code=%s owner=KR_INFINITE", code)
+                        continue
                     qty = int(float(row.get("hldg_qty") or row.get("qty") or 0))
                     if qty <= 0 or not code:
                         continue
@@ -8582,7 +8588,11 @@ class PositionsRepo:
                 account_id=account_key, sid=1, mode=1, strategy="pb1")
             for row in holdings or []:
                 try:
-                    code = str(row.get("pdno") or row.get("code") or "").zfill(6)
+                    code = str(row.get("pdno") or row.get("code") or "").removeprefix("A").zfill(6)
+                    if env_n == "practice" and code == "122630":
+                        logger.warning("[KR_OWNER][PB1_HOLDINGS_UPSERT_BLOCK] code=%s owner=KR_INFINITE", code)
+                        skipped += 1
+                        continue
                     qty = int(float(row.get("hldg_qty") or row.get("qty") or 0))
                     if qty <= 0 or not code or code == "000000":
                         skipped += 1
