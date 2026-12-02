@@ -21,9 +21,26 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from trader.us.entry_timing.opportunity import normalize_bars
+from trader.us.runtime_paths import _PROJECT_ROOT as _US_PROJECT_ROOT
 
 LOG = logging.getLogger(__name__)
 NY = ZoneInfo("America/New_York")
+
+
+def resolve_locked_scope(*, env: str = "practice",
+                         supplied_scope: str | None = None) -> str:
+    """Common verified PREP/AM/Afternoon account plus active-epoch scope."""
+    if env != "practice":
+        raise ValueError("PREP_LOCK_PRACTICE_ONLY")
+    from trader.us.utils.session_guard import _child_fence_scope
+    from trader.db.trading_epoch import active_trading_epoch_id
+    epoch = active_trading_epoch_id(env=env, required=True)
+    if not epoch:
+        raise ValueError("PREP_LOCK_EPOCH_UNVERIFIED")
+    resolved = str(_child_fence_scope(env)) + ":" + str(epoch)
+    if supplied_scope and supplied_scope.strip() != resolved:
+        raise ValueError("PREP_LOCK_ACCOUNT_OR_EPOCH_MISMATCH")
+    return resolved
 
 
 def store_path(*, env: str, account_scope: str, trade_date: str,
@@ -32,6 +49,8 @@ def store_path(*, env: str, account_scope: str, trade_date: str,
         raise ValueError("observer_requires_practice_account_scope_and_day")
     digest = hashlib.sha256((env + ":" + account_scope).encode()).hexdigest()[:20]
     root = Path(base)
+    if not root.is_absolute():
+        root = _US_PROJECT_ROOT / root
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     return root / ("us-entry-window-" + digest + "-" + trade_date + ".sqlite3")
 
@@ -731,8 +750,41 @@ def publish_prep_collection_priority(*, env, scope, trade_date, rows, contract,
     LOG.info("[US_PREP][ELIGIBILITY_SNAPSHOT] date=%s strict=%d final30=%d "
              "eligible=%d held=%d pending=%d",
              trade_date, int(strict), len(rows), len(candidates), len(held), len(pending))
-    return publish_preminute_candidates(env=env, scope=scope, trade_date=trade_date,
-               candidates=candidates, now_epoch=now_epoch, base=base, prep_contract=contract)
+    stats = publish_preminute_candidates(
+        env=env, scope=scope, trade_date=trade_date,
+        candidates=candidates, now_epoch=now_epoch, base=base,
+        prep_contract=contract,
+    )
+    # Exact tier readback, not merely counts or file existence. The same
+    # schema+hash checking reader used by canonical entry must accept HOT
+    # and WARM in the same immutable order before PREP reports success.
+    lanes, state = load_preminute_priority(
+        env=env, scope=scope, trade_date=trade_date,
+        pairs=standard_entry_pairs(rows), now_epoch=now_epoch,
+        base=base, prep_only=True, verified_prep_contract=contract,
+    )
+    path = priority_manifest_path(
+        env=env, scope=scope, trade_date=trade_date, base=base,
+    ).with_suffix(".prep.json")
+    try:
+        expected = json.loads(path.read_text(encoding="utf-8"))
+        expected_hot = [(item["symbol"], item["exchange"])
+                        for item in expected["hot"]]
+        expected_warm = [(item["symbol"], item["exchange"])
+                         for item in expected["warm"]]
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+        LOG.error("[US_PREP][LOCK_READBACK_FAILED] reason=UNREADABLE_OR_INVALID")
+        raise ValueError("PREP_LOCK_READBACK_FAILED") from exc
+    if (state != "PREP_VALID"
+            or lanes["HOT"] != expected_hot
+            or lanes["WARM"] != expected_warm
+            or len(lanes["HOT"]) != int(stats["hot"])
+            or len(lanes["WARM"]) != int(stats["warm"])):
+        LOG.error("[US_PREP][LOCK_READBACK_FAILED] state=%s", state)
+        raise ValueError("PREP_LOCK_READBACK_FAILED")
+    LOG.info("[US_PREP][LOCK_TIER_READBACK_VERIFIED] date=%s hot=%d warm=%d",
+             trade_date, stats["hot"], stats["warm"])
+    return stats
 
 
 def load_preminute_priority(

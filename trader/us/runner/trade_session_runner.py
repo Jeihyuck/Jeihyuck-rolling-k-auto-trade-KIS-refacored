@@ -1428,11 +1428,10 @@ def run_trade_session(
                 import hashlib as _opening_hashlib
                 # Prevent a practice-account reset/trading-epoch switch
                 # from borrowing the prior opening-window price history.
-                from trader.db.trading_epoch import active_trading_epoch_id
-                _obs_epoch = active_trading_epoch_id(env="practice", required=True)
-                if not _obs_epoch:
-                    raise RuntimeError("US_OPENING_OBSERVER_EPOCH_UNVERIFIED")
-                _obs_scope = str(session_account_scope) + ":" + str(_obs_epoch)
+                from trader.us.entry_timing.opening_observer import resolve_locked_scope
+                _obs_scope = resolve_locked_scope(env="practice")
+                if _obs_scope.rsplit(":", 1)[0] != str(session_account_scope):
+                    raise RuntimeError("US_OPENING_OBSERVER_ACCOUNT_SCOPE_CHANGED")
                 os.environ["US_ENTRY_WINDOW_SCOPE"] = _obs_scope
                 _obs_key = _opening_hashlib.sha256(
                     (str(env) + ":" + _obs_scope).encode()
