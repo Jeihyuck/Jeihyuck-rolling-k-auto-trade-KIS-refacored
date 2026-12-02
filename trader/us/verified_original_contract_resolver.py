@@ -137,7 +137,14 @@ def restore_verified_us_original_contract(
         and _exact_positive_shares(proof.get("qty")) == qty
         and proof.get("side") == "BUY"
         and proof.get("order_no") and proof.get("client_order_key")
-        and proof.get("filled_at")
+        and (
+            proof.get("filled_at") is not None
+            or (
+                proof.get("broker_execution_time_status")
+                    == "UNKNOWN_KIS_ORDER_CUMULATIVE"
+                and bool(proof.get("broker_observed_at"))
+            )
+        )
         and source_meta.get("lineage_resolution") == "EXACT_ORIGINAL_KIS_CUMULATIVE_FULL_BUY"
     ):
         return None, "ORIGINAL_BUY_PROOF_SCOPE_MISMATCH"

@@ -347,17 +347,51 @@ def assert_no_conflicting_us_legacy_stop_claim(
         or not prospective_action_key
     ):
         raise USRecoveryIdentityError("LEGACY_STOP_CLAIM_FENCE_SCOPE_UNVERIFIED")
+    # Only authoritative proof may remove a stale legacy sibling fence.
+    # OPEN after pre-HTTP abort and RETRYABLE after explicit zero-fill
+    # rejection/cancellation are safe *only* if every original Attempt is
+    # terminal, authoritative, and economically zero.  Unknown DHR one-share
+    # orders, live Attempts, partial fills, missing/contradictory evidence
+    # remain isolated.  This never releases reservations or bypasses KIS.
     rows = conn.execute(text("""
-        SELECT action_key,action_state FROM us_execution_claims
-        WHERE env=:env AND account_id=:account AND market='US'
-          AND trading_epoch_id=:epoch AND strategy_owner='US_STANDARD'
-          AND position_cycle_id=:cycle
-          AND action_key<>:prospective_key
-          AND action_state IN (
-            'OPEN', 'IN_FLIGHT', 'UNCERTAIN',
-            'PARTIALLY_SATISFIED', 'RETRYABLE'
+        SELECT c.action_key,c.action_state FROM us_execution_claims c
+        WHERE c.env=:env AND c.account_id=:account AND c.market='US'
+          AND c.trading_epoch_id=:epoch AND c.strategy_owner='US_STANDARD'
+          AND c.position_cycle_id=:cycle
+          AND c.action_key<>:prospective_key
+          AND (
+            c.active_attempt_id IS NOT NULL
+            OR c.action_state IN ('IN_FLIGHT','UNCERTAIN','PARTIALLY_SATISFIED')
+            OR (
+              c.action_state IN ('OPEN','RETRYABLE')
+              AND (
+                COALESCE(c.cumulative_filled_qty,-1) <> 0
+                OR NOT EXISTS (
+                  SELECT 1 FROM us_execution_attempts a
+                  WHERE a.action_key=c.action_key
+                )
+                OR EXISTS (
+                  SELECT 1 FROM us_execution_attempts a
+                  WHERE a.action_key=c.action_key
+                    AND (
+                      a.authoritative IS DISTINCT FROM TRUE
+                      OR (
+                        c.action_state='OPEN'
+                        AND a.attempt_state <> 'ABANDONED_PRE_SUBMIT'
+                      )
+                      OR (
+                        c.action_state='RETRYABLE'
+                        AND a.attempt_state NOT IN (
+                          'ABANDONED_PRE_SUBMIT', 'REJECTED_EXPLICIT',
+                          'CANCELLED_ZERO_FILL'
+                        )
+                      )
+                    )
+                )
+              )
+            )
           )
-        LIMIT 1 FOR UPDATE
+        LIMIT 1 FOR UPDATE OF c
     """), {
         "env": scope.env, "account": scope.account_id,
         "epoch": scope.trading_epoch_id, "cycle": scope.position_cycle_id,

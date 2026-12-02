@@ -994,6 +994,17 @@ def generate_entry_intents(
         from trader.us.entry_timing.opening_observer import locked_prep_entry_pairs
         _scope = str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
         if not _scope:
+            # PREP BUY admission must not depend on the read-only Observer
+            # setting an environment variable. Resolve the same verified
+            # account/epoch as PREP using the active trading epoch instead.
+            try:
+                from trader.us.entry_timing.opening_observer import resolve_locked_scope
+                _scope = resolve_locked_scope(env="practice")
+            except (OSError, ValueError, RuntimeError, ImportError) as _scope_exc:
+                logger.error("[US_ENTRY][PREP_SCOPE_RESOLUTION_FAILED] type=%s "
+                             "action=BLOCK_STANDARD_NEW_BUY",
+                             type(_scope_exc).__name__)
+        if not _scope:
             _frozen = set()
             _lock_state = "PREP_SCOPE_MISSING"
             logger.error("[US_ENTRY][PREP_SCOPE_MISSING] action=BLOCK_NEW_BUY "
@@ -1157,6 +1168,13 @@ def generate_entry_intents(
         if added_count >= max_new_entries:
             break
         symbol_upper_for_capacity = str(symbol or "").upper().strip()
+        # The canonical minute ACK must prove WHICH candidates were actually
+        # entered into phase-2 risk/price/entry evaluation. A max-intents
+        # short-circuit leaves the untouched tail NOT_EVALUATED, never DONE.
+        if diagnostics is not None and symbol_upper_for_capacity:
+            diagnostics.setdefault("phase2_started_symbols", []).append(
+                symbol_upper_for_capacity
+            )
         position_state = (entry_meta or {}).get("position_state")
         if not position_state:
             position_state = "HELD" if (current_position_symbols and symbol_upper_for_capacity in {str(s).upper().strip() for s in current_position_symbols}) else "NOT_HELD"

@@ -894,31 +894,107 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
         "daily_sync_summary": daily_sync_summary,
         **market_state_fields,
     })
-    if not finish_us_prep_run(run_id=run_id, status=final_status, result=result_dict):
-        return {"status": "ERROR", "stage": "prep_run_finish", "trade_date": trade_date}
+    # The account/epoch-scoped locked universe is part of PREP acceptance,
+    # not an optional success-colored postscript. Only complete this DB run
+    # after the canonical entry readback has validated the persisted lock.
+    _strict_locked_prep = (
+        env == "practice"
+        and os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+    )
+    _prep_lock_verified = False
+    result_dict["prep_lock_verification"] = (
+        "NOT_REQUIRED" if not _strict_locked_prep else "NOT_VERIFIED"
+    )
 
     if env == "practice" and not offline and not force_now:
         try:
-            from trader.us.utils.session_guard import _child_fence_scope
-            from trader.db.trading_epoch import active_trading_epoch_id
             from trader.us.entry_timing.opening_observer import (
                 publish_prep_collection_priority, start_prep_observer,
+                locked_prep_entry_pairs, resolve_locked_scope,
             )
-            epoch = active_trading_epoch_id(env=env, required=True)
-            if not epoch:
-                raise RuntimeError("US_PREP_COLLECTION_EPOCH_UNVERIFIED")
-            scope = str(_child_fence_scope(env)) + ":" + str(epoch)
+            scope = resolve_locked_scope(env=env)
             stats = publish_prep_collection_priority(env=env, scope=scope,
                 trade_date=trade_date, rows=final30_scored, contract=contract)
             logger.info("[US_PREP][COLLECTION_PRIORITY] hot=%s warm=%s order_authorization=0",
                         stats["hot"], stats["warm"])
-            if (os.getenv("US_OPENING_OBSERVER_ENABLED", "0") == "1"
+            if _strict_locked_prep:
+                # Use the *actual canonical BUY reader*, not file existence or
+                # the writer's own returned count, as the readback proof.
+                readback = locked_prep_entry_pairs(
+                    env=env, scope=scope, trade_date=trade_date,
+                )
+                expected = int(stats["hot"]) + int(stats["warm"])
+                if len(readback) != expected:
+                    raise ValueError("PREP_LOCK_READBACK_COUNT_MISMATCH")
+                result_dict["prep_lock_verification"] = "VERIFIED"
+                result_dict["prep_lock_symbol_count"] = len(readback)
+                _prep_lock_verified = True
+                logger.info("[US_PREP][LOCK_READBACK_VERIFIED] trade_date=%s hot=%d warm=%d symbols=%d",
+                            trade_date, int(stats["hot"]), int(stats["warm"]), len(readback))
+            if (not _strict_locked_prep or _prep_lock_verified) and (
+                    os.getenv("US_OPENING_OBSERVER_ENABLED", "0") == "1"
                     and os.getenv("US_ENTRY_OPPORTUNITY_MODE", "SHADOW").upper() in {"SHADOW","ENFORCE"}):
-                child = start_prep_observer(env=env, scope=scope, trade_date=trade_date, rows=final30_scored)
-                if child is not None:
-                    logger.info("[US_PREP][OPENING_OBSERVER_STARTED] pid=%s read_only=1", child.pid)
+                try:
+                    child = start_prep_observer(
+                        env=env, scope=scope, trade_date=trade_date,
+                        rows=final30_scored,
+                    )
+                    if child is not None:
+                        logger.info("[US_PREP][OPENING_OBSERVER_STARTED] pid=%s read_only=1", child.pid)
+                except Exception as observer_exc:
+                    # A collector process failure must not corrupt or
+                    # invalidate the already verified immutable PREP lock.
+                    # No fresh native 1m data means DATA_WAIT, not a buy.
+                    logger.warning("[US_PREP][OPENING_OBSERVER_START_UNAVAILABLE] "
+                                   "type=%s action=DATA_WAIT_KEEP_VERIFIED_LOCK",
+                                   type(observer_exc).__name__)
+            # P18 independent current-day fill *evidence* receiver.  PREP
+            # spawns this read-only daemon before AM so a terminated session
+            # cannot destroy already received KIS proof.  Duplicate launchers
+            # are excluded by a per-account/epoch/day Linux process lock.
+            # The sole PostgreSQL economic writer stays with Stage4.
+            try:
+                from trader.us.execution.independent_fill_collector import (
+                    start_fill_evidence_collector,
+                )
+                receiver = start_fill_evidence_collector(
+                    env=env, trade_date=trade_date,
+                )
+                if receiver is not None:
+                    logger.info(
+                        "[US_PREP][FILL_EVIDENCE_READER_START] pid=%s "
+                        "order_writer=0 durable_inbox=1",
+                        receiver.pid,
+                    )
+            except Exception as fill_reader_exc:
+                logger.warning(
+                    "[US_PREP][FILL_EVIDENCE_READER_UNAVAILABLE] type=%s "
+                    "action=CONTINUE_PREP_KEEP_ORDER_FENCES",
+                    type(fill_reader_exc).__name__,
+                )
         except Exception as exc:
-            logger.warning("[US_PREP][COLLECTION_PRIORITY_UNAVAILABLE] type=%s", type(exc).__name__)
+            logger.error("[US_PREP][COLLECTION_PRIORITY_UNAVAILABLE] type=%s", type(exc).__name__)
+            if _strict_locked_prep:
+                # Never report a successful PREP with an unreadable frozen
+                # universe. Existing protective SELLs are independent.
+                final_status = "ERROR"
+                trade_can_proceed = 0
+                trade_block_reason = "PREP_LOCK_READBACK_FAILED"
+                result_dict.update(
+                    status="ERROR", trade_can_proceed=0,
+                    trade_block_reason=trade_block_reason,
+                    effective_entry_can_proceed=0,
+                    prep_lock_verified=False,
+                    prep_lock_verification="FAILED",
+                    prep_lock_error_type=type(exc).__name__,
+                    prep_lock_symbol_count=None,
+                )
+                logger.error("[US_PREP][LOCK_READBACK_FAILED] trade_date=%s "
+                             "type=%s action=BLOCK_STANDARD_NEW_BUY",
+                             trade_date, type(exc).__name__)
+
+    if not finish_us_prep_run(run_id=run_id, status=final_status, result=result_dict):
+        return {"status": "ERROR", "stage": "prep_run_finish", "trade_date": trade_date}
 
     logger.info(
         "[US_PREP][FINISH] status=%s final30=%d score_nonzero=%d trade_can_proceed=%d",
@@ -971,6 +1047,13 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
             "effective_max_new_positions": effective_max_new_positions,
             "trade_can_proceed": trade_can_proceed,
             "trade_block_reason": trade_block_reason,
+            # A failed strict lock must never be mistaken for entry permission
+            # from an earlier successful PREP contract snapshot.
+            "entry_can_proceed": (
+                0 if _strict_locked_prep and not _prep_lock_verified
+                else int(contract.get("entry_can_proceed", 0) or 0)
+            ),
+            "prep_lock_verification": result_dict["prep_lock_verification"],
             "final30_rows": wl_final30,
             "watchlist_rows": saved_count,
             "score_nonzero_count": score_nonzero_count,
@@ -998,6 +1081,11 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
         "locked_count": saved_count,
         "trade_can_proceed": trade_can_proceed,
         "trade_block_reason": trade_block_reason,
+        "entry_can_proceed": (
+            0 if _strict_locked_prep and not _prep_lock_verified
+            else int(contract.get("entry_can_proceed", 0) or 0)
+        ),
+        "prep_lock_verification": result_dict["prep_lock_verification"],
     })
     return result
 

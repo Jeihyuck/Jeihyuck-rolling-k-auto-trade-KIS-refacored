@@ -31,8 +31,7 @@ def evaluate(*, trade_date: str, expected_sha: str) -> tuple[dict, int]:
         load_preminute_priority, opening_locked_coverage, standard_entry_pairs,
         store_path,
     )
-    from trader.us.utils.session_guard import _child_fence_scope
-    from trader.db.trading_epoch import active_trading_epoch_id
+    from trader.us.entry_timing.opening_observer import resolve_locked_scope
 
     report: dict = {
         "schema": "US415_WSL_READONLY_EVIDENCE_V1",
@@ -52,12 +51,11 @@ def evaluate(*, trade_date: str, expected_sha: str) -> tuple[dict, int]:
         return report, 2
     # This is the exact broker scope constructor used by PREP and TRADE.
     # Never print the raw account scope, epoch, or account digest.
-    identity = _child_fence_scope("practice")
-    epoch = active_trading_epoch_id(env="practice", required=True)
-    if not epoch:
-        report.update(status="BLOCKED_EPOCH_UNVERIFIED")
+    try:
+        scope = resolve_locked_scope(env="practice")
+    except (ValueError, RuntimeError):
+        report.update(status="BLOCKED_ACCOUNT_OR_EPOCH_UNVERIFIED")
         return report, 2
-    scope = str(identity) + ":" + str(epoch)
     report["scope_sha256"] = hashlib.sha256(
         ("practice:" + scope).encode()).hexdigest()[:16]
     contract = json.loads(us_prep_contract_path(trade_date).read_text(encoding="utf-8"))
@@ -86,6 +84,19 @@ def evaluate(*, trade_date: str, expected_sha: str) -> tuple[dict, int]:
             uri=True, timeout=0.5)) as db:
         coverage = opening_locked_coverage(db, trade_date=trade_date, lanes=lanes)
         report["coverage"] = coverage
+        # Local native bars are not KIS response certification. Even complete
+        # historical backfill must report a failed live 5-second persistence
+        # target. Never infer BAR_TO_DECISION latency from this local probe.
+        sample_count = int(coverage.get("first_persist_lag_samples") or 0)
+        target_count = int(coverage.get("observed") or 0)
+        p95 = coverage.get("bar_close_to_first_persist_p95_ms")
+        report["native_bar_first_persist_5s_sla"] = (
+            "PASS" if target_count > 0 and sample_count == target_count
+            and p95 is not None and p95 <= 5000
+            else "FAIL" if target_count > 0 and sample_count == target_count
+            and p95 is not None else "UNVERIFIED"
+        )
+        report["bar_to_canonical_decision_10s_sla"] = "UNVERIFIED_BY_READONLY_PROBE"
         latest = db.execute(
             "SELECT MAX(observed_utc) FROM verified_bars WHERE trade_date=? "
             "AND owner='US_STANDARD' AND source='KIS_OVERSEAS_1M'",

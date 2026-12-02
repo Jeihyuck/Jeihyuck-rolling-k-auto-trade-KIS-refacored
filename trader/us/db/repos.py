@@ -3914,6 +3914,50 @@ def reserve_us_profit_capture_stage_after_claim(
         return True
 
 
+def _tp_journal_exact_pre_http_attempt(
+    events: list[dict], *, attempt_id: str,
+) -> bool:
+    """P06: exact native Attempt may coexist with read-only Stage4 NO_MATCH.
+
+    A 2026-12-01 TP1 race inserted JOURNAL_REPLAY_STARTED and
+    JOURNAL_REPLAY_UNRESOLVED/NO_MATCH between the router's durable
+    BROKER_SUBMIT_STARTED marker and actual KIS HTTP. Those Stage4 diagnostics
+    are NOT broker submission, ACK, fill, or cancellation proof.
+
+    Permit only the same Attempt's *non-economical* diagnostics. Every row
+    must have no broker order number, zero cumulative fill, and a strictly
+    recognized event and status. An UNKNOWN broker outcome, other Attempt,
+    post-submit ACK, or any economic observation remains fenced. The
+    existing stage, Claim, Attempt, reservation, quote and Tick authority
+    checks are independent and mandatory.
+    """
+    if not attempt_id or not events:
+        return False
+    saw_submit_marker = False
+    for e in events:
+        if str(e.get("submit_attempt_id") or "") != attempt_id:
+            return False
+        if (str(e.get("canonical_broker_order_no") or "").strip()
+                or str(e.get("raw_broker_order_no") or "").strip()
+                or int(e.get("cumulative_filled_qty") or 0) != 0):
+            return False
+        kind = str(e.get("event_type") or "")
+        payload = _parse_json_meta(e.get("payload"))
+        if kind == "BROKER_SUBMIT_STARTED":
+            saw_submit_marker = True
+        elif kind == "BROKER_CLAIM_PREPARED":
+            pass
+        elif kind == "JOURNAL_REPLAY_STARTED":
+            if str(payload.get("broker_status") or ""):
+                return False
+        elif kind == "JOURNAL_REPLAY_UNRESOLVED":
+            if payload.get("broker_status") != "NO_MATCH":
+                return False
+        else:
+            return False
+    return saw_submit_marker
+
+
 def verify_us_tp_claim_stage_at_http_boundary(
     *, trade_date: str, symbol: str, stage: str, position_lifecycle_id: str,
     client_order_key: str, attempt_id: str, action_key: str,
@@ -3924,9 +3968,17 @@ def verify_us_tp_claim_stage_at_http_boundary(
     IN_FLIGHT. A raced pre-claim cancellation is caught by the stage lock
     here; no broker HTTP is allowed from a stale/other attempt.
     """
+    def _deny(reason: str) -> bool:
+        # The canonical broker/TP fence does not change. Preserve a bounded
+        # diagnostic reason to distinguish P06 from unrelated P04/P08 blocks.
+        # Never log raw account IDs, order keys or database exception details.
+        logger.warning("[US_TP][PRE_HTTP_FENCE] symbol=%s stage=%s reason=%s "
+                       "action=NO_BROKER_HTTP", symbol, stage, reason)
+        return False
+
     engine = _get_engine_or_none()
     if engine is None:
-        return False
+        return _deny("DB_UNAVAILABLE")
     epoch_params = dict(
         td=str(trade_date or ""), sym=str(symbol or "").upper().strip(),
         stage=str(stage or "").lower(), cycle=str(position_lifecycle_id or ""),
@@ -3935,14 +3987,14 @@ def verify_us_tp_claim_stage_at_http_boundary(
     )
     if (not all(epoch_params.values())
             or epoch_params["stage"] not in {"tp1", "tp2", "tp3"}):
-        return False
+        return _deny("IDENTITY_OR_STAGE_INVALID")
     with engine.begin() as conn:
         epoch = _active_us_epoch(conn, required=True)
         scope = _us_execution_claim_scope()
         if (scope.get("env") != "practice" or not epoch
                 or scope.get("trading_epoch_id") != str(epoch)
                 or not scope.get("account_id")):
-            return False
+            return _deny("ACCOUNT_OR_EPOCH_UNVERIFIED")
         params = {**epoch_params, "epoch": str(epoch), "account": scope["account_id"]}
         stage_row = conn.execute(text("""
             SELECT stage_status, client_order_key, cumulative_filled_qty, requested_qty
@@ -3952,7 +4004,7 @@ def verify_us_tp_claim_stage_at_http_boundary(
         """), params).mappings().one_or_none()
         if (not stage_row or stage_row["stage_status"] != "PENDING"
                 or stage_row["client_order_key"] != params["key"]):
-            return False
+            return _deny("TP_STAGE_PENDING_OR_ORDER_KEY_MISMATCH")
         claim = conn.execute(text("""
             SELECT c.action_key,c.action,c.target_qty,c.filled_qty_before_attempt,
                    c.lifecycle_id,c.action_state,c.active_attempt_id,a.attempt_state,
@@ -3971,14 +4023,14 @@ def verify_us_tp_claim_stage_at_http_boundary(
                 or str(claim["client_order_key"] or "") != params["key"]
                 or str(claim["attempt_state"] or "") not in {"CREATED", "SUBMITTED"}
                 or not _tp_claim_action_matches_stage(claim.get("action"), epoch_params["stage"])):
-            return False
+            return _deny("TP_CLAIM_OWNER_STATE_OR_ATTEMPT_MISMATCH")
         # A native submit may only consume the exact reserved TP remainder.
         stage_remaining = int(stage_row.get("requested_qty") or 0) - int(stage_row.get("cumulative_filled_qty") or 0)
         if stage_remaining <= 0 or stage_remaining != int(claim.get("requested_qty") or 0):
-            return False
+            return _deny("TP_STAGE_REMAINDER_QTY_MISMATCH")
         if (int(claim.get("filled_qty_before_attempt") or 0) > 0
                 and int(stage_row.get("cumulative_filled_qty") or 0) <= 0):
-            return False
+            return _deny("TP_CLAIM_PRIOR_FILL_UNVERIFIED")
         if int(stage_row.get("cumulative_filled_qty") or 0) > 0:
             intent_meta = conn.execute(text("""
                 SELECT meta FROM us_order_intents
@@ -3988,27 +4040,27 @@ def verify_us_tp_claim_stage_at_http_boundary(
             if not intent_meta or not _proven_us_tp_partial_retry(
                 conn, params, stage_row, claim, _parse_json_meta(intent_meta),
             ):
-                return False
+                return _deny("TP_PARTIAL_RETRY_UNVERIFIED")
         if conn.execute(text("""
             SELECT 1 FROM us_orders WHERE trade_date=:td
                AND client_order_key=:key AND trading_epoch_id=:epoch LIMIT 1
         """), params).scalar_one_or_none() is not None:
-            return False
+            return _deny("BROKER_ORDER_ALREADY_PERSISTED")
         events = conn.execute(text("""
-            SELECT event_type,submit_attempt_id FROM us_order_events
+            SELECT event_type,submit_attempt_id,canonical_broker_order_no,
+                   raw_broker_order_no,cumulative_filled_qty,payload
+              FROM us_order_events
              WHERE trade_date=:td AND client_order_key=:key
                AND trading_epoch_id=:epoch
         """), params).mappings().all()
-        return (
-            any(str(e.get("event_type") or "") == "BROKER_SUBMIT_STARTED" for e in events)
-            and all(
-                str(e.get("submit_attempt_id") or "") == params["attempt"]
-                and str(e.get("event_type") or "") in {
-                    "BROKER_CLAIM_PREPARED", "BROKER_SUBMIT_STARTED",
-                }
-                for e in events
-            )
+        # P06 actual incident: the singleton Stage4 writer can add same-
+        # Attempt read-only replay NO_MATCH between durable submit STARTED
+        # and the broker HTTP boundary. Do not treat it as another order.
+        # The helper still denies ALL ambiguous/ACK/fill/foreign-attempt rows.
+        journal_verified = _tp_journal_exact_pre_http_attempt(
+            [dict(row) for row in events], attempt_id=params["attempt"],
         )
+        return True if journal_verified else _deny("TP_JOURNAL_ATTEMPT_PROOF_MISMATCH")
 
 
 def release_us_profit_capture_pre_http_abort(
@@ -5331,7 +5383,12 @@ def save_fills(fills: list[dict], trade_date: str | None = None) -> int:
                         if _is_kis_order_cumulative_evidence(evidence):
                             existing_fill["qty"] = int(f.get("qty") or incoming_cum)
                             existing_fill["price_usd"] = float(f.get("price_usd") or f.get("price") or existing_fill.get("price_usd") or 0)
-                            existing_fill["filled_at"] = f.get("filled_at") or f.get("observed_at") or existing_fill.get("filled_at")
+                            # KIS cumulative ORDER observation does not
+                            # establish the actual broker execution timestamp.
+                            # Preserve a genuine fill time, otherwise UNKNOWN.
+                            existing_fill["filled_at"] = (
+                                f.get("filled_at") or existing_fill.get("filled_at")
+                            )
                             existing_meta.update(incoming_meta)
                             existing_meta["cumulative_filled_qty"] = incoming_cum
                             existing_meta["observed_at"] = f.get("observed_at") or incoming_meta.get("observed_at") or existing_fill.get("filled_at")
@@ -6784,6 +6841,93 @@ def _record_actual_fill_execution_claim(
         return str(exc)
 
 
+def _append_us_committed_fill_event(
+    *, conn: Any, trade_date: str, symbol: str, side: str,
+    client_order_key: str, broker_order_no: str, quantity: int,
+    requested: int, order_meta: dict, source: str,
+) -> None:
+    """Atomic outbox entry written in SAME transaction as economic settlement.
+
+    The row is invisible until the caller's order/fill/TP/Claim transaction
+    commits. Close replay may append an older journal event afterward but
+    cannot remove this first current-fill-committed proof. Cumulative
+    observations are idempotent by exact order/account/cycle/quantity.
+    """
+    if quantity < 1 or requested < quantity:
+        raise RuntimeError("US_FILL_COMMIT_EVENT_INVALID_QUANTITY")
+    verified_attempt = str(order_meta.get("submit_attempt_id") or "").strip()
+    if not verified_attempt:
+        # P15: historical/Legacy KIS fills have no original durable Attempt.
+        # Their *economic* settlement remains valid; never create a false
+        # Attempt ID or fail monetary reconciliation for a new event schema.
+        logger.warning(
+            "[US_FILL_COMMIT][LEGACY_ATTEMPT_UNAVAILABLE] trade_date=%s "
+            "symbol=%s side=%s event=NOT_EMITTED settlement=CONTINUE",
+            trade_date, symbol, side,
+        )
+        return
+    import uuid
+    from datetime import datetime, timezone
+    from trader.us.utils.order_no import normalize_us_order_no
+    epoch = str(order_meta.get("trading_epoch_id") or "")
+    portfolio = str(order_meta.get("portfolio_epoch_id") or "")
+    cycle = str(order_meta.get("position_cycle_id") or "")
+    account = str(order_meta.get("broker_account_hash") or "")
+    action = "|".join((
+        "us-fill-commit-v3", trade_date, account, epoch, portfolio, cycle,
+        client_order_key, normalize_us_order_no(broker_order_no),
+        symbol, side, str(quantity),
+    ))
+    event_type = "ORDER_FILLED" if quantity == requested else "ORDER_PARTIALLY_FILLED"
+    event = {
+        "event_id": str(uuid.uuid5(uuid.NAMESPACE_URL, action)),
+        "trade_date": trade_date,
+        "event_type": event_type,
+        "event_timestamp": datetime.now(timezone.utc).isoformat(),
+        "session": "settlement",
+        "session_run_id": "",
+        "tick_id": "atomic-fill-settlement",
+        "trading_epoch_id": epoch or None,
+        "client_order_key": client_order_key,
+        "submit_attempt_id": verified_attempt,
+        "symbol": symbol,
+        "side": side,
+        "requested_qty": requested,
+        "raw_broker_order_no": broker_order_no,
+        "canonical_broker_order_no": normalize_us_order_no(broker_order_no),
+        "position_lifecycle_id": str(order_meta.get("position_lifecycle_id") or "") or None,
+        "profit_capture_stage": str(order_meta.get("profit_capture_stage") or "") or None,
+        "cumulative_filled_qty": quantity,
+        "broker_account_hash": account or None,
+        "portfolio_epoch_id": portfolio or None,
+        "position_cycle_id": cycle or None,
+        "payload": {
+            "source": source,
+            "settlement_atomic": True,
+            "economic_state_committed_visibility": "POSTGRES_TRANSACTION_COMMIT",
+            # Schema requires a NOT NULL attempt-id text. An empty string
+            # explicitly means no original submit attempt was proven; do NOT
+            # synthesize a broker attempt or assign an unrelated claim.
+            "submit_attempt_provenance": (
+                "ORIGINAL_VERIFIED" if order_meta.get("submit_attempt_id")
+                else "UNVERIFIED_LEGACY"
+            ),
+            "broker_execution_time_status": str(
+                order_meta.get("broker_execution_time_status") or "UNKNOWN"),
+            "trading_epoch_id": epoch or None,
+            "broker_account_hash": account or None,
+            "portfolio_epoch_id": portfolio or None,
+            "position_cycle_id": cycle or None,
+        },
+        "idempotency_key": str(uuid.uuid5(
+            uuid.NAMESPACE_URL, action + "|atomic-commit-event")),
+    }
+    # A failed event write rolls the whole monetary settlement back; it can
+    # NEVER publish a successful fill event ahead of a failed balance/Claim.
+    if not append_us_order_event(event, _conn=conn):
+        raise RuntimeError("US_FILL_COMMIT_OUTBOX_UNAVAILABLE")
+
+
 def mark_order_filled_by_reconcile(
     *, order_no: str, client_order_key: str, symbol: str | None = None,
     side: str | None = None, filled_qty: int, avg_price_usd: float,
@@ -6846,6 +6990,10 @@ def mark_order_filled_by_reconcile(
                     "retry_order": False, "entry_fence": True, "requires_reconcile": True}
         order_meta = {**preserved_meta, "remaining_qty": remaining,
                       "fill_evidence_type": evidence, "is_synthetic": synthetic}
+        if _is_kis_order_cumulative_evidence(evidence):
+            order_meta["broker_execution_time_status"] = "UNKNOWN_KIS_ORDER_CUMULATIVE"
+            order_meta["broker_executed_at"] = None
+            order_meta["broker_observed_at"] = now_utc
         promotion = {"superseded": 0, "conflict": 0}
         if not synthetic:
             promotion = _supersede_synthetic_fills_for_actual(trade_date=td, order_no=on, client_order_key=cok or order.get("client_order_key") or "", cumulative=observed_cumulative)
@@ -6887,7 +7035,8 @@ def mark_order_filled_by_reconcile(
             fill_meta["is_synthetic"] = synthetic
             save_fills([{"trade_date": td, "symbol": sym, "exchange": order.get("exchange") or "NASDAQ",
                          "side": side_u, "qty": fill_delta, "price_usd": price, "order_no": on,
-                         "client_order_key": cok or order.get("client_order_key"), "filled_at": now_utc,
+                         "client_order_key": cok or order.get("client_order_key"),
+                         "filled_at": None if _is_kis_order_cumulative_evidence(evidence) else now_utc,
                          "cumulative_filled_qty": observed_cumulative, "fill_evidence_type": evidence,
                          "_already_reconciled": True, "meta": fill_meta}], trade_date=td)
         result = {"status": "OK", "order_status": status, "qty_filled": cumulative,
@@ -7017,6 +7166,10 @@ def mark_order_filled_by_reconcile(
             "fill_evidence_type": evidence,
             "is_synthetic": synthetic,
         }
+        if _is_kis_order_cumulative_evidence(evidence):
+            merged["broker_execution_time_status"] = "UNKNOWN_KIS_ORDER_CUMULATIVE"
+            merged["broker_executed_at"] = None
+            merged["broker_observed_at"] = now_utc
         if order_epoch_id:
             merged["trading_epoch_id"] = order_epoch_id
         # Validate immutable original BUY scope before modifying order/fill.
@@ -7132,7 +7285,8 @@ def mark_order_filled_by_reconcile(
             insert_params = {
                 "td": td, "symbol": sym, "exchange": order.get("exchange") or "NASDAQ",
                 "side": side_u, "qty": fill_delta, "price": price, "order_no": on,
-                "cok": resolved_client_order_key, "ts": now_utc,
+                "cok": resolved_client_order_key,
+                "ts": None if _is_kis_order_cumulative_evidence(evidence) else now_utc,
                 "meta": _json_param(fill_meta),
                 "avg_cost_at_sell": fill_meta.get("cost_basis_price_usd"),
                 "realized_pnl_usd": fill_meta.get("realized_pnl_usd"),
@@ -7324,6 +7478,13 @@ def mark_order_filled_by_reconcile(
             # as one PostgreSQL transaction (including caller-owned _conn).
             raise RuntimeError(
                 "US_ATOMIC_CLAIM_FILL_APPLY_FAILED:" + str(claim_error)[:200]
+            )
+        if not synthetic and _is_kis_order_cumulative_evidence(evidence):
+            _append_us_committed_fill_event(
+                conn=conn, trade_date=td, symbol=sym, side=side_u,
+                client_order_key=resolved_client_order_key,
+                broker_order_no=on, quantity=cumulative,
+                requested=requested, order_meta=merged, source=source,
             )
         return result
     except FillAccountingInvariantError as exc:

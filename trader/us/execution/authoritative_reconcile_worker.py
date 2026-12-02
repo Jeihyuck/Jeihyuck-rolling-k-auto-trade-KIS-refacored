@@ -246,6 +246,44 @@ def mark_stopped_after_confirmed_exit(*, expected_generation: str, env: str = "p
         return updated.rowcount == 1
 
 
+def read_scoped_ack_count(*, conn: Any, scope: dict, trade_date: str) -> int:
+    """Read-only current-day ACK cursor for fast fill verification scheduling.
+
+    No broker order, HTTP, or economic DB mutation. Uses the exact Stage4
+    account + trading epoch; older unresolved DHR/legacy orders never wake
+    unrelated current-day settlement.
+    """
+    if (not isinstance(scope, dict)
+            or scope.get("env") != "practice"
+            or not scope.get("account_id")
+            or not scope.get("trading_epoch_id")
+            or not trade_date):
+        raise RuntimeError("US_ACK_WAKE_SCOPE_UNVERIFIED")
+    row = conn.execute(text("""
+        SELECT COUNT(*) FROM us_order_events
+        WHERE trade_date=:td
+          AND account_id=:account_id
+          AND trading_epoch_id=:epoch
+          AND event_type IN ('BROKER_ACK_RECEIVED','BROKER_ACK_RECOVERED',
+                             'DB_ACK_PERSISTED')
+    """), {
+        "td": trade_date,
+        "account_id": scope["account_id"],
+        "epoch": scope["trading_epoch_id"],
+    }).scalar_one()
+    return int(row)
+
+
+def ack_count_changed_for_fill_priority(*, previous: int, current: int) -> bool:
+    """A new current-day ACK creates an earlier fill-read opportunity.
+
+    Never interpret an ACK as a fill or release a reservation. The same
+    Stage4 singleton subsequently executes the normal authoritative GET
+    and the existing atomic PostgreSQL settlement.
+    """
+    return int(current) > int(previous)
+
+
 def run_reconcile_once(*, provider: Any, trade_date: str,
                        session_run_id: str, writer_generation: str,
                        conn: Any, scope: dict,
@@ -258,6 +296,49 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
     from trader.us.execution.reconcile import reconcile_ack_orders_with_balance
     from trader.us.execution.stage4_phase_latency import Stage4PhaseTimer
     phase = Stage4PhaseTimer()
+    fill_receipt_commit_metrics = None
+    # P14/P18: drain independently collected, broker-authenticated cumulative
+    # execution proof FIRST.  This is still the SAME singleton Stage4 economic
+    # writer and SAME atomic PostgreSQL save_fills_with_result().  A reader
+    # process NEVER mutates us_orders/us_fills/claims/positions.  If there is
+    # an inbox failure, retain the proof and use the ordinary KIS query below;
+    # neither ACK nor a local SQLite row alone authorizes a fill.
+    try:
+        from trader.us.execution.fill_evidence_inbox import (
+            connect_inbox, drain_verified_snapshots, identity_key, inbox_path,
+        )
+        inbox_key = identity_key(
+            env=scope["env"], account_id=scope["account_id"],
+            epoch_id=scope["trading_epoch_id"], trade_date=trade_date,
+        )
+        pending_path = inbox_path(
+            env=scope["env"], account_id=scope["account_id"],
+            epoch_id=scope["trading_epoch_id"], trade_date=trade_date,
+        )
+        if pending_path.is_file():
+            from contextlib import closing
+            with closing(connect_inbox(pending_path)) as inbox:
+                from trader.us.db.repos import save_fills_with_result as _settle_inbox
+                evidence_result = drain_verified_snapshots(
+                    inbox, scope_key=inbox_key,
+                    persist=lambda rows: _settle_inbox(rows, trade_date=trade_date),
+                )
+            logger.info(
+                "[US_STAGE4][FILL_EVIDENCE_DRAIN] status=%s committed=%s "
+                "remaining=%s receipt_to_commit=%s writer=SINGLE_STAGE4",
+                evidence_result["status"], evidence_result["settled"],
+                evidence_result["remaining"],
+                evidence_result.get("receipt_to_commit"),
+            )
+    except Exception as _inbox_exc:
+        # The fallback KIS GET and its own authoritative PG reconciliation
+        # remain available; never mark inbox evidence as committed on failure.
+        logger.warning(
+            "[US_STAGE4][FILL_EVIDENCE_PENDING] type=%s "
+            "fallback=AUTHORITATIVE_CURRENT_DAY_GET",
+            type(_inbox_exc).__name__,
+        )
+    phase.mark("independent_fill_evidence_settlement")
     # The Stage4 worker can fetch current KIS fills BEFORE latching original
     # historical evidence. The read-only GET cannot mutate DB, so it does
     # not consume the historical snapshot's strict 15s replay/READY budget.
@@ -286,6 +367,20 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
         memo.mark_persisted_digest(broker_digest, status=save.get("status", ""))
         if save.get("status") != "OK":
             raise RuntimeError("US_STAGE4_FILLS_PERSIST_UNVERIFIED")
+        # This timestamp is AFTER save_fills_with_result's transaction has
+        # returned, not a surrogate for broker execution time.
+        from trader.us.execution.stage4_phase_latency import (
+            verified_fill_receive_to_commit,
+        )
+        fill_receipt_commit_metrics = verified_fill_receive_to_commit(
+            broker_fills,
+            committed_utc=datetime.now(timezone.utc).isoformat(),
+        )
+        logger.info(
+            "[US_STAGE4][FILL_RECEIVE_COMMIT] receipt=%s "
+            "broker_execution_to_commit=UNKNOWN_IF_NO_EXECUTION_PROOF",
+            fill_receipt_commit_metrics,
+        )
     else:
         logger.info("[US_STAGE4][FILL_SAVE_MEMO_HIT] count=%d verified_prior_save=1", len(broker_fills))
     phase.mark("db_fill_persist_or_memo")
@@ -366,6 +461,7 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
             int(replay.get("unresolved_count") or 0),
         ),
         "filled_rows":len(fills.get("fills") or []),
+        "fill_receipt_commit":fill_receipt_commit_metrics,
         "latency":metrics,
     }
 
@@ -416,6 +512,40 @@ def run_deferred_recovery_once(*, provider: Any,trade_date: str,
     )
     return {"tp":{"status":"DEFERRED_NEXT_CYCLE"},"settlement":settled,
             "phase":"settlement"}
+
+
+def run_current_day_protective_tp_once(
+    *, provider: Any, trade_date: str, deadline_seconds: float = 5.0,
+) -> dict:
+    """Current-day stop/TP conflict recovery only, under a strict GET budget.
+
+    Historical original-date repair is AM_START/CLOSE only. This is called
+    exclusively by the already-authoritative Stage4 writer AFTER READY.
+    No new economic writer or cancel authority is introduced. A provider
+    without a bounded fork is intentionally deferred, not called unbounded.
+    """
+    limit = max(1.0, min(5.0, float(deadline_seconds)))
+    fork = getattr(provider, "fork_for_stage", None)
+    if not callable(fork):
+        return {"status": "DEFERRED_UNBOUNDED_PROVIDER"}
+    try:
+        bounded = fork(stage_deadline=time.monotonic() + limit)
+        result = recover_stop_tp_conflicts_once(
+            provider=bounded, trade_date=trade_date,
+            max_candidates=1, current_orders_only=True,
+        )
+        return {"status": "OK" if not result.get("statuses") else "INSPECT",
+                "checked": int(result.get("checked") or 0),
+                "total": int(result.get("total") or 0),
+                "cancel_authorized": bool(result.get("cancel_authorized")),
+                "statuses": list(result.get("statuses") or ())}
+    except Exception as exc:
+        logger.warning(
+            "[US_STAGE4][CURRENT_DAY_PROTECTIVE_TP_DEFERRED] type=%s "
+            "original_date_get=DISABLED protection=FENCED",
+            type(exc).__name__,
+        )
+        return {"status": "DEFERRED_ERROR", "error_type": type(exc).__name__}
 
 
 def report_stop_recovery_at_boundary(*, provider: Any, trade_date: str, phase: str) -> None:
@@ -498,6 +628,15 @@ def publish_health(conn: Any, *, scope: dict, generation: str,
           "fills":int(result.get("filled_rows") or 0)})
 
 
+def session_parent_alive(*, expected_pid: int, observed_ppid: int) -> bool:
+    """An orphan Stage4 must release its singleton lock for bounded AM retry.
+
+    Compare the actual kernel-reported parent PID, not a PID file or a stale
+    cached lock owner. The read-only independent evidence receiver survives.
+    """
+    return int(expected_pid) > 1 and int(observed_ppid) == int(expected_pid)
+
+
 def main() -> int:
     # The runner redirects this subprocess stderr to a mode-0600 WSL log.
     # Without a handler, INFO readiness and deferred-repair trace is invisible.
@@ -508,6 +647,7 @@ def main() -> int:
     parser=argparse.ArgumentParser()
     parser.add_argument("--trade-date",required=True)
     parser.add_argument("--session-run-id",required=True)
+    parser.add_argument("--parent-pid",type=int,default=0)
     parser.add_argument("--env",default="practice")
     parser.add_argument("--interval-sec",type=int,default=10)
     args=parser.parse_args()
@@ -543,7 +683,26 @@ def main() -> int:
     logger.info("[US_STAGE4][WORKER_BOOT] observed_at_utc=%s generation=%s trade_date=%s session_run_id=%s", datetime.now(timezone.utc).isoformat(), generation, args.trade_date, args.session_run_id)
     from trader.us.execution.stage4_phase_latency import RollingStage4Latency
     ready_window = RollingStage4Latency(size=128)
+    logger.info(
+        "[US_STAGE4][RECOVERY_BOUNDARY_ONLY] historical=AM_START_AND_CLOSE "
+        "current_day_reconcile=EVERY_CYCLE no_intra_session_deferred_tp=1"
+    )
     last_ready_mono: float | None = None
+    _ack_cursor: int | None = None
+    # A durable broker receipt can appear before an ACK reaches PostgreSQL.
+    # Poll the private inbox without opening a second economic writer.
+    from trader.us.execution.fill_evidence_inbox import (
+        has_pending_evidence, identity_key, inbox_path,
+    )
+    _inbox_scope_key = identity_key(
+        env=scope["env"], account_id=scope["account_id"],
+        epoch_id=scope["trading_epoch_id"], trade_date=args.trade_date,
+    )
+    _inbox_file = inbox_path(
+        env=scope["env"], account_id=scope["account_id"],
+        epoch_id=scope["trading_epoch_id"], trade_date=args.trade_date,
+    )
+    _last_inbox_wake_at = -1e9
     # Hold only the dedicated one-writer advisory lock. It is distinct from
     # the short-lived trade reservation leases, so it does not hold KIS HTTP.
     with engine.connect() as lease:
@@ -553,6 +712,18 @@ def main() -> int:
         if not granted:
             raise RuntimeError("US_STAGE4_DUPLICATE_WRITER")
         try:
+            # Fail closed for ACK wake diagnostics; normal current-day fills
+            # still reconcile on the existing ten-second fallback schedule.
+            try:
+                _ack_cursor = read_scoped_ack_count(
+                    conn=lease, scope=scope, trade_date=args.trade_date,
+                )
+                lease.rollback()
+            except Exception as exc:
+                lease.rollback()
+                logger.warning("[US_STAGE4][ACK_WAKE_UNAVAILABLE] type=%s",
+                               type(exc).__name__)
+                _ack_cursor = None
             # Publish a strictly non-authorizing identity before KIS provider
             # initialization. Crash during provider startup is now visible in
             # account+epoch+generation-scoped PostgreSQL health, not inferred
@@ -562,6 +733,14 @@ def main() -> int:
             logger.info("[US_STAGE4][WORKER_STARTING] generation=%s", generation)
             provider=USDataProvider(offline=False,env="practice")
             while not _STOP:
+                if args.parent_pid and not session_parent_alive(
+                    expected_pid=args.parent_pid, observed_ppid=os.getppid(),
+                ):
+                    logger.error(
+                        "[US_STAGE4][PARENT_LOST] action=STOP_AND_UNLOCK "
+                        "new_order_authority=DENIED independent_fill_inbox=PRESERVED",
+                    )
+                    break
                 started=time.monotonic()
                 cycle_id=uuid.uuid4().hex
                 token=_stage4_cycle_id.set(cycle_id)
@@ -612,14 +791,23 @@ def main() -> int:
                          "pending_order_count":result["pending_count"],
                          "active_claim_count":result["unresolved_count"]},
                     )
-                    try:
-                        run_deferred_recovery_once(
-                            provider=provider, trade_date=args.trade_date,
-                            current_orders_only=True,
+                    # Historical recovery is exclusively AM/Close.
+                    # P08 V3: retaining current-day protective TP conflicts is
+                    # mandatory even when historical debt must be deferred.
+                    # Run a bounded, writer-owned current-date task AFTER
+                    # current fills/claims/ACK are reconciled and READY posted.
+                    # Never invent terminal broker proof or extend the 30s
+                    # authorization freshness contract for this task.
+                    recovery = run_current_day_protective_tp_once(
+                        provider=provider, trade_date=args.trade_date,
+                    )
+                    if recovery.get("status") not in {"OK", "INSPECT"}:
+                        logger.warning(
+                            "[US_STAGE4][CURRENT_DAY_PROTECTIVE_TP_UNVERIFIED] "
+                            "status=%s action=KEEP_LOCAL_CLAIM_FENCES",
+                            recovery.get("status"),
                         )
-                    except Exception as exc:
-                        logger.warning("[US_STAGE4][CURRENT_STOP_RECOVERY_FAILED] type=%s",
-                                       type(exc).__name__)
+
                 except Exception as exc:
                     logger.exception("[US_STAGE4][RECONCILE_FAILURE] cycle_id=%s elapsed_ms=%.1f type=%s",cycle_id,(time.monotonic()-started)*1000.0,type(exc).__name__)
                     with engine.begin() as conn:
@@ -631,11 +819,76 @@ def main() -> int:
                 # stop flag so normal shutdown reaches publish_health(STOPPED)
                 # instead of waiting for the parent's five-second kill timer.
                 sleep_deadline=time.monotonic()+wait
+                _last_ack_poll = 0.0
+                _last_inbox_poll = 0.0
+                _parent_lost = False
                 while not _STOP:
+                    if args.parent_pid and not session_parent_alive(
+                        expected_pid=args.parent_pid, observed_ppid=os.getppid(),
+                    ):
+                        _parent_lost = True
+                        logger.error(
+                            "[US_STAGE4][PARENT_LOST_IDLE] "
+                            "action=RELEASE_WRITER_LOCK retain_fill_inbox=1",
+                        )
+                        break
                     remaining=sleep_deadline-time.monotonic()
                     if remaining<=0:
                         break
+                    _now_poll = time.monotonic()
+                    if (_now_poll - _last_inbox_poll >= 0.5
+                            and _now_poll - _last_inbox_wake_at >= 5.0):
+                        _last_inbox_poll = _now_poll
+                        try:
+                            if has_pending_evidence(
+                                _inbox_file, scope_key=_inbox_scope_key,
+                            ):
+                                _last_inbox_wake_at = _now_poll
+                                logger.info(
+                                    "[US_STAGE4][INDEPENDENT_KIS_FILL_WAKE] "
+                                    "action=PRIORITY_ATOMIC_SETTLEMENT "
+                                    "writer=SINGLE_STAGE4 order_submit=0",
+                                )
+                                break
+                        except Exception as _inbox_wake_exc:
+                            logger.warning(
+                                "[US_STAGE4][FILL_WAKE_UNAVAILABLE] type=%s "
+                                "fallback=REGULAR_STAGE4_CYCLE",
+                                type(_inbox_wake_exc).__name__,
+                            )
+                    if _now_poll-_last_ack_poll >= 1.0:
+                        _last_ack_poll = _now_poll
+                        try:
+                            _observed_ack = read_scoped_ack_count(
+                                conn=lease, scope=scope,
+                                trade_date=args.trade_date,
+                            )
+                            lease.rollback()
+                            if _ack_cursor is None:
+                                _ack_cursor = _observed_ack
+                            elif ack_count_changed_for_fill_priority(
+                                previous=_ack_cursor, current=_observed_ack,
+                            ):
+                                logger.info(
+                                    "[US_STAGE4][ACK_FILL_PRIORITY_WAKE] "
+                                    "new_scoped_acks=%d action=EARLY_GET_AND_ATOMIC_SETTLEMENT "
+                                    "order_submit=0",
+                                    _observed_ack - _ack_cursor,
+                                )
+                                _ack_cursor = _observed_ack
+                                break
+                            else:
+                                _ack_cursor = _observed_ack
+                        except Exception as exc:
+                            lease.rollback()
+                            logger.warning(
+                                "[US_STAGE4][ACK_WAKE_POLL_FAILED] type=%s "
+                                "fallback=REGULAR_STAGE4_CYCLE",
+                                type(exc).__name__,
+                            )
                     time.sleep(min(0.25,remaining))
+                if _parent_lost:
+                    break
         finally:
             with engine.begin() as conn:
                 publish_health(conn,scope=scope,generation=generation,state="STOPPED")

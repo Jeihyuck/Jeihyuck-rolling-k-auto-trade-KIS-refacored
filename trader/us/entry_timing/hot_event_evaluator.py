@@ -435,8 +435,8 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
     """Read-only, one-shot-per-completed-native-minute canonical BUY wakeup.
 
     No BUY decision or broker action happens in this poll. A trusted PREP lock,
-    fresh execution-owner READY hint, completed KIS native minute, and same
-    session/account/epoch are necessary. The existing serial session child
+    a completed KIS native minute and the same session/account/epoch are
+    necessary. A minute remains IN_FLIGHT until canonical Tick acknowledgment. The existing serial session child
     will re-evaluate strategy, cash, risk, reservation, price and broker gates.
     """
     import sqlite3
@@ -445,7 +445,7 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
     from datetime import datetime, timedelta
     from trader.us.market_calendar import now_ny, is_us_regular_market_open
     from trader.us.entry_timing.opening_observer import (
-        locked_prep_entry_pairs, store_path,
+        locked_prep_entry_pairs, priority_manifest_path, store_path, open_store,
     )
     from trader.us.entry_timing.opportunity import effective_mode
     if env != "practice" or not scope or not trade_date:
@@ -472,26 +472,37 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
                 base=base, now_epoch=now_epoch)
             if not frozen or len(frozen) > 8:
                 return None
-            manifest = collection_manifest(
+            # A completed KIS native minute is itself a read-only evaluation
+            # wakeup. It must NOT depend on a previous 5-second WS READY hint,
+            # nor on a transient V1 manifest created by a 3-minute Tick.
+            # The strict PREP V2 lock is day-long and immutable.
+            manifest_path = priority_manifest_path(
                 env=env, scope=scope, trade_date=trade_date,
-                now_epoch=now_epoch, base=base)
-            if not manifest:
+                base=base,
+            ).with_suffix(".prep.json")
+            if manifest_path.stat().st_size > 65536:
                 return None
-            ready = read_hot_retry_hints(
-                env=env, scope=scope, trade_date=trade_date,
-                generation=manifest["generation"], waiting=frozen,
-                now_epoch=now_epoch, base=base)
-            if not ready:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if (manifest.get("schema") != "US_PREP_COLLECTION_PRIORITY_V2"
+                    or not isinstance(manifest.get("generation"), str)
+                    or not manifest["generation"]
+                    or manifest.get("is_order_authorization") is not False):
+                return None
+            expected = {
+                (row["symbol"], row["exchange"])
+                for tier in ("hot", "warm") for row in manifest[tier]
+            }
+            if expected != frozen:
                 return None
             path = store_path(env=env, account_scope=scope,
                               trade_date=trade_date, base=base)
             if not path.is_file():
                 return None
             fresh_pairs = []
-            with closing(sqlite3.connect(
-                    "file:" + str(path.resolve()) + "?mode=ro",
-                    uri=True, timeout=0.025)) as db:
-                for symbol, exchange in sorted(set(ready) & frozen):
+            # Native bars and dispatch bookkeeping share one WAL store.
+            # A distinct order/claim ledger remains the ONLY order authority.
+            with closing(open_store(path)) as db:
+                for symbol, exchange in sorted(frozen):
                     row = db.execute("""
                         SELECT b.minute_et FROM verified_bars b
                         WHERE b.trade_date=? AND b.symbol=? AND b.owner='US_STANDARD'
@@ -506,30 +517,328 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
                     if not row:
                         continue
                     minute_et = datetime.fromisoformat(row[0])
+                    prior = consumed.get((symbol, exchange))
                     if (minute_et.tzinfo is None or minute_et.date() != at.date()
                             or not timedelta(0) <= at - (minute_et + timedelta(minutes=1))
                             <= timedelta(seconds=180)
-                            or consumed.get((symbol, exchange)) == row[0]):
+                            or (isinstance(prior, dict)
+                                and prior.get("minute") == row[0])
+                            or prior == row[0]):
                         continue
                     fresh_pairs.append((symbol, exchange, row[0]))
+                # Durable idempotence: a crash leaves IN_FLIGHT uncertain,
+                # but that exact bar will NOT be retried on restart.
+                reserved = []
+                with db:
+                    for symbol, exchange, minute in fresh_pairs:
+                        created = db.execute("""
+                            INSERT OR IGNORE INTO minute_analysis_ledger
+                            (trade_date,generation,symbol,exchange,minute_et,state,dispatched_at_utc)
+                            VALUES (?,?,?,?,?,'IN_FLIGHT',?)
+                        """, (trade_date, manifest["generation"], symbol, exchange,
+                              minute, datetime.now(__import__("datetime").timezone.utc).isoformat()))
+                        if created.rowcount == 1:
+                            reserved.append((symbol, exchange, minute))
+            fresh_pairs = reserved
             if not fresh_pairs:
                 return None
-            # Consume only an observed native minute; a fresh later minute
-            # can be evaluated again, but the same one never spins a BUY loop.
+            # State tracks the most recently focused minute per member only.
+            # An old UNKNOWN bars order replay, but NOT the next minute's
+            # independent strategy analysis. Canonical DB/Claim fences still
+            # decide if a further broker submit is legal.
             for symbol, exchange, minute in fresh_pairs:
-                consumed[(symbol, exchange)] = minute
+                consumed[(symbol, exchange)] = {"minute": minute, "state": "IN_FLIGHT"}
             LOG.info("[US_1M][MINUTE_EVALUATION] count=%d generation=%s "
                      "action=SERIAL_CANONICAL_RECHECK",
                      len(fresh_pairs), manifest["generation"])
-            return {"kind": "hot_slot", "generation": manifest["generation"],
-                    "pairs": [[symbol, exchange]
-                              for symbol, exchange, _ in fresh_pairs]}
+            return {"kind": "minute_slot", "generation": manifest["generation"],
+                    "pairs": [[symbol, exchange, minute]
+                              for symbol, exchange, minute in fresh_pairs]}
         except (OSError, ValueError, TypeError, KeyError, AttributeError,
                 OverflowError, sqlite3.Error) as exc:
             LOG.debug("[US_1M][MINUTE_POLL_WAIT] error_type=%s", type(exc).__name__)
             return None
     return poll
 
+
+
+
+
+def acknowledge_locked_minute_slot(
+    focus, consumed, child_result=None, *, env=None, scope=None,
+    trade_date=None, base="runtime/private",
+):
+    """Per-symbol canonical decision ACK; never infer evaluation from event type.
+
+    Original order uncertainty remains in the durable Claim/Attempt ledger.
+    This independent SQLite analysis ledger prevents same-minute replays
+    after crashes, while a new native minute remains independently evaluable.
+    """
+    if not isinstance(focus, dict) or focus.get("kind") != "minute_slot":
+        return "NOT_MINUTE_SLOT"
+    if not isinstance(consumed, dict):
+        return "INVALID_STATE"
+    pairs = focus.get("pairs")
+    if not isinstance(pairs, list) or not pairs:
+        return "INVALID_FOCUS"
+    valid = {"EVALUATED_WAIT", "EVALUATED_READY", "EVALUATED_BLOCKED"}
+    mapped = {}
+    if isinstance(child_result, dict):
+        raw = child_result.get("minute_focus_symbol_results")
+        if isinstance(raw, list):
+            for row in raw:
+                if (not isinstance(row, dict)
+                        or not all(isinstance(row.get(k), str)
+                                   for k in ("symbol", "exchange", "minute", "status"))):
+                    return "INVALID_CHILD_OUTCOMES"
+                key = (row["symbol"], row["exchange"], row["minute"])
+                if key in mapped:
+                    return "INVALID_CHILD_OUTCOMES"
+                mapped[key] = row["status"]
+    updates = []
+    for pair in pairs:
+        if (not isinstance(pair, list) or len(pair) != 3
+                or not all(isinstance(v, str) for v in pair)):
+            return "INVALID_FOCUS"
+        key = (pair[0], pair[1])
+        record = consumed.get(key)
+        if (not isinstance(record, dict)
+                or record.get("minute") != pair[2]
+                or record.get("state") != "IN_FLIGHT"):
+            return "IDENTITY_MISMATCH"
+        status = mapped.get(tuple(pair), "SUBMIT_UNCERTAIN")
+        outcome = "DONE" if status in valid else "UNCERTAIN"
+        if status == "SAFE_RETRY":
+            proof = child_result.get("minute_focus_pre_router_proof")
+            # Explicit child-generated pre-routing attestation, not simply
+            # an empty orders array or a spoofed boolean in the poll.
+            if (proof == "NO_ENTRY_ENGINE_CALL_NO_ROUTER"
+                    and not child_result.get("orders")
+                    and not child_result.get("entry_intents")
+                    and not child_result.get("exit_intents")
+                    and not child_result.get("orders_sent")
+                    and not child_result.get("orders_ack")
+                    and int(child_result.get("routing_intents_total") or 0) == 0
+                    and child_result.get("exit_route_reconcile_required") is False):
+                outcome = "SAFE_RETRY"
+        updates.append((key, pair[2], status, outcome))
+    if env or scope or trade_date:
+        if not (env == "practice" and scope and trade_date):
+            return "INVALID_DURABLE_SCOPE"
+        from trader.us.entry_timing.opening_observer import store_path, open_store
+        from contextlib import closing
+        from datetime import datetime, timezone
+        try:
+            path = store_path(env=env, account_scope=scope, trade_date=trade_date,
+                              base=base)
+            if not path.is_file():
+                return "DURABLE_STORE_MISSING"
+            with closing(open_store(path)) as db:
+                with db:
+                    for (symbol, exchange), minute, status, outcome in updates:
+                        args = (trade_date, focus.get("generation"),
+                                symbol, exchange, minute)
+                        proof = db.execute("""
+                            SELECT state FROM minute_analysis_ledger
+                            WHERE trade_date=? AND generation=? AND symbol=?
+                              AND exchange=? AND minute_et=?
+                        """, args).fetchone()
+                        if not proof or proof[0] != "IN_FLIGHT":
+                            raise ValueError("ANALYSIS_ACK_IDENTITY_OR_STATE_MISMATCH")
+                        if outcome == "SAFE_RETRY":
+                            db.execute("""
+                                DELETE FROM minute_analysis_ledger
+                                WHERE trade_date=? AND generation=? AND symbol=?
+                                  AND exchange=? AND minute_et=? AND state='IN_FLIGHT'
+                            """, args)
+                        else:
+                            db.execute("""
+                                UPDATE minute_analysis_ledger
+                                   SET state=?, acknowledged_at_utc=?
+                                 WHERE trade_date=? AND generation=? AND symbol=?
+                                   AND exchange=? AND minute_et=? AND state='IN_FLIGHT'
+                            """, (outcome, datetime.now(timezone.utc).isoformat(), *args))
+        except (OSError, ValueError, __import__("sqlite3").Error) as exc:
+            LOG.error("[US_1M][ACK_PERSIST_FAILED] type=%s no_replay=1",
+                      type(exc).__name__)
+            return "PERSIST_FAILED"
+    for (symbol, exchange), minute, status, outcome in updates:
+        if outcome == "SAFE_RETRY":
+            consumed.pop((symbol, exchange), None)
+        else:
+            consumed[(symbol, exchange)] = {"minute": minute, "state": outcome}
+    counts = {k: sum(outcome == k for _, _, _, outcome in updates)
+              for k in ("DONE", "SAFE_RETRY", "UNCERTAIN")}
+    LOG.info("[US_1M][MINUTE_ACK] outcomes=%s", counts)
+    if counts["DONE"] == len(updates):
+        return "COMPLETED"
+    if counts["SAFE_RETRY"] == len(updates):
+        return "SAFE_RETRY"
+    if counts["UNCERTAIN"] == len(updates):
+        return "UNCERTAIN"
+    return "PARTIAL"
+
+
+def classify_locked_minute_symbol_results(
+    focus, *, eligible_rows=(), blocked_rows=(), entry_intents=(),
+    evaluated_symbols=(), engine_completed=False, pre_router_failure=False,
+):
+    """Report actual per-member evaluation, never infer it from a wakeup.
+
+    EVALUATED_WAIT means this verified member was passed into the canonical
+    strategy evaluator which RETURNED normally with no BUY signal.
+    Preblocked members are explicit EVALUATED_BLOCKED, never false READY.
+    NOT_EVALUATED/DATA_UNVERIFIED do not authorize BUY or a same-minute
+    unsafe retry. Every identity must be a member of the original frozen
+    focus; order execution remains governed by native claim/broker fences.
+    """
+    if not isinstance(focus, dict) or focus.get("kind") != "minute_slot":
+        return []
+    pairs = focus.get("pairs")
+    if not isinstance(pairs, list):
+        return []
+    def symbols(items):
+        result = set()
+        for item in items or []:
+            if isinstance(item, dict):
+                symbol = str(item.get("symbol") or item.get("code") or "").upper()
+                if symbol:
+                    result.add(symbol)
+        return result
+    eligible = symbols(eligible_rows)
+    blocked = symbols(blocked_rows)
+    ready = symbols(entry_intents)
+    evaluated = {
+        str(symbol or "").strip().upper()
+        for symbol in (evaluated_symbols or ())
+        if isinstance(symbol, str) and str(symbol).strip()
+    }
+    outcomes = []
+    for pair in pairs:
+        if (not isinstance(pair, list) or len(pair) != 3
+                or not all(isinstance(x, str) for x in pair)):
+            return []
+        symbol, exchange, minute = pair
+        if symbol in blocked:
+            status = "EVALUATED_BLOCKED"
+        elif symbol not in eligible:
+            status = "DATA_UNVERIFIED"
+        elif engine_completed and symbol in evaluated:
+            status = "EVALUATED_READY" if symbol in ready else "EVALUATED_WAIT"
+        elif pre_router_failure:
+            status = "SAFE_RETRY"
+        else:
+            status = "NOT_EVALUATED"
+        outcomes.append({
+            "symbol": symbol, "exchange": exchange, "minute": minute,
+            "status": status,
+        })
+    return outcomes
+
+
+def select_focused_minute_rows(rows, focus, *, env, scope, trade_date,
+                               now_epoch, base="runtime/private"):
+    """Read-only bounded minute focus; canonical Tick still owns all BUY gates.
+
+    Reopen the same immutable PREP lock and the exact native minute consumed
+    by the parent. A forged event, stale row, new universe, conflicted bar,
+    prior-session timestamp, or COLD/TQQQ symbol returns no candidates.
+    """
+    import sqlite3
+    from contextlib import closing
+    from zoneinfo import ZoneInfo
+    from trader.us.market_calendar import is_us_regular_market_open
+    from trader.us.entry_timing.opportunity import effective_mode
+    from trader.us.entry_timing.opening_observer import (
+        locked_prep_entry_pairs, priority_manifest_path, store_path,
+    )
+    from trader.us.symbols import normalize_us_exchange
+    if (env != "practice" or not scope or effective_mode() != "ENFORCE"
+            or not isinstance(focus, dict)
+            or set(focus) != {"kind", "generation", "pairs"}
+            or focus.get("kind") != "minute_slot"
+            or not isinstance(focus.get("generation"), str)
+            or not focus["generation"] or not isinstance(focus.get("pairs"), list)
+            or not 1 <= len(focus["pairs"]) <= 8):
+        return []
+    try:
+        now = datetime.fromtimestamp(float(now_epoch), ZoneInfo("America/New_York"))
+        if (now.date().isoformat() != trade_date or (now.hour, now.minute) < (10, 0)
+                or not is_us_regular_market_open(now)):
+            return []
+        frozen = locked_prep_entry_pairs(
+            env=env, scope=scope, trade_date=trade_date,
+            base=base, now_epoch=now_epoch,
+        )
+        path = priority_manifest_path(
+            env=env, scope=scope, trade_date=trade_date, base=base,
+        ).with_suffix(".prep.json")
+        if path.stat().st_size > 65536:
+            return []
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        if (manifest.get("schema") != "US_PREP_COLLECTION_PRIORITY_V2"
+                or manifest.get("generation") != focus["generation"]
+                or manifest.get("is_order_authorization") is not False):
+            return []
+        requested = {}
+        for raw in focus["pairs"]:
+            if (not isinstance(raw, (list, tuple)) or len(raw) != 3
+                    or not all(isinstance(item, str) for item in raw)):
+                return []
+            symbol, exchange, minute_raw = raw
+            pair = (symbol, exchange)
+            if symbol == "TQQQ" or pair not in frozen or pair in requested:
+                return []
+            minute = datetime.fromisoformat(minute_raw)
+            if (minute.tzinfo is None or minute.date() != now.date()
+                    or not timedelta(0) <= now - (minute + timedelta(minutes=1))
+                    <= timedelta(seconds=180)):
+                return []
+            requested[pair] = minute_raw
+        store = store_path(env=env, account_scope=scope,
+                           trade_date=trade_date, base=base)
+        if not store.is_file():
+            return []
+        with closing(sqlite3.connect(
+                "file:" + str(store.resolve()) + "?mode=ro",
+                uri=True, timeout=0.025)) as db:
+            for (symbol, exchange), minute in requested.items():
+                proof = db.execute("""
+                    SELECT 1 FROM verified_bars b
+                    WHERE b.trade_date=? AND b.symbol=? AND b.owner='US_STANDARD'
+                      AND b.minute_et=? AND b.source='KIS_OVERSEAS_1M'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM bar_conflicts c
+                          WHERE c.trade_date=b.trade_date AND c.symbol=b.symbol
+                            AND c.owner=b.owner AND c.minute_et=b.minute_et
+                            AND c.source=b.source AND c.status='UNRESOLVED')
+                    LIMIT 1
+                """, (trade_date, symbol, minute)).fetchone()
+                if not proof:
+                    return []
+        selected = []
+        for row in rows or []:
+            try:
+                symbol = str(row["symbol"]).strip().upper()
+                exchange = normalize_us_exchange(row["exchange"])
+                rank = row.get("rank_final30") or row.get("rank")
+                meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+                owner = str(row.get("strategy_owner") or meta.get("strategy_owner")
+                            or "US_STANDARD").upper()
+                if ((symbol, exchange) in requested and owner == "US_STANDARD"
+                        and type(rank) is int and 1 <= rank <= 30):
+                    selected.append(row)
+            except (KeyError, ValueError, TypeError, AttributeError):
+                continue
+        # The canonical market/cluster/trend prefilters may reject a member.
+        # Do not suppress other independently verified frozen members merely
+        # because one original candidate has already failed its own risk gate.
+        if len({row["symbol"] for row in selected}) != len(selected):
+            return []
+        return selected
+    except (OSError, ValueError, TypeError, KeyError, OverflowError,
+            AttributeError, sqlite3.Error):
+        return []
 
 
 def make_hot_slot_poll(waiting, *, env, scope, trade_date, not_before_monotonic=0,

@@ -33,6 +33,20 @@ def worsen_consistency(current: str, new: str) -> str:
     return new if _CONSISTENCY_SEVERITY.get(new, 3) > _CONSISTENCY_SEVERITY.get(current, 0) else current
 
 
+def _scheduled_session_ended_failed(row: dict | None) -> bool:
+    """A healthy last Tick is not proof of full AM/Afternoon coverage.
+
+    The scheduler's final session/liveness outcome is independent of its
+    execution-health dimensions. Do not mistake explicit SKIP for a failure.
+    """
+    if not isinstance(row, dict):
+        return False
+    return any(
+        str(row.get(field) or "").upper().startswith("FAILED")
+        for field in ("liveness_status", "final_status", "status")
+    )
+
+
 def _broker_recovery_health_errors(health: dict | None) -> list[str]:
     if not isinstance(health, dict) or health.get("available") is not True:
         return ["BROKER_RECOVERY_HEALTH_UNAVAILABLE"]
@@ -1960,17 +1974,24 @@ def run_daily_report(
         _sell_status = str(_row.get("sell_liveness_status") or "").upper()
         _entry_status = str(_row.get("entry_liveness_status") or "").upper()
         _reconcile_status = str(_row.get("reconcile_liveness_status") or "").upper()
+        # P09: a scheduled session that ended early must be recorded as a
+        # Close integrity failure even if the final Tick itself was healthy.
+        # A clean Tick cannot prove the unattended hours were covered.
+        _session_liveness = str(_row.get("liveness_status") or "").upper()
+        _session_final = str(_row.get("final_status") or _row.get("status") or "").upper()
+        _early_termination_bad = _scheduled_session_ended_failed(_row)
         _sell_bad = _sell_status in {"LIVENESS_DEGRADED", "RECONCILE_REQUIRED"} or bool(_row.get("exit_route_liveness_failure"))
         _reconcile_bad = _reconcile_status == "RECONCILE_REQUIRED" or _runtime_status == "RECONCILE_REQUIRED"
         _entry_bad = _entry_status == "LIVENESS_DEGRADED" or bool(_row.get("entry_degraded"))
         if (
             _runtime_status in {"LIVENESS_DEGRADED", "RECONCILE_REQUIRED", "INTEGRITY_DEGRADED"}
-            or _sell_bad or _reconcile_bad or _entry_bad
+            or _sell_bad or _reconcile_bad or _entry_bad or _early_termination_bad
         ):
             _failure_reason = (
                 "protective_sell_liveness_failure" if _sell_bad
                 else "reconcile_liveness_failure" if _reconcile_bad
                 else "entry_liveness_degraded" if _entry_bad
+                else "scheduled_session_early_termination" if _early_termination_bad
                 else "runtime_integrity_degraded"
             )
             # Keep the legacy public list shape: existing dashboards compare
@@ -1990,6 +2011,8 @@ def run_daily_report(
             # legacy error. This is observation only; never downgrade fatal
             # current-day reconcile/account-integrity outcomes.
             _all_reasons = []
+            if _early_termination_bad:
+                _all_reasons.append("scheduled_session_early_termination")
             if _sell_bad:
                 _all_reasons.append("protective_sell_liveness_failure")
             if _reconcile_bad:
@@ -2007,6 +2030,8 @@ def run_daily_report(
                 "reconcile_liveness_status": _reconcile_status or "UNKNOWN",
                 "exit_route_liveness_failure": bool(_row.get("exit_route_liveness_failure")),
                 "entry_degraded": bool(_row.get("entry_degraded")),
+                "session_liveness_status": _session_liveness or "UNKNOWN",
+                "session_final_status": _session_final or "UNKNOWN",
                 "reconciliation_scope": "UNVERIFIED",
                 "scope_reason": "schedule_health_does_not_prove_current_vs_historical_lineage",
             })
@@ -2051,6 +2076,35 @@ def run_daily_report(
     dated_md_path = f"{dated_dir}/us_daily_report.md"
     dated_json_path = f"{dated_dir}/us_daily_report.json"
     
+    # P12/P14 Close verification of independently captured KIS execution proof.
+    # Only the Stage4 owner can settle it; a pending inbox row is NOT an
+    # economically applied fill.  A missing collector is UNKNOWN, never zero.
+    if (session in (None, "close") and not offline and env == "practice"
+            and os.getenv("US_RECONCILE_WORKER_MODE") == "WORKER"):
+        try:
+            from trader.us.execution.fill_evidence_inbox import read_only_inbox_health
+            from trader.us.db.repos import _us_execution_claim_scope
+            _fill_scope = _us_execution_claim_scope()
+            _fill_evidence = read_only_inbox_health(
+                env="practice", account_id=str(_fill_scope["account_id"]),
+                epoch_id=str(_fill_scope["trading_epoch_id"]),
+                trade_date=trade_date,
+            )
+        except Exception as _fill_evidence_exc:
+            _fill_evidence = {"status": "READ_UNVERIFIED", "pending": None,
+                              "error_type": type(_fill_evidence_exc).__name__}
+        report["independent_fill_evidence"] = _fill_evidence
+        if _fill_evidence.get("status") == "PENDING_SETTLEMENT":
+            report["close_integrity_status"] = "RECONCILE_REQUIRED"
+            report["report_consistency"] = worsen_consistency(
+                report.get("report_consistency", "OK"), "FAILED",
+            )
+            report["errors"].append("CURRENT_DAY_AUTHENTIC_FILL_PROOF_NOT_SETTLED")
+        elif _fill_evidence.get("status") not in {"OK"}:
+            report["warnings"].append(
+                "INDEPENDENT_FILL_RECEIVER_" + str(_fill_evidence.get("status")),
+            )
+
     # Generate markdown
     # Independent read-only audit; do not modify order/fill states or
     # normalize different source populations into misleading equality.
@@ -2119,6 +2173,8 @@ def run_daily_report(
         f"- Audit status: {_chain.get('status', 'UNAVAILABLE')}",
         f"- Broker-confirmed order chains: {_chain.get('kis_broker_chain_verified_count', 0)} / {_chain.get('order_count', 0)}",
         f"- Pre-HTTP aborts (not submitted orders): {_chain.get('safe_pre_http_abort_attempt_count', 0)}",
+        f"- Pre-HTTP abort reasons (exact verified attempts only): {_chain.get('pre_http_abort_reason_counts', {})}",
+        f"- Contradictory pre-HTTP abort certificates: {_chain.get('pre_http_abort_contradictory_attempt_count', 0)}",
         f"- Missing verified 5W1H decisions: {_chain.get('missing_5w1h_count', 0)}",
         f"- Broker/DB evidence quantity discrepancies: {_chain.get('broker_db_quantity_conflict_count', 0)}",
         f"- Broker ACKs by session: {_chain.get('broker_ack_by_session', {})}",
@@ -2155,6 +2211,18 @@ def run_daily_report(
             "",
         ])
 
+    if session in (None, "close") and report.get("independent_fill_evidence") is not None:
+        _fill_inbox = report["independent_fill_evidence"]
+        _inbox_latency = _fill_inbox.get("receipt_to_commit") or {}
+        md_lines.extend([
+            "## Independent KIS Fill Evidence (Read-Only)",
+            f"- Evidence state: {_fill_inbox.get('status', 'UNKNOWN')}",
+            f"- Broker proof pending Stage4 settlement: {_fill_inbox.get('pending')}",
+            f"- Committed proof snapshots: {_fill_inbox.get('committed')}",
+            f"- First receipt → PG commit p95 (ms): {_inbox_latency.get('p95_ms')}",
+            "- Missing proof is UNKNOWN; no synthetic broker execution timestamp.",
+            "",
+        ])
     if session:
         md_lines.append(f"**Session**: {session.upper()}")
         md_lines.append("")
