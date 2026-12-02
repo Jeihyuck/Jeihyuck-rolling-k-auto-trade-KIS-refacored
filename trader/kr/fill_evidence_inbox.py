@@ -6,7 +6,7 @@ may apply it. No order submission, new economic writer or BUY authorization.
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -52,6 +52,9 @@ def connect(path: Path):
             raw TEXT NOT NULL, received TEXT NOT NULL, committed TEXT,
             state TEXT NOT NULL DEFAULT 'PENDING')""")
         db.execute("CREATE INDEX IF NOT EXISTS kr_inbox_pending ON evidence(state,received)")
+        db.execute("""CREATE TABLE IF NOT EXISTS replay_retry (
+            digest TEXT PRIMARY KEY, next_attempt TEXT NOT NULL)""")
+        db.execute("CREATE INDEX IF NOT EXISTS kr_inbox_order_pending ON evidence(identity,state,received)")
         db.commit()
         return db
     except BaseException:
@@ -139,9 +142,24 @@ def enqueue(db, *, identity, response, received=None):
     return inserted
 
 
-def pending(db, key, limit=4):
-    rows = db.execute("SELECT digest,scope,identity,raw,received FROM evidence WHERE state='PENDING' ORDER BY received,rowid LIMIT ?",
-                      (max(1,min(int(limit),16)),)).fetchall()
+def pending(db, key, limit=4, *, ready_at=None):
+    bound = max(1,min(int(limit),16))
+    if ready_at is None:
+        rows = db.execute("SELECT digest,scope,identity,raw,received FROM evidence WHERE state='PENDING' ORDER BY received,rowid LIMIT ?", (bound,)).fetchall()
+    else:
+        # FIFO within an exact original order. A retry of order A cannot
+        # prevent independent order B from receiving canonical settlement.
+        if ready_at.tzinfo is None:
+            raise ValueError("KR_INBOX_RETRY_CLOCK")
+        rows = db.execute("""SELECT e.digest,e.scope,e.identity,e.raw,e.received
+            FROM evidence e LEFT JOIN replay_retry r ON r.digest=e.digest
+            WHERE e.state='PENDING'
+              AND (r.next_attempt IS NULL OR r.next_attempt<=?)
+              AND NOT EXISTS (SELECT 1 FROM evidence p
+                    WHERE p.identity=e.identity AND p.state='PENDING'
+                      AND (p.received<e.received OR (p.received=e.received AND p.rowid<e.rowid)))
+            ORDER BY e.received,e.rowid LIMIT ?""",
+            (ready_at.astimezone(timezone.utc).isoformat(),bound)).fetchall()
     result = []
     for digest, scope, ident, raw, received in rows:
         identity, payload = json.loads(ident), json.loads(raw)
@@ -153,11 +171,26 @@ def pending(db, key, limit=4):
     return result
 
 
+def defer_replay(db,digest,key,*,now=None):
+    """Retain the original pending evidence; bounded per-order retry delay."""
+    now=now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        raise ValueError("KR_INBOX_RETRY_CLOCK")
+    due=(now.astimezone(timezone.utc)+timedelta(seconds=5)).isoformat()
+    with db:
+        db.execute("""INSERT INTO replay_retry(digest,next_attempt)
+            SELECT digest,? FROM evidence WHERE digest=? AND scope=? AND state='PENDING'
+            ON CONFLICT(digest) DO UPDATE SET next_attempt=excluded.next_attempt""",
+            (due,digest,key))
+
+
 def mark_committed(db, digest, key, received):
     now = datetime.now(timezone.utc)
     with db:
         n = db.execute("UPDATE evidence SET state='COMMITTED',committed=? WHERE digest=? AND scope=? AND state='PENDING'",
                        (now.isoformat(),digest,key)).rowcount
+        if n:
+            db.execute("DELETE FROM replay_retry WHERE digest=?", (digest,))
     if n:
         latency = (now-datetime.fromisoformat(received)).total_seconds()*1000
         return latency if latency >= 0 else None
@@ -293,13 +326,27 @@ def drain(*, engine, kis, ctx, scope, day, limit=4, base=None):
         return 0
     count = 0
     with closing(connect(path)) as db:
-        for digest, ident, raw, received in pending(db,scope_key(scope,day),limit):
-            if not durable_applied(engine,scope,day,ident,raw):
-                result = reconcile_today(engine=engine,kis=kis,ctx=ctx,trade_date=day,
-                    target_ack=(ident["code"],ident["side"],str(raw["odno"]),ident["client_order_key"]),
-                    _inbox_evidence=(ident,raw))
-                if not result.get("ok") or not durable_applied(engine,scope,day,ident,raw):
-                    break
+        for digest, ident, raw, received in pending(
+                db,scope_key(scope,day),limit,ready_at=datetime.now(timezone.utc)):
+            try:
+                if not durable_applied(engine,scope,day,ident,raw):
+                    result = reconcile_today(engine=engine,kis=kis,ctx=ctx,trade_date=day,
+                        target_ack=(ident["code"],ident["side"],str(raw["odno"]),ident["client_order_key"]),
+                        _inbox_evidence=(ident,raw))
+                    if not result.get("ok") or not durable_applied(engine,scope,day,ident,raw):
+                        defer_replay(db,digest,ident["scope"])
+                        continue
+            except RuntimeError as exc:
+                if str(exc) not in {"KR_INBOX_ORIGINAL_ORDER_CHANGED","KR_INBOX_DURABLE_IDENTITY_CHANGED",
+                                    "KR_TARGET_ACK_DURABLE_SOURCE_MISMATCH"}:
+                    raise
+                # Do not let a missing/contradictory original order delay
+                # unrelated verified economic work. Never clear its fence.
+                defer_replay(db,digest,ident["scope"])
+                logging.getLogger(__name__).warning(
+                    "[KR_FILL_INBOX][ORIGINAL_DEFERRED] digest=%s reason=%s",
+                    digest[:12],str(exc))
+                continue
             ms = mark_committed(db,digest,ident["scope"],received)
             count += 1
             logging.getLogger(__name__).info("[KR_FILL_INBOX][READBACK] digest=%s receipt_to_readback_ms=%s broker_execution_to_commit=UNVERIFIED",digest[:12],ms)

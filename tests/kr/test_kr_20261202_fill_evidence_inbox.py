@@ -88,3 +88,35 @@ def test_claim_lifecycle_uses_actual_pb1_entry_generation_and_sell_cycle():
     assert claim_lifecycle({**order,"request_json":{"features":{"position_lifecycle_id":"feature-identity"}}})=="feature-identity"
     assert claim_lifecycle({**order,"stage":"PB1-ADD"})=="cycle"
     assert claim_lifecycle({**order,"side":"SELL","request_json":{"position_lifecycle_id":"sell-identity"}})=="sell-identity"
+
+
+def test_replay_retry_preserves_order_fifo_without_blocking_other_orders(tmp_path):
+    from datetime import timedelta, timezone
+    from trader.kr.fill_evidence_inbox import defer_replay
+    identity=native_identity(ORDER,SCOPE,DAY)
+    other=native_identity({**ORDER,"order_id":"id2","client_order_key":"key2",
+        "kis_odno":"0000000043","position_cycle_id":"cycle2"},SCOPE,DAY)
+    path=inbox_path(SCOPE,DAY,tmp_path/"private")
+    at=datetime(2026,12,2,1,0,tzinfo=timezone.utc)
+    with closing(connect(path)) as db:
+        enqueue(db,identity=identity,response={"rt_cd":"0","output1":[ROW]},received=at)
+        enqueue(db,identity=identity,response={"rt_cd":"0","output1":[
+            {**ROW,"tot_ccld_qty":"3","tot_ccld_amt":"900000"}]},received=at+timedelta(seconds=1))
+        enqueue(db,identity=other,response={"rt_cd":"0","output1":[
+            {**ROW,"odno":"0000000043"}]},received=at+timedelta(seconds=2))
+        ready=at+timedelta(seconds=3)
+        selected=pending(db,identity["scope"],ready_at=ready)
+        assert [row[1]["order_id"] for row in selected]==["id","id2"]
+        first,second=selected
+        defer_replay(db,first[0],identity["scope"],now=ready)
+        assert [row[1]["order_id"] for row in pending(db,identity["scope"],ready_at=ready)]==["id2"]
+        mark_committed(db,second[0],identity["scope"],second[3])
+    # Retry metadata survives restart; first order's next cumulative row
+    # cannot overtake the unresolved first row.
+    with closing(connect(path)) as db:
+        assert pending(db,identity["scope"],ready_at=ready)==[]
+        selected=pending(db,identity["scope"],ready_at=ready+timedelta(seconds=5))
+        assert len(selected)==1 and selected[0][0]==first[0]
+        mark_committed(db,first[0],identity["scope"],first[3])
+        selected=pending(db,identity["scope"],ready_at=ready+timedelta(seconds=5))
+        assert len(selected)==1 and selected[0][2]["tot_ccld_qty"]=="3"
