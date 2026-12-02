@@ -144,6 +144,9 @@ def drain_verified_snapshots(
         (max(1, min(int(limit), 32)),),
     ).fetchall()
     settled = 0
+    receipt_commit_ms: list[float] = []
+    unknown_receipt = 0
+    negative_receipt = 0
     for digest, stored_scope, payload, received in rows:
         if stored_scope != scope_key:
             raise RuntimeError("US_FILL_INBOX_FOREIGN_SCOPE_BLOCKED")
@@ -161,19 +164,47 @@ def drain_verified_snapshots(
             result = persist(fills)
             if not isinstance(result, dict) or str(result.get("status")) != "OK":
                 return {"status": "SETTLEMENT_UNVERIFIED", "settled": settled,
-                        "remaining": len(rows) - settled}
+                        "remaining": len(rows) - settled,
+                        "receipt_to_commit": _inbox_latency(receipt_commit_ms, unknown_receipt,
+                                                            negative_receipt)}
+            committed = datetime.now(timezone.utc)
             with db:
                 db.execute(
                     """UPDATE broker_evidence
                         SET settled_state='COMMITTED',committed_at_utc=?
                         WHERE digest=? AND identity_key=? AND settled_state='PENDING'""",
-                    (datetime.now(timezone.utc).isoformat(), digest, scope_key),
+                    (committed.isoformat(), digest, scope_key),
                 )
+            try:
+                receipt = datetime.fromisoformat(received.replace("Z", "+00:00"))
+                if receipt.tzinfo is None:
+                    unknown_receipt += 1
+                else:
+                    duration = (committed - receipt).total_seconds() * 1000.0
+                    if duration < 0:
+                        negative_receipt += 1
+                    else:
+                        receipt_commit_ms.append(duration)
+            except (TypeError, ValueError):
+                unknown_receipt += 1
             settled += 1
         except Exception:
             # No forged COMMITTED event; retain exact historical proof.
             raise
-    return {"status": "OK", "settled": settled, "remaining": len(rows) - settled}
+    return {"status": "OK", "settled": settled, "remaining": len(rows) - settled,
+            "receipt_to_commit": _inbox_latency(receipt_commit_ms, unknown_receipt,
+                                                negative_receipt)}
+
+
+def _inbox_latency(samples: list[float], unknown: int, negative: int) -> dict:
+    from trader.us.execution.stage4_phase_latency import latency_percentiles
+    return {
+        **latency_percentiles(samples),
+        "unknown_count": unknown,
+        "negative_count": negative,
+        "metric": "FIRST_DURABLE_KIS_RECEIPT_TO_PG_COMMIT_RETURN",
+        "broker_execution_to_commit": "UNKNOWN_UNLESS_BROKER_EXPLICITLY_PROVEN",
+    }
 
 
 def pending_evidence_count(db: sqlite3.Connection) -> int:
