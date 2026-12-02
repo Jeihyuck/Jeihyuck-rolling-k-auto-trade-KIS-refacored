@@ -139,11 +139,36 @@ def _phase_at(now, root):
     return "LATEST"
 
 
+def _capture_loop(*, stop, base, day, account_scope, final30_file,
+                  now_fn=lambda: datetime.now(KST), load_priority=load_prep_collection,
+                  build=build_snapshot):
+    """Local evidence must not depend on DB connection or replay latency."""
+    while not stop.is_set():
+        now=now_fn()
+        if now.date().isoformat()!=day or now.time()>clock(15,32):
+            return
+        try:
+            priority=load_priority(date=day,account_scope=account_scope,
+                                   now=now,final30_file=final30_file)
+            if priority:
+                candidate=str(priority.get("epoch") or "")
+                if not candidate or Path(candidate).name!=candidate or candidate in {".",".."}:
+                    raise ValueError("KR_PREP_MIRROR_EPOCH_PATH")
+                root=base/candidate
+                phase=_phase_at(now,root)
+                if phase=="LATEST" or not (root/(phase+".json")).exists():
+                    spool(root,build(priority=priority,account_scope=account_scope,
+                                     observed_at=now,phase=phase))
+        except Exception as exc:
+            LOG.warning("[KR_PREP_MIRROR][LOCAL_DEFER] type=%s",type(exc).__name__)
+        stop.wait(15 if clock(9,29)<=now.time()<clock(9,35) or now.time()>=clock(15,29) else 45)
+
+
 def start(*,day,account_scope,final30_file=None):
     """Single diagnostic worker; DB work never delays broker collection."""
     if os.getenv("KR_PREP_EVIDENCE_MIRROR_ENABLED","1")!="1":
         return None
-    from trader.db.engine import get_engine
+    from trader.db.engine import make_engine
     stop=threading.Event()
     def worker():
         import fcntl
@@ -155,27 +180,18 @@ def start(*,day,account_scope,final30_file=None):
             except BlockingIOError: return
             engine=None
             mirrored={}
+            capture_thread=threading.Thread(target=_capture_loop,
+                kwargs=dict(stop=stop,base=base,day=day,account_scope=account_scope,
+                            final30_file=final30_file),
+                name="kr-prep-evidence-local-capture",daemon=True)
+            capture_thread.start()
             try:
                 while not stop.is_set():
                     now=datetime.now(KST)
                     if now.date().isoformat()!=day or now.time()>clock(15,32): break
                     try:
-                        priority=load_prep_collection(date=day,account_scope=account_scope,
-                              now=now,final30_file=final30_file)
-                        # Capture the signed local scope before any DB call:
-                        # a DB outage must not erase the actual 09:30 evidence.
-                        # Local capture is diagnostic; DB write independently
-                        # verifies the current active epoch.
-                        if priority:
-                            candidate=str(priority.get("epoch") or "")
-                            if not candidate or Path(candidate).name!=candidate or candidate in {".",".."}:
-                                raise ValueError("KR_PREP_MIRROR_EPOCH_PATH")
-                            local_root=base/candidate
-                            phase=_phase_at(now,local_root)
-                            if phase=="LATEST" or not (local_root/(phase+".json")).exists():
-                                spool(local_root,build_snapshot(priority=priority,account_scope=account_scope,
-                                                          observed_at=now,phase=phase))
-                        if engine is None: engine=get_engine()
+                        # Own a diagnostic pool; do not dispose the shared engine.
+                        if engine is None: engine=make_engine()
                         epoch=active_trading_epoch_id(engine,env="practice",
                                       account_id=account_scope,required=True)
                         root=base/str(epoch)
@@ -197,6 +213,9 @@ def start(*,day,account_scope,final30_file=None):
                         LOG.warning("[KR_PREP_MIRROR][DEFER] type=%s local_evidence_retained=1",type(exc).__name__)
                     stop.wait(15 if clock(9,29)<=now.time()<clock(9,35) or now.time()>=clock(15,29) else 45)
             finally:
+                stop.set()
+                # Retain the process lock until the local writer exits.
+                capture_thread.join()
                 if engine is not None: engine.dispose()
     thread=threading.Thread(target=worker,name="kr-prep-evidence-mirror",daemon=True)
     thread.start()

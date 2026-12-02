@@ -43,3 +43,66 @@ def test_checkpoint_immutable_membership_and_no_latest_regression(tmp_path):
         persist(engine,{**newer,"membership":{**newer["membership"],"universe_hash":"changed"}})
     with engine.connect() as conn:
         assert conn.execute(sa.select(sa.func.count()).select_from(schema.orders)).scalar_one()==0
+
+
+def test_local_capture_milestones_independent_of_db(tmp_path):
+    from trader.kr.prep_evidence_mirror import _capture_loop
+    stamps=iter([AT-timedelta(minutes=1), AT, AT+timedelta(minutes=2),
+                 AT.replace(hour=15,minute=30), AT.replace(hour=15,minute=33)])
+    class Stop:
+        def is_set(self): return False
+        def wait(self, seconds): pass
+    _capture_loop(stop=Stop(),base=tmp_path,day="2026-12-02",
+                  account_scope=SCOPE,final30_file=None,now_fn=lambda:next(stamps),
+                  load_priority=lambda **kw:P,
+                  build=lambda **kw:build_snapshot(**kw,load=lambda **ignored:None))
+    root=tmp_path/"epoch"
+    assert read_spool(root/"OPENING_FIRST.json")["observed_at"]==AT.isoformat()
+    assert read_spool(root/"OPENING_GRACE.json")["observed_at"]==(AT+timedelta(minutes=2)).isoformat()
+    assert read_spool(root/"CLOSE.json")["observed_at"]==AT.replace(hour=15,minute=30).isoformat()
+    assert read_spool(root/"LATEST.json")["actual_opening"]==0
+
+
+def test_local_capture_continues_during_blocked_db(tmp_path, monkeypatch):
+    import threading
+    from trader.kr import prep_evidence_mirror as mirror
+    from trader.db import engine as db_engine, trading_epoch
+    entered=threading.Event()
+    release=threading.Event()
+    captured=threading.Event()
+    class Engine:
+        def dispose(self): pass
+    def blocked_epoch(*a,**kw):
+        entered.set()
+        if not release.wait(5): raise RuntimeError("test DB deadline")
+        return "epoch"
+    original=mirror._capture_loop
+    def capture(**kw):
+        if not entered.wait(5): return
+        stamps=iter([AT,AT.replace(hour=15,minute=33)])
+        class NoWait:
+            def is_set(self): return kw["stop"].is_set()
+            def wait(self, seconds): pass
+        original(**{**kw,"stop":NoWait()},now_fn=lambda:next(stamps),load_priority=lambda **unused:P,
+                 build=lambda **args:build_snapshot(**args,load=lambda **unused:None))
+        captured.set()
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz=None): return AT
+    monkeypatch.setattr(mirror,"datetime",Clock)
+    monkeypatch.setattr(mirror,"repo_root",lambda:tmp_path)
+    monkeypatch.setattr(mirror,"_capture_loop",capture)
+    monkeypatch.setattr(db_engine,"make_engine",Engine)
+    monkeypatch.setattr(trading_epoch,"active_trading_epoch_id",blocked_epoch)
+    monkeypatch.setenv("KR_PREP_EVIDENCE_MIRROR_ENABLED","1")
+    stop,worker=mirror.start(day="2026-12-02",account_scope=SCOPE)
+    try:
+        assert entered.wait(5)
+        # Capture must finish before the DB call is released.
+        assert captured.wait(3)
+        assert not release.is_set()
+        paths=list(tmp_path.rglob("OPENING_FIRST.json"))
+        assert len(paths)==1 and read_spool(paths[0])["observed_at"]==AT.isoformat()
+    finally:
+        stop.set(); release.set(); worker.join(5)
+    assert not worker.is_alive()
