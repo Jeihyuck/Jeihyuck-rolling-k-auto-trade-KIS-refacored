@@ -8395,7 +8395,16 @@ class PB1Engine:
                 request = {}
             row_session = str(request.get("trade_session") or "").lower()
             row_session = {"am": "morning", "pm": "day", "afternoon": "day"}.get(row_session, row_session)
-            if row_session and row_session != session:
+            # Frozen DAY positions retain the same economic lifecycle across
+            # AM/PM/close sessions. Never discard an unresolved same-cycle
+            # sell just because the runner has changed session.
+            day_cycle_guard = bool(day_v2_contract_active
+                                   and position_cycle_id
+                                   and self.env == "practice"
+                                   and self.STRATEGY_NAME == "pb1_pullback_close"
+                                   and str(code).zfill(6) != "122630"
+                                   and (not row_cycle or row_cycle == str(position_cycle_id)))
+            if row_session and row_session != session and not day_cycle_guard:
                 continue
             prior_stage = str(row.get("stage") or request.get("exit_stage") or "")
             prior_status = str(row.get("status") or "").upper()

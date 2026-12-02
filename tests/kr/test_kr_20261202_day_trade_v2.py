@@ -208,3 +208,42 @@ def test_day_v2_ack_cache_defers_to_durable_gate_without_clearing():
     assert "if session_blocked and not _day_v2_defer_ack_cache:" in early
     assert ".pop(" not in early and ".clear(" not in early
     assert source.index("self._durable_sell_block(") < source.index("if code_key in self._session_sell_blocked_codes:")
+
+
+@pytest.mark.parametrize("status", ["ACKED", "SUBMITTED", "UNRESOLVED_ACK", "PARTIAL_FILLED"])
+def test_day_v2_prior_session_pending_sell_blocks_close(monkeypatch, status):
+    from types import SimpleNamespace
+    from trader.pb1_engine import PB1Engine
+    monkeypatch.setenv("PB1_SESSION_KIND", "afternoon")
+    row={"strategy":"pb1_pullback_close","position_cycle_id":"cycle",
+         "stage":"TP1","status":status,"order_id":"old-order",
+         "request_json":{"trade_session":"morning","pre_order_holding_qty":7,
+                         "submitted_qty":2,"exit_reason":"EXIT_DAY_TP1"}}
+    engine=SimpleNamespace(env="practice",STRATEGY_NAME="pb1_pullback_close",
+                           window_internal="day",_authoritative_balance=None,
+                           orders_repo=SimpleNamespace(list_today_orders=lambda *a,**k:[row]))
+    blocked, prior=PB1Engine._durable_sell_block(engine,code="108490",
+        position_cycle_id="cycle",exit_stage="FULL_EXIT",day_v2_contract_active=True)
+    assert blocked and prior["order_id"]=="old-order"
+    # Preserve the preexisting legacy session filter for non-DAY positions.
+    assert PB1Engine._durable_sell_block(engine,code="108490",
+        position_cycle_id="cycle",exit_stage="FULL_EXIT")== (False,None)
+    assert PB1Engine._durable_sell_block(engine,code="108490",
+        position_cycle_id="other",exit_stage="FULL_EXIT",
+        day_v2_contract_active=True)==(False,None)
+
+
+def test_day_v2_cross_session_cancel_requires_exact_proof(monkeypatch):
+    from types import SimpleNamespace
+    from trader.pb1_engine import PB1Engine
+    monkeypatch.setenv("PB1_SESSION_KIND", "close")
+    row={"strategy":"pb1_pullback_close","position_cycle_id":"cycle",
+         "stage":"TP1","status":"CANCELLED","order_id":"old-order",
+         "request_json":{"trade_session":"morning","exit_reason":"EXIT_DAY_TP1"},
+         "response_json":{}}
+    engine=SimpleNamespace(env="practice",STRATEGY_NAME="pb1_pullback_close",
+                           window_internal="close",_authoritative_balance=None,
+                           orders_repo=SimpleNamespace(list_today_orders=lambda *a,**k:[row]))
+    blocked, prior=PB1Engine._durable_sell_block(engine,code="108490",
+        position_cycle_id="cycle",exit_stage="FULL_EXIT",day_v2_contract_active=True)
+    assert blocked and prior["order_id"]=="old-order"
