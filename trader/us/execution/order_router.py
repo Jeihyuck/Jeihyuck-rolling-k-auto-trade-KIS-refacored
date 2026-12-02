@@ -41,6 +41,52 @@ logger = logging.getLogger(__name__)
 AI_TECH_COMBINED_CLUSTERS = {"AI_SEMI", "AI_SOFTWARE", "DATA_CENTER_POWER", "MEGA_TECH"}
 
 
+# Order-fence reason classification is telemetry, never permission. Preserve
+# exact, allowlisted guard codes so unrelated P10 setup errors are not merged
+# with legitimately stale TP prices or the new P04 SUBMITTED-only fence.
+_US_PRE_HTTP_CODES = (
+    "US_ACCOUNT_SUBMITTED_AUTHORITY_FENCED_BEFORE_HTTP",
+    "US_ACCOUNT_RESERVATION_FENCED_BEFORE_HTTP",
+    "US_STAGE4_WRITER_FENCED_BEFORE_HTTP",
+    "US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP",
+    "US_TP_STAGE_CLAIM_FENCED_AFTER_QUOTE",
+    "US_TP_STAGE_CLAIM_FENCED_BEFORE_HTTP",
+    "US_TP_DECISION_EXPIRED_BEFORE_HTTP",
+    "US_TP_DECISION_TIME_UNVERIFIED",
+    "US_TP_DECISION_AGE_CONFIG_INVALID",
+    "US_TP_LIVE_QUOTE_SOURCE_UNVERIFIED",
+    "US_TP_LIVE_QUOTE_UNVERIFIED",
+    "US_TP_LIVE_QUOTE_EXPIRED",
+    "US_TP_LIVE_QUOTE_INVALID",
+    "US_TP_LIVE_THRESHOLD_LOST",
+    "US_PORT_GUARD_REENTRY_UNVERIFIED_BEFORE_HTTP",
+    "US_PORT_GUARD_POLICY_OR_STAGE_UNVERIFIED_BEFORE_HTTP",
+    "US_LEGACY_NINE_PRE_HTTP_KIS_FENCED",
+    "CLAIM_OBSERVATION_FAILED_BEFORE_HTTP",
+    "US_ENTRY_TIMING_POLICY_NOT_APPROVED",
+    "US_ENTRY_TIMING_PROOF_MISSING",
+    "US_ENTRY_TIMING_PROOF_INVALID",
+    "US_ENTRY_TIMING_BINDING_INVALID",
+    "US_ENTRY_TIMING_SIGNAL_EXPIRED",
+    "US_ENTRY_TIMING_PRICE_CAP_VIOLATED",
+    "US_ENTRY_TIMING_WS_QUOTE_MISSING",
+    "US_ENTRY_TIMING_WS_QUOTE_STALE",
+    "US_ENTRY_TIMING_BROKER_PRICE_MOVED",
+    "US_ENTRY_TIMING_REBOUND_INVALIDATED",
+    "US_KIS_ORDER_ALLOWED=0",
+    "trading_region_not_us", "kis_env_not_practice",
+    "paper_trading_not_enabled", "us_live_trading_disabled",
+    "disable_real_trading_enabled", "dry_run_enabled",
+)
+
+
+def classify_us_pre_http_failure_code(error: BaseException) -> str:
+    """Stable diagnostic code; never expose arbitrary exception text or secrets."""
+    raw = str(error)
+    return next((code for code in _US_PRE_HTTP_CODES if code in raw),
+                "pre_http_setup_failed")
+
+
 def us_add_contract_requires_lot_policy(intent: dict, original_contract: dict) -> bool:
     """Fail closed when ADD would silently replace an original BUY's strategy.
 
@@ -3560,29 +3606,7 @@ def route_order(
         if isinstance(exc, KisUSPreSubmitError):
             # Exception text may contain credentials/URLs: log only allowlisted
             # guard codes and exception classes, while preserving journal detail.
-            guard_codes = (
-                "trading_region_not_us", "kis_env_not_practice",
-                "paper_trading_not_enabled", "us_live_trading_disabled",
-                "disable_real_trading_enabled", "dry_run_enabled",
-                "CLAIM_OBSERVATION_FAILED_BEFORE_HTTP", "US_KIS_ORDER_ALLOWED=0",
-                "US_STAGE4_WRITER_FENCED_BEFORE_HTTP",
-                "US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP",
-                "US_ACCOUNT_RESERVATION_FENCED_BEFORE_HTTP",
-                "US_TP_STAGE_CLAIM_FENCED_BEFORE_HTTP",
-                "US_TP_DECISION_EXPIRED_BEFORE_HTTP",
-                "US_TP_DECISION_TIME_UNVERIFIED",
-                "US_TP_DECISION_AGE_CONFIG_INVALID",
-                "US_ENTRY_TIMING_POLICY_NOT_APPROVED",
-                "US_ENTRY_TIMING_PROOF_MISSING", "US_ENTRY_TIMING_PROOF_INVALID",
-                "US_ENTRY_TIMING_BINDING_INVALID",
-                "US_ENTRY_TIMING_SIGNAL_EXPIRED",
-                "US_ENTRY_TIMING_PRICE_CAP_VIOLATED",
-                "US_ENTRY_TIMING_WS_QUOTE_MISSING", "US_ENTRY_TIMING_WS_QUOTE_STALE",
-                "US_ENTRY_TIMING_BROKER_PRICE_MOVED",
-                "US_ENTRY_TIMING_REBOUND_INVALIDATED",
-            )
-            failure_code = next((code for code in guard_codes if code in str(exc)),
-                                "pre_http_setup_failed")
+            failure_code = classify_us_pre_http_failure_code(exc)
             logger.error(
                 "[US_ORDER][PRE_IO_FAILURE] symbol=%s side=%s attempt=%s "
                 "code=%s error_type=%s cause_type=%s broker_submit=0",
