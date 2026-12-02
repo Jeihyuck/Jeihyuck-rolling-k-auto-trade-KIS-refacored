@@ -5138,3 +5138,30 @@ def test_us421_p13_real_postgres_unknown_broker_execution_never_uses_order_or_ob
     assert fill["meta"].get("broker_executed_at") is None
     assert order["qty_filled"] == 2
     assert order["status"] == "FILLED"
+    with pg_engine.begin() as conn:
+        events = conn.execute(text("""
+            SELECT event_type,cumulative_filled_qty,payload FROM us_order_events
+            WHERE trade_date='2026-12-01' AND client_order_key='p13-clock-proof-421'
+              AND payload->>'settlement_atomic'='true'
+        """)).mappings().all()
+    assert len(events) == 1
+    assert events[0]["event_type"] == "ORDER_FILLED"
+    assert events[0]["cumulative_filled_qty"] == 2
+    assert events[0]["payload"]["broker_execution_time_status"] == "UNKNOWN_KIS_ORDER_CUMULATIVE"
+    # Cumulative GET replay may not cause another economic application or
+    # another first-settlement completion event.
+    second = repos.mark_order_filled_by_reconcile(
+        order_no="p13-order-421", client_order_key="p13-clock-proof-421",
+        symbol="GME", side="SELL", filled_qty=2, requested_qty=2,
+        cumulative_filled_qty=2, avg_price_usd=24.25,
+        evidence_type="KIS_ORDER_CUMULATIVE_ACTUAL",
+        source="fills_by_order_no", trade_date="2026-12-01",
+    )
+    assert second["status"] == "OK"
+    with pg_engine.begin() as conn:
+        count = conn.execute(text("""
+            SELECT COUNT(*) FROM us_order_events
+            WHERE trade_date='2026-12-01' AND client_order_key='p13-clock-proof-421'
+              AND payload->>'settlement_atomic'='true'
+        """)).scalar_one()
+    assert count == 1
