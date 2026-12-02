@@ -914,7 +914,21 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
                 if child is not None:
                     logger.info("[US_PREP][OPENING_OBSERVER_STARTED] pid=%s read_only=1", child.pid)
         except Exception as exc:
-            logger.warning("[US_PREP][COLLECTION_PRIORITY_UNAVAILABLE] type=%s", type(exc).__name__)
+            logger.error("[US_PREP][COLLECTION_PRIORITY_UNAVAILABLE] type=%s action=NO_NEW_BUY",
+                         type(exc).__name__)
+            if (os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+                    and int(contract.get("entry_can_proceed", 0) or 0) == 1):
+                # A failed immutable PREP read-back must never be reported as
+                # a successful trading PREP, even if Final30 scoring passed.
+                final_status = "ERROR"
+                trade_can_proceed = 0
+                trade_block_reason = "PREP_LOCK_READBACK_FAILED"
+                result_dict["prep_lock_verified"] = False
+                result_dict["trade_can_proceed"] = 0
+                result_dict["trade_block_reason"] = trade_block_reason
+                if not finish_us_prep_run(run_id=run_id, status="ERROR",
+                                          result=result_dict):
+                    logger.error("[US_PREP][LOCK_FAILURE_RUN_STATUS_NOT_PERSISTED] run_id=%s", run_id)
 
     logger.info(
         "[US_PREP][FINISH] status=%s final30=%d score_nonzero=%d trade_can_proceed=%d",
