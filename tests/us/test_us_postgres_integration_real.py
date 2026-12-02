@@ -5165,3 +5165,36 @@ def test_us421_p13_real_postgres_unknown_broker_execution_never_uses_order_or_ob
               AND payload->>'settlement_atomic'='true'
         """)).scalar_one()
     assert count == 1
+
+
+def test_us421_p15_real_postgres_outbox_failure_rolls_back_fill_and_order(pg_engine, monkeypatch):
+    """Current-day economic state never commits without its fill-commit outbox."""
+    from sqlalchemy import text
+    import trader.us.db.repos as repos
+    with pg_engine.begin() as conn:
+        conn.execute(text("""INSERT INTO us_orders
+            (trade_date,client_order_key,symbol,exchange,side,qty_requested,
+             qty_filled,avg_price_usd,order_no,status,meta)
+            VALUES ('2026-12-01','p15-rollback-test-421','ABT','NYSE','SELL',3,
+                    0,NULL,'p15-order-421','ACK','{}'::jsonb)"""))
+    monkeypatch.setattr(repos, "append_us_order_event", lambda *a, **kw: False)
+    out = repos.mark_order_filled_by_reconcile(
+        order_no="p15-order-421", client_order_key="p15-rollback-test-421",
+        symbol="ABT", side="SELL", filled_qty=3, requested_qty=3,
+        cumulative_filled_qty=3, avg_price_usd=100.25,
+        evidence_type="KIS_ORDER_CUMULATIVE_ACTUAL",
+        source="fills_by_order_no", trade_date="2026-12-01",
+    )
+    assert out["status"] == "RECONCILE_UPDATE_FAILED"
+    with pg_engine.begin() as conn:
+        order = conn.execute(text("""
+            SELECT qty_filled,status FROM us_orders
+            WHERE client_order_key='p15-rollback-test-421'
+        """)).mappings().one()
+        n_fills = conn.execute(text("""
+            SELECT COUNT(*) FROM us_fills
+            WHERE order_no='p15-order-421'
+        """)).scalar_one()
+    assert order["qty_filled"] == 0
+    assert order["status"] == "ACK"
+    assert n_fills == 0
