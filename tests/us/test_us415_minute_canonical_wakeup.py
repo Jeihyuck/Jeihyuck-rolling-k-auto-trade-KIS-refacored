@@ -15,12 +15,19 @@ def test_readonly_minute_event_one_wakeup_per_verified_bar(tmp_path, monkeypatch
     monkeypatch.setattr(opportunity, "effective_mode", lambda: "ENFORCE")
     monkeypatch.setattr(observer, "locked_prep_entry_pairs",
                         lambda **kw: {("AAA", "NYSE")})
-    monkeypatch.setattr(hot, "collection_manifest", lambda **kw: {"generation": "g"})
-    # Reader normally checks the fresh 5-second owner-specific READY event;
-    # the poll independently checks its PREP membership and native minute.
+    # No READY quote event is required for a completed native 1m wake.
     monkeypatch.setattr(hot, "read_hot_retry_hints",
-                        lambda **kw: {("AAA", "NYSE"), ("COLD", "NYSE")})
+                        lambda **kw: __import__("pytest").fail("WS READY must not gate native minute"))
     day = "2026-12-01"
+    manifest_path = observer.priority_manifest_path(
+        env="practice", scope="account:epoch",
+        trade_date=day, base=tmp_path).with_suffix(".prep.json")
+    import json
+    manifest_path.write_text(json.dumps({
+        "schema": "US_PREP_COLLECTION_PRIORITY_V2",
+        "generation": "g", "is_order_authorization": False,
+        "hot": [{"symbol": "AAA", "exchange": "NYSE"}], "warm": [],
+    }), encoding="utf-8")
     db = observer.open_store(observer.store_path(
         env="practice", account_scope="account:epoch", trade_date=day, base=tmp_path))
     def persist(minute):
@@ -38,8 +45,11 @@ def test_readonly_minute_event_one_wakeup_per_verified_bar(tmp_path, monkeypatch
             base=tmp_path, clock=lambda: now[0].timestamp(), monotonic=lambda: 10,
             consumed=consumed)
         first = poll()
-        assert first == {"kind": "hot_slot", "generation": "g",
-                         "pairs": [["AAA", "NYSE"]]}
+        first_minute = db.execute(
+            "SELECT minute_et FROM verified_bars WHERE symbol='AAA' ORDER BY minute_et DESC LIMIT 1"
+        ).fetchone()[0]
+        assert first == {"kind": "minute_slot", "generation": "g",
+                         "pairs": [["AAA", "NYSE", first_minute]]}
         assert poll() is None  # same completed native minute cannot spin
         # A new focused canonical Tick must not reset the same-day event ID.
         same_session_poll = hot.make_locked_minute_slot_poll(
@@ -51,7 +61,9 @@ def test_readonly_minute_event_one_wakeup_per_verified_bar(tmp_path, monkeypatch
                           tzinfo=ZoneInfo("America/New_York"))
         persist("10:07")
         second = poll()
-        assert second == first  # a newer completed native minute is eligible
+        assert second["kind"] == "minute_slot"
+        assert second["pairs"][0][:2] == ["AAA", "NYSE"]
+        assert second["pairs"][0][2] != first_minute
         assert poll() is None
     finally:
         db.close()
