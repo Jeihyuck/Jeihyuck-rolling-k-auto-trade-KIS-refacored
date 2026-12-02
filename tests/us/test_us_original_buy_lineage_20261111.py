@@ -602,3 +602,28 @@ def test_next_day_partial_sell_keeps_original_cycle_only_after_native_proof():
     assert check() is None
     db.rows = [_native_verified_sell_row(sold=3)]
     assert check() is None  # expected two-share delta, not three
+
+
+
+def test_original_buy_proven_without_fabricating_kis_execution_timestamp():
+    row = original_row()
+    row["filled_at"] = None
+    row["fill_meta"].update({
+        "broker_execution_time_status": "UNKNOWN_KIS_ORDER_CUMULATIVE",
+        "broker_executed_at": None,
+        "broker_observed_at": "2026-11-10T16:00:08+00:00",
+    })
+    proof = select_verified_us_original_buy_scope(
+        [row], symbol="AMGN", qty=6, identity=IDENTITY,
+    )
+    assert proof is not None  # source, qty, owner, epoch & contract prove BUY
+    assert proof["filled_at"] is None  # KIS order time is NOT execution proof
+    assert proof["broker_execution_time_status"] == "UNKNOWN_KIS_ORDER_CUMULATIVE"
+    assert proof["position_cycle_id"] == CYCLE
+
+    # An empty/local-only timestamp cannot pass the missing timestamp guard.
+    row["fill_meta"]["broker_observed_at"] = ""
+    row["fill_meta"].pop("observed_at", None)
+    assert select_verified_us_original_buy_scope(
+        [row], symbol="AMGN", qty=6, identity=IDENTITY,
+    ) is None
