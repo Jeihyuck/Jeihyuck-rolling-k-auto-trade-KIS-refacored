@@ -160,19 +160,27 @@ def start(*,day,account_scope,final30_file=None):
                     now=datetime.now(KST)
                     if now.date().isoformat()!=day or now.time()>clock(15,32): break
                     try:
-                        if engine is None: engine=get_engine()
                         priority=load_prep_collection(date=day,account_scope=account_scope,
                               now=now,final30_file=final30_file)
-                        # After the lock expires, existing spooled evidence may
-                        # be mirrored but no later proof is relabelled.
+                        # Capture the signed local scope before any DB call:
+                        # a DB outage must not erase the actual 09:30 evidence.
+                        # Local capture is diagnostic; DB write independently
+                        # verifies the current active epoch.
+                        if priority:
+                            candidate=str(priority.get("epoch") or "")
+                            if not candidate or Path(candidate).name!=candidate or candidate in {".",".."}:
+                                raise ValueError("KR_PREP_MIRROR_EPOCH_PATH")
+                            local_root=base/candidate
+                            phase=_phase_at(now,local_root)
+                            if phase=="LATEST" or not (local_root/(phase+".json")).exists():
+                                spool(local_root,build_snapshot(priority=priority,account_scope=account_scope,
+                                                          observed_at=now,phase=phase))
+                        if engine is None: engine=get_engine()
                         epoch=active_trading_epoch_id(engine,env="practice",
                                       account_id=account_scope,required=True)
                         root=base/str(epoch)
-                        if priority and priority.get("epoch")==str(epoch):
-                            phase=_phase_at(now,root)
-                            if phase=="LATEST" or not (root/(phase+".json")).exists():
-                                spool(root,build_snapshot(priority=priority,account_scope=account_scope,
-                                                          observed_at=now,phase=phase))
+                        # After the lock expires, mirror existing spooled
+                        # evidence without relabelling later backfills.
                         for file in sorted(root.glob("*.json")):
                             payload=read_spool(file)
                             if (payload["membership"]["epoch"]!=str(epoch) or payload["trade_date"]!=day
