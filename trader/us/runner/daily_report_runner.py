@@ -2119,6 +2119,8 @@ def run_daily_report(
         f"- Audit status: {_chain.get('status', 'UNAVAILABLE')}",
         f"- Broker-confirmed order chains: {_chain.get('kis_broker_chain_verified_count', 0)} / {_chain.get('order_count', 0)}",
         f"- Pre-HTTP aborts (not submitted orders): {_chain.get('safe_pre_http_abort_attempt_count', 0)}",
+        f"- Pre-HTTP abort reasons (exact verified attempts only): {_chain.get('pre_http_abort_reason_counts', {})}",
+        f"- Contradictory pre-HTTP abort certificates: {_chain.get('pre_http_abort_contradictory_attempt_count', 0)}",
         f"- Missing verified 5W1H decisions: {_chain.get('missing_5w1h_count', 0)}",
         f"- Broker/DB evidence quantity discrepancies: {_chain.get('broker_db_quantity_conflict_count', 0)}",
         f"- Broker ACKs by session: {_chain.get('broker_ack_by_session', {})}",
