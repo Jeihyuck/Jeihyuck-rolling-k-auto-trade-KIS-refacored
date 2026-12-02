@@ -228,7 +228,11 @@ def test_prep_observer_child_inputs_share_repo_root_after_cwd_switch(
     spawned = []
 
     def fake_popen(args, **kwargs):
-        spawned.append((args, kwargs))
+        import os
+        # Popen receives an open stream whose .name is an integer FD on WSL.
+        # Inspect the target *before* start_prep_observer closes the stream.
+        log_path = os.readlink(f"/proc/self/fd/{kwargs['stdout'].fileno()}")
+        spawned.append((args, kwargs, log_path))
         return SimpleNamespace(pid=999)
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
@@ -238,10 +242,10 @@ def test_prep_observer_child_inputs_share_repo_root_after_cwd_switch(
         rows=rows, now_et=datetime(2026, 12, 1, 8, 30, tzinfo=NY),
     )
     assert launched.pid == 999 and len(spawned) == 1
-    args, kwargs = spawned[0]
+    args, kwargs, log_path = spawned[0]
     watchlist_path = Path(args[args.index("--watchlist-file")+1])
     assert watchlist_path.is_absolute()
     assert watchlist_path.parent == root / "runtime/private"
     assert json.loads(watchlist_path.read_text(encoding="utf-8")) == rows
-    assert Path(kwargs["stdout"].name).parent == root / "runtime/logs"
+    assert Path(log_path).parent == root / "runtime/logs"
     assert kwargs["env"]["US_KIS_ORDER_ALLOWED"] == "0"
