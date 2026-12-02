@@ -258,6 +258,7 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
     from trader.us.execution.reconcile import reconcile_ack_orders_with_balance
     from trader.us.execution.stage4_phase_latency import Stage4PhaseTimer
     phase = Stage4PhaseTimer()
+    fill_receipt_commit_metrics = None
     # The Stage4 worker can fetch current KIS fills BEFORE latching original
     # historical evidence. The read-only GET cannot mutate DB, so it does
     # not consume the historical snapshot's strict 15s replay/READY budget.
@@ -286,6 +287,20 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
         memo.mark_persisted_digest(broker_digest, status=save.get("status", ""))
         if save.get("status") != "OK":
             raise RuntimeError("US_STAGE4_FILLS_PERSIST_UNVERIFIED")
+        # This timestamp is AFTER save_fills_with_result's transaction has
+        # returned, not a surrogate for broker execution time.
+        from trader.us.execution.stage4_phase_latency import (
+            verified_fill_receive_to_commit,
+        )
+        fill_receipt_commit_metrics = verified_fill_receive_to_commit(
+            broker_fills,
+            committed_utc=datetime.now(timezone.utc).isoformat(),
+        )
+        logger.info(
+            "[US_STAGE4][FILL_RECEIVE_COMMIT] receipt=%s "
+            "broker_execution_to_commit=UNKNOWN_IF_NO_EXECUTION_PROOF",
+            fill_receipt_commit_metrics,
+        )
     else:
         logger.info("[US_STAGE4][FILL_SAVE_MEMO_HIT] count=%d verified_prior_save=1", len(broker_fills))
     phase.mark("db_fill_persist_or_memo")
@@ -366,6 +381,7 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
             int(replay.get("unresolved_count") or 0),
         ),
         "filled_rows":len(fills.get("fills") or []),
+        "fill_receipt_commit":fill_receipt_commit_metrics,
         "latency":metrics,
     }
 
