@@ -7,6 +7,7 @@ import pytest
 from trader.us.execution.fill_evidence_inbox import (
     connect_inbox, drain_verified_snapshots, enqueue_verified_snapshot,
     evidence_digest, identity_key, inbox_path, pending_evidence_count,
+    read_only_inbox_health,
 )
 from trader.us.execution.independent_fill_collector import (
     collector_should_run, require_reader_scope, start_fill_evidence_collector,
@@ -308,3 +309,52 @@ def test_stage4_first_drains_inbox_then_does_authoritative_broker_reconcile(
         assert pending_evidence_count(check) == 0
     finally:
         check.close()
+
+
+def test_close_readonly_health_distinguishes_missing_pending_and_committed(tmp_path):
+    def health():
+        return read_only_inbox_health(
+            env="practice", account_id="verified-account",
+            epoch_id="verified-epoch", trade_date=DAY, base=tmp_path,
+        )
+    assert health()["status"] == "NOT_PRESENT"
+    assert health()["pending"] is None
+    path = inbox_path(
+        env="practice", account_id="verified-account",
+        epoch_id="verified-epoch", trade_date=DAY, base=tmp_path,
+    )
+    db = connect_inbox(path)
+    try:
+        enqueue_verified_snapshot(db, scope_key=SCOPE, fills=[fill()])
+        active = health()
+        assert active["status"] == "PENDING_SETTLEMENT"
+        assert active["pending"] == 1 and active["committed"] == 0
+        assert drain_verified_snapshots(
+            db, scope_key=SCOPE, persist=lambda _: {"status": "OK"},
+        )["settled"] == 1
+        complete = health()
+        assert complete["status"] == "OK"
+        assert complete["pending"] == 0 and complete["committed"] == 1
+        assert complete["receipt_to_commit"]["p95_ms"] >= 0
+    finally:
+        db.close()
+
+
+def test_close_health_rejects_foreign_scope_record(tmp_path):
+    path = inbox_path(
+        env="practice", account_id="verified-account",
+        epoch_id="verified-epoch", trade_date=DAY, base=tmp_path,
+    )
+    db = connect_inbox(path)
+    try:
+        enqueue_verified_snapshot(db, scope_key=SCOPE, fills=[fill()])
+        db.execute("UPDATE broker_evidence SET identity_key='another-scope'")
+        db.commit()
+        observed = read_only_inbox_health(
+            env="practice", account_id="verified-account",
+            epoch_id="verified-epoch", trade_date=DAY, base=tmp_path,
+        )
+        assert observed["status"] == "FOREIGN_SCOPE"
+        assert observed["pending"] is None
+    finally:
+        db.close()
