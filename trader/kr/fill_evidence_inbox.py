@@ -90,7 +90,13 @@ def native_identity(order, scope, day):
         at = datetime.fromisoformat(str(at))
     if at.tzinfo is None or at.astimezone(KST).date() != day:
         raise ValueError("KR_INBOX_ORDER_DAY")
-    return {**{k:str(order[k]) for k in fields}, "scope":scope_key(scope, day),
+    # Only frozen DAY V2 SELLs may use the zero-fill cancellation lane.
+    # Preserve the original identity format for all other orders.
+    from trader.kr.day_trade_cancel import is_day_v2_sell
+    request=order.get("request_json") or {}
+    day_cancel=(isinstance(request,dict) and is_day_v2_sell(order,request))
+    return {**({"day_v2_cancel": True} if day_cancel else {}),
+            **{k:str(order[k]) for k in fields}, "scope":scope_key(scope, day),
             "code":code, "side":order["side"], "day":day.isoformat(),
             "odno":_order_no(order.get("kis_odno")), "requested":_qty(order["qty"])}
 
@@ -109,6 +115,17 @@ def native_economics(raw, identity):
         qty = _qty(raw["tot_ccld_qty"])
         amount = Decimal(str(raw["tot_ccld_amt"]))
         avg = Decimal(str(raw["avg_prvs"]))
+        if qty == 0:
+            # A zero fill is never a BUY or a generic no-trade proof.
+            # Require exact native terminal cancellation of this DAY SELL.
+            if (identity.get("day_v2_cancel") is not True or identity["side"]!="SELL"
+                    or not amount.is_finite() or amount != 0):
+                return None
+            from trader.kr.day_trade_cancel import exact_cancel_proof
+            proof=exact_cancel_proof(raw,order={"code":identity["code"],
+                "kis_odno":identity["odno"],"qty":identity["requested"]},
+                trade_date=date.fromisoformat(identity["day"]))
+            return (0,amount) if proof is not None else None
         if (not 0 < qty <= identity["requested"] or not amount.is_finite() or amount <= 0
                 or not avg.is_finite() or avg <= 0
                 or abs(amount/qty-avg) > max(Decimal("1"), avg*Decimal("0.001"))):
@@ -238,14 +255,28 @@ def durable_applied(engine, scope, day, identity, raw):
             qty, amount = native_economics(raw, identity)
             confirmed = _qty(response.get("confirmed_fill_qty") or 0)
             notional = Decimal(str(response.get("confirmed_fill_notional") or 0))
-            if confirmed < qty or confirmed > identity["requested"] or not notional.is_finite() or notional <= 0:
+            if confirmed < qty or confirmed > identity["requested"] or not notional.is_finite() or notional < 0:
+                return False
+            zero_cancel=(qty==0 and identity.get("day_v2_cancel") is True)
+            if zero_cancel:
+                from trader.kr.day_trade_cancel import persisted_cancel_proof
+                if (confirmed!=0 or notional!=0 or order.get("status")!="CANCELLED"
+                        or persisted_cancel_proof(order,response) is None
+                        or response.get("day_v2_cancellation_row")!=raw):
+                    return False
+            elif notional<=0:
                 return False
             if confirmed == qty and notional != amount:
                 return False
             # A terminal cancellation must not be discarded merely because
             # its cumulative fill quantity was previously committed.
-            if _qty(raw.get("cncl_cfrm_qty") or 0) > 0 and order.get("status") not in {"CANCELLED","FILLED"}:
-                return False
+            if _qty(raw.get("cncl_cfrm_qty") or 0) > 0:
+                if order.get("status") not in {"CANCELLED","FILLED"}:
+                    return False
+                if identity.get("day_v2_cancel") is True and order.get("status")=="CANCELLED":
+                    from trader.kr.day_trade_cancel import persisted_cancel_proof
+                    if persisted_cancel_proof(order,response) is None:
+                        return False
             fills = conn.execute(sa.select(schema.fills).where(
                 schema.fills.c.order_id == order["order_id"])).mappings().all()
             seen, total_qty, total_amount = set(),0,Decimal(0)
@@ -272,7 +303,12 @@ def durable_applied(engine, scope, day, identity, raw):
             )).mappings().one_or_none()
             if position is None:
                 return False
-            if identity["side"]=="BUY":
+            if zero_cancel:
+                # No execution means no economic watermark is created. The
+                # original position must still exist, and the attempt below
+                # must prove authoritative cancellation with zero fills.
+                pass
+            elif identity["side"]=="BUY":
                 marker=(position.get("entry_meta_json") or {}).get("broker_truth_buy_applied_orders",{}).get(identity["order_id"],{})
                 if (_qty(marker.get("qty") or 0)!=confirmed
                         or abs(Decimal(str(marker.get("notional") or 0))-notional)>Decimal("1")):
@@ -296,7 +332,8 @@ def durable_applied(engine, scope, day, identity, raw):
             )).mappings().one_or_none()
             return bool(attempt and attempt["authoritative"] is True
                         and _qty(attempt["cumulative_filled_qty"] or 0)==confirmed
-                        and attempt["attempt_state"] in {"FILLED","PARTIALLY_FILLED","CANCELLED"})
+                        and attempt["attempt_state"] in ({"CANCELLED"} if zero_cancel else
+                            {"FILLED","PARTIALLY_FILLED","CANCELLED"}))
         except (TypeError,ValueError,KeyError,AttributeError,InvalidOperation,OverflowError):
             return False
 

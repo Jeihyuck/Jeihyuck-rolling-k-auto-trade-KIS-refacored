@@ -65,3 +65,12 @@ def test_fast_probe_requires_exact_durable_client_key(target_fixture):
         recon.reconcile_today(engine=object(), kis=kis, ctx=ctx, target_ack=target)
     repos["OrdersRepo"].upsert_reconciled_order.assert_not_called()
     assert not repos["FillsRepo"].mock_calls and not repos["PositionsRepo"].mock_calls
+
+
+def test_zero_fill_ack_probe_still_never_writes(target_fixture):
+    kis,ctx,target,row,repos=target_fixture
+    kis.inquire_daily_ccld.return_value={"rt_cd":"0","output1":[
+        {**row,"tot_ccld_qty":"0","avg_prvs":"0","cncl_cfrm_qty":"7","rmn_qty":"0"}]}
+    result=recon.reconcile_today(engine=object(),kis=kis,ctx=ctx,target_ack=target)
+    assert result["target_only"] and not result["ok"] and result["fills"]==0
+    assert all(not repo.mock_calls for repo in repos.values())

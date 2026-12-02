@@ -1932,10 +1932,16 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             positive_qty = _to_int(_first_value(broker_row, ["tot_ccld_qty", "ccld_qty", "filled_qty"])) or 0
             positive_price = _to_float(_first_value(broker_row, ["ccld_prc", "avg_prvs", "filled_price"])) or 0.0
             positive_notional = _to_float(_first_value(broker_row, ["tot_ccld_amt"])) or 0.0
+            # The fast ACK probe stays positive-only. The durable inbox may
+            # carry an exact zero-fill DAY SELL terminal cancellation, never
+            # an ACK/absence or generic zero-quantity row.
+            zero_day_cancel = bool(_inbox_evidence is not None
+                and _inbox_evidence[0].get("day_v2_cancel") is True
+                and side == "SELL" and positive_qty == 0)
             if (code != target_ack[0] or side != target_ack[1]
                     or not actual_odno.isdigit() or actual_odno.zfill(10) != target_ack[2].zfill(10)
-                    or actual_date != today or positive_qty <= 0
-                    or not (positive_price > 0 or positive_notional > 0)):
+                    or actual_date != today or (not zero_day_cancel and (
+                        positive_qty <= 0 or not (positive_price > 0 or positive_notional > 0)))):
                 continue
         if strict_sell_targets is not None:
             expected_target = strict_sell_targets.get(code)

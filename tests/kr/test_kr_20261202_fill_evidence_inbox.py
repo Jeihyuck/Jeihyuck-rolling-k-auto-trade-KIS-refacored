@@ -189,3 +189,23 @@ def test_collector_query_excludes_wrong_day_and_owner(tmp_path):
     second=read_target_page(engine,SCOPE,DAY,after=first[-1]["order_id"])
     assert [r["order_id"] for r in second]==[f"{i:03d}" for i in range(32,40)]
     assert read_target_page(engine,SCOPE,DAY,after="039")==[]
+
+
+def test_zero_fill_day_sell_cancellation_only_exact_frozen_contract(tmp_path):
+    from trader.kr.day_trade_v2 import freeze_plan
+    sell={**ORDER,"side":"SELL","request_json":{
+        "strategy_owner":"KR_STANDARD","entry_exit_plan":freeze_plan({"trade_horizon":"DAY_TRADE"})}}
+    ident=native_identity(sell,SCOPE,DAY)
+    raw={**ROW,"sll_buy_dvsn_cd":"01","tot_ccld_qty":"0","tot_ccld_amt":"0",
+         "avg_prvs":"0","cncl_yn":"N","cncl_cfrm_qty":"7","rjct_qty":"0","rmn_qty":"0"}
+    assert ident["day_v2_cancel"] is True
+    assert native_economics(raw,ident)==(0,0)
+    assert native_economics(raw,native_identity({**sell,"request_json":{}},SCOPE,DAY)) is None
+    for change in ({"cncl_cfrm_qty":"6"},{"rmn_qty":"1"},{"rjct_qty":"1"},
+                   {"tot_ccld_amt":"1"},{"ord_dt":"20261201"},{"odno":"43"},
+                   {"synthetic":True},{"sll_buy_dvsn_cd":"02"}):
+        assert native_economics({**raw,**change},ident) is None
+    with closing(connect(inbox_path(SCOPE,DAY,tmp_path/"private"))) as db:
+        assert enqueue(db,identity=ident,response={"rt_cd":"0","output1":[raw]})==1
+        assert enqueue(db,identity=ident,response={"rt_cd":"0","output1":[raw]})==0
+        assert pending(db,ident["scope"])[0][2]==raw
