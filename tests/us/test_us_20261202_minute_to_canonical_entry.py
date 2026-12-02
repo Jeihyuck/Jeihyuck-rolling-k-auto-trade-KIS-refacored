@@ -168,3 +168,27 @@ def test_native_bar_conflict_prevents_wakeup_and_focused_buy(tmp_path, monkeypat
         ) == []
     finally:
         db.close()
+
+
+
+def test_one_candidate_blocked_by_canonical_filters_does_not_starve_others(
+        tmp_path, monkeypatch):
+    rows, scope, now, db = _case(tmp_path, monkeypatch)
+    try:
+        _native_minute(db, now, "X00")
+        _native_minute(db, now, "X01")
+        poll = hot.make_locked_minute_slot_poll(
+            env="practice", scope=scope, trade_date=DAY,
+            base=tmp_path, clock=lambda: now[0].timestamp(),
+            monotonic=lambda: 50.0,
+        )
+        focus = poll()
+        assert focus is not None and len(focus["pairs"]) == 2
+        # Market/cluster filters rejected X01 BEFORE focused BUY evaluation.
+        retained = hot.select_focused_minute_rows(
+            rows[:1], focus, env="practice", scope=scope, trade_date=DAY,
+            now_epoch=now[0].timestamp(), base=tmp_path,
+        )
+        assert [row["symbol"] for row in retained] == ["X00"]
+    finally:
+        db.close()
