@@ -3235,43 +3235,6 @@ def route_order(
                 raise KisUSPreSubmitError(
                     "US_PORT_GUARD_POLICY_OR_STAGE_UNVERIFIED_BEFORE_HTTP"
                 ) from _guard_exc
-        observation_error = _record_claim_observation(
-            "SUBMITTED", None, authoritative=False,
-        )
-        if observation_error:
-            raise KisUSPreSubmitError(
-                f"CLAIM_OBSERVATION_FAILED_BEFORE_HTTP: {observation_error}"
-            )
-        # SUBMITTED persistence is DB I/O: a watchdog may expire during it.
-        # Fail closed after persistence as well as before it.
-        if context is not None and not context.broker_submit_allowed():
-            raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
-        # The earlier Stage4 check preceded DB persistence of SUBMITTED.
-        # A slow DB write can push that evidence past the strict 30-second
-        # validity window. Re-check AFTER the write and BEFORE native HTTP.
-        # A failed final check is still pre-I/O: journal an abort and release
-        # the attempt through the existing proven-unsent path, never retry
-        # an ambiguous broker submission.
-        if os.getenv("US_RECONCILE_WORKER_MODE", "LEGACY") == "WORKER":
-            try:
-                from trader.us.execution.authoritative_reconcile_worker import read_worker_health
-                _stage4_final = read_worker_health(env=account_env)
-                if (_stage4_final.get("reconcile_status") not in {"OK", "WARN"}
-                        or _stage4_final.get("replay_status") not in {
-                            "OK", "RECOVERED", "NO_ACTIVE_CLAIMS",
-                            "WARN", "PARTIAL", "UNRESOLVED",
-                        }):
-                    raise RuntimeError("US_STAGE4_RECONCILE_NOT_VERIFIED")
-            except Exception as _final_stage4_exc:
-                logger.warning(
-                    "[US_ORDER][STAGE4][FINAL_PRE_HTTP_FENCED] "
-                    "symbol=%s side=%s attempt=%s reason=%s",
-                    symbol_upper, side, intent["submit_attempt_id"],
-                    type(_final_stage4_exc).__name__,
-                )
-                raise KisUSPreSubmitError(
-                    "US_STAGE4_WRITER_FENCED_BEFORE_HTTP"
-                ) from _final_stage4_exc
         if _legacy_nine_auto_sell_proof is not None:
             # AFTER claim/outbox persistence and worker authority, BEFORE
             # the native KIS HTTP and final TP quote/claim fence.
@@ -3345,6 +3308,47 @@ def route_order(
                 symbol=symbol_upper, side=side, qty=qty,
                 max_decision_age_sec=_tp_max_age,
             )
+        # All CREATED-state reservation, TP stage and live-quote proofs must
+        # finish BEFORE changing the Attempt to SUBMITTED. A second CREATED
+        # check after this observation used to fence the router's own order.
+        # No slow KIS GET or CREATED-only authorization follows this boundary.
+        observation_error = _record_claim_observation(
+            "SUBMITTED", None, authoritative=False,
+        )
+        if observation_error:
+            raise KisUSPreSubmitError(
+                f"CLAIM_OBSERVATION_FAILED_BEFORE_HTTP: {observation_error}"
+            )
+        # SUBMITTED persistence is DB I/O: a watchdog may expire during it.
+        # Fail closed after persistence as well as before it.
+        if context is not None and not context.broker_submit_allowed():
+            raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
+        # The earlier Stage4 check preceded DB persistence of SUBMITTED.
+        # A slow DB write can push that evidence past the strict 30-second
+        # validity window. Re-check AFTER the write and BEFORE native HTTP.
+        # A failed final check is still pre-I/O: journal an abort and release
+        # the attempt through the existing proven-unsent path, never retry
+        # an ambiguous broker submission.
+        if os.getenv("US_RECONCILE_WORKER_MODE", "LEGACY") == "WORKER":
+            try:
+                from trader.us.execution.authoritative_reconcile_worker import read_worker_health
+                _stage4_final = read_worker_health(env=account_env)
+                if (_stage4_final.get("reconcile_status") not in {"OK", "WARN"}
+                        or _stage4_final.get("replay_status") not in {
+                            "OK", "RECOVERED", "NO_ACTIVE_CLAIMS",
+                            "WARN", "PARTIAL", "UNRESOLVED",
+                        }):
+                    raise RuntimeError("US_STAGE4_RECONCILE_NOT_VERIFIED")
+            except Exception as _final_stage4_exc:
+                logger.warning(
+                    "[US_ORDER][STAGE4][FINAL_PRE_HTTP_FENCED] "
+                    "symbol=%s side=%s attempt=%s reason=%s",
+                    symbol_upper, side, intent["submit_attempt_id"],
+                    type(_final_stage4_exc).__name__,
+                )
+                raise KisUSPreSubmitError(
+                    "US_STAGE4_WRITER_FENCED_BEFORE_HTTP"
+                ) from _final_stage4_exc
         _http_boundary_mono = time.monotonic()
         # Monotonic readiness is deliberately process-local (not persisted).
         _selected_ready = getattr(context, "_sell_selected_ready_by_symbol", None)
