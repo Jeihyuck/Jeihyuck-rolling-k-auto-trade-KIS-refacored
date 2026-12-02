@@ -9186,6 +9186,12 @@ def _run_loop(*, args: argparse.Namespace) -> None:
             _kr416_monitor.start()
             quote_wake_state.locked_minute_monitor = _kr416_monitor
         _ensure_bootstrap_migrations(engine)
+        if session_kind in {"am", "afternoon", "pm"}:
+            try:
+                from trader.kr.independent_fill_collector import start as start_fill_collector
+                start_fill_collector(engine=engine,env=ctx.env,day=_get_now_kst().date())
+            except Exception as exc:
+                logger.warning("[KR_FILL_INBOX][START_DEFERRED] type=%s",type(exc).__name__)
         _write_change_flag(False, ["init"])
         trade_start_ts = time_mod.monotonic()
         loop_started_ts = trade_start_ts

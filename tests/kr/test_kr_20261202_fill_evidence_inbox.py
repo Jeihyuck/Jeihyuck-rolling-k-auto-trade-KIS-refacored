@@ -1,0 +1,56 @@
+from contextlib import closing
+from datetime import date, datetime
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+import pytest
+
+from trader.kr.fill_evidence_inbox import (connect, enqueue, inbox_path, native_economics,
+    native_identity, pending, mark_committed, scope_key)
+
+DAY=date(2026,12,2)
+SCOPE=SimpleNamespace(env="practice",account_key="practice:12345678:01",trading_epoch_id="epoch")
+ORDER={"env":"practice","strategy":"pb1_pullback_close","code":"108490","side":"BUY",
+       "trading_epoch_id":"epoch","order_id":"id","position_cycle_id":"cycle","portfolio_epoch_id":"portfolio",
+       "client_order_key":"key","kis_odno":"0000000042","qty":7,
+       "created_at":datetime(2026,12,2,10,tzinfo=ZoneInfo("Asia/Seoul"))}
+ROW={"pdno":"108490","ord_dt":"20261202","sll_buy_dvsn_cd":"02","odno":"0000000042",
+     "ord_qty":"7","tot_ccld_qty":"2","tot_ccld_amt":"600000","avg_prvs":"300000"}
+
+
+def test_durable_duplicate_partial_restart_and_commit(tmp_path):
+    identity=native_identity(ORDER,SCOPE,DAY)
+    path=inbox_path(SCOPE,DAY,tmp_path/"private")
+    response={"rt_cd":"0","output1":[ROW]}
+    with closing(connect(path)) as db:
+        assert enqueue(db,identity=identity,response=response)==1
+        assert enqueue(db,identity=identity,response=response)==0
+        assert enqueue(db,identity=identity,response={"rt_cd":"0","output1":[{**ROW,"tot_ccld_qty":"3","tot_ccld_amt":"900000"}]})==1
+    with closing(connect(path)) as db:
+        rows=pending(db,scope_key(SCOPE,DAY))
+        assert len(rows)==2 and rows[0][1]==identity
+        mark_committed(db,rows[0][0],identity["scope"],rows[0][3])
+    with closing(connect(path)) as db:
+        assert len(pending(db,identity["scope"]))==1
+        with pytest.raises(RuntimeError,match="INTEGRITY"):
+            pending(db,"wrong")
+        with db:
+            db.execute("UPDATE evidence SET raw='{}' WHERE state='PENDING'")
+        with pytest.raises(RuntimeError,match="INTEGRITY"):
+            pending(db,identity["scope"])
+
+
+@pytest.mark.parametrize("change", [{"pdno":"122630"},{"ord_dt":"20261201"},{"odno":"43"},
+    {"tot_ccld_qty":"8"},{"tot_ccld_qty":"2.5"},{"tot_ccld_amt":"0"},{"avg_prvs":"NaN"},
+    {"sll_buy_dvsn_cd":"01"},{"ccld_no":"123"},{"synthetic":True}])
+def test_wrong_native_evidence_never_enqueued(change):
+    assert native_economics({**ROW,**change},native_identity(ORDER,SCOPE,DAY)) is None
+
+
+def test_stub_and_cross_owner(tmp_path):
+    for change in ({"code":"122630"},{"trading_epoch_id":"other"},{"strategy":"other"},{"env":"real"}):
+        with pytest.raises(ValueError):
+            native_identity({**ORDER,**change},SCOPE,DAY)
+    with closing(connect(inbox_path(SCOPE,DAY,tmp_path/"private"))) as db:
+        for flag in ("_diag_stub","_stub","_kis_disabled"):
+            assert enqueue(db,identity=native_identity(ORDER,SCOPE,DAY),
+                           response={"rt_cd":"0","output1":[ROW],flag:True})==0

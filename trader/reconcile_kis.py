@@ -1787,7 +1787,7 @@ def _defer_native_priced_buy_claim(
     )
 
 
-def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | None = None, require_authoritative: bool = False, strict_sell_targets: dict[str, tuple[str, int]] | None = None, strict_sell_order_ids: dict[str, str] | None = None, strict_sell_epoch_id: str | None = None, target_ack: tuple[str, str, str, str] | None = None) -> dict[str, object]:
+def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | None = None, require_authoritative: bool = False, strict_sell_targets: dict[str, tuple[str, int]] | None = None, strict_sell_order_ids: dict[str, str] | None = None, strict_sell_epoch_id: str | None = None, target_ack: tuple[str, str, str, str] | None = None, _inbox_evidence: tuple[dict, dict] | None = None) -> dict[str, object]:
     # Target is (symbol, side, native ODNO, durable client key). This is
     # positive-only fast settlement, NOT a complete account truth result.
     if target_ack is not None and (require_authoritative or strict_sell_targets is not None or strict_sell_order_ids is not None):
@@ -1823,10 +1823,28 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                 or not target_ack[0].isdigit() or target_ack[1] not in {"BUY", "SELL"}
                 or not target_ack[2].isdigit() or not target_ack[3]):
             raise ValueError("KR_TARGET_ACK_SCOPE_UNPROVEN")
+    if _inbox_evidence is not None and target_ack is None:
+        raise ValueError("KR_INBOX_TARGET_REQUIRED")
+    if (target_ack is None and not require_authoritative and strict_sell_targets is None
+            and trade_date is None and env == "practice" and strategy == "pb1_pullback_close"
+            and kr_scope is not None and os.getenv("WSL_RUN_MARKET") == "KR"
+            and os.getenv("KR_FILL_EVIDENCE_COLLECTOR_ENABLED", "1") == "1"):
+        try:
+            from trader.kr.fill_evidence_inbox import drain
+            drain(engine=engine,kis=kis,ctx=ctx,scope=kr_scope,day=now_kst().date())
+        except Exception as exc:
+            logger.warning("[KR_FILL_INBOX][REPLAY_DEFERRED] type=%s action=CANONICAL_FULL_RECONCILE",type(exc).__name__)
     degraded_reason: str | None = None
     _ccld_started = time.monotonic()
     try:
-        if require_authoritative:
+        if _inbox_evidence is not None:
+            from trader.kr.fill_evidence_inbox import native_economics, scope_key
+            ident, raw = _inbox_evidence
+            if (ident.get("scope") != scope_key(kr_scope,now_kst().date())
+                    or native_economics(raw,ident) is None):
+                raise ValueError("KR_INBOX_EVIDENCE_SCOPE")
+            resp = {"rt_cd":"0","output1":[raw]}
+        elif require_authoritative:
             # Complete pagination is required for a replay claiming to repair
             # missing KIS SELL economics. A partial page/HTTP timeout is never
             # proof that an order did not fill; retain its unresolved fence.
@@ -1972,6 +1990,10 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             or not source_order.get("position_cycle_id") or not source_order.get("portfolio_epoch_id")
         ):
             raise RuntimeError("KR_TARGET_ACK_DURABLE_SOURCE_MISMATCH")
+        if _inbox_evidence is not None:
+            from trader.kr.fill_evidence_inbox import native_identity
+            if native_identity(source_order,kr_scope,now_kst().date()) != _inbox_evidence[0]:
+                raise RuntimeError("KR_INBOX_DURABLE_IDENTITY_CHANGED")
         # KR_INFINITE writes an independent durable intent/fill journal. A
         # fully authenticated KIS row owned by that sleeve must not be
         # synthesized into the PB1 orders/fills ledger. Conversely, any

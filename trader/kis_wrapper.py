@@ -5181,6 +5181,15 @@ class KisAPI:
                     if ctx_area_fk100 or ctx_area_nk100:
                         headers["tr_cont"] = "N"
                     stage_deadline = getattr(self, "_kr_stage_deadline", None)
+                    if os.getenv("KR_FILL_EVIDENCE_READER_ONLY") == "1":
+                        from trader.kr import kis_shared_http_budget
+                        if not targeted or not kis_shared_http_budget.enabled(self.env):
+                            raise KisTemporaryError("KR_FILL_READER_SHARED_BUDGET_REQUIRED")
+                        granted, reason, _ = kis_shared_http_budget.acquire(
+                            environment=self.env, appkey=str(APP_KEY or ""), priority=False,
+                            observer=True, max_wait_sec=0.5)
+                        if not granted:
+                            return _empty_daily_ccld("READER_BUDGET_" + reason)
                     resp = self.session.request(
                         "GET",
                         url,
@@ -5256,6 +5265,8 @@ class KisAPI:
     # 주문 공통, 시장가/지정가, 매수/매도
     # -------------------------------
     def _order_cash(self, body: dict, *, is_sell: bool) -> Optional[dict]:
+        if os.getenv("KR_FILL_EVIDENCE_READER_ONLY") == "1":
+            raise KISBlockedError("KR_FILL_READER_BROKER_POST_DENIED")
         url = f"{API_BASE_URL}/uapi/domestic-stock/v1/trading/order-cash"
         
         from trader.config import get_live_gate_status_fresh

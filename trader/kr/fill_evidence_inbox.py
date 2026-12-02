@@ -1,0 +1,236 @@
+"""KR PB1 practice native cumulative execution inbox.
+
+Independent GET reader persists evidence; ONLY canonical PB1 reconcile_today
+may apply it. No order submission, new economic writer or BUY authorization.
+"""
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+from zoneinfo import ZoneInfo
+
+KST = ZoneInfo("Asia/Seoul")
+
+
+def _json(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def scope_key(scope, day: date) -> str:
+    if scope.env != "practice" or not scope.account_key or not scope.trading_epoch_id:
+        raise ValueError("KR_INBOX_SCOPE_INVALID")
+    return hashlib.sha256(_json(["KR", "PB1", scope.env, scope.account_key,
+                                scope.trading_epoch_id, day.isoformat()]).encode()).hexdigest()
+
+
+def inbox_path(scope, day: date, base: Path | None = None) -> Path:
+    if base is None:
+        from trader.runtime_paths import repo_root
+        base = repo_root() / "runtime" / "kr" / "fill-evidence"
+    return Path(base) / (day.isoformat() + "-" + scope_key(scope, day)[:32] + ".sqlite3")
+
+
+def connect(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.parent.is_symlink() or path.is_symlink():
+        raise ValueError("KR_INBOX_SYMLINK")
+    if path.parent.stat().st_uid != os.getuid() or path.parent.stat().st_mode & 0o077:
+        raise ValueError("KR_INBOX_DIRECTORY_PERMISSIONS")
+    db = sqlite3.connect(str(path), timeout=0.5)
+    try:
+        os.chmod(path, 0o600)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("""CREATE TABLE IF NOT EXISTS evidence (
+            digest TEXT PRIMARY KEY, scope TEXT NOT NULL, identity TEXT NOT NULL,
+            raw TEXT NOT NULL, received TEXT NOT NULL, committed TEXT,
+            state TEXT NOT NULL DEFAULT 'PENDING')""")
+        db.execute("CREATE INDEX IF NOT EXISTS kr_inbox_pending ON evidence(state,received)")
+        db.commit()
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+def _qty(value):
+    x = Decimal(str(value))
+    if not x.is_finite() or x < 0 or x != x.to_integral_value():
+        raise ValueError("KR_INBOX_QUANTITY")
+    return int(x)
+
+
+def _order_no(value):
+    s = str(value or "").strip()
+    if not s.isascii() or not s.isdigit() or int(s) <= 0:
+        raise ValueError("KR_INBOX_ODNO")
+    return str(int(s))
+
+
+def native_identity(order, scope, day):
+    fields = ("order_id", "client_order_key", "position_cycle_id", "portfolio_epoch_id", "trading_epoch_id")
+    code = str(order.get("code") or "")
+    if (order.get("env") != "practice" or order.get("strategy") != "pb1_pullback_close"
+            or order.get("side") not in {"BUY", "SELL"} or code == "122630"
+            or len(code) != 6 or not code.isascii() or not code.isdigit()
+            or str(order.get("trading_epoch_id") or "") != scope.trading_epoch_id
+            or not all(order.get(k) for k in fields)):
+        raise ValueError("KR_INBOX_ORDER_SCOPE")
+    at = order.get("submitted_at") or order.get("acked_at") or order.get("created_at")
+    if not isinstance(at, datetime):
+        at = datetime.fromisoformat(str(at))
+    if at.tzinfo is None or at.astimezone(KST).date() != day:
+        raise ValueError("KR_INBOX_ORDER_DAY")
+    return {**{k:str(order[k]) for k in fields}, "scope":scope_key(scope, day),
+            "code":code, "side":order["side"], "day":day.isoformat(),
+            "odno":_order_no(order.get("kis_odno")), "requested":_qty(order["qty"])}
+
+
+def native_economics(raw, identity):
+    """Only exact native cumulative qty+notional; no individual fill mixing."""
+    try:
+        if (not isinstance(raw, dict) or raw.get("pdno") != identity["code"]
+                or raw.get("ord_dt") != identity["day"].replace("-", "")
+                or str(raw.get("sll_buy_dvsn_cd")) != ("02" if identity["side"] == "BUY" else "01")
+                or _order_no(raw.get("odno")) != identity["odno"]
+                or any(raw.get(k) for k in ("ccld_no", "trade_id", "exec_id",
+                                            "_diag_stub", "_stub", "synthetic", "is_synthetic"))
+                or _qty(raw["ord_qty"]) != identity["requested"]):
+            return None
+        qty = _qty(raw["tot_ccld_qty"])
+        amount = Decimal(str(raw["tot_ccld_amt"]))
+        avg = Decimal(str(raw["avg_prvs"]))
+        if (not 0 < qty <= identity["requested"] or not amount.is_finite() or amount <= 0
+                or not avg.is_finite() or avg <= 0
+                or abs(amount/qty-avg) > max(Decimal("1"), avg*Decimal("0.001"))):
+            return None
+        return qty, amount
+    except (KeyError, TypeError, ValueError, InvalidOperation, OverflowError):
+        return None
+
+
+def enqueue(db, *, identity, response, received=None):
+    if (not isinstance(response, dict) or str(response.get("rt_cd")) != "0"
+            or any(response.get(k) for k in ("_diag_stub","_stub","_ccld_status","_kis_disabled"))
+            or not isinstance(response.get("output1"), list)):
+        return 0
+    inserted = 0
+    at = received or datetime.now(timezone.utc)
+    if at.tzinfo is None:
+        raise ValueError("KR_INBOX_RECEIPT_CLOCK")
+    for raw in response["output1"]:
+        economics = native_economics(raw, identity)
+        if economics is None:
+            continue
+        # Exact raw digest prevents tampered replays. Duplicate snapshots are
+        # idempotent; new cumulative qty/amount/cancel state are preserved.
+        digest = hashlib.sha256(_json([identity, raw]).encode()).hexdigest()
+        with db:
+            inserted += db.execute(
+                "INSERT OR IGNORE INTO evidence(digest,scope,identity,raw,received) VALUES(?,?,?,?,?)",
+                (digest,identity["scope"],_json(identity),_json(raw),at.astimezone(timezone.utc).isoformat()),
+            ).rowcount
+    return inserted
+
+
+def pending(db, key, limit=4):
+    rows = db.execute("SELECT digest,scope,identity,raw,received FROM evidence WHERE state='PENDING' ORDER BY received,rowid LIMIT ?",
+                      (max(1,min(int(limit),16)),)).fetchall()
+    result = []
+    for digest, scope, ident, raw, received in rows:
+        identity, payload = json.loads(ident), json.loads(raw)
+        if (scope != key or identity.get("scope") != key
+                or hashlib.sha256(_json([identity,payload]).encode()).hexdigest() != digest
+                or native_economics(payload, identity) is None):
+            raise RuntimeError("KR_INBOX_EVIDENCE_INTEGRITY")
+        result.append((digest, identity, payload, received))
+    return result
+
+
+def mark_committed(db, digest, key, received):
+    now = datetime.now(timezone.utc)
+    with db:
+        n = db.execute("UPDATE evidence SET state='COMMITTED',committed=? WHERE digest=? AND scope=? AND state='PENDING'",
+                       (now.isoformat(),digest,key)).rowcount
+    if n:
+        latency = (now-datetime.fromisoformat(received)).total_seconds()*1000
+        return latency if latency >= 0 else None
+    return None
+
+
+def durable_applied(engine, scope, day, identity, raw):
+    """Read back original order, exact native fills and cumulative economics.
+
+    A newer proven cumulative snapshot supersedes old evidence only when
+    the stored original order/fill identity and positive economics agree.
+    """
+    import sqlalchemy as sa
+    from trader.db.schema import schema_for_engine
+    from trader.kr.recovery_scope_20261104 import order_matches_recovery_scope
+    schema = schema_for_engine(engine)
+    with engine.connect() as conn:
+        order = conn.execute(sa.select(schema.orders).where(
+            schema.orders.c.order_id == identity["order_id"])).mappings().one_or_none()
+        if (order is None or not order_matches_recovery_scope(conn=conn,schema=schema,
+                order=dict(order),strategy="pb1_pullback_close",scope=scope)
+                or native_identity(order,scope,day) != identity):
+            raise RuntimeError("KR_INBOX_ORIGINAL_ORDER_CHANGED")
+        response = order.get("response_json") or {}
+        if not isinstance(response,dict):
+            return False
+        try:
+            qty, amount = native_economics(raw, identity)
+            confirmed = _qty(response.get("confirmed_fill_qty") or 0)
+            notional = Decimal(str(response.get("confirmed_fill_notional") or 0))
+            if confirmed < qty or confirmed > identity["requested"] or not notional.is_finite() or notional <= 0:
+                return False
+            if confirmed == qty and notional != amount:
+                return False
+            # A terminal cancellation must not be discarded merely because
+            # its cumulative fill quantity was previously committed.
+            if _qty(raw.get("cncl_cfrm_qty") or 0) > 0 and order.get("status") not in {"CANCELLED","FILLED"}:
+                return False
+            fills = conn.execute(sa.select(schema.fills).where(
+                schema.fills.c.order_id == order["order_id"])).mappings().all()
+            seen, total_qty, total_amount = set(),0,Decimal(0)
+            for fill in fills:
+                meta = fill.get("fill_meta_json") or {}
+                fid = str(fill.get("broker_fill_id") or fill.get("trade_id") or "")
+                q, px = _qty(fill["qty"]),Decimal(str(fill["price"]))
+                if (not isinstance(meta,dict) or meta.get("fill_source") not in {"daily_ccld","daily_ccld_order_cumulative"}
+                        or not fid or fid in seen or q <= 0 or not px.is_finite() or px <= 0
+                        or any(str(fill.get(k) or "") != str(order.get(k) or "") for k in
+                               ("order_id","env","code","side","kis_odno","position_cycle_id","portfolio_epoch_id","trading_epoch_id"))):
+                    return False
+                seen.add(fid); total_qty += q; total_amount += px*q
+            return total_qty == confirmed and abs(total_amount-notional) <= Decimal("1")
+        except (TypeError,ValueError,KeyError,InvalidOperation,OverflowError):
+            return False
+
+
+def drain(*, engine, kis, ctx, scope, day, limit=4, base=None):
+    """Canonical serial writer only; does not consume unverified evidence."""
+    import logging
+    from trader.reconcile_kis import reconcile_today
+    path = inbox_path(scope,day,base)
+    if not path.is_file():
+        return 0
+    count = 0
+    with closing(connect(path)) as db:
+        for digest, ident, raw, received in pending(db,scope_key(scope,day),limit):
+            if not durable_applied(engine,scope,day,ident,raw):
+                result = reconcile_today(engine=engine,kis=kis,ctx=ctx,trade_date=day,
+                    target_ack=(ident["code"],ident["side"],str(raw["odno"]),ident["client_order_key"]),
+                    _inbox_evidence=(ident,raw))
+                if not result.get("ok") or not durable_applied(engine,scope,day,ident,raw):
+                    break
+            ms = mark_committed(db,digest,ident["scope"],received)
+            count += 1
+            logging.getLogger(__name__).info("[KR_FILL_INBOX][READBACK] digest=%s receipt_to_readback_ms=%s broker_execution_to_commit=UNVERIFIED",digest[:12],ms)
+    return count
