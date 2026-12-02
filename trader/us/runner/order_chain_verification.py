@@ -192,10 +192,32 @@ def audit_us_order_chains(
     # A proven pre-HTTP abort is NOT a broker order and must never inflate
     # the eight executed US trades or be treated as ambiguous submit.
     pre_http_only = 0
+    # Exact attempt-level immutable evidence: an ACK/FILL/UNKNOWN of the
+    # same attempt makes the pre-HTTP certificate contradictory, not success.
+    # A STARTED marker alone is NOT HTTP proof.
+    from trader.us.execution.order_journal import proven_unsent_attempts
+    confirmed_pre_io = proven_unsent_attempts(
+        [event for events in grouped_events.values() for event in events]
+    )
+    from trader.us.execution.order_router import _US_PRE_HTTP_CODES
+    allowed_reasons = set(_US_PRE_HTTP_CODES)
+    abort_reasons: Counter[str] = Counter()
+    pre_io_ambiguous = 0
     for identity in blocked:
-        all_types = {str(e.get("event_type") or "") for e in grouped_events.get(identity, [])}
-        if not all_types.intersection({"BROKER_ACK_RECEIVED", "BROKER_ACK_RECOVERED"}):
-            pre_http_only += 1
+        if identity not in confirmed_pre_io:
+            pre_io_ambiguous += 1
+            continue
+        pre_http_only += 1
+        for event in grouped_events.get(identity, []):
+            if event.get("event_type") != "BROKER_SUBMIT_ABORTED_PRE_IO":
+                continue
+            reason = str(event.get("broker_status") or "")
+            # Do not echo a broker or DB error containing secrets into a
+            # daily report; only code allowlist or a stable fallback.
+            if reason not in allowed_reasons:
+                reason = "pre_http_setup_failed" if not reason else "OTHER_UNVERIFIED"
+            abort_reasons[reason] += 1
+            break
     total = len(reports)
     return {
         "legacy_entry_decision_unavailable_count": legacy_entry_unavailable,
@@ -209,6 +231,8 @@ def audit_us_order_chains(
         "missing_5w1h_count": missing_5w1h,
         "broker_db_quantity_conflict_count": integrity_conflicts,
         "safe_pre_http_abort_attempt_count": pre_http_only,
+        "pre_http_abort_reason_counts": dict(abort_reasons),
+        "pre_http_abort_contradictory_attempt_count": pre_io_ambiguous,
         "broker_ack_by_session": dict(sessions),
         "policy_verdict_counts": dict(statuses),
         "orders": reports,
