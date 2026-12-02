@@ -70,7 +70,11 @@ def test_durable_evidence_survives_process_restart_before_settlement(tmp_path):
                 observed.extend(rows) or {"status": "OK"}
             ),
         )
-        assert out == {"status": "OK", "settled": 1, "remaining": 0}
+        assert out["status"] == "OK" and out["settled"] == 1 and out["remaining"] == 0
+        assert out["receipt_to_commit"]["metric"] == "FIRST_DURABLE_KIS_RECEIPT_TO_PG_COMMIT_RETURN"
+        assert out["receipt_to_commit"]["count"] == 1
+        assert out["receipt_to_commit"]["p95_ms"] >= 0
+        assert out["receipt_to_commit"]["broker_execution_to_commit"].startswith("UNKNOWN")
         assert observed[0]["filled_at"] is None
         assert observed[0]["broker_executed_at"] is None
         assert observed[0]["execution_received_at"]
