@@ -81,7 +81,9 @@ foreach($name in $expected.Keys) {
   # Only the two US trading sessions may retry; the Linux launcher still
   # verifies the original NY cutoff, session locks and single Stage4 writer.
   $restartExpected=if($name -in @("PB1 US AM WSL", "PB1 US Afternoon WSL")){2}elseif($e[2]){0}else{$null}
-  $restartOk=if($null -eq $restartExpected){$true}else{[int]$task.Settings.RestartCount -eq $restartExpected}
+  $restartOk=if($null -eq $restartExpected){
+    $null -eq $task.Settings.RestartCount -or [int]$task.Settings.RestartCount -eq 0
+  }else{[int]$task.Settings.RestartCount -eq $restartExpected}
 
   $checks=[ordered]@{
     TaskPath=(New-NullimCheck -Ok ($task.TaskPath -eq '\') -Expected '\' -Actual $task.TaskPath)
