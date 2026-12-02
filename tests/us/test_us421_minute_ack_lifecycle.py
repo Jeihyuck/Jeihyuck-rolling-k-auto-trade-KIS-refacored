@@ -137,3 +137,86 @@ def test_wrong_identity_never_consumes_other_inflight_minute(tmp_path, monkeypat
         assert state[("AAA", "NYSE")]["state"] == "IN_FLIGHT"
     finally:
         db.close()
+
+
+def test_old_uncertain_minute_does_not_block_next_minute_but_survives_restart(tmp_path, monkeypatch):
+    clock, db, state, poll = _poll_case(tmp_path, monkeypatch)
+    try:
+        previous = poll()
+        assert hot.acknowledge_locked_minute_slot(
+            previous, state, None, env="practice", scope="account:epoch",
+            trade_date="2026-12-01", base=tmp_path,
+        ) == "UNCERTAIN"
+        assert state[("AAA", "NYSE")]["state"] == "UNCERTAIN"
+        clock[0] = datetime(2026, 12, 1, 10, 8, 20,
+                            tzinfo=ZoneInfo("America/New_York"))
+        next_bar = {"xymd": "20261201", "xhms": "100700",
+                    "open": "100.0", "high": "101.0", "low": "99.0",
+                    "last": "100.5", "evol": "100", "eamt": "10000"}
+        assert observer.persist_bars(
+            db, trade_date="2026-12-01", symbol="AAA", owner="US_STANDARD",
+            native_rows=[next_bar], now_et=clock[0],
+        ) == 1
+        later = poll()
+        assert later and later["pairs"][0][2] != previous["pairs"][0][2]
+        row = db.execute("""
+            SELECT state FROM minute_analysis_ledger WHERE symbol='AAA'
+              AND minute_et=?""", (previous["pairs"][0][2],)).fetchone()
+        assert row == ("UNCERTAIN",)
+        # Restart with empty in-memory state: the exact newer bar is NOT
+        # dispatched again; analysis proof and original broker claims persist.
+        new_consumed = {}
+        restarted = hot.make_locked_minute_slot_poll(
+            env="practice", scope="account:epoch", trade_date="2026-12-01",
+            base=tmp_path, clock=lambda: clock[0].timestamp(),
+            monotonic=lambda: 10.0, consumed=new_consumed,
+        )
+        assert restarted() is None
+    finally:
+        db.close()
+
+
+def test_partial_eight_member_ack_does_not_fake_done_for_unevaluated_members():
+    focus = {"kind": "minute_slot", "generation": "g",
+             "pairs": [[f"S{i}", "NYSE", f"minute_{i}"] for i in range(8)]}
+    state = {(f"S{i}", "NYSE"): {
+        "minute": f"minute_{i}", "state": "IN_FLIGHT"
+    } for i in range(8)}
+    outcomes = [{"symbol": f"S{i}", "exchange": "NYSE",
+                 "minute": f"minute_{i}",
+                 "status": "EVALUATED_WAIT" if i < 5 else "NOT_EVALUATED"}
+                for i in range(8)]
+    assert hot.acknowledge_locked_minute_slot(
+        focus, state, {"minute_focus_symbol_results": outcomes},
+    ) == "PARTIAL"
+    assert sum(x["state"] == "DONE" for x in state.values()) == 5
+    assert sum(x["state"] == "UNCERTAIN" for x in state.values()) == 3
+
+
+def test_canonical_evaluation_classifier_marks_missing_and_preblocked_separately():
+    focus = {"kind": "minute_slot", "generation": "g",
+             "pairs": [["A", "NYSE", "min_A"], ["B", "NYSE", "min_B"],
+                       ["C", "NYSE", "min_C"], ["D", "NYSE", "min_D"]]}
+    rows = hot.classify_locked_minute_symbol_results(
+        focus,
+        eligible_rows=[{"symbol": "A"}, {"symbol": "B"}],
+        blocked_rows=[{"symbol": "C", "reason": "risk_policy"}],
+        entry_intents=[{"symbol": "B", "side": "BUY"}],
+        engine_completed=True,
+    )
+    assert [x["status"] for x in rows] == [
+        "EVALUATED_WAIT", "EVALUATED_READY",
+        "EVALUATED_BLOCKED", "DATA_UNVERIFIED",
+    ]
+    assert all(row["minute"] == focus["pairs"][i][2]
+               for i, row in enumerate(rows))
+
+
+def test_generic_success_boolean_never_completes_unproven_symbol():
+    focus = {"kind": "minute_slot", "generation": "g",
+             "pairs": [["AAA", "NYSE", "m"]]}
+    state = {("AAA", "NYSE"): {"minute": "m", "state": "IN_FLIGHT"}}
+    assert hot.acknowledge_locked_minute_slot(
+        focus, state, {"minute_focus_decision_completed": True}
+    ) == "UNCERTAIN"
+    assert state[("AAA", "NYSE")]["state"] == "UNCERTAIN"
