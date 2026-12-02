@@ -681,7 +681,7 @@ def acknowledge_locked_minute_slot(
 
 def classify_locked_minute_symbol_results(
     focus, *, eligible_rows=(), blocked_rows=(), entry_intents=(),
-    engine_completed=False, pre_router_failure=False,
+    evaluated_symbols=(), engine_completed=False, pre_router_failure=False,
 ):
     """Report actual per-member evaluation, never infer it from a wakeup.
 
@@ -708,6 +708,11 @@ def classify_locked_minute_symbol_results(
     eligible = symbols(eligible_rows)
     blocked = symbols(blocked_rows)
     ready = symbols(entry_intents)
+    evaluated = {
+        str(symbol or "").strip().upper()
+        for symbol in (evaluated_symbols or ())
+        if isinstance(symbol, str) and str(symbol).strip()
+    }
     outcomes = []
     for pair in pairs:
         if (not isinstance(pair, list) or len(pair) != 3
@@ -718,7 +723,7 @@ def classify_locked_minute_symbol_results(
             status = "EVALUATED_BLOCKED"
         elif symbol not in eligible:
             status = "DATA_UNVERIFIED"
-        elif engine_completed:
+        elif engine_completed and symbol in evaluated:
             status = "EVALUATED_READY" if symbol in ready else "EVALUATED_WAIT"
         elif pre_router_failure:
             status = "SAFE_RETRY"
