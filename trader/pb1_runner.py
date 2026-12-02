@@ -7898,6 +7898,9 @@ def run_once(
                 ),
             },
         )
+        # Fresh KST at the actual day-policy / native order boundary; a long
+        # serial tick must not open a new DAY position after the cutoff.
+        engine_runner._kr_day_v2_clock = now_kst
         logger.info("[TRADE][ENGINE_BOOT][OK] engine=PB1Engine")
         
         # ✅ DIAG_FULL_EXEC 실행 로그
