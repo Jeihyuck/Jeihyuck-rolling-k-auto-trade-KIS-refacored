@@ -127,3 +127,14 @@ def test_corrupt_prep_members_and_stale_day_never_grant_buy(tmp_path, monkeypatc
             base=tmp_path,
             now_epoch=datetime(2026, 12, 2, 8, 30, tzinfo=NY).timestamp(),
         )
+
+
+def test_writer_cannot_report_success_when_canonical_tier_readback_fails(
+        tmp_path, monkeypatch):
+    kw, _ = _fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        observer, "load_preminute_priority",
+        lambda **_kwargs: ({"HOT": [], "WARM": [], "COLD": []}, "INVALID"),
+    )
+    with pytest.raises(ValueError, match="PREP_LOCK_READBACK_FAILED"):
+        observer.publish_prep_collection_priority(**kw)
