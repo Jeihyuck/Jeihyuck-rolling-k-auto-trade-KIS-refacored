@@ -1907,9 +1907,12 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             actual_odno = str(_first_value(broker_row, ["odno", "ODNO", "ordno"]) or "").strip()
             actual_date = str(_first_value(broker_row, ["ord_dt", "trd_dt", "ccld_dt", "ord_date", "date"]) or "").replace("-", "")
             positive_qty = _to_int(_first_value(broker_row, ["tot_ccld_qty", "ccld_qty", "filled_qty"])) or 0
+            positive_price = _to_float(_first_value(broker_row, ["ccld_prc", "avg_prvs", "filled_price"])) or 0.0
+            positive_notional = _to_float(_first_value(broker_row, ["tot_ccld_amt"])) or 0.0
             if (code != target_ack[0] or side != target_ack[1]
                     or not actual_odno.isdigit() or actual_odno.zfill(10) != target_ack[2].zfill(10)
-                    or actual_date != today or positive_qty <= 0):
+                    or actual_date != today or positive_qty <= 0
+                    or not (positive_price > 0 or positive_notional > 0)):
                 continue
         if strict_sell_targets is not None:
             expected_target = strict_sell_targets.get(code)
