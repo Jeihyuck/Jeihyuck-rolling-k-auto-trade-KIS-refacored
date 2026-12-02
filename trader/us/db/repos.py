@@ -6835,7 +6835,7 @@ def _append_us_committed_fill_event(
         "tick_id": "atomic-fill-settlement",
         "trading_epoch_id": epoch or None,
         "client_order_key": client_order_key,
-        "submit_attempt_id": str(order_meta.get("submit_attempt_id") or "") or None,
+        "submit_attempt_id": str(order_meta.get("submit_attempt_id") or ""),
         "symbol": symbol,
         "side": side,
         "requested_qty": requested,
@@ -6851,6 +6851,13 @@ def _append_us_committed_fill_event(
             "source": source,
             "settlement_atomic": True,
             "economic_state_committed_visibility": "POSTGRES_TRANSACTION_COMMIT",
+            # Schema requires a NOT NULL attempt-id text. An empty string
+            # explicitly means no original submit attempt was proven; do NOT
+            # synthesize a broker attempt or assign an unrelated claim.
+            "submit_attempt_provenance": (
+                "ORIGINAL_VERIFIED" if order_meta.get("submit_attempt_id")
+                else "UNVERIFIED_LEGACY"
+            ),
             "broker_execution_time_status": str(
                 order_meta.get("broker_execution_time_status") or "UNKNOWN"),
             "trading_epoch_id": epoch or None,
