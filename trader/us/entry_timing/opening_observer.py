@@ -21,9 +21,26 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from trader.us.entry_timing.opportunity import normalize_bars
+from trader.us.runtime_paths import _PROJECT_ROOT as _US_PROJECT_ROOT
 
 LOG = logging.getLogger(__name__)
 NY = ZoneInfo("America/New_York")
+
+
+def resolve_locked_scope(*, env: str = "practice",
+                         supplied_scope: str | None = None) -> str:
+    """Common verified PREP/AM/Afternoon account plus active-epoch scope."""
+    if env != "practice":
+        raise ValueError("PREP_LOCK_PRACTICE_ONLY")
+    from trader.us.utils.session_guard import _child_fence_scope
+    from trader.db.trading_epoch import active_trading_epoch_id
+    epoch = active_trading_epoch_id(env=env, required=True)
+    if not epoch:
+        raise ValueError("PREP_LOCK_EPOCH_UNVERIFIED")
+    resolved = str(_child_fence_scope(env)) + ":" + str(epoch)
+    if supplied_scope and supplied_scope.strip() != resolved:
+        raise ValueError("PREP_LOCK_ACCOUNT_OR_EPOCH_MISMATCH")
+    return resolved
 
 
 def store_path(*, env: str, account_scope: str, trade_date: str,
@@ -32,6 +49,8 @@ def store_path(*, env: str, account_scope: str, trade_date: str,
         raise ValueError("observer_requires_practice_account_scope_and_day")
     digest = hashlib.sha256((env + ":" + account_scope).encode()).hexdigest()[:20]
     root = Path(base)
+    if not root.is_absolute():
+        root = _US_PROJECT_ROOT / root
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     return root / ("us-entry-window-" + digest + "-" + trade_date + ".sqlite3")
 
