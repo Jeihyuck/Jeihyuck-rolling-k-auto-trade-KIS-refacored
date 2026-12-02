@@ -5107,7 +5107,7 @@ def test_us421_p13_real_postgres_unknown_broker_execution_never_uses_order_or_ob
             (trade_date,client_order_key,symbol,exchange,side,qty_requested,
              qty_filled,avg_price_usd,order_no,status,meta)
             VALUES ('2026-12-01','p13-clock-proof-421','GME','NYSE','SELL',2,
-                    0,NULL,'p13-order-421','ACK','{}'::jsonb)"""))
+                    0,NULL,'p13-order-421','ACK','{"submit_attempt_id":"p13-original-attempt-421"}'::jsonb)"""))
     result = repos.mark_order_filled_by_reconcile(
         order_no="p13-order-421",
         client_order_key="p13-clock-proof-421",
@@ -5176,7 +5176,7 @@ def test_us421_p15_real_postgres_outbox_failure_rolls_back_fill_and_order(pg_eng
             (trade_date,client_order_key,symbol,exchange,side,qty_requested,
              qty_filled,avg_price_usd,order_no,status,meta)
             VALUES ('2026-12-01','p15-rollback-test-421','ABT','NYSE','SELL',3,
-                    0,NULL,'p15-order-421','ACK','{}'::jsonb)"""))
+                    0,NULL,'p15-order-421','ACK','{"submit_attempt_id":"p15-original-attempt-421"}'::jsonb)"""))
     monkeypatch.setattr(repos, "append_us_order_event", lambda *a, **kw: False)
     out = repos.mark_order_filled_by_reconcile(
         order_no="p15-order-421", client_order_key="p15-rollback-test-421",
