@@ -2214,8 +2214,12 @@ def run_trade_session(
                         )
 
                 _wakeup_for_tick = _protective_wakeup
-                _focus_for_tick=_hot_focus
-                _hot_focus=None
+                # A protective SELL preemption must not discard a previously
+                # reserved native-minute BUY evaluation. Keep it for the next
+                # ordinary serial child after the SELL has been evaluated.
+                _focus_for_tick = _hot_focus if _wakeup_for_tick is None else None
+                if _wakeup_for_tick is None:
+                    _hot_focus = None
                 _protective_wakeup = None
                 _idle_watch = []
                 _entry_profit_followup=None
@@ -2444,6 +2448,12 @@ def run_trade_session(
                     except Exception:
                         # Missing evidence fails the read-only gate, never the trading tick.
                         logger.warning("[US400_RUNTIME][EVIDENCE_UNAVAILABLE]", exc_info=True)
+                    # Parent poll only reserved the minute. Consume it after
+                    # this exact child explicitly proves canonical completion;
+                    # on a provably pre-router failure release for retry.
+                    if isinstance(_focus_for_tick, dict) and _focus_for_tick.get("kind") == "minute_slot":
+                        from trader.us.entry_timing.hot_event_evaluator import acknowledge_locked_minute_slot
+                        acknowledge_locked_minute_slot(_focus_for_tick, _minute_consumed, tick_result)
                     results.append(tick_result)
                     final_tick = tick_result
                     tick_completed += 1
@@ -2558,6 +2568,9 @@ def run_trade_session(
                         logger.warning("[US_SESSION][TICK_LOOP][WARN] tick=%d status=%s consecutive_errors=%d", tick_count, tick_status, consecutive_errors)
 
                 except Exception as timeout_exc:
+                    if isinstance(_focus_for_tick, dict) and _focus_for_tick.get("kind") == "minute_slot":
+                        from trader.us.entry_timing.hot_event_evaluator import acknowledge_locked_minute_slot
+                        acknowledge_locked_minute_slot(_focus_for_tick, _minute_consumed)
                     logger.info("[US400_RUNTIME][FAILURE] payload=%s", json.dumps({
                         **_acceptance_scope, "error_type": type(timeout_exc).__name__,
                         "wall_sec": max(0.0, time_mod.monotonic()-_acceptance_started),
@@ -2691,6 +2704,9 @@ def run_trade_session(
                         break
                     continue
                 except Exception as exc:
+                    if isinstance(_focus_for_tick, dict) and _focus_for_tick.get("kind") == "minute_slot":
+                        from trader.us.entry_timing.hot_event_evaluator import acknowledge_locked_minute_slot
+                        acknowledge_locked_minute_slot(_focus_for_tick, _minute_consumed)
                     consecutive_errors += 1
                     warn_count += 1
                     logger.warning(
