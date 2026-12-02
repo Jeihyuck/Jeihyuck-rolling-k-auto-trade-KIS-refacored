@@ -679,6 +679,58 @@ def acknowledge_locked_minute_slot(
     return "PARTIAL"
 
 
+def classify_locked_minute_symbol_results(
+    focus, *, eligible_rows=(), blocked_rows=(), entry_intents=(),
+    engine_completed=False, pre_router_failure=False,
+):
+    """Report actual per-member evaluation, never infer it from a wakeup.
+
+    EVALUATED_WAIT means this verified member was passed into the canonical
+    strategy evaluator which RETURNED normally with no BUY signal.
+    Preblocked members are explicit EVALUATED_BLOCKED, never false READY.
+    NOT_EVALUATED/DATA_UNVERIFIED do not authorize BUY or a same-minute
+    unsafe retry. Every identity must be a member of the original frozen
+    focus; order execution remains governed by native claim/broker fences.
+    """
+    if not isinstance(focus, dict) or focus.get("kind") != "minute_slot":
+        return []
+    pairs = focus.get("pairs")
+    if not isinstance(pairs, list):
+        return []
+    def symbols(items):
+        result = set()
+        for item in items or []:
+            if isinstance(item, dict):
+                symbol = str(item.get("symbol") or item.get("code") or "").upper()
+                if symbol:
+                    result.add(symbol)
+        return result
+    eligible = symbols(eligible_rows)
+    blocked = symbols(blocked_rows)
+    ready = symbols(entry_intents)
+    outcomes = []
+    for pair in pairs:
+        if (not isinstance(pair, list) or len(pair) != 3
+                or not all(isinstance(x, str) for x in pair)):
+            return []
+        symbol, exchange, minute = pair
+        if symbol in blocked:
+            status = "EVALUATED_BLOCKED"
+        elif symbol not in eligible:
+            status = "DATA_UNVERIFIED"
+        elif engine_completed:
+            status = "EVALUATED_READY" if symbol in ready else "EVALUATED_WAIT"
+        elif pre_router_failure:
+            status = "SAFE_RETRY"
+        else:
+            status = "NOT_EVALUATED"
+        outcomes.append({
+            "symbol": symbol, "exchange": exchange, "minute": minute,
+            "status": status,
+        })
+    return outcomes
+
+
 def select_focused_minute_rows(rows, focus, *, env, scope, trade_date,
                                now_epoch, base="runtime/private"):
     """Read-only bounded minute focus; canonical Tick still owns all BUY gates.
