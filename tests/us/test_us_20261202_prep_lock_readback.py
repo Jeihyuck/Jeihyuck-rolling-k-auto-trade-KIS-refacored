@@ -138,3 +138,47 @@ def test_writer_cannot_report_success_when_canonical_tier_readback_fails(
     )
     with pytest.raises(ValueError, match="PREP_LOCK_READBACK_FAILED"):
         observer.publish_prep_collection_priority(**kw)
+
+
+
+@pytest.mark.parametrize(("field", "bad_value", "expected"), [
+    ("schema", "BAD_SCHEMA", "PREP_LOCK_SCHEMA_INVALID"),
+    ("trade_date", "2026-11-30", "PREP_LOCK_DATE_MISMATCH"),
+    ("trading_epoch_id", "other-epoch", "PREP_LOCK_EPOCH_MISMATCH"),
+    ("scope_sha256", "bad-account", "PREP_LOCK_ACCOUNT_MISMATCH"),
+    ("final30_digest", "bad-final30", "PREP_LOCK_FINAL30_HASH_MISMATCH"),
+    ("prep_contract_hash", "bad-contract", "PREP_LOCK_CONTRACT_HASH_MISMATCH"),
+    ("member_digest", "bad-members", "PREP_LOCK_MEMBER_HASH_MISMATCH"),
+    ("expires_epoch", 1.0, "PREP_LOCK_EXPIRED"),
+])
+def test_locked_prep_failure_is_typed_and_never_falls_back_to_cold(
+        tmp_path, monkeypatch, field, bad_value, expected):
+    kw, clock = _fixture(tmp_path, monkeypatch)
+    observer.publish_prep_collection_priority(**kw)
+    path = observer.priority_manifest_path(
+        env="practice", scope=kw["scope"], trade_date=DAY,
+        base=tmp_path,
+    ).with_suffix(".prep.json")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload[field] = bad_value
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match=expected):
+        observer.locked_prep_entry_pairs(
+            env="practice", scope=kw["scope"], trade_date=DAY,
+            base=tmp_path, now_epoch=clock + 1,
+        )
+
+
+def test_missing_prep_lock_is_typed_and_never_grants_buy(tmp_path, monkeypatch):
+    kw, clock = _fixture(tmp_path, monkeypatch)
+    observer.publish_prep_collection_priority(**kw)
+    path = observer.priority_manifest_path(
+        env="practice", scope=kw["scope"], trade_date=DAY,
+        base=tmp_path,
+    ).with_suffix(".prep.json")
+    path.unlink()
+    with pytest.raises(ValueError, match="PREP_LOCK_FILE_MISSING"):
+        observer.locked_prep_entry_pairs(
+            env="practice", scope=kw["scope"], trade_date=DAY,
+            base=tmp_path, now_epoch=clock + 1,
+        )
