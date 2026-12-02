@@ -4724,9 +4724,20 @@ def run_trade_tick(
                             and hot_focus.get("kind") == "minute_slot"
                             else select_focused_hot_rows
                         )
+                        _focused_minute_scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
+                        if (isinstance(hot_focus, dict)
+                                and hot_focus.get("kind") == "minute_slot"
+                                and not _focused_minute_scope):
+                            try:
+                                from trader.us.entry_timing.opening_observer import resolve_locked_scope
+                                _focused_minute_scope=resolve_locked_scope(env=env)
+                            except Exception as _scope_exc:
+                                logger.warning("[US_1M][FOCUSED_SCOPE_UNVERIFIED] type=%s "
+                                               "entry=BLOCK exit=UNCHANGED",
+                                               type(_scope_exc).__name__)
                         eligible_watchlist_rows = _focus_reader(
                             eligible_watchlist_rows, hot_focus, env=env,
-                            scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip(),
+                            scope=_focused_minute_scope,
                             trade_date=trade_date, now_epoch=time.time(),
                         ) if (_stage4_mode and not offline and not force_now and not signal_only
                               and kis_order_allowed and env=="practice"
