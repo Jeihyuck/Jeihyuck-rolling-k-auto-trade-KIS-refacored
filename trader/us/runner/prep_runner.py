@@ -894,9 +894,8 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
         "daily_sync_summary": daily_sync_summary,
         **market_state_fields,
     })
-    if not finish_us_prep_run(run_id=run_id, status=final_status, result=result_dict):
-        return {"status": "ERROR", "stage": "prep_run_finish", "trade_date": trade_date}
-
+    # Do not mark PREP complete until the immutable HOT/WARM lock has been
+    # read back through the actual native entry engine contract below.
     if env == "practice" and not offline and not force_now:
         try:
             from trader.us.entry_timing.opening_observer import (
@@ -935,9 +934,15 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
                 result_dict["prep_lock_verified"] = False
                 result_dict["trade_can_proceed"] = 0
                 result_dict["trade_block_reason"] = trade_block_reason
-                if not finish_us_prep_run(run_id=run_id, status="ERROR",
-                                          result=result_dict):
-                    logger.error("[US_PREP][LOCK_FAILURE_RUN_STATUS_NOT_PERSISTED] run_id=%s", run_id)
+                result_dict["effective_entry_can_proceed"] = 0
+
+    result_dict.update({
+        "status": final_status,
+        "trade_can_proceed": trade_can_proceed,
+        "trade_block_reason": trade_block_reason,
+    })
+    if not finish_us_prep_run(run_id=run_id, status=final_status, result=result_dict):
+        return {"status": "ERROR", "stage": "prep_run_finish", "trade_date": trade_date}
 
     logger.info(
         "[US_PREP][FINISH] status=%s final30=%d score_nonzero=%d trade_can_proceed=%d",
