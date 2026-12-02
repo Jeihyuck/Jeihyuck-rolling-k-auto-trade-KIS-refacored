@@ -135,3 +135,51 @@ def test_background_limiter_deferral_recovers_without_bypassing_shared_gate(tmp_
         assert clients[0].calls == 3
     finally:
         db.close()
+
+
+def test_slow_member_never_holds_entire_batch_or_causes_overlap(tmp_path):
+    import time
+    stopped = threading.Event()
+    entered = threading.Event()
+    db = obs.open_store(tmp_path / "native.sqlite3")
+
+    class SlowOrFast:
+        def get_us_intraday_1m_page(self, symbol, exchange, **kwargs):
+            if symbol == "SLOW":
+                entered.set()
+                stopped.wait(timeout=3.0)
+            return _native_page(symbol)
+
+    try:
+        start = time.monotonic()
+        result = obs.collect_locked_native_minute_batch(
+            pairs=[("FAST", "NYSE"), ("SLOW", "NYSE")],
+            client_factory=SlowOrFast, db=db, trade_date="2026-12-01",
+            still_eligible=lambda _: True, max_workers=2, deadline_sec=1.0,
+        )
+        elapsed = time.monotonic() - start
+        assert entered.is_set()
+        assert result["status"] == "PARTIAL"
+        assert result["persisted"] == 1
+        assert result["overdue"] == 1
+        assert elapsed < 2.5
+        # While the physical request remains active, do not permit a fresh
+        # HOT/WARM native burst that doubles account-wide KIS request load.
+        blocked = obs.collect_locked_native_minute_batch(
+            pairs=[("FAST", "NYSE")], client_factory=SlowOrFast,
+            db=db, trade_date="2026-12-01",
+            still_eligible=lambda _: True,
+        )
+        assert blocked["status"] == "PRIOR_BATCH_STILL_IN_FLIGHT"
+        assert db.execute(
+            "SELECT COUNT(*) FROM verified_bars WHERE symbol='SLOW'"
+        ).fetchone()[0] == 0
+    finally:
+        stopped.set()
+        db.close()
+    # Callback must release the physical-request guard after slow GET exits.
+    for _ in range(40):
+        if not obs._NATIVE_BATCH_INFLIGHT.locked():
+            break
+        time.sleep(0.025)
+    assert not obs._NATIVE_BATCH_INFLIGHT.locked()
