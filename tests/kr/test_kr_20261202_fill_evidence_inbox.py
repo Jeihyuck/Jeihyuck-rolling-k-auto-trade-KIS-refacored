@@ -209,3 +209,19 @@ def test_zero_fill_day_sell_cancellation_only_exact_frozen_contract(tmp_path):
         assert enqueue(db,identity=ident,response={"rt_cd":"0","output1":[raw]})==1
         assert enqueue(db,identity=ident,response={"rt_cd":"0","output1":[raw]})==0
         assert pending(db,ident["scope"])[0][2]==raw
+
+
+@pytest.mark.parametrize("owner", ["PB1","KR_STANDARD"])
+def test_native_cancel_uses_persisted_pb1_owner(owner):
+    from trader.kr.day_trade_cancel import is_day_v2_sell
+    from trader.kr.day_trade_v2 import freeze_plan
+    request={"strategy_owner":owner,
+             "entry_exit_plan":freeze_plan({"trade_horizon":"DAY_TRADE"})}
+    sell={**ORDER,"side":"SELL","request_json":request}
+    assert is_day_v2_sell(sell,request)
+    assert native_identity(sell,SCOPE,DAY)["day_v2_cancel"] is True
+    for foreign in ("KR_INFINITE","US_STANDARD","UNKNOWN",""):
+        wrong={**request,"strategy_owner":foreign}
+        assert not is_day_v2_sell(sell,wrong)
+    assert not is_day_v2_sell({**sell,"code":"122630"},request)
+    assert not is_day_v2_sell({**sell,"env":"real"},request)

@@ -274,3 +274,16 @@ def test_day_close_audit_rejects_stub_partial_and_duplicate_balance():
                 {"output1":[{"pdno":"108490","hldg_qty":"1"}]*2}):
         with pytest.raises(ValueError):
             holdings_from_full_raw({**raw,**bad})
+
+
+def test_day_zero_before_close_cannot_complete_obligation():
+    from trader.kr.day_close_audit import evaluate_obligations
+    from trader.kr.day_trade_v2 import freeze_plan
+    from zoneinfo import ZoneInfo
+    at=datetime(2026,12,2,15,20,tzinfo=ZoneInfo("Asia/Seoul"))
+    closed={"code":"108490","position_cycle_id":"cycle","status":"CLOSED","qty":0,
+            "closed_ts":at,"entry_exit_plan_json":freeze_plan({"trade_horizon":"DAY_TRADE"})}
+    early=evaluate_obligations([closed],[],{},now=at)
+    assert early["day_close_pending"]==1
+    assert "MARKET_CLOSE_NOT_YET_OBSERVED" in early["day_close_reasons"]
+    assert evaluate_obligations([closed],[],{},now=at.replace(minute=30))["day_close_state"]=="DAY_ZERO_OBSERVED"

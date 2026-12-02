@@ -105,6 +105,10 @@ def evaluate_obligations(positions,orders,holdings,*,now):
             unresolved.append("BROKER_BALANCE_UNVERIFIED:"+code)
         elif holdings.get(code,0)>0:
             unresolved.append("BROKER_HOLDING_NONZERO:"+code)
+    # Observing zero before the closing auction ends is not through-close
+    # evidence. Keep the obligation pending until a fresh post-close read.
+    if now.astimezone(KST).time()<time(15,30):
+        unresolved.append("MARKET_CLOSE_NOT_YET_OBSERVED")
     return {"day_close_state":"DAY_EXIT_PENDING" if unresolved else "DAY_ZERO_OBSERVED",
             "day_close_pending":int(bool(unresolved)), "day_close_codes":sorted(codes),
             "day_close_reasons":unresolved,"day_close_observed_at":now.isoformat()}

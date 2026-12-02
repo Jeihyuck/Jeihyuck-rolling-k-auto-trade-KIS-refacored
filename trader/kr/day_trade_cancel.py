@@ -16,7 +16,10 @@ from trader.kr.day_trade_v2 import frozen_plan
 def is_day_v2_sell(order: Mapping, request: Mapping) -> bool:
     if (order.get("env") != "practice" or order.get("strategy") != "pb1_pullback_close"
             or order.get("side") != "SELL" or str(order.get("code") or "").zfill(6) == "122630"
-            or request.get("strategy_owner") != "KR_STANDARD"
+            # OrdersRepo persists KR_STANDARD request ownership as PB1.
+            # Both spellings denote this exact PB1 sleeve; neither permits
+            # KR_INFINITE or an unknown owner through the other scope gates.
+            or request.get("strategy_owner") not in {"PB1", "KR_STANDARD"}
             or not all(order.get(k) for k in ("order_id", "client_order_key",
                          "position_cycle_id", "portfolio_epoch_id", "trading_epoch_id"))):
         return False
