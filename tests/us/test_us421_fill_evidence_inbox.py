@@ -7,7 +7,7 @@ import pytest
 from trader.us.execution.fill_evidence_inbox import (
     connect_inbox, drain_verified_snapshots, enqueue_verified_snapshot,
     evidence_digest, identity_key, inbox_path, pending_evidence_count,
-    read_only_inbox_health,
+    read_only_inbox_health, has_pending_evidence,
 )
 from trader.us.execution.independent_fill_collector import (
     collector_should_run, require_reader_scope, start_fill_evidence_collector,
@@ -356,5 +356,24 @@ def test_close_health_rejects_foreign_scope_record(tmp_path):
         )
         assert observed["status"] == "FOREIGN_SCOPE"
         assert observed["pending"] is None
+    finally:
+        db.close()
+
+
+def test_single_writer_wakes_on_proof_without_inventing_ack_or_db_settlement(tmp_path):
+    path = tmp_path / "spooled.sqlite3"
+    assert not has_pending_evidence(path, scope_key=SCOPE)
+    assert not path.exists()  # wake query cannot create fictitious evidence
+    db = connect_inbox(path)
+    try:
+        enqueue_verified_snapshot(db, scope_key=SCOPE, fills=[fill()])
+        assert has_pending_evidence(path, scope_key=SCOPE)
+        foreign = identity_key(env="practice", account_id="other",
+                               epoch_id="verified-epoch", trade_date=DAY)
+        assert not has_pending_evidence(path, scope_key=foreign)
+        assert drain_verified_snapshots(
+            db, scope_key=SCOPE, persist=lambda _: {"status": "OK"}
+        )["settled"] == 1
+        assert not has_pending_evidence(path, scope_key=SCOPE)
     finally:
         db.close()
