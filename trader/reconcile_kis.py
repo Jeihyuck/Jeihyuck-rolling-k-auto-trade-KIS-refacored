@@ -3181,7 +3181,8 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                             if cumulative_sell_evidence else source_response.get("broker_cumulative_evidence_type")
                         ),
                         "applied_broker_fill_ids": sorted(sell_applied_ids),
-                        **({"day_v2_terminal_cancellation_proof": day_cancel_proof}
+                        **({"day_v2_terminal_cancellation_proof": day_cancel_proof,
+                            "day_v2_cancellation_row": dict(broker_row)}
                            if day_cancel_proof is not None else {}),
                         "source_order_id": (source_order or {}).get("order_id"),
                         "source_client_order_key": (source_order or {}).get("client_order_key"),

@@ -5,7 +5,8 @@ record terminal cancellation after all executed economics have been applied.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from decimal import Decimal, InvalidOperation
 from typing import Mapping
 
@@ -34,6 +35,25 @@ def exact_cancel_proof(row: Mapping, *, order: Mapping, trade_date: date) -> dic
             trade_date=trade_date, requested_qty=int(order["qty"]),
             filled_qty=int(row["tot_ccld_qty"]),
         )
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def persisted_cancel_proof(order: Mapping, response: Mapping) -> dict | None:
+    """Read back immutable raw evidence and bind it to the original order day."""
+    try:
+        raw = response["day_v2_cancellation_row"]
+        if not isinstance(raw, Mapping):
+            return None
+        at = order.get("submitted_at") or order.get("acked_at") or order.get("created_at")
+        if not isinstance(at, datetime):
+            at = datetime.fromisoformat(str(at))
+        day = at.astimezone(ZoneInfo("Asia/Seoul")).date() if at.tzinfo else at.date()
+        proof = exact_cancel_proof(raw, order=order, trade_date=day)
+        if (proof is None or proof != response.get("day_v2_terminal_cancellation_proof")
+                or int(response.get("confirmed_fill_qty") or 0) != proof["filled_qty"]):
+            return None
+        return proof
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
 
@@ -117,7 +137,8 @@ def terminalize_applied_cancel(*, engine, orders_repo, scope, source_order,
             status="CANCELLED", request_json=request_json,
             response_json={**response, **broker_row, "confirmed_fill_qty": qty,
                            "confirmed_fill_notional": float(Decimal(str(broker_row["tot_ccld_amt"]))),
-                           "day_v2_terminal_cancellation_proof": proof},
+                           "day_v2_terminal_cancellation_proof": proof,
+                           "day_v2_cancellation_row": dict(broker_row)},
             submitted_at=current.get("submitted_at") or order_time,
             acked_at=current.get("acked_at") or order_time, _conn=conn,
         )

@@ -184,16 +184,8 @@ def native_quantities(engine, *, position: Mapping[str, Any], env: str,
         status = str(row.get("status") or "").upper()
         items = by_order.get(str(row["order_id"]), [])
         if side == "SELL" and status == "CANCELLED":
-            from trader.kr.day_trade_cancel import exact_cancel_proof
-            # The receipt's original order date is taken from the native
-            # cancellation row; verify the persisted proof again before TP.
-            try:
-                raw_day = datetime.strptime(str(response["ord_dt"]), "%Y%m%d").date()
-                cancel = exact_cancel_proof(response, order=row, trade_date=raw_day)
-            except (KeyError, TypeError, ValueError):
-                return None
-            if (cancel is None or cancel != response.get("day_v2_terminal_cancellation_proof")
-                    or cancel["filled_qty"] != int(response.get("confirmed_fill_qty") or 0)):
+            from trader.kr.day_trade_cancel import persisted_cancel_proof
+            if persisted_cancel_proof(row, response) is None:
                 return None
         if not items:
             if status not in {"CANCELLED", "REJECTED", "ERROR"}:

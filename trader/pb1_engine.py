@@ -8363,7 +8363,8 @@ class PB1Engine:
 
     def _durable_sell_block(self, *, code: str, position_cycle_id: str | None = None,
                             exit_stage: str | None = None,
-                            day_v2_native_stages_proven: bool = False) -> tuple[bool, dict[str, Any] | None]:
+                            day_v2_native_stages_proven: bool = False,
+                            day_v2_contract_active: bool = False) -> tuple[bool, dict[str, Any] | None]:
         """Read the order ledger; instance dictionaries are only a fast cache."""
         try:
             rows = self.orders_repo.list_today_orders(self.env, side="SELL", code=str(code).zfill(6), status_exclude=())
@@ -8398,6 +8399,32 @@ class PB1Engine:
                 continue
             prior_stage = str(row.get("stage") or request.get("exit_stage") or "")
             prior_status = str(row.get("status") or "").upper()
+            if (day_v2_contract_active and row_cycle == str(position_cycle_id or "")
+                    and row_cycle and prior_status in {"CANCELLED", "CANCELED", "CANCEL"}):
+                from trader.kr.day_trade_cancel import persisted_cancel_proof, is_day_v2_sell
+                response = row.get("response_json")
+                proof = (persisted_cancel_proof(row, response)
+                         if isinstance(response, dict) and is_day_v2_sell(row, request) else None)
+                fresh = bool(self._authoritative_balance
+                             and self._authoritative_balance.freshness is BalanceFreshness.FRESH)
+                remaining = self._authoritative_balance.holding_qty(code) if fresh else 0
+                prior_pre_qty = int(request.get("pre_order_holding_qty") or 0)
+                transition = (str(exit_stage or "").upper() == "FULL_EXIT"
+                              or (day_v2_native_stages_proven and (
+                                  prior_stage == exit_stage or legal_next_exit_stage(prior_stage, exit_stage)
+                                  or (prior_stage == "TP1" and exit_stage == "TP3"))))
+                if (proof is None or not fresh or not 0 < remaining <= prior_pre_qty - proof["filled_qty"]
+                        or not transition):
+                    return True, dict(row)
+                # Exact terminal cancellation has no live remainder. The
+                # claim/pretrade/broker gates still run for the retry.
+                self._session_sell_blocked_codes.pop(str(code).zfill(6), None)
+                self._session_sell_accepted_codes.pop(str(code).zfill(6), None)
+                submitted = getattr(self, "session_exit_submitted_codes", None)
+                if isinstance(submitted, set):
+                    submitted.discard(str(code).zfill(6))
+                    submitted.discard(self._display_code(code))
+                continue
             if (prior_stage == "TP1" and str(exit_stage or "").upper() == "TP2"
                     and prior_status not in {"FILLED", "PARTIAL_FILLED", "FILLED_QTY_CONFIRMED_PRICE_UNRESOLVED"}):
                 logger.info("[SELL_STAGE_BLOCK] code=%s prior_stage=TP1 prior_status=%s requested_stage=TP2 reason=execution_unconfirmed",
@@ -15018,9 +15045,9 @@ class PB1Engine:
             code=code_key,
             position_cycle_id=_cycle_id,
             exit_stage=policy_exit_stage,
-            **({"day_v2_native_stages_proven": True}
-               if _day_v2_active and _day_evidence is not None
-               and exit_reason == "EXIT_DAY_TP3" else {}),
+            **({"day_v2_contract_active": True,
+                "day_v2_native_stages_proven": _day_evidence is not None}
+               if _day_v2_active and _day_plan is not None else {}),
         )
         if durable_blocked:
             exit_eval_payload["order_skip_reasons"] = ["SELL_ALREADY_ACCEPTED_THIS_SESSION"]

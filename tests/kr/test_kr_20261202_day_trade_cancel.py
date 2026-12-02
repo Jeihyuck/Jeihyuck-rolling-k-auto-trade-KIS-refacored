@@ -54,3 +54,17 @@ def test_zero_fill_cancellation_needs_exact_terminal_broker_quantities():
     proof = exact_cancel_proof(row, order=ORDER, trade_date=DAY)
     assert proof and applied_economics_match(ORDER, {}, [], row, proof)
     assert not applied_economics_match(ORDER, {"confirmed_fill_qty":1}, [], row, proof)
+
+
+def test_cancel_readback_digest_and_original_day():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from trader.kr.day_trade_cancel import persisted_cancel_proof
+    order = {**ORDER, "created_at":datetime(2026,12,2,10,tzinfo=ZoneInfo("Asia/Seoul"))}
+    proof = exact_cancel_proof(ROW, order=order, trade_date=DAY)
+    resp = {**ROW, "confirmed_fill_qty":2, "day_v2_terminal_cancellation_proof":proof,
+            "day_v2_cancellation_row":dict(ROW)}
+    assert persisted_cancel_proof(order, resp) == proof
+    assert persisted_cancel_proof(order, {**resp,"day_v2_cancellation_row":{**ROW,"avg_prvs":"304499"}}) is None
+    assert persisted_cancel_proof({**order,"created_at":datetime(2026,12,1,10)}, resp) is None
+    assert persisted_cancel_proof(order, {**resp,"confirmed_fill_qty":1}) is None
