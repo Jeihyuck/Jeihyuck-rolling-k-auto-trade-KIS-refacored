@@ -247,3 +247,30 @@ def test_day_v2_cross_session_cancel_requires_exact_proof(monkeypatch):
     blocked, prior=PB1Engine._durable_sell_block(engine,code="108490",
         position_cycle_id="cycle",exit_stage="FULL_EXIT",day_v2_contract_active=True)
     assert blocked and prior["order_id"]=="old-order"
+
+
+def test_day_close_audit_requires_db_and_broker_zero():
+    from trader.kr.day_close_audit import evaluate_obligations
+    from trader.kr.day_trade_v2 import freeze_plan
+    from zoneinfo import ZoneInfo
+    at=datetime(2026,12,2,15,30,tzinfo=ZoneInfo("Asia/Seoul"))
+    p={"code":"108490","position_cycle_id":"cycle","status":"OPEN","qty":7,
+       "entry_exit_plan_json":freeze_plan({"trade_horizon":"DAY_TRADE"})}
+    assert evaluate_obligations([p],[],{},now=at)["day_close_pending"]==1
+    closed={**p,"status":"CLOSED","qty":0,"closed_ts":at}
+    assert evaluate_obligations([closed],[],{"108490":1},now=at)["day_close_pending"]==1
+    assert evaluate_obligations([closed],[],None,now=at)["day_close_pending"]==1
+    assert evaluate_obligations([closed],[],{},now=at)["day_close_state"]=="DAY_ZERO_OBSERVED"
+    assert evaluate_obligations([{**p,"code":"122630"}],[],{},now=at)["day_close_state"]=="NOT_APPLICABLE"
+    assert evaluate_obligations([{**p,"entry_exit_plan_json":{}}],[],{},now=at)["day_close_state"]=="NOT_APPLICABLE"
+
+
+def test_day_close_audit_rejects_stub_partial_and_duplicate_balance():
+    from trader.kr.day_close_audit import holdings_from_full_raw
+    raw={"output1":[],"output2":{"dnca_tot_amt":"100"},"ctx_area_fk100":"","ctx_area_nk100":""}
+    assert holdings_from_full_raw(raw)=={}
+    for bad in ({"_stub":True},{"ctx_area_nk100":"next"},{"rt_cd":"1"},{"output2":{}},
+                {"output1":[{"pdno":"108490","hldg_qty":"1.5"}]},
+                {"output1":[{"pdno":"108490","hldg_qty":"1"}]*2}):
+        with pytest.raises(ValueError):
+            holdings_from_full_raw({**raw,**bad})

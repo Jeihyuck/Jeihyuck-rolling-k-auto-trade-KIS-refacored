@@ -6510,7 +6510,7 @@ def run_once(
         fresh_balance_succeeded = False
         if kis is not None:
             try:
-                fresh_close_balance = kis.get_balance() or {}
+                fresh_close_balance = kis.get_balance(force=True) or {}
                 if isinstance(fresh_close_balance, dict):
                     if "output1" in fresh_close_balance:
                         holdings_for_policy = list(fresh_close_balance.get("output1") or [])
@@ -6652,6 +6652,20 @@ def run_once(
             accepted_policy_sells, int(postsubmit_reconcile_ok),
             settlement_metrics["native_priced_sell_gap_count"],
         )
+        if close_audit_attempted and env_effective=="practice" and os.getenv("WSL_RUN_MARKET")=="KR":
+            try:
+                from trader.kr.day_close_audit import audit as audit_day_close
+                day_metrics=audit_day_close(engine=engine,kis=kis,env=env_effective,now=now_kst())
+            except Exception as exc:
+                day_metrics={"day_close_state":"DAY_EXIT_UNVERIFIED","day_close_pending":1}
+                logger.error("[KR_DAY_V2][CLOSE_AUDIT_FAIL] type=%s",type(exc).__name__)
+            settlement_metrics.update(day_metrics)
+            if day_metrics["day_close_pending"]:
+                settlement_metrics["economic_settlement_pending"]=1
+                settlement_metrics["economic_settlement_state"]="ECONOMIC_SETTLEMENT_PENDING"
+            logger.warning("[KR_DAY_V2][CLOSE_AUDIT] state=%s pending=%s codes=%s",
+                           day_metrics["day_close_state"],day_metrics["day_close_pending"],
+                           day_metrics.get("day_close_codes",[]))
         close_run_repo.finish_run(
             close_run_id,
             status="PENDING_SETTLEMENT" if settlement_metrics["economic_settlement_pending"] else "OK",
@@ -7719,7 +7733,7 @@ def run_once(
                 holdings_for_policy = list(balance_snapshot_raw.get("output1") or balance_snapshot_raw.get("holdings") or [])
             if kis is not None:
                 try:
-                    fresh_close_balance = kis.get_balance() or {}
+                    fresh_close_balance = kis.get_balance(force=True) or {}
                     if isinstance(fresh_close_balance, dict):
                         if "output1" in fresh_close_balance:
                             holdings_for_policy = list(fresh_close_balance.get("output1") or [])

@@ -4832,6 +4832,10 @@ class KisAPI:
             if empty_cnt > 0:
                 logger.info("[KIS][RATE_LIMIT][RECOVERED] api=balance retry=%s", empty_cnt)
 
+            # An error page must never be merged as an authoritative
+            # holdings page or interpreted as a successful empty account.
+            if j.get("rt_cd") is not None and str(j["rt_cd"])!="0":
+                raise KisBalanceUnavailable("KR_BALANCE_PAGE_BROKER_ERROR")
             rows = j.get("output1") or []
             if not rows:
                 out2 = j.get("output2")
@@ -4841,6 +4845,8 @@ class KisAPI:
                         out2_last = out2
                     fk = (j.get("ctx_area_fk100") or "").strip()
                     nk = (j.get("ctx_area_nk100") or "").strip()
+                    if fk or nk:
+                        raise KisBalanceUnavailable("KR_BALANCE_EMPTY_PAGE_CONTINUATION")
                     break
                 empty_cnt += 1
                 if empty_cnt <= max_empty_retry:
