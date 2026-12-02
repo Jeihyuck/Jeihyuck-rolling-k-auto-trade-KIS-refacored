@@ -4418,8 +4418,17 @@ engine.dispose()
             "strategy_owner": original_buy_proof["strategy_owner"],
             "env": original_buy_proof["env"], "is_open": True,
             "opened_trade_date": "2026-11-10",
-            "opened_at": str(original_buy_proof["filled_at"]),
-            "opened_at_source": "confirmed_buy_fill",
+            # P13: KIS CCNL cumulative order proof does not provide the
+            # individual execution clock. This is the FIRST authoritative
+            # position observation in the simulated broker snapshot, not
+            # a fabricated broker fill time.
+            "opened_at": original_buy_proof.get("filled_at")
+                         or "2026-11-10T20:00:00+00:00",
+            "opened_at_source": (
+                "confirmed_buy_fill"
+                if original_buy_proof.get("filled_at") is not None
+                else "first_authoritative_position_observation_execution_time_unknown"
+            ),
             "high_watermark": 10.0,
             "entry_policy": {
                 "entry_exit_contract": signed,
