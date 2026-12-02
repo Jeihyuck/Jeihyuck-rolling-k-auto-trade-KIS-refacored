@@ -1245,7 +1245,13 @@ def start_prep_observer(*, env: str, scope: str, trade_date: str, rows: list[dic
     if not pairs:
         return None
     key = hashlib.sha256((env + ":" + scope).encode()).hexdigest()[:20]
-    root = Path(base)
+    # The PREP launcher must publish the child manifest in the same
+    # repository-root private store used by the actual day-lock reader.
+    # A relative base is never interpreted from the launcher's CWD.
+    root = store_path(
+        env=env, account_scope=scope, trade_date=trade_date,
+        base=base,
+    ).parent
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     watchlist = root / ("us-opening-watchlist-" + key + "-" + trade_date + ".json")
     temp_name = None
@@ -1259,6 +1265,8 @@ def start_prep_observer(*, env: str, scope: str, trade_date: str, rows: list[dic
         if temp_name:
             Path(temp_name).unlink(missing_ok=True)
     log_dir = Path(log_base)
+    if not log_dir.is_absolute():
+        log_dir = _US_PROJECT_ROOT / log_dir
     log_dir.mkdir(parents=True, exist_ok=True)
     path = log_dir / ("us-opening-observer-" + trade_date + "-" + key + ".log")
     flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW
