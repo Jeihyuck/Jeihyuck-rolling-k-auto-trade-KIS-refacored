@@ -15,7 +15,6 @@ on:
       - 'tests/us/test_us421_minute_ack_lifecycle.py'
       - 'tests/us/test_us421_native_minute_batch.py'
       - 'tests/us/test_us421_session_close_liveness.py'
-            tests/us/test_us421_fill_evidence_inbox.py \
       - 'trader/us/runner/daily_report_runner.py'
       - 'trader/us/execution/fill_evidence_inbox.py'
       - 'trader/us/execution/independent_fill_collector.py'
