@@ -3309,7 +3309,22 @@ def _write_session_result_file(payload: dict[str, Any], *, engine=None, env: str
             payload.setdefault(key, value)
         out = Path(path)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        # Preserve the prior complete result on interruption; publish a
+        # fresh inode only after the full payload is written and synced.
+        import tempfile
+        tmp_name=None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=out.parent,
+                                              prefix=".pb1-result-",delete=False) as tmp:
+                tmp_name=tmp.name
+                json.dump(payload,tmp,ensure_ascii=False,indent=2,default=str)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp_name,out)
+            tmp_name=None
+        finally:
+            if tmp_name is not None:
+                Path(tmp_name).unlink(missing_ok=True)
         logger.info(
             "[PB1][SESSION_RESULT][WRITE_OK] path=%s status=%s sell_orders_ack=%s buy_orders=%s",
             path, payload.get("status"), payload.get("sell_orders_ack"), payload.get("buy_orders"),
