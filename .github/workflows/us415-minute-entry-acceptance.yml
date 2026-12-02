@@ -12,6 +12,7 @@ on:
       - 'trader/us/runner/trade_session_runner.py'
       - 'trader/us/pb1/us_entry_engine.py'
       - 'tests/us/test_us415_*.py'
+      - 'tests/us/test_us_20261202_prep_lock_readback.py'
       - 'tests/us/test_us_20261120_minute_priority_conflict.py'
       - 'tests/us/test_us400_d_hot_event.py'
 permissions:
@@ -48,5 +49,6 @@ jobs:
             tests/us/test_us415_*.py \
             tests/us/test_us_20261120_minute_priority_conflict.py \
             tests/us/test_us400_d_hot_event.py \
+            tests/us/test_us_20261202_prep_lock_readback.py \
             tests/us/test_us_opening_observer_store_20261029.py
           python -c 'import xml.etree.ElementTree as E; root=E.parse("/tmp/us415-acceptance.xml").getroot(); cases=list(root.iter("testcase")); assert len(cases)>=35; assert not any(c.find("failure") is not None or c.find("error") is not None for c in cases)'
