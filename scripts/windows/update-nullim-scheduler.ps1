@@ -43,7 +43,7 @@ $canonical=@($defs|ForEach-Object Name);$repoMarker='Jeihyuck-rolling-k-auto-tra
 Get-ScheduledTask|ForEach-Object{$action=(@($_.Actions)|ForEach-Object{"$($_.Execute) $($_.Arguments)"}) -join ' ';$isNullimTask=$action -match [regex]::Escape($repoMarker) -and $action -match $runnerMarker;if(($canonical -notcontains $_.TaskName -or $_.TaskPath -ne '\') -and $isNullimTask){Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false}}
 $orderTasks=@("PB1 KR Mail WSL","PB1 US Mail WSL","PB1 KR AM WSL","PB1 KR Afternoon WSL","PB1 KR Close WSL","PB1 US AM WSL","PB1 US Afternoon WSL","PB1 US Close WSL")
 foreach($d in $defs){
-  $restart=if($orderTasks -contains $d.Name){0}else{3}
+  $restart=if($d.Name -in @("PB1 US AM WSL", "PB1 US Afternoon WSL")){2}elseif($orderTasks -contains $d.Name){0}else{3}
   $actionArguments=New-NullimTaskActionArguments -Distro $Distro -Repo $Repo -Script $d.Script -ScriptArgs @($d.Args) -TaskName $d.Name -InstallSha $installSha
   $action=New-ScheduledTaskAction -Execute $wsl -Argument $actionArguments
   $trigger=New-ScheduledTaskTrigger -Weekly -WeeksInterval 1 -DaysOfWeek $d.Days -At $d.Time
