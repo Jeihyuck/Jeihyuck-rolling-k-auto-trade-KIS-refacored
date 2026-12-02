@@ -5340,7 +5340,15 @@ def save_fills(fills: list[dict], trade_date: str | None = None) -> int:
                         if _is_kis_order_cumulative_evidence(evidence):
                             existing_fill["qty"] = int(f.get("qty") or incoming_cum)
                             existing_fill["price_usd"] = float(f.get("price_usd") or f.get("price") or existing_fill.get("price_usd") or 0)
-                            existing_fill["filled_at"] = f.get("filled_at") or f.get("observed_at") or existing_fill.get("filled_at")
+                            # A cumulative KIS order snapshot only establishes
+                    # observed_at. Never synthesize broker execution time from
+                    # our local observation in in-memory/offline reconciliation.
+                    existing_fill["filled_at"] = (
+                        f.get("filled_at") or existing_fill.get("filled_at")
+                        if is_actual_cumulative else
+                        f.get("filled_at") or f.get("observed_at")
+                        or existing_fill.get("filled_at")
+                    )
                             existing_meta.update(incoming_meta)
                             existing_meta["cumulative_filled_qty"] = incoming_cum
                             existing_meta["observed_at"] = f.get("observed_at") or incoming_meta.get("observed_at") or existing_fill.get("filled_at")
