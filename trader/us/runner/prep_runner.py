@@ -900,12 +900,21 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
     if env == "practice" and not offline and not force_now:
         try:
             from trader.us.entry_timing.opening_observer import (
-                canonical_locked_prep_scope, publish_prep_collection_priority,
-                start_prep_observer,
+                canonical_locked_prep_scope, locked_prep_entry_pairs,
+                publish_prep_collection_priority, start_prep_observer,
             )
             scope = canonical_locked_prep_scope(env=env)
             stats = publish_prep_collection_priority(env=env, scope=scope,
                 trade_date=trade_date, rows=final30_scored, contract=contract)
+            # Reopen the actual persisted Final30/contract and day lock with
+            # the *entry engine's* reader, not just an in-memory PREP shortcut.
+            frozen = locked_prep_entry_pairs(
+                env=env, scope=scope, trade_date=trade_date,
+            )
+            if len(frozen) != stats["hot"] + stats["warm"]:
+                raise ValueError("PREP_LOCK_ENGINE_READBACK_MISMATCH")
+            logger.info("[US_PREP][LOCK_ENGINE_READBACK_VERIFIED] date=%s members=%d",
+                        trade_date, len(frozen))
             logger.info("[US_PREP][COLLECTION_PRIORITY] hot=%s warm=%s order_authorization=0",
                         stats["hot"], stats["warm"])
             if (os.getenv("US_OPENING_OBSERVER_ENABLED", "0") == "1"
