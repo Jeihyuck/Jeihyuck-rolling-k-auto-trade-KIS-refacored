@@ -3924,9 +3924,17 @@ def verify_us_tp_claim_stage_at_http_boundary(
     IN_FLIGHT. A raced pre-claim cancellation is caught by the stage lock
     here; no broker HTTP is allowed from a stale/other attempt.
     """
+    def _deny(reason: str) -> bool:
+        # The canonical broker/TP fence does not change. Preserve a bounded
+        # diagnostic reason to distinguish P06 from unrelated P04/P08 blocks.
+        # Never log raw account IDs, order keys or database exception details.
+        logger.warning("[US_TP][PRE_HTTP_FENCE] symbol=%s stage=%s reason=%s "
+                       "action=NO_BROKER_HTTP", symbol, stage, reason)
+        return False
+
     engine = _get_engine_or_none()
     if engine is None:
-        return False
+        return _deny("DB_UNAVAILABLE")
     epoch_params = dict(
         td=str(trade_date or ""), sym=str(symbol or "").upper().strip(),
         stage=str(stage or "").lower(), cycle=str(position_lifecycle_id or ""),
@@ -3935,14 +3943,14 @@ def verify_us_tp_claim_stage_at_http_boundary(
     )
     if (not all(epoch_params.values())
             or epoch_params["stage"] not in {"tp1", "tp2", "tp3"}):
-        return False
+        return _deny("IDENTITY_OR_STAGE_INVALID")
     with engine.begin() as conn:
         epoch = _active_us_epoch(conn, required=True)
         scope = _us_execution_claim_scope()
         if (scope.get("env") != "practice" or not epoch
                 or scope.get("trading_epoch_id") != str(epoch)
                 or not scope.get("account_id")):
-            return False
+            return _deny("ACCOUNT_OR_EPOCH_UNVERIFIED")
         params = {**epoch_params, "epoch": str(epoch), "account": scope["account_id"]}
         stage_row = conn.execute(text("""
             SELECT stage_status, client_order_key, cumulative_filled_qty, requested_qty
@@ -3952,7 +3960,7 @@ def verify_us_tp_claim_stage_at_http_boundary(
         """), params).mappings().one_or_none()
         if (not stage_row or stage_row["stage_status"] != "PENDING"
                 or stage_row["client_order_key"] != params["key"]):
-            return False
+            return _deny("TP_STAGE_PENDING_OR_ORDER_KEY_MISMATCH")
         claim = conn.execute(text("""
             SELECT c.action_key,c.action,c.target_qty,c.filled_qty_before_attempt,
                    c.lifecycle_id,c.action_state,c.active_attempt_id,a.attempt_state,
@@ -3971,14 +3979,14 @@ def verify_us_tp_claim_stage_at_http_boundary(
                 or str(claim["client_order_key"] or "") != params["key"]
                 or str(claim["attempt_state"] or "") not in {"CREATED", "SUBMITTED"}
                 or not _tp_claim_action_matches_stage(claim.get("action"), epoch_params["stage"])):
-            return False
+            return _deny("TP_CLAIM_OWNER_STATE_OR_ATTEMPT_MISMATCH")
         # A native submit may only consume the exact reserved TP remainder.
         stage_remaining = int(stage_row.get("requested_qty") or 0) - int(stage_row.get("cumulative_filled_qty") or 0)
         if stage_remaining <= 0 or stage_remaining != int(claim.get("requested_qty") or 0):
-            return False
+            return _deny("TP_STAGE_REMAINDER_QTY_MISMATCH")
         if (int(claim.get("filled_qty_before_attempt") or 0) > 0
                 and int(stage_row.get("cumulative_filled_qty") or 0) <= 0):
-            return False
+            return _deny("TP_CLAIM_PRIOR_FILL_UNVERIFIED")
         if int(stage_row.get("cumulative_filled_qty") or 0) > 0:
             intent_meta = conn.execute(text("""
                 SELECT meta FROM us_order_intents
@@ -3988,18 +3996,18 @@ def verify_us_tp_claim_stage_at_http_boundary(
             if not intent_meta or not _proven_us_tp_partial_retry(
                 conn, params, stage_row, claim, _parse_json_meta(intent_meta),
             ):
-                return False
+                return _deny("TP_PARTIAL_RETRY_UNVERIFIED")
         if conn.execute(text("""
             SELECT 1 FROM us_orders WHERE trade_date=:td
                AND client_order_key=:key AND trading_epoch_id=:epoch LIMIT 1
         """), params).scalar_one_or_none() is not None:
-            return False
+            return _deny("BROKER_ORDER_ALREADY_PERSISTED")
         events = conn.execute(text("""
             SELECT event_type,submit_attempt_id FROM us_order_events
              WHERE trade_date=:td AND client_order_key=:key
                AND trading_epoch_id=:epoch
         """), params).mappings().all()
-        return (
+        journal_verified = (
             any(str(e.get("event_type") or "") == "BROKER_SUBMIT_STARTED" for e in events)
             and all(
                 str(e.get("submit_attempt_id") or "") == params["attempt"]
@@ -4009,6 +4017,7 @@ def verify_us_tp_claim_stage_at_http_boundary(
                 for e in events
             )
         )
+        return True if journal_verified else _deny("TP_JOURNAL_ATTEMPT_PROOF_MISMATCH")
 
 
 def release_us_profit_capture_pre_http_abort(
