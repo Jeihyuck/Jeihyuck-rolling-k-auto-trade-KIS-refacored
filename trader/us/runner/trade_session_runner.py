@@ -1704,6 +1704,7 @@ def run_trade_session(
                     ),
                     "--trade-date", trade_date,
                     "--session-run-id", session_run_id,
+                    "--parent-pid", str(os.getpid()),
                     "--env", "practice",
                     "--interval-sec", str(
                         max(5, int(os.getenv("US_SHADOW_RECONCILE_INTERVAL_SEC", "15")))
