@@ -9043,13 +9043,22 @@ def _run_loop(*, args: argparse.Namespace) -> None:
     def _kr416_wait_success(seconds: float, *, include_minute: bool = True) -> None:
         # Only the unfenced success lane may consume a BUY minute hint.
         # The fill-only fallback wakes settlement without entry authorization.
-        wait_for_quote_wake(
-            targets=[], state=quote_wake_state, seconds=seconds,
-            session_end=session_end_dt, now=_get_now_kst,
-            monotonic=time_mod.monotonic, sleep=time_mod.sleep,
-            minute_probe=(_kr416_minute_probe if include_minute else None),
-            fill_probe=_kr_fill_probe,
-        )
+        if include_minute:
+            wait_for_quote_wake(
+                targets=[], state=quote_wake_state, seconds=seconds,
+                session_end=session_end_dt, now=_get_now_kst,
+                monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                minute_probe=_kr416_minute_probe,
+                fill_probe=_kr_fill_probe,
+            )
+        else:
+            # No minute callback exists on the reconciliation-fenced route.
+            wait_for_quote_wake(
+                targets=[], state=quote_wake_state, seconds=seconds,
+                session_end=session_end_dt, now=_get_now_kst,
+                monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                fill_probe=_kr_fill_probe,
+            )
 
     session_end_dt = _resolve_session_end_dt(now)
     loop_deadline = session_end_dt
