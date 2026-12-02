@@ -1960,17 +1960,27 @@ def run_daily_report(
         _sell_status = str(_row.get("sell_liveness_status") or "").upper()
         _entry_status = str(_row.get("entry_liveness_status") or "").upper()
         _reconcile_status = str(_row.get("reconcile_liveness_status") or "").upper()
+        # P09: a scheduled session that ended early must be recorded as a
+        # Close integrity failure even if the final Tick itself was healthy.
+        # A clean Tick cannot prove the unattended hours were covered.
+        _session_liveness = str(_row.get("liveness_status") or "").upper()
+        _session_final = str(_row.get("final_status") or _row.get("status") or "").upper()
+        _early_termination_bad = (
+            _session_liveness.startswith("FAILED")
+            or _session_final.startswith("FAILED")
+        )
         _sell_bad = _sell_status in {"LIVENESS_DEGRADED", "RECONCILE_REQUIRED"} or bool(_row.get("exit_route_liveness_failure"))
         _reconcile_bad = _reconcile_status == "RECONCILE_REQUIRED" or _runtime_status == "RECONCILE_REQUIRED"
         _entry_bad = _entry_status == "LIVENESS_DEGRADED" or bool(_row.get("entry_degraded"))
         if (
             _runtime_status in {"LIVENESS_DEGRADED", "RECONCILE_REQUIRED", "INTEGRITY_DEGRADED"}
-            or _sell_bad or _reconcile_bad or _entry_bad
+            or _sell_bad or _reconcile_bad or _entry_bad or _early_termination_bad
         ):
             _failure_reason = (
                 "protective_sell_liveness_failure" if _sell_bad
                 else "reconcile_liveness_failure" if _reconcile_bad
                 else "entry_liveness_degraded" if _entry_bad
+                else "scheduled_session_early_termination" if _early_termination_bad
                 else "runtime_integrity_degraded"
             )
             # Keep the legacy public list shape: existing dashboards compare
@@ -1990,6 +2000,8 @@ def run_daily_report(
             # legacy error. This is observation only; never downgrade fatal
             # current-day reconcile/account-integrity outcomes.
             _all_reasons = []
+            if _early_termination_bad:
+                _all_reasons.append("scheduled_session_early_termination")
             if _sell_bad:
                 _all_reasons.append("protective_sell_liveness_failure")
             if _reconcile_bad:
@@ -2007,6 +2019,8 @@ def run_daily_report(
                 "reconcile_liveness_status": _reconcile_status or "UNKNOWN",
                 "exit_route_liveness_failure": bool(_row.get("exit_route_liveness_failure")),
                 "entry_degraded": bool(_row.get("entry_degraded")),
+                "session_liveness_status": _session_liveness or "UNKNOWN",
+                "session_final_status": _session_final or "UNKNOWN",
                 "reconciliation_scope": "UNVERIFIED",
                 "scope_reason": "schedule_health_does_not_prove_current_vs_historical_lineage",
             })
