@@ -9040,14 +9040,15 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 "action=KEEP_EXISTING_SCHEDULE", type(exc).__name__)
             return None
 
-    def _kr416_wait_success(seconds: float) -> None:
-        # Keep reconcile-fenced protective-only polling structurally separate.
-        # This success path is a read-only SERIAL minute recheck wake.
+    def _kr416_wait_success(seconds: float, *, include_minute: bool = True) -> None:
+        # Only the unfenced success lane may consume a BUY minute hint.
+        # The fill-only fallback wakes settlement without entry authorization.
         wait_for_quote_wake(
             targets=[], state=quote_wake_state, seconds=seconds,
             session_end=session_end_dt, now=_get_now_kst,
             monotonic=time_mod.monotonic, sleep=time_mod.sleep,
-            minute_probe=_kr416_minute_probe, fill_probe=_kr_fill_probe,
+            minute_probe=(_kr416_minute_probe if include_minute else None),
+            fill_probe=_kr_fill_probe,
         )
 
     session_end_dt = _resolve_session_end_dt(now)
@@ -9718,8 +9719,8 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     session_kind=session_kind, status=result_status, metrics=last_tick_metrics,
                 )
                 if _fenced_wakes:
-                    # Preserve the existing BUY fence. Only a fresh hard-stop
-                    # observation can shorten idle, with one canonical writer.
+                    # Preserve the existing BUY fence. Only protective or
+                    # settlement evidence can shorten idle in this lane.
                     wake = wait_for_quote_wake(
                         targets=[], protective_targets=_fenced_wakes,
                         state=quote_wake_state, seconds=sleep_for,
@@ -9737,9 +9738,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     # newly captured minutes, not only NO_TRADE resume.
                     _kr416_wait_success(sleep_for)
                 elif _kr_fill_path is not None:
-                    wait_for_quote_wake(targets=[],state=quote_wake_state,seconds=sleep_for,
-                        session_end=session_end_dt,now=_get_now_kst,
-                        monotonic=time_mod.monotonic,sleep=time_mod.sleep,fill_probe=_kr_fill_probe)
+                    _kr416_wait_success(sleep_for, include_minute=False)
                 else:
                     time_mod.sleep(sleep_for)
                 continue
