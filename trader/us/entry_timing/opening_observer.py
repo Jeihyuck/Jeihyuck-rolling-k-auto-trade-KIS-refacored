@@ -1222,6 +1222,12 @@ def collect_hot_minutes(client, db, *, symbol, exchange, trade_date,
 
 
 
+# Across completed minute boundaries, never start a second physical KIS
+# query batch while an earlier slow request is still alive. A stuck native
+# read can only defer new market data; it must not cause duplicate bursts.
+_NATIVE_BATCH_INFLIGHT = threading.Lock()
+
+
 def collect_locked_native_minute_batch(
     *, pairs, client_factory, db, trade_date, still_eligible,
     deadline_sec: float = 9.0, max_workers: int = 2,
@@ -1290,39 +1296,89 @@ def collect_locked_native_minute_batch(
                 time.sleep(min(0.22, max(0.01, remain)))
         return pair, None
 
+    from concurrent.futures import TimeoutError as FutureTimeout
+    if not _NATIVE_BATCH_INFLIGHT.acquire(blocking=False):
+        return {
+            "status": "PRIOR_BATCH_STILL_IN_FLIGHT", "members": len(selected),
+            "requested": 0, "persisted": 0, "failed": 0,
+            "deferred": len(selected), "overdue": len(selected),
+        }
     requested = persisted = failed = deferred = 0
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    overdue = 0
+    pool = ThreadPoolExecutor(max_workers=workers)
+    futures = {}
+    # Completion callbacks retain the guard until every physical task has
+    # ended, even after this invocation returns at its hard deadline.
+    # Callbacks never write SQLite or publish a trading evaluation.
+    uncompleted = set()
+    guard = threading.Lock()
+
+    def _batch_member_finished(future):
+        with guard:
+            uncompleted.discard(future)
+            if not uncompleted and _NATIVE_BATCH_INFLIGHT.locked():
+                _NATIVE_BATCH_INFLIGHT.release()
+
+    try:
+        # Submit and record every future first, then attach callbacks. The
+        # done callback may run inline if an ultra-fast fetch already ended.
         futures = {pool.submit(fetch, pair): pair for pair in selected}
-        for future in as_completed(futures):
-            pair = futures[future]
-            try:
-                fetched, page = future.result()
-                if fetched != pair or page is None:
-                    deferred += 1
-                    continue
-                requested += 1
-                if (not still_eligible(pair) or
-                        page["requested_at"].astimezone(NY).date().isoformat() != trade_date):
-                    deferred += 1
-                    continue
-                persisted += persist_bars(
-                    db, trade_date=trade_date, symbol=pair[0],
-                    owner="US_STANDARD", native_rows=page["rows"],
-                    now_et=page["requested_at"].astimezone(NY),
-                    observation_id=page["observation_id"],
-                    observed_epoch=page["observed_epoch"],
-                )
-            except Exception as exc:
-                failed += 1
-                LOG.warning(
-                    "[US_1M][LOCKED_BATCH_MEMBER_UNVERIFIED] symbol=%s type=%s "
-                    "action=NO_ORDER",
-                    pair[0], type(exc).__name__,
-                )
+        with guard:
+            uncompleted.update(futures)
+        for future in futures:
+            future.add_done_callback(_batch_member_finished)
+        try:
+            for future in as_completed(
+                futures, timeout=max(0.0, deadline - mono()),
+            ):
+                pair = futures[future]
+                try:
+                    fetched, page = future.result()
+                    if fetched != pair or page is None:
+                        deferred += 1
+                        continue
+                    requested += 1
+                    if (not still_eligible(pair) or
+                            page["requested_at"].astimezone(NY).date().isoformat() != trade_date):
+                        deferred += 1
+                        continue
+                    # Each verified response is persisted immediately, not
+                    # after every other HOT/WARM member has finished.
+                    persisted += persist_bars(
+                        db, trade_date=trade_date, symbol=pair[0],
+                        owner="US_STANDARD", native_rows=page["rows"],
+                        now_et=page["requested_at"].astimezone(NY),
+                        observation_id=page["observation_id"],
+                        observed_epoch=page["observed_epoch"],
+                    )
+                except Exception as exc:
+                    failed += 1
+                    LOG.warning(
+                        "[US_1M][LOCKED_BATCH_MEMBER_UNVERIFIED] symbol=%s type=%s "
+                        "action=NO_ORDER", pair[0], type(exc).__name__,
+                    )
+        except FutureTimeout:
+            overdue = sum(not f.done() for f in futures)
+            deferred += overdue
+            LOG.warning(
+                "[US_1M][BATCH_DEADLINE] overdue=%d total=%d "
+                "action=SKIP_OVERDUE_NO_SYNTHETIC_BAR_NO_OVERLAP",
+                overdue, len(futures),
+            )
+    finally:
+        # Timeout must NOT block on still-running workers. Their per-request
+        # deadline remains enforced by KisUSClient._request_budget, and the
+        # completion guard prevents a newer batch until physical GETs exit.
+        pool.shutdown(wait=False, cancel_futures=True)
+        if not futures:
+            with guard:
+                if _NATIVE_BATCH_INFLIGHT.locked():
+                    _NATIVE_BATCH_INFLIGHT.release()
     return {
         "status": "OK" if not failed and not deferred else "PARTIAL",
         "members": len(selected), "requested": requested,
         "persisted": persisted, "failed": failed, "deferred": deferred,
+        "overdue": overdue,
         "elapsed_ms": round(max(0.0, mono() - (deadline - max(1.0, min(12.0, float(deadline_sec))))) * 1000, 1),
     }
 
