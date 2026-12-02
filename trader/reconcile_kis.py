@@ -644,19 +644,6 @@ def _promote_open_buy_orders_from_holdings(
         code = _normalize_code(order.get("code"))
         if not code:
             continue
-        # An absent balance row is not proof of a zero balance or a SELL
-        # execution. In particular CJ ENM 2026-12-01 had pre=39, submitted=9
-        # and an absent row: legacy promotion recorded a fictitious delta=39.
-        # Keep the durable order/claim untouched for exact daily-ccld recovery.
-        # Terminal saved-proof repairs retain their existing separate checks.
-        if (side == "SELL" and code not in qty_by_code
-                and status not in {"FILLED", "FILLED_QTY_CONFIRMED_PRICE_UNRESOLVED"}):
-            logger.warning(
-                "[RECONCILE][SELL][HOLDING_ROW_ABSENT] code=%s order_id=%s "
-                "status=%s action=KEEP_PENDING_EXACT_CCLD_REQUIRED",
-                code, order.get("order_id"), status,
-            )
-            continue
         holding_qty = int(qty_by_code.get(code) or 0)
         if side == "BUY" and holding_qty <= 0:
             continue
@@ -888,6 +875,27 @@ def _promote_open_buy_orders_from_holdings(
             submitted_qty = order_qty
         if requested_qty <= 0:
             requested_qty = submitted_qty
+
+        # Missing symbol is not proof that a partial SELL filled. Preserve the
+        # proven legacy FULL_EXIT baseline recovery (PR131); it confirms only
+        # quantity, not price. The caller must supply an authenticated balance.
+        if side == "SELL" and code not in qty_by_code:
+            exact_legacy_full_exit = (
+                status in {"ACKED", "ACCEPTED", "PARTIAL_FILLED"}
+                and str(order.get("stage") or "").upper() == "FULL_EXIT"
+                and request_json.get("recovered_baseline_source") == "EXACT_OPEN_LIFECYCLE_FULL_EXIT"
+                and bool(order.get("position_cycle_id") and order.get("portfolio_epoch_id"))
+                and bool(str(order.get("kis_odno") or order.get("broker_order_id") or "").strip())
+                and pre_order_holding_qty == submitted_qty == order_qty
+                and submitted_qty > 0
+            )
+            if not exact_legacy_full_exit:
+                logger.warning(
+                    "[RECONCILE][SELL][HOLDING_ROW_ABSENT] code=%s order_id=%s "
+                    "status=%s action=KEEP_PENDING_EXACT_CCLD_REQUIRED",
+                    code, order.get("order_id"), status,
+                )
+                continue
 
         if pre_order_holding_qty is None and holding_qty > 0:
             orders_repo.upsert_reconciled_order(
@@ -3769,7 +3777,8 @@ def reconcile_kis(
             tick_ts=tick_ts, holdings_rows=holdings_rows,
             orders_repo=orders_repo, fills_repo=fills_repo,
             positions_repo=positions_repo,
-        ) if historical_recovery else {"orders": 0, "fills": 0, "codes": []}
+        ) if historical_recovery and not holdings_error and fresh_balance_proven
+        else {"orders": 0, "fills": 0, "codes": []}
     )
     logger.info(
         "[KR_RECONCILE][PROMOTION_AFTER_BROKER] elapsed_ms=%.1f",
