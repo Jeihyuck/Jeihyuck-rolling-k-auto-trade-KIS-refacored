@@ -83,8 +83,24 @@ _US_PRE_HTTP_CODES = (
 def classify_us_pre_http_failure_code(error: BaseException) -> str:
     """Stable diagnostic code; never expose arbitrary exception text or secrets."""
     raw = str(error)
-    return next((code for code in _US_PRE_HTTP_CODES if code in raw),
-                "pre_http_setup_failed")
+    verified_guard = next((code for code in _US_PRE_HTTP_CODES if code in raw), None)
+    if verified_guard:
+        return verified_guard
+    # Native KIS client wraps setup failures with fixed, code-owned prefixes.
+    # Match only those prefixes, not the potentially sensitive underlying
+    # exception message (which may contain URLs, tokens, account IDs).
+    # Diagnostics never create a new authorization or release an Attempt.
+    known_setup_stages = (
+        ("BUY order setup failed before broker HTTP:", "US_PRE_HTTP_BUY_SETUP_FAILED"),
+        ("SELL order setup failed before broker HTTP:", "US_PRE_HTTP_SELL_SETUP_FAILED"),
+        ("order request setup failed before broker HTTP:", "US_PRE_HTTP_REQUEST_SETUP_FAILED"),
+    )
+    for prefix, code in known_setup_stages:
+        if raw.startswith(prefix):
+            return code
+    if raw.startswith("POST ") and " failed before broker HTTP:" in raw:
+        return "US_PRE_HTTP_TRANSPORT_SETUP_FAILED"
+    return "pre_http_setup_failed"
 
 
 def us_add_contract_requires_lot_policy(intent: dict, original_contract: dict) -> bool:
@@ -3636,7 +3652,12 @@ def route_order(
                     "BROKER_SUBMIT_ABORTED_PRE_IO", intent, context=context,
                     broker_status=failure_code,
                     raw_response={"error_code": failure_code, "stage": "BEFORE_HTTP",
-                                  "authority_reason": _authority_reason},
+                                  "authority_reason": _authority_reason,
+                                  "source_exception_type": type(exc).__name__,
+                                  "source_cause_type": (
+                                      type(exc.__cause__).__name__
+                                      if exc.__cause__ is not None else "NONE"
+                                  )},
                     require_db=_require_native_submit_journal,
                 )
                 abort_journal_ok = True
