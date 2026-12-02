@@ -60,7 +60,7 @@ def test_successful_pre_http_callback_is_logged_before_exactly_one_post(monkeypa
     assert sequence == ["FENCE_PASS", "HTTP_AUDIT", "POST"]
 
 
-@pytest.mark.parametrize("gate_failure", ["expired_tick", "stale_stage4", "stale_after_claim"])
+@pytest.mark.parametrize("gate_failure", ["expired_tick", "stale_stage4", "stale_after_claim", "stale_after_submitted"])
 def test_late_boundary_fences_before_broker_http(monkeypatch, gate_failure):
     from trader.us.execution import order_router, order_journal
     from trader.us.db import repos
@@ -97,7 +97,8 @@ def test_late_boundary_fences_before_broker_http(monkeypatch, gate_failure):
         def stale_health(**_kwargs):
             stage4_checks.append(len(stage4_checks) + 1)
             if (gate_failure == "stale_stage4"
-                    or len(stage4_checks) >= 2):
+                    or (gate_failure == "stale_after_claim" and len(stage4_checks) >= 2)
+                    or (gate_failure == "stale_after_submitted" and len(stage4_checks) >= 3)):
                 raise RuntimeError("US_STAGE4_WRITER_STALE")
             return {"reconcile_status": "OK", "replay_status": "OK"}
         monkeypatch.setattr(worker, "read_worker_health", stale_health)
@@ -142,9 +143,13 @@ def test_late_boundary_fences_before_broker_http(monkeypatch, gate_failure):
     # CREATED-only pre-quote check must fail before durable SUBMITTED.
     # No native HTTP, no invented ACK, no invalid transition: even the
     # post-claim second Stage4 check now happens while still CREATED.
-    assert not any(x.get("state") == "SUBMITTED" for x in observed)
-    if gate_failure == "stale_after_claim":
-        assert len(stage4_checks) == 2
+    if gate_failure == "stale_after_submitted":
+        assert any(x.get("state") == "SUBMITTED" for x in observed)
+        assert len(stage4_checks) == 3
+    else:
+        assert not any(x.get("state") == "SUBMITTED" for x in observed)
+        if gate_failure == "stale_after_claim":
+            assert len(stage4_checks) == 2
 
 
 def test_stage4_health_accepts_uuid_hex_and_hyphenated_database_value(monkeypatch):
