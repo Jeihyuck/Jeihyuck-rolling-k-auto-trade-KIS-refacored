@@ -246,6 +246,44 @@ def mark_stopped_after_confirmed_exit(*, expected_generation: str, env: str = "p
         return updated.rowcount == 1
 
 
+def read_scoped_ack_count(*, conn: Any, scope: dict, trade_date: str) -> int:
+    """Read-only current-day ACK cursor for fast fill verification scheduling.
+
+    No broker order, HTTP, or economic DB mutation. Uses the exact Stage4
+    account + trading epoch; older unresolved DHR/legacy orders never wake
+    unrelated current-day settlement.
+    """
+    if (not isinstance(scope, dict)
+            or scope.get("env") != "practice"
+            or not scope.get("account_id")
+            or not scope.get("trading_epoch_id")
+            or not trade_date):
+        raise RuntimeError("US_ACK_WAKE_SCOPE_UNVERIFIED")
+    row = conn.execute(text("""
+        SELECT COUNT(*) FROM us_order_events
+        WHERE trade_date=:td
+          AND account_id=:account_id
+          AND trading_epoch_id=:epoch
+          AND event_type IN ('BROKER_ACK_RECEIVED','BROKER_ACK_RECOVERED',
+                             'DB_ACK_PERSISTED')
+    """), {
+        "td": trade_date,
+        "account_id": scope["account_id"],
+        "epoch": scope["trading_epoch_id"],
+    }).scalar_one()
+    return int(row)
+
+
+def ack_count_changed_for_fill_priority(*, previous: int, current: int) -> bool:
+    """A new current-day ACK creates an earlier fill-read opportunity.
+
+    Never interpret an ACK as a fill or release a reservation. The same
+    Stage4 singleton subsequently executes the normal authoritative GET
+    and the existing atomic PostgreSQL settlement.
+    """
+    return int(current) > int(previous)
+
+
 def run_reconcile_once(*, provider: Any, trade_date: str,
                        session_run_id: str, writer_generation: str,
                        conn: Any, scope: dict,
@@ -598,6 +636,7 @@ def main() -> int:
         "current_day_reconcile=EVERY_CYCLE no_intra_session_deferred_tp=1"
     )
     last_ready_mono: float | None = None
+    _ack_cursor: int | None = None
     # Hold only the dedicated one-writer advisory lock. It is distinct from
     # the short-lived trade reservation leases, so it does not hold KIS HTTP.
     with engine.connect() as lease:
@@ -607,6 +646,18 @@ def main() -> int:
         if not granted:
             raise RuntimeError("US_STAGE4_DUPLICATE_WRITER")
         try:
+            # Fail closed for ACK wake diagnostics; normal current-day fills
+            # still reconcile on the existing ten-second fallback schedule.
+            try:
+                _ack_cursor = read_scoped_ack_count(
+                    conn=lease, scope=scope, trade_date=args.trade_date,
+                )
+                lease.rollback()
+            except Exception as exc:
+                lease.rollback()
+                logger.warning("[US_STAGE4][ACK_WAKE_UNAVAILABLE] type=%s",
+                               type(exc).__name__)
+                _ack_cursor = None
             # Publish a strictly non-authorizing identity before KIS provider
             # initialization. Crash during provider startup is now visible in
             # account+epoch+generation-scoped PostgreSQL health, not inferred
@@ -694,10 +745,42 @@ def main() -> int:
                 # stop flag so normal shutdown reaches publish_health(STOPPED)
                 # instead of waiting for the parent's five-second kill timer.
                 sleep_deadline=time.monotonic()+wait
+                _last_ack_poll = 0.0
                 while not _STOP:
                     remaining=sleep_deadline-time.monotonic()
                     if remaining<=0:
                         break
+                    _now_poll = time.monotonic()
+                    if _now_poll-_last_ack_poll >= 1.0:
+                        _last_ack_poll = _now_poll
+                        try:
+                            _observed_ack = read_scoped_ack_count(
+                                conn=lease, scope=scope,
+                                trade_date=args.trade_date,
+                            )
+                            lease.rollback()
+                            if _ack_cursor is None:
+                                _ack_cursor = _observed_ack
+                            elif ack_count_changed_for_fill_priority(
+                                previous=_ack_cursor, current=_observed_ack,
+                            ):
+                                logger.info(
+                                    "[US_STAGE4][ACK_FILL_PRIORITY_WAKE] "
+                                    "new_scoped_acks=%d action=EARLY_GET_AND_ATOMIC_SETTLEMENT "
+                                    "order_submit=0",
+                                    _observed_ack - _ack_cursor,
+                                )
+                                _ack_cursor = _observed_ack
+                                break
+                            else:
+                                _ack_cursor = _observed_ack
+                        except Exception as exc:
+                            lease.rollback()
+                            logger.warning(
+                                "[US_STAGE4][ACK_WAKE_POLL_FAILED] type=%s "
+                                "fallback=REGULAR_STAGE4_CYCLE",
+                                type(exc).__name__,
+                            )
                     time.sleep(min(0.25,remaining))
         finally:
             with engine.begin() as conn:
