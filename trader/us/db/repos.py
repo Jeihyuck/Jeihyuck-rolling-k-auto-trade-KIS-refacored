@@ -3914,6 +3914,50 @@ def reserve_us_profit_capture_stage_after_claim(
         return True
 
 
+def _tp_journal_exact_pre_http_attempt(
+    events: list[dict], *, attempt_id: str,
+) -> bool:
+    """P06: exact native Attempt may coexist with read-only Stage4 NO_MATCH.
+
+    A 2026-12-01 TP1 race inserted JOURNAL_REPLAY_STARTED and
+    JOURNAL_REPLAY_UNRESOLVED/NO_MATCH between the router's durable
+    BROKER_SUBMIT_STARTED marker and actual KIS HTTP. Those Stage4 diagnostics
+    are NOT broker submission, ACK, fill, or cancellation proof.
+
+    Permit only the same Attempt's *non-economical* diagnostics. Every row
+    must have no broker order number, zero cumulative fill, and a strictly
+    recognized event and status. An UNKNOWN broker outcome, other Attempt,
+    post-submit ACK, or any economic observation remains fenced. The
+    existing stage, Claim, Attempt, reservation, quote and Tick authority
+    checks are independent and mandatory.
+    """
+    if not attempt_id or not events:
+        return False
+    saw_submit_marker = False
+    for e in events:
+        if str(e.get("submit_attempt_id") or "") != attempt_id:
+            return False
+        if (str(e.get("canonical_broker_order_no") or "").strip()
+                or str(e.get("raw_broker_order_no") or "").strip()
+                or int(e.get("cumulative_filled_qty") or 0) != 0):
+            return False
+        kind = str(e.get("event_type") or "")
+        payload = _parse_json_meta(e.get("payload"))
+        if kind == "BROKER_SUBMIT_STARTED":
+            saw_submit_marker = True
+        elif kind == "BROKER_CLAIM_PREPARED":
+            pass
+        elif kind == "JOURNAL_REPLAY_STARTED":
+            if str(payload.get("broker_status") or ""):
+                return False
+        elif kind == "JOURNAL_REPLAY_UNRESOLVED":
+            if payload.get("broker_status") != "NO_MATCH":
+                return False
+        else:
+            return False
+    return saw_submit_marker
+
+
 def verify_us_tp_claim_stage_at_http_boundary(
     *, trade_date: str, symbol: str, stage: str, position_lifecycle_id: str,
     client_order_key: str, attempt_id: str, action_key: str,
@@ -4003,19 +4047,18 @@ def verify_us_tp_claim_stage_at_http_boundary(
         """), params).scalar_one_or_none() is not None:
             return _deny("BROKER_ORDER_ALREADY_PERSISTED")
         events = conn.execute(text("""
-            SELECT event_type,submit_attempt_id FROM us_order_events
+            SELECT event_type,submit_attempt_id,canonical_broker_order_no,
+                   raw_broker_order_no,cumulative_filled_qty,payload
+              FROM us_order_events
              WHERE trade_date=:td AND client_order_key=:key
                AND trading_epoch_id=:epoch
         """), params).mappings().all()
-        journal_verified = (
-            any(str(e.get("event_type") or "") == "BROKER_SUBMIT_STARTED" for e in events)
-            and all(
-                str(e.get("submit_attempt_id") or "") == params["attempt"]
-                and str(e.get("event_type") or "") in {
-                    "BROKER_CLAIM_PREPARED", "BROKER_SUBMIT_STARTED",
-                }
-                for e in events
-            )
+        # P06 actual incident: the singleton Stage4 writer can add same-
+        # Attempt read-only replay NO_MATCH between durable submit STARTED
+        # and the broker HTTP boundary. Do not treat it as another order.
+        # The helper still denies ALL ambiguous/ACK/fill/foreign-attempt rows.
+        journal_verified = _tp_journal_exact_pre_http_attempt(
+            [dict(row) for row in events], attempt_id=params["attempt"],
         )
         return True if journal_verified else _deny("TP_JOURNAL_ATTEMPT_PROOF_MISMATCH")
 
