@@ -325,9 +325,10 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
                 )
             logger.info(
                 "[US_STAGE4][FILL_EVIDENCE_DRAIN] status=%s committed=%s "
-                "remaining=%s writer=SINGLE_STAGE4",
+                "remaining=%s receipt_to_commit=%s writer=SINGLE_STAGE4",
                 evidence_result["status"], evidence_result["settled"],
                 evidence_result["remaining"],
+                evidence_result.get("receipt_to_commit"),
             )
     except Exception as _inbox_exc:
         # The fallback KIS GET and its own authoritative PG reconciliation
