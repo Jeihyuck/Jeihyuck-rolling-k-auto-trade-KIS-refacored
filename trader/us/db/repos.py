@@ -6812,6 +6812,17 @@ def _append_us_committed_fill_event(
     """
     if quantity < 1 or requested < quantity:
         raise RuntimeError("US_FILL_COMMIT_EVENT_INVALID_QUANTITY")
+    verified_attempt = str(order_meta.get("submit_attempt_id") or "").strip()
+    if not verified_attempt:
+        # P15: historical/Legacy KIS fills have no original durable Attempt.
+        # Their *economic* settlement remains valid; never create a false
+        # Attempt ID or fail monetary reconciliation for a new event schema.
+        logger.warning(
+            "[US_FILL_COMMIT][LEGACY_ATTEMPT_UNAVAILABLE] trade_date=%s "
+            "symbol=%s side=%s event=NOT_EMITTED settlement=CONTINUE",
+            trade_date, symbol, side,
+        )
+        return
     import uuid
     from datetime import datetime, timezone
     from trader.us.utils.order_no import normalize_us_order_no
@@ -6835,7 +6846,7 @@ def _append_us_committed_fill_event(
         "tick_id": "atomic-fill-settlement",
         "trading_epoch_id": epoch or None,
         "client_order_key": client_order_key,
-        "submit_attempt_id": str(order_meta.get("submit_attempt_id") or ""),
+        "submit_attempt_id": verified_attempt,
         "symbol": symbol,
         "side": side,
         "requested_qty": requested,
