@@ -955,8 +955,12 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
                 # universe. Existing protective SELLs are independent.
                 final_status = "ERROR"
                 trade_can_proceed = 0
+                trade_block_reason = "PREP_LOCK_READBACK_FAILED"
                 result_dict.update(
                     status="ERROR", trade_can_proceed=0,
+                    trade_block_reason=trade_block_reason,
+                    effective_entry_can_proceed=0,
+                    prep_lock_verified=False,
                     prep_lock_verification="FAILED",
                     prep_lock_error_type=type(exc).__name__,
                     prep_lock_symbol_count=None,
@@ -1019,6 +1023,13 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
             "effective_max_new_positions": effective_max_new_positions,
             "trade_can_proceed": trade_can_proceed,
             "trade_block_reason": trade_block_reason,
+            # A failed strict lock must never be mistaken for entry permission
+            # from an earlier successful PREP contract snapshot.
+            "entry_can_proceed": (
+                0 if _strict_locked_prep and not _prep_lock_verified
+                else int(contract.get("entry_can_proceed", 0) or 0)
+            ),
+            "prep_lock_verification": result_dict["prep_lock_verification"],
             "final30_rows": wl_final30,
             "watchlist_rows": saved_count,
             "score_nonzero_count": score_nonzero_count,
@@ -1046,6 +1057,11 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
         "locked_count": saved_count,
         "trade_can_proceed": trade_can_proceed,
         "trade_block_reason": trade_block_reason,
+        "entry_can_proceed": (
+            0 if _strict_locked_prep and not _prep_lock_verified
+            else int(contract.get("entry_can_proceed", 0) or 0)
+        ),
+        "prep_lock_verification": result_dict["prep_lock_verification"],
     })
     return result
 
