@@ -1,0 +1,44 @@
+name: US P0-A Native Claim Boundary
+
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'trader/us/execution/order_router.py'
+      - 'trader/us/execution/account_authority.py'
+      - 'trader/us/execution/kis_us_client.py'
+      - 'tests/us/test_us_p0_dec02_claim_observation_order.py'
+      - '.github/workflows/us-p0-dec02-claim-boundary.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  created-to-submitted-native-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONPATH: .
+      KIS_ENV: practice
+      DRY_RUN: '1'
+      US_ORDER_ARMED: '0'
+      ALLOW_REAL_ORDER: '0'
+      KIS_HTTP_BLOCK: '1'
+      PBCORE_DB_URL: ''
+      DATABASE_URL: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt pytest
+      - run: python -m compileall -q trader/us/execution/order_router.py trader/us/execution/account_authority.py
+      - run: |
+          python -m pytest -q --junitxml=/tmp/us-p0-a-claim.xml \
+            tests/us/test_us_p0_dec02_claim_observation_order.py \
+            tests/us/test_us_tp_post_quote_authority_20261106.py \
+            tests/us/test_us_route_order_claim_boundary.py
+          python -c 'import xml.etree.ElementTree as E; root=E.parse("/tmp/us-p0-a-claim.xml").getroot(); cases=list(root.iter("testcase")); assert len(cases)>=10; assert not any(c.find("failure") is not None or c.find("error") is not None or c.find("skipped") is not None for c in cases)'
