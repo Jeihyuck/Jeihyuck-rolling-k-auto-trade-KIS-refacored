@@ -116,6 +116,7 @@ def test_native_stage_progression_requires_exact_active_cycle_and_fill(monkeypat
     with engine.begin() as conn:
         conn.execute(sa.insert(schema.trading_epochs).values(
             trading_epoch_id=trading_epoch, env="practice", account_id=account, status="ACTIVE",
+            reason="TEST_DAY_V2_NATIVE_FILL",
         ))
         conn.execute(sa.insert(schema.portfolio_epochs).values(
             portfolio_epoch_id=portfolio, trading_epoch_id=trading_epoch,

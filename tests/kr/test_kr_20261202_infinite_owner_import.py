@@ -40,12 +40,12 @@ def test_reserved_guard_does_not_delete_or_rewrite_stale_economics(monkeypatch):
     now = datetime.now(timezone.utc)
     with engine.begin() as conn:
         conn.execute(sa.insert(schema.portfolio_epochs).values(
-            portfolio_epoch_id=epoch, env="practice", account_id=account,
+            portfolio_epoch_id=epoch, trading_epoch_id=None, env="practice", account_id=account,
             sid=1, mode=1, strategy="pb1_pullback_close", status="ACTIVE",
         ))
         conn.execute(sa.insert(schema.positions).values(
             position_id=position_id, position_cycle_id=cycle,
-            portfolio_epoch_id=epoch, opened_at=now, position_origin="SYSTEM",
+            portfolio_epoch_id=epoch, trading_epoch_id=None, opened_at=now, position_origin="SYSTEM",
             env="practice", strategy="pb1_pullback_close", sid=1, mode=1,
             code="122630", market="KOSPI", qty=54, avg_buy_price=52472.9,
             total_cost=54*52472.9, realized_pnl=0, status="OPEN",
