@@ -594,6 +594,11 @@ def _install_reconcile_guards() -> None:
         @functools.wraps(original_today)
         def today_guarded(*args: Any, **kwargs: Any):
             result = original_today(*args, **kwargs)
+            # The exact positive ACK lane already used the canonical native
+            # fill projector. Never turn it into another account-wide legacy
+            # attribution scan; the regular reconcile retains that recovery.
+            if kwargs.get("target_ack") is not None:
+                return result
             try:
                 engine = kwargs.get("engine")
                 ctx = kwargs.get("ctx")
