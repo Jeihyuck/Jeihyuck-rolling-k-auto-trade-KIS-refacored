@@ -15637,7 +15637,10 @@ class PB1Engine:
         exit_eval_payload["order_result"] = self._format_order_result_reason(resp if isinstance(resp, dict) else None)
         # This is the actual native SELL response boundary, not an earlier
         # legacy signal evaluation. ACK is still not a confirmed fill.
-        exit_eval_payload["terminal_event"] = "API_RESULT"
+        exit_eval_payload["terminal_event"] = (
+            "API_RESULT" if ok or str(rt_cd or "").strip() not in {"", "0"}
+            else "ORDER_SUBMIT_UNRESOLVED"
+        )
         exit_eval_payload["legacy_eval_reason"] = exit_eval_payload.get("eval_reason")
         exit_eval_payload["signal_hit"] = True
         exit_eval_payload["eval_reason"] = exit_eval.primary_reason
