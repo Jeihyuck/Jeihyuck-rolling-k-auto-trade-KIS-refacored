@@ -2960,9 +2960,22 @@ def run_trade_session(
                 surface_reason = "early_termination_min_ticks_not_met"
                 logger.error("[US_SESSION][EARLY_TERMINATION] root_cause=%s surface_reason=%s ticks=%d expected_min_ticks=%d", root_cause or final_reason, surface_reason, tick_count, expected_min_ticks)
             else:
-                warn_count += 1
+                # P09: a scheduled live session ending substantially before
+                # its contracted coverage is a failed run, not an OK/WARN
+                # "completed" run. The WSL wrapper and Windows scheduler
+                # must see a nonzero exit and must never infer successful
+                # protective SELL coverage from a seven-Tick process.
                 surface_reason = "early_termination_min_ticks_not_met"
-                logger.warning("[US_SESSION][EARLY_TERMINATION][WARN_ONLY] root_cause=%s surface_reason=%s ticks=%d expected_min_ticks=%d", root_cause or final_reason, surface_reason, tick_count, expected_min_ticks)
+                original_end_reason = str(final_reason)
+                final_status = "FAILED_EARLY_TERMINATION"
+                final_reason = "scheduled_session_coverage_unverified"
+                logger.error(
+                    "[US_SESSION][EARLY_TERMINATION][FAILED] cause=%s "
+                    "surface_reason=%s actual_normal_ticks=%d expected_min_ticks=%d "
+                    "action=SCHEDULER_NONZERO_EXIT_NO_AUTOMATIC_BROKER_RETRY",
+                    root_cause or original_end_reason, surface_reason,
+                    _normal_tick_count, expected_min_ticks,
+                )
         else:
             logger.info("[US_SESSION][LIVENESS_CHECK] expected_min_ticks=%d actual_ticks=%d result=OK reason=%s", expected_min_ticks, tick_count, final_reason)
 
