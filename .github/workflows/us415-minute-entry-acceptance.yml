@@ -10,8 +10,10 @@ on:
       - 'trader/us/db/repos.py'
       - 'trader/us/entry_timing/**'
       - 'trader/us/runner/trade_session_runner.py'
+      - 'trader/us/runner/prep_runner.py'
       - 'trader/us/pb1/us_entry_engine.py'
       - 'tests/us/test_us415_*.py'
+      - 'tests/us/test_us_p0_dec02_prep_lock_readback.py'
       - 'tests/us/test_us_20261120_minute_priority_conflict.py'
       - 'tests/us/test_us400_d_hot_event.py'
 permissions:
@@ -42,10 +44,11 @@ jobs:
       - run: python -m pip install -r requirements.txt pytest
       - run: |
           bash -n scripts/wsl/run-us-prep.sh scripts/wsl/us-entry-timing-paper-defaults.sh
-          python -m compileall -q trader/us/entry_timing trader/us/db/repos.py trader/us/pb1/us_entry_engine.py trader/us/runner/trade_session_runner.py scripts/us415_wsl_readonly_acceptance.py
+          python -m compileall -q trader/us/entry_timing trader/us/db/repos.py trader/us/pb1/us_entry_engine.py trader/us/runner/trade_session_runner.py trader/us/runner/prep_runner.py scripts/us415_wsl_readonly_acceptance.py
       - run: |
           python -m pytest -q --junitxml=/tmp/us415-acceptance.xml \
             tests/us/test_us415_*.py \
+            tests/us/test_us_p0_dec02_prep_lock_readback.py \
             tests/us/test_us_20261120_minute_priority_conflict.py \
             tests/us/test_us400_d_hot_event.py \
             tests/us/test_us_opening_observer_store_20261029.py
