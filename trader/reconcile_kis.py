@@ -1787,7 +1787,11 @@ def _defer_native_priced_buy_claim(
     )
 
 
-def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | None = None, require_authoritative: bool = False, strict_sell_targets: dict[str, tuple[str, int]] | None = None, strict_sell_order_ids: dict[str, str] | None = None, strict_sell_epoch_id: str | None = None) -> dict[str, object]:
+def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | None = None, require_authoritative: bool = False, strict_sell_targets: dict[str, tuple[str, int]] | None = None, strict_sell_order_ids: dict[str, str] | None = None, strict_sell_epoch_id: str | None = None, target_ack: tuple[str, str, str, str] | None = None) -> dict[str, object]:
+    # Target is (symbol, side, native ODNO, durable client key). This is
+    # positive-only fast settlement, NOT a complete account truth result.
+    if target_ack is not None and (require_authoritative or strict_sell_targets is not None or strict_sell_order_ids is not None):
+        raise ValueError("KR_TARGET_ACK_SCOPE_CONFLICT")
     if strict_sell_order_ids is not None and (
         strict_sell_targets is None or not strict_sell_epoch_id
         or set(strict_sell_order_ids) != set(strict_sell_targets)
@@ -1811,6 +1815,14 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
     if trade_date is not None and not isinstance(trade_date, date):
         raise TypeError("trade_date must be a datetime.date")
     today = (trade_date or now_kst().date()).strftime("%Y%m%d")
+    if target_ack is not None:
+        if (env != "practice" or strategy != "pb1_pullback_close" or kr_scope is None
+                or today != now_kst().strftime("%Y%m%d")
+                or len(target_ack) != 4
+                or target_ack[0] == "122630" or len(target_ack[0]) != 6
+                or not target_ack[0].isdigit() or target_ack[1] not in {"BUY", "SELL"}
+                or not target_ack[2].isdigit() or not target_ack[3]):
+            raise ValueError("KR_TARGET_ACK_SCOPE_UNPROVEN")
     degraded_reason: str | None = None
     _ccld_started = time.monotonic()
     try:
@@ -1822,6 +1834,9 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             resp = _daily_ccld_all_pages_for_date(
                 kis, trade_date or now_kst().date(),
             )
+        elif target_ack is not None:
+            resp = kis.inquire_daily_ccld(start_date=today, end_date=today,
+                                         exact_symbol=target_ack[0], exact_order_no=target_ack[2])
         else:
             resp = kis.inquire_daily_ccld(start_date=today, end_date=today)
     except KisTemporaryError as exc:
@@ -1836,6 +1851,12 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
     if not isinstance(resp, dict):
         degraded_reason = degraded_reason or "invalid_response"
         resp = {"output1": [], "output2": []}
+    if target_ack is not None and (
+        str(resp.get("rt_cd") or "") != "0" or resp.get("_diag_stub")
+        or resp.get("_stub") or resp.get("_ccld_status")
+    ):
+        return {"ok": False, "target_only": True, "fills": 0, "orders": 0,
+                "reason": "KR_TARGET_ACK_BROKER_UNVERIFIED"}
     if require_authoritative and (
         str(resp.get("rt_cd") or "") != "0"
         or not resp.get("_sep29_complete")
@@ -1882,6 +1903,14 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         raw_code = _first_value(broker_row, ["pdno", "stck_shrn_iscd", "code"])
         code = _normalize_code(raw_code)
         side = _parse_side(broker_row)
+        if target_ack is not None:
+            actual_odno = str(_first_value(broker_row, ["odno", "ODNO", "ordno"]) or "").strip()
+            actual_date = str(_first_value(broker_row, ["ord_dt", "trd_dt", "ccld_dt", "ord_date", "date"]) or "").replace("-", "")
+            positive_qty = _to_int(_first_value(broker_row, ["tot_ccld_qty", "ccld_qty", "filled_qty"])) or 0
+            if (code != target_ack[0] or side != target_ack[1]
+                    or not actual_odno.isdigit() or actual_odno.zfill(10) != target_ack[2].zfill(10)
+                    or actual_date != today or positive_qty <= 0):
+                continue
         if strict_sell_targets is not None:
             expected_target = strict_sell_targets.get(code)
             source_no = str(_first_value(broker_row, ["odno", "ODNO", "ordno"]) or "").strip().zfill(10)
@@ -1934,6 +1963,12 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                 )
                 if kr_scope is not None:
                     raise RuntimeError("KR_RECONCILE_SOURCE_LOOKUP_UNVERIFIED") from exc
+        if target_ack is not None and (
+            not source_order or source_order.get("client_order_key") != target_ack[3]
+            or source_order.get("strategy") != "pb1_pullback_close"
+            or not source_order.get("position_cycle_id") or not source_order.get("portfolio_epoch_id")
+        ):
+            raise RuntimeError("KR_TARGET_ACK_DURABLE_SOURCE_MISMATCH")
         # KR_INFINITE writes an independent durable intent/fill journal. A
         # fully authenticated KIS row owned by that sleeve must not be
         # synthesized into the PB1 orders/fills ledger. Conversely, any
@@ -3498,6 +3533,21 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                     client_order_key=client_order_key,
                     filled_qty=cumulative_filled_qty,
                 )
+
+    if target_ack is not None:
+        # Do not run account-wide historical claim recovery/health for an
+        # individual positive probe. Regular reconciliation still owns that
+        # work and every normal BUY authorization uses its complete evidence.
+        logger.info(
+            "[KR_LATENCY][ACK_TARGET_SETTLEMENT] code=%s side=%s odno=%s fetch_ms=%.3f apply_ms=%.3f orders=%s fills=%s",
+            target_ack[0], target_ack[1], target_ack[2], _ccld_fetch_ms,
+            (time.monotonic() - _ccld_apply_started) * 1000.0, order_count, fill_count,
+        )
+        return {
+            "ok": bool(order_count and not execution_claim_observation_failures),
+            "target_only": True, "orders": order_count, "fills": fill_count,
+            "filled_codes": filled_codes, "execution_claim_observation_failures": len(execution_claim_observation_failures),
+        }
 
     # Repair only claims with a durable, explicit before-KIS-request error.
     # The normal submit path already attempts release_before_submit, but a DB
