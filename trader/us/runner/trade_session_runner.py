@@ -1414,6 +1414,22 @@ def run_trade_session(
             except Exception as exc:
                 logger.warning("[US_SESSION][ENTRY_CACHE][SKIP] trade_date=%s error=%s", trade_date, exc)
 
+        # BUY's immutable PREP scope must exist independently of the optional
+        # read-only observer. This same scope feeds the minute idle poll, the
+        # canonical focused Tick and the entry admission fence.
+        if (env == "practice"
+                and os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"):
+            try:
+                from trader.us.entry_timing.opening_observer import resolve_locked_scope
+                _entry_lock_scope = resolve_locked_scope(env="practice")
+                if _entry_lock_scope.rsplit(":", 1)[0] != str(session_account_scope):
+                    raise RuntimeError("US_PREP_ACCOUNT_SCOPE_CHANGED")
+                os.environ["US_ENTRY_WINDOW_SCOPE"] = _entry_lock_scope
+            except Exception as _entry_scope_exc:
+                os.environ.pop("US_ENTRY_WINDOW_SCOPE", None)
+                logger.error("[US_ENTRY][LOCK_SCOPE_UNVERIFIED] type=%s "
+                             "action=BLOCK_STANDARD_NEW_BUY",
+                             type(_entry_scope_exc).__name__)
         # Independent, READ-ONLY KIS 1m bar observer; starts even while
         # opening BUY permission is blocked. It is not a Tick child and cannot
         # submit any BUY/SELL order or seize the broker order lock.
@@ -2826,7 +2842,7 @@ def run_trade_session(
                             _short_wakeup=None
                         if _short_wakeup is not None:
                             if (isinstance(_short_wakeup,dict)
-                                    and _short_wakeup.get("kind")=="hot_slot"):
+                                    and _short_wakeup.get("kind") in {"hot_slot", "minute_slot"}):
                                 _hot_focus=_short_wakeup
                                 _hot_not_before=time_mod.monotonic()+2.0
                                 _hot_idle_wait=None
@@ -2841,7 +2857,7 @@ def run_trade_session(
                         if _protective_slot_deadline is None:
                             _protective_slot_deadline=time_mod.monotonic()+sleep_sec
                         _protective_wakeup=sleep_with_heartbeat(session,run_id,tick_count,int(sleep_sec),protective_poll=_idle_poll)
-                        if isinstance(_protective_wakeup,dict) and _protective_wakeup.get("kind")=="hot_slot":
+                        if isinstance(_protective_wakeup,dict) and _protective_wakeup.get("kind") in {"hot_slot", "minute_slot"}:
                             # Consume the already scheduled normal slot, not an extra
                             # BUY tick. No chain advance before its original boundary.
                             _hot_not_before=(
