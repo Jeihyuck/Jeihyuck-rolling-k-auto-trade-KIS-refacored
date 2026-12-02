@@ -2,7 +2,7 @@
 from __future__ import annotations
 import argparse
 from contextlib import closing
-from datetime import date, datetime, time as clock_time
+from datetime import date, datetime, time as clock_time, timedelta
 import fcntl
 import logging
 import os
@@ -15,27 +15,47 @@ from trader.kr.fill_evidence_inbox import KST, connect, enqueue, inbox_path, nat
 LOG = logging.getLogger(__name__)
 
 
-def read_targets(engine, scope, day):
+def read_target_page(engine, scope, day, *, after=None):
+    """Bounded stable keyset scan; invalid rows still advance the cursor."""
     import sqlalchemy as sa
     from trader.db.schema import schema_for_engine
     schema = schema_for_engine(engine)
     o,p = schema.orders,schema.portfolio_epochs
+    original_at=sa.func.coalesce(o.c.submitted_at,o.c.acked_at,o.c.created_at)
+    start=datetime.combine(day,clock_time.min,tzinfo=KST)
+    query=sa.select(o).join(p,o.c.portfolio_epoch_id==p.c.portfolio_epoch_id).where(
+        o.c.env=="practice",o.c.strategy=="pb1_pullback_close",o.c.code!="122630",
+        o.c.trading_epoch_id==scope.trading_epoch_id,p.c.trading_epoch_id==scope.trading_epoch_id,
+        p.c.env=="practice",p.c.account_id==scope.account_key,p.c.strategy=="pb1_pullback_close",
+        p.c.status=="ACTIVE",o.c.kis_odno.is_not(None),
+        original_at>=start,original_at<start+timedelta(days=1),
+        o.c.status.in_(("SUBMITTED","ACKED","ACCEPTED","PARTIAL_FILLED","RECONCILE_PENDING","UNRESOLVED_ACK"))
+    )
+    if after is not None:
+        query=query.where(o.c.order_id>after)
     with engine.connect() as conn:
-        rows = conn.execute(sa.select(o).join(p,o.c.portfolio_epoch_id==p.c.portfolio_epoch_id).where(
-            o.c.env=="practice",o.c.strategy=="pb1_pullback_close",o.c.code!="122630",
-            o.c.trading_epoch_id==scope.trading_epoch_id,p.c.trading_epoch_id==scope.trading_epoch_id,
-            p.c.env=="practice",p.c.account_id==scope.account_key,p.c.strategy=="pb1_pullback_close",
-            p.c.status=="ACTIVE",o.c.kis_odno.is_not(None),
-            o.c.created_at>=datetime.combine(day,clock_time.min,tzinfo=KST),
-            o.c.status.in_(("SUBMITTED","ACKED","ACCEPTED","PARTIAL_FILLED","RECONCILE_PENDING","UNRESOLVED_ACK"))
-        ).order_by(o.c.created_at.desc()).limit(32)).mappings().all()
-    targets=[]
+        rows=conn.execute(query.order_by(o.c.order_id).limit(32)).mappings().all()
+    return rows
+
+
+def next_target(engine, scope, day, *, after=None, read_page=read_target_page):
+    """Return one exact target and the next cursor; wrap only at end of scan.
+
+    No per-loop GET budget increase. No offset drift when orders are filled,
+    added or removed. An entirely invalid page advances rather than starving
+    eligible orders in later pages.
+    """
+    rows=read_page(engine,scope,day,after=after)
+    if not rows and after is not None:
+        after=None
+        rows=read_page(engine,scope,day,after=None)
     for row in rows:
+        after=str(row["order_id"])
         try:
-            targets.append(native_identity(row,scope,day))
+            return native_identity(row,scope,day),after
         except (ValueError,TypeError,KeyError):
             continue
-    return targets
+    return None,after
 
 
 def run(day, expected, revision):
@@ -64,7 +84,7 @@ def run(day, expected, revision):
             return
         kis=KisAPI(kis_env="practice")
         with closing(connect(path)) as db:
-            cursor=0
+            cursor=None
             while True:
                 now=datetime.now(KST)
                 if now.date()!=day or now.time()>=clock_time(15,31):
@@ -76,9 +96,8 @@ def run(day, expected, revision):
                     current=resolve_kr_recovery_scope(engine=engine,env="practice",kis=kis)
                     if current!=scope:
                         raise RuntimeError("KR_FILL_READER_SCOPE_CHANGED")
-                    targets=read_targets(engine,scope,day)
-                    if targets:
-                        target=targets[cursor%len(targets)]; cursor+=1
+                    target,cursor=next_target(engine,scope,day,after=cursor)
+                    if target is not None:
                         response=kis.inquire_daily_ccld(start_date=day.strftime("%Y%m%d"),
                             end_date=day.strftime("%Y%m%d"),exact_symbol=target["code"],
                             exact_order_no=target["odno"].zfill(10))

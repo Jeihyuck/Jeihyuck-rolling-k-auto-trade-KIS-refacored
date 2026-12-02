@@ -120,3 +120,72 @@ def test_replay_retry_preserves_order_fifo_without_blocking_other_orders(tmp_pat
         mark_committed(db,first[0],identity["scope"],first[3])
         selected=pending(db,identity["scope"],ready_at=ready+timedelta(seconds=5))
         assert len(selected)==1 and selected[0][2]["tot_ccld_qty"]=="3"
+
+
+def test_collector_round_robin_does_not_starve_order_33_or_older():
+    from trader.kr.independent_fill_collector import next_target
+    rows=[{**ORDER,"order_id":f"{i:03d}","client_order_key":f"k{i}",
+           "kis_odno":str(i+1)} for i in range(70)]
+    # One completely invalid page must not trap the scan.
+    for row in rows[:32]:
+        row["qty"]=-1
+    def page(engine,scope,day,*,after=None):
+        return [r for r in rows if after is None or r["order_id"]>after][:32]
+    cursor=None
+    target,cursor=next_target(None,SCOPE,DAY,after=cursor,read_page=page)
+    assert target is None and cursor=="031"
+    visited=[]
+    for _ in range(38):
+        target,cursor=next_target(None,SCOPE,DAY,after=cursor,read_page=page)
+        visited.append(target["order_id"])
+    assert visited==[f"{i:03d}" for i in range(32,70)]
+    target,cursor=next_target(None,SCOPE,DAY,after=cursor,read_page=page)
+    assert target is None and cursor=="031"
+
+
+def test_collector_keyset_survives_order_completion_and_new_orders():
+    from trader.kr.independent_fill_collector import next_target
+    rows=[{**ORDER,"order_id":i,"client_order_key":"key"+i,"kis_odno":str(n)}
+          for n,i in enumerate(("a","b","c"),start=1)]
+    def page(engine,scope,day,*,after=None):
+        return [r for r in rows if after is None or r["order_id"]>after][:32]
+    target,cursor=next_target(None,SCOPE,DAY,read_page=page)
+    assert target["order_id"]=="a"
+    rows.pop(0)  # prior order becomes terminal
+    rows.insert(0,{**ORDER,"order_id":"0","client_order_key":"key0","kis_odno":"4"})
+    for expected in ("b","c","0"):
+        target,cursor=next_target(None,SCOPE,DAY,after=cursor,read_page=page)
+        assert target["order_id"]==expected
+
+
+def test_collector_query_excludes_wrong_day_and_owner(tmp_path):
+    import sqlalchemy as sa
+    from datetime import timedelta
+    from trader.db.schema import schema_for_engine
+    from trader.kr.independent_fill_collector import read_target_page
+    engine=sa.create_engine("sqlite:///:memory:")
+    schema=schema_for_engine(engine); schema.metadata.create_all(engine)
+    at=ORDER["created_at"]
+    with engine.begin() as conn:
+        conn.execute(sa.insert(schema.trading_epochs).values(
+            trading_epoch_id="epoch",env="practice",account_id=SCOPE.account_key,
+            status="ACTIVE",reason="TEST_COLLECTOR"))
+        conn.execute(sa.insert(schema.portfolio_epochs).values(
+            portfolio_epoch_id="portfolio",trading_epoch_id="epoch",env="practice",
+            account_id=SCOPE.account_key,sid=1,mode=1,strategy="pb1_pullback_close",status="ACTIVE"))
+        for i in range(40):
+            conn.execute(sa.insert(schema.orders).values(
+                **{**ORDER,"order_id":f"{i:03d}","client_order_key":f"k{i}","kis_odno":str(i+1)},
+                sid=1,mode=1,ord_type="LIMIT",status="ACKED"))
+        for i,override in enumerate(({"created_at":at+timedelta(days=1)},
+            {"code":"122630"},{"status":"FILLED"},{"side":"SELL","trading_epoch_id":"other"},
+            {"strategy":"other"},{"submitted_at":at-timedelta(days=1)}),start=40):
+            values={**ORDER,"order_id":f"{i:03d}","client_order_key":f"k{i}",
+                    "kis_odno":str(i+1),"sid":1,"mode":1,"ord_type":"LIMIT","status":"ACKED",
+                    **override}
+            conn.execute(sa.insert(schema.orders).values(**values))
+    first=read_target_page(engine,SCOPE,DAY)
+    assert len(first)==32 and first[0]["order_id"]=="000"
+    second=read_target_page(engine,SCOPE,DAY,after=first[-1]["order_id"])
+    assert [r["order_id"] for r in second]==[f"{i:03d}" for i in range(32,40)]
+    assert read_target_page(engine,SCOPE,DAY,after="039")==[]
