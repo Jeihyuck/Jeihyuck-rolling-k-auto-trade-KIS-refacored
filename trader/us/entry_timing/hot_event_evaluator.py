@@ -543,6 +543,110 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
 
 
 
+
+def select_focused_minute_rows(rows, focus, *, env, scope, trade_date,
+                               now_epoch, base="runtime/private"):
+    """Read-only bounded minute focus; canonical Tick still owns all BUY gates.
+
+    Reopen the same immutable PREP lock and the exact native minute consumed
+    by the parent. A forged event, stale row, new universe, conflicted bar,
+    prior-session timestamp, or COLD/TQQQ symbol returns no candidates.
+    """
+    import sqlite3
+    from contextlib import closing
+    from zoneinfo import ZoneInfo
+    from trader.us.market_calendar import is_us_regular_market_open
+    from trader.us.entry_timing.opportunity import effective_mode
+    from trader.us.entry_timing.opening_observer import (
+        locked_prep_entry_pairs, priority_manifest_path, store_path,
+    )
+    from trader.us.symbols import normalize_us_exchange
+    if (env != "practice" or not scope or effective_mode() != "ENFORCE"
+            or not isinstance(focus, dict)
+            or set(focus) != {"kind", "generation", "pairs"}
+            or focus.get("kind") != "minute_slot"
+            or not isinstance(focus.get("generation"), str)
+            or not focus["generation"] or not isinstance(focus.get("pairs"), list)
+            or not 1 <= len(focus["pairs"]) <= 8):
+        return []
+    try:
+        now = datetime.fromtimestamp(float(now_epoch), ZoneInfo("America/New_York"))
+        if (now.date().isoformat() != trade_date or (now.hour, now.minute) < (10, 0)
+                or not is_us_regular_market_open(now)):
+            return []
+        frozen = locked_prep_entry_pairs(
+            env=env, scope=scope, trade_date=trade_date,
+            base=base, now_epoch=now_epoch,
+        )
+        path = priority_manifest_path(
+            env=env, scope=scope, trade_date=trade_date, base=base,
+        ).with_suffix(".prep.json")
+        if path.stat().st_size > 65536:
+            return []
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        if (manifest.get("schema") != "US_PREP_COLLECTION_PRIORITY_V2"
+                or manifest.get("generation") != focus["generation"]
+                or manifest.get("is_order_authorization") is not False):
+            return []
+        requested = {}
+        for raw in focus["pairs"]:
+            if (not isinstance(raw, (list, tuple)) or len(raw) != 3
+                    or not all(isinstance(item, str) for item in raw)):
+                return []
+            symbol, exchange, minute_raw = raw
+            pair = (symbol, exchange)
+            if symbol == "TQQQ" or pair not in frozen or pair in requested:
+                return []
+            minute = datetime.fromisoformat(minute_raw)
+            if (minute.tzinfo is None or minute.date() != now.date()
+                    or not timedelta(0) <= now - (minute + timedelta(minutes=1))
+                    <= timedelta(seconds=180)):
+                return []
+            requested[pair] = minute_raw
+        store = store_path(env=env, account_scope=scope,
+                           trade_date=trade_date, base=base)
+        if not store.is_file():
+            return []
+        with closing(sqlite3.connect(
+                "file:" + str(store.resolve()) + "?mode=ro",
+                uri=True, timeout=0.025)) as db:
+            for (symbol, exchange), minute in requested.items():
+                proof = db.execute("""
+                    SELECT 1 FROM verified_bars b
+                    WHERE b.trade_date=? AND b.symbol=? AND b.owner='US_STANDARD'
+                      AND b.minute_et=? AND b.source='KIS_OVERSEAS_1M'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM bar_conflicts c
+                          WHERE c.trade_date=b.trade_date AND c.symbol=b.symbol
+                            AND c.owner=b.owner AND c.minute_et=b.minute_et
+                            AND c.source=b.source AND c.status='UNRESOLVED')
+                    LIMIT 1
+                """, (trade_date, symbol, minute)).fetchone()
+                if not proof:
+                    return []
+        selected = []
+        for row in rows or []:
+            try:
+                symbol = str(row["symbol"]).strip().upper()
+                exchange = normalize_us_exchange(row["exchange"])
+                rank = row.get("rank_final30") or row.get("rank")
+                meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+                owner = str(row.get("strategy_owner") or meta.get("strategy_owner")
+                            or "US_STANDARD").upper()
+                if ((symbol, exchange) in requested and owner == "US_STANDARD"
+                        and type(rank) is int and 1 <= rank <= 30):
+                    selected.append(row)
+            except (KeyError, ValueError, TypeError, AttributeError):
+                continue
+        if (len(selected) != len(requested)
+                or len({row["symbol"] for row in selected}) != len(selected)):
+            return []
+        return selected
+    except (OSError, ValueError, TypeError, KeyError, OverflowError,
+            AttributeError, sqlite3.Error):
+        return []
+
+
 def make_hot_slot_poll(waiting, *, env, scope, trade_date, not_before_monotonic=0,
                        base="runtime/private", epoch_clock=None, monotonic=None):
     """A fresh prior-WAIT hint may advance ONE existing normal session slot.
