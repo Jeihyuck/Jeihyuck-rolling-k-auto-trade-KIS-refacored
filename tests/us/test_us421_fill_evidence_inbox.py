@@ -245,3 +245,62 @@ def test_no_collector_spawn_when_mode_or_limiter_not_verified(monkeypatch):
     monkeypatch.setenv("US_RECONCILE_WORKER_MODE", "WORKER")
     monkeypatch.setenv("US_SHARED_KIS_LIMITER_ENABLED", "0")
     assert start_fill_evidence_collector(trade_date=DAY) is None
+
+
+def test_stage4_first_drains_inbox_then_does_authoritative_broker_reconcile(
+    monkeypatch, tmp_path,
+):
+    """Full Stage4 public integration function, not only an AST/source check."""
+    import trader.us.execution.fill_evidence_inbox as inbox
+    import trader.us.execution.fills as fills_mod
+    import trader.us.db.repos as repos
+    import trader.us.execution.order_journal as journal
+    import trader.us.execution.reconcile as reconcile
+    import trader.us.execution.reservation_reconcile_worker as reservations
+    import trader.us.runner.trade_tick_runner as tick
+    from trader.us.execution.authoritative_reconcile_worker import run_reconcile_once
+
+    path = tmp_path / "real-spooled.sqlite3"
+    db = connect_inbox(path)
+    enqueue_verified_snapshot(db, scope_key=SCOPE, fills=[fill()])
+    db.close()
+    monkeypatch.setattr(inbox, "inbox_path", lambda **kw: path)
+    calls = []
+
+    def save(rows, *, trade_date):
+        calls.append(("persist", len(rows)))
+        return {"status": "OK"}
+
+    def broker_get(*, provider, signal_only, trade_date):
+        calls.append(("get_fills_today", trade_date))
+        return {"status": "OK", "fills": []}
+
+    def replay(*args, **kwargs):
+        calls.append(("replay", 1))
+        return {"status": "OK", "unresolved_count": 0}
+
+    monkeypatch.setattr(repos, "save_fills_with_result", save)
+    monkeypatch.setattr(fills_mod, "get_fills_today", broker_get)
+    monkeypatch.setattr(journal, "replay_order_journal", replay)
+    monkeypatch.setattr(reconcile, "reconcile_ack_orders_with_balance",
+                        lambda **kw: {"status": "OK", "pending_count": 0, "unresolved_count": 0})
+    monkeypatch.setattr(reservations, "reconcile_proven_reservations_once",
+                        lambda **kw: {"status": "OK", "unresolved": 0})
+    monkeypatch.setattr(tick, "_mark_trend_stages_from_records", lambda *a, **kw: None)
+    monkeypatch.setattr(tick, "_mark_soft_stop_stages_from_records", lambda *a, **kw: None)
+
+    scope = {"env": "practice", "account_id": "verified-account",
+             "trading_epoch_id": "verified-epoch"}
+    result = run_reconcile_once(
+        provider=object(), trade_date=DAY, session_run_id="test-session",
+        writer_generation="generation", conn=object(), scope=scope,
+    )
+    assert result["reconcile_status"] == "OK"
+    assert calls[0] == ("persist", 1)
+    assert calls.index(("persist", 1)) < calls.index(("get_fills_today", DAY))
+    assert calls.index(("get_fills_today", DAY)) < calls.index(("replay", 1))
+    check = connect_inbox(path)
+    try:
+        assert pending_evidence_count(check) == 0
+    finally:
+        check.close()
