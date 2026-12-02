@@ -43,6 +43,7 @@ def authority():
         ):
             conn.execute(text(f"DROP TABLE IF EXISTS {table} CASCADE"))
         conn.exec_driver_sql(Path("migrations/0053_execution_state_claims.sql").read_text())
+        conn.exec_driver_sql(Path("migrations/0054_semantic_action_instances.sql").read_text())
         conn.exec_driver_sql(Path("migrations/0056_us_execution_authority_reservations.sql").read_text())
         for column in ("portfolio_epoch_id", "position_cycle_id"):
             conn.exec_driver_sql(
