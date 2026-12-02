@@ -1240,14 +1240,42 @@ def collect_locked_native_minute_batch(
                 "persisted": 0, "failed": 0, "deferred": 0}
 
     def fetch(pair):
-        if not still_eligible(pair) or mono() >= deadline:
-            return pair, None
         # A separate native client per task prevents sharing mutable
         # _stage_deadline or token state across network threads.
         client = client_factory()
-        return pair, client.get_us_intraday_1m_page(
-            pair[0], pair[1], deadline_monotonic=deadline,
-        )
+        attempts = 0
+        while mono() < deadline and attempts < 32:
+            if not still_eligible(pair):
+                return pair, None
+            attempts += 1
+            try:
+                return pair, client.get_us_intraday_1m_page(
+                    pair[0], pair[1], deadline_monotonic=deadline,
+                )
+            except Exception as exc:
+                # A read-only KIS background slot MUST defer to an urgent
+                # SELL instead of weakening the account-scoped rate limiter.
+                # Only this exact pre-HTTP limiter deferral is retryable.
+                from trader.us.execution.shared_kis_limiter import (
+                    SharedLimiterUnavailable,
+                )
+                cause = exc
+                deferred = False
+                for _ in range(5):
+                    if cause is None:
+                        break
+                    if (isinstance(cause, SharedLimiterUnavailable)
+                            and str(cause) == "shared_KIS_background_deferred"):
+                        deferred = True
+                        break
+                    cause = getattr(cause, "__cause__", None)
+                if not deferred:
+                    raise
+                remain = deadline - mono()
+                if remain <= 0.05:
+                    break
+                time.sleep(min(0.22, max(0.01, remain)))
+        return pair, None
 
     requested = persisted = failed = deferred = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
