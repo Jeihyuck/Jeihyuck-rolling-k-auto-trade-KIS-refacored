@@ -5198,3 +5198,44 @@ def test_us421_p15_real_postgres_outbox_failure_rolls_back_fill_and_order(pg_eng
     assert order["qty_filled"] == 0
     assert order["status"] == "ACK"
     assert n_fills == 0
+
+
+
+def test_us421_p15_original_legacy_fill_without_attempt_still_settles(pg_engine):
+    """Legacy KIS evidence is valid even when an old Attempt was never stored."""
+    from sqlalchemy import text
+    import trader.us.db.repos as repos
+    with pg_engine.begin() as conn:
+        conn.execute(text("""INSERT INTO us_orders
+            (trade_date,client_order_key,symbol,exchange,side,qty_requested,
+             qty_filled,avg_price_usd,order_no,status,meta)
+            VALUES ('2026-12-01','p15-legacy-original-421','XOM','NYSE','BUY',1,
+                    0,NULL,'p15-legacy-421','ACK','{}'::jsonb)"""))
+    result = repos.mark_order_filled_by_reconcile(
+        order_no="p15-legacy-421",
+        client_order_key="p15-legacy-original-421",
+        symbol="XOM", side="BUY", filled_qty=1, requested_qty=1,
+        cumulative_filled_qty=1, avg_price_usd=113.25,
+        evidence_type="KIS_ORDER_CUMULATIVE_ACTUAL",
+        source="fills_by_order_no", trade_date="2026-12-01",
+    )
+    assert result["status"] == "OK"
+    with pg_engine.begin() as conn:
+        order = conn.execute(text("""
+            SELECT qty_filled,status FROM us_orders
+            WHERE client_order_key='p15-legacy-original-421'
+        """)).mappings().one()
+        fill = conn.execute(text("""
+            SELECT qty,filled_at,meta FROM us_fills
+            WHERE order_no='p15-legacy-421'
+        """)).mappings().one()
+        atomic_events = conn.execute(text("""
+            SELECT COUNT(*) FROM us_order_events
+            WHERE client_order_key='p15-legacy-original-421'
+              AND payload->>'settlement_atomic'='true'
+        """)).scalar_one()
+    assert order["status"] == "FILLED"
+    assert order["qty_filled"] == 1
+    assert fill["qty"] == 1
+    assert fill["filled_at"] is None
+    assert atomic_events == 0
