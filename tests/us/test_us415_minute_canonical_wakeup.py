@@ -57,6 +57,9 @@ def test_readonly_minute_event_one_wakeup_per_verified_bar(tmp_path, monkeypatch
             base=tmp_path, clock=lambda: now[0].timestamp(), monotonic=lambda: 10,
             consumed=consumed)
         assert same_session_poll() is None
+        assert hot.acknowledge_locked_minute_slot(
+            first, consumed, {"minute_focus_decision_completed": True}
+        ) == "COMPLETED"
         now[0] = datetime(2026, 12, 1, 10, 8, 10,
                           tzinfo=ZoneInfo("America/New_York"))
         persist("10:07")
