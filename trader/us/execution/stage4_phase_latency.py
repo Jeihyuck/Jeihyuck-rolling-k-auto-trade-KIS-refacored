@@ -56,3 +56,56 @@ class RollingStage4Latency:
         if math.isfinite(float(duration_ms)) and float(duration_ms) >= 0:
             self._samples.append(float(duration_ms))
         return latency_percentiles(list(self._samples))
+
+
+
+def verified_fill_receive_to_commit(
+    fills: list[dict], *, committed_utc: str,
+) -> dict:
+    """P17: receipt->COMMIT is measured separately from broker execution.
+
+    A KIS cumulative order snapshot has an order timestamp, NOT execution
+    time, and its broker-execution->COMMIT latency must stay UNKNOWN.
+    Missing/negative timestamps are counted, not forged as zero samples.
+    """
+    from datetime import datetime, timezone
+    def parse(raw):
+        if not isinstance(raw, str) or not raw:
+            return None
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                return None
+            return dt.astimezone(timezone.utc)
+        except ValueError:
+            return None
+    committed = parse(committed_utc)
+    measured = []
+    unknown = 0
+    future = 0
+    for fill in fills or []:
+        if not isinstance(fill, dict):
+            unknown += 1
+            continue
+        meta = fill.get("meta") if isinstance(fill.get("meta"), dict) else {}
+        received = parse(
+            fill.get("execution_received_at")
+            or fill.get("broker_observed_at")
+            or meta.get("execution_received_at")
+            or meta.get("broker_observed_at")
+            or fill.get("observed_at")
+        )
+        if received is None or committed is None:
+            unknown += 1
+            continue
+        duration_ms = (committed - received).total_seconds() * 1000.0
+        if duration_ms < 0:
+            future += 1
+            continue
+        measured.append(duration_ms)
+    stats = latency_percentiles(measured)
+    return {
+        **stats, "unknown_count": unknown, "negative_count": future,
+        "execution_to_commit_status": "UNKNOWN_UNLESS_BROKER_EXECUTION_PROVEN",
+        "metric": "FILL_RECEIVED_TO_DB_COMMIT",
+    }

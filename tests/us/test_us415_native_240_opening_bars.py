@@ -58,6 +58,12 @@ def test_eight_locked_symbols_have_240_verified_completed_native_bars(tmp_path):
         assert all_eight["state"] == "COMPLETE_FOR_SELECTED"
         assert all_eight["selected"] == 8 and all_eight["observed"] == 240
         assert all_eight["missing"] == 0 and all_eight["target_8x30_met"]
+        # Backfilled native bars are still complete but not low-latency live
+        # observations. Don't silently report a false <5s collection SLA.
+        assert all_eight["first_persist_lag_samples"] == 240
+        assert all_eight["bar_close_to_first_persist_over_5s"] == 240
+        assert all_eight["bar_close_to_first_persist_p95_ms"] > 5000
+        assert all_eight["latency_measure"] == "BAR_CLOSE_TO_FIRST_NATIVE_BAR_PERSIST"
         # PREP may legitimately select fewer than eight; never fabricate
         # a replacement or call a 210-bar day a failed eight-symbol trade.
         seven = {**locked, "WARM": locked["WARM"][:-1]}

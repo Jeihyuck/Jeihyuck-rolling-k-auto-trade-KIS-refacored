@@ -570,7 +570,7 @@ def test_pg_us353_native_tp_claim_reserve_http_gate_and_exact_abort(
     ), "the same TP stage cannot be reserved twice"
     assert not repos.verify_us_tp_claim_stage_at_http_boundary(**args)
 
-    def event(kind, suffix):
+    def event(kind, suffix, broker_status=None):
         return repos.append_us_order_event({
             "event_id": str(uuid4()), "trade_date": td,
             "event_type": kind, "event_timestamp": datetime.now(timezone.utc).isoformat(),
@@ -581,12 +581,27 @@ def test_pg_us353_native_tp_claim_reserve_http_gate_and_exact_abort(
             "raw_broker_order_no": None, "canonical_broker_order_no": None,
             "position_lifecycle_id": cycle, "profit_capture_stage": "tp1",
             "cumulative_filled_qty": 0,
-            "payload": {"strategy_owner": "US_STANDARD"},
+            "payload": {
+                "strategy_owner": "US_STANDARD",
+                **({"broker_status": broker_status} if broker_status else {}),
+            },
             "idempotency_key": f"pg-us353-native-{suffix}",
         })
 
     assert event("BROKER_SUBMIT_STARTED", "started")
     assert repos.verify_us_tp_claim_stage_at_http_boundary(**args)
+    # Exact 2026-12-01 TP1 rejection reproduction: a read-only Stage4
+    # original-date/current-day NO_MATCH diagnostic arrived during native
+    # quote/pre-HTTP checks. It is not a broker POST or a foreign Attempt.
+    assert event("JOURNAL_REPLAY_STARTED", "same-attempt-replay-started")
+    assert event(
+        "JOURNAL_REPLAY_UNRESOLVED", "same-attempt-replay-nomatch",
+        broker_status="NO_MATCH",
+    )
+    assert repos.verify_us_tp_claim_stage_at_http_boundary(**args), (
+        "Stage4 NO_MATCH from the SAME active Attempt must not block native "
+        "HTTP when stage/claim/qty/account/generation still verify"
+    )
     with pg_engine.begin() as conn:
         conn.execute(text("""UPDATE us_profit_capture_lifecycle SET requested_qty=4
           WHERE trade_date=:td AND symbol='GILD' AND stage='tp1' AND position_lifecycle_id=:cycle

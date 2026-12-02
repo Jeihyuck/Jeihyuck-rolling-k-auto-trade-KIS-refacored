@@ -78,6 +78,17 @@ def select_verified_us_original_buy_scope(
         pre_order_qty = _exact_nonnegative_shares(order_meta.get("pre_order_holding_qty"))
         order_filled = _exact_positive_shares(row.get("order_filled"))
         order_status = str(row.get("order_status") or "").strip().upper()
+        # P13: Native cumulative KIS order evidence attests exact quantity,
+        # not the time of each execution. A NULL broker execution clock may
+        # coexist with a strictly verified BUY; require explicit provenance
+        # and nonblank first-broker-observation in that case.
+        broker_execution_clock_unavailable = (
+            row.get("filled_at") is None
+            and fill_meta.get("broker_execution_time_status")
+                == "UNKNOWN_KIS_ORDER_CUMULATIVE"
+            and bool(fill_meta.get("broker_observed_at")
+                     or fill_meta.get("observed_at"))
+        )
         if None in (filled, requested, intended, cumulative, pre_order_qty, order_filled):
             continue
         if not (
@@ -93,7 +104,8 @@ def select_verified_us_original_buy_scope(
                                         ("position_cycle_id", cycle),
                                         ("position_lifecycle_id", cycle)))
             and row.get("order_no") and row.get("client_order_key")
-            and row.get("filled_at") is not None
+            and (row.get("filled_at") is not None
+                 or broker_execution_clock_unavailable)
             and pre_order_qty == 0
             and requested == intended and 0 < filled == cumulative <= requested
             and (historical or filled == exact_qty)
@@ -145,6 +157,12 @@ def select_verified_us_original_buy_scope(
             "env": env,
             "account_id": account,
             "filled_at": row["filled_at"],
+            "broker_execution_time_status": (
+                "UNKNOWN_KIS_ORDER_CUMULATIVE"
+                if broker_execution_clock_unavailable else "BROKER_EXECUTION_TIME_PROVIDED"
+            ),
+            "broker_observed_at": fill_meta.get("broker_observed_at")
+                                  or fill_meta.get("observed_at"),
             "order_no": row["order_no"],
             "client_order_key": row["client_order_key"],
             "meta": {
@@ -313,8 +331,15 @@ def verified_new_buy_snapshot_identity(
         "position_lifecycle_id": proof["position_lifecycle_id"],
         "portfolio_epoch_id": proof["portfolio_epoch_id"],
         "opened_trade_date": str(trade_date),
-        "opened_at": str(proof["filled_at"]),
-        "opened_at_source": "confirmed_buy_fill",
+        "opened_at": (
+            str(proof["filled_at"]) if proof.get("filled_at") is not None else None
+        ),
+        "opened_at_source": (
+            "confirmed_buy_fill" if proof.get("filled_at") is not None
+            else "KIS_CUMULATIVE_EXECUTION_TIME_UNKNOWN"
+        ),
+        "broker_execution_time_status": proof.get("broker_execution_time_status"),
+        "first_broker_observed_at": proof.get("broker_observed_at"),
         "lineage_resolution": "EXACT_ORIGINAL_KIS_CUMULATIVE_FULL_BUY",
     }
 

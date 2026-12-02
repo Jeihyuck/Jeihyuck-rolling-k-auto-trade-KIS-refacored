@@ -2969,7 +2969,13 @@ def test_amgn_new_buy_original_scope_is_durable_through_fill_and_snapshot(
         authoritative=True, env="practice", managed_owners={"US_STANDARD"},
     )["AMGN"]
     assert initialized["lifecycle_id"] == cycle
-    assert initialized["opened_at_source"] == "confirmed_buy_fill"
+    # KIS cumulative order proof does NOT contain the individual broker
+    # execution clock. A verified first authoritative position observation
+    # is distinct from an actual fill time and must not be labeled as one.
+    assert initialized["opened_at_source"] == (
+        "first_authoritative_position_observation_execution_time_unknown"
+    )
+    assert initialized["opened_at"] == first_now.isoformat()
     assert initialized["entry_policy"]["entry_exit_contract_sha256"] == contract["sha256"]
     first_lifecycle = update_us_position_high_watermark(
         symbol="AMGN", trade_date="2026-11-10", lifecycle_id=cycle,
@@ -4418,8 +4424,17 @@ engine.dispose()
             "strategy_owner": original_buy_proof["strategy_owner"],
             "env": original_buy_proof["env"], "is_open": True,
             "opened_trade_date": "2026-11-10",
-            "opened_at": str(original_buy_proof["filled_at"]),
-            "opened_at_source": "confirmed_buy_fill",
+            # P13: KIS CCNL cumulative order proof does not provide the
+            # individual execution clock. This is the FIRST authoritative
+            # position observation in the simulated broker snapshot, not
+            # a fabricated broker fill time.
+            "opened_at": original_buy_proof.get("filled_at")
+                         or "2026-11-10T20:00:00+00:00",
+            "opened_at_source": (
+                "confirmed_buy_fill"
+                if original_buy_proof.get("filled_at") is not None
+                else "first_authoritative_position_observation_execution_time_unknown"
+            ),
             "high_watermark": 10.0,
             "entry_policy": {
                 "entry_exit_contract": signed,
@@ -5096,3 +5111,146 @@ def test_pg_verified_legacy_snapshot_runtime_handoff_without_new_cycle(pg_engine
         assert stored["qty"] == 1
         assert stored["position_cycle_id"] == "different-canonical-cycle"
         assert stored["meta"]["entry_exit_contract_sha256"] == contract["sha256"]
+
+
+def test_us421_p13_real_postgres_unknown_broker_execution_never_uses_order_or_observed_time(pg_engine):
+    """KIS order-cumulative proof updates money/qty but cannot invent a fill clock."""
+    from sqlalchemy import text
+    import trader.us.db.repos as repos
+    with pg_engine.begin() as conn:
+        conn.execute(text("""INSERT INTO us_orders
+            (trade_date,client_order_key,symbol,exchange,side,qty_requested,
+             qty_filled,avg_price_usd,order_no,status,meta)
+            VALUES ('2026-12-01','p13-clock-proof-421','GME','NYSE','SELL',2,
+                    0,NULL,'p13-order-421','ACK','{"submit_attempt_id":"p13-original-attempt-421"}'::jsonb)"""))
+    result = repos.mark_order_filled_by_reconcile(
+        order_no="p13-order-421",
+        client_order_key="p13-clock-proof-421",
+        symbol="GME", side="SELL", filled_qty=2, requested_qty=2,
+        cumulative_filled_qty=2, avg_price_usd=24.25,
+        evidence_type="KIS_ORDER_CUMULATIVE_ACTUAL", source="fills_by_order_no",
+        trade_date="2026-12-01",
+        meta={
+            "order_timestamp": "2026-12-02T00:00:00+09:00",
+            "order_timestamp_source": "KIS_INQUIRE_CCNL_ORD_DT_ORD_TMD",
+            "broker_observed_at": "2026-12-01T15:00:05+00:00",
+        },
+    )
+    assert result["status"] == "OK"
+    with pg_engine.begin() as conn:
+        fill = conn.execute(text("""
+            SELECT qty, filled_at, created_at, meta FROM us_fills
+            WHERE trade_date='2026-12-01' AND order_no='p13-order-421'
+        """)).mappings().one()
+        order = conn.execute(text("""
+            SELECT qty_filled,status FROM us_orders
+            WHERE client_order_key='p13-clock-proof-421'
+        """)).mappings().one()
+    assert fill["qty"] == 2
+    assert fill["filled_at"] is None
+    assert fill["created_at"] is not None
+    assert fill["meta"]["broker_execution_time_status"] == "UNKNOWN_KIS_ORDER_CUMULATIVE"
+    assert fill["meta"].get("broker_executed_at") is None
+    assert order["qty_filled"] == 2
+    assert order["status"] == "FILLED"
+    with pg_engine.begin() as conn:
+        events = conn.execute(text("""
+            SELECT event_type,cumulative_filled_qty,payload FROM us_order_events
+            WHERE trade_date='2026-12-01' AND client_order_key='p13-clock-proof-421'
+              AND payload->>'settlement_atomic'='true'
+        """)).mappings().all()
+    assert len(events) == 1
+    assert events[0]["event_type"] == "ORDER_FILLED"
+    assert events[0]["cumulative_filled_qty"] == 2
+    assert events[0]["payload"]["broker_execution_time_status"] == "UNKNOWN_KIS_ORDER_CUMULATIVE"
+    # Cumulative GET replay may not cause another economic application or
+    # another first-settlement completion event.
+    second = repos.mark_order_filled_by_reconcile(
+        order_no="p13-order-421", client_order_key="p13-clock-proof-421",
+        symbol="GME", side="SELL", filled_qty=2, requested_qty=2,
+        cumulative_filled_qty=2, avg_price_usd=24.25,
+        evidence_type="KIS_ORDER_CUMULATIVE_ACTUAL",
+        source="fills_by_order_no", trade_date="2026-12-01",
+    )
+    assert second["status"] == "OK"
+    with pg_engine.begin() as conn:
+        count = conn.execute(text("""
+            SELECT COUNT(*) FROM us_order_events
+            WHERE trade_date='2026-12-01' AND client_order_key='p13-clock-proof-421'
+              AND payload->>'settlement_atomic'='true'
+        """)).scalar_one()
+    assert count == 1
+
+
+def test_us421_p15_real_postgres_outbox_failure_rolls_back_fill_and_order(pg_engine, monkeypatch):
+    """Current-day economic state never commits without its fill-commit outbox."""
+    from sqlalchemy import text
+    import trader.us.db.repos as repos
+    with pg_engine.begin() as conn:
+        conn.execute(text("""INSERT INTO us_orders
+            (trade_date,client_order_key,symbol,exchange,side,qty_requested,
+             qty_filled,avg_price_usd,order_no,status,meta)
+            VALUES ('2026-12-01','p15-rollback-test-421','ABT','NYSE','SELL',3,
+                    0,NULL,'p15-order-421','ACK','{"submit_attempt_id":"p15-original-attempt-421"}'::jsonb)"""))
+    monkeypatch.setattr(repos, "append_us_order_event", lambda *a, **kw: False)
+    out = repos.mark_order_filled_by_reconcile(
+        order_no="p15-order-421", client_order_key="p15-rollback-test-421",
+        symbol="ABT", side="SELL", filled_qty=3, requested_qty=3,
+        cumulative_filled_qty=3, avg_price_usd=100.25,
+        evidence_type="KIS_ORDER_CUMULATIVE_ACTUAL",
+        source="fills_by_order_no", trade_date="2026-12-01",
+    )
+    assert out["status"] == "RECONCILE_UPDATE_FAILED"
+    with pg_engine.begin() as conn:
+        order = conn.execute(text("""
+            SELECT qty_filled,status FROM us_orders
+            WHERE client_order_key='p15-rollback-test-421'
+        """)).mappings().one()
+        n_fills = conn.execute(text("""
+            SELECT COUNT(*) FROM us_fills
+            WHERE order_no='p15-order-421'
+        """)).scalar_one()
+    assert order["qty_filled"] == 0
+    assert order["status"] == "ACK"
+    assert n_fills == 0
+
+
+
+def test_us421_p15_original_legacy_fill_without_attempt_still_settles(pg_engine):
+    """Legacy KIS evidence is valid even when an old Attempt was never stored."""
+    from sqlalchemy import text
+    import trader.us.db.repos as repos
+    with pg_engine.begin() as conn:
+        conn.execute(text("""INSERT INTO us_orders
+            (trade_date,client_order_key,symbol,exchange,side,qty_requested,
+             qty_filled,avg_price_usd,order_no,status,meta)
+            VALUES ('2026-12-01','p15-legacy-original-421','XOM','NYSE','BUY',1,
+                    0,NULL,'p15-legacy-421','ACK','{}'::jsonb)"""))
+    result = repos.mark_order_filled_by_reconcile(
+        order_no="p15-legacy-421",
+        client_order_key="p15-legacy-original-421",
+        symbol="XOM", side="BUY", filled_qty=1, requested_qty=1,
+        cumulative_filled_qty=1, avg_price_usd=113.25,
+        evidence_type="KIS_ORDER_CUMULATIVE_ACTUAL",
+        source="fills_by_order_no", trade_date="2026-12-01",
+    )
+    assert result["status"] == "OK"
+    with pg_engine.begin() as conn:
+        order = conn.execute(text("""
+            SELECT qty_filled,status FROM us_orders
+            WHERE client_order_key='p15-legacy-original-421'
+        """)).mappings().one()
+        fill = conn.execute(text("""
+            SELECT qty,filled_at,meta FROM us_fills
+            WHERE order_no='p15-legacy-421'
+        """)).mappings().one()
+        atomic_events = conn.execute(text("""
+            SELECT COUNT(*) FROM us_order_events
+            WHERE client_order_key='p15-legacy-original-421'
+              AND payload->>'settlement_atomic'='true'
+        """)).scalar_one()
+    assert order["status"] == "FILLED"
+    assert order["qty_filled"] == 1
+    assert fill["qty"] == 1
+    assert fill["filled_at"] is None
+    assert atomic_events == 0

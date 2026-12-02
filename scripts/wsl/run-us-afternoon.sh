@@ -180,6 +180,34 @@ fi
 max_minutes="${US_AFTERNOON_MAX_MINUTES:-185}"
 interval_sec="${US_SESSION_INTERVAL_SEC:-300}"
 run_mode="${US_RUN_MODE:-TRADE}"
+# Windows Task Scheduler may retry a failed US session only inside its
+# original NY exchange-time window. Never restart into the next session,
+# after an early close, or with a mismatched trading date. The existing
+# code-pin, broker authority, session lock and Stage4 fences remain active.
+if [[ "${NULLIM_SCHEDULER_OWNER:-}" == "WINDOWS_TASK_SCHEDULER" \
+      && "${run_mode^^}" == "TRADE" \
+      && -z "${US_FORCE_NOW:-}" \
+      && "${US_MAX_TICKS:-0}" == "0" \
+      && "${US_OFFLINE:-0}" != "1" \
+      && "${US_SIGNAL_ONLY:-0}" != "1" ]]; then
+  restart_guard_rc=0
+  bounded_minutes="$("${PYTHON_BIN}" -m trader.us.runner.session_restart_window \
+      --session afternoon --trade-date "$NULLIM_TRADE_DATE" \
+      --configured-minutes "$max_minutes")" || restart_guard_rc=$?
+  if [[ "$restart_guard_rc" == "10" ]]; then
+    export NULLIM_SESSION_FINAL_STATUS=SKIP_SESSION_CUTOFF
+    export NULLIM_SESSION_FINAL_REASON=US_ORIGINAL_SESSION_WINDOW_ENDED
+    echo "[US_RESTART_GUARD][CUTOFF] session=afternoon no_broker_submit=1" >> "$LOG_FILE"
+    exit 0
+  elif [[ "$restart_guard_rc" != "0" ]]; then
+    export NULLIM_SESSION_FINAL_STATUS=FAILED_RESTART_GUARD
+    export NULLIM_SESSION_FINAL_REASON=US_SESSION_WINDOW_UNVERIFIED
+    echo "[US_RESTART_GUARD][BLOCK] session=afternoon rc=$restart_guard_rc no_broker_submit=1" >> "$LOG_FILE"
+    exit "$restart_guard_rc"
+  fi
+  max_minutes="$bounded_minutes"
+  echo "[US_RESTART_GUARD][BOUNDED] session=afternoon remaining_minutes=$max_minutes" >> "$LOG_FILE"
+fi
 cmd=("${PYTHON_BIN}" -m trader.us.runner.trade_session_runner --session afternoon --env practice --max-minutes "${max_minutes}" --interval-sec "${interval_sec}" --run-mode "${run_mode}")
 if [[ "${US_SIGNAL_ONLY:-0}" == "1" ]]; then
   cmd+=(--signal-only)

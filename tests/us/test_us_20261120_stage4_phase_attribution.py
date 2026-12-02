@@ -56,6 +56,7 @@ def test_stage4_current_fill_stage_and_ack_stage_have_independent_timing(monkeyp
     )
     durations = result["latency"]["phases_ms"]
     assert list(durations) == [
+        "independent_fill_evidence_settlement",
         "kis_fill_fetch", "db_fill_persist_or_memo",
         "current_fill_stage_updates", "active_claim_replay",
         "ack_reconcile", "ack_stage_updates", "reservation_reconcile",

@@ -602,3 +602,69 @@ def test_next_day_partial_sell_keeps_original_cycle_only_after_native_proof():
     assert check() is None
     db.rows = [_native_verified_sell_row(sold=3)]
     assert check() is None  # expected two-share delta, not three
+
+
+
+def test_original_buy_proven_without_fabricating_kis_execution_timestamp():
+    row = original_row()
+    row["filled_at"] = None
+    row["fill_meta"].update({
+        "broker_execution_time_status": "UNKNOWN_KIS_ORDER_CUMULATIVE",
+        "broker_executed_at": None,
+        "broker_observed_at": "2026-11-10T16:00:08+00:00",
+    })
+    proof = select_verified_us_original_buy_scope(
+        [row], symbol="AMGN", qty=6, identity=IDENTITY,
+    )
+    assert proof is not None  # source, qty, owner, epoch & contract prove BUY
+    assert proof["filled_at"] is None  # KIS order time is NOT execution proof
+    assert proof["broker_execution_time_status"] == "UNKNOWN_KIS_ORDER_CUMULATIVE"
+    assert proof["position_cycle_id"] == CYCLE
+
+    # An empty/local-only timestamp cannot pass the missing timestamp guard.
+    row["fill_meta"]["broker_observed_at"] = ""
+    row["fill_meta"].pop("observed_at", None)
+    assert select_verified_us_original_buy_scope(
+        [row], symbol="AMGN", qty=6, identity=IDENTITY,
+    ) is None
+
+
+
+def test_first_verified_buy_without_execution_time_uses_observation_not_broker_clock():
+    from trader.us.position_lifecycle_state import _confirmed_buy_fill
+    row = original_row()
+    row["filled_at"] = None
+    row["fill_meta"].update({
+        "broker_execution_time_status": "UNKNOWN_KIS_ORDER_CUMULATIVE",
+        "broker_observed_at": "2026-11-10T16:00:08Z",
+    })
+    source = select_verified_us_original_buy_scope(
+        [row], symbol="AMGN", qty=6, identity=IDENTITY,
+    )
+    assert source is not None
+    result = _confirmed_buy_fill(
+        [source], "AMGN",
+        {**IDENTITY, "position_lifecycle_id": CYCLE},
+    )
+    assert result is not None
+    assert result[0]["position_cycle_id"] == CYCLE
+    assert result[1] is None  # first position observation must be labeled
+
+
+def test_unknown_original_execution_time_never_adopts_after_closed_cycle():
+    from trader.us.position_lifecycle_state import _confirmed_buy_fill
+    row = original_row()
+    row["filled_at"] = None
+    row["fill_meta"].update({
+        "broker_execution_time_status": "UNKNOWN_KIS_ORDER_CUMULATIVE",
+        "broker_observed_at": "2026-11-11T16:00:08Z",
+    })
+    source = select_verified_us_original_buy_scope(
+        [row], symbol="AMGN", qty=6, identity=IDENTITY,
+    )
+    assert source is not None
+    assert _confirmed_buy_fill(
+        [source], "AMGN",
+        {**IDENTITY, "position_lifecycle_id": CYCLE},
+        after="2026-11-10T20:00:00+00:00",
+    ) is None

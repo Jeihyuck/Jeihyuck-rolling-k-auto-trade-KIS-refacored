@@ -108,3 +108,28 @@ def test_ambiguous_or_missing_broker_claim_cannot_claim_expected():
     result = audit_us_order_chains(orders, fills, journal)
     assert result["orders"][0]["broker_chain_status"] == "ORDER_CHAIN_INCOMPLETE"
     assert result["orders"][0]["policy_verdict"] == "PENDING_EVIDENCE"
+
+
+
+def test_pre_http_reasons_are_bounded_and_contradictions_not_counted_as_safe():
+    journal = [
+        {"event_type": "BROKER_SUBMIT_STARTED", "client_order_key": "a", "submit_attempt_id": "a1"},
+        {"event_type": "BROKER_SUBMIT_ABORTED_PRE_IO", "client_order_key": "a",
+         "submit_attempt_id": "a1", "broker_status": "US_ACCOUNT_RESERVATION_FENCED_BEFORE_HTTP"},
+        {"event_type": "BROKER_SUBMIT_STARTED", "client_order_key": "b", "submit_attempt_id": "b1"},
+        {"event_type": "BROKER_SUBMIT_ABORTED_PRE_IO", "client_order_key": "b",
+         "submit_attempt_id": "b1", "broker_status": "US_TP_LIVE_QUOTE_EXPIRED"},
+        {"event_type": "BROKER_SUBMIT_STARTED", "client_order_key": "c", "submit_attempt_id": "c1"},
+        {"event_type": "BROKER_SUBMIT_ABORTED_PRE_IO", "client_order_key": "c",
+         "submit_attempt_id": "c1", "broker_status": "secret=never-echo-account"},
+        {"event_type": "BROKER_ACK_RECEIVED", "client_order_key": "c",
+         "submit_attempt_id": "c1"},
+    ]
+    audit = audit_us_order_chains([], [], journal)
+    assert audit["safe_pre_http_abort_attempt_count"] == 2
+    assert audit["pre_http_abort_contradictory_attempt_count"] == 1
+    assert audit["pre_http_abort_reason_counts"] == {
+        "US_ACCOUNT_RESERVATION_FENCED_BEFORE_HTTP": 1,
+        "US_TP_LIVE_QUOTE_EXPIRED": 1,
+    }
+    assert "secret" not in str(audit)

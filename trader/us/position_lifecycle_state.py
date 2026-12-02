@@ -406,6 +406,7 @@ def _confirmed_buy_fill(
             lower_bound = None
 
     candidates: list[tuple[datetime, str, dict]] = []
+    observed_only_candidates: list[dict] = []
     for fill in fills or []:
         if _sym(fill.get("symbol")) != _sym(symbol) or str(fill.get("side") or "").upper() != "BUY":
             continue
@@ -436,6 +437,18 @@ def _confirmed_buy_fill(
             continue
         raw = fill.get("filled_at") or fill.get("execution_timestamp")
         if not raw:
+            # P13: a cumulative KIS order proves original BUY qty but not
+            # when its individual execution occurred. A first BUY can open
+            # a position at the first authoritative position observation,
+            # clearly labeled NOT BROKER EXECUTION. An old closed cycle is
+            # NEVER re-opened from an unknown execution time.
+            if (lower_bound is None
+                    and fill.get("broker_execution_time_status")
+                        == "UNKNOWN_KIS_ORDER_CUMULATIVE"
+                    and (fill.get("broker_observed_at") or meta.get("broker_observed_at"))
+                    and meta.get("lineage_resolution")
+                        == "EXACT_ORIGINAL_KIS_CUMULATIVE_FULL_BUY"):
+                observed_only_candidates.append(fill)
             continue
         try:
             if isinstance(raw, datetime):
@@ -453,6 +466,8 @@ def _confirmed_buy_fill(
         except Exception:
             continue
     if not candidates:
+        if len(observed_only_candidates) == 1:
+            return observed_only_candidates[0], None
         return None
     candidates.sort(key=lambda item: item[0])
     _, opened_at, fill = candidates[0]
@@ -695,15 +710,29 @@ def reconcile_us_position_lifecycles(
                 or fill_meta.get("position_cycle_id")
                 or ""
             ).strip()
+            _original_unknown_clock = bool(
+                native_standard and confirmed_fill
+                and confirmed_fill.get("broker_execution_time_status")
+                    == "UNKNOWN_KIS_ORDER_CUMULATIVE"
+                and not (lifecycle or {}).get("closed_at")
+                and confirmed_fill.get("broker_observed_at")
+                and fill_meta.get("lineage_resolution")
+                    == "EXACT_ORIGINAL_KIS_CUMULATIVE_FULL_BUY"
+            )
             if native_standard and (
-                not confirmed_opened_at
+                (not confirmed_opened_at and not _original_unknown_clock)
                 or fill_lifecycle_id != identity.get("position_lifecycle_id")
             ):
                 pos["lifecycle_identity_status"] = "ORIGINAL_BUY_SCOPE_UNVERIFIED"
                 logger.error("[US_POSITION][LIFECYCLE][ORIGINAL_BUY_FILL_REJECTED] symbol=%s", symbol)
                 continue
             opened_at = confirmed_opened_at or now_iso
-            opened_at_source = "confirmed_buy_fill" if confirmed_opened_at else "first_authoritative_position_observation"
+            opened_at_source = (
+                "confirmed_buy_fill" if confirmed_opened_at else
+                "first_authoritative_position_observation_execution_time_unknown"
+                if _original_unknown_clock else
+                "first_authoritative_position_observation"
+            )
             lifecycle_id = _new_lifecycle_id(
                 symbol, trade_date, opened_at, entry, qty, identity,
                 str(lifecycle.get("lifecycle_id") or "") if lifecycle else None,

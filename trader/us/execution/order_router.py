@@ -41,6 +41,68 @@ logger = logging.getLogger(__name__)
 AI_TECH_COMBINED_CLUSTERS = {"AI_SEMI", "AI_SOFTWARE", "DATA_CENTER_POWER", "MEGA_TECH"}
 
 
+# Order-fence reason classification is telemetry, never permission. Preserve
+# exact, allowlisted guard codes so unrelated P10 setup errors are not merged
+# with legitimately stale TP prices or the new P04 SUBMITTED-only fence.
+_US_PRE_HTTP_CODES = (
+    "US_ACCOUNT_SUBMITTED_AUTHORITY_FENCED_BEFORE_HTTP",
+    "US_ACCOUNT_RESERVATION_FENCED_BEFORE_HTTP",
+    "US_STAGE4_WRITER_FENCED_BEFORE_HTTP",
+    "US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP",
+    "US_TP_STAGE_CLAIM_FENCED_AFTER_QUOTE",
+    "US_TP_STAGE_CLAIM_FENCED_BEFORE_HTTP",
+    "US_TP_DECISION_EXPIRED_BEFORE_HTTP",
+    "US_TP_DECISION_TIME_UNVERIFIED",
+    "US_TP_DECISION_AGE_CONFIG_INVALID",
+    "US_TP_LIVE_QUOTE_SOURCE_UNVERIFIED",
+    "US_TP_LIVE_QUOTE_UNVERIFIED",
+    "US_TP_LIVE_QUOTE_EXPIRED",
+    "US_TP_LIVE_QUOTE_INVALID",
+    "US_TP_LIVE_THRESHOLD_LOST",
+    "US_PORT_GUARD_REENTRY_UNVERIFIED_BEFORE_HTTP",
+    "US_PORT_GUARD_POLICY_OR_STAGE_UNVERIFIED_BEFORE_HTTP",
+    "US_LEGACY_NINE_PRE_HTTP_KIS_FENCED",
+    "CLAIM_OBSERVATION_FAILED_BEFORE_HTTP",
+    "US_ENTRY_TIMING_POLICY_NOT_APPROVED",
+    "US_ENTRY_TIMING_PROOF_MISSING",
+    "US_ENTRY_TIMING_PROOF_INVALID",
+    "US_ENTRY_TIMING_BINDING_INVALID",
+    "US_ENTRY_TIMING_SIGNAL_EXPIRED",
+    "US_ENTRY_TIMING_PRICE_CAP_VIOLATED",
+    "US_ENTRY_TIMING_WS_QUOTE_MISSING",
+    "US_ENTRY_TIMING_WS_QUOTE_STALE",
+    "US_ENTRY_TIMING_BROKER_PRICE_MOVED",
+    "US_ENTRY_TIMING_REBOUND_INVALIDATED",
+    "US_KIS_ORDER_ALLOWED=0",
+    "trading_region_not_us", "kis_env_not_practice",
+    "paper_trading_not_enabled", "us_live_trading_disabled",
+    "disable_real_trading_enabled", "dry_run_enabled",
+)
+
+
+def classify_us_pre_http_failure_code(error: BaseException) -> str:
+    """Stable diagnostic code; never expose arbitrary exception text or secrets."""
+    raw = str(error)
+    verified_guard = next((code for code in _US_PRE_HTTP_CODES if code in raw), None)
+    if verified_guard:
+        return verified_guard
+    # Native KIS client wraps setup failures with fixed, code-owned prefixes.
+    # Match only those prefixes, not the potentially sensitive underlying
+    # exception message (which may contain URLs, tokens, account IDs).
+    # Diagnostics never create a new authorization or release an Attempt.
+    known_setup_stages = (
+        ("BUY order setup failed before broker HTTP:", "US_PRE_HTTP_BUY_SETUP_FAILED"),
+        ("SELL order setup failed before broker HTTP:", "US_PRE_HTTP_SELL_SETUP_FAILED"),
+        ("order request setup failed before broker HTTP:", "US_PRE_HTTP_REQUEST_SETUP_FAILED"),
+    )
+    for prefix, code in known_setup_stages:
+        if raw.startswith(prefix):
+            return code
+    if raw.startswith("POST ") and " failed before broker HTTP:" in raw:
+        return "US_PRE_HTTP_TRANSPORT_SETUP_FAILED"
+    return "pre_http_setup_failed"
+
+
 def us_add_contract_requires_lot_policy(intent: dict, original_contract: dict) -> bool:
     """Fail closed when ADD would silently replace an original BUY's strategy.
 
@@ -3235,18 +3297,8 @@ def route_order(
                 raise KisUSPreSubmitError(
                     "US_PORT_GUARD_POLICY_OR_STAGE_UNVERIFIED_BEFORE_HTTP"
                 ) from _guard_exc
-        observation_error = _record_claim_observation(
-            "SUBMITTED", None, authoritative=False,
-        )
-        if observation_error:
-            raise KisUSPreSubmitError(
-                f"CLAIM_OBSERVATION_FAILED_BEFORE_HTTP: {observation_error}"
-            )
-        # SUBMITTED persistence is DB I/O: a watchdog may expire during it.
-        # Fail closed after persistence as well as before it.
-        if context is not None and not context.broker_submit_allowed():
-            raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
-        # The earlier Stage4 check preceded DB persistence of SUBMITTED.
+        # Verify Stage4 before the potentially slow final TP quote GET; the
+        # SUBMITTED transition now occurs only after CREATED-only gates pass.
         # A slow DB write can push that evidence past the strict 30-second
         # validity window. Re-check AFTER the write and BEFORE native HTTP.
         # A failed final check is still pre-I/O: journal an abort and release
@@ -3290,6 +3342,7 @@ def route_order(
         # database or rate-limit delays made that TP decision obsolete,
         # abort strictly BEFORE KIS HTTP. The proven-unsent journal/claim
         # release path must complete before a later Tick can re-evaluate.
+        _tp_quote = None  # Native TP live quote; revalidate after durable SUBMITTED I/O.
         if (
             side == "SELL"
             and str(order_key or "").startswith("US_PC_")
@@ -3345,6 +3398,87 @@ def route_order(
                 symbol=symbol_upper, side=side, qty=qty,
                 max_decision_age_sec=_tp_max_age,
             )
+        # The exact reservation and TP claims must still be CREATED above.
+        # Transition the SAME Attempt only after slow quote GET and final
+        # CREATED-only checks, immediately before native KIS POST.
+        observation_error = _record_claim_observation(
+            "SUBMITTED", None, authoritative=False,
+        )
+        if observation_error:
+            raise KisUSPreSubmitError(
+                f"CLAIM_OBSERVATION_FAILED_BEFORE_HTTP: {observation_error}"
+            )
+        # A durable state transition itself may be slow. Do not call a
+        # CREATED-only guard after this point, and never generally accept both
+        # states. Verify strictly SUBMITTED and the same reserved Attempt.
+        if os.getenv("US_ACCOUNT_RESERVATION_MODE", "OFF") == "ENFORCE":
+            try:
+                _account_authority.assert_submitted_http_authority(
+                    attempt_id=str(intent["submit_attempt_id"]),
+                    client_order_key=str(order_key or ""),
+                    strategy_owner=str(
+                        intent.get("strategy_owner")
+                        or lifecycle_meta.get("strategy_owner") or ""
+                    ).strip().upper(),
+                    symbol=symbol_upper, side=side, qty=qty,
+                )
+            except Exception as _reservation_exc:
+                raise KisUSPreSubmitError(
+                    "US_ACCOUNT_SUBMITTED_AUTHORITY_FENCED_BEFORE_HTTP"
+                ) from _reservation_exc
+        if os.getenv("US_RECONCILE_WORKER_MODE", "LEGACY") == "WORKER":
+            try:
+                from trader.us.execution.authoritative_reconcile_worker import read_worker_health
+                _stage4_after_transition = read_worker_health(env=account_env)
+                if (_stage4_after_transition.get("reconcile_status") not in {"OK", "WARN"}
+                        or _stage4_after_transition.get("replay_status") not in {
+                            "OK", "RECOVERED", "NO_ACTIVE_CLAIMS",
+                            "WARN", "PARTIAL", "UNRESOLVED",
+                        }):
+                    raise RuntimeError("US_STAGE4_RECONCILE_NOT_VERIFIED")
+            except Exception as _stage4_post_transition_exc:
+                raise KisUSPreSubmitError(
+                    "US_STAGE4_WRITER_FENCED_BEFORE_HTTP"
+                ) from _stage4_post_transition_exc
+        if context is not None and not context.broker_submit_allowed():
+            raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
+        if _tp_quote is not None:
+            # Never use a quote that became stale during the Claim and
+            # reservation persistence; no additional KIS GET is permitted.
+            _tp_fresh, _tp_fresh_reason = _tp_decision_fresh_for_native_http(
+                intent, max_age_sec=_tp_max_age,
+            )
+            if not _tp_fresh:
+                raise KisUSPreSubmitError(_tp_fresh_reason)
+            _tp_quote_valid, _tp_quote_reason = _tp_live_quote_threshold_proven(
+                intent, _tp_quote, now_epoch=time.time(),
+            )
+            if not _tp_quote_valid:
+                raise KisUSPreSubmitError(_tp_quote_reason)
+            _tp_meta = intent.get("meta") if isinstance(intent.get("meta"), dict) else {}
+            if _tp_meta.get("tp_pending_deferred_to_claim") is True:
+                try:
+                    from trader.us.db.repos import verify_us_tp_claim_stage_at_http_boundary
+                    from trader.us.profit_capture import tp_stage_lifecycle_from_order_proof
+                    _tp_cycle = tp_stage_lifecycle_from_order_proof(
+                        str(intent.get("position_lifecycle_id") or ""),
+                        _tp_meta, client_order_key=str(order_key or ""),
+                    )
+                    if not verify_us_tp_claim_stage_at_http_boundary(
+                        trade_date=str(trade_date), symbol=symbol_upper,
+                        stage=str(_tp_meta.get("profit_capture_stage") or ""),
+                        position_lifecycle_id=_tp_cycle,
+                        client_order_key=str(order_key or ""),
+                        attempt_id=str(intent["submit_attempt_id"]),
+                        action_key=claim.action_key,
+                    ):
+                        raise RuntimeError("TP_STAGE_OR_CLAIM_CHANGED_AFTER_SUBMITTED")
+                except Exception as _tp_after_state_exc:
+                    raise KisUSPreSubmitError(
+                        "US_TP_STAGE_CLAIM_FENCED_BEFORE_HTTP"
+                    ) from _tp_after_state_exc
+        if context is not None and not context.broker_submit_allowed():
+            raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
         _http_boundary_mono = time.monotonic()
         # Monotonic readiness is deliberately process-local (not persisted).
         _selected_ready = getattr(context, "_sell_selected_ready_by_symbol", None)
@@ -3488,29 +3622,7 @@ def route_order(
         if isinstance(exc, KisUSPreSubmitError):
             # Exception text may contain credentials/URLs: log only allowlisted
             # guard codes and exception classes, while preserving journal detail.
-            guard_codes = (
-                "trading_region_not_us", "kis_env_not_practice",
-                "paper_trading_not_enabled", "us_live_trading_disabled",
-                "disable_real_trading_enabled", "dry_run_enabled",
-                "CLAIM_OBSERVATION_FAILED_BEFORE_HTTP", "US_KIS_ORDER_ALLOWED=0",
-                "US_STAGE4_WRITER_FENCED_BEFORE_HTTP",
-                "US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP",
-                "US_ACCOUNT_RESERVATION_FENCED_BEFORE_HTTP",
-                "US_TP_STAGE_CLAIM_FENCED_BEFORE_HTTP",
-                "US_TP_DECISION_EXPIRED_BEFORE_HTTP",
-                "US_TP_DECISION_TIME_UNVERIFIED",
-                "US_TP_DECISION_AGE_CONFIG_INVALID",
-                "US_ENTRY_TIMING_POLICY_NOT_APPROVED",
-                "US_ENTRY_TIMING_PROOF_MISSING", "US_ENTRY_TIMING_PROOF_INVALID",
-                "US_ENTRY_TIMING_BINDING_INVALID",
-                "US_ENTRY_TIMING_SIGNAL_EXPIRED",
-                "US_ENTRY_TIMING_PRICE_CAP_VIOLATED",
-                "US_ENTRY_TIMING_WS_QUOTE_MISSING", "US_ENTRY_TIMING_WS_QUOTE_STALE",
-                "US_ENTRY_TIMING_BROKER_PRICE_MOVED",
-                "US_ENTRY_TIMING_REBOUND_INVALIDATED",
-            )
-            failure_code = next((code for code in guard_codes if code in str(exc)),
-                                "pre_http_setup_failed")
+            failure_code = classify_us_pre_http_failure_code(exc)
             logger.error(
                 "[US_ORDER][PRE_IO_FAILURE] symbol=%s side=%s attempt=%s "
                 "code=%s error_type=%s cause_type=%s broker_submit=0",
@@ -3540,7 +3652,12 @@ def route_order(
                     "BROKER_SUBMIT_ABORTED_PRE_IO", intent, context=context,
                     broker_status=failure_code,
                     raw_response={"error_code": failure_code, "stage": "BEFORE_HTTP",
-                                  "authority_reason": _authority_reason},
+                                  "authority_reason": _authority_reason,
+                                  "source_exception_type": type(exc).__name__,
+                                  "source_cause_type": (
+                                      type(exc.__cause__).__name__
+                                      if exc.__cause__ is not None else "NONE"
+                                  )},
                     require_db=_require_native_submit_journal,
                 )
                 abort_journal_ok = True

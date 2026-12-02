@@ -316,6 +316,25 @@ def calc_expected_min_ticks(*, session: str, start_dt: datetime, graceful_deadli
     return max(1, int((graceful_deadline - start_dt).total_seconds() // interval_sec))
 
 
+def scheduled_session_coverage_breach(*, real_schedule: bool,
+                                     observed_normal_ticks: int,
+                                     expected_normal_ticks: int,
+                                     final_reason: str) -> bool:
+    """Fail a prematurely ended schedule; never treat seven Ticks as coverage.
+
+    A regular graceful deadline, market skip, explicit test cap, signal-only
+    and non-trading sessions do not establish an unexpected live-session gap.
+    Scheduler nonzero exit is diagnostic, NOT authority to resubmit orders.
+    """
+    if not real_schedule or expected_normal_ticks < 1:
+        return False
+    if str(final_reason) in {
+        "market_skip", "max_ticks", "force_now_single_tick", "graceful_shutdown",
+    }:
+        return False
+    return int(observed_normal_ticks) < int(expected_normal_ticks)
+
+
 def effective_child_tick_budget(*, watchdog_sec: float, configured_deadline_sec: float,
                                 cleanup_reserve_sec: float) -> float:
     """Budget the child strictly inside the parent process watchdog."""
@@ -1414,6 +1433,22 @@ def run_trade_session(
             except Exception as exc:
                 logger.warning("[US_SESSION][ENTRY_CACHE][SKIP] trade_date=%s error=%s", trade_date, exc)
 
+        # BUY's immutable PREP scope must exist independently of the optional
+        # read-only observer. This same scope feeds the minute idle poll, the
+        # canonical focused Tick and the entry admission fence.
+        if (env == "practice"
+                and os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"):
+            try:
+                from trader.us.entry_timing.opening_observer import resolve_locked_scope
+                _entry_lock_scope = resolve_locked_scope(env="practice")
+                if _entry_lock_scope.rsplit(":", 1)[0] != str(session_account_scope):
+                    raise RuntimeError("US_PREP_ACCOUNT_SCOPE_CHANGED")
+                os.environ["US_ENTRY_WINDOW_SCOPE"] = _entry_lock_scope
+            except Exception as _entry_scope_exc:
+                os.environ.pop("US_ENTRY_WINDOW_SCOPE", None)
+                logger.error("[US_ENTRY][LOCK_SCOPE_UNVERIFIED] type=%s "
+                             "action=BLOCK_STANDARD_NEW_BUY",
+                             type(_entry_scope_exc).__name__)
         # Independent, READ-ONLY KIS 1m bar observer; starts even while
         # opening BUY permission is blocked. It is not a Tick child and cannot
         # submit any BUY/SELL order or seize the broker order lock.
@@ -1428,16 +1463,19 @@ def run_trade_session(
                 import hashlib as _opening_hashlib
                 # Prevent a practice-account reset/trading-epoch switch
                 # from borrowing the prior opening-window price history.
-                from trader.db.trading_epoch import active_trading_epoch_id
-                _obs_epoch = active_trading_epoch_id(env="practice", required=True)
-                if not _obs_epoch:
-                    raise RuntimeError("US_OPENING_OBSERVER_EPOCH_UNVERIFIED")
-                _obs_scope = str(session_account_scope) + ":" + str(_obs_epoch)
+                from trader.us.entry_timing.opening_observer import resolve_locked_scope
+                _obs_scope = resolve_locked_scope(env="practice")
+                if _obs_scope.rsplit(":", 1)[0] != str(session_account_scope):
+                    raise RuntimeError("US_OPENING_OBSERVER_ACCOUNT_SCOPE_CHANGED")
                 os.environ["US_ENTRY_WINDOW_SCOPE"] = _obs_scope
                 _obs_key = _opening_hashlib.sha256(
                     (str(env) + ":" + _obs_scope).encode()
                 ).hexdigest()[:20]
-                _obs_dir = Path("runtime/private")
+                from trader.us.entry_timing.opening_observer import store_path
+                _obs_dir = store_path(
+                    env="practice", account_scope=_obs_scope,
+                    trade_date=trade_date,
+                ).parent
                 _obs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
                 _obs_file = _obs_dir / (
                     "us-opening-watchlist-" + _obs_key + "-" + trade_date + ".json"
@@ -1454,7 +1492,8 @@ def run_trade_session(
                 with os.fdopen(_obs_fd, "w", encoding="utf-8") as _obs_handle:
                     json.dump(_obs_rows, _obs_handle)
                 _obs_temp.replace(_obs_file)
-                _obs_log_dir = Path("runtime/logs")
+                from trader.us.runtime_paths import _PROJECT_ROOT as _us_project_root
+                _obs_log_dir = _us_project_root / "runtime/logs"
                 _obs_log_dir.mkdir(parents=True, exist_ok=True)
                 _obs_log_path = _obs_log_dir / (
                     "us-opening-observer-" + trade_date + "-" + _obs_key + ".log"
@@ -1514,7 +1553,19 @@ def run_trade_session(
         _hot_idle_wait=None
         _hot_focus=None
         _hot_not_before=0.0
-        _minute_consumed={}  # exact native-minute identities persist across ticks
+        _minute_consumed={}  # session cache; SQLite journal survives restarts
+        _verified_minute_scope=""
+        if (env == "practice" and not offline and not force_now
+                and os.getenv("WSL_RUN_MARKET","").upper()=="US"):
+            try:
+                from trader.us.entry_timing.opening_observer import resolve_locked_scope
+                _verified_minute_scope=resolve_locked_scope(
+                    env=env,
+                    supplied_scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip() or None,
+                )
+            except Exception as _minute_scope_exc:
+                logger.warning("[US_1M][LOCK_SCOPE_UNVERIFIED] type=%s entry=BLOCK exit=UNCHANGED",
+                               type(_minute_scope_exc).__name__)
         _protective_tick_count = 0
         warn_count = 0
         consecutive_errors = 0
@@ -1574,6 +1625,30 @@ def run_trade_session(
                     "status=RECOVERY_UNRESOLVED error_type=%s action=CONTINUE",
                     type(exc).__name__,
                 )
+        # Start a dead day-scoped read-only fill receiver at AM/Afternoon
+        # even if the earlier PREP receiver exited.  This collector survives
+        # normal parent death; Stage4 remains the only economic state writer.
+        if (_reconcile_mode == "WORKER" and env == "practice"
+                and not offline and not resolved_signal_only):
+            try:
+                from trader.us.execution.independent_fill_collector import (
+                    start_fill_evidence_collector,
+                )
+                _fill_reader_child = start_fill_evidence_collector(
+                    env=env, trade_date=trade_date,
+                )
+                if _fill_reader_child is not None:
+                    logger.info(
+                        "[US_SESSION][INDEPENDENT_FILL_READER_START] pid=%s "
+                        "broker_submit=0 economic_writer=0",
+                        _fill_reader_child.pid,
+                    )
+            except Exception as _fill_reader_exc:
+                logger.warning(
+                    "[US_SESSION][FILL_READER_UNAVAILABLE] type=%s "
+                    "fallback=EXISTING_STAGE4_GET",
+                    type(_fill_reader_exc).__name__,
+                )
         if _reconcile_mode in {"SHADOW", "RESERVATION_ONLY", "WORKER"}:
             if str(env).lower() != "practice" or os.getenv("KIS_ENV", "practice").lower() != "practice":
                 raise RuntimeError("US_RECONCILE_CHILD_PRACTICE_ONLY")
@@ -1629,6 +1704,7 @@ def run_trade_session(
                     ),
                     "--trade-date", trade_date,
                     "--session-run-id", session_run_id,
+                    "--parent-pid", str(os.getpid()),
                     "--env", "practice",
                     "--interval-sec", str(
                         max(5, int(os.getenv("US_SHADOW_RECONCILE_INTERVAL_SEC", "15")))
@@ -2194,8 +2270,12 @@ def run_trade_session(
                         )
 
                 _wakeup_for_tick = _protective_wakeup
-                _focus_for_tick=_hot_focus
-                _hot_focus=None
+                # A protective SELL preemption must not discard a previously
+                # reserved native-minute BUY evaluation. Keep it for the next
+                # ordinary serial child after the SELL has been evaluated.
+                _focus_for_tick = _hot_focus if _wakeup_for_tick is None else None
+                if _wakeup_for_tick is None:
+                    _hot_focus = None
                 _protective_wakeup = None
                 _idle_watch = []
                 _entry_profit_followup=None
@@ -2424,6 +2504,17 @@ def run_trade_session(
                     except Exception:
                         # Missing evidence fails the read-only gate, never the trading tick.
                         logger.warning("[US400_RUNTIME][EVIDENCE_UNAVAILABLE]", exc_info=True)
+                    # Parent poll only reserved the minute. Consume it after
+                    # this exact child explicitly proves canonical completion;
+                    # on a provably pre-router failure release for retry.
+                    if isinstance(_focus_for_tick, dict) and _focus_for_tick.get("kind") == "minute_slot":
+                        from trader.us.entry_timing.hot_event_evaluator import acknowledge_locked_minute_slot
+                        acknowledge_locked_minute_slot(
+                            _focus_for_tick, _minute_consumed, tick_result,
+                            env=env, scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
+                                or _verified_minute_scope,
+                            trade_date=trade_date,
+                        )
                     results.append(tick_result)
                     final_tick = tick_result
                     tick_completed += 1
@@ -2538,6 +2629,14 @@ def run_trade_session(
                         logger.warning("[US_SESSION][TICK_LOOP][WARN] tick=%d status=%s consecutive_errors=%d", tick_count, tick_status, consecutive_errors)
 
                 except Exception as timeout_exc:
+                    if isinstance(_focus_for_tick, dict) and _focus_for_tick.get("kind") == "minute_slot":
+                        from trader.us.entry_timing.hot_event_evaluator import acknowledge_locked_minute_slot
+                        acknowledge_locked_minute_slot(
+                            _focus_for_tick, _minute_consumed,
+                            env=env, scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
+                                or _verified_minute_scope,
+                            trade_date=trade_date,
+                        )
                     logger.info("[US400_RUNTIME][FAILURE] payload=%s", json.dumps({
                         **_acceptance_scope, "error_type": type(timeout_exc).__name__,
                         "wall_sec": max(0.0, time_mod.monotonic()-_acceptance_started),
@@ -2671,6 +2770,14 @@ def run_trade_session(
                         break
                     continue
                 except Exception as exc:
+                    if isinstance(_focus_for_tick, dict) and _focus_for_tick.get("kind") == "minute_slot":
+                        from trader.us.entry_timing.hot_event_evaluator import acknowledge_locked_minute_slot
+                        acknowledge_locked_minute_slot(
+                            _focus_for_tick, _minute_consumed,
+                            env=env, scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
+                                or _verified_minute_scope,
+                            trade_date=trade_date,
+                        )
                     consecutive_errors += 1
                     warn_count += 1
                     logger.warning(
@@ -2776,15 +2883,11 @@ def run_trade_session(
                     # reassessment even if the last ordinary Tick did not
                     # publish a WAIT-only hot list. Never start a second writer,
                     # and never put BUY ahead of an outstanding SELL/reconcile.
-                    _minute_safe_result=(
-                        isinstance(tick_result,dict)
-                        and tick_result.get("status")=="OK_NO_TRADE"
-                        and tick_result.get("runtime_integrity_status")=="OK"
-                        and tick_result.get("entry_liveness_status")=="OK"
-                        and tick_result.get("exit_route_reconcile_required") is False
-                        and not tick_result.get("orders")
-                        and not tick_result.get("entry_intents")
-                        and not tick_result.get("exit_intents"))
+                    # V3: A previous normal BUY/SELL is NOT a reason to
+                    # skip later native-minute analysis. The new canonical
+                    # child still obeys durable Claim/Attempt, Stage4,
+                    # broker uncertainty and protective-SELL priority.
+                    _minute_safe_result=True
                     if ((sleep_sec>5 or _locked_minute_mode)
                             and (_hot_idle_wait or _locked_minute_mode)
                             and not offline and max_ticks==0
@@ -2803,7 +2906,7 @@ def run_trade_session(
                         )
                         _hot_poll=(make_locked_minute_slot_poll(
                             env=env,
-                            scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip(),
+                            scope=_verified_minute_scope,
                             trade_date=trade_date,not_before_monotonic=_hot_not_before,
                             consumed=_minute_consumed)
                             if _locked_minute_mode else
@@ -2827,7 +2930,7 @@ def run_trade_session(
                             _short_wakeup=None
                         if _short_wakeup is not None:
                             if (isinstance(_short_wakeup,dict)
-                                    and _short_wakeup.get("kind")=="hot_slot"):
+                                    and _short_wakeup.get("kind") in {"hot_slot", "minute_slot"}):
                                 _hot_focus=_short_wakeup
                                 _hot_not_before=time_mod.monotonic()+2.0
                                 _hot_idle_wait=None
@@ -2842,7 +2945,7 @@ def run_trade_session(
                         if _protective_slot_deadline is None:
                             _protective_slot_deadline=time_mod.monotonic()+sleep_sec
                         _protective_wakeup=sleep_with_heartbeat(session,run_id,tick_count,int(sleep_sec),protective_poll=_idle_poll)
-                        if isinstance(_protective_wakeup,dict) and _protective_wakeup.get("kind")=="hot_slot":
+                        if isinstance(_protective_wakeup,dict) and _protective_wakeup.get("kind") in {"hot_slot", "minute_slot"}:
                             # Consume the already scheduled normal slot, not an extra
                             # BUY tick. No chain advance before its original boundary.
                             _hot_not_before=(
@@ -2919,14 +3022,32 @@ def run_trade_session(
                 )
         
         expected_to_trade = not (force_now or max_ticks > 0 or offline or resolved_signal_only)
-        if expected_to_trade and _normal_tick_count < expected_min_ticks and final_reason not in {"market_skip", "max_ticks", "force_now_single_tick", "graceful_shutdown"}:
+        if scheduled_session_coverage_breach(
+            real_schedule=expected_to_trade,
+            observed_normal_ticks=_normal_tick_count,
+            expected_normal_ticks=expected_min_ticks,
+            final_reason=str(final_reason),
+        ):
             if final_status == "FAILED":
                 surface_reason = "early_termination_min_ticks_not_met"
                 logger.error("[US_SESSION][EARLY_TERMINATION] root_cause=%s surface_reason=%s ticks=%d expected_min_ticks=%d", root_cause or final_reason, surface_reason, tick_count, expected_min_ticks)
             else:
-                warn_count += 1
+                # P09: a scheduled live session ending substantially before
+                # its contracted coverage is a failed run, not an OK/WARN
+                # "completed" run. The WSL wrapper and Windows scheduler
+                # must see a nonzero exit and must never infer successful
+                # protective SELL coverage from a seven-Tick process.
                 surface_reason = "early_termination_min_ticks_not_met"
-                logger.warning("[US_SESSION][EARLY_TERMINATION][WARN_ONLY] root_cause=%s surface_reason=%s ticks=%d expected_min_ticks=%d", root_cause or final_reason, surface_reason, tick_count, expected_min_ticks)
+                original_end_reason = str(final_reason)
+                final_status = "FAILED_EARLY_TERMINATION"
+                final_reason = "scheduled_session_coverage_unverified"
+                logger.error(
+                    "[US_SESSION][EARLY_TERMINATION][FAILED] cause=%s "
+                    "surface_reason=%s actual_normal_ticks=%d expected_min_ticks=%d "
+                    "action=SCHEDULER_NONZERO_EXIT_NO_AUTOMATIC_BROKER_RETRY",
+                    root_cause or original_end_reason, surface_reason,
+                    _normal_tick_count, expected_min_ticks,
+                )
         else:
             logger.info("[US_SESSION][LIVENESS_CHECK] expected_min_ticks=%d actual_ticks=%d result=OK reason=%s", expected_min_ticks, tick_count, final_reason)
 
@@ -3243,7 +3364,7 @@ def run_trade_session(
             regime_block_report.get("trade_block_reason")
             or final_tick.get("trade_block_reason")
             or final_tick.get("entry_degraded_reason")
-            or (final_reason if final_status in {"FAILED", "SKIP"} else "")
+            or (final_reason if (str(final_status).startswith("FAILED") or final_status == "SKIP") else "")
         )
         report_payload = {
             "session_run_id": session_run_id,
@@ -3483,10 +3604,10 @@ def run_trade_session(
             "expected_min_ticks": expected_min_ticks,
             "normal_tick_count": _normal_tick_count,
             "protective_tick_count": _protective_tick_count,
-            "liveness_status": "FAILED" if (session in {"am", "afternoon"} and actual_is_trading_day and tick_count == 0) else ("FAILED_EARLY_TERMINATION" if (expected_min_ticks and _normal_tick_count < expected_min_ticks and final_status == "FAILED") else "OK"),
+            "liveness_status": "FAILED" if (session in {"am", "afternoon"} and actual_is_trading_day and tick_count == 0) else ("FAILED_EARLY_TERMINATION" if (expected_min_ticks and _normal_tick_count < expected_min_ticks and str(final_status).startswith("FAILED")) else ("FAILED" if str(final_status).startswith("FAILED") else "OK")),
             "last_liveness_event": _last_liveness_event,
             "has_session_finally": True,
-            "probable_liveness_cause": ("FAILED_PREP_GUARD" if str(final_reason).startswith("prep_guard") else "NO_TICK_EXECUTED") if (session in {"am", "afternoon"} and actual_is_trading_day and tick_count == 0) else ((root_cause or final_reason) if (expected_min_ticks and _normal_tick_count < expected_min_ticks and final_status == "FAILED") else ""),
+            "probable_liveness_cause": ("FAILED_PREP_GUARD" if str(final_reason).startswith("prep_guard") else "NO_TICK_EXECUTED") if (session in {"am", "afternoon"} and actual_is_trading_day and tick_count == 0) else ((root_cause or final_reason) if str(final_status).startswith("FAILED") else ""),
             "root_cause": root_cause,
             "surface_reason": surface_reason,
             "received_signal": _signal_name(_received_signal),

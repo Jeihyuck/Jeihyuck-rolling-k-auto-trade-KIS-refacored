@@ -21,9 +21,26 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from trader.us.entry_timing.opportunity import normalize_bars
+from trader.us.runtime_paths import _PROJECT_ROOT as _US_PROJECT_ROOT
 
 LOG = logging.getLogger(__name__)
 NY = ZoneInfo("America/New_York")
+
+
+def resolve_locked_scope(*, env: str = "practice",
+                         supplied_scope: str | None = None) -> str:
+    """Common verified PREP/AM/Afternoon account plus active-epoch scope."""
+    if env != "practice":
+        raise ValueError("PREP_LOCK_PRACTICE_ONLY")
+    from trader.us.utils.session_guard import _child_fence_scope
+    from trader.db.trading_epoch import active_trading_epoch_id
+    epoch = active_trading_epoch_id(env=env, required=True)
+    if not epoch:
+        raise ValueError("PREP_LOCK_EPOCH_UNVERIFIED")
+    resolved = str(_child_fence_scope(env)) + ":" + str(epoch)
+    if supplied_scope and supplied_scope.strip() != resolved:
+        raise ValueError("PREP_LOCK_ACCOUNT_OR_EPOCH_MISMATCH")
+    return resolved
 
 
 def store_path(*, env: str, account_scope: str, trade_date: str,
@@ -32,6 +49,8 @@ def store_path(*, env: str, account_scope: str, trade_date: str,
         raise ValueError("observer_requires_practice_account_scope_and_day")
     digest = hashlib.sha256((env + ":" + account_scope).encode()).hexdigest()[:20]
     root = Path(base)
+    if not root.is_absolute():
+        root = _US_PROJECT_ROOT / root
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     return root / ("us-entry-window-" + digest + "-" + trade_date + ".sqlite3")
 
@@ -74,6 +93,19 @@ def open_store(path: Path) -> sqlite3.Connection:
         response_ids_json TEXT NOT NULL,
         PRIMARY KEY (trade_date,symbol,owner,minute_et,resolved_epoch)
     );
+    -- P03 analysis-events are NOT order/claim authority. Durable across
+    -- AM/Afternoon and process restarts: never replay an uncertain minute
+    -- merely because a session-local set was reset.
+    CREATE TABLE IF NOT EXISTS minute_analysis_ledger (
+        trade_date TEXT NOT NULL, generation TEXT NOT NULL,
+        symbol TEXT NOT NULL, exchange TEXT NOT NULL,
+        minute_et TEXT NOT NULL, state TEXT NOT NULL,
+        dispatched_at_utc TEXT NOT NULL,
+        acknowledged_at_utc TEXT,
+        PRIMARY KEY(trade_date,generation,symbol,exchange,minute_et)
+    );
+    CREATE INDEX IF NOT EXISTS ix_us_minute_analysis_latest
+      ON minute_analysis_ledger(trade_date,generation,symbol,exchange,minute_et);
     CREATE TABLE IF NOT EXISTS hot_retry_events (
         trade_date TEXT NOT NULL, symbol TEXT NOT NULL, exchange TEXT NOT NULL,
         manifest_generation TEXT NOT NULL, event_id TEXT NOT NULL,
@@ -275,35 +307,82 @@ def load_bars(db: sqlite3.Connection, *, trade_date: str, symbol: str,
 
 def opening_locked_coverage(db: sqlite3.Connection, *, trade_date: str,
                             lanes: dict) -> dict:
-    """Read-only aggregate coverage for immutable HOT/WARM native 1m bars.
+    """Native opening 30m coverage AND first-persist latency, never WS bars.
 
-    This is persisted local evidence, not a KIS transport receipt or an order
-    permission. Never fill missing data from quote samples.
+    A historical backfill may satisfy 30/30 but will NOT pass the 5-second
+    live-persistence target. The original immutable observed_utc timestamp
+    is used; missing or conflicted bars never count as on-time samples.
     """
+    from datetime import timedelta
     from trader.us.entry_timing.opportunity import opening_coverage
     selected = list(lanes.get("HOT") or []) + list(lanes.get("WARM") or [])
     if len(selected) > 8 or len(set(selected)) != len(selected):
         raise ValueError("US415_OPENING_LOCK_SCOPE_INVALID")
+
+    def percentile_ms(values: list[float], q: float) -> float | None:
+        if not values:
+            return None
+        values = sorted(values)
+        return round(values[max(0, math.ceil(q * len(values)) - 1)], 1)
+
+    open_at = datetime.fromisoformat(trade_date + "T09:30:00").replace(tzinfo=NY)
+    close_at = open_at + timedelta(minutes=30)
     counts = []
+    lag_all: list[float] = []
     for symbol, _exchange in selected:
         if not symbol or symbol == "TQQQ":
             raise ValueError("US415_OPENING_OWNER_INVALID")
         bars = load_bars(db, trade_date=trade_date, symbol=symbol,
                          owner="US_STANDARD")
         coverage = opening_coverage(bars, trade_date)
-        counts.append({"symbol": symbol, "observed": coverage["observed_1m"],
-                       "missing": coverage["missing_1m"],
-                       "opening_high": coverage["opening_high"],
-                       "opening_low": coverage["opening_low"]})
+        lags: list[float] = []
+        for minute_raw, persisted_raw in db.execute("""
+            SELECT b.minute_et, b.observed_utc FROM verified_bars b
+             WHERE b.trade_date=? AND b.symbol=? AND b.owner='US_STANDARD'
+               AND b.source='KIS_OVERSEAS_1M'
+               AND NOT EXISTS (
+                   SELECT 1 FROM bar_conflicts c
+                    WHERE c.trade_date=b.trade_date AND c.symbol=b.symbol
+                      AND c.owner=b.owner AND c.minute_et=b.minute_et
+                      AND c.source=b.source AND c.status='UNRESOLVED')
+        """, (trade_date, symbol)).fetchall():
+            try:
+                minute = datetime.fromisoformat(minute_raw)
+                persisted = datetime.fromisoformat(persisted_raw)
+                if (minute.tzinfo is None or persisted.tzinfo is None
+                        or not open_at <= minute < close_at):
+                    continue
+                lag_ms = (persisted - (minute + timedelta(minutes=1))).total_seconds()*1000.0
+                if math.isfinite(lag_ms) and lag_ms >= 0:
+                    lags.append(lag_ms)
+            except (ValueError, TypeError, OverflowError):
+                continue
+        lag_all.extend(lags)
+        counts.append({
+            "symbol": symbol, "observed": coverage["observed_1m"],
+            "missing": coverage["missing_1m"],
+            "opening_high": coverage["opening_high"],
+            "opening_low": coverage["opening_low"],
+            "first_persist_lag_samples": len(lags),
+            "bar_close_to_first_persist_p95_ms": percentile_ms(lags, 0.95),
+            "bar_close_to_first_persist_over_5s": sum(t > 5000 for t in lags),
+        })
     present = sum(row["observed"] for row in counts)
     target = 30 * len(selected)
-    return {"state": ("COMPLETE_FOR_SELECTED" if selected and present == target
-                      else "DATA_WAIT"),
-            "selected": len(selected), "observed": present,
-            "expected_selected": target, "missing": target - present,
-            "target_8x30_met": len(selected) == 8 and present == 240,
-            "symbols": counts}
-
+    return {
+        "state": "COMPLETE_FOR_SELECTED" if selected and present == target else "DATA_WAIT",
+        "selected": len(selected), "observed": present,
+        "expected_selected": target, "missing": target - present,
+        "target_8x30_met": len(selected) == 8 and present == 240,
+        "latency_measure": "BAR_CLOSE_TO_FIRST_NATIVE_BAR_PERSIST",
+        "first_persist_lag_samples": len(lag_all),
+        "bar_close_to_first_persist_p50_ms": percentile_ms(lag_all, 0.5),
+        "bar_close_to_first_persist_p95_ms": percentile_ms(lag_all, 0.95),
+        "bar_close_to_first_persist_p99_ms": percentile_ms(lag_all, 0.99),
+        "bar_close_to_first_persist_max_ms": percentile_ms(lag_all, 1.0),
+        "bar_close_to_first_persist_over_5s": sum(t > 5000 for t in lag_all),
+        "symbols": counts,
+    }
 
 
 def persist_ws_sample(db: sqlite3.Connection, *, trade_date: str,
@@ -731,8 +810,41 @@ def publish_prep_collection_priority(*, env, scope, trade_date, rows, contract,
     LOG.info("[US_PREP][ELIGIBILITY_SNAPSHOT] date=%s strict=%d final30=%d "
              "eligible=%d held=%d pending=%d",
              trade_date, int(strict), len(rows), len(candidates), len(held), len(pending))
-    return publish_preminute_candidates(env=env, scope=scope, trade_date=trade_date,
-               candidates=candidates, now_epoch=now_epoch, base=base, prep_contract=contract)
+    stats = publish_preminute_candidates(
+        env=env, scope=scope, trade_date=trade_date,
+        candidates=candidates, now_epoch=now_epoch, base=base,
+        prep_contract=contract,
+    )
+    # Exact tier readback, not merely counts or file existence. The same
+    # schema+hash checking reader used by canonical entry must accept HOT
+    # and WARM in the same immutable order before PREP reports success.
+    lanes, state = load_preminute_priority(
+        env=env, scope=scope, trade_date=trade_date,
+        pairs=standard_entry_pairs(rows), now_epoch=now_epoch,
+        base=base, prep_only=True, verified_prep_contract=contract,
+    )
+    path = priority_manifest_path(
+        env=env, scope=scope, trade_date=trade_date, base=base,
+    ).with_suffix(".prep.json")
+    try:
+        expected = json.loads(path.read_text(encoding="utf-8"))
+        expected_hot = [(item["symbol"], item["exchange"])
+                        for item in expected["hot"]]
+        expected_warm = [(item["symbol"], item["exchange"])
+                         for item in expected["warm"]]
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+        LOG.error("[US_PREP][LOCK_READBACK_FAILED] reason=UNREADABLE_OR_INVALID")
+        raise ValueError("PREP_LOCK_READBACK_FAILED") from exc
+    if (state != "PREP_VALID"
+            or lanes["HOT"] != expected_hot
+            or lanes["WARM"] != expected_warm
+            or len(lanes["HOT"]) != int(stats["hot"])
+            or len(lanes["WARM"]) != int(stats["warm"])):
+        LOG.error("[US_PREP][LOCK_READBACK_FAILED] state=%s", state)
+        raise ValueError("PREP_LOCK_READBACK_FAILED")
+    LOG.info("[US_PREP][LOCK_TIER_READBACK_VERIFIED] date=%s hot=%d warm=%d",
+             trade_date, stats["hot"], stats["warm"])
+    return stats
 
 
 def load_preminute_priority(
@@ -776,6 +888,7 @@ def load_preminute_priority(
             close = datetime.combine(day, regular_close_time_for_date(day), tzinfo=NY).timestamp()
             c = verified_prep_contract or {}
             if (not is_us_trading_day(day) or expires != close
+                    or payload.get("trading_epoch_id") != scope.rsplit(":", 1)[-1]
                     or payload.get("market") != "US" or payload.get("kind") != "COLLECTION_PRIORITY"
                     or c.get("contract_ok") is not True or c.get("env") != env
                     or c.get("trade_date") != trade_date or c.get("market") != "US"
@@ -890,6 +1003,67 @@ def collection_priorities(*, env, scope, trade_date, pairs, now_epoch=None,
 
 
 
+
+def diagnose_locked_prep_readback_failure(*, env: str, scope: str,
+                                          trade_date: str, contract: dict,
+                                          now_epoch: float | None = None,
+                                          base: str | Path = "runtime/private") -> str:
+    """Classify immutable PREP failure without granting or altering BUY rights.
+
+    This is diagnostic only: the canonical reader below still rejects every
+    non-PREP_VALID lock. Never log raw account identity, broker payloads or
+    the original manifest JSON.
+    """
+    try:
+        path = priority_manifest_path(
+            env=env, scope=scope, trade_date=trade_date, base=base,
+        ).with_suffix(".prep.json")
+        if not path.is_file():
+            return "PREP_LOCK_FILE_MISSING"
+        if path.stat().st_size > 65536:
+            return "PREP_LOCK_SCHEMA_INVALID"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if (not isinstance(payload, dict) or
+                payload.get("schema") != "US_PREP_COLLECTION_PRIORITY_V2" or
+                payload.get("owner") != "US_STANDARD" or
+                payload.get("env") != env or
+                payload.get("market") != "US" or
+                payload.get("kind") != "COLLECTION_PRIORITY"):
+            return "PREP_LOCK_SCHEMA_INVALID"
+        if payload.get("trade_date") != trade_date:
+            return "PREP_LOCK_DATE_MISMATCH"
+        if payload.get("trading_epoch_id") != scope.rsplit(":", 1)[-1]:
+            return "PREP_LOCK_EPOCH_MISMATCH"
+        expected_scope_hash = hashlib.sha256((env + ":" + scope).encode()).hexdigest()
+        if payload.get("scope_sha256") != expected_scope_hash:
+            return "PREP_LOCK_ACCOUNT_MISMATCH"
+        now = time.time() if now_epoch is None else float(now_epoch)
+        if not math.isfinite(now):
+            return "PREP_LOCK_SCHEMA_INVALID"
+        created, expiry = float(payload["created_epoch"]), float(payload["expires_epoch"])
+        if not all(math.isfinite(x) for x in (created, expiry)):
+            return "PREP_LOCK_SCHEMA_INVALID"
+        if expiry < now:
+            return "PREP_LOCK_EXPIRED"
+        if payload.get("final30_digest") != contract.get("final30_hash"):
+            return "PREP_LOCK_FINAL30_HASH_MISMATCH"
+        if payload.get("prep_contract_hash") != _prep_collection_contract_hash(contract):
+            return "PREP_LOCK_CONTRACT_HASH_MISMATCH"
+        members = payload.get("members")
+        if not isinstance(members, list):
+            return "PREP_LOCK_SCHEMA_INVALID"
+        expected_hash = hashlib.sha256(json.dumps(
+            members, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()).hexdigest()
+        if payload.get("member_digest") != expected_hash:
+            return "PREP_LOCK_MEMBER_HASH_MISMATCH"
+        return "PREP_LOCK_READBACK_FAILED"
+    except (OSError, ValueError, TypeError, KeyError, OverflowError,
+            AttributeError, json.JSONDecodeError):
+        return "PREP_LOCK_SCHEMA_INVALID"
+
+
+
 def locked_prep_entry_pairs(*, env: str, scope: str, trade_date: str,
                             base: str | Path = "runtime/private",
                             now_epoch: float | None = None) -> set[tuple[str, str]]:
@@ -900,19 +1074,34 @@ def locked_prep_entry_pairs(*, env: str, scope: str, trade_date: str,
     """
     from trader.us.path_contract import us_prep_contract_path, us_final30_scored_path
     from trader.us.prep_contract import _compute_final30_hash
-    contract = json.loads(us_prep_contract_path(trade_date).read_text(encoding="utf-8"))
-    scored = json.loads(us_final30_scored_path(trade_date).read_text(encoding="utf-8"))
-    rows = scored["final30_scored"]
-    if (not isinstance(rows, list) or len(rows) > 30
-            or scored.get("trade_date") != trade_date or scored.get("env") != env
-            or contract.get("final30_hash") != _compute_final30_hash({"final30_scored": rows})):
-        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID")
+    try:
+        contract = json.loads(us_prep_contract_path(trade_date).read_text(encoding="utf-8"))
+        scored = json.loads(us_final30_scored_path(trade_date).read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID:PREP_LOCK_FILE_MISSING") from exc
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID:PREP_LOCK_SCHEMA_INVALID") from exc
+    if not isinstance(contract, dict) or not isinstance(scored, dict):
+        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID:PREP_LOCK_SCHEMA_INVALID")
+    rows = scored.get("final30_scored")
+    if not isinstance(rows, list) or len(rows) > 30:
+        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID:PREP_LOCK_SCHEMA_INVALID")
+    if scored.get("trade_date") != trade_date or scored.get("env") != env:
+        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID:PREP_LOCK_DATE_MISMATCH")
+    if contract.get("final30_hash") != _compute_final30_hash({"final30_scored": rows}):
+        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID:PREP_LOCK_FINAL30_HASH_MISMATCH")
     pairs = standard_entry_pairs(rows)
     lanes, state = load_preminute_priority(
         env=env, scope=scope, trade_date=trade_date, pairs=pairs,
         base=base, now_epoch=now_epoch, prep_only=True, verified_prep_contract=contract)
     if state != "PREP_VALID" or len(lanes["HOT"]) > 4 or len(lanes["WARM"]) > 4:
-        raise ValueError("US_LOCKED_PREP_NOT_VERIFIED")
+        reason = diagnose_locked_prep_readback_failure(
+            env=env, scope=scope, trade_date=trade_date, contract=contract,
+            now_epoch=now_epoch, base=base,
+        )
+        LOG.error("[US_ENTRY][PREP_LOCK_NOT_VERIFIED] code=%s action=BLOCK_STANDARD_NEW_BUY",
+                  reason)
+        raise ValueError("US_LOCKED_PREP_NOT_VERIFIED:" + reason)
     frozen = set(lanes["HOT"] + lanes["WARM"])
     if len(frozen) != len(lanes["HOT"]) + len(lanes["WARM"]) or len(frozen) > 8:
         raise ValueError("US_LOCKED_PREP_DUPLICATE_OR_OVERCAP")
@@ -1032,6 +1221,173 @@ def collect_hot_minutes(client, db, *, symbol, exchange, trade_date,
             "conflict_targets": len(conflicts) if conflicts is not None else None}
 
 
+
+# Across completed minute boundaries, never start a second physical KIS
+# query batch while an earlier slow request is still alive. A stuck native
+# read can only defer new market data; it must not cause duplicate bursts.
+_NATIVE_BATCH_INFLIGHT = threading.Lock()
+
+
+def collect_locked_native_minute_batch(
+    *, pairs, client_factory, db, trade_date, still_eligible,
+    deadline_sec: float = 9.0, max_workers: int = 2,
+    monotonic=None,
+) -> dict:
+    """P02: one native KIS 1m GET per frozen member, one SQLite writer.
+
+    Network GETs can overlap within strict caps, but KIS clients are NOT
+    shared across threads (their request deadline is mutable). Every GET
+    still uses the account-wide shared limiter, which yields to urgent SELL.
+    This reduces serial per-symbol slot delay; it is not a <=5s SLA promise.
+    An incomplete/failed request stays visibly missing, never synthesized.
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    mono = monotonic or time.monotonic
+    eligible = list(dict.fromkeys(pairs or []))
+    if (not eligible or len(eligible) > 8
+            or any(not isinstance(pair, tuple) or len(pair) != 2
+                   or not all(isinstance(v, str) and v for v in pair)
+                   for pair in eligible)
+            or not callable(client_factory) or not callable(still_eligible)):
+        return {"status": "INVALID_LOCKED_BATCH", "requested": 0, "persisted": 0,
+                "failed": 0, "deferred": 0}
+    deadline = mono() + max(1.0, min(12.0, float(deadline_sec)))
+    workers = max(1, min(4, int(max_workers)))
+    selected = [pair for pair in eligible if still_eligible(pair)]
+    if not selected:
+        return {"status": "NO_VERIFIED_MEMBERS", "requested": 0,
+                "persisted": 0, "failed": 0, "deferred": 0}
+
+    def fetch(pair):
+        # A separate native client per task prevents sharing mutable
+        # _stage_deadline or token state across network threads.
+        client = client_factory()
+        attempts = 0
+        while mono() < deadline and attempts < 32:
+            if not still_eligible(pair):
+                return pair, None
+            attempts += 1
+            try:
+                return pair, client.get_us_intraday_1m_page(
+                    pair[0], pair[1], deadline_monotonic=deadline,
+                )
+            except Exception as exc:
+                # A read-only KIS background slot MUST defer to an urgent
+                # SELL instead of weakening the account-scoped rate limiter.
+                # Only this exact pre-HTTP limiter deferral is retryable.
+                from trader.us.execution.shared_kis_limiter import (
+                    SharedLimiterUnavailable,
+                )
+                cause = exc
+                deferred = False
+                for _ in range(5):
+                    if cause is None:
+                        break
+                    if (isinstance(cause, SharedLimiterUnavailable)
+                            and str(cause) == "shared_KIS_background_deferred"):
+                        deferred = True
+                        break
+                    cause = getattr(cause, "__cause__", None)
+                if not deferred:
+                    raise
+                remain = deadline - mono()
+                if remain <= 0.05:
+                    break
+                time.sleep(min(0.22, max(0.01, remain)))
+        return pair, None
+
+    from concurrent.futures import TimeoutError as FutureTimeout
+    if not _NATIVE_BATCH_INFLIGHT.acquire(blocking=False):
+        return {
+            "status": "PRIOR_BATCH_STILL_IN_FLIGHT", "members": len(selected),
+            "requested": 0, "persisted": 0, "failed": 0,
+            "deferred": len(selected), "overdue": len(selected),
+        }
+    requested = persisted = failed = deferred = 0
+    overdue = 0
+    processed_futures = set()
+    pool = ThreadPoolExecutor(max_workers=workers)
+    futures = {}
+    # Completion callbacks retain the guard until every physical task has
+    # ended, even after this invocation returns at its hard deadline.
+    # Callbacks never write SQLite or publish a trading evaluation.
+    uncompleted = set()
+    guard = threading.Lock()
+
+    def _batch_member_finished(future):
+        with guard:
+            uncompleted.discard(future)
+            if not uncompleted and _NATIVE_BATCH_INFLIGHT.locked():
+                _NATIVE_BATCH_INFLIGHT.release()
+
+    try:
+        # Submit and record every future first, then attach callbacks. The
+        # done callback may run inline if an ultra-fast fetch already ended.
+        futures = {pool.submit(fetch, pair): pair for pair in selected}
+        with guard:
+            uncompleted.update(futures)
+        for future in futures:
+            future.add_done_callback(_batch_member_finished)
+        try:
+            for future in as_completed(
+                futures, timeout=max(0.0, deadline - mono()),
+            ):
+                pair = futures[future]
+                processed_futures.add(future)
+                try:
+                    fetched, page = future.result()
+                    if fetched != pair or page is None:
+                        deferred += 1
+                        continue
+                    requested += 1
+                    if (not still_eligible(pair) or
+                            page["requested_at"].astimezone(NY).date().isoformat() != trade_date):
+                        deferred += 1
+                        continue
+                    # Each verified response is persisted immediately, not
+                    # after every other HOT/WARM member has finished.
+                    persisted += persist_bars(
+                        db, trade_date=trade_date, symbol=pair[0],
+                        owner="US_STANDARD", native_rows=page["rows"],
+                        now_et=page["requested_at"].astimezone(NY),
+                        observation_id=page["observation_id"],
+                        observed_epoch=page["observed_epoch"],
+                    )
+                except Exception as exc:
+                    failed += 1
+                    LOG.warning(
+                        "[US_1M][LOCKED_BATCH_MEMBER_UNVERIFIED] symbol=%s type=%s "
+                        "action=NO_ORDER", pair[0], type(exc).__name__,
+                    )
+        except FutureTimeout:
+            overdue = sum(not f.done() for f in futures)
+            # A completed result not yet handled by the SQLite writer is
+            # ALSO unverified; never report a false 8/8 or OK.
+            deferred += len(futures) - len(processed_futures)
+            LOG.warning(
+                "[US_1M][BATCH_DEADLINE] overdue=%d unpersisted=%d total=%d "
+                "action=SKIP_OVERDUE_NO_SYNTHETIC_BAR_NO_OVERLAP",
+                overdue, len(futures) - len(processed_futures), len(futures),
+            )
+    finally:
+        # Timeout must NOT block on still-running workers. Their per-request
+        # deadline remains enforced by KisUSClient._request_budget, and the
+        # completion guard prevents a newer batch until physical GETs exit.
+        pool.shutdown(wait=False, cancel_futures=True)
+        if not futures:
+            with guard:
+                if _NATIVE_BATCH_INFLIGHT.locked():
+                    _NATIVE_BATCH_INFLIGHT.release()
+    return {
+        "status": "OK" if not failed and not deferred else "PARTIAL",
+        "members": len(selected), "requested": requested,
+        "persisted": persisted, "failed": failed, "deferred": deferred,
+        "overdue": overdue,
+        "elapsed_ms": round(max(0.0, mono() - (deadline - max(1.0, min(12.0, float(deadline_sec))))) * 1000, 1),
+    }
+
+
+
 def repair_retry_delay(result):
     """A successful GET is not proof of repaired coverage.
 
@@ -1070,7 +1426,13 @@ def start_prep_observer(*, env: str, scope: str, trade_date: str, rows: list[dic
     if not pairs:
         return None
     key = hashlib.sha256((env + ":" + scope).encode()).hexdigest()[:20]
-    root = Path(base)
+    # The PREP launcher must publish the child manifest in the same
+    # repository-root private store used by the actual day-lock reader.
+    # A relative base is never interpreted from the launcher's CWD.
+    root = store_path(
+        env=env, account_scope=scope, trade_date=trade_date,
+        base=base,
+    ).parent
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     watchlist = root / ("us-opening-watchlist-" + key + "-" + trade_date + ".json")
     temp_name = None
@@ -1084,6 +1446,8 @@ def start_prep_observer(*, env: str, scope: str, trade_date: str, rows: list[dic
         if temp_name:
             Path(temp_name).unlink(missing_ok=True)
     log_dir = Path(log_base)
+    if not log_dir.is_absolute():
+        log_dir = _US_PROJECT_ROOT / log_dir
     log_dir.mkdir(parents=True, exist_ok=True)
     path = log_dir / ("us-opening-observer-" + trade_date + "-" + key + ".log")
     flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW
@@ -1198,6 +1562,14 @@ def run_observer(*, env: str, trade_date: str, scope: str,
     next_epoch_check = 0.0
     epoch_verified = not continuous
     fetch_enabled = os.getenv("US_OPENING_OBSERVER_BAR_FETCH_ENABLED", "1") == "1"
+    # Practice-only locked PREP burst. Explicit 0 restores prior serial
+    # collector. A missing PREP lock never upgrades to a dynamic universe.
+    batch_enabled = (
+        fetch_enabled
+        and os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+        and os.getenv("US_OPENING_NATIVE_BATCH_ENABLED", "1") == "1"
+    )
+    last_batch_minute = ""
     try:
         while (continuous or os.getppid() == parent_pid) and time.monotonic() - start <= max_runtime_sec:
             now_et = datetime.now(NY)
@@ -1277,6 +1649,67 @@ def run_observer(*, env: str, trade_date: str, scope: str,
                 next_subscription_refresh = time.monotonic() + 30.0
             if (now_et.hour, now_et.minute) < (9, 30):
                 time.sleep(2.0)
+                continue
+            if batch_enabled and priority_state == "PREP_VALID":
+                # Align each eight-member native read to a completed NY
+                # minute. One GET per frozen member per minute; never open
+                # extra independent polling paths to the same native source.
+                from datetime import timedelta
+                boundary = now_et.replace(second=0, microsecond=0)
+                completed_minute = boundary - timedelta(minutes=1)
+                opening_at = now_et.replace(
+                    hour=9, minute=30, second=0, microsecond=0,
+                )
+                if completed_minute >= opening_at and now_et.second >= 1:
+                    bucket = completed_minute.isoformat()
+                    if bucket != last_batch_minute:
+                        last_batch_minute = bucket
+                        frozen_pairs = list(lanes["HOT"] + lanes["WARM"])
+                        frozen_tiers = {
+                            pair: "HOT" if pair in lanes["HOT"] else "WARM"
+                            for pair in frozen_pairs
+                        }
+                        def _batch_member_valid(pair):
+                            if not epoch_verified:
+                                return False
+                            live = datetime.now(NY)
+                            if (live.date().isoformat() != trade_date
+                                    or live.time() >= close_time):
+                                return False
+                            current, state = collection_priorities(
+                                env=env, scope=scope, trade_date=trade_date,
+                                pairs=pairs, now_epoch=live.timestamp(),
+                                allow_prep_rebind=False,
+                            )
+                            return (
+                                state == "PREP_VALID"
+                                and pair in current[frozen_tiers[pair]]
+                            )
+                        # KIS client carries mutable request deadline;
+                        # creating a separate client per task is mandatory.
+                        summary = collect_locked_native_minute_batch(
+                            pairs=frozen_pairs, client_factory=lambda:
+                                KisUSClient(env="practice", offline=False),
+                            db=db, trade_date=trade_date,
+                            still_eligible=_batch_member_valid,
+                            deadline_sec=float(os.getenv(
+                                "US_OPENING_NATIVE_BATCH_DEADLINE_SEC", "9",
+                            )),
+                            max_workers=int(os.getenv(
+                                "US_OPENING_NATIVE_BATCH_WORKERS", "2",
+                            )),
+                        )
+                        LOG.info(
+                            "[US_1M][LOCKED_NATIVE_BATCH] minute_et=%s "
+                            "hot=%d warm=%d summary=%s order_submit=0",
+                            bucket, len(lanes["HOT"]), len(lanes["WARM"]),
+                            json.dumps(summary, sort_keys=True),
+                        )
+                # Keep normal observer alive across minute boundaries even
+                # though native GET is no longer serial per seven-second slot.
+                next_poll = time.monotonic() + min(
+                    1.0, max(0.1, 60.0 - now_et.second),
+                )
                 continue
             if pointer == 0 or priority_state != last_priority_state:
                 LOG.info(
