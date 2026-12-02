@@ -2898,6 +2898,9 @@ class PB1Engine:
         providers.append(KRXOHLCVProvider())
         self.ohlcv_provider = ChainOHLCVProvider(providers, env=env)
         self._now_kst = now_kst_value or now_kst()
+        # Unit/replay callers can inject a deterministic time. The canonical
+        # runtime runner replaces this with the actual live KST clock.
+        self._kr_day_v2_clock = now_kst if now_kst_value is None else lambda: self._now_kst
         self._today = self._now_kst.date().isoformat()
         derived_default = None
         if universe_context and getattr(universe_context, "as_of_date", None):
@@ -8359,7 +8362,8 @@ class PB1Engine:
         logger.info("[SELL_SESSION_BLOCK][REGISTER] code=%s reason=SELL_ACCEPTED order_id=%s", self._display_code(code_key), order_id or "")
 
     def _durable_sell_block(self, *, code: str, position_cycle_id: str | None = None,
-                            exit_stage: str | None = None) -> tuple[bool, dict[str, Any] | None]:
+                            exit_stage: str | None = None,
+                            day_v2_native_stages_proven: bool = False) -> tuple[bool, dict[str, Any] | None]:
         """Read the order ledger; instance dictionaries are only a fast cache."""
         try:
             rows = self.orders_repo.list_today_orders(self.env, side="SELL", code=str(code).zfill(6), status_exclude=())
@@ -8450,7 +8454,10 @@ class PB1Engine:
                         submitted.discard(self._display_code(code))
                     continue
                 if (prior_completed and prior_balance_proven and prior_stage and exit_stage
-                        and legal_next_exit_stage(prior_stage, exit_stage)):
+                        and (legal_next_exit_stage(prior_stage, exit_stage)
+                             or (day_v2_native_stages_proven and prior_status == "FILLED"
+                                 and prior_stage == "TP1" and exit_stage == "TP3"
+                                 and request.get("exit_reason") == "EXIT_DAY_TP1"))):
                     self._session_sell_blocked_codes.pop(str(code).zfill(6), None)
                     self._session_sell_accepted_codes.pop(str(code).zfill(6), None)
                     # The third same-session fence must follow the very same
@@ -11662,7 +11669,7 @@ class PB1Engine:
             qty=qty,
             stage=stage,
         )
-        if entry_exit_plan_dict.get("day_trade_v2") and int(now_kst().strftime("%H%M")) >= 1500:
+        if entry_exit_plan_dict.get("day_trade_v2") and int(getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)().strftime("%H%M")) >= 1500:
             self._log_final_skip(cf=cf, reason_code="KR_DAY_V2_LATE_BUY",
                                  reason_detail="15:00 KST cutoff", stage=stage, price=record_price)
             status.update(skipped=1, skipped_reason="KR_DAY_V2_LATE_BUY",
@@ -12239,6 +12246,10 @@ class PB1Engine:
         kis_odno = None
         submit_exc: Exception | None = None
         try:
+            # Recheck at the native POST boundary, not merely on intent creation.
+            # Existing local-failure path releases the proven pre-POST claim.
+            if entry_exit_plan_dict.get("day_trade_v2") and int(getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)().strftime("%H%M")) >= 1500:
+                raise ValueError("KR_DAY_V2_LATE_BUY")
             if order_type == "LIMIT":
                 raw_submit_price = float(limit_price)
                 final_price, tick_size = normalize_kr_order_price(raw_submit_price, side="BUY")
@@ -13070,7 +13081,7 @@ class PB1Engine:
             qty=int(cf.planned_qty or 0),
             stage="PB1-CLOSE",
         )
-        if entry_exit_plan_dict.get("day_trade_v2") and int(now_kst().strftime("%H%M")) >= 1500:
+        if entry_exit_plan_dict.get("day_trade_v2") and int(getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)().strftime("%H%M")) >= 1500:
             self._log_final_skip(cf=cf, reason_code="KR_DAY_V2_LATE_BUY",
                                  reason_detail="15:00 KST cutoff", stage="PB1-CLOSE", price=float(cap or 0.0))
             status.update(skipped=1, skipped_reason="KR_DAY_V2_LATE_BUY",
@@ -13298,6 +13309,8 @@ class PB1Engine:
         kis_odno = None
         submit_exc: Exception | None = None
         try:
+            if entry_exit_plan_dict.get("day_trade_v2") and int(getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)().strftime("%H%M")) >= 1500:
+                raise ValueError("KR_DAY_V2_LATE_BUY")
             status["submit_attempted"] = 1
             logger.info("[ORDER][API_REQUEST] code=%s name=%s qty=%s price=%s order_type=LIMIT", cf.code, str(self._name_for_code(cf.code) or cf.features.get("name") or cf.code), cf.planned_qty, float(cap or 0.0))
             raw_submit_price = float(cap)
@@ -14237,7 +14250,7 @@ class PB1Engine:
                         logger.exception("[KR_DAY_V2][CONTRACT_INVALID] code=%s action=PROTECTIVE_EXITS_ONLY", code)
                 _day_v2_active = _day_plan is not None or _day_v2_invalid
                 if _day_v2_active:
-                    _day_now = now_kst()
+                    _day_now = getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)()
                     _day_entry = entry_ts.date() if entry_ts is not None else None
                     _day_evidence = None
                     _day_force = bool(stop_hit or ret_pct <= -2.0 or
@@ -14913,6 +14926,9 @@ class PB1Engine:
             code=code_key,
             position_cycle_id=_cycle_id,
             exit_stage=policy_exit_stage,
+            **({"day_v2_native_stages_proven": True}
+               if _day_v2_active and _day_evidence is not None
+               and exit_reason == "EXIT_DAY_TP3" else {}),
         )
         if durable_blocked:
             exit_eval_payload["order_skip_reasons"] = ["SELL_ALREADY_ACCEPTED_THIS_SESSION"]
