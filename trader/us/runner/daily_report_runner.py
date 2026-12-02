@@ -2076,6 +2076,35 @@ def run_daily_report(
     dated_md_path = f"{dated_dir}/us_daily_report.md"
     dated_json_path = f"{dated_dir}/us_daily_report.json"
     
+    # P12/P14 Close verification of independently captured KIS execution proof.
+    # Only the Stage4 owner can settle it; a pending inbox row is NOT an
+    # economically applied fill.  A missing collector is UNKNOWN, never zero.
+    if (session in (None, "close") and not offline and env == "practice"
+            and os.getenv("US_RECONCILE_WORKER_MODE") == "WORKER"):
+        try:
+            from trader.us.execution.fill_evidence_inbox import read_only_inbox_health
+            from trader.us.db.repos import _us_execution_claim_scope
+            _fill_scope = _us_execution_claim_scope()
+            _fill_evidence = read_only_inbox_health(
+                env="practice", account_id=str(_fill_scope["account_id"]),
+                epoch_id=str(_fill_scope["trading_epoch_id"]),
+                trade_date=trade_date,
+            )
+        except Exception as _fill_evidence_exc:
+            _fill_evidence = {"status": "READ_UNVERIFIED", "pending": None,
+                              "error_type": type(_fill_evidence_exc).__name__}
+        report["independent_fill_evidence"] = _fill_evidence
+        if _fill_evidence.get("status") == "PENDING_SETTLEMENT":
+            report["close_integrity_status"] = "RECONCILE_REQUIRED"
+            report["report_consistency"] = worsen_consistency(
+                report.get("report_consistency", "OK"), "FAILED",
+            )
+            report["errors"].append("CURRENT_DAY_AUTHENTIC_FILL_PROOF_NOT_SETTLED")
+        elif _fill_evidence.get("status") not in {"OK"}:
+            report["warnings"].append(
+                "INDEPENDENT_FILL_RECEIVER_" + str(_fill_evidence.get("status")),
+            )
+
     # Generate markdown
     # Independent read-only audit; do not modify order/fill states or
     # normalize different source populations into misleading equality.
@@ -2182,6 +2211,18 @@ def run_daily_report(
             "",
         ])
 
+    if session in (None, "close") and report.get("independent_fill_evidence") is not None:
+        _fill_inbox = report["independent_fill_evidence"]
+        _inbox_latency = _fill_inbox.get("receipt_to_commit") or {}
+        md_lines.extend([
+            "## Independent KIS Fill Evidence (Read-Only)",
+            f"- Evidence state: {_fill_inbox.get('status', 'UNKNOWN')}",
+            f"- Broker proof pending Stage4 settlement: {_fill_inbox.get('pending')}",
+            f"- Committed proof snapshots: {_fill_inbox.get('committed')}",
+            f"- First receipt → PG commit p95 (ms): {_inbox_latency.get('p95_ms')}",
+            "- Missing proof is UNKNOWN; no synthetic broker execution timestamp.",
+            "",
+        ])
     if session:
         md_lines.append(f"**Session**: {session.upper()}")
         md_lines.append("")
