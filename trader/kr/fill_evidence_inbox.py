@@ -164,6 +164,23 @@ def mark_committed(db, digest, key, received):
     return None
 
 
+def claim_lifecycle(order):
+    """Match the canonical PB1 claim identity, not candidate owner labels."""
+    req=order.get("request_json") or {}
+    if not isinstance(req,dict):
+        raise ValueError("KR_INBOX_REQUEST_IDENTITY")
+    if order["side"]=="SELL":
+        return str(req.get("position_lifecycle_id") or order["position_cycle_id"])
+    if str(order.get("stage") or "").upper()=="PB1-ADD":
+        return str(order["position_cycle_id"])
+    meta=req.get("entry_meta") or {}
+    features=req.get("features") or {}
+    if not isinstance(meta,dict) or not isinstance(features,dict):
+        raise ValueError("KR_INBOX_ENTRY_IDENTITY")
+    return str(meta.get("position_lifecycle_id") or features.get("position_lifecycle_id")
+               or f"PB1_ENTRY:{order['strategy']}:{order.get('market')}:{order['mode']}:{order['code']}").strip()
+
+
 def durable_applied(engine, scope, day, identity, raw):
     """Read back original order, exact native fills and cumulative economics.
 
@@ -239,8 +256,10 @@ def durable_applied(engine, scope, day, identity, raw):
                 c.c.env=="practice",c.c.market=="KR",
                 c.c.account_id==hashlib.sha256(scope.account_key.encode()).hexdigest(),
                 c.c.trading_epoch_id==scope.trading_epoch_id,
-                c.c.strategy_owner=="KR_STANDARD",
-                c.c.lifecycle_id==identity["position_cycle_id"],
+                c.c.strategy_owner=="PB1",
+                c.c.lifecycle_id==claim_lifecycle(order),
+                c.c.trade_date==day,
+                a.c.requested_qty==identity["requested"],
             )).mappings().one_or_none()
             return bool(attempt and attempt["authoritative"] is True
                         and _qty(attempt["cumulative_filled_qty"] or 0)==confirmed

@@ -78,3 +78,13 @@ def test_invalid_execution_timestamp_is_not_actual_fill_time():
     assert source=="ORDER_TIME_PROXY" and at.hour==10 and at.minute==15
     at, source=_parse_execution_time_with_source({**row,"ccld_tmd":"101501"})
     assert source=="KIS_EXECUTION_TIMESTAMP" and at.second==1
+
+
+def test_claim_lifecycle_uses_actual_pb1_entry_generation_and_sell_cycle():
+    from trader.kr.fill_evidence_inbox import claim_lifecycle
+    order={**ORDER,"stage":"PB1-AM","market":"KOSDAQ","mode":1}
+    assert claim_lifecycle(order)=="PB1_ENTRY:pb1_pullback_close:KOSDAQ:1:108490"
+    assert claim_lifecycle({**order,"request_json":{"entry_meta":{"position_lifecycle_id":"entry-identity"}}})=="entry-identity"
+    assert claim_lifecycle({**order,"request_json":{"features":{"position_lifecycle_id":"feature-identity"}}})=="feature-identity"
+    assert claim_lifecycle({**order,"stage":"PB1-ADD"})=="cycle"
+    assert claim_lifecycle({**order,"side":"SELL","request_json":{"position_lifecycle_id":"sell-identity"}})=="sell-identity"
