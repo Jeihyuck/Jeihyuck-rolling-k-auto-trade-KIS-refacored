@@ -44,6 +44,12 @@ def freeze_plan(plan: Mapping[str, Any]) -> dict:
     if result.get("trade_horizon") != "DAY_TRADE":
         return result
     result["day_trade_v2"] = policy()
+    result["risk_plan"] = {
+        **_mapping(result.get("risk_plan")),
+        # Keep the original technical/sizing stop unchanged. The DAY exit
+        # uses the stricter actual-fill -2% stop and existing hard risk gates.
+        "execution_hard_stop_pct_from_actual_avg": 2.0,
+    }
     result["profit_plan"] = {
         **_mapping(result.get("profit_plan")),
         "tp1_trigger_type": "PCT", "tp1_r": None, "tp1_profit_pct": 1.5,
@@ -96,7 +102,9 @@ def decide(*, qty: int, orderable: int, ret_pct: float, peak_pct: float,
         return {**hold, "reason": "DAY_V2_NATIVE_FILL_EVIDENCE_PENDING"}
     initial, executed = evidence
     targets = stage_targets(initial)
-    if initial <= 0 or any(q < 0 or q > t for q, t in zip(executed, targets)):
+    if (initial <= 0 or len(executed) != 3
+            or any(q < 0 or q > t for q, t in zip(executed, targets))
+            or any(executed[i] > 0 and any(executed[j] < targets[j] for j in range(i)) for i in range(3))):
         return {**hold, "reason": "DAY_V2_STAGE_EVIDENCE_INVALID"}
     tp1 = targets[0] > 0 and executed[0] == targets[0]
     tp2 = targets[1] > 0 and executed[1] == targets[1]
@@ -121,18 +129,33 @@ def native_quantities(engine, *, position: Mapping[str, Any], env: str,
     """Read only exact scoped native fill rows. Refuse unknown economic evidence."""
     import sqlalchemy as sa
     from trader.db.schema import schema_for_engine
+    from trader.kr.recovery_scope_20261104 import resolve_kr_recovery_scope
     cycle = str(position.get("position_cycle_id") or "")
     epoch = str(position.get("portfolio_epoch_id") or "")
     code = str(position.get("code") or "").zfill(6)
     if not cycle or not epoch or code == "122630" or env != "practice":
         return None
+    scope = resolve_kr_recovery_scope(engine=engine, env=env)
+    if scope is None:
+        return None
+    if position.get("trading_epoch_id") and str(position["trading_epoch_id"]) != scope.trading_epoch_id:
+        return None
     schema = schema_for_engine(engine)
-    o, f = schema.orders, schema.fills
+    o, f, p = schema.orders, schema.fills, schema.portfolio_epochs
     with engine.connect() as conn:
+        verified_portfolio = conn.execute(sa.select(p.c.portfolio_epoch_id).where(
+            sa.cast(p.c.portfolio_epoch_id, sa.String) == epoch,
+            p.c.env == env, p.c.account_id == scope.account_key,
+            sa.cast(p.c.trading_epoch_id, sa.String) == scope.trading_epoch_id,
+            p.c.strategy == "pb1_pullback_close", p.c.status == "ACTIVE",
+        )).scalar_one_or_none()
+        if verified_portfolio is None:
+            return None
         orders = conn.execute(sa.select(o).where(
             o.c.env == env, o.c.strategy == "pb1_pullback_close",
             o.c.code == code, sa.cast(o.c.position_cycle_id, sa.String) == cycle,
             sa.cast(o.c.portfolio_epoch_id, sa.String) == epoch,
+            sa.cast(o.c.trading_epoch_id, sa.String) == scope.trading_epoch_id,
         )).mappings().all()
         if not orders:
             return None
@@ -153,7 +176,9 @@ def native_quantities(engine, *, position: Mapping[str, Any], env: str,
         status = str(row.get("status") or "").upper()
         items = by_order.get(str(row["order_id"]), [])
         if not items:
-            if status not in {"CANCELLED", "REJECTED", "ERROR", "EXPIRED"}:
+            if status not in {"CANCELLED", "REJECTED", "ERROR"}:
+                return None
+            if status == "ERROR" and response.get("broker_submit") is not False:
                 return None
             if int(response.get("confirmed_fill_qty") or 0):
                 return None
