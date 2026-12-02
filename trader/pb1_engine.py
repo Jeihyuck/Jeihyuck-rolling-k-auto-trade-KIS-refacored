@@ -15635,6 +15635,15 @@ class PB1Engine:
             msg1,
         )
         exit_eval_payload["order_result"] = self._format_order_result_reason(resp if isinstance(resp, dict) else None)
+        # This is the actual native SELL response boundary, not an earlier
+        # legacy signal evaluation. ACK is still not a confirmed fill.
+        exit_eval_payload["terminal_event"] = "API_RESULT"
+        exit_eval_payload["legacy_eval_reason"] = exit_eval_payload.get("eval_reason")
+        exit_eval_payload["signal_hit"] = True
+        exit_eval_payload["eval_reason"] = exit_eval.primary_reason
+        exit_eval_payload["decision_reason"] = exit_eval.primary_reason
+        exit_eval_payload["reasons"] = [exit_eval.primary_reason] + list(exit_eval.secondary_reasons)
+        exit_eval_payload["broker_acknowledged"] = bool(ok)
         logger.info(
             "[TRADE][ORDER][SELL] code=%s name=%s oid=%s qty=%s price=%.2f result=%s",
             code,
