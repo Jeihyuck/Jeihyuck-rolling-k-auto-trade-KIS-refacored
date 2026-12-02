@@ -262,11 +262,14 @@ def _link_buy_fills_retry_safe(*, engine, env: str, strategy: str) -> dict[str, 
             canonical_status = (
                 "FILLED" if order_qty > 0 and cumulative_qty >= order_qty else "PARTIAL_FILLED"
             )
-            conn.execute(
-                sa.update(schema.orders)
-                .where(schema.orders.c.order_id == order_id)
-                .values(status=canonical_status, updated_at=sa.func.now())
-            )
+            # Do not rewrite a terminal/unchanged status every normal tick.
+            # This changes no economics and retains the original audit time.
+            if str(order.get("status") or "").upper() != canonical_status:
+                conn.execute(
+                    sa.update(schema.orders)
+                    .where(schema.orders.c.order_id == order_id)
+                    .values(status=canonical_status, updated_at=sa.func.now())
+                )
 
         if cumulative_qty <= 0 or cumulative_notional <= 0:
             continue
