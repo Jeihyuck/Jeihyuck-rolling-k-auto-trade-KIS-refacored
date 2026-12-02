@@ -1461,6 +1461,14 @@ def run_observer(*, env: str, trade_date: str, scope: str,
     next_epoch_check = 0.0
     epoch_verified = not continuous
     fetch_enabled = os.getenv("US_OPENING_OBSERVER_BAR_FETCH_ENABLED", "1") == "1"
+    # Practice-only locked PREP burst. Explicit 0 restores prior serial
+    # collector. A missing PREP lock never upgrades to a dynamic universe.
+    batch_enabled = (
+        fetch_enabled
+        and os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+        and os.getenv("US_OPENING_NATIVE_BATCH_ENABLED", "1") == "1"
+    )
+    last_batch_minute = ""
     try:
         while (continuous or os.getppid() == parent_pid) and time.monotonic() - start <= max_runtime_sec:
             now_et = datetime.now(NY)
@@ -1540,6 +1548,67 @@ def run_observer(*, env: str, trade_date: str, scope: str,
                 next_subscription_refresh = time.monotonic() + 30.0
             if (now_et.hour, now_et.minute) < (9, 30):
                 time.sleep(2.0)
+                continue
+            if batch_enabled and priority_state == "PREP_VALID":
+                # Align each eight-member native read to a completed NY
+                # minute. One GET per frozen member per minute; never open
+                # extra independent polling paths to the same native source.
+                from datetime import timedelta
+                boundary = now_et.replace(second=0, microsecond=0)
+                completed_minute = boundary - timedelta(minutes=1)
+                opening_at = now_et.replace(
+                    hour=9, minute=30, second=0, microsecond=0,
+                )
+                if completed_minute >= opening_at and now_et.second >= 1:
+                    bucket = completed_minute.isoformat()
+                    if bucket != last_batch_minute:
+                        last_batch_minute = bucket
+                        frozen_pairs = list(lanes["HOT"] + lanes["WARM"])
+                        frozen_tiers = {
+                            pair: "HOT" if pair in lanes["HOT"] else "WARM"
+                            for pair in frozen_pairs
+                        }
+                        def _batch_member_valid(pair):
+                            if not epoch_verified:
+                                return False
+                            live = datetime.now(NY)
+                            if (live.date().isoformat() != trade_date
+                                    or live.time() >= close_time):
+                                return False
+                            current, state = collection_priorities(
+                                env=env, scope=scope, trade_date=trade_date,
+                                pairs=pairs, now_epoch=live.timestamp(),
+                                allow_prep_rebind=False,
+                            )
+                            return (
+                                state == "PREP_VALID"
+                                and pair in current[frozen_tiers[pair]]
+                            )
+                        # KIS client carries mutable request deadline;
+                        # creating a separate client per task is mandatory.
+                        summary = collect_locked_native_minute_batch(
+                            pairs=frozen_pairs, client_factory=lambda:
+                                KisUSClient(env="practice", offline=False),
+                            db=db, trade_date=trade_date,
+                            still_eligible=_batch_member_valid,
+                            deadline_sec=float(os.getenv(
+                                "US_OPENING_NATIVE_BATCH_DEADLINE_SEC", "9",
+                            )),
+                            max_workers=int(os.getenv(
+                                "US_OPENING_NATIVE_BATCH_WORKERS", "2",
+                            )),
+                        )
+                        LOG.info(
+                            "[US_1M][LOCKED_NATIVE_BATCH] minute_et=%s "
+                            "hot=%d warm=%d summary=%s order_submit=0",
+                            bucket, len(lanes["HOT"]), len(lanes["WARM"]),
+                            json.dumps(summary, sort_keys=True),
+                        )
+                # Keep normal observer alive across minute boundaries even
+                # though native GET is no longer serial per seven-second slot.
+                next_poll = time.monotonic() + min(
+                    1.0, max(0.1, 60.0 - now_et.second),
+                )
                 continue
             if pointer == 0 or priority_state != last_priority_state:
                 LOG.info(
