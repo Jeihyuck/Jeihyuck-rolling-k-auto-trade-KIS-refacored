@@ -9,6 +9,8 @@ on:
       - 'trader/execution_claims.py'
       - 'tests/us/test_us_20261202_submit_state_*.py'
       - 'tests/us/test_us_20261202_pre_http_diagnostics.py'
+      - 'tests/us/test_us421_legacy_claim_isolation_pg.py'
+      - 'trader/us/execution/recovery_identity.py'
       - 'tests/us/test_us_stage4_native_pre_http_fencing_20261023.py'
 permissions:
   contents: read
@@ -54,6 +56,7 @@ jobs:
           python -m pytest -q --junitxml=/tmp/us419-tests.xml \
             tests/us/test_us_20261202_submit_state_contract.py \
             tests/us/test_us_20261202_submit_state_postgres.py \
+            tests/us/test_us421_legacy_claim_isolation_pg.py \
             tests/us/test_us_20261202_pre_http_diagnostics.py \
             tests/us/test_us_tp_post_quote_authority_20261106.py \
             tests/us/test_us_stage4_native_pre_http_fencing_20261023.py
