@@ -316,6 +316,25 @@ def calc_expected_min_ticks(*, session: str, start_dt: datetime, graceful_deadli
     return max(1, int((graceful_deadline - start_dt).total_seconds() // interval_sec))
 
 
+def scheduled_session_coverage_breach(*, real_schedule: bool,
+                                     observed_normal_ticks: int,
+                                     expected_normal_ticks: int,
+                                     final_reason: str) -> bool:
+    """Fail a prematurely ended schedule; never treat seven Ticks as coverage.
+
+    A regular graceful deadline, market skip, explicit test cap, signal-only
+    and non-trading sessions do not establish an unexpected live-session gap.
+    Scheduler nonzero exit is diagnostic, NOT authority to resubmit orders.
+    """
+    if not real_schedule or expected_normal_ticks < 1:
+        return False
+    if str(final_reason) in {
+        "market_skip", "max_ticks", "force_now_single_tick", "graceful_shutdown",
+    }:
+        return False
+    return int(observed_normal_ticks) < int(expected_normal_ticks)
+
+
 def effective_child_tick_budget(*, watchdog_sec: float, configured_deadline_sec: float,
                                 cleanup_reserve_sec: float) -> float:
     """Budget the child strictly inside the parent process watchdog."""
@@ -2955,7 +2974,12 @@ def run_trade_session(
                 )
         
         expected_to_trade = not (force_now or max_ticks > 0 or offline or resolved_signal_only)
-        if expected_to_trade and _normal_tick_count < expected_min_ticks and final_reason not in {"market_skip", "max_ticks", "force_now_single_tick", "graceful_shutdown"}:
+        if scheduled_session_coverage_breach(
+            real_schedule=expected_to_trade,
+            observed_normal_ticks=_normal_tick_count,
+            expected_normal_ticks=expected_min_ticks,
+            final_reason=str(final_reason),
+        ):
             if final_status == "FAILED":
                 surface_reason = "early_termination_min_ticks_not_met"
                 logger.error("[US_SESSION][EARLY_TERMINATION] root_cause=%s surface_reason=%s ticks=%d expected_min_ticks=%d", root_cause or final_reason, surface_reason, tick_count, expected_min_ticks)
