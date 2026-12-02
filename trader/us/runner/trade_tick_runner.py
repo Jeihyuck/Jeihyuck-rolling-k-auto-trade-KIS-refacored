@@ -4715,16 +4715,26 @@ def run_trade_tick(
                     )
                     preblocked_rows = market_preblocked_rows + cluster_preblocked_rows + trend_preblocked_rows
                     if hot_focus is not None:
-                        from trader.us.entry_timing.hot_event_evaluator import select_focused_hot_rows
-                        eligible_watchlist_rows=select_focused_hot_rows(
-                            eligible_watchlist_rows,hot_focus,env=env,
+                        from trader.us.entry_timing.hot_event_evaluator import (
+                            select_focused_hot_rows, select_focused_minute_rows,
+                        )
+                        _focus_reader = (
+                            select_focused_minute_rows
+                            if isinstance(hot_focus, dict)
+                            and hot_focus.get("kind") == "minute_slot"
+                            else select_focused_hot_rows
+                        )
+                        eligible_watchlist_rows = _focus_reader(
+                            eligible_watchlist_rows, hot_focus, env=env,
                             scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip(),
-                            trade_date=trade_date,now_epoch=time.time(),
+                            trade_date=trade_date, now_epoch=time.time(),
                         ) if (_stage4_mode and not offline and not force_now and not signal_only
                               and kis_order_allowed and env=="practice"
                               and os.getenv("WSL_RUN_MARKET","").upper()=="US"
                               and os.getenv("US_HOT_EVENT_RETRY_ENABLED","1")=="1") else []
-                        logger.info("[US_HOT_EVENT][FOCUSED_CANONICAL_INPUT] count=%d action=RECHECK_ALL_BUY_GATES",
+                        logger.info("[US_1M][FOCUSED_CANONICAL_INPUT] kind=%s count=%d "
+                                    "action=RECHECK_ALL_BUY_GATES",
+                                    hot_focus.get("kind") if isinstance(hot_focus, dict) else "INVALID",
                                     len(eligible_watchlist_rows))
                     logger.info(
                         "[US_ENTRY][PREFILTER] raw=%d eligible=%d blocked=%d",
