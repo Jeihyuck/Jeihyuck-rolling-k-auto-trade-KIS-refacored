@@ -5096,8 +5096,16 @@ class KisAPI:
         end_date: str,
         ctx_area_fk100: str = "",
         ctx_area_nk100: str = "",
+        exact_order_no: str | None = None,
+        exact_symbol: str | None = None,
     ) -> dict:
         """당일 주문/체결 조회. Cursor args are additive for authoritative pagination."""
+        targeted = exact_order_no is not None or exact_symbol is not None
+        if targeted and (
+            self.env != "practice" or not str(exact_order_no or "").isdigit()
+            or not str(exact_symbol or "").isdigit() or len(str(exact_symbol)) != 6
+        ):
+            raise ValueError("KR_EXACT_CCLD_SCOPE_INVALID")
         # ✅ DIAG 모드에서 KIS HTTP 차단 시 stub 반환
         if not kis_http_enabled():
             logger.warning("[RECONCILE][HTTP_DISABLED] mode=%s endpoint=inquire-daily-ccld → returning empty", os.getenv("STRATEGY_MODE"))
@@ -5130,12 +5138,12 @@ class KisAPI:
             "INQR_END_DT": end_date,
             "SLL_BUY_DVSN_CD": "00",
             "INQR_DVSN": "00",
-            "PDNO": "",
+            "PDNO": str(exact_symbol or ""),
             "CCLD_DVSN": "00",
             "INQR_DVSN_3": "00",
             "INQR_DVSN_1": "",
             "ORD_GNO_BRNO": "",
-            "ODNO": "",
+            "ODNO": str(exact_order_no or ""),
             "INQR_DVSN": "00",
             "SORT_SQN": "00",
             "CTX_AREA_FK100": str(ctx_area_fk100 or ""),
@@ -5157,6 +5165,12 @@ class KisAPI:
         retryable_statuses = {500, 502, 503, 504}
         retry_max = max(1, int(os.getenv("KIS_CCLD_RETRY_MAX", "2") or "2"))
         read_timeout = float(os.getenv("KIS_CCLD_READ_TIMEOUT_SEC", "7") or "7")
+        if targeted:
+            # A targeted positive-only observation is an optimization. Never
+            # retry it for minutes; the canonical full reconciliation remains.
+            retry_max = 1
+            read_timeout = min(read_timeout, 2.0)
+            tr_ids = list(tr_ids)[:1]
         fail_open = str(os.getenv("KIS_CCLD_FAIL_OPEN", "1") or "1") == "1"
         backoff_seq = [0.5, 1.0, 2.0]
         last_err: Exception | None = None
@@ -5173,7 +5187,7 @@ class KisAPI:
                         headers=headers,
                         params=params,
                         timeout=_kr_bounded_timeout(
-                            (3.0, read_timeout), stage_deadline=stage_deadline
+                            (1.0 if targeted else 3.0, read_timeout), stage_deadline=stage_deadline
                         ),
                     )
                     status = resp.status_code
