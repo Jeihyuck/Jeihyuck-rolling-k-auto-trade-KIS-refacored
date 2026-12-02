@@ -7965,6 +7965,11 @@ class PB1Engine:
         # legitimate only when the final SWING owner is explicit and frozen.
         # Existing position contracts are never rewritten here.
         if is_kr and is_practice:
+            if (getattr(self, "STRATEGY_NAME", "") == "pb1_pullback_close"
+                    and str(cf.code).removeprefix("A").zfill(6) != "122630"
+                    and plan_dict.get("trade_horizon") == "DAY_TRADE"):
+                from trader.kr.day_trade_v2 import freeze_plan
+                plan_dict = freeze_plan(plan_dict)
             from trader.kr.final_entry_contract_proof import (
                 build_final_entry_contract_proof,
                 verify_final_entry_contract_proof,
@@ -11657,6 +11662,12 @@ class PB1Engine:
             qty=qty,
             stage=stage,
         )
+        if entry_exit_plan_dict.get("day_trade_v2") and int(now_kst().strftime("%H%M")) >= 1500:
+            self._log_final_skip(cf=cf, reason_code="KR_DAY_V2_LATE_BUY",
+                                 reason_detail="15:00 KST cutoff", stage=stage, price=record_price)
+            status.update(skipped=1, skipped_reason="KR_DAY_V2_LATE_BUY",
+                          submit_terminal_status="SKIPPED_BY_POLICY", terminal_event="FINAL_SKIP")
+            return status
         code_key = str(cf.code or "").zfill(6)
         gate_snapshot = (getattr(self, "_buyable_gate_context", {}) or {}).get(code_key, {})
         pre_submit = self._resolve_entry_pre_submit(
@@ -13059,6 +13070,12 @@ class PB1Engine:
             qty=int(cf.planned_qty or 0),
             stage="PB1-CLOSE",
         )
+        if entry_exit_plan_dict.get("day_trade_v2") and int(now_kst().strftime("%H%M")) >= 1500:
+            self._log_final_skip(cf=cf, reason_code="KR_DAY_V2_LATE_BUY",
+                                 reason_detail="15:00 KST cutoff", stage="PB1-CLOSE", price=float(cap or 0.0))
+            status.update(skipped=1, skipped_reason="KR_DAY_V2_LATE_BUY",
+                          submit_terminal_status="SKIPPED_BY_POLICY", terminal_event="FINAL_SKIP")
+            return status
         entry_meta = self._build_entry_metadata(cf, entry_price_planned=float(cap or 0.0))
         entry_meta.update(plan_entry_meta)
         # ── [ENTRY][HORIZON] / [ENTRY][RISK_UNIT] 태깅 ───────────────────────
@@ -14127,6 +14144,7 @@ class PB1Engine:
         regime_str = str(getattr(self, "_regime", None) or "")
         _kr_us_tp_context: dict[str, Any] | None = None
         _kr_us_tp_contract_active = False
+        _day_v2_active = False
 
         # holding_minutes 계산 (당일 보유 시간)
         _holding_minutes: float = 0.0
@@ -14206,8 +14224,46 @@ class PB1Engine:
             } else horizon_exit_family
 
             if _active_family == "INTRADAY_PROFIT_PROTECT":
+                # Only new frozen KR practice DAY contracts opt into V2.
+                # A malformed V2 contract cannot fall back to the legacy trail.
+                from trader.kr.day_trade_v2 import frozen_plan as _frozen_day_v2, decide as _decide_day_v2, native_quantities as _day_native_quantities
+                _day_plan = None
+                _day_v2_invalid = False
+                if self.env == "practice" and self.STRATEGY_NAME == "pb1_pullback_close" and code != "122630":
+                    try:
+                        _day_plan = _frozen_day_v2(pos)
+                    except ValueError:
+                        _day_v2_invalid = True
+                        logger.exception("[KR_DAY_V2][CONTRACT_INVALID] code=%s action=PROTECTIVE_EXITS_ONLY", code)
+                _day_v2_active = _day_plan is not None or _day_v2_invalid
+                if _day_v2_active:
+                    _day_now = now_kst()
+                    _day_entry = entry_ts.date() if entry_ts is not None else None
+                    _day_evidence = None
+                    _day_force = bool(stop_hit or ret_pct <= -2.0 or
+                                      int(_day_now.strftime("%H%M")) >= 1505 or
+                                      (_day_entry is not None and _day_entry < _day_now.date()))
+                    if not _day_force and _day_plan is not None:
+                        try:
+                            _day_evidence = _day_native_quantities(
+                                self.orders_repo.engine, position=pos, env=self.env, plan=_day_plan,
+                            )
+                        except Exception:
+                            logger.exception("[KR_DAY_V2][NATIVE_PROOF_UNAVAILABLE] code=%s", code)
+                    horizon_result = _decide_day_v2(
+                        qty=qty, orderable=int(pos.get("orderable_qty") if pos.get("orderable_qty") is not None else qty),
+                        ret_pct=ret_pct, peak_pct=_max_pnl, now=_day_now,
+                        entry_day=_day_entry, stop_hit=stop_hit, evidence=_day_evidence,
+                    )
+                    # Suppress the old profit/trail decision when V2 is HOLD;
+                    # the dedicated account-risk overlay and hard stops remain.
+                    final_reason = str(horizon_result["reason"])
+                    ordered_reasons = [final_reason]
+                    exit_policy = {**exit_policy, "exit_ok": bool(horizon_result["exit_ok"]), "final_reason": final_reason}
+                    logger.info("[KR_DAY_V2][DECISION] code=%s reason=%s qty=%s proof=%s",
+                                code, final_reason, horizon_result["qty"], int(_day_evidence is not None))
                 # SWING_BOOK인데 INTRADAY_PROFIT_PROTECT family가 배정되면 guard가 block했어도 여기서 재확인
-                if position_book in {"SWING_BOOK", "CORE_BOOK"} and _same_day and not stop_hit:
+                elif position_book in {"SWING_BOOK", "CORE_BOOK"} and _same_day and not stop_hit:
                     logger.info(
                         "[EXIT][ROUTER] code=%s book=%s INTRADAY_PROTECT → SWING_STAGED_EXIT (same_day override)",
                         display_code, position_book,
@@ -14479,6 +14535,8 @@ class PB1Engine:
 
         signal_hit = bool(stop_hit or trail_hit or ma20_break or ma50_break or time_stop_hit or risk_off_hit
                           or _paper_stop36_signal or _kr_us_tp_context)
+        if _day_v2_active:
+            signal_hit = bool(exit_policy.get("exit_ok"))
         eval_reason = final_reason if (signal_hit or _policy_missing_contract) else "NO_EXIT_SIGNAL"
 
         entry_exit_plan = pos.get("entry_exit_plan_json")
@@ -14552,7 +14610,7 @@ class PB1Engine:
                 and _allow_overlay_window):
             pos_for_overlay = {**pos, "code": code, "qty": qty, "orderable_qty": int(pos.get("orderable_qty") or qty), "unrealized_pnl_pct": ret_pct / 100.0, "market_value_krw": float(mark or 0.0) * qty}
             strong_exit_active = bool(exit_policy.get("exit_ok")) and final_reason in {"EXIT_HARD_STOP", "EXIT_TRAIL", "EXIT_MA20_BREAK", "EXIT_MA50_BREAK", "EXIT_DAY_STOP_LOSS", "EXIT_CORE_HARD_STOP", "EXIT_FORCE_EOD"}
-            if not strong_exit_active:
+            if not strong_exit_active and not (_day_v2_active and final_reason == "EXIT_DAY_FORCE_CLOSE"):
                 snapshot = getattr(self, "_kr_regime_snapshot", None)
                 trimmed_this_tick = getattr(self, "_kr_defense_trim_symbols_this_tick", set())
                 max_trim_symbols = int(os.getenv("KR_DEFENSE_MAX_TRIM_SYMBOLS_PER_TICK", "3"))
@@ -14569,7 +14627,7 @@ class PB1Engine:
                 if kr_trim:
                     trimmed_this_tick.add(code)
                     self._kr_defense_trim_symbols_this_tick = trimmed_this_tick
-                kr_tp = [] if (kr_trim or _kr_us_tp_contract_active) else generate_kr_profit_capture_intents([pos_for_overlay], overlay)
+                kr_tp = [] if (kr_trim or _kr_us_tp_contract_active or _day_v2_active) else generate_kr_profit_capture_intents([pos_for_overlay], overlay)
                 kr_intent = (kr_trim or kr_tp or [None])[0]
                 if kr_intent:
                     final_reason = str(kr_intent.get("reason") or final_reason)
