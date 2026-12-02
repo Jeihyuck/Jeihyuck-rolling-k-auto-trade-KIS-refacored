@@ -6855,6 +6855,10 @@ def mark_order_filled_by_reconcile(
                     "retry_order": False, "entry_fence": True, "requires_reconcile": True}
         order_meta = {**preserved_meta, "remaining_qty": remaining,
                       "fill_evidence_type": evidence, "is_synthetic": synthetic}
+        if _is_kis_order_cumulative_evidence(evidence):
+            order_meta["broker_execution_time_status"] = "UNKNOWN_KIS_ORDER_CUMULATIVE"
+            order_meta["broker_executed_at"] = None
+            order_meta["broker_observed_at"] = now_utc
         promotion = {"superseded": 0, "conflict": 0}
         if not synthetic:
             promotion = _supersede_synthetic_fills_for_actual(trade_date=td, order_no=on, client_order_key=cok or order.get("client_order_key") or "", cumulative=observed_cumulative)
@@ -6896,7 +6900,8 @@ def mark_order_filled_by_reconcile(
             fill_meta["is_synthetic"] = synthetic
             save_fills([{"trade_date": td, "symbol": sym, "exchange": order.get("exchange") or "NASDAQ",
                          "side": side_u, "qty": fill_delta, "price_usd": price, "order_no": on,
-                         "client_order_key": cok or order.get("client_order_key"), "filled_at": now_utc,
+                         "client_order_key": cok or order.get("client_order_key"),
+                         "filled_at": None if _is_kis_order_cumulative_evidence(evidence) else now_utc,
                          "cumulative_filled_qty": observed_cumulative, "fill_evidence_type": evidence,
                          "_already_reconciled": True, "meta": fill_meta}], trade_date=td)
         result = {"status": "OK", "order_status": status, "qty_filled": cumulative,
@@ -7026,6 +7031,10 @@ def mark_order_filled_by_reconcile(
             "fill_evidence_type": evidence,
             "is_synthetic": synthetic,
         }
+        if _is_kis_order_cumulative_evidence(evidence):
+            merged["broker_execution_time_status"] = "UNKNOWN_KIS_ORDER_CUMULATIVE"
+            merged["broker_executed_at"] = None
+            merged["broker_observed_at"] = now_utc
         if order_epoch_id:
             merged["trading_epoch_id"] = order_epoch_id
         # Validate immutable original BUY scope before modifying order/fill.
@@ -7141,7 +7150,8 @@ def mark_order_filled_by_reconcile(
             insert_params = {
                 "td": td, "symbol": sym, "exchange": order.get("exchange") or "NASDAQ",
                 "side": side_u, "qty": fill_delta, "price": price, "order_no": on,
-                "cok": resolved_client_order_key, "ts": now_utc,
+                "cok": resolved_client_order_key,
+                "ts": None if _is_kis_order_cumulative_evidence(evidence) else now_utc,
                 "meta": _json_param(fill_meta),
                 "avg_cost_at_sell": fill_meta.get("cost_basis_price_usd"),
                 "realized_pnl_usd": fill_meta.get("realized_pnl_usd"),
