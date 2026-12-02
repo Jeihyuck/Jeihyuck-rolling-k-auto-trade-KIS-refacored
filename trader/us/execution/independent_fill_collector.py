@@ -90,6 +90,7 @@ def run_collector(
             last_request = -1e9
             last_check = -1e9
             ack_cursor = None
+            last_new_ack_at = -1e9
             interval = max(3.0, min(30.0, float(poll_sec)))
             _LOG.info(
                 "[US_FILL_COLLECTOR][START] trade_date=%s scope_hash=%s sha=%s "
@@ -124,15 +125,24 @@ def run_collector(
                         count = read_scoped_ack_count(
                             conn=conn, scope=scope, trade_date=trade_date,
                         )
-                    new_ack = ack_cursor is not None and count > ack_cursor
+                    new_ack = (ack_cursor is None and count > 0) or (
+                        ack_cursor is not None and count > ack_cursor
+                    )
                     ack_cursor = count
+                    if new_ack:
+                        last_new_ack_at = time.monotonic()
                 except Exception as exc:
                     _LOG.warning(
                         "[US_FILL_COLLECTOR][ACK_READ_FAILED] type=%s fallback=BOUNDED_GET",
                         type(exc).__name__,
                     )
+                # A stale historical ACK must not sustain fast account-wide
+                # KIS polling for the rest of the trading day.  Use a short
+                # current-ACK priority window, then a slow correctness
+                # backstop for late/ACK-before-fill and missing-ACK events.
+                hot_ack = time.monotonic() - last_new_ack_at <= 180.0
                 due = time.monotonic() - last_request >= (
-                    interval if (ack_cursor or new_ack) else 30.0
+                    interval if hot_ack else 30.0
                 )
                 if due:
                     last_request = time.monotonic()
