@@ -2969,7 +2969,13 @@ def test_amgn_new_buy_original_scope_is_durable_through_fill_and_snapshot(
         authoritative=True, env="practice", managed_owners={"US_STANDARD"},
     )["AMGN"]
     assert initialized["lifecycle_id"] == cycle
-    assert initialized["opened_at_source"] == "confirmed_buy_fill"
+    # KIS cumulative order proof does NOT contain the individual broker
+    # execution clock. A verified first authoritative position observation
+    # is distinct from an actual fill time and must not be labeled as one.
+    assert initialized["opened_at_source"] == (
+        "first_authoritative_position_observation_execution_time_unknown"
+    )
+    assert initialized["opened_at"] == first_now.isoformat()
     assert initialized["entry_policy"]["entry_exit_contract_sha256"] == contract["sha256"]
     first_lifecycle = update_us_position_high_watermark(
         symbol="AMGN", trade_date="2026-11-10", lifecycle_id=cycle,
