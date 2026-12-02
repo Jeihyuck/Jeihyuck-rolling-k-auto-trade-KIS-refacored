@@ -262,3 +262,22 @@ def read_only_inbox_health(
         "pending": pending, "committed": committed,
         "receipt_to_commit": _inbox_latency(samples, unknown, 0),
     }
+
+
+def has_pending_evidence(path: Path, *, scope_key: str) -> bool:
+    """Bounded read-only Stage4 wake check; no SQLite file creation or PG write."""
+    path = Path(path)
+    if not path.is_file() or path.is_symlink():
+        return False
+    if not isinstance(scope_key, str) or len(scope_key) != 64:
+        raise ValueError("US_FILL_INBOX_SCOPE_KEY_INVALID")
+    from contextlib import closing
+    with closing(sqlite3.connect(
+        "file:" + path.as_posix() + "?mode=ro", uri=True, timeout=0.2,
+    )) as db:
+        return bool(db.execute(
+            """SELECT EXISTS(
+               SELECT 1 FROM broker_evidence
+                WHERE identity_key=? AND settled_state='PENDING' LIMIT 1
+            )""", (scope_key,),
+        ).fetchone()[0])
