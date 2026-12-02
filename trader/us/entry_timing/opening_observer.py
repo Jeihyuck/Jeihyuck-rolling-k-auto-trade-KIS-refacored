@@ -294,35 +294,82 @@ def load_bars(db: sqlite3.Connection, *, trade_date: str, symbol: str,
 
 def opening_locked_coverage(db: sqlite3.Connection, *, trade_date: str,
                             lanes: dict) -> dict:
-    """Read-only aggregate coverage for immutable HOT/WARM native 1m bars.
+    """Native opening 30m coverage AND first-persist latency, never WS bars.
 
-    This is persisted local evidence, not a KIS transport receipt or an order
-    permission. Never fill missing data from quote samples.
+    A historical backfill may satisfy 30/30 but will NOT pass the 5-second
+    live-persistence target. The original immutable observed_utc timestamp
+    is used; missing or conflicted bars never count as on-time samples.
     """
+    from datetime import timedelta
     from trader.us.entry_timing.opportunity import opening_coverage
     selected = list(lanes.get("HOT") or []) + list(lanes.get("WARM") or [])
     if len(selected) > 8 or len(set(selected)) != len(selected):
         raise ValueError("US415_OPENING_LOCK_SCOPE_INVALID")
+
+    def percentile_ms(values: list[float], q: float) -> float | None:
+        if not values:
+            return None
+        values = sorted(values)
+        return round(values[max(0, math.ceil(q * len(values)) - 1)], 1)
+
+    open_at = datetime.fromisoformat(trade_date + "T09:30:00").replace(tzinfo=NY)
+    close_at = open_at + timedelta(minutes=30)
     counts = []
+    lag_all: list[float] = []
     for symbol, _exchange in selected:
         if not symbol or symbol == "TQQQ":
             raise ValueError("US415_OPENING_OWNER_INVALID")
         bars = load_bars(db, trade_date=trade_date, symbol=symbol,
                          owner="US_STANDARD")
         coverage = opening_coverage(bars, trade_date)
-        counts.append({"symbol": symbol, "observed": coverage["observed_1m"],
-                       "missing": coverage["missing_1m"],
-                       "opening_high": coverage["opening_high"],
-                       "opening_low": coverage["opening_low"]})
+        lags: list[float] = []
+        for minute_raw, persisted_raw in db.execute("""
+            SELECT b.minute_et, b.observed_utc FROM verified_bars b
+             WHERE b.trade_date=? AND b.symbol=? AND b.owner='US_STANDARD'
+               AND b.source='KIS_OVERSEAS_1M'
+               AND NOT EXISTS (
+                   SELECT 1 FROM bar_conflicts c
+                    WHERE c.trade_date=b.trade_date AND c.symbol=b.symbol
+                      AND c.owner=b.owner AND c.minute_et=b.minute_et
+                      AND c.source=b.source AND c.status='UNRESOLVED')
+        """, (trade_date, symbol)).fetchall():
+            try:
+                minute = datetime.fromisoformat(minute_raw)
+                persisted = datetime.fromisoformat(persisted_raw)
+                if (minute.tzinfo is None or persisted.tzinfo is None
+                        or not open_at <= minute < close_at):
+                    continue
+                lag_ms = (persisted - (minute + timedelta(minutes=1))).total_seconds()*1000.0
+                if math.isfinite(lag_ms) and lag_ms >= 0:
+                    lags.append(lag_ms)
+            except (ValueError, TypeError, OverflowError):
+                continue
+        lag_all.extend(lags)
+        counts.append({
+            "symbol": symbol, "observed": coverage["observed_1m"],
+            "missing": coverage["missing_1m"],
+            "opening_high": coverage["opening_high"],
+            "opening_low": coverage["opening_low"],
+            "first_persist_lag_samples": len(lags),
+            "bar_close_to_first_persist_p95_ms": percentile_ms(lags, 0.95),
+            "bar_close_to_first_persist_over_5s": sum(t > 5000 for t in lags),
+        })
     present = sum(row["observed"] for row in counts)
     target = 30 * len(selected)
-    return {"state": ("COMPLETE_FOR_SELECTED" if selected and present == target
-                      else "DATA_WAIT"),
-            "selected": len(selected), "observed": present,
-            "expected_selected": target, "missing": target - present,
-            "target_8x30_met": len(selected) == 8 and present == 240,
-            "symbols": counts}
-
+    return {
+        "state": "COMPLETE_FOR_SELECTED" if selected and present == target else "DATA_WAIT",
+        "selected": len(selected), "observed": present,
+        "expected_selected": target, "missing": target - present,
+        "target_8x30_met": len(selected) == 8 and present == 240,
+        "latency_measure": "BAR_CLOSE_TO_FIRST_NATIVE_BAR_PERSIST",
+        "first_persist_lag_samples": len(lag_all),
+        "bar_close_to_first_persist_p50_ms": percentile_ms(lag_all, 0.5),
+        "bar_close_to_first_persist_p95_ms": percentile_ms(lag_all, 0.95),
+        "bar_close_to_first_persist_p99_ms": percentile_ms(lag_all, 0.99),
+        "bar_close_to_first_persist_max_ms": percentile_ms(lag_all, 1.0),
+        "bar_close_to_first_persist_over_5s": sum(t > 5000 for t in lag_all),
+        "symbols": counts,
+    }
 
 
 def persist_ws_sample(db: sqlite3.Connection, *, trade_date: str,
