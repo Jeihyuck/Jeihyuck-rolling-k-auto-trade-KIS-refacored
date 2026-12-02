@@ -185,7 +185,7 @@ PY_KR_AM_DEBT
   fi
   start_epoch=$(date +%s)
   set +e
-  timeout --kill-after=30s "${KR_AM_SESSION_TIMEOUT_SEC}" python -m trader.kr.runner.trade_session_runner --session am --env "$STRATEGY_ENV"
+  timeout --verbose --kill-after=30s "${KR_AM_SESSION_TIMEOUT_SEC}" python -m trader.kr.runner.trade_session_runner --session am --env "$STRATEGY_ENV"
   rc=$?
   set -e
   child_end_epoch=$(date +%s)
@@ -220,6 +220,16 @@ PY_KR_AM_DEBT
           _kr_am_oom_delta=$((_kr_am_oom_after - _kr_am_oom_before))
           echo "[KR_AM][KILL_EVIDENCE] source=CGROUP_MEMORY_EVENTS oom_kill_before=$_kr_am_oom_before oom_kill_after=$_kr_am_oom_after oom_kill_delta=$_kr_am_oom_delta child_attribution=NOT_PROVEN"
         fi
+      fi
+    fi
+    # Capture evidence automatically while the wrapper still owns the lock.
+    # The diagnostic is read-only, bounded, and cannot replace the child rc.
+    if [[ "$rc" -eq 137 ]]; then
+      diag_dir="runtime/diagnostics/kr-exit137-${TODAY_KST}-am-${child_end_epoch}-${BASHPID}"
+      if timeout --kill-after=2s 15s bash "$SCRIPT_DIR/collect-kr-exit137-evidence.sh" "$diag_dir"; then
+        echo "[KR_AM][KILL_EVIDENCE][CAPTURED] path=$diag_dir child_rc=$rc"
+      else
+        echo "[KR_AM][KILL_EVIDENCE][INCOMPLETE] path=$diag_dir child_rc=$rc"
       fi
     fi
     echo "[KR_AM][ABNORMAL_EXIT] reason=${reason} rc=${rc} elapsed_sec=${elapsed_sec} timeout_sec=${KR_AM_SESSION_TIMEOUT_SEC} last_stage=${LAST_STAGE}"

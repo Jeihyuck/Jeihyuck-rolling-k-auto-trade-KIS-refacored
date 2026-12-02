@@ -130,16 +130,28 @@ ln -sfn "$(realpath --relative-to="$(dirname "$LATEST_LINK")" "$NULLIM_SESSION_L
   KR_CLOSE_SESSION_TIMEOUT_SEC="${KR_CLOSE_SESSION_TIMEOUT_SEC:-1800}"
   echo "[KR_CLOSE][EFFECTIVE_ENV] timeout_sec=${KR_CLOSE_SESSION_TIMEOUT_SEC}"
   set +e
-  timeout --kill-after=30s "${KR_CLOSE_SESSION_TIMEOUT_SEC}" python -m trader.kr.runner.trade_session_runner --session close --env "$STRATEGY_ENV"
+  timeout --verbose --kill-after=30s "${KR_CLOSE_SESSION_TIMEOUT_SEC}" python -m trader.kr.runner.trade_session_runner --session close --env "$STRATEGY_ENV"
   rc=$?
   set -e
   if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then
     LAST_STAGE_FILE="runtime/state/kr/session_last_stage_close.json"
     LAST_STAGE=""
     if [[ -f "$LAST_STAGE_FILE" ]]; then LAST_STAGE=$(python -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8")).get("stage", ""))' "$LAST_STAGE_FILE" 2>/dev/null || true); fi
-    export NULLIM_SESSION_FINAL_STATUS=TIMEOUT NULLIM_SESSION_FINAL_REASON=SESSION_TIMEOUT
-    echo "[KR_CLOSE][TIMEOUT] timeout_sec=${KR_CLOSE_SESSION_TIMEOUT_SEC} last_stage=${LAST_STAGE}"
-    echo "[RUN_SUMMARY][RESULT] market=KR session=close status=FAIL reason=SESSION_TIMEOUT orders_intent=unknown orders_ack=unknown blocked=0"
+    if [[ "$rc" -eq 124 ]]; then
+      export NULLIM_SESSION_FINAL_STATUS=TIMEOUT NULLIM_SESSION_FINAL_REASON=SESSION_TIMEOUT
+      reason=SESSION_TIMEOUT
+      echo "[KR_CLOSE][TIMEOUT] timeout_sec=${KR_CLOSE_SESSION_TIMEOUT_SEC} last_stage=${LAST_STAGE}"
+    else
+      export NULLIM_SESSION_FINAL_STATUS=FAILED NULLIM_SESSION_FINAL_REASON=SESSION_KILLED_UNVERIFIED
+      reason=SESSION_KILLED_UNVERIFIED
+      diag_dir="runtime/diagnostics/kr-exit137-${TODAY_KST}-close-$(date +%s)-${BASHPID}"
+      if timeout --kill-after=2s 15s bash "$SCRIPT_DIR/collect-kr-exit137-evidence.sh" "$diag_dir"; then
+        echo "[KR_CLOSE][KILL_EVIDENCE][CAPTURED] path=$diag_dir child_rc=$rc"
+      else
+        echo "[KR_CLOSE][KILL_EVIDENCE][INCOMPLETE] path=$diag_dir child_rc=$rc"
+      fi
+    fi
+    echo "[RUN_SUMMARY][RESULT] market=KR session=close status=FAIL reason=${reason} orders_intent=unknown orders_ack=unknown blocked=0"
   elif [[ "$rc" -ne 0 ]]; then
     HEALTH_DIR="runtime/health"
     mkdir -p "$HEALTH_DIR"
