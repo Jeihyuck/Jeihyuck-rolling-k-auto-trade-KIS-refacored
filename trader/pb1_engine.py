@@ -11840,6 +11840,14 @@ class PB1Engine:
         _eh_r = max(_eh_entry_px - _eh_stop_px, _eh_entry_px * 0.02) if (_eh_stop_px > 0 and _eh_entry_px > 0) else 0.0
         _eh_tp1 = round(_eh_entry_px + _eh_r * 2.0, 2) if _eh_r > 0 else 0.0
         _eh_tp2 = round(_eh_entry_px + _eh_r * 3.0, 2) if _eh_r > 0 else 0.0
+        if entry_exit_plan_dict.get("day_trade_v2"):
+            _eh_book = "DAY_BOOK"
+            # These prices are intent-time diagnostics. The frozen percentage
+            # policy is evaluated against the actual broker BUY average.
+            _eh_tp1 = round(_eh_entry_px * 1.015, 2)
+            _eh_tp2 = round(_eh_entry_px * 1.03, 2)
+            entry_meta["planned_tp3_price"] = round(_eh_entry_px * 1.05, 2)
+            entry_meta["day_trade_policy_version"] = entry_exit_plan_dict["day_trade_v2"]["version"]
         logger.info(
             "[ENTRY][HORIZON] code=%s style=%s horizon=%s book=%s exit_policy=%s",
             display_code, identity.get("entry_style_selected"), _eh_horizon, _eh_book, _eh_exit_fam,
@@ -13136,6 +13144,14 @@ class PB1Engine:
         _eh_r = max(_eh_entry_px - _eh_stop_px, _eh_entry_px * 0.02) if (_eh_stop_px > 0 and _eh_entry_px > 0) else 0.0
         _eh_tp1 = round(_eh_entry_px + _eh_r * 2.0, 2) if _eh_r > 0 else 0.0
         _eh_tp2 = round(_eh_entry_px + _eh_r * 3.0, 2) if _eh_r > 0 else 0.0
+        if entry_exit_plan_dict.get("day_trade_v2"):
+            _eh_book = "DAY_BOOK"
+            # These prices are intent-time diagnostics. The frozen percentage
+            # policy is evaluated against the actual broker BUY average.
+            _eh_tp1 = round(_eh_entry_px * 1.015, 2)
+            _eh_tp2 = round(_eh_entry_px * 1.03, 2)
+            entry_meta["planned_tp3_price"] = round(_eh_entry_px * 1.05, 2)
+            entry_meta["day_trade_policy_version"] = entry_exit_plan_dict["day_trade_v2"]["version"]
         logger.info(
             "[ENTRY][HORIZON] code=%s style=%s horizon=%s book=%s exit_policy=%s",
             display_code, identity.get("entry_style_selected"), _eh_horizon, _eh_book, _eh_exit_fam,
