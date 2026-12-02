@@ -679,6 +679,20 @@ def main() -> int:
     )
     last_ready_mono: float | None = None
     _ack_cursor: int | None = None
+    # A durable broker receipt can appear before an ACK reaches PostgreSQL.
+    # Poll the private inbox without opening a second economic writer.
+    from trader.us.execution.fill_evidence_inbox import (
+        has_pending_evidence, identity_key, inbox_path,
+    )
+    _inbox_scope_key = identity_key(
+        env=scope["env"], account_id=scope["account_id"],
+        epoch_id=scope["trading_epoch_id"], trade_date=args.trade_date,
+    )
+    _inbox_file = inbox_path(
+        env=scope["env"], account_id=scope["account_id"],
+        epoch_id=scope["trading_epoch_id"], trade_date=args.trade_date,
+    )
+    _last_inbox_wake_at = -1e9
     # Hold only the dedicated one-writer advisory lock. It is distinct from
     # the short-lived trade reservation leases, so it does not hold KIS HTTP.
     with engine.connect() as lease:
@@ -788,11 +802,32 @@ def main() -> int:
                 # instead of waiting for the parent's five-second kill timer.
                 sleep_deadline=time.monotonic()+wait
                 _last_ack_poll = 0.0
+                _last_inbox_poll = 0.0
                 while not _STOP:
                     remaining=sleep_deadline-time.monotonic()
                     if remaining<=0:
                         break
                     _now_poll = time.monotonic()
+                    if (_now_poll - _last_inbox_poll >= 0.5
+                            and _now_poll - _last_inbox_wake_at >= 5.0):
+                        _last_inbox_poll = _now_poll
+                        try:
+                            if has_pending_evidence(
+                                _inbox_file, scope_key=_inbox_scope_key,
+                            ):
+                                _last_inbox_wake_at = _now_poll
+                                logger.info(
+                                    "[US_STAGE4][INDEPENDENT_KIS_FILL_WAKE] "
+                                    "action=PRIORITY_ATOMIC_SETTLEMENT "
+                                    "writer=SINGLE_STAGE4 order_submit=0",
+                                )
+                                break
+                        except Exception as _inbox_wake_exc:
+                            logger.warning(
+                                "[US_STAGE4][FILL_WAKE_UNAVAILABLE] type=%s "
+                                "fallback=REGULAR_STAGE4_CYCLE",
+                                type(_inbox_wake_exc).__name__,
+                            )
                     if _now_poll-_last_ack_poll >= 1.0:
                         _last_ack_poll = _now_poll
                         try:
