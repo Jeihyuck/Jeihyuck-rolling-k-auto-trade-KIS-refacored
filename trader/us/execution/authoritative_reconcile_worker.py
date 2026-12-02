@@ -418,6 +418,40 @@ def run_deferred_recovery_once(*, provider: Any,trade_date: str,
             "phase":"settlement"}
 
 
+def run_current_day_protective_tp_once(
+    *, provider: Any, trade_date: str, deadline_seconds: float = 5.0,
+) -> dict:
+    """Current-day stop/TP conflict recovery only, under a strict GET budget.
+
+    Historical original-date repair is AM_START/CLOSE only. This is called
+    exclusively by the already-authoritative Stage4 writer AFTER READY.
+    No new economic writer or cancel authority is introduced. A provider
+    without a bounded fork is intentionally deferred, not called unbounded.
+    """
+    limit = max(1.0, min(5.0, float(deadline_seconds)))
+    fork = getattr(provider, "fork_for_stage", None)
+    if not callable(fork):
+        return {"status": "DEFERRED_UNBOUNDED_PROVIDER"}
+    try:
+        bounded = fork(stage_deadline=time.monotonic() + limit)
+        result = recover_stop_tp_conflicts_once(
+            provider=bounded, trade_date=trade_date,
+            max_candidates=1, current_orders_only=True,
+        )
+        return {"status": "OK" if not result.get("statuses") else "INSPECT",
+                "checked": int(result.get("checked") or 0),
+                "total": int(result.get("total") or 0),
+                "cancel_authorized": bool(result.get("cancel_authorized")),
+                "statuses": list(result.get("statuses") or ())}
+    except Exception as exc:
+        logger.warning(
+            "[US_STAGE4][CURRENT_DAY_PROTECTIVE_TP_DEFERRED] type=%s "
+            "original_date_get=DISABLED protection=FENCED",
+            type(exc).__name__,
+        )
+        return {"status": "DEFERRED_ERROR", "error_type": type(exc).__name__}
+
+
 def report_stop_recovery_at_boundary(*, provider: Any, trade_date: str, phase: str) -> None:
     from trader.us.execution.protective_stop_settlement_worker import settle_verified_stop_debts_once
     from trader.us.protective_stop_obligation import refresh_soft_stop_fill_progress
@@ -616,15 +650,22 @@ def main() -> int:
                          "pending_order_count":result["pending_count"],
                          "active_claim_count":result["unresolved_count"]},
                     )
-                    # P08: historical/TP settlement recovery is an AM-start
-                    # and Close-boundary responsibility, not part of the
-                    # ten-second authoritative READY heartbeat. Even a
-                    # single original-date KIS query can stall this writer
-                    # beyond the strict 30-second freshness lease and fence
-                    # unrelated normal SELLs. The current-day fill, ACK,
-                    # claim and reservation reconciliation above continues
-                    # on EVERY cycle with all existing failure fences.
-                    # Do not run deferred historical recovery here.
+                    # Historical recovery is exclusively AM/Close.
+                    # P08 V3: retaining current-day protective TP conflicts is
+                    # mandatory even when historical debt must be deferred.
+                    # Run a bounded, writer-owned current-date task AFTER
+                    # current fills/claims/ACK are reconciled and READY posted.
+                    # Never invent terminal broker proof or extend the 30s
+                    # authorization freshness contract for this task.
+                    recovery = run_current_day_protective_tp_once(
+                        provider=provider, trade_date=args.trade_date,
+                    )
+                    if recovery.get("status") not in {"OK", "INSPECT"}:
+                        logger.warning(
+                            "[US_STAGE4][CURRENT_DAY_PROTECTIVE_TP_UNVERIFIED] "
+                            "status=%s action=KEEP_LOCAL_CLAIM_FENCES",
+                            recovery.get("status"),
+                        )
 
                 except Exception as exc:
                     logger.exception("[US_STAGE4][RECONCILE_FAILURE] cycle_id=%s elapsed_ms=%.1f type=%s",cycle_id,(time.monotonic()-started)*1000.0,type(exc).__name__)
