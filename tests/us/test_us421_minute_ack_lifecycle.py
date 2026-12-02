@@ -58,7 +58,12 @@ def test_dispatch_not_consumed_until_child_completes(tmp_path, monkeypatch):
         assert state[("AAA", "NYSE")]["state"] == "IN_FLIGHT"
         assert poll() is None
         assert hot.acknowledge_locked_minute_slot(
-            focus, state, {"minute_focus_decision_completed": True}
+            focus, state, {"minute_focus_symbol_results": [
+                {"symbol": "AAA", "exchange": "NYSE",
+                 "minute": focus["pairs"][0][2], "status": "EVALUATED_WAIT"}
+            ]},
+            env="practice", scope="account:epoch", trade_date="2026-12-01",
+            base=tmp_path,
         ) == "COMPLETED"
         assert state[("AAA", "NYSE")]["state"] == "DONE"
         assert poll() is None
@@ -74,16 +79,30 @@ def test_proven_pre_order_failure_releases_bar_for_re_evaluation(tmp_path, monke
     try:
         first = poll()
         safe = {"minute_focus_decision_completed": False,
-                "minute_focus_safe_retry": True, "orders": [],
+                "minute_focus_safe_retry": True,
+                "minute_focus_pre_router_proof": "NO_ENTRY_ENGINE_CALL_NO_ROUTER",
+                "minute_focus_symbol_results": [
+                    {"symbol": "AAA", "exchange": "NYSE",
+                     "minute": first["pairs"][0][2], "status": "SAFE_RETRY"},
+                ],
+                "orders": [],
                 "entry_intents": 0, "exit_intents": 0,
                 "orders_sent": 0, "orders_ack": 0,
                 "exit_route_reconcile_required": False}
-        assert hot.acknowledge_locked_minute_slot(first, state, safe) == "SAFE_RETRY"
+        assert hot.acknowledge_locked_minute_slot(
+            first, state, safe, env="practice", scope="account:epoch",
+            trade_date="2026-12-01", base=tmp_path,
+        ) == "SAFE_RETRY"
         assert state == {}
         second = poll()
         assert second == first
         assert hot.acknowledge_locked_minute_slot(
-            second, state, {"minute_focus_decision_completed": True}
+            second, state, {"minute_focus_symbol_results": [
+                {"symbol": "AAA", "exchange": "NYSE",
+                 "minute": second["pairs"][0][2], "status": "EVALUATED_READY"},
+            ]},
+            env="practice", scope="account:epoch",
+            trade_date="2026-12-01", base=tmp_path,
         ) == "COMPLETED"
     finally:
         db.close()
