@@ -8,6 +8,7 @@ on:
       - 'trader/us/execution/account_authority.py'
       - 'trader/execution_claims.py'
       - 'tests/us/test_us_20261202_submit_state_*.py'
+      - 'tests/us/test_us_20261202_pre_http_diagnostics.py'
       - 'tests/us/test_us_stage4_native_pre_http_fencing_20261023.py'
 permissions:
   contents: read
@@ -53,6 +54,7 @@ jobs:
           python -m pytest -q --junitxml=/tmp/us419-tests.xml \
             tests/us/test_us_20261202_submit_state_contract.py \
             tests/us/test_us_20261202_submit_state_postgres.py \
+            tests/us/test_us_20261202_pre_http_diagnostics.py \
             tests/us/test_us_tp_post_quote_authority_20261106.py \
             tests/us/test_us_stage4_native_pre_http_fencing_20261023.py
           python -c 'import xml.etree.ElementTree as E; root=E.parse("/tmp/us419-tests.xml").getroot(); cases=list(root.iter("testcase")); assert len(cases)>=20; assert not any(c.find("failure") is not None or c.find("error") is not None or c.find("skipped") is not None for c in cases)'
