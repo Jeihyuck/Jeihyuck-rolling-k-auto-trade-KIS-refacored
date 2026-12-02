@@ -1060,13 +1060,22 @@ def locked_prep_entry_pairs(*, env: str, scope: str, trade_date: str,
     """
     from trader.us.path_contract import us_prep_contract_path, us_final30_scored_path
     from trader.us.prep_contract import _compute_final30_hash
-    contract = json.loads(us_prep_contract_path(trade_date).read_text(encoding="utf-8"))
-    scored = json.loads(us_final30_scored_path(trade_date).read_text(encoding="utf-8"))
-    rows = scored["final30_scored"]
-    if (not isinstance(rows, list) or len(rows) > 30
-            or scored.get("trade_date") != trade_date or scored.get("env") != env
-            or contract.get("final30_hash") != _compute_final30_hash({"final30_scored": rows})):
-        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID")
+    try:
+        contract = json.loads(us_prep_contract_path(trade_date).read_text(encoding="utf-8"))
+        scored = json.loads(us_final30_scored_path(trade_date).read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID:PREP_LOCK_FILE_MISSING") from exc
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID:PREP_LOCK_SCHEMA_INVALID") from exc
+    if not isinstance(contract, dict) or not isinstance(scored, dict):
+        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID:PREP_LOCK_SCHEMA_INVALID")
+    rows = scored.get("final30_scored")
+    if not isinstance(rows, list) or len(rows) > 30:
+        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID:PREP_LOCK_SCHEMA_INVALID")
+    if scored.get("trade_date") != trade_date or scored.get("env") != env:
+        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID:PREP_LOCK_DATE_MISMATCH")
+    if contract.get("final30_hash") != _compute_final30_hash({"final30_scored": rows}):
+        raise ValueError("US_LOCKED_PREP_SOURCE_INVALID:PREP_LOCK_FINAL30_HASH_MISMATCH")
     pairs = standard_entry_pairs(rows)
     lanes, state = load_preminute_priority(
         env=env, scope=scope, trade_date=trade_date, pairs=pairs,
