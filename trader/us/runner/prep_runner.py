@@ -899,15 +899,11 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
 
     if env == "practice" and not offline and not force_now:
         try:
-            from trader.us.utils.session_guard import _child_fence_scope
-            from trader.db.trading_epoch import active_trading_epoch_id
             from trader.us.entry_timing.opening_observer import (
-                publish_prep_collection_priority, start_prep_observer,
+                canonical_locked_prep_scope, publish_prep_collection_priority,
+                start_prep_observer,
             )
-            epoch = active_trading_epoch_id(env=env, required=True)
-            if not epoch:
-                raise RuntimeError("US_PREP_COLLECTION_EPOCH_UNVERIFIED")
-            scope = str(_child_fence_scope(env)) + ":" + str(epoch)
+            scope = canonical_locked_prep_scope(env=env)
             stats = publish_prep_collection_priority(env=env, scope=scope,
                 trade_date=trade_date, rows=final30_scored, contract=contract)
             logger.info("[US_PREP][COLLECTION_PRIORITY] hot=%s warm=%s order_authorization=0",
