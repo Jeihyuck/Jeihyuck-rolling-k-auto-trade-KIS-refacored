@@ -99,3 +99,39 @@ def test_unlocked_or_overcap_batch_must_not_call_broker(tmp_path):
             assert result["requested"] == 0
     finally:
         db.close()
+
+
+def test_background_limiter_deferral_recovers_without_bypassing_shared_gate(tmp_path):
+    from trader.us.execution.shared_kis_limiter import SharedLimiterUnavailable
+
+    class Native:
+        def __init__(self):
+            self.calls = 0
+
+        def get_us_intraday_1m_page(self, symbol, exchange, **kwargs):
+            self.calls += 1
+            if self.calls <= 2:
+                try:
+                    raise SharedLimiterUnavailable("shared_KIS_background_deferred")
+                except SharedLimiterUnavailable as upstream:
+                    raise RuntimeError("wrapped_pre_http_defer") from upstream
+            return _native_page(symbol)
+
+    db = obs.open_store(tmp_path / "native.sqlite3")
+    clients = []
+    def factory():
+        client = Native()
+        clients.append(client)
+        return client
+    try:
+        result = obs.collect_locked_native_minute_batch(
+            pairs=[("RETRY", "NYSE")], client_factory=factory,
+            db=db, trade_date="2026-12-01",
+            still_eligible=lambda _: True, deadline_sec=2.0,
+        )
+        assert result["status"] == "OK"
+        assert result["persisted"] == 1
+        assert len(clients) == 1  # retry keeps the native request client local
+        assert clients[0].calls == 3
+    finally:
+        db.close()
