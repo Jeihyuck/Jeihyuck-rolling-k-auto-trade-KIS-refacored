@@ -53,14 +53,15 @@ def test_native_submit_claim_does_not_invalidate_created_authority():
 
 def test_native_callback_persists_claim_after_final_quote_proof():
     calls = _native_boundary_calls()
-    lines = {name: line for name, line, _ in calls
-             if name in ("_record_claim_observation",
-                         "_assert_tp_post_quote_submit_authority",
-                         "_tp_live_quote_threshold_proven",
-                         "broker_submit_allowed")}
-    assert lines["_tp_live_quote_threshold_proven"] < lines["_record_claim_observation"]
-    assert lines["_assert_tp_post_quote_submit_authority"] < lines["_record_claim_observation"]
-    assert lines["broker_submit_allowed"] > lines["_record_claim_observation"]
+    line_groups = {name: [line for actual, line, _ in calls if actual == name]
+                   for name in ("_record_claim_observation",
+                                "_assert_tp_post_quote_submit_authority",
+                                "_tp_live_quote_threshold_proven",
+                                "broker_submit_allowed")}
+    submitted_at = min(line_groups["_record_claim_observation"])
+    assert max(line_groups["_tp_live_quote_threshold_proven"]) < submitted_at
+    assert max(line_groups["_assert_tp_post_quote_submit_authority"]) < submitted_at
+    assert max(line_groups["broker_submit_allowed"]) > submitted_at
 
 
 def test_reservation_still_fences_only_created_attempt():
