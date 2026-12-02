@@ -6056,8 +6056,15 @@ def run_trade_tick(
         _minute_symbol_outcomes = classify_locked_minute_symbol_results(
             hot_focus,
             eligible_rows=locals().get("eligible_watchlist_rows") or [],
-            blocked_rows=locals().get("preblocked_rows") or [],
+            blocked_rows=(
+                list(locals().get("preblocked_rows") or [])
+                + list((locals().get("entry_generation_diagnostics") or {}).get("blocked") or [])
+            ),
             entry_intents=entry_intents,
+            evaluated_symbols=(
+                (locals().get("entry_generation_diagnostics") or {}).get("phase2_started_symbols")
+                or []
+            ),
             engine_completed=bool(
                 locals().get("_minute_focus_engine_returned")
                 and not entry_degraded and entry_eval_error_count == 0
