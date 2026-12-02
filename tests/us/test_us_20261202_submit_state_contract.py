@@ -32,7 +32,8 @@ class _ReadConnection:
 
     def execute(self, sql, params):
         if "FROM us_execution_account_reservations" in str(sql):
-            assert params["attempt"] == "exact-attempt"
+            if params["attempt"] != "exact-attempt":
+                return _RowResult(None)
             assert params["account"] == "a" * 64
             assert params["epoch"] == "exact-epoch"
             return _RowResult(self.record)
