@@ -316,7 +316,8 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
             epoch_id=scope["trading_epoch_id"], trade_date=trade_date,
         )
         if pending_path.is_file():
-            with connect_inbox(pending_path) as inbox:
+            from contextlib import closing
+            with closing(connect_inbox(pending_path)) as inbox:
                 from trader.us.db.repos import save_fills_with_result as _settle_inbox
                 evidence_result = drain_verified_snapshots(
                     inbox, scope_key=inbox_key,
