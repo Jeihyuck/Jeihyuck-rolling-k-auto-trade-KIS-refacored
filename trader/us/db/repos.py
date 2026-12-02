@@ -6793,6 +6793,75 @@ def _record_actual_fill_execution_claim(
         return str(exc)
 
 
+def _append_us_committed_fill_event(
+    *, conn: Any, trade_date: str, symbol: str, side: str,
+    client_order_key: str, broker_order_no: str, quantity: int,
+    requested: int, order_meta: dict, source: str,
+) -> None:
+    """Atomic outbox entry written in SAME transaction as economic settlement.
+
+    The row is invisible until the caller's order/fill/TP/Claim transaction
+    commits. Close replay may append an older journal event afterward but
+    cannot remove this first current-fill-committed proof. Cumulative
+    observations are idempotent by exact order/account/cycle/quantity.
+    """
+    if quantity < 1 or requested < quantity:
+        raise RuntimeError("US_FILL_COMMIT_EVENT_INVALID_QUANTITY")
+    import uuid
+    from datetime import datetime, timezone
+    from trader.us.utils.order_no import normalize_us_order_no
+    epoch = str(order_meta.get("trading_epoch_id") or "")
+    portfolio = str(order_meta.get("portfolio_epoch_id") or "")
+    cycle = str(order_meta.get("position_cycle_id") or "")
+    account = str(order_meta.get("broker_account_hash") or "")
+    action = "|".join((
+        "us-fill-commit-v3", trade_date, account, epoch, portfolio, cycle,
+        client_order_key, normalize_us_order_no(broker_order_no),
+        symbol, side, str(quantity),
+    ))
+    event_type = "ORDER_FILLED" if quantity == requested else "ORDER_PARTIALLY_FILLED"
+    event = {
+        "event_id": str(uuid.uuid5(uuid.NAMESPACE_URL, action)),
+        "trade_date": trade_date,
+        "event_type": event_type,
+        "event_timestamp": datetime.now(timezone.utc).isoformat(),
+        "session": "settlement",
+        "session_run_id": "",
+        "tick_id": "atomic-fill-settlement",
+        "trading_epoch_id": epoch or None,
+        "client_order_key": client_order_key,
+        "submit_attempt_id": str(order_meta.get("submit_attempt_id") or "") or None,
+        "symbol": symbol,
+        "side": side,
+        "requested_qty": requested,
+        "raw_broker_order_no": broker_order_no,
+        "canonical_broker_order_no": normalize_us_order_no(broker_order_no),
+        "position_lifecycle_id": str(order_meta.get("position_lifecycle_id") or "") or None,
+        "profit_capture_stage": str(order_meta.get("profit_capture_stage") or "") or None,
+        "cumulative_filled_qty": quantity,
+        "broker_account_hash": account or None,
+        "portfolio_epoch_id": portfolio or None,
+        "position_cycle_id": cycle or None,
+        "payload": {
+            "source": source,
+            "settlement_atomic": True,
+            "economic_state_committed_visibility": "POSTGRES_TRANSACTION_COMMIT",
+            "broker_execution_time_status": str(
+                order_meta.get("broker_execution_time_status") or "UNKNOWN"),
+            "trading_epoch_id": epoch or None,
+            "broker_account_hash": account or None,
+            "portfolio_epoch_id": portfolio or None,
+            "position_cycle_id": cycle or None,
+        },
+        "idempotency_key": str(uuid.uuid5(
+            uuid.NAMESPACE_URL, action + "|atomic-commit-event")),
+    }
+    # A failed event write rolls the whole monetary settlement back; it can
+    # NEVER publish a successful fill event ahead of a failed balance/Claim.
+    if not append_us_order_event(event, _conn=conn):
+        raise RuntimeError("US_FILL_COMMIT_OUTBOX_UNAVAILABLE")
+
+
 def mark_order_filled_by_reconcile(
     *, order_no: str, client_order_key: str, symbol: str | None = None,
     side: str | None = None, filled_qty: int, avg_price_usd: float,
@@ -7343,6 +7412,13 @@ def mark_order_filled_by_reconcile(
             # as one PostgreSQL transaction (including caller-owned _conn).
             raise RuntimeError(
                 "US_ATOMIC_CLAIM_FILL_APPLY_FAILED:" + str(claim_error)[:200]
+            )
+        if not synthetic and _is_kis_order_cumulative_evidence(evidence):
+            _append_us_committed_fill_event(
+                conn=conn, trade_date=td, symbol=sym, side=side_u,
+                client_order_key=resolved_client_order_key,
+                broker_order_no=on, quantity=cumulative,
+                requested=requested, order_meta=merged, source=source,
             )
         return result
     except FillAccountingInvariantError as exc:
