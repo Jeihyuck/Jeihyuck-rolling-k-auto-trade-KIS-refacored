@@ -209,9 +209,60 @@ def durable_applied(engine, scope, day, identity, raw):
                                ("order_id","env","code","side","kis_odno","position_cycle_id","portfolio_epoch_id","trading_epoch_id"))):
                     return False
                 seen.add(fid); total_qty += q; total_amount += px*q
-            return total_qty == confirmed and abs(total_amount-notional) <= Decimal("1")
-        except (TypeError,ValueError,KeyError,InvalidOperation,OverflowError):
+            if total_qty != confirmed or abs(total_amount-notional) > Decimal("1"):
+                return False
+            # The fill row alone cannot prove position or claim settlement.
+            p = schema.positions
+            position = conn.execute(sa.select(p).where(
+                p.c.env=="practice",p.c.strategy=="pb1_pullback_close",
+                p.c.position_cycle_id==identity["position_cycle_id"],
+                p.c.portfolio_epoch_id==identity["portfolio_epoch_id"],
+                p.c.trading_epoch_id==identity["trading_epoch_id"],
+                p.c.code==identity["code"],p.c.status.in_(("OPEN","CLOSED")),
+            )).mappings().one_or_none()
+            if position is None:
+                return False
+            if identity["side"]=="BUY":
+                marker=(position.get("entry_meta_json") or {}).get("broker_truth_buy_applied_orders",{}).get(identity["order_id"],{})
+                if (_qty(marker.get("qty") or 0)!=confirmed
+                        or abs(Decimal(str(marker.get("notional") or 0))-notional)>Decimal("1")):
+                    return False
+            else:
+                marker=(position.get("position_meta") or {}).get("sell_execution_reconcile",{}).get(identity["order_id"],{})
+                if (_qty(marker.get("qty_accounted") or 0)!=confirmed
+                        or _qty(marker.get("pnl_accounted_qty") or 0)!=confirmed
+                        or abs(Decimal(str(marker.get("pnl_accounted_notional") or 0))-notional)>Decimal("1")):
+                    return False
+            a,c=schema.execution_attempts,schema.execution_claims
+            attempt=conn.execute(sa.select(a).join(c,a.c.action_key==c.c.action_key).where(
+                a.c.client_order_key==identity["client_order_key"],
+                c.c.env=="practice",c.c.market=="KR",
+                c.c.account_id==hashlib.sha256(scope.account_key.encode()).hexdigest(),
+                c.c.trading_epoch_id==scope.trading_epoch_id,
+                c.c.strategy_owner=="KR_STANDARD",
+                c.c.lifecycle_id==identity["position_cycle_id"],
+            )).mappings().one_or_none()
+            return bool(attempt and attempt["authoritative"] is True
+                        and _qty(attempt["cumulative_filled_qty"] or 0)==confirmed
+                        and attempt["attempt_state"] in {"FILLED","PARTIALLY_FILLED","CANCELLED"})
+        except (TypeError,ValueError,KeyError,AttributeError,InvalidOperation,OverflowError):
             return False
+
+
+def pending_wake(path, key, seen):
+    """Read-only, deduped wake hint; a failed replay cannot spin the loop."""
+    if path is None or path.is_symlink() or not path.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=0.1)) as db:
+            for digest, identity, _, _ in pending(db,key,limit=16):
+                if digest not in seen:
+                    seen.add(digest)
+                    return {"kind":"KR_FILL_EVIDENCE_PENDING","code":identity["code"],
+                            "is_order_authorization":False}
+    except (OSError,ValueError,sqlite3.Error,RuntimeError):
+        return None
+    return None
 
 
 def drain(*, engine, kis, ctx, scope, day, limit=4, base=None):

@@ -8986,6 +8986,15 @@ def _run_loop(*, args: argparse.Namespace) -> None:
         and session_kind in {"am", "afternoon", "pm"}
     )
     _kr416_monitor = None
+    _kr_fill_path = None
+    _kr_fill_key = None
+    _kr_fill_seen = set()
+
+    def _kr_fill_probe():
+        if _kr_fill_path is None:
+            return None
+        from trader.kr.fill_evidence_inbox import pending_wake
+        return pending_wake(_kr_fill_path,_kr_fill_key,_kr_fill_seen)
 
     def _kr416_minute_probe():
         nonlocal _kr416_pending
@@ -9038,7 +9047,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
             targets=[], state=quote_wake_state, seconds=seconds,
             session_end=session_end_dt, now=_get_now_kst,
             monotonic=time_mod.monotonic, sleep=time_mod.sleep,
-            minute_probe=_kr416_minute_probe,
+            minute_probe=_kr416_minute_probe, fill_probe=_kr_fill_probe,
         )
 
     session_end_dt = _resolve_session_end_dt(now)
@@ -9190,6 +9199,15 @@ def _run_loop(*, args: argparse.Namespace) -> None:
             try:
                 from trader.kr.independent_fill_collector import start as start_fill_collector
                 start_fill_collector(engine=engine,env=ctx.env,day=_get_now_kst().date())
+                if (ctx.env=="practice" and os.getenv("WSL_RUN_MARKET")=="KR"
+                        and os.getenv("KR_FILL_EVIDENCE_COLLECTOR_ENABLED","1")=="1"):
+                    from trader.kr.recovery_scope_20261104 import resolve_kr_recovery_scope
+                    from trader.kr.fill_evidence_inbox import inbox_path, scope_key
+                    _fill_scope=resolve_kr_recovery_scope(engine=engine,env=ctx.env)
+                    if _fill_scope is not None:
+                        _fill_day=_get_now_kst().date()
+                        _kr_fill_path=inbox_path(_fill_scope,_fill_day)
+                        _kr_fill_key=scope_key(_fill_scope,_fill_day)
             except Exception as exc:
                 logger.warning("[KR_FILL_INBOX][START_DEFERRED] type=%s",type(exc).__name__)
         _write_change_flag(False, ["init"])
@@ -9660,7 +9678,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                             and os.getenv("PB1_PENDING_RECONCILE_ONLY", "0") != "1"
                             and os.getenv("KR_PB1_PROTECTIVE_WAKE_ENABLED", "1") == "1") else []
                     )
-                    if _entry_wakes or _protective_wakes or _kr416_minute_enabled:
+                    if _entry_wakes or _protective_wakes or _kr416_minute_enabled or _kr_fill_path is not None:
                         # Same authoritative writer and fresh broker gates;
                         # protection gets the first read-only polling slot.
                         wake = wait_for_quote_wake(
@@ -9671,6 +9689,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                             minute_probe=(_kr416_minute_probe if _kr416_minute_enabled
                                       and os.getenv("PB1_PENDING_RECONCILE_ONLY", "0") != "1"
                                       else None),
+                            fill_probe=_kr_fill_probe,
                         )
                         if wake:
                             logger.info("[KR][QUOTE_WAKE][SERIAL_REEVALUATE] code=%s bar=%s kind=%s order_authorization=0",
@@ -9706,6 +9725,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         state=quote_wake_state, seconds=sleep_for,
                         session_end=session_end_dt, now=_get_now_kst,
                         monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                        fill_probe=_kr_fill_probe,
                     )
                     if wake:
                         logger.info("[KR][PROTECTIVE_WAKE][RECONCILE_FENCED] code=%s "
@@ -9716,6 +9736,10 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     # Success path (including ticks with orders) also honors
                     # newly captured minutes, not only NO_TRADE resume.
                     _kr416_wait_success(sleep_for)
+                elif _kr_fill_path is not None:
+                    wait_for_quote_wake(targets=[],state=quote_wake_state,seconds=sleep_for,
+                        session_end=session_end_dt,now=_get_now_kst,
+                        monotonic=time_mod.monotonic,sleep=time_mod.sleep,fill_probe=_kr_fill_probe)
                 else:
                     time_mod.sleep(sleep_for)
                 continue

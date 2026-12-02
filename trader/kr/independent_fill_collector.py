@@ -26,7 +26,8 @@ def read_targets(engine, scope, day):
             o.c.trading_epoch_id==scope.trading_epoch_id,p.c.trading_epoch_id==scope.trading_epoch_id,
             p.c.env=="practice",p.c.account_id==scope.account_key,p.c.strategy=="pb1_pullback_close",
             p.c.status=="ACTIVE",o.c.kis_odno.is_not(None),
-            o.c.status.in_(("SUBMITTED","ACKED","ACCEPTED","PARTIAL_FILLED","RECONCILE_PENDING"))
+            o.c.created_at>=datetime.combine(day,clock_time.min,tzinfo=KST),
+            o.c.status.in_(("SUBMITTED","ACKED","ACCEPTED","PARTIAL_FILLED","RECONCILE_PENDING","UNRESOLVED_ACK"))
         ).order_by(o.c.created_at.desc()).limit(32)).mappings().all()
     targets=[]
     for row in rows:

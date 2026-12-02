@@ -54,3 +54,27 @@ def test_stub_and_cross_owner(tmp_path):
         for flag in ("_diag_stub","_stub","_kis_disabled"):
             assert enqueue(db,identity=native_identity(ORDER,SCOPE,DAY),
                            response={"rt_cd":"0","output1":[ROW],flag:True})==0
+
+
+def test_pending_wake_is_readonly_and_deduped(tmp_path):
+    from trader.kr.fill_evidence_inbox import pending_wake
+    identity=native_identity(ORDER,SCOPE,DAY)
+    path=inbox_path(SCOPE,DAY,tmp_path/"private")
+    seen=set()
+    assert pending_wake(path,identity["scope"],seen) is None
+    assert not path.exists()
+    with closing(connect(path)) as db:
+        enqueue(db,identity=identity,response={"rt_cd":"0","output1":[ROW]})
+    assert pending_wake(path,identity["scope"],seen)=={"kind":"KR_FILL_EVIDENCE_PENDING","code":"108490","is_order_authorization":False}
+    assert pending_wake(path,identity["scope"],seen) is None
+    with closing(connect(path)) as db:
+        assert len(pending(db,identity["scope"]))==1
+
+
+def test_invalid_execution_timestamp_is_not_actual_fill_time():
+    from trader.reconcile_kis import _parse_execution_time_with_source
+    row={"ord_dt":"20261202","ord_tmd":"101500","ccld_tmd":"999999"}
+    at, source=_parse_execution_time_with_source(row)
+    assert source=="ORDER_TIME_PROXY" and at.hour==10 and at.minute==15
+    at, source=_parse_execution_time_with_source({**row,"ccld_tmd":"101501"})
+    assert source=="KIS_EXECUTION_TIMESTAMP" and at.second==1

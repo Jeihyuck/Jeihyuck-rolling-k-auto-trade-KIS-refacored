@@ -5181,15 +5181,22 @@ class KisAPI:
                     if ctx_area_fk100 or ctx_area_nk100:
                         headers["tr_cont"] = "N"
                     stage_deadline = getattr(self, "_kr_stage_deadline", None)
-                    if os.getenv("KR_FILL_EVIDENCE_READER_ONLY") == "1":
-                        from trader.kr import kis_shared_http_budget
-                        if not targeted or not kis_shared_http_budget.enabled(self.env):
-                            raise KisTemporaryError("KR_FILL_READER_SHARED_BUDGET_REQUIRED")
+                    from trader.kr import kis_shared_http_budget
+                    reader_only = os.getenv("KR_FILL_EVIDENCE_READER_ONLY") == "1"
+                    if reader_only and (not targeted or not kis_shared_http_budget.enabled(self.env)):
+                        raise KisTemporaryError("KR_FILL_READER_SHARED_BUDGET_REQUIRED")
+                    # Canonical CCLD and collector must share the same real
+                    # transport admission; never add an unbudgeted reader.
+                    if kis_shared_http_budget.enabled(self.env):
                         granted, reason, _ = kis_shared_http_budget.acquire(
-                            environment=self.env, appkey=str(APP_KEY or ""), priority=False,
-                            observer=True, max_wait_sec=0.5)
+                            environment=self.env, appkey=str(APP_KEY or ""), priority=not reader_only,
+                            observer=reader_only, max_wait_sec=max(0.0,min(
+                                0.5 if reader_only else 2.0,
+                                kr_tick_remaining_sec(stage_deadline)-0.1)))
                         if not granted:
-                            return _empty_daily_ccld("READER_BUDGET_" + reason)
+                            if reader_only or reason!="STATE_OR_CONFIG_UNAVAILABLE":
+                                return _empty_daily_ccld("CCLD_BUDGET_" + reason)
+                            logger.error("[KR_SHARED_HTTP][CCLD_DEGRADED_LOCAL_GATE] reason=%s",reason)
                     resp = self.session.request(
                         "GET",
                         url,

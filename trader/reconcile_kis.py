@@ -366,7 +366,12 @@ def _parse_execution_time_with_source(row: dict) -> tuple[datetime, str]:
     filled_time = _first_value(row, ["ccld_tmd", "trd_tmd"])
     filled_date = _first_value(row, ["ccld_dt", "trd_dt", "ord_dt"])
     if filled_date and filled_time:
-        return _parse_date_time({"ord_dt": filled_date, "ord_tmd": filled_time}), "KIS_EXECUTION_TIMESTAMP"
+        day, clock = str(filled_date).replace("-",""), str(filled_time).replace(":","")
+        if len(day)==8 and len(clock)==6 and day.isascii() and clock.isascii() and day.isdigit() and clock.isdigit():
+            try:
+                return datetime.strptime(day+clock,"%Y%m%d%H%M%S").replace(tzinfo=ZoneInfo("Asia/Seoul")), "KIS_EXECUTION_TIMESTAMP"
+            except ValueError:
+                pass
     return _parse_date_time(row), "ORDER_TIME_PROXY"
 
 
