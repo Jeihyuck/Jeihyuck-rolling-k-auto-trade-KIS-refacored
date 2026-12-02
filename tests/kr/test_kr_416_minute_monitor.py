@@ -273,3 +273,29 @@ def test_production_wait_registry_retains_all_locked_members_without_legacy_expa
     state.locked_minute_monitor = object()
     assert {t["code"] for _ in range(4) for t in state.select_targets(locked.values(), lane="active")} == set(locked)
     assert "remember_wait_target(" in Path("trader/pb1_engine.py").read_text()
+
+def test_expired_superseded_observation_is_separate_from_latest_missed_deadline():
+    sequence = [[verified("000006", at(9, 30))],
+                [verified("000006", at(9, 31))],
+                [verified("000007", at(9, 31))]]
+    monitor = LockedMinuteMonitor(date=DAY, account_scope=SCOPE,
+                                  reader=lambda **_: sequence.pop(0))
+    monitor.observe_once(at(9, 31, 5))
+    monitor.observe_once(at(9, 32, 5))
+    monitor.observe_once(at(9, 32, 6))
+    assert monitor.take_fresh(at(9, 35)) == []
+    stats = monitor.snapshot()
+    assert stats["expired"] == 3
+    assert stats["expired_superseded"] == 1
+    assert stats["expired_latest"] == 2
+
+
+def test_delivery_wait_time_is_measured_separately_from_bar_age():
+    monitor = LockedMinuteMonitor(date=DAY, account_scope=SCOPE,
+                                  reader=lambda **_: [verified("000006", at(9, 30))])
+    monitor.observe_once(at(9, 31, 5))
+    assert len(monitor.take_fresh(at(9, 31, 8))) == 1
+    stats = monitor.snapshot()
+    assert stats["delivery_measured"] == 1
+    assert stats["delivery_ms_max"] == 3000
+    assert stats["delivery_ms_total"] == 3000
