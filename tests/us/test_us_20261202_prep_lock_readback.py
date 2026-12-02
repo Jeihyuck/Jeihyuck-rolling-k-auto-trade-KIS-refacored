@@ -182,3 +182,33 @@ def test_missing_prep_lock_is_typed_and_never_grants_buy(tmp_path, monkeypatch):
             env="practice", scope=kw["scope"], trade_date=DAY,
             base=tmp_path, now_epoch=clock + 1,
         )
+
+
+
+@pytest.mark.parametrize(("change", "expected"), [
+    ("remove", "PREP_LOCK_FILE_MISSING"),
+    ("date", "PREP_LOCK_DATE_MISMATCH"),
+    ("final30_hash", "PREP_LOCK_FINAL30_HASH_MISMATCH"),
+    ("schema", "PREP_LOCK_SCHEMA_INVALID"),
+])
+def test_prep_source_failures_are_classified_before_any_buy(
+        tmp_path, monkeypatch, change, expected):
+    kw, clock = _fixture(tmp_path, monkeypatch)
+    observer.publish_prep_collection_priority(**kw)
+    path = tmp_path / "final30_scored.json"
+    if change == "remove":
+        path.unlink()
+    elif change == "schema":
+        path.write_text("not valid JSON", encoding="utf-8")
+    else:
+        original = json.loads(path.read_text(encoding="utf-8"))
+        if change == "date":
+            original["trade_date"] = "2026-11-30"
+        else:
+            original["final30_scored"][0]["symbol"] = "ALTERED"
+        path.write_text(json.dumps(original), encoding="utf-8")
+    with pytest.raises(ValueError, match=expected):
+        observer.locked_prep_entry_pairs(
+            env="practice", scope=kw["scope"], trade_date=DAY,
+            base=tmp_path, now_epoch=clock + 1,
+        )
