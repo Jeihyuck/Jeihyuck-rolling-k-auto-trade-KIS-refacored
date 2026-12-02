@@ -10,7 +10,7 @@ def test_kis_cumulative_order_snapshot_preserves_unknown_execution_clock():
             return [{
                 "pdno": "ABBV", "ovrs_excg_cd": "NYSE",
                 "sll_buy_dvsn_cd": "01", "odno": "0000874133",
-                "ord_dt": "20261202", "ord_tmd": "000300",
+                "ord_dt": "20261201", "ord_tmd": "000300",
                 "dmst_ord_dt": "20261202",
                 "ft_ord_qty": "5", "ft_ccld_qty": "5",
                 "nccs_qty": "0", "ft_ord_unpr3": "195.00",
