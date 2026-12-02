@@ -4732,11 +4732,13 @@ def run_trade_tick(
                               and kis_order_allowed and env=="practice"
                               and os.getenv("WSL_RUN_MARKET","").upper()=="US"
                               and os.getenv("US_HOT_EVENT_RETRY_ENABLED","1")=="1") else []
-                        # Only the canonical input selector can set this
-                        # marker, never the parent poll or a forged hint.
-                        _minute_focus_selection_completed = (
+                        # A minute-slot hint is NOT an evaluation result.
+                        # Per-symbol acknowledgments require the canonical
+                        # engine to actually return, after selector checks.
+                        _minute_focus_selection_completed = bool(
                             isinstance(hot_focus, dict)
                             and hot_focus.get("kind") == "minute_slot"
+                            and eligible_watchlist_rows
                         )
                         logger.info("[US_1M][FOCUSED_CANONICAL_INPUT] kind=%s count=%d "
                                     "action=RECHECK_ALL_BUY_GATES",
@@ -4867,6 +4869,7 @@ def run_trade_tick(
                             cancel_event=_entry_cancel_event,
                             **({"protective_poll": _protective_poll} if _protective_poll else {}),
                         )
+                        _minute_focus_engine_returned = True
                         entry_generation_diagnostics = dict(getattr(engine, "last_entry_diagnostics", {}) or {})
                         contract_integrity_blocks = [
                             item for item in (entry_generation_diagnostics.get("blocked") or [])
@@ -6021,33 +6024,61 @@ def run_trade_tick(
                 "exit_route_liveness_failure":exit_route_liveness_failure,
                 "entry_degraded_reason":entry_degraded_reason})
     _minute_focus_checked = bool(
-        isinstance(hot_focus, dict)
-        and hot_focus.get("kind") == "minute_slot"
-        and locals().get("_minute_focus_selection_completed", False)
+        isinstance(hot_focus, dict) and hot_focus.get("kind") == "minute_slot"
     )
-    # Canonical risk/exit guards still run. An ambiguous outcome is never
-    # acknowledged as complete or replay-safe; the parent retains its lease.
-    _minute_focus_completed = bool(
-        _minute_focus_checked and not entry_degraded
-        and entry_eval_error_count == 0
-        and not exit_route_reconcile_required
-        and str(status).startswith("OK")
-        and runtime_integrity_status == "OK"
-    )
-    # Explicit pre-route evaluation failure with ZERO planned/routed intents,
-    # ZERO broker orders and no reconcile uncertainty is the only retry class.
-    _minute_focus_safe_retry = bool(
-        _minute_focus_checked and not _minute_focus_completed
-        and str(status) == "OK_NO_TRADE_ENTRY_DEGRADED"
+    # No Router/HTTP phase was even entered for an early budget deferral.
+    # All other failures (including timeout after engine startup) remain
+    # uncertain for SAME-minute replay; a newer minute may be evaluated.
+    _minute_focus_pre_router = bool(
+        _minute_focus_checked
+        and entry_degraded_reason == "NEXT_TICK_ENTRY_DEFER_INSUFFICIENT_BUDGET"
+        and not locals().get("_minute_focus_engine_returned")
         and int(routing_intents_total) == 0
         and not orders and int(orders_sent) == 0 and int(ack_cnt) == 0
         and int(entry_intents_count) == 0 and int(exit_intents_count) == 0
         and not exit_route_reconcile_required
     )
+    if _minute_focus_checked:
+        from trader.us.entry_timing.hot_event_evaluator import (
+            classify_locked_minute_symbol_results,
+        )
+        _minute_symbol_outcomes = classify_locked_minute_symbol_results(
+            hot_focus,
+            eligible_rows=locals().get("eligible_watchlist_rows") or [],
+            blocked_rows=locals().get("preblocked_rows") or [],
+            entry_intents=entry_intents,
+            engine_completed=bool(
+                locals().get("_minute_focus_engine_returned")
+                and not entry_degraded and entry_eval_error_count == 0
+                and runtime_integrity_status == "OK"
+            ),
+            pre_router_failure=_minute_focus_pre_router,
+        )
+    else:
+        _minute_symbol_outcomes = []
+    _evaluated_minute_states = {
+        "EVALUATED_WAIT", "EVALUATED_READY", "EVALUATED_BLOCKED",
+    }
+    _minute_focus_completed = bool(
+        _minute_focus_checked and _minute_symbol_outcomes
+        and all(row.get("status") in _evaluated_minute_states
+                for row in _minute_symbol_outcomes)
+    )
+    _minute_focus_safe_retry = bool(
+        _minute_focus_checked and _minute_focus_pre_router
+        and _minute_symbol_outcomes
+        and all(row.get("status") in _evaluated_minute_states | {"SAFE_RETRY"}
+                for row in _minute_symbol_outcomes)
+    )
     return {
         **latency_metrics,
         "minute_focus_decision_completed": _minute_focus_completed,
         "minute_focus_safe_retry": _minute_focus_safe_retry,
+        "minute_focus_symbol_results": _minute_symbol_outcomes,
+        "minute_focus_pre_router_proof": (
+            "NO_ENTRY_ENGINE_CALL_NO_ROUTER"
+            if _minute_focus_pre_router else "UNVERIFIED"
+        ),
         "_entry_profit_followup":_entry_profit_followup,
         "_protective_idle_watch":_protective_idle_watch,
         "_hot_idle_wait":_hot_wait,
