@@ -1,0 +1,101 @@
+"""US P02 locked native minute fanout: no fake bars, no broker, one DB writer."""
+from datetime import datetime
+import threading
+from zoneinfo import ZoneInfo
+
+from trader.us.entry_timing import opening_observer as obs
+
+
+def _native_page(symbol):
+    import hashlib
+    return {
+        "requested_at": datetime(2026, 12, 1, 10, 1, 10,
+                                 tzinfo=ZoneInfo("America/New_York")),
+        "rows": [{
+            "xymd": "20261201", "xhms": "100000",
+            "open": "100.00", "high": "101.00", "low": "99.00",
+            "last": "100.50", "evol": "100", "eamt": "10000",
+        }],
+        "observation_id": hashlib.sha256(symbol.encode()).hexdigest(),
+        "observed_epoch": 1796148070.0,
+    }
+
+
+def test_all_eight_native_pairs_persist_in_single_scoped_store(tmp_path):
+    pairs = [(f"Q{i}", "NYSE") for i in range(8)]
+    db = obs.open_store(tmp_path / "native.sqlite3")
+    created = []
+    lock = threading.Lock()
+
+    class FakeNative:
+        def __init__(self):
+            with lock:
+                created.append(self)
+
+        def get_us_intraday_1m_page(self, symbol, exchange, **kwargs):
+            assert kwargs["deadline_monotonic"] is not None
+            assert (symbol, exchange) in pairs
+            return _native_page(symbol)
+
+    try:
+        result = obs.collect_locked_native_minute_batch(
+            pairs=pairs, client_factory=FakeNative,
+            db=db, trade_date="2026-12-01",
+            still_eligible=lambda pair: pair in pairs,
+            max_workers=2,
+        )
+        assert result["status"] == "OK"
+        assert result["requested"] == result["persisted"] == 8
+        assert len(created) == 8  # no shared mutable native deadline client
+        assert db.execute(
+            "SELECT COUNT(DISTINCT symbol) FROM verified_bars"
+        ).fetchone()[0] == 8
+        assert db.execute(
+            "SELECT COUNT(*) FROM verified_bars WHERE owner='US_STANDARD'"
+            " AND source='KIS_OVERSEAS_1M'"
+        ).fetchone()[0] == 8
+    finally:
+        db.close()
+
+
+def test_failed_or_changed_scope_never_fabricates_a_bar(tmp_path):
+    pairs = [("GOOD", "NYSE"), ("BAD", "NYSE"), ("REVOKED", "NYSE")]
+    db = obs.open_store(tmp_path / "native.sqlite3")
+
+    class Native:
+        def get_us_intraday_1m_page(self, symbol, exchange, **kwargs):
+            if symbol == "BAD":
+                raise RuntimeError("rate_limiter_deferred")
+            return _native_page(symbol)
+
+    try:
+        result = obs.collect_locked_native_minute_batch(
+            pairs=pairs, client_factory=Native, db=db,
+            trade_date="2026-12-01",
+            still_eligible=lambda pair: pair[0] != "REVOKED",
+        )
+        assert result["status"] == "PARTIAL"
+        assert result["failed"] == 1
+        assert result["requested"] == 1
+        assert result["persisted"] == 1
+        assert db.execute(
+            "SELECT GROUP_CONCAT(symbol) FROM verified_bars"
+        ).fetchone()[0] == "GOOD"
+    finally:
+        db.close()
+
+
+def test_unlocked_or_overcap_batch_must_not_call_broker(tmp_path):
+    db = obs.open_store(tmp_path / "native.sqlite3")
+    try:
+        def forbidden():
+            raise AssertionError("broker access forbidden on invalid batch")
+        for pairs in ([], [(f"C{i}", "NYSE") for i in range(9)]):
+            result = obs.collect_locked_native_minute_batch(
+                pairs=pairs, client_factory=forbidden, db=db,
+                trade_date="2026-12-01", still_eligible=lambda _: True,
+            )
+            assert result["status"] == "INVALID_LOCKED_BATCH"
+            assert result["requested"] == 0
+    finally:
+        db.close()
