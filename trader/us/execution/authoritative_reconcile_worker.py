@@ -628,6 +628,15 @@ def publish_health(conn: Any, *, scope: dict, generation: str,
           "fills":int(result.get("filled_rows") or 0)})
 
 
+def session_parent_alive(*, expected_pid: int, observed_ppid: int) -> bool:
+    """An orphan Stage4 must release its singleton lock for bounded AM retry.
+
+    Compare the actual kernel-reported parent PID, not a PID file or a stale
+    cached lock owner. The read-only independent evidence receiver survives.
+    """
+    return int(expected_pid) > 1 and int(observed_ppid) == int(expected_pid)
+
+
 def main() -> int:
     # The runner redirects this subprocess stderr to a mode-0600 WSL log.
     # Without a handler, INFO readiness and deferred-repair trace is invisible.
@@ -638,6 +647,7 @@ def main() -> int:
     parser=argparse.ArgumentParser()
     parser.add_argument("--trade-date",required=True)
     parser.add_argument("--session-run-id",required=True)
+    parser.add_argument("--parent-pid",type=int,default=0)
     parser.add_argument("--env",default="practice")
     parser.add_argument("--interval-sec",type=int,default=10)
     args=parser.parse_args()
@@ -723,6 +733,14 @@ def main() -> int:
             logger.info("[US_STAGE4][WORKER_STARTING] generation=%s", generation)
             provider=USDataProvider(offline=False,env="practice")
             while not _STOP:
+                if args.parent_pid and not session_parent_alive(
+                    expected_pid=args.parent_pid, observed_ppid=os.getppid(),
+                ):
+                    logger.error(
+                        "[US_STAGE4][PARENT_LOST] action=STOP_AND_UNLOCK "
+                        "new_order_authority=DENIED independent_fill_inbox=PRESERVED",
+                    )
+                    break
                 started=time.monotonic()
                 cycle_id=uuid.uuid4().hex
                 token=_stage4_cycle_id.set(cycle_id)
@@ -803,7 +821,17 @@ def main() -> int:
                 sleep_deadline=time.monotonic()+wait
                 _last_ack_poll = 0.0
                 _last_inbox_poll = 0.0
+                _parent_lost = False
                 while not _STOP:
+                    if args.parent_pid and not session_parent_alive(
+                        expected_pid=args.parent_pid, observed_ppid=os.getppid(),
+                    ):
+                        _parent_lost = True
+                        logger.error(
+                            "[US_STAGE4][PARENT_LOST_IDLE] "
+                            "action=RELEASE_WRITER_LOCK retain_fill_inbox=1",
+                        )
+                        break
                     remaining=sleep_deadline-time.monotonic()
                     if remaining<=0:
                         break
@@ -859,6 +887,8 @@ def main() -> int:
                                 type(exc).__name__,
                             )
                     time.sleep(min(0.25,remaining))
+                if _parent_lost:
+                    break
         finally:
             with engine.begin() as conn:
                 publish_health(conn,scope=scope,generation=generation,state="STOPPED")
