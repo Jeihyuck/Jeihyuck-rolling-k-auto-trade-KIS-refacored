@@ -445,7 +445,7 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
     from datetime import datetime, timedelta
     from trader.us.market_calendar import now_ny, is_us_regular_market_open
     from trader.us.entry_timing.opening_observer import (
-        locked_prep_entry_pairs, store_path,
+        locked_prep_entry_pairs, priority_manifest_path, store_path,
     )
     from trader.us.entry_timing.opportunity import effective_mode
     if env != "practice" or not scope or not trade_date:
@@ -472,16 +472,27 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
                 base=base, now_epoch=now_epoch)
             if not frozen or len(frozen) > 8:
                 return None
-            manifest = collection_manifest(
+            # A completed KIS native minute is itself a read-only evaluation
+            # wakeup. It must NOT depend on a previous 5-second WS READY hint,
+            # nor on a transient V1 manifest created by a 3-minute Tick.
+            # The strict PREP V2 lock is day-long and immutable.
+            manifest_path = priority_manifest_path(
                 env=env, scope=scope, trade_date=trade_date,
-                now_epoch=now_epoch, base=base)
-            if not manifest:
+                base=base,
+            ).with_suffix(".prep.json")
+            if manifest_path.stat().st_size > 65536:
                 return None
-            ready = read_hot_retry_hints(
-                env=env, scope=scope, trade_date=trade_date,
-                generation=manifest["generation"], waiting=frozen,
-                now_epoch=now_epoch, base=base)
-            if not ready:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if (manifest.get("schema") != "US_PREP_COLLECTION_PRIORITY_V2"
+                    or not isinstance(manifest.get("generation"), str)
+                    or not manifest["generation"]
+                    or manifest.get("is_order_authorization") is not False):
+                return None
+            expected = {
+                (row["symbol"], row["exchange"])
+                for tier in ("hot", "warm") for row in manifest[tier]
+            }
+            if expected != frozen:
                 return None
             path = store_path(env=env, account_scope=scope,
                               trade_date=trade_date, base=base)
@@ -491,7 +502,7 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
             with closing(sqlite3.connect(
                     "file:" + str(path.resolve()) + "?mode=ro",
                     uri=True, timeout=0.025)) as db:
-                for symbol, exchange in sorted(set(ready) & frozen):
+                for symbol, exchange in sorted(frozen):
                     row = db.execute("""
                         SELECT b.minute_et FROM verified_bars b
                         WHERE b.trade_date=? AND b.symbol=? AND b.owner='US_STANDARD'
@@ -521,9 +532,9 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
             LOG.info("[US_1M][MINUTE_EVALUATION] count=%d generation=%s "
                      "action=SERIAL_CANONICAL_RECHECK",
                      len(fresh_pairs), manifest["generation"])
-            return {"kind": "hot_slot", "generation": manifest["generation"],
-                    "pairs": [[symbol, exchange]
-                              for symbol, exchange, _ in fresh_pairs]}
+            return {"kind": "minute_slot", "generation": manifest["generation"],
+                    "pairs": [[symbol, exchange, minute]
+                              for symbol, exchange, minute in fresh_pairs]}
         except (OSError, ValueError, TypeError, KeyError, AttributeError,
                 OverflowError, sqlite3.Error) as exc:
             LOG.debug("[US_1M][MINUTE_POLL_WAIT] error_type=%s", type(exc).__name__)
