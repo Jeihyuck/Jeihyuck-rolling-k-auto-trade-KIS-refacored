@@ -96,12 +96,12 @@ def test_native_stage_progression_requires_exact_active_cycle_and_fill(monkeypat
     pos = {"code": "108490", "qty": 7, "position_cycle_id": cycle,
            "portfolio_epoch_id": portfolio, "trading_epoch_id": trading_epoch}
     at = datetime(2026, 12, 2, 10, 2, tzinfo=ZoneInfo("Asia/Seoul"))
-    def add_order(conn, oid, side, qty, odno, status, request, confirmed):
+    def add_order(conn, oid, side, qty, odno, status, request, confirmed, stage=None):
         conn.execute(sa.insert(schema.orders).values(
             order_id=oid, position_cycle_id=cycle, portfolio_epoch_id=portfolio,
             trading_epoch_id=trading_epoch, env="practice",
             strategy="pb1_pullback_close", sid=1, mode=1, code="108490",
-            side=side, ord_type="MARKET", qty=qty, stage="PB1-AM" if side=="BUY" else "TP1",
+            side=side, ord_type="MARKET", qty=qty, stage=stage or ("PB1-AM" if side=="BUY" else "TP1"),
             client_order_key=oid, kis_odno=odno, broker_order_id=odno, status=status,
             request_json=request, response_json={"confirmed_fill_qty": confirmed}, created_at=at,
         ))
@@ -147,7 +147,40 @@ def test_native_stage_progression_requires_exact_active_cycle_and_fill(monkeypat
     with engine.begin() as conn:
         conn.execute(sa.update(schema.orders).where(schema.orders.c.order_id==sell_id).values(qty=1))
     assert native_quantities(engine, position={**pos,"qty":5}, env="practice", plan=plan) is None
+    with engine.begin() as conn:
+        conn.execute(sa.update(schema.orders).where(schema.orders.c.order_id==sell_id).values(qty=2, status="FILLED"))
+        add_id = str(uuid4())
+        add_order(conn, add_id, "BUY", 3, "0000000003", "FILLED", {
+            "entry_exit_plan": plan, "entry_reason": "ENTRY_PYRAMID",
+            "parent_position_cycle_id": cycle, "parent_portfolio_epoch_id": portfolio,
+        }, 3, stage="PB1-ADD")
+        add_fill(conn, add_id, "BUY", 3, "0000000003")
+    # Original BUY 7 + ADD 3 - TP1 2 = 8 shares, denominator remains 7.
+    assert native_quantities(engine, position={**pos,"qty":8}, env="practice", plan=plan) == (7,(2,0,0))
+    with engine.begin() as conn:
+        conn.execute(sa.update(schema.orders).where(schema.orders.c.order_id==add_id).values(
+            request_json={"entry_exit_plan": plan, "entry_reason": "ENTRY_PYRAMID",
+                          "parent_position_cycle_id": str(uuid4()), "parent_portfolio_epoch_id": portfolio}))
+    assert native_quantities(engine, position={**pos,"qty":8}, env="practice", plan=plan) is None
 
 
 def test_out_of_order_stage_evidence_cannot_enable_profit_sale():
     assert not eval_day(5.1, evidence=(7,(0,2,0)), qty=5)["exit_ok"]
+
+
+def test_day_buy_cutoff_is_kst_and_fail_closed_for_naive_time():
+    from datetime import timezone
+    from trader.kr.day_trade_v2 import buy_cutoff_reached
+    assert not buy_cutoff_reached(datetime(2026, 12, 2, 5, 59, 59, tzinfo=timezone.utc))
+    assert buy_cutoff_reached(datetime(2026, 12, 2, 6, 0, tzinfo=timezone.utc))
+    assert buy_cutoff_reached(datetime(2026, 12, 2, 14, 0))
+
+
+def test_add_on_checks_day_cutoff_at_both_order_boundaries():
+    import inspect
+    from trader.pb1_engine import PB1Engine
+    source = inspect.getsource(PB1Engine._place_add_on)
+    assert source.count("if _day_v2_add and buy_cutoff_reached(") == 2
+    assert source.index("if _day_v2_add and buy_cutoff_reached(") < source.index("create_intent_idempotent(")
+    assert source.rindex("if _day_v2_add and buy_cutoff_reached(") < source.index("self.kis.buy_stock_limit(")
+    assert "release_execution_claim_before_submit_for_order(client_key)" in source

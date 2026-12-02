@@ -12680,6 +12680,15 @@ class PB1Engine:
             )
             return
 
+        # DAY V2 applies its cutoff to every BUY, including pyramiding.
+        # Existing SWING/CORE and legacy DAY policies remain untouched.
+        from trader.kr.day_trade_v2 import buy_cutoff_reached
+        _day_v2_add = (self.env == "practice" and self.STRATEGY_NAME == "pb1_pullback_close"
+                       and "day_trade_v2" in parent_plan)
+        if _day_v2_add and buy_cutoff_reached(getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)()):
+            logger.info("[PB1][ADD][BLOCK] code=%s reason=KR_DAY_V2_LATE_BUY", display_code)
+            return
+
         add_request = {
             "enforce_entry_contract": True,
             "reasons": ["pyramid_add"],
@@ -12804,6 +12813,10 @@ class PB1Engine:
         kis_odno = None
         submit_exc: Exception | None = None
         try:
+            # A long tick can cross 15:00 after its initial intent check.
+            # Existing local pre-submit failure handling releases the claim.
+            if _day_v2_add and buy_cutoff_reached(getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)()):
+                raise ValueError("KR_DAY_V2_LATE_BUY")
             resp = self.kis.buy_stock_limit(code, qty, float(limit_price))
             kis_odno = (resp.get("output") or {}).get("ODNO") if isinstance(resp, dict) else None
         except Exception as exc:

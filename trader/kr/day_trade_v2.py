@@ -78,6 +78,14 @@ def frozen_plan(position: Mapping[str, Any]) -> dict | None:
     return plan
 
 
+def buy_cutoff_reached(now: datetime) -> bool:
+    """Fail closed for naive clocks; the frozen cutoff is always KST."""
+    if now.tzinfo is None or now.utcoffset() is None:
+        return True
+    local = now.astimezone(KST)
+    return local.hour * 100 + local.minute >= policy()["new_buy_cutoff_hhmm"]
+
+
 def stage_targets(initial_qty: int) -> tuple[int, int, int]:
     return tuple(initial_qty * size // 100 for _, size in STAGES)
 
@@ -166,7 +174,7 @@ def native_quantities(engine, *, position: Mapping[str, Any], env: str,
     by_order: dict[str, list] = {}
     for fill in fills:
         by_order.setdefault(str(fill["order_id"]), []).append(fill)
-    initial = sold = 0
+    initial = total_bought = sold = 0
     stage_qty = [0, 0, 0]
     seen = set()
     for row in orders:
@@ -213,7 +221,15 @@ def native_quantities(engine, *, position: Mapping[str, Any], env: str,
         if side == "BUY":
             if request.get("entry_exit_plan") != dict(plan):
                 return None
-            initial += quantity
+            total_bought += quantity
+            if str(row.get("stage") or "").upper() == "PB1-ADD":
+                if (request.get("entry_reason") != "ENTRY_PYRAMID"
+                        or str(request.get("parent_position_cycle_id") or "") != cycle
+                        or str(request.get("parent_portfolio_epoch_id") or "") != epoch):
+                    return None
+                # ADD fills change holdings, not the original TP denominator.
+            else:
+                initial += quantity
         elif side == "SELL":
             sold += quantity
             reason = request.get("exit_reason")
@@ -221,6 +237,6 @@ def native_quantities(engine, *, position: Mapping[str, Any], env: str,
                 stage_qty[REASONS.index(reason)] += quantity
         else:
             return None
-    if initial <= 0 or initial - sold != int(position.get("qty") or 0):
+    if initial <= 0 or total_bought - sold != int(position.get("qty") or 0):
         return None
     return initial, tuple(stage_qty)
