@@ -638,8 +638,10 @@ def select_focused_minute_rows(rows, focus, *, env, scope, trade_date,
                     selected.append(row)
             except (KeyError, ValueError, TypeError, AttributeError):
                 continue
-        if (len(selected) != len(requested)
-                or len({row["symbol"] for row in selected}) != len(selected)):
+        # The canonical market/cluster/trend prefilters may reject a member.
+        # Do not suppress other independently verified frozen members merely
+        # because one original candidate has already failed its own risk gate.
+        if len({row["symbol"] for row in selected}) != len(selected):
             return []
         return selected
     except (OSError, ValueError, TypeError, KeyError, OverflowError,
