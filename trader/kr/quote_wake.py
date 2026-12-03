@@ -346,6 +346,9 @@ class ProtectiveYield:
 # detached read per process; it cannot submit orders or mutate engine state.
 from threading import BoundedSemaphore
 _PRICE_READ_SLOT = BoundedSemaphore(1)
+# At most one concurrent read-only protective watcher per process. An old
+# blocked observer must release its slot before another may be launched.
+_PROTECTIVE_WS_WATCH_SLOT = BoundedSemaphore(1)
 
 
 def protective_daily_read(loader, *, checkpoint, poll_sec=.25):
@@ -484,6 +487,7 @@ class ConcurrentProtectiveYield:
         self._lock = threading.Lock()
         self._signals_by_code = {}
         self._observations = 0
+        self.started = False
         self.interval = max(0.05, min(10.0, float(interval)))
         # Cover the measured long entry ticks, but never outlive the
         # original 180-second owner-stop hint validity.
@@ -496,11 +500,28 @@ class ConcurrentProtectiveYield:
     def start(self):
         import threading
         if self.targets and self._thread is None and not self._stop.is_set():
-            self._thread = threading.Thread(
-                target=self._run, name="kr-pb1-readonly-stop-watch", daemon=True,
-            )
-            self._thread.start()
+            if not _PROTECTIVE_WS_WATCH_SLOT.acquire(blocking=False):
+                # Caller will use the existing serial checkpoint; never
+                # launch an unbounded second polling thread.
+                return self
+            try:
+                self._thread = threading.Thread(
+                    target=self._run_guarded,
+                    name="kr-pb1-readonly-stop-watch", daemon=True,
+                )
+                self._thread.start()
+                self.started = True
+            except BaseException:
+                _PROTECTIVE_WS_WATCH_SLOT.release()
+                raise
         return self
+
+    def _run_guarded(self):
+        try:
+            self._run()
+        finally:
+            self.started = False
+            _PROTECTIVE_WS_WATCH_SLOT.release()
 
     def _run(self):
         import time as clock
