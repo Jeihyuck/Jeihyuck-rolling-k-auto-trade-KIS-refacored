@@ -221,3 +221,31 @@ def test_native_tp_one_extra_get_budget_spans_created_and_submitted():
     assert 'one_shot_reason' in src
     assert '_refresh_expired_submitted_tp_quote_once(' in src
     assert 'get_us_price' in src
+
+
+@pytest.mark.parametrize(("error", "expected"), [
+    (RuntimeError("US_STAGE4_WRITER_STALE"), "US_STAGE4_WRITER_STALE"),
+    (RuntimeError("US_STAGE4_WRITER_GENERATION_MISMATCH"),
+     "US_STAGE4_WRITER_GENERATION_MISMATCH"),
+    (RuntimeError("US_STAGE4_WRITER_NOT_READY"),
+     "US_STAGE4_WRITER_NOT_READY"),
+    (RuntimeError("US_STAGE4_WORKER_PROCESS_DEAD"),
+     "US_STAGE4_WORKER_PROCESS_DEAD"),
+    (RuntimeError("database URL with secret token=never-log"),
+     "US_STAGE4_HEALTH_UNCLASSIFIED"),
+    (ValueError("SQL query failed account_id=must-not-log"),
+     "US_STAGE4_HEALTH_UNCLASSIFIED"),
+])
+def test_stage4_reason_telemetry_is_explicit_code_only(error, expected):
+    assert order_router.safe_stage4_pre_http_failure_cause(error) == expected
+
+
+def test_stage4_reason_can_recover_safe_code_from_exception_cause():
+    try:
+        try:
+            raise RuntimeError("US_STAGE4_WRITER_STALE")
+        except RuntimeError as original:
+            raise OSError("connection dsn password=must-not-log") from original
+    except OSError as wrapped:
+        assert (order_router.safe_stage4_pre_http_failure_cause(wrapped)
+                == "US_STAGE4_WRITER_STALE")
