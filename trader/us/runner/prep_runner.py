@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -112,9 +113,31 @@ def _determine_prep_status(
 
 
 def _save_json_file(path: Path, data: object) -> None:
-    """JSON 저장 헬퍼."""
+    """Atomic PREP artifact replacement, including authoritative Final30.
+
+    A reader must never see a half-written Final30 while evaluating the
+    frozen immutable collection manifest. CWD-independent absolute paths are
+    passed by the existing runtime_paths functions for canonical artifacts.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    encoded = json.dumps(
+        data, ensure_ascii=False, indent=2, default=str,
+        allow_nan=False,
+    )
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=path.name + ".", suffix=".tmp", delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _normalize_iso_date(value: object) -> str | None:
@@ -723,6 +746,17 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
         final30_payload = {"trade_date": trade_date, "env": env, "final30_scored": final30_scored, "rotation_context": watchlist_result.get("rotation_context", {}), "final30_cluster_counts": watchlist_result.get("final30_cluster_counts", {})}
         # runtime
         _save_json_file(us_final30_scored_path(trade_date), final30_payload)
+        # Verify real canonical disk readback BEFORE cloning mirrors or
+        # publishing a HASH-bound HOT/WARM tier for standard BUY.
+        readback = json.loads(
+            us_final30_scored_path(trade_date).read_text(encoding="utf-8")
+        )
+        canonical_expected = json.loads(json.dumps(
+            final30_payload, ensure_ascii=False, default=str,
+            allow_nan=False,
+        ))
+        if readback != canonical_expected:
+            raise ValueError("US_FINAL30_CANONICAL_READBACK_MISMATCH")
         # signals mirror
         _save_json_file(us_signals_final30_scored_path(), final30_payload)
         _save_json_file(us_signals_latest_final30_scored_path(), final30_payload)
