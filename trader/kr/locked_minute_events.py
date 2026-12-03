@@ -167,6 +167,17 @@ def publish_completed_minute(*, date: str, account_scope: str, code: str,
                     os.unlink(temp_path)
         finally:
             fcntl.flock(fd.fileno(), fcntl.LOCK_UN)
+    # Publish/verify time is measured against the original KIS 1m bar close,
+    # never confused with eventual PB1 evaluation or broker order latency.
+    _close_to_publish_ms = int(max(
+        0.0, (now - (latest + timedelta(minutes=1))).total_seconds()
+    ) * 1000)
+    LOG.info(
+        "[KR_LATENCY][BAR_CLOSE_TO_NATIVE_PUBLISH] code=%s tier=%s bar_ts=%s "
+        "delay_ms=%s observed_at=%s source=KIS_FHKST03010200 "
+        "usable_snapshot_sla=UNVERIFIED order_authorization=0",
+        symbol, tier, event["bar_ts"], _close_to_publish_ms, now.isoformat(),
+    )
     LOG.info("[KR_MINUTE_EVALUATION] code=%s tier=%s bar_ts=%s "
              "phase=EVENT_PERSISTED action=CANONICAL_REEVALUATE_REQUEST order_authorization=0",
              symbol, tier, event["bar_ts"])

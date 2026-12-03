@@ -7,7 +7,7 @@ Canonical PB1 SELL/risk/broker/DB gates remain the only execution path.
 from __future__ import annotations
 
 from collections import deque
-from datetime import datetime, time as dtime
+from datetime import datetime, time as dtime, timedelta
 import logging
 import threading
 import time
@@ -95,6 +95,10 @@ class LockedMinuteMonitor:
         # Bounded distribution of actual verified-event -> serial-delivery
         # queue lag. This is NOT event -> final entry decision latency.
         self._delivery_ms_samples: deque[int] = deque(maxlen=2048)
+        # Upper-bound delay from native completed-bar close until this monitor
+        # observed its independently verified proof. This is not broker
+        # event-to-order latency and does not measure source WS delivery.
+        self._bar_close_to_monitor_ms_samples: deque[int] = deque(maxlen=2048)
         self._dropped = 0
         self._errors = 0
 
@@ -162,6 +166,19 @@ class LockedMinuteMonitor:
                     self._dropped += 1
                 self._seen[symbol] = stamp
                 self._seen_proof[symbol] = str(event.get("proof_sha256") or "")
+                # Count the first observation of each native completed bar,
+                # not a correction/revision of the same bar, so repairs never
+                # inflate the close-to-observer distribution.
+                if previous is None or parsed > previous_dt:
+                    bar_close = parsed + timedelta(minutes=1)
+                    close_lag_ms = int(max(0.0, (now - bar_close).total_seconds()) * 1000)
+                    self._bar_close_to_monitor_ms_samples.append(close_lag_ms)
+                    LOG.info(
+                        "[KR_LATENCY][BAR_CLOSE_TO_MONITOR] code=%s bar_ts=%s "
+                        "delay_ms=%s source=NATIVE_VERIFIED_PROOF "
+                        "usable_snapshot_sla=UNVERIFIED order_authorization=0",
+                        symbol, stamp, close_lag_ms,
+                    )
                 self._pending.append({**event, "captured_monotonic": time.monotonic(),
                                       "captured_at": now.isoformat()})
                 self._verified += 1
@@ -232,11 +249,12 @@ class LockedMinuteMonitor:
     def snapshot(self) -> dict[str, int | None]:
         with self._lock:
             _latencies = sorted(self._delivery_ms_samples)
-            def _nearest_rank(q: float) -> int | None:
-                if not _latencies:
+            _bar_lags = sorted(self._bar_close_to_monitor_ms_samples)
+            def _nearest_rank(samples: list[int], q: float) -> int | None:
+                if not samples:
                     return None
                 from math import ceil
-                return _latencies[max(0, ceil(q * len(_latencies)) - 1)]
+                return samples[max(0, ceil(q * len(samples)) - 1)]
             return {"verified": self._verified, "delivered": self._delivered,
                     "duplicate_notifications": self._duplicate_notifications,
                     "out_of_order_notifications": self._out_of_order_notifications,
@@ -245,9 +263,13 @@ class LockedMinuteMonitor:
                     "expired_latest": self._expired_latest, "dropped": self._dropped,
                     "delivery_measured": self._delivery_measured,
                     "delivery_sample_count": len(_latencies),
-                    "delivery_p50_ms": _nearest_rank(0.50),
-                    "delivery_p95_ms": _nearest_rank(0.95),
-                    "delivery_p99_ms": _nearest_rank(0.99),
+                    "delivery_p50_ms": _nearest_rank(_latencies, 0.50),
+                    "delivery_p95_ms": _nearest_rank(_latencies, 0.95),
+                    "delivery_p99_ms": _nearest_rank(_latencies, 0.99),
+                    "bar_close_to_monitor_count": len(_bar_lags),
+                    "bar_close_to_monitor_p50_ms": _nearest_rank(_bar_lags, 0.50),
+                    "bar_close_to_monitor_p95_ms": _nearest_rank(_bar_lags, 0.95),
+                    "bar_close_to_monitor_p99_ms": _nearest_rank(_bar_lags, 0.99),
                     "delivery_ms_total": self._delivery_ms_total,
                     "delivery_ms_max": self._delivery_ms_max,
                     "errors": self._errors, "pending": len(self._pending)}
