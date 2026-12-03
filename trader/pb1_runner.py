@@ -7458,6 +7458,11 @@ def run_once(
             env_effective,
             getattr(kis, "env", None) if kis is not None else None,
         )
+        # Read-only stage trace starts before the broker protection preflight,
+        # so a long proof cannot disappear from the observed timeline.
+        from trader.kr.critical_path_trace import KRStageTrace
+        kr_stage_trace = KRStageTrace(run_id=str(run_record_id or "UNKNOWN"))
+        _kr_preflight_started = None
         deferred_full_reconcile = False
         pre_exit_exact_proof = False
         sell_only_lane = False
@@ -7472,6 +7477,7 @@ def run_once(
                     prove_protective_sell_only_preflight,
                 )
                 _preflight_started = time_mod.monotonic()
+                _kr_preflight_started = _preflight_started
                 # SELLS FIRST: the narrow proof uses a fresh KIS balance,
                 # durable claim/order health, current account/epoch, and owner
                 # position parity. It does NOT make the expensive dated
@@ -7503,6 +7509,12 @@ def run_once(
                 deferred_full_reconcile = False
                 logger.warning("[KR_RECONCILE_LANES][PROOF_FAIL] type=%s action=FULL_PRE_EXIT_RECONCILE",
                                type(_handoff_exc).__name__)
+        if _kr_preflight_started is not None:
+            kr_stage_trace.record(
+                "pre_exit_broker_proof", _kr_preflight_started,
+                time_mod.monotonic(),
+                outcome=("DEFER_FULL" if deferred_full_reconcile else "FULL_REQUIRED"),
+            )
         if deferred_full_reconcile:
             reconcile_result = {
                 "ok": bool(pre_exit_exact_proof),
@@ -7510,9 +7522,6 @@ def run_once(
                            else "SELL_ONLY_EARLY_LANE_NOT_BUY_AUTHORITY"),
                 "deferred_to": "AFTER_PROTECTIVE_SELL_BEFORE_ANY_BUY",
             }
-        # P0-A: read-only, in-memory timing evidence; never authorizes orders.
-        from trader.kr.critical_path_trace import KRStageTrace
-        kr_stage_trace = KRStageTrace(run_id=str(run_record_id or "UNKNOWN"))
         if kis and not nontrading_eval_mode and not deferred_full_reconcile:
             _pre_full_started = time_mod.monotonic()
             _pre_lane = None
@@ -8455,7 +8464,14 @@ def run_once(
             engine_runner._kr_active_entry_wake_state = quote_wake_state
 
         if close_cancel_only:
-            result = engine_runner.run_close_cancel()
+            _kr_cancel_started = time_mod.monotonic()
+            try:
+                result = engine_runner.run_close_cancel()
+            finally:
+                kr_stage_trace.record(
+                    "close_cancel", _kr_cancel_started, time_mod.monotonic(),
+                )
+                kr_stage_trace.emit(logger)
         else:
             engine_started = True
             engine_runner._kr_engine_started_mono = time_mod.monotonic()
@@ -8498,6 +8514,9 @@ def run_once(
                     "engine_run", engine_runner._kr_engine_started_mono, _engine_end,
                     outcome=("OK" if engine_completed else "FAILED"),
                 )
+                # Emit even on failures or accepted-SELL partial exits, which
+                # return before the normal postprocess epilogue.
+                kr_stage_trace.emit(logger)
                 _sell_handoff = getattr(engine_runner, "_kr_sell_handoff_mono", None)
                 logger.info("[KR_LATENCY][ENGINE_BOUNDARIES] run_id=%s engine_ms=%.3f after_sell_handoff_ms=%s completed=%s",
                             getattr(engine_runner, "run_id", "UNKNOWN"),
@@ -8507,7 +8526,6 @@ def run_once(
             if entry_scan_compat_failed:
                 logger.info("[ENTRY_SCAN][FALLBACK] source=pb1_engine_internal_scan status=ok")
 
-        kr_stage_trace.emit(logger)
         postprocess_stage = "result_postprocess"
         logger.info(
             "[KR_RECONCILE_LANES][PERF] historical_recovery_calls=%s "
