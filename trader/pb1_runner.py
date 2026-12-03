@@ -7940,6 +7940,10 @@ def run_once(
         kr_stage_trace.record(
             "engine_initialization", _kr_engine_init_started, time_mod.monotonic(),
         )
+        # The post-SELL callback is also exercised independently in the
+        # sell-first safety suite. Optional observation must not become a
+        # dependency of the canonical protective reconciliation path.
+        engine_runner._kr_stage_trace = kr_stage_trace
         # Fresh KST at the actual day-policy / native order boundary; a long
         # serial tick must not open a new DAY position after the cutoff.
         engine_runner._kr_day_v2_clock = now_kst
@@ -8333,11 +8337,13 @@ def run_once(
                     finally:
                         _post_end_mono = time_mod.monotonic()
                         _post_elapsed_ms = 1000.0 * (_post_end_mono - _post_full_started)
-                        kr_stage_trace.record(
-                            "post_reconcile_call", _post_full_started, _post_end_mono,
-                            outcome=("OK" if isinstance(reconcile_result, dict)
-                                     and reconcile_result.get("ok") else "DEGRADED"),
-                        )
+                        _trace = getattr(engine_runner, "_kr_stage_trace", None)
+                        if _trace is not None:
+                            _trace.record(
+                                "post_reconcile_call", _post_full_started, _post_end_mono,
+                                outcome=("OK" if isinstance(reconcile_result, dict)
+                                         and reconcile_result.get("ok") else "DEGRADED"),
+                            )
                         if _post_lane is not None:
                             from trader.kr.historical_recovery_journal import (
                                 record_historical_result, current_tick_reconcile_proves_buy_safe,
