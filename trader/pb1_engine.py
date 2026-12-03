@@ -19799,9 +19799,9 @@ class PB1Engine:
                     # EXIT, the fresh broker/epoch/risk/claim gates or the
                     # single writer; a regular periodic tick scans all
                     # remaining locked members as before.
-                    # Do not activate reduced competing-candidate work before
-                    # same-input rank/slot parity and practice replay prove
-                    # the existing selection contract is preserved.
+                    # KR practice event mode defaults ON with explicit =0 rollback.
+                    # Never narrow candidates unless the complete canonical
+                    # competing set is present: otherwise re-evaluate all HOT/WARM.
                     from trader.kr.entry_priority_queue import _scope_digest
                     from trader.kr.event_scoped_entry_workset import (
                         event_scoped_new_buy_codes,
@@ -19815,7 +19815,7 @@ class PB1Engine:
                         current_epoch=_locked_scan.get("epoch"),
                     )
                     _kr_p0_event_enabled = (
-                        os.getenv("KR_P0_EVENT_SCOPED_ENTRY_ENABLED", "0") == "1"
+                        os.getenv("KR_P0_EVENT_SCOPED_ENTRY_ENABLED", "1") == "1"
                     )
                     if _wake_scope["mode"] == "EVENT_SCOPED":
                         # Preserve the actual native monitor observation age
