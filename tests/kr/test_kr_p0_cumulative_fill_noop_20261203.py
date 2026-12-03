@@ -86,8 +86,12 @@ def test_missing_original_notional_and_missing_persisted_fields_are_not_noops():
 
 def test_cumulative_noop_is_below_collision_checks_and_only_in_fills_repo():
     repo = (Path(__file__).resolve().parents[2] / "trader/db/repos.py").read_text("utf-8")
+    import re
     start = repo.index("    def upsert_fill(")
-    end = repo.index("    def ", start+8)
+    # A substring search for four spaces also matches a nested eight-space
+    # helper. Match the real class-method indentation at the start of a line.
+    next_method = re.search(r"^    def ", repo[start + 8:], flags=re.MULTILINE)
+    end = start + 8 + next_method.start() if next_method else len(repo)
     method = repo[start:end]
     assert method.index("KR_FILL_TRADING_EPOCH_COLLISION") < method.index(
         "identical_native_cumulative_fill("
