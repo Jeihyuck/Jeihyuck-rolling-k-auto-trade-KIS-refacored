@@ -1,0 +1,139 @@
+"""US P0 V5 TP: one late GET after SUBMITTED and no bypass of post-HTTP fences.
+
+No KIS transport, no persistent DB mutation, no order or synthetic fill.
+The tests exercise the exact pure late-requote gate and inspect its actual
+callsite in the canonical order router.
+"""
+from __future__ import annotations
+
+import inspect
+
+import pytest
+
+from trader.us.execution import order_router
+from trader.us.execution.kis_us_client import KisUSPreSubmitError
+
+
+def intent():
+    return {"side": "SELL", "symbol": "HCA", "limit_price": 103.0,
+            "meta": {"profit_capture_stage": "tp1", "broker_avg_price": 100,
+                     "tp_threshold_fraction": "0.03"}}
+
+
+def quote(*, t: float, last: str = "104", quality: str = "FRESH",
+          source: str = "KIS_LIVE"):
+    return {"_quote_quality": quality, "_quote_source": source,
+            "_quote_asof_epoch": t, "output": {"last": last}}
+
+
+def test_fresh_tp_keeps_single_original_quote_no_additional_kis_get(monkeypatch):
+    monkeypatch.setattr(order_router.time, "time", lambda: 100.0)
+    original = quote(t=99)
+    def forbidden(*_args):
+        pytest.fail("fresh quote must not cause a second KIS GET")
+    def forbidden_check():
+        pytest.fail("fresh quote must not re-enter extra claim checks")
+    assert order_router._refresh_expired_submitted_tp_quote_once(
+        intent(), original, symbol="HCA", exchange="NYSE",
+        quote_reader=forbidden, verify_current_authority=forbidden_check) is original
+
+
+def test_slow_submitted_write_gets_one_new_quote_and_rechecks_authority(monkeypatch):
+    clock = [121.0]
+    monkeypatch.setattr(order_router.time, "time", lambda: clock[0])
+    calls = []
+    def reader(symbol, exchange):
+        calls.append(("GET", symbol, exchange))
+        return quote(t=clock[0], last="105")
+    def check():
+        calls.append(("RECHECK",))
+    out = order_router._refresh_expired_submitted_tp_quote_once(
+        intent(), quote(t=100), symbol="HCA", exchange="NYSE",
+        quote_reader=reader, verify_current_authority=check)
+    assert out["output"]["last"] == "105"
+    assert calls == [("GET", "HCA", "NYSE"), ("RECHECK",)]
+
+
+@pytest.mark.parametrize(("fresh", "reason"), [
+    (quote(t=100, last="102"), "US_TP_LIVE_THRESHOLD_LOST"),
+    (quote(t=100, quality="UNVERIFIED"), "US_TP_LIVE_QUOTE_UNVERIFIED"),
+    (quote(t=100, source="WEBSOCKET_DERIVED"), "US_TP_LIVE_QUOTE_SOURCE_UNVERIFIED"),
+    (quote(t=92), "US_TP_LIVE_QUOTE_EXPIRED"),
+])
+def test_refresh_never_accepts_stale_fake_or_below_tp(
+        monkeypatch, fresh, reason):
+    monkeypatch.setattr(order_router.time, "time", lambda: 100.0)
+    checks = []
+    with pytest.raises(KisUSPreSubmitError, match=reason):
+        order_router._refresh_expired_submitted_tp_quote_once(
+            intent(), quote(t=90), symbol="HCA", exchange="NYSE",
+            quote_reader=lambda *_: fresh,
+            verify_current_authority=lambda: checks.append(True))
+    assert not checks
+
+
+def test_stale_quote_without_reader_never_becomes_tradable(monkeypatch):
+    monkeypatch.setattr(order_router.time, "time", lambda: 100.0)
+    with pytest.raises(KisUSPreSubmitError, match="US_TP_LIVE_QUOTE_UNVERIFIED"):
+        order_router._refresh_expired_submitted_tp_quote_once(
+            intent(), quote(t=89), symbol="HCA", exchange="NYSE",
+            quote_reader=None, verify_current_authority=lambda: None)
+
+
+def test_refresh_get_failure_is_fenced_before_broker_http(monkeypatch):
+    monkeypatch.setattr(order_router.time, "time", lambda: 100.0)
+    def fetch(*_):
+        raise RuntimeError("KIS GET unavailable")
+    with pytest.raises(KisUSPreSubmitError, match="US_TP_LIVE_QUOTE_UNVERIFIED"):
+        order_router._refresh_expired_submitted_tp_quote_once(
+            intent(), quote(t=90), symbol="HCA", exchange="NYSE",
+            quote_reader=fetch, verify_current_authority=lambda: None)
+
+
+def test_refresh_authority_change_fences_and_does_not_retry(monkeypatch):
+    monkeypatch.setattr(order_router.time, "time", lambda: 100.0)
+    got = []
+    def fetch(*_):
+        got.append("GET")
+        return quote(t=100)
+    def worker_changed():
+        got.append("CHECK")
+        raise KisUSPreSubmitError("US_STAGE4_WRITER_FENCED_BEFORE_HTTP")
+    with pytest.raises(KisUSPreSubmitError,
+                       match="US_STAGE4_WRITER_FENCED_BEFORE_HTTP"):
+        order_router._refresh_expired_submitted_tp_quote_once(
+            intent(), quote(t=90), symbol="HCA", exchange="NYSE",
+            quote_reader=fetch, verify_current_authority=worker_changed)
+    assert got == ["GET", "CHECK"]
+
+
+def test_refresh_ages_out_during_necessary_claim_recheck(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(order_router.time, "time", lambda: clock[0])
+    def slow_necessary_check():
+        clock[0] += 6.0
+    with pytest.raises(KisUSPreSubmitError, match="US_TP_LIVE_QUOTE_EXPIRED"):
+        order_router._refresh_expired_submitted_tp_quote_once(
+            intent(), quote(t=80), symbol="HCA", exchange="NYSE",
+            quote_reader=lambda *_: quote(t=100),
+            verify_current_authority=slow_necessary_check)
+
+
+def test_no_attempt_refresh_for_nonexpired_invalid_original_quote(monkeypatch):
+    monkeypatch.setattr(order_router.time, "time", lambda: 100.0)
+    with pytest.raises(KisUSPreSubmitError, match="US_TP_LIVE_QUOTE_UNVERIFIED"):
+        order_router._refresh_expired_submitted_tp_quote_once(
+            intent(), quote(t=100, quality="UNVERIFIED"), symbol="HCA",
+            exchange="NYSE", quote_reader=lambda *_: pytest.fail(
+                "unverified original evidence cannot be upgraded to a live TP"),
+            verify_current_authority=lambda: None)
+
+
+def test_late_get_is_bound_to_actual_native_post_callback():
+    src = inspect.getsource(order_router.route_order)
+    assert '_refresh_expired_submitted_tp_quote_once(' in src
+    assert 'assert_submitted_http_authority(' in src
+    assert 'verify_us_tp_claim_stage_at_http_boundary(' in src
+    assert 'read_worker_health(env=account_env)' in src
+    assert 'US_TP_LIVE_QUOTE_EXPIRED' in src
+    assert 'kis_client.place_us_sell_order' in src
