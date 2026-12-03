@@ -80,3 +80,42 @@ def test_legacy_runner_hooks_preserve_separate_reconcile_and_engine_stages():
     assert "kr_stage_trace.emit(logger)" in runner
     assert 'result = engine_runner.run()' in runner  # no replacement writer
     assert "reconcile_result = reconcile_kis(" in runner
+
+
+def test_real_pb1_engine_stage_context_emits_trace_without_order_side_effects(monkeypatch):
+    from trader.pb1_engine import PB1Engine
+
+    engine = PB1Engine.__new__(PB1Engine)
+    trace = KRStageTrace(run_id="kr-stage")
+    engine._kr_stage_trace = trace
+    monkeypatch.delenv("PB1_LAST_STAGE", raising=False)
+
+    with engine._stage_timer("entry.candidate_scoped_compute"):
+        pass
+    with engine._stage_timer_with_timeout("exit.positions_lookup", 0):
+        pass
+
+    spans = trace.snapshot()["spans"]
+    assert [span["stage"] for span in spans] == [
+        "entry.candidate_scoped_compute", "exit.positions_lookup"
+    ]
+    assert all(span["lane"] == "PB1_ENGINE" for span in spans)
+    assert all(span["duration_ms"] >= 0 for span in spans)
+
+
+def test_real_stage_exception_still_records_outcome(monkeypatch):
+    from trader.pb1_engine import PB1Engine
+
+    engine = PB1Engine.__new__(PB1Engine)
+    trace = KRStageTrace(run_id="kr-stage-failure")
+    engine._kr_stage_trace = trace
+    try:
+        with engine._stage_timer("entry.buyable_gate"):
+            raise ValueError("test injected failure")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("canonical stage exceptions must propagate")
+    spans = trace.snapshot()["spans"]
+    assert len(spans) == 1
+    assert spans[0]["outcome"] == "EXCEPTION"
