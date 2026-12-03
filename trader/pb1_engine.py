@@ -19549,10 +19549,21 @@ class PB1Engine:
                         # back to original serial read-only checkpoints.
                         from trader.kr.quote_wake import ConcurrentProtectiveYield
                         self._kr_protective_yield_monitor = ConcurrentProtectiveYield(_hints).start()
-                        logger.info(
-                            "[KR][PROTECTIVE_WATCH][START] mode=READ_ONLY_CONCURRENT "
-                            "targets=%s interval_sec=5 order_authorization=0", len(_hints),
-                        )
+                        if not getattr(self._kr_protective_yield_monitor, "started", False):
+                            # A previous tick may still be in a slow shared
+                            # quote read. Reuse original serial read-only
+                            # checkpoint rather than spawn a second worker.
+                            self._kr_protective_yield_monitor = ProtectiveYield(_hints)
+                            logger.warning(
+                                "[KR][PROTECTIVE_WATCH][FALLBACK] "
+                                "reason=WATCHER_SLOT_OCCUPIED "
+                                "mode=SERIAL_READ_ONLY order_authorization=0"
+                            )
+                        else:
+                            logger.info(
+                                "[KR][PROTECTIVE_WATCH][START] mode=READ_ONLY_CONCURRENT "
+                                "targets=%s interval_sec=5 order_authorization=0", len(_hints),
+                            )
                     else:
                         self._kr_protective_yield_monitor = ProtectiveYield(_hints)
 
