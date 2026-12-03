@@ -12,6 +12,7 @@ on:
       - "trader/kr/reconcile_source_bulk.py"
       - "trader/reconcile_kis.py"
       - "trader/db/repos.py"
+      - "scripts/kr_p0_latency_acceptance.py"
       - "trader/kr/minute_order_trace.py"
       - "scripts/kr416_trace_audit_readonly.py"
       - "trader/kr/prep_eligibility.py"
@@ -58,8 +59,8 @@ jobs:
           python -m pip install pytest pytest-mock
       - name: Compile read-only collector, PREP and canonical gate
         run: |
-          python -m py_compile trader/kr/entry_priority_queue.py trader/kr/prep_eligibility.py trader/prep_runner.py trader/kr/locked_minute_events.py trader/kr/minute_event_monitor.py trader/kr/minute_order_trace.py trader/kr/quote_wake.py trader/kr/critical_path_trace.py trader/kr/locked_new_buy_workset.py trader/kr/event_scoped_entry_workset.py trader/kr/reconcile_source_bulk.py trader/reconcile_kis.py trader/db/repos.py scripts/kr_opening_observer.py trader/pb1_engine.py trader/pb1_runner.py tests/kr/test_kr_416_locked_prep_v2.py tests/kr/test_kr_416_minute_monitor.py tests/kr/test_kr_416_minute_order_trace.py tests/kr/test_kr_416_trace_audit_readonly.py scripts/kr416_trace_audit_readonly.py
-          python -m compileall -q tests/kr/test_kr_p0_critical_path_trace_20261203.py tests/kr/test_kr_p0_locked_new_buy_workset_20261203.py tests/kr/test_kr_p0_minute_delivery_quantiles_20261203.py tests/kr/test_kr_p0_minute_replay_order_20261203.py tests/kr/test_kr_p0_event_scoped_entry_20261203.py tests/kr/test_kr_p0_bulk_order_source_20261203.py
+          python -m py_compile trader/kr/entry_priority_queue.py trader/kr/prep_eligibility.py trader/prep_runner.py trader/kr/locked_minute_events.py trader/kr/minute_event_monitor.py trader/kr/minute_order_trace.py trader/kr/quote_wake.py trader/kr/critical_path_trace.py trader/kr/locked_new_buy_workset.py trader/kr/event_scoped_entry_workset.py trader/kr/reconcile_source_bulk.py trader/reconcile_kis.py trader/db/repos.py scripts/kr_p0_latency_acceptance.py scripts/kr_opening_observer.py trader/pb1_engine.py trader/pb1_runner.py tests/kr/test_kr_416_locked_prep_v2.py tests/kr/test_kr_416_minute_monitor.py tests/kr/test_kr_416_minute_order_trace.py tests/kr/test_kr_416_trace_audit_readonly.py scripts/kr416_trace_audit_readonly.py
+          python -m compileall -q tests/kr/test_kr_p0_critical_path_trace_20261203.py tests/kr/test_kr_p0_locked_new_buy_workset_20261203.py tests/kr/test_kr_p0_minute_delivery_quantiles_20261203.py tests/kr/test_kr_p0_minute_replay_order_20261203.py tests/kr/test_kr_p0_event_scoped_entry_20261203.py tests/kr/test_kr_p0_bulk_order_source_20261203.py tests/kr/test_kr_p0_latency_acceptance_20261203.py
           bash -n scripts/wsl/kr-entry-timing-activation.sh scripts/wsl/run-kr-prep.sh scripts/wsl/run-kr-am.sh scripts/wsl/run-kr-afternoon.sh
       - name: Locked-universe invariants and legacy regressions
         run: |
@@ -74,6 +75,7 @@ jobs:
             tests/kr/test_kr_p0_minute_replay_order_20261203.py \
             tests/kr/test_kr_p0_event_scoped_entry_20261203.py \
             tests/kr/test_kr_p0_bulk_order_source_20261203.py \
+            tests/kr/test_kr_p0_latency_acceptance_20261203.py \
             tests/kr/test_kr_quote_wake_20261127.py \
             tests/kr/test_kr_prep_collection_20261127.py \
             tests/kr/test_kr_pb1_minute_priority_queue.py \
