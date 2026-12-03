@@ -156,7 +156,18 @@ def test_prep_pipeline_binds_artifact_and_locked_rows_and_requires_db_completion
     monkeypatch.setattr('trader.us.path_contract.load_us_prep_contract', lambda *a: {})
     monkeypatch.setattr(prep_runner, 'save_us_prep_run', lambda **kw: 'prep-run-19')
     monkeypatch.setattr(prep_runner, 'finish_us_prep_run', lambda *a, **kw: finish_ok)
-    monkeypatch.setattr(prep_runner, '_save_json_file', lambda *a: None)
+    # PREP verifies the authoritative Final30 on disk before allowing a
+    # lock. Keep every other fake-only artifact stub, but make this one
+    # canonical snapshot an actual atomic writer/readback in tmp_path.
+    from trader.us import runtime_paths
+    canonical_final30 = tmp_path / 'final30_scored.json'
+    monkeypatch.setattr(runtime_paths, 'us_final30_scored_path',
+                        lambda _day: canonical_final30)
+    genuine_writer = prep_runner._save_json_file
+    def selective_test_writer(path, data):
+        if path == canonical_final30:
+            genuine_writer(path, data)
+    monkeypatch.setattr(prep_runner, '_save_json_file', selective_test_writer)
     monkeypatch.setattr('trader.us.universe.load_universe', lambda **kw: None)
     monkeypatch.setattr('trader.us.universe.get_all_tickers', lambda: [])
     class Provider:
