@@ -3495,8 +3495,10 @@ def route_order(
             _tp_quote_valid, _tp_quote_reason = _tp_live_quote_threshold_proven(
                 intent, _tp_quote, now_epoch=time.time(),
             )
-            if not _tp_quote_valid:
+            if not _tp_quote_valid and _tp_quote_reason != "US_TP_LIVE_QUOTE_EXPIRED":
                 raise KisUSPreSubmitError(_tp_quote_reason)
+            # An expired KIS GET is not accepted. First validate the TP
+            # SUBMITTED claim below; only then allow one bounded fresh GET.
             _tp_meta = intent.get("meta") if isinstance(intent.get("meta"), dict) else {}
             if _tp_meta.get("tp_pending_deferred_to_claim") is True:
                 try:
@@ -3519,6 +3521,75 @@ def route_order(
                     raise KisUSPreSubmitError(
                         "US_TP_STAGE_CLAIM_FENCED_BEFORE_HTTP"
                     ) from _tp_after_state_exc
+
+            def _recheck_all_after_late_tp_get():
+                # A quote GET may wait behind urgent SELL traffic in the
+                # account limiter. Never reuse stale SUBMITTED/Stage4/TP proof.
+                refreshed_decision_ok, refreshed_decision_reason = (
+                    _tp_decision_fresh_for_native_http(
+                        intent, max_age_sec=_tp_max_age,
+                    )
+                )
+                if not refreshed_decision_ok:
+                    raise KisUSPreSubmitError(refreshed_decision_reason)
+                if os.getenv("US_ACCOUNT_RESERVATION_MODE", "OFF") == "ENFORCE":
+                    try:
+                        _account_authority.assert_submitted_http_authority(
+                            attempt_id=str(intent["submit_attempt_id"]),
+                            client_order_key=str(order_key or ""),
+                            strategy_owner=str(
+                                intent.get("strategy_owner")
+                                or lifecycle_meta.get("strategy_owner") or ""
+                            ).strip().upper(),
+                            symbol=symbol_upper, side=side, qty=qty,
+                        )
+                    except Exception as exc:
+                        raise KisUSPreSubmitError(
+                            "US_ACCOUNT_SUBMITTED_AUTHORITY_FENCED_BEFORE_HTTP"
+                        ) from exc
+                if os.getenv("US_RECONCILE_WORKER_MODE", "LEGACY") == "WORKER":
+                    try:
+                        from trader.us.execution.authoritative_reconcile_worker import read_worker_health
+                        health = read_worker_health(env=account_env)
+                        if (health.get("reconcile_status") not in {"OK", "WARN"}
+                                or health.get("replay_status") not in {
+                                    "OK", "RECOVERED", "NO_ACTIVE_CLAIMS",
+                                    "WARN", "PARTIAL", "UNRESOLVED",
+                                }):
+                            raise RuntimeError("STAGE4_CHANGED_DURING_TP_QUOTE_REFRESH")
+                    except Exception as exc:
+                        raise KisUSPreSubmitError(
+                            "US_STAGE4_WRITER_FENCED_BEFORE_HTTP"
+                        ) from exc
+                if _tp_meta.get("tp_pending_deferred_to_claim") is True:
+                    try:
+                        from trader.us.db.repos import verify_us_tp_claim_stage_at_http_boundary
+                        from trader.us.profit_capture import tp_stage_lifecycle_from_order_proof
+                        cycle = tp_stage_lifecycle_from_order_proof(
+                            str(intent.get("position_lifecycle_id") or ""),
+                            _tp_meta, client_order_key=str(order_key or ""),
+                        )
+                        if not verify_us_tp_claim_stage_at_http_boundary(
+                            trade_date=str(trade_date), symbol=symbol_upper,
+                            stage=str(_tp_meta.get("profit_capture_stage") or ""),
+                            position_lifecycle_id=cycle,
+                            client_order_key=str(order_key or ""),
+                            attempt_id=str(intent["submit_attempt_id"]),
+                            action_key=claim.action_key,
+                        ):
+                            raise RuntimeError("TP_CLAIM_CHANGED_DURING_QUOTE_REFRESH")
+                    except Exception as exc:
+                        raise KisUSPreSubmitError(
+                            "US_TP_STAGE_CLAIM_FENCED_BEFORE_HTTP"
+                        ) from exc
+                if context is not None and not context.broker_submit_allowed():
+                    raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
+
+            _tp_quote = _refresh_expired_submitted_tp_quote_once(
+                intent, _tp_quote, symbol=symbol_upper, exchange=exchange,
+                quote_reader=kis_client.get_us_price,
+                verify_current_authority=_recheck_all_after_late_tp_get,
+            )
         if context is not None and not context.broker_submit_allowed():
             raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
         _http_boundary_mono = time.monotonic()
