@@ -446,7 +446,9 @@ def probe_protective_targets_all(targets, now, *, probe=probe_protective_targets
     seen = set()
     for target in tuple(targets)[:10]:
         code = target.get("code") if isinstance(target, dict) else None
-        if not isinstance(code, str) or code in seen:
+        if (not isinstance(code, str) or len(code) != 6
+                or not code.isascii() or not code.isdigit()
+                or code == "122630" or code in seen):
             continue
         seen.add(code)
         try:
