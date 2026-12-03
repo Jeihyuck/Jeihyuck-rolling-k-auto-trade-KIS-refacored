@@ -15,10 +15,10 @@ SHA = "a" * 40
 OTHER = "b" * 40
 
 
-def log(day, elapsed, *, sha=SHA, status="OK"):
+def log(day, elapsed, *, sha=SHA, status="OK", tick_id="sample"):
     return (f"{day} 09:32:00 [KR_LATENCY][TICK_END] kind=am "
             f"index=2 total_elapsed_s={elapsed:.3f} result_status={status} "
-            f"sha={sha} run_id=sample tick_run_id=sample")
+            f"sha={sha} run_id=sample tick_run_id={tick_id}")
 
 
 def test_successful_fast_ticks_still_not_accepted_without_other_sla_proofs():
@@ -40,14 +40,18 @@ def test_successful_fast_ticks_still_not_accepted_without_other_sla_proofs():
 def test_failures_and_timeouts_count_toward_p95_not_only_success_ticks():
     audit = module()
     logs = "\n".join([
-        log("2026-12-03", 25.0) for _ in range(19)
-    ] + [log("2026-12-04", 110.0, status="TIMEOUT")])
-    out = audit.analyze_log(logs, sha=SHA, min_days=1)
+        log("2026-12-03", 25.0, tick_id=f"tick-{i}") for i in range(19)
+    ] + [log("2026-12-04", 110.0, status="TIMEOUT", tick_id="tick-19")])
+    out = audit.analyze_log(logs, sha=SHA, min_ticks=20, min_days=2)
+    assert out["unique_ticks_by_day"] == {"2026-12-03": 19, "2026-12-04": 1}
+    assert "INSUFFICIENT_UNIQUE_TICK_SAMPLE" not in out["missing_gates"]
+    assert "INSUFFICIENT_DISTINCT_DAYS" not in out["missing_gates"]
+    assert "DUPLICATE_TICK_ID_LOG_ROWS" not in out["missing_gates"]
     assert out["tick_p95_sec"] == 25.0
     assert out["tick_p99_sec"] == 110.0
     assert out["tick_max_sec"] == 110.0
     assert out["status_counts"]["TIMEOUT"] == 1
-    assert "INSUFFICIENT_PER_DAY_TICK_SAMPLE" in out["missing_gates"]
+    assert "INSUFFICIENT_PER_DAY_UNIQUE_TICK_SAMPLE" in out["missing_gates"]
 
 
 def test_wrong_code_sha_is_not_counted_as_current_performance():
