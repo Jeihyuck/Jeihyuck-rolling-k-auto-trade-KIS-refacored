@@ -80,6 +80,34 @@ _US_PRE_HTTP_CODES = (
 )
 
 
+_US_STAGE4_HEALTH_CAUSES = frozenset({
+    "US_STAGE4_WRITER_PRACTICE_ONLY",
+    "US_STAGE4_WRITER_DATABASE_UNAVAILABLE",
+    "US_STAGE4_WORKER_PROCESS_DEAD",
+    "US_STAGE4_WRITER_NOT_READY",
+    "US_STAGE4_WRITER_POLICY_NOT_ARMED",
+    "US_STAGE4_WORKER_GENERATION_NOT_CONFIGURED",
+    "US_STAGE4_WRITER_GENERATION_MISMATCH",
+    "US_STAGE4_WRITER_TIMESTAMP_UNVERIFIED",
+    "US_STAGE4_WRITER_STALE",
+    "US_STAGE4_RECONCILE_NOT_VERIFIED",
+    "US_STAGE4_WORKER_STALE",
+})
+
+
+def safe_stage4_pre_http_failure_cause(exc: BaseException) -> str:
+    """Exact code-owned allowlist only; never copy SQL, token or account text."""
+    cursor = exc
+    for _ in range(4):
+        if cursor is None:
+            break
+        value = str(cursor).strip()
+        if value in _US_STAGE4_HEALTH_CAUSES:
+            return value
+        cursor = getattr(cursor, "__cause__", None)
+    return "US_STAGE4_HEALTH_UNCLASSIFIED"
+
+
 def classify_us_pre_http_failure_code(error: BaseException) -> str:
     """Stable diagnostic code; never expose arbitrary exception text or secrets."""
     raw = str(error)
@@ -563,6 +591,79 @@ def _tp_live_quote_threshold_proven(intent: dict, quote: dict, *, now_epoch: flo
     return True, "US_TP_LIVE_THRESHOLD_CONFIRMED"
 
 
+def _refresh_expired_submitted_tp_quote_once(
+    intent: dict, prior_quote: dict, *, symbol: str, exchange: str,
+    quote_reader, verify_current_authority,
+) -> dict:
+    """Bounded *read-only* late TP repricing after a slow SUBMITTED DB transition.
+
+    The first quote was verified before SUBMITTED. If it expired solely from
+    subsequent durable work, request at most ONE more KIS GET, then prove the
+    unchanged TP threshold and all post-read broker/Stage4/claim authorities
+    afresh. Fail closed on source, price, reader, or authority uncertainty.
+    Neither a stale price nor an expired claim can ever authorize KIS POST.
+    """
+    from trader.us.execution.kis_us_client import KisUSPreSubmitError
+    ok, reason = _tp_live_quote_threshold_proven(
+        intent, prior_quote, now_epoch=time.time(),
+    )
+    if ok:
+        return prior_quote
+    if reason != "US_TP_LIVE_QUOTE_EXPIRED":
+        raise KisUSPreSubmitError(reason)
+    if not callable(quote_reader) or not callable(verify_current_authority):
+        raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_UNVERIFIED")
+    try:
+        refreshed = quote_reader(symbol, exchange)
+    except Exception as exc:
+        raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_UNVERIFIED") from exc
+    fresh_ok, fresh_reason = _tp_live_quote_threshold_proven(
+        intent, refreshed, now_epoch=time.time(),
+    )
+    if not fresh_ok:
+        raise KisUSPreSubmitError(fresh_reason)
+    # GET can consume account-wide limiter time, so previous Stage4 and
+    # SUBMITTED claim checks are no longer authoritative. The caller MUST
+    # revalidate *all* required permissions after the successful quote GET.
+    verify_current_authority()
+    final_ok, final_reason = _tp_live_quote_threshold_proven(
+        intent, refreshed, now_epoch=time.time(),
+    )
+    if not final_ok:
+        raise KisUSPreSubmitError(final_reason)
+    return refreshed
+
+
+def _verify_tp_quote_before_submit_with_one_refresh(
+    original_quote: dict, *, verify_created_authority, read_new_quote,
+) -> tuple[dict, bool]:
+    """One bounded GET if authoritative CREATED checks themselves age a quote.
+
+    The first verification rechecks Stage4, reservation, exact TP stage and
+    Tick permissions as normal. Only the *exact* expired-quote reason may
+    trigger one GET and a complete re-run of those same CREATED checks.
+    Never upgrade unrelated authority errors or silently retry broker POST.
+    """
+    from trader.us.execution.kis_us_client import KisUSPreSubmitError
+    if not callable(verify_created_authority):
+        raise KisUSPreSubmitError("US_TP_STAGE_CLAIM_FENCED_AFTER_QUOTE")
+    try:
+        verify_created_authority(original_quote)
+        return original_quote, False
+    except KisUSPreSubmitError as exc:
+        if str(exc) != "US_TP_LIVE_QUOTE_EXPIRED":
+            raise
+    if not callable(read_new_quote):
+        raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_UNVERIFIED")
+    try:
+        refreshed = read_new_quote()
+    except Exception as exc:
+        raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_UNVERIFIED") from exc
+    # Any KIS-source/staleness/TP threshold regression is checked again by
+    # exactly the same complete CREATED authority gate; no retry loop.
+    verify_created_authority(refreshed)
+    return refreshed, True
+
 
 def _assert_tp_post_quote_submit_authority(
     intent: dict, quote: dict, *, account_env: str, context: Any,
@@ -595,6 +696,11 @@ def _assert_tp_post_quote_submit_authority(
                     }):
                 raise RuntimeError("US_STAGE4_RECONCILE_NOT_VERIFIED")
         except Exception as exc:
+            logger.warning(
+                "[US_STAGE4][PRE_HTTP_FENCE] phase=CREATED_TP "
+                "symbol=%s reason_code=%s action=NO_KIS_POST",
+                symbol, safe_stage4_pre_http_failure_cause(exc),
+            )
             raise KisUSPreSubmitError(
                 "US_STAGE4_WRITER_FENCED_BEFORE_HTTP"
             ) from exc
@@ -3317,9 +3423,10 @@ def route_order(
             except Exception as _final_stage4_exc:
                 logger.warning(
                     "[US_ORDER][STAGE4][FINAL_PRE_HTTP_FENCED] "
-                    "symbol=%s side=%s attempt=%s reason=%s",
+                    "symbol=%s side=%s attempt=%s type=%s reason_code=%s",
                     symbol_upper, side, intent["submit_attempt_id"],
                     type(_final_stage4_exc).__name__,
+                    safe_stage4_pre_http_failure_cause(_final_stage4_exc),
                 )
                 raise KisUSPreSubmitError(
                     "US_STAGE4_WRITER_FENCED_BEFORE_HTTP"
@@ -3383,20 +3490,30 @@ def route_order(
                 raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_UNVERIFIED") from _tp_quote_exc
             if not _tp_quote_ok:
                 raise KisUSPreSubmitError(_tp_quote_reason)
-            # A slow KIS quote GET (or subsequent DB authority check) can
-            # expire Stage4, Tick, reservation or the quote itself. This is
-            # the LAST gate within the native pre-requests.post callback.
-            _assert_tp_post_quote_submit_authority(
-                intent, _tp_quote, account_env=account_env, context=context,
-                account_authority=_account_authority,
-                attempt_id=str(intent["submit_attempt_id"]),
-                client_order_key=str(order_key or ""),
-                strategy_owner=str(
-                    intent.get("strategy_owner")
-                    or lifecycle_meta.get("strategy_owner") or ""
-                ).strip().upper(),
-                symbol=symbol_upper, side=side, qty=qty,
-                max_decision_age_sec=_tp_max_age,
+            # A slow CREATED-state Stage4/claim check can itself age the
+            # original verified GET past the five-second quote fence.
+            # Permit ONE additional read-only GET across the entire
+            # pre-/post-SUBMITTED sequence, never an unbounded retry.
+            def _verify_created_tp_quote(candidate):
+                return _assert_tp_post_quote_submit_authority(
+                    intent, candidate, account_env=account_env, context=context,
+                    account_authority=_account_authority,
+                    attempt_id=str(intent["submit_attempt_id"]),
+                    client_order_key=str(order_key or ""),
+                    strategy_owner=str(
+                        intent.get("strategy_owner")
+                        or lifecycle_meta.get("strategy_owner") or ""
+                    ).strip().upper(),
+                    symbol=symbol_upper, side=side, qty=qty,
+                    max_decision_age_sec=_tp_max_age,
+                )
+            _tp_quote, _tp_requote_used = (
+                _verify_tp_quote_before_submit_with_one_refresh(
+                    _tp_quote, verify_created_authority=_verify_created_tp_quote,
+                    read_new_quote=lambda: kis_client.get_us_price(
+                        symbol_upper, exchange,
+                    ),
+                )
             )
         # The exact reservation and TP claims must still be CREATED above.
         # Transition the SAME Attempt only after slow quote GET and final
@@ -3437,6 +3554,14 @@ def route_order(
                         }):
                     raise RuntimeError("US_STAGE4_RECONCILE_NOT_VERIFIED")
             except Exception as _stage4_post_transition_exc:
+                logger.warning(
+                    "[US_STAGE4][PRE_HTTP_FENCE] phase=SUBMITTED symbol=%s "
+                    "reason_code=%s action=NO_KIS_POST",
+                    symbol_upper,
+                    safe_stage4_pre_http_failure_cause(
+                        _stage4_post_transition_exc,
+                    ),
+                )
                 raise KisUSPreSubmitError(
                     "US_STAGE4_WRITER_FENCED_BEFORE_HTTP"
                 ) from _stage4_post_transition_exc
@@ -3453,8 +3578,10 @@ def route_order(
             _tp_quote_valid, _tp_quote_reason = _tp_live_quote_threshold_proven(
                 intent, _tp_quote, now_epoch=time.time(),
             )
-            if not _tp_quote_valid:
+            if not _tp_quote_valid and _tp_quote_reason != "US_TP_LIVE_QUOTE_EXPIRED":
                 raise KisUSPreSubmitError(_tp_quote_reason)
+            # An expired KIS GET is not accepted. First validate the TP
+            # SUBMITTED claim below; only then allow one bounded fresh GET.
             _tp_meta = intent.get("meta") if isinstance(intent.get("meta"), dict) else {}
             if _tp_meta.get("tp_pending_deferred_to_claim") is True:
                 try:
@@ -3477,6 +3604,90 @@ def route_order(
                     raise KisUSPreSubmitError(
                         "US_TP_STAGE_CLAIM_FENCED_BEFORE_HTTP"
                     ) from _tp_after_state_exc
+
+            def _recheck_all_after_late_tp_get():
+                # A quote GET may wait behind urgent SELL traffic in the
+                # account limiter. Never reuse stale SUBMITTED/Stage4/TP proof.
+                refreshed_decision_ok, refreshed_decision_reason = (
+                    _tp_decision_fresh_for_native_http(
+                        intent, max_age_sec=_tp_max_age,
+                    )
+                )
+                if not refreshed_decision_ok:
+                    raise KisUSPreSubmitError(refreshed_decision_reason)
+                if os.getenv("US_ACCOUNT_RESERVATION_MODE", "OFF") == "ENFORCE":
+                    try:
+                        _account_authority.assert_submitted_http_authority(
+                            attempt_id=str(intent["submit_attempt_id"]),
+                            client_order_key=str(order_key or ""),
+                            strategy_owner=str(
+                                intent.get("strategy_owner")
+                                or lifecycle_meta.get("strategy_owner") or ""
+                            ).strip().upper(),
+                            symbol=symbol_upper, side=side, qty=qty,
+                        )
+                    except Exception as exc:
+                        raise KisUSPreSubmitError(
+                            "US_ACCOUNT_SUBMITTED_AUTHORITY_FENCED_BEFORE_HTTP"
+                        ) from exc
+                if os.getenv("US_RECONCILE_WORKER_MODE", "LEGACY") == "WORKER":
+                    try:
+                        from trader.us.execution.authoritative_reconcile_worker import read_worker_health
+                        health = read_worker_health(env=account_env)
+                        if (health.get("reconcile_status") not in {"OK", "WARN"}
+                                or health.get("replay_status") not in {
+                                    "OK", "RECOVERED", "NO_ACTIVE_CLAIMS",
+                                    "WARN", "PARTIAL", "UNRESOLVED",
+                                }):
+                            raise RuntimeError("STAGE4_CHANGED_DURING_TP_QUOTE_REFRESH")
+                    except Exception as exc:
+                        logger.warning(
+                            "[US_STAGE4][PRE_HTTP_FENCE] phase=TP_REQUOTE "
+                            "symbol=%s reason_code=%s action=NO_KIS_POST",
+                            symbol_upper, safe_stage4_pre_http_failure_cause(exc),
+                        )
+                        raise KisUSPreSubmitError(
+                            "US_STAGE4_WRITER_FENCED_BEFORE_HTTP"
+                        ) from exc
+                if _tp_meta.get("tp_pending_deferred_to_claim") is True:
+                    try:
+                        from trader.us.db.repos import verify_us_tp_claim_stage_at_http_boundary
+                        from trader.us.profit_capture import tp_stage_lifecycle_from_order_proof
+                        cycle = tp_stage_lifecycle_from_order_proof(
+                            str(intent.get("position_lifecycle_id") or ""),
+                            _tp_meta, client_order_key=str(order_key or ""),
+                        )
+                        if not verify_us_tp_claim_stage_at_http_boundary(
+                            trade_date=str(trade_date), symbol=symbol_upper,
+                            stage=str(_tp_meta.get("profit_capture_stage") or ""),
+                            position_lifecycle_id=cycle,
+                            client_order_key=str(order_key or ""),
+                            attempt_id=str(intent["submit_attempt_id"]),
+                            action_key=claim.action_key,
+                        ):
+                            raise RuntimeError("TP_CLAIM_CHANGED_DURING_QUOTE_REFRESH")
+                    except Exception as exc:
+                        raise KisUSPreSubmitError(
+                            "US_TP_STAGE_CLAIM_FENCED_BEFORE_HTTP"
+                        ) from exc
+                if context is not None and not context.broker_submit_allowed():
+                    raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
+
+            # If the single extra KIS GET was already used before
+            # SUBMITTED, expiry here remains an accurately classified
+            # five-second quote expiry rather than a false source failure.
+            if _tp_requote_used:
+                one_shot_ok, one_shot_reason = _tp_live_quote_threshold_proven(
+                    intent, _tp_quote, now_epoch=time.time(),
+                )
+                if not one_shot_ok:
+                    raise KisUSPreSubmitError(one_shot_reason)
+            else:
+                _tp_quote = _refresh_expired_submitted_tp_quote_once(
+                    intent, _tp_quote, symbol=symbol_upper, exchange=exchange,
+                    quote_reader=kis_client.get_us_price,
+                    verify_current_authority=_recheck_all_after_late_tp_get,
+                )
         if context is not None and not context.broker_submit_allowed():
             raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
         _http_boundary_mono = time.monotonic()
@@ -3580,6 +3791,22 @@ def route_order(
                     _metrics["sell_signal_to_broker_boundary_dropped_count"] = (
                         int(_metrics.get("sell_signal_to_broker_boundary_dropped_count", 0)) + 1
                     )
+        # Final read-only gate as close to the native request callback exit
+        # as possible. Metrics/logging must not silently age a refreshed
+        # quote beyond the original five-second trading policy.
+        if _tp_quote is not None:
+            _last_decision_ok, _last_decision_reason = (
+                _tp_decision_fresh_for_native_http(
+                    intent, max_age_sec=_tp_max_age,
+                )
+            )
+            if not _last_decision_ok:
+                raise KisUSPreSubmitError(_last_decision_reason)
+            _last_quote_ok, _last_quote_reason = _tp_live_quote_threshold_proven(
+                intent, _tp_quote, now_epoch=time.time(),
+            )
+            if not _last_quote_ok:
+                raise KisUSPreSubmitError(_last_quote_reason)
 
     set_submit_boundary = getattr(kis_client, "set_before_order_http", None)
     clear_submit_boundary = getattr(kis_client, "clear_before_order_http", None)
