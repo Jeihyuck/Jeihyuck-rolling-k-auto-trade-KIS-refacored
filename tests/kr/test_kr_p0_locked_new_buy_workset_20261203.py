@@ -128,3 +128,32 @@ def test_degraded_balance_still_allows_correctly_scoped_pending_buy_skip():
         broker_holdings_verified=False, open_orders=open_orders,
         account_scope="practice:test:01", trading_epoch_id="epoch-current",
     ) == ([], {"111111": "PENDING_BUY_RECORDED"})
+
+
+def test_original_kis_timestamp_required_not_balance_object_construction_time():
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    from trader.kr.locked_new_buy_workset import originally_attested_balance_fresh
+
+    now = datetime(2026, 12, 3, 10, 30, 0, tzinfo=ZoneInfo("Asia/Seoul"))
+    valid = {"output1": [], "output2": [{"tot_evlu_amt": "1000"}],
+             "rt_cd": "0",
+             "_kr_verified_fresh_at_kst": (now - timedelta(seconds=10)).isoformat()}
+    assert originally_attested_balance_fresh(
+        snapshot=valid, freshness_proven=True, now=now,
+    )
+    assert not originally_attested_balance_fresh(
+        snapshot={**valid, "_kr_verified_fresh_at_kst": ""},
+        freshness_proven=True, now=now,
+    )
+    assert not originally_attested_balance_fresh(
+        snapshot={**valid, "_kr_verified_fresh_at_kst":
+                  (now - timedelta(seconds=21)).isoformat()},
+        freshness_proven=True, now=now,
+    )
+    assert not originally_attested_balance_fresh(
+        snapshot=valid, freshness_proven=False, now=now,
+    )
+    assert not originally_attested_balance_fresh(
+        snapshot={**valid, "rt_cd": "1"}, freshness_proven=True, now=now,
+    )
