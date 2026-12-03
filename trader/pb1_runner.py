@@ -7556,10 +7556,28 @@ def run_once(
                         _scoped_positions = PositionsRepo(engine).list_active_positions_for_exit(
                             "practice", "pb1_pullback_close",
                         )
+                        import sqlalchemy as sa
+                        from trader.db.schema import schema_for_engine
+                        _s = schema_for_engine(engine)
+                        _account_id = get_account_key(env="practice", kis=kis)
+                        with engine.connect() as _c:
+                            _active_portfolio_ids = {
+                                str(v) for v in _c.execute(
+                                    sa.select(_s.portfolio_epochs.c.portfolio_epoch_id)
+                                    .where(sa.and_(
+                                        _s.portfolio_epochs.c.env == "practice",
+                                        _s.portfolio_epochs.c.strategy == "pb1_pullback_close",
+                                        _s.portfolio_epochs.c.account_id == _account_id,
+                                        _s.portfolio_epochs.c.trading_epoch_id == _active_epoch,
+                                        _s.portfolio_epochs.c.status == "ACTIVE",
+                                    ))
+                                ).scalars().all()
+                            }
                         _safe_observe_positions = owned_stop36_snapshot(
                             positions=_scoped_positions,
                             broker_holdings=balance_snapshot_raw["output1"],
                             active_trading_epoch=str(_active_epoch or ""),
+                            active_portfolio_epochs=_active_portfolio_ids,
                         )
                         if _safe_observe_positions:
                             _kr_pre_reconcile_policy_watch = PreReconcileProtectiveObserver(

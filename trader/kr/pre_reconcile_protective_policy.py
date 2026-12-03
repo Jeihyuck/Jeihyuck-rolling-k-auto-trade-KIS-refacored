@@ -37,14 +37,14 @@ def _native_positive_qty(value: Any) -> int | None:
 
 def owned_stop36_snapshot(
     *, positions: list[dict], broker_holdings: list[dict],
-    active_trading_epoch: str,
+    active_trading_epoch: str, active_portfolio_epochs: set[str],
 ) -> list[dict]:
     """Fail closed on duplicate holdings, foreign epochs or unmatched qty.
 
     Only independently reconciled-looking evidence is allowed as a *hint*
     input. It never authorizes a broker action or replaces mandatory reconcile.
     """
-    if not active_trading_epoch or not isinstance(positions, list):
+    if not active_trading_epoch or not active_portfolio_epochs or not isinstance(positions, list):
         return []
     broker = {}
     duplicates = set()
@@ -72,7 +72,7 @@ def owned_stop36_snapshot(
                 or str(position.get("status") or "") != "OPEN"
                 or str(position.get("exit_policy_family") or "") != "SWING_STAGED_EXIT"
                 or str(position.get("trading_epoch_id") or "") != active_trading_epoch
-                or not str(position.get("portfolio_epoch_id") or "")
+                or str(position.get("portfolio_epoch_id") or "") not in active_portfolio_epochs
                 or not str(position.get("position_cycle_id") or "")
                 or not str(position.get("entry_exit_plan_json") or "")):
             continue

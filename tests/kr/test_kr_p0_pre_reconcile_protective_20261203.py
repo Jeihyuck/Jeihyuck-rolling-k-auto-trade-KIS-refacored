@@ -23,14 +23,14 @@ def test_snapshot_filters_other_owner_duplicates_and_missing_broker_qty():
     holdings=[{"pdno":"000001","hldg_qty":"10"},
               {"pdno":"000002","hldg_qty":"10"}]
     assert [x["code"] for x in mod.owned_stop36_snapshot(
-        positions=raw,broker_holdings=holdings,active_trading_epoch="epoch"
+        positions=raw,broker_holdings=holdings,active_trading_epoch="epoch",active_portfolio_epochs={"portfolio"}
     )]==["000001"]
     assert mod.owned_stop36_snapshot(
         positions=[pos()], broker_holdings=holdings+[holdings[0]],
-        active_trading_epoch="epoch"
+        active_trading_epoch="epoch",active_portfolio_epochs={"portfolio"}
     )==[]
     assert mod.owned_stop36_snapshot(
-        positions=[pos()], broker_holdings=holdings,active_trading_epoch=""
+        positions=[pos()], broker_holdings=holdings,active_trading_epoch="",active_portfolio_epochs={"portfolio"}
     )==[]
 
 
@@ -99,9 +99,24 @@ def test_ten_eligible_swing_positions_and_policy_missing_are_not_misclassified()
                 {**pos("000012"),"exit_policy_family":"POLICY_MISSING"}])
     broker=[{"pdno":x["code"],"hldg_qty":"10"} for x in raw]
     scoped=mod.owned_stop36_snapshot(positions=raw,broker_holdings=broker,
-                                    active_trading_epoch="epoch")
+                                    active_trading_epoch="epoch",active_portfolio_epochs={"portfolio"})
     assert len(scoped)==10
     raw[10]["exit_policy_family"]="SWING_STAGED_EXIT"
     # An 11th actually eligible SWING holding is NOT silently skipped.
     assert mod.owned_stop36_snapshot(positions=raw,broker_holdings=broker,
-                                     active_trading_epoch="epoch")==[]
+                                     active_trading_epoch="epoch",active_portfolio_epochs={"portfolio"})==[]
+
+
+def test_ended_portfolio_epoch_never_contributes_pre_reconcile_policy_signal():
+    raw=[pos(),{**pos("000002"),"portfolio_epoch_id":"old-ended-portfolio"}]
+    broker=[{"pdno":"000001","hldg_qty":"10"},
+            {"pdno":"000002","hldg_qty":"10"}]
+    eligible=mod.owned_stop36_snapshot(
+        positions=raw, broker_holdings=broker,
+        active_trading_epoch="epoch", active_portfolio_epochs={"portfolio"},
+    )
+    assert [p["code"] for p in eligible]==["000001"]
+    assert mod.owned_stop36_snapshot(
+        positions=raw,broker_holdings=broker,
+        active_trading_epoch="epoch",active_portfolio_epochs=set(),
+    ) == []
