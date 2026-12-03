@@ -43,7 +43,12 @@ def coalesce_fresh_notifications(events, *, now: datetime, date: str) -> list[di
             if (bar.tzinfo is None or bar.astimezone(KST).date().isoformat() != date
                     or not 60 <= (now - bar).total_seconds() <= 180):
                 continue
-            if code not in latest or bar > latest[code][0]:
+            if (code not in latest or bar > latest[code][0]
+                    or (bar == latest[code][0]
+                        and (event.get("proof_sha256") !=
+                             latest[code][1].get("proof_sha256"))
+                        and float(event.get("captured_monotonic") or 0) >=
+                            float(latest[code][1].get("captured_monotonic") or 0))):
                 latest[code] = (bar, dict(event))
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
@@ -72,6 +77,7 @@ class LockedMinuteMonitor:
         self.interval = max(0.25, min(2.0, float(interval_seconds)))
         self._pending: deque[dict] = deque(maxlen=max(10, min(int(max_events), 4096)))
         self._seen: dict[str, str] = {}
+        self._seen_proof: dict[str, str] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
@@ -79,6 +85,7 @@ class LockedMinuteMonitor:
         self._delivered = 0
         self._duplicate_notifications = 0
         self._out_of_order_notifications = 0
+        self._revised_native_proofs = 0
         self._expired = 0
         self._expired_superseded = 0
         self._expired_latest = 0
@@ -97,7 +104,11 @@ class LockedMinuteMonitor:
                 or not dtime(9, 30) <= now.astimezone(KST).time() < dtime(15, 5)):
             return 0
         with self._lock:
-            seen = dict(self._seen)
+            seen = {
+                code: stamp + "|" + self._seen_proof[code]
+                if code in self._seen_proof else stamp
+                for code, stamp in self._seen.items()
+            }
         try:
             events = self.reader(date=self.date, account_scope=self.account_scope,
                                  now=now, seen=seen)
@@ -130,10 +141,19 @@ class LockedMinuteMonitor:
                         previous_dt = datetime.fromisoformat(previous)
                         if previous_dt.tzinfo is not None and parsed <= previous_dt:
                             if parsed == previous_dt:
-                                self._duplicate_notifications += 1
+                                prior_proof = self._seen_proof.get(symbol)
+                                current_proof = event.get("proof_sha256")
+                                if (not isinstance(prior_proof, str)
+                                        or not isinstance(current_proof, str)
+                                        or prior_proof == current_proof):
+                                    self._duplicate_notifications += 1
+                                    continue
+                                # A new authenticated proof at the same
+                                # completed bar is a revision, not a new bar.
+                                self._revised_native_proofs += 1
                             else:
                                 self._out_of_order_notifications += 1
-                            continue
+                                continue
                     except (TypeError, ValueError, OverflowError):
                         # An untrusted cursor must not introduce a BUY permit.
                         # The usual native reader revalidates the evidence.
@@ -141,6 +161,7 @@ class LockedMinuteMonitor:
                 if len(self._pending) == self._pending.maxlen:
                     self._dropped += 1
                 self._seen[symbol] = stamp
+                self._seen_proof[symbol] = str(event.get("proof_sha256") or "")
                 self._pending.append({**event, "captured_monotonic": time.monotonic(),
                                       "captured_at": now.isoformat()})
                 self._verified += 1
@@ -219,6 +240,7 @@ class LockedMinuteMonitor:
             return {"verified": self._verified, "delivered": self._delivered,
                     "duplicate_notifications": self._duplicate_notifications,
                     "out_of_order_notifications": self._out_of_order_notifications,
+                    "revised_native_proofs": self._revised_native_proofs,
                     "expired": self._expired, "expired_superseded": self._expired_superseded,
                     "expired_latest": self._expired_latest, "dropped": self._dropped,
                     "delivery_measured": self._delivery_measured,
