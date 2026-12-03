@@ -137,3 +137,87 @@ def test_late_get_is_bound_to_actual_native_post_callback():
     assert 'read_worker_health(env=account_env)' in src
     assert 'US_TP_LIVE_QUOTE_EXPIRED' in src
     assert 'kis_client.place_us_sell_order' in src
+
+
+def test_created_tp_claim_delay_gets_at_most_one_fresh_quote():
+    recorded = []
+    def verify(q):
+        recorded.append(("CREATED_AUTHORITY", q["_quote_asof_epoch"]))
+        if q["_quote_asof_epoch"] < 95.0:
+            raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_EXPIRED")
+    def get():
+        recorded.append(("GET",))
+        return quote(t=100)
+    result, consumed = order_router._verify_tp_quote_before_submit_with_one_refresh(
+        quote(t=85), verify_created_authority=verify,
+        read_new_quote=get,
+    )
+    assert result["_quote_asof_epoch"] == 100
+    assert consumed is True
+    assert recorded == [
+        ("CREATED_AUTHORITY", 85), ("GET",), ("CREATED_AUTHORITY", 100)
+    ]
+
+
+def test_created_fresh_tp_does_not_call_second_kis_get():
+    original = quote(t=100)
+    q, consumed = order_router._verify_tp_quote_before_submit_with_one_refresh(
+        original, verify_created_authority=lambda _: None,
+        read_new_quote=lambda: pytest.fail("unexpected second KIS GET"),
+    )
+    assert q is original and consumed is False
+
+
+def test_created_stage4_or_reservation_error_never_triggers_refresh():
+    for code in (
+        "US_STAGE4_WRITER_FENCED_BEFORE_HTTP",
+        "US_ACCOUNT_RESERVATION_FENCED_BEFORE_HTTP",
+        "US_TP_STAGE_CLAIM_FENCED_AFTER_QUOTE",
+        "US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP",
+        "US_TP_LIVE_THRESHOLD_LOST",
+    ):
+        def fail(_quote, c=code):
+            raise KisUSPreSubmitError(c)
+        with pytest.raises(KisUSPreSubmitError, match=code):
+            order_router._verify_tp_quote_before_submit_with_one_refresh(
+                quote(t=90), verify_created_authority=fail,
+                read_new_quote=lambda: pytest.fail(
+                    "non-quote failure must NEVER trigger KIS GET"),
+            )
+
+
+def test_created_second_authority_failure_remains_strictly_pre_http():
+    events = []
+    def verify(candidate):
+        events.append(candidate["_quote_asof_epoch"])
+        if candidate["_quote_asof_epoch"] < 95:
+            raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_EXPIRED")
+        raise KisUSPreSubmitError("US_TP_STAGE_CLAIM_FENCED_AFTER_QUOTE")
+    with pytest.raises(KisUSPreSubmitError,
+                       match="US_TP_STAGE_CLAIM_FENCED_AFTER_QUOTE"):
+        order_router._verify_tp_quote_before_submit_with_one_refresh(
+            quote(t=80), verify_created_authority=verify,
+            read_new_quote=lambda: quote(t=100),
+        )
+    assert events == [80, 100]
+
+
+def test_created_requote_kis_get_error_cannot_retry_broker_post():
+    def expired(_):
+        raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_EXPIRED")
+    def broken():
+        raise TimeoutError("KIS quote timeout")
+    with pytest.raises(KisUSPreSubmitError, match="US_TP_LIVE_QUOTE_UNVERIFIED"):
+        order_router._verify_tp_quote_before_submit_with_one_refresh(
+            quote(t=50), verify_created_authority=expired,
+            read_new_quote=broken,
+        )
+
+
+def test_native_tp_one_extra_get_budget_spans_created_and_submitted():
+    src = inspect.getsource(order_router.route_order)
+    assert '_verify_tp_quote_before_submit_with_one_refresh(' in src
+    assert 'if _tp_requote_used:' in src
+    assert 'one_shot_reason' in src
+    assert '_refresh_expired_submitted_tp_quote_once(' in src
+    assert 'get_us_price' in src
