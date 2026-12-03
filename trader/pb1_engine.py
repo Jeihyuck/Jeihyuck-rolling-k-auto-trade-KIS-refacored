@@ -19541,7 +19541,12 @@ class PB1Engine:
                 _hints = [hint for ev in getattr(self, "_exit_evaluations", []) or []
                           if (hint := make_protective_target(ev, _hint_now))]
                 if _hints:
-                    if os.getenv("KR_PB1_CONCURRENT_PROTECTIVE_POLL_ENABLED", "0") == "1":
+                    if os.getenv("KR_PB1_CONCURRENT_PROTECTIVE_POLL_ENABLED", "1") == "1":
+                        # Practice PB1 protective observation uses the
+                        # existing shared WS quote cache. No second KIS
+                        # account/order client or writer is created; explicit
+                        # KR_PB1_CONCURRENT_PROTECTIVE_POLL_ENABLED=0 rolls
+                        # back to original serial read-only checkpoints.
                         from trader.kr.quote_wake import ConcurrentProtectiveYield
                         self._kr_protective_yield_monitor = ConcurrentProtectiveYield(_hints).start()
                         logger.info(
