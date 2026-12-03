@@ -306,7 +306,7 @@ def load_bars(db: sqlite3.Connection, *, trade_date: str, symbol: str,
 
 
 def opening_locked_coverage(db: sqlite3.Connection, *, trade_date: str,
-                            lanes: dict) -> dict:
+                            lanes: dict, now_et: datetime | None = None) -> dict:
     """Native opening 30m coverage AND first-persist latency, never WS bars.
 
     A historical backfill may satisfy 30/30 but will NOT pass the 5-second
@@ -327,6 +327,14 @@ def opening_locked_coverage(db: sqlite3.Connection, *, trade_date: str,
 
     open_at = datetime.fromisoformat(trade_date + "T09:30:00").replace(tzinfo=NY)
     close_at = open_at + timedelta(minutes=30)
+    current = datetime.now(NY) if now_et is None else now_et
+    if current.tzinfo is None:
+        raise ValueError("US_OPENING_COVERAGE_TIME_UNVERIFIED")
+    completed_before = current.astimezone(NY).replace(second=0, microsecond=0)
+    # Only completed exchange minutes are expected; never count future bars
+    # or report a false 240-bar shortfall before 10:00 ET.
+    completed_before = max(open_at, min(completed_before, close_at))
+    expected_per_symbol = int((completed_before - open_at).total_seconds() // 60)
     counts = []
     lag_all: list[float] = []
     for symbol, _exchange in selected:
@@ -334,7 +342,18 @@ def opening_locked_coverage(db: sqlite3.Connection, *, trade_date: str,
             raise ValueError("US415_OPENING_OWNER_INVALID")
         bars = load_bars(db, trade_date=trade_date, symbol=symbol,
                          owner="US_STANDARD")
-        coverage = opening_coverage(bars, trade_date)
+        # A replay store can contain newer verified bars than the audit
+        # observation time. They are not yet eligible for this snapshot.
+        eligible_bars = []
+        for bar in bars:
+            try:
+                stamp = datetime.fromisoformat(bar["time_et"])
+                if (stamp.tzinfo is not None and
+                        open_at <= stamp.astimezone(NY) < completed_before):
+                    eligible_bars.append(bar)
+            except (ValueError, TypeError, KeyError, OverflowError):
+                continue
+        coverage = opening_coverage(eligible_bars, trade_date)
         lags: list[float] = []
         for minute_raw, persisted_raw in db.execute("""
             SELECT b.minute_et, b.observed_utc FROM verified_bars b
@@ -350,7 +369,7 @@ def opening_locked_coverage(db: sqlite3.Connection, *, trade_date: str,
                 minute = datetime.fromisoformat(minute_raw)
                 persisted = datetime.fromisoformat(persisted_raw)
                 if (minute.tzinfo is None or persisted.tzinfo is None
-                        or not open_at <= minute < close_at):
+                        or not open_at <= minute < completed_before):
                     continue
                 lag_ms = (persisted - (minute + timedelta(minutes=1))).total_seconds()*1000.0
                 if math.isfinite(lag_ms) and lag_ms >= 0:
@@ -360,7 +379,8 @@ def opening_locked_coverage(db: sqlite3.Connection, *, trade_date: str,
         lag_all.extend(lags)
         counts.append({
             "symbol": symbol, "observed": coverage["observed_1m"],
-            "missing": coverage["missing_1m"],
+            "expected_completed": expected_per_symbol,
+            "missing": max(0, expected_per_symbol - coverage["observed_1m"]),
             "opening_high": coverage["opening_high"],
             "opening_low": coverage["opening_low"],
             "first_persist_lag_samples": len(lags),
@@ -368,12 +388,20 @@ def opening_locked_coverage(db: sqlite3.Connection, *, trade_date: str,
             "bar_close_to_first_persist_over_5s": sum(t > 5000 for t in lags),
         })
     present = sum(row["observed"] for row in counts)
-    target = 30 * len(selected)
+    target = expected_per_symbol * len(selected)
+    finalized = expected_per_symbol == 30
+    state = ("OPENING_IN_PROGRESS" if not finalized else
+             ("COMPLETE_FOR_SELECTED" if selected and present == target
+              else "DATA_WAIT"))
     return {
-        "state": "COMPLETE_FOR_SELECTED" if selected and present == target else "DATA_WAIT",
+        "state": state,
         "selected": len(selected), "observed": present,
-        "expected_selected": target, "missing": target - present,
-        "target_8x30_met": len(selected) == 8 and present == 240,
+        "expected_selected": target,
+        "expected_full_opening": 30 * len(selected),
+        "completed_minutes_per_symbol": expected_per_symbol,
+        "opening_30m_finalized": finalized,
+        "missing": max(0, target - present),
+        "target_8x30_met": finalized and len(selected) == 8 and present == 240,
         "latency_measure": "BAR_CLOSE_TO_FIRST_NATIVE_BAR_PERSIST",
         "first_persist_lag_samples": len(lag_all),
         "bar_close_to_first_persist_p50_ms": percentile_ms(lag_all, 0.5),
