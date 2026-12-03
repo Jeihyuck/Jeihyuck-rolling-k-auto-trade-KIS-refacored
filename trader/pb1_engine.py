@@ -3089,12 +3089,15 @@ class PB1Engine:
     @contextlib.contextmanager
     def _stage_timer(self, stage_name: str):
         started = time.perf_counter()
+        _trace_started = time.monotonic()
+        _trace_outcome = "OK"
         self._last_stage = stage_name
         os.environ["PB1_LAST_STAGE"] = stage_name
         logger.info("[PB1][STAGE][START] stage=%s", stage_name)
         try:
             yield
         except Exception as exc:
+            _trace_outcome = "EXCEPTION"
             elapsed = time.perf_counter() - started
             logger.warning(
                 "[PB1][STAGE][EXCEPTION] stage=%s elapsed=%.2f err_type=%s err=%s",
@@ -3105,12 +3108,20 @@ class PB1Engine:
             )
             raise
         finally:
+            _trace = getattr(self, "_kr_stage_trace", None)
+            if _trace is not None:
+                try:
+                    _trace.record(stage_name, _trace_started, time.monotonic(),
+                                  outcome=_trace_outcome, lane="PB1_ENGINE")
+                except Exception:
+                    logger.warning("[KR_CRITICAL_PATH][TRACE_ERROR] stage=%s", stage_name)
             elapsed = time.perf_counter() - started
             logger.info("[PB1][STAGE][END] stage=%s elapsed=%.2f", stage_name, elapsed)
 
     @contextlib.contextmanager
     def _stage_timer_with_timeout(self, stage_name: str, max_sec: float):
         started = time.perf_counter()
+        _trace_started = time.monotonic()
         self._last_stage = stage_name
         os.environ["PB1_LAST_STAGE"] = stage_name
         logger.info("[PB1][STAGE][START] stage=%s max_sec=%.2f", stage_name, max_sec)
@@ -3121,6 +3132,14 @@ class PB1Engine:
             error = exc
             raise
         finally:
+            _trace = getattr(self, "_kr_stage_trace", None)
+            if _trace is not None:
+                try:
+                    _trace.record(stage_name, _trace_started, time.monotonic(),
+                                  outcome=("EXCEPTION" if error else "DONE"),
+                                  lane="PB1_ENGINE")
+                except Exception:
+                    logger.warning("[KR_CRITICAL_PATH][TRACE_ERROR] stage=%s", stage_name)
             elapsed = time.perf_counter() - started
             # The stage budget is NOT the shared tick budget. Do not extend
             # KIS I/O availability when a short stage finishes quickly after
@@ -19895,7 +19914,8 @@ class PB1Engine:
             if self.phase in {"entry", "pm_entry"}:
                 t_pb1_start = time.monotonic()
                 scan_input_codes = [str(m.get("code") or "").zfill(6) for m in scan_members if m.get("code")]
-                candidates = self._compute_candidates_from_codes(scan_input_codes)
+                with self._stage_timer("entry.candidate_scoped_compute"):
+                    candidates = self._compute_candidates_from_codes(scan_input_codes)
                 _yield_result = _yield_to_kr_protection()
                 if _yield_result is not None:
                     return _yield_result
