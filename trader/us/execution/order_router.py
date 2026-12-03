@@ -3693,6 +3693,22 @@ def route_order(
                     _metrics["sell_signal_to_broker_boundary_dropped_count"] = (
                         int(_metrics.get("sell_signal_to_broker_boundary_dropped_count", 0)) + 1
                     )
+        # Final read-only gate as close to the native request callback exit
+        # as possible. Metrics/logging must not silently age a refreshed
+        # quote beyond the original five-second trading policy.
+        if _tp_quote is not None:
+            _last_decision_ok, _last_decision_reason = (
+                _tp_decision_fresh_for_native_http(
+                    intent, max_age_sec=_tp_max_age,
+                )
+            )
+            if not _last_decision_ok:
+                raise KisUSPreSubmitError(_last_decision_reason)
+            _last_quote_ok, _last_quote_reason = _tp_live_quote_threshold_proven(
+                intent, _tp_quote, now_epoch=time.time(),
+            )
+            if not _last_quote_ok:
+                raise KisUSPreSubmitError(_last_quote_reason)
 
     set_submit_boundary = getattr(kis_client, "set_before_order_http", None)
     clear_submit_boundary = getattr(kis_client, "clear_before_order_http", None)
