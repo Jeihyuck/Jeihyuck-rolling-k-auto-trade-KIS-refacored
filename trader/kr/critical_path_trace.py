@@ -139,6 +139,6 @@ class KRStageTrace:
         if marker not in {"[KR_CRITICAL_PATH][RUN]", "[KR_CRITICAL_PATH][TICK]"}:
             raise ValueError("UNSUPPORTED_TRACE_MARKER")
         logger.info(
-            "%s %s", marker,
+            marker + " %s",
             json.dumps(self.snapshot(), ensure_ascii=False, separators=(",", ":")),
         )
