@@ -5139,6 +5139,27 @@ class OrdersRepo:
                 "updated_at": func.now(),
             }
 
+            if existing_row is not None and (
+                env == "practice"
+                and str(strategy) == "pb1_pullback_close"
+                and str(status or "").upper() == "FILLED"
+            ):
+                from trader.kr.reconcile_order_noop import same_proven_filled_order
+                # The original source/epoch/portfolio collision checks have
+                # already executed. Only omit the identical terminal order
+                # UPDATE. Native KIS evidence, claim/settlement, inbox and
+                # correction paths still execute in the canonical reconciler.
+                if same_proven_filled_order(
+                    persisted=existing_row, incoming=payload,
+                ):
+                    logger.info(
+                        "[KR_P0][FILLED_ORDER_NOOP] code=%s side=%s "
+                        "source=EXACT_CONFIRMED_CUMULATIVE "
+                        "claim_skip=0 settlement_skip=0 correction_skip=0",
+                        code, side,
+                    )
+                    return str(existing_row["order_id"])
+
             if existing_row is not None:
                 result = conn.execute(
                     sa.update(self._schema.orders)
