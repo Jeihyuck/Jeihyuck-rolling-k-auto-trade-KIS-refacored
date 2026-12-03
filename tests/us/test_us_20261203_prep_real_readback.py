@@ -1,0 +1,117 @@
+"""US P0 V5 PREP: real builder -> canonical writer -> frozen lock -> BUY reader.
+
+No mocks for PREP builder, serialization, disk reader, HOT/WARM lock
+publisher, or canonical entry reader. Only external broker/DB effects are
+replaced in this deterministic pre-market integration test.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+import json
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from tests.us.test_us_prep_contract import _make_valid_inputs
+from trader.us import prep_contract as pc, path_contract
+from trader.us.entry_timing import opening_observer as obs
+
+
+DAY = "2026-12-01"
+NY = ZoneInfo("America/New_York")
+
+
+def _actual_pipeline(tmp_path, monkeypatch):
+    canonical_path = tmp_path / DAY / "prep_contract.json"
+    scored_path = tmp_path / DAY / "final30_scored.json"
+    signal_dir = tmp_path / "signals"
+    latest_path = signal_dir / "latest_prep_contract.json"
+    monkeypatch.setattr(pc, "us_prep_contract_path", lambda _day: canonical_path)
+    monkeypatch.setattr(pc, "us_signals_prep_contract_path",
+                        lambda: signal_dir / "prep_contract.json")
+    monkeypatch.setattr(pc, "us_signals_latest_prep_contract_path",
+                        lambda: latest_path)
+    monkeypatch.setattr(path_contract, "us_prep_contract_path",
+                        lambda _day: canonical_path)
+    monkeypatch.setattr(path_contract, "us_final30_scored_path",
+                        lambda _day: scored_path)
+    monkeypatch.setattr(path_contract, "us_signals_latest_prep_contract_path",
+                        lambda: latest_path)
+    monkeypatch.setattr(pc, "_current_git_commit_sha", lambda: "a" * 40)
+    monkeypatch.setattr("trader.us.run_manifest.pin_run_revision",
+                        lambda *_a, **_kw: None)
+    monkeypatch.setattr("trader.us.db.repos.get_today_broker_progress_order_count",
+                        lambda **_kw: 0)
+    monkeypatch.setattr("trader.us.db.repos.load_us_prep_entry_admission_snapshot",
+                        lambda **_kw: {"held": set(), "pending": set()})
+    monkeypatch.setenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "1")
+    du, cp, wl, validation, paths = _make_valid_inputs(30)
+    for row in wl["final30_scored"]:
+        row["entry_style_selected"] = "ENTRY_PULLBACK"
+        row["strategy_owner"] = "US_STANDARD"
+    # A runtime metadata object with a Path is accepted by the PREP JSON
+    # writer; the pre-fix in-memory SHA path raised TypeError at lock publish.
+    validation["source_path"] = Path("runtime/private/verified.json")
+    contract = pc.build_us_prep_contract(
+        trade_date=DAY, env="practice", status="OK",
+        dynamic_universe_result=du, candidate_pool_result=cp,
+        watchlist_result=wl, validation=validation, paths=paths,
+    )
+    contract["run_id"] = "real-prep-builder-run"
+    scored_path.parent.mkdir(parents=True, exist_ok=True)
+    scored_path.write_text(json.dumps({
+        "trade_date": DAY, "env": "practice",
+        "final30_scored": wl["final30_scored"],
+    }), encoding="utf-8")
+    return contract, wl["final30_scored"], canonical_path
+
+
+def test_actual_builder_writer_observer_and_entry_reader_share_disk_hash(
+        tmp_path, monkeypatch):
+    contract, rows, canonical_path = _actual_pipeline(tmp_path, monkeypatch)
+    saved = pc.save_us_prep_contract(contract)
+    assert saved["ok"], saved["errors"]
+    actual = json.loads(canonical_path.read_text(encoding="utf-8"))
+    assert contract == actual
+    assert contract["validation"]["source_path"] == "runtime/private/verified.json"
+    assert pc._canonical_prep_payload(contract) == contract
+    clock = datetime(2026, 12, 1, 8, 30, tzinfo=NY).timestamp()
+    stats = obs.publish_prep_collection_priority(
+        env="practice", scope="scope:epoch", trade_date=DAY,
+        rows=rows, contract=contract, base=tmp_path, now_epoch=clock,
+    )
+    assert stats["hot"] == 4 and stats["warm"] == 4
+    locked = obs.locked_prep_entry_pairs(
+        env="practice", scope="scope:epoch", trade_date=DAY,
+        base=tmp_path, now_epoch=clock + 1,
+    )
+    assert len(locked) == 8
+    manifest = obs.priority_manifest_path(
+        env="practice", scope="scope:epoch", trade_date=DAY,
+        base=tmp_path).with_suffix(".prep.json")
+    assert json.loads(manifest.read_text(encoding="utf-8"))[
+        "prep_contract_hash"] == obs._prep_collection_contract_hash(actual)
+    assert contract == json.loads(canonical_path.read_text(encoding="utf-8"))
+
+
+def test_atomic_json_replace_failure_keeps_previous_contract(tmp_path, monkeypatch):
+    target = tmp_path / "prep_contract.json"
+    pc._write_json(target, {"status": "first"})
+    original = target.read_bytes()
+
+    def fail_before_replace(*_args, **_kwargs):
+        raise OSError("injected pre-replace failure")
+
+    monkeypatch.setattr(pc.os, "replace", fail_before_replace)
+    with pytest.raises(OSError, match="injected pre-replace failure"):
+        pc._write_json(target, {"status": "second"})
+    assert target.read_bytes() == original
+    assert list(tmp_path.glob("prep_contract.json.*.tmp")) == []
+
+
+def test_prep_rejects_nan_before_authoritative_write():
+    with pytest.raises(ValueError):
+        pc._canonical_prep_payload({
+            "trade_date": DAY, "score": float("nan"),
+        })
