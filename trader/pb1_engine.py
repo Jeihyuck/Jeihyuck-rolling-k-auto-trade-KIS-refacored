@@ -19778,7 +19778,10 @@ class PB1Engine:
                     # EXIT, the fresh broker/epoch/risk/claim gates or the
                     # single writer; a regular periodic tick scans all
                     # remaining locked members as before.
-                    if os.getenv("KR_P0_EVENT_SCOPED_ENTRY_ENABLED", "1") == "1":
+                    # Do not activate reduced competing-candidate work before
+                    # same-input rank/slot parity and practice replay prove
+                    # the existing selection contract is preserved.
+                    if os.getenv("KR_P0_EVENT_SCOPED_ENTRY_ENABLED", "0") == "1":
                         from trader.kr.entry_priority_queue import _scope_digest
                         from trader.kr.event_scoped_entry_workset import (
                             event_scoped_new_buy_codes,
