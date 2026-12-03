@@ -47,7 +47,7 @@ def test_failures_and_timeouts_count_toward_p95_not_only_success_ticks():
     assert out["tick_p99_sec"] == 110.0
     assert out["tick_max_sec"] == 110.0
     assert out["status_counts"]["TIMEOUT"] == 1
-    assert "INSUFFICIENT_PER_DAY_TICK_SAMPLE" not in out["missing_gates"]
+    assert "INSUFFICIENT_PER_DAY_TICK_SAMPLE" in out["missing_gates"]
 
 
 def test_wrong_code_sha_is_not_counted_as_current_performance():
