@@ -25,12 +25,13 @@ def test_pending_buy_only_excluded_when_exact_known_status_and_side():
     remaining, omitted = locked_new_buy_workset(
         codes, broker_holdings=[],
         open_orders=[
-            {"code": "111111", "side": "BUY", "status": "SUBMITTED"},
-            {"code": "222222", "side": "SELL", "status": "SUBMITTED"},
-            {"code": "333333", "side": "BUY", "status": "FILLED"},
-            {"code": "444444", "side": "BUY", "status": "UNKNOWN"},
-            {"code": "555555", "side": "BUY", "status": "ERROR"},
+            {"code": "111111", "side": "BUY", "status": "SUBMITTED", "account_id": "practice:test:01", "trading_epoch_id": "epoch-current"},
+            {"code": "222222", "side": "SELL", "status": "SUBMITTED", "account_id": "practice:test:01", "trading_epoch_id": "epoch-current"},
+            {"code": "333333", "side": "BUY", "status": "FILLED", "account_id": "practice:test:01", "trading_epoch_id": "epoch-current"},
+            {"code": "444444", "side": "BUY", "status": "UNRESOLVED_ACK", "account_id": "practice:test:01", "trading_epoch_id": "epoch-current"},
+            {"code": "555555", "side": "BUY", "status": "ERROR", "account_id": "practice:test:01", "trading_epoch_id": "epoch-current"},
         ],
+        account_scope="practice:test:01", trading_epoch_id="epoch-current",
     )
     assert remaining == ["222222", "333333", "555555"]
     assert omitted == {
@@ -61,7 +62,8 @@ def test_holdings_take_precedence_over_pending_with_single_reason():
     codes = ["111111"]
     assert locked_new_buy_workset(
         codes, broker_holdings=[{"pdno": "111111", "hldg_qty": 4}],
-        open_orders=[{"code": "111111", "side": "BUY", "status": "INTENT"}],
+        open_orders=[{"code": "111111", "side": "BUY", "status": "INTENT", "account_id": "practice:test:01", "trading_epoch_id": "epoch-current"}],
+        account_scope="practice:test:01", trading_epoch_id="epoch-current",
     ) == ([], {"111111": "HELD_BROKER_POSITIVE"})
 
 
@@ -77,3 +79,26 @@ def test_runner_integration_maintains_original_locked_scan_and_final_authority()
     assert "allow_add=allow_add_to_existing" in locked
     assert "self._compute_candidates_from_codes(scan_input_codes)" in engine
     assert "locked_new_entry_reason" in engine
+
+
+def test_pending_scope_requires_both_current_account_and_current_epoch():
+    codes = ["111111", "222222", "333333", "444444"]
+    orders = [
+        {"code": "111111", "side": "BUY", "status": "ACKED",
+         "account_id": "practice:other:01", "trading_epoch_id": "epoch-current"},
+        {"code": "222222", "side": "BUY", "status": "CREATED",
+         "account_id": "practice:test:01", "trading_epoch_id": "epoch-old"},
+        {"code": "333333", "side": "BUY", "status": "UNRESOLVED_ACK",
+         "account_id": None, "trading_epoch_id": "epoch-current"},
+        {"code": "444444", "side": "BUY", "status": "UNRESOLVED_ACK",
+         "account_id": "practice:test:01", "trading_epoch_id": "epoch-current"},
+    ]
+    assert locked_new_buy_workset(
+        codes, broker_holdings=[], open_orders=orders,
+        account_scope="practice:test:01", trading_epoch_id="epoch-current",
+    ) == (["111111", "222222", "333333"],
+          {"444444": "PENDING_BUY_RECORDED"})
+    assert locked_new_buy_workset(
+        codes, broker_holdings=[], open_orders=orders,
+        account_scope="practice:test:01", trading_epoch_id=None,
+    ) == (codes, {})
