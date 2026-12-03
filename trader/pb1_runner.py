@@ -5607,6 +5607,7 @@ def run_once(
     runs_ledger_fail_open: bool = False,
     quote_wake_state=None,
 ) -> tuple[list[Path], bool, dict[str, int], str, str]:
+    _kr_run_once_started = time_mod.monotonic()
     if (os.getenv("MODE") or "").strip().lower() == "trade" and not (os.getenv("PB1_UNIVERSE_STRATEGY") or "").strip():
         os.environ["PB1_UNIVERSE_STRATEGY"] = "pb1_watchlist_final_scored"
 
@@ -8468,8 +8469,12 @@ def run_once(
             try:
                 result = engine_runner.run_close_cancel()
             finally:
+                _kr_close_cancel_finished = time_mod.monotonic()
                 kr_stage_trace.record(
-                    "close_cancel", _kr_cancel_started, time_mod.monotonic(),
+                    "close_cancel", _kr_cancel_started, _kr_close_cancel_finished,
+                )
+                kr_stage_trace.set_window(
+                    _kr_run_once_started, _kr_close_cancel_finished,
                 )
                 kr_stage_trace.emit(logger)
         else:
@@ -8514,6 +8519,9 @@ def run_once(
                     "engine_run", engine_runner._kr_engine_started_mono, _engine_end,
                     outcome=("OK" if engine_completed else "FAILED"),
                 )
+                # An explicit boundary prevents an early broker/DB bottleneck
+                # from disappearing from the coverage denominator.
+                kr_stage_trace.set_window(_kr_run_once_started, _engine_end)
                 # Emit even on failures or accepted-SELL partial exits, which
                 # return before the normal postprocess epilogue.
                 kr_stage_trace.emit(logger)
