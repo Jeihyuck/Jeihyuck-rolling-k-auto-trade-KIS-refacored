@@ -190,7 +190,9 @@ if [[ "${US_STAGE123_PAPER_PROFILE}" == "ON" ]]; then
   fi
 fi
 
-max_minutes="${US_AM_MAX_MINUTES:-180}"
+# US regular session has no lunch halt; default AM monitoring continues
+# through the 13:00 ET handoff. Explicit operator caps remain respected.
+max_minutes="${US_AM_MAX_MINUTES:-210}"
 interval_sec="${US_SESSION_INTERVAL_SEC:-300}"
 run_mode="${US_RUN_MODE:-TRADE}"
 # Windows Task Scheduler may retry a failed US session only inside its

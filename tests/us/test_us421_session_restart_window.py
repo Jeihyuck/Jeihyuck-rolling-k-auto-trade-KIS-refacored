@@ -14,15 +14,18 @@ NY = ZoneInfo("America/New_York")
 
 @pytest.mark.parametrize(("session", "stamp", "expected"), [
     ("am", "2026-12-01T09:30:00", 180),
-    ("am", "2026-12-01T10:15:00", 135),
-    ("am", "2026-12-01T12:29:30", 0),
-    ("am", "2026-12-01T12:30:00", 0),
+    ("am", "2026-12-01T10:15:00", 165),
+    ("am", "2026-12-01T12:29:30", 30),
+    ("am", "2026-12-01T12:30:00", 30),
+    ("am", "2026-12-01T12:45:00", 15),
+    ("am", "2026-12-01T12:59:59", 0),
+    ("am", "2026-12-01T13:00:00", 0),
     ("afternoon", "2026-12-01T12:59:59", 0),
     ("afternoon", "2026-12-01T13:00:00", 180),
     ("afternoon", "2026-12-01T15:59:30", 0),
     ("afternoon", "2026-12-01T16:00:00", 0),
     ("am", "2026-07-01T09:30:00", 180),
-    ("am", "2026-11-27T10:01:00", 149),
+    ("am", "2026-11-27T10:01:00", 179),
     ("afternoon", "2026-11-27T13:00:00", 0),
     ("am", "2026-12-05T10:00:00", 0),
 ])
@@ -80,3 +83,28 @@ def test_scheduler_retry_is_scope_limited_to_us_am_afternoon():
         assert "session_restart_window" in script
         assert "NULLIM_SCHEDULER_OWNER" in script
         assert "SKIP_SESSION_CUTOFF" in script
+
+
+def test_am_full_default_protective_coverage_and_pm_no_overlap():
+    am_start = datetime(2026, 12, 1, 9, 30, tzinfo=NY)
+    am_last = datetime(2026, 12, 1, 12, 45, tzinfo=NY)
+    pm_open = datetime(2026, 12, 1, 13, 0, tzinfo=NY)
+    kwargs = {"expected_trade_date": "2026-12-01"}
+    assert remaining_session_minutes(
+        session="am", at=am_start, configured_minutes=210, **kwargs) == 210
+    assert remaining_session_minutes(
+        session="am", at=am_last, configured_minutes=210, **kwargs) == 15
+    assert remaining_session_minutes(
+        session="am", at=pm_open, configured_minutes=210, **kwargs) == 0
+    assert remaining_session_minutes(
+        session="afternoon", at=pm_open,
+        configured_minutes=185, **kwargs) == 180
+
+
+def test_am_wsl_default_and_env_template_cover_full_210_minutes():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    script = (root / "scripts/wsl/run-us-am.sh").read_text()
+    template = (root / ".env.example").read_text()
+    assert 'US_AM_MAX_MINUTES:-210' in script
+    assert "US_AM_MAX_MINUTES=210" in template
