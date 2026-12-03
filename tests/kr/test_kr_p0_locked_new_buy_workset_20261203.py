@@ -76,7 +76,7 @@ def test_runner_integration_maintains_original_locked_scan_and_final_authority()
     assert "locked_new_entry_scan_codes" in locked
     assert "locked_new_buy_workset" in locked
     assert "if _locked_scan[\"state\"] == \"PREP_LOCK_SCAN_ACTIVE\"" in locked
-    assert "if member[\"code\"] in _work_allowed" in locked
+    assert 'if m["code"] in _work_allowed' in locked
     assert "allow_add=allow_add_to_existing" in locked
     assert "self._compute_candidates_from_codes(scan_input_codes)" in engine
     assert "locked_new_entry_reason" in engine
