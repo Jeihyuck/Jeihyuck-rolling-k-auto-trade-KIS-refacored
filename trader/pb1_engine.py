@@ -19939,6 +19939,35 @@ class PB1Engine:
                 with self._stage_timer("entry.candidate_scoped_compute"):
                     candidates = self._compute_candidates_from_codes(scan_input_codes)
                 _yield_result = _yield_to_kr_protection()
+                if scan_source == "final30_locked_hot_warm":
+                    # Stage evidence only: a computed setup is not a READY
+                    # signal, and no BUY permit or rank is produced here.
+                    # This distinguishes a never-computed HOT/WARM symbol
+                    # from a fully evaluated but later rejected order.
+                    _computed_by_code = {
+                        str(getattr(c, "code", "")): c for c in candidates or []
+                    }
+                    for _candidate_code in scan_input_codes:
+                        _computed = _computed_by_code.get(_candidate_code)
+                        _facts = (getattr(_computed, "features", None) or {}
+                                  if _computed is not None else {})
+                        _compute_state = (
+                            "NOT_COMPUTED"
+                            if _computed is None else
+                            "DATA_UNKNOWN" if not bool(_facts.get("data_ok"))
+                            else "CANDIDATE_COMPUTED"
+                        )
+                        logger.info(
+                            "[KR_P0][NEW_BUY_CANDIDATE_AUDIT] code=%s "
+                            "state=%s setup_ok=%s yield_requested=%s "
+                            "reason_sample=%s order_authorization=0",
+                            _candidate_code, _compute_state,
+                            int(bool(getattr(_computed, "setup_ok", False))),
+                            int(_yield_result is not None),
+                            ",".join(str(r) for r in
+                                     (getattr(_computed, "reasons", None) or [])[:3])
+                            if _computed is not None else "NOT_RETURNED",
+                        )
                 if _yield_result is not None:
                     return _yield_result
                 self._reject_summary_candidates = list(candidates or [])
