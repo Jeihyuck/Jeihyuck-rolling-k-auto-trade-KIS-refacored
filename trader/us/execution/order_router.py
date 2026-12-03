@@ -80,6 +80,34 @@ _US_PRE_HTTP_CODES = (
 )
 
 
+_US_STAGE4_HEALTH_CAUSES = frozenset({
+    "US_STAGE4_WRITER_PRACTICE_ONLY",
+    "US_STAGE4_WRITER_DATABASE_UNAVAILABLE",
+    "US_STAGE4_WORKER_PROCESS_DEAD",
+    "US_STAGE4_WRITER_NOT_READY",
+    "US_STAGE4_WRITER_POLICY_NOT_ARMED",
+    "US_STAGE4_WORKER_GENERATION_NOT_CONFIGURED",
+    "US_STAGE4_WRITER_GENERATION_MISMATCH",
+    "US_STAGE4_WRITER_TIMESTAMP_UNVERIFIED",
+    "US_STAGE4_WRITER_STALE",
+    "US_STAGE4_RECONCILE_NOT_VERIFIED",
+    "US_STAGE4_WORKER_STALE",
+})
+
+
+def safe_stage4_pre_http_failure_cause(exc: BaseException) -> str:
+    """Exact code-owned allowlist only; never copy SQL, token or account text."""
+    cursor = exc
+    for _ in range(4):
+        if cursor is None:
+            break
+        value = str(cursor).strip()
+        if value in _US_STAGE4_HEALTH_CAUSES:
+            return value
+        cursor = getattr(cursor, "__cause__", None)
+    return "US_STAGE4_HEALTH_UNCLASSIFIED"
+
+
 def classify_us_pre_http_failure_code(error: BaseException) -> str:
     """Stable diagnostic code; never expose arbitrary exception text or secrets."""
     raw = str(error)
@@ -3520,6 +3548,14 @@ def route_order(
                         }):
                     raise RuntimeError("US_STAGE4_RECONCILE_NOT_VERIFIED")
             except Exception as _stage4_post_transition_exc:
+                logger.warning(
+                    "[US_STAGE4][PRE_HTTP_FENCE] phase=SUBMITTED symbol=%s "
+                    "reason_code=%s action=NO_KIS_POST",
+                    symbol_upper,
+                    safe_stage4_pre_http_failure_cause(
+                        _stage4_post_transition_exc,
+                    ),
+                )
                 raise KisUSPreSubmitError(
                     "US_STAGE4_WRITER_FENCED_BEFORE_HTTP"
                 ) from _stage4_post_transition_exc
@@ -3599,6 +3635,11 @@ def route_order(
                                 }):
                             raise RuntimeError("STAGE4_CHANGED_DURING_TP_QUOTE_REFRESH")
                     except Exception as exc:
+                        logger.warning(
+                            "[US_STAGE4][PRE_HTTP_FENCE] phase=TP_REQUOTE "
+                            "symbol=%s reason_code=%s action=NO_KIS_POST",
+                            symbol_upper, safe_stage4_pre_http_failure_cause(exc),
+                        )
                         raise KisUSPreSubmitError(
                             "US_STAGE4_WRITER_FENCED_BEFORE_HTTP"
                         ) from exc
