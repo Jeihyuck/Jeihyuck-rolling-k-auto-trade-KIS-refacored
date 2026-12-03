@@ -434,6 +434,36 @@ class ActiveEntryYield:
         return None
 
 
+def probe_protective_targets_all(targets, now, *, probe=probe_protective_targets):
+    """Bounded read-only scan: preserve separate hard-stop hints for each holding.
+
+    The previous single-hit probe always returned the first breached symbol,
+    starving later breached symbols while the first breach remained active.
+    This reads at most ten already-authorized shared WS targets; it never
+    creates a decision, risk permit or broker request.
+    """
+    hits = []
+    seen = set()
+    for target in tuple(targets)[:10]:
+        code = target.get("code") if isinstance(target, dict) else None
+        if not isinstance(code, str) or code in seen:
+            continue
+        seen.add(code)
+        try:
+            hit = probe((target,), now)
+        except Exception:
+            # Price observation cannot cancel a prior protective hint or
+            # change the canonical SELL policy.
+            continue
+        if (isinstance(hit, dict)
+                and hit.get("kind") == "PROTECTIVE_HARD_STOP_HINT"
+                and hit.get("is_order_authorization") is False
+                and hit.get("code") == code):
+            hits.append(hit)
+    return hits
+
+
+
 class ConcurrentProtectiveYield:
     """One read-only WS watcher independent of the single PB1 order writer.
 
@@ -444,11 +474,14 @@ class ConcurrentProtectiveYield:
     latency during a blocked writer/order request.
     """
 
-    def __init__(self, targets, *, probe=probe_protective_targets,
+    def __init__(self, targets, *, probe=probe_protective_targets_all,
                  interval=5.0, max_runtime_sec=180.0):
         import threading
         self.targets = tuple(targets[:10])
         self.probe = probe
+        self._lock = threading.Lock()
+        self._signals_by_code = {}
+        self._observations = 0
         self.interval = max(0.05, min(10.0, float(interval)))
         # Cover the measured long entry ticks, but never outlive the
         # original 180-second owner-stop hint validity.
@@ -482,20 +515,30 @@ class ConcurrentProtectiveYield:
                         or finished.date() != observed.date()
                         or not time(9, 0) <= finished.time() <= time(15, 5)):
                     return
-                if (isinstance(signal, dict)
-                        and signal.get("kind") == "PROTECTIVE_HARD_STOP_HINT"
-                        and signal.get("is_order_authorization") is False
-                        and signal.get("code") in {t["code"] for t in self.targets}
-                        and not self._stop.is_set()):
-                    # Refresh the latch while a DB or other owner operation
-                    # remains blocked. A one-shot signal would expire after
-                    # ten seconds and silently lose hard-stop observation.
-                    self.hit = {
-                        "code": signal["code"], "kind": "PROTECTIVE_HARD_STOP_HINT",
-                        "is_order_authorization": False,
-                        "observed_at": observed.isoformat(),
-                    }
-                    self._ready.set()
+                signals = signal if isinstance(signal, list) else (
+                    [signal] if isinstance(signal, dict) else []
+                )
+                allowed = {t["code"] for t in self.targets}
+                with self._lock:
+                    for item in signals[:10]:
+                        if (not isinstance(item, dict)
+                                or item.get("kind") != "PROTECTIVE_HARD_STOP_HINT"
+                                or item.get("is_order_authorization") is not False
+                                or item.get("code") not in allowed
+                                or self._stop.is_set()):
+                            continue
+                        # Keep one latest proof per existing position rather
+                        # than overwriting one symbol with another. The
+                        # canonical SELL-first pass revalidates all positions.
+                        hint = {
+                            "code": item["code"], "kind": "PROTECTIVE_HARD_STOP_HINT",
+                            "is_order_authorization": False,
+                            "observed_at": observed.isoformat(),
+                        }
+                        self._signals_by_code[item["code"]] = hint
+                        self._observations += 1
+                        self.hit = hint  # legacy read-only diagnostic
+                        self._ready.set()
             except Exception:
                 # Optional transport observation must not affect SELL/BUY lanes.
                 pass
@@ -507,16 +550,20 @@ class ConcurrentProtectiveYield:
     def check(self, *, now, monotonic):
         if not self._ready.is_set() or self._stop.is_set():
             return None
-        try:
-            observed = datetime.fromisoformat(self.hit["observed_at"])
-            if (now.tzinfo is None or observed.tzinfo is None
-                    or now.astimezone(KST).date() != observed.astimezone(KST).date()
-                    or not time(9, 0) <= now.astimezone(KST).time() <= time(15, 5)
-                    or not 0 <= (now - observed).total_seconds() <= 10):
-                return None
-            return self.hit
-        except (TypeError, ValueError, KeyError, AttributeError):
+        if now.tzinfo is None or not time(9, 0) <= now.astimezone(KST).time() <= time(15, 5):
             return None
+        with self._lock:
+            snapshots = list(self._signals_by_code.values())
+        for hint in sorted(snapshots, key=lambda item: (item["observed_at"], item["code"])):
+            try:
+                observed = datetime.fromisoformat(hint["observed_at"])
+                if (observed.tzinfo is not None
+                        and now.astimezone(KST).date() == observed.astimezone(KST).date()
+                        and 0 <= (now - observed).total_seconds() <= 10):
+                    return dict(hint)
+            except (TypeError, ValueError, KeyError, AttributeError):
+                continue
+        return None
 
     def close(self):
         self._stop.set()
