@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from tests.us.test_us_prep_contract import _make_valid_inputs
-from trader.us import prep_contract as pc, path_contract
+from trader.us import prep_contract as pc, path_contract, runtime_paths
 from trader.us.entry_timing import opening_observer as obs
 
 
@@ -33,6 +33,8 @@ def _actual_pipeline(tmp_path, monkeypatch):
     monkeypatch.setattr(pc, "us_signals_latest_prep_contract_path",
                         lambda: latest_path)
     monkeypatch.setattr(path_contract, "us_prep_contract_path",
+                        lambda _day: canonical_path)
+    monkeypatch.setattr(runtime_paths, "us_prep_contract_path",
                         lambda _day: canonical_path)
     monkeypatch.setattr(path_contract, "us_final30_scored_path",
                         lambda _day: scored_path)
@@ -192,7 +194,7 @@ def test_strict_live_prep_cannot_race_existing_account_epoch_run(
     monkeypatch.setenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "1")
     monkeypatch.setattr(prep_runner, "_prep_process_lock_path",
                         lambda **_kw: lock_path)
-    monkeypatch.setattr(prep_runner, "_run_prep_core",
+    monkeypatch.setattr(prep_runner, "save_us_prep_run",
                         lambda **_kw: pytest.fail(
                             "contending PREP must never reselect or overwrite"))
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
