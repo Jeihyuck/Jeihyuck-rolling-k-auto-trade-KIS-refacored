@@ -32,11 +32,13 @@ def locked_new_buy_workset(
     open_orders: Iterable[dict] | None,
     account_scope: str | None = None,
     trading_epoch_id: str | None = None,
+    broker_holdings_verified: bool = False,
     allow_add: bool = False,
 ) -> tuple[list[str], dict[str, str]]:
     """Return (remaining ordered codes, explicitly omitted reasons).
 
-    Caller verifies PREP lock and account/epoch. Never infer absence from
+    Caller verifies PREP lock and account/epoch. Positive KIS holdings
+    need a separate source/freshness proof. Never infer absence from
     missing or broken broker evidence. In that case leave the code for the
     existing final admission gate. ADD must not inherit NEW BUY filtering.
     """
@@ -44,7 +46,9 @@ def locked_new_buy_workset(
     if allow_add:
         return canonical, {}
     held: set[str] = set()
-    for row in broker_holdings or ():
+    # Only a source/freshness-verified KIS snapshot may remove a symbol
+    # from new-BUY work. Cached/unknown evidence is not a skip permit.
+    for row in (broker_holdings or ()) if broker_holdings_verified else ():
         if not isinstance(row, dict):
             continue
         code = _code(row.get("pdno") or row.get("stck_shrn_iscd") or row.get("code"))
