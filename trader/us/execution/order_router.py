@@ -606,6 +606,37 @@ def _refresh_expired_submitted_tp_quote_once(
     return refreshed
 
 
+def _verify_tp_quote_before_submit_with_one_refresh(
+    original_quote: dict, *, verify_created_authority, read_new_quote,
+) -> tuple[dict, bool]:
+    """One bounded GET if authoritative CREATED checks themselves age a quote.
+
+    The first verification rechecks Stage4, reservation, exact TP stage and
+    Tick permissions as normal. Only the *exact* expired-quote reason may
+    trigger one GET and a complete re-run of those same CREATED checks.
+    Never upgrade unrelated authority errors or silently retry broker POST.
+    """
+    from trader.us.execution.kis_us_client import KisUSPreSubmitError
+    if not callable(verify_created_authority):
+        raise KisUSPreSubmitError("US_TP_STAGE_CLAIM_FENCED_AFTER_QUOTE")
+    try:
+        verify_created_authority(original_quote)
+        return original_quote, False
+    except KisUSPreSubmitError as exc:
+        if str(exc) != "US_TP_LIVE_QUOTE_EXPIRED":
+            raise
+    if not callable(read_new_quote):
+        raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_UNVERIFIED")
+    try:
+        refreshed = read_new_quote()
+    except Exception as exc:
+        raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_UNVERIFIED") from exc
+    # Any KIS-source/staleness/TP threshold regression is checked again by
+    # exactly the same complete CREATED authority gate; no retry loop.
+    verify_created_authority(refreshed)
+    return refreshed, True
+
+
 def _assert_tp_post_quote_submit_authority(
     intent: dict, quote: dict, *, account_env: str, context: Any,
     account_authority: Any, attempt_id: str, client_order_key: str,
@@ -3425,20 +3456,30 @@ def route_order(
                 raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_UNVERIFIED") from _tp_quote_exc
             if not _tp_quote_ok:
                 raise KisUSPreSubmitError(_tp_quote_reason)
-            # A slow KIS quote GET (or subsequent DB authority check) can
-            # expire Stage4, Tick, reservation or the quote itself. This is
-            # the LAST gate within the native pre-requests.post callback.
-            _assert_tp_post_quote_submit_authority(
-                intent, _tp_quote, account_env=account_env, context=context,
-                account_authority=_account_authority,
-                attempt_id=str(intent["submit_attempt_id"]),
-                client_order_key=str(order_key or ""),
-                strategy_owner=str(
-                    intent.get("strategy_owner")
-                    or lifecycle_meta.get("strategy_owner") or ""
-                ).strip().upper(),
-                symbol=symbol_upper, side=side, qty=qty,
-                max_decision_age_sec=_tp_max_age,
+            # A slow CREATED-state Stage4/claim check can itself age the
+            # original verified GET past the five-second quote fence.
+            # Permit ONE additional read-only GET across the entire
+            # pre-/post-SUBMITTED sequence, never an unbounded retry.
+            def _verify_created_tp_quote(candidate):
+                return _assert_tp_post_quote_submit_authority(
+                    intent, candidate, account_env=account_env, context=context,
+                    account_authority=_account_authority,
+                    attempt_id=str(intent["submit_attempt_id"]),
+                    client_order_key=str(order_key or ""),
+                    strategy_owner=str(
+                        intent.get("strategy_owner")
+                        or lifecycle_meta.get("strategy_owner") or ""
+                    ).strip().upper(),
+                    symbol=symbol_upper, side=side, qty=qty,
+                    max_decision_age_sec=_tp_max_age,
+                )
+            _tp_quote, _tp_requote_used = (
+                _verify_tp_quote_before_submit_with_one_refresh(
+                    _tp_quote, verify_created_authority=_verify_created_tp_quote,
+                    read_new_quote=lambda: kis_client.get_us_price(
+                        symbol_upper, exchange,
+                    ),
+                )
             )
         # The exact reservation and TP claims must still be CREATED above.
         # Transition the SAME Attempt only after slow quote GET and final
@@ -3585,9 +3626,12 @@ def route_order(
                 if context is not None and not context.broker_submit_allowed():
                     raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
 
+            # If the single extra KIS GET was already used before
+            # SUBMITTED, expiry here remains a hard no-POST fence.
             _tp_quote = _refresh_expired_submitted_tp_quote_once(
                 intent, _tp_quote, symbol=symbol_upper, exchange=exchange,
-                quote_reader=kis_client.get_us_price,
+                quote_reader=(None if _tp_requote_used
+                              else kis_client.get_us_price),
                 verify_current_authority=_recheck_all_after_late_tp_get,
             )
         if context is not None and not context.broker_submit_allowed():
