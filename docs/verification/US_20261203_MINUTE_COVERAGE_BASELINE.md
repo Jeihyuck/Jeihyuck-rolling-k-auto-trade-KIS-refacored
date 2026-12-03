@@ -1,7 +1,7 @@
 # US P0 V5 PR B — completed 1m coverage baseline
 
 - Trade execution remains unchanged: no direct KIS order path, quote substitution, or changed Strategy/Risk Gate.
-- PREP admission is held by PR A #423 (baseline `d35096b62f87c674bf7702b7f9b4142e3dd5945a`).
+- PREP admission is held by merged PR #423 (squash SHA `1fae7170bcecad9f18e1c788dafe124b5a7b9dab`).
 - Existing `opening_locked_coverage()` used `30 * selected` as its expected count even before 10:00 ET. This over-reported missing bars before the opening window ended.
 - The revision now uses an explicit timezone-aware audit instant; the 09:30–09:59 ET period contributes only bars strictly before the current completed-minute boundary.
 - 09:30:59 ET: 0 expected; 09:45:12 ET: 15 per selected symbol; 10:00 ET and later: 30 per symbol. Eight members thus have expected 0, 120 and 240, respectively.
@@ -19,8 +19,9 @@
 
 ## CI and stacked-order acceptance
 
-At code-merge time, PR #423 must be reviewed first. The PR B worktree is
-based on PR A SHA `42350b70f0dcae3d336c2c3e7b6da7afb476e1cb` and
-must not independently publish a new frozen PREP. Use the existing verified
-pair reader and the account+epoch-scoped native SQLite source. Run the entire
-US suite as a combined A+B change before retargeting the stacked PR to A.
+PR #423 was merged first. PR B was rebased onto the resulting exact
+`dual-agent` commit `1fae7170bcecad9f18e1c788dafe124b5a7b9dab`,
+which already contains the merged session and TP code (#425 / #427).
+Only the three Native-1m coverage files are included in this PR;
+no second PREP or order path is introduced. Test on this exact combined
+HEAD before merge, then treat broker/WSL runtime proof as a separate gate.
