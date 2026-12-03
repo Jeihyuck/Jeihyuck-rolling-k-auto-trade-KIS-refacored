@@ -50,4 +50,5 @@ def test_connected_only_to_verified_locked_scope_and_single_writer():
     assert '"monitor_captured_monotonic": _kr416_tick_event["started"]' in runner
     assert "[KR_LATENCY][EVENT_TO_CANDIDATE_EVAL_START]" in engine
     assert "[KR_LATENCY][EVENT_TO_CANONICAL_SHORTLIST]" in engine
-    assert 'KR_P0_EVENT_SCOPED_ENTRY_ENABLED", "0"' in engine
+    assert 'KR_P0_EVENT_SCOPED_ENTRY_ENABLED", "1"' in engine
+    assert "action=FULL_CANONICAL_EVALUATION" in engine
