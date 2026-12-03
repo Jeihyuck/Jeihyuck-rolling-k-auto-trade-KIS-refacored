@@ -60,3 +60,60 @@ def test_reject_non_hot_warm_and_infinite_and_authorization_hints():
     assert mon.observe_once(at(9, 32, 5)) == 0
     assert mon.snapshot()["verified"] == 0
     assert mon.take_fresh(at(9, 32, 10)) == []
+
+
+def test_new_proof_digest_on_same_completed_bar_is_revision_not_duplicate():
+    bar = at(9, 31)
+    old = {**event("000001", bar), "proof_sha256": "a" * 64}
+    new = {**event("000001", bar), "proof_sha256": "b" * 64}
+    seq = [[old], [new], [new]]
+    mon = LockedMinuteMonitor(date="2026-12-01", account_scope="practice:account:01",
+                              reader=lambda **_: seq.pop(0))
+    assert mon.observe_once(at(9, 32, 5)) == 1
+    assert mon.observe_once(at(9, 32, 6)) == 1
+    assert mon.observe_once(at(9, 32, 7)) == 0
+    stats = mon.snapshot()
+    assert stats["revised_native_proofs"] == 1
+    assert stats["duplicate_notifications"] == 1
+    from trader.kr.minute_event_monitor import coalesce_fresh_notifications
+    events = mon.take_fresh(at(9, 32, 9))
+    deduped = coalesce_fresh_notifications(
+        events, now=at(9, 32, 9), date="2026-12-01",
+    )
+    assert len(deduped) == 1
+    assert deduped[0]["proof_sha256"] == "b" * 64
+
+
+def test_verified_reader_does_not_consume_revision_based_only_on_old_digest(monkeypatch):
+    from trader.kr import locked_minute_events as native
+    from hashlib import sha256
+
+    bar = at(9, 31)
+    proof = {"sha256": "b" * 64, "bars": [{"timestamp": bar.isoformat()}],
+             "source_conflicts": []}
+    stored = {"events": {
+        "000001": {"code": "000001", "tier": "HOT",
+                   "bar_ts": bar.isoformat(), "proof_sha256": "b" * 64,
+                   "is_order_authorization": False},
+    }}
+    monkeypatch.setattr(native, "_collection_scope_ok", lambda *_: True)
+    monkeypatch.setattr(native, "load_prep_collection",
+                        lambda **_: {"hot": ["000001"], "warm": [],
+                                    "universe_hash": "test"})
+    monkeypatch.setattr(native, "_load_events", lambda **_: stored)
+    monkeypatch.setattr(native, "load_opening_proof", lambda **_: proof)
+    monkeypatch.setattr(native, "clean_completed_bars",
+                        lambda bars, now: bars)
+    kwargs = {"date": "2026-12-01", "account_scope": "practice:account:01",
+              "now": at(9, 32, 10)}
+    revision = native.read_new_verified_events(
+        seen={"000001": bar.isoformat() + "|" + "a" * 64}, **kwargs
+    )
+    assert len(revision) == 1
+    assert revision[0]["proof_sha256"] == "b" * 64
+    assert native.read_new_verified_events(
+        seen={"000001": bar.isoformat() + "|" + "b" * 64}, **kwargs
+    ) == []
+    assert native.read_new_verified_events(
+        seen={"000001": bar.isoformat()}, **kwargs
+    ) == []
