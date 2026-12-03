@@ -19662,6 +19662,9 @@ class PB1Engine:
         if self.phase == "prep":
             watchlist_members, watchlist_reason = self._load_today_watchlist_members()
         
+        # Tick-local counterfactual evidence; non-entry and legacy paths
+        # never inherit another tick's speculative wake selection.
+        _kr_p0_wake_shadow_codes = None
         # ✅ CRITICAL: entry는 final30만 입력으로 사용 (유니버스/후보 재생성 금지)
         if self.phase in {"entry", "pm_entry"}:
             code_market = {
@@ -19701,7 +19704,6 @@ class PB1Engine:
             # KR416: keep the original 30-row contract for market/risk context,
             # but run STANDARD new-entry work only for immutable PREP HOT/WARM.
             # This is after protective exits; preserve ADD and CLOSE behavior.
-            _kr_p0_wake_shadow_codes = None
             if (
                 os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
                 and self.STRATEGY_NAME == "pb1_pullback_close"
