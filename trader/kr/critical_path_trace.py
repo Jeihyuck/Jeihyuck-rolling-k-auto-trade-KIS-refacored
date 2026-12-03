@@ -25,6 +25,7 @@ class KRStageTrace:
         self._spans: list[dict[str, Any]] = []
         self._overflow = 0
         self._invalid = 0
+        self._window: tuple[float, float] | None = None
 
     def record(self, stage: str, started: float, finished: float,
                *, outcome: str = "DONE", lane: str = "KR") -> bool:
@@ -49,32 +50,57 @@ class KRStageTrace:
         })
         return True
 
+    def set_window(self, started: float, finished: float) -> bool:
+        """Bind the measured runner boundary, exposing uninstrumented time.
+
+        The root window is NOT a stage and must never increase coverage.
+        """
+        try:
+            a, b = float(started), float(finished)
+            if not isfinite(a) or not isfinite(b) or b < a:
+                raise ValueError("invalid runner window")
+        except (TypeError, ValueError, OverflowError):
+            self._invalid += 1
+            return False
+        self._window = (a, b)
+        return True
+
     def snapshot(self) -> dict[str, Any]:
         """Account for overlaps and unknown gaps without inventing attribution."""
         spans = sorted(self._spans, key=lambda s: (s["started"], s["finished"]))
-        if not spans:
+        scope = ("run_once_entry_to_engine_exit"
+                 if self._window is not None else "observed_stages_only")
+        if not spans and self._window is None:
             return {
                 "run_id": self.run_id, "spans": [], "span_count": 0,
                 "observed_window_ms": 0.0, "covered_ms": 0.0,
                 "unattributed_ms": 0.0, "overlap_ms": 0.0,
                 "coverage_pct": None, "overflow": self._overflow,
-                "invalid": self._invalid, "scope": "observed_stages_only",
+                "invalid": self._invalid, "scope": scope,
             }
-        first = spans[0]["started"]
-        last = max(x["finished"] for x in spans)
-        union_start = spans[0]["started"]
-        union_end = spans[0]["finished"]
+        first = self._window[0] if self._window else spans[0]["started"]
+        last = self._window[1] if self._window else max(
+            x["finished"] for x in spans)
+        # The root is not a stage. Only real measured stage windows contribute.
+        clipped = [
+            (max(first, item["started"]), min(last, item["finished"]))
+            for item in spans
+            if item["finished"] >= first and item["started"] <= last
+        ]
+        clipped = [(a, b) for a, b in clipped if b >= a]
         union_sec = 0.0
-        for span in spans[1:]:
-            if span["started"] <= union_end:
-                union_end = max(union_end, span["finished"])
-            else:
-                union_sec += union_end - union_start
-                union_start, union_end = span["started"], span["finished"]
-        union_sec += union_end - union_start
+        if clipped:
+            union_start, union_end = clipped[0]
+            for start, end in clipped[1:]:
+                if start <= union_end:
+                    union_end = max(union_end, end)
+                else:
+                    union_sec += union_end - union_start
+                    union_start, union_end = start, end
+            union_sec += union_end - union_start
         window_ms = max(0.0, (last - first) * 1000.0)
         covered_ms = union_sec * 1000.0
-        inclusive_ms = sum(span["duration_ms"] for span in spans)
+        inclusive_ms = sum((b - a) * 1000.0 for a, b in clipped)
         output_spans = [
             {
                 "stage": span["stage"], "lane": span["lane"],
@@ -94,7 +120,7 @@ class KRStageTrace:
             "coverage_pct": round(100.0 * covered_ms / window_ms, 2)
                 if window_ms > 0 else None,
             "overflow": self._overflow, "invalid": self._invalid,
-            "scope": "observed_stages_only",
+            "scope": scope,
         }
 
     def emit(self, logger) -> None:
