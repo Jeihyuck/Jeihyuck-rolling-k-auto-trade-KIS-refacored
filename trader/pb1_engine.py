@@ -19700,6 +19700,34 @@ class PB1Engine:
                 _locked_codes = set(_locked_scan["codes"])
                 scan_members = [member for member in scan_members
                                 if member["code"] in _locked_codes]
+                # KR P0-B: omit only positively proven held/pending NEW BUYs
+                # before expensive per-symbol candidate computation. The
+                # locked selection, order, PREP membership, ADD and EXIT
+                # contracts remain unchanged; final broker gates still run.
+                if _locked_scan["state"] == "PREP_LOCK_SCAN_ACTIVE":
+                    from trader.kr.locked_new_buy_workset import locked_new_buy_workset
+                    _selected_codes = [m["code"] for m in scan_members]
+                    _work_codes, _work_skips = locked_new_buy_workset(
+                        _selected_codes, broker_holdings=holdings_rows,
+                        open_orders=open_orders, allow_add=allow_add_to_existing,
+                    )
+                    _work_allowed = set(_work_codes)
+                    scan_members = [m for m in scan_members
+                                    if m["code"] in _work_allowed]
+                    for _skipped_code, _skip_reason in _work_skips.items():
+                        logger.info(
+                            "[KR_P0][NEW_BUY_WORKSET] code=%s state=%s "
+                            "reason=%s expensive_compute=0 order_authorization=0",
+                            _skipped_code,
+                            ("HELD" if _skip_reason == "HELD_BROKER_POSITIVE"
+                             else "PENDING"),
+                            _skip_reason,
+                        )
+                    logger.info(
+                        "[KR_P0][NEW_BUY_WORKSET][SUMMARY] selected=%s "
+                        "remaining=%s held_or_pending=%s order_authorization=0",
+                        len(_selected_codes), len(scan_members), len(_work_skips),
+                    )
                 scan_source = "final30_locked_hot_warm"
                 logger.info(
                     "[KR416][ENTRY_SCAN] state=%s canonical_rows=%s scan_rows=%s codes=%s "
