@@ -3089,12 +3089,15 @@ class PB1Engine:
     @contextlib.contextmanager
     def _stage_timer(self, stage_name: str):
         started = time.perf_counter()
+        _trace_started = time.monotonic()
+        _trace_outcome = "OK"
         self._last_stage = stage_name
         os.environ["PB1_LAST_STAGE"] = stage_name
         logger.info("[PB1][STAGE][START] stage=%s", stage_name)
         try:
             yield
         except Exception as exc:
+            _trace_outcome = "EXCEPTION"
             elapsed = time.perf_counter() - started
             logger.warning(
                 "[PB1][STAGE][EXCEPTION] stage=%s elapsed=%.2f err_type=%s err=%s",
@@ -3105,12 +3108,20 @@ class PB1Engine:
             )
             raise
         finally:
+            _trace = getattr(self, "_kr_stage_trace", None)
+            if _trace is not None:
+                try:
+                    _trace.record(stage_name, _trace_started, time.monotonic(),
+                                  outcome=_trace_outcome, lane="PB1_ENGINE")
+                except Exception:
+                    logger.warning("[KR_CRITICAL_PATH][TRACE_ERROR] stage=%s", stage_name)
             elapsed = time.perf_counter() - started
             logger.info("[PB1][STAGE][END] stage=%s elapsed=%.2f", stage_name, elapsed)
 
     @contextlib.contextmanager
     def _stage_timer_with_timeout(self, stage_name: str, max_sec: float):
         started = time.perf_counter()
+        _trace_started = time.monotonic()
         self._last_stage = stage_name
         os.environ["PB1_LAST_STAGE"] = stage_name
         logger.info("[PB1][STAGE][START] stage=%s max_sec=%.2f", stage_name, max_sec)
@@ -3122,6 +3133,17 @@ class PB1Engine:
             raise
         finally:
             elapsed = time.perf_counter() - started
+            _trace = getattr(self, "_kr_stage_trace", None)
+            if _trace is not None:
+                try:
+                    _trace.record(
+                        stage_name, _trace_started, time.monotonic(),
+                        outcome=("EXCEPTION" if error else "TIMEOUT"
+                                 if max_sec > 0 and elapsed > max_sec else "DONE"),
+                        lane="PB1_ENGINE",
+                    )
+                except Exception:
+                    logger.warning("[KR_CRITICAL_PATH][TRACE_ERROR] stage=%s", stage_name)
             # The stage budget is NOT the shared tick budget. Do not extend
             # KIS I/O availability when a short stage finishes quickly after
             # most of the outer tick's monotonic deadline has already elapsed.
@@ -19519,13 +19541,29 @@ class PB1Engine:
                 _hints = [hint for ev in getattr(self, "_exit_evaluations", []) or []
                           if (hint := make_protective_target(ev, _hint_now))]
                 if _hints:
-                    if os.getenv("KR_PB1_CONCURRENT_PROTECTIVE_POLL_ENABLED", "0") == "1":
+                    if os.getenv("KR_PB1_CONCURRENT_PROTECTIVE_POLL_ENABLED", "1") == "1":
+                        # Practice PB1 protective observation uses the
+                        # existing shared WS quote cache. No second KIS
+                        # account/order client or writer is created; explicit
+                        # KR_PB1_CONCURRENT_PROTECTIVE_POLL_ENABLED=0 rolls
+                        # back to original serial read-only checkpoints.
                         from trader.kr.quote_wake import ConcurrentProtectiveYield
                         self._kr_protective_yield_monitor = ConcurrentProtectiveYield(_hints).start()
-                        logger.info(
-                            "[KR][PROTECTIVE_WATCH][START] mode=READ_ONLY_CONCURRENT "
-                            "targets=%s interval_sec=5 order_authorization=0", len(_hints),
-                        )
+                        if not getattr(self._kr_protective_yield_monitor, "started", False):
+                            # A previous tick may still be in a slow shared
+                            # quote read. Reuse original serial read-only
+                            # checkpoint rather than spawn a second worker.
+                            self._kr_protective_yield_monitor = ProtectiveYield(_hints)
+                            logger.warning(
+                                "[KR][PROTECTIVE_WATCH][FALLBACK] "
+                                "reason=WATCHER_SLOT_OCCUPIED "
+                                "mode=SERIAL_READ_ONLY order_authorization=0"
+                            )
+                        else:
+                            logger.info(
+                                "[KR][PROTECTIVE_WATCH][START] mode=READ_ONLY_CONCURRENT "
+                                "targets=%s interval_sec=5 order_authorization=0", len(_hints),
+                            )
                     else:
                         self._kr_protective_yield_monitor = ProtectiveYield(_hints)
 
@@ -19640,6 +19678,11 @@ class PB1Engine:
         if self.phase == "prep":
             watchlist_members, watchlist_reason = self._load_today_watchlist_members()
         
+        # Tick-local counterfactual evidence; non-entry and legacy paths
+        # never inherit another tick's speculative wake selection.
+        _kr_p0_wake_shadow_codes = None
+        _kr_p0_event_monitor_origin = None
+        _kr_p0_event_capture_raw = None
         # ✅ CRITICAL: entry는 final30만 입력으로 사용 (유니버스/후보 재생성 금지)
         if self.phase in {"entry", "pm_entry"}:
             code_market = {
@@ -19689,9 +19732,11 @@ class PB1Engine:
                 and not allow_add_to_existing
             ):
                 from trader.kr.entry_priority_queue import locked_new_entry_scan_codes
+                _locked_scope = ""
                 try:
+                    _locked_scope = get_account_key(env=self.env)
                     _locked_scan = locked_new_entry_scan_codes(
-                        date=str(self._today), account_scope=get_account_key(env=self.env),
+                        date=str(self._today), account_scope=_locked_scope,
                         now=now_kst(), final30_codes=final30_codes,
                     )
                 except Exception:
@@ -19700,6 +19745,133 @@ class PB1Engine:
                 _locked_codes = set(_locked_scan["codes"])
                 scan_members = [member for member in scan_members
                                 if member["code"] in _locked_codes]
+                # KR P0-B: omit only positively proven held/pending NEW BUYs
+                # before expensive per-symbol candidate computation. The
+                # locked selection, order, PREP membership, ADD and EXIT
+                # contracts remain unchanged; final broker gates still run.
+                if _locked_scan["state"] == "PREP_LOCK_SCAN_ACTIVE":
+                    from trader.kr.locked_new_buy_workset import locked_new_buy_workset
+                    _selected_codes = [m["code"] for m in scan_members]
+                    from trader.kr.locked_new_buy_workset import (
+                        originally_attested_balance_fresh,
+                    )
+                    _balance_for_workset = getattr(self, "_authoritative_balance", None)
+                    _balance_workset_fresh = originally_attested_balance_fresh(
+                        snapshot=getattr(self, "_balance_snapshot", None),
+                        freshness_proven=bool(
+                            _balance_for_workset is not None
+                            and _balance_for_workset.freshness == BalanceFreshness.FRESH
+                        ),
+                        now=now_kst(),
+                    )
+                    _work_codes, _work_skips = locked_new_buy_workset(
+                        _selected_codes, broker_holdings=holdings_rows,
+                        broker_holdings_verified=_balance_workset_fresh,
+                        open_orders=open_orders, account_scope=_locked_scope,
+                        trading_epoch_id=_locked_scan.get("epoch"),
+                        allow_add=allow_add_to_existing,
+                    )
+                    logger.info(
+                        "[KR_P0][NEW_BUY_WORKSET][BALANCE_PROOF] fresh=%s "
+                        "source=%s order_authorization=0",
+                        int(_balance_workset_fresh),
+                        str(getattr(_balance_for_workset, "source", "UNVERIFIED")),
+                    )
+                    _work_allowed = set(_work_codes)
+                    scan_members = [m for m in scan_members
+                                    if m["code"] in _work_allowed]
+                    for _skipped_code, _skip_reason in _work_skips.items():
+                        logger.info(
+                            "[KR_P0][NEW_BUY_WORKSET] code=%s state=%s "
+                            "reason=%s expensive_compute=0 order_authorization=0",
+                            _skipped_code,
+                            ("HELD" if _skip_reason == "HELD_BROKER_POSITIVE"
+                             else "PENDING"),
+                            _skip_reason,
+                        )
+                    logger.info(
+                        "[KR_P0][NEW_BUY_WORKSET][SUMMARY] selected=%s "
+                        "remaining=%s held_or_pending=%s order_authorization=0",
+                        len(_selected_codes), len(scan_members), len(_work_skips),
+                    )
+                    # A verified KR416 minute wake only narrows the next
+                    # canonical NEW BUY computation. It cannot skip protective
+                    # EXIT, the fresh broker/epoch/risk/claim gates or the
+                    # single writer; a regular periodic tick scans all
+                    # remaining locked members as before.
+                    # KR practice event mode defaults ON with explicit =0 rollback.
+                    # Never narrow candidates unless the complete canonical
+                    # competing set is present: otherwise re-evaluate all HOT/WARM.
+                    from trader.kr.entry_priority_queue import _scope_digest
+                    from trader.kr.event_scoped_entry_workset import (
+                        event_scoped_new_buy_codes,
+                    )
+                    _wake_candidates, _wake_scope = event_scoped_new_buy_codes(
+                        locked_codes=[m["code"] for m in scan_members],
+                        locked_tiers=_locked_scan.get("tiers") or {},
+                        raw_wake=os.getenv("KR416_MINUTE_WAKE_JSON"),
+                        date=str(self._today), now=now_kst(),
+                        scope_hash=_scope_digest(_locked_scope),
+                        current_epoch=_locked_scan.get("epoch"),
+                    )
+                    _kr_p0_event_enabled = (
+                        os.getenv("KR_P0_EVENT_SCOPED_ENTRY_ENABLED", "1") == "1"
+                    )
+                    if _wake_scope["mode"] == "EVENT_SCOPED":
+                        # Preserve the actual native monitor observation age
+                        # without inferring a BUY permit. The eventual full
+                        # canonical candidate/risk checks still run.
+                        _kr_p0_event_capture_raw = os.getenv("KR416_MINUTE_WAKE_JSON")
+                        from trader.kr.event_latency import (
+                            validated_monitor_observation_delay_ms,
+                        )
+                        _capture_probe_ms = validated_monitor_observation_delay_ms(
+                            verified_event_scope=True,
+                            raw_wake=_kr_p0_event_capture_raw,
+                            evaluated_monotonic=time.monotonic(),
+                        )
+                        if _capture_probe_ms is not None:
+                            try:
+                                _kr_p0_event_monitor_origin = float(
+                                    json.loads(_kr_p0_event_capture_raw)["monitor_captured_monotonic"]
+                                )
+                            except (TypeError, ValueError, KeyError, AttributeError):
+                                _kr_p0_event_monitor_origin = None
+                        _wake_allowed = set(_wake_candidates)
+                        if _kr_p0_event_enabled:
+                            from trader.kr.event_scoped_entry_workset import (
+                                preserves_full_competitor_set,
+                            )
+                            _competition_identical = preserves_full_competitor_set(
+                                canonical_locked_codes=[m["code"] for m in scan_members],
+                                scoped_codes=_wake_candidates,
+                            )
+                            if _competition_identical:
+                                # All original competitors remain: rank/slots
+                                # provably unchanged, no skipped alternatives.
+                                scan_members = [m for m in scan_members
+                                                if m["code"] in _wake_allowed]
+                            else:
+                                logger.warning(
+                                    "[KR_P0][EVENT_PARITY_FENCE] reason="
+                                    "UNNOTIFIED_COMPETITOR_MAY_RANK_HIGHER "
+                                    "action=FULL_CANONICAL_EVALUATION "
+                                    "order_authorization=0"
+                                )
+                                _kr_p0_wake_shadow_codes = _wake_allowed
+                        else:
+                            # Full canonical competition is unchanged.
+                            # Record counterfactual loss in the actual
+                            # candidate stage for later same-input parity.
+                            _kr_p0_wake_shadow_codes = _wake_allowed
+                    logger.info(
+                        "[KR_P0][ENTRY_EVENT_SCOPE] state=%s reason=%s "
+                        "event_count=%s remaining=%s enabled=%s "
+                        "canonical_authority=PB1_SINGLE_WRITER",
+                        _wake_scope["mode"], _wake_scope["reason"],
+                        _wake_scope["events"], len(scan_members),
+                        int(_kr_p0_event_enabled),
+                    )
                 scan_source = "final30_locked_hot_warm"
                 logger.info(
                     "[KR416][ENTRY_SCAN] state=%s canonical_rows=%s scan_rows=%s codes=%s "
@@ -19866,9 +20038,75 @@ class PB1Engine:
         if self.phase in {"prep", "entry", "pm_entry"} and not skip_entry_scan:
             if self.phase in {"entry", "pm_entry"}:
                 t_pb1_start = time.monotonic()
+                if _kr_p0_event_monitor_origin is not None:
+                    from trader.kr.event_latency import (
+                        validated_monitor_observation_delay_ms,
+                    )
+                    _event_to_scan_ms = validated_monitor_observation_delay_ms(
+                        verified_event_scope=True,
+                        raw_wake=_kr_p0_event_capture_raw,
+                        evaluated_monotonic=t_pb1_start,
+                    )
+                    if _event_to_scan_ms is not None:
+                        logger.info(
+                            "[KR_LATENCY][EVENT_TO_CANDIDATE_EVAL_START] "
+                            "elapsed_ms=%.3f source=VERIFIED_NATIVE_MINUTE_WAKE "
+                            "order_authorization=0 ready_to_intent_sla=UNVERIFIED",
+                            _event_to_scan_ms,
+                        )
                 scan_input_codes = [str(m.get("code") or "").zfill(6) for m in scan_members if m.get("code")]
-                candidates = self._compute_candidates_from_codes(scan_input_codes)
+                with self._stage_timer("entry.candidate_scoped_compute"):
+                    candidates = self._compute_candidates_from_codes(scan_input_codes)
                 _yield_result = _yield_to_kr_protection()
+                if scan_source == "final30_locked_hot_warm":
+                    # Stage evidence only: a computed setup is not a READY
+                    # signal, and no BUY permit or rank is produced here.
+                    # This distinguishes a never-computed HOT/WARM symbol
+                    # from a fully evaluated but later rejected order.
+                    _computed_by_code = {
+                        str(getattr(c, "code", "")): c for c in candidates or []
+                    }
+                    for _candidate_code in scan_input_codes:
+                        _computed = _computed_by_code.get(_candidate_code)
+                        _facts = (getattr(_computed, "features", None) or {}
+                                  if _computed is not None else {})
+                        _compute_state = (
+                            "NOT_COMPUTED"
+                            if _computed is None else
+                            "DATA_UNKNOWN" if not bool(_facts.get("data_ok"))
+                            else "CANDIDATE_COMPUTED"
+                        )
+                        logger.info(
+                            "[KR_P0][NEW_BUY_CANDIDATE_AUDIT] code=%s "
+                            "state=%s setup_ok=%s yield_requested=%s "
+                            "reason_sample=%s order_authorization=0",
+                            _candidate_code, _compute_state,
+                            int(bool(getattr(_computed, "setup_ok", False))),
+                            int(_yield_result is not None),
+                            ",".join(str(r) for r in
+                                     (getattr(_computed, "reasons", None) or [])[:3])
+                            if _computed is not None else "NOT_RETURNED",
+                        )
+                if _kr_p0_wake_shadow_codes is not None:
+                    _not_scoped = [
+                        c for c in candidates or []
+                        if str(getattr(c, "code", "")) not in _kr_p0_wake_shadow_codes
+                    ]
+                    _outside_setup = [
+                        c for c in _not_scoped
+                        if bool((getattr(c, "features", None) or {}).get("data_ok"))
+                        and bool((getattr(c, "features", None) or {}).get(
+                            "setup_loose_ok", getattr(c, "setup_ok", False)
+                        ))
+                    ]
+                    logger.info(
+                        "[KR_P0][EVENT_SCOPE_SHADOW_PARITY] full_candidates=%s "
+                        "scope_codes=%s outside_candidates=%s "
+                        "outside_data_setup_ok=%s risk_and_order_parity=NOT_PROVEN "
+                        "order_authorization=0",
+                        len(candidates or []), len(_kr_p0_wake_shadow_codes),
+                        len(_not_scoped), len(_outside_setup),
+                    )
                 if _yield_result is not None:
                     return _yield_result
                 self._reject_summary_candidates = list(candidates or [])
@@ -21941,6 +22179,20 @@ class PB1Engine:
                         type(_priority_err).__name__,
                     )
             orderable_codes = [c.code for c in orderable_candidates]
+            if _kr_p0_event_monitor_origin is not None:
+                from trader.kr.event_latency import validated_monitor_observation_delay_ms
+                _to_shortlist_ms = validated_monitor_observation_delay_ms(
+                    verified_event_scope=True,
+                    raw_wake=_kr_p0_event_capture_raw,
+                    evaluated_monotonic=time.monotonic(),
+                )
+                if _to_shortlist_ms is not None:
+                    logger.info(
+                        "[KR_LATENCY][EVENT_TO_CANONICAL_SHORTLIST] "
+                        "elapsed_ms=%.3f shortlist_count=%s "
+                        "order_authorization=0 submit_sla=UNVERIFIED",
+                        _to_shortlist_ms, len(orderable_codes),
+                    )
             self._last_orderable_codes = set(orderable_codes)
             actual_buyable_ok_count = len(buyable_ok_codes)
             final_order_count = len(orderable_candidates)

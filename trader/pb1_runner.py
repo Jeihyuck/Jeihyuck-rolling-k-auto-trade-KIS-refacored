@@ -5606,7 +5606,9 @@ def run_once(
     max_seconds: int = 0,
     runs_ledger_fail_open: bool = False,
     quote_wake_state=None,
+    kr_latency_trace=None,
 ) -> tuple[list[Path], bool, dict[str, int], str, str]:
+    _kr_run_once_started = time_mod.monotonic()
     if (os.getenv("MODE") or "").strip().lower() == "trade" and not (os.getenv("PB1_UNIVERSE_STRATEGY") or "").strip():
         os.environ["PB1_UNIVERSE_STRATEGY"] = "pb1_watchlist_final_scored"
 
@@ -7458,6 +7460,16 @@ def run_once(
             env_effective,
             getattr(kis, "env", None) if kis is not None else None,
         )
+        # Read-only stage trace starts before the broker protection preflight,
+        # so a long proof cannot disappear from the observed timeline.
+        from trader.kr.critical_path_trace import KRStageTrace
+        kr_stage_trace = (
+            kr_latency_trace
+            if isinstance(kr_latency_trace, KRStageTrace)
+            else KRStageTrace(run_id=str(run_record_id or "UNKNOWN"))
+        )
+        kr_stage_trace.run_id = str(run_record_id or "UNKNOWN")
+        _kr_preflight_started = None
         deferred_full_reconcile = False
         pre_exit_exact_proof = False
         sell_only_lane = False
@@ -7472,6 +7484,7 @@ def run_once(
                     prove_protective_sell_only_preflight,
                 )
                 _preflight_started = time_mod.monotonic()
+                _kr_preflight_started = _preflight_started
                 # SELLS FIRST: the narrow proof uses a fresh KIS balance,
                 # durable claim/order health, current account/epoch, and owner
                 # position parity. It does NOT make the expensive dated
@@ -7503,6 +7516,12 @@ def run_once(
                 deferred_full_reconcile = False
                 logger.warning("[KR_RECONCILE_LANES][PROOF_FAIL] type=%s action=FULL_PRE_EXIT_RECONCILE",
                                type(_handoff_exc).__name__)
+        if _kr_preflight_started is not None:
+            kr_stage_trace.record(
+                "pre_exit_broker_proof", _kr_preflight_started,
+                time_mod.monotonic(),
+                outcome=("DEFER_FULL" if deferred_full_reconcile else "FULL_REQUIRED"),
+            )
         if deferred_full_reconcile:
             reconcile_result = {
                 "ok": bool(pre_exit_exact_proof),
@@ -7511,6 +7530,72 @@ def run_once(
                 "deferred_to": "AFTER_PROTECTIVE_SELL_BEFORE_ANY_BUY",
             }
         if kis and not nontrading_eval_mode and not deferred_full_reconcile:
+            # Watch the existing frozen SWING -3/-6 policy INDEPENDENTLY
+            # while the original serial writer performs slow KIS reconciliation.
+            # No BUY/SELL/DB authority is delegated to this observer.
+            _kr_pre_reconcile_policy_watch = None
+            if (
+                env_effective == "practice"
+                and os.getenv("KR_P0_PRE_RECONCILE_POLICY_OBSERVER_ENABLED", "1") == "1"
+                and _resolve_session_kind() in {"am", "pm", "morning", "afternoon"}
+                and not dry_run
+            ):
+                try:
+                    from trader.kr.protective_sell_handoff import _fresh_balance_evidence
+                    from trader.db.trading_epoch import active_trading_epoch_id
+                    from trader.account_state import get_account_key
+                    from trader.kr.pre_reconcile_protective_policy import (
+                        PreReconcileProtectiveObserver, owned_stop36_snapshot,
+                    )
+                    _fresh, _ = _fresh_balance_evidence(balance_snapshot_raw)
+                    if _fresh:
+                        _active_epoch = active_trading_epoch_id(
+                            engine, env="practice", account_id=get_account_key(env="practice",kis=kis),
+                            required=True,
+                        )
+                        _scoped_positions = PositionsRepo(engine).list_active_positions_for_exit(
+                            "practice", "pb1_pullback_close",
+                        )
+                        import sqlalchemy as sa
+                        from trader.db.schema import schema_for_engine
+                        _s = schema_for_engine(engine)
+                        _account_id = get_account_key(env="practice", kis=kis)
+                        with engine.connect() as _c:
+                            _active_portfolio_ids = {
+                                str(v) for v in _c.execute(
+                                    sa.select(_s.portfolio_epochs.c.portfolio_epoch_id)
+                                    .where(sa.and_(
+                                        _s.portfolio_epochs.c.env == "practice",
+                                        _s.portfolio_epochs.c.strategy == "pb1_pullback_close",
+                                        _s.portfolio_epochs.c.account_id == _account_id,
+                                        _s.portfolio_epochs.c.trading_epoch_id == _active_epoch,
+                                        _s.portfolio_epochs.c.status == "ACTIVE",
+                                    ))
+                                ).scalars().all()
+                            }
+                        _safe_observe_positions = owned_stop36_snapshot(
+                            positions=_scoped_positions,
+                            broker_holdings=balance_snapshot_raw["output1"],
+                            active_trading_epoch=str(_active_epoch or ""),
+                            active_portfolio_epochs=_active_portfolio_ids,
+                        )
+                        if _safe_observe_positions:
+                            _kr_pre_reconcile_policy_watch = PreReconcileProtectiveObserver(
+                                _safe_observe_positions, tick_id=str(run_record_id),
+                            ).start()
+                        logger.info(
+                            "[KR_P0][PRE_RECONCILE_POLICY_START] candidates=%s active=%s "
+                            "broker_post=0 policy_owner=PB1",
+                            len(_safe_observe_positions),
+                            int(bool(_kr_pre_reconcile_policy_watch and
+                                     _kr_pre_reconcile_policy_watch.started)),
+                        )
+                except Exception as _policy_obs_error:
+                    logger.warning(
+                        "[KR_P0][PRE_RECONCILE_POLICY_START_FAILED] type=%s "
+                        "action=CANONICAL_SELL_ONLY",
+                        type(_policy_obs_error).__name__,
+                    )
             _pre_full_started = time_mod.monotonic()
             _pre_lane = None
             _pre_reconcile_kwargs = {}
@@ -7557,7 +7642,34 @@ def run_once(
                     logger.error("[PB1][RECONCILE][FAIL] %s", exc)
                 logger.warning("[PB1][RECONCILE][WARN] %s", exc)
             finally:
-                _pre_elapsed_ms = 1000.0 * (time_mod.monotonic() - _pre_full_started)
+                _watch = _kr_pre_reconcile_policy_watch
+                if _watch is not None:
+                    try:
+                        _policy_snapshot = _watch.snapshot(now=now_kst())
+                        logger.info(
+                            "[KR_P0][PRE_RECONCILE_POLICY_OBSERVATION] "
+                            "samples=%s eligible=%s signaled=%s "
+                            "policy_source=FROZEN_PAPER_STOP36 "
+                            "action=REVALIDATE_WITH_CANONICAL_SELL_FIRST "
+                            "broker_post=0 order_authorization=0",
+                            _policy_snapshot["sample_count"],
+                            _policy_snapshot["eligible_positions"],
+                            [hint["code"] for hint in _policy_snapshot["hints"]],
+                        )
+                    except Exception as _obs_e:
+                        logger.warning(
+                            "[KR_P0][PRE_RECONCILE_POLICY_READ_FAILED] type=%s "
+                            "action=NO_ORDER", type(_obs_e).__name__,
+                        )
+                    finally:
+                        _watch.close()
+                _pre_end_mono = time_mod.monotonic()
+                _pre_elapsed_ms = 1000.0 * (_pre_end_mono - _pre_full_started)
+                kr_stage_trace.record(
+                    "pre_reconcile_call", _pre_full_started, _pre_end_mono,
+                    outcome=("OK" if isinstance(reconcile_result, dict)
+                             and reconcile_result.get("ok") else "DEGRADED"),
+                )
                 if not _pre_lane or _pre_lane.historical_recovery:
                     kr_reconcile_perf["pre_full_ms"] += _pre_elapsed_ms
                 else:
@@ -7863,6 +7975,7 @@ def run_once(
                 len(getattr(universe_ctx, "members", []) or []),
                 run_ctx.get("final30_source"),
             )
+        _kr_engine_init_started = time_mod.monotonic()
         engine_runner = PB1Engine(
             universe_repo=universe_repo,
             orders_repo=orders_repo,
@@ -7927,6 +8040,13 @@ def run_once(
                 ),
             },
         )
+        kr_stage_trace.record(
+            "engine_initialization", _kr_engine_init_started, time_mod.monotonic(),
+        )
+        # The post-SELL callback is also exercised independently in the
+        # sell-first safety suite. Optional observation must not become a
+        # dependency of the canonical protective reconciliation path.
+        engine_runner._kr_stage_trace = kr_stage_trace
         # Fresh KST at the actual day-policy / native order boundary; a long
         # serial tick must not open a new DAY position after the cutoff.
         engine_runner._kr_day_v2_clock = now_kst
@@ -8318,7 +8438,15 @@ def run_once(
                         logger.exception("[KR_RECONCILE_LANES][POST_EXIT][FAIL_CLOSED] type=%s "
                                          "action=BLOCK_ALL_NEW_BUY_KEEP_SELL_RECEIPTS", type(_deferred_exc).__name__)
                     finally:
-                        _post_elapsed_ms = 1000.0 * (time_mod.monotonic() - _post_full_started)
+                        _post_end_mono = time_mod.monotonic()
+                        _post_elapsed_ms = 1000.0 * (_post_end_mono - _post_full_started)
+                        _trace = getattr(engine_runner, "_kr_stage_trace", None)
+                        if _trace is not None:
+                            _trace.record(
+                                "post_reconcile_call", _post_full_started, _post_end_mono,
+                                outcome=("OK" if isinstance(reconcile_result, dict)
+                                         and reconcile_result.get("ok") else "DEGRADED"),
+                            )
                         if _post_lane is not None:
                             from trader.kr.historical_recovery_journal import (
                                 record_historical_result, current_tick_reconcile_proves_buy_safe,
@@ -8430,7 +8558,19 @@ def run_once(
             engine_runner._kr_active_entry_wake_state = quote_wake_state
 
         if close_cancel_only:
-            result = engine_runner.run_close_cancel()
+            _kr_cancel_started = time_mod.monotonic()
+            try:
+                result = engine_runner.run_close_cancel()
+            finally:
+                _kr_close_cancel_finished = time_mod.monotonic()
+                kr_stage_trace.record(
+                    "close_cancel", _kr_cancel_started, _kr_close_cancel_finished,
+                )
+                kr_stage_trace.set_window(
+                    _kr_run_once_started, _kr_close_cancel_finished,
+                )
+                if kr_latency_trace is None:
+                    kr_stage_trace.emit(logger)
         else:
             engine_started = True
             engine_runner._kr_engine_started_mono = time_mod.monotonic()
@@ -8469,6 +8609,21 @@ def run_once(
                     except Exception:
                         logger.warning("[KR][PROTECTIVE_WATCH][CLOSE_FAILED] action=NO_ORDER")
                 _engine_end = time_mod.monotonic()
+                kr_stage_trace.record(
+                    "engine_run", engine_runner._kr_engine_started_mono, _engine_end,
+                    outcome=("OK" if engine_completed else "FAILED"),
+                    # Aggregate container: the nested engine may be performing
+                    # uninstrumented DB/KIS operations. Counting it as
+                    # attributed would falsely establish >=95% coverage.
+                    attributed=False,
+                )
+                # An explicit boundary prevents an early broker/DB bottleneck
+                # from disappearing from the coverage denominator.
+                kr_stage_trace.set_window(_kr_run_once_started, _engine_end)
+                # Emit even on failures or accepted-SELL partial exits, which
+                # return before the normal postprocess epilogue.
+                if kr_latency_trace is None:
+                    kr_stage_trace.emit(logger)
                 _sell_handoff = getattr(engine_runner, "_kr_sell_handoff_mono", None)
                 logger.info("[KR_LATENCY][ENGINE_BOUNDARIES] run_id=%s engine_ms=%.3f after_sell_handoff_ms=%s completed=%s",
                             getattr(engine_runner, "run_id", "UNKNOWN"),
@@ -9051,7 +9206,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 "events": [
                     {k: row.get(k) for k in
                      ("code", "tier", "bar_ts", "proof_sha256", "captured_at",
-                      "is_order_authorization")}
+                       "trading_epoch_id", "is_order_authorization")}
                     for row in events
                 ],
                 "started": min(row["captured_monotonic"] for row in events),
@@ -9473,8 +9628,19 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     session_end_dt.isoformat(),
                 )
                 tick_started_monotonic = time_mod.monotonic()
+                from trader.kr.critical_path_trace import KRStageTrace
+                _kr_tick_trace = KRStageTrace(
+                    run_id=str(getattr(ctx, "run_id", None) or "UNKNOWN"),
+                    max_spans=512,
+                )
+                _kr_tick_trace.context = {
+                    "tick_index": tick_index,
+                    "checkout_sha": str(_kr_latency_checkout_sha or ""),
+                    "session_kind": session_kind,
+                }
                 os.environ["KR_TICK_ORIGIN_MONOTONIC"] = f"{tick_started_monotonic:.9f}"
                 set_kr_tick_deadline(tick_deadline_monotonic)
+                _kr_minute_probe_started = time_mod.monotonic()
                 # Also consume events at every normal serial tick boundary,
                 # including initial start and cooperative active quote yield.
                 # Reconciliation-fenced ticks never consume BUY wake hints.
@@ -9488,14 +9654,30 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 # Context is provenance ONLY; neither a BUY permit nor a
                 # replacement for the fresh canonical pre-submit checks.
                 if _kr416_tick_event is not None:
+                    # Match the verified read-only monitor's account to the
+                    # canonical, actively verified PREP lock before reducing
+                    # candidate COMPUTATION. This digest is not a BUY permit.
+                    from trader.kr.entry_priority_queue import _scope_digest
+                    _kr_minute_scope_hash = (
+                        _scope_digest(_kr416_monitor.account_scope)
+                        if _kr416_monitor is not None else ""
+                    )
                     os.environ["KR416_MINUTE_WAKE_JSON"] = json.dumps({
                         "env": "practice", "owner": "PB1",
                         "trade_date": now.date().isoformat(),
+                        "account_scope_hash": _kr_minute_scope_hash,
                         "is_order_authorization": False,
+                        "source": "LOCKED_MINUTE_MONITOR",
+                        "monitor_captured_monotonic": _kr416_tick_event["started"],
                         "events": _kr416_tick_event["events"],
                     }, sort_keys=True)
                 else:
                     os.environ.pop("KR416_MINUTE_WAKE_JSON", None)
+                _kr_tick_trace.record(
+                    "minute_notification_and_context",
+                    _kr_minute_probe_started, time_mod.monotonic(),
+                    lane="KR_RUNNER",
+                )
                 _tick_result_status_for_latency = "TIMEOUT_OR_FAILURE"
                 try:
                     _touched, _did_work, metrics, last_phase, result_status = _run_once_with_hard_timeout(
@@ -9509,6 +9691,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                             max_seconds=max(1, int(shared_tick_budget_sec)),
                             runs_ledger_fail_open=runs_ledger_fail_open,
                             quote_wake_state=quote_wake_state,
+                            kr_latency_trace=_kr_tick_trace,
                         ),
                     )
                     _tick_result_status_for_latency = str(result_status or "UNKNOWN")
@@ -9517,6 +9700,19 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     # never count only successful ticks or reuse the previous
                     # iteration's result_status. This also records the Git SHA
                     # and durable run scope required for identical-workload proof.
+                    _kr_tick_trace.set_window(
+                        tick_started_monotonic, time_mod.monotonic(),
+                        scope="serial_tick_through_run_once",
+                    )
+                    _kr_tick_trace.context["result_status"] = _tick_result_status_for_latency
+                    # No aggregate engine/run_once container is stage-attributed.
+                    try:
+                        _kr_tick_trace.emit(logger, marker="[KR_CRITICAL_PATH][TICK]")
+                    except Exception as _kr_trace_exc:
+                        logger.warning(
+                            "[KR_CRITICAL_PATH][EMIT_FAILED] type=%s",
+                            type(_kr_trace_exc).__name__,
+                        )
                     elapsed_tick_sec = time_mod.monotonic() - tick_started_monotonic
                     logger.info(
                         "[KR_LATENCY][TICK_END] kind=%s index=%s total_elapsed_s=%.3f "

@@ -1915,13 +1915,59 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
     ledger_repo = LedgerEventsRepo(engine)
     reconcile_repo = ReconcileLogRepo(engine)
 
+    # P0-E: one scoped read for repeated historical KIS rows in the
+    # canonical CURRENT-DAY PB1 reconciliation. This does NOT skip daily
+    # KIS proof, owner attribution, source/ACK health or economic writes.
+    # If bulk proof is absent, truncated or inapplicable, retain the exact
+    # per-row fail-closed lookup. Original-day repairs/target inbox stay
+    # untouched.
+    _bulk_source_index = None
+    _bulk_source_stats = {
+        "source_hits": 0, "source_misses": 0,
+        "source_ambiguous": 0, "exact_lookup_calls": 0,
+        "bulk_read_ms": 0.0,
+    }
+    _bulk_source_day = trade_date or now_kst().date()
+    if (env == "practice" and kr_scope is not None
+            and _bulk_source_day == now_kst().date()
+            and not require_authoritative and strict_sell_targets is None
+            and target_ack is None and _inbox_evidence is None
+            and len(rows or []) >= 4
+            and os.getenv("KR_RECONCILE_BULK_SOURCE_LOOKUP_ENABLED", "1") == "1"
+            and hasattr(orders_repo, "index_original_orders_for_kr_reconcile")):
+        _bulk_started = time.monotonic()
+        try:
+            _bulk_source_index = orders_repo.index_original_orders_for_kr_reconcile(
+                env, trade_date=_bulk_source_day,
+                account_id=kr_scope.account_key,
+                trading_epoch_id=kr_scope.trading_epoch_id,
+            )
+            _bulk_source_stats["bulk_read_ms"] = round(
+                (time.monotonic() - _bulk_started) * 1000, 3,
+            )
+            logger.info(
+                "[KR_LATENCY][BULK_ORDER_SOURCE] keys=%s elapsed_ms=%.3f "
+                "order_authorization=0",
+                len(_bulk_source_index) if _bulk_source_index is not None else -1,
+                _bulk_source_stats["bulk_read_ms"],
+            )
+        except Exception as exc:
+            logger.warning(
+                "[KR_RECONCILE][BULK_SOURCE_UNAVAILABLE] type=%s "
+                "action=PER_ROW_EXACT_LOOKUP", type(exc).__name__,
+            )
+            _bulk_source_index = None
     order_count = 0
     fill_count = 0
     verified_infinite_owner_orders = 0
     filled_codes: list[str] = []
     execution_claim_observation_failures: list[dict[str, str]] = []
+    # Read-only per-row attribution: includes every early-continue path.
+    from trader.kr.reconcile_latency import ReconcileLatency
+    _kr_reconcile_latency = ReconcileLatency()
     _ccld_apply_started = time.monotonic()
     for row in rows or []:
+        _kr_reconcile_latency.new_row()
         broker_row = dict(row or {}) if isinstance(row, dict) else {"kis_row": row}
         raw_code = _first_value(broker_row, ["pdno", "stck_shrn_iscd", "code"])
         code = _normalize_code(raw_code)
@@ -1973,17 +2019,43 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         request_json = dict(broker_row)
         source_order = None
         source_response: dict[str, Any] = {}
+        _kr_source_lookup_started = time.monotonic()
         if kis_odno:
             try:
                 if hasattr(orders_repo, "get_order_by_kis_odno_scoped"):
-                    source_order = orders_repo.get_order_by_kis_odno_scoped(
-                        env, kis_odno,
-                        trade_date=order_time.date(), code=code, side=side,
-                        **({
-                            "account_id": kr_scope.account_key,
-                            "trading_epoch_id": kr_scope.trading_epoch_id,
-                        } if kr_scope is not None else {}),
-                    )
+                    _bulk_hit = False
+                    if (_bulk_source_index is not None
+                            and order_time.date() == _bulk_source_day):
+                        from trader.kr.reconcile_source_bulk import (
+                            canonical_order_no,
+                        )
+                        _source_key = (
+                            code, side, order_time.date(),
+                            canonical_order_no(kis_odno),
+                        )
+                        if _source_key in _bulk_source_index:
+                            _cached_source = _bulk_source_index[_source_key]
+                            if _cached_source is not None:
+                                source_order = _cached_source
+                                _bulk_hit = True
+                                _bulk_source_stats["source_hits"] += 1
+                            else:
+                                # Ambiguity needs authoritative fresh exact
+                                # confirmation, never one arbitrarily selected
+                                # source order from a stale/colliding cache.
+                                _bulk_source_stats["source_ambiguous"] += 1
+                        else:
+                            _bulk_source_stats["source_misses"] += 1
+                    if not _bulk_hit:
+                        _bulk_source_stats["exact_lookup_calls"] += 1
+                        source_order = orders_repo.get_order_by_kis_odno_scoped(
+                            env, kis_odno,
+                            trade_date=order_time.date(), code=code, side=side,
+                            **({
+                                "account_id": kr_scope.account_key,
+                                "trading_epoch_id": kr_scope.trading_epoch_id,
+                            } if kr_scope is not None else {}),
+                        )
                 else:
                     # Compatibility with isolated legacy/mock repositories;
                     # production OrdersRepo must use exact source matching.
@@ -1995,6 +2067,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                 )
                 if kr_scope is not None:
                     raise RuntimeError("KR_RECONCILE_SOURCE_LOOKUP_UNVERIFIED") from exc
+        _kr_reconcile_latency.source_lookup(_kr_source_lookup_started)
         if target_ack is not None and (
             not source_order or source_order.get("client_order_key") != target_ack[3]
             or source_order.get("strategy") != "pb1_pullback_close"
@@ -3640,6 +3713,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                     filled_qty=cumulative_filled_qty,
                 )
 
+    _kr_reconcile_row_timing = _kr_reconcile_latency.snapshot()
     if target_ack is not None:
         # Do not run account-wide historical claim recovery/health for an
         # individual positive probe. Regular reconciliation still owns that
@@ -3655,6 +3729,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             "filled_codes": filled_codes, "execution_claim_observation_failures": len(execution_claim_observation_failures),
         }
 
+    _kr_claim_recovery_started = time.monotonic()
     # Repair only claims with a durable, explicit before-KIS-request error.
     # The normal submit path already attempts release_before_submit, but a DB
     # failure there may leave the action IN_FLIGHT across restart.  Missing
@@ -3695,11 +3770,13 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
     reasons = [f"orders:{order_count}", f"fills:{fill_count}"]
     if execution_claim_observation_failures:
         degraded_reason = degraded_reason or "execution_claim_observation_failed"
+    _kr_claim_recovery_ms = 1000.0 * (time.monotonic() - _kr_claim_recovery_started)
     # Execution claims store SHA256(account_key) and the exact active epoch.
     # A global KR-only count includes unresolved orders belonging to an older
     # practice account, creating an incorrect current-account DEGRADED signal.
     # If the enforced account boundary cannot be established, fail closed;
     # never silently fall back to an unscoped success/health report.
+    _kr_claim_health_started = time.monotonic()
     try:
         account_key = get_account_key(env=env, kis=kis)
         claim_epoch_id = active_trading_epoch_id(
@@ -3744,6 +3821,8 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         )
     if degraded_reason:
         reasons.append(f"degraded:{degraded_reason}")
+    _kr_claim_health_ms = 1000.0 * (time.monotonic() - _kr_claim_health_started)
+    _kr_ledger_started = time.monotonic()
     ledger_repo.append_event(
         env=env,
         run_id=reconcile_run_id,
@@ -3759,7 +3838,35 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             "execution_claim_observation_failures": execution_claim_observation_failures,
         },
     )
+    _kr_ledger_ms = 1000.0 * (time.monotonic() - _kr_ledger_started)
     _ccld_apply_ms = (time.monotonic() - _ccld_apply_started) * 1000.0
+    _kr_known_ms = (
+        _kr_reconcile_row_timing["row_total_ms"]
+        + _kr_claim_recovery_ms + _kr_claim_health_ms + _kr_ledger_ms
+    )
+    _kr_reconcile_breakdown = {
+        **_kr_reconcile_row_timing,
+        "claim_recovery_ms": round(_kr_claim_recovery_ms, 3),
+        "claim_health_ms": round(_kr_claim_health_ms, 3),
+        "ledger_event_ms": round(_kr_ledger_ms, 3),
+        "apply_total_ms": round(_ccld_apply_ms, 3),
+        "unattributed_apply_ms": round(max(0.0, _ccld_apply_ms - _kr_known_ms), 3),
+        "broker_fetch_ms": round(_ccld_fetch_ms, 3),
+    }
+    logger.info(
+        "[KR_LATENCY][CCLD_BREAKDOWN] %s",
+        json.dumps(_kr_reconcile_breakdown, sort_keys=True),
+    )
+    logger.info(
+        "[KR_LATENCY][BULK_SOURCE_APPLY] rows=%s scope_enabled=%s "
+        "hits=%s misses=%s ambiguous=%s exact_lookups=%s bulk_read_ms=%.3f "
+        "claim_health_preserved=1 order_authorization=0",
+        len(rows or []), int(_bulk_source_index is not None),
+        _bulk_source_stats["source_hits"], _bulk_source_stats["source_misses"],
+        _bulk_source_stats["source_ambiguous"],
+        _bulk_source_stats["exact_lookup_calls"],
+        _bulk_source_stats["bulk_read_ms"],
+    )
     logger.info(
         "[KR_LATENCY][CCLD_APPLY] date=%s rows=%s orders=%s new_fills=%s elapsed_ms=%.3f",
         today, len(rows or []), order_count, fill_count, _ccld_apply_ms,
@@ -3775,6 +3882,8 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             "fills": fill_count,
             "ccld_fetch_ms": round(_ccld_fetch_ms, 3),
             "ccld_apply_and_health_ms": round(_ccld_apply_ms, 3),
+            "ccld_latency_breakdown": dict(_kr_reconcile_breakdown),
+            "source_bulk_lookup": dict(_bulk_source_stats),
             "degraded": degraded_reason,
             "execution_claim_observation_failures": execution_claim_observation_failures,
         },

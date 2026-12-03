@@ -25,7 +25,7 @@ from trader.kr.opening_bar_contract import (
 )
 
 LOG = logging.getLogger(__name__)
-VERSION = "kr_p0_416_minute_events_v1"
+VERSION = "kr_p0_416_minute_events_v2"
 
 
 def event_path(*, date: str, account_scope: str) -> Path:
@@ -33,7 +33,8 @@ def event_path(*, date: str, account_scope: str) -> Path:
     return prep_collection_path(date, account_scope).with_suffix(".minute-events.json")
 
 
-def _load_events(*, date: str, account_scope: str, universe_hash: str) -> dict | None:
+def _load_events(*, date: str, account_scope: str, universe_hash: str,
+                 trading_epoch_id: str) -> dict | None:
     try:
         body = json.loads(event_path(date=date, account_scope=account_scope).read_text(encoding="utf-8"))
         digest = body.pop("sha256", None)
@@ -44,6 +45,8 @@ def _load_events(*, date: str, account_scope: str, universe_hash: str) -> dict |
                 or body.get("owner") != "PB1"
                 or body.get("account_scope_hash") != _scope_digest(account_scope)
                 or body.get("universe_hash") != universe_hash
+                or not trading_epoch_id
+                or body.get("trading_epoch_id") != trading_epoch_id
                 or body.get("order_authorization") is not False
                 or not isinstance(body.get("events"), dict)
                 or digest != sha256(_canonical(body)).hexdigest()):
@@ -96,7 +99,11 @@ def publish_completed_minute(*, date: str, account_scope: str, code: str,
     event = {
         "code": symbol, "tier": tier,
         "bar_ts": latest.isoformat(), "proof_sha256": proof["sha256"],
-        "observed_at": now.isoformat(), "is_order_authorization": False,
+        "observed_at": now.isoformat(),
+        # Preserve the source PREP epoch, rather than tagging old native bars
+        # with whichever epoch happens to be active at a later evaluation.
+        "trading_epoch_id": lock["epoch"],
+        "is_order_authorization": False,
     }
     path = event_path(date=date, account_scope=account_scope)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -108,7 +115,8 @@ def publish_completed_minute(*, date: str, account_scope: str, code: str,
         try:
             if path.exists():
                 body = _load_events(date=date, account_scope=account_scope,
-                                    universe_hash=lock["universe_hash"])
+                                    universe_hash=lock["universe_hash"],
+                    trading_epoch_id=lock["epoch"])
                 if body is None:
                     return {"state": "EVENT_STORE_UNTRUSTED"}
             else:
@@ -117,6 +125,7 @@ def publish_completed_minute(*, date: str, account_scope: str, code: str,
                     "market": "KR", "env": "practice", "owner": "PB1",
                     "account_scope_hash": _scope_digest(account_scope),
                     "universe_hash": lock["universe_hash"],
+                    "trading_epoch_id": lock["epoch"],
                     "order_authorization": False, "events": {},
                 }
             prior = body["events"].get(symbol) or {}
@@ -158,6 +167,17 @@ def publish_completed_minute(*, date: str, account_scope: str, code: str,
                     os.unlink(temp_path)
         finally:
             fcntl.flock(fd.fileno(), fcntl.LOCK_UN)
+    # Publish/verify time is measured against the original KIS 1m bar close,
+    # never confused with eventual PB1 evaluation or broker order latency.
+    _close_to_publish_ms = int(max(
+        0.0, (now - (latest + timedelta(minutes=1))).total_seconds()
+    ) * 1000)
+    LOG.info(
+        "[KR_LATENCY][BAR_CLOSE_TO_NATIVE_PUBLISH] code=%s tier=%s bar_ts=%s "
+        "delay_ms=%s observed_at=%s source=KIS_FHKST03010200 "
+        "usable_snapshot_sla=UNVERIFIED order_authorization=0",
+        symbol, tier, event["bar_ts"], _close_to_publish_ms, now.isoformat(),
+    )
     LOG.info("[KR_MINUTE_EVALUATION] code=%s tier=%s bar_ts=%s "
              "phase=EVENT_PERSISTED action=CANONICAL_REEVALUATE_REQUEST order_authorization=0",
              symbol, tier, event["bar_ts"])
@@ -179,7 +199,8 @@ def read_new_verified_events(*, date: str, account_scope: str,
     if not lock:
         return []
     body = _load_events(date=date, account_scope=account_scope,
-                        universe_hash=lock["universe_hash"])
+                        universe_hash=lock["universe_hash"],
+                        trading_epoch_id=lock["epoch"])
     if not body:
         return []
     accepted = []
@@ -188,10 +209,22 @@ def read_new_verified_events(*, date: str, account_scope: str,
                 "WARM" if symbol in lock["warm"] else None)
         if (not isinstance(event, dict) or tier is None or event.get("code") != symbol
                 or event.get("tier") != tier
+                or event.get("trading_epoch_id") != lock["epoch"]
                 or event.get("is_order_authorization") is not False):
             continue
         timestamp = event.get("bar_ts")
-        if not isinstance(timestamp, str) or seen.get(symbol) == timestamp:
+        _previous_seen = seen.get(symbol)
+        _seen_stamp, _sep, _seen_digest = (
+            _previous_seen.partition("|")
+            if isinstance(_previous_seen, str) else ("", "", "")
+        )
+        # An existing same-minute native proof can be repaired. Re-check
+        # the latest digest when a prior bar has the same timestamp but a
+        # different validated revision. Legacy timestamp-only cursors still
+        # suppress that same bar, preserving historical caller semantics.
+        if (not isinstance(timestamp, str)
+                or (_seen_stamp == timestamp and (
+                    not _sep or _seen_digest == event.get("proof_sha256")))):
             continue
         try:
             at = datetime.fromisoformat(timestamp)

@@ -4426,6 +4426,67 @@ class OrdersRepo:
             return None
         return matches[0] if matches else None
 
+    def index_original_orders_for_kr_reconcile(
+        self, env: str, *, trade_date: date,
+        account_id: str, trading_epoch_id: str,
+        max_rows: int = 2048,
+    ) -> dict | None:
+        """One exact-scope read instead of N same-day original-order lookups.
+
+        The query duplicates the strict source-match requirements from
+        get_order_by_kis_odno_scoped. A truncated result never becomes a
+        claim of complete source evidence; the caller falls back to exact
+        single-row DB lookups if this optimization is unavailable.
+        """
+        if (str(env).lower() != "practice"
+                or not isinstance(trade_date, date)
+                or not str(account_id or "").strip()
+                or not str(trading_epoch_id or "").strip()):
+            raise ValueError("KR_BULK_SOURCE_SCOPE_INCOMPLETE")
+        safe_limit = max(1, min(int(max_rows), 2048))
+        schema = self._schema
+        stmt = (
+            select(schema.orders)
+            .join(schema.portfolio_epochs,
+                  schema.portfolio_epochs.c.portfolio_epoch_id ==
+                  schema.orders.c.portfolio_epoch_id)
+            .where(and_(
+                schema.orders.c.env == env,
+                self._kr_broker_trade_day_expr() == trade_date,
+                schema.orders.c.side.in_(("BUY", "SELL")),
+                or_(schema.orders.c.stage.is_(None),
+                    schema.orders.c.stage != "RECONCILE"),
+                schema.orders.c.position_cycle_id.is_not(None),
+                schema.orders.c.trading_epoch_id == trading_epoch_id,
+                schema.portfolio_epochs.c.env == env,
+                schema.portfolio_epochs.c.account_id == account_id,
+                schema.portfolio_epochs.c.trading_epoch_id == trading_epoch_id,
+                schema.portfolio_epochs.c.strategy == schema.orders.c.strategy,
+                schema.portfolio_epochs.c.status == "ACTIVE",
+            ))
+            .limit(safe_limit + 1)
+        )
+        rows = self._read_mappings_with_guard(
+            stmt, op_name="orders.index_original_orders_for_kr_reconcile",
+            fail_open=False,
+        )
+        if len(rows) > safe_limit:
+            logger.warning(
+                "[KR_RECONCILE][BULK_SOURCE] rows_over_limit=%s "
+                "action=FALLBACK_TO_EXACT_LOOKUP",
+                safe_limit,
+            )
+            return None
+        from trader.kr.reconcile_source_bulk import index_scoped_source_rows
+        indexed = index_scoped_source_rows(rows, trade_date=trade_date)
+        logger.info(
+            "[KR_RECONCILE][BULK_SOURCE] scoped_rows=%s keys=%s "
+            "ambiguous=%s order_authorization=0",
+            len(rows), len(indexed), sum(1 for value in indexed.values()
+                                         if value is None),
+        )
+        return indexed
+
     def has_blocking_order_today(
         self,
         env: str,
@@ -5077,6 +5138,27 @@ class OrdersRepo:
                 "acked_at": acked_at,
                 "updated_at": func.now(),
             }
+
+            if existing_row is not None and (
+                env == "practice"
+                and str(strategy) == "pb1_pullback_close"
+                and str(status or "").upper() == "FILLED"
+            ):
+                from trader.kr.reconcile_order_noop import same_proven_filled_order
+                # The original source/epoch/portfolio collision checks have
+                # already executed. Only omit the identical terminal order
+                # UPDATE. Native KIS evidence, claim/settlement, inbox and
+                # correction paths still execute in the canonical reconciler.
+                if same_proven_filled_order(
+                    persisted=existing_row, incoming=payload,
+                ):
+                    logger.info(
+                        "[KR_P0][FILLED_ORDER_NOOP] code=%s side=%s "
+                        "source=EXACT_CONFIRMED_CUMULATIVE "
+                        "claim_skip=0 settlement_skip=0 correction_skip=0",
+                        code, side,
+                    )
+                    return str(existing_row["order_id"])
 
             if existing_row is not None:
                 result = conn.execute(
@@ -5829,6 +5911,14 @@ class FillsRepo:
                         self._schema.fills.c.qty,
                         self._schema.fills.c.price,
                         self._schema.fills.c.raw_json,
+                        self._schema.fills.c.broker_fill_id,
+                        self._schema.fills.c.entry_reason,
+                        self._schema.fills.c.entry_style_selected,
+                        self._schema.fills.c.entry_decision_family,
+                        self._schema.fills.c.fill_meta_json,
+                        self._schema.fills.c.stop_price_at_entry,
+                        self._schema.fills.c.pivot_price_at_entry,
+                        self._schema.fills.c.entry_rule_version,
                     ).where(and_(*collision_conditions))
                 ).mappings().first()
                 if existing_fill is not None:
@@ -5874,6 +5964,33 @@ class FillsRepo:
                         != str(position_cycle_id)
                     ):
                         raise RuntimeError("KR_FILL_POSITION_CYCLE_COLLISION")
+                    if order_cumulative:
+                        from trader.kr.cumulative_fill_noop import (
+                            identical_native_cumulative_fill,
+                        )
+                        # This eliminates an IDENTICAL persisted FILL update
+                        # only. Every broker row still passes reconciler source,
+                        # claim, order, settlement and correction checks.
+                        # No shortcut on a missing/malformed KIS notional.
+                        _update_values = {
+                            key: (payload.get("market") if key == "market"
+                                  else payload.get(key))
+                            for key in update_cols
+                        }
+                        if identical_native_cumulative_fill(
+                            existing=existing_fill,
+                            incoming={**payload, **_update_values},
+                            update_keys=tuple(_update_values),
+                            existing_broker_notional=old_exact_amount,
+                            incoming_broker_notional=new_exact_amount,
+                        ):
+                            logger.info(
+                                "[KR_P0][CUMULATIVE_FILL_NOOP] code=%s side=%s "
+                                "broker_fill_id=%s source=EXACT_KIS_CUMULATIVE "
+                                "corrected=0 claim_skip=0 order_skip=0",
+                                code, side, broker_fill_id,
+                            )
+                            return str(existing_fill["fill_id"])
             # Compare original broker notional inside the atomic SQL UPSERT
             # predicate as well as the Python precheck.  Using REAL
             # price*quantity here makes same-amount KIS replay fail for

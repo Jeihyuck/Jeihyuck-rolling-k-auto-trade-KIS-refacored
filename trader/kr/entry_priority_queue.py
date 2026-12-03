@@ -447,7 +447,14 @@ def locked_new_entry_scan_codes(*, date: str, account_scope: str,
     if set(canonical) != members | set(lock["cold"]):
         return {**result, "state": "FINAL30_INPUT_MISMATCH"}
     return {**result, "state": "PREP_LOCK_SCAN_ACTIVE",
-            "codes": [code for code in canonical if code in members]}
+            "codes": [code for code in canonical if code in members],
+            # Canonical PREP tiers are used to match non-authorizing minute
+            # notifications, never to rank or refill candidate membership.
+            "tiers": {code: ("HOT" if code in set(lock["hot"]) else "WARM")
+                      for code in canonical if code in members},
+            # Same verified PREP epoch, for conservative read-only work
+            # selection only. It is NOT an order authorization token.
+            "epoch": lock["epoch"]}
 
 
 def locked_new_entry_reason(*, date: str, account_scope: str, code: str,
