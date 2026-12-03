@@ -83,3 +83,77 @@ def test_authoritative_reconcile_keeps_all_broker_and_owner_checks():
         "fail_open=False",
     ):
         assert required in body
+
+
+def _fake_scoped_repo(rows):
+    import sqlalchemy as sa
+    from types import SimpleNamespace
+    from trader.db.repos import OrdersRepo
+
+    orders = sa.table(
+        "orders",
+        *[sa.column(name) for name in (
+            "env", "side", "code", "stage", "position_cycle_id",
+            "trading_epoch_id", "portfolio_epoch_id",
+            "kis_odno", "broker_order_id", "order_id"
+        )],
+    )
+    epochs = sa.table(
+        "portfolio_epochs",
+        *[sa.column(name) for name in (
+            "portfolio_epoch_id", "env", "account_id",
+            "trading_epoch_id", "strategy", "status"
+        )],
+    )
+    orders.append_column(sa.column("strategy"))
+    repo = OrdersRepo.__new__(OrdersRepo)
+    repo._schema = SimpleNamespace(orders=orders, portfolio_epochs=epochs)
+    statements = []
+    repo._kr_broker_trade_day_expr = lambda: sa.literal(DAY)
+    def capture(stmt, *, op_name, fail_open):
+        statements.append(stmt)
+        assert op_name == "orders.index_original_orders_for_kr_reconcile"
+        assert fail_open is False
+        return rows
+    repo._read_mappings_with_guard = capture
+    return repo, statements
+
+
+def test_bulk_repository_query_requires_active_portfolio_account_epoch_and_day():
+    repo, statements = _fake_scoped_repo([row("original", odno="123")])
+    result = repo.index_original_orders_for_kr_reconcile(
+        "practice", trade_date=DAY, account_id="practice:acc:01",
+        trading_epoch_id="verified-epoch",
+    )
+    assert result[("000001", "BUY", DAY, "0000000123")]["order_id"] == "original"
+    sql = str(statements[0].compile(compile_kwargs={"literal_binds": True}))
+    assert "portfolio_epochs" in sql
+    assert "account_id" in sql and "practice:acc:01" in sql
+    assert "verified-epoch" in sql and "ACTIVE" in sql
+    assert "RECONCILE" in sql and "position_cycle_id" in sql
+    assert "LIMIT" in sql.upper()
+    assert len(statements) == 1
+
+
+def test_bulk_repository_query_never_uses_partial_limit_as_complete_index():
+    repo, _ = _fake_scoped_repo([row(f"order-{i}", odno=str(i)) for i in range(3)])
+    assert repo.index_original_orders_for_kr_reconcile(
+        "practice", trade_date=DAY, account_id="practice:acc:01",
+        trading_epoch_id="verified-epoch", max_rows=2,
+    ) is None
+
+
+def test_bulk_repository_rejects_unverified_scope_and_real_account():
+    import pytest
+    repo, statements = _fake_scoped_repo([])
+    with pytest.raises(ValueError):
+        repo.index_original_orders_for_kr_reconcile(
+            "real", trade_date=DAY, account_id="real:acc:01",
+            trading_epoch_id="verified-epoch",
+        )
+    with pytest.raises(ValueError):
+        repo.index_original_orders_for_kr_reconcile(
+            "practice", trade_date=DAY, account_id="practice:acc:01",
+            trading_epoch_id="",
+        )
+    assert statements == []
