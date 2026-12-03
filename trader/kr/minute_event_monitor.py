@@ -83,6 +83,9 @@ class LockedMinuteMonitor:
         self._delivery_ms_total = 0
         self._delivery_ms_max = 0
         self._delivery_measured = 0
+        # Bounded distribution of actual verified-event -> serial-delivery
+        # queue lag. This is NOT event -> final entry decision latency.
+        self._delivery_ms_samples: deque[int] = deque(maxlen=2048)
         self._dropped = 0
         self._errors = 0
 
@@ -180,6 +183,7 @@ class LockedMinuteMonitor:
                     self._delivery_ms_total += wait_ms
                     self._delivery_ms_max = max(self._delivery_ms_max, wait_ms)
                     self._delivery_measured += 1
+                    self._delivery_ms_samples.append(wait_ms)
                     LOG.info("[KR_MINUTE_MONITOR][DELIVERY] code=%s bar_ts=%s queue_ms=%s order_authorization=0",
                              event["code"], event["bar_ts"], wait_ms)
                 except (ValueError, KeyError, TypeError):
@@ -187,12 +191,22 @@ class LockedMinuteMonitor:
             self._delivered += len(result)
         return result
 
-    def snapshot(self) -> dict[str, int]:
+    def snapshot(self) -> dict[str, int | None]:
         with self._lock:
+            _latencies = sorted(self._delivery_ms_samples)
+            def _nearest_rank(q: float) -> int | None:
+                if not _latencies:
+                    return None
+                from math import ceil
+                return _latencies[max(0, ceil(q * len(_latencies)) - 1)]
             return {"verified": self._verified, "delivered": self._delivered,
                     "expired": self._expired, "expired_superseded": self._expired_superseded,
                     "expired_latest": self._expired_latest, "dropped": self._dropped,
                     "delivery_measured": self._delivery_measured,
+                    "delivery_sample_count": len(_latencies),
+                    "delivery_p50_ms": _nearest_rank(0.50),
+                    "delivery_p95_ms": _nearest_rank(0.95),
+                    "delivery_p99_ms": _nearest_rank(0.99),
                     "delivery_ms_total": self._delivery_ms_total,
                     "delivery_ms_max": self._delivery_ms_max,
                     "errors": self._errors, "pending": len(self._pending)}
