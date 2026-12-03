@@ -93,3 +93,47 @@ def test_full_serial_tick_trace_is_sha_scoped_and_never_auto_accepted():
     assert result["serial_tick_stage_coverage_p95_pct"] == 97.0
     assert result["full_cycle_stage_attribution_proven"] is False
     assert result["operational_acceptance"] == "NOT_PROVEN"
+
+
+def test_identical_log_lines_cannot_fake_sixty_operating_ticks():
+    import json
+    audit = module()
+    line = log("2026-12-03", 3.0)
+    repeated = "\n".join([line] * 40 + [log("2026-12-04", 3.0)] * 40)
+    result = audit.analyze_log(repeated, sha=SHA)
+    assert result["tick_count"] == 80
+    assert result["unique_tick_count"] == 1
+    assert result["duplicate_tick_rows"] == 79
+    assert "INSUFFICIENT_UNIQUE_TICK_SAMPLE" in result["missing_gates"]
+    assert "DUPLICATE_TICK_ID_LOG_ROWS" in result["missing_gates"]
+    assert result["operational_acceptance"] == "NOT_PROVEN"
+
+
+def test_full_coverage_requires_matching_unique_sha_tick_status_and_root_wall_time():
+    import json
+    audit = module()
+    p = {
+        "run_id":"run-uuid-unique", "scope":"serial_tick_through_run_once",
+        "observed_window_ms":10000, "covered_ms":9700,
+        "unattributed_ms":300, "coverage_pct":97, "overflow":0, "invalid":0,
+        "context":{"checkout_sha":SHA,"tick_index":1,
+                   "session_kind":"am","result_status":"OK"},
+        "spans":[{"stage":"exit.evaluate","duration_ms":9700,"attributed":True}],
+    }
+    def end(status="OK"):
+        return ("2026-12-03 09:32:00 [KR_LATENCY][TICK_END] kind=am "
+                "index=1 total_elapsed_s=10.0 result_status=" + status +
+                " sha=" + SHA + " run_id=outer tick_run_id=run-uuid-unique")
+    marker = "[KR_CRITICAL_PATH][TICK] "
+    good = audit.analyze_log(end()+"\n"+marker+json.dumps(p),
+                             sha=SHA,min_ticks=1,min_days=1)
+    assert good["matched_95pct_full_tick_traces"] == 1
+    assert good["full_cycle_stage_attribution_proven"] is True
+    assert good["operational_acceptance"] == "NOT_PROVEN"  # other SLAs unproven
+    mismatched = audit.analyze_log(end("TIMEOUT")+"\n"+marker+json.dumps(p),
+                                   sha=SHA,min_ticks=1,min_days=1)
+    assert mismatched["full_cycle_stage_attribution_proven"] is False
+    p["context"]["checkout_sha"] = OTHER
+    invalid = audit.analyze_log(end()+"\n"+marker+json.dumps(p),
+                                sha=SHA,min_ticks=1,min_days=1)
+    assert invalid["full_cycle_stage_attribution_proven"] is False
