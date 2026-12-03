@@ -16,7 +16,8 @@ from trader.us.market_calendar import (
 
 _NY = ZoneInfo("America/New_York")
 _AM_START = time(9, 30)
-_AM_END = time(12, 30)
+# NYSE has no 12:30-13:00 lunch close; keep protective SELL active to PM handoff.
+_AM_END = time(13, 0)
 _PM_START = time(13, 0)
 
 
