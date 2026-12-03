@@ -8,6 +8,7 @@ Existing pre-submit owner, order and risk gates remain authoritative.
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
+from datetime import datetime
 from typing import Iterable
 
 
@@ -23,6 +24,34 @@ def _positive_qty(value: object) -> bool:
         number = Decimal(str(value))
         return number.is_finite() and number > 0
     except (TypeError, InvalidOperation, ValueError):
+        return False
+
+
+
+def originally_attested_balance_fresh(
+    *, snapshot: dict | None, freshness_proven: bool, now: datetime,
+) -> bool:
+    """Original KIS fetch timestamp must be present, not wrapper creation time.
+
+    BrokerBalanceSnapshot.fetched_at is a construction timestamp and can
+    be newer than the actual HTTP response. Never use it to suppress entry
+    work. This is work reduction evidence only, not BUY authorization.
+    """
+    if (not freshness_proven or not isinstance(snapshot, dict)
+            or not isinstance(snapshot.get("output1"), list)
+            or not snapshot.get("output2")
+            or snapshot.get("rt_cd") not in (None, "0", 0)
+            or not isinstance(now, datetime) or now.tzinfo is None):
+        return False
+    try:
+        original = datetime.fromisoformat(
+            str(snapshot.get("_kr_verified_fresh_at_kst") or "")
+        )
+        if original.tzinfo is None:
+            return False
+        age = (now - original).total_seconds()
+        return 0 <= age <= 20
+    except (ValueError, TypeError, OverflowError):
         return False
 
 
