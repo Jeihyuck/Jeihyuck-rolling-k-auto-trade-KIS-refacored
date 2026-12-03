@@ -139,3 +139,34 @@ def test_native_wake_epoch_is_preserved_end_to_end_not_inferred_from_current_loc
     assert '"trading_epoch_id": lock["epoch"]' in source
     assert '"trading_epoch_id", "is_order_authorization"' in runner
     assert 'event.get("trading_epoch_id") != current_epoch' in consumer
+
+
+def test_event_scope_always_retains_full_rank_and_slot_competition():
+    from trader.kr.event_scoped_entry_workset import preserves_full_competitor_set as proven
+
+    original = [f"{n:06d}" for n in range(1, 11)]
+    # Every symbol may have a different current KIS quote; the unnotified
+    # highest-scoring competitor must remain eligible for the same slots.
+    assert proven(canonical_locked_codes=original,
+                  scoped_codes=["000001"]) is False
+    assert proven(canonical_locked_codes=original,
+                  scoped_codes=["000001", "000009"]) is False
+    assert proven(canonical_locked_codes=original,
+                  scoped_codes=list(reversed(original))) is True
+    assert proven(canonical_locked_codes=["000001"],
+                  scoped_codes=["000001"]) is True
+    assert proven(canonical_locked_codes=original,
+                  scoped_codes=original + [original[0]]) is False
+    assert proven(canonical_locked_codes=original,
+                  scoped_codes=original[:-1] + ["999999"]) is False
+
+
+def test_enabled_event_scope_still_fails_closed_on_unnotified_competitor():
+    engine = (Path(__file__).resolve().parents[2] / "trader/pb1_engine.py").read_text("utf-8")
+    start = engine.index('if _kr_p0_event_enabled:')
+    end = engine.index('logger.info(\n                        "[KR_P0][ENTRY_EVENT_SCOPE]', start)
+    block = engine[start:end]
+    assert "preserves_full_competitor_set(" in block
+    assert "if _competition_identical:" in block
+    assert "action=FULL_CANONICAL_EVALUATION" in block
+    assert "_kr_p0_wake_shadow_codes = _wake_allowed" in block

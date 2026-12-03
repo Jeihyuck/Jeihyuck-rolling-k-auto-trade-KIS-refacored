@@ -19839,8 +19839,26 @@ class PB1Engine:
                                 _kr_p0_event_monitor_origin = None
                         _wake_allowed = set(_wake_candidates)
                         if _kr_p0_event_enabled:
-                            scan_members = [m for m in scan_members
-                                            if m["code"] in _wake_allowed]
+                            from trader.kr.event_scoped_entry_workset import (
+                                preserves_full_competitor_set,
+                            )
+                            _competition_identical = preserves_full_competitor_set(
+                                canonical_locked_codes=[m["code"] for m in scan_members],
+                                scoped_codes=_wake_candidates,
+                            )
+                            if _competition_identical:
+                                # All original competitors remain: rank/slots
+                                # provably unchanged, no skipped alternatives.
+                                scan_members = [m for m in scan_members
+                                                if m["code"] in _wake_allowed]
+                            else:
+                                logger.warning(
+                                    "[KR_P0][EVENT_PARITY_FENCE] reason="
+                                    "UNNOTIFIED_COMPETITOR_MAY_RANK_HIGHER "
+                                    "action=FULL_CANONICAL_EVALUATION "
+                                    "order_authorization=0"
+                                )
+                                _kr_p0_wake_shadow_codes = _wake_allowed
                         else:
                             # Full canonical competition is unchanged.
                             # Record counterfactual loss in the actual

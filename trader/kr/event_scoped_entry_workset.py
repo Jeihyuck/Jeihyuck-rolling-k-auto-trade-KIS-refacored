@@ -77,3 +77,25 @@ def event_scoped_new_buy_codes(
         }
     except (TypeError, ValueError, KeyError, OverflowError, AttributeError):
         return original, {**fallback, "reason": "WAKE_SCOPE_OR_BAR_INVALID"}
+
+
+def preserves_full_competitor_set(
+    *, canonical_locked_codes: list[str], scoped_codes: list[str],
+) -> bool:
+    """Fail-closed proof that an event scope cannot alter rank or slots.
+
+    All competing PREP candidates may change on an intraday quote even
+    without another native minute notification. Under the unchanged PB1
+    score, risk and sizing policies, omitting *any* remaining competitor
+    is therefore not proven safe. True only if the proposed scope contains
+    the full active competitor set (order preserved by the caller).
+    Already-proven HELD/PENDING removals are made before this check.
+    This is an order-policy invariance proof, not a broker BUY permit.
+    """
+    full = list(canonical_locked_codes)
+    scoped = list(scoped_codes)
+    return bool(
+        full and len(full) == len(set(full))
+        and scoped and len(scoped) == len(set(scoped))
+        and set(scoped) == set(full)
+    )
