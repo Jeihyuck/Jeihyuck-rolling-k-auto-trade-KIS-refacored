@@ -271,6 +271,19 @@ def _reuse_verified_same_day_prep(*, trade_date: str, env: str,
     ).encode()).hexdigest()
     if digest != payload.get("prep_contract_hash"):
         raise ValueError("PREP_LOCK_REUSE_HASH_MISMATCH")
+    # A frozen on-disk manifest is NOT evidence that the corresponding DB
+    # PREP run committed or that the watchlist/Code Pin is trade-authoritative.
+    # Reuse exactly the existing WSL preflight's read-only multi-source
+    # completion gate. Missing DB or an unfinished run must remain EXIT_ONLY;
+    # never mark a partial PREP successful merely to avoid re-scoring.
+    from trader.us.prep_effective import check_effective_prep_sources
+    effective = check_effective_prep_sources(trade_date)
+    if (effective.get("ok") is not True
+            or str(effective.get("run_id") or "") != str(canonical.get("run_id") or "")):
+        raise ValueError("PREP_LOCK_REUSE_DB_COMPLETION_UNVERIFIED")
+    if (int(canonical.get("entry_can_proceed", 0) or 0) == 1
+            and effective.get("entry_authorized") is not True):
+        raise ValueError("PREP_LOCK_REUSE_ENTRY_REVISION_UNVERIFIED")
     logger.info(
         "[US_PREP][FIRST_VALID_LOCK_REUSED] trade_date=%s run_id=%s hot=%d warm=%d "
         "contract_hash=%s new_selection=0",
