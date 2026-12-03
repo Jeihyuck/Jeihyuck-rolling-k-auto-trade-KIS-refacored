@@ -165,3 +165,21 @@ def test_runner_measures_entry_to_engine_exit_not_full_management_cycle():
     runner = (Path(__file__).resolve().parents[2] / "trader" / "pb1_runner.py").read_text("utf-8")
     assert "_kr_run_once_started = time_mod.monotonic()" in runner
     assert "kr_stage_trace.set_window(_kr_run_once_started, _engine_end)" in runner
+
+
+def test_engine_container_cannot_falsify_stage_coverage():
+    trace = KRStageTrace(run_id="realistic-gaps")
+    trace.record("engine_run", 0.0, 100.0, attributed=False)
+    trace.record("entry.candidate_scoped_compute", 10.0, 15.0,
+                 lane="PB1_ENGINE")
+    trace.record("exit.positions_lookup", 50.0, 53.0,
+                 lane="PB1_ENGINE")
+    assert trace.set_window(0.0, 100.0)
+    snap = trace.snapshot()
+    assert snap["span_count"] == 3
+    assert snap["attributed_span_count"] == 2
+    assert snap["covered_ms"] == 8000.0
+    assert snap["unattributed_ms"] == 92000.0
+    assert snap["coverage_pct"] == 8.0
+    container = next(x for x in snap["spans"] if x["stage"] == "engine_run")
+    assert container["attributed"] is False
