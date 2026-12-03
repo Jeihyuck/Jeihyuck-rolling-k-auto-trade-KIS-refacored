@@ -548,6 +548,7 @@ class ConcurrentProtectiveYield:
                                 or item.get("kind") != "PROTECTIVE_HARD_STOP_HINT"
                                 or item.get("is_order_authorization") is not False
                                 or item.get("code") not in allowed
+                                or item.get("code") == "122630"
                                 or self._stop.is_set()):
                             continue
                         # Keep one latest proof per existing position rather
