@@ -30,6 +30,8 @@ def locked_new_buy_workset(
     locked_codes: Iterable[str], *,
     broker_holdings: Iterable[dict] | None,
     open_orders: Iterable[dict] | None,
+    account_scope: str | None = None,
+    trading_epoch_id: str | None = None,
     allow_add: bool = False,
 ) -> tuple[list[str], dict[str, str]]:
     """Return (remaining ordered codes, explicitly omitted reasons).
@@ -52,14 +54,22 @@ def locked_new_buy_workset(
         if code and _positive_qty(qty):
             held.add(code)
     pending: set[str] = set()
+    # A same-day order from another account or an earlier epoch is not
+    # valid evidence that this locked owner has a pending BUY. Unknown
+    # scope means no work reduction: canonical final gates still decide.
+    pending_scope_proven = bool(account_scope and trading_epoch_id)
     for row in open_orders or ():
         if not isinstance(row, dict):
             continue
         code = _code(row.get("code") or row.get("pdno"))
         side = str(row.get("side") or "").upper()
         status = str(row.get("status") or "").upper()
-        if (code and side == "BUY" and status in {"INTENT", "SUBMITTED",
-                    "PENDING", "UNKNOWN", "ACCEPTED", "PARTIAL_FILLED"}):
+        if (pending_scope_proven and code and side == "BUY"
+                and status in {"CREATED", "INTENT", "SUBMITTED",
+                               "ACKED", "ACCEPTED", "PARTIAL_FILLED",
+                               "UNRESOLVED_ACK", "PENDING", "UNKNOWN"}
+                and str(row.get("account_id") or "") == account_scope
+                and str(row.get("trading_epoch_id") or "") == trading_epoch_id):
             pending.add(code)
     remaining: list[str] = []
     omitted: dict[str, str] = {}
