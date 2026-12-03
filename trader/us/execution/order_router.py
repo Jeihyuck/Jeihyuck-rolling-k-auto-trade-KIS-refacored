@@ -563,6 +563,48 @@ def _tp_live_quote_threshold_proven(intent: dict, quote: dict, *, now_epoch: flo
     return True, "US_TP_LIVE_THRESHOLD_CONFIRMED"
 
 
+def _refresh_expired_submitted_tp_quote_once(
+    intent: dict, prior_quote: dict, *, symbol: str, exchange: str,
+    quote_reader, verify_current_authority,
+) -> dict:
+    """Bounded *read-only* late TP repricing after a slow SUBMITTED DB transition.
+
+    The first quote was verified before SUBMITTED. If it expired solely from
+    subsequent durable work, request at most ONE more KIS GET, then prove the
+    unchanged TP threshold and all post-read broker/Stage4/claim authorities
+    afresh. Fail closed on source, price, reader, or authority uncertainty.
+    Neither a stale price nor an expired claim can ever authorize KIS POST.
+    """
+    from trader.us.execution.kis_us_client import KisUSPreSubmitError
+    ok, reason = _tp_live_quote_threshold_proven(
+        intent, prior_quote, now_epoch=time.time(),
+    )
+    if ok:
+        return prior_quote
+    if reason != "US_TP_LIVE_QUOTE_EXPIRED":
+        raise KisUSPreSubmitError(reason)
+    if not callable(quote_reader) or not callable(verify_current_authority):
+        raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_UNVERIFIED")
+    try:
+        refreshed = quote_reader(symbol, exchange)
+    except Exception as exc:
+        raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_UNVERIFIED") from exc
+    fresh_ok, fresh_reason = _tp_live_quote_threshold_proven(
+        intent, refreshed, now_epoch=time.time(),
+    )
+    if not fresh_ok:
+        raise KisUSPreSubmitError(fresh_reason)
+    # GET can consume account-wide limiter time, so previous Stage4 and
+    # SUBMITTED claim checks are no longer authoritative. The caller MUST
+    # revalidate *all* required permissions after the successful quote GET.
+    verify_current_authority()
+    final_ok, final_reason = _tp_live_quote_threshold_proven(
+        intent, refreshed, now_epoch=time.time(),
+    )
+    if not final_ok:
+        raise KisUSPreSubmitError(final_reason)
+    return refreshed
+
 
 def _assert_tp_post_quote_submit_authority(
     intent: dict, quote: dict, *, account_env: str, context: Any,
