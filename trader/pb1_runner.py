@@ -7510,6 +7510,9 @@ def run_once(
                            else "SELL_ONLY_EARLY_LANE_NOT_BUY_AUTHORITY"),
                 "deferred_to": "AFTER_PROTECTIVE_SELL_BEFORE_ANY_BUY",
             }
+        # P0-A: read-only, in-memory timing evidence; never authorizes orders.
+        from trader.kr.critical_path_trace import KRStageTrace
+        kr_stage_trace = KRStageTrace(run_id=str(run_record_id or "UNKNOWN"))
         if kis and not nontrading_eval_mode and not deferred_full_reconcile:
             _pre_full_started = time_mod.monotonic()
             _pre_lane = None
@@ -7557,7 +7560,13 @@ def run_once(
                     logger.error("[PB1][RECONCILE][FAIL] %s", exc)
                 logger.warning("[PB1][RECONCILE][WARN] %s", exc)
             finally:
-                _pre_elapsed_ms = 1000.0 * (time_mod.monotonic() - _pre_full_started)
+                _pre_end_mono = time_mod.monotonic()
+                _pre_elapsed_ms = 1000.0 * (_pre_end_mono - _pre_full_started)
+                kr_stage_trace.record(
+                    "pre_reconcile_call", _pre_full_started, _pre_end_mono,
+                    outcome=("OK" if isinstance(reconcile_result, dict)
+                             and reconcile_result.get("ok") else "DEGRADED"),
+                )
                 if not _pre_lane or _pre_lane.historical_recovery:
                     kr_reconcile_perf["pre_full_ms"] += _pre_elapsed_ms
                 else:
@@ -7863,6 +7872,7 @@ def run_once(
                 len(getattr(universe_ctx, "members", []) or []),
                 run_ctx.get("final30_source"),
             )
+        _kr_engine_init_started = time_mod.monotonic()
         engine_runner = PB1Engine(
             universe_repo=universe_repo,
             orders_repo=orders_repo,
@@ -7926,6 +7936,9 @@ def run_once(
                     }
                 ),
             },
+        )
+        kr_stage_trace.record(
+            "engine_initialization", _kr_engine_init_started, time_mod.monotonic(),
         )
         # Fresh KST at the actual day-policy / native order boundary; a long
         # serial tick must not open a new DAY position after the cutoff.
@@ -8318,7 +8331,13 @@ def run_once(
                         logger.exception("[KR_RECONCILE_LANES][POST_EXIT][FAIL_CLOSED] type=%s "
                                          "action=BLOCK_ALL_NEW_BUY_KEEP_SELL_RECEIPTS", type(_deferred_exc).__name__)
                     finally:
-                        _post_elapsed_ms = 1000.0 * (time_mod.monotonic() - _post_full_started)
+                        _post_end_mono = time_mod.monotonic()
+                        _post_elapsed_ms = 1000.0 * (_post_end_mono - _post_full_started)
+                        kr_stage_trace.record(
+                            "post_reconcile_call", _post_full_started, _post_end_mono,
+                            outcome=("OK" if isinstance(reconcile_result, dict)
+                                     and reconcile_result.get("ok") else "DEGRADED"),
+                        )
                         if _post_lane is not None:
                             from trader.kr.historical_recovery_journal import (
                                 record_historical_result, current_tick_reconcile_proves_buy_safe,
@@ -8469,6 +8488,10 @@ def run_once(
                     except Exception:
                         logger.warning("[KR][PROTECTIVE_WATCH][CLOSE_FAILED] action=NO_ORDER")
                 _engine_end = time_mod.monotonic()
+                kr_stage_trace.record(
+                    "engine_run", engine_runner._kr_engine_started_mono, _engine_end,
+                    outcome=("OK" if engine_completed else "FAILED"),
+                )
                 _sell_handoff = getattr(engine_runner, "_kr_sell_handoff_mono", None)
                 logger.info("[KR_LATENCY][ENGINE_BOUNDARIES] run_id=%s engine_ms=%.3f after_sell_handoff_ms=%s completed=%s",
                             getattr(engine_runner, "run_id", "UNKNOWN"),
@@ -8478,6 +8501,7 @@ def run_once(
             if entry_scan_compat_failed:
                 logger.info("[ENTRY_SCAN][FALLBACK] source=pb1_engine_internal_scan status=ok")
 
+        kr_stage_trace.emit(logger)
         postprocess_stage = "result_postprocess"
         logger.info(
             "[KR_RECONCILE_LANES][PERF] historical_recovery_calls=%s "
