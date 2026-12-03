@@ -9580,6 +9580,8 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         "trade_date": now.date().isoformat(),
                         "account_scope_hash": _kr_minute_scope_hash,
                         "is_order_authorization": False,
+                        "source": "LOCKED_MINUTE_MONITOR",
+                        "monitor_captured_monotonic": _kr416_tick_event["started"],
                         "events": _kr416_tick_event["events"],
                     }, sort_keys=True)
                 else:

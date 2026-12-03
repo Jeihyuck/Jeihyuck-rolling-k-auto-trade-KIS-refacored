@@ -19681,6 +19681,8 @@ class PB1Engine:
         # Tick-local counterfactual evidence; non-entry and legacy paths
         # never inherit another tick's speculative wake selection.
         _kr_p0_wake_shadow_codes = None
+        _kr_p0_event_monitor_origin = None
+        _kr_p0_event_capture_raw = None
         # ✅ CRITICAL: entry는 final30만 입력으로 사용 (유니버스/후보 재생성 금지)
         if self.phase in {"entry", "pm_entry"}:
             code_market = {
@@ -19816,6 +19818,25 @@ class PB1Engine:
                         os.getenv("KR_P0_EVENT_SCOPED_ENTRY_ENABLED", "0") == "1"
                     )
                     if _wake_scope["mode"] == "EVENT_SCOPED":
+                        # Preserve the actual native monitor observation age
+                        # without inferring a BUY permit. The eventual full
+                        # canonical candidate/risk checks still run.
+                        _kr_p0_event_capture_raw = os.getenv("KR416_MINUTE_WAKE_JSON")
+                        from trader.kr.event_latency import (
+                            validated_monitor_observation_delay_ms,
+                        )
+                        _capture_probe_ms = validated_monitor_observation_delay_ms(
+                            verified_event_scope=True,
+                            raw_wake=_kr_p0_event_capture_raw,
+                            evaluated_monotonic=time.monotonic(),
+                        )
+                        if _capture_probe_ms is not None:
+                            try:
+                                _kr_p0_event_monitor_origin = float(
+                                    json.loads(_kr_p0_event_capture_raw)["monitor_captured_monotonic"]
+                                )
+                            except (TypeError, ValueError, KeyError, AttributeError):
+                                _kr_p0_event_monitor_origin = None
                         _wake_allowed = set(_wake_candidates)
                         if _kr_p0_event_enabled:
                             scan_members = [m for m in scan_members
@@ -19999,6 +20020,22 @@ class PB1Engine:
         if self.phase in {"prep", "entry", "pm_entry"} and not skip_entry_scan:
             if self.phase in {"entry", "pm_entry"}:
                 t_pb1_start = time.monotonic()
+                if _kr_p0_event_monitor_origin is not None:
+                    from trader.kr.event_latency import (
+                        validated_monitor_observation_delay_ms,
+                    )
+                    _event_to_scan_ms = validated_monitor_observation_delay_ms(
+                        verified_event_scope=True,
+                        raw_wake=_kr_p0_event_capture_raw,
+                        evaluated_monotonic=t_pb1_start,
+                    )
+                    if _event_to_scan_ms is not None:
+                        logger.info(
+                            "[KR_LATENCY][EVENT_TO_CANDIDATE_EVAL_START] "
+                            "elapsed_ms=%.3f source=VERIFIED_NATIVE_MINUTE_WAKE "
+                            "order_authorization=0 ready_to_intent_sla=UNVERIFIED",
+                            _event_to_scan_ms,
+                        )
                 scan_input_codes = [str(m.get("code") or "").zfill(6) for m in scan_members if m.get("code")]
                 with self._stage_timer("entry.candidate_scoped_compute"):
                     candidates = self._compute_candidates_from_codes(scan_input_codes)
@@ -22124,6 +22161,20 @@ class PB1Engine:
                         type(_priority_err).__name__,
                     )
             orderable_codes = [c.code for c in orderable_candidates]
+            if _kr_p0_event_monitor_origin is not None:
+                from trader.kr.event_latency import validated_monitor_observation_delay_ms
+                _to_shortlist_ms = validated_monitor_observation_delay_ms(
+                    verified_event_scope=True,
+                    raw_wake=_kr_p0_event_capture_raw,
+                    evaluated_monotonic=time.monotonic(),
+                )
+                if _to_shortlist_ms is not None:
+                    logger.info(
+                        "[KR_LATENCY][EVENT_TO_CANONICAL_SHORTLIST] "
+                        "elapsed_ms=%.3f shortlist_count=%s "
+                        "order_authorization=0 submit_sla=UNVERIFIED",
+                        _to_shortlist_ms, len(orderable_codes),
+                    )
             self._last_orderable_codes = set(orderable_codes)
             actual_buyable_ok_count = len(buyable_ok_codes)
             final_order_count = len(orderable_candidates)
