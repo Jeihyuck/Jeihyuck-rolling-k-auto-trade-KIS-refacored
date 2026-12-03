@@ -199,6 +199,78 @@ def _evaluate_benchmark_daily_gate(
     }
 
 
+def _reuse_verified_same_day_prep(*, trade_date: str, env: str,
+                                  now_epoch: float | None = None,
+                                  base: str = "runtime/private") -> dict | None:
+    """Reuse the original independently verified first-day HOT/WARM lock.
+
+    This is called before a new PREP run or any Final30 writes. A prior
+    unverified/mismatched lock is never authority for a new BUY. The exact
+    canonical entry reader checks the file, frozen tiers, account+Epoch,
+    source digest, integrity and session boundary. No fallback to an
+    unverified contract, DB or newly selected candidate is permitted here.
+    """
+    if (env != "practice" or
+            os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") != "1"):
+        return None
+    from trader.us.entry_timing.opening_observer import (
+        priority_manifest_path, resolve_locked_scope, locked_prep_entry_pairs,
+    )
+    from trader.us.runtime_paths import us_prep_contract_path
+    import hashlib
+
+    scope = resolve_locked_scope(env=env)
+    manifest = priority_manifest_path(
+        env=env, scope=scope, trade_date=trade_date,
+        base=base,
+    ).with_suffix(".prep.json")
+    if not manifest.is_file():
+        return None
+    # Both the actual first-PREP artifact and the immutable lock must exist
+    # and must pass the production canonical BUY reader.
+    checked = locked_prep_entry_pairs(
+        env=env, scope=scope, trade_date=trade_date,
+        base=base, now_epoch=now_epoch,
+    )
+    canonical = json.loads(us_prep_contract_path(trade_date).read_text(encoding="utf-8"))
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    frozen = [(r["symbol"], r["exchange"]) for r in
+              (payload.get("hot") or []) + (payload.get("warm") or [])]
+    if set(frozen) != checked or len(checked) != len(frozen):
+        raise ValueError("PREP_LOCK_REUSE_MEMBER_MISMATCH")
+    if canonical.get("run_id") != payload.get("prep_run_id"):
+        raise ValueError("PREP_LOCK_REUSE_RUN_ID_MISMATCH")
+    if str(canonical.get("run_revision") or "") != str(payload.get("source_code_sha") or ""):
+        raise ValueError("PREP_LOCK_REUSE_CODE_PIN_MISMATCH")
+    digest = hashlib.sha256(json.dumps(
+        canonical, sort_keys=True, separators=(",", ":"),
+        allow_nan=False,
+    ).encode()).hexdigest()
+    if digest != payload.get("prep_contract_hash"):
+        raise ValueError("PREP_LOCK_REUSE_HASH_MISMATCH")
+    logger.info(
+        "[US_PREP][FIRST_VALID_LOCK_REUSED] trade_date=%s run_id=%s hot=%d warm=%d "
+        "contract_hash=%s new_selection=0",
+        trade_date, canonical.get("run_id"), len(payload.get("hot") or []),
+        len(payload.get("warm") or []), digest,
+    )
+    return {
+        "status": str(canonical.get("status") or "ERROR"),
+        "trade_date": trade_date,
+        "run_id": canonical.get("run_id"),
+        "run_revision": canonical.get("run_revision"),
+        "trade_can_proceed": int(canonical.get("trade_can_proceed", 0) or 0),
+        "entry_can_proceed": int(canonical.get("entry_can_proceed", 0) or 0),
+        "exit_can_proceed": int(canonical.get("exit_can_proceed", 0) or 0),
+        "close_can_proceed": int(canonical.get("close_can_proceed", 0) or 0),
+        "trade_block_reason": canonical.get("trade_block_reason", ""),
+        "prep_lock_verification": "VERIFIED",
+        "prep_lock_reused": True,
+        "prep_lock_symbol_count": len(checked),
+        "prep_lock_hash": digest,
+    }
+
+
 def run_prep(env: str = "practice", offline: bool = False, force_now: str | None = None) -> dict:
     """Dual-Agent US Prep 실행.
 
@@ -272,6 +344,33 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
         "[US_PREP][REVISION_PREFLIGHT] trade_date=%s reason=%s",
         trade_date, revision_check["reason"],
     )
+
+    # Once the first account+epoch-bound PREP lock is verified, no subsequent
+    # PREP recovery/restart can replace its Final30 rows, scored metadata or
+    # HOT/WARM tiers. Check this before any new run ID or watchlist write.
+    if env == "practice" and not offline and force_now is None:
+        try:
+            reused = _reuse_verified_same_day_prep(
+                trade_date=trade_date, env=env, now_epoch=_now.timestamp(),
+            )
+        except (OSError, TypeError, ValueError, KeyError) as exc:
+            logger.error(
+                "[US_PREP][FROZEN_LOCK_REUSE_FAILED] trade_date=%s "
+                "type=%s action=BLOCK_NEW_PREP_KEEP_SAFETY",
+                trade_date, type(exc).__name__,
+            )
+            return {
+                "status": "ERROR", "stage": "locked_prep_reuse",
+                "reason": "verified_original_lock_required",
+                "error_type": type(exc).__name__,
+                "trade_date": trade_date,
+                "existing_contract_preserved": True,
+                "entry_can_proceed": 0,
+                "exit_can_proceed": 1,
+                "close_can_proceed": 1,
+            }
+        if reused is not None:
+            return reused
 
     # ── already_prepared guard bypass 체크 ───────────────────────────────
     if force_rebuild_prep:
