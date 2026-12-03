@@ -206,3 +206,25 @@ def test_strict_live_prep_cannot_race_existing_account_epoch_run(
         assert result["entry_can_proceed"] == 0
     finally:
         os.close(fd)
+
+
+def test_real_prep_runner_final30_writer_is_atomic_under_replace_failure(
+        tmp_path, monkeypatch):
+    from trader.us.runner import prep_runner
+    import os
+    path = tmp_path / "final30_scored.json"
+    old = {"trade_date": DAY, "env": "practice", "final30_scored": []}
+    prep_runner._save_json_file(path, old)
+    original = path.read_bytes()
+
+    def fail_before_atomic_replace(*args, **kwargs):
+        raise OSError("simulated Final30 pre-replace crash")
+
+    monkeypatch.setattr(prep_runner.os, "replace", fail_before_atomic_replace)
+    with pytest.raises(OSError, match="simulated Final30 pre-replace crash"):
+        prep_runner._save_json_file(path, {
+            "trade_date": DAY, "env": "practice", "final30_scored": [
+                {"symbol": "REPLACEMENT", "exchange": "NYSE"}],
+        })
+    assert path.read_bytes() == original
+    assert list(tmp_path.glob("final30_scored.json.*.tmp")) == []
