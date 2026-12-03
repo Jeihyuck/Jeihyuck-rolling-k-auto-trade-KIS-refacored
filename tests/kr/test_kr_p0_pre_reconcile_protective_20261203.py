@@ -89,3 +89,19 @@ def test_broker_submit_code_not_reachable_from_readonly_worker():
     assert "PositionsRepo(engine).list_active_positions_for_exit(" in runner
     assert "PreReconcileProtectiveObserver(" in runner
     assert "[KR_P0][PRE_RECONCILE_POLICY_OBSERVATION]" in runner
+
+
+def test_ten_eligible_swing_positions_and_policy_missing_are_not_misclassified():
+    # Live DB can contain additional POLICY_MISSING owner cycles. The
+    # protective-only population, not all positions, is the bounded set.
+    raw=[pos(f"{n:06d}") for n in range(1,11)]
+    raw.extend([{**pos("000011"),"exit_policy_family":"POLICY_MISSING"},
+                {**pos("000012"),"exit_policy_family":"POLICY_MISSING"}])
+    broker=[{"pdno":x["code"],"hldg_qty":"10"} for x in raw]
+    scoped=mod.owned_stop36_snapshot(positions=raw,broker_holdings=broker,
+                                    active_trading_epoch="epoch")
+    assert len(scoped)==10
+    raw[10]["exit_policy_family"]="SWING_STAGED_EXIT"
+    # An 11th actually eligible SWING holding is NOT silently skipped.
+    assert mod.owned_stop36_snapshot(positions=raw,broker_holdings=broker,
+                                     active_trading_epoch="epoch")==[]

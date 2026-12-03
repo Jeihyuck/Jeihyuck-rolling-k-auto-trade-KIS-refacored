@@ -60,8 +60,8 @@ def owned_stop36_snapshot(
         broker[code] = qty
     seen = set()
     selected = []
-    if len(positions) > 10:
-        return []  # no incomplete partial owner evaluation claimed
+    if len(positions) > 100:
+        return []  # fail closed on unexpectedly huge or corrupted input
     for position in positions:
         if not isinstance(position, dict):
             continue
@@ -81,7 +81,10 @@ def owned_stop36_snapshot(
             continue
         seen.add(code)
         selected.append(dict(position))
-    return selected
+    # POLICY_MISSING and other families do not consume a SWING observer slot.
+    # If more than 10 qualifying SWING cycles remain, omit the observer
+    # rather than silently evaluate only a prefix.
+    return selected if len(selected) <= 10 else []
 
 
 def _shared_ws_quote(code: str) -> dict | None:
