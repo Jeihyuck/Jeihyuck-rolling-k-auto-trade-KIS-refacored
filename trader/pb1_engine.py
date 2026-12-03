@@ -19731,11 +19731,26 @@ class PB1Engine:
                 if _locked_scan["state"] == "PREP_LOCK_SCAN_ACTIVE":
                     from trader.kr.locked_new_buy_workset import locked_new_buy_workset
                     _selected_codes = [m["code"] for m in scan_members]
+                    _balance_for_workset = getattr(self, "_authoritative_balance", None)
+                    _balance_workset_fresh = False
+                    if (_balance_for_workset is not None
+                            and _balance_for_workset.freshness == BalanceFreshness.FRESH):
+                        _balance_at = getattr(_balance_for_workset, "fetched_at", None)
+                        if isinstance(_balance_at, datetime) and _balance_at.tzinfo is not None:
+                            _age_sec = (now_kst() - _balance_at).total_seconds()
+                            _balance_workset_fresh = 0 <= _age_sec <= 20
                     _work_codes, _work_skips = locked_new_buy_workset(
                         _selected_codes, broker_holdings=holdings_rows,
+                        broker_holdings_verified=_balance_workset_fresh,
                         open_orders=open_orders, account_scope=_locked_scope,
                         trading_epoch_id=_locked_scan.get("epoch"),
                         allow_add=allow_add_to_existing,
+                    )
+                    logger.info(
+                        "[KR_P0][NEW_BUY_WORKSET][BALANCE_PROOF] fresh=%s "
+                        "source=%s order_authorization=0",
+                        int(_balance_workset_fresh),
+                        str(getattr(_balance_for_workset, "source", "UNVERIFIED")),
                     )
                     _work_allowed = set(_work_codes)
                     scan_members = [m for m in scan_members
