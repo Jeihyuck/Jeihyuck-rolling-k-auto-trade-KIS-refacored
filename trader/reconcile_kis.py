@@ -1962,8 +1962,12 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
     verified_infinite_owner_orders = 0
     filled_codes: list[str] = []
     execution_claim_observation_failures: list[dict[str, str]] = []
+    # Read-only per-row attribution: includes every early-continue path.
+    from trader.kr.reconcile_latency import ReconcileLatency
+    _kr_reconcile_latency = ReconcileLatency()
     _ccld_apply_started = time.monotonic()
     for row in rows or []:
+        _kr_reconcile_latency.new_row()
         broker_row = dict(row or {}) if isinstance(row, dict) else {"kis_row": row}
         raw_code = _first_value(broker_row, ["pdno", "stck_shrn_iscd", "code"])
         code = _normalize_code(raw_code)
@@ -2015,6 +2019,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         request_json = dict(broker_row)
         source_order = None
         source_response: dict[str, Any] = {}
+        _kr_source_lookup_started = time.monotonic()
         if kis_odno:
             try:
                 if hasattr(orders_repo, "get_order_by_kis_odno_scoped"):
@@ -2062,6 +2067,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                 )
                 if kr_scope is not None:
                     raise RuntimeError("KR_RECONCILE_SOURCE_LOOKUP_UNVERIFIED") from exc
+        _kr_reconcile_latency.source_lookup(_kr_source_lookup_started)
         if target_ack is not None and (
             not source_order or source_order.get("client_order_key") != target_ack[3]
             or source_order.get("strategy") != "pb1_pullback_close"
@@ -3707,6 +3713,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                     filled_qty=cumulative_filled_qty,
                 )
 
+    _kr_reconcile_row_timing = _kr_reconcile_latency.snapshot()
     if target_ack is not None:
         # Do not run account-wide historical claim recovery/health for an
         # individual positive probe. Regular reconciliation still owns that
@@ -3722,6 +3729,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             "filled_codes": filled_codes, "execution_claim_observation_failures": len(execution_claim_observation_failures),
         }
 
+    _kr_claim_recovery_started = time.monotonic()
     # Repair only claims with a durable, explicit before-KIS-request error.
     # The normal submit path already attempts release_before_submit, but a DB
     # failure there may leave the action IN_FLIGHT across restart.  Missing
@@ -3762,11 +3770,13 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
     reasons = [f"orders:{order_count}", f"fills:{fill_count}"]
     if execution_claim_observation_failures:
         degraded_reason = degraded_reason or "execution_claim_observation_failed"
+    _kr_claim_recovery_ms = 1000.0 * (time.monotonic() - _kr_claim_recovery_started)
     # Execution claims store SHA256(account_key) and the exact active epoch.
     # A global KR-only count includes unresolved orders belonging to an older
     # practice account, creating an incorrect current-account DEGRADED signal.
     # If the enforced account boundary cannot be established, fail closed;
     # never silently fall back to an unscoped success/health report.
+    _kr_claim_health_started = time.monotonic()
     try:
         account_key = get_account_key(env=env, kis=kis)
         claim_epoch_id = active_trading_epoch_id(
@@ -3811,6 +3821,8 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         )
     if degraded_reason:
         reasons.append(f"degraded:{degraded_reason}")
+    _kr_claim_health_ms = 1000.0 * (time.monotonic() - _kr_claim_health_started)
+    _kr_ledger_started = time.monotonic()
     ledger_repo.append_event(
         env=env,
         run_id=reconcile_run_id,
@@ -3826,7 +3838,25 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             "execution_claim_observation_failures": execution_claim_observation_failures,
         },
     )
+    _kr_ledger_ms = 1000.0 * (time.monotonic() - _kr_ledger_started)
     _ccld_apply_ms = (time.monotonic() - _ccld_apply_started) * 1000.0
+    _kr_known_ms = (
+        _kr_reconcile_row_timing["row_total_ms"]
+        + _kr_claim_recovery_ms + _kr_claim_health_ms + _kr_ledger_ms
+    )
+    _kr_reconcile_breakdown = {
+        **_kr_reconcile_row_timing,
+        "claim_recovery_ms": round(_kr_claim_recovery_ms, 3),
+        "claim_health_ms": round(_kr_claim_health_ms, 3),
+        "ledger_event_ms": round(_kr_ledger_ms, 3),
+        "apply_total_ms": round(_ccld_apply_ms, 3),
+        "unattributed_apply_ms": round(max(0.0, _ccld_apply_ms - _kr_known_ms), 3),
+        "broker_fetch_ms": round(_ccld_fetch_ms, 3),
+    }
+    logger.info(
+        "[KR_LATENCY][CCLD_BREAKDOWN] %s",
+        json.dumps(_kr_reconcile_breakdown, sort_keys=True),
+    )
     logger.info(
         "[KR_LATENCY][BULK_SOURCE_APPLY] rows=%s scope_enabled=%s "
         "hits=%s misses=%s ambiguous=%s exact_lookups=%s bulk_read_ms=%.3f "
@@ -3852,6 +3882,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             "fills": fill_count,
             "ccld_fetch_ms": round(_ccld_fetch_ms, 3),
             "ccld_apply_and_health_ms": round(_ccld_apply_ms, 3),
+            "ccld_latency_breakdown": dict(_kr_reconcile_breakdown),
             "source_bulk_lookup": dict(_bulk_source_stats),
             "degraded": degraded_reason,
             "execution_claim_observation_failures": execution_claim_observation_failures,
