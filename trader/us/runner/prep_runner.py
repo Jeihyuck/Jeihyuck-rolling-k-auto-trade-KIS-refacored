@@ -271,7 +271,7 @@ def _reuse_verified_same_day_prep(*, trade_date: str, env: str,
     }
 
 
-def run_prep(env: str = "practice", offline: bool = False, force_now: str | None = None) -> dict:
+def _run_prep_core(env: str = "practice", offline: bool = False, force_now: str | None = None) -> dict:
     """Dual-Agent US Prep 실행.
 
     Universe Discovery Agent (A) + Strategy Scoring Agent (B) 구조.
@@ -1187,6 +1187,56 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
         "prep_lock_verification": result_dict["prep_lock_verification"],
     })
     return result
+
+
+
+def _prep_process_lock_path(*, trade_date: str, env: str) -> Path:
+    """Account/Epoch-scoped process lock, not an order/market-data lock."""
+    from trader.us.entry_timing.opening_observer import (
+        priority_manifest_path, resolve_locked_scope,
+    )
+    scope = resolve_locked_scope(env=env)
+    return priority_manifest_path(
+        env=env, scope=scope, trade_date=trade_date,
+    ).with_suffix(".prep-run.lock")
+
+
+def run_prep(env: str = "practice", offline: bool = False, force_now: str | None = None) -> dict:
+    """Serialize real strict-practice PREP, including build and first lock.
+
+    The existing WSL session launcher has a session lock. This second,
+    account+epoch-scoped guard also covers direct CLI/dispatcher invocations.
+    No change to strategy, order writer or normal offline/test entry policy.
+    """
+    if (env != "practice" or offline or force_now is not None or
+            os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") != "1"):
+        return _run_prep_core(env=env, offline=offline, force_now=force_now)
+    import fcntl
+    from datetime import datetime as _DateTime
+    from zoneinfo import ZoneInfo
+    date_key = _DateTime.now(ZoneInfo("America/New_York")).date().isoformat()
+    try:
+        lock_path = _prep_process_lock_path(trade_date=date_key, env=env)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    except (OSError, TypeError, ValueError) as exc:
+        logger.error("[US_PREP][PROCESS_LOCK_UNAVAILABLE] type=%s",
+                     type(exc).__name__)
+        return {"status": "ERROR", "stage": "prep_process_lock",
+                "reason": "lock_unavailable", "entry_can_proceed": 0,
+                "exit_can_proceed": 1, "close_can_proceed": 1}
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            logger.warning("[US_PREP][PROCESS_LOCK_HELD] date=%s action=NO_NEW_PREP",
+                           date_key)
+            return {"status": "ERROR", "stage": "prep_process_lock",
+                    "reason": "already_running", "entry_can_proceed": 0,
+                    "exit_can_proceed": 1, "close_can_proceed": 1}
+        return _run_prep_core(env=env, offline=offline, force_now=force_now)
+    finally:
+        os.close(fd)
 
 
 def _prep_exit_code(result: dict) -> int:
