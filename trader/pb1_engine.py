@@ -3132,15 +3132,18 @@ class PB1Engine:
             error = exc
             raise
         finally:
+            elapsed = time.perf_counter() - started
             _trace = getattr(self, "_kr_stage_trace", None)
             if _trace is not None:
                 try:
-                    _trace.record(stage_name, _trace_started, time.monotonic(),
-                                  outcome=("EXCEPTION" if error else "DONE"),
-                                  lane="PB1_ENGINE")
+                    _trace.record(
+                        stage_name, _trace_started, time.monotonic(),
+                        outcome=("EXCEPTION" if error else "TIMEOUT"
+                                 if max_sec > 0 and elapsed > max_sec else "DONE"),
+                        lane="PB1_ENGINE",
+                    )
                 except Exception:
                     logger.warning("[KR_CRITICAL_PATH][TRACE_ERROR] stage=%s", stage_name)
-            elapsed = time.perf_counter() - started
             # The stage budget is NOT the shared tick budget. Do not extend
             # KIS I/O availability when a short stage finishes quickly after
             # most of the outer tick's monotonic deadline has already elapsed.
