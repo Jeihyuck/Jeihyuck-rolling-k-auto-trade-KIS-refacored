@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -112,9 +113,31 @@ def _determine_prep_status(
 
 
 def _save_json_file(path: Path, data: object) -> None:
-    """JSON 저장 헬퍼."""
+    """Atomic PREP artifact replacement, including authoritative Final30.
+
+    A reader must never see a half-written Final30 while evaluating the
+    frozen immutable collection manifest. CWD-independent absolute paths are
+    passed by the existing runtime_paths functions for canonical artifacts.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    encoded = json.dumps(
+        data, ensure_ascii=False, indent=2, default=str,
+        allow_nan=False,
+    )
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=path.name + ".", suffix=".tmp", delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _normalize_iso_date(value: object) -> str | None:
@@ -199,6 +222,151 @@ def _evaluate_benchmark_daily_gate(
     }
 
 
+def _reuse_verified_same_day_prep(*, trade_date: str, env: str,
+                                  now_epoch: float | None = None,
+                                  base: str = "runtime/private") -> dict | None:
+    """Reuse the original independently verified first-day HOT/WARM lock.
+
+    This is called before a new PREP run or any Final30 writes. A prior
+    unverified/mismatched lock is never authority for a new BUY. The exact
+    canonical entry reader checks the file, frozen tiers, account+Epoch,
+    source digest, integrity and session boundary. No fallback to an
+    unverified contract, DB or newly selected candidate is permitted here.
+    """
+    if (env != "practice" or
+            os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") != "1"):
+        return None
+    from trader.us.entry_timing.opening_observer import (
+        priority_manifest_path, resolve_locked_scope, locked_prep_entry_pairs,
+    )
+    from trader.us.runtime_paths import us_prep_contract_path
+    import hashlib
+
+    scope = resolve_locked_scope(env=env)
+    manifest = priority_manifest_path(
+        env=env, scope=scope, trade_date=trade_date,
+        base=base,
+    ).with_suffix(".prep.json")
+    if not manifest.is_file():
+        return None
+    # Both the actual first-PREP artifact and the immutable lock must exist
+    # and must pass the production canonical BUY reader.
+    checked = locked_prep_entry_pairs(
+        env=env, scope=scope, trade_date=trade_date,
+        base=base, now_epoch=now_epoch,
+    )
+    canonical = json.loads(us_prep_contract_path(trade_date).read_text(encoding="utf-8"))
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    frozen = [(r["symbol"], r["exchange"]) for r in
+              (payload.get("hot") or []) + (payload.get("warm") or [])]
+    if set(frozen) != checked or len(checked) != len(frozen):
+        raise ValueError("PREP_LOCK_REUSE_MEMBER_MISMATCH")
+    if canonical.get("run_id") != payload.get("prep_run_id"):
+        raise ValueError("PREP_LOCK_REUSE_RUN_ID_MISMATCH")
+    if str(canonical.get("run_revision") or "") != str(payload.get("source_code_sha") or ""):
+        raise ValueError("PREP_LOCK_REUSE_CODE_PIN_MISMATCH")
+    digest = hashlib.sha256(json.dumps(
+        canonical, sort_keys=True, separators=(",", ":"),
+        allow_nan=False,
+    ).encode()).hexdigest()
+    if digest != payload.get("prep_contract_hash"):
+        raise ValueError("PREP_LOCK_REUSE_HASH_MISMATCH")
+    # A frozen on-disk manifest is NOT evidence that the corresponding DB
+    # PREP run committed or that the watchlist/Code Pin is trade-authoritative.
+    # Reuse exactly the existing WSL preflight's read-only multi-source
+    # completion gate. Missing DB or an unfinished run must remain EXIT_ONLY;
+    # never mark a partial PREP successful merely to avoid re-scoring.
+    from trader.us.prep_effective import check_effective_prep_sources
+    effective = check_effective_prep_sources(trade_date)
+    if (effective.get("ok") is not True
+            or str(effective.get("run_id") or "") != str(canonical.get("run_id") or "")):
+        raise ValueError("PREP_LOCK_REUSE_DB_COMPLETION_UNVERIFIED")
+    if (int(canonical.get("entry_can_proceed", 0) or 0) == 1
+            and effective.get("entry_authorized") is not True):
+        raise ValueError("PREP_LOCK_REUSE_ENTRY_REVISION_UNVERIFIED")
+    logger.info(
+        "[US_PREP][FIRST_VALID_LOCK_REUSED] trade_date=%s run_id=%s hot=%d warm=%d "
+        "contract_hash=%s new_selection=0",
+        trade_date, canonical.get("run_id"), len(payload.get("hot") or []),
+        len(payload.get("warm") or []), digest,
+    )
+    return {
+        "status": str(canonical.get("status") or "ERROR"),
+        "trade_date": trade_date,
+        "run_id": canonical.get("run_id"),
+        "run_revision": canonical.get("run_revision"),
+        "trade_can_proceed": int(canonical.get("trade_can_proceed", 0) or 0),
+        "entry_can_proceed": int(canonical.get("entry_can_proceed", 0) or 0),
+        "exit_can_proceed": int(canonical.get("exit_can_proceed", 0) or 0),
+        "close_can_proceed": int(canonical.get("close_can_proceed", 0) or 0),
+        "trade_block_reason": canonical.get("trade_block_reason", ""),
+        "prep_lock_verification": "VERIFIED",
+        "prep_lock_reused": True,
+        "prep_lock_symbol_count": len(checked),
+        "prep_lock_hash": digest,
+    }
+
+
+
+def _serialize_strict_prep(fn):
+    """Keep run_prep source authoritative while serializing WSL entry.
+
+    functools.wraps preserves the original run_prep implementation as the
+    introspectable callable for existing preflight/source-invariant tests.
+    """
+    from functools import wraps
+
+    @wraps(fn)
+    def guarded(env: str = "practice", offline: bool = False,
+                force_now: str | None = None) -> dict:
+        strict_live = (
+            env == "practice" and not offline
+            and os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+        )
+        # A forced synthetic clock in a live Practice PREP can select a
+        # different trade date and bypass the real-date immutable manifest
+        # and account/Epoch process lock. Reserve it for OFFLINE replay.
+        if strict_live and force_now is not None:
+            logger.error(
+                "[US_PREP][FORCED_LIVE_TIME_FENCED] "
+                "action=BLOCK_NEW_PREP_PRESERVE_SELL"
+            )
+            return {"status": "ERROR", "stage": "prep_process_lock",
+                    "reason": "forced_live_clock_not_allowed",
+                    "entry_can_proceed": 0, "exit_can_proceed": 1,
+                    "close_can_proceed": 1}
+        if not strict_live:
+            return fn(env=env, offline=offline, force_now=force_now)
+        import fcntl
+        from datetime import datetime as _DateTime
+        from zoneinfo import ZoneInfo
+        date_key = _DateTime.now(ZoneInfo("America/New_York")).date().isoformat()
+        try:
+            lock_path = _prep_process_lock_path(trade_date=date_key, env=env)
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        except (OSError, TypeError, ValueError) as exc:
+            logger.error("[US_PREP][PROCESS_LOCK_UNAVAILABLE] type=%s",
+                         type(exc).__name__)
+            return {"status": "ERROR", "stage": "prep_process_lock",
+                    "reason": "lock_unavailable", "entry_can_proceed": 0,
+                    "exit_can_proceed": 1, "close_can_proceed": 1}
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                logger.warning("[US_PREP][PROCESS_LOCK_HELD] date=%s action=NO_NEW_PREP",
+                               date_key)
+                return {"status": "ERROR", "stage": "prep_process_lock",
+                        "reason": "already_running", "entry_can_proceed": 0,
+                        "exit_can_proceed": 1, "close_can_proceed": 1}
+            return fn(env=env, offline=offline, force_now=force_now)
+        finally:
+            os.close(fd)
+    return guarded
+
+
+@_serialize_strict_prep
 def run_prep(env: str = "practice", offline: bool = False, force_now: str | None = None) -> dict:
     """Dual-Agent US Prep 실행.
 
@@ -272,6 +440,33 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
         "[US_PREP][REVISION_PREFLIGHT] trade_date=%s reason=%s",
         trade_date, revision_check["reason"],
     )
+
+    # Once the first account+epoch-bound PREP lock is verified, no subsequent
+    # PREP recovery/restart can replace its Final30 rows, scored metadata or
+    # HOT/WARM tiers. Check this before any new run ID or watchlist write.
+    if env == "practice" and not offline and force_now is None:
+        try:
+            reused = _reuse_verified_same_day_prep(
+                trade_date=trade_date, env=env, now_epoch=_now.timestamp(),
+            )
+        except (OSError, TypeError, ValueError, KeyError) as exc:
+            logger.error(
+                "[US_PREP][FROZEN_LOCK_REUSE_FAILED] trade_date=%s "
+                "type=%s action=BLOCK_NEW_PREP_KEEP_SAFETY",
+                trade_date, type(exc).__name__,
+            )
+            return {
+                "status": "ERROR", "stage": "locked_prep_reuse",
+                "reason": "verified_original_lock_required",
+                "error_type": type(exc).__name__,
+                "trade_date": trade_date,
+                "existing_contract_preserved": True,
+                "entry_can_proceed": 0,
+                "exit_can_proceed": 1,
+                "close_can_proceed": 1,
+            }
+        if reused is not None:
+            return reused
 
     # ── already_prepared guard bypass 체크 ───────────────────────────────
     if force_rebuild_prep:
@@ -579,6 +774,17 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
         final30_payload = {"trade_date": trade_date, "env": env, "final30_scored": final30_scored, "rotation_context": watchlist_result.get("rotation_context", {}), "final30_cluster_counts": watchlist_result.get("final30_cluster_counts", {})}
         # runtime
         _save_json_file(us_final30_scored_path(trade_date), final30_payload)
+        # Verify real canonical disk readback BEFORE cloning mirrors or
+        # publishing a HASH-bound HOT/WARM tier for standard BUY.
+        readback = json.loads(
+            us_final30_scored_path(trade_date).read_text(encoding="utf-8")
+        )
+        canonical_expected = json.loads(json.dumps(
+            final30_payload, ensure_ascii=False, default=str,
+            allow_nan=False,
+        ))
+        if readback != canonical_expected:
+            raise ValueError("US_FINAL30_CANONICAL_READBACK_MISMATCH")
         # signals mirror
         _save_json_file(us_signals_final30_scored_path(), final30_payload)
         _save_json_file(us_signals_latest_final30_scored_path(), final30_payload)
@@ -1088,6 +1294,19 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
         "prep_lock_verification": result_dict["prep_lock_verification"],
     })
     return result
+
+
+
+def _prep_process_lock_path(*, trade_date: str, env: str) -> Path:
+    """Account/Epoch-scoped process lock, not an order/market-data lock."""
+    from trader.us.entry_timing.opening_observer import (
+        priority_manifest_path, resolve_locked_scope,
+    )
+    scope = resolve_locked_scope(env=env)
+    return priority_manifest_path(
+        env=env, scope=scope, trade_date=trade_date,
+    ).with_suffix(".prep-run.lock")
+
 
 
 def _prep_exit_code(result: dict) -> int:

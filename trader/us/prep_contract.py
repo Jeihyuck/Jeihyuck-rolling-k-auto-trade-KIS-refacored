@@ -13,6 +13,7 @@ import hashlib
 import logging
 import os
 import subprocess
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -151,8 +152,39 @@ def _contract_is_upgrade_candidate(old_contract: dict, new_contract: dict) -> tu
 
 
 def _write_json(path: Path, data: dict) -> None:
+    """Durably replace a complete JSON artifact; never expose a partial write."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    encoded = json.dumps(data, ensure_ascii=False, indent=2,
+                         default=str, allow_nan=False)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent,
+                prefix=path.name + ".", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _canonical_prep_payload(contract: dict) -> dict:
+    """Exact JSON round-trip used by the authoritative disk PREP reader.
+
+    Runtime/report fields may carry non-JSON-native values (e.g. Path or
+    datetime). The collection lock must never hash a different in-memory
+    representation from the object actually persisted and read by the BUY
+    reader. Non-finite numbers fail closed instead of producing NaN JSON.
+    """
+    payload = json.loads(json.dumps(
+        contract, ensure_ascii=False, default=str, allow_nan=False,
+    ))
+    if not isinstance(payload, dict):
+        raise ValueError("US_PREP_CONTRACT_NOT_OBJECT")
+    return payload
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -526,6 +558,9 @@ def save_us_prep_contract(contract: dict) -> dict:
         {"ok": bool, "saved_paths": list[str], "errors": list[str]}
     """
     trade_date = contract["trade_date"]
+    # Normalize before the code pin and first write: the downstream frozen
+    # universe hashes the persisted JSON, never a pre-save Python object.
+    canonical = _canonical_prep_payload(contract)
     from trader.us.path_contract import load_us_prep_contract
     from trader.us.run_manifest import pin_run_revision
     from trader.us.db.repos import get_today_broker_progress_order_count
@@ -597,7 +632,11 @@ def save_us_prep_contract(contract: dict) -> dict:
     # runtime/us/watchlist/{date}/prep_contract.json
     try:
         path = us_prep_contract_path(trade_date)
-        _write_json(path, contract)
+        _write_json(path, canonical)
+        # Read back exact authoritative bytes used by Observer/Entry Engine.
+        readback = json.loads(path.read_text(encoding="utf-8"))
+        if readback != canonical:
+            raise ValueError("US_PREP_CANONICAL_READBACK_MISMATCH")
         saved_paths.append(str(path))
         logger.info("[US_PREP_CONTRACT][SAVED] path=%s", path)
     except Exception as exc:
@@ -608,7 +647,7 @@ def save_us_prep_contract(contract: dict) -> dict:
     # signals/us/prep_contract.json
     try:
         path = us_signals_prep_contract_path()
-        _write_json(path, contract)
+        _write_json(path, canonical)
         saved_paths.append(str(path))
     except Exception as exc:
         save_errors.append(f"signals_contract: {exc}")
@@ -616,12 +655,17 @@ def save_us_prep_contract(contract: dict) -> dict:
     # signals/us/latest_prep_contract.json
     try:
         path = us_signals_latest_prep_contract_path()
-        _write_json(path, contract)
+        _write_json(path, canonical)
         saved_paths.append(str(path))
     except Exception as exc:
         save_errors.append(f"latest_contract: {exc}")
 
     ok = len(save_errors) == 0
+    if ok:
+        # The real PREP runner passes this same dict to HOT/WARM publication.
+        # It must have exactly the representation returned by the disk reader.
+        contract.clear()
+        contract.update(readback)
     return {"ok": ok, "saved_paths": saved_paths, "errors": save_errors}
 
 
