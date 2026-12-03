@@ -77,6 +77,8 @@ class LockedMinuteMonitor:
         self._worker: threading.Thread | None = None
         self._verified = 0
         self._delivered = 0
+        self._duplicate_notifications = 0
+        self._out_of_order_notifications = 0
         self._expired = 0
         self._expired_superseded = 0
         self._expired_latest = 0
@@ -111,7 +113,10 @@ class LockedMinuteMonitor:
                 if not isinstance(event, dict) or event.get("is_order_authorization") is not False:
                     continue
                 symbol, stamp = event.get("code"), event.get("bar_ts")
-                if not isinstance(symbol, str) or not isinstance(stamp, str):
+                if (not isinstance(symbol, str) or len(symbol) != 6
+                        or not symbol.isascii() or not symbol.isdigit()
+                        or symbol == "122630" or event.get("tier") not in {"HOT", "WARM"}
+                        or not isinstance(stamp, str)):
                     continue
                 try:
                     parsed = datetime.fromisoformat(stamp)
@@ -119,8 +124,20 @@ class LockedMinuteMonitor:
                     continue
                 if parsed.tzinfo is None or not 60 <= (now - parsed).total_seconds() <= 180:
                     continue
-                if self._seen.get(symbol) == stamp:
-                    continue
+                previous = self._seen.get(symbol)
+                if previous is not None:
+                    try:
+                        previous_dt = datetime.fromisoformat(previous)
+                        if previous_dt.tzinfo is not None and parsed <= previous_dt:
+                            if parsed == previous_dt:
+                                self._duplicate_notifications += 1
+                            else:
+                                self._out_of_order_notifications += 1
+                            continue
+                    except (TypeError, ValueError, OverflowError):
+                        # An untrusted cursor must not introduce a BUY permit.
+                        # The usual native reader revalidates the evidence.
+                        continue
                 if len(self._pending) == self._pending.maxlen:
                     self._dropped += 1
                 self._seen[symbol] = stamp
@@ -200,6 +217,8 @@ class LockedMinuteMonitor:
                 from math import ceil
                 return _latencies[max(0, ceil(q * len(_latencies)) - 1)]
             return {"verified": self._verified, "delivered": self._delivered,
+                    "duplicate_notifications": self._duplicate_notifications,
+                    "out_of_order_notifications": self._out_of_order_notifications,
                     "expired": self._expired, "expired_superseded": self._expired_superseded,
                     "expired_latest": self._expired_latest, "dropped": self._dropped,
                     "delivery_measured": self._delivery_measured,
