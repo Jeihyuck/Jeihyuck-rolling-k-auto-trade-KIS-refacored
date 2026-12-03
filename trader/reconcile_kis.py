@@ -1915,6 +1915,40 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
     ledger_repo = LedgerEventsRepo(engine)
     reconcile_repo = ReconcileLogRepo(engine)
 
+    # P0-E: one scoped read for repeated historical KIS rows in the
+    # canonical CURRENT-DAY PB1 reconciliation. This does NOT skip daily
+    # KIS proof, owner attribution, source/ACK health or economic writes.
+    # If bulk proof is absent, truncated or inapplicable, retain the exact
+    # per-row fail-closed lookup. Original-day repairs/target inbox stay
+    # untouched.
+    _bulk_source_index = None
+    _bulk_source_day = trade_date or now_kst().date()
+    if (env == "practice" and kr_scope is not None
+            and _bulk_source_day == now_kst().date()
+            and not require_authoritative and strict_sell_targets is None
+            and target_ack is None and _inbox_evidence is None
+            and len(rows or []) >= 4
+            and os.getenv("KR_RECONCILE_BULK_SOURCE_LOOKUP_ENABLED", "1") == "1"
+            and hasattr(orders_repo, "index_original_orders_for_kr_reconcile")):
+        _bulk_started = time.monotonic()
+        try:
+            _bulk_source_index = orders_repo.index_original_orders_for_kr_reconcile(
+                env, trade_date=_bulk_source_day,
+                account_id=kr_scope.account_key,
+                trading_epoch_id=kr_scope.trading_epoch_id,
+            )
+            logger.info(
+                "[KR_LATENCY][BULK_ORDER_SOURCE] keys=%s elapsed_ms=%.3f "
+                "order_authorization=0",
+                len(_bulk_source_index) if _bulk_source_index is not None else -1,
+                (time.monotonic() - _bulk_started) * 1000,
+            )
+        except Exception as exc:
+            logger.warning(
+                "[KR_RECONCILE][BULK_SOURCE_UNAVAILABLE] type=%s "
+                "action=PER_ROW_EXACT_LOOKUP", type(exc).__name__,
+            )
+            _bulk_source_index = None
     order_count = 0
     fill_count = 0
     verified_infinite_owner_orders = 0
@@ -1976,14 +2010,30 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         if kis_odno:
             try:
                 if hasattr(orders_repo, "get_order_by_kis_odno_scoped"):
-                    source_order = orders_repo.get_order_by_kis_odno_scoped(
-                        env, kis_odno,
-                        trade_date=order_time.date(), code=code, side=side,
-                        **({
-                            "account_id": kr_scope.account_key,
-                            "trading_epoch_id": kr_scope.trading_epoch_id,
-                        } if kr_scope is not None else {}),
-                    )
+                    _bulk_hit = False
+                    if (_bulk_source_index is not None
+                            and order_time.date() == _bulk_source_day):
+                        from trader.kr.reconcile_source_bulk import (
+                            canonical_order_no,
+                        )
+                        _source_key = (
+                            code, side, order_time.date(),
+                            canonical_order_no(kis_odno),
+                        )
+                        if _source_key in _bulk_source_index:
+                            # Includes None for AMBIGUOUS original claims;
+                            # never select one of multiple durable sources.
+                            source_order = _bulk_source_index[_source_key]
+                            _bulk_hit = True
+                    if not _bulk_hit:
+                        source_order = orders_repo.get_order_by_kis_odno_scoped(
+                            env, kis_odno,
+                            trade_date=order_time.date(), code=code, side=side,
+                            **({
+                                "account_id": kr_scope.account_key,
+                                "trading_epoch_id": kr_scope.trading_epoch_id,
+                            } if kr_scope is not None else {}),
+                        )
                 else:
                     # Compatibility with isolated legacy/mock repositories;
                     # production OrdersRepo must use exact source matching.
