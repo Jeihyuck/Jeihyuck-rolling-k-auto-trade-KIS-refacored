@@ -129,6 +129,14 @@ def test_first_verified_lock_is_reused_without_new_selection(tmp_path, monkeypat
     published = obs.publish_prep_collection_priority(**kw)
     assert published["hot"] == 4 and published["warm"] == 4
     monkeypatch.setattr(obs, "resolve_locked_scope", lambda **_kw: "scope:epoch")
+    # Only external DB completion/provenance is stubbed; PREP builder,
+    # disk hashes, frozen tiers and actual BUY reader stay real.
+    from trader.us import prep_effective
+    db_evidence = {"ok": True, "run_id": contract["run_id"],
+                   "entry_authorized": True, "locked_count": 30,
+                   "provenance_ok": True}
+    monkeypatch.setattr(prep_effective, "check_effective_prep_sources",
+                        lambda _day: dict(db_evidence))
     initial = canonical_path.read_bytes()
     stats = prep_runner._reuse_verified_same_day_prep(
         trade_date=DAY, env="practice", now_epoch=clock + 2,
@@ -228,3 +236,30 @@ def test_real_prep_runner_final30_writer_is_atomic_under_replace_failure(
         })
     assert path.read_bytes() == original
     assert list(tmp_path.glob("final30_scored.json.*.tmp")) == []
+
+
+def test_incomplete_db_run_cannot_reuse_a_valid_file_lock(
+        tmp_path, monkeypatch):
+    from trader.us.runner import prep_runner
+    from trader.us import prep_effective
+    contract, rows, canonical_path = _actual_pipeline(tmp_path, monkeypatch)
+    assert pc.save_us_prep_contract(contract)["ok"]
+    clock = datetime(2026, 12, 1, 8, 30, tzinfo=NY).timestamp()
+    assert obs.publish_prep_collection_priority(
+        env="practice", scope="scope:epoch", trade_date=DAY,
+        rows=rows, contract=contract, base=tmp_path, now_epoch=clock
+    )["hot"] == 4
+    monkeypatch.setattr(obs, "resolve_locked_scope", lambda **_kw: "scope:epoch")
+    initial = canonical_path.read_bytes()
+    for evidence in (
+        {"ok": False, "reason": "run_not_finished"},
+        {"ok": True, "run_id": "foreign-run", "entry_authorized": True},
+        {"ok": True, "run_id": contract["run_id"], "entry_authorized": False},
+    ):
+        monkeypatch.setattr(prep_effective, "check_effective_prep_sources",
+                            lambda _day, proof=evidence: proof)
+        with pytest.raises(ValueError, match="PREP_LOCK_REUSE_"):
+            prep_runner._reuse_verified_same_day_prep(
+                trade_date=DAY, env="practice", now_epoch=clock + 1,
+                base=str(tmp_path))
+        assert canonical_path.read_bytes() == initial
