@@ -191,7 +191,18 @@ def read_new_verified_events(*, date: str, account_scope: str,
                 or event.get("is_order_authorization") is not False):
             continue
         timestamp = event.get("bar_ts")
-        if not isinstance(timestamp, str) or seen.get(symbol) == timestamp:
+        _previous_seen = seen.get(symbol)
+        _seen_stamp, _sep, _seen_digest = (
+            _previous_seen.partition("|")
+            if isinstance(_previous_seen, str) else ("", "", "")
+        )
+        # An existing same-minute native proof can be repaired. Re-check
+        # the latest digest when a prior bar has the same timestamp but a
+        # different validated revision. Legacy timestamp-only cursors still
+        # suppress that same bar, preserving historical caller semantics.
+        if (not isinstance(timestamp, str)
+                or (_seen_stamp == timestamp and (
+                    not _sep or _seen_digest == event.get("proof_sha256")))):
             continue
         try:
             at = datetime.fromisoformat(timestamp)
