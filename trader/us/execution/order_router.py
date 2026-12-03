@@ -696,6 +696,11 @@ def _assert_tp_post_quote_submit_authority(
                     }):
                 raise RuntimeError("US_STAGE4_RECONCILE_NOT_VERIFIED")
         except Exception as exc:
+            logger.warning(
+                "[US_STAGE4][PRE_HTTP_FENCE] phase=CREATED_TP "
+                "symbol=%s reason_code=%s action=NO_KIS_POST",
+                symbol, safe_stage4_pre_http_failure_cause(exc),
+            )
             raise KisUSPreSubmitError(
                 "US_STAGE4_WRITER_FENCED_BEFORE_HTTP"
             ) from exc
@@ -3418,9 +3423,10 @@ def route_order(
             except Exception as _final_stage4_exc:
                 logger.warning(
                     "[US_ORDER][STAGE4][FINAL_PRE_HTTP_FENCED] "
-                    "symbol=%s side=%s attempt=%s reason=%s",
+                    "symbol=%s side=%s attempt=%s type=%s reason_code=%s",
                     symbol_upper, side, intent["submit_attempt_id"],
                     type(_final_stage4_exc).__name__,
+                    safe_stage4_pre_http_failure_cause(_final_stage4_exc),
                 )
                 raise KisUSPreSubmitError(
                     "US_STAGE4_WRITER_FENCED_BEFORE_HTTP"
