@@ -5890,6 +5890,14 @@ class FillsRepo:
                         self._schema.fills.c.qty,
                         self._schema.fills.c.price,
                         self._schema.fills.c.raw_json,
+                        self._schema.fills.c.broker_fill_id,
+                        self._schema.fills.c.entry_reason,
+                        self._schema.fills.c.entry_style_selected,
+                        self._schema.fills.c.entry_decision_family,
+                        self._schema.fills.c.fill_meta_json,
+                        self._schema.fills.c.stop_price_at_entry,
+                        self._schema.fills.c.pivot_price_at_entry,
+                        self._schema.fills.c.entry_rule_version,
                     ).where(and_(*collision_conditions))
                 ).mappings().first()
                 if existing_fill is not None:
@@ -5935,6 +5943,33 @@ class FillsRepo:
                         != str(position_cycle_id)
                     ):
                         raise RuntimeError("KR_FILL_POSITION_CYCLE_COLLISION")
+                    if order_cumulative:
+                        from trader.kr.cumulative_fill_noop import (
+                            identical_native_cumulative_fill,
+                        )
+                        # This eliminates an IDENTICAL persisted FILL update
+                        # only. Every broker row still passes reconciler source,
+                        # claim, order, settlement and correction checks.
+                        # No shortcut on a missing/malformed KIS notional.
+                        _update_values = {
+                            key: (payload.get("market") if key == "market"
+                                  else payload.get(key))
+                            for key in update_cols
+                        }
+                        if identical_native_cumulative_fill(
+                            existing=existing_fill,
+                            incoming={**payload, **_update_values},
+                            update_keys=tuple(_update_values),
+                            existing_broker_notional=old_exact_amount,
+                            incoming_broker_notional=new_exact_amount,
+                        ):
+                            logger.info(
+                                "[KR_P0][CUMULATIVE_FILL_NOOP] code=%s side=%s "
+                                "broker_fill_id=%s source=EXACT_KIS_CUMULATIVE "
+                                "corrected=0 claim_skip=0 order_skip=0",
+                                code, side, broker_fill_id,
+                            )
+                            return str(existing_fill["fill_id"])
             # Compare original broker notional inside the atomic SQL UPSERT
             # predicate as well as the Python precheck.  Using REAL
             # price*quantity here makes same-amount KIS replay fail for
