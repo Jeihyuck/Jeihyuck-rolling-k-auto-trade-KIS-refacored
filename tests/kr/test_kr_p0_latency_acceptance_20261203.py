@@ -1,0 +1,74 @@
+"""Fail-closed offline P0 operational SLA evidence audit."""
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+
+
+def module():
+    path = Path(__file__).resolve().parents[2] / "scripts" / "kr_p0_latency_acceptance.py"
+    spec = spec_from_file_location("kr_p0_latency_acceptance", path)
+    mod = module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+SHA = "a" * 40
+OTHER = "b" * 40
+
+
+def log(day, elapsed, *, sha=SHA, status="OK"):
+    return (f"{day} 09:32:00 [KR_LATENCY][TICK_END] kind=am "
+            f"index=2 total_elapsed_s={elapsed:.3f} result_status={status} "
+            f"sha={sha} run_id=sample tick_run_id=sample")
+
+
+def test_successful_fast_ticks_still_not_accepted_without_other_sla_proofs():
+    audit = module()
+    logs = "\n".join([
+        log("2026-12-03", 42.0) for _ in range(10)
+    ] + [
+        log("2026-12-04", 35.0) for _ in range(10)
+    ])
+    out = audit.analyze_log(logs, sha=SHA)
+    assert out["tick_count"] == 20
+    assert out["tick_p95_sec"] == 42.0
+    assert out["operational_acceptance"] == "NOT_PROVEN"
+    assert "FULL_CYCLE_95_PERCENT_ATTRIBUTION_NOT_PROVEN" in out["missing_gates"]
+    assert "EVENT_TO_ORDER_SLA_NOT_PROVEN" in out["missing_gates"]
+    assert "ATOMIC_FILL_SLA_NOT_PROVEN" in out["missing_gates"]
+
+
+def test_failures_and_timeouts_count_toward_p95_not_only_success_ticks():
+    audit = module()
+    logs = "\n".join([
+        log("2026-12-03", 25.0) for _ in range(19)
+    ] + [log("2026-12-04", 110.0, status="TIMEOUT")])
+    out = audit.analyze_log(logs, sha=SHA, min_days=1)
+    assert out["tick_p95_sec"] == 25.0
+    assert out["tick_p99_sec"] == 110.0
+    assert out["tick_max_sec"] == 110.0
+    assert out["status_counts"]["TIMEOUT"] == 1
+    assert "INSUFFICIENT_PER_DAY_TICK_SAMPLE" not in out["missing_gates"]
+
+
+def test_wrong_code_sha_is_not_counted_as_current_performance():
+    audit = module()
+    logs = "\n".join([log("2026-12-03", 2.0, sha=OTHER),
+                         log("2026-12-03", 65.0, sha=SHA)])
+    out = audit.analyze_log(logs, sha=SHA)
+    assert out["tick_count"] == 1
+    assert out["rejected_other_sha"] == 1
+    assert out["tick_p95_sec"] == 65.0
+    assert "P95_TICK_TARGET_NOT_PROVEN" in out["missing_gates"]
+
+
+def test_stage_root_coverage_cannot_be_misrepresented_as_full_tick():
+    audit = module()
+    logs = (
+        '2026-12-03 09:32:00 [KR_CRITICAL_PATH][RUN] '
+        '{"scope":"run_once_entry_to_engine_exit","coverage_pct":99.9}'
+    )
+    out = audit.analyze_log(logs, sha=SHA, min_ticks=1, min_days=0)
+    assert out["root_trace_count"] == 1
+    assert out["root_stage_coverage_p50_pct"] == 99.9
+    assert out["full_cycle_stage_attribution_proven"] is False
+    assert out["operational_acceptance"] == "NOT_PROVEN"
