@@ -137,3 +137,10 @@ def test_full_coverage_requires_matching_unique_sha_tick_status_and_root_wall_ti
     invalid = audit.analyze_log(end()+"\n"+marker+json.dumps(p),
                                 sha=SHA,min_ticks=1,min_days=1)
     assert invalid["full_cycle_stage_attribution_proven"] is False
+
+
+def test_tick_identity_regex_matches_actual_korean_runner_log_shape():
+    from scripts.kr_p0_latency_acceptance import TICK_ID_RE
+    assert TICK_ID_RE.search(log("2026-12-03", 42.0)).groups() == (
+        "am", "2", "sample",
+    )

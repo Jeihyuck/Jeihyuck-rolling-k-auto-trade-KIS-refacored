@@ -25,8 +25,8 @@ DAY_RE = re.compile(r"(?<!\d)(20\d\d-\d\d-\d\d)(?!\d)")
 TRACE_MARKER = "[KR_CRITICAL_PATH][RUN] "
 FULL_TICK_TRACE_MARKER = "[KR_CRITICAL_PATH][TICK] "
 TICK_ID_RE = re.compile(
-    r"\\[KR_LATENCY\\]\\[TICK_END\\].*?kind=([^\\s]+).*?"
-    r"index=(\\d+).*?tick_run_id=([^\\s]+)"
+    r"\[KR_LATENCY\]\[TICK_END\].*?kind=([^\s]+).*?"
+    r"index=(\d+).*?tick_run_id=([^\s]+)"
 )
 
 
