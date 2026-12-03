@@ -3627,13 +3627,20 @@ def route_order(
                     raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
 
             # If the single extra KIS GET was already used before
-            # SUBMITTED, expiry here remains a hard no-POST fence.
-            _tp_quote = _refresh_expired_submitted_tp_quote_once(
-                intent, _tp_quote, symbol=symbol_upper, exchange=exchange,
-                quote_reader=(None if _tp_requote_used
-                              else kis_client.get_us_price),
-                verify_current_authority=_recheck_all_after_late_tp_get,
-            )
+            # SUBMITTED, expiry here remains an accurately classified
+            # five-second quote expiry rather than a false source failure.
+            if _tp_requote_used:
+                one_shot_ok, one_shot_reason = _tp_live_quote_threshold_proven(
+                    intent, _tp_quote, now_epoch=time.time(),
+                )
+                if not one_shot_ok:
+                    raise KisUSPreSubmitError(one_shot_reason)
+            else:
+                _tp_quote = _refresh_expired_submitted_tp_quote_once(
+                    intent, _tp_quote, symbol=symbol_upper, exchange=exchange,
+                    quote_reader=kis_client.get_us_price,
+                    verify_current_authority=_recheck_all_after_late_tp_get,
+                )
         if context is not None and not context.broker_submit_allowed():
             raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
         _http_boundary_mono = time.monotonic()
