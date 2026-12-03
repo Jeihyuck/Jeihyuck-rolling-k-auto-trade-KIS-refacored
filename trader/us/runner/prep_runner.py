@@ -319,8 +319,23 @@ def _serialize_strict_prep(fn):
     @wraps(fn)
     def guarded(env: str = "practice", offline: bool = False,
                 force_now: str | None = None) -> dict:
-        if (env != "practice" or offline or force_now is not None or
-                os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") != "1"):
+        strict_live = (
+            env == "practice" and not offline
+            and os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
+        )
+        # A forced synthetic clock in a live Practice PREP can select a
+        # different trade date and bypass the real-date immutable manifest
+        # and account/Epoch process lock. Reserve it for OFFLINE replay.
+        if strict_live and force_now is not None:
+            logger.error(
+                "[US_PREP][FORCED_LIVE_TIME_FENCED] "
+                "action=BLOCK_NEW_PREP_PRESERVE_SELL"
+            )
+            return {"status": "ERROR", "stage": "prep_process_lock",
+                    "reason": "forced_live_clock_not_allowed",
+                    "entry_can_proceed": 0, "exit_can_proceed": 1,
+                    "close_can_proceed": 1}
+        if not strict_live:
             return fn(env=env, offline=offline, force_now=force_now)
         import fcntl
         from datetime import datetime as _DateTime
