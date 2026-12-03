@@ -181,3 +181,26 @@ def test_reuse_never_recovers_modified_unverified_lock(tmp_path, monkeypatch):
             trade_date=DAY, env="practice", now_epoch=clock + 1,
             base=str(tmp_path))
     assert canonical_path.read_bytes() == original
+
+
+def test_strict_live_prep_cannot_race_existing_account_epoch_run(
+        tmp_path, monkeypatch):
+    import fcntl
+    import os
+    from trader.us.runner import prep_runner
+    lock_path = tmp_path / "account-epoch-prep-run.lock"
+    monkeypatch.setenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "1")
+    monkeypatch.setattr(prep_runner, "_prep_process_lock_path",
+                        lambda **_kw: lock_path)
+    monkeypatch.setattr(prep_runner, "_run_prep_core",
+                        lambda **_kw: pytest.fail(
+                            "contending PREP must never reselect or overwrite"))
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = prep_runner.run_prep(env="practice", offline=False)
+        assert result["status"] == "ERROR"
+        assert result["reason"] == "already_running"
+        assert result["entry_can_proceed"] == 0
+    finally:
+        os.close(fd)
