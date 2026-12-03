@@ -19701,6 +19701,7 @@ class PB1Engine:
             # KR416: keep the original 30-row contract for market/risk context,
             # but run STANDARD new-entry work only for immutable PREP HOT/WARM.
             # This is after protective exits; preserve ADD and CLOSE behavior.
+            _kr_p0_wake_shadow_codes = None
             if (
                 os.getenv("KR_LOCKED_PREP_UNIVERSE_ENABLED", "0") == "1"
                 and self.STRATEGY_NAME == "pb1_pullback_close"
@@ -19781,30 +19782,39 @@ class PB1Engine:
                     # Do not activate reduced competing-candidate work before
                     # same-input rank/slot parity and practice replay prove
                     # the existing selection contract is preserved.
-                    if os.getenv("KR_P0_EVENT_SCOPED_ENTRY_ENABLED", "0") == "1":
-                        from trader.kr.entry_priority_queue import _scope_digest
-                        from trader.kr.event_scoped_entry_workset import (
-                            event_scoped_new_buy_codes,
-                        )
-                        _wake_candidates, _wake_scope = event_scoped_new_buy_codes(
-                            locked_codes=[m["code"] for m in scan_members],
-                            locked_tiers=_locked_scan.get("tiers") or {},
-                            raw_wake=os.getenv("KR416_MINUTE_WAKE_JSON"),
-                            date=str(self._today), now=now_kst(),
-                            scope_hash=_scope_digest(_locked_scope),
-                            current_epoch=_locked_scan.get("epoch"),
-                        )
-                        if _wake_scope["mode"] == "EVENT_SCOPED":
-                            _wake_allowed = set(_wake_candidates)
+                    from trader.kr.entry_priority_queue import _scope_digest
+                    from trader.kr.event_scoped_entry_workset import (
+                        event_scoped_new_buy_codes,
+                    )
+                    _wake_candidates, _wake_scope = event_scoped_new_buy_codes(
+                        locked_codes=[m["code"] for m in scan_members],
+                        locked_tiers=_locked_scan.get("tiers") or {},
+                        raw_wake=os.getenv("KR416_MINUTE_WAKE_JSON"),
+                        date=str(self._today), now=now_kst(),
+                        scope_hash=_scope_digest(_locked_scope),
+                        current_epoch=_locked_scan.get("epoch"),
+                    )
+                    _kr_p0_event_enabled = (
+                        os.getenv("KR_P0_EVENT_SCOPED_ENTRY_ENABLED", "0") == "1"
+                    )
+                    if _wake_scope["mode"] == "EVENT_SCOPED":
+                        _wake_allowed = set(_wake_candidates)
+                        if _kr_p0_event_enabled:
                             scan_members = [m for m in scan_members
                                             if m["code"] in _wake_allowed]
-                        logger.info(
-                            "[KR_P0][ENTRY_EVENT_SCOPE] state=%s reason=%s "
-                            "event_count=%s remaining=%s "
-                            "canonical_authority=PB1_SINGLE_WRITER",
-                            _wake_scope["mode"], _wake_scope["reason"],
-                            _wake_scope["events"], len(scan_members),
-                        )
+                        else:
+                            # Full canonical competition is unchanged.
+                            # Record counterfactual loss in the actual
+                            # candidate stage for later same-input parity.
+                            _kr_p0_wake_shadow_codes = _wake_allowed
+                    logger.info(
+                        "[KR_P0][ENTRY_EVENT_SCOPE] state=%s reason=%s "
+                        "event_count=%s remaining=%s enabled=%s "
+                        "canonical_authority=PB1_SINGLE_WRITER",
+                        _wake_scope["mode"], _wake_scope["reason"],
+                        _wake_scope["events"], len(scan_members),
+                        int(_kr_p0_event_enabled),
+                    )
                 scan_source = "final30_locked_hot_warm"
                 logger.info(
                     "[KR416][ENTRY_SCAN] state=%s canonical_rows=%s scan_rows=%s codes=%s "
@@ -20004,6 +20014,26 @@ class PB1Engine:
                                      (getattr(_computed, "reasons", None) or [])[:3])
                             if _computed is not None else "NOT_RETURNED",
                         )
+                if _kr_p0_wake_shadow_codes is not None:
+                    _not_scoped = [
+                        c for c in candidates or []
+                        if str(getattr(c, "code", "")) not in _kr_p0_wake_shadow_codes
+                    ]
+                    _outside_setup = [
+                        c for c in _not_scoped
+                        if bool((getattr(c, "features", None) or {}).get("data_ok"))
+                        and bool((getattr(c, "features", None) or {}).get(
+                            "setup_loose_ok", getattr(c, "setup_ok", False)
+                        ))
+                    ]
+                    logger.info(
+                        "[KR_P0][EVENT_SCOPE_SHADOW_PARITY] full_candidates=%s "
+                        "scope_codes=%s outside_candidates=%s "
+                        "outside_data_setup_ok=%s risk_and_order_parity=NOT_PROVEN "
+                        "order_authorization=0",
+                        len(candidates or []), len(_kr_p0_wake_shadow_codes),
+                        len(_not_scoped), len(_outside_setup),
+                    )
                 if _yield_result is not None:
                     return _yield_result
                 self._reject_summary_candidates = list(candidates or [])
