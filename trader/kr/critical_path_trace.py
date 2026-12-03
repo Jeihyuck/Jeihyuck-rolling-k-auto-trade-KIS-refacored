@@ -28,7 +28,8 @@ class KRStageTrace:
         self._window: tuple[float, float] | None = None
 
     def record(self, stage: str, started: float, finished: float,
-               *, outcome: str = "DONE", lane: str = "KR") -> bool:
+               *, outcome: str = "DONE", lane: str = "KR",
+               attributed: bool = True) -> bool:
         """Record a completed window; no reliance on exchange timestamps."""
         try:
             start, end = float(started), float(finished)
@@ -47,6 +48,7 @@ class KRStageTrace:
             "duration_ms": round((end - start) * 1000.0, 3),
             "outcome": str(outcome)[:32],
             "lane": str(lane)[:32],
+            "attributed": bool(attributed),
         })
         return True
 
@@ -84,8 +86,8 @@ class KRStageTrace:
         # The root is not a stage. Only real measured stage windows contribute.
         clipped = [
             (max(first, item["started"]), min(last, item["finished"]))
-            for item in spans
-            if item["finished"] >= first and item["started"] <= last
+            for item in spans if item["attributed"]
+            and item["finished"] >= first and item["started"] <= last
         ]
         clipped = [(a, b) for a, b in clipped if b >= a]
         union_sec = 0.0
@@ -107,12 +109,14 @@ class KRStageTrace:
                 "offset_ms": round((span["started"] - first) * 1000.0, 3),
                 "duration_ms": span["duration_ms"],
                 "outcome": span["outcome"],
+                "attributed": span["attributed"],
             }
             for span in spans
         ]
         return {
             "run_id": self.run_id, "spans": output_spans,
             "span_count": len(spans),
+            "attributed_span_count": sum(1 for s in spans if s["attributed"]),
             "observed_window_ms": round(window_ms, 3),
             "covered_ms": round(covered_ms, 3),
             "unattributed_ms": round(max(0.0, window_ms - covered_ms), 3),
