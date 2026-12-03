@@ -107,3 +107,83 @@ def test_missing_or_incomplete_native_minute_never_becomes_a_synthetic_bar(tmp_p
         assert persist_bars(
             db, trade_date=DAY, symbol="TQQQ", owner="US_STANDARD",
             native_rows=raw, now_et=CLOSE) == 0
+
+
+def test_rolling_coverage_never_expects_future_uncompleted_bars(tmp_path):
+    # Complete replay data may be present in SQLite, but an earlier
+    # 09:45 audit must not see the future 09:45-09:59 minutes.
+    store = store_path(env="practice", account_scope="account:epoch",
+                       trade_date=DAY, base=tmp_path)
+    syms = [f"US{i:02d}" for i in range(8)]
+    lanes = {"HOT": [(symbol, "NYSE") for symbol in syms[:4]],
+             "WARM": [(symbol, "NYSE") for symbol in syms[4:]],
+             "COLD": []}
+    with open_store(store) as db:
+        for i, symbol in enumerate(syms):
+            raw = [_native_minute(OPEN + timedelta(minutes=j), 100 + i)
+                   for j in range(30)]
+            assert persist_bars(
+                db, trade_date=DAY, symbol=symbol, owner="US_STANDARD",
+                native_rows=raw, now_et=CLOSE) == 30
+
+        opening = opening_locked_coverage(
+            db, trade_date=DAY, lanes=lanes,
+            now_et=OPEN + timedelta(seconds=15),
+        )
+        assert opening["completed_minutes_per_symbol"] == 0
+        assert opening["expected_selected"] == 0
+        assert opening["observed"] == opening["missing"] == 0
+        assert opening["state"] == "OPENING_IN_PROGRESS"
+
+        half = opening_locked_coverage(
+            db, trade_date=DAY, lanes=lanes,
+            now_et=OPEN + timedelta(minutes=15, seconds=12),
+        )
+        assert half["state"] == "OPENING_IN_PROGRESS"
+        assert half["completed_minutes_per_symbol"] == 15
+        assert half["expected_selected"] == 8 * 15
+        assert half["expected_full_opening"] == 240
+        assert half["observed"] == 8 * 15
+        assert half["missing"] == 0
+        assert half["first_persist_lag_samples"] == 8 * 15
+        assert not half["target_8x30_met"]
+
+        final = opening_locked_coverage(
+            db, trade_date=DAY, lanes=lanes, now_et=CLOSE,
+        )
+        assert final["state"] == "COMPLETE_FOR_SELECTED"
+        assert final["expected_selected"] == 240
+        assert final["observed"] == 240
+        assert final["missing"] == 0
+        assert final["target_8x30_met"]
+
+
+def test_rolling_coverage_reports_completed_missing_minutes_only(tmp_path):
+    import pytest
+    store = store_path(env="practice", account_scope="account:epoch",
+                       trade_date=DAY, base=tmp_path)
+    with open_store(store) as db:
+        rows = [_native_minute(OPEN + timedelta(minutes=i), 100)
+                for i in range(30) if i != 7]
+        assert persist_bars(
+            db, trade_date=DAY, symbol="US00", owner="US_STANDARD",
+            native_rows=rows, now_et=CLOSE) == 29
+        lanes = {"HOT": [("US00", "NYSE")], "WARM": [], "COLD": []}
+        first = opening_locked_coverage(
+            db, trade_date=DAY, lanes=lanes,
+            now_et=OPEN + timedelta(minutes=7),
+        )
+        assert first["expected_selected"] == first["observed"] == 7
+        assert first["missing"] == 0
+        after_missing = opening_locked_coverage(
+            db, trade_date=DAY, lanes=lanes,
+            now_et=OPEN + timedelta(minutes=8),
+        )
+        assert after_missing["expected_selected"] == 8
+        assert after_missing["observed"] == 7
+        assert after_missing["missing"] == 1
+        with pytest.raises(ValueError, match="US_OPENING_COVERAGE_TIME_UNVERIFIED"):
+            opening_locked_coverage(
+                db, trade_date=DAY, lanes=lanes,
+                now_et=datetime(2026, 12, 1, 9, 40),
+            )
