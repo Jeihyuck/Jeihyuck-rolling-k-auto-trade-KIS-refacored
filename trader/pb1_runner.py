@@ -9544,9 +9544,18 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 # Context is provenance ONLY; neither a BUY permit nor a
                 # replacement for the fresh canonical pre-submit checks.
                 if _kr416_tick_event is not None:
+                    # Match the verified read-only monitor's account to the
+                    # canonical, actively verified PREP lock before reducing
+                    # candidate COMPUTATION. This digest is not a BUY permit.
+                    from trader.kr.entry_priority_queue import _scope_digest
+                    _kr_minute_scope_hash = (
+                        _scope_digest(_kr416_monitor.account_scope)
+                        if _kr416_monitor is not None else ""
+                    )
                     os.environ["KR416_MINUTE_WAKE_JSON"] = json.dumps({
                         "env": "practice", "owner": "PB1",
                         "trade_date": now.date().isoformat(),
+                        "account_scope_hash": _kr_minute_scope_hash,
                         "is_order_authorization": False,
                         "events": _kr416_tick_event["events"],
                     }, sort_keys=True)
