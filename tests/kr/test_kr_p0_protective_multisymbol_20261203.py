@@ -56,6 +56,7 @@ def test_monitor_retains_multiple_hints_without_new_writer(monkeypatch):
     ).start()
     try:
         assert started.wait(1.0)
+        assert monitor._ready.wait(1.0)
         # Concurrent hints are read-only: one canonical SELL-first pass
         # will reevaluate all holdings, not two independent order submitters.
         assert monitor.check(now=NOW, monotonic=0)["code"] in {"111111", "222222"}
