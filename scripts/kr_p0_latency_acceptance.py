@@ -32,7 +32,7 @@ def _p(values: list[float], fraction: float) -> float | None:
     return round(items[max(0, ceil(fraction * len(items)) - 1)], 3)
 
 
-def analyze_log(text: str, *, sha: str, min_ticks: int = 20,
+def analyze_log(text: str, *, sha: str, min_ticks: int = 60,
                 min_days: int = 2) -> dict:
     """Full tick outcomes include failures; stages are reported separately."""
     elapsed: list[float] = []
@@ -115,7 +115,7 @@ def main() -> int:
     parser.add_argument("logs", nargs="+", type=Path)
     parser.add_argument("--sha", required=True,
                         help="exact 40-character running checkout SHA")
-    parser.add_argument("--min-ticks", type=int, default=20)
+    parser.add_argument("--min-ticks", type=int, default=60)
     parser.add_argument("--min-days", type=int, default=2)
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args()
