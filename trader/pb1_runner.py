@@ -7530,6 +7530,54 @@ def run_once(
                 "deferred_to": "AFTER_PROTECTIVE_SELL_BEFORE_ANY_BUY",
             }
         if kis and not nontrading_eval_mode and not deferred_full_reconcile:
+            # Watch the existing frozen SWING -3/-6 policy INDEPENDENTLY
+            # while the original serial writer performs slow KIS reconciliation.
+            # No BUY/SELL/DB authority is delegated to this observer.
+            _kr_pre_reconcile_policy_watch = None
+            if (
+                env_effective == "practice"
+                and os.getenv("KR_P0_PRE_RECONCILE_POLICY_OBSERVER_ENABLED", "1") == "1"
+                and _resolve_session_kind() in {"am", "pm", "morning", "afternoon"}
+                and not dry_run
+            ):
+                try:
+                    from trader.kr.protective_sell_handoff import _fresh_balance_evidence
+                    from trader.db.trading_epoch import active_trading_epoch_id
+                    from trader.account_state import get_account_key
+                    from trader.kr.pre_reconcile_protective_policy import (
+                        PreReconcileProtectiveObserver, owned_stop36_snapshot,
+                    )
+                    _fresh, _ = _fresh_balance_evidence(balance_snapshot_raw)
+                    if _fresh:
+                        _active_epoch = active_trading_epoch_id(
+                            engine, env="practice", account_id=get_account_key(env="practice",kis=kis),
+                            required=True,
+                        )
+                        _scoped_positions = PositionsRepo(engine).list_active_positions_for_exit(
+                            "practice", "pb1_pullback_close",
+                        )
+                        _safe_observe_positions = owned_stop36_snapshot(
+                            positions=_scoped_positions,
+                            broker_holdings=balance_snapshot_raw["output1"],
+                            active_trading_epoch=str(_active_epoch or ""),
+                        )
+                        if _safe_observe_positions:
+                            _kr_pre_reconcile_policy_watch = PreReconcileProtectiveObserver(
+                                _safe_observe_positions, tick_id=str(run_record_id),
+                            ).start()
+                        logger.info(
+                            "[KR_P0][PRE_RECONCILE_POLICY_START] candidates=%s active=%s "
+                            "broker_post=0 policy_owner=PB1",
+                            len(_safe_observe_positions),
+                            int(bool(_kr_pre_reconcile_policy_watch and
+                                     _kr_pre_reconcile_policy_watch.started)),
+                        )
+                except Exception as _policy_obs_error:
+                    logger.warning(
+                        "[KR_P0][PRE_RECONCILE_POLICY_START_FAILED] type=%s "
+                        "action=CANONICAL_SELL_ONLY",
+                        type(_policy_obs_error).__name__,
+                    )
             _pre_full_started = time_mod.monotonic()
             _pre_lane = None
             _pre_reconcile_kwargs = {}
@@ -7576,6 +7624,27 @@ def run_once(
                     logger.error("[PB1][RECONCILE][FAIL] %s", exc)
                 logger.warning("[PB1][RECONCILE][WARN] %s", exc)
             finally:
+                _watch = _kr_pre_reconcile_policy_watch
+                if _watch is not None:
+                    try:
+                        _policy_snapshot = _watch.snapshot(now=now_kst())
+                        logger.info(
+                            "[KR_P0][PRE_RECONCILE_POLICY_OBSERVATION] "
+                            "samples=%s eligible=%s signaled=%s "
+                            "policy_source=FROZEN_PAPER_STOP36 "
+                            "action=REVALIDATE_WITH_CANONICAL_SELL_FIRST "
+                            "broker_post=0 order_authorization=0",
+                            _policy_snapshot["sample_count"],
+                            _policy_snapshot["eligible_positions"],
+                            [hint["code"] for hint in _policy_snapshot["hints"]],
+                        )
+                    except Exception as _obs_e:
+                        logger.warning(
+                            "[KR_P0][PRE_RECONCILE_POLICY_READ_FAILED] type=%s "
+                            "action=NO_ORDER", type(_obs_e).__name__,
+                        )
+                    finally:
+                        _watch.close()
                 _pre_end_mono = time_mod.monotonic()
                 _pre_elapsed_ms = 1000.0 * (_pre_end_mono - _pre_full_started)
                 kr_stage_trace.record(
