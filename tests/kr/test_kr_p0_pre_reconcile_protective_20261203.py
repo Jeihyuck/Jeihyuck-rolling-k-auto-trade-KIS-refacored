@@ -36,7 +36,7 @@ def test_snapshot_filters_other_owner_duplicates_and_missing_broker_qty():
 
 def test_same_existing_paper_policy_hard_signal_is_non_authorizing(monkeypatch):
     def verified(quote,code,now):return quote.get("code")==code
-    monkeypatch.setattr("trader.marketdata.kr_ws_shared.verified_price", verified)
+    monkeypatch.setattr("trader.kr.executable_quote.verified_price", verified)
     t=datetime(2026,12,3,10,10,tzinfo=KST)
     hit=mod.read_only_policy_signal(
         pos(),now=t,tick_id="run-1",

@@ -106,7 +106,7 @@ def read_only_policy_signal(
         return None
     try:
         quote = read_quote(code)
-        from trader.marketdata.kr_ws_shared import verified_price
+        from trader.kr.executable_quote import verified_price
         if (not isinstance(quote, dict)
                 or quote.get("source") != "KIS_WEBSOCKET"
                 or not verified_price(quote, code, now=now.timestamp())):
