@@ -119,3 +119,49 @@ def test_real_stage_exception_still_records_outcome(monkeypatch):
     spans = trace.snapshot()["spans"]
     assert len(spans) == 1
     assert spans[0]["outcome"] == "EXCEPTION"
+
+
+def test_explicit_runner_window_exposes_pre_engine_unknown_time():
+    trace = KRStageTrace(run_id="bounded-run")
+    trace.record("pre_reconcile_call", 4.0, 6.0)
+    trace.record("engine_run", 7.0, 9.0)
+    assert trace.set_window(0.0, 10.0)
+    snapshot = trace.snapshot()
+    assert snapshot["scope"] == "run_once_entry_to_engine_exit"
+    assert snapshot["observed_window_ms"] == 10000.0
+    assert snapshot["covered_ms"] == 4000.0
+    assert snapshot["unattributed_ms"] == 6000.0
+    assert snapshot["coverage_pct"] == 40.0
+    assert [x["offset_ms"] for x in snapshot["spans"]] == [4000.0, 7000.0]
+
+
+def test_root_window_does_not_falsely_mark_uninstrumented_time_covered():
+    trace = KRStageTrace(run_id="nothing-yet")
+    assert trace.set_window(100.0, 110.0)
+    snapshot = trace.snapshot()
+    assert snapshot["scope"] == "run_once_entry_to_engine_exit"
+    assert snapshot["observed_window_ms"] == 10000.0
+    assert snapshot["covered_ms"] == 0.0
+    assert snapshot["unattributed_ms"] == 10000.0
+    assert snapshot["coverage_pct"] == 0.0
+    assert trace.set_window(105.0, 104.0) is False
+    assert trace.snapshot()["invalid"] == 1
+
+
+def test_earlier_and_later_stage_edges_are_clipped_to_root():
+    trace = KRStageTrace(run_id="clipped")
+    trace.record("before", 1.0, 4.0)
+    trace.record("inside", 4.0, 7.0)
+    trace.record("after", 8.0, 12.0)
+    assert trace.set_window(3.0, 10.0)
+    snapshot = trace.snapshot()
+    assert snapshot["observed_window_ms"] == 7000.0
+    assert snapshot["covered_ms"] == 6000.0
+    assert snapshot["unattributed_ms"] == 1000.0
+    assert snapshot["overlap_ms"] == 0.0
+
+
+def test_runner_measures_entry_to_engine_exit_not_full_management_cycle():
+    runner = (Path(__file__).resolve().parents[2] / "trader" / "pb1_runner.py").read_text("utf-8")
+    assert "_kr_run_once_started = time_mod.monotonic()" in runner
+    assert "kr_stage_trace.set_window(_kr_run_once_started, _engine_end)" in runner
