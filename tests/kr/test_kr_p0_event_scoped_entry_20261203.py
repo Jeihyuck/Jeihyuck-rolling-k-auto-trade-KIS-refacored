@@ -106,3 +106,17 @@ def test_runner_and_engine_scope_are_non_authorizing_and_guarded():
     assert "_locked_scan.get(\"epoch\")" in body
     assert "account_scope_hash" in runner
     assert '"tiers": {code:' in priority
+
+
+def test_disabled_event_scoping_keeps_canonical_full_competition_and_audits():
+    engine = (Path(__file__).resolve().parents[2] / "trader" / "pb1_engine.py").read_text("utf-8")
+    first = engine.index("_kr_p0_wake_shadow_codes = None")
+    entry_branch = engine.index('if self.phase in {"entry", "pm_entry"}:', first)
+    assert first < entry_branch
+    assert 'KR_P0_EVENT_SCOPED_ENTRY_ENABLED", "0"' in engine
+    assert "_kr_p0_wake_shadow_codes = _wake_allowed" in engine
+    assert 'if _kr_p0_wake_shadow_codes is not None:' in engine
+    assert "risk_and_order_parity=NOT_PROVEN" in engine
+    assert engine.index("if _kr_p0_event_enabled:") < engine.index(
+        "scan_members = [m for m in scan_members", engine.index("if _kr_p0_event_enabled:")
+    )
