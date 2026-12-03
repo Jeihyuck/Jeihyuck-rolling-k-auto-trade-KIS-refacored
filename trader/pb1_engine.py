@@ -19769,6 +19769,35 @@ class PB1Engine:
                         "remaining=%s held_or_pending=%s order_authorization=0",
                         len(_selected_codes), len(scan_members), len(_work_skips),
                     )
+                    # A verified KR416 minute wake only narrows the next
+                    # canonical NEW BUY computation. It cannot skip protective
+                    # EXIT, the fresh broker/epoch/risk/claim gates or the
+                    # single writer; a regular periodic tick scans all
+                    # remaining locked members as before.
+                    if os.getenv("KR_P0_EVENT_SCOPED_ENTRY_ENABLED", "1") == "1":
+                        from trader.kr.entry_priority_queue import _scope_digest
+                        from trader.kr.event_scoped_entry_workset import (
+                            event_scoped_new_buy_codes,
+                        )
+                        _wake_candidates, _wake_scope = event_scoped_new_buy_codes(
+                            locked_codes=[m["code"] for m in scan_members],
+                            locked_tiers=_locked_scan.get("tiers") or {},
+                            raw_wake=os.getenv("KR416_MINUTE_WAKE_JSON"),
+                            date=str(self._today), now=now_kst(),
+                            scope_hash=_scope_digest(_locked_scope),
+                            current_epoch=_locked_scan.get("epoch"),
+                        )
+                        if _wake_scope["mode"] == "EVENT_SCOPED":
+                            _wake_allowed = set(_wake_candidates)
+                            scan_members = [m for m in scan_members
+                                            if m["code"] in _wake_allowed]
+                        logger.info(
+                            "[KR_P0][ENTRY_EVENT_SCOPE] state=%s reason=%s "
+                            "event_count=%s remaining=%s "
+                            "canonical_authority=PB1_SINGLE_WRITER",
+                            _wake_scope["mode"], _wake_scope["reason"],
+                            _wake_scope["events"], len(scan_members),
+                        )
                 scan_source = "final30_locked_hot_warm"
                 logger.info(
                     "[KR416][ENTRY_SCAN] state=%s canonical_rows=%s scan_rows=%s codes=%s "
