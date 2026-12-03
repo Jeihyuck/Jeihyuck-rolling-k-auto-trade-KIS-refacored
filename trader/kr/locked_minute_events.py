@@ -96,7 +96,11 @@ def publish_completed_minute(*, date: str, account_scope: str, code: str,
     event = {
         "code": symbol, "tier": tier,
         "bar_ts": latest.isoformat(), "proof_sha256": proof["sha256"],
-        "observed_at": now.isoformat(), "is_order_authorization": False,
+        "observed_at": now.isoformat(),
+        # Preserve the source PREP epoch, rather than tagging old native bars
+        # with whichever epoch happens to be active at a later evaluation.
+        "trading_epoch_id": lock["epoch"],
+        "is_order_authorization": False,
     }
     path = event_path(date=date, account_scope=account_scope)
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -54,6 +54,9 @@ def event_scoped_new_buy_codes(
                     or tier not in {"HOT", "WARM"}
                     or locked_tiers.get(code) != tier
                     or event.get("is_order_authorization") is not False
+                    # A previous-epoch wake must not narrow this tick's
+                    # current-epoch candidate competition.
+                    or event.get("trading_epoch_id") != current_epoch
                     or not isinstance(digest, str) or len(digest) != 64
                     or any(char not in "0123456789abcdefABCDEF" for char in digest)):
                 raise ValueError("EVENT_MEMBER_OR_PROOF_UNVERIFIED")

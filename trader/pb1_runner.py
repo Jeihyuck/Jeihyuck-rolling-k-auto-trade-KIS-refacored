@@ -9111,7 +9111,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 "events": [
                     {k: row.get(k) for k in
                      ("code", "tier", "bar_ts", "proof_sha256", "captured_at",
-                      "is_order_authorization")}
+                       "trading_epoch_id", "is_order_authorization")}
                     for row in events
                 ],
                 "started": min(row["captured_monotonic"] for row in events),

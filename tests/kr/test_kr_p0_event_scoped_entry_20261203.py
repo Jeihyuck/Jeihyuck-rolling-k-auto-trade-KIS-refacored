@@ -24,7 +24,8 @@ def wake(codes=("000002",), **overrides):
         "events": [
             {"code": code, "tier": TIERS.get(code, "WARM"),
              "bar_ts": (NOW - timedelta(seconds=65)).isoformat(),
-             "proof_sha256": PROOF, "is_order_authorization": False}
+             "proof_sha256": PROOF, "trading_epoch_id": "active-epoch",
+             "is_order_authorization": False}
             for code in codes
         ],
     }
@@ -120,3 +121,21 @@ def test_disabled_event_scoping_keeps_canonical_full_competition_and_audits():
     assert engine.index("if _kr_p0_event_enabled:") < engine.index(
         "scan_members = [m for m in scan_members", engine.index("if _kr_p0_event_enabled:")
     )
+
+
+def test_native_wake_from_prior_or_unknown_epoch_never_narrows_current_prep():
+    older = json.loads(wake())
+    older["events"][0]["trading_epoch_id"] = "prior-epoch"
+    assert select(json.dumps(older))[0] == CODES
+    del older["events"][0]["trading_epoch_id"]
+    assert select(json.dumps(older))[0] == CODES
+
+
+def test_native_wake_epoch_is_preserved_end_to_end_not_inferred_from_current_lock():
+    root = Path(__file__).resolve().parents[2]
+    source = (root / "trader" / "kr" / "locked_minute_events.py").read_text("utf-8")
+    runner = (root / "trader" / "pb1_runner.py").read_text("utf-8")
+    consumer = (root / "trader" / "kr" / "event_scoped_entry_workset.py").read_text("utf-8")
+    assert '"trading_epoch_id": lock["epoch"]' in source
+    assert '"trading_epoch_id", "is_order_authorization"' in runner
+    assert 'event.get("trading_epoch_id") != current_epoch' in consumer
