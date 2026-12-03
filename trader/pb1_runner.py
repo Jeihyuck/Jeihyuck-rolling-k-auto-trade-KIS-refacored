@@ -8518,6 +8518,10 @@ def run_once(
                 kr_stage_trace.record(
                     "engine_run", engine_runner._kr_engine_started_mono, _engine_end,
                     outcome=("OK" if engine_completed else "FAILED"),
+                    # Aggregate container: the nested engine may be performing
+                    # uninstrumented DB/KIS operations. Counting it as
+                    # attributed would falsely establish >=95% coverage.
+                    attributed=False,
                 )
                 # An explicit boundary prevents an early broker/DB bottleneck
                 # from disappearing from the coverage denominator.
