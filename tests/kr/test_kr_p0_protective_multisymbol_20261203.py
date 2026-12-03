@@ -105,3 +105,9 @@ def test_scoped_protective_monitor_remains_optional_single_writer_checkpoint():
     assert "KR_PROTECTIVE_REEVALUATION_REQUIRED" in engine
     assert "result = engine_runner.run()" in runner
     assert "order_authorization=0" in body
+
+
+def test_infinite_reserved_owner_is_never_an_eligible_protective_target():
+    assert w.probe_protective_targets_all(
+        [{"code": "122630"}], NOW, probe=lambda *args: _hint("122630")
+    ) == []
