@@ -263,3 +263,21 @@ def test_incomplete_db_run_cannot_reuse_a_valid_file_lock(
                 trade_date=DAY, env="practice", now_epoch=clock + 1,
                 base=str(tmp_path))
         assert canonical_path.read_bytes() == initial
+
+
+def test_forced_clock_cannot_override_real_practice_frozen_prep(
+        monkeypatch):
+    """US_FORCE_NOW is an offline replay tool, never a live tier replacement."""
+    from trader.us.runner import prep_runner
+    monkeypatch.setenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "1")
+    monkeypatch.setattr(prep_runner, "save_us_prep_run",
+                        lambda **_kwargs: pytest.fail(
+                            "forced live clock must never create a PREP run"))
+    actual = prep_runner.run_prep(
+        env="practice", offline=False,
+        force_now="2026-12-01T08:30:00-05:00",
+    )
+    assert actual["status"] == "ERROR"
+    assert actual["reason"] == "forced_live_clock_not_allowed"
+    assert actual["entry_can_proceed"] == 0
+    assert actual["exit_can_proceed"] == 1
