@@ -157,3 +157,15 @@ def test_bulk_repository_rejects_unverified_scope_and_real_account():
             trading_epoch_id="",
         )
     assert statements == []
+
+
+def test_ambiguous_bulk_source_is_rechecked_with_the_original_exact_query():
+    code = (Path(__file__).resolve().parents[2] / "trader" / "reconcile_kis.py").read_text("utf-8")
+    start = code.index("if _source_key in _bulk_source_index:")
+    end = code.index("else:", code.index("if not _bulk_hit:", start))
+    segment = code[start:end]
+    assert "_cached_source is not None" in segment
+    assert '_bulk_source_stats["source_ambiguous"] += 1' in segment
+    assert '_bulk_source_stats["exact_lookup_calls"] += 1' in segment
+    assert "get_order_by_kis_odno_scoped" in segment
+    assert "[KR_LATENCY][BULK_SOURCE_APPLY]" in code
