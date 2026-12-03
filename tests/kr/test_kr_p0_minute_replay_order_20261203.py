@@ -94,12 +94,14 @@ def test_verified_reader_does_not_consume_revision_based_only_on_old_digest(monk
     stored = {"events": {
         "000001": {"code": "000001", "tier": "HOT",
                    "bar_ts": bar.isoformat(), "proof_sha256": "b" * 64,
+                   "trading_epoch_id": "verified-epoch",
                    "is_order_authorization": False},
     }}
     monkeypatch.setattr(native, "_collection_scope_ok", lambda *_: True)
     monkeypatch.setattr(native, "load_prep_collection",
                         lambda **_: {"hot": ["000001"], "warm": [],
-                                    "universe_hash": "test"})
+                                    "universe_hash": "test",
+                                    "epoch": "verified-epoch"})
     monkeypatch.setattr(native, "_load_events", lambda **_: stored)
     monkeypatch.setattr(native, "load_opening_proof", lambda **_: proof)
     monkeypatch.setattr(native, "clean_completed_bars",
@@ -117,3 +119,53 @@ def test_verified_reader_does_not_consume_revision_based_only_on_old_digest(monk
     assert native.read_new_verified_events(
         seen={"000001": bar.isoformat()}, **kwargs
     ) == []
+
+
+def test_native_reader_rejects_prior_epoch_even_if_bar_digest_is_valid(monkeypatch):
+    from trader.kr import locked_minute_events as native
+
+    bar = at(9, 31)
+    row = {
+        "code": "000001", "tier": "HOT", "bar_ts": bar.isoformat(),
+        "trading_epoch_id": "old-epoch", "proof_sha256": "b" * 64,
+        "is_order_authorization": False,
+    }
+    monkeypatch.setattr(native, "_collection_scope_ok", lambda *_: True)
+    monkeypatch.setattr(native, "load_prep_collection", lambda **_: {
+        "hot": ["000001"], "warm": [], "universe_hash": "universe",
+        "epoch": "current-epoch",
+    })
+    monkeypatch.setattr(native, "_load_events", lambda **_: {"events": {"000001": row}})
+    # The reader must not even ask for a matching proof for the foreign epoch.
+    monkeypatch.setattr(native, "load_opening_proof", lambda **_: (_ for _ in ()).throw(
+        AssertionError("FOREIGN_EPOCH_PROOF_READ")))
+    assert native.read_new_verified_events(
+        date="2026-12-01", account_scope="practice:account:01",
+        now=at(9, 32, 10), seen={},
+    ) == []
+
+
+def test_native_event_store_epoch_is_checked_in_digest_envelope(monkeypatch, tmp_path):
+    from hashlib import sha256
+    from trader.kr import locked_minute_events as native
+
+    account = "practice:account:01"
+    monkeypatch.setattr(native, "_scope_digest", lambda *_: "scoped")
+    monkeypatch.setattr(native, "event_path", lambda **_: tmp_path / "native.json")
+    envelope = {
+        "version": native.VERSION, "trade_date": "2026-12-01",
+        "market": "KR", "env": "practice", "owner": "PB1",
+        "account_scope_hash": "scoped", "universe_hash": "universe",
+        "trading_epoch_id": "old-epoch", "order_authorization": False,
+        "events": {},
+    }
+    envelope["sha256"] = sha256(native._canonical(envelope)).hexdigest()
+    (tmp_path / "native.json").write_text(__import__("json").dumps(envelope), encoding="utf-8")
+    assert native._load_events(
+        date="2026-12-01", account_scope=account,
+        universe_hash="universe", trading_epoch_id="current-epoch",
+    ) is None
+    assert native._load_events(
+        date="2026-12-01", account_scope=account,
+        universe_hash="universe", trading_epoch_id="old-epoch",
+    ) is not None
