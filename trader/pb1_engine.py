@@ -19711,9 +19711,11 @@ class PB1Engine:
                 and not allow_add_to_existing
             ):
                 from trader.kr.entry_priority_queue import locked_new_entry_scan_codes
+                _locked_scope = ""
                 try:
+                    _locked_scope = get_account_key(env=self.env)
                     _locked_scan = locked_new_entry_scan_codes(
-                        date=str(self._today), account_scope=get_account_key(env=self.env),
+                        date=str(self._today), account_scope=_locked_scope,
                         now=now_kst(), final30_codes=final30_codes,
                     )
                 except Exception:
@@ -19731,7 +19733,9 @@ class PB1Engine:
                     _selected_codes = [m["code"] for m in scan_members]
                     _work_codes, _work_skips = locked_new_buy_workset(
                         _selected_codes, broker_holdings=holdings_rows,
-                        open_orders=open_orders, allow_add=allow_add_to_existing,
+                        open_orders=open_orders, account_scope=_locked_scope,
+                        trading_epoch_id=_locked_scan.get("epoch"),
+                        allow_add=allow_add_to_existing,
                     )
                     _work_allowed = set(_work_codes)
                     scan_members = [m for m in scan_members
