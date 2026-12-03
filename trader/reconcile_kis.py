@@ -1922,6 +1922,11 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
     # per-row fail-closed lookup. Original-day repairs/target inbox stay
     # untouched.
     _bulk_source_index = None
+    _bulk_source_stats = {
+        "source_hits": 0, "source_misses": 0,
+        "source_ambiguous": 0, "exact_lookup_calls": 0,
+        "bulk_read_ms": 0.0,
+    }
     _bulk_source_day = trade_date or now_kst().date()
     if (env == "practice" and kr_scope is not None
             and _bulk_source_day == now_kst().date()
@@ -1937,11 +1942,14 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                 account_id=kr_scope.account_key,
                 trading_epoch_id=kr_scope.trading_epoch_id,
             )
+            _bulk_source_stats["bulk_read_ms"] = round(
+                (time.monotonic() - _bulk_started) * 1000, 3,
+            )
             logger.info(
                 "[KR_LATENCY][BULK_ORDER_SOURCE] keys=%s elapsed_ms=%.3f "
                 "order_authorization=0",
                 len(_bulk_source_index) if _bulk_source_index is not None else -1,
-                (time.monotonic() - _bulk_started) * 1000,
+                _bulk_source_stats["bulk_read_ms"],
             )
         except Exception as exc:
             logger.warning(
@@ -2021,11 +2029,20 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                             canonical_order_no(kis_odno),
                         )
                         if _source_key in _bulk_source_index:
-                            # Includes None for AMBIGUOUS original claims;
-                            # never select one of multiple durable sources.
-                            source_order = _bulk_source_index[_source_key]
-                            _bulk_hit = True
+                            _cached_source = _bulk_source_index[_source_key]
+                            if _cached_source is not None:
+                                source_order = _cached_source
+                                _bulk_hit = True
+                                _bulk_source_stats["source_hits"] += 1
+                            else:
+                                # Ambiguity needs authoritative fresh exact
+                                # confirmation, never one arbitrarily selected
+                                # source order from a stale/colliding cache.
+                                _bulk_source_stats["source_ambiguous"] += 1
+                        else:
+                            _bulk_source_stats["source_misses"] += 1
                     if not _bulk_hit:
+                        _bulk_source_stats["exact_lookup_calls"] += 1
                         source_order = orders_repo.get_order_by_kis_odno_scoped(
                             env, kis_odno,
                             trade_date=order_time.date(), code=code, side=side,
@@ -3811,6 +3828,16 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
     )
     _ccld_apply_ms = (time.monotonic() - _ccld_apply_started) * 1000.0
     logger.info(
+        "[KR_LATENCY][BULK_SOURCE_APPLY] rows=%s scope_enabled=%s "
+        "hits=%s misses=%s ambiguous=%s exact_lookups=%s bulk_read_ms=%.3f "
+        "claim_health_preserved=1 order_authorization=0",
+        len(rows or []), int(_bulk_source_index is not None),
+        _bulk_source_stats["source_hits"], _bulk_source_stats["source_misses"],
+        _bulk_source_stats["source_ambiguous"],
+        _bulk_source_stats["exact_lookup_calls"],
+        _bulk_source_stats["bulk_read_ms"],
+    )
+    logger.info(
         "[KR_LATENCY][CCLD_APPLY] date=%s rows=%s orders=%s new_fills=%s elapsed_ms=%.3f",
         today, len(rows or []), order_count, fill_count, _ccld_apply_ms,
     )
@@ -3825,6 +3852,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             "fills": fill_count,
             "ccld_fetch_ms": round(_ccld_fetch_ms, 3),
             "ccld_apply_and_health_ms": round(_ccld_apply_ms, 3),
+            "source_bulk_lookup": dict(_bulk_source_stats),
             "degraded": degraded_reason,
             "execution_claim_observation_failures": execution_claim_observation_failures,
         },
