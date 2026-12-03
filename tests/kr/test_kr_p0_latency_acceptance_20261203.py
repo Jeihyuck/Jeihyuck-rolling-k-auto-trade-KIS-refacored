@@ -72,3 +72,24 @@ def test_stage_root_coverage_cannot_be_misrepresented_as_full_tick():
     assert out["root_stage_coverage_p50_pct"] == 99.9
     assert out["full_cycle_stage_attribution_proven"] is False
     assert out["operational_acceptance"] == "NOT_PROVEN"
+
+
+def test_full_serial_tick_trace_is_sha_scoped_and_never_auto_accepted():
+    from scripts.kr_p0_latency_acceptance import analyze_log
+    import json
+
+    sha = "b" * 40
+    marker = "[KR_CRITICAL_PATH][TICK] "
+    trace = {
+        "scope": "serial_tick_through_run_once", "coverage_pct": 97.0,
+        "overflow": 0, "context": {"checkout_sha": sha, "tick_index": 1},
+    }
+    other = {**trace, "context": {"checkout_sha": "c" * 40, "tick_index": 2}}
+    result = analyze_log(
+        marker + json.dumps(trace) + "\n" + marker + json.dumps(other),
+        sha=sha, min_ticks=0, min_days=0,
+    )
+    assert result["serial_tick_trace_count"] == 1
+    assert result["serial_tick_stage_coverage_p95_pct"] == 97.0
+    assert result["full_cycle_stage_attribution_proven"] is False
+    assert result["operational_acceptance"] == "NOT_PROVEN"

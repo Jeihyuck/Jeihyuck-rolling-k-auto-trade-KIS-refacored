@@ -23,6 +23,7 @@ TICK_RE = re.compile(
 )
 DAY_RE = re.compile(r"(?<!\d)(20\d\d-\d\d-\d\d)(?!\d)")
 TRACE_MARKER = "[KR_CRITICAL_PATH][RUN] "
+FULL_TICK_TRACE_MARKER = "[KR_CRITICAL_PATH][TICK] "
 
 
 def _p(values: list[float], fraction: float) -> float | None:
@@ -39,6 +40,7 @@ def analyze_log(text: str, *, sha: str, min_ticks: int = 60,
     dates: Counter[str] = Counter()
     statuses: Counter[str] = Counter()
     traces: list[dict] = []
+    tick_traces: list[dict] = []
     rejected_shas = 0
     malformed = 0
     for line in text.splitlines():
@@ -68,11 +70,27 @@ def analyze_log(text: str, *, sha: str, min_ticks: int = 60,
                     traces.append(trace)
             except (ValueError, TypeError):
                 malformed += 1
+        if FULL_TICK_TRACE_MARKER in line:
+            try:
+                trace = json.loads(line.split(FULL_TICK_TRACE_MARKER, 1)[1])
+                if (isinstance(trace, dict)
+                        and trace.get("scope") == "serial_tick_through_run_once"):
+                    context = trace.get("context") or {}
+                    if context.get("checkout_sha") == sha:
+                        tick_traces.append(trace)
+                    else:
+                        rejected_shas += 1
+            except (ValueError, TypeError, AttributeError):
+                malformed += 1
     # A run_once trace does NOT cover scheduler setup, finalizers, polling
     # or the entire session, so 95% stage attribution is not yet proven.
     root = [t for t in traces if t.get("scope") == "run_once_entry_to_engine_exit"]
     roots_covered = [float(t["coverage_pct"]) for t in root
                      if isinstance(t.get("coverage_pct"), (int, float))]
+    tick_coverages = [
+        float(t["coverage_pct"]) for t in tick_traces
+        if isinstance(t.get("coverage_pct"), (int, float))
+    ]
     stats = {
         "sha": sha, "tick_count": len(elapsed),
         "known_days": dict(sorted(dates.items())),
@@ -82,6 +100,10 @@ def analyze_log(text: str, *, sha: str, min_ticks: int = 60,
         "tick_p99_sec": _p(elapsed, 0.99),
         "tick_max_sec": max(elapsed) if elapsed else None,
         "root_trace_count": len(root),
+        "serial_tick_trace_count": len(tick_traces),
+        "serial_tick_stage_coverage_p50_pct": _p(tick_coverages, 0.50),
+        "serial_tick_stage_coverage_p95_pct": _p(tick_coverages, 0.95),
+        "serial_tick_trace_overflows": sum(int(t.get("overflow") or 0) for t in tick_traces),
         "root_stage_coverage_p50_pct": _p(roots_covered, 0.50),
         "root_stage_coverage_p95_pct": _p(roots_covered, 0.95),
         "full_cycle_stage_attribution_proven": False,

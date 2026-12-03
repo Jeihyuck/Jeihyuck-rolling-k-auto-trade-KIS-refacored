@@ -5606,6 +5606,7 @@ def run_once(
     max_seconds: int = 0,
     runs_ledger_fail_open: bool = False,
     quote_wake_state=None,
+    kr_latency_trace=None,
 ) -> tuple[list[Path], bool, dict[str, int], str, str]:
     _kr_run_once_started = time_mod.monotonic()
     if (os.getenv("MODE") or "").strip().lower() == "trade" and not (os.getenv("PB1_UNIVERSE_STRATEGY") or "").strip():
@@ -7462,7 +7463,12 @@ def run_once(
         # Read-only stage trace starts before the broker protection preflight,
         # so a long proof cannot disappear from the observed timeline.
         from trader.kr.critical_path_trace import KRStageTrace
-        kr_stage_trace = KRStageTrace(run_id=str(run_record_id or "UNKNOWN"))
+        kr_stage_trace = (
+            kr_latency_trace
+            if isinstance(kr_latency_trace, KRStageTrace)
+            else KRStageTrace(run_id=str(run_record_id or "UNKNOWN"))
+        )
+        kr_stage_trace.run_id = str(run_record_id or "UNKNOWN")
         _kr_preflight_started = None
         deferred_full_reconcile = False
         pre_exit_exact_proof = False
@@ -8476,7 +8482,8 @@ def run_once(
                 kr_stage_trace.set_window(
                     _kr_run_once_started, _kr_close_cancel_finished,
                 )
-                kr_stage_trace.emit(logger)
+                if kr_latency_trace is None:
+                    kr_stage_trace.emit(logger)
         else:
             engine_started = True
             engine_runner._kr_engine_started_mono = time_mod.monotonic()
@@ -8528,7 +8535,8 @@ def run_once(
                 kr_stage_trace.set_window(_kr_run_once_started, _engine_end)
                 # Emit even on failures or accepted-SELL partial exits, which
                 # return before the normal postprocess epilogue.
-                kr_stage_trace.emit(logger)
+                if kr_latency_trace is None:
+                    kr_stage_trace.emit(logger)
                 _sell_handoff = getattr(engine_runner, "_kr_sell_handoff_mono", None)
                 logger.info("[KR_LATENCY][ENGINE_BOUNDARIES] run_id=%s engine_ms=%.3f after_sell_handoff_ms=%s completed=%s",
                             getattr(engine_runner, "run_id", "UNKNOWN"),
@@ -9533,8 +9541,19 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     session_end_dt.isoformat(),
                 )
                 tick_started_monotonic = time_mod.monotonic()
+                from trader.kr.critical_path_trace import KRStageTrace
+                _kr_tick_trace = KRStageTrace(
+                    run_id=str(getattr(ctx, "run_id", None) or "UNKNOWN"),
+                    max_spans=512,
+                )
+                _kr_tick_trace.context = {
+                    "tick_index": tick_index,
+                    "checkout_sha": str(_kr_latency_checkout_sha or ""),
+                    "session_kind": session_kind,
+                }
                 os.environ["KR_TICK_ORIGIN_MONOTONIC"] = f"{tick_started_monotonic:.9f}"
                 set_kr_tick_deadline(tick_deadline_monotonic)
+                _kr_minute_probe_started = time_mod.monotonic()
                 # Also consume events at every normal serial tick boundary,
                 # including initial start and cooperative active quote yield.
                 # Reconciliation-fenced ticks never consume BUY wake hints.
@@ -9565,6 +9584,11 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     }, sort_keys=True)
                 else:
                     os.environ.pop("KR416_MINUTE_WAKE_JSON", None)
+                _kr_tick_trace.record(
+                    "minute_notification_and_context",
+                    _kr_minute_probe_started, time_mod.monotonic(),
+                    lane="KR_RUNNER",
+                )
                 _tick_result_status_for_latency = "TIMEOUT_OR_FAILURE"
                 try:
                     _touched, _did_work, metrics, last_phase, result_status = _run_once_with_hard_timeout(
@@ -9578,6 +9602,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                             max_seconds=max(1, int(shared_tick_budget_sec)),
                             runs_ledger_fail_open=runs_ledger_fail_open,
                             quote_wake_state=quote_wake_state,
+                            kr_latency_trace=_kr_tick_trace,
                         ),
                     )
                     _tick_result_status_for_latency = str(result_status or "UNKNOWN")
@@ -9586,6 +9611,19 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     # never count only successful ticks or reuse the previous
                     # iteration's result_status. This also records the Git SHA
                     # and durable run scope required for identical-workload proof.
+                    _kr_tick_trace.set_window(
+                        tick_started_monotonic, time_mod.monotonic(),
+                        scope="serial_tick_through_run_once",
+                    )
+                    _kr_tick_trace.context["result_status"] = _tick_result_status_for_latency
+                    # No aggregate engine/run_once container is stage-attributed.
+                    try:
+                        _kr_tick_trace.emit(logger, marker="[KR_CRITICAL_PATH][TICK]")
+                    except Exception as _kr_trace_exc:
+                        logger.warning(
+                            "[KR_CRITICAL_PATH][EMIT_FAILED] type=%s",
+                            type(_kr_trace_exc).__name__,
+                        )
                     elapsed_tick_sec = time_mod.monotonic() - tick_started_monotonic
                     logger.info(
                         "[KR_LATENCY][TICK_END] kind=%s index=%s total_elapsed_s=%.3f "

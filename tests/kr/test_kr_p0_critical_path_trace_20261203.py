@@ -183,3 +183,31 @@ def test_engine_container_cannot_falsify_stage_coverage():
     assert snap["coverage_pct"] == 8.0
     container = next(x for x in snap["spans"] if x["stage"] == "engine_run")
     assert container["attributed"] is False
+
+
+def test_real_serial_tick_scope_does_not_attribute_uninstrumented_runner_or_engine():
+    from trader.kr.critical_path_trace import KRStageTrace
+
+    trace = KRStageTrace(run_id="tick-1")
+    trace.context = {"tick_index": 4, "checkout_sha": "a"*40}
+    assert trace.record("pre_reconcile", 101, 109, lane="KR_RUNNER")
+    assert trace.record("engine_run", 109, 195, attributed=False)
+    assert trace.record("exit.positions_lookup", 109, 114, lane="PB1_ENGINE")
+    assert trace.set_window(100, 200, scope="serial_tick_through_run_once")
+    snap = trace.snapshot()
+    assert snap["scope"] == "serial_tick_through_run_once"
+    assert snap["context"]["tick_index"] == 4
+    assert snap["observed_window_ms"] == 100000
+    assert snap["covered_ms"] == 13000
+    assert snap["coverage_pct"] == 13.0
+    assert snap["unattributed_ms"] == 87000
+    assert trace.set_window(100, 200, scope="UNKNOWN_SCOPE") is False
+
+
+def test_serial_runner_uses_one_shared_monotonic_trace_not_aggregate_coverage():
+    from pathlib import Path
+    code = (Path(__file__).resolve().parents[2] / "trader/pb1_runner.py").read_text("utf-8")
+    assert "kr_latency_trace=_kr_tick_trace" in code
+    assert 'scope="serial_tick_through_run_once"' in code
+    assert 'marker="[KR_CRITICAL_PATH][TICK]"' in code
+    assert 'if kr_latency_trace is None:' in code

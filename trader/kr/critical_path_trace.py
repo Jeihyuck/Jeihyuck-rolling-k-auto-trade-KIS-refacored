@@ -26,6 +26,8 @@ class KRStageTrace:
         self._overflow = 0
         self._invalid = 0
         self._window: tuple[float, float] | None = None
+        self._scope = "run_once_entry_to_engine_exit"
+        self.context: dict[str, Any] = {}
 
     def record(self, stage: str, started: float, finished: float,
                *, outcome: str = "DONE", lane: str = "KR",
@@ -52,7 +54,8 @@ class KRStageTrace:
         })
         return True
 
-    def set_window(self, started: float, finished: float) -> bool:
+    def set_window(self, started: float, finished: float, *,
+                   scope: str = "run_once_entry_to_engine_exit") -> bool:
         """Bind the measured runner boundary, exposing uninstrumented time.
 
         The root window is NOT a stage and must never increase coverage.
@@ -64,14 +67,17 @@ class KRStageTrace:
         except (TypeError, ValueError, OverflowError):
             self._invalid += 1
             return False
+        if scope not in {"run_once_entry_to_engine_exit", "serial_tick_through_run_once"}:
+            self._invalid += 1
+            return False
         self._window = (a, b)
+        self._scope = scope
         return True
 
     def snapshot(self) -> dict[str, Any]:
         """Account for overlaps and unknown gaps without inventing attribution."""
         spans = sorted(self._spans, key=lambda s: (s["started"], s["finished"]))
-        scope = ("run_once_entry_to_engine_exit"
-                 if self._window is not None else "observed_stages_only")
+        scope = (self._scope if self._window is not None else "observed_stages_only")
         if not spans and self._window is None:
             return {
                 "run_id": self.run_id, "spans": [], "span_count": 0,
@@ -114,7 +120,8 @@ class KRStageTrace:
             for span in spans
         ]
         return {
-            "run_id": self.run_id, "spans": output_spans,
+            "run_id": self.run_id, "context": dict(self.context),
+            "spans": output_spans,
             "span_count": len(spans),
             "attributed_span_count": sum(1 for s in spans if s["attributed"]),
             "observed_window_ms": round(window_ms, 3),
@@ -127,9 +134,11 @@ class KRStageTrace:
             "scope": scope,
         }
 
-    def emit(self, logger) -> None:
-        """One local log record per tick; never a remote metrics INSERT."""
+    def emit(self, logger, *, marker: str = "[KR_CRITICAL_PATH][RUN]") -> None:
+        """Local log only. Never a remote metrics write or broker permit."""
+        if marker not in {"[KR_CRITICAL_PATH][RUN]", "[KR_CRITICAL_PATH][TICK]"}:
+            raise ValueError("UNSUPPORTED_TRACE_MARKER")
         logger.info(
-            "[KR_CRITICAL_PATH][RUN] %s",
+            "%s %s", marker,
             json.dumps(self.snapshot(), ensure_ascii=False, separators=(",", ":")),
         )
