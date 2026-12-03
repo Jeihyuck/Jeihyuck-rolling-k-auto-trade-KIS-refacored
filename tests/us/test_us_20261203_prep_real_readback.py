@@ -115,3 +115,69 @@ def test_prep_rejects_nan_before_authoritative_write():
         pc._canonical_prep_payload({
             "trade_date": DAY, "score": float("nan"),
         })
+
+
+def test_first_verified_lock_is_reused_without_new_selection(tmp_path, monkeypatch):
+    from trader.us.runner import prep_runner
+    contract, rows, canonical_path = _actual_pipeline(tmp_path, monkeypatch)
+    assert pc.save_us_prep_contract(contract)["ok"]
+    clock = datetime(2026, 12, 1, 8, 30, tzinfo=NY).timestamp()
+    kw = dict(env="practice", scope="scope:epoch", trade_date=DAY,
+              rows=rows, contract=contract, base=tmp_path, now_epoch=clock)
+    published = obs.publish_prep_collection_priority(**kw)
+    assert published["hot"] == 4 and published["warm"] == 4
+    monkeypatch.setattr(obs, "resolve_locked_scope", lambda **_kw: "scope:epoch")
+    initial = canonical_path.read_bytes()
+    stats = prep_runner._reuse_verified_same_day_prep(
+        trade_date=DAY, env="practice", now_epoch=clock + 2,
+        base=str(tmp_path),
+    )
+    assert stats["prep_lock_reused"] is True
+    assert stats["run_id"] == contract["run_id"]
+    assert stats["prep_lock_symbol_count"] == 8
+    assert canonical_path.read_bytes() == initial
+
+    class FixedClock:
+        @staticmethod
+        def now(*, tz):
+            return datetime(2026, 12, 1, 8, 31, tzinfo=tz)
+
+    monkeypatch.setattr(prep_runner, "datetime", FixedClock)
+    monkeypatch.setattr("trader.us.run_manifest.precheck_prep_revision",
+                        lambda *_args, **_kwargs: {
+                            "ok": True, "reason": "same_revision"})
+    original_reuse = prep_runner._reuse_verified_same_day_prep
+    monkeypatch.setattr(prep_runner, "_reuse_verified_same_day_prep",
+                        lambda **kwargs: original_reuse(
+                            **kwargs, base=str(tmp_path)))
+    # Fatal if the canonical PREP enters DB run creation / reselection.
+    monkeypatch.setattr(prep_runner, "save_us_prep_run",
+                        lambda **_kw: pytest.fail(
+                            "verified PREP must never create a replacement run"))
+    reused = prep_runner.run_prep(env="practice")
+    assert reused["prep_lock_reused"] is True
+    assert reused["status"] == contract["status"]
+    assert canonical_path.read_bytes() == initial
+
+
+def test_reuse_never_recovers_modified_unverified_lock(tmp_path, monkeypatch):
+    from trader.us.runner import prep_runner
+    contract, rows, canonical_path = _actual_pipeline(tmp_path, monkeypatch)
+    assert pc.save_us_prep_contract(contract)["ok"]
+    clock = datetime(2026, 12, 1, 8, 30, tzinfo=NY).timestamp()
+    obs.publish_prep_collection_priority(
+        env="practice", scope="scope:epoch", trade_date=DAY,
+        rows=rows, contract=contract, base=tmp_path, now_epoch=clock)
+    manifest = obs.priority_manifest_path(
+        env="practice", scope="scope:epoch", trade_date=DAY,
+        base=tmp_path).with_suffix(".prep.json")
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["hot"][0]["symbol"] = "UNAUTHORIZED"
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    original = canonical_path.read_bytes()
+    monkeypatch.setattr(obs, "resolve_locked_scope", lambda **_kw: "scope:epoch")
+    with pytest.raises(ValueError):
+        prep_runner._reuse_verified_same_day_prep(
+            trade_date=DAY, env="practice", now_epoch=clock + 1,
+            base=str(tmp_path))
+    assert canonical_path.read_bytes() == original
