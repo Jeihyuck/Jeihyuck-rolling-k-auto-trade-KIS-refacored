@@ -7693,8 +7693,18 @@ def run_once(
                         order_allowed = False
                         entry_block_reason = entry_block_reason or "historical_recovery_unverified"
                         logger.error(
-                            "[KR_HIST_RECOVERY][BUY_BLOCK] mode=%s reason=%s",
+                            "[KR_HIST_RECOVERY][BUY_BLOCK] mode=%s reason=%s "
+                            "reconcile_ok=%s degraded=%s reconcile_reason=%s "
+                            "fresh_broker=%s unresolved_activity=%s frozen_violations=%s "
+                            "durable_record_ok=%s",
                             _pre_lane.mode, _pre_lane.reason,
+                            (reconcile_result or {}).get("ok"),
+                            (reconcile_result or {}).get("degraded"),
+                            (reconcile_result or {}).get("reason"),
+                            (reconcile_result or {}).get("current_only_fresh_broker_proven"),
+                            (reconcile_result or {}).get("unresolved_broker_activity"),
+                            (reconcile_result or {}).get("frozen_contract_invariant_violations"),
+                            _pre_durable_ok,
                         )
                 logger.info(
                     "[KR_RECONCILE_LANES][PRE_RECONCILE_CALL] full=%s elapsed_ms=%.1f",
