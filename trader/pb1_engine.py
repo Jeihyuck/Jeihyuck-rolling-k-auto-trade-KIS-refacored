@@ -10763,6 +10763,29 @@ class PB1Engine:
         stage: str,
     ) -> bool:
         gate_reasons = self._order_precheck_gate_reasons(side=side, stage=stage)
+        # Canonical KR practice writer: a prior uncertain execution remains
+        # quarantined by exact PB1 symbol, not by account-wide history.
+        # Existing live, risk, balance, current-order and durable claim gates
+        # remain mandatory. This additional check is a veto, never permission.
+        if (
+            not gate_reasons
+            and os.getenv("WSL_RUN_MARKET", "").upper() == "KR"
+            and getattr(self, "env", None) == "practice"
+            and getattr(self, "STRATEGY_NAME", None) == "pb1_pullback_close"
+        ):
+            from trader.kr.historical_uncertain_quarantine import prior_uncertain_submit_reason
+            from datetime import date as _quarantine_date, datetime as _quarantine_datetime
+            _day = self._today
+            if isinstance(_day, _quarantine_datetime):
+                _day = _day.date()
+            elif not isinstance(_day, _quarantine_date):
+                _day = _quarantine_date.fromisoformat(str(_day)[:10])
+            _reason = prior_uncertain_submit_reason(
+                engine=self.orders_repo.engine, kis=self.kis, env=self.env,
+                trade_date=_day, code=code,
+            )
+            if _reason:
+                gate_reasons.append(_reason)
         if gate_reasons:
             logger.info(
                 "[ORDER_PRECHECK][SKIP] side=%s code=%s reasons=%s",

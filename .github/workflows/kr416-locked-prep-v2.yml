@@ -3,6 +3,10 @@ on:
   pull_request:
     branches: [dual-agent]
     paths:
+      - "trader/kr/historical_uncertain_quarantine.py"
+      - "trader/kr/infinite/daily_ccld_owner.py"
+      - "tests/kr/test_kr_20261204_historical_uncertain_quarantine.py"
+      - "tests/kr/test_kr_20261123_cross_owner_reconcile_integration.py"
       - "trader/kr/entry_priority_queue.py"
       - "trader/kr/locked_minute_events.py"
       - "trader/kr/minute_event_monitor.py"
@@ -70,6 +74,9 @@ jobs:
       - name: Locked-universe invariants and legacy regressions
         run: |
           python -m pytest -q -rs \
+            tests/kr/test_kr_20261204_historical_uncertain_quarantine.py \
+            tests/kr/test_kr_20261123_cross_owner_reconcile_integration.py \
+            tests/kr/test_kr_20261109_historical_debt_isolation.py \
             tests/kr/test_kr_416_locked_prep_v2.py \
             tests/kr/test_kr_416_minute_monitor.py \
             tests/kr/test_kr_416_minute_order_trace.py \
