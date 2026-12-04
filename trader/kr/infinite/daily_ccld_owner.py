@@ -86,7 +86,10 @@ def prove_kr_infinite_daily_owner(
            AND s.trading_epoch_id = i.trading_epoch_id
          WHERE i.strategy_id = 'KR_INFINITE_V1'
            AND i.symbol = :code
-           AND i.side = :side
+           AND (
+                (:side = 'BUY' AND i.side = 'BUY')
+                OR (:side = 'SELL' AND i.side IN ('SELL', 'SELL_PARTIAL', 'SELL_ALL'))
+           )
            AND i.broker_order_id = :odno
            AND i.trade_date = :trade_date
            AND i.trading_epoch_id = :epoch
