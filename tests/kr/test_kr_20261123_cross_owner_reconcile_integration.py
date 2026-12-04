@@ -43,7 +43,7 @@ def db_fixture():
     return engine
 
 
-def _run(monkeypatch, db, *, total="15"):
+def _run(monkeypatch, db, *, total="15", broker_side="02"):
     class Orders:
         def get_order_by_kis_odno_scoped(self, *args, **kwargs):
             return None
@@ -83,7 +83,7 @@ def _run(monkeypatch, db, *, total="15"):
                 "rt_cd": "0",
                 "output1": [{
                     "ord_dt": "20261123", "ord_tmd": "093123",
-                    "pdno": "122630", "sll_buy_dvsn_cd": "02",
+                    "pdno": "122630", "sll_buy_dvsn_cd": broker_side,
                     "ord_qty": "15", "tot_ccld_qty": total,
                     "odno": "0000009745", "ord_unpr": "47000",
                 }],
@@ -130,3 +130,20 @@ def test_actual_daily_reconcile_skips_15_share_kr_infinite(monkeypatch, db_fixtu
 def test_actual_daily_reconcile_fails_closed_on_14_vs_15(monkeypatch, db_fixture):
     with pytest.raises(RuntimeError, match="KR_RECONCILE_SOURCE_UNATTRIBUTED"):
         _run(monkeypatch, db_fixture, total="14")
+
+
+@pytest.mark.parametrize("intent_side", ["SELL_PARTIAL", "SELL_ALL", "SELL"])
+def test_daily_reconcile_matches_infinite_sell_intent_enum(monkeypatch, db_fixture, intent_side):
+    with db_fixture.begin() as conn:
+        conn.execute(sa.text("UPDATE kr_infinite_order_intents SET side=:side"), {"side":intent_side})
+    result = _run(monkeypatch, db_fixture, broker_side="01")
+    assert result["ok"] is True
+    assert result["orders"] == result["fills"] == 0
+    assert result["verified_infinite_owner_orders"] == 1
+
+
+def test_sell_enum_does_not_mask_native_quantity_mismatch(monkeypatch, db_fixture):
+    with db_fixture.begin() as conn:
+        conn.execute(sa.text("UPDATE kr_infinite_order_intents SET side='SELL_PARTIAL'"))
+    with pytest.raises(RuntimeError, match="KR_RECONCILE_SOURCE_UNATTRIBUTED"):
+        _run(monkeypatch, db_fixture, broker_side="01", total="14")
