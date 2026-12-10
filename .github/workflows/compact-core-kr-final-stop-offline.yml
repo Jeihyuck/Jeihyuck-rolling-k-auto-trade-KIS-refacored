@@ -1,0 +1,52 @@
+name: Compact Core KR Final Stop Offline
+on:
+  pull_request:
+    branches: [compact-core]
+    paths:
+      - .github/workflows/compact-core-kr-final-stop-offline.yml
+      - trader/kr/paper_final_stop_key.py
+      - trader/pb1_engine.py
+      - trader/db/repos.py
+      - tests/kr/test_cc_v4_final_stop.py
+      - tests/kr/test_kr257_paper_stop36_e2e.py
+permissions:
+  contents: read
+jobs:
+  practice-order-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      STRATEGY_ENV: practice
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run isolated practice order regression
+        run: |
+          rm -f .env .env.local .env.price_limit
+          python - <<'PY'
+          import sys
+
+          def block_external_io(event, args):
+              if event in {'socket.connect', 'socket.sendto', 'socket.getaddrinfo',
+                           'socket.gethostbyname', 'socket.gethostbyaddr', 'socket.getnameinfo'}:
+                  raise RuntimeError('Network disabled in isolated order regression')
+              if event == 'subprocess.Popen' and args[0] != 'fc-list':
+                  raise RuntimeError('Only local font discovery is allowed')
+              if event == 'os.system':
+                  raise RuntimeError('Shell disabled in isolated order regression')
+
+          sys.addaudithook(block_external_io)
+          import pytest
+          raise SystemExit(pytest.main([
+              '-q',
+              'tests/kr/test_cc_v4_final_stop.py',
+              'tests/kr/test_kr257_paper_stop36_e2e.py',
+          ]))
+          PY
