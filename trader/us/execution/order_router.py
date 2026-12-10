@@ -16,6 +16,7 @@ DRY_RUN 또는 KIS 모의주문으로 라우팅한다.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import os
@@ -561,7 +562,15 @@ def _tp_decision_fresh_for_native_http(
     return True, "US_TP_DECISION_FRESH"
 
 
-def _tp_live_quote_threshold_proven(intent: dict, quote: dict, *, now_epoch: float) -> tuple[bool, str]:
+_TP_QUOTE_CHECK_PHASES = frozenset({
+    "FIRST_READ", "CREATED_AUTHORITY", "AFTER_SUBMIT", "LATE_READ_BEFORE",
+    "LATE_READ_RETURNED", "AFTER_LATE_AUTHORITY", "AFTER_SINGLE_REFRESH", "WIRE",
+})
+
+
+def _tp_live_quote_threshold_proven(
+    intent: dict, quote: dict, *, now_epoch: float, diagnostic_phase: str | None = None,
+) -> tuple[bool, str]:
     """Fail closed unless a recent KIS quote still satisfies the frozen TP threshold."""
     from decimal import Decimal, InvalidOperation
     meta = intent.get("meta") if isinstance(intent.get("meta"), dict) else {}
@@ -572,6 +581,24 @@ def _tp_live_quote_threshold_proven(intent: dict, quote: dict, *, now_epoch: flo
     try:
         age = now_epoch - float(quote["_quote_asof_epoch"])
         if not (0 <= age <= 5):
+            if diagnostic_phase in _TP_QUOTE_CHECK_PHASES:
+                try:
+                    clock_class = (
+                        "NONFINITE" if not math.isfinite(age)
+                        else "QUOTE_AHEAD_OF_CLOCK" if age < 0 else "OLDER_THAN_BUDGET"
+                    )
+                    attempt_id = intent.get("submit_attempt_id")
+                    attempt_ref = (
+                        hashlib.sha256(("us-tp-expiry:" + attempt_id).encode()).hexdigest()[:24]
+                        if isinstance(attempt_id, str) and 0 < len(attempt_id) <= 128
+                        else "UNAVAILABLE"
+                    )
+                    logger.info(
+                        "[US_TP_QUOTE_EXPIRY] phase=%s clock_class=%s attempt_ref=%s",
+                        diagnostic_phase, clock_class, attempt_ref,
+                    )
+                except Exception:
+                    pass  # Diagnostics cannot affect the pre-HTTP decision.
             return False, "US_TP_LIVE_QUOTE_EXPIRED"
         output = quote["output"]
         if not isinstance(output, dict):
@@ -605,7 +632,7 @@ def _refresh_expired_submitted_tp_quote_once(
     """
     from trader.us.execution.kis_us_client import KisUSPreSubmitError
     ok, reason = _tp_live_quote_threshold_proven(
-        intent, prior_quote, now_epoch=time.time(),
+        intent, prior_quote, now_epoch=time.time(), diagnostic_phase="LATE_READ_BEFORE",
     )
     if ok:
         return prior_quote
@@ -618,7 +645,7 @@ def _refresh_expired_submitted_tp_quote_once(
     except Exception as exc:
         raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_UNVERIFIED") from exc
     fresh_ok, fresh_reason = _tp_live_quote_threshold_proven(
-        intent, refreshed, now_epoch=time.time(),
+        intent, refreshed, now_epoch=time.time(), diagnostic_phase="LATE_READ_RETURNED",
     )
     if not fresh_ok:
         raise KisUSPreSubmitError(fresh_reason)
@@ -627,7 +654,7 @@ def _refresh_expired_submitted_tp_quote_once(
     # revalidate *all* required permissions after the successful quote GET.
     verify_current_authority()
     final_ok, final_reason = _tp_live_quote_threshold_proven(
-        intent, refreshed, now_epoch=time.time(),
+        intent, refreshed, now_epoch=time.time(), diagnostic_phase="AFTER_LATE_AUTHORITY",
     )
     if not final_ok:
         raise KisUSPreSubmitError(final_reason)
@@ -758,7 +785,7 @@ def _assert_tp_post_quote_submit_authority(
     # The original quote must remain <=5s old at the real HTTP boundary;
     # no re-query here, because that could stale the Stage4 authorization.
     quote_ok, quote_reason = _tp_live_quote_threshold_proven(
-        intent, quote, now_epoch=time.time(),
+        intent, quote, now_epoch=time.time(), diagnostic_phase="CREATED_AUTHORITY",
     )
     if not quote_ok:
         raise KisUSPreSubmitError(quote_reason)
@@ -3480,7 +3507,7 @@ def route_order(
             try:
                 _tp_quote = kis_client.get_us_price(symbol_upper, exchange)
                 _tp_quote_ok, _tp_quote_reason = _tp_live_quote_threshold_proven(
-                    intent, _tp_quote, now_epoch=time.time(),
+                    intent, _tp_quote, now_epoch=time.time(), diagnostic_phase="FIRST_READ",
                 )
             except Exception as _tp_quote_exc:
                 logger.warning(
@@ -3576,7 +3603,7 @@ def route_order(
             if not _tp_fresh:
                 raise KisUSPreSubmitError(_tp_fresh_reason)
             _tp_quote_valid, _tp_quote_reason = _tp_live_quote_threshold_proven(
-                intent, _tp_quote, now_epoch=time.time(),
+                intent, _tp_quote, now_epoch=time.time(), diagnostic_phase="AFTER_SUBMIT",
             )
             if not _tp_quote_valid and _tp_quote_reason != "US_TP_LIVE_QUOTE_EXPIRED":
                 raise KisUSPreSubmitError(_tp_quote_reason)
@@ -3678,7 +3705,7 @@ def route_order(
             # five-second quote expiry rather than a false source failure.
             if _tp_requote_used:
                 one_shot_ok, one_shot_reason = _tp_live_quote_threshold_proven(
-                    intent, _tp_quote, now_epoch=time.time(),
+                    intent, _tp_quote, now_epoch=time.time(), diagnostic_phase="AFTER_SINGLE_REFRESH",
                 )
                 if not one_shot_ok:
                     raise KisUSPreSubmitError(one_shot_reason)
@@ -3803,7 +3830,7 @@ def route_order(
             if not _last_decision_ok:
                 raise KisUSPreSubmitError(_last_decision_reason)
             _last_quote_ok, _last_quote_reason = _tp_live_quote_threshold_proven(
-                intent, _tp_quote, now_epoch=time.time(),
+                intent, _tp_quote, now_epoch=time.time(), diagnostic_phase="WIRE",
             )
             if not _last_quote_ok:
                 raise KisUSPreSubmitError(_last_quote_reason)
