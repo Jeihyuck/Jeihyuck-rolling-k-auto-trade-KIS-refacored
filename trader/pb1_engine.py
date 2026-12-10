@@ -20,6 +20,7 @@ import pandas as pd
 import sqlalchemy as sa
 from sqlalchemy import inspect
 from trader.account_state import get_account_key
+from trader.kr.paper_final_stop_key import choose_remainder_key
 from trader.position_lifecycle import lifecycle_is_authoritative
 from trader.execution_state import (BrokerBalanceSnapshot, OrderBaseline, SELL_GUARD_STATES,
                                     PENDING_SELL_STATES, BalanceFreshness, balance_freshness_for_source,
@@ -15233,9 +15234,26 @@ class PB1Engine:
                 "reason=POSITION_CYCLE_EVIDENCE_MISSING action=SYMBOL_SCOPED_FENCE",
                 display_code, lifecycle_id,
             )
+        _remainder_scope = {}
+        _remainder_new_key = False
+        _remainder_account = None
+        _remainder_epoch = str(pos.get("trading_epoch_id") or position_meta.get("trading_epoch_id") or "").strip()
+        _remainder_portfolio = str(pos.get("portfolio_epoch_id") or position_meta.get("portfolio_epoch_id") or "").strip()
         try:
+            if (self.env == "practice" and self.STRATEGY_NAME == "pb1_pullback_close"
+                and not self.dry_run and forced_simulation is None
+                and str(market).upper() in {"J", "KR", "KRX", "KOSPI", "KOSDAQ"}
+                and position_book == "SWING_BOOK" and code_key != "122630"
+                and exit_reason == "EXIT_HARD_STOP" and stage == "FULL_EXIT"
+                and _cycle_id and _remainder_epoch and _remainder_portfolio):
+                _remainder_account = get_account_key(env=self.env, kis=self.kis)
+                if not _remainder_account:
+                    raise RuntimeError("KR_REMAINDER_ACCOUNT_SCOPE_MISSING")
+                _remainder_scope = {"scoped_account_id": _remainder_account,
+                                    "expected_trading_epoch_id": _remainder_epoch}
             today_sell_rows = self.orders_repo.list_today_orders(
                 self.env, side="SELL", code=code, status_exclude=(), fail_open=False,
+                **_remainder_scope,
             )
         except Exception as exc:
             logger.critical(
@@ -15249,6 +15267,24 @@ class PB1Engine:
             exit_eval_payload["order_result"] = "SEMANTIC_SELL_LEDGER_UNAVAILABLE"
             exit_eval_payload["order_skip_reasons"] = ["SEMANTIC_SELL_LEDGER_UNAVAILABLE"]
             return exit_eval_payload
+        if _remainder_scope:
+            _remainder_rows = [r for r in today_sell_rows
+                               if str(r.get("portfolio_epoch_id") or "") == _remainder_portfolio]
+            _related = [r for r in today_sell_rows
+                        if str(r.get("position_cycle_id") or "") == str(_cycle_id)
+                        and str(r.get("trading_epoch_id") or "") == _remainder_epoch]
+            _selection = choose_remainder_key(
+                env=self.env, strategy=self.STRATEGY_NAME, stage=stage, symbol=code_key,
+                account_scope=_remainder_account, cycle=_cycle_id, epoch=_remainder_epoch,
+                rows=_remainder_rows, qty=orderable_qty, holding=kis_qty, sellable=kis_sellable_qty,
+            )
+            if (_selection.blocked or any(r not in _remainder_rows for r in _related)):
+                exit_eval_payload["api_called"] = 0
+                exit_eval_payload["order_skip_reasons"] = ["KR_PAPER_REMAINDER_EVIDENCE_UNPROVEN"]
+                return exit_eval_payload
+            if _selection.key is not None:
+                client_key = _selection.key
+                _remainder_new_key = True
         if same_day_semantic_sell_exists(rows=today_sell_rows, symbol=code, strategy_owner="KR_STANDARD",
                                          reason_family=reason_family, lifecycle_id=lifecycle_id,
                                          action_stage=stage):
@@ -15384,6 +15420,10 @@ class PB1Engine:
             if hasattr(self.orders_repo, "get_order_by_client_order_key") and client_key
             else None
         )
+        if _remainder_new_key and existing_order:
+            exit_eval_payload["api_called"] = 0
+            exit_eval_payload["order_skip_reasons"] = ["KR_PAPER_REMAINDER_ALREADY_RECORDED"]
+            return exit_eval_payload
         if existing_order and self._is_retryable_sell_order_row(existing_order):
             effective_client_key = self._next_retry_client_order_key(client_key)
             logger.info(
@@ -15500,9 +15540,10 @@ class PB1Engine:
                                   "order_intent_ts": self._now_kst.isoformat(),
                               })},
                 status="CREATED",
-                account_id=get_account_key(env=self.env, kis=self.kis),
+                account_id=_remainder_account if _remainder_new_key else get_account_key(env=self.env, kis=self.kis),
                 portfolio_epoch_id=str(pos.get("portfolio_epoch_id") or position_meta.get("portfolio_epoch_id") or "") or None,
                 position_cycle_id=_cycle_id,
+                **({"expected_trading_epoch_id": _remainder_epoch} if _remainder_new_key else {}),
             )
             if not _created:
                 exit_eval_payload["submit_attempted"] = 0

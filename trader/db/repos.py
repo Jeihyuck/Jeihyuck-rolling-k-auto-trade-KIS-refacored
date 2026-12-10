@@ -3565,7 +3565,17 @@ class OrdersRepo:
         account_id: str | None = None,
         portfolio_epoch_id: str | None = None,
         position_cycle_id: str | None = None,
+        expected_trading_epoch_id: str | None = None,
     ) -> tuple[str, bool]:
+        if expected_trading_epoch_id is not None:
+            if (
+                env != "practice" or strategy != "pb1_pullback_close"
+                or side != "SELL" or stage != "FULL_EXIT" or not account_id
+                or not portfolio_epoch_id or not position_cycle_id
+                or not str(expected_trading_epoch_id).strip()
+                or not str(client_order_key).startswith("kr-paper-stop-final:")
+            ):
+                raise ValueError("KR_REMAINDER_INTENT_SCOPE_REQUIRED")
         db_url = str(self.engine.url)
         original_request_json = request_json
         if run_id:
@@ -3575,6 +3585,9 @@ class OrdersRepo:
             trading_epoch_id = active_trading_epoch_id(
                 conn, env=env, account_id=account_id, required=trading_epoch_enforced()
             )
+            if (expected_trading_epoch_id is not None
+                and str(trading_epoch_id or "") != str(expected_trading_epoch_id)):
+                raise RuntimeError("KR_REMAINDER_EPOCH_CHANGED")
             portfolio_epoch_id = portfolio_epoch_id or _ensure_active_epoch(
                 conn, self._schema, env=env, account_id=account_id, sid=sid, mode=mode, strategy=strategy
             )
@@ -3736,6 +3749,19 @@ class OrdersRepo:
         }
         payload = dict(payload)
         with self.engine.begin() as conn:
+            if expected_trading_epoch_id is not None:
+                if conn.dialect.name == "postgresql":
+                    lock_held = conn.execute(
+                        sa.text("SELECT pg_try_advisory_xact_lock(hashtext(:identity))"),
+                        {"identity": f"trading-epoch:{env}:{account_id}"},
+                    ).scalar()
+                    if not lock_held:
+                        raise RuntimeError("KR_REMAINDER_EPOCH_CHANGE_BUSY")
+                current_epoch = active_trading_epoch_id(
+                    conn, env=env, account_id=account_id, required=True,
+                )
+                if str(current_epoch or "") != str(expected_trading_epoch_id):
+                    raise RuntimeError("KR_REMAINDER_EPOCH_CHANGED")
             existing_row = conn.execute(
                 select(
                     self._schema.orders.c.order_id,
@@ -4593,6 +4619,8 @@ class OrdersRepo:
         code: str | None = None,
         status_exclude: Iterable[str] | None = ("ERROR",),
         fail_open: bool | None = None,
+        scoped_account_id: str | None = None,
+        expected_trading_epoch_id: str | None = None,
     ) -> list[dict]:
         now = now_kst()
         start = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -4600,9 +4628,19 @@ class OrdersRepo:
         start_bp = sa.bindparam("created_at_1", start, type_=sa.DateTime(timezone=True))
         end_bp = sa.bindparam("created_at_2", end, type_=sa.DateTime(timezone=True))
         conditions = [self._schema.orders.c.env == sa.bindparam("env_1", env), self._schema.orders.c.created_at >= start_bp, self._schema.orders.c.created_at < end_bp]
+        if (scoped_account_id is None) != (expected_trading_epoch_id is None):
+            raise ValueError("account and expected epoch must be supplied together")
+        if scoped_account_id is not None and (
+            not scoped_account_id.strip() or not expected_trading_epoch_id.strip()
+        ):
+            raise ValueError("empty scoped account or epoch")
         trading_epoch_id = active_trading_epoch_id(
-            self.engine, env=env, account_id=get_account_key(env=env), required=trading_epoch_enforced()
+            self.engine, env=env,
+            account_id=scoped_account_id if scoped_account_id is not None else get_account_key(env=env),
+            required=scoped_account_id is not None or trading_epoch_enforced(),
         )
+        if expected_trading_epoch_id is not None and trading_epoch_id != expected_trading_epoch_id:
+            raise RuntimeError("scoped active trading epoch disagrees")
         if trading_epoch_id:
             conditions.append(self._schema.orders.c.trading_epoch_id == trading_epoch_id)
         if side:
