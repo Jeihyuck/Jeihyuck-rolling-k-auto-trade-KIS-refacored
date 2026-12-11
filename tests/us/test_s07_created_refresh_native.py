@@ -63,6 +63,9 @@ def test_created_refresh_native_post_boundary(monkeypatch, tmp_path, fault):
         return SimpleNamespace(raise_for_status=lambda: None,
                                json=lambda: {"rt_cd": "0", "output": {"ODNO": "FAKE0001"}})
     monkeypatch.setattr(requests, "post", fake_post)
+    # CI stays signal-only outside this fixture; both HTTP verbs are fake here.
+    monkeypatch.setattr(client, "_base_url", "https://offline-kis.invalid")
+    monkeypatch.setenv("US_KIS_ORDER_ALLOWED", "1")
     if fault == "baseline":
         monkeypatch.setattr(order_router, "_read_tp_created_refresh_quote",
                             lambda c, symbol, exch: c.get_us_price(symbol, exch))
