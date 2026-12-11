@@ -661,6 +661,15 @@ def _refresh_expired_submitted_tp_quote_once(
     return refreshed
 
 
+def _read_tp_created_refresh_quote(client, symbol, exchange):
+    """Use the existing single refresh; refuse cache older than the TP fence."""
+    if isinstance(client, NativeKisUSClient):
+        return client.get_us_price(
+            symbol, exchange, max_quote_age_sec=5.0, max_fetch_attempts=1,
+        )
+    return client.get_us_price(symbol, exchange)
+
+
 def _verify_tp_quote_before_submit_with_one_refresh(
     original_quote: dict, *, verify_created_authority, read_new_quote,
 ) -> tuple[dict, bool]:
@@ -3537,8 +3546,8 @@ def route_order(
             _tp_quote, _tp_requote_used = (
                 _verify_tp_quote_before_submit_with_one_refresh(
                     _tp_quote, verify_created_authority=_verify_created_tp_quote,
-                    read_new_quote=lambda: kis_client.get_us_price(
-                        symbol_upper, exchange,
+                    read_new_quote=lambda: _read_tp_created_refresh_quote(
+                        kis_client, symbol_upper, exchange,
                     ),
                 )
             )

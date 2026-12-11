@@ -334,7 +334,10 @@ class KisUSClient:
     # Market Data
     # ------------------------------------------------------------------
 
-    def get_us_price(self, symbol: str, exchange: str, *, max_quote_age_sec: float | None = None) -> dict:
+    def get_us_price(
+        self, symbol: str, exchange: str, *, max_quote_age_sec: float | None = None,
+        max_fetch_attempts: int | None = None,
+    ) -> dict:
         """해외주식 현재가 조회."""
         self._assert_not_offline("get_us_price")
         tr = get_tr_info("us_price")
@@ -364,7 +367,9 @@ class KisUSClient:
             return cached_payload
         try:
             fetched_at = time.time()
-            data = self._get(tr["path"], headers=headers, params=params)
+            fetch_options = ({} if max_fetch_attempts is None else
+                             {"max_attempts_override": max_fetch_attempts})
+            data = self._get(tr["path"], headers=headers, params=params, **fetch_options)
             if isinstance(data, dict):
                 data = dict(data)
                 data.update({
