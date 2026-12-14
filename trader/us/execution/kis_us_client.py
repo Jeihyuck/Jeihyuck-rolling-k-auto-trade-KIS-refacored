@@ -1783,7 +1783,11 @@ class KisUSClient:
                 # must not be fabricated when requests.post was never reached.
                 record_kis_http_call("POST", path)
                 http_attempted = True
-                resp = requests.post(url, headers=headers, json=body, timeout=timeout)
+                if path.endswith("/trading/order"):
+                    from trader._s03_transport_timing_candidate import invoke
+                    resp = invoke("US", lambda: requests.post(url, headers=headers, json=body, timeout=timeout), environment=self._env)
+                else:
+                    resp = requests.post(url, headers=headers, json=body, timeout=timeout)
                 resp.raise_for_status()
                 data = resp.json()
                 self._check_rt_cd(data)
