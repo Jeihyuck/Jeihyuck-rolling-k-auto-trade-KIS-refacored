@@ -28,6 +28,8 @@ from datetime import datetime as dt, timedelta
 datetime = dt  # backward-compatible module-level name; avoid function-local import shadowing
 from pathlib import Path
 
+from trader._s03_transport_timing_candidate import emit_report as _emit_s03_report, take_report as _take_s03_report
+
 logger = logging.getLogger(__name__)
 
 
@@ -2415,7 +2417,10 @@ def run_trade_session(
                     if offline or target_is_injected or os.getenv("US_DISABLE_TICK_PROCESS_ISOLATION") == "1":
                         # Offline fixtures have no broker side effect and often rely on
                         # in-process mocks; production/practice always uses isolation.
-                        tick_result = run_trade_tick(**tick_kwargs)
+                        try:
+                            tick_result = run_trade_tick(**tick_kwargs)
+                        finally:
+                            _emit_s03_report(logger, _take_s03_report("US"))
                     else:
                         from trader.us.runner.tick_process import run_tick_in_process, TickChildUnverifiedError
                         _active_watch = None

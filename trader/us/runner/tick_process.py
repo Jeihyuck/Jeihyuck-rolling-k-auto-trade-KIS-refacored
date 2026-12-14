@@ -13,6 +13,8 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from trader._s03_transport_timing_candidate import emit_report, take_report
+
 logger = logging.getLogger(__name__)
 
 
@@ -37,14 +39,15 @@ def _child_entry(result_connection, cancellation, target: Callable, kwargs: dict
             os.setsid()
         os.environ["US_TICK_CHILD_PID"] = str(os.getpid())
         os.environ["US_TICK_CANCELLATION_ACTIVE"] = "1"
+        take_report("US")  # Ignore samples inherited from a forking parent.
         value = target(**kwargs)
-        result_connection.send(("OK", value))
+        result_connection.send(("OK", value, take_report("US")))
     except BaseException as exc:
         try:
             result_connection.send(("ERROR", {
                 "status": "ERROR", "reason": str(exc),
                 "traceback": traceback.format_exc(),
-            }))
+            }, take_report("US")))
         except (BrokenPipeError, OSError, EOFError):
             pass
     finally:
@@ -166,10 +169,14 @@ def run_tick_in_process(target: Callable, *, kwargs: dict, timeout_sec: float,
                 "reason": f"tick_child_exit_{process.exitcode}_without_result",
                 "broker_submission_truth": "UNVERIFIED",
             })
-        kind, value = payload
+        kind, value = payload[:2]
+        # Record the duration before writing diagnostics to the parent log.
+        elapsed = time.monotonic() - started
+        if len(payload) == 3:
+            emit_report(logger, payload[2])
         if kind == "ERROR":
-            return TickProcessResult(value, pid, time.monotonic() - started)
-        return TickProcessResult(value, pid, time.monotonic() - started)
+            return TickProcessResult(value, pid, elapsed)
+        return TickProcessResult(value, pid, elapsed)
     finally:
         # SIGINT/SIGTERM from the parent session raises SystemExit while
         # receiver.poll() is running. The old finally only closed the pipe,
