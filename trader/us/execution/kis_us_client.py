@@ -1785,7 +1785,11 @@ class KisUSClient:
                 http_attempted = True
                 if path.endswith("/trading/order"):
                     from trader._s03_transport_timing_candidate import invoke
-                    resp = invoke("US", lambda: requests.post(url, headers=headers, json=body, timeout=timeout), environment=self._env)
+                    resp = invoke(
+                        "US",
+                        lambda: requests.post(url, headers=headers, json=body, timeout=timeout),
+                        environment=getattr(self, "_env", None),
+                    )
                 else:
                     resp = requests.post(url, headers=headers, json=body, timeout=timeout)
                 resp.raise_for_status()
