@@ -144,6 +144,8 @@ from trader.data.ohlcv_provider import ChainOHLCVProvider, KISOHLCVProvider, KRX
 from trader.indicators import compute_ma20_from_ohlcv, safe_nullable_float
 from trader.strategies.pb1_minervini_v2 import MinerviniConfig
 
+from trader._s03_transport_timing_candidate import emit_report as _emit_s03_report, take_report as _take_s03_report
+
 logger = logging.getLogger(__name__)
 log = logger
 
@@ -9733,6 +9735,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         str(os.getenv("TRADER_RUN_ID") or "NO_RUN_ID"),
                         str(getattr(ctx, "run_id", None) or "UNRESOLVED_TICK_RUN_ID"),
                     )
+                    _emit_s03_report(logger, _take_s03_report("KR"))
                     if elapsed_tick_sec > 180.0:
                         logger.warning(
                             "[KR_LATENCY][TICK_TARGET_MISS] kind=%s index=%s elapsed_s=%.3f "
@@ -10961,6 +10964,7 @@ def main() -> int:
             lock_conn.close()
         except Exception as exc:
             logger.warning("[PB1][LOCK][CLOSE_FAIL] lock connection close failed (ignoring): %s", exc)
+        _emit_s03_report(logger, _take_s03_report("KR"))
         elapsed = time_mod.time() - start_ts
         logger.info(
             "[PB1][EXIT] reason=%s elapsed=%.1fs max_seconds=%s deadline=%s phase=%s balance_api_calls=%s balance_cache_hits=%s balance_tick_cache_hits=%s",

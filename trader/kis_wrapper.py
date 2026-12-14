@@ -1883,12 +1883,16 @@ class KisAPI:
                         int(bool(is_kr_observer)),
                     )
                 try:
-                    resp = self.session.request(
-                        method,
-                        url,
-                        timeout=request_timeout,
-                        **kwargs,
-                    )
+                    if method.upper() == "POST" and path.endswith("/trading/order-cash"):
+                        from trader._s03_transport_timing_candidate import invoke
+                        resp = invoke("KR", lambda: self.session.request(method, url, timeout=request_timeout, **kwargs), environment=self.env)
+                    else:
+                        resp = self.session.request(
+                            method,
+                            url,
+                            timeout=request_timeout,
+                            **kwargs,
+                        )
                 except Exception as native_exc:
                     if native_audit:
                         logger.warning(
