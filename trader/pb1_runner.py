@@ -120,6 +120,7 @@ from trader.diagnostics.nontrading_smoke import (
 from trader.kis_wrapper import (
     KisAPI,
     KisBalanceUnavailable,
+    KisOrderPreSubmitBlocked,
     KisTemporaryError,
     clear_kr_tick_deadline,
     get_breaker_runtime_stats,
@@ -1524,6 +1525,23 @@ def submit_kr_close_policy_orders(
         try:
             resp = kis_client.sell_stock_market(code, qty)
         except Exception as exc:
+            if env == "practice" and isinstance(exc, KisOrderPreSubmitBlocked):
+                proof = {
+                    "rt_cd": "1",
+                    "msg_cd": "KR_CLOSE_PROVEN_NOT_SENT",
+                    "source": "tagged_close_policy",
+                    "order_http_attempted": False,
+                }
+                orders_repo.mark_error(env, client_order_key, proof)
+                logger.warning(
+                    "[KR_CLOSE][POLICY][SELL][PRE_SUBMIT_BLOCKED] code=%s reason=%s",
+                    code, proof["msg_cd"],
+                )
+                results.append({
+                    **dict(order), "accepted": False, "result": "PRE_SUBMIT_BLOCKED",
+                    "client_order_key": client_order_key, "kis_odno": None,
+                })
+                continue
             orders_repo.mark_unresolved_ack(
                 env, client_order_key,
                 {"error": str(exc), "source": "tagged_close_policy"},

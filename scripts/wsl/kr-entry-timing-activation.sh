@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # KR PB1 practice only: activate the existing #291 completed-1m entry proof.
 # No change to KIS real accounts, KR_INFINITE, US, SELL or CLOSE policies.
+source scripts/wsl/kr-shared-http-budget-activation.sh
 kr_pb1_entry_timing_defaults() {
   if [[ "${STRATEGY_ENV:-}" == "practice" && "${KIS_ENV:-}" == "practice" ]]; then
     # Legacy SHADOW is never an order-execution mode in KR practice.
@@ -66,18 +67,7 @@ kr_pb1_entry_timing_defaults() {
       echo "[KR][MARKET_DATA][CONFIG_ERROR] invalid shared quote flag; action=LEGACY_NATIVE_READ" >&2
       export KR_WS_SHARED_QUOTE_ENABLED=0
     fi
-    export KR_SHARED_HTTP_BUDGET_ENABLED="${KR_SHARED_HTTP_BUDGET_ENABLED:-1}"
-    export KR_SHARED_HTTP_RPS_PRACTICE="${KR_SHARED_HTTP_RPS_PRACTICE:-${KIS_GLOBAL_RPS_PRACTICE:-1.5}}"
-    case "$KR_SHARED_HTTP_BUDGET_ENABLED" in
-      1)
-        if ! python -m trader.kr.kis_shared_http_budget; then
-          echo "[KR][MARKET_DATA][DEGRADED] shared HTTP preflight failed; action=EXISTING_LOCAL_LIMITERS_ONLY" >&2
-          export KR_SHARED_HTTP_BUDGET_ENABLED=0
-        fi ;;
-      0) ;;
-      *) echo "[KR][MARKET_DATA][CONFIG_ERROR] invalid shared HTTP flag; action=EXISTING_LOCAL_LIMITERS_ONLY" >&2
-         export KR_SHARED_HTTP_BUDGET_ENABLED=0 ;;
-    esac
+    kr_shared_http_budget_defaults
   else
     export KR_PB1_ENTRY_OPPORTUNITY_POLICY=LEGACY_V1
     export KR_PB1_ADAPTIVE_ENTRY_V3_ENABLED=0
