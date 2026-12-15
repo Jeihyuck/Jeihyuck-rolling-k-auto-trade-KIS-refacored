@@ -33,7 +33,7 @@ _PENDING = frozenset({
     "SUBMITTED", "ACKED", "ACCEPTED", "PARTIAL_FILLED",
     "UNRESOLVED_ACK", "RECONCILE_PENDING", "ACK_DB_FAILED_RECONCILE_REQUIRED",
     "PARTIALLY_FILLED", "FILLED_QTY_CONFIRMED_PRICE_UNRESOLVED",
-    "RECONCILED",
+    "RECONCILED", "RECONCILE_ERROR",
 })
 
 
@@ -78,6 +78,17 @@ def classify_pending_historical_sells(
             continue
         code = str(row.get("code") or "")
         odno = str(row.get("kis_odno") or row.get("broker_order_id") or "")
+        if str(row.get("status") or "").upper() == "RECONCILE_ERROR":
+            # An already acknowledged original SELL may be missing durable
+            # settlement, not missing broker identity. Re-admit for proof,
+            # never for submission or an assumption that it filled.
+            ids = {str(row[key]).strip() for key in ("kis_odno", "broker_order_id") if row.get(key)}
+            acked_at = row.get("acked_at")
+            if (len(ids) != 1 or not row.get("submitted_at") or not acked_at
+                    or _kst_date(acked_at) != day):
+                blocked.append({"order_id": identity, "reason": "RECONCILE_ERROR_ORIGINAL_ACK_UNPROVEN"})
+                continue
+            odno = next(iter(ids))
         if not odno:
             ack = _as_obj(row.get("response_json"))
             saved_output = _as_obj(ack.get("output"))
