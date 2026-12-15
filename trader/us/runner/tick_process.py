@@ -15,6 +15,8 @@ from typing import Any, Callable
 
 from trader._s03_transport_timing_candidate import emit_report, take_report
 
+from trader.us.execution.late_span_buffer import emit_rows as _emit_late, take_rows as _take_late, reset_child_rows
+
 logger = logging.getLogger(__name__)
 
 
@@ -40,14 +42,15 @@ def _child_entry(result_connection, cancellation, target: Callable, kwargs: dict
         os.environ["US_TICK_CHILD_PID"] = str(os.getpid())
         os.environ["US_TICK_CANCELLATION_ACTIVE"] = "1"
         take_report("US")  # Ignore samples inherited from a forking parent.
+        reset_child_rows()
         value = target(**kwargs)
-        result_connection.send(("OK", value, take_report("US")))
+        result_connection.send(("OK", value, take_report("US"), _take_late()))
     except BaseException as exc:
         try:
             result_connection.send(("ERROR", {
                 "status": "ERROR", "reason": str(exc),
                 "traceback": traceback.format_exc(),
-            }, take_report("US")))
+            }, take_report("US"), _take_late()))
         except (BrokenPipeError, OSError, EOFError):
             pass
     finally:
@@ -172,8 +175,10 @@ def run_tick_in_process(target: Callable, *, kwargs: dict, timeout_sec: float,
         kind, value = payload[:2]
         # Record the duration before writing diagnostics to the parent log.
         elapsed = time.monotonic() - started
-        if len(payload) == 3:
+        if len(payload) >= 3:
             emit_report(logger, payload[2])
+        if len(payload) >= 4:
+            _emit_late(logger, payload[3])
         if kind == "ERROR":
             return TickProcessResult(value, pid, elapsed)
         return TickProcessResult(value, pid, elapsed)
