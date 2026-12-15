@@ -640,3 +640,72 @@ def test_partial_sell_settlement_uses_actual_position_order_watermark():
         assert not done and why == "SELL_POSITION_APPLY_UNPROVEN"
     finally:
         engine.dispose()
+
+
+def test_prior_reconcile_error_with_original_ack_gets_readmitted():
+    """Shape of 12/1 PB1 TP1: 9 shares, broker ACK, unproven settlement."""
+    submitted_at = datetime(2026, 12, 1, 0, 1, 47, tzinfo=timezone.utc)
+    row = _order(code="035760", status="RECONCILE_ERROR", qty=9,
+                 submitted_at=submitted_at, acked_at=submitted_at, stage="KR_US_TP1")
+    selected, reason = recovery.select_pending_historical_sell(
+        [row], today=date(2026, 12, 15), epoch_id="current-epoch",
+    )
+    assert reason == "READY" and selected is row
+
+
+def test_reconcile_error_without_persisted_ack_or_conflicting_ids_stays_blocked():
+    ack = datetime(2026, 12, 1, 0, 1, 50, tzinfo=timezone.utc)
+    for row in (_order(status="RECONCILE_ERROR", acked_at=None),
+                _order(status="RECONCILE_ERROR", acked_at=ack, broker_order_id="0000034803"),
+                _order(status="RECONCILE_ERROR", acked_at=ack, kis_odno=None, broker_order_id=None)):
+        selected, blocked = recovery.classify_pending_historical_sells(
+            [row, _order(order_id="healthy", code="005930", kis_odno="0000034808")],
+            today=date(2026, 12, 15), epoch_id="current-epoch",
+        )
+        assert [r["order_id"] for r in selected] == ["healthy"]
+        assert blocked == [{"order_id":"order-one","reason":"RECONCILE_ERROR_ORIGINAL_ACK_UNPROVEN"}]
+
+
+def test_reconcile_error_reuses_existing_duplicate_identity_fence():
+    ack = datetime(2026, 12, 1, 0, 1, 50, tzinfo=timezone.utc)
+    rows = [_order(status="RECONCILE_ERROR", submitted_at=ack, acked_at=ack), _order(order_id="duplicate", submitted_at=ack)]
+    selected, blocked = recovery.classify_pending_historical_sells(
+        rows, today=date(2026, 12, 15), epoch_id="current-epoch",
+    )
+    assert selected == []
+    assert {x["reason"] for x in blocked} == {"DUPLICATE_ORIGINAL_SELL_IDENTITY"}
+
+
+def test_cj_shape_uses_original_day_and_retries_when_native_proof_missing(monkeypatch, tmp_path):
+    from trader import reconcile_kis as rk
+    from trader.kr import runtime_integrity_20260929 as integrity
+    from trader.run_context import RunContext
+
+    order_time = datetime(2026, 12, 1, 0, 1, 47, tzinfo=timezone.utc)
+    row = _order(code="035760", qty=9, status="RECONCILE_ERROR",
+                 submitted_at=order_time, acked_at=order_time)
+    seen = []
+    monkeypatch.setenv("PB1_SESSION", "close")
+    monkeypatch.setattr(recovery, "get_account_key", lambda **kw: "practice-fixture")
+    monkeypatch.setattr(recovery, "active_trading_epoch_id", lambda *a, **kw: "current-epoch")
+    monkeypatch.setattr(recovery, "_load_pending_orders", lambda **kw: [row])
+    monkeypatch.setattr(recovery, "_cursor_path", lambda **kw: tmp_path / "cursor.json")
+    monkeypatch.setattr(rk, "_resolve_reconcile_run_id", lambda *a: None)
+
+    class ReadOnlyBoundary:
+        def __getattr__(self, method):
+            raise AssertionError("unexpected external method: " + method)
+
+    def incomplete_pages(kis, day, *args, **kwargs):
+        seen.append(day)
+        return {"rt_cd": "0", "_sep29_complete": False, "output1": [], "output2": []}
+
+    monkeypatch.setattr(integrity, "_daily_ccld_all_pages_for_date", incomplete_pages)
+    out = recovery.run_all_historical_sell_recovery(
+        engine=_Engine(), kis=ReadOnlyBoundary(), env="practice",
+        strategy="pb1_pullback_close", tick_ts=datetime(2026, 12, 15, 15, 20, tzinfo=KST),
+        ctx=RunContext(env="practice", strategy="pb1_pullback_close"),
+    )
+    assert seen == [date(2026, 12, 1)]
+    assert out["state"] == "BATCH_WITH_PENDING" and out["pending"] == 1
+    assert out["apparently_reconciled"] == 0 and row["status"] == "RECONCILE_ERROR"

@@ -129,6 +129,11 @@ ln -sfn "$(realpath --relative-to="$(dirname "$LATEST_LINK")" "$NULLIM_SESSION_L
   echo "[KR_CLOSE][START] ts=$(date -Is) env=$STRATEGY_ENV kis_env=$KIS_ENV session=$PB1_SESSION"
   KR_CLOSE_SESSION_TIMEOUT_SEC="${KR_CLOSE_SESSION_TIMEOUT_SEC:-1800}"
   echo "[KR_CLOSE][EFFECTIVE_ENV] timeout_sec=${KR_CLOSE_SESSION_TIMEOUT_SEC}"
+  if [[ "$STRATEGY_ENV" == "practice" && "$KIS_ENV" == "practice" ]]; then
+    source scripts/wsl/kr-shared-http-budget-activation.sh
+    kr_shared_http_budget_defaults
+    echo "[KR_CLOSE][SHARED_HTTP][EFFECTIVE] enabled=${KR_SHARED_HTTP_BUDGET_ENABLED} configured_rps=${KR_SHARED_HTTP_RPS_PRACTICE} broker_quota_certified=0"
+  fi
   set +e
   timeout --verbose --kill-after=30s "${KR_CLOSE_SESSION_TIMEOUT_SEC}" python -m trader.kr.runner.trade_session_runner --session close --env "$STRATEGY_ENV"
   rc=$?

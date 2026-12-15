@@ -6,6 +6,8 @@ fill reconciliation all remain mandatory in pb1_engine / reconcile_kis.
 """
 from __future__ import annotations
 
+import re
+
 import hashlib
 import math
 from typing import Any, Mapping
@@ -57,7 +59,7 @@ _PROVEN_PRE_HTTP_ERROR_CODES = frozenset({
 })
 
 
-def _unresolved_sell_row(row: Mapping[str, Any]) -> bool:
+def _unresolved_sell_row(row: Mapping[str, Any], *, allow_close_no_send: bool = False) -> bool:
     """A positive, broker-free pre-HTTP failure does not reserve KIS shares.
 
     ERROR alone is NOT proof of no submission. Missing response, ambiguous
@@ -67,6 +69,36 @@ def _unresolved_sell_row(row: Mapping[str, Any]) -> bool:
     if status in {"FILLED", "RECONCILED", "CANCELLED", "REJECTED"}:
         return False
     response = _meta(row.get("response_json"))
+    if allow_close_no_send and status == "ERROR" and row.get("stage") == "CLOSE_POLICY":
+        request = _meta(row.get("request_json"))
+        key = str(row.get("client_order_key") or "")
+        cycle = str(row.get("position_cycle_id") or "")
+        code = str(row.get("code") or "")
+        reason = str(request.get("reason") or "")
+        parts = key.split(":", 5)
+        if (
+            len(parts) == 6
+            and parts[:2] == ["kr-close", "practice"]
+            and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", parts[2])
+            and parts[3:] == [code, cycle, reason]
+            and re.fullmatch(r"[0-9]{6}", code)
+            and cycle and reason
+            and request.get("position_lifecycle_id") == cycle
+            and request.get("position_cycle_id") == cycle
+            and request.get("code") == code
+            and type(request.get("qty")) is int
+            and request["qty"] == row.get("qty") and request["qty"] > 0
+            and request.get("client_order_key") == key
+            and request.get("strategy_owner") == "PB1"
+            and request.get("semantic_action") == f"SELL:CLOSE_POLICY:{reason}"
+            and request.get("source") == response.get("source") == "tagged_close_policy"
+            and set(response) == {"msg_cd", "rt_cd", "source", "order_http_attempted"}
+            and response.get("msg_cd") == "KR_CLOSE_PROVEN_NOT_SENT"
+            and response.get("rt_cd") == "1"
+            and response.get("order_http_attempted") is False
+            and not any(row.get(k) for k in ("kis_odno","broker_order_id","submitted_at","acked_at"))
+        ):
+            return False
     # A native KIS explicit business reject may have submitted_at set by
     # mark_submitted() and a local client key copied into broker_order_id.
     # Neither is a real KIS ODNO. Permit exclusion from unresolved SELLs only
@@ -112,6 +144,7 @@ def has_unresolved_kr_sell_orders(*, engine: Any, env: str, code: str,
     with engine.connect() as conn:
         rows = conn.execute(sa.select(
             orders.c.status, orders.c.response_json, orders.c.request_json,
+            orders.c.stage, orders.c.position_cycle_id,
             orders.c.code, orders.c.qty, orders.c.client_order_key,
             orders.c.kis_odno, orders.c.broker_order_id,
             orders.c.submitted_at, orders.c.acked_at,
@@ -129,7 +162,7 @@ def has_unresolved_kr_sell_orders(*, engine: Any, env: str, code: str,
                 ),
             )
         )).mappings().all()
-    return any(_unresolved_sell_row(row) for row in rows)
+    return any(_unresolved_sell_row(row, allow_close_no_send=env == "practice") for row in rows)
 
 
 def evaluate_active_kr_tp(
