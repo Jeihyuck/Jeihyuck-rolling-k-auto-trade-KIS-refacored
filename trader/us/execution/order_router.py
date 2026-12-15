@@ -618,6 +618,14 @@ def _tp_live_quote_threshold_proven(
     return True, "US_TP_LIVE_THRESHOLD_CONFIRMED"
 
 
+def _observe_late_tp_step(intent, stage, operation):
+    from trader.us.execution.late_span_buffer import observe
+    return observe(
+        intent.get("submit_attempt_id"), stage, operation,
+        env=os.getenv("KIS_ENV"), enabled=os.getenv("US_TP_LATE_SPANS") == "1",
+    )
+
+
 def _refresh_expired_submitted_tp_quote_once(
     intent: dict, prior_quote: dict, *, symbol: str, exchange: str,
     quote_reader, verify_current_authority,
@@ -641,7 +649,9 @@ def _refresh_expired_submitted_tp_quote_once(
     if not callable(quote_reader) or not callable(verify_current_authority):
         raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_UNVERIFIED")
     try:
-        refreshed = quote_reader(symbol, exchange)
+        refreshed = _observe_late_tp_step(
+            intent, "QUOTE_GET", lambda: quote_reader(symbol, exchange),
+        )
     except Exception as exc:
         raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_UNVERIFIED") from exc
     fresh_ok, fresh_reason = _tp_live_quote_threshold_proven(
@@ -652,7 +662,7 @@ def _refresh_expired_submitted_tp_quote_once(
     # GET can consume account-wide limiter time, so previous Stage4 and
     # SUBMITTED claim checks are no longer authoritative. The caller MUST
     # revalidate *all* required permissions after the successful quote GET.
-    verify_current_authority()
+    _observe_late_tp_step(intent, "AUTH_RECHECK", verify_current_authority)
     final_ok, final_reason = _tp_live_quote_threshold_proven(
         intent, refreshed, now_epoch=time.time(), diagnostic_phase="AFTER_LATE_AUTHORITY",
     )
@@ -3514,7 +3524,10 @@ def route_order(
             # A recent decision timestamp is not current executable-price proof.
             # GET-only KIS quote; no POST if the quote is missing, stale or below TP.
             try:
-                _tp_quote = kis_client.get_us_price(symbol_upper, exchange)
+                _tp_quote = _observe_late_tp_step(
+                    intent, "INITIAL_QUOTE_GET",
+                    lambda: kis_client.get_us_price(symbol_upper, exchange),
+                )
                 _tp_quote_ok, _tp_quote_reason = _tp_live_quote_threshold_proven(
                     intent, _tp_quote, now_epoch=time.time(), diagnostic_phase="FIRST_READ",
                 )
@@ -3545,9 +3558,14 @@ def route_order(
                 )
             _tp_quote, _tp_requote_used = (
                 _verify_tp_quote_before_submit_with_one_refresh(
-                    _tp_quote, verify_created_authority=_verify_created_tp_quote,
-                    read_new_quote=lambda: _read_tp_created_refresh_quote(
-                        kis_client, symbol_upper, exchange,
+                    _tp_quote,
+                    verify_created_authority=lambda candidate: _observe_late_tp_step(
+                        intent, "CREATED_AUTHORITY",
+                        lambda: _verify_created_tp_quote(candidate),
+                    ),
+                    read_new_quote=lambda: _observe_late_tp_step(
+                        intent, "CREATED_REFRESH_GET",
+                        lambda: _read_tp_created_refresh_quote(kis_client, symbol_upper, exchange),
                     ),
                 )
             )

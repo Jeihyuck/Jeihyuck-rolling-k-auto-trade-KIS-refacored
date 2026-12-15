@@ -29,6 +29,7 @@ datetime = dt  # backward-compatible module-level name; avoid function-local imp
 from pathlib import Path
 
 from trader._s03_transport_timing_candidate import emit_report as _emit_s03_report, take_report as _take_s03_report
+from trader.us.execution.late_span_buffer import emit_rows as _emit_late, take_rows as _take_late
 
 logger = logging.getLogger(__name__)
 
@@ -2421,6 +2422,7 @@ def run_trade_session(
                             tick_result = run_trade_tick(**tick_kwargs)
                         finally:
                             _emit_s03_report(logger, _take_s03_report("US"))
+                            _emit_late(logger, _take_late())
                     else:
                         from trader.us.runner.tick_process import run_tick_in_process, TickChildUnverifiedError
                         _active_watch = None
