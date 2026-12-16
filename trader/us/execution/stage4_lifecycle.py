@@ -90,6 +90,7 @@ def wait_for_stage4_ready(
 def read_stage4_tick_health_with_bounded_retry(
     *, env: str = "practice", max_age_seconds: float = 30.0,
     retry_sec: float = 3.0, poll_sec: float = 0.25,
+    protective_poll_until: float | None = None,
     health_reader: Callable[..., dict] | None = None,
     clock: Callable[[], float] = time.monotonic,
     sleeper: Callable[[float], None] = time.sleep,
@@ -105,12 +106,21 @@ def read_stage4_tick_health_with_bounded_retry(
     if health_reader is None:
         from trader.us.execution.authoritative_reconcile_worker import read_worker_health
         health_reader = read_worker_health
-    deadline = clock() + max(0.0, min(float(retry_sec), 10.0))
+    started = clock()
+    deadline = started + max(0.0, min(float(retry_sec), 10.0))
+    if protective_poll_until is not None:
+        # Wait for NEW proof only. Never extend age/lease or exceed the
+        # calling tick's reserved budget, even if it was shorter than normal.
+        deadline = min(started + 45.0, protective_poll_until)
+        if not started < deadline:
+            raise RuntimeError("US_STAGE4_PROTECTIVE_POLL_BUDGET_EXHAUSTED")
     delay = max(0.05, float(poll_sec))
     last_code = "US_STAGE4_WRITER_NOT_READY"
     while True:
         try:
             evidence = health_reader(env=env, max_age_seconds=max_age_seconds)
+            if protective_poll_until is not None and clock() > deadline:
+                raise RuntimeError("US_STAGE4_PROTECTIVE_POLL_BUDGET_EXHAUSTED")
             if (evidence.get("reconcile_status") not in _OK_RECONCILE
                     or evidence.get("replay_status") not in _OK_REPLAY):
                 raise RuntimeError("US_STAGE4_RECONCILIATION_UNVERIFIED")
@@ -120,7 +130,12 @@ def read_stage4_tick_health_with_bounded_retry(
             if code not in _RETRYABLE_TICK_CODES:
                 raise
             last_code = code
-            remaining = deadline - clock()
+            stopping_at = deadline
+            if protective_poll_until is not None and code not in {
+                "US_STAGE4_WRITER_STALE", "US_STAGE4_WRITER_NOT_READY",
+            }:
+                stopping_at = min(stopping_at, started + max(0.0, min(float(retry_sec), 10.0)))
+            remaining = stopping_at - clock()
             if remaining <= 0:
                 logger.error("[US_STAGE4][TICK_HEALTH_RETRY_EXHAUSTED] last_code=%s", last_code)
                 raise RuntimeError("US_STAGE4_TICK_HEALTH_RETRY_EXHAUSTED") from exc
