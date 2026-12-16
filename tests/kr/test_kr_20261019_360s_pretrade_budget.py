@@ -87,11 +87,15 @@ def test_legacy_quote_adapter_is_not_forced_to_accept_new_keyword(monkeypatch):
     assert calls == [("192820", 2)]
 
 
-def test_wsl_am_and_pm_defaults_use_360_and_380_budgets():
+def test_wsl_am_and_pm_keep_nonpractice_and_start_budgets():
+    # The actual launcher behavior for both practice/non-practice and explicit
+    # overrides is exercised in test_kr_wsl_practice_tick_timeout_20261216.py.
     root = Path(__file__).resolve().parents[2]
     for script in ("run-kr-am.sh", "run-kr-afternoon.sh"):
         source = (root / "scripts" / "wsl" / script).read_text(encoding="utf-8")
-        assert 'PB1_TICK_HARD_TIMEOUT_SEC="${PB1_TICK_HARD_TIMEOUT_SEC:-360}"' in source
+        assert '_kr_tick_default=360' in source
+        assert 'if [[ "${KIS_ENV:-}" == "practice" && "${STRATEGY_ENV:-}" == "practice" ]]; then\n  _kr_tick_default=600\nfi' in source
+        assert 'PB1_TICK_HARD_TIMEOUT_SEC="${PB1_TICK_HARD_TIMEOUT_SEC:-$_kr_tick_default}"' in source
         assert 'PB1_MIN_TICK_BUDGET_SEC="${PB1_MIN_TICK_BUDGET_SEC:-380}"' in source
 
 
