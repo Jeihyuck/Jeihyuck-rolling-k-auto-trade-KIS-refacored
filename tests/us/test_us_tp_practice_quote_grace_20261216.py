@@ -47,8 +47,11 @@ def test_product_route_tp_20261216(monkeypatch, flag, age, quality, source, mode
             raise requests.exceptions.Timeout("mock ACK lost")
         return SimpleNamespace(raise_for_status=lambda: None,json=lambda: {"rt_cd":"0","output":{"ODNO":"9999999999"}})
     monkeypatch.setattr(requests,'post',post)
+    # Opt in ONLY inside the fully stubbed CI test; the project can remain signal-only.
+    monkeypatch.setenv("US_KIS_ORDER_ALLOWED", "1")
     monkeypatch.setattr(k,'record_kis_http_call',lambda *a,**kw: None)
     client=k.KisUSClient(offline=False)
+    monkeypatch.setattr(client, '_base_url', 'https://offline-kis.invalid')
     for name,fn in {
         '_apply_rate_limit':lambda *a: None,'_request_budget':lambda:10,'_build_headers':lambda *a:{},
         'get_us_price':lambda *a: {"_quote_source":source,"_quote_quality":quality,"_quote_asof_epoch":time.time()-age,"output":{"last":"102" if mode=="below" else "104"}},

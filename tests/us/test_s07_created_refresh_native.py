@@ -2,7 +2,7 @@ import time
 import pytest
 from trader.us.db import repos
 
-@pytest.mark.parametrize("fault",["baseline","fresh","low","reaged","writer_fenced","lost_ack","get_timeout"])
+@pytest.mark.parametrize("fault",["baseline","fresh","low","reaged","reaged_new_limit","writer_fenced","lost_ack","get_timeout"])
 def test_created_refresh_native_post_boundary(monkeypatch, tmp_path, fault):
     """Compare cached and refreshed quotes all the way through a fake native POST."""
     from types import SimpleNamespace
@@ -50,8 +50,8 @@ def test_created_refresh_native_post_boundary(monkeypatch, tmp_path, fault):
         reads.append(url)
         if fault == "get_timeout":
             raise requests.exceptions.Timeout("synthetic price timeout")
-        if fault == "reaged":
-            current[0] += 5.1
+        if fault in {"reaged", "reaged_new_limit"}:
+            current[0] += 5.1 if fault == "reaged" else 8.1
         return SimpleNamespace(raise_for_status=lambda: None, headers={},
                                json=lambda: {"rt_cd": "0", "output": {"last": "158" if fault == "low" else "163"}})
     monkeypatch.setattr(requests, "get", fake_get)
@@ -66,6 +66,9 @@ def test_created_refresh_native_post_boundary(monkeypatch, tmp_path, fault):
     # CI stays signal-only outside this fixture; both HTTP verbs are fake here.
     monkeypatch.setattr(client, "_base_url", "https://offline-kis.invalid")
     monkeypatch.setenv("US_KIS_ORDER_ALLOWED", "1")
+    # Keep the original 5s boundary covered in rollback mode; also exercise
+    # the new 8s boundary on the same native order/SQLite claim path.
+    monkeypatch.setenv("US_PRACTICE_TP_LIVE_QUOTE_GRACE", "0" if fault == "reaged" else "1")
     if fault == "baseline":
         monkeypatch.setattr(order_router, "_read_tp_created_refresh_quote",
                             lambda c, symbol, exch: c.get_us_price(symbol, exch))
