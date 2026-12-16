@@ -603,10 +603,17 @@ def build_us_watchlist(
         broader_scored, independent_funnel = rank_verified_families(broader_scored)
         logger.info("[US_FOUR_FAMILY][FAIR_FUNNEL] %s", independent_funnel)
         if len(broader_scored) < finaln:
-            # No synthetic Pullback fallback is ever permitted to fill an
-            # otherwise unqualified Final30 and accidentally reach live BUY.
-            raise RuntimeError(
-                f"US_FOUR_FAMILY_SIGNALS_UNDERFILLED qualified={len(broader_scored)} required={finaln}"
+            # Keep all existing strict behavior outside practice and on an
+            # empty cohort. A nonempty practice shortlist belongs to the
+            # existing PREP contract, which owns entry eligibility.
+            if env != "practice" or not broader_scored:
+                raise RuntimeError(
+                    f"US_FOUR_FAMILY_SIGNALS_UNDERFILLED qualified={len(broader_scored)} required={finaln}"
+                )
+            logger.warning(
+                "[US_FOUR_FAMILY][PREP_SHORTLIST] qualified=%d target=%d "
+                "policy=DEFER_TO_PREP_CONTRACT no_unqualified_refill=1",
+                len(broader_scored), finaln,
             )
 
     _apply_concentration_penalty(broader_scored, finaln, str(rotation_context.get("rotation_regime") or "NEUTRAL"), blocked_clusters)
