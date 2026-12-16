@@ -568,8 +568,20 @@ _TP_QUOTE_CHECK_PHASES = frozenset({
 })
 
 
+def _practice_tp_live_grace(client, *, account_env: str) -> bool:
+    """Temporary native KIS practice grace; set the flag to 0 to restore 5s."""
+    return (
+        os.getenv("US_PRACTICE_TP_LIVE_QUOTE_GRACE", "1") == "1"
+        and os.getenv("KIS_ENV") == "practice"
+        and account_env == "practice"
+        and isinstance(client, NativeKisUSClient)
+        and getattr(client, "_env", None) == "practice"
+    )
+
+
 def _tp_live_quote_threshold_proven(
     intent: dict, quote: dict, *, now_epoch: float, diagnostic_phase: str | None = None,
+    practice_live_grace: bool = False,
 ) -> tuple[bool, str]:
     """Fail closed unless a recent KIS quote still satisfies the frozen TP threshold."""
     from decimal import Decimal, InvalidOperation
@@ -580,7 +592,11 @@ def _tp_live_quote_threshold_proven(
         return False, "US_TP_LIVE_QUOTE_SOURCE_UNVERIFIED"
     try:
         age = now_epoch - float(quote["_quote_asof_epoch"])
-        if not (0 <= age <= 5):
+        max_age = 8 if (
+            practice_live_grace is True and quote["_quote_source"] == "KIS_LIVE"
+            and quote["_quote_quality"] == "FRESH"
+        ) else 5
+        if not (0 <= age <= max_age):
             if diagnostic_phase in _TP_QUOTE_CHECK_PHASES:
                 try:
                     clock_class = (
@@ -628,7 +644,7 @@ def _observe_late_tp_step(intent, stage, operation):
 
 def _refresh_expired_submitted_tp_quote_once(
     intent: dict, prior_quote: dict, *, symbol: str, exchange: str,
-    quote_reader, verify_current_authority,
+    quote_reader, verify_current_authority, practice_live_grace: bool = False,
 ) -> dict:
     """Bounded *read-only* late TP repricing after a slow SUBMITTED DB transition.
 
@@ -641,6 +657,7 @@ def _refresh_expired_submitted_tp_quote_once(
     from trader.us.execution.kis_us_client import KisUSPreSubmitError
     ok, reason = _tp_live_quote_threshold_proven(
         intent, prior_quote, now_epoch=time.time(), diagnostic_phase="LATE_READ_BEFORE",
+        practice_live_grace=practice_live_grace,
     )
     if ok:
         return prior_quote
@@ -656,6 +673,7 @@ def _refresh_expired_submitted_tp_quote_once(
         raise KisUSPreSubmitError("US_TP_LIVE_QUOTE_UNVERIFIED") from exc
     fresh_ok, fresh_reason = _tp_live_quote_threshold_proven(
         intent, refreshed, now_epoch=time.time(), diagnostic_phase="LATE_READ_RETURNED",
+        practice_live_grace=practice_live_grace,
     )
     if not fresh_ok:
         raise KisUSPreSubmitError(fresh_reason)
@@ -665,6 +683,7 @@ def _refresh_expired_submitted_tp_quote_once(
     _observe_late_tp_step(intent, "AUTH_RECHECK", verify_current_authority)
     final_ok, final_reason = _tp_live_quote_threshold_proven(
         intent, refreshed, now_epoch=time.time(), diagnostic_phase="AFTER_LATE_AUTHORITY",
+        practice_live_grace=practice_live_grace,
     )
     if not final_ok:
         raise KisUSPreSubmitError(final_reason)
@@ -717,6 +736,7 @@ def _assert_tp_post_quote_submit_authority(
     strategy_owner: str, symbol: str, side: str, qty: int,
     max_decision_age_sec: float,
     worker_health_reader: Any = None,
+    practice_live_grace: bool = False,
 ) -> None:
     """Recheck TP authorization *after* potentially slow quote GET.
 
@@ -801,10 +821,11 @@ def _assert_tp_post_quote_submit_authority(
     )
     if not decision_ok:
         raise KisUSPreSubmitError(decision_reason)
-    # The original quote must remain <=5s old at the real HTTP boundary;
+    # The original quote must remain inside its source-specific budget at HTTP;
     # no re-query here, because that could stale the Stage4 authorization.
     quote_ok, quote_reason = _tp_live_quote_threshold_proven(
         intent, quote, now_epoch=time.time(), diagnostic_phase="CREATED_AUTHORITY",
+        practice_live_grace=practice_live_grace,
     )
     if not quote_ok:
         raise KisUSPreSubmitError(quote_reason)
@@ -3502,6 +3523,7 @@ def route_order(
             and str(lifecycle_meta.get("profit_capture_stage") or "").lower()
                 in {"tp1", "tp2", "tp3"}
         ):
+            _tp_practice_live_grace = _practice_tp_live_grace(kis_client, account_env=account_env)
             try:
                 _tp_max_age = float(os.getenv(
                     "US_TP_PRE_HTTP_MAX_DECISION_AGE_SEC", "90"
@@ -3530,6 +3552,7 @@ def route_order(
                 )
                 _tp_quote_ok, _tp_quote_reason = _tp_live_quote_threshold_proven(
                     intent, _tp_quote, now_epoch=time.time(), diagnostic_phase="FIRST_READ",
+                    practice_live_grace=_tp_practice_live_grace,
                 )
             except Exception as _tp_quote_exc:
                 logger.warning(
@@ -3540,7 +3563,7 @@ def route_order(
             if not _tp_quote_ok:
                 raise KisUSPreSubmitError(_tp_quote_reason)
             # A slow CREATED-state Stage4/claim check can itself age the
-            # original verified GET past the five-second quote fence.
+            # original verified GET past its source-specific quote fence.
             # Permit ONE additional read-only GET across the entire
             # pre-/post-SUBMITTED sequence, never an unbounded retry.
             def _verify_created_tp_quote(candidate):
@@ -3555,6 +3578,7 @@ def route_order(
                     ).strip().upper(),
                     symbol=symbol_upper, side=side, qty=qty,
                     max_decision_age_sec=_tp_max_age,
+                    practice_live_grace=_tp_practice_live_grace,
                 )
             _tp_quote, _tp_requote_used = (
                 _verify_tp_quote_before_submit_with_one_refresh(
@@ -3631,6 +3655,7 @@ def route_order(
                 raise KisUSPreSubmitError(_tp_fresh_reason)
             _tp_quote_valid, _tp_quote_reason = _tp_live_quote_threshold_proven(
                 intent, _tp_quote, now_epoch=time.time(), diagnostic_phase="AFTER_SUBMIT",
+                practice_live_grace=_tp_practice_live_grace,
             )
             if not _tp_quote_valid and _tp_quote_reason != "US_TP_LIVE_QUOTE_EXPIRED":
                 raise KisUSPreSubmitError(_tp_quote_reason)
@@ -3729,10 +3754,11 @@ def route_order(
 
             # If the single extra KIS GET was already used before
             # SUBMITTED, expiry here remains an accurately classified
-            # five-second quote expiry rather than a false source failure.
+            # quote expiry rather than a false source failure.
             if _tp_requote_used:
                 one_shot_ok, one_shot_reason = _tp_live_quote_threshold_proven(
                     intent, _tp_quote, now_epoch=time.time(), diagnostic_phase="AFTER_SINGLE_REFRESH",
+                    practice_live_grace=_tp_practice_live_grace,
                 )
                 if not one_shot_ok:
                     raise KisUSPreSubmitError(one_shot_reason)
@@ -3741,6 +3767,7 @@ def route_order(
                     intent, _tp_quote, symbol=symbol_upper, exchange=exchange,
                     quote_reader=kis_client.get_us_price,
                     verify_current_authority=_recheck_all_after_late_tp_get,
+                    practice_live_grace=_tp_practice_live_grace,
                 )
         if context is not None and not context.broker_submit_allowed():
             raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
@@ -3847,7 +3874,7 @@ def route_order(
                     )
         # Final read-only gate as close to the native request callback exit
         # as possible. Metrics/logging must not silently age a refreshed
-        # quote beyond the original five-second trading policy.
+        # quote beyond its source-specific freshness budget.
         if _tp_quote is not None:
             _last_decision_ok, _last_decision_reason = (
                 _tp_decision_fresh_for_native_http(
@@ -3858,6 +3885,7 @@ def route_order(
                 raise KisUSPreSubmitError(_last_decision_reason)
             _last_quote_ok, _last_quote_reason = _tp_live_quote_threshold_proven(
                 intent, _tp_quote, now_epoch=time.time(), diagnostic_phase="WIRE",
+                practice_live_grace=_tp_practice_live_grace,
             )
             if not _last_quote_ok:
                 raise KisUSPreSubmitError(_last_quote_reason)
