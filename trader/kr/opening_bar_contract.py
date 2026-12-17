@@ -121,11 +121,10 @@ def diagnose_native_bar_rows(rows: list[dict], now: datetime) -> dict:
     }
 
 
-def clean_completed_bars(rows: list[dict], now: datetime) -> list[dict]:
+def _iter_completed_bars(rows: list[dict], now: datetime):
     """No invented OHLC, no previous date, future minute or missing volume."""
     now = now.astimezone(KST)
     current_minute = now.replace(second=0, microsecond=0)
-    observed: dict[datetime, dict] = {}
     for raw in rows:
         if not isinstance(raw, dict):
             continue
@@ -140,12 +139,16 @@ def clean_completed_bars(rows: list[dict], now: datetime) -> list[dict]:
                           ("open", "high", "low", "close", "volume")]
         if None in (o, h, l, c, v) or not l <= o <= h or not l <= c <= h:
             continue
-        observed[stamp] = {
+        yield raw, stamp, {
             "timestamp": stamp.isoformat(), "open": o, "high": h,
             "low": l, "close": c, "volume": v,
         }
-    return [observed[k] for k in sorted(observed)]
 
+
+def clean_completed_bars(rows: list[dict], now: datetime) -> list[dict]:
+    """Use the last valid native bar per completed minute in time order."""
+    observed = {stamp: bar for _, stamp, bar in _iter_completed_bars(rows, now)}
+    return [observed[k] for k in sorted(observed)]
 
 
 def opening_range_ready(opening: list[dict]) -> bool:
@@ -510,7 +513,6 @@ def save_opening_proof(*, env: str, account_scope: str, code: str,
     import fcntl
 
     now = now.astimezone(KST)
-    new_bars = clean_completed_bars(raw_bars, now)
     # Detect contradictory native OHLCV versions in a *single* REST collection
     # pass. clean_completed_bars alone uses the last row for each minute.
     seen_this_pass: dict[str, dict] = {}
@@ -520,16 +522,16 @@ def save_opening_proof(*, env: str, account_scope: str, code: str,
     # The same cached/native-format response cannot advance a quarantine
     # multiple times, even across process restarts or spaced calls.
     http_observation_ids: dict[str, set[str]] = {}
-    for raw in raw_bars:
-        for one in clean_completed_bars([raw], now):
-            key = one["timestamp"]
-            if key in seen_this_pass and seen_this_pass[key] != one:
-                intra_pass_conflicts.add(key)
-            seen_this_pass[key] = one
-            response_id = raw.get("_kis_http_observation_id")
-            if (isinstance(response_id, str) and len(response_id) == 32
-                    and all(char in "0123456789abcdef" for char in response_id)):
-                http_observation_ids.setdefault(key, set()).add(response_id)
+    for raw, _, one in _iter_completed_bars(raw_bars, now):
+        key = one["timestamp"]
+        if key in seen_this_pass and seen_this_pass[key] != one:
+            intra_pass_conflicts.add(key)
+        seen_this_pass[key] = one
+        response_id = raw.get("_kis_http_observation_id")
+        if (isinstance(response_id, str) and len(response_id) == 32
+                and all(char in "0123456789abcdef" for char in response_id)):
+            http_observation_ids.setdefault(key, set()).add(response_id)
+    new_bars = [seen_this_pass[key] for key in sorted(seen_this_pass)]
 
     path = _evidence_file(env, account_scope, code, now)
     path.parent.mkdir(parents=True, exist_ok=True)
