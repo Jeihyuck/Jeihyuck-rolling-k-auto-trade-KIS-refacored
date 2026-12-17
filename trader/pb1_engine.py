@@ -15639,6 +15639,18 @@ class PB1Engine:
                     self.env, client_key,
                     {"rt_cd": "KR_US_TP_PRETRADE_DENIED", "broker_submit": False},
                 )
+            elif self.env == "practice" and self.STRATEGY_NAME == "pb1_pullback_close":
+                # No execution claim or KIS order call has happened for this new row.
+                # Never turn a failed proof write into permission to send.
+                try:
+                    saved = self.orders_repo.mark_practice_sell_pretrade_not_sent(
+                        order_id=order_id, client_order_key=client_key,
+                        code=code, position_cycle_id=_cycle_id,
+                    )
+                    if not saved:
+                        logger.warning("[KR_SELL][PRETRADE_NO_SEND_NOT_PERSISTED] code=%s", display_code)
+                except Exception:
+                    logger.exception("[KR_SELL][PRETRADE_NO_SEND_WRITE_FAILED] code=%s", display_code)
             if profit_capture_stage:
                 self.positions_repo.update_position_fields(
                     env=self.env, strategy=self.STRATEGY_NAME, sid=sid, mode=mode, code=code,

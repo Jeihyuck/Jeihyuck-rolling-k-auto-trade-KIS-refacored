@@ -99,6 +99,18 @@ def _unresolved_sell_row(row: Mapping[str, Any], *, allow_close_no_send: bool = 
             and not any(row.get(k) for k in ("kis_odno","broker_order_id","submitted_at","acked_at"))
         ):
             return False
+    if (
+        allow_close_no_send and status == "ERROR"
+        and response.get("rt_cd") == "KR_PB1_SELL_PRETRADE_DENIED"
+        and response.get("broker_submit") is False
+        and response.get("order_http_attempted") is False
+        and row.get("position_cycle_id")
+        and _meta(row.get("request_json")).get("strategy_owner") == "PB1"
+        and not any(row.get(k) for k in (
+            "kis_odno", "broker_order_id", "submitted_at", "acked_at"
+        ))
+    ):
+        return False
     # A native KIS explicit business reject may have submitted_at set by
     # mark_submitted() and a local client key copied into broker_order_id.
     # Neither is a real KIS ODNO. Permit exclusion from unresolved SELLs only

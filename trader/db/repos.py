@@ -4078,6 +4078,47 @@ class OrdersRepo:
             env, kis_odno, client_order_key, updated_count,
         )
 
+    def mark_practice_sell_pretrade_not_sent(
+        self, *, order_id: str, client_order_key: str, code: str, position_cycle_id: str,
+    ) -> bool:
+        """Persist pre-claim proof on exactly the newly created PB1 practice SELL."""
+        if not all((order_id, client_order_key, code, position_cycle_id)):
+            return False
+        order = self._schema.orders
+        with self.engine.begin() as conn:
+            epoch = active_trading_epoch_id(
+                conn, env="practice", account_id=get_account_key(env="practice"),
+                required=True,
+            )
+            if not epoch:
+                return False
+            result = conn.execute(
+                sa.update(order).where(and_(
+                    order.c.order_id == order_id,
+                    order.c.client_order_key == client_order_key,
+                    order.c.env == "practice",
+                    order.c.trading_epoch_id == epoch,
+                    order.c.strategy == "pb1_pullback_close",
+                    order.c.code == code,
+                    order.c.position_cycle_id == position_cycle_id,
+                    order.c.side == "SELL",
+                    order.c.status == "CREATED",
+                    order.c.kis_odno.is_(None),
+                    order.c.broker_order_id.is_(None),
+                    order.c.submitted_at.is_(None),
+                    order.c.acked_at.is_(None),
+                )).values(
+                    status="ERROR",
+                    response_json={
+                        "rt_cd": "KR_PB1_SELL_PRETRADE_DENIED",
+                        "broker_submit": False,
+                        "order_http_attempted": False,
+                    },
+                    updated_at=func.now(),
+                )
+            )
+            return result.rowcount == 1
+
     def mark_error(self, env: str, client_order_key: str, error_payload: dict | None) -> None:
         safe_error_payload = json_sanitize(error_payload or {})
         with self.engine.begin() as conn:
