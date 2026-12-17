@@ -44,7 +44,7 @@ def test_date_object_and_string_select_only_kst_day_in_database():
     repo = LocalRepo(engine)
     # The native SQL selects only the two eligible current-day rows, not all
     # four open rows before Python filtering/current ownership work.
-    for day in (date(2026, 10, 22), "2026-10-22", datetime(2026, 10, 22, 13)):
+    for day in (date(2026, 10, 22), "2026-10-22", datetime(2026, 10, 22, 13), start):
         rows = repo.get_open_orders("practice", trade_date=day, include_stale=True, fail_open=False)
         assert {row["client_order_key"] for row in rows} == {"dated-1", "dated-2"}
         assert {row["status"] for row in rows} == {"ACKED", "UNRESOLVED_ACK"}

@@ -4201,8 +4201,12 @@ class OrdersRepo:
             conditions.append(self._schema.orders.c.side == side)
         
         if trade_date is not None:
+            seoul = pytz.timezone("Asia/Seoul")
             if isinstance(trade_date, datetime):
-                civil_day = trade_date.date()
+                civil_day = (
+                    trade_date.astimezone(seoul).date()
+                    if trade_date.tzinfo is not None else trade_date.date()
+                )
             elif isinstance(trade_date, date):
                 civil_day = trade_date
             elif isinstance(trade_date, str):
@@ -4211,7 +4215,6 @@ class OrdersRepo:
                 raise ValueError("KR_OPEN_ORDERS_INVALID_TRADE_DATE")
             # SQL compares UTC timestamps. Localize each boundary instead of
             # attaching the pytz object directly (that uses its historic LMT).
-            seoul = pytz.timezone("Asia/Seoul")
             midnight = datetime.combine(civil_day, datetime.min.time())
             start = seoul.localize(midnight).astimezone(pytz.UTC)
             end = seoul.localize(midnight + timedelta(days=1)).astimezone(pytz.UTC)
