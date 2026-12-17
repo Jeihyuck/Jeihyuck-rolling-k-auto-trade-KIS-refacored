@@ -1159,6 +1159,7 @@ def _mark_soft_stop_stages_from_records(records: Any, *, trade_date: str, status
             continue
 
         lifecycle_id = str(meta.get("position_lifecycle_id") or rec.get("position_lifecycle_id") or "")
+        explicit_lifecycle = bool(lifecycle_id)
         fill_price = float(
             rec.get("avg_price_usd") or rec.get("avg_price") or rec.get("price_usd") or rec.get("price")
             or meta.get("fill_price") or meta.get("decision_price") or 0.0
@@ -1234,17 +1235,43 @@ def _mark_soft_stop_stages_from_records(records: Any, *, trade_date: str, status
                         lifecycle_opened_at.isoformat() if lifecycle_opened_at else "NA",
                     )
                     continue
-            # Raw legacy observations may omit scope, but any supplied scope
-            # must agree with the holding; it must never override that scope.
-            scope_names = (
-                ("account_id", "account_key"),
-                ("env", "trading_env"),
-                ("trading_epoch_id",),
+            # us_orders.account_id stores SHA256 for scoped rows. The
+            # lifecycle uses the raw account key: accept the physical alias
+            # only when the separately asserted broker hash, explicit
+            # lifecycle, and order scope all prove the same holding.
+            from hashlib import sha256
+            account = str(lifecycle.get("account_id") or "").strip()
+            account_hash = sha256(account.encode("utf-8")).hexdigest() if account else ""
+            broker_hashes = [
+                str(source["broker_account_hash"]).strip()
+                for source in (rec, meta)
+                if source.get("broker_account_hash") not in (None, "")
+            ]
+            row_account = str(rec.get("account_id") or "").strip()
+            hashed_row_matches = bool(
+                explicit_lifecycle and account_hash and row_account == account_hash
+                and broker_hashes and all(value == account_hash for value in broker_hashes)
+                and str(rec.get("env") or "").strip() == str(lifecycle.get("env") or "").strip()
+                and str(rec.get("trading_epoch_id") or "").strip() == str(lifecycle.get("trading_epoch_id") or "").strip()
+                and rec.get("env") and rec.get("trading_epoch_id")
             )
-            scope_mismatch = any(
-                str(source[name]).strip() != str(lifecycle.get(names[0]) or "").strip()
-                for names in scope_names for name in names for source in (rec, meta)
-                if source.get(name) not in (None, "")
+            raw_accounts = (rec.get("account_key"), meta.get("account_id"), meta.get("account_key"))
+            scope_mismatch = bool(
+                (row_account and row_account != account and not hashed_row_matches)
+                or any(str(value).strip() != account for value in raw_accounts if value not in (None, ""))
+                or any(value != account_hash for value in broker_hashes)
+                or any(
+                    str(source[name]).strip() != str(lifecycle.get(names[0]) or "").strip()
+                    for names in (("env", "trading_env"), ("trading_epoch_id",))
+                    for name in names for source in (rec, meta)
+                    if source.get(name) not in (None, "")
+                )
+                or any(
+                    str(source[name]).strip() != lifecycle_id
+                    for name in ("position_lifecycle_id", "position_cycle_id")
+                    for source in (rec, meta)
+                    if source.get(name) not in (None, "")
+                )
             )
             if (
                 lifecycle.get("is_open") is not True
