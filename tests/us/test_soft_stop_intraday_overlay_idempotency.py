@@ -36,18 +36,19 @@ def test_confirmed_soft_stop_fill_state_reaches_repeat_gate(monkeypatch):
     store = {
         "trade_date": "2026-09-08", "symbol": "ABBV",
         "soft_stop_breach_count": 2,
-        "state": {"lifecycle": {"lifecycle_id": "life-abbv", "is_open": True}},
+        "state": {"lifecycle": {"lifecycle_id": "life-abbv", "is_open": True, "strategy_owner": "US_STANDARD"}},
     }
 
     def load_state(symbol, trade_date):
         return dict(store)
 
-    def save_state(symbol, trade_date, state):
-        store.clear()
-        store.update(state)
+    def save_state(symbol, trade_date, *, lifecycle, execution):
+        assert lifecycle == store["state"]["lifecycle"]
+        store["state"]["soft_stop_execution"] = execution
+        return True
 
     monkeypatch.setattr(repos, "load_us_position_risk_state", load_state)
-    monkeypatch.setattr(repos, "save_us_position_risk_state", save_state)
+    monkeypatch.setattr(repos, "save_us_soft_stop_execution", save_state)
 
     _mark_soft_stop_stages_from_records([{
         "symbol": "ABBV", "side": "SELL", "qty": 6, "price": 251.0,
@@ -565,13 +566,12 @@ def test_soft_stop_fill_state_recovers_current_lifecycle_when_fill_meta_omits_id
         lambda symbol, trade_date: dict(store),
     )
 
-    def save_state(symbol, trade_date, state, **kwargs):
-        assert kwargs.get("require_durable") is True
-        store.clear()
-        store.update(state)
+    def save_state(symbol, trade_date, *, lifecycle, execution):
+        assert lifecycle == store["state"]["lifecycle"]
+        store["state"]["soft_stop_execution"] = execution
         return True
 
-    monkeypatch.setattr(repos, "save_us_position_risk_state", save_state)
+    monkeypatch.setattr(repos, "save_us_soft_stop_execution", save_state)
 
     _mark_soft_stop_stages_from_records(
         [{
@@ -624,13 +624,13 @@ def test_fill_time_lifecycle_recovery_requires_durable_save(monkeypatch):
     )
     calls = []
 
-    def fail_durable_save(symbol, trade_date, state, **kwargs):
-        calls.append(kwargs)
+    def fail_durable_save(symbol, trade_date, *, lifecycle, execution):
+        calls.append(lifecycle["lifecycle_id"])
         return False
 
     monkeypatch.setattr(
         repos,
-        "save_us_position_risk_state",
+        "save_us_soft_stop_execution",
         fail_durable_save,
     )
 
@@ -653,7 +653,7 @@ def test_fill_time_lifecycle_recovery_requires_durable_save(monkeypatch):
         status="FILLED",
     )
 
-    assert calls == [{"require_durable": True}]
+    assert calls == ["life-jnj-oct5"]
     assert "soft_stop_execution" not in store["state"]
 
 
@@ -684,8 +684,8 @@ def test_soft_stop_fill_state_prefers_broker_order_time_over_persisted_filled_at
     saves = []
     monkeypatch.setattr(
         repos,
-        "save_us_position_risk_state",
-        lambda symbol, trade_date, state: saves.append(state),
+        "save_us_soft_stop_execution",
+        lambda symbol, trade_date, *, lifecycle, execution: saves.append(execution),
     )
 
     _mark_soft_stop_stages_from_records(
@@ -741,8 +741,8 @@ def test_soft_stop_fill_state_does_not_use_observed_at_as_execution_time(monkeyp
     saves = []
     monkeypatch.setattr(
         repos,
-        "save_us_position_risk_state",
-        lambda symbol, trade_date, state: saves.append(state),
+        "save_us_soft_stop_execution",
+        lambda symbol, trade_date, *, lifecycle, execution: saves.append(execution),
     )
 
     _mark_soft_stop_stages_from_records(
@@ -798,8 +798,8 @@ def test_soft_stop_fill_state_does_not_rebind_stale_fill_to_reentry_lifecycle(mo
     saves = []
     monkeypatch.setattr(
         repos,
-        "save_us_position_risk_state",
-        lambda symbol, trade_date, state: saves.append(state),
+        "save_us_soft_stop_execution",
+        lambda symbol, trade_date, *, lifecycle, execution: saves.append(execution),
     )
 
     _mark_soft_stop_stages_from_records(
@@ -825,3 +825,34 @@ def test_soft_stop_fill_state_does_not_rebind_stale_fill_to_reentry_lifecycle(mo
     assert saves == []
     assert "soft_stop_execution" not in store["state"]
 
+
+
+def test_explicit_old_fill_never_overwrites_current_soft_stop(monkeypatch):
+    from trader.us.db import repos
+    from trader.us.runner.trade_tick_runner import _mark_soft_stop_stages_from_records
+
+    current = {"position_lifecycle_id": "current", "soft_stop_triggered_today": True}
+    state = {"state": {
+        "lifecycle": {"lifecycle_id": "current", "is_open": True, "strategy_owner": "US_STANDARD"},
+        "soft_stop_execution": current,
+    }}
+    writes = []
+    monkeypatch.setattr(repos, "load_us_position_risk_state", lambda *_: state)
+
+    def save_legacy(symbol, trade_date, risk):
+        writes.append(risk["state"]["soft_stop_execution"])
+
+    def save_guarded(symbol, trade_date, *, lifecycle, execution):
+        writes.append(execution)
+        return True
+
+    monkeypatch.setattr(repos, "save_us_position_risk_state", save_legacy)
+    if hasattr(repos, "save_us_soft_stop_execution"):
+        monkeypatch.setattr(repos, "save_us_soft_stop_execution", save_guarded)
+    _mark_soft_stop_stages_from_records([{
+        "symbol": "FIXTURE", "side": "SELL", "qty": 3, "price": 100.0, "order_no": "old-stop",
+        "meta": {"position_lifecycle_id": "old", "exit_type": "SOFT_STOP", "strategy_owner": "US_STANDARD"},
+    }], trade_date="2026-12-16", status="FILLED")
+
+    assert not writes
+    assert state["state"]["soft_stop_execution"] == current
