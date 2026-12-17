@@ -5060,27 +5060,51 @@ class OrdersRepo:
             epoch_scope = str(trading_epoch_id) if trading_epoch_id is not None else "__legacy__"
             broker_row = None
             client_row = None
+            orders = self._schema.orders
+            broker_filter = None
+            client_filter = None
             if broker_order_id:
-                broker_matches = conn.execute(
-                    select(self._schema.orders).where(and_(
-                        self._schema.orders.c.env == env,
-                        self._schema.orders.c.broker_order_id == broker_order_id,
-                        self._kr_broker_trade_day_expr() == broker_day,
-                        sa.func.coalesce(
-                            self._schema.orders.c.trading_epoch_id, "__legacy__"
-                        ) == epoch_scope,
-                    )).limit(2)
+                broker_filter = and_(
+                    orders.c.env == env,
+                    orders.c.broker_order_id == broker_order_id,
+                    self._kr_broker_trade_day_expr() == broker_day,
+                    sa.func.coalesce(orders.c.trading_epoch_id, "__legacy__") == epoch_scope,
+                )
+            if client_order_key:
+                client_filter = and_(
+                    orders.c.env == env,
+                    orders.c.client_order_key == client_order_key,
+                )
+
+            if (
+                env == "practice" and strategy == "pb1_pullback_close"
+                and broker_filter is not None and client_filter is not None
+            ):
+                # One client match (unique by env/key) plus two broker
+                # matches suffices to detect any original identity conflict.
+                matches = conn.execute(
+                    select(orders, broker_filter.label("_broker_probe"),
+                           client_filter.label("_client_probe"))
+                    .where(sa.or_(broker_filter, client_filter)).limit(3)
                 ).mappings().all()
+                broker_matches = [row for row in matches if row["_broker_probe"]]
+                client_row = next((row for row in matches if row["_client_probe"]), None)
+            else:
+                broker_matches = (
+                    conn.execute(select(orders).where(broker_filter).limit(2)).mappings().all()
+                    if broker_filter is not None else []
+                )
                 if len(broker_matches) > 1:
                     raise RuntimeError("KR_RECONCILE_ORDER_IDENTITY_AMBIGUOUS")
-                broker_row = broker_matches[0] if broker_matches else None
-            if client_order_key:
-                client_row = conn.execute(
-                    select(self._schema.orders).where(and_(
-                        self._schema.orders.c.env == env,
-                        self._schema.orders.c.client_order_key == client_order_key,
-                    ))
-                ).mappings().first()
+                if client_filter is not None:
+                    client_row = conn.execute(
+                        select(orders).where(client_filter)
+                    ).mappings().first()
+
+            if len(broker_matches) > 1:
+                raise RuntimeError("KR_RECONCILE_ORDER_IDENTITY_AMBIGUOUS")
+            if broker_matches:
+                broker_row = broker_matches[0]
             if broker_row and client_row and str(broker_row.get("order_id")) != str(client_row.get("order_id")):
                 raise RuntimeError("KR_RECONCILE_ORDER_IDENTITY_COLLISION")
             existing_row = broker_row or client_row
