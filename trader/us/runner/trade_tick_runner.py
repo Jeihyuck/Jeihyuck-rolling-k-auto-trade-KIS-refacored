@@ -1155,8 +1155,11 @@ def _mark_soft_stop_stages_from_records(records: Any, *, trade_date: str, status
                 )
         if not ({"SOFT_STOP_LOSS", "SOFT_STOP"} & normalized):
             continue
+        if str(rec.get("side") or "SELL").upper() != "SELL":
+            continue
 
         lifecycle_id = str(meta.get("position_lifecycle_id") or rec.get("position_lifecycle_id") or "")
+        explicit_lifecycle = bool(lifecycle_id)
         fill_price = float(
             rec.get("avg_price_usd") or rec.get("avg_price") or rec.get("price_usd") or rec.get("price")
             or meta.get("fill_price") or meta.get("decision_price") or 0.0
@@ -1167,7 +1170,7 @@ def _mark_soft_stop_stages_from_records(records: Any, *, trade_date: str, status
         )
         try:
             from datetime import datetime, timezone
-            from trader.us.db.repos import load_us_position_risk_state, save_us_position_risk_state
+            from trader.us.db.repos import load_us_position_risk_state, save_us_soft_stop_execution
 
             risk = load_us_position_risk_state(symbol, trade_date) or {}
             nested = dict(risk.get("state") or {})
@@ -1188,7 +1191,6 @@ def _mark_soft_stop_stages_from_records(records: Any, *, trade_date: str, status
                 or lifecycle.get("sleeve_id")
                 or ""
             ).upper()
-            lifecycle_recovered_from_current = False
             if not lifecycle_id:
                 def _parse_soft_stop_evidence_time(raw):
                     if raw in (None, ""):
@@ -1221,7 +1223,6 @@ def _mark_soft_stop_stages_from_records(records: Any, *, trade_date: str, status
                 )
                 if can_recover_lifecycle:
                     lifecycle_id = str(lifecycle.get("lifecycle_id")).strip()
-                    lifecycle_recovered_from_current = True
                     logger.info(
                         "[US_EXIT][SOFT_STOP_STATE][LIFECYCLE_RECOVERED] symbol=%s lifecycle_id=%s source=current_open_lifecycle",
                         symbol, lifecycle_id,
@@ -1234,6 +1235,56 @@ def _mark_soft_stop_stages_from_records(records: Any, *, trade_date: str, status
                         lifecycle_opened_at.isoformat() if lifecycle_opened_at else "NA",
                     )
                     continue
+            # us_orders.account_id stores SHA256 for scoped rows. The
+            # lifecycle uses the raw account key: accept the physical alias
+            # only when the separately asserted broker hash, explicit
+            # lifecycle, and order scope all prove the same holding.
+            from hashlib import sha256
+            account = str(lifecycle.get("account_id") or "").strip()
+            account_hash = sha256(account.encode("utf-8")).hexdigest() if account else ""
+            broker_hashes = [
+                str(source["broker_account_hash"]).strip()
+                for source in (rec, meta)
+                if source.get("broker_account_hash") not in (None, "")
+            ]
+            row_account = str(rec.get("account_id") or "").strip()
+            hashed_row_matches = bool(
+                explicit_lifecycle and account_hash and row_account == account_hash
+                and broker_hashes and all(value == account_hash for value in broker_hashes)
+                and str(rec.get("env") or "").strip() == str(lifecycle.get("env") or "").strip()
+                and str(rec.get("trading_epoch_id") or "").strip() == str(lifecycle.get("trading_epoch_id") or "").strip()
+                and rec.get("env") and rec.get("trading_epoch_id")
+            )
+            raw_accounts = (rec.get("account_key"), meta.get("account_id"), meta.get("account_key"))
+            scope_mismatch = bool(
+                (row_account and row_account != account and not hashed_row_matches)
+                or any(str(value).strip() != account for value in raw_accounts if value not in (None, ""))
+                or any(value != account_hash for value in broker_hashes)
+                or any(
+                    str(source[name]).strip() != str(lifecycle.get(names[0]) or "").strip()
+                    for names in (("env", "trading_env"), ("trading_epoch_id",))
+                    for name in names for source in (rec, meta)
+                    if source.get(name) not in (None, "")
+                )
+                or any(
+                    str(source[name]).strip() != lifecycle_id
+                    for name in ("position_lifecycle_id", "position_cycle_id")
+                    for source in (rec, meta)
+                    if source.get(name) not in (None, "")
+                )
+            )
+            if (
+                lifecycle.get("is_open") is not True
+                or scope_mismatch
+                or lifecycle_owner != "US_STANDARD"
+                or record_owner not in ("", lifecycle_owner)
+                or lifecycle_id != str(lifecycle.get("lifecycle_id") or "").strip()
+            ):
+                logger.warning(
+                    "[US_EXIT][SOFT_STOP_STATE][LIFECYCLE_MISMATCH] symbol=%s lifecycle_id=%s action=skip_state_mutation",
+                    symbol, lifecycle_id,
+                )
+                continue
             prior = dict(nested.get("soft_stop_execution") or {})
             if prior.get("position_lifecycle_id") and lifecycle_id and prior.get("position_lifecycle_id") != lifecycle_id:
                 prior = {}
@@ -1262,7 +1313,7 @@ def _mark_soft_stop_stages_from_records(records: Any, *, trade_date: str, status
                 )
             except Exception:
                 now_iso = datetime.now(timezone.utc).isoformat()
-            nested["soft_stop_execution"] = {
+            execution = {
                 **prior,
                 "soft_stop_triggered_today": True,
                 "soft_stop_partial_done": True,
@@ -1273,22 +1324,14 @@ def _mark_soft_stop_stages_from_records(records: Any, *, trade_date: str, status
                 "client_order_key": str(order_key or ""),
                 "order_no": str(order_no or ""),
             }
-            risk["state"] = nested
-            if lifecycle_recovered_from_current:
-                saved = save_us_position_risk_state(
-                    symbol,
-                    trade_date,
-                    risk,
-                    require_durable=True,
+            if not save_us_soft_stop_execution(
+                symbol, trade_date, lifecycle=lifecycle, execution=execution,
+            ):
+                logger.warning(
+                    "[US_EXIT][SOFT_STOP_STATE][NOT_PROJECTED] symbol=%s lifecycle_id=%s",
+                    symbol, lifecycle_id,
                 )
-                if saved is not True:
-                    logger.error(
-                        "[US_EXIT][SOFT_STOP_STATE][LIFECYCLE_RECOVERY_SAVE_FAILED] symbol=%s lifecycle_id=%s action=fail_closed",
-                        symbol, lifecycle_id or "NA",
-                    )
-                    continue
-            else:
-                save_us_position_risk_state(symbol, trade_date, risk)
+                continue
             logger.info(
                 "[US_EXIT][SOFT_STOP_STATE][FILLED] symbol=%s lifecycle_id=%s qty=%s price=%.4f order_no=%s",
                 symbol, lifecycle_id or "NA", filled_qty, fill_price, order_no or "",

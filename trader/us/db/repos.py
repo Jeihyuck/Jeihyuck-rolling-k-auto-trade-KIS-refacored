@@ -3321,6 +3321,60 @@ def save_us_position_lifecycle_atomic(symbol: str, trade_date: str, lifecycle: d
 
 
 
+def save_us_soft_stop_execution(
+    symbol: str, trade_date: str, *, lifecycle: dict, execution: dict,
+) -> bool:
+    """Project a confirmed soft stop to its still-open standard holding only.
+
+    The holding check and leaf write share one UPDATE: a concurrent close or
+    re-entry cannot turn an earlier read into permission to write. There is no
+    insert or memory fallback; this projection never owns fills or positions.
+    """
+    life_id = str(lifecycle.get("lifecycle_id") or "")
+    epoch = str(lifecycle.get("trading_epoch_id") or "")
+    account = str(lifecycle.get("account_id") or "")
+    env = str(lifecycle.get("env") or "")
+    owner = str(lifecycle.get("strategy_owner") or lifecycle.get("sleeve_id") or "")
+    if (not all((life_id, epoch, account, env)) or owner != "US_STANDARD"
+            or epoch == "legacy-unscoped-0052"
+            or lifecycle.get("is_open") is not True
+            or str(execution.get("position_lifecycle_id") or "") != life_id):
+        return False
+    engine = _get_engine_or_none()
+    if engine is None:
+        return False
+    try:
+        with engine.begin() as conn:
+            if str(_active_us_epoch(conn, required=True) or "") != epoch:
+                return False
+            result = conn.execute(text("""
+                UPDATE us_position_risk_state
+                SET state = jsonb_set(state, '{soft_stop_execution}', CAST(:execution AS jsonb)),
+                    updated_at = NOW()
+                WHERE trading_epoch_id = :epoch AND trade_date = :td AND symbol = :symbol
+                  AND state->'lifecycle'->>'lifecycle_id' = :life_id
+                  AND state->'lifecycle'->>'trading_epoch_id' = :epoch
+                  AND state->'lifecycle'->>'account_id' = :account
+                  AND state->'lifecycle'->>'env' = :env
+                  AND COALESCE(state->'lifecycle'->>'strategy_owner',
+                               state->'lifecycle'->>'sleeve_id') = 'US_STANDARD'
+                  AND state->'lifecycle'->'is_open' = 'true'::jsonb
+                  AND NOT (COALESCE(state->'soft_stop_execution'->>'position_lifecycle_id', '') = :life_id
+                           AND COALESCE(state->'soft_stop_execution'->'soft_stop_triggered_today', 'false'::jsonb)
+                               = 'true'::jsonb)
+            """), {
+                "epoch": epoch, "td": trade_date, "symbol": _risk_state_key(symbol, trade_date)[1],
+                "life_id": life_id, "account": account, "env": env,
+                "execution": _json_param(execution),
+            })
+            updated = result.rowcount == 1
+        return updated
+    except Exception as exc:
+        logger.warning("[US_EXIT][SOFT_STOP_STATE][GUARDED_SAVE_WARN] symbol=%s trade_date=%s err=%s",
+                       symbol, trade_date, exc)
+        return False
+
+
 def save_us_position_risk_state(
     symbol: str,
     trade_date: str,
