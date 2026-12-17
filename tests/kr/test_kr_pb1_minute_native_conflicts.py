@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+import pytest
+
 from trader.kr import opening_bar_contract as ob
 
 
@@ -98,3 +100,27 @@ def test_unattributed_ohlcv_cannot_repair_source_conflict(tmp_path, monkeypatch)
         assert outcome["source_conflicts"]
     final = _load(_at(10, 5))
     assert final["conflict_observations"]["2026-11-17T09:12:00+09:00"]["stable_native_reads"] == 0
+
+
+@pytest.mark.parametrize("size", [30, 120, 240, 390])
+def test_opening_save_normalizes_each_new_native_row_once(tmp_path, monkeypatch, size):
+    monkeypatch.setattr(ob, "_evidence_file", lambda *args: tmp_path / "proof.json")
+    calls = 0
+    original = ob._source_time
+
+    def count_source(raw, trade_date):
+        nonlocal calls
+        if raw.get("_kis_http_observation_id"):
+            calls += 1
+        return original(raw, trade_date)
+
+    monkeypatch.setattr(ob, "_source_time", count_source)
+    start = _at(9, 0)
+    now = start + timedelta(minutes=size)
+    rows = [{**_bar(10000), "time": (start + timedelta(minutes=i)).strftime("%H%M%S")}
+            for i in range(size - 1, -1, -1)]
+    _save(now, _with_http_receipt(rows, "a" * 32))
+    assert calls == size
+    bars = _load(now)["bars"]
+    assert len(bars) == size
+    assert [bar["time"] for bar in bars] == list(reversed([row["time"] for row in rows]))
