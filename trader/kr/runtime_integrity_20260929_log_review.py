@@ -207,9 +207,13 @@ def _build_get_open_orders_trade_date_guard(original: Callable[..., Any]) -> Cal
     @functools.wraps(original)
     def guarded(self, env: str, *args: Any, **kwargs: Any):
         target = _target_trade_date(kwargs.get("trade_date"))
-        if target is None:
+        if target is None or (
+            env == "practice" and getattr(original, "_kr_native_kst_date_filter", False)
+        ):
             return original(self, env, *args, **kwargs)
 
+        # Legacy/custom repo fallback only. The native KR practice query
+        # applies the Seoul day bounds before any row is read or wrapped.
         # The underlying no-date/include_stale path still applies environment,
         # status and active-epoch scoping. Only the broken legacy day-boundary
         # branch is bypassed; KST date filtering is then explicit and testable.

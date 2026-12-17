@@ -4200,17 +4200,25 @@ class OrdersRepo:
         if side:
             conditions.append(self._schema.orders.c.side == side)
         
-        # trade_date 필터 또는 stale 제외 로직
-        if trade_date:
-            if isinstance(trade_date, str):
-                from datetime import datetime
-                day = datetime.fromisoformat(trade_date)
+        if trade_date is not None:
+            if isinstance(trade_date, datetime):
+                civil_day = trade_date.date()
+            elif isinstance(trade_date, date):
+                civil_day = trade_date
+            elif isinstance(trade_date, str):
+                civil_day = datetime.fromisoformat(trade_date).date()
             else:
-                day = datetime.combine(trade_date, dtime.min)
-            start = day.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=pytz.timezone('Asia/Seoul'))
-            end = start + timedelta(days=1)
-            conditions.append(self._schema.orders.c.created_at >= start)
-            conditions.append(self._schema.orders.c.created_at < end)
+                raise ValueError("KR_OPEN_ORDERS_INVALID_TRADE_DATE")
+            # SQL compares UTC timestamps. Localize each boundary instead of
+            # attaching the pytz object directly (that uses its historic LMT).
+            seoul = pytz.timezone("Asia/Seoul")
+            midnight = datetime.combine(civil_day, datetime.min.time())
+            start = seoul.localize(midnight).astimezone(pytz.UTC)
+            end = seoul.localize(midnight + timedelta(days=1)).astimezone(pytz.UTC)
+            conditions.extend((
+                self._schema.orders.c.created_at >= start,
+                self._schema.orders.c.created_at < end,
+            ))
         elif not include_stale:
             # 기본적으로 전일 이전 주문 제외 (오늘 00:00 이후만)
             now = now_kst()
@@ -4233,6 +4241,9 @@ class OrdersRepo:
             op_name="orders.get_open_orders",
             fail_open=False,
         )
+
+    # functools.wraps also copies this native capability to installed guards.
+    get_open_orders._kr_native_kst_date_filter = True
 
     def has_open_order_for_code(
         self,
