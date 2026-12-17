@@ -78,3 +78,66 @@ def same_proven_filled_order(
         return True
     except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
         return False
+
+
+def same_replayed_native_partial_sell(
+    *, persisted: Mapping[str, Any], request: Mapping[str, Any], response: Any, qty: int,
+) -> bool:
+    """Match only a duplicate of the latest original priced order observation.
+
+    Incoming request was built from the durable KIS-attributed source order.
+    Re-wrapping its previous note would grow an identical JSON chain on every
+    tick. Distinct evidence and existing audit history are never discarded.
+    """
+    try:
+        old_request = _object(persisted.get("request_json"))
+        old_response = _object(persisted.get("response_json"))
+        new_response = _object(response)
+        if (persisted.get("status") != "PARTIAL_FILLED" or not old_request
+                or not new_response or old_response != new_response
+                or new_response.get("broker_cumulative_evidence_type")
+                != "KIS_ORDER_CUMULATIVE_EXECUTION"
+                or str(new_response.get("source_order_id") or "") != str(persisted["order_id"])
+                or not persisted.get("broker_order_id")
+                or new_response.get("source_client_order_key") != persisted.get("client_order_key")
+                or int(persisted["qty"]) != int(qty)
+                or not 0 < int(new_response["confirmed_fill_qty"]) < int(qty)
+                or not _positive_amount(new_response.get("confirmed_fill_notional"))
+                or not _positive_amount(new_response.get("confirmed_fill_price"))
+                or not new_response.get("applied_broker_fill_ids")
+                or not isinstance(new_response["applied_broker_fill_ids"], list)):
+            return False
+        previous = _object(old_request.get("_reconcile_observation"))
+        if (not previous or not isinstance(previous.get("kis_row"), dict)
+                or previous != request.get("_reconcile_observation")):
+            return False
+        return (
+            {key: val for key, val in previous.items() if key != "_reconcile_observation"}
+            == {key: val for key, val in request.items() if key != "_reconcile_observation"}
+        )
+    except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
+        return False
+
+
+def same_partial_sell_update(
+    *, persisted: Mapping[str, Any], incoming: Mapping[str, Any], sqlite: bool = False,
+) -> bool:
+    """Call only after exact native replay and existing provenance checks."""
+    # Match all actual UPDATE values other than the purely write-time timestamp.
+    fields = ("status", "kis_odno", "broker_order_id")
+    if any(persisted.get(key) != incoming.get(key) for key in fields):
+        return False
+    for key in ("request_json", "response_json"):
+        old = _object(persisted.get(key))
+        if old is None or old != _object(incoming.get(key)):
+            return False
+    for key in ("submitted_at", "acked_at"):
+        a, b = persisted.get(key), incoming.get(key)
+        if (sqlite and isinstance(a, datetime) and a.tzinfo is None
+                and isinstance(b, datetime) and b.tzinfo is not None):
+            # SQLite's DateTime binder drops the offset, unlike PostgreSQL.
+            if a != b.replace(tzinfo=None):
+                return False
+        elif not _same_timestamp(a, b):
+            return False
+    return True

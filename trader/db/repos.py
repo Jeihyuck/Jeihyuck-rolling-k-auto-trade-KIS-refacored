@@ -5111,6 +5111,7 @@ class OrdersRepo:
 
             position_cycle_id = None
             portfolio_epoch_id = active_portfolio_epoch_id
+            same_native_partial_observation = False
             if existing_row is not None:
                 if trading_epoch_id is not None and str(existing_row.get("trading_epoch_id") or "") != str(trading_epoch_id):
                     raise RuntimeError("KR_RECONCILE_ORDER_TRADING_EPOCH_MISMATCH")
@@ -5137,7 +5138,22 @@ class OrdersRepo:
                     observed_request = safe_request_json
                     safe_request_json = json_sanitize(dict(existing_request))
                     if observed_request and observed_request != safe_request_json:
-                        safe_request_json["_reconcile_observation"] = observed_request
+                        from trader.kr.reconcile_order_noop import same_replayed_native_partial_sell
+                        same_native_partial_observation = (
+                            _conn is not None
+                            and env == "practice" and strategy == "pb1_pullback_close"
+                            and str(side or "").upper() == "SELL"
+                            and str(status or "").upper() == "PARTIAL_FILLED"
+                            and bool(trading_epoch_id and portfolio_epoch_id and position_cycle_id)
+                            and str(existing_row.get("strategy") or "") == strategy
+                            and same_replayed_native_partial_sell(
+                                persisted=existing_row,
+                                request=observed_request, response=safe_response_json,
+                                qty=qty,
+                            )
+                        )
+                        if not same_native_partial_observation:
+                            safe_request_json["_reconcile_observation"] = observed_request
                 logger.info(
                     "[RECONCILE][ORDER_INTENT_PRESERVED] env=%s code=%s side=%s key=%s broker_order_id=%s epoch=%s",
                     env, code, side, client_order_key, broker_order_id, trading_epoch_id,
@@ -5241,6 +5257,18 @@ class OrdersRepo:
                 "acked_at": acked_at,
                 "updated_at": func.now(),
             }
+
+            if same_native_partial_observation:
+                from trader.kr.reconcile_order_noop import same_partial_sell_update
+                if same_partial_sell_update(
+                    persisted=existing_row, incoming=payload,
+                    sqlite=(conn.dialect.name == "sqlite"),
+                ):
+                    logger.info(
+                        "[KR_RECONCILE][PARTIAL_ORDER_REPLAY_NOOP] code=%s "
+                        "claim_skip=0 settlement_skip=0 correction_skip=0", code,
+                    )
+                    return str(existing_row["order_id"])
 
             if existing_row is not None and (
                 env == "practice"
