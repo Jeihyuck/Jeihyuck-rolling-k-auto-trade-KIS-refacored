@@ -109,7 +109,7 @@ kr_pb1_opening_observer_start() {
       unset NULLIM_SESSION_LOCK_FD NULLIM_SESSION_LOCK_FILE NULLIM_SESSION_LOCK_TOKEN NULLIM_SNAPSHOT_FD
       exec timeout --kill-after=5s 24000 env NO_TRADE=1 DISABLE_REAL_TRADING=1 \
         python -m scripts.kr_session_watchdog --date "$trade_date" \
-          --session "$watchdog_session" --run-id "$NULLIM_RUN_ID" --parent-pid "$" \
+          --session "$watchdog_session" --run-id "$NULLIM_RUN_ID" --parent-pid "$$" \
           --observer-required "${KR_PB1_OPENING_OBSERVER_ENABLED:-0}"
     ) >>"$watchdog_log" 2>&1 </dev/null &
     echo "[KR][SESSION_WATCHDOG][LAUNCH] pid=$! log=$watchdog_log read_only=1"
