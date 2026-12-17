@@ -1,7 +1,9 @@
 """Check six repeated CCLD rows through the real offline reconciliation entry point."""
 import collections
 from datetime import date, datetime
+from inspect import unwrap
 from zoneinfo import ZoneInfo
+import pytest
 import sqlalchemy as sa
 import trader.reconcile_kis as rk
 from trader.db.schema import schema_for_engine
@@ -9,7 +11,17 @@ from trader.run_context import RunContext
 from tests.kr.test_kr_20261006_execution_convergence import _db
 from tests.kr.test_kr_pr249_kis_stub_end_to_end import KISDailyReplay, _accepted_sell
 
-def test_six_replayed_rows(monkeypatch):
+@pytest.mark.parametrize("with_runtime_guard, expected_queries", [(False, 24), (True, 30)])
+def test_six_replayed_rows(monkeypatch, with_runtime_guard, expected_queries):
+    from trader.kr import broker_truth_final_review_fixes as guards
+    class LocalOrdersRepo(rk.OrdersRepo):
+        # Other integration tests may already have changed the global class.
+        upsert_reconciled_order = unwrap(rk.OrdersRepo.upsert_reconciled_order)
+        _pr125_response_merge_guard_installed = False
+    monkeypatch.setattr(rk, "OrdersRepo", LocalOrdersRepo)
+    monkeypatch.setattr(guards, "OrdersRepo", LocalOrdersRepo)
+    if with_runtime_guard:
+        guards._install_order_response_merge_guard()
     engine = _db()
     rows = []
     schemas = schema_for_engine(engine)
@@ -44,9 +56,12 @@ def test_six_replayed_rows(monkeypatch):
         sql = " ".join(statement.lower().split())
         if sql.startswith("select") and "from orders" in sql:
             counts["orders"] += 1
+            if "_broker_probe" in sql and "_client_probe" in sql:
+                counts["combined_identity"] += 1
 
     assert replay()["ok"]
-    assert counts["orders"] == 24  # Baseline: 30.
+    assert counts["orders"] == expected_queries
+    assert counts["combined_identity"] == 6  # One combined lookup per fill, with either guard mode.
     with engine.connect() as conn:
         fills=conn.execute(sa.select(schemas.fills)).mappings().all()
         pos=conn.execute(sa.select(schemas.positions)).mappings().all()
