@@ -350,8 +350,15 @@ def reserve_tp_stage(
 _PROVEN_PREACK_REJECT_CODES = frozenset({"40570000"})
 
 
-def _explicit_kis_preack_reject(response: Mapping[str, Any] | None, *, code: str, qty: int) -> bool:
+def _explicit_kis_preack_reject(response: Mapping[str, Any] | None, *, code: str, qty: int,
+                                allow_rate_limit: bool = False) -> bool:
     if not isinstance(response, Mapping):
+        return False
+    msg_cd = str(response.get("msg_cd") or "")
+    if msg_cd == "EGW00201" and (
+        not allow_rate_limit or response.get("_diag_stub") or response.get("ODNO")
+        or response.get("broker_order_id") or response.get("kis_odno")
+    ):
         return False
     execution = response.get("_order_execution")
     if not isinstance(execution, Mapping):
@@ -366,7 +373,7 @@ def _explicit_kis_preack_reject(response: Mapping[str, Any] | None, *, code: str
         return False
     return (
         str(response.get("rt_cd") or "") == "1"
-        and str(response.get("msg_cd") or "") in _PROVEN_PREACK_REJECT_CODES
+        and (msg_cd in _PROVEN_PREACK_REJECT_CODES or (allow_rate_limit and msg_cd == "EGW00201"))
         and execution.get("accepted") is False
         and str(execution.get("side") or "").upper() == "SELL"
         and str(execution.get("code") or "").zfill(6) == str(code).zfill(6)
@@ -477,7 +484,10 @@ def release_explicitly_rejected_tp_stage(
             if (
                 _dict(request.get("kr_us_tp_contract")).get("sha256") != contract["sha256"]
                 or request.get("kr_us_tp_stage") != stage
-                or not _explicit_kis_preack_reject(response, code=code, qty=target)
+                or not _explicit_kis_preack_reject(
+                    response, code=code, qty=target,
+                    allow_rate_limit=(stage in {"TP1", "TP2", "TP3"} and not retrying),
+                )
             ):
                 return StageJournalResult(False, "BLOCK", "REJECTION_KIS_IDENTITY_UNPROVEN")
             attempts = list(state.get("explicit_rejected_attempts") or [])

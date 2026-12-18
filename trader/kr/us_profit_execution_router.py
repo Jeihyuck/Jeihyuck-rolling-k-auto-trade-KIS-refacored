@@ -127,6 +127,8 @@ def _unresolved_sell_row(row: Mapping[str, Any], *, allow_close_no_send: bool = 
             and _explicit_kis_preack_reject(
                 response, code=str(row.get("code") or ""),
                 qty=row.get("qty"),
+                allow_rate_limit=(allow_close_no_send and
+                                  request.get("kr_us_tp_stage") in {"TP1", "TP2", "TP3"}),
             )
         ):
             return False
@@ -369,6 +371,22 @@ def evaluate_active_kr_tp(
             for state in states.values() if isinstance(state, Mapping)
         )
 
+        # Exact pre-ACK rate-limit releases deliberately reset the stage to
+        # NOT_TRIGGERED. Keep the retry quote guard tied to the latest durable
+        # release, not to old attempts or to the next unaffected stage.
+        rate_limit_recheck = any(
+            state.get("status") == "NOT_TRIGGERED"
+            and state.get("broker_rejection_proven") is True
+            and bool(state.get("rejected_client_order_key"))
+            and any(
+                isinstance(attempt, Mapping)
+                and attempt.get("client_order_key") == state["rejected_client_order_key"]
+                and attempt.get("msg_cd") == "EGW00201"
+                for attempt in (state.get("explicit_rejected_attempts") or [])
+            )
+            for state in states.values() if isinstance(state, Mapping)
+        )
+
         def fresh_retry_bid():
             # A cancelled attempt can only become a fresh order proposal
             # from native executable bid evidence. A last-price-only cache
@@ -390,7 +408,7 @@ def evaluate_active_kr_tp(
             fetch = getattr(kis, "get_kr_entry_executable_quote", None)
             return checked(fetch(str(code).zfill(6), max_age_sec=5.0)) if callable(fetch) else None
 
-        if retry_pending:
+        if retry_pending or rate_limit_recheck:
             if unresolved_sell:
                 return block("KR_TP_RETRY_UNRESOLVED_SELL_OR_ACK")
             price = fresh_retry_bid()
@@ -412,7 +430,7 @@ def evaluate_active_kr_tp(
             native_daily, native_source = load_kr_kis_native_completed_daily(
                 kis=kis, code=code, today=today,
             )
-            if retry_pending:
+            if retry_pending or rate_limit_recheck:
                 price = fresh_retry_bid()
                 if price is None:
                     return block("KR_V3_RETRY_EXECUTABLE_BID_UNVERIFIED")
