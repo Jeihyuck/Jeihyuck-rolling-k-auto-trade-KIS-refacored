@@ -336,8 +336,13 @@ def build_us_prep_contract(
     elif not final30_trade_ready:
         status = "OK_WITH_WARNINGS_ENTRY_BLOCKED_UNDERFILLED"
 
-    agent_a_ok = validation.get("agent_a_nonzero_count", 0) >= 25
-    agent_b_ok = validation.get("agent_b_nonzero_count", 0) >= 25
+    # Keep diagnostic proof counts aligned with the strict practice shortlist.
+    agent_quality_min = 25
+    if env == "practice" and 20 <= final30_scored_count < 25:
+        if validation.get("minimum_agent_nonzero_count") == final30_scored_count:
+            agent_quality_min = final30_scored_count
+    agent_a_ok = validation.get("agent_a_nonzero_count", 0) >= agent_quality_min
+    agent_b_ok = validation.get("agent_b_nonzero_count", 0) >= agent_quality_min
 
     trade_block_reason = "ok"
 
