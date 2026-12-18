@@ -154,7 +154,7 @@ from trader.us.path_contract import load_us_prep_contract
 result = check_effective_prep_sources(trade_date)
 print('[US_PREP][POST_COMPLETE_CONTRACT_CHECK]', result)
 if not result['ok']:
-    raise SystemExit(1)
+    raise SystemExit(20)
 marker = Path("runtime/health") / f"us-prep-missing-{trade_date}.json"
 if marker.exists():
     contract = load_us_prep_contract(trade_date) or {}
@@ -168,14 +168,31 @@ if marker.exists():
         )
         print(f"[US_PREP][CLEAR_STALE_EXIT_ONLY] trade_date={trade_date} ok={ok} reason={reason}")
         if not ok:
-            raise SystemExit(1)
+            raise SystemExit(21)
+if result.get("entry_authorized") is not True:
+    raise SystemExit(22)
 raise SystemExit(0)
 PY
   cleanup_rc=$?
   set -e
-  if [[ "$cleanup_rc" != 0 ]]; then
-    echo "[US_PREP][POST_COMPLETE_CONTRACT_CHECK] status=NOT_EFFECTIVE marker_preserved=1" >> "$LOG_FILE"
-  fi
+  # Preserve the original process exit code and scheduler retry behavior,
+  # but do not present a launcher's successful exit as BUY readiness.
+  case "$cleanup_rc" in
+    0) ;;
+    22)
+      export NULLIM_SESSION_FINAL_STATUS=OK_WITH_WARNINGS
+      export NULLIM_SESSION_FINAL_REASON=PREP_VERIFIED_ENTRY_BLOCKED
+      ;;
+    *)
+      export NULLIM_SESSION_FINAL_STATUS=FAILED
+      case "$cleanup_rc" in
+        20) export NULLIM_SESSION_FINAL_REASON=PREP_CONTRACT_NOT_EFFECTIVE ;;
+        21) export NULLIM_SESSION_FINAL_REASON=PREP_MARKER_CLEANUP_FAILED ;;
+        *)  export NULLIM_SESSION_FINAL_REASON=PREP_POST_CHECK_UNAVAILABLE ;;
+      esac
+      echo "[US_PREP][POST_COMPLETE_CONTRACT_CHECK] status=NOT_EFFECTIVE marker_preserved=1 reason=${NULLIM_SESSION_FINAL_REASON}" >> "$LOG_FILE"
+      ;;
+  esac
 fi
 # No order-capable code is added to PREP. Only explicitly approved practice
 # v3 sessions prepare KIS GET-only *completed* daily ATR cache, once before
