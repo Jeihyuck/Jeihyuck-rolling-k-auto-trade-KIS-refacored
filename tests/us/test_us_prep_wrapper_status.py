@@ -1,6 +1,7 @@
 """Run the PREP wrapper post-check without running a PREP or touching its DB."""
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -28,15 +29,32 @@ def test_prep_wrapper_post_check(tmp_path, prep_rc, post_rc, status, reason):
 
 
 def test_missing_prep_artifact_is_not_reported_as_success(tmp_path):
-    # Actual Python post-check + native path loaders, in a fresh empty cwd.
-    # Absolute override paths keep this test off any local runtime artifacts.
+    # Run the actual post-check against an empty temporary artifact root.
     assert _run_manifest(tmp_path, 0, None) == (0, 0, "FAILED", "PREP_CONTRACT_NOT_EFFECTIVE")
     assert "'reason': 'artifact_contract_invalid'" in (tmp_path / "prep.log").read_text()
 
 
 def _run_manifest(tmp_path, prep_rc, post_rc):
-    python_bin = sys.executable
-    if post_rc is not None:
+    if post_rc is None:
+        # Its default project root is computed from the module path, not cwd.
+        artifact_root = tmp_path / "artifacts"
+        artifact_root.mkdir()
+        bootstrap = (
+            "import sys; from pathlib import Path; "
+            "from trader.us import runtime_paths; "
+            "runtime_paths._PROJECT_ROOT = Path(sys.argv.pop(1)); "
+            "sys.argv[0] = '-'; "
+            "exec(compile(sys.stdin.read(), '<prep-post-check>', 'exec'))"
+        )
+        launcher = tmp_path / "native-python"
+        launcher.write_text(
+            "#!/bin/bash\nexec "
+            + shlex.join([sys.executable, "-c", bootstrap, str(artifact_root)])
+            + ' "${@:2}"\n'
+        )
+        launcher.chmod(0o700)
+        python_bin = str(launcher)
+    else:
         standin = tmp_path / "fixture-python"
         standin.write_text('#!/bin/bash\ncat >/dev/null\nexit "$TEST_RETURN"\n')
         standin.chmod(0o700)
