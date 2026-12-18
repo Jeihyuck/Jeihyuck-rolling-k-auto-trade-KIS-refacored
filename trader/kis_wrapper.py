@@ -2444,9 +2444,9 @@ class KisAPI:
         logger.error("[🔑 토큰발급 실패] %s", sanitize_log_mapping(j if isinstance(j, dict) else {"error": str(j)}))
         raise Exception(f"토큰 발급 실패: {j.get('error_description', j)}")
 
-    def _headers(self, tr_id: str, hashkey: Optional[str] = None):
+    def _headers(self, tr_id: str, hashkey: Optional[str] = None, *, cached_token=None):
         h = {
-            "authorization": f"Bearer {self.get_valid_token()}",
+            "authorization": f"Bearer {cached_token if cached_token is not None else self.get_valid_token()}",
             "appkey": APP_KEY,
             "appsecret": APP_SECRET,
             "tr_id": tr_id,
@@ -5108,9 +5108,12 @@ class KisAPI:
         ctx_area_nk100: str = "",
         exact_order_no: str | None = None,
         exact_symbol: str | None = None,
+        require_shared_budget: bool = False,
     ) -> dict:
         """당일 주문/체결 조회. Cursor args are additive for authoritative pagination."""
         targeted = exact_order_no is not None or exact_symbol is not None
+        if require_shared_budget and not targeted:
+            raise ValueError("KR_EXACT_CCLD_SCOPE_REQUIRED")
         if targeted and (
             self.env != "practice" or not str(exact_order_no or "").isdigit()
             or not str(exact_symbol or "").isdigit() or len(str(exact_symbol)) != 6
@@ -5187,12 +5190,20 @@ class KisAPI:
         for attempt in range(1, retry_max + 1):
             for tr_id in tr_ids:
                 try:
-                    headers = self._headers(tr_id)
+                    if require_shared_budget:
+                        # Optional close proof must not renew auth or wait on the token lock.
+                        snapshot = self._token_cache
+                        token = snapshot.get("token")
+                        if not token or time.time() + 10 >= (snapshot.get("expires_at") or 0):
+                            return _empty_daily_ccld("CCLD_CACHED_AUTH_UNAVAILABLE")
+                        headers = self._headers(tr_id, cached_token=token)
+                    else:
+                        headers = self._headers(tr_id)
                     if ctx_area_fk100 or ctx_area_nk100:
                         headers["tr_cont"] = "N"
                     stage_deadline = getattr(self, "_kr_stage_deadline", None)
                     from trader.kr import kis_shared_http_budget
-                    reader_only = os.getenv("KR_FILL_EVIDENCE_READER_ONLY") == "1"
+                    reader_only = require_shared_budget or os.getenv("KR_FILL_EVIDENCE_READER_ONLY") == "1"
                     if reader_only and (not targeted or not kis_shared_http_budget.enabled(self.env)):
                         raise KisTemporaryError("KR_FILL_READER_SHARED_BUDGET_REQUIRED")
                     # Canonical CCLD and collector must share the same real
@@ -5219,7 +5230,8 @@ class KisAPI:
                     status = resp.status_code
                     if status in (401, 403):
                         logger.warning("[RECONCILE][AUTH] status=%s tr_id=%s -> refresh token", status, tr_id)
-                        self.refresh_token()
+                        if not require_shared_budget:
+                            self.refresh_token()
                         raise KisTemporaryError(f"AUTH_REFRESH {status}")
                     if status in retryable_statuses:
                         raise KisTemporaryError(f"HTTP {status}")
@@ -5275,7 +5287,8 @@ class KisAPI:
                     return _empty_daily_ccld("TICK_DEADLINE")
         if last_err:
             logger.warning("[RECONCILE][DEGRADED] daily_ccld_failed err=%s fail_open=%s", last_err, int(fail_open))
-        self._reset_session()
+        if not require_shared_budget:
+            self._reset_session()
         return _empty_daily_ccld("TIMEOUT" if fail_open else "TEMP_FAIL")
 
     # -------------------------------
