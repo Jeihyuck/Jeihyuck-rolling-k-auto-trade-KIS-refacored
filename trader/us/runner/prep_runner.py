@@ -751,6 +751,11 @@ def run_prep(env: str = "practice", offline: bool = False, force_now: str | None
             final30_scored,
             required_rows=validation_required_rows,
             source="US_PREP_CORE_SAVE_INPUT",
+            practice_degraded=(
+                env == "practice"
+                and not watchlist_result.get("cap_violations")
+                and watchlist_result.get("cluster_contract_ok", True) is True
+            ),
         )
         validation["required_rows_original"] = 30
         validation["required_rows_effective"] = validation_required_rows

@@ -89,6 +89,7 @@ def verify_us_final30_scored_rows(
     *,
     required_rows: int = 30,
     source: str = "unknown",
+    practice_degraded: bool = False,
 ) -> dict:
     """US final30_scored strict contract 검증.
 
@@ -117,6 +118,25 @@ def verify_us_final30_scored_rows(
 
     row_count = len(rows)
     invalid_row_count = 0
+    strict_shortlist = practice_degraded and 20 <= required_rows < 25
+    quality_min = required_rows if strict_shortlist else 25
+    agent_min = max(quality_min, required_rows - 5)
+    if strict_shortlist:
+        import math
+        for key in ("agent_a_score", "agent_b_score", "score_final", "ma20", "ma50", "atr_pct"):
+            values = [_safe_float(row.get(key)) for row in rows]
+            if any(v is None or not math.isfinite(v) or v <= 0 for v in values):
+                errors.append(f"degraded_invalid_field={key}")
+        if any(not any(
+            (f := _safe_float(row.get(key))) is not None and math.isfinite(f) and f > 0
+            for key in ("close", "price", "clos")
+        ) for row in rows):
+            errors.append("degraded_invalid_close")
+        if any(any(c not in row for c in _REQUIRED_COLS if c not in _SOFT_REQUIRED_COLS and c != "close") for row in rows):
+            errors.append("degraded_missing_required_cols")
+        rank_values = [_safe_float(row.get("rank_final30")) for row in rows]
+        if set(rank_values) != set(range(1, required_rows + 1)):
+            errors.append("degraded_incomplete_ranks")
 
     # ── 행 수 검증 ──────────────────────────────────────────────────────────
     if row_count != required_rows:
@@ -192,7 +212,7 @@ def verify_us_final30_scored_rows(
         af = _safe_float(row.get("agent_a_score"))
         if af is not None and af > 0:
             agent_a_nonzero_count += 1
-    if agent_a_nonzero_count < max(25, required_rows - 5):
+    if agent_a_nonzero_count < agent_min:
         errors.append(f"agent_a_nonzero_count={agent_a_nonzero_count} < required")
 
     # ── agent_b_score nonzero ─────────────────────────────────────────────────
@@ -201,7 +221,7 @@ def verify_us_final30_scored_rows(
         bf = _safe_float(row.get("agent_b_score"))
         if bf is not None and bf > 0:
             agent_b_nonzero_count += 1
-    if agent_b_nonzero_count < max(25, required_rows - 5):
+    if agent_b_nonzero_count < agent_min:
         errors.append(f"agent_b_nonzero_count={agent_b_nonzero_count} < required")
 
     # ── close (price) 존재 ────────────────────────────────────────────────────
@@ -211,17 +231,17 @@ def verify_us_final30_scored_rows(
 
     # ── ma20, ma50 존재 (>= 25개) ─────────────────────────────────────────────
     ma20_count = sum(1 for r in rows if _safe_float(r.get("ma20")) is not None and _safe_float(r.get("ma20", 0)) > 0)
-    if ma20_count < 25:
-        errors.append(f"ma20_not_null_count={ma20_count} < 25")
+    if ma20_count < quality_min:
+        errors.append(f"ma20_not_null_count={ma20_count} < {quality_min}")
 
     ma50_count = sum(1 for r in rows if _safe_float(r.get("ma50")) is not None and _safe_float(r.get("ma50", 0)) > 0)
-    if ma50_count < 25:
-        errors.append(f"ma50_not_null_count={ma50_count} < 25")
+    if ma50_count < quality_min:
+        errors.append(f"ma50_not_null_count={ma50_count} < {quality_min}")
 
     # ── atr_pct 존재 (>= 25개) ────────────────────────────────────────────────
     atr_count = sum(1 for r in rows if _safe_float(r.get("atr_pct")) is not None)
-    if atr_count < 25:
-        errors.append(f"atr_pct_not_null_count={atr_count} < 25")
+    if atr_count < quality_min:
+        errors.append(f"atr_pct_not_null_count={atr_count} < {quality_min}")
 
     # ── entry_style_selected 존재 (== required_rows) ──────────────────────────
     entry_style_count = sum(1 for r in rows if r.get("entry_style_selected") not in (None, ""))
@@ -266,6 +286,7 @@ def verify_us_final30_scored_rows(
         "required_cols_ok": required_cols_ok,
         "rank_ok": rank_ok,
         "score_nonzero_count": score_nonzero_count,
+        "minimum_agent_nonzero_count": agent_min,
         "agent_a_nonzero_count": agent_a_nonzero_count,
         "agent_b_nonzero_count": agent_b_nonzero_count,
         "invalid_row_count": invalid_row_count,
