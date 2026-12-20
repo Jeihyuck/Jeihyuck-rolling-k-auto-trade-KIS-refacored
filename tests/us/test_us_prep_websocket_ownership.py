@@ -1,14 +1,19 @@
 import asyncio
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
 
 
-def test_prep_wrapper_disables_realtime_websocket_after_env_load():
+def test_prep_wrapper_disables_scanner_websocket_after_env_load():
     src = Path("scripts/wsl/run-us-prep.sh").read_text(encoding="utf-8")
     env_load = src.index("source .env")
-    ws_disable = src.index('export KIS_WS_PRICE_ENABLED="0"')
+    ws_disable = src.index('export US_PREP_SCAN_NO_WS="1"')
+    assert 'export KIS_WS_PRICE_ENABLED="0"' not in src
     dispatcher = src.index("-m trader.us.runner.dispatcher --mode prep")
     assert env_load < ws_disable < dispatcher
     assert "[US_PREP][WS_OWNERSHIP] websocket_enabled=0 owner=TRADE_ONLY" in src
@@ -22,6 +27,74 @@ def test_trade_wrappers_do_not_disable_websocket():
     ):
         src = Path(path).read_text(encoding="utf-8")
         assert 'export KIS_WS_PRICE_ENABLED="0"' not in src
+        assert "US_PREP_SCAN_NO_WS" not in src
+
+
+def test_prep_scan_cannot_start_or_subscribe_even_with_websocket_enabled(monkeypatch):
+    from trader.marketdata import kis_ws_price, us_ws_collector
+
+    monkeypatch.setenv("US_PREP_SCAN_NO_WS", "1")
+    monkeypatch.setenv("KIS_WS_PRICE_ENABLED", "1")
+    monkeypatch.setenv("KIS_WS_PRICE_FORCE_ENABLE", "1")
+    monkeypatch.setenv("KIS_WS_PRICE_TEST_ENABLE", "1")
+    monkeypatch.setenv("US_WS_COLLECTOR_ENABLED", "1")
+    monkeypatch.setenv("US_KIS_HTTP_ENABLED", "1")
+    svc = kis_ws_price.KisWebSocketPriceService()
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("PREP scanner must not start or contact the WebSocket collector")
+
+    monkeypatch.setattr(svc, "_ensure_started", unexpected)
+    monkeypatch.setattr(us_ws_collector, "_send_request", unexpected)
+    monkeypatch.setattr(us_ws_collector.subprocess, "Popen", unexpected)
+    assert not svc.network_allowed("US")
+    assert not us_ws_collector.enabled()
+    svc.subscribe_us("FIXTURE", "NASDAQ")
+    assert svc.stats()["subscriptions"] == 0
+    assert us_ws_collector.ensure_started(env="practice") is None
+
+
+@pytest.mark.parametrize("operator_ws", ["0", "1", None])
+def test_prep_observer_drops_only_scan_inhibition_and_disarms_orders(monkeypatch, tmp_path, operator_ws):
+    import subprocess
+
+    from trader.marketdata.kis_ws_price import KisWebSocketPriceService
+    from trader.us.entry_timing import opening_observer as observer
+
+    monkeypatch.setenv("US_PREP_SCAN_NO_WS", "1")
+    monkeypatch.setenv("KIS_WS_PRICE_TEST_ENABLE", "1")
+    if operator_ws is None:
+        monkeypatch.delenv("KIS_WS_PRICE_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("KIS_WS_PRICE_ENABLED", operator_ws)
+    for flag in ("ALLOW_REAL_ORDER", "US_KIS_ORDER_ALLOWED", "US_ORDER_ARMED",
+                 "LIVE_TRADING_ENABLED", "US_LIVE_TRADING_ENABLED"):
+        monkeypatch.setenv(flag, "1")
+    child = object()
+    launches = []
+
+    def fake_popen(args, **kwargs):
+        launches.append((args, kwargs["env"]))
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    assert observer.start_prep_observer(
+        env="practice", scope="synthetic", trade_date="2026-12-18",
+        rows=[{"symbol": "FIXTURE", "exchange": "NASDAQ"}],
+        now_et=datetime(2026, 12, 18, 9, 20, tzinfo=observer.NY),
+        base=tmp_path / "private", log_base=tmp_path / "logs",
+    ) is child
+    [(args, child_env)] = launches
+    assert args[1:3] == ["-m", "trader.us.entry_timing.opening_observer"]
+    assert "US_PREP_SCAN_NO_WS" not in child_env
+    assert child_env.get("KIS_WS_PRICE_ENABLED") == operator_ws
+    assert child_env["DRY_RUN"] == "1"
+    for flag in ("ALLOW_REAL_ORDER", "US_KIS_ORDER_ALLOWED", "US_ORDER_ARMED",
+                 "LIVE_TRADING_ENABLED", "US_LIVE_TRADING_ENABLED"):
+        assert child_env[flag] == "0"
+    assert observer.os.environ["US_PREP_SCAN_NO_WS"] == "1"
+    with patch.dict(observer.os.environ, child_env, clear=True):
+        assert KisWebSocketPriceService().enabled() == (operator_ws != "0")
 
 
 def test_disabled_websocket_cannot_be_force_enabled(monkeypatch):
