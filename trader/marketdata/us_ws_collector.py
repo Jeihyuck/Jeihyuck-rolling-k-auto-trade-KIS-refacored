@@ -318,6 +318,9 @@ def serve(*, env: str, parent_pid: int, service=None, max_seconds: float | None 
     if service is None:
         from trader.marketdata.kis_ws_price import get_kis_ws_price_service
         service = get_kis_ws_price_service()
+    if not enabled() or not service.network_allowed("US"):
+        logger.info("[US_WS_COLLECTOR][START_SKIPPED] reason=SUBSCRIPTION_DISABLED")
+        return 0
     path = socket_path(env)
     lock_path = path.with_suffix(".lock")
     start = _time.monotonic()
