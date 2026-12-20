@@ -6650,7 +6650,7 @@ def run_once(
             postsubmit_reconcile_ok and env_effective == "practice"
             and getattr(kis, "env", None) == "practice"
             and get_kr_tick_deadline() is not None
-            and os.getenv("KR_CLOSE_PARTIAL_EXACT_RECONCILE_ENABLED") == "1"
+            and os.getenv("KR_CLOSE_PARTIAL_EXACT_RECONCILE_ENABLED", "1") == "1"
         ):
             try:
                 from trader.kr.close_partial_handoff import reconcile_partial_close_once

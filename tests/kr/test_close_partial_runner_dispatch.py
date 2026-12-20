@@ -75,9 +75,10 @@ def test_actual_close_dispatch_with_existing_writer(monkeypatch, isolated_engine
     assert float(pos["realized_pnl"]) == pytest.approx(720)
 
     dispatch = runner_dispatch()
-    def call(kis, *, account_ok=True, seconds=60, accepted=True, deadline=123.0):
-        kis.env = "practice"
-        namespace=dict(postsubmit_reconcile_ok=account_ok, env_effective="practice", kis=kis,
+    def call(kis, *, account_ok=True, seconds=60, accepted=True, deadline=123.0,
+             env="practice", broker_env="practice"):
+        kis.env = broker_env
+        namespace=dict(postsubmit_reconcile_ok=account_ok, env_effective=env, kis=kis,
             get_kr_tick_deadline=lambda:deadline, os=os, engine=engine, post_ctx=ctx,
             policy_results=[{"result":"ACCEPTED" if accepted else "REJECTED",
                              "_close_accepted_order_id":order_id}],
@@ -93,9 +94,11 @@ def test_actual_close_dispatch_with_existing_writer(monkeypatch, isolated_engine
             return super().inquire_daily_ccld(**kwargs)
 
     exact=Exact(COMPLETE)
-    monkeypatch.delenv("KR_CLOSE_PARTIAL_EXACT_RECONCILE_ENABLED",raising=False)
+    monkeypatch.setenv("KR_CLOSE_PARTIAL_EXACT_RECONCILE_ENABLED", "0")
     call(exact)
-    monkeypatch.setenv("KR_CLOSE_PARTIAL_EXACT_RECONCILE_ENABLED","1")
+    monkeypatch.delenv("KR_CLOSE_PARTIAL_EXACT_RECONCILE_ENABLED", raising=False)
+    call(exact,env="real")
+    call(exact,broker_env="real")
     call(exact,account_ok=False)
     call(exact,deadline=None)
     call(exact,seconds=5)
