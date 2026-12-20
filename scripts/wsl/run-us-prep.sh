@@ -94,7 +94,7 @@ source scripts/wsl/us-swing-v3-paper-defaults.sh >> "$LOG_FILE" 2>&1
 # KIS WebSocket/AppKey. Current-price lookups keep their existing REST/DB
 # fallback path; only the process-local realtime subscription service is off.
 # Trade sessions retain the repository default (WebSocket-first).
-export KIS_WS_PRICE_ENABLED="0"
+export US_PREP_SCAN_NO_WS="1"
 echo "[US_PREP][WS_OWNERSHIP] websocket_enabled=0 owner=TRADE_ONLY fallback=REST_DB" >> "$LOG_FILE"
 
 export TRADING_REGION="${TRADING_REGION:-US}"

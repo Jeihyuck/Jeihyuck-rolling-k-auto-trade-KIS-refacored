@@ -125,6 +125,8 @@ class KisWebSocketPriceService:
         self._appkey_busy_events: int = 0
 
     def enabled(self) -> bool:
+        if os.getenv("US_PREP_SCAN_NO_WS") == "1":
+            return False
         if os.getenv("PYTEST_CURRENT_TEST") and not _env_flag("KIS_WS_PRICE_TEST_ENABLE", False):
             return False
         return _env_flag("KIS_WS_PRICE_ENABLED", True)

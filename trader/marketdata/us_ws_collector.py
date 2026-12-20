@@ -27,6 +27,8 @@ _LAST_START_REQUEST: subprocess.Popen | None = None
 
 
 def enabled() -> bool:
+    if os.getenv("US_PREP_SCAN_NO_WS") == "1":
+        return False
     return str(os.getenv("US_WS_COLLECTOR_ENABLED", "0")).lower() in {"1", "yes", "true", "on"}
 
 
