@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 
-def test_prep_wrapper_disables_scanner_websocket_after_env_load():
+def test_prep_wrapper_disables_realtime_websocket_after_env_load():
     src = Path("scripts/wsl/run-us-prep.sh").read_text(encoding="utf-8")
     env_load = src.index("source .env")
     ws_disable = src.index('export US_PREP_SCAN_NO_WS="1"')
