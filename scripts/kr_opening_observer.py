@@ -831,10 +831,10 @@ def locked_preopen_transport_health(*, kis, priority: dict, account_scope: str,
         state["rest"] = "HTTP_DISABLED"
     try:
         from trader.marketdata.kis_ws_price import get_kis_ws_price_service
-        from trader.marketdata.kr_ws_shared import read_owner_quote
+        from trader.marketdata.kr_ws_shared import peek_owner_quote
         from trader.kr.executable_quote import verified_price, complete_book
         service = ws_service if ws_service is not None else get_kis_ws_price_service()
-        reader = read_owner or read_owner_quote
+        reader = read_owner or peek_owner_quote
         codes = list(priority.get("hot") or []) + list(priority.get("warm") or [])
         owner_count = quote_count = 0
         for code in codes[:10]:
