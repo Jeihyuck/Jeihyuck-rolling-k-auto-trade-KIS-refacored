@@ -139,7 +139,10 @@ async def start_owner_server(service):
             if not data or len(data) > _MAX_REQUEST:
                 return
             req = json.loads(data)
-            if not isinstance(req, dict) or req.get("scope") != scope or req.get("cmd") != "QUOTE":
+            if not isinstance(req, dict) or req.get("scope") != scope:
+                return
+            cmd = req.get("cmd")
+            if cmd not in ("QUOTE", "PEEK"):
                 return
             symbol = _symbol(req.get("symbol"))
             age = _positive(req.get("max_age_sec"))
@@ -152,8 +155,9 @@ async def start_owner_server(service):
                 return
             # An absent symbol requests the same existing WS subscription,
             # never a REST request or a broker order. Existing owner priorities
-            # are not replaced by an IPC client.
-            service.subscribe_kr(symbol)
+            # are not replaced by an IPC client. PREP PEEK observes only.
+            if cmd == "QUOTE":
+                service.subscribe_kr(symbol)
             q = _validated_quote(service.get_fresh_quote("KR", symbol, max_age_sec=age),
                                  symbol=symbol, max_age_sec=age, required_fields=fields)
             if not service._connected.is_set():
@@ -196,7 +200,8 @@ async def close_owner_server(handle):
 
 
 def read_owner_quote(service, symbol: str, *, max_age_sec: float,
-                     timeout_sec: float = 0.12, required_fields=_DEFAULT_FIELDS) -> tuple[bool, dict | None]:
+                     timeout_sec: float = 0.12, required_fields=_DEFAULT_FIELDS,
+                     _peek_only: bool = False) -> tuple[bool, dict | None]:
     """A bounded, synchronous local read. False means normal local/REST fallback.
 
     A MISS with a verified live owner avoids a second WS connection attempt.
@@ -229,7 +234,7 @@ def read_owner_quote(service, symbol: str, *, max_age_sec: float,
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(remaining())
             conn.connect(str(path))
-            data = json.dumps({"cmd": "QUOTE", "scope": scope, "symbol": symbol,
+            data = json.dumps({"cmd": "PEEK" if _peek_only else "QUOTE", "scope": scope, "symbol": symbol,
                                "max_age_sec": min(age, 30.0),
                                "required_fields": list(required_fields)}).encode() + b"\n"
             conn.settimeout(remaining())
@@ -258,3 +263,11 @@ def read_owner_quote(service, symbol: str, *, max_age_sec: float,
         return True, None
     except (OSError, ValueError, TypeError, OverflowError):
         return False, None
+
+
+def peek_owner_quote(service, symbol: str, *, max_age_sec: float,
+                     timeout_sec: float = 0.12, required_fields=_DEFAULT_FIELDS) -> tuple[bool, dict | None]:
+    """Probe the existing generation without adding a subscription."""
+    return read_owner_quote(service, symbol, max_age_sec=max_age_sec,
+                            timeout_sec=timeout_sec, required_fields=required_fields,
+                            _peek_only=True)
