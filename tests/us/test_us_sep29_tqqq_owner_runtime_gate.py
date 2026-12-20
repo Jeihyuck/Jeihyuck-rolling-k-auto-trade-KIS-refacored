@@ -850,18 +850,20 @@ def test_sep29_executable_session_tick_prep_and_tqqq_replay(monkeypatch, tmp_pat
     repository_root = Path(__file__).resolve().parents[2]
     prep_wrapper = (repository_root / "scripts/wsl/run-us-prep.sh").read_text(encoding="utf-8")
     trade_wrapper = (repository_root / "scripts/wsl/run-us-am.sh").read_text(encoding="utf-8")
-    assert 'export KIS_WS_PRICE_ENABLED="0"' in prep_wrapper
+    assert 'export US_PREP_SCAN_NO_WS="1"' in prep_wrapper
+    assert "US_PREP_SCAN_NO_WS" not in trade_wrapper
     assert 'export KIS_WS_PRICE_ENABLED="0"' not in trade_wrapper
-    assert "KIS_WS_PRICE_ENABLED" not in prep_wrapper.split("source .env", 1)[0]
+    assert "US_PREP_SCAN_NO_WS" not in prep_wrapper.split("source .env", 1)[0]
 
     ws_service = get_kis_ws_price_service()
     monkeypatch.setattr(ws_service, "_desired", {})
-    monkeypatch.setenv("KIS_WS_PRICE_ENABLED", "0")
-    monkeypatch.setenv("KIS_WS_PRICE_FORCE_ENABLE", "1")
-    assert ws_service.network_allowed("US") is False
     monkeypatch.setenv("KIS_WS_PRICE_ENABLED", "1")
+    monkeypatch.setenv("KIS_WS_PRICE_FORCE_ENABLE", "1")
     monkeypatch.setenv("KIS_WS_PRICE_TEST_ENABLE", "1")
     monkeypatch.setenv("US_KIS_HTTP_ENABLED", "1")
+    monkeypatch.setenv("US_PREP_SCAN_NO_WS", "1")
+    assert ws_service.network_allowed("US") is False
+    monkeypatch.delenv("US_PREP_SCAN_NO_WS")
     assert ws_service.network_allowed("US") is True
     subscriptions = []
     monkeypatch.setattr(ws_service, "_ensure_started", lambda: subscriptions.append("start"))

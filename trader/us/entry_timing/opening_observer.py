@@ -1479,13 +1479,16 @@ def start_prep_observer(*, env: str, scope: str, trade_date: str, rows: list[dic
     log_dir.mkdir(parents=True, exist_ok=True)
     path = log_dir / ("us-opening-observer-" + trade_date + "-" + key + ".log")
     flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW
+    # Keep the scan-only restriction out of the read-only observer.
+    child_env = dict(os.environ)
+    child_env.pop("US_PREP_SCAN_NO_WS", None)
     with os.fdopen(os.open(path, flags, 0o600), "a", encoding="utf-8") as stream:
         return subprocess.Popen(
             [sys.executable, "-m", "trader.us.entry_timing.opening_observer",
              "--env", env, "--scope", scope, "--trade-date", trade_date,
              "--parent-pid", str(os.getpid()), "--watchlist-file", str(watchlist),
              "--continuous"],
-            env={**os.environ, "KIS_ENV":"practice", "DRY_RUN":"1",
+            env={**child_env, "KIS_ENV":"practice", "DRY_RUN":"1",
                  "ALLOW_REAL_ORDER":"0", "US_KIS_ORDER_ALLOWED":"0",
                  "TRADING_REGION":"US", "US_ORDER_ARMED":"0",
                  "LIVE_TRADING_ENABLED":"0", "US_LIVE_TRADING_ENABLED":"0"},

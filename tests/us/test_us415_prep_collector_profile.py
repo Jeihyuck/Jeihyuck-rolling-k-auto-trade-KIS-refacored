@@ -13,8 +13,8 @@ def test_prep_wrapper_sources_minute_profile_before_python_and_keeps_parent_ws_o
     hook = "source scripts/wsl/us-entry-timing-paper-defaults.sh"
     assert source.count(hook) == 1
     assert source.index('export WSL_RUN_SESSION="prep"') < source.index(hook)
-    assert source.index(hook) < source.index('export KIS_WS_PRICE_ENABLED="0"')
-    assert source.index('export KIS_WS_PRICE_ENABLED="0"') < source.index(
+    assert source.index(hook) < source.index('export US_PREP_SCAN_NO_WS="1"')
+    assert source.index('export US_PREP_SCAN_NO_WS="1"') < source.index(
         "-m trader.us.runner.dispatcher --mode prep")
 
 
