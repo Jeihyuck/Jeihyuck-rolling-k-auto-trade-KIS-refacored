@@ -6,6 +6,8 @@ import socket
 import threading
 import time
 
+import pytest
+
 from trader.marketdata import us_ws_collector as collector
 
 
@@ -14,6 +16,9 @@ class _FakeService:
         self.quote = quote
         self.subscriptions = []
 
+    def network_allowed(self, market):
+        return market == "US"
+
     def subscribe_us(self, symbol, exchange):
         self.subscriptions.append((symbol, exchange))
 
@@ -21,6 +26,33 @@ class _FakeService:
         if not self.quote or time.time() - self.quote["received_at"] > max_age_sec:
             return None
         return dict(self.quote)
+
+
+@pytest.mark.parametrize(("flag", "value"), [
+    ("US_WS_COLLECTOR_ENABLED", "0"),
+    ("KIS_WS_PRICE_ENABLED", "0"),
+    ("KIS_EXPLICIT_OFFLINE", "1"),
+    ("DIAG_KIS_CALLS_ENABLED", "0"),
+    ("US_KIS_HTTP_ENABLED", "0"),
+])
+def test_disabled_collector_does_not_claim_an_owner_endpoint(monkeypatch, flag, value):
+    from trader.marketdata.kis_ws_price import KisWebSocketPriceService
+
+    for key in ("KIS_EXPLICIT_OFFLINE", "KIS_WS_PRICE_FORCE_ENABLE", "DIAG_KIS_CALLS_ENABLED",
+                "FORCE_HTTP", "MINERVINI_ONLY", "US_PREP_SCAN_NO_WS"):
+        monkeypatch.delenv(key, raising=False)
+    for key, default in {"US_WS_COLLECTOR_ENABLED": "1", "KIS_WS_PRICE_ENABLED": "1",
+                         "KIS_WS_PRICE_TEST_ENABLE": "1", "US_WS_COLLECTOR_ROLE": "READ_ONLY",
+                         "US_KIS_HTTP_ENABLED": "AUTO"}.items():
+        monkeypatch.setenv(key, default)
+    monkeypatch.setenv(flag, value)
+
+    def endpoint_forbidden(*args, **kwargs):
+        pytest.fail("an unsubscribable collector must not touch its owner endpoint")
+
+    monkeypatch.setattr(collector, "socket_path", endpoint_forbidden)
+    assert collector.serve(env="practice", parent_pid=0,
+                           service=KisWebSocketPriceService(), max_seconds=0) == 0
 
 
 def test_collector_requires_correct_identity_and_refuses_order_commands(monkeypatch):
