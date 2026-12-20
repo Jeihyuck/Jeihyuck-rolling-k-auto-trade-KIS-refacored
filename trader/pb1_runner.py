@@ -126,6 +126,7 @@ from trader.kis_wrapper import (
     get_breaker_runtime_stats,
     get_price_runtime_stats,
     set_kr_tick_deadline,
+    get_kr_tick_deadline,
 )
 from trader.pb1_engine import PB1Engine, UniverseContext, resolve_pb1_phase
 from trader.entry_engine import scan_all_strategies, calculate_position_size
@@ -1608,6 +1609,10 @@ def submit_kr_close_policy_orders(
             "client_order_key": client_order_key,
             "kis_odno": kis_odno,
         })
+        # Server-generated metadata only. Never trust an ID copied from KIS.
+        result.pop("_close_accepted_order_id", None)
+        if ok and kis_odno:
+            result["_close_accepted_order_id"] = str(_order_id)
         results.append(result)
     return results
 
@@ -6640,6 +6645,31 @@ def run_once(
                     type(exc).__name__,
                     exc_info=True,
                 )
+        # A positive per-order repair must not replace account-wide evidence.
+        if (
+            postsubmit_reconcile_ok and env_effective == "practice"
+            and getattr(kis, "env", None) == "practice"
+            and get_kr_tick_deadline() is not None
+            and os.getenv("KR_CLOSE_PARTIAL_EXACT_RECONCILE_ENABLED", "1") == "1"
+        ):
+            try:
+                from trader.kr.close_partial_handoff import reconcile_partial_close_once
+                from trader.kr.recovery_scope_20261104 import resolve_kr_recovery_scope
+
+                accepted_ids = tuple(row["_close_accepted_order_id"] for row in policy_results
+                                     if row.get("result") == "ACCEPTED"
+                                     and row.get("_close_accepted_order_id"))
+                if accepted_ids and _remaining_seconds() >= 20:
+                    scope = resolve_kr_recovery_scope(engine=engine, env=env_effective, kis=kis)
+                    if scope is not None:
+                        disposition = reconcile_partial_close_once(
+                            engine=engine, kis=kis, ctx=post_ctx, scope=scope,
+                            day=now_kst().date(), accepted_ids=accepted_ids,
+                            remaining_seconds=_remaining_seconds,
+                        )
+                        logger.info("[KR_CLOSE][PARTIAL_EXACT] disposition=%s", disposition)
+            except Exception as exc:
+                logger.warning("[KR_CLOSE][PARTIAL_EXACT][DEFER] err_type=%s", type(exc).__name__)
         if accepted_policy_sells:
             try:
                 from trader.kr.unpriced_sell_audit import audit_kr_pending_sell_orders
