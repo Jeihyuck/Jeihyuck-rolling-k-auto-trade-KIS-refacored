@@ -12,10 +12,13 @@ import pytest
     (None,7,"FRESH","KIS_LIVE","ack",1),("0",7,"FRESH","KIS_LIVE","ack",0),
     (None,7,"FRESH","KIS_LIVE","timeout",1),
     ("1",9,"FRESH","KIS_LIVE","ack",0),("1",7,"FRESH_CACHE","KIS_CACHE","ack",0),
+    ("0",7,"FRESH_CACHE","KIS_CACHE","ack",0),
     (None,7,"FRESH","KIS_LIVE","below",0),
     (None,7,"FRESH","KIS_LIVE","stale_writer",0),
 ])
-def test_product_route_tp_20261216(monkeypatch, flag, age, quality, source, mode, expected):
+def test_product_route_tp_20261216(monkeypatch, caplog, flag, age, quality, source, mode, expected):
+    import logging
+    caplog.set_level(logging.INFO)
     from trader.us.execution import order_router as r, order_journal as j, kis_us_client as k
     import socket
     def reject_network(*args, **kwargs):
@@ -111,6 +114,20 @@ def test_product_route_tp_20261216(monkeypatch, flag, age, quality, source, mode
     else:
         assert ("STAGE4_WRITER_FENCED" if mode=="stale_writer" else "QUOTE_EXPIRED" if mode!="below" else "THRESHOLD_LOST") in str(result),(result,states,events)
         assert "SUBMITTED" not in states
+        if "QUOTE_EXPIRED" in str(result) and source in {"KIS_LIVE", "KIS_CACHE"}:
+            # Original CME failure category: actual router must expose the
+            # last checked quote age and applicable budget, without raw IDs.
+            import re
+            expected_budget = 8000 if flag != "0" and source == "KIS_LIVE" and quality == "FRESH" else 5000
+            records = [record.getMessage() for record in caplog.records
+                       if "[US_TP_QUOTE_EXPIRY]" in record.getMessage()]
+            assert records, "expiry evidence missing"
+            for record in records:
+                match = re.search(r"quote_age_ms=([0-9.]+) budget_ms=([0-9.]+) quote_source=(KIS_LIVE|KIS_CACHE)$", record)
+                assert match, record
+                assert float(match[1]) > expected_budget
+                assert float(match[2]) == expected_budget and match[3] == source
+                assert "offline-one" not in record and "US_PC_CME_TP1_FIXTURE" not in record
 
 
 @pytest.mark.parametrize("process_env,account_env,native_env,expected", [
