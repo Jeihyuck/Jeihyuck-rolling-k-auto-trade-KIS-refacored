@@ -984,6 +984,38 @@ def merge_collection_priorities(execution, prep):
     return {"HOT": ranked[:4], "WARM": ranked[4:8], "COLD": ranked[8:]}
 
 
+def _underfilled_observation_lanes(*, env, contract, rows):
+    """Observation rank of an already hash-verified, entry-blocked PREP.
+
+    Never generate an entry lock, new score, order intent or authorization.
+    The existing immutable PREP manifest remains empty for the BUY reader.
+    Only this read-only collector can use these bounded lanes.
+    """
+    if (env != "practice"
+            or os.getenv("US_LOCKED_PREP_UNIVERSE_ENABLED", "0") != "1"
+            or os.getenv("US_UNDERFILLED_OBSERVATION_ENABLED", "1") != "1"
+            or contract.get("entry_can_proceed") != 0
+            or contract.get("underfilled_tier") != "blocked_underfilled"
+            or contract.get("trade_block_reason") != "final30_below_absolute_min"
+            or not isinstance(rows, list) or not 0 < len(rows) < 20
+            or contract.get("final30_scored_count") != len(rows)):
+        return None
+    from trader.us.pb1.us_explain import validate_tradable_us_entry_style
+    selected = []
+    for row in sorted(rows, key=lambda r: int(r.get("rank_final30") or 999)):
+        valid, _ = validate_tradable_us_entry_style(row.get("entry_style_selected"))
+        score = float(row.get("score_final") or row.get("final_score")
+                      or row.get("score") or 0)
+        if not valid or not math.isfinite(score) or score <= 0:
+            continue
+        # Explicit exchange required: do not invent missing venue evidence.
+        if not row.get("exchange"):
+            continue
+        selected.extend(standard_entry_pairs([row]))
+    selected = list(dict.fromkeys(selected))[:8]
+    return {"HOT": selected[:4], "WARM": selected[4:8], "COLD": []}
+
+
 def collection_priorities(*, env, scope, trade_date, pairs, now_epoch=None,
                           base="runtime/private", allow_prep_rebind=False):
     """Keep PREP observation independent from execution eligibility.
@@ -1016,6 +1048,15 @@ def collection_priorities(*, env, scope, trade_date, pairs, now_epoch=None,
         fallback, prep_state = load_preminute_priority(**verified_kw, prep_only=True,
                                                         verified_prep_contract=contract)
         if prep_state == "PREP_VALID":
+            # For an explicitly underfilled PREP, observe ranked valid
+            # candidates while the canonical BUY lock stays empty.
+            if not fallback["HOT"] and not fallback["WARM"]:
+                observe = _underfilled_observation_lanes(
+                    env=env, contract=contract, rows=rows)
+                if observe is not None:
+                    LOG.debug("[US_1M][PREP_OBSERVATION_ONLY] date=%s hot=%d warm=%d entry_authorization=0",
+                              trade_date, len(observe["HOT"]), len(observe["WARM"]))
+                    return observe, "PREP_OBSERVATION_ONLY"
             # A verified PREP universe is the immutable *collection* authority
             # for this date. Execution tick priorities must never admit COLD
             # or displace a locked symbol (even while their 180s TTL is valid).
@@ -1654,7 +1695,7 @@ def run_observer(*, env: str, trade_date: str, scope: str,
             # Real persisted bar coverage across all selected members, not
             # just the one symbol fetched in this rate-limited collector slot.
             if ((now_et.hour, now_et.minute) >= (10, 0)
-                    and priority_state == "PREP_VALID"
+                    and priority_state in {"PREP_VALID", "PREP_OBSERVATION_ONLY"}
                     and time.monotonic() >= next_opening_audit):
                 next_opening_audit = time.monotonic() + 60.0
                 try:
@@ -1681,7 +1722,7 @@ def run_observer(*, env: str, trade_date: str, scope: str,
             if (now_et.hour, now_et.minute) < (9, 30):
                 time.sleep(2.0)
                 continue
-            if batch_enabled and priority_state == "PREP_VALID":
+            if batch_enabled and priority_state in {"PREP_VALID", "PREP_OBSERVATION_ONLY"}:
                 # Align each eight-member native read to a completed NY
                 # minute. One GET per frozen member per minute; never open
                 # extra independent polling paths to the same native source.
@@ -1713,7 +1754,7 @@ def run_observer(*, env: str, trade_date: str, scope: str,
                                 allow_prep_rebind=False,
                             )
                             return (
-                                state == "PREP_VALID"
+                                state in {"PREP_VALID", "PREP_OBSERVATION_ONLY"}
                                 and pair in current[frozen_tiers[pair]]
                             )
                         # KIS client carries mutable request deadline;
@@ -1787,7 +1828,7 @@ def run_observer(*, env: str, trade_date: str, scope: str,
                     current=dynamic_lanes(current)
                     live = datetime.now(NY)
                     return (epoch_verified and live.date().isoformat() == trade_date
-                            and live.time() < close_time and state in {"VALID", "PREP_VALID"}
+                            and live.time() < close_time and state in {"VALID", "PREP_VALID", "PREP_OBSERVATION_ONLY"}
                             and (symbol, exchange) in current[tier])
                 promoted = tier == "HOT" and (symbol, exchange) in promoted_hot
                 repair_due = promoted or time.monotonic() >= next_repair_by_symbol.get(symbol, 0.0)

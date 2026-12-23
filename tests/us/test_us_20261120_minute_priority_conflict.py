@@ -6,6 +6,10 @@ from __future__ import annotations
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
+import json
+import pytest
+from trader.us import path_contract, prep_contract
+from trader.us.entry_timing import opening_observer as obs
 
 from trader.us.entry_timing.opening_observer import (
     load_bars, load_preminute_priority, next_priority_pair, open_store,
@@ -469,3 +473,119 @@ def test_late_session_gap_detection_includes_midday_missing_native_minutes(tmp_p
         assert len(missing)==215 and not conflicts
     finally:
         db.close()
+
+
+# 12/23 underfilled PREP regression: anonymized/scaled fixture; original replay separate.
+
+UNDERFILLED_DAY="2026-12-23"
+UNDERFILLED_TS=datetime(2026,12,23,9,0,tzinfo=ZoneInfo("America/New_York")).timestamp()
+
+
+@pytest.fixture
+def underfilled_prep_fixture(tmp_path,monkeypatch):
+    p={"trade_date":UNDERFILLED_DAY,"env":"practice","final30_scored":[
+        {"symbol":f"OBS{i}","exchange":"NYSE","rank_final30":i+1,
+         "score_final":1-i/100,"entry_style_selected":"pb1_pullback"}
+        for i in range(8)]}
+    c={"market":"US","env":"practice","trade_date":UNDERFILLED_DAY,
+       "contract_ok":True,"run_revision":"a"*40,
+       "final30_hash":prep_contract._compute_final30_hash(p),
+       "entry_can_proceed":0,"exit_can_proceed":1,"close_can_proceed":1,
+       "underfilled_tier":"blocked_underfilled","trade_block_reason":"final30_below_absolute_min",
+       "final30_scored_count":8,"final30_count":8}
+    assert c["final30_hash"]==prep_contract._compute_final30_hash(p)
+    assert c["entry_can_proceed"]==0 and c["exit_can_proceed"]==1 and c["close_can_proceed"]==1
+    assert c["trade_block_reason"]=="final30_below_absolute_min"
+    cp=tmp_path/"contract.json";sp=tmp_path/"scored.json"
+    cp.write_text(json.dumps(c));sp.write_text(json.dumps(p))
+    monkeypatch.setattr(path_contract,"us_prep_contract_path",lambda _:cp)
+    monkeypatch.setattr(path_contract,"us_final30_scored_path",lambda _:sp)
+    monkeypatch.setenv("US_LOCKED_PREP_UNIVERSE_ENABLED","1")
+    kw=dict(env="practice",scope="fixture:epoch",trade_date=UNDERFILLED_DAY,base=tmp_path,now_epoch=UNDERFILLED_TS)
+    rows=p["final30_scored"]
+    s=obs.publish_prep_collection_priority(**kw,rows=rows,contract=c)
+    assert s["hot"]==s["warm"]==0  # entry lock must stay empty
+    return kw,c,p,cp,sp
+
+def test_underfilled_observation_does_not_admit_buys(underfilled_prep_fixture):
+    kw,c,p,cp,sp=underfilled_prep_fixture
+    pairs=obs.standard_entry_pairs(p["final30_scored"])
+    result,state=obs.collection_priorities(**kw,pairs=pairs,allow_prep_rebind=True)
+    assert state=="PREP_OBSERVATION_ONLY"
+    assert result=={"HOT":pairs[:4],"WARM":pairs[4:8],"COLD":[]}
+    assert obs.locked_prep_entry_pairs(**kw)==set()
+    assert json.loads(cp.read_text())==c
+    assert json.loads(sp.read_text())==p
+    for n in range(8):
+        assert obs.next_priority_pair(result,slot=n,offsets={}) is not None
+
+def test_underfilled_entry_remains_empty(underfilled_prep_fixture):
+    kw,c,p,*_=underfilled_prep_fixture
+    assert obs.locked_prep_entry_pairs(**kw)==set()
+
+@pytest.mark.parametrize("corruption",["score","style","date","entry","owner","missing_lock"])
+def test_underfilled_corrupt_source_cannot_admit_observation(underfilled_prep_fixture,corruption):
+    kw,c,p,cp,sp=underfilled_prep_fixture
+    if corruption=="score":p["final30_scored"][0]["score_final"]+=.1
+    elif corruption=="style":p["final30_scored"][0]["entry_style_selected"]="fake"
+    elif corruption=="date":p["trade_date"]="2026-12-22"
+    elif corruption=="entry":c["entry_can_proceed"]=1
+    elif corruption=="owner":p["final30_scored"][0]["strategy_owner"]="TQQQ_INFINITE"
+    else:obs.priority_manifest_path(**{k:v for k,v in kw.items() if k!="now_epoch"}).with_suffix(".prep.json").unlink()
+    cp.write_text(json.dumps(c));sp.write_text(json.dumps(p))
+    lanes,state=obs.collection_priorities(**kw,pairs=obs.standard_entry_pairs(p["final30_scored"]),allow_prep_rebind=True)
+    assert state!="PREP_OBSERVATION_ONLY" or ("OBS0","NYSE") not in lanes["HOT"]+lanes["WARM"]
+    if corruption!="owner":assert not lanes["HOT"] and not lanes["WARM"]
+
+@pytest.mark.parametrize("n",[1,4,5,8,19])
+def test_underfilled_sparse_counts_no_padding(underfilled_prep_fixture,n):
+    kw,c,p,cp,sp=underfilled_prep_fixture
+    rows=p["final30_scored"][:n]
+    if n>8:
+        for i in range(8,n):
+            rows.append({**rows[0],"symbol":f"FIX{i}","rank_final30":i+1})
+    p["final30_scored"]=rows
+    c["final30_hash"]=prep_contract._compute_final30_hash(p)
+    c["final30_scored_count"]=c["final30_count"]=n
+    cp.write_text(json.dumps(c));sp.write_text(json.dumps(p))
+    obs.priority_manifest_path(**{k:v for k,v in kw.items() if k!="now_epoch"}).with_suffix(".prep.json").unlink()
+    obs.publish_prep_collection_priority(**kw,rows=rows,contract=c)
+    lanes,state=obs.collection_priorities(**kw,pairs=obs.standard_entry_pairs(rows),allow_prep_rebind=True)
+    assert state=="PREP_OBSERVATION_ONLY"
+    assert (len(lanes["HOT"]),len(lanes["WARM"]))==(min(n,4),min(max(n-4,0),4))
+    assert obs.locked_prep_entry_pairs(**kw)==set()
+
+def test_underfilled_native_minute_batch_observes_eight_without_order_permission(underfilled_prep_fixture,tmp_path):
+    from tests.us.test_us421_native_minute_batch import _native_page
+    kw,c,p,*_=underfilled_prep_fixture
+    pairs=obs.standard_entry_pairs(p["final30_scored"])
+    lanes,state=obs.collection_priorities(**kw,pairs=pairs,allow_prep_rebind=True)
+    selected=lanes["HOT"]+lanes["WARM"]
+    calls=[]
+    class FakeNative:
+        def get_us_intraday_1m_page(self,symbol,exchange,**kwargs):
+            calls.append((symbol,exchange))
+            page=_native_page(symbol)
+            page["requested_at"]=datetime(2026,12,23,10,1,10,tzinfo=ZoneInfo("America/New_York"))
+            page["rows"][0]["xymd"]="20261223"
+            page["observed_epoch"]=page["requested_at"].timestamp()
+            return page
+    db=obs.open_store(tmp_path/"bar.sqlite3")
+    def eligible(pair):
+        current,st=obs.collection_priorities(**kw,pairs=pairs,allow_prep_rebind=True)
+        return st=="PREP_OBSERVATION_ONLY" and pair in current["HOT"]+current["WARM"]
+    try:
+        result=obs.collect_locked_native_minute_batch(pairs=selected,client_factory=FakeNative,
+            db=db,trade_date=UNDERFILLED_DAY,still_eligible=eligible,max_workers=2)
+        assert result["requested"]==result["persisted"]==8
+        assert set(calls)==set(pairs)
+        assert db.execute("SELECT COUNT(DISTINCT symbol) FROM verified_bars").fetchone()[0]==8
+        assert obs.locked_prep_entry_pairs(**kw)==set()
+    finally: db.close()
+
+def test_underfilled_rollback_keeps_empty_entry_and_observation(underfilled_prep_fixture,monkeypatch):
+    kw,c,p,*_=underfilled_prep_fixture
+    monkeypatch.setenv("US_UNDERFILLED_OBSERVATION_ENABLED","0")
+    lanes,state=obs.collection_priorities(**kw,pairs=obs.standard_entry_pairs(p["final30_scored"]),allow_prep_rebind=True)
+    assert lanes=={"HOT":[],"WARM":[],"COLD":[]}
+    assert obs.locked_prep_entry_pairs(**kw)==set()
