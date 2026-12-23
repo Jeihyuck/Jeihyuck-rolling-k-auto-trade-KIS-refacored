@@ -497,3 +497,82 @@ def test_kr_launched_but_missing_observer_sidecar_degrades_mail_not_suppresses(t
             "code": "REQUIRED_KR_OPENING_OBSERVER_LOG_MISSING",
             "path": observer_rel,
         } in manifest["missing_evidence"]
+
+
+import pytest
+
+def _seed_us_earlyclose_fixture(tmp_path,trade,case):
+    root=fixture_repo(tmp_path,"us",smtp_mode="success",trade_date=trade)
+    us=root/"trader/us";us.mkdir()
+    for fn in ("__init__.py","market_calendar.py","kis_http_governor.py"):
+        shutil.copy2(ROOT/"trader/us"/fn,us/fn)
+    shutil.copy2(ROOT/"config/us_market_holidays.yaml",root/"config/us_market_holidays.yaml")
+    if case=="missing_calendar":(root/"config/us_market_holidays.yaml").unlink()
+    daily=root/"reports/us_daily"/trade
+    for purpose,data in [("am",{"final_status":"FAILED_TICK" if case=="am_fail" else "OK"}),("close",{"status":"OK"})]:
+        if purpose=="close" and case=="close_missing":continue
+        p=daily/purpose/"us_daily_report.json";p.parent.mkdir(exist_ok=True);p.write_text(json.dumps(data))
+    if case in ("report_fail","report_invalid"):
+        p=daily/"afternoon/us_daily_report.json";p.parent.mkdir();p.write_text('bad json' if case=="report_invalid" else '{"final_status":"FAILED_TICK"}')
+    rid="afternoon-fixture"
+    rel=f"runtime/logs/us/{trade}/afternoon/{rid}.log"
+    attempted_day="2026-12-23" if case=="wrong_date" else trade
+    start=trade+("T17:59:59+00:00" if case=="early_start" else "T18:00:01" if case=="naive_time" else "T18:00:01+00:00")
+    log=[f"[NULLIM_RUN][START] market=US session=afternoon purpose=afternoon run_id={rid} scheduler_task=fixture trade_date_et={attempted_day} pid=1",
+         "[US_RESTART_GUARD][CUTOFF] session=afternoon no_broker_submit=1",
+         f"[NULLIM_RUN][END] run_id={rid} status=SKIP_SESSION_CUTOFF reason=US_ORIGINAL_SESSION_WINDOW_ENDED exit_code=0 ended_at=fixture"]
+    if case=="missing_cut":log.pop(1)
+    if case=="wrong_order":log[0],log[1]=log[1],log[0]
+    if case=="duplicate_cut":log.insert(2,log[1])
+    if case!="absent":(root/rel).write_text("\n".join(log)+"\n")
+    attempt=dict(run_id=rid,trade_date_et=attempted_day,session="afternoon",status="SKIP_SESSION_CUTOFF",reason="US_ORIGINAL_SESSION_WINDOW_ENDED",exit_code=False if case=="false_exit" else 1 if case=="failed" else 0,log_file=rel,started_at=start)
+    chain=[attempt]
+    if case=="prior_failed":chain.insert(0,dict(run_id="older",status="FAILED"))
+    manifest=dict(market="US",trade_date_et=trade,sessions=dict(afternoon=dict(effective_run_id=rid,effective_status="SKIP_SESSION_CUTOFF",attempts=chain)))
+    (root/f"runtime/logs/us/{trade}/session-manifest.json").write_text(json.dumps(manifest))
+    if case=="close_missing":
+        for p in (root/f"runtime/logs/us/{trade}/close").glob("*.log"):p.unlink()
+    # Remove actual mail sender script; only explicit fixture transport is
+    # available. Even if wrapper unexpectedly attempts sender path, no SMTP client.
+    (root/"scripts/notify/send_mail_attachment.py").unlink()
+    return root
+
+@pytest.mark.parametrize("day,case,want,combined,close",[
+    ("2026-12-24","valid","SKIP_SESSION_CUTOFF","COMPLETED","OK"),
+    ("2026-11-27","valid","SKIP_SESSION_CUTOFF","COMPLETED","OK"),
+    ("2026-12-23","valid","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","wrong_date","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","failed","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","false_exit","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","naive_time","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","early_start","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","absent","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","prior_failed","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","missing_cut","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","duplicate_cut","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","wrong_order","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","missing_calendar","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","report_fail","FAILED_TICK","FAILED","OK"),
+    ("2026-12-24","report_invalid","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","am_fail","SKIP_SESSION_CUTOFF","FAILED","OK"),
+    ("2026-12-24","close_missing","SKIP_SESSION_CUTOFF","COMPLETED","UNKNOWN"),
+])
+def test_us_early_close_actual_archive(tmp_path,day,case,want,combined,close):
+    root=_seed_us_earlyclose_fixture(tmp_path,day,case)
+    # fake SMTP wrapper provided by existing fixture only; no real sender file
+    result,archive=run_mail(root,"us",dry=False,trade_date=day)
+    if case=="report_invalid":
+        assert result.returncode!=0 and "REDACTION_FAILED" in result.stdout+result.stderr
+        assert not (root/"smtp-count").exists()
+        return
+    assert result.returncode==0,result.stdout+result.stderr
+    assert (root/"smtp-count").read_text().strip()=="1"
+    marker=json.loads((root/f"runtime/health/us-mail-{day}.json").read_text())
+    with tarfile.open(archive,"r:gz") as tf:
+        evidence=json.load(tf.extractfile("./mail_evidence_report.json"))
+    assert evidence["execution_sessions"]["afternoon"]["final_status"]==want
+    assert evidence["daily_execution_status"]==combined
+    assert evidence["close_report_status"]==close
+    assert marker["daily_execution_status"]==combined
+    if case=="close_missing":
+        assert evidence["status"]=="DEGRADED" and evidence["close_missing_reason"]=="CLOSE_SESSION_LOG_MISSING"

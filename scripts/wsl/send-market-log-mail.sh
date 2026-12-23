@@ -462,7 +462,7 @@ mkdir -p "$STAGE/$(dirname "$READINESS")"
 cp -a "$READINESS" "$STAGE/$READINESS" || fail STAGING_COPY_FAILED 1 "$READINESS"
 
 # Deterministic evidence report is part of the evidence digest and archive.
-python3 - "$STAGE/mail_evidence_report.json" "$MARKET" "$TRADE_DATE" "$EVIDENCE_STATUS" "$EXPECTED_LIST" "$INCLUDED_LIST" "$MISSING_LIST" "$SESSION_EXPECTED_COUNT" "$SESSION_PRESENT_COUNT" "$APP/scripts/wsl" <<'PY'
+"$CALENDAR_PYTHON" - "$STAGE/mail_evidence_report.json" "$MARKET" "$TRADE_DATE" "$EVIDENCE_STATUS" "$EXPECTED_LIST" "$INCLUDED_LIST" "$MISSING_LIST" "$SESSION_EXPECTED_COUNT" "$SESSION_PRESENT_COUNT" "$APP/scripts/wsl" <<'PY'
 import json,sys
 from pathlib import Path
 out,market,trade,status,expected_path,included_path,missing_path,session_expected,session_present,script_dir=sys.argv[1:]
@@ -510,6 +510,71 @@ if market == 'us':
             }
         except (OSError, ValueError, TypeError):
             sessions[purpose] = {'final_status': 'UNKNOWN', 'reason': 'REPORT_MISSING_OR_INVALID'}
+    # A half-day PM wrapper can exit before an engine report exists. Require
+    # staged manifest + exact same-session start/cutoff/end corroboration.
+    # This changes mail classification only, never execution or archive readiness.
+    if sessions['afternoon']['final_status'] == 'UNKNOWN' and not report_path.exists():
+        try:
+            import re
+            from datetime import date, time, datetime
+            from zoneinfo import ZoneInfo
+            sys.path.insert(0, str(Path(script_dir).resolve().parents[1]))
+            from trader.us.market_calendar import (
+                is_us_trading_day, regular_close_time_for_date,
+                us_calendar_load_error, us_calendar_supported_years,
+            )
+            day = date.fromisoformat(trade)
+            close_time = regular_close_time_for_date(day)
+            if (us_calendar_load_error() or day.year not in us_calendar_supported_years()
+                    or not is_us_trading_day(day) or close_time > time(13)):
+                raise ValueError('NOT_EARLY_CLOSE')
+            root = Path(out).parent
+            m = json.loads((root / 'runtime/logs/us' / trade / 'session-manifest.json').read_text())
+            e = m['sessions']['afternoon']
+            rid = e['effective_run_id']
+            if (m.get('market') != 'US' or m.get('trade_date_et') != trade
+                    or e.get('effective_status') != 'SKIP_SESSION_CUTOFF'
+                    or not isinstance(rid, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', rid)
+                    or '..' in rid):
+                raise ValueError('MANIFEST_MISMATCH')
+            a, = [x for x in e['attempts'] if x.get('run_id') == rid]
+            # A previous failed/running afternoon attempt cannot be hidden by
+            # a later cutoff-only skip.
+            if any(x.get('run_id') != rid and x.get('status') not in
+                   ('SKIP_SESSION_CUTOFF', 'SKIPPED_DUPLICATE') for x in e['attempts']):
+                raise ValueError('PREVIOUS_ATTEMPT_UNRESOLVED')
+            if (a.get('trade_date_et'), a.get('session'), a.get('status'),
+                    a.get('reason'), a.get('exit_code')) != (
+                    trade, 'afternoon', 'SKIP_SESSION_CUTOFF',
+                    'US_ORIGINAL_SESSION_WINDOW_ENDED', 0):
+                raise ValueError('ATTEMPT_MISMATCH')
+            rel = f'runtime/logs/us/{trade}/afternoon/{rid}.log'
+            if a.get('log_file') != rel:
+                raise ValueError('LOG_PATH_MISMATCH')
+            if type(a.get('exit_code')) is not int:
+                raise ValueError('EXIT_CODE_UNVERIFIED')
+            started_raw = datetime.fromisoformat(a['started_at'])
+            if started_raw.tzinfo is None or started_raw.utcoffset() is None:
+                raise ValueError('START_CLOCK_UNVERIFIED')
+            started = started_raw.astimezone(ZoneInfo('America/New_York'))
+            if started.date() != day or started.time() < close_time:
+                raise ValueError('START_BEFORE_CUTOFF')
+            logs = (root / rel).read_text().splitlines()
+            starts = [i for i, line in enumerate(logs) if line.startswith('[NULLIM_RUN][START] market=US session=afternoon purpose=afternoon ')
+                      and f'run_id={rid} ' in line and f'trade_date_et={trade} ' in line]
+            ends = [i for i, line in enumerate(logs) if line.startswith(
+                f'[NULLIM_RUN][END] run_id={rid} status=SKIP_SESSION_CUTOFF reason=US_ORIGINAL_SESSION_WINDOW_ENDED exit_code=0 ')]
+            cuts = [i for i, line in enumerate(logs) if line ==
+                    '[US_RESTART_GUARD][CUTOFF] session=afternoon no_broker_submit=1']
+            if not (len(starts) == len(cuts) == len(ends) == 1 and starts[0] < cuts[0] < ends[0]):
+                raise ValueError('LOG_PROOF_MISMATCH')
+            sessions['afternoon'] = {
+                'final_status': 'SKIP_SESSION_CUTOFF',
+                'reason': 'VERIFIED_EARLY_CLOSE_NO_PM_WINDOW',
+                'ticks_total': 0, 'orders_sent_total': 0,
+            }
+        except (ImportError, OSError, KeyError, ValueError, TypeError, AttributeError):
+            pass  # Missing or contradictory evidence stays UNKNOWN.
     close_path = Path(out).parent / 'reports' / 'us_daily' / trade / 'close' / 'us_daily_report.json'
     try:
         close = json.loads(close_path.read_text(encoding='utf-8'))
