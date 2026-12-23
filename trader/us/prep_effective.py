@@ -280,6 +280,61 @@ def entry_revision_proof(trade_date: str, contract: dict, prep: dict) -> tuple[b
     return True, "entry_revision_verified"
 
 
+def _exact_sparse_exit_only(contract: dict, rows: Sequence[Any],
+                            trade_date: str) -> bool:
+    """A narrow completion proof, NOT a reduced entry minimum."""
+    import math
+    import re
+    from trader.us.prep_contract import _compute_final30_hash
+    if (not isinstance(contract, dict) or not isinstance(rows, (list, tuple))
+            or not 0 < len(rows) < 20
+            or contract.get("market") != "US" or contract.get("env") != "practice"
+            or contract.get("trade_date") != trade_date
+            or contract.get("status") != "OK_WITH_WARNINGS_ENTRY_BLOCKED_UNDERFILLED"
+            or contract.get("underfilled_tier") != "blocked_underfilled"
+            or contract.get("trade_block_reason") != "final30_below_absolute_min"
+            or contract.get("contract_ok") is not True
+            or contract.get("final30_trade_ready") is not False
+            or type(contract.get("entry_can_proceed")) is not int
+            or contract["entry_can_proceed"] != 0
+            or contract.get("trade_can_proceed") != 1
+            or contract.get("exit_can_proceed") != 1
+            or contract.get("close_can_proceed") != 1
+            or contract.get("final30_scored_count") != len(rows)
+            or contract.get("score_nonzero_count") != len(rows)
+            or not re.fullmatch(r"[0-9a-fA-F]{40}", str(contract.get("run_revision") or ""))):
+        return False
+    try:
+        symbols = {str(row["symbol"]).strip().upper() for row in rows}
+        if len(symbols) != len(rows) or "" in symbols:
+            return False
+        if any(not math.isfinite(float(row.get("score_final") or 0))
+               or float(row.get("score_final") or 0) <= 0 for row in rows):
+            return False
+        return (contract.get("final30_hash") ==
+                _compute_final30_hash({"final30_scored": rows}))
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def _sparse_db_completion_matches(contract, prep, locked_rows, trade_date):
+    data = prep.get("result") if isinstance(prep, dict) else None
+    return (
+        isinstance(data, dict)
+        and prep.get("status") == contract["status"]
+        and str(prep.get("trade_date") or "") == trade_date
+        and prep.get("finished_at") is not None
+        and data.get("prep_lock_verification") == "VERIFIED"
+        and type(data.get("prep_lock_symbol_count")) is int
+        and data["prep_lock_symbol_count"] == 0
+        and data.get("run_id") == contract.get("run_id")
+        and data.get("run_revision") == contract.get("run_revision")
+        and data.get("final30_hash") == contract.get("final30_hash")
+        and len(locked_rows) == contract["final30_scored_count"]
+        and _exact_sparse_exit_only(data, locked_rows, trade_date)
+    )
+
+
 def check_effective_prep_sources(trade_date: str, *, min_rows: int = 10) -> dict[str, Any]:
     """One read-only artifact/DB/provenance verdict for all WSL PREP gates.
 
@@ -295,23 +350,30 @@ def check_effective_prep_sources(trade_date: str, *, min_rows: int = 10) -> dict
     artifact_rows = load_us_final30_scored(trade_date) or []
     run_id = str(contract.get("run_id") or "").strip()
     result = {"ok": False, "trade_date": trade_date, "reason": "artifact_contract_invalid"}
-    if not is_effective_prep_contract(contract, artifact_rows, trade_date=trade_date, min_rows=min_rows):
+    # The minimum is an entry standard, not grounds to erase a proven
+    # completed exit-only PREP. No other short status bypasses it.
+    sparse_exit_only = (len(artifact_rows) < min_rows
+                        and _exact_sparse_exit_only(contract, artifact_rows, trade_date))
+    proof_min_rows = len(artifact_rows) if sparse_exit_only else min_rows
+    if not is_effective_prep_contract(contract, artifact_rows, trade_date=trade_date, min_rows=proof_min_rows):
         return result
     if not run_id:
         return {**result, "reason": "artifact_run_id_missing"}
     prep = load_us_prep_completion_for_run(trade_date, run_id) or {}
-    locked_rows = load_locked_us_watchlist(trade_date=trade_date, min_count=min_rows, allow_degraded=True) or []
+    locked_rows = load_locked_us_watchlist(trade_date=trade_date, min_count=proof_min_rows, allow_degraded=True) or []
     provenance = validate_us_entry_provenance_contract(locked_rows)
     same_run = run_id == str(prep.get("run_id") or "").strip()
     ok = (
         same_run and is_effective_prep_status(prep.get("status"))
-        and len(locked_rows) >= min_rows
+        and len(locked_rows) >= proof_min_rows
         and provenance.get("ok") is True
         and locked_rows_match_prep_run(prep, locked_rows)
     )
+    if sparse_exit_only:
+        ok = ok and _sparse_db_completion_matches(contract, prep, locked_rows, trade_date)
     revision_ok, revision_reason = entry_revision_proof(trade_date, contract, prep) if ok else (False, "db_live_contract_invalid")
     ok = ok and revision_ok
-    entry_authorized = bool(ok and revision_reason == "entry_revision_verified")
+    entry_authorized = bool(ok and not sparse_exit_only and revision_reason == "entry_revision_verified")
     return {**result, "ok": bool(ok), "reason": "ok" if ok else revision_reason,
             "entry_authorized": entry_authorized,
             "entry_revision": str(contract.get("run_revision") or contract.get("git_commit_sha") or "") if entry_authorized else None,
