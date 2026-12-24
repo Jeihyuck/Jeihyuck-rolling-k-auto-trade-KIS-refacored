@@ -9232,7 +9232,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
     _kr416_monitor = None
     _kr_fill_path = None
     _kr_fill_key = None
-    _kr_fill_seen = set()
+    _kr_fill_seen = {}
 
     def _kr_fill_probe():
         if _kr_fill_path is None:
