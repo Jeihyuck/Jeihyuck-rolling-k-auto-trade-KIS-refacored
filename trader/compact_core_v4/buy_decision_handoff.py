@@ -13,6 +13,8 @@ from .buy_cash_gate import IsolatedBuyCashGate, _micros
 from .decision_events import Lane
 from .decision_payload import encode, event_identity, _dump, _event
 from .kr_entry_advisory import evaluate_kr_entry_advisory
+from .us_entry_advisory import evaluate_us_entry_advisory
+from trader.us.entry_timing.opportunity import select_us_executable_buy_price
 from .shared_quotes import QuoteSnapshot
 from .decision_reservation_handoff import HandoffResult
 from .durable_decision_inbox import IsolatedDurableDecisionInbox, DurableDecisionClaim
@@ -81,6 +83,44 @@ class IsolatedBuyDecisionHandoff:
             evidence = hashlib.sha256(proof.encode()).hexdigest()
         except (ValueError, TypeError, ArithmeticError, OverflowError):
             return out("KR_NATIVE_ENTRY_EVIDENCE_UNPROVEN")
+        return self.reserve_then_complete(claim, _native_evidence=evidence, **reservation)
+
+    def reserve_us_native_advisory(self, claim, *, quote, now, style, prep,
+                                   thresholds, verified_quote_owner, max_quote_age,
+                                   policy_witness, **reservation):
+        """Existing US opportunity and native-cent geometry before scratch BUY.
+
+        Risk-Off, original setup, sector limits, owner and cash approval remain
+        independent fixture proofs. READY never grants broker authority.
+        """
+        out = lambda state: HandoffResult(state, reservation.get("attempt_id"))
+        if reservation.get("verified_entry_authorized") is not True:
+            return out("UNPROVEN_BUY_SCOPE_OR_INPUT")
+        if (not isinstance(claim, DurableDecisionClaim) or claim.scope.market != "US"
+                or claim.lane is not Lane.ENTRY or not isinstance(policy_witness,str)
+                or not policy_witness.strip() or "_native_evidence" in reservation
+                or not isinstance(reservation.get("limit_price"), Decimal)):
+            return out("US_NATIVE_ENTRY_EVIDENCE_UNPROVEN")
+        try:
+            d=evaluate_us_entry_advisory(claim.item, quote=quote, now=now, style=style,
+                    prep=prep, thresholds=thresholds, verified_quote_owner=verified_quote_owner,
+                    max_quote_age=max_quote_age)
+            if d["state"] != "READY" or d["broker_authorized"] is not False:
+                return out("US_NATIVE_ENTRY_NOT_READY")
+            price, reason = select_us_executable_buy_price(
+                requested_limit=reservation["limit_price"],raw_cap=d["max_entry_price"],
+                fresh_ask=quote.ask,stop_reference=d["structural_stop_reference"],
+                target_reference=d["structural_target_reference"],min_rr=thresholds["min_rr"],
+                max_stop_distance=thresholds["max_stop_distance"])
+            if reason != "EXECUTABLE_PRICE_VALID" or Decimal(str(price)) != reservation["limit_price"]:
+                return out("US_NATIVE_ENTRY_PRICE_UNPROVEN")
+            _, digest = encode(claim.item)
+            proof = _dump(["US_NATIVE_TIMING_V1",digest,_event(quote.event),
+                           str(quote.last),str(quote.bid),str(quote.ask),now.isoformat(),
+                           style,prep,thresholds,str(max_quote_age),policy_witness,d])
+            evidence = hashlib.sha256(proof.encode()).hexdigest()
+        except (KeyError, ValueError, TypeError, ArithmeticError, OverflowError):
+            return out("US_NATIVE_ENTRY_EVIDENCE_UNPROVEN")
         return self.reserve_then_complete(claim, _native_evidence=evidence, **reservation)
 
     def reserve_then_complete(self, claim, *, identity, attempt_id, client_order_key,
