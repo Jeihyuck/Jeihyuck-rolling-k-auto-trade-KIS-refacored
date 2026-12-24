@@ -5167,7 +5167,22 @@ class OrdersRepo:
                             )
                         )
                         if not same_native_partial_observation:
-                            safe_request_json["_reconcile_observation"] = observed_request
+                            merged_observation = None
+                            if (env == "practice" and strategy == "pb1_pullback_close"
+                                    and str(existing_row.get("strategy") or "") == strategy
+                                    and bool(trading_epoch_id and portfolio_epoch_id and position_cycle_id)
+                                    and str(existing_row.get("client_order_key") or "") == str(client_order_key)
+                                    and str(existing_row.get("kis_odno") or "") == str(kis_odno or "")
+                                    and os.getenv("KR_RECONCILE_FLAT_OBSERVATION", "1") == "1"):
+                                from trader.kr.reconcile_order_noop import merge_native_reconcile_observation
+                                merged_observation = merge_native_reconcile_observation(
+                                    persisted=existing_row, request=observed_request,
+                                    response=safe_response_json,
+                                )
+                            if merged_observation is not None:
+                                safe_request_json = merged_observation
+                            else:
+                                safe_request_json["_reconcile_observation"] = observed_request
                 logger.info(
                     "[RECONCILE][ORDER_INTENT_PRESERVED] env=%s code=%s side=%s key=%s broker_order_id=%s epoch=%s",
                     env, code, side, client_order_key, broker_order_id, trading_epoch_id,
