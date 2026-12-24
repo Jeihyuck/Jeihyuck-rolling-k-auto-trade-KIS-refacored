@@ -1,0 +1,122 @@
+"""S08: common isolated account-level reservation before any transport.
+
+Uses native durable semantic claim tables and the same transaction for physical
+sell inventory reservation. No broker transport, release, or production DB
+configuration. Explicitly limited to temporary SQLite/local dedicated test PG;
+production authority and native custody adapters remain separate gates.
+"""
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+from tempfile import gettempdir
+
+import sqlalchemy as sa
+from trader.execution_claims import DurableExecutionClaimRepo, build_execution_claim_tables
+from trader.execution_state import SemanticActionIdentity
+
+from .decision_events import Scope
+
+
+@dataclass(frozen=True)
+class ReservationResult:
+    status: str
+    attempt_id: str
+    reserved_qty: int = 0
+
+
+class IsolatedReservationGateway:
+    """Caller seeds isolated authority, inventory and binding evidence.
+
+    Account lock -> physical symbol lock -> native claim lock/reservation. Every
+    future settlement path must use this same ordering. Reservation is not
+    permission to dispatch and there is deliberately no transport method.
+    """
+    def __init__(self, engine):
+        url = engine.url
+        sqlite = url.get_backend_name() == "sqlite" and (url.database == ":memory:" or (url.database and Path(url.database).resolve().is_relative_to(Path(gettempdir()).resolve())))
+        pg = url.get_backend_name() == "postgresql" and url.host in {"127.0.0.1", "localhost"} and url.database == "cc_v4_isolated"
+        if not (sqlite or pg):
+            raise ValueError("isolated test database only")
+        self.engine = engine
+        self.metadata = sa.MetaData()
+        self.actions, self.attempts = build_execution_claim_tables(self.metadata, "cc_v4_iso_claim", "cc_v4_iso_attempt")
+        self.claims = DurableExecutionClaimRepo(engine, self.actions, self.attempts)
+        self.writer = sa.Table("cc_v4_iso_writer", self.metadata,
+            sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
+            sa.Column("epoch",sa.String,nullable=False),sa.Column("term",sa.Integer,nullable=False))
+        self.custody = sa.Table("cc_v4_iso_custody", self.metadata,
+            sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),sa.Column("symbol",sa.String,primary_key=True),
+            sa.Column("snapshot_id",sa.String,nullable=False),sa.Column("holding",sa.Integer,nullable=False),sa.Column("orderable",sa.Integer,nullable=False),
+            sa.Column("uncertain",sa.Boolean,nullable=False,server_default=sa.false()),sa.CheckConstraint("holding>=0 AND orderable>=0 AND orderable<=holding"))
+        self.binding = sa.Table("cc_v4_iso_binding", self.metadata,
+            sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
+            sa.Column("epoch",sa.String,primary_key=True),sa.Column("owner",sa.String,primary_key=True),sa.Column("lifecycle",sa.String,primary_key=True),
+            sa.Column("symbol",sa.String,nullable=False))
+        self.reservations = sa.Table("cc_v4_iso_reservation", self.metadata,
+            sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),sa.Column("symbol",sa.String,nullable=False),
+            sa.Column("action_key",sa.String(64),nullable=False),sa.Column("writer_term",sa.Integer,nullable=False),sa.Column("client_key",sa.String,nullable=False),
+            sa.Column("requested",sa.Integer,nullable=False),sa.Column("filled",sa.Integer,nullable=False,server_default="0"),sa.Column("terminal",sa.Boolean,nullable=False,server_default=sa.false()),
+            sa.CheckConstraint("requested>0 AND filled>=0 AND filled<=requested"))
+
+    @staticmethod
+    def _where(table, values):
+        return sa.and_(*(table.c[k] == v for k,v in values.items()))
+
+    def _locked(self, conn, table, key, no_op_column):
+        where = self._where(table,key)
+        if conn.dialect.name == "sqlite":
+            conn.execute(table.update().where(where).values({no_op_column:table.c[no_op_column]}))
+        return conn.execute(sa.select(table).where(where).with_for_update()).mappings().one_or_none()
+
+    def reserve_sell(self, *, scope: Scope, identity: SemanticActionIdentity,
+                     symbol: str, attempt_id: str, client_order_key: str, qty: int,
+                     writer_term: int, custody_snapshot_id: str,
+                     verified_fresh_custody: bool) -> ReservationResult:
+        """Reserve an initial native claim; uncertain/prior orders never retried.
+
+        All IDs are explicit assertions sourced by the isolated fixture. Native
+        broker provenance is not established by `verified_fresh_custody` alone.
+        No release API exists yet; outstanding reservation is conservatively
+        retained across writer terms and even epochs until separate exact proof.
+        """
+        def blocked(reason):return ReservationResult(reason,attempt_id)
+        if (not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
+                or identity.env != "practice" or identity.market != scope.market
+                or identity.account_id != sha256(scope.account.encode()).hexdigest()
+                or identity.trading_epoch_id != scope.epoch or identity.trade_date != scope.trading_date
+                or not isinstance(symbol,str) or not symbol or not isinstance(attempt_id,str) or not attempt_id
+                or not isinstance(client_order_key,str) or not client_order_key
+                or type(qty) is not int or qty <= 0 or type(writer_term) is not int or writer_term < 0
+                or not isinstance(custody_snapshot_id,str) or not custody_snapshot_id
+                or verified_fresh_custody is not True):
+            return blocked("UNPROVEN_SCOPE_OR_INPUT")
+        # Only native SELL-family claim actions supplied by a caller; no action
+        # key is invented. Explicit TQQQ intent reason follows the native router.
+        action=identity.action.upper()
+        if not (action.startswith("SELL:") or (identity.strategy_owner == "TQQQ_INFINITE" and action == "TAKE_PROFIT_TQQQ_INFINITE")):
+            return blocked("UNPROVEN_SELL_ACTION")
+        key={"market":scope.market,"account":identity.account_id}
+        physical={**key,"symbol":symbol}
+        with self.engine.begin() as conn:
+            writer=self._locked(conn,self.writer,key,"term")
+            if writer is None or writer["epoch"] != scope.epoch or writer["term"] != writer_term:
+                return blocked("WRITER_NOT_CURRENT")
+            inventory=self._locked(conn,self.custody,physical,"holding")
+            if inventory is None or inventory["uncertain"] or inventory["snapshot_id"] != custody_snapshot_id:
+                return blocked("CUSTODY_UNPROVEN")
+            bind=conn.execute(sa.select(self.binding.c.symbol).where(self._where(self.binding,{**key,"epoch":scope.epoch,"owner":identity.strategy_owner,"lifecycle":identity.lifecycle_id}))).scalar_one_or_none()
+            if bind != symbol:
+                return blocked("LIFECYCLE_SYMBOL_UNPROVEN")
+            old=conn.execute(sa.select(self.reservations).where(self.reservations.c.attempt_id==attempt_id)).mappings().one_or_none()
+            if old is not None:
+                exact=(all(old[k]==v for k,v in physical.items()) and old["action_key"]==identity.action_key and old["client_key"]==client_order_key and old["requested"]==qty)
+                return blocked("ALREADY_RESERVED" if exact else "ATTEMPT_ID_CONFLICT")
+            remaining=conn.execute(sa.select(sa.func.coalesce(sa.func.sum(self.reservations.c.requested-self.reservations.c.filled),0)).where(self._where(self.reservations,physical),self.reservations.c.terminal.is_(False))).scalar_one()
+            if qty>min(inventory["holding"],inventory["orderable"])-remaining:
+                return blocked("INSUFFICIENT_UNRESERVED_CUSTODY")
+            # No retry permissions until a separate terminal-evidence path proves them.
+            result=self.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=False,allow_partial_retry=False,_conn=conn)
+            if not result.acquired:
+                return blocked("SEMANTIC_CLAIM_BLOCKED")
+            conn.execute(self.reservations.insert().values(**physical,attempt_id=attempt_id,action_key=identity.action_key,writer_term=writer_term,client_key=client_order_key,requested=qty))
+        return ReservationResult("RESERVED_NOT_DISPATCH_AUTHORIZED",attempt_id,qty)
