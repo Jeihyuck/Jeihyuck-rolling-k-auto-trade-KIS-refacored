@@ -26,6 +26,8 @@ class Resp:
 
 
 def _broker(monkeypatch, rows, *, allowed=True):
+    from trader.marketdata import kr_ws_shared
+    monkeypatch.setattr(kr_ws_shared, "enabled", lambda: False)
     monkeypatch.setattr(kw, "now_kst", lambda: NOW)
     # Quote receipt and decision clock must refer to the SAME synthetic KST instant.
     # The implementation samples time.time(); do not let current CI wall time
@@ -133,3 +135,81 @@ def test_observer_end_to_end_gate_remains_strict_on_no_trade_identity(monkeypatc
     bad = _proof({**quote, "requested_symbol": "005930"})
     assert bad["confirmation_state"] != "VERIFIED"
     assert bad["failure_reason"] == "kis_quote_identity_unverified"
+
+# The ordinary tick cache may have missed native fields; a subsequent exact
+# trade from the existing WS owner is independent evidence, not a field merge.
+def _ws_trade(**overrides):
+    return {
+        "source": "KIS_WEBSOCKET", "source_identity": "KIS_WS_PARSED_SYMBOL",
+        "symbol": "219130", "requested_symbol": "219130", "market": "KR",
+        "stck_bsop_date": "20261113", "stck_cntg_hour": "123019",
+        "received_at": NOW.timestamp() - 0.2, "acml_vol": 2400,
+        "last": 10000, **overrides,
+    }
+
+
+def _ws_reader(monkeypatch, *, local=None, remote=None):
+    from trader.marketdata import kr_ws_shared
+    calls = []
+    service = SimpleNamespace(get_fresh_quote=lambda *a, **k: local)
+    monkeypatch.setattr(kw, "get_kis_ws_price_service", lambda: service)
+    monkeypatch.setattr(kr_ws_shared, "enabled", lambda: True)
+    def peek(*a, **k):
+        calls.append(k)
+        return True, remote
+    monkeypatch.setattr(kr_ws_shared, "peek_owner_quote", peek)
+    return calls
+
+
+def test_fresh_local_native_ws_avoids_rest_and_preserves_exact_trade(monkeypatch):
+    broker, req = _broker(monkeypatch, [], allowed=False)
+    peek = _ws_reader(monkeypatch, local=_ws_trade())
+    quote = broker.get_kr_entry_native_trade_quote("219130")
+    assert quote.get("source") == "KIS_WEBSOCKET"
+    assert quote["received_at"] == NOW.timestamp() - 0.2
+    assert quote["stck_cntg_hour"] == "123019"
+    assert quote["acml_vol"] == 2400
+    assert quote.get("bid") is None and quote.get("ask") is None
+    assert _proof(quote)["confirmation_state"] == "VERIFIED"
+    assert not req and not peek
+
+
+def test_fresh_existing_owner_peek_avoids_rest_without_subscription(monkeypatch):
+    broker, req = _broker(monkeypatch, [], allowed=False)
+    peek = _ws_reader(monkeypatch, remote=_ws_trade())
+    quote = broker.get_kr_entry_native_trade_quote("219130")
+    assert quote.get("source") == "KIS_WEBSOCKET"
+    assert _proof(quote)["confirmation_state"] == "VERIFIED"
+    assert peek and peek[0]["required_fields"] == ("last", "acml_vol")
+    assert not req
+
+
+def test_missing_or_invalid_native_fields_on_ws_do_not_splice_with_rest(monkeypatch):
+    for data in [
+        _ws_trade(acml_vol=None), _ws_trade(stck_cntg_hour=""),
+        _ws_trade(stck_cntg_hour="123000"),
+        _ws_trade(stck_cntg_hour="123030"),
+        _ws_trade(stck_bsop_date="20261112"),
+        _ws_trade(symbol="005930"), _ws_trade(requested_symbol="005930"),
+        _ws_trade(received_at=NOW.timestamp()+1),
+    ]:
+        broker, req = _broker(monkeypatch, [_row()])
+        _ws_reader(monkeypatch, local=data, remote=data)
+        quote = broker.get_kr_entry_native_trade_quote("219130")
+        assert quote["source"] == "KIS_REST_TIME_ITEMCONCLUSION"
+        assert quote["stck_cntg_hour"] == "123010"
+        assert len(req) == 1
+
+def test_stage_deadline_expiring_after_owner_ipc_never_returns_proof(monkeypatch):
+    from trader.marketdata import kr_ws_shared
+    broker, req = _broker(monkeypatch, [], allowed=False)
+    _ws_reader(monkeypatch, remote=_ws_trade())
+    broker._kr_stage_deadline=104.5
+    clock=[100.0]
+    monkeypatch.setattr(kw.time,"monotonic",lambda:clock[0])
+    def slow_owner(*a,**k):
+        clock[0]=101.0
+        return _ws_trade()
+    monkeypatch.setattr(kr_ws_shared,"read_existing_volume_trade",slow_owner)
+    assert broker.get_kr_entry_native_trade_quote("219130")=={}
+    assert not req
