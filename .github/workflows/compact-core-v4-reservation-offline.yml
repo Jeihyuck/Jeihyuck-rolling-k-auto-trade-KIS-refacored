@@ -1,0 +1,43 @@
+name: Compact Core V4 Reservation Isolation
+on:
+  pull_request:
+    branches: [compact-core]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'trader/compact_core_v4/reservation_gateway.py'
+      - 'tests/compact_core_v4_db/**'
+      - '.github/workflows/compact-core-v4-reservation-offline.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-reservation-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated DB test dependencies
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Test temporary SQLite and dedicated loopback PostgreSQL
+        run: |
+          rm -f .env .env.local .env.price_limit
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" python tests/compact_core_v4_db/run_isolated.py
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py
