@@ -15973,10 +15973,15 @@ class PB1Engine:
             # The snapshot is immutable for the lifetime of this engine/tick.
             # The next engine obtains a fresh snapshot and reconciles the ACK.
             try:
-                self.orders_repo.mark_acked(self.env, kis_odno, resp)
+                _persisted_ack_order_id = self.orders_repo.mark_acked(self.env, kis_odno, resp)
                 logger.info("[ORDER][DB_ACK][OK][SELL] code=%s kis_odno=%s", code, kis_odno)
-                self._try_kr_fast_ack_settlement(code=code, side="SELL", kis_odno=kis_odno,
-                                                 client_key=client_key)
+                from trader.kr.exit_ack_probe_batch import dispatch_sell_ack_probe
+                dispatch_sell_ack_probe(
+                    self, code=code, kis_odno=kis_odno, client_key=client_key,
+                    expected_order_id=order_id, persisted_order_id=_persisted_ack_order_id,
+                    cooldown_until=cooldown_until,
+                    reconcile_required=bool(exit_eval_payload.get("reconcile_required")),
+                )
             except Exception as _sell_ack_exc:
                 _soft_ack = os.getenv("PB1_ORDER_DB_ACK_FAIL_SOFT", "1") == "1"
                 logger.warning(
@@ -16172,70 +16177,73 @@ class PB1Engine:
             "max_data_workers=1 sell_policy_and_submit=SERIAL",
             int(read_ahead_enabled), len(pos_list),
         )
-        for _history_wait_sec, (pos, (df, meta)) in timed_ordered_exit_history(exit_ohlcv_iter):
-            display_code = self._display_code(pos.get("code"))
-            if _history_wait_sec > 10.0:
-                logger.warning(
-                    "[KR][EXIT][HISTORY_WAIT] code=%s wait_sec=%.3f state=SLOW_OR_CRITICAL action=investigate",
-                    display_code, _history_wait_sec,
-                )
-            else:
-                logger.info("[KR][EXIT][HISTORY_WAIT] code=%s wait_sec=%.3f", display_code, _history_wait_sec)
-            _holding_eval_started = time.monotonic()
-            logger.info(
-                "[PB1][POST_CAPITAL][EXIT_PASS][HOLDING] code=%s step=start qty=%s holding_days=%s",
-                display_code,
-                int(pos.get("qty") or 0),
-                int(pos.get("holding_days") or 0),
-            )
-            features: dict[str, Any] = {}
-            if not df.empty:
-                try:
-                    if self.env == "practice" and os.getenv("KR_EXIT_FEATURE_REUSE_ENABLED", "1") == "1":
-                        from trader.kr.exit_feature_reuse import cached_exit_features
-                        features, reused = cached_exit_features(
-                            df=df, code=str(pos["code"]), trade_date=str(self._today),
-                            compute=compute_features,
-                        )
-                        logger.info("[KR_LATENCY][EXIT_FEATURES] code=%s reused=%s rows=%s",
-                                    display_code, int(reused), len(df))
-                    else:
-                        features = compute_features(df)
-                except ValueError:
-                    features = {}
-            features["_exit_ohlcv_source"] = str((meta or {}).get("source") or "none")
-            features["_exit_ohlcv_rows"] = len(df)
-            features["market"] = pos.get("market") or ""
-            features["close"] = features.get("close") or pos.get("last_price") or pos.get("avg_buy_price") or 0.0
-            marks_fallback[pos["code"]] = features.get("close") or pos.get("avg_buy_price") or 0.0
-            _exit_evaluation_started = time.monotonic()
-            evaluation = self._plan_exit_event(pos, features, df, "close" if self.window_internal == "close" else "manage")
-            _exit_evaluation_elapsed = time.monotonic() - _exit_evaluation_started
-            _total_since_history = time.monotonic() - _holding_eval_started + _history_wait_sec
-            _total_latency_state = classify_exit_evaluation_latency(_total_since_history)
-            if _total_latency_state in {"SLOW", "CRITICAL"}:
-                logger.warning(
-                    "[KR][EXIT][TOTAL_HOLDING_LATENCY] code=%s total_sec=%.3f history_wait_sec=%.3f "
-                    "state=%s action=investigate_no_risk_policy_change",
-                    display_code, _total_since_history, _history_wait_sec, _total_latency_state,
-                )
-            _exit_latency_state = classify_exit_evaluation_latency(_exit_evaluation_elapsed)
-            if _exit_latency_state in {"SLOW", "CRITICAL"}:
-                logger.warning("[KR][EXIT][EVAL_SUBMIT_LATENCY] code=%s elapsed_sec=%.3f state=%s ohlcv_source=%s action=investigate_no_policy_change",
-                               display_code, _exit_evaluation_elapsed, _exit_latency_state, features.get("_exit_ohlcv_source"))
-            else:
-                logger.info("[KR][EXIT][EVAL_SUBMIT_LATENCY] code=%s elapsed_sec=%.3f state=%s",
-                            display_code, _exit_evaluation_elapsed, _exit_latency_state)
-            if isinstance(evaluation, dict):
-                exit_evaluations.append(evaluation)
+        from trader.kr.exit_ack_probe_batch import exit_ack_probe_batch
+        from trader.kis_wrapper import kr_tick_remaining_sec
+        with exit_ack_probe_batch(self, pos_list, remaining=kr_tick_remaining_sec):
+            for _history_wait_sec, (pos, (df, meta)) in timed_ordered_exit_history(exit_ohlcv_iter):
+                display_code = self._display_code(pos.get("code"))
+                if _history_wait_sec > 10.0:
+                    logger.warning(
+                        "[KR][EXIT][HISTORY_WAIT] code=%s wait_sec=%.3f state=SLOW_OR_CRITICAL action=investigate",
+                        display_code, _history_wait_sec,
+                    )
+                else:
+                    logger.info("[KR][EXIT][HISTORY_WAIT] code=%s wait_sec=%.3f", display_code, _history_wait_sec)
+                _holding_eval_started = time.monotonic()
                 logger.info(
-                    "[PB1][POST_CAPITAL][EXIT_PASS][HOLDING_DONE] code=%s exit_ok=%s orderable_qty=%s submitted=%s primary_reason=%s",
+                    "[PB1][POST_CAPITAL][EXIT_PASS][HOLDING] code=%s step=start qty=%s holding_days=%s",
                     display_code,
-                    int(bool(evaluation.get("exit_ok"))),
-                    int(evaluation.get("orderable_qty") or 0),
-                    int(evaluation.get("submitted") or 0),
-                    evaluation.get("primary_reason") or "none",
+                    int(pos.get("qty") or 0),
+                    int(pos.get("holding_days") or 0),
                 )
+                features: dict[str, Any] = {}
+                if not df.empty:
+                    try:
+                        if self.env == "practice" and os.getenv("KR_EXIT_FEATURE_REUSE_ENABLED", "1") == "1":
+                            from trader.kr.exit_feature_reuse import cached_exit_features
+                            features, reused = cached_exit_features(
+                                df=df, code=str(pos["code"]), trade_date=str(self._today),
+                                compute=compute_features,
+                            )
+                            logger.info("[KR_LATENCY][EXIT_FEATURES] code=%s reused=%s rows=%s",
+                                        display_code, int(reused), len(df))
+                        else:
+                            features = compute_features(df)
+                    except ValueError:
+                        features = {}
+                features["_exit_ohlcv_source"] = str((meta or {}).get("source") or "none")
+                features["_exit_ohlcv_rows"] = len(df)
+                features["market"] = pos.get("market") or ""
+                features["close"] = features.get("close") or pos.get("last_price") or pos.get("avg_buy_price") or 0.0
+                marks_fallback[pos["code"]] = features.get("close") or pos.get("avg_buy_price") or 0.0
+                _exit_evaluation_started = time.monotonic()
+                evaluation = self._plan_exit_event(pos, features, df, "close" if self.window_internal == "close" else "manage")
+                _exit_evaluation_elapsed = time.monotonic() - _exit_evaluation_started
+                _total_since_history = time.monotonic() - _holding_eval_started + _history_wait_sec
+                _total_latency_state = classify_exit_evaluation_latency(_total_since_history)
+                if _total_latency_state in {"SLOW", "CRITICAL"}:
+                    logger.warning(
+                        "[KR][EXIT][TOTAL_HOLDING_LATENCY] code=%s total_sec=%.3f history_wait_sec=%.3f "
+                        "state=%s action=investigate_no_risk_policy_change",
+                        display_code, _total_since_history, _history_wait_sec, _total_latency_state,
+                    )
+                _exit_latency_state = classify_exit_evaluation_latency(_exit_evaluation_elapsed)
+                if _exit_latency_state in {"SLOW", "CRITICAL"}:
+                    logger.warning("[KR][EXIT][EVAL_SUBMIT_LATENCY] code=%s elapsed_sec=%.3f state=%s ohlcv_source=%s action=investigate_no_policy_change",
+                                   display_code, _exit_evaluation_elapsed, _exit_latency_state, features.get("_exit_ohlcv_source"))
+                else:
+                    logger.info("[KR][EXIT][EVAL_SUBMIT_LATENCY] code=%s elapsed_sec=%.3f state=%s",
+                                display_code, _exit_evaluation_elapsed, _exit_latency_state)
+                if isinstance(evaluation, dict):
+                    exit_evaluations.append(evaluation)
+                    logger.info(
+                        "[PB1][POST_CAPITAL][EXIT_PASS][HOLDING_DONE] code=%s exit_ok=%s orderable_qty=%s submitted=%s primary_reason=%s",
+                        display_code,
+                        int(bool(evaluation.get("exit_ok"))),
+                        int(evaluation.get("orderable_qty") or 0),
+                        int(evaluation.get("submitted") or 0),
+                        evaluation.get("primary_reason") or "none",
+                    )
 
         holdings_count = len(holdings_exit_scope)
         checked_count = len(exit_evaluations)

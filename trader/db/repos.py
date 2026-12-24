@@ -3984,8 +3984,8 @@ class OrdersRepo:
         response_json: dict | None,
         *,
         entry_meta_json: dict | None = None,
-    ) -> None:
-        """Only the unique current-day/current-epoch broker order can be ACKED."""
+    ) -> str | None:
+        """Return the exact committed ACK row ID, or None when not proven."""
         if not kis_odno:
             logger.error("[ORDERS][MARK_ACKED][BLOCK] reason=ODNO_MISSING")
             return
@@ -4021,11 +4021,15 @@ class OrdersRepo:
                     kis_odno, len(rows),
                 )
                 return
-            conn.execute(
+            result = conn.execute(
                 sa.update(self._schema.orders)
                 .where(self._schema.orders.c.order_id == rows[0])
                 .values(**values)
             )
+            if int(result.rowcount or 0) != 1:
+                return None
+            committed_order_id = str(rows[0])
+        return committed_order_id
 
     def mark_filled(
         self,
