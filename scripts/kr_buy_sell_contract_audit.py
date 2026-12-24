@@ -235,6 +235,17 @@ def audit_buy(order: dict, *, positions: list[dict], fills: list[dict],
     else:
         status = "EXPECTED"
 
+    # Timestamp-only evidence gaps previously produced REVIEW_REQUIRED with
+    # an empty issues list. Explain that decision per original order without
+    # inflating economic/contract issue counts or changing classification.
+    timestamp_review_reasons = [
+        {"order_id": ev["order_id"], "side": ev["side"],
+         "time_quality": ev["time_quality"],
+         "evidence_status": ev["evidence_status"]}
+        for ev in [buy_evidence, *sell_reports]
+        if ev["time_quality"] != "NATIVE_EXECUTION_TIMESTAMP"
+    ]
+
     overlay = _obj(_obj(pos.get("position_meta")).get("kr_us_profit_contract"))
     return {
         "code": order.get("code"),
@@ -269,6 +280,7 @@ def audit_buy(order: dict, *, positions: list[dict], fills: list[dict],
         "effective_amendment_version": overlay.get("version"),
         "effective_amendment_mode": overlay.get("activation_mode"),
         "status": status, "issues": sorted(set(issues)),
+        "timestamp_review_reasons": timestamp_review_reasons,
         "broker_original_day_independent_proof": "NOT_CHECKED",
     }
 

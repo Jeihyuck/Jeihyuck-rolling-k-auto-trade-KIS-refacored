@@ -594,3 +594,32 @@ def test_controlled_atomic_cutover_rollback_and_replay(side, starting_qty, expec
     assert route(final, apply).atomic_decision.qty_delta == 2
     assert route(final, apply).atomic_decision.qty_delta == 0
     assert value() == expected
+
+
+@pytest.mark.parametrize("proxy_side", ["BUY", "SELL", "BOTH"])
+def test_audit_review_selection_explains_proxy_without_new_economic_issue(proxy_side):
+    order, pos, fill, sell, sell_fill = _fixture_case()
+    if proxy_side in ("BUY", "BOTH"):
+        fill["fill_meta_json"]["filled_at_source"] = "ORDER_TIME_PROXY"
+    if proxy_side in ("SELL", "BOTH"):
+        sell_fill["fill_meta_json"]["filled_at_source"] = "ORDER_TIME_PROXY"
+    report = audit_buy(order, positions=[pos], fills=[fill], sells=[sell],
+                       sell_fills=[sell_fill], names={})
+    assert report["status"] == "REVIEW_REQUIRED"
+    assert report["issues"] == []  # no economics/contract debt added
+    expected = {("BUY", "order1")} if proxy_side == "BUY" else {("SELL", "sell1")}
+    if proxy_side == "BOTH":
+        expected = {("BUY", "order1"), ("SELL", "sell1")}
+    assert {(r["side"],r["order_id"]) for r in report["timestamp_review_reasons"]} == expected
+    assert all(r["time_quality"] == "ORDER_TIME_PROXY_OR_UNKNOWN" for r in report["timestamp_review_reasons"])
+    assert report["remaining_qty"] == 6
+    assert report["proven_buy_fill_qty"] == 10
+    assert report["sell_proven_filled_qty_same_cycle"] == 4
+
+
+def test_exact_native_execution_has_no_timestamp_review_reasons():
+    order, pos, fill, sell, sell_fill = _fixture_case()
+    report = audit_buy(order, positions=[pos], fills=[fill], sells=[sell],
+                       sell_fills=[sell_fill], names={})
+    assert report["status"] == "EXPECTED"
+    assert report["timestamp_review_reasons"] == []
