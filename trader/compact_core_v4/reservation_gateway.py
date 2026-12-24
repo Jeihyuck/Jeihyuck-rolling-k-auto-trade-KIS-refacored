@@ -94,7 +94,7 @@ class IsolatedReservationGateway:
     def reserve_sell(self, *, scope: Scope, identity: SemanticActionIdentity,
                      symbol: str, attempt_id: str, client_order_key: str, qty: int,
                      writer_term: int, custody_snapshot_id: str,
-                     verified_fresh_custody: bool, _conn=None) -> ReservationResult:
+                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None) -> ReservationResult:
         """Reserve an initial native claim; uncertain/prior orders never retried.
 
         All IDs are explicit assertions sourced by the isolated fixture. Native
@@ -135,6 +135,37 @@ class IsolatedReservationGateway:
             bind=conn.execute(sa.select(self.binding.c.symbol).where(self._where(self.binding,{**key,"epoch":scope.epoch,"owner":identity.strategy_owner,"lifecycle":identity.lifecycle_id}))).scalar_one_or_none()
             if bind != symbol:
                 return blocked("LIFECYCLE_SYMBOL_UNPROVEN")
+            # The persistent soft-stop reservation must be tied to the exact
+            # prior same-cycle first partial and the settled native attempt.
+            # This fixture slice permits only a fully settled first-leg order;
+            # an active/uncertain/cancelled remainder requires separate recovery.
+            if action.strip() == "SELL:PERSISTENT_SOFT_STOP_FULL_EXIT":
+                if (scope.market!="US" or identity.strategy_owner!="US_STANDARD" or identity.action_instance is not None
+                        or not isinstance(_prior_soft_fill,tuple) or len(_prior_soft_fill)!=2
+                        or not isinstance(_prior_soft_fill[0],str) or not _prior_soft_fill[0]
+                        or type(_prior_soft_fill[1]) is not int or _prior_soft_fill[1]<=0):
+                    return blocked("PRIOR_SOFT_FILL_UNPROVEN")
+                prior_key,prior_qty=_prior_soft_fill
+                prior=SemanticActionIdentity(identity.env,identity.account_id,identity.market,
+                    identity.trading_epoch_id,identity.strategy_owner,identity.lifecycle_id,
+                    "SELL:SOFT_STOP_LOSS",identity.trade_date)
+                a,t,r,k=self.actions,self.attempts,self.reservations,self.ack_bindings
+                found=conn.execute(sa.select(r.c.attempt_id).select_from(
+                    r.join(a,r.c.action_key==a.c.action_key).join(t,t.c.attempt_id==r.c.attempt_id)
+                     .join(k,k.c.attempt_id==r.c.attempt_id)).where(
+                    self._where(r,physical),r.c.action_key==prior.action_key,r.c.client_key==prior_key,
+                    r.c.terminal.is_(True),r.c.requested==prior_qty,r.c.filled==prior_qty,
+                    a.c.action_state=="SATISFIED",a.c.active_attempt_id.is_(None),
+                    a.c.trade_date==scope.trading_date,a.c.cumulative_filled_qty==prior_qty,
+                    a.c.action=="SELL:SOFT_STOP_LOSS",a.c.action_instance.is_(None),
+                    t.c.action_key==prior.action_key,t.c.attempt_state=="FILLED",t.c.client_order_key==prior_key,
+                    t.c.authoritative.is_(True),t.c.cumulative_filled_qty==prior_qty,
+                    k.c.side=="SELL",k.c.client_key==prior_key,k.c.trade_date==scope.trading_date,
+                    k.c.market==scope.market,k.c.account==identity.account_id,k.c.symbol==symbol
+                    )).scalar_one_or_none()
+                if found is None:return blocked("PRIOR_SOFT_FILL_UNPROVEN")
+            elif _prior_soft_fill is not None:
+                return blocked("PRIOR_SOFT_FILL_ACTION_MISMATCH")
             old=conn.execute(sa.select(self.reservations).where(self.reservations.c.attempt_id==attempt_id)).mappings().one_or_none()
             if old is not None:
                 exact=(all(old[k]==v for k,v in physical.items()) and old["action_key"]==identity.action_key and old["client_key"]==client_order_key and old["requested"]==qty)
