@@ -38,7 +38,7 @@ class IsolatedCustodyRefresh:
             pending=conn.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
             if pending is not None:
                 return "FILL_EVIDENCE_PENDING"
-            if row["uncertain"] and row["uncertain_reason"]!="FILL_REQUIRES_FRESH_CUSTODY":
+            if row["uncertain"] and row["uncertain_reason"] not in {"FILL_REQUIRES_FRESH_CUSTODY","TERMINAL_REQUIRES_FRESH_CUSTODY"}:
                 return "UNRESOLVED_CUSTODY_FENCE"
             if broker_holding!=row["holding"]:
                 conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="CUSTODY_MISMATCH"))
