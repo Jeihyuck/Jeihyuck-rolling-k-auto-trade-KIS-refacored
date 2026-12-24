@@ -47,6 +47,7 @@ class IsolatedBuyPreIOFence:
         cash = self.g._locked(c,self.buy.cash,key,"spendable_micros")
         if (cash is None or cash["uncertain"] or cash["epoch"] != scope.epoch
                 or cash["snapshot_id"] != p.cash_snapshot_id): return None
+        if c.execute(sa.select(self.g.custody.c.symbol).where(self.g._where(self.g.custody,key),self.g.custody.c.uncertain_reason=="CANCEL_IDENTITY_CONFLICT").limit(1)).first():return None
         custody = self.g._locked(c,self.g.custody,physical,"holding")
         if (custody is None or custody["uncertain"] or custody["holding"] != 0
                 or custody["snapshot_id"] != p.custody_snapshot_id): return None

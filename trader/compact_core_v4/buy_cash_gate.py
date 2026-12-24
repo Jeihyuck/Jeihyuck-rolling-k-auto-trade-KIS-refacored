@@ -88,6 +88,7 @@ class IsolatedBuyCashGate:
             if writer is None or writer["epoch"]!=scope.epoch or writer["term"]!=writer_term:return blocked("WRITER_NOT_CURRENT")
             cash=self.g._locked(c,self.cash,key,"spendable_micros")
             if cash is None or cash["uncertain"] or cash["epoch"]!=scope.epoch or cash["currency"]!=currency or cash["snapshot_id"]!=cash_snapshot_id:return blocked("CASH_UNPROVEN")
+            if c.execute(sa.select(self.g.custody.c.symbol).where(self.g._where(self.g.custody,key),self.g.custody.c.uncertain_reason=="CANCEL_IDENTITY_CONFLICT").limit(1)).first():return blocked("ACCOUNT_CANCEL_CONFLICT")
             custody=self.g._locked(c,self.g.custody,physical,"holding")
             if custody is None or custody["uncertain"] or custody["snapshot_id"]!=custody_snapshot_id or custody["holding"]!=0:return blocked("INITIAL_CUSTODY_UNPROVEN")
             if c.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first() is not None:return blocked("FILL_EVIDENCE_PENDING")

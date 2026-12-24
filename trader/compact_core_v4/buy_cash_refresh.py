@@ -1,4 +1,4 @@
-"""Isolated exact full-BUY cash release. Never infer terminality from balance.
+"""Isolated exact terminal BUY cash release. Never infer terminality from balance.
 
 Fresh cash evidence is a synthetic independent account adapter contract:
 spendable after the confirmed debit and fees, before local outstanding
@@ -11,6 +11,7 @@ from trader.execution_state import SemanticActionIdentity
 from trader.settlement.schema import applications,evidence
 from .buy_ack_inbox import IsolatedBuyAckInbox
 from .buy_cash_gate import _micros
+from .cancel_recovery import TerminalCancellationEvidence
 from .settlement_inbox import _digest
 
 
@@ -32,7 +33,7 @@ class TerminalBuyCashProof:
 
 
 class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
-    def refresh(self,*,identity,symbol,attempt_id,proof):
+    def refresh(self,*,identity,symbol,attempt_id,proof,cancellation=None):
         if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
                 or not isinstance(proof,TerminalBuyCashProof) or proof.authoritative is not True
                 or proof.spendable_after_debit_before_local_reserves is not True
@@ -41,9 +42,16 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                 or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,proof.previous_snapshot_id,proof.snapshot_id,proof.source_digest,proof.broker_order_no,proof.exchange))
                 or proof.previous_snapshot_id==proof.snapshot_id):
             return "CASH_REFRESH_EVIDENCE_UNPROVEN"
+        if cancellation is not None and (not isinstance(cancellation,TerminalCancellationEvidence)
+                or not cancellation.valid() or cancellation.trade_date!=identity.trade_date
+                or cancellation.broker_order_no!=proof.broker_order_no or cancellation.exchange!=proof.exchange
+                or cancellation.cancel_order_no==cancellation.broker_order_no):
+            return "CASH_REFRESH_CANCEL_EVIDENCE_UNPROVEN"
         try: debit,fee,spendable=(_micros(x,proof.currency) for x in (proof.debit,proof.fee,proof.spendable))
         except ValueError:return "CASH_REFRESH_AMOUNT_UNPROVEN"
-        digest=_digest(dict(action=identity.action_key,symbol=symbol,attempt_id=attempt_id,proof={k:str(v) if isinstance(v,Decimal) else v for k,v in asdict(proof).items()}))
+        body=dict(action=identity.action_key,symbol=symbol,attempt_id=attempt_id,proof={k:str(v) if isinstance(v,Decimal) else v for k,v in asdict(proof).items()})
+        if cancellation is not None:body["cancellation"]={k:v.isoformat() if k=="trade_date" else v for k,v in asdict(cancellation).items()}
+        digest=_digest(body)
         with self.engine.begin() as c:
             physical,r,custody,cash=self._lock(c,identity,symbol,attempt_id)
             key={k:v for k,v in physical.items() if k!="symbol"}
@@ -55,7 +63,11 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                 return "CASH_REFRESH_ALREADY_APPLIED" if old["proof_digest"]==digest and r["terminal"] else "CASH_REFRESH_TERMINAL_CONFLICT"
             if (cash["snapshot_id"]!=proof.previous_snapshot_id or cash["revision"]!=proof.revision
                     or cash["currency"]!=proof.currency):return "CASH_REFRESH_REVISION_STALE"
-            if r["terminal"] or r["filled_qty"]!=r["qty"] or debit!=r["filled_cost_micros"] or fee>r["fee_micros"]:
+            filled=r["filled_qty"]
+            if cancellation is not None and (cancellation.requested!=r["qty"] or cancellation.filled!=filled
+                    or cancellation.client_key!=r["client_key"] or (filled==0 and (debit!=0 or fee!=0))):
+                return "CASH_REFRESH_CANCEL_EVIDENCE_UNPROVEN"
+            if r["terminal"] or (cancellation is None and filled!=r["qty"]) or debit!=r["filled_cost_micros"] or fee>r["fee_micros"]:
                 return "CASH_REFRESH_FULL_FILL_OR_DEBIT_UNPROVEN"
             if c.execute(sa.select(journal.c.attempt_id).where(self.g._where(journal,key),sa.or_(journal.c.snapshot_id==proof.snapshot_id,journal.c.previous_snapshot_id==proof.snapshot_id))).first():
                 return "CASH_REFRESH_SNAPSHOT_REUSED"
@@ -67,23 +79,52 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
             a=c.execute(sa.select(self.g.actions).where(self.g.actions.c.action_key==identity.action_key)).mappings().one_or_none()
             t=c.execute(sa.select(self.g.attempts).where(self.g.attempts.c.attempt_id==attempt_id)).mappings().one_or_none()
             if (ack is None or any(ack[k]!=v for k,v in {**physical,"side":"BUY","trade_date":identity.trade_date,"exchange":proof.exchange,"broker_order_no":proof.broker_order_no,"client_key":r["client_key"]}.items())
-                    or a is None or a["action_state"]!="SATISFIED" or a["remaining_target_qty"]!=0 or a["target_qty"]!=r["qty"] or a["active_attempt_id"] is not None or a["cumulative_filled_qty"]!=r["qty"]
-                    or t is None or t["action_key"]!=identity.action_key or t["attempt_state"]!="FILLED" or not t["authoritative"]
-                    or t["client_order_key"]!=r["client_key"] or t["requested_qty"]!=r["qty"] or t["cumulative_filled_qty"]!=r["qty"]):
+                    or a is None or a["target_qty"]!=r["qty"] or a["cumulative_filled_qty"]!=filled
+                    or t is None or t["action_key"]!=identity.action_key or not t["authoritative"]
+                    or t["client_order_key"]!=r["client_key"] or t["requested_qty"]!=r["qty"] or t["cumulative_filled_qty"]!=filled):
+                return "CASH_REFRESH_NATIVE_TERMINAL_UNPROVEN"
+            if cancellation is None:
+                if a["action_state"]!="SATISFIED" or a["remaining_target_qty"]!=0 or a["active_attempt_id"] is not None or t["attempt_state"]!="FILLED":
+                    return "CASH_REFRESH_NATIVE_TERMINAL_UNPROVEN"
+            elif (a["active_attempt_id"]!=attempt_id or a["remaining_target_qty"]!=r["qty"]-filled
+                  or t["attempt_state"]!=("PARTIALLY_FILLED" if filled else "ACKED")
+                  or a["action_state"]!=("PARTIALLY_SATISFIED" if filled else "IN_FLIGHT")):
                 return "CASH_REFRESH_NATIVE_TERMINAL_UNPROVEN"
             where=dict(env="practice",market=identity.market,account_scope=identity.account_id,trading_epoch_id=identity.trading_epoch_id,
                        strategy_owner=identity.strategy_owner,position_cycle_id=identity.lifecycle_id,client_order_key=r["client_key"],
                        broker_trade_date=identity.trade_date,exchange=proof.exchange,side="BUY",currency=proof.currency,requested_qty=r["qty"])
             rows=c.execute(sa.select(applications).where(self.g._where(applications,where))).mappings().all()
-            if len(rows)!=1:return "CASH_REFRESH_LEDGER_UNPROVEN"
-            ledger=rows[0]
-            if ledger["applied_qty"]!=r["qty"] or ledger["priced_qty"]!=r["qty"] or _micros(ledger["applied_notional"],proof.currency)!=debit:
-                return "CASH_REFRESH_LEDGER_UNPROVEN"
-            e=c.execute(sa.select(evidence).where(evidence.c.evidence_id==ledger["last_evidence_id"])).mappings().one_or_none()
-            if (e is None or e["broker_order_no"]!=proof.broker_order_no or e["settlement_key"]!=ledger["settlement_key"]
-                    or e["side"]!="BUY" or e["confirmed_cumulative_qty"]!=r["qty"] or e["evidence_type"]!="KIS_ORDER_CUMULATIVE_ACTUAL"):
-                return "CASH_REFRESH_LEDGER_UNPROVEN"
+            if filled==0:
+                if rows:return "CASH_REFRESH_LEDGER_UNPROVEN"
+            else:
+                if len(rows)!=1:return "CASH_REFRESH_LEDGER_UNPROVEN"
+                ledger=rows[0]
+                if ledger["applied_qty"]!=filled or ledger["priced_qty"]!=filled or _micros(ledger["applied_notional"],proof.currency)!=debit:
+                    return "CASH_REFRESH_LEDGER_UNPROVEN"
+                e=c.execute(sa.select(evidence).where(evidence.c.evidence_id==ledger["last_evidence_id"])).mappings().one_or_none()
+                if (e is None or e["broker_order_no"]!=proof.broker_order_no or e["settlement_key"]!=ledger["settlement_key"]
+                        or e["side"]!="BUY" or e["confirmed_cumulative_qty"]!=filled or e["evidence_type"]!="KIS_ORDER_CUMULATIVE_ACTUAL"):
+                    return "CASH_REFRESH_LEDGER_UNPROVEN"
+            if cancellation is not None:
+                table=self.g.cancel_proofs
+                canonical={**key,"trade_date":cancellation.trade_date,"exchange":cancellation.exchange,
+                           "cancel_order_no":cancellation.cancel_order_no,"proof_digest":cancellation.proof_digest,
+                           "filled":filled,"cancelled":cancellation.cancelled}
+                peer=c.execute(sa.select(table).where(self.g._where(table,{k:v for k,v in canonical.items() if k not in {"proof_digest","filled","cancelled"}}))).mappings().one_or_none()
+                if peer is not None:
+                    other=c.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==peer["attempt_id"])).mappings().one_or_none()
+                    for affected in (physical,physical if other is None else {k:other[k] for k in physical}):
+                        c.execute(self.g.custody.update().where(self.g._where(self.g.custody,affected)).values(uncertain=True,uncertain_reason="CANCEL_IDENTITY_CONFLICT"))
+                    c.execute(self.buy.cash.update().where(self.g._where(self.buy.cash,key)).values(uncertain=True,revision=cash["revision"]+1))
+                    return "CASH_REFRESH_CANCEL_IDENTITY_CONFLICT"
+                if c.execute(sa.select(table.c.attempt_id).where(table.c.attempt_id==attempt_id)).first():
+                    return "CASH_REFRESH_CANCEL_IDENTITY_CONFLICT"
+                snap=self.g.claims.record_observation(identity,attempt_id=attempt_id,state="CANCELLED",cumulative_filled_qty=filled,authoritative=True,_conn=c)
+                if snap.active_attempt_id is not None or snap.cumulative_filled_qty!=filled:
+                    raise RuntimeError("native terminal BUY cancellation unproven")
+                c.execute(table.insert().values(**canonical,attempt_id=attempt_id))
+                c.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="TERMINAL_REQUIRES_FRESH_CUSTODY",revision=custody["revision"]+1))
             c.execute(journal.insert().values(**key,attempt_id=attempt_id,snapshot_id=proof.snapshot_id,previous_snapshot_id=proof.previous_snapshot_id,proof_digest=digest))
             c.execute(self.buy.reserved.update().where(self.buy.reserved.c.attempt_id==attempt_id).values(terminal=True))
             c.execute(self.buy.cash.update().where(self.g._where(self.buy.cash,key)).values(snapshot_id=proof.snapshot_id,spendable_micros=spendable,uncertain=False,revision=cash["revision"]+1))
-        return "CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY"
+        return "CASH_REFRESHED_CANCELLED_BUY_NO_ORDER_AUTHORITY" if cancellation is not None else "CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY"
