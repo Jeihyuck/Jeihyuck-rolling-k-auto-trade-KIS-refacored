@@ -8157,11 +8157,43 @@ class PositionsRepo:
             # Delayed price reconciliation must not rewrite the economic
             # close time or reopen a completed position.
             values.pop("last_trade_at", None)
-        conn.execute(
-            sa.update(self._schema.positions)
-            .where(self._schema.positions.c.position_id == row["position_id"])
-            .values(**values, updated_at=func.now())
-        )
+        # Only an already fully closed, native-priced lifecycle can avoid
+        # a redundant projection UPDATE. The exact row was locked above;
+        # all quantity, cost, PnL, and correction checks still ran. OPEN
+        # positions keep their existing refresh/selection semantics.
+        exact_closed_replay = False
+        if (env == "practice" and strategy == "pb1_pullback_close"
+                and os.getenv("KR_RECONCILE_CLOSED_POSITION_NOOP", "1") == "1"
+                and native_original_order_price_proof
+                and broker_holding_qty is None and broker_fill_price is not None
+                and trading_epoch_id and portfolio_epoch_id and cycle_id
+                and str(row.get("status") or "").upper() == "CLOSED"
+                and str(row.get("closed_reason") or "").upper() == "FULL_SELL"
+                and current_qty == new_qty == 0
+                and qty_applied == pnl_qty_applied == 0
+                and qty_accounted == pnl_accounted_qty == confirmed_qty
+                and position_realized_status == "CONFIRMED"):
+            from trader.kr.reconcile_order_noop import _same_timestamp
+            exact_closed_replay = all(
+                key in row and (
+                    _same_timestamp(row[key], value, sqlite=(conn.dialect.name == "sqlite"))
+                    if key in {"last_trade_at", "last_reconciled_at", "closed_ts"}
+                    else row[key] == value
+                )
+                for key, value in values.items()
+            )
+        if exact_closed_replay:
+            logger.info(
+                "[KR_POSITION][CLOSED_NATIVE_REPLAY_NOOP] code=%s order_id=%s "
+                "qty=0 economic_validation=complete claim_skip=0 settlement_skip=0",
+                code, order_key,
+            )
+        else:
+            conn.execute(
+                sa.update(self._schema.positions)
+                .where(self._schema.positions.c.position_id == row["position_id"])
+                .values(**values, updated_at=func.now())
+            )
 
         logger.warning(
             "[KR_POSITION][SELL_RECONCILE] code=%s order_id=%s confirmed_qty=%s "

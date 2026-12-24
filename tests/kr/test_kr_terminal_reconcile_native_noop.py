@@ -16,6 +16,7 @@ def count_writes(engine):
     return writes
 
 def test_exact_native_terminal_replays_only_skip_order_update(monkeypatch):
+    monkeypatch.setenv("KR_RECONCILE_CLOSED_POSITION_NOOP","0")
     engine,schema,order_id,kis,run,read=initialize(monkeypatch)
     old,old_fills,old_pos=read()
     writes=count_writes(engine)
@@ -37,6 +38,7 @@ def test_exact_native_terminal_replays_only_skip_order_update(monkeypatch):
     assert run()["ok"] and writes["orders"]==before
 
 def test_ten_completed_orders_50_replays_do_not_write_orders(monkeypatch):
+    monkeypatch.setenv("KR_RECONCILE_CLOSED_POSITION_NOOP","0")
     from tests.kr.test_kr_pr249_kis_stub_end_to_end import _accepted_sell,KISDailyReplay
     from tests.kr.test_kr_20261006_execution_convergence import _db
     from trader.db.schema import schema_for_engine
@@ -73,6 +75,7 @@ def test_ten_completed_orders_50_replays_do_not_write_orders(monkeypatch):
         assert all(p["qty"]==0 for p in conn.execute(sa.select(schema.positions)).mappings())
 
 def test_rollback_and_changed_terminal_evidence_are_not_noop(monkeypatch):
+    monkeypatch.setenv("KR_RECONCILE_CLOSED_POSITION_NOOP","0")
     engine,schema,order_id,kis,run,read=initialize(monkeypatch)
     writes=count_writes(engine)
     monkeypatch.setenv("KR_RECONCILE_TERMINAL_NATIVE_NOOP","0")
