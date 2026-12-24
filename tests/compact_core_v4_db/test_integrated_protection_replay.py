@@ -49,7 +49,7 @@ class IntegratedProtectionReplay(unittest.TestCase):
         at=datetime(2026,12,24,1 if scope.market=="KR" else 15,tzinfo=timezone.utc)
         e=DecisionEvent(scope,symbol,EventKind.QUOTE,"synthetic-ws","g1",1,at,at)
         quote=QuoteSnapshot(e,Decimal(last),Decimal(bid),Decimal(ask))
-        work=DecisionWorkset(scope,frozenset({symbol}) if owner=="PB1" else frozenset(),frozenset({symbol}) if owner!="PB1" else frozenset(),frozenset({"candidate"}))
+        work=DecisionWorkset(scope,frozenset({symbol}) if owner=="PB1" else frozenset(),frozenset({symbol}) if owner!="PB1" else frozenset(),frozenset({"candidate"}),frozenset({"candidate"}))
         store=SharedQuoteStore();store.activate(scope,"synthetic-ws","g1",1);self.assertTrue(store.publish(quote))
         boxes=DecisionInboxes(scope,protection_capacity=4,entry_capacity=1,replay_history=10)
         # Stalled entry work is deliberately not completed; protective lane runs.

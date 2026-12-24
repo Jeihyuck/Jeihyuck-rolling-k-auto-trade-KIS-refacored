@@ -77,13 +77,16 @@ class DecisionWorkset:
     pb1_holdings: frozenset[str]
     infinite_holdings: frozenset[str]
     observation_candidates: frozenset[str]
+    entry_candidates: frozenset[str] = frozenset()
 
     def __post_init__(self):
         if not isinstance(self.scope, Scope):
             raise ValueError("unproven workset scope")
-        for values in (self.pb1_holdings, self.infinite_holdings, self.observation_candidates):
+        for values in (self.pb1_holdings, self.infinite_holdings, self.observation_candidates, self.entry_candidates):
             if not isinstance(values, frozenset) or any(not isinstance(v, str) or not v for v in values):
                 raise ValueError("workset must be an immutable set of symbols")
+        if not self.entry_candidates <= self.observation_candidates:
+            raise ValueError("entry candidate missing from frozen observation set")
         if self.pb1_holdings & self.infinite_holdings:
             raise ValueError("ambiguous strategy ownership")
 
@@ -98,8 +101,8 @@ def route_event(event: DecisionEvent, workset: DecisionWorkset) -> tuple[Decisio
     """Route same-scope events, never await another lane or authorize orders.
 
     A price event wakes only the owning protective evaluator; a completed
-    minute wakes only a candidate evaluator (including observation-only
-    candidates). A decision adapter must independently enforce existing
+    minute wakes only a candidate evaluator in the explicitly eligible
+    subset; observation-only candidates are collected separately. A decision adapter must independently enforce existing
     strategy and Risk-Off, source freshness, event dedupe, and order guards.
     No coalescing, inferred executions, candidate expansion or policy changes.
     """
@@ -111,7 +114,7 @@ def route_event(event: DecisionEvent, workset: DecisionWorkset) -> tuple[Decisio
         if event.symbol in workset.infinite_holdings:
             return (DecisionWakeup(Lane.INFINITE_PROTECTION, event),)
     elif event.kind is EventKind.MINUTE_COMPLETED:
-        if event.symbol in workset.observation_candidates:
+        if event.symbol in workset.entry_candidates:
             return (DecisionWakeup(Lane.ENTRY, event),)
     return ()
 

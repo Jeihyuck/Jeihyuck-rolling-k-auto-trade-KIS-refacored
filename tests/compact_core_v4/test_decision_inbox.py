@@ -11,7 +11,7 @@ class IndependentInboxContract(unittest.TestCase):
     def setUp(self):
         self.scope = Scope("US", "fake", date(2026, 12, 23), "epoch")
         self.at = datetime(2026, 12, 23, 14, tzinfo=timezone.utc)
-        self.work = DecisionWorkset(self.scope, frozenset({"TMO", "ABC", "DEF", "GHI", "JKL"}), frozenset({"TQQQ"}), frozenset({"AMGN"}))
+        self.work = DecisionWorkset(self.scope, frozenset({"TMO", "ABC", "DEF", "GHI", "JKL"}), frozenset({"TQQQ"}), frozenset({"AMGN"}), frozenset({"AMGN"}))
         self.boxes = DecisionInboxes(self.scope, protection_capacity=6, entry_capacity=1, replay_history=20)
 
     def wake(self, symbol, sequence=1, kind=EventKind.QUOTE):
