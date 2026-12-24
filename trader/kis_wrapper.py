@@ -4739,7 +4739,21 @@ class KisAPI:
             params.get("INQR_DVSN"),
         )
         # [CHG] 안전요청 사용
-        resp = self._safe_request("GET", url, headers=headers, params=params, timeout=(3.0, 7.0))
+        # Balance pagination already retries a failed page twice. Avoid
+        # multiplying that budget by the generic HTTP retry count (5 by
+        # default) in practice. Keep the same cursor and let the existing
+        # outer retry handle transient failures. Every HTTP attempt still
+        # traverses the common account quota, cooldown and deadline checks.
+        balance_retry_kwargs = {}
+        if (
+            str(self.env or "").lower() == "practice"
+            and os.getenv("KR_BALANCE_BOUNDED_PAGE_RETRY", "1") == "1"
+        ):
+            balance_retry_kwargs["kr_read_attempt_cap"] = 2
+        resp = self._safe_request(
+            "GET", url, headers=headers, params=params, timeout=(3.0, 7.0),
+            **balance_retry_kwargs,
+        )
         payload = resp.json()
         if str(payload.get("rt_cd") or "") != "0":
             logger.error(
