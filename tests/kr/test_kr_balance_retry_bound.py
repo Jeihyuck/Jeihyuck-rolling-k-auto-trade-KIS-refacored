@@ -87,3 +87,95 @@ def test_deadline_exhaustion_does_not_return_partial_balance(monkeypatch):
     with pytest.raises(kw.KisBalanceUnavailable,match="DEADLINE"):
         api.inquire_balance_all()
     assert api.session.request.call_count==3
+
+# F: exercise actual breaker state instead of replacing _breaker_check with
+# a constant False, as the #468 HTTP-cap fixture deliberately does.
+def make_circuit_api(monkeypatch, env="practice"):
+    originals = {name: getattr(kw, name) for name in (
+        "_breaker_check", "_breaker_record_temp_failure", "_breaker_record_success")}
+    api, cooldowns = make_api(monkeypatch, env)
+    for name, original in originals.items():
+        monkeypatch.setattr(kw, name, original)
+    monkeypatch.setenv("KR_KIS_DATA_BREAKER_ENABLED", "1")
+    monkeypatch.setenv("KIS_BREAKER_THRESHOLD_BALANCE", "2")
+    monkeypatch.delenv("KR_BALANCE_CIRCUIT_FAST_FAIL", raising=False)
+    monkeypatch.setattr(kw, "_KIS_BREAKER_STATE", {"endpoints": {}})
+    monkeypatch.setattr(kw, "_KIS_BREAKER_STATS", {"policy_count":0,"open_count":0,"blocked_count":0})
+    monkeypatch.setattr(kw, "_KIS_BREAKER_OPEN_SEC", 60)
+    gate = MagicMock(return_value=0.0)
+    sleep = MagicMock(return_value=True)
+    monkeypatch.setattr(kw, "get_kis_gate", lambda: SimpleNamespace(
+        acquire=gate, set_global_cooldown=lambda *a, **k:cooldowns.append((a,k))))
+    monkeypatch.setattr(kw, "_kr_sleep_with_budget", sleep)
+    api._wait_for_http_gap = MagicMock()
+    api._wait_before_data_request = MagicMock()
+    key = kw._breaker_key("GET", f"{kw.API_BASE_URL}/uapi/domestic-stock/v1/trading/inquire-balance")
+    return api, key, gate, sleep
+
+def open_balance_circuit(key):
+    kw._KIS_BREAKER_STATE["endpoints"][key] = {
+        "failures":[kw.time.time()-1,kw.time.time()],
+        "open_until":kw.time.time()+60}
+
+def test_open_circuit_avoids_all_admissions_and_retries(monkeypatch):
+    api,key,gate,sleep=make_circuit_api(monkeypatch)
+    open_balance_circuit(key)
+    with pytest.raises(kw.KisBalanceUnavailable,match="CIRCUIT_OPEN|FAST_FAIL"):
+        api.inquire_balance_all()
+    assert api.session.request.call_count==0
+    assert gate.call_count==0
+    assert api._wait_for_http_gap.call_count==0
+    assert api._wait_before_data_request.call_count==0
+    assert sleep.call_count==0
+
+def test_real_circuit_opens_during_native_retries(monkeypatch):
+    api,key,gate,sleep=make_circuit_api(monkeypatch)
+    with pytest.raises(kw.KisBalanceUnavailable,match="CIRCUIT_OPEN|FAST_FAIL"):
+        api.inquire_balance_all()
+    assert api.session.request.call_count==2
+    assert gate.call_count==1
+    assert sleep.call_count==0
+    until=kw._KIS_BREAKER_STATE["endpoints"][key]["open_until"]
+    with pytest.raises(kw.KisBalanceUnavailable,match="CIRCUIT_OPEN|FAST_FAIL"):
+        api.inquire_balance_all()
+    assert gate.call_count==1
+    assert api.session.request.call_count==2
+    assert kw._KIS_BREAKER_STATE["endpoints"][key]["open_until"]==until
+
+def test_expired_circuit_recovers_using_fresh_native_balance(monkeypatch):
+    api,key,gate,sleep=make_circuit_api(monkeypatch)
+    open_balance_circuit(key)
+    kw._KIS_BREAKER_STATE["endpoints"][key]["open_until"]=kw.time.time()-1
+    api.session.request.return_value=response(GOOD)
+    assert api.inquire_balance_all()["output1"]==GOOD["output1"]
+    assert api.session.request.call_count==1
+    assert gate.call_count==1
+    assert "open_until" not in kw._KIS_BREAKER_STATE["endpoints"][key]
+    assert kw._KIS_BREAKER_STATE["endpoints"][key]["failures"]==[]
+
+@pytest.mark.parametrize("env,flag",[("practice","0"),("real","1")])
+def test_circuit_fast_fail_rollback_and_real_are_legacy(monkeypatch,env,flag):
+    api,key,gate,sleep=make_circuit_api(monkeypatch,env)
+    monkeypatch.setenv("KR_BALANCE_CIRCUIT_FAST_FAIL",flag)
+    open_balance_circuit(key)
+    with pytest.raises(kw.KisBalanceUnavailable,match="FAST_FAIL"):
+        api.inquire_balance_all()
+    assert api.session.request.call_count==0
+    assert gate.call_count==3
+    assert sleep.call_count==2
+
+def test_circuit_open_on_continuation_discards_partial_balance(monkeypatch):
+    api,key,gate,sleep=make_circuit_api(monkeypatch)
+    api.session.request.return_value=response(dict(GOOD,ctx_area_fk100="next",ctx_area_nk100="next"))
+    calls=[]
+    def headers(*a):
+        calls.append(1)
+        if len(calls)>1:
+            open_balance_circuit(key)
+        return {}
+    api._headers=headers
+    with pytest.raises(kw.KisBalanceUnavailable,match="CIRCUIT_OPEN|FAST_FAIL"):
+        api.inquire_balance_all()
+    assert api.session.request.call_count==1
+    assert gate.call_count==1
+    assert sleep.call_count==0

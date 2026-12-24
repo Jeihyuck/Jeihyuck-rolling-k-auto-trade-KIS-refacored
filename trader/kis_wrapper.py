@@ -290,6 +290,10 @@ class KisBalanceUnavailable(KisTemporaryError):
     """잔고 조회 실패."""
 
 
+class KisBalanceCircuitOpen(KisBalanceUnavailable):
+    """Known open balance circuit, not a recoverable page error this cycle."""
+
+
 class KisOrderPreSubmitBlocked(KisTemporaryError):
     """The broker order endpoint was provably not called."""
 
@@ -1643,6 +1647,31 @@ class KisAPI:
         endpoint_name = endpoint or _endpoint_name(url)
         path_lower = _endpoint_path(url)
         no_retry_inquire_investor = "inquire-investor" in path_lower
+        balance_fast_fail = (
+            str(self.env or "").lower() == "practice"
+            and method.upper() == "GET"
+            and path_lower == "/uapi/domestic-stock/v1/trading/inquire-balance"
+            and os.getenv("KR_BALANCE_CIRCUIT_FAST_FAIL", "1") == "1"
+        )
+
+        def _require_balance_circuit_ready(stage: str) -> None:
+            if not balance_fast_fail:
+                return
+            is_open, until = _breaker_check(method, url)
+            if is_open:
+                logger.warning(
+                    "[KR_BALANCE][CIRCUIT_OPEN] stage=%s scope=process_endpoint "
+                    "remaining_sec=%.3f run_id=%s tick_index=%s action=FAIL_CLOSED",
+                    stage, max(0.0, float(until or 0) - time.time()),
+                    os.getenv("TRADER_RUN_ID") or "NO_RUN_ID",
+                    os.getenv("PB1_LOOP_TICK_INDEX") or "NO_LOOP",
+                )
+                raise KisBalanceCircuitOpen("KR_BALANCE_CIRCUIT_OPEN")
+
+        # A known-open circuit must not consume the local/observer/shared
+        # admission budget, or make the outer pager sleep and retry.
+        _require_balance_circuit_ready("before_gap")
+        balance_gap_started = time.monotonic() if balance_fast_fail else 0.0
         self._wait_for_http_gap(endpoint_name, url)
         data_gap_paths = (
             "inquire-price",
@@ -1652,6 +1681,8 @@ class KisAPI:
         )
         if method.upper() == "GET" and any(token in path_lower for token in data_gap_paths):
             self._wait_before_data_request(endpoint_name)
+        _require_balance_circuit_ready("after_gap")
+        balance_gap_elapsed = time.monotonic() - balance_gap_started if balance_fast_fail else 0.0
 
         if is_order_endpoint(url):
             configured_order_attempts = max(
@@ -1742,6 +1773,7 @@ class KisAPI:
                 note_critical_kr_call(
                     environment="practice", account_key=account_key,
                 )
+        balance_gate_started = time.monotonic() if balance_fast_fail else 0.0
         wait_limiter = gate.acquire(
             environment=str(self.env or "practice"),
             account_key=account_key,
@@ -1754,7 +1786,18 @@ class KisAPI:
             ):
                 raise KisTemporaryError("KR_TICK_DEADLINE_EXHAUSTED_DURING_GLOBAL_LIMITER")
 
-        breaker_open, breaker_until = _breaker_check(method, url)
+        if balance_fast_fail:
+            logger.info(
+                "[KR_BALANCE][CALL_WAIT] scope=process_endpoint gap_sec=%.3f "
+                "local_gate_sec=%.3f requested_wait_sec=%.3f run_id=%s tick_index=%s",
+                balance_gap_elapsed, time.monotonic() - balance_gate_started,
+                wait_limiter, os.getenv("TRADER_RUN_ID") or "NO_RUN_ID",
+                os.getenv("PB1_LOOP_TICK_INDEX") or "NO_LOOP",
+            )
+        _require_balance_circuit_ready("after_local_admission")
+        breaker_open, breaker_until = (
+            (False, None) if balance_fast_fail else _breaker_check(method, url)
+        )
         if breaker_open:
             logger.warning(
                 "[NET:FAST_FAIL] breaker=open method=%s url=%s until=%.0f",
@@ -1776,6 +1819,8 @@ class KisAPI:
                 logger.warning("[KR_SHARED_HTTP][COOLDOWN_NOT_PUBLISHED] endpoint=%s", endpoint_name)
 
         for i in range(1, attempts + 1):
+            if i > 1:
+                _require_balance_circuit_ready("before_http_admission")
             if shared_http_enabled:
                 # Each actual HTTP retry needs its own admission. Failure is
                 # before the broker boundary, never a lost ACK or a fill.
@@ -1809,6 +1854,8 @@ class KisAPI:
                         if is_order_endpoint(url):
                             raise KisOrderPreSubmitBlocked("KR_SHARED_HTTP_PRE_SUBMIT_" + admission_reason)
                         raise KisTemporaryError("KR_SHARED_HTTP_PRE_REQUEST_" + admission_reason)
+            if shared_http_enabled:
+                _require_balance_circuit_ready("before_http")
             try:
                 stage_deadline = getattr(self, "_kr_stage_deadline", None)
                 request_timeout = _kr_bounded_timeout(
@@ -2122,6 +2169,7 @@ class KisAPI:
                         # the old code spent 2-10 seconds sleeping *after*
                         # that final rejected response, delaying other
                         # candidates without making any new KIS request.
+                        _require_balance_circuit_ready("after_rate_limit")
                         if i >= attempts:
                             logger.info(
                                 "[KIS][EGW002][FINAL_NO_SLEEP] endpoint=%s "
@@ -2242,7 +2290,7 @@ class KisAPI:
                 if reset_on_error and not reset_done and consecutive_temp_failures >= 2:
                     self._reset_session()
                     reset_done = True
-            except KisOrderOutcomeUnknown:
+            except (KisOrderOutcomeUnknown, KisBalanceCircuitOpen):
                 raise
             except KisTemporaryError as e:
                 logger.warning("[NET:TEMP_ERROR] attempt=%s url=%s err=%s", i, url, e)
@@ -2256,6 +2304,7 @@ class KisAPI:
                 raise
             except KisPermanentError:
                 raise
+            _require_balance_circuit_ready("after_http_failure")
             if time.monotonic() - start_ts >= self._safe_max_seconds:
                 break
             if i >= attempts:
@@ -4838,6 +4887,10 @@ class KisAPI:
                 raise KisBalanceUnavailable("KR_BALANCE_PAGINATION_INCOMPLETE")
             try:
                 j = self._inquire_balance_page(fk, nk)
+            except KisBalanceCircuitOpen:
+                # Preserve whole-snapshot uncertainty. Never return any
+                # preceding pages, or spend retries on a known open circuit.
+                raise
             except Exception as e:
                 logger.exception(
                     "[BALANCE][PAGE_EXCEPTION] ctx_fk=%s ctx_nk=%s retry=%s/%s",
