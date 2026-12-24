@@ -76,7 +76,7 @@ class IsolatedCancelRecovery:
             if r["terminal"]:return "CANCEL_TERMINAL_CONFLICT"
             peer=conn.execute(sa.select(table.c.attempt_id).where(self.g._where(table,{k:v for k,v in canonical.items() if k not in {"proof_digest","filled","cancelled"}}))).scalar_one_or_none()
             if peer is not None:
-                other=conn.execute(sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id==peer)).mappings().one()
+                other=conn.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==peer)).mappings().one()
                 for affected in (physical,{k:other[k] for k in physical}):
                     conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,affected)).values(uncertain=True,uncertain_reason="CANCEL_IDENTITY_CONFLICT"))
                 return "CANCEL_IDENTITY_CONFLICT_FENCED"

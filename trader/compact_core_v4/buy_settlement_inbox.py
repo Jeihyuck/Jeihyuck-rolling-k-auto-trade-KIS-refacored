@@ -47,9 +47,19 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
         o=asdict(observation);o["broker_trade_date"]=observation.broker_trade_date.isoformat();o["execution_price"]=str(observation.execution_price)
         body=dict(identity=i,symbol=symbol,attempt_id=attempt_id,observation=o);digest=_digest(body)
         with self.engine.begin() as c:
-            physical,*_=self._check(c,identity,symbol,attempt_id,observation)
+            physical,res,custody,cash,total=self._check(c,identity,symbol,attempt_id,observation)
             old=c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one_or_none()
-            if old is None:c.execute(self.g.receipts.insert().values(**physical,attempt_id=attempt_id,digest=digest,body=body,state="PENDING"))
+            if old is None:
+                # A new authoritative fill contradicts an already released
+                # terminal reservation. Persist the observation and fence cash
+                # immediately, before another symbol can spend stale funds.
+                conflict=res["terminal"] and (observation.cumulative_qty>res["filled_qty"]
+                    or (observation.cumulative_qty==res["filled_qty"] and total!=res["filled_cost_micros"]))
+                c.execute(self.g.receipts.insert().values(**physical,attempt_id=attempt_id,digest=digest,body=body,state="CONFLICT" if conflict else "PENDING"))
+                if conflict:
+                    key={k:v for k,v in physical.items() if k!="symbol"}
+                    c.execute(self.buy.cash.update().where(self.g._where(self.buy.cash,key)).values(uncertain=True,revision=cash["revision"]+1))
+                    c.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="BUY_TERMINAL_FILL_CONFLICT",revision=custody["revision"]+1))
             elif old["body"]!=body:raise SettlementConflict("BUY_RECEIPT_DIGEST_CONFLICT")
         return digest
 
