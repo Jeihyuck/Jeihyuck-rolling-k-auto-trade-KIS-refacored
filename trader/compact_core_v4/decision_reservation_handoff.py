@@ -32,6 +32,33 @@ class IsolatedDecisionReservationHandoff:
           sa.Column("attempt_id",sa.String,nullable=False,unique=True),
           sa.Column("client_key",sa.String,nullable=False),
           sa.Column("qty",sa.Integer,nullable=False))
+    def reserve_us_hard_stop(self, claim, *, holdings, position, evidence, now,
+                             max_quote_age, native_price_field, **reservation):
+        """Re-evaluate a scoped hard stop before the atomic SELL handoff.
+
+        The caller cannot supply a different quantity/action. Native order
+        dispatch and any pending-sell recovery are still separate.
+        """
+        from .us_hard_stop_protection import evaluate_us_hard_stop
+        blocked=lambda reason:HandoffResult(reason,reservation.get("attempt_id"))
+        if not isinstance(claim,DurableDecisionClaim):
+            return blocked("US_HARD_STOP_EVIDENCE_UNPROVEN")
+        try:
+            decision=evaluate_us_hard_stop(claim.item,holdings=holdings,position=position,
+                evidence=evidence,now=now,max_quote_age=max_quote_age,native_price_field=native_price_field)
+        except (ValueError,TypeError,ArithmeticError):
+            return blocked("US_HARD_STOP_EVIDENCE_UNPROVEN")
+        if decision.sell_qty<=0:
+            return blocked("US_HARD_STOP_NOT_TRIGGERED")
+        identity=reservation.get("identity")
+        if (not isinstance(identity,SemanticActionIdentity)
+                or identity.action!="SELL:HARD_STOP_FULL_EXIT"
+                or identity.action_instance is not None
+                or identity.lifecycle_id!=position["position_cycle_id"]
+                or "qty" in reservation):
+            return blocked("US_HARD_STOP_ACTION_MISMATCH")
+        return self.reserve_then_complete(claim,qty=decision.sell_qty,**reservation)
+
     def reserve_then_complete(self,claim,*,identity,attempt_id,client_order_key,qty,writer_term,
                               custody_snapshot_id,verified_fresh_custody):
         blocked=lambda reason:HandoffResult(reason,attempt_id)
