@@ -31,16 +31,20 @@ def _positive_amount(value: Any) -> bool:
         return False
 
 
-def _same_timestamp(a: Any, b: Any) -> bool:
+def _same_timestamp(a: Any, b: Any, *, sqlite: bool = False) -> bool:
     if a is None or b is None:
         return a is b
     if not isinstance(a, datetime) or not isinstance(b, datetime):
         return False
+    if sqlite:
+        # SQLite DateTime storage drops offsets; compare the stored wall
+        # timestamp only on this isolated dialect, never for PostgreSQL.
+        return a.replace(tzinfo=None) == b.replace(tzinfo=None)
     return a.tzinfo is not None and b.tzinfo is not None and a == b
 
 
 def same_proven_filled_order(
-    *, persisted: Mapping[str, Any], incoming: Mapping[str, Any],
+    *, persisted: Mapping[str, Any], incoming: Mapping[str, Any], sqlite: bool = False,
 ) -> bool:
     """True means only 'avoid an identical terminal UPDATE', never 'no reconcile'."""
     try:
@@ -72,11 +76,56 @@ def same_proven_filled_order(
             a, b = persisted.get(field), incoming.get(field)
             if a is None or b is None or str(a) != str(b):
                 return False
-        if not all(_same_timestamp(persisted.get(key), incoming.get(key))
+        if not all(_same_timestamp(persisted.get(key), incoming.get(key), sqlite=sqlite)
                    for key in ("submitted_at", "acked_at")):
             return False
         return True
     except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
+        return False
+
+
+def same_native_terminal_order_update(
+    *, persisted: Mapping[str, Any], incoming: Mapping[str, Any], sqlite: bool = False,
+) -> bool:
+    """Exact CCLD replay: compare the fields the UPDATE can actually change.
+
+    Broker execution price/type aliases are not the original immutable order
+    limit/type, and those two columns are never assigned by reconciliation.
+    Only allow this projection for a fully attributed, completely executed
+    order with matching original broker economics. No settlement/claim skip.
+    """
+    from decimal import Decimal, InvalidOperation
+    try:
+        evidence = _object(incoming.get("response_json"))
+        request = _object(incoming.get("request_json"))
+        previous = _object(request.get("_reconcile_observation")) if request else None
+        row = _object(previous.get("kis_row")) if previous else None
+        if (not evidence or not row
+                or evidence.get("broker_cumulative_evidence_type") != "KIS_ORDER_CUMULATIVE_EXECUTION"
+                or not persisted.get("order_id") or not persisted.get("client_order_key")
+                or str(evidence.get("source_order_id") or "") != str(persisted["order_id"])
+                or evidence.get("source_client_order_key") != persisted["client_order_key"]
+                or not str(row.get("odno") or "").strip().lstrip("0")
+                or str(row["odno"]).strip().lstrip("0") != str(persisted.get("kis_odno") or "").strip().lstrip("0")
+                or not row.get("pdno") or str(row["pdno"]).strip().zfill(6) != str(persisted.get("code") or "").strip().zfill(6)
+                or {"01": "SELL", "02": "BUY"}.get(str(row.get("sll_buy_dvsn_cd") or ""))
+                    != str(persisted.get("side") or "").upper()):
+            return False
+        quantity = Decimal(str(persisted["qty"]))
+        amount = Decimal(str(evidence["confirmed_fill_notional"]))
+        if not (quantity.is_finite() and quantity > 0 and quantity==quantity.to_integral_value()
+                and amount.is_finite() and amount > 0
+                and Decimal(str(evidence["confirmed_fill_qty"])) == quantity
+                and Decimal(str(row["tot_ccld_qty"])) == quantity
+                and Decimal(str(row["tot_ccld_amt"])) == amount):
+            return False
+        # Incoming broker aliases never replace these two columns. All
+        # identity, actual mutable UPDATE values, and evidence still match
+        # exactly under the existing conservative guard.
+        projection = {**incoming, "limit_price": persisted.get("limit_price"),
+                      "ord_type": persisted.get("ord_type")}
+        return same_proven_filled_order(persisted=persisted, incoming=projection, sqlite=sqlite)
+    except (InvalidOperation, TypeError, ValueError, KeyError, OverflowError, AttributeError):
         return False
 
 
