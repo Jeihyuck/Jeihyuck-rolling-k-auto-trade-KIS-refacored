@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -623,6 +624,23 @@ class InfiniteRepository:
             return None
 
 
+    @staticmethod
+    def _scope_cycle_fill_query(sql: str, params: dict, state: InfiniteState,
+                                epoch_id: str | None) -> tuple[str, dict]:
+        # Filter the same exact prefix already required by _belongs_to_cycle
+        # before transferring joined fill/intent/order JSON. This is a fresh
+        # query every time, NOT a cross-tick cache or attribution shortcut.
+        if (os.getenv("KIS_ENV", "").strip().lower() == "practice"
+                and os.getenv("US_TQQQ_EXACT_CYCLE_FILL_QUERY", "1") == "1"
+                and epoch_id and state.symbol == "TQQQ"
+                and state.strategy_id == "TQQQ_INFINITE_V3" and state.cycle_id):
+            prefix = f"TQQQ_INF_V3:{state.cycle_id}:"
+            # substring equality, not LIKE: underscores/percent characters
+            # in a cycle key are literal and cannot admit a different cycle.
+            sql += " AND substr(f.client_order_key,1,:cycle_prefix_len)=:cycle_prefix"
+            params = {**params, "cycle_prefix_len": len(prefix), "cycle_prefix": prefix}
+        return sql, params
+
     def fill_accounting(self, state: InfiniteState, trading_date: date) -> tuple[float, float, float, date | None, float | None]:
         """Return cycle BUY total, today's BUY total, cycle SELL total, last BUY date and first fill price."""
         start = state.cycle_start_date or trading_date
@@ -657,6 +675,7 @@ class InfiniteRepository:
                     LEFT JOIN us_orders o ON o.client_order_key=f.client_order_key
                     WHERE f.symbol=:symbol AND f.trade_date>=:start
                 """
+            sql, params = self._scope_cycle_fill_query(sql, params, state, epoch_id)
             sql += " ORDER BY f.trade_date,f.filled_at,f.created_at"
             rows = conn.execute(text(sql), params).mappings().all()
         return self._summarize_fill_rows(rows, state, trading_date)
@@ -689,6 +708,7 @@ class InfiniteRepository:
                     LEFT JOIN us_orders o ON o.client_order_key=f.client_order_key
                     WHERE f.symbol=:symbol AND f.trade_date>=:start
                 """
+            sql, params = self._scope_cycle_fill_query(sql, params, state, epoch_id)
             sql += " ORDER BY f.trade_date,f.filled_at,f.created_at"
             rows = conn.execute(text(sql), params).mappings().all()
         summary = self._summarize_fill_rows(rows, state, trading_date)
