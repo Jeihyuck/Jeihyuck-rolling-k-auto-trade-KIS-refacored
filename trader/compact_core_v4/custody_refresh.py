@@ -1,0 +1,50 @@
+"""S09: isolated post-fill custody refresh without clearing unresolved proofs.
+
+A native account adapter must obtain the revision before fetching exact fresh
+broker holdings/orderable quantity. This fixture-level token is not independent
+proof of broker chronology or authority; no real broker access occurs here.
+"""
+from hashlib import sha256
+
+import sqlalchemy as sa
+from .decision_events import Scope
+from .reservation_gateway import IsolatedReservationGateway
+
+
+class IsolatedCustodyRefresh:
+    def __init__(self,gateway: IsolatedReservationGateway):
+        if not isinstance(gateway,IsolatedReservationGateway):raise ValueError("isolated gateway required")
+        self.g=gateway
+
+    def refresh(self,*,scope: Scope,symbol: str,writer_term: int,expected_revision: int,
+                previous_snapshot_id: str,new_snapshot_id: str,broker_holding: int,
+                broker_orderable: int,verified_fresh_custody: bool) -> str:
+        if (not isinstance(scope,Scope) or not isinstance(symbol,str) or not symbol
+                or not isinstance(previous_snapshot_id,str) or not previous_snapshot_id
+                or not isinstance(new_snapshot_id,str) or not new_snapshot_id or new_snapshot_id==previous_snapshot_id
+                or type(writer_term) is not int or writer_term<0 or type(expected_revision) is not int or expected_revision<0
+                or type(broker_holding) is not int or type(broker_orderable) is not int
+                or not 0<=broker_orderable<=broker_holding or verified_fresh_custody is not True):
+            return "UNPROVEN_REFRESH_EVIDENCE"
+        key=dict(market=scope.market,account=sha256(scope.account.encode()).hexdigest())
+        physical={**key,"symbol":symbol}
+        with self.g.engine.begin() as conn:
+            writer=self.g._locked(conn,self.g.writer,key,"term")
+            row=self.g._locked(conn,self.g.custody,physical,"holding")
+            if writer is None or writer["term"]!=writer_term or writer["epoch"]!=scope.epoch or row is None:
+                return "WRITER_OR_CUSTODY_UNPROVEN"
+            if row["revision"]!=expected_revision or row["snapshot_id"]!=previous_snapshot_id:
+                return "STALE_REFRESH_REVISION"
+            pending=conn.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
+            if pending is not None:
+                return "FILL_EVIDENCE_PENDING"
+            if row["uncertain"] and row["uncertain_reason"]!="FILL_REQUIRES_FRESH_CUSTODY":
+                return "UNRESOLVED_CUSTODY_FENCE"
+            if broker_holding!=row["holding"]:
+                conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="CUSTODY_MISMATCH"))
+                return "BROKER_LEDGER_HOLDING_MISMATCH"
+            # Exact known holdings must match; no position changes or claim
+            # release are inferred from a snapshot. Reservation subtraction is
+            # still enforced on every subsequent reserve.
+            conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(snapshot_id=new_snapshot_id,orderable=broker_orderable,uncertain=False,uncertain_reason=None,revision=row["revision"]+1))
+        return "CUSTODY_REFRESHED_NO_ORDER_AUTHORITY"

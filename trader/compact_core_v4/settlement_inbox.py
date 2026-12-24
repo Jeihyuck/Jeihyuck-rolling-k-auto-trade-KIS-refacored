@@ -62,7 +62,7 @@ class IsolatedSettlementInbox:
             if prev is not None:
                 if all(prev[k]==v for k,v in key.items()) and prev["client_key"]==client_key and prev["proof_digest"]==proof_digest:
                     return "ACK_ALREADY_BOUND"
-                conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True))
+                conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="ACK_IDENTITY_CONFLICT"))
                 return "ACK_IDENTITY_CONFLICT_FENCED"
             if peer is not None:
                 peer_res=conn.execute(sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id==peer)).mappings().one()
@@ -70,7 +70,7 @@ class IsolatedSettlementInbox:
                 # Account lock already held. Both affected physical symbols
                 # remain fenced, without linking a conflicting ACK.
                 for affected in (physical,peer_physical):
-                    conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,affected)).values(uncertain=True))
+                    conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,affected)).values(uncertain=True,uncertain_reason="ACK_IDENTITY_CONFLICT"))
                 return "ACK_ORDER_ALREADY_BOUND_FENCED"
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="ACKED",cumulative_filled_qty=0,authoritative=True,_conn=conn)
             conn.execute(table.insert().values(**key,attempt_id=attempt_id,client_key=client_key,proof_digest=proof_digest))
@@ -131,7 +131,9 @@ class IsolatedSettlementInbox:
                 raise SettlementConflict("ISOLATED_NATIVE_CLAIM_DELTA_CONFLICT")
             conn.execute(self.g.reservations.update().where(self.g.reservations.c.attempt_id==attempt).values(filled=observation.cumulative_qty,terminal=full))
             remaining=custody["holding"]-decision.qty_delta
-            conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(holding=remaining,orderable=min(custody["orderable"],remaining),uncertain=True))
+            reason = (custody["uncertain_reason"] or "UNCLASSIFIED_CUSTODY_FENCE") if custody["uncertain"] else "FILL_REQUIRES_FRESH_CUSTODY"
+            conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(holding=remaining,orderable=min(custody["orderable"],remaining),uncertain=True,
+                       uncertain_reason=reason,revision=custody["revision"]+1))
         # Native evidence and economic update are atomic. If interrupted before
         # receipt acknowledgement, PENDING remains and exact replay is idempotent.
         settle_atomic(self.engine,obs,apply)
