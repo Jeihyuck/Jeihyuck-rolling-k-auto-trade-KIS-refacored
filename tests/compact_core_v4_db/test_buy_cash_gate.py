@@ -120,3 +120,32 @@ class BuyCashGateTest(unittest.TestCase):
         for table in (self.buy.reserved,self.buy.slot_budget,self.buy.slot_claims,self.g.actions,self.g.attempts):
             self.assertEqual(0,self.count(table))
         self.assertEqual("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve_buy("b","B","US",_slot_admission=self.slot_proof()))
+
+    def exposure_proof(self,cluster,caps=(),default_cap=None,ai_cap=None,existing=()):
+        from dataclasses import replace
+        from trader.compact_core_v4.us_projected_exposure import ProjectedExposure
+        return replace(self.slot_proof(2),exposure=ProjectedExposure(cluster,existing,caps,default_cap,ai_cap,"snapshot"))
+
+    def test_concurrent_cluster_dollar_reservations_share_account_lock(self):
+        self.fund_us_slots()
+        proof=self.exposure_proof("HEALTHCARE",caps=(("HEALTHCARE",100_000_000),))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=[x.result() for x in (pool.submit(self.reserve_buy,"a","A","US",_slot_admission=proof),
+                                         pool.submit(self.reserve_buy,"b","B","US",_slot_admission=proof))]
+        self.assertCountEqual(["CASH_RESERVED_NOT_DISPATCH_AUTHORIZED","projected_cluster_cap_exceeded"],results)
+        self.assertEqual(1,self.count(self.buy.reserved));self.assertEqual(1,self.count(self.buy.slot_claims))
+
+    def test_ai_combined_budget_and_existing_exposure_and_terminal_not_reset(self):
+        self.fund_us_slots()
+        a=self.exposure_proof("AI_SEMI",ai_cap=140_000_000,existing=(("MEGA_TECH",30_000_000),))
+        b=self.exposure_proof("AI_SOFTWARE",ai_cap=140_000_000,existing=(("MEGA_TECH",30_000_000),))
+        self.assertEqual(a.exposure.digest,b.exposure.digest)
+        self.assertEqual("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve_buy(market="US",_slot_admission=a))
+        self.assertEqual("ALREADY_RESERVED",self.reserve_buy(market="US",_slot_admission=a))
+        self.assertEqual("ATTEMPT_ID_CONFLICT",self.reserve_buy(market="US",_slot_admission=b))
+        with self.engine.begin() as c:
+            c.execute(self.buy.reserved.update().where(self.buy.reserved.c.attempt_id=="a").values(terminal=True))
+        self.assertEqual("projected_ai_tech_combined_cap_exceeded",self.reserve_buy("b","B","US",_slot_admission=b))
+        self.assertEqual("US_PROJECTED_EXPOSURE_REFRESH_REQUIRED",self.reserve_buy("b","B","US",_slot_admission=self.slot_proof(2)))
+        self.assertEqual("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve_buy("b","B","US",_slot_admission=self.exposure_proof("HEALTHCARE",ai_cap=140_000_000,existing=(("MEGA_TECH",30_000_000),))))
+        self.assertEqual(2,self.count(self.buy.slot_claims))

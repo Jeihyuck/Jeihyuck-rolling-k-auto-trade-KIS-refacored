@@ -41,7 +41,9 @@ class VerifiedPolicyEntry(unittest.TestCase):
             cluster_guard=dict(portfolio_cluster_guard_status="OK",blocked_clusters=[]),
             candidate=dict(symbol=self.symbol,entry_style="ENTRY_PULLBACK",position_state="NOT_HELD",theme_cluster="HEALTHCARE",sector="Healthcare",trend_score=.8,score_final=.8,rank_final30=3),
             available_slots=2,original_qty=2,session_execution_mode="NORMAL",timeout_entry_block=False,
-            verified_policy_sources=True,original_setup_witness="fixture-native-setup",final_preflight_witness="fixture-projected-risk")
+            verified_policy_sources=True,original_setup_witness="fixture-native-setup",final_preflight_witness="fixture-projected-risk",
+            projected_risk=dict(complete=True,snapshot_at=self.now.isoformat(),source_witness="fixture-projection",
+                cluster_exposure={},cluster_caps_usd={},default_cluster_cap_usd=None,ai_combined_cap_usd=None))
     def reserve(self,policy=None,**changes):
         args=dict(identity=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"US_STANDARD","newAMGN","ENTRY",self.us.trading_date),attempt_id="a",client_order_key="a",qty=2,limit_price=self.quote.ask,fee_buffer=Decimal(1),currency="USD",writer_term=1,cash_snapshot_id="cash",custody_snapshot_id="snap",verified_fresh_cash=True,quote=self.quote,now=self.now,style="ENTRY_PULLBACK",prep=PREP,thresholds=THRESHOLDS,verified_quote_owner=True,max_quote_age=timedelta(seconds=15))|changes
         return self.handoff.reserve_us_verified_policy(self.claim,policy=policy or self.policy,**args).status
@@ -108,3 +110,25 @@ class VerifiedPolicyEntry(unittest.TestCase):
             attempt_id="b",client_order_key="b"))
         self.assertEqual(1,self.count(self.buy.reserved));self.assertEqual(1,self.count(self.g.actions))
         self.assertEqual(1,self.count(self.buy.slot_claims))
+
+    def test_native_frozen_candidates_contend_for_cluster_dollars(self):
+        self.make()
+        with self.engine.begin() as c:
+            c.execute(self.g.custody.insert().values(market="US",account=self.account,symbol="HCA",snapshot_id="snap",holding=0,orderable=0,uncertain=False))
+            c.execute(self.g.binding.insert().values(market="US",account=self.account,epoch=self.us.epoch,owner="US_STANDARD",lifecycle="newHCA",symbol="HCA"))
+        self.policy=self.policy|dict(prep_lock=replace(self.policy["prep_lock"],
+            hot=("AMGN","HCA"),entry_candidates=frozenset({"AMGN","HCA"})),
+            projected_risk=self.policy["projected_risk"]|dict(cluster_exposure={"HEALTHCARE":10},
+                cluster_caps_usd={"HEALTHCARE":str(Decimal(10)+self.quote.ask*2)}))
+        self.assertEqual("US_PROJECTED_EXPOSURE_UNPROVEN",self.reserve(self.policy|dict(projected_risk=None)))
+        self.assertEqual("US_PROJECTED_EXPOSURE_UNPROVEN",self.reserve(self.policy|dict(projected_risk=self.policy["projected_risk"]|dict(complete=False))))
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve())
+        item,quote,now,_=build(self.us,38,symbol="HCA")
+        self.assertEqual("QUEUED",self.inbox.offer(item))
+        self.claim=self.inbox.claim_next(self.us,Lane.ENTRY,term=1)
+        self.quote=quote;self.now=now
+        policy=self.policy|dict(candidate=self.policy["candidate"]|dict(symbol="HCA",rank_final30=4))
+        args=dict(identity=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"US_STANDARD","newHCA","ENTRY",self.us.trading_date),attempt_id="b",client_order_key="b")
+        self.assertEqual("projected_cluster_cap_exceeded",self.reserve(policy,**args))
+        self.assertEqual("US_PROJECTED_EXPOSURE_REFRESH_REQUIRED",self.reserve(policy|dict(projected_risk=policy["projected_risk"]|dict(cluster_caps_usd={"HEALTHCARE":1000})),**args))
+        self.assertEqual(1,self.count(self.buy.reserved));self.assertEqual(1,self.count(self.buy.slot_claims))
