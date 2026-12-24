@@ -36,7 +36,7 @@ class IsolatedBuyCashGate:
           sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
           sa.Column("currency",sa.String,nullable=False),sa.Column("epoch",sa.String,nullable=False),
           sa.Column("snapshot_id",sa.String,nullable=False),sa.Column("spendable_micros",sa.BigInteger,nullable=False),
-          sa.Column("uncertain",sa.Boolean,nullable=False),sa.CheckConstraint("spendable_micros>=0"))
+          sa.Column("uncertain",sa.Boolean,nullable=False),sa.Column("revision",sa.Integer,nullable=False,server_default="0"),sa.CheckConstraint("spendable_micros>=0 AND revision>=0"))
         self.reserved=sa.Table("cc_v4_iso_buy_cash_reservation",md,
           sa.Column("attempt_id",sa.String,primary_key=True),
           sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),
@@ -46,7 +46,9 @@ class IsolatedBuyCashGate:
           sa.Column("qty",sa.Integer,nullable=False),sa.Column("price_micros",sa.BigInteger,nullable=False),
           sa.Column("fee_micros",sa.BigInteger,nullable=False),sa.Column("reserved_micros",sa.BigInteger,nullable=False),
           sa.Column("currency",sa.String,nullable=False),sa.Column("terminal",sa.Boolean,nullable=False),
-          sa.CheckConstraint("qty>0 AND price_micros>0 AND fee_micros>=0 AND reserved_micros>0"))
+          sa.Column("filled_qty",sa.Integer,nullable=False,server_default="0"),
+          sa.Column("filled_cost_micros",sa.BigInteger,nullable=False,server_default="0"),
+          sa.CheckConstraint("qty>0 AND price_micros>0 AND fee_micros>=0 AND reserved_micros>0 AND filled_qty>=0 AND filled_qty<=qty AND filled_cost_micros>=0 AND filled_cost_micros<=reserved_micros"))
     def reserve_initial_buy(self,*,scope,identity,symbol,attempt_id,client_order_key,qty,limit_price,
                             fee_buffer,currency,writer_term,cash_snapshot_id,custody_snapshot_id,
                             verified_fresh_cash,verified_entry_authorized,_conn=None):

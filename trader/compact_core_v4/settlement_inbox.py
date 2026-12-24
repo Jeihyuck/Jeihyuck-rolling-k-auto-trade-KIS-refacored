@@ -111,8 +111,9 @@ class IsolatedSettlementInbox:
     def drain(self, digest: str) -> str:
         with self.engine.connect() as conn:
             receipt=conn.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one()
-        if receipt["state"]!="PENDING":return receipt["state"]
         body=receipt["body"]
+        if body["observation"]["side"]!="SELL":raise SettlementConflict("ISOLATED_SELL_RECEIPT_SIDE_CONFLICT")
+        if receipt["state"]!="PENDING":return receipt["state"]
         if _digest(body)!=digest:raise SettlementConflict("ISOLATED_RECEIPT_DIGEST_INVALID")
         i=dict(body["identity"]);i["trade_date"]=date.fromisoformat(i["trade_date"]);identity=SemanticActionIdentity(**i)
         o=dict(body["observation"]);o["broker_trade_date"]=date.fromisoformat(o["broker_trade_date"]);o["execution_price"]=Decimal(o["execution_price"]);obs=SettlementObservation(**o)
