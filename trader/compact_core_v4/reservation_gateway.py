@@ -58,6 +58,15 @@ class IsolatedReservationGateway:
             sa.Column("requested",sa.Integer,nullable=False),sa.Column("filled",sa.Integer,nullable=False,server_default="0"),sa.Column("terminal",sa.Boolean,nullable=False,server_default=sa.false()),
             sa.CheckConstraint("requested>0 AND filled>=0 AND filled<=requested"))
 
+        self.ack_bindings = sa.Table("cc_v4_iso_ack", self.metadata,
+            sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),
+            sa.Column("trade_date",sa.Date,nullable=False),sa.Column("exchange",sa.String,nullable=False),sa.Column("broker_order_no",sa.String,nullable=False),
+            sa.Column("client_key",sa.String,nullable=False),sa.Column("proof_digest",sa.String,nullable=False),
+            sa.UniqueConstraint("market","account","trade_date","exchange","broker_order_no"))
+        self.receipts = sa.Table("cc_v4_iso_fill_receipt", self.metadata,
+            sa.Column("digest",sa.String(64),primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),sa.Column("symbol",sa.String,nullable=False),
+            sa.Column("attempt_id",sa.String,nullable=False),sa.Column("body",sa.JSON,nullable=False),sa.Column("state",sa.String,nullable=False))
+
     @staticmethod
     def _where(table, values):
         return sa.and_(*(table.c[k] == v for k,v in values.items()))
@@ -104,6 +113,9 @@ class IsolatedReservationGateway:
             inventory=self._locked(conn,self.custody,physical,"holding")
             if inventory is None or inventory["uncertain"] or inventory["snapshot_id"] != custody_snapshot_id:
                 return blocked("CUSTODY_UNPROVEN")
+            pending=conn.execute(sa.select(self.receipts.c.digest).where(self._where(self.receipts,physical),self.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
+            if pending is not None:
+                return blocked("FILL_EVIDENCE_PENDING")
             bind=conn.execute(sa.select(self.binding.c.symbol).where(self._where(self.binding,{**key,"epoch":scope.epoch,"owner":identity.strategy_owner,"lifecycle":identity.lifecycle_id}))).scalar_one_or_none()
             if bind != symbol:
                 return blocked("LIFECYCLE_SYMBOL_UNPROVEN")

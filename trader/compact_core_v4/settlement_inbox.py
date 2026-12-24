@@ -1,0 +1,141 @@
+"""S09: isolated durable exact fill receipt + native atomic consumption.
+
+Original ACK/receipt identities are synthetic caller-provided evidence in tests;
+no real KIS adapter, release for cancellation, production projection or send path.
+"""
+from dataclasses import asdict
+from datetime import date
+from decimal import Decimal
+from hashlib import sha256
+import json
+
+import sqlalchemy as sa
+from trader.execution_state import SemanticActionIdentity
+from trader.settlement.core import SettlementConflict, SettlementObservation, settle_atomic
+
+from .reservation_gateway import IsolatedReservationGateway
+
+
+def _digest(body):
+    return sha256(json.dumps(body,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+
+
+class IsolatedSettlementInbox:
+    def __init__(self, gateway: IsolatedReservationGateway):
+        if not isinstance(gateway, IsolatedReservationGateway):
+            raise ValueError("isolated gateway required")
+        self.g=gateway
+        self.engine=gateway.engine
+
+    def _physical(self, identity, symbol):
+        return dict(market=identity.market,account=identity.account_id,symbol=symbol)
+
+    def _locked_scope(self, conn, physical, epoch):
+        writer=self.g._locked(conn,self.g.writer,{k:v for k,v in physical.items() if k!="symbol"},"term")
+        custody=self.g._locked(conn,self.g.custody,physical,"holding")
+        if writer is None or custody is None or writer["epoch"]!=epoch:
+            raise SettlementConflict("ISOLATED_WRITER_OR_CUSTODY_SCOPE_UNPROVEN")
+        return custody
+
+    def _reservation(self, conn, identity, physical, attempt):
+        r=conn.execute(sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id==attempt).with_for_update()).mappings().one_or_none()
+        if r is None or r["action_key"]!=identity.action_key or any(r[k]!=v for k,v in physical.items()):
+            raise SettlementConflict("ISOLATED_RESERVATION_UNPROVEN")
+        return r
+
+    def bind_ack(self, *, identity: SemanticActionIdentity, symbol: str, attempt_id: str,
+                 client_key: str, broker_order_no: str, exchange: str, proof_digest: str,
+                 authoritative_ack: bool) -> str:
+        # This is an offline explicit ACK witness, never derived from balance.
+        if authoritative_ack is not True or identity.env!="practice" or not isinstance(identity.trade_date,date) or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,client_key,broker_order_no,exchange,proof_digest)):
+            raise SettlementConflict("ISOLATED_ACK_PROVENANCE_UNPROVEN")
+        physical=self._physical(identity,symbol)
+        key=dict(market=identity.market,account=identity.account_id,trade_date=identity.trade_date,exchange=exchange,broker_order_no=broker_order_no)
+        with self.engine.begin() as conn:
+            self._locked_scope(conn,physical,identity.trading_epoch_id)
+            r=self._reservation(conn,identity,physical,attempt_id)
+            if r["client_key"]!=client_key:
+                raise SettlementConflict("ISOLATED_ACK_CLIENT_KEY_CONFLICT")
+            table=self.g.ack_bindings
+            prev=conn.execute(sa.select(table).where(table.c.attempt_id==attempt_id)).mappings().one_or_none()
+            peer=conn.execute(sa.select(table.c.attempt_id).where(self.g._where(table,key))).scalar_one_or_none()
+            if prev is not None:
+                if all(prev[k]==v for k,v in key.items()) and prev["client_key"]==client_key and prev["proof_digest"]==proof_digest:
+                    return "ACK_ALREADY_BOUND"
+                conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True))
+                return "ACK_IDENTITY_CONFLICT_FENCED"
+            if peer is not None:
+                peer_res=conn.execute(sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id==peer)).mappings().one()
+                peer_physical={k:peer_res[k] for k in physical}
+                # Account lock already held. Both affected physical symbols
+                # remain fenced, without linking a conflicting ACK.
+                for affected in (physical,peer_physical):
+                    conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,affected)).values(uncertain=True))
+                return "ACK_ORDER_ALREADY_BOUND_FENCED"
+            self.g.claims.record_observation(identity,attempt_id=attempt_id,state="ACKED",cumulative_filled_qty=0,authoritative=True,_conn=conn)
+            conn.execute(table.insert().values(**key,attempt_id=attempt_id,client_key=client_key,proof_digest=proof_digest))
+        return "ACK_BOUND_NO_DISPATCH"
+
+    def _check_observation(self, conn, identity, physical, attempt_id, obs):
+        r=self._reservation(conn,identity,physical,attempt_id)
+        ack=conn.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==attempt_id)).mappings().one_or_none()
+        if (ack is None or obs.env!="practice" or obs.market!=identity.market or obs.account_scope!=identity.account_id
+                or obs.trading_epoch_id!=identity.trading_epoch_id or obs.strategy_owner!=identity.strategy_owner
+                or obs.position_cycle_id!=identity.lifecycle_id or obs.client_order_key!=r["client_key"]
+                or obs.broker_trade_date!=identity.trade_date or obs.exchange!=ack["exchange"]
+                or obs.broker_order_no!=ack["broker_order_no"] or obs.requested_qty!=r["requested"]
+                or obs.side!="SELL" or obs.evidence_type!="KIS_ORDER_CUMULATIVE_ACTUAL" or type(obs.requested_qty) is not int
+                or type(obs.cumulative_qty) is not int or not 0<obs.cumulative_qty<=obs.requested_qty
+                or obs.execution_price is None):
+            raise SettlementConflict("ISOLATED_FILL_ACK_OR_SCOPE_UNPROVEN")
+        return r
+
+    def receive(self, *, identity: SemanticActionIdentity, symbol: str, attempt_id: str,
+                observation: SettlementObservation, authoritative_fill: bool) -> str:
+        if authoritative_fill is not True or not isinstance(observation,SettlementObservation):
+            raise SettlementConflict("ISOLATED_NATIVE_FILL_UNPROVEN")
+        physical=self._physical(identity,symbol)
+        i=asdict(identity);i["trade_date"]=identity.trade_date.isoformat()
+        o=asdict(observation);o["broker_trade_date"]=observation.broker_trade_date.isoformat();o["execution_price"]=str(observation.execution_price)
+        body=dict(identity=i,symbol=symbol,attempt_id=attempt_id,observation=o)
+        digest=_digest(body)
+        with self.engine.begin() as conn:
+            self._locked_scope(conn,physical,identity.trading_epoch_id)
+            self._check_observation(conn,identity,physical,attempt_id,observation)
+            row=conn.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one_or_none()
+            if row is None:
+                conn.execute(self.g.receipts.insert().values(**physical,attempt_id=attempt_id,digest=digest,body=body,state="PENDING"))
+            elif row["body"]!=body:
+                raise SettlementConflict("ISOLATED_RECEIPT_DIGEST_CONFLICT")
+        return digest
+
+    def drain(self, digest: str) -> str:
+        with self.engine.connect() as conn:
+            receipt=conn.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one()
+        if receipt["state"]!="PENDING":return receipt["state"]
+        body=receipt["body"]
+        if _digest(body)!=digest:raise SettlementConflict("ISOLATED_RECEIPT_DIGEST_INVALID")
+        i=dict(body["identity"]);i["trade_date"]=date.fromisoformat(i["trade_date"]);identity=SemanticActionIdentity(**i)
+        o=dict(body["observation"]);o["broker_trade_date"]=date.fromisoformat(o["broker_trade_date"]);o["execution_price"]=Decimal(o["execution_price"]);obs=SettlementObservation(**o)
+        attempt=body["attempt_id"];physical=self._physical(identity,body["symbol"])
+        if any(receipt[k]!=v for k,v in physical.items()) or receipt["attempt_id"]!=attempt:
+            raise SettlementConflict("ISOLATED_RECEIPT_SCOPE_CONFLICT")
+        def apply(conn, observation, decision):
+            custody=self._locked_scope(conn,physical,identity.trading_epoch_id)
+            r=self._check_observation(conn,identity,physical,attempt,observation)
+            if r["filled"]+decision.qty_delta!=observation.cumulative_qty or custody["holding"]<decision.qty_delta or (r["terminal"] and decision.qty_delta):
+                raise SettlementConflict("ISOLATED_FILL_DELTA_CONFLICT")
+            full=observation.cumulative_qty==r["requested"]
+            snap=self.g.claims.record_observation(identity,attempt_id=attempt,state="FILLED" if full else "PARTIALLY_FILLED",cumulative_filled_qty=observation.cumulative_qty,authoritative=True,_conn=conn)
+            if snap.cumulative_filled_qty!=observation.cumulative_qty or (full and snap.active_attempt_id is not None):
+                raise SettlementConflict("ISOLATED_NATIVE_CLAIM_DELTA_CONFLICT")
+            conn.execute(self.g.reservations.update().where(self.g.reservations.c.attempt_id==attempt).values(filled=observation.cumulative_qty,terminal=full))
+            remaining=custody["holding"]-decision.qty_delta
+            conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(holding=remaining,orderable=min(custody["orderable"],remaining),uncertain=True))
+        # Native evidence and economic update are atomic. If interrupted before
+        # receipt acknowledgement, PENDING remains and exact replay is idempotent.
+        settle_atomic(self.engine,obs,apply)
+        with self.engine.begin() as conn:
+            self._locked_scope(conn,physical,identity.trading_epoch_id)
+            conn.execute(self.g.receipts.update().where(self.g.receipts.c.digest==digest,self.g.receipts.c.state=="PENDING").values(state="APPLIED"))
+        return "APPLIED"
