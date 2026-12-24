@@ -15,6 +15,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -112,6 +113,10 @@ class KisWebSocketPriceService:
         self._connected = threading.Event()
         self._last_error: str | None = None
         self._connection_count = 0
+        self._connection_generation: str | None = None
+        self._kr_generation_sent: set[tuple[str, str]] = set()
+        self._kr_generation_seen: set[str] = set()
+        self._kr_lookup_status: dict[str, str] = {}
         self._reconnect_count = 0
         self._approval_obtained = False
         self._broker_subscriptions_acked: set[tuple[str, str]] = set()
@@ -244,24 +249,45 @@ class KisWebSocketPriceService:
         self._ensure_started()
         return True
 
+    def _log_kr_lookup_locked(self, symbol: str, status: str, age: float | None) -> None:
+        # Log transitions, not every hot-path lookup. A WS cache MISS does not
+        # itself prove REST was attempted or supplied a usable execution quote.
+        generation = self._connection_generation
+        if not generation or self._kr_lookup_status.get(symbol) == status:
+            return
+        self._kr_lookup_status[symbol] = status
+        logger.info(
+            "[KR_WS_LIFECYCLE][LOOKUP] generation=%s symbol=%s status=%s age_sec=%s",
+            generation, symbol, status, round(age, 3) if age is not None else None,
+        )
+
     def get_fresh_quote(self, market: str, symbol: str, *, max_age_sec: float) -> dict[str, Any] | None:
         if not self.network_allowed(market):
             return None
         key = (str(market or "").upper(), self._normalize_symbol(market, symbol))
         with self._lock:
-            # A rejected appkey invalidates the origin/ownership of all WS
-            # quotes, even ones that are younger than the usual TTL.
+            # Keep lookup and generation invalidation serialized.
             if time.monotonic() < self._appkey_busy_until:
+                if key[0] == "KR":
+                    self._log_kr_lookup_locked(key[1], "APPKEY_BUSY", None)
                 return None
             quote = self._quotes.get(key)
-        if not quote:
-            return None
-        age = max(0.0, time.time() - quote.received_at)
-        if age > max(0.05, float(max_age_sec)):
-            return None
-        out = quote.as_dict()
-        out["age_sec"] = age
-        return out
+            if not quote:
+                if key[0] == "KR":
+                    self._log_kr_lookup_locked(key[1], "NO_TRADE", None)
+                return None
+            age = max(0.0, time.time() - quote.received_at)
+            if age > max(0.05, float(max_age_sec)):
+                if key[0] == "KR":
+                    self._log_kr_lookup_locked(key[1], "STALE_TRADE", age)
+                return None
+            out = quote.as_dict()
+            out["age_sec"] = age
+            if key[0] == "KR":
+                self._log_kr_lookup_locked(key[1], "FRESH_TRADE", age)
+                if self._connection_generation:
+                    out["ws_collector_generation"] = self._connection_generation
+            return out
 
     def wait_for_fresh_quote(
         self,
@@ -322,6 +348,20 @@ class KisWebSocketPriceService:
         )
         with self._lock:
             self._quotes[(quote.market, quote.symbol)] = quote
+            if (quote.market == "KR" and self._connection_generation
+                    and quote.symbol not in self._kr_generation_seen):
+                self._kr_generation_seen.add(quote.symbol)
+                subscription = (self.KR_TR_ID, quote.symbol)
+                logger.info(
+                    "[KR_WS_LIFECYCLE][FIRST_TRADE] generation=%s symbol=%s "
+                    "request_seen=%d ack_seen=%d bid_ask_valid=%d native_clock=%d cumulative=%d",
+                    self._connection_generation, quote.symbol,
+                    int(subscription in self._kr_generation_sent),
+                    int(subscription in self._broker_subscriptions_acked),
+                    int(quote.bid is not None and quote.ask is not None and quote.ask >= quote.bid),
+                    int(bool(quote.stck_bsop_date and quote.stck_cntg_hour)),
+                    int(quote.acml_vol is not None),
+                )
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
@@ -582,6 +622,23 @@ class KisWebSocketPriceService:
             return logical_key, subscription
         return None
 
+    def _invalidate_connection(self) -> None:
+        # Every exit (including cancellation/graceful stop and failed owner
+        # IPC startup) invalidates native cache and broker ACK evidence.
+        with self._lock:
+            generation = self._connection_generation
+            self._connected.clear()
+            self._quotes.clear()
+            self._broker_subscriptions_acked.clear()
+            self._pending_unsubscribes.clear()
+            self._approval_obtained = False
+            self._connection_generation = None
+            self._kr_generation_sent.clear()
+            self._kr_generation_seen.clear()
+            self._kr_lookup_status.clear()
+        if generation:
+            logger.info("[KIS_WS][GENERATION_END] generation=%s", generation)
+
     async def _run_forever(self) -> None:
         try:
             import websockets
@@ -616,12 +673,15 @@ class KisWebSocketPriceService:
                     open_timeout=_env_float("KIS_WS_CONNECT_TIMEOUT_SEC", 7.0),
                     max_size=2**20,
                 ) as ws:
-                    self._connection_count += 1
-                    if self._connection_count > 1:
-                        self._reconnect_count += 1
-                    self._connected.set()
+                    with self._lock:
+                        self._connection_count += 1
+                        if self._connection_count > 1:
+                            self._reconnect_count += 1
+                        self._connection_generation = uuid.uuid4().hex
+                        self._connected.set()
                     self._last_error = None
-                    logger.info("[KIS_WS][CONNECTED] url=%s connection=%d", self._ws_url(), self._connection_count)
+                    logger.info("[KIS_WS][CONNECTED] url=%s connection=%d generation=%s",
+                                self._ws_url(), self._connection_count, self._connection_generation)
                     if kr_ws_shared.enabled() and not self._us_process() and self.network_allowed("KR"):
                         try:
                             shared_server = await kr_ws_shared.start_owner_server(self)
@@ -727,6 +787,13 @@ class KisWebSocketPriceService:
                             await ws.send(json.dumps(payload, ensure_ascii=False))
                             sent.add(logical_key)
                             last_subscribe_at = time.monotonic()
+                            if logical_key[0] == "KR":
+                                with self._lock:
+                                    self._kr_generation_sent.add(subscription)
+                                    logger.info(
+                                        "[KR_WS_LIFECYCLE][REQUEST] generation=%s symbol=%s tr_id=%s",
+                                        self._connection_generation, logical_key[1], tr_id,
+                                    )
                             logger.info(
                                 "[KIS_WS][SUBSCRIBE] market=%s symbol=%s tr_id=%s tr_key=%s",
                                 logical_key[0], logical_key[1], tr_id, tr_key,
@@ -741,24 +808,17 @@ class KisWebSocketPriceService:
                             continue
                         await self._handle_message(ws, message)
             except Exception as exc:
-                self._connected.clear()
-                # Quotes from a dead WS generation are not trusted after
-                # disconnect/reconnect, even if still inside the age TTL.
-                with self._lock:
-                    self._quotes.clear()
-                    self._broker_subscriptions_acked.clear()
-                    self._pending_unsubscribes.clear()
-                    self._approval_obtained = False
+                self._invalidate_connection()
                 self._last_error = f"{type(exc).__name__}: {exc}"
                 logger.warning("[KIS_WS][DISCONNECTED] err=%s retry_sec=%.1f", self._last_error, backoff)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2.0, _env_float("KIS_WS_RECONNECT_MAX_SEC", 15.0))
             finally:
+                self._invalidate_connection()
                 try:
                     # The owner socket is closed before releasing the existing
                     # credential flock. A dead generation must not serve quotes.
                     if shared_server is not None:
-                        self._connected.clear()
                         await kr_ws_shared.close_owner_server(shared_server)
                 finally:
                     self._release_owner_lock(owner_stream)
@@ -823,10 +883,18 @@ class KisWebSocketPriceService:
                     raise RuntimeError(f"KIS WebSocket subscription rejected tr_id={tr_id or 'unknown'}")
             else:
                 tr_key = str((payload.get("header") or {}).get("tr_key") or "")
-                if tr_id and tr_key:
+                # KR lifecycle diagnostics require an explicit broker ACK.
+                # Preserve the existing US/non-KR acknowledgement semantics.
+                if (tr_id and tr_key and (tr_id != self.KR_TR_ID
+                        or str((payload.get("body") or {}).get("rt_cd")) == "0")):
                     self._clear_subscription_retry((tr_id, tr_key))
                     with self._lock:
                         self._broker_subscriptions_acked.add((tr_id, tr_key))
+                        if tr_id == self.KR_TR_ID and subscription in self._kr_generation_sent:
+                            logger.info(
+                                "[KR_WS_LIFECYCLE][ACK] generation=%s symbol=%s tr_id=%s",
+                                self._connection_generation, tr_key, tr_id,
+                            )
             return
 
         parts = text.split("|", 3)
