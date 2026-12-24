@@ -73,6 +73,12 @@ class IsolatedReservationGateway:
             sa.Column("action_key",sa.String(64),nullable=False),sa.Column("writer_term",sa.Integer,nullable=False),
             sa.Column("snapshot_id",sa.String,nullable=False),sa.Column("status",sa.String,nullable=False))
 
+        self.cancel_proofs = sa.Table("cc_v4_iso_cancel_proof",self.metadata,
+            sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),
+            sa.Column("trade_date",sa.Date,nullable=False),sa.Column("exchange",sa.String,nullable=False),sa.Column("cancel_order_no",sa.String,nullable=False),
+            sa.Column("proof_digest",sa.String,nullable=False),sa.Column("filled",sa.Integer,nullable=False),sa.Column("cancelled",sa.Integer,nullable=False),
+            sa.UniqueConstraint("market","account","trade_date","exchange","cancel_order_no"))
+
     @staticmethod
     def _where(table, values):
         return sa.and_(*(table.c[k] == v for k,v in values.items()))
