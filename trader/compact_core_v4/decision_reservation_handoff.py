@@ -1,0 +1,68 @@
+"""S06/S08: isolated atomic advisory-to-reservation handoff.
+
+The queue may not acknowledge a sell decision before the native semantic claim
+and physical reservation are durable. Transaction rollback preserves the original
+advisory. A linked result is still not transport authority or broker ACK.
+"""
+from dataclasses import dataclass
+import sqlalchemy as sa
+from trader.execution_state import SemanticActionIdentity
+
+from .decision_events import Lane
+from .decision_payload import encode,event_identity
+from .durable_decision_inbox import IsolatedDurableDecisionInbox,DurableDecisionClaim
+from .reservation_gateway import IsolatedReservationGateway
+
+
+@dataclass(frozen=True)
+class HandoffResult:
+    status: str
+    attempt_id: str
+
+
+class IsolatedDecisionReservationHandoff:
+    def __init__(self,inbox,gateway):
+        if (not isinstance(inbox,IsolatedDurableDecisionInbox) or not isinstance(gateway,IsolatedReservationGateway)
+                or inbox.engine is not gateway.engine):raise ValueError("same isolated engine required")
+        self.inbox=inbox;self.gateway=gateway
+        self.outcomes=sa.Table("cc_v4_iso_advisory_reservation",inbox.metadata,
+          sa.Column("identity",sa.String(64),primary_key=True),
+          sa.Column("digest",sa.String(64),nullable=False),
+          sa.Column("action_key",sa.String(64),nullable=False),
+          sa.Column("attempt_id",sa.String,nullable=False,unique=True),
+          sa.Column("client_key",sa.String,nullable=False),
+          sa.Column("qty",sa.Integer,nullable=False))
+    def reserve_then_complete(self,claim,*,identity,attempt_id,client_order_key,qty,writer_term,
+                              custody_snapshot_id,verified_fresh_custody):
+        blocked=lambda reason:HandoffResult(reason,attempt_id)
+        if (not isinstance(identity,SemanticActionIdentity) or not isinstance(claim,DurableDecisionClaim) or claim.lane not in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION)
+                or claim.item.quote is None or claim.scope!=claim.item.event.scope
+                or claim.item.lane is not claim.lane or event_identity(claim.item)!=claim.identity):
+            return blocked("ADVISORY_IDENTITY_UNPROVEN")
+        # The original account/owner/lifecycle proof stays in native gateway.
+        expected_owner=("PB1" if claim.scope.market=="KR" else "US_STANDARD") if claim.lane is Lane.PB1_PROTECTION else ("KR_INFINITE" if claim.scope.market=="KR" else "TQQQ_INFINITE")
+        if identity.strategy_owner!=expected_owner:return blocked("ADVISORY_OWNER_MISMATCH")
+        k=self.inbox.key(claim.scope,claim.lane);p,digest=encode(claim.item)
+        with self.inbox.engine.begin() as c:
+            owner=self.inbox._lock(c,k)
+            if owner is None or owner["term"]!=claim.term:return blocked("ADVISORY_TERM_STALE")
+            e=self.inbox.events
+            event=c.execute(sa.select(e).where(e.c.lane_key==k,e.c.identity==claim.identity)).mappings().one_or_none()
+            if event is None or event["digest"]!=digest or event["payload"]!=p:return blocked("ADVISORY_PAYLOAD_MISMATCH")
+            old=c.execute(sa.select(self.outcomes).where(self.outcomes.c.identity==claim.identity)).mappings().one_or_none()
+            if old is not None:
+                if event["state"]=="DONE" and all(old[k]==v for k,v in dict(digest=digest,action_key=identity.action_key,attempt_id=attempt_id,client_key=client_order_key,qty=qty).items()):
+                    return blocked("ALREADY_LINKED_NO_DISPATCH")
+                return blocked("ADVISORY_OUTCOME_CONFLICT")
+            if event["state"]!="CLAIMED" or event["token"]!=claim.token or event["term"]!=claim.term:
+                return blocked("ADVISORY_CLAIM_STALE")
+            result=self.gateway.reserve_sell(scope=claim.scope,identity=identity,symbol=claim.item.event.symbol,
+                attempt_id=attempt_id,client_order_key=client_order_key,qty=qty,writer_term=writer_term,
+                custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,_conn=c)
+            if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":return blocked(result.status)
+            c.execute(self.outcomes.insert().values(identity=claim.identity,digest=digest,action_key=identity.action_key,
+                attempt_id=attempt_id,client_key=client_order_key,qty=qty))
+            done=c.execute(e.update().where(e.c.id==event["id"],e.c.state=="CLAIMED",e.c.token==claim.token,
+                e.c.term==claim.term).values(state="DONE",token=None,term=None))
+            if done.rowcount!=1:raise RuntimeError("advisory acknowledgement lost; roll back reservation")
+            return blocked("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED")

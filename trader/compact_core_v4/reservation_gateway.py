@@ -6,6 +6,7 @@ configuration. Explicitly limited to temporary SQLite/local dedicated test PG;
 production authority and native custody adapters remain separate gates.
 """
 from dataclasses import dataclass
+from contextlib import nullcontext
 from hashlib import sha256
 from pathlib import Path
 from tempfile import gettempdir
@@ -92,7 +93,7 @@ class IsolatedReservationGateway:
     def reserve_sell(self, *, scope: Scope, identity: SemanticActionIdentity,
                      symbol: str, attempt_id: str, client_order_key: str, qty: int,
                      writer_term: int, custody_snapshot_id: str,
-                     verified_fresh_custody: bool) -> ReservationResult:
+                     verified_fresh_custody: bool, _conn=None) -> ReservationResult:
         """Reserve an initial native claim; uncertain/prior orders never retried.
 
         All IDs are explicit assertions sourced by the isolated fixture. Native
@@ -118,7 +119,9 @@ class IsolatedReservationGateway:
             return blocked("UNPROVEN_SELL_ACTION")
         key={"market":scope.market,"account":identity.account_id}
         physical={**key,"symbol":symbol}
-        with self.engine.begin() as conn:
+        if _conn is not None and (_conn.engine is not self.engine or not _conn.in_transaction()):
+            raise ValueError("external reservation transaction must use the same isolated engine")
+        with (self.engine.begin() if _conn is None else nullcontext(_conn)) as conn:
             writer=self._locked(conn,self.writer,key,"term")
             if writer is None or writer["epoch"] != scope.epoch or writer["term"] != writer_term:
                 return blocked("WRITER_NOT_CURRENT")
