@@ -948,6 +948,10 @@ def run_sleeve(*, positions: list[dict], price: float, trading_date: date, overl
             repository.save_state(state)
         if state.cycle_id and hasattr(repository, "load_open_orders"):
             if (isinstance(repository, InfiniteRepository)
+                    # Adapter/replay repositories may deliberately implement
+                    # load_open_orders without a SQL engine. Preserve that
+                    # contract; never fall back after a real SQL failure.
+                    and getattr(repository, "engine", None) is not None
                     and os.getenv("KIS_ENV", "").strip().lower() == "practice"
                     and os.getenv("US_TQQQ_OPEN_ORDER_SIDE_PROJECTION", "1") == "1"):
                 open_sides = repository.load_open_order_sides(symbol=config.symbol, cycle_id=state.cycle_id)
