@@ -62,6 +62,7 @@ class IsolatedReservationGateway:
 
         self.ack_bindings = sa.Table("cc_v4_iso_ack", self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),
+            sa.Column("symbol",sa.String,nullable=False),sa.Column("side",sa.String,nullable=False),
             sa.Column("trade_date",sa.Date,nullable=False),sa.Column("exchange",sa.String,nullable=False),sa.Column("broker_order_no",sa.String,nullable=False),
             sa.Column("client_key",sa.String,nullable=False),sa.Column("proof_digest",sa.String,nullable=False),
             sa.UniqueConstraint("market","account","trade_date","exchange","broker_order_no"))

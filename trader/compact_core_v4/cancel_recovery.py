@@ -61,7 +61,7 @@ class IsolatedCancelRecovery:
             ack=conn.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==attempt_id)).mappings().one_or_none()
             if (r is None or ack is None or r["action_key"]!=identity.action_key or any(r[k]!=v for k,v in physical.items())
                     or r["client_key"]!=proof.client_key or r["requested"]!=proof.requested or r["filled"]!=proof.filled
-                    or ack["broker_order_no"]!=proof.broker_order_no or ack["client_key"]!=proof.client_key or ack["exchange"]!=proof.exchange or ack["trade_date"]!=proof.trade_date):
+                    or ack["side"]!="SELL" or ack["symbol"]!=symbol or ack["broker_order_no"]!=proof.broker_order_no or ack["client_key"]!=proof.client_key or ack["exchange"]!=proof.exchange or ack["trade_date"]!=proof.trade_date):
                 return "CANCEL_ORIGINAL_ACK_OR_RESERVATION_UNPROVEN"
             pending=conn.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
             if pending is not None:return "FILL_EVIDENCE_PENDING"

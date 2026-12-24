@@ -58,28 +58,27 @@ class IsolatedSettlementInbox:
                 raise SettlementConflict("ISOLATED_ACK_CLIENT_KEY_CONFLICT")
             table=self.g.ack_bindings
             prev=conn.execute(sa.select(table).where(table.c.attempt_id==attempt_id)).mappings().one_or_none()
-            peer=conn.execute(sa.select(table.c.attempt_id).where(self.g._where(table,key))).scalar_one_or_none()
+            peer=conn.execute(sa.select(table).where(self.g._where(table,key))).mappings().one_or_none()
             if prev is not None:
-                if all(prev[k]==v for k,v in key.items()) and prev["client_key"]==client_key and prev["proof_digest"]==proof_digest:
+                if all(prev[k]==v for k,v in key.items()) and prev["client_key"]==client_key and prev["proof_digest"]==proof_digest and prev["symbol"]==symbol and prev["side"]=="SELL":
                     return "ACK_ALREADY_BOUND"
                 conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="ACK_IDENTITY_CONFLICT"))
                 return "ACK_IDENTITY_CONFLICT_FENCED"
             if peer is not None:
-                peer_res=conn.execute(sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id==peer)).mappings().one()
-                peer_physical={k:peer_res[k] for k in physical}
+                peer_physical={k:peer[k] for k in physical}
                 # Account lock already held. Both affected physical symbols
                 # remain fenced, without linking a conflicting ACK.
                 for affected in (physical,peer_physical):
                     conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,affected)).values(uncertain=True,uncertain_reason="ACK_IDENTITY_CONFLICT"))
                 return "ACK_ORDER_ALREADY_BOUND_FENCED"
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="ACKED",cumulative_filled_qty=0,authoritative=True,_conn=conn)
-            conn.execute(table.insert().values(**key,attempt_id=attempt_id,client_key=client_key,proof_digest=proof_digest))
+            conn.execute(table.insert().values(**key,attempt_id=attempt_id,symbol=symbol,side="SELL",client_key=client_key,proof_digest=proof_digest))
         return "ACK_BOUND_NO_DISPATCH"
 
     def _check_observation(self, conn, identity, physical, attempt_id, obs):
         r=self._reservation(conn,identity,physical,attempt_id)
         ack=conn.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==attempt_id)).mappings().one_or_none()
-        if (ack is None or obs.env!="practice" or obs.market!=identity.market or obs.account_scope!=identity.account_id
+        if (ack is None or ack["side"]!="SELL" or ack["symbol"]!=physical["symbol"] or obs.env!="practice" or obs.market!=identity.market or obs.account_scope!=identity.account_id
                 or obs.trading_epoch_id!=identity.trading_epoch_id or obs.strategy_owner!=identity.strategy_owner
                 or obs.position_cycle_id!=identity.lifecycle_id or obs.client_order_key!=r["client_key"]
                 or obs.broker_trade_date!=identity.trade_date or obs.exchange!=ack["exchange"]
