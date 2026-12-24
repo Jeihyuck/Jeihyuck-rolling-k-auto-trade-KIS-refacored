@@ -114,10 +114,10 @@ def main() -> int:
         # through the auction or extend the trading session's deadline.
         try:
             from trader.kr.day_close_audit import audit as audit_day_close
-            day_audit=audit_day_close(engine=engine,kis=kis,env=ctx.env,now=now_kst())
+            day_audit=audit_day_close(engine=engine,kis=kis,env=ctx.env,now=now_kst(),run_id=ctx.run_id)
         except Exception as exc:
             day_audit={"day_close_state":"DAY_EXIT_UNVERIFIED","day_close_pending":1,
-                       "error_type":type(exc).__name__}
+                       "day_close_audit_state":"FAILED","error_type":type(exc).__name__}
         outcome=merge_day_close_debt(outcome,day_audit)
         runs.finish_run(
             ctx.run_id,

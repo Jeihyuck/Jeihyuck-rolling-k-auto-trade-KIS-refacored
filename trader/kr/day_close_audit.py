@@ -2,44 +2,106 @@
 
 Zero balance is not a fill; this never changes orders, positions or claims.
 """
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
+from pathlib import PurePath
+import traceback
+import logging
 from trader.kr.day_trade_v2 import frozen_plan
 from trader.kr.day_trade_cancel import is_day_v2_sell, persisted_cancel_proof
 
 KST=ZoneInfo("Asia/Seoul")
+logger = logging.getLogger(__name__)
 
 
-def _qty(value):
-    n=Decimal(str(value))
-    if not n.is_finite() or n<0 or n!=n.to_integral_value():
-        raise ValueError("KR_DAY_CLOSE_INVALID_QUANTITY")
-    return int(n)
+class AuditInputError(ValueError):
+    """A bounded reason code and field metadata; do not retain input values."""
+    def __init__(self, reason, *, field, value, code=None):
+        super().__init__(reason)
+        self.reason = reason
+        self.field = field
+        self.value_type = type(value).__name__
+        self.code = _safe_code(code)
 
 
-def _day(value):
-    at=value if isinstance(value,datetime) else datetime.fromisoformat(str(value))
-    if at.tzinfo is None:
-        raise ValueError("KR_DAY_CLOSE_NAIVE_CLOCK")
+def _safe_code(code):
+    return code if isinstance(code, str) and len(code) == 6 and code.isascii() and code.isdigit() else None
+
+
+def _diagnostic(exc, *, stage, code=None, field=None, value=None):
+    # Frames only: no exception messages, source lines, local variables or
+    # raw broker/DB payloads (which may contain account information).
+    return {
+        "stage": stage,
+        "reason": exc.reason if isinstance(exc, AuditInputError) else "KR_DAY_CLOSE_STAGE_FAILED",
+        "error_type": type(exc).__name__,
+        "field": exc.field if isinstance(exc, AuditInputError) else field,
+        "value_type": exc.value_type if isinstance(exc, AuditInputError) else type(value).__name__,
+        "code": (exc.code or _safe_code(code)) if isinstance(exc, AuditInputError) else _safe_code(code),
+        "stack": [{"file": PurePath(frame.filename).name, "line": frame.lineno, "function": frame.name}
+                  for frame in traceback.extract_tb(exc.__traceback__)[-8:]],
+    }
+
+
+def _failure(stage, exc, *, preliminary=None):
+    preliminary = preliminary or {}
+    return {**preliminary, "day_close_state": "DAY_EXIT_UNVERIFIED",
+            "day_close_pending": 1, "day_close_audit_state": "FAILED",
+            "day_close_reasons": [*preliminary.get("day_close_reasons", []), "AUDIT_EXECUTION_UNVERIFIED"],
+            "day_close_diagnostics": [*preliminary.get("day_close_diagnostics", []),
+                                      _diagnostic(exc, stage=stage)]}
+
+
+
+def _qty(value, *, code=None, field="qty"):
+    try:
+        n = Decimal(str(value))
+        if not n.is_finite() or n < 0 or n != n.to_integral_value():
+            raise ValueError
+        return int(n)
+    except (ValueError, TypeError, InvalidOperation, OverflowError):
+        raise AuditInputError("KR_DAY_CLOSE_INVALID_QUANTITY", field=field, value=value, code=code) from None
+
+
+def _day(value, *, code=None, field="clock"):
+    try:
+        at = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    except (ValueError, TypeError, OverflowError):
+        raise AuditInputError("KR_DAY_CLOSE_INVALID_CLOCK", field=field, value=value, code=code) from None
+    if at.tzinfo is None or at.utcoffset() is None:
+        raise AuditInputError("KR_DAY_CLOSE_NAIVE_CLOCK", field=field, value=value, code=code)
     return at.astimezone(KST).date()
 
 
-def holdings_from_full_raw(raw):
+def _read_balance(raw):
     if (not isinstance(raw,dict) or raw.get("_diag_stub") or raw.get("_stub")
             or raw.get("_source")=="http_disabled_stub"
             or raw.get("rt_cd") not in (None,"0",0)
             or not isinstance(raw.get("output1"),list)
-            or not raw.get("output2")
-            or str(raw.get("ctx_area_fk100") or "").strip()
-            or str(raw.get("ctx_area_nk100") or "").strip()):
-        raise ValueError("KR_DAY_CLOSE_BALANCE_UNVERIFIED")
-    result={}
+            or not raw.get("output2")):
+        raise AuditInputError("KR_DAY_CLOSE_BALANCE_UNVERIFIED", field="balance", value=raw)
+    if str(raw.get("ctx_area_fk100") or "").strip() or str(raw.get("ctx_area_nk100") or "").strip():
+        raise AuditInputError("KR_DAY_CLOSE_BALANCE_INCOMPLETE", field="pagination", value=raw)
+    result, errors, seen = {}, [], set()
     for row in raw["output1"]:
-        code=str(row["pdno"])
-        if len(code)!=6 or not code.isascii() or not code.isdigit() or code in result:
-            raise ValueError("KR_DAY_CLOSE_BALANCE_IDENTITY")
-        result[code]=_qty(row["hldg_qty"])
+        code = _safe_code(row.get("pdno")) if isinstance(row, dict) else None
+        try:
+            if not code:
+                raise AuditInputError("KR_DAY_CLOSE_BALANCE_IDENTITY", field="pdno", value=row.get("pdno") if isinstance(row, dict) else row)
+            if code in seen:
+                raise AuditInputError("KR_DAY_CLOSE_BALANCE_DUPLICATE", field="pdno", value=code, code=code)
+            seen.add(code)
+            result[code] = _qty(row.get("hldg_qty"), code=code, field="hldg_qty")
+        except AuditInputError as exc:
+            errors.append(exc)
+    return result, errors
+
+
+def holdings_from_full_raw(raw):
+    result, errors = _read_balance(raw)
+    if errors:
+        raise errors[0]
     return result
 
 
@@ -48,22 +110,32 @@ def evaluate_obligations(positions,orders,holdings,*,now):
     unresolved=[]
     codes=set()
     cycles=set()
-    day=now.astimezone(KST).date()
+    diagnostics=[]
+    day=_day(now, field="now")
     for pos in positions:
         if pos["code"]=="122630":
             continue
         try:
             plan=frozen_plan(pos)
-        except ValueError:
+        except ValueError as exc:
+            diagnostics.append(_diagnostic(exc, stage="POSITION_CONTRACT", code=pos.get("code"), field="entry_exit_plan_json", value=pos.get("entry_exit_plan_json")))
             unresolved.append("INVALID_DAY_CONTRACT")
             continue
         if plan is None:
             continue
-        if pos["status"]=="CLOSED" and pos.get("closed_ts") and _day(pos["closed_ts"])<day:
+        try:
+            if pos["status"]=="CLOSED" and pos.get("closed_ts") and _day(pos["closed_ts"], code=pos["code"], field="closed_ts")<day:
+                continue
+            quantity = _qty(pos.get("qty"), code=pos["code"])
+        except AuditInputError as exc:
+            diagnostics.append(_diagnostic(exc, stage="POSITION"))
+            unresolved.append("POSITION_DATA_UNVERIFIED")
+            codes.add(pos["code"])
+            cycles.add(pos["position_cycle_id"])
             continue
         codes.add(pos["code"])
         cycles.add(pos["position_cycle_id"])
-        if pos["status"]!="CLOSED" or _qty(pos["qty"])!=0:
+        if pos["status"]!="CLOSED" or quantity!=0:
             unresolved.append("DB_POSITION_NOT_CLOSED:"+pos["code"])
     for order in orders:
         if order["code"]=="122630":
@@ -75,7 +147,8 @@ def evaluate_obligations(positions,orders,holdings,*,now):
             continue
         try:
             contract=frozen_plan({"entry_exit_plan_json":req.get("entry_exit_plan")})
-        except ValueError:
+        except ValueError as exc:
+            diagnostics.append(_diagnostic(exc, stage="ORDER_CONTRACT", code=order.get("code"), field="entry_exit_plan", value=req.get("entry_exit_plan")))
             unresolved.append("INVALID_DAY_ORDER_CONTRACT:"+order["code"])
             continue
         if contract is None and order["position_cycle_id"] not in cycles:
@@ -86,8 +159,14 @@ def evaluate_obligations(positions,orders,holdings,*,now):
             if order["side"]=="BUY" and order["position_cycle_id"] not in cycles:
                 # Ignore old fully closed cycles, but a current BUY without a
                 # corresponding DAY position is an unresolved obligation.
-                if _day(order.get("submitted_at") or order.get("created_at"))==day:
-                    unresolved.append("BUY_WITHOUT_POSITION:"+order["code"])
+                try:
+                    source_field = "submitted_at" if order.get("submitted_at") else "created_at"
+                    if _day(order.get(source_field), code=order["code"], field=source_field)==day:
+                        unresolved.append("BUY_WITHOUT_POSITION:"+order["code"])
+                        codes.add(order["code"])
+                except AuditInputError as exc:
+                    diagnostics.append(_diagnostic(exc, stage="ORDER"))
+                    unresolved.append("ORDER_DATE_UNVERIFIED")
                     codes.add(order["code"])
             continue
         if status=="CANCELLED" and is_day_v2_sell(order,req):
@@ -99,7 +178,8 @@ def evaluate_obligations(positions,orders,holdings,*,now):
         unresolved.append("ORDER_UNPROVEN:"+order["code"])
         codes.add(order["code"])
     if not codes and not unresolved:
-        return {"day_close_state":"NOT_APPLICABLE","day_close_pending":0,"day_close_codes":[]}
+        return {"day_close_state":"NOT_APPLICABLE","day_close_pending":0,"day_close_codes":[],
+                "day_close_audit_state":"OK", "day_close_diagnostics":[]}
     for code in sorted(codes):
         if holdings is None:
             unresolved.append("BROKER_BALANCE_UNVERIFIED:"+code)
@@ -111,18 +191,24 @@ def evaluate_obligations(positions,orders,holdings,*,now):
         unresolved.append("MARKET_CLOSE_NOT_YET_OBSERVED")
     return {"day_close_state":"DAY_EXIT_PENDING" if unresolved else "DAY_ZERO_OBSERVED",
             "day_close_pending":int(bool(unresolved)), "day_close_codes":sorted(codes),
-            "day_close_reasons":unresolved,"day_close_observed_at":now.isoformat()}
+            "day_close_reasons":unresolved,"day_close_observed_at":now.isoformat(),
+            "day_close_audit_state":"PARTIAL" if diagnostics else "OK",
+            "day_close_diagnostics":diagnostics}
 
 
-def audit(*,engine,kis,env,now):
+def _audit(*,engine,kis,env,now):
     from trader.kr.recovery_scope_20261104 import resolve_kr_recovery_scope
     from trader.db.schema import schema_for_engine
     import sqlalchemy as sa
     if env!="practice":
         return {"day_close_state":"NOT_APPLICABLE","day_close_pending":0}
-    scope=resolve_kr_recovery_scope(engine=engine,env=env,kis=kis)
-    if scope is None:
-        raise RuntimeError("KR_DAY_CLOSE_SCOPE_UNPROVEN")
+    try:
+        _day(now, field="now")
+        scope=resolve_kr_recovery_scope(engine=engine,env=env,kis=kis)
+        if scope is None:
+            raise AuditInputError("KR_DAY_CLOSE_SCOPE_UNPROVEN", field="scope", value=scope)
+    except Exception as exc:
+        return _failure("SCOPE", exc)
     schema=schema_for_engine(engine)
     def read():
         pe=schema.portfolio_epochs
@@ -137,20 +223,58 @@ def audit(*,engine,kis,env,now):
             positions=conn.execute(scoped(schema.positions)).mappings().all()
             orders=conn.execute(scoped(schema.orders)).mappings().all()
         return positions,orders
-    positions,orders=read()
-    preliminary=evaluate_obligations(positions,orders,None,now=now)
+    try:
+        positions,orders=read()
+        preliminary=evaluate_obligations(positions,orders,None,now=now)
+    except Exception as exc:
+        return _failure("LEDGER_EVALUATION", exc)
     if preliminary["day_close_state"]=="NOT_APPLICABLE":
         return preliminary
     if kis is None:
-        return preliminary
-    _,source,raw=kis.get_balance(force=True,return_source=True,return_raw=True)
-    if source!="api":
-        raise RuntimeError("KR_DAY_CLOSE_BALANCE_NOT_API")
-    holdings=holdings_from_full_raw(raw)
-    if resolve_kr_recovery_scope(engine=engine,env=env,kis=kis)!=scope:
-        raise RuntimeError("KR_DAY_CLOSE_SCOPE_CHANGED")
+        return {**preliminary, "day_close_state":"DAY_EXIT_UNVERIFIED",
+                "day_close_pending":1, "day_close_audit_state":"FAILED"}
+    try:
+        _,source,raw=kis.get_balance(force=True,return_source=True,return_raw=True)
+        if source!="api":
+            raise AuditInputError("KR_DAY_CLOSE_BALANCE_NOT_API", field="source", value=source)
+        holdings, errors=_read_balance(raw)
+    except Exception as exc:
+        return _failure("BROKER_BALANCE", exc, preliminary=preliminary)
+    if errors:
+        report = _failure("BROKER_BALANCE", errors[0], preliminary=preliminary)
+        report["day_close_diagnostics"].extend(_diagnostic(exc, stage="BROKER_BALANCE") for exc in errors[1:])
+        return report
+    try:
+        if resolve_kr_recovery_scope(engine=engine,env=env,kis=kis)!=scope:
+            raise AuditInputError("KR_DAY_CLOSE_SCOPE_CHANGED", field="scope", value=scope)
+    except Exception as exc:
+        return _failure("SCOPE_RECHECK", exc, preliminary=preliminary)
     # Read durable state after broker query. A changed order/position must not
     # be silently treated as if it predated the holdings observation.
-    if read()!=(positions,orders):
-        raise RuntimeError("KR_DAY_CLOSE_LEDGER_CHANGED_DURING_AUDIT")
-    return evaluate_obligations(positions,orders,holdings,now=datetime.now(KST))
+    try:
+        if read()!=(positions,orders):
+            raise AuditInputError("KR_DAY_CLOSE_LEDGER_CHANGED_DURING_AUDIT", field="ledger", value=positions)
+        return evaluate_obligations(positions,orders,holdings,now=datetime.now(KST))
+    except Exception as exc:
+        return _failure("LEDGER_RECHECK", exc, preliminary=preliminary)
+
+
+def audit(*, engine, kis, env, now, run_id=None):
+    if env != "practice":
+        return {"day_close_state":"NOT_APPLICABLE", "day_close_pending":0,
+                "day_close_audit_state":"NOT_APPLICABLE"}
+    try:
+        result = _audit(engine=engine, kis=kis, env=env, now=now)
+    except Exception as exc:
+        result = _failure("AUDIT_ENTRY", exc)
+    # Run ID is supplied only by internal run management; emit a UUID
+    # (or omit it) rather than logging any arbitrary caller input.
+    from uuid import UUID
+    try:
+        run_id = str(UUID(str(run_id))) if run_id is not None else None
+    except (ValueError, TypeError, AttributeError):
+        run_id = None
+    result["day_close_run_id"] = run_id
+    for detail in result.get("day_close_diagnostics", []):
+        logger.warning("[KR_DAY_V2][CLOSE_AUDIT_DIAGNOSTIC] run_id=%s detail=%s", run_id, detail)
+    return result
