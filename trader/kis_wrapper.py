@@ -30,6 +30,7 @@ import requests
 import pytz
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from urllib3.exceptions import ConnectTimeoutError, ReadTimeoutError, MaxRetryError, NewConnectionError
 from urllib.parse import urlparse
 import sqlalchemy as sa
 
@@ -756,6 +757,35 @@ def _breaker_check(method: str, url: str) -> tuple[bool, float | None]:
             )
             return True, float(open_until)
     return False, None
+
+
+def _balance_read_transport_reason(error: BaseException) -> str:
+    """Bounded typed cause inspection; do not log exception args or URLs."""
+    pending = [error]
+    seen = set()
+    while pending and len(seen) < 8:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        # urllib3 NewConnectionError subclasses ConnectTimeoutError but may
+        # mean refusal/DNS rather than an elapsed connection timeout.
+        if isinstance(item, NewConnectionError):
+            return "CONNECT_ERROR"
+        if isinstance(item, (requests.exceptions.ConnectTimeout, ConnectTimeoutError)):
+            return "CONNECT_TIMEOUT"
+        if isinstance(item, (requests.exceptions.ReadTimeout, ReadTimeoutError)):
+            return "READ_TIMEOUT"
+        for cause in (item.__cause__, item.__context__,
+                      item.reason if isinstance(item, MaxRetryError) else None,
+                      *item.args[:3]):
+            if isinstance(cause, BaseException):
+                pending.append(cause)
+    if isinstance(error, requests.exceptions.Timeout):
+        return "TIMEOUT_UNSPECIFIED"
+    if isinstance(error, requests.exceptions.SSLError):
+        return "TLS_ERROR"
+    return "NETWORK_ERROR"
 
 
 def _psbl_order_circuit_fast_fail_enabled(env: str, method: str, url: str) -> bool:
@@ -1962,6 +1992,29 @@ class KisAPI:
                         method.upper(), endpoint_name, endpoint_category,
                         int(bool(is_kr_observer)),
                     )
+                detail_balance_read = (
+                    native_audit and method.upper() == "GET"
+                    and path_lower in {
+                        "/uapi/domestic-stock/v1/trading/inquire-balance",
+                        "/uapi/domestic-stock/v1/trading/inquire-psbl-order",
+                    }
+                    and os.getenv("KR_BALANCE_NATIVE_ATTEMPT_DETAIL", "1") == "1"
+                )
+                detail_attempt_started = time.monotonic() if detail_balance_read else 0.0
+
+                def _log_balance_read_detail(reason: str, status: int | str, quota_reject: bool = False) -> None:
+                    if detail_balance_read:
+                        logger.info(
+                            "[KR_BALANCE_HTTP_DETAIL] rid=%s endpoint=%s attempt=%s "
+                            "reason=%s status=%s quota_reject=%s attempt_elapsed_sec=%.3f "
+                            "call_elapsed_sec=%.3f timeout=%s run_id=%s tick_index=%s",
+                            native_request_id, endpoint_name, i, reason, status, int(quota_reject),
+                            max(0.0, detail_attempt_ended - detail_attempt_started),
+                            max(0.0, detail_attempt_ended - start_ts), request_timeout,
+                            os.getenv("TRADER_RUN_ID") or "NO_RUN_ID",
+                            os.getenv("PB1_LOOP_TICK_INDEX") or "NO_LOOP",
+                        )
+
                 try:
                     if method.upper() == "POST" and path.endswith("/trading/order-cash"):
                         from trader._s03_transport_timing_candidate import invoke
@@ -1974,6 +2027,9 @@ class KisAPI:
                             **kwargs,
                         )
                 except Exception as native_exc:
+                    if detail_balance_read:
+                        detail_attempt_ended = time.monotonic()
+                        _log_balance_read_detail(_balance_read_transport_reason(native_exc), "NONE")
                     if native_audit:
                         logger.warning(
                             "[KR_KIS_HTTP][NETWORK_ERROR] rid=%s endpoint=%s "
@@ -1983,6 +2039,8 @@ class KisAPI:
                             max(0.0, time.monotonic() - start_ts),
                         )
                     raise
+                if detail_balance_read:
+                    detail_attempt_ended = time.monotonic()
                 # This attribute is data provenance only, not broker ACK or
                 # entry authorization. If attachment fails, native conflict
                 # confirmations will remain UNKNOWN/fail-closed.
@@ -1991,6 +2049,8 @@ class KisAPI:
                 except (AttributeError, TypeError):
                     pass
                 status = resp.status_code
+                if detail_balance_read and status != 500:
+                    _log_balance_read_detail("HTTP_RESPONSE", status, quota_reject=status == 429)
                 if native_audit:
                     logger.info(
                         "[KR_KIS_HTTP][RESPONSE] rid=%s endpoint=%s "
@@ -2062,6 +2122,8 @@ class KisAPI:
                                 )
                         except (ValueError, TypeError, AttributeError):
                             pass
+                    if detail_balance_read and status == 500:
+                        _log_balance_read_detail("HTTP_RESPONSE", status, quota_reject=rate_limited_500)
                     if status == 429 or rate_limited_500:
                         _publish_shared_cooldown()
                     if rate_limited_500:
