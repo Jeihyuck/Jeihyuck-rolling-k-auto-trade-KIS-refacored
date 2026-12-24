@@ -7,11 +7,11 @@ Inputs are verified snapshot witnesses; the gate charges projected cluster
 exposure atomically. Final native risk and verified next-snapshot transition
 remain separate requirements.
 """
-from datetime import datetime,timedelta
+from datetime import datetime,timedelta,timezone
 import hashlib
 import math
 from .decision_payload import _dump,_scope
-from .buy_cash_gate import IsolatedSlotAdmission
+from .buy_cash_gate import IsolatedSlotAdmission,risk_holdings_digest
 from .us_projected_exposure import parse_projected_exposure
 from .prep_workset import PrepLockEvidence,build_workset
 from .holding_ownership import HoldingProof
@@ -127,5 +127,5 @@ def evaluate_us_frozen_entry_policy(*,scope,symbol,style,now,snapshot_at,max_sna
     slot_raw=_dump(["US_NATIVE_SLOT_SNAPSHOT_V1",_scope(scope),snapshot_at.isoformat(),
         prep_lock.native_lock_digest,[[p.symbol,p.owner,p.cycle_id,p.quantity,p.orderable] for p in holdings.proven],
         available_slots,effective,overlay_effective,slots["tick_new_slots_after_cap"]])
-    admission=IsolatedSlotAdmission(scope,hashlib.sha256(slot_raw.encode()).hexdigest(),slots["tick_new_slots_after_cap"],exposure)
+    admission=IsolatedSlotAdmission(scope,hashlib.sha256(slot_raw.encode()).hexdigest(),slots["tick_new_slots_after_cap"],exposure,snapshot_at.astimezone(timezone.utc).isoformat(timespec="microseconds"),risk_holdings_digest(holdings))
     return "US_NATIVE_POLICY_ADVISORY_ALLOWED",hashlib.sha256(raw.encode()).hexdigest(),admission
