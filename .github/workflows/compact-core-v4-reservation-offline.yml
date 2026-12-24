@@ -39,5 +39,5 @@ jobs:
       - name: Test temporary SQLite and dedicated loopback PostgreSQL
         run: |
           rm -f .env .env.local .env.price_limit
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" python tests/compact_core_v4_db/run_isolated.py
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_db/run_isolated.py
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py
