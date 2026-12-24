@@ -14,6 +14,8 @@ from trader.execution_state import SemanticActionIdentity
 from .decision_events import Scope
 from .reservation_gateway import IsolatedReservationGateway,ReservationResult
 from .us_projected_exposure import ProjectedExposure
+from .decision_payload import _dump,_scope
+from .holding_ownership import HoldingProof
 
 MAX_MICROS=2**62-1
 
@@ -40,6 +42,15 @@ class IsolatedSlotAdmission:
     digest: str
     capacity: int
     exposure: ProjectedExposure|None=None
+    snapshot_at: str|None=None
+    holdings_digest: str|None=None
+
+
+def risk_holdings_digest(proof):
+    if not isinstance(proof,HoldingProof) or not proof.account_proven or proof.blocked:
+        raise ValueError("verified complete holdings required")
+    return sha256(_dump([_scope(proof.scope),[[p.symbol,p.owner,p.cycle_id,p.quantity,p.orderable]
+        for p in proof.proven]]).encode()).hexdigest()
 
 
 class IsolatedBuyCashGate:
@@ -72,11 +83,16 @@ class IsolatedBuyCashGate:
         self.slot_budget=sa.Table("cc_v4_iso_entry_slot_budget",md,
           sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
           sa.Column("epoch",sa.String,nullable=False),sa.Column("digest",sa.String(64),nullable=False),
-          sa.Column("capacity",sa.Integer,nullable=False),sa.Column("exposure_digest",sa.String(64)),sa.CheckConstraint("capacity>0"))
+          sa.Column("capacity",sa.Integer,nullable=False),sa.Column("exposure_digest",sa.String(64)),sa.Column("snapshot_at",sa.String),sa.Column("holdings_digest",sa.String(64)),sa.CheckConstraint("capacity>0"))
         self.slot_claims=sa.Table("cc_v4_iso_entry_slot_claim",md,
           sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),
           sa.Column("account",sa.String,nullable=False),sa.Column("epoch",sa.String,nullable=False),
           sa.Column("digest",sa.String(64),nullable=False),sa.Column("cluster",sa.String),sa.Column("notional_micros",sa.BigInteger),sa.Index("ix_cc_v4_iso_slot_account","market","account"))
+        self.risk_refreshes=sa.Table("cc_v4_iso_entry_risk_refresh",md,
+          sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
+          sa.Column("previous_digest",sa.String(64),primary_key=True),sa.Column("new_digest",sa.String(64),nullable=False),
+          sa.Column("proof_digest",sa.String(64),nullable=False),
+          sa.UniqueConstraint("market","account","new_digest"))
     def reserve_initial_buy(self,*,scope,identity,symbol,attempt_id,client_order_key,qty,limit_price,
                             fee_buffer,currency,writer_term,cash_snapshot_id,custody_snapshot_id,
                             verified_fresh_cash,verified_entry_authorized,_conn=None,_slot_admission=None):
@@ -133,6 +149,9 @@ class IsolatedBuyCashGate:
             if budget is not None and (budget["epoch"]!=scope.epoch or budget["digest"]!=_slot_admission.digest
                     or budget["capacity"]!=_slot_admission.capacity):
                 return blocked("SLOT_SNAPSHOT_REFRESH_REQUIRED")
+            if budget is not None and (budget["snapshot_at"]!=_slot_admission.snapshot_at or
+                    budget["holdings_digest"]!=_slot_admission.holdings_digest):
+                return blocked("SLOT_SNAPSHOT_REFRESH_REQUIRED")
             if budget is not None and budget["exposure_digest"]!=exposure_digest:
                 return blocked("US_PROJECTED_EXPOSURE_REFRESH_REQUIRED")
             if _slot_admission is not None and budget is None:
@@ -155,7 +174,7 @@ class IsolatedBuyCashGate:
             if _slot_admission is not None:
                 if exposure is None:
                     used=c.execute(sa.select(sa.func.count()).select_from(self.slot_claims).where(
-                        self.g._where(self.slot_claims,key))).scalar_one()
+                        self.g._where(self.slot_claims,key),self.slot_claims.c.digest==_slot_admission.digest)).scalar_one()
                 else:
                     # One grouped query counts admitted slots and adds all
                     # not-yet-reflected projected exposure, including terminal
@@ -163,7 +182,7 @@ class IsolatedBuyCashGate:
                     rows=c.execute(sa.select(self.slot_claims.c.cluster,sa.func.count(),
                         sa.func.sum(self.slot_claims.c.notional_micros),
                         sa.func.count(self.slot_claims.c.notional_micros)).where(
-                        self.g._where(self.slot_claims,key)).group_by(self.slot_claims.c.cluster)).all()
+                        self.g._where(self.slot_claims,key),self.slot_claims.c.digest==_slot_admission.digest).group_by(self.slot_claims.c.cluster)).all()
                     if any(cluster is None or amount is None or n!=known for cluster,n,amount,known in rows):
                         return blocked("US_PROJECTED_EXPOSURE_UNPROVEN")
                     used=sum(n for _,n,_,_ in rows)
@@ -175,6 +194,6 @@ class IsolatedBuyCashGate:
             c.execute(self.reserved.insert().values(**physical,epoch=scope.epoch,attempt_id=attempt_id,action_key=identity.action_key,client_key=client_order_key,qty=qty,price_micros=price,fee_micros=fee,reserved_micros=required,currency=currency,writer_term=writer_term,terminal=False))
             if _slot_admission is not None:
                 if budget is None:
-                    c.execute(self.slot_budget.insert().values(**key,epoch=scope.epoch,digest=_slot_admission.digest,capacity=_slot_admission.capacity,exposure_digest=exposure_digest))
+                    c.execute(self.slot_budget.insert().values(**key,epoch=scope.epoch,digest=_slot_admission.digest,capacity=_slot_admission.capacity,exposure_digest=exposure_digest,snapshot_at=_slot_admission.snapshot_at,holdings_digest=_slot_admission.holdings_digest))
                 c.execute(self.slot_claims.insert().values(**key,epoch=scope.epoch,digest=_slot_admission.digest,attempt_id=attempt_id,cluster=None if exposure is None else exposure.cluster,notional_micros=None if exposure is None else qty*price))
             return ReservationResult("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",attempt_id,qty)
