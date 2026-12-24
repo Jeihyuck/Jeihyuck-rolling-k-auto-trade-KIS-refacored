@@ -1621,16 +1621,23 @@ def _verified_kr_cumulative_sell_evidence(
         or _parse_date_time(row).date() != trade_date
     ):
         return None
-    requested = _to_int(source_order.get("qty"))
-    actual = _to_int(row.get("tot_ccld_qty"))
-    if not requested or requested <= 0 or actual is None or not (0 < actual <= requested):
-        return None
-    try:
-        total = Decimal(str(row.get("tot_ccld_amt") or ""))
-    except (InvalidOperation, ValueError):
-        return None
-    if not total.is_finite() or total <= 0:
-        return None
+    if env == "practice" and source_order.get("strategy") == "pb1_pullback_close":
+        from trader.kr.native_cumulative_amount import exact_pair
+        pair = exact_pair(row, source_order.get("qty"))
+        if pair is None:
+            return None
+        actual, total = pair
+    else:
+        requested = _to_int(source_order.get("qty"))
+        actual = _to_int(row.get("tot_ccld_qty"))
+        if not requested or requested <= 0 or actual is None or not (0 < actual <= requested):
+            return None
+        try:
+            total = Decimal(str(row.get("tot_ccld_amt") or ""))
+        except (InvalidOperation, ValueError):
+            return None
+        if not total.is_finite() or total <= 0:
+            return None
     # Price is derived solely from actual KIS executed notional and quantity,
     # never from an order limit or displayed market quote.
     avg = total / Decimal(actual)
@@ -2212,6 +2219,25 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         # quantity/amount WITHOUT any individual execution-id/price fields.
         # Only a uniquely attributed SELL and a complete, positive broker
         # executed notional may restore economic truth.
+        # A malformed positive native aggregate must not fall through to
+        # the generic status/claim writer as a priced SELL. Zero executed
+        # quantity and genuine individual executions retain existing paths.
+        if (env == "practice" and side == "SELL" and source_order
+                and source_order.get("strategy") == "pb1_pullback_close"
+                and not _first_value(broker_row, ["ccld_no", "trade_id", "exec_id"])
+                and broker_row.get("tot_ccld_qty") not in (None, "")):
+            from trader.kr.native_cumulative_amount import exact_decimal, exact_pair
+            native_qty = exact_decimal(broker_row.get("tot_ccld_qty"))
+            if native_qty != 0 and exact_pair(broker_row, source_order.get("qty")) is None:
+                logger.warning(
+                    "[RECONCILE][KIS_CUMULATIVE][INVALID_ORIGINAL_AMOUNT] code=%s "
+                    "action=KEEP_ORDER_AND_CLAIM_PENDING_NO_RETRY", code,
+                )
+                execution_claim_observation_failures.append({
+                    "client_order_key": client_order_key,
+                    "error": "KR_NATIVE_CUMULATIVE_AMOUNT_UNVERIFIED",
+                })
+                continue
         cumulative_sell_evidence = _verified_kr_cumulative_sell_evidence(
             broker_row,
             source_order=source_order,
