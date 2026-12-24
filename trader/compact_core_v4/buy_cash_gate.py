@@ -49,6 +49,11 @@ class IsolatedBuyCashGate:
           sa.Column("filled_qty",sa.Integer,nullable=False,server_default="0"),
           sa.Column("filled_cost_micros",sa.BigInteger,nullable=False,server_default="0"),
           sa.CheckConstraint("qty>0 AND price_micros>0 AND fee_micros>=0 AND reserved_micros>0 AND filled_qty>=0 AND filled_qty<=qty AND filled_cost_micros>=0 AND filled_cost_micros<=reserved_micros"))
+        self.cash_refreshes=sa.Table("cc_v4_iso_buy_cash_refresh",md,
+          sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),
+          sa.Column("account",sa.String,nullable=False),sa.Column("snapshot_id",sa.String,nullable=False),
+          sa.Column("previous_snapshot_id",sa.String,nullable=False),sa.Column("proof_digest",sa.String(64),nullable=False),
+          sa.UniqueConstraint("market","account","snapshot_id"))
     def reserve_initial_buy(self,*,scope,identity,symbol,attempt_id,client_order_key,qty,limit_price,
                             fee_buffer,currency,writer_term,cash_snapshot_id,custody_snapshot_id,
                             verified_fresh_cash,verified_entry_authorized,_conn=None):
