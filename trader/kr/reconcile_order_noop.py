@@ -80,6 +80,67 @@ def same_proven_filled_order(
         return False
 
 
+_OBSERVATION_KEYS = {
+    "_reconcile_observation", "_reconcile_observation_legacy",
+    "_reconcile_observation_history",
+}
+
+
+def _observation_payload(value: Mapping[str, Any]) -> dict:
+    return {key: val for key, val in value.items() if key not in _OBSERVATION_KEYS}
+
+
+def merge_native_reconcile_observation(
+    *, persisted: Mapping[str, Any], request: Mapping[str, Any],
+    response: Any,
+) -> dict | None:
+    """Keep original intent and exact broker observations without self-copying.
+
+    None means unproven source/echo: leave the legacy update path unchanged.
+    No historical record is deleted. A legacy nested chain is archived verbatim
+    at the same root depth only when a truly different observation arrives.
+    """
+    old = _object(persisted.get("request_json"))
+    evidence = _object(response)
+    broker = request.get("kis_row")
+    if (not old or not evidence or not isinstance(broker, dict)
+            or not str(broker.get("odno") or "").strip().lstrip("0")
+            or not persisted.get("kis_odno")
+            or str(broker["odno"]).strip().lstrip("0") != str(persisted["kis_odno"]).strip().lstrip("0")
+            or not broker.get("pdno") or not persisted.get("code")
+            or str(broker["pdno"]).strip().zfill(6) != str(persisted["code"]).strip().zfill(6)
+            or {"01": "SELL", "02": "BUY"}.get(str(broker.get("sll_buy_dvsn_cd") or ""))
+                != str(persisted.get("side") or "").upper()
+            or not persisted.get("order_id") or not persisted.get("client_order_key")
+            or str(evidence.get("source_order_id") or "") != str(persisted["order_id"])
+            or evidence.get("source_client_order_key") != persisted["client_order_key"]):
+        return None
+    # Only discard an exact echo of a field already durably present. Unknown
+    # or contradictory history must not be silently normalized away.
+    if any(key in request and request[key] != old.get(key) for key in _OBSERVATION_KEYS):
+        return None
+    incoming = _observation_payload(request)
+    previous = old.get("_reconcile_observation")
+    if previous is not None and not isinstance(previous, dict):
+        return None
+    if previous is not None and _observation_payload(previous) == incoming:
+        return dict(old)
+    result = dict(old)
+    if previous is not None:
+        if any(key in previous for key in _OBSERVATION_KEYS):
+            archived = result.get("_reconcile_observation_legacy")
+            if archived is not None and archived != previous:
+                return None
+            result["_reconcile_observation_legacy"] = previous
+        else:
+            history = result.get("_reconcile_observation_history", [])
+            if not isinstance(history, list):
+                return None
+            result["_reconcile_observation_history"] = [*history, previous]
+    result["_reconcile_observation"] = incoming
+    return result
+
+
 def same_replayed_native_partial_sell(
     *, persisted: Mapping[str, Any], request: Mapping[str, Any], response: Any, qty: int,
 ) -> bool:
@@ -111,10 +172,9 @@ def same_replayed_native_partial_sell(
         if (not previous or not isinstance(previous.get("kis_row"), dict)
                 or previous != request.get("_reconcile_observation")):
             return False
-        return (
-            {key: val for key, val in previous.items() if key != "_reconcile_observation"}
-            == {key: val for key, val in request.items() if key != "_reconcile_observation"}
-        )
+        if any(key in request and request[key] != old_request.get(key) for key in _OBSERVATION_KEYS):
+            return False
+        return _observation_payload(previous) == _observation_payload(request)
     except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
         return False
 
