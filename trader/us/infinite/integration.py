@@ -952,11 +952,6 @@ def run_sleeve(*, positions: list[dict], price: float, trading_date: date, overl
             pending_buy, pending_sell = "BUY" in open_sides, "SELL" in open_sides
         else:
             pending_buy, pending_sell = repository.pending_sides(trading_date, config.symbol)
-        pending_buy_notional = (repository.pending_buy_notional(trading_date, config.symbol)
-                                if hasattr(repository, "pending_buy_notional") else 0.0)
-        daily = 0.0
-        if state is not None:
-            _cycle, daily, _sells, _last, _anchor = repository.fill_accounting(state, trading_date)
         decision_state = state
         was_full_exit_pending = bool(state and state.status == Status.EXIT_PENDING)
         regime, multiplier, regime_reserve_permission, entry_allowed, regime_reason = effective_regime(overlay)
@@ -971,12 +966,40 @@ def run_sleeve(*, positions: list[dict], price: float, trading_date: date, overl
         if intraday_overlay_label and intraday_overlay_label != "NORMAL":
             logger.info("[TQQQ_INF][OVERLAY_BYPASS] symbol=TQQQ overlay=%s action=BUY_ALLOWED reason=infinite_strategy_buy_dip",
                         intraday_overlay_label)
-        decision = evaluate(config=config, state=decision_state, position=broker, trading_date=trading_date,
-                            pending_buy=pending_buy, pending_sell=pending_sell,
-                            daily_filled_buy_notional=daily, overlay=overlay,
-                            entry_allowed=entry_allowed, buy_multiplier=multiplier,
-                            regime_reserve_permission=regime_reserve_permission,
-                            effective_regime_name=regime)
+        # In practice, after the normal cycle reconciliation, an authoritative
+        # holding and open-order check, a pure exit-first SELL decision needs
+        # neither today's BUY accounting nor reserved BUY notional. Do not
+        # cache either value across ticks; all non-SELL paths retain the
+        # original fresh BUY accounting and the existing safety fences.
+        decision_args = dict(config=config, state=decision_state, position=broker,
+                             trading_date=trading_date, pending_buy=pending_buy,
+                             pending_sell=pending_sell, overlay=overlay,
+                             buy_multiplier=multiplier,
+                             regime_reserve_permission=regime_reserve_permission,
+                             effective_regime_name=regime)
+        decision = None
+        sell_buy_accounting_skipped = False
+        if (os.getenv("KIS_ENV", "").strip().lower() == "practice"
+                and os.getenv("US_TQQQ_SELL_SKIP_BUY_ACCOUNTING", "1") == "1"
+                and broker_authoritative and broker.qty > 0
+                and decision_state is not None and decision_state.cycle_id
+                and decision_state.status in {Status.ACTIVE, Status.EXIT_PENDING}):
+            exit_candidate = evaluate(**decision_args, entry_allowed=False,
+                                      daily_filled_buy_notional=0.0)
+            if exit_candidate.action == Action.SELL:
+                decision = exit_candidate
+                sell_buy_accounting_skipped = True
+                logger.info("[TQQQ_INF][SELL_BUY_ACCOUNTING] action=SKIP_BUY_ONLY_READS "
+                            "cycle_id=%s reason=%s", decision_state.cycle_id, decision.reason)
+        daily = 0.0
+        pending_buy_notional = 0.0
+        if decision is None:
+            pending_buy_notional = (repository.pending_buy_notional(trading_date, config.symbol)
+                                    if hasattr(repository, "pending_buy_notional") else 0.0)
+            if state is not None:
+                _cycle, daily, _sells, _last, _anchor = repository.fill_accounting(state, trading_date)
+            decision = evaluate(**decision_args, entry_allowed=entry_allowed,
+                                daily_filled_buy_notional=daily)
         # This is the actual owner decision instant, not the earlier session
         # timestamp or a later order/router completion time.
         decision_observed_at = datetime.now(timezone.utc).isoformat()
@@ -1206,8 +1229,11 @@ def run_sleeve(*, positions: list[dict], price: float, trading_date: date, overl
                      "remaining_units": md.get("remaining_units"),
                      "overlay_bypass": True,
                      "overlay_ignored_reason": "infinite_strategy_buy_dip",
-                     "tqqq_daily_committed_before_usd": daily + pending_buy_notional,
-                     "tqqq_cycle_committed_before_usd": state.total_filled_notional + pending_buy_notional,
+                     **({"tqqq_buy_accounting_status": "NOT_APPLICABLE_SELL"}
+                        if sell_buy_accounting_skipped else {
+                            "tqqq_daily_committed_before_usd": daily + pending_buy_notional,
+                            "tqqq_cycle_committed_before_usd": state.total_filled_notional + pending_buy_notional,
+                        }),
                      "tqqq_max_daily_buy_usd": config.max_daily_buy_usd,
                      "tqqq_max_total_capital_usd": config.max_total_capital_usd,
                      **({"tqqq_conflict_first_buy_evidence": dict(decision.metadata)}
