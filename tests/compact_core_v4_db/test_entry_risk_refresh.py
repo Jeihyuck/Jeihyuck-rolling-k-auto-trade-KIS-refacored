@@ -3,11 +3,13 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from decimal import Decimal
+from datetime import datetime,timedelta
 import sqlalchemy as sa
 from trader.compact_core_v4.buy_cash_gate import IsolatedSlotAdmission,risk_holdings_digest
 from trader.compact_core_v4.us_projected_exposure import ProjectedExposure
 from trader.compact_core_v4.entry_risk_refresh import EntryRiskRefreshProof,IsolatedEntryRiskRefresh
 from trader.compact_core_v4.buy_preio_fence import IsolatedBuyPreIOFence
+from trader.compact_core_v4.buy_risk_preio import BuyRiskPreIOProof
 from trader.compact_core_v4.preio_fence import FakeTransport
 from trader.compact_core_v4.custody_refresh import IsolatedCustodyRefresh
 from trader.compact_core_v4.decision_events import Scope
@@ -47,8 +49,10 @@ class RiskRefreshTests(unittest.TestCase):
         with self.engine.begin() as c:c.execute(self.buy.cash.update().where(self.buy.cash.c.market=="US").values(spendable_micros=500_000_000))
         self.first=self.admission("a",0,"2026-12-24T15:00:00.000000+00:00",0)
         self.assertEqual("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve_buy(market="US",_slot_admission=self.first))
-        fence=IsolatedBuyPreIOFence(self.buy);permit=self.arm(fence,"US");self.assertIsNotNone(permit)
-        self.assertEqual("FAKE_ACK_OBSERVED",self.dispatch(fence,permit,FakeTransport()))
+        proof=BuyRiskPreIOProof(self.first,0,self.holdings(0),(("A","snap",0,0,0),("B","snap",0,0,0)),3,20_000_000,True,"fresh-final-risk",timedelta(seconds=15))
+        now=datetime.fromisoformat(self.first.snapshot_at)
+        fence=IsolatedBuyPreIOFence(self.buy);permit=self.arm(fence,"US",risk_proof=proof,risk_now=now);self.assertIsNotNone(permit)
+        self.assertEqual("FAKE_ACK_OBSERVED",self.dispatch(fence,permit,FakeTransport(),risk_proof=proof,risk_now=now+timedelta(seconds=1)))
         return fence,permit
 
     def fresh(self,qty=3,filled=True):
