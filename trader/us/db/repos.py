@@ -3505,6 +3505,68 @@ def _normalize_profit_capture_state(trade_date: str, symbol: str, state: dict | 
     return out
 
 
+def _profit_capture_state_from_rows(lifecycle: str, rows) -> dict:
+    state = {"position_lifecycle_id": lifecycle, "meta": {}}
+    for row in rows:
+        stage = str(row["stage"])
+        status = str(row["stage_status"])
+        state[f"{stage}_pending"] = status == "PENDING"
+        state[f"{stage}_done"] = status == "DONE"
+        state[f"{stage}_order_key"] = row.get("client_order_key")
+        state[f"{stage}_broker_order_no"] = row.get("raw_broker_order_no")
+        state["meta"].update(_parse_json_meta(row.get("state")))
+    return state
+
+
+def _read_profit_capture_batch(engine, trade_date: str, scope: dict[str, str]):
+    """One exact active-epoch snapshot for independent protective evaluations.
+
+    Return None only when there is no active epoch (legacy singleton path).
+    A query error must propagate, never become an empty set of TP stages.
+    """
+    pairs = [(sym, life) for sym, life in scope.items() if life != "LEGACY"]
+    with engine.connect() as conn:
+        epoch_id = _active_us_epoch(conn)
+        if not epoch_id:
+            return None
+        params = {"td": trade_date, "epoch_id": epoch_id}
+        predicates = []
+        for idx, (sym, life) in enumerate(pairs):
+            params[f"s{idx}"] = sym
+            params[f"l{idx}"] = life
+            predicates.append(f"(p.symbol=:s{idx} AND p.position_lifecycle_id=:l{idx})")
+        # Explicit pairs, not independent IN lists (which admit cross-cycle
+        # rows). Rank within each symbol/lifecycle/stage, then preserve the
+        # legacy ascending stage order for metadata reduction.
+        sql = """SELECT symbol,position_lifecycle_id,stage,stage_status,
+                    client_order_key,raw_broker_order_no,cumulative_filled_qty,
+                    state,updated_at,trade_date
+                 FROM (
+                    SELECT p.*, ROW_NUMBER() OVER (
+                        PARTITION BY p.symbol,p.position_lifecycle_id,p.stage
+                        ORDER BY p.trade_date DESC,p.updated_at DESC
+                    ) AS stage_rank
+                    FROM us_profit_capture_lifecycle p
+                    WHERE p.trade_date<=:td AND p.trading_epoch_id=:epoch_id
+                      AND (""" + " OR ".join(predicates) + """)
+                 ) ranked
+                 WHERE stage_rank=1
+                 ORDER BY symbol,position_lifecycle_id,stage"""
+        rows = conn.execute(text(sql), params).mappings().all()
+    grouped = {pair: [] for pair in pairs}
+    for row in rows:
+        pair = (str(row["symbol"]), str(row["position_lifecycle_id"]))
+        if pair not in grouped:
+            raise RuntimeError("US_PROFIT_CAPTURE_BATCH_SCOPE_MISMATCH")
+        grouped[pair].append(row)
+    return {
+        sym: _normalize_profit_capture_state(
+            trade_date, sym, _profit_capture_state_from_rows(life, grouped.get((sym, life), [])), life,
+        )
+        for sym, life in scope.items()
+    }
+
+
 def load_us_profit_capture_state(trade_date: str, symbols: list[str],
                                  lifecycle_by_symbol: dict[str, str] | None = None,
                                  _conn: Any = None) -> dict[str, dict]:
@@ -3516,6 +3578,21 @@ def load_us_profit_capture_state(trade_date: str, symbols: list[str],
     """
     out: dict[str, dict] = {}
     engine = _get_engine_or_none()
+    # Multi-symbol reads from the standard protective evaluator can share
+    # one read-consistent snapshot. Keep transaction-bound writer calls,
+    # single-symbol recovery and non-practice behavior unchanged.
+    scope = {}
+    for symbol in symbols or []:
+        sym = str(symbol or "").strip().upper()
+        if sym:
+            scope[sym] = str((lifecycle_by_symbol or {}).get(sym) or "LEGACY")
+    if (engine is not None and _conn is None
+            and os.getenv("KIS_ENV", "").strip().lower() == "practice"
+            and os.getenv("US_PROFIT_CAPTURE_BATCH_READ", "1") == "1"
+            and 2 <= sum(life != "LEGACY" for life in scope.values()) <= 128):
+        result = _read_profit_capture_batch(engine, trade_date, scope)
+        if result is not None:
+            return result
     for symbol in symbols or []:
         sym = str(symbol or "").strip().upper()
         if not sym:
@@ -3564,14 +3641,7 @@ def load_us_profit_capture_state(trade_date: str, symbols: list[str],
             else:
                 with engine.connect() as conn:
                     rows = _read_profit_capture(conn)
-            state={"position_lifecycle_id":lifecycle,"meta":{}}
-            for row in rows:
-                stage=str(row["stage"]); status=str(row["stage_status"])
-                state[f"{stage}_pending"]=status=="PENDING"
-                state[f"{stage}_done"]=status=="DONE"
-                state[f"{stage}_order_key"]=row.get("client_order_key")
-                state[f"{stage}_broker_order_no"]=row.get("raw_broker_order_no")
-                state["meta"].update(_parse_json_meta(row.get("state")))
+            state = _profit_capture_state_from_rows(lifecycle, rows)
         if state and str(state.get("position_lifecycle_id") or "LEGACY") != lifecycle:
             state = {}
         out[sym] = _normalize_profit_capture_state(trade_date, sym, state, lifecycle)
