@@ -54,6 +54,8 @@ class VerifiedPolicyEntry(unittest.TestCase):
         self.assertEqual("ALREADY_LINKED_NO_DISPATCH",self.reserve())
         self.assertEqual("ADVISORY_OUTCOME_CONFLICT",self.reserve(self.policy|dict(original_setup_witness="changed")))
         self.assertEqual(1,self.count(self.buy.reserved))
+        self.assertEqual(1,self.count(self.buy.slot_claims))
+        self.assertEqual(1,self.count(self.buy.slot_budget))
     def test_prep_and_observation_and_slot_blocks(self):
         self.make(); p=self.policy
         scenarios=[
@@ -87,3 +89,22 @@ class VerifiedPolicyEntry(unittest.TestCase):
         self.assertEqual("US_NATIVE_OVERLAY_QTY_MISMATCH",self.reserve(policy,qty=4))
         self.assertEqual("US_NATIVE_OVERLAY_QTY_MISMATCH",self.reserve(policy,qty=2))
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(policy,qty=qty))
+
+    def test_native_frozen_candidates_contend_for_one_slot(self):
+        self.make()
+        with self.engine.begin() as c:
+            c.execute(self.g.custody.insert().values(market="US",account=self.account,symbol="HCA",snapshot_id="snap",holding=0,orderable=0,uncertain=False))
+            c.execute(self.g.binding.insert().values(market="US",account=self.account,epoch=self.us.epoch,owner="US_STANDARD",lifecycle="newHCA",symbol="HCA"))
+        self.policy=self.policy|dict(available_slots=1,prep_lock=replace(self.policy["prep_lock"],
+            hot=("AMGN","HCA"),entry_candidates=frozenset({"AMGN","HCA"})))
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve())
+        item,quote,now,_=build(self.us,38,symbol="HCA")
+        self.assertEqual("QUEUED",self.inbox.offer(item))
+        self.claim=self.inbox.claim_next(self.us,Lane.ENTRY,term=1)
+        self.quote=quote;self.now=now
+        policy=self.policy|dict(candidate=self.policy["candidate"]|dict(symbol="HCA",rank_final30=4))
+        self.assertEqual("US_NEW_POSITION_SLOTS_RESERVED",self.reserve(policy,
+            identity=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"US_STANDARD","newHCA","ENTRY",self.us.trading_date),
+            attempt_id="b",client_order_key="b"))
+        self.assertEqual(1,self.count(self.buy.reserved));self.assertEqual(1,self.count(self.g.actions))
+        self.assertEqual(1,self.count(self.buy.slot_claims))

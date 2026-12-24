@@ -65,3 +65,58 @@ class BuyCashGateTest(unittest.TestCase):
             c.execute(self.g.reservations.insert().values(market="KR",account=self.account,symbol="A",attempt_id="old",action_key="old-action",writer_term=1,client_key="old-key",requested=1))
         self.assertEqual("PRIOR_SELL_RESERVATION_PENDING",self.reserve_buy())
         self.assertEqual("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve_buy("other",symbol="B"))
+
+    def slot_proof(self,capacity=1,digest="a"*64):
+        from trader.compact_core_v4.buy_cash_gate import IsolatedSlotAdmission
+        return IsolatedSlotAdmission(Scope("US",self.scope.account,self.scope.trading_date,self.scope.epoch),digest,capacity)
+
+    def fund_us_slots(self):
+        with self.engine.begin() as c:
+            c.execute(self.buy.cash.update().where(self.buy.cash.c.market=="US").values(spendable_micros=500_000_000))
+
+    def test_concurrent_us_entries_share_last_slot_not_just_cash(self):
+        self.fund_us_slots()
+        proof=self.slot_proof()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=[x.result() for x in (pool.submit(self.reserve_buy,"a","A","US",_slot_admission=proof),
+                                         pool.submit(self.reserve_buy,"b","B","US",_slot_admission=proof))]
+        self.assertCountEqual(["CASH_RESERVED_NOT_DISPATCH_AUTHORIZED","US_NEW_POSITION_SLOTS_RESERVED"],results)
+        self.assertEqual(1,self.count(self.buy.reserved));self.assertEqual(1,self.count(self.g.actions))
+        self.assertEqual(1,self.count(self.buy.slot_budget));self.assertEqual(1,self.count(self.buy.slot_claims))
+
+    def test_slot_budget_restart_writer_and_cash_refresh_do_not_reset(self):
+        self.fund_us_slots()
+        proof=self.slot_proof()
+        self.assertEqual("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve_buy(market="US",_slot_admission=proof))
+        self.assertEqual("ALREADY_RESERVED",self.reserve_buy(market="US",_slot_admission=proof))
+        self.assertEqual("SLOT_ADMISSION_REQUIRED",self.reserve_buy("b","B","US"))
+        self.assertEqual("SLOT_SNAPSHOT_REFRESH_REQUIRED",self.reserve_buy("b","B","US",_slot_admission=self.slot_proof(2)))
+        self.assertEqual("SLOT_SNAPSHOT_REFRESH_REQUIRED",self.reserve_buy("b","B","US",_slot_admission=self.slot_proof(digest="b"*64)))
+        with self.engine.begin() as c:
+            c.execute(self.g.writer.update().where(self.g.writer.c.market=="US").values(term=2))
+            c.execute(self.buy.cash.update().where(self.buy.cash.c.market=="US").values(snapshot_id="new-cash"))
+            # Synthetic terminal observation alone must not reset native position slots.
+            c.execute(self.buy.reserved.update().where(self.buy.reserved.c.attempt_id=="a").values(terminal=True))
+        self.engine.dispose()
+        self.assertEqual("WRITER_NOT_CURRENT",self.reserve_buy("b","B","US",_slot_admission=proof,cash_snapshot_id="new-cash"))
+        self.assertEqual("US_NEW_POSITION_SLOTS_RESERVED",self.reserve_buy("b","B","US",_slot_admission=proof,writer_term=2,cash_snapshot_id="new-cash"))
+        self.assertEqual(1,self.count(self.buy.slot_claims))
+
+    def test_slot_budget_cannot_ignore_prior_untracked_attempt(self):
+        self.fund_us_slots()
+        self.assertEqual("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve_buy(market="US"))
+        self.assertEqual("PRIOR_UNTRACKED_BUY_RESERVATION",self.reserve_buy("b","B","US",_slot_admission=self.slot_proof()))
+        self.assertEqual(0,self.count(self.buy.slot_budget));self.assertEqual(0,self.count(self.buy.slot_claims))
+
+    def test_slot_reservation_rollback_includes_native_claim_and_cash(self):
+        self.fund_us_slots()
+        @sa.event.listens_for(self.engine,"before_cursor_execute")
+        def fail_insert(conn,cursor,statement,parameters,context,executemany):
+            if statement.startswith("INSERT INTO cc_v4_iso_entry_slot_claim"):
+                raise RuntimeError("injected slot claim write failure")
+        try:
+            with self.assertRaises(RuntimeError):self.reserve_buy(market="US",_slot_admission=self.slot_proof())
+        finally:sa.event.remove(self.engine,"before_cursor_execute",fail_insert)
+        for table in (self.buy.reserved,self.buy.slot_budget,self.buy.slot_claims,self.g.actions,self.g.attempts):
+            self.assertEqual(0,self.count(table))
+        self.assertEqual("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve_buy("b","B","US",_slot_admission=self.slot_proof()))

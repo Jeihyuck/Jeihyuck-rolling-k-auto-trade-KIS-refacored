@@ -90,24 +90,24 @@ class IsolatedBuyDecisionHandoff:
         """Narrow policy + timing path; no caller-only entry authorization bit.
 
         External original setup/final projected preflight witnesses still
-        required. Snapshot-level check is not a shared reservation of sector
-        exposure/slots. Isolated cash gate never authorizes actual transport.
+        required. Slot budget is shared atomically; sector exposure reservation
+        and independent snapshot refresh are separate. Isolated cash gate never authorizes actual transport.
         """
         result=lambda state:HandoffResult(state,reservation.get("attempt_id"))
         if (not isinstance(claim,DurableDecisionClaim) or claim.scope.market!="US"
                 or not isinstance(policy,dict)
                 or any(k in policy for k in ("scope","symbol","style","now","final_qty"))
-                or any(k in reservation for k in ("verified_entry_authorized","policy_witness","_native_evidence"))):
+                or any(k in reservation for k in ("verified_entry_authorized","policy_witness","_native_evidence","_slot_admission"))):
             return result("US_POLICY_EVIDENCE_UNPROVEN")
         try:
-            reason,digest=evaluate_us_frozen_entry_policy(scope=claim.scope,
+            reason,digest,admission=evaluate_us_frozen_entry_policy(scope=claim.scope,
                 symbol=claim.item.event.symbol,style=reservation["style"],now=reservation["now"],
                 final_qty=reservation["qty"],**policy)
         except (KeyError,TypeError,ValueError,ArithmeticError):
             return result("US_POLICY_EVIDENCE_UNPROVEN")
         if digest is None:return result(reason)
         return self.reserve_us_native_advisory(claim,policy_witness=digest,
-            verified_entry_authorized=True,**reservation)
+            verified_entry_authorized=True,_slot_admission=admission,**reservation)
 
     def reserve_us_native_advisory(self, claim, *, quote, now, style, prep,
                                    thresholds, verified_quote_owner, max_quote_age,
@@ -150,7 +150,7 @@ class IsolatedBuyDecisionHandoff:
     def reserve_then_complete(self, claim, *, identity, attempt_id, client_order_key,
                               qty, limit_price, fee_buffer, currency, writer_term,
                               cash_snapshot_id, custody_snapshot_id,
-                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only"):
+                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None):
         result = lambda status: HandoffResult(status, attempt_id)
         if (not isinstance(claim, DurableDecisionClaim) or claim.lane is not Lane.ENTRY
                 or claim.item.bar is None or claim.item.window is None
@@ -189,7 +189,7 @@ class IsolatedBuyDecisionHandoff:
                 symbol=claim.item.event.symbol, attempt_id=attempt_id, client_order_key=client_order_key,
                 qty=qty, limit_price=limit_price, fee_buffer=fee_buffer, currency=currency,
                 writer_term=writer_term, cash_snapshot_id=cash_snapshot_id, custody_snapshot_id=custody_snapshot_id,
-                verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c)
+                verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c, _slot_admission=_slot_admission)
             if reserve.status != "CASH_RESERVED_NOT_DISPATCH_AUTHORIZED":
                 return result(reserve.status)
             c.execute(self.outcomes.insert().values(identity=claim.identity, **exact))
