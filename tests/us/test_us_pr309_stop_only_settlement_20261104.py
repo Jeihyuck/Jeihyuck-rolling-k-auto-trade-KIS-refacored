@@ -224,3 +224,157 @@ def test_tmo_historical_open_one_share_never_terminal_or_claim_release():
     }
     assert not broker_proves_terminal_after_cancel(local, original_kis)
     # No claim mutation, cancellation or release is authorized from OPEN proof.
+
+
+# Close timing and scoped original-day order-book regression.
+from types import SimpleNamespace
+from trader.us.execution import authoritative_reconcile_worker as worker
+from trader.us.execution import protective_stop_settlement_worker as settler
+from trader.us.execution.kis_us_client import KisUSClientError
+from trader.us.data_provider import USDataProvider
+from trader.us import protective_stop_obligation as stops
+from trader.us.db import repos
+import trader.account_state as state
+from trader.us.execution import reconcile
+
+CLOSE_FIXTURE_DAY="2026-12-23"
+CLOSE_FIXTURE_ORIGINAL_DAY="2026-11-03"
+CLOSE_FIXTURE_ACCOUNT="practice:fixture:01"
+
+@pytest.fixture
+def close_debt_fixture(monkeypatch):
+    clock=[100.0]; books=[]; receipts=[]; budgets=[]
+    debts=[dict(account_id=CLOSE_FIXTURE_ACCOUNT,trading_epoch_id="epoch",strategy_owner="US_STANDARD",
+                symbol=s,lifecycle_id="life-"+s,severity=3,target_qty=1)
+           for s in ("AAA","BBB","CCC")]
+    day_by={"AAA":CLOSE_FIXTURE_ORIGINAL_DAY,"BBB":CLOSE_FIXTURE_ORIGINAL_DAY,"CCC":"2026-11-04"}
+    num_by={"AAA":"000001","BBB":"000002","CCC":"000003"}
+    config={"error_dates":set(),"bad_symbols":set(),"elapsed":11.312,"bad_scope":False,"incomplete":False}
+    monkeypatch.setattr(worker.time,"monotonic",lambda:clock[0])
+    monkeypatch.setattr(settler,"_DEFERRED_SETTLEMENT_CURSOR",0)
+    monkeypatch.setattr(state,"get_account_key",lambda **kw:CLOSE_FIXTURE_ACCOUNT)
+    monkeypatch.setattr(state,"resolve_env_name",lambda:"practice")
+    monkeypatch.setattr(stops,"load_pending_stop_obligations",lambda **kw:debts)
+    monkeypatch.setattr(stops,"refresh_soft_stop_fill_progress",lambda **kw:{"updated":0})
+    monkeypatch.setattr(worker,"recover_stop_tp_conflicts_once",lambda **kw:{"total":0,"checked":0})
+    class Row:
+        def __init__(self,value):self.v=value
+        def scalar_one(self):return self.v
+        def mappings(self):return self
+        def all(self):return self.v
+    class Conn:
+        def __enter__(self):return self
+        def __exit__(self,*_):pass
+        def execute(self,sql,params):
+            s=str(sql)
+            if "exact_original_tp" in s:return Row(1)
+            if "COUNT(*)" in s:return Row(0)
+            sym=params["symbol"]
+            return Row([dict(symbol=sym,trade_date=day_by[sym],order_no=num_by[sym],
+                             qty_requested=1,qty_filled=1,env="practice",trading_epoch_id="epoch",
+                             stop_type="hard_stop_full_exit",profit_capture_stage="")])
+    class Engine:
+        def connect(self):return Conn()
+    monkeypatch.setattr(repos,"_get_engine_or_none",lambda:Engine())
+    def balance(**kw):
+        # Original Close: settlement fork began 06:06:06.307, first original-day
+        # GET 06:06:17.619. Preserve the elapsed time, not inferred cause.
+        clock[0]+=config["elapsed"]
+        return dict(status="OK",balance_fetch_status="OK",authoritative_positions=True,
+                    preserve_previous_positions=False,positions=[])
+    monkeypatch.setattr(reconcile,"reconcile_positions",balance)
+    def satisfy(*,debt,proof):
+        assert stops.validate_terminal_broker_proof(debt,proof)
+        receipts.append(debt["symbol"])
+        return True
+    monkeypatch.setattr(stops,"satisfy_stop_obligation_from_broker_proof",satisfy)
+    class Provider(USDataProvider):
+        def __init__(self,deadline):
+            self._offline=False;self.deadline=deadline
+            self._client=SimpleNamespace(_stage_deadline=deadline,_last_us_fills_query_evidence=None)
+            self._tick_context=None
+        def _get_client(self):return self._client
+        def get_order_lookup_provenance(self,trade_date):
+            return dict(verified=True,source="kis_authenticated_order_book",market="US",
+                        env="practice",query_trade_date=trade_date,
+                        account_id=("wrong" if config["bad_scope"] else hashlib.sha256(CLOSE_FIXTURE_ACCOUNT.encode()).hexdigest()))
+        def get_today_orders(self,trade_date):
+            books.append(trade_date)
+            if clock[0]>=self.deadline:raise KisUSClientError("fixture stage deadline")
+            if trade_date in config["error_dates"]:raise KisUSClientError("fixture unavailable")
+            clock[0]+=1.05
+            self._client._last_us_fills_query_evidence=dict(
+                complete=not config["incomplete"],us_trade_date=trade_date,
+                query_id="fixture",pages=1,all_symbols=True,all_sides=True,
+                all_statuses=True,all_exchanges=True)
+            result = [dict(symbol=s,side="SELL",order_no=num_by[s],requested_qty=1,
+                         filled_qty=0 if s in config["bad_symbols"] else 1,
+                         remaining_qty=1 if s in config["bad_symbols"] else 0,
+                         status="OPEN" if s in config["bad_symbols"] else "FILLED",
+                         normalization_result="normalized",filled_qty_present=True,
+                         requested_qty_present=True,remaining_qty_present=True,
+                         broker_operation="ORDER",us_trade_date=trade_date)
+                    for s,d in day_by.items() if d==trade_date]
+            for row in result:
+                if row["symbol"] == "BBB":
+                    row.update(config.get("invalid_row", {}))
+            return result
+    class Parent:
+        def fork_for_stage(self,*,stage_deadline):
+            budgets.append(round(stage_deadline-clock[0],3))
+            return Provider(stage_deadline)
+    return Parent(),Provider,clock,books,receipts,budgets,config
+
+def test_close_original_timing_leaves_proof_budget(close_debt_fixture):
+    parent,_,clock,books,receipts,budgets,config=close_debt_fixture
+    worker.report_stop_recovery_at_boundary(provider=parent,trade_date=CLOSE_FIXTURE_DAY,phase="CLOSE")
+    assert budgets==[10.0,10.0,45.0]
+    assert receipts==["AAA","BBB","CCC"]
+    assert books==[CLOSE_FIXTURE_ORIGINAL_DAY,"2026-11-04"]
+
+def test_am_budget_not_extended(close_debt_fixture):
+    parent,_,clock,books,receipts,budgets,config=close_debt_fixture
+    worker.report_stop_recovery_at_boundary(provider=parent,trade_date=CLOSE_FIXTURE_DAY,phase="AM_START")
+    assert budgets==[10.0,10.0,10.0]
+    assert receipts==[]
+
+def test_one_failed_original_date_does_not_starve_independent_day(close_debt_fixture):
+    _,Provider,clock,books,receipts,_,config=close_debt_fixture
+    config["error_dates"]={CLOSE_FIXTURE_ORIGINAL_DAY}
+    result=settler.settle_verified_stop_debts_once(provider=Provider(200.0),trade_date=CLOSE_FIXTURE_DAY)
+    assert result=={"checked":3,"settled":1,"blocked":2,"total_pending":3}
+    assert receipts==["CCC"]
+    assert books==[CLOSE_FIXTURE_ORIGINAL_DAY,"2026-11-04"]
+
+def test_shared_original_book_still_checks_each_exact_order(close_debt_fixture):
+    _,Provider,clock,books,receipts,_,config=close_debt_fixture
+    config["bad_symbols"]={"BBB"}
+    result=settler.settle_verified_stop_debts_once(provider=Provider(200.0),trade_date=CLOSE_FIXTURE_DAY)
+    assert result=={"checked":3,"settled":2,"blocked":1,"total_pending":3}
+    assert receipts==["AAA","CCC"]
+    assert books==[CLOSE_FIXTURE_ORIGINAL_DAY,"2026-11-04"]
+
+def test_no_cross_invocation_book_cache(close_debt_fixture):
+    _,Provider,clock,books,receipts,_,config=close_debt_fixture
+    provider=Provider(250.0)
+    for _ in range(2):
+        result=settler.settle_verified_stop_debts_once(provider=provider,trade_date=CLOSE_FIXTURE_DAY)
+        assert result["settled"]==3
+    assert books==[CLOSE_FIXTURE_ORIGINAL_DAY,"2026-11-04"]*2
+
+@pytest.mark.parametrize("fault",["bad_scope","incomplete"])
+def test_unverified_book_never_settles(close_debt_fixture,fault):
+    _,Provider,_,books,receipts,_,config=close_debt_fixture
+    config[fault]=True
+    result=settler.settle_verified_stop_debts_once(provider=Provider(200.0),trade_date=CLOSE_FIXTURE_DAY)
+    assert result["settled"]==0 and result["blocked"]==3
+    assert receipts==[]
+    assert books==[CLOSE_FIXTURE_ORIGINAL_DAY,"2026-11-04"]
+
+@pytest.mark.parametrize("bad",[{"side":"BUY"},{"us_trade_date":"2026-11-02"},{"broker_operation":"CANCEL"},{"remaining_qty_present":False},{"filled_qty":2}])
+def test_close_native_shared_book_rejects_wrong_receipt(close_debt_fixture,bad):
+    _,Provider,_,books,receipts,_,config=close_debt_fixture
+    config["invalid_row"]=bad
+    result=settler.settle_verified_stop_debts_once(provider=Provider(200.0),trade_date=CLOSE_FIXTURE_DAY)
+    assert result["settled"]==2 and result["blocked"]==1
+    assert receipts==["AAA","CCC"]
