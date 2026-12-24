@@ -267,10 +267,14 @@ def _exact_kr_buy_cumulative(conn, schema, order, attributed) -> tuple[int, Deci
             or qty != _exact_decimal(row.get("qty")) or qty > base._qty(order.get("qty"))
             or amount is None or amount <= 0 or amount != amount.to_integral_value()
             or fee is None or tax is None
-            or ack.get("broker_cumulative_evidence_type") != _NATIVE_CUM
             or _exact_decimal(ack.get("confirmed_fill_qty")) != qty
             or _exact_decimal(ack.get("confirmed_fill_notional")) != amount):
         return None
+    if ack.get("broker_cumulative_evidence_type") != _NATIVE_CUM:
+        from trader.kr.native_cumulative_amount import legacy_buy_marker_bound, native_buy_display_proven
+        if not (legacy_buy_marker_bound(order, expected, qty, amount)
+                and native_buy_display_proven(native, row, qty, amount)):
+            return None
     return int(qty), amount, fee, tax
 
 
@@ -498,6 +502,16 @@ def _link_buy_fills_retry_safe(*, engine, env: str, strategy: str) -> dict[str, 
                 logger.error("[KR_BROKER_TRUTH][BUY_RETRY][BLOCK] code=%s order_id=%s reason=NATIVE_APPLICATION_WATERMARK_INVALID", code, order_id)
                 continue
             applied_notional, applied_fee, applied_tax = stored_amounts
+            if _stored_obj(order.get("response_json")).get("broker_cumulative_evidence_type") is None:
+                # The legacy NULL exception is replay-only. Never use it
+                # to repair a missing watermark or apply a new economic delta.
+                if (not position or not applied or not all(k in applied for k in ("qty", "notional", "fee", "tax"))
+                        or applied_qty != cumulative_qty or applied_notional != cumulative_notional
+                        or applied_fee != cumulative_fee or applied_tax != cumulative_tax):
+                    logger.error("[KR_BROKER_TRUTH][BUY_RETRY][REVIEW_REQUIRED] code=%s order_id=%s "
+                                 "reason=NATIVE_CUMULATIVE_CORRECTION_REQUIRED source=LEGACY_NATIVE_MARKER_NULL", code, order_id)
+                    continue
+                continue
             if applied and cumulative_qty == applied_qty and (
                 cumulative_notional != applied_notional or cumulative_fee != applied_fee or cumulative_tax != applied_tax
             ):
