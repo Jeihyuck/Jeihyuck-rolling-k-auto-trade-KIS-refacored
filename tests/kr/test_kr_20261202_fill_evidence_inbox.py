@@ -60,7 +60,7 @@ def test_pending_wake_is_readonly_and_deduped(tmp_path):
     from trader.kr.fill_evidence_inbox import pending_wake
     identity=native_identity(ORDER,SCOPE,DAY)
     path=inbox_path(SCOPE,DAY,tmp_path/"private")
-    seen=set()
+    seen={}
     assert pending_wake(path,identity["scope"],seen) is None
     assert not path.exists()
     with closing(connect(path)) as db:
@@ -225,3 +225,99 @@ def test_native_cancel_uses_persisted_pb1_owner(owner):
         assert not is_day_v2_sell(sell,wrong)
     assert not is_day_v2_sell({**sell,"code":"122630"},request)
     assert not is_day_v2_sell({**sell,"env":"real"},request)
+
+
+@pytest.fixture
+def wake_clock(monkeypatch):
+    from datetime import timedelta, timezone
+    from trader.kr import fill_evidence_inbox as inbox
+    class Clock(datetime):
+        at=datetime(2026,12,2,1,tzinfo=timezone.utc)
+        @classmethod
+        def now(cls,tz=None):
+            return cls.at.astimezone(tz) if tz is not None else cls.at.replace(tzinfo=None)
+    monkeypatch.setattr(inbox,"datetime",Clock)
+    return Clock
+
+
+def test_wake_rearms_only_when_durable_retry_due(tmp_path,wake_clock):
+    from datetime import timedelta
+    from trader.kr.fill_evidence_inbox import pending_wake, defer_replay
+    identity=native_identity(ORDER,SCOPE,DAY); key=identity["scope"]
+    path=inbox_path(SCOPE,DAY,tmp_path/"private")
+    seen={}
+    with closing(connect(path)) as db:
+        enqueue(db,identity=identity,response={"rt_cd":"0","output1":[ROW]})
+        assert pending_wake(path,key,seen) is not None
+        digest=pending(db,key)[0][0]
+        defer_replay(db,digest,key,now=wake_clock.at)
+        assert pending_wake(path,key,seen) is None
+        wake_clock.at+=timedelta(seconds=4)
+        assert pending_wake(path,key,seen) is None
+        wake_clock.at+=timedelta(seconds=1)
+        assert pending_wake(path,key,seen)=={"kind":"KR_FILL_EVIDENCE_PENDING","code":"108490","is_order_authorization":False}
+        assert pending_wake(path,key,seen) is None
+        row=pending(db,key,ready_at=wake_clock.at)[0]
+        mark_committed(db,digest,key,row[3])
+        wake_clock.at+=timedelta(seconds=35)
+        assert pending_wake(path,key,seen) is None
+
+
+def test_wake_does_not_skip_ready_unrelated_identity(tmp_path,wake_clock):
+    from trader.kr.fill_evidence_inbox import pending_wake, defer_replay
+    path=inbox_path(SCOPE,DAY,tmp_path/"private"); key=scope_key(SCOPE,DAY)
+    seen={}
+    with closing(connect(path)) as db:
+        for i in range(17):
+            code=f"{108490+i:06d}"
+            identity=native_identity({**ORDER,"order_id":str(i),"client_order_key":str(i),
+                "code":code,"kis_odno":str(100+i)},SCOPE,DAY)
+            enqueue(db,identity=identity,response={"rt_cd":"0","output1":[
+                {**ROW,"pdno":code,"odno":str(100+i)}]})
+        for digest,*_ in pending(db,key,limit=16):
+            defer_replay(db,digest,key,now=wake_clock.at)
+        assert pending_wake(path,key,seen)=={"kind":"KR_FILL_EVIDENCE_PENDING","code":"108506","is_order_authorization":False}
+        assert pending_wake(path,key,seen) is None
+
+
+def test_lost_wake_is_bounded_and_restart_rearms(tmp_path,wake_clock):
+    from datetime import timedelta
+    from trader.kr.fill_evidence_inbox import pending_wake
+    identity=native_identity(ORDER,SCOPE,DAY); key=identity["scope"]
+    path=inbox_path(SCOPE,DAY,tmp_path/"private")
+    seen={}
+    with closing(connect(path)) as db:
+        enqueue(db,identity=identity,response={"rt_cd":"0","output1":[ROW]})
+        assert pending_wake(path,key,seen) is not None
+        wake_clock.at+=timedelta(seconds=29)
+        assert pending_wake(path,key,seen) is None
+        wake_clock.at+=timedelta(seconds=1)
+        assert pending_wake(path,key,seen) is not None
+        assert pending_wake(path,key,seen) is None
+        assert pending_wake(path,key,{}) is not None
+        assert len(pending(db,key))==1
+
+
+def test_durable_retry_wakes_existing_serial_wait_before_regular_tick(tmp_path,wake_clock):
+    from datetime import timedelta
+    from trader.kr.fill_evidence_inbox import pending_wake, defer_replay
+    from trader.kr.quote_wake import wait_for_quote_wake
+    identity=native_identity(ORDER,SCOPE,DAY); key=identity["scope"]
+    path=inbox_path(SCOPE,DAY,tmp_path/"private")
+    seen={}
+    with closing(connect(path)) as db:
+        enqueue(db,identity=identity,response={"rt_cd":"0","output1":[ROW]})
+        assert pending_wake(path,key,seen) is not None
+        digest=pending(db,key)[0][0]
+        defer_replay(db,digest,key,now=wake_clock.at)
+    start=wake_clock.at
+    def sleep(seconds):
+        wake_clock.at+=timedelta(seconds=seconds)
+    hint=wait_for_quote_wake(targets=[],state=SimpleNamespace(select_targets=lambda *a,**k: []),
+        seconds=300,session_end=start+timedelta(minutes=10),now=lambda:wake_clock.at,
+        monotonic=lambda:(wake_clock.at-start).total_seconds(),sleep=sleep,
+        fill_probe=lambda:pending_wake(path,key,seen))
+    assert hint=={"kind":"KR_FILL_EVIDENCE_PENDING","code":"108490","is_order_authorization":False}
+    assert 5 <= (wake_clock.at-start).total_seconds() < 10
+    with closing(connect(path)) as db:
+        assert len(pending(db,key))==1  # a wake cannot write economic state

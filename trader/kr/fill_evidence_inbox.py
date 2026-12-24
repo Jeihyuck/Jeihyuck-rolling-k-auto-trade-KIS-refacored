@@ -339,14 +339,31 @@ def durable_applied(engine, scope, day, identity, raw):
 
 
 def pending_wake(path, key, seen):
-    """Read-only, deduped wake hint; a failed replay cannot spin the loop."""
+    """Read-only wake hint for due FIFO evidence, never order authorization.
+
+    A hint is not proof that the canonical writer ran. Re-arm at the durable
+    retry deadline (if replay deferred), or after a bounded 30s if the tick
+    never reached replay. Keep the serial canonical writer unchanged.
+    """
     if path is None or path.is_symlink() or not path.is_file():
         return None
     try:
+        now = datetime.now(timezone.utc)
         with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=0.1)) as db:
-            for digest, identity, _, _ in pending(db,key,limit=16):
-                if digest not in seen:
-                    seen.add(digest)
+            db.execute("BEGIN")  # readiness and retry marker share a read snapshot
+            ready = pending(db,key,limit=16,ready_at=now)
+            if not ready:
+                return None
+            digests = [row[0] for row in ready]
+            markers = dict(db.execute(
+                "SELECT digest,next_attempt FROM replay_retry WHERE digest IN ("+
+                ",".join("?" for _ in digests)+")", digests))
+            for digest, identity, _, _ in ready:
+                marker = markers.get(digest)
+                previous = seen.get(digest)
+                if (previous is None or previous[0] != marker
+                        or now-previous[1] >= timedelta(seconds=30)):
+                    seen[digest] = (marker, now)
                     return {"kind":"KR_FILL_EVIDENCE_PENDING","code":identity["code"],
                             "is_order_authorization":False}
     except (OSError,ValueError,sqlite3.Error,RuntimeError):
