@@ -555,8 +555,17 @@ def report_stop_recovery_at_boundary(*, provider: Any, trade_date: str, phase: s
     for operation in (refresh_soft_stop_fill_progress, recover_stop_tp_conflicts_once, settle_verified_stop_debts_once):
         try:
             fork = getattr(provider, "fork_for_stage", None)
-            bounded = fork(stage_deadline=time.monotonic() + 10.0) if callable(fork) else provider
+            # Close has no new entry routing deadline. The settlement phase
+            # needs a three-exchange balance, durable reads, and original-day
+            # order books; 10s can expire before the first original GET.
+            # Keep ordinary/AM_START checks and intraday Stage4 budgets as-is.
+            budget = (45.0 if phase == "CLOSE"
+                      and operation is settle_verified_stop_debts_once else 10.0)
+            bounded = fork(stage_deadline=time.monotonic() + budget) if callable(fork) else provider
+            started = time.monotonic()
             result = operation(provider=bounded, trade_date=trade_date)
+            logger.info("[US_STAGE4][STOP_BOUNDARY_BUDGET] phase=%s operation=%s budget_sec=%.1f elapsed_sec=%.3f",
+                        phase, operation.__name__, budget, time.monotonic() - started)
             statuses = set(result.get("statuses") or ())
             unresolved = (
                 bool(statuses - {"CANCEL_TERMINAL_RECONCILED"})

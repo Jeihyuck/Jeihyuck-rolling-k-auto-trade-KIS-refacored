@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import time
 from datetime import datetime, timezone
 
 from sqlalchemy import text
@@ -17,10 +18,37 @@ logger=logging.getLogger(__name__)
 _DEFERRED_SETTLEMENT_CURSOR=0
 
 
+def _verified_original_book(snapshot, *, source_day, account_fingerprint):
+    """Require native account/date/completeness proof before sharing a book."""
+    from trader.us.execution.historical_tp_resolution import digest
+    if not isinstance(snapshot, dict) or snapshot.get("status") != "OK":
+        return None
+    scope, query, rows = (snapshot.get("scope") or {}, snapshot.get("query") or {},
+                          snapshot.get("rows"))
+    if not (isinstance(scope, dict) and isinstance(query, dict)
+            and scope.get("verified") is True
+            and scope.get("source") == "kis_authenticated_order_book"
+            and scope.get("market") == "US" and scope.get("env") == "practice"
+            and scope.get("account_id") == account_fingerprint
+            and scope.get("query_trade_date") == source_day
+            and query.get("complete") is True
+            and query.get("us_trade_date") == source_day
+            and query.get("query_id") and isinstance(query.get("pages"), int)
+            and query["pages"] > 0
+            and all(query.get(k) is True for k in
+                    ("all_symbols", "all_sides", "all_statuses", "all_exchanges"))
+            and isinstance(rows, list)
+            and snapshot.get("rows_sha256") == digest(rows)):
+        return None
+    return rows
+
+
 def settle_verified_stop_debts_once(*, provider, trade_date: str,
                                     limit: int=4, current_orders_only: bool=False) -> dict:
     from trader.account_state import get_account_key, resolve_env_name
     from trader.us.db.repos import _get_engine_or_none
+    from trader.us.data_provider import USDataProvider
+    from trader.us.execution.kis_us_client import KisUSClientError
     from trader.us.execution.reconcile import reconcile_positions
     from trader.us.protective_tp_recovery import broker_proves_terminal_after_cancel
     from trader.us.protective_stop_obligation import (
@@ -166,6 +194,12 @@ def settle_verified_stop_debts_once(*, provider, trade_date: str,
     }
     checked=0
     settled=0
+    # Fresh account/date books are shared only inside this bounded invocation.
+    # The native selector still checks each order number and symbol; never
+    # persist a cached terminal result or treat an unavailable book as empty.
+    native_book_provider = isinstance(provider, USDataProvider)
+    original_books = {}
+    unavailable_days = set()
     for debt in eligible:
         symbol=str(debt.get("symbol") or "").upper()
         life=str(debt.get("lifecycle_id") or "")
@@ -255,10 +289,62 @@ def settle_verified_stop_debts_once(*, provider, trade_date: str,
         originals=[]
         for order_row in orders:
             order=dict(order_row)
-            evidence=provider.get_fills_by_order_no(
-                order_no=str(order["order_no"]),symbol=symbol,
-                trade_date=str(order["trade_date"]),
-            )
+            source_day = str(order["trade_date"])
+            try:
+                lookup = dict(order_no=str(order["order_no"]), symbol=symbol,
+                              trade_date=source_day)
+                if native_book_provider:
+                    if source_day in unavailable_days:
+                        originals = []
+                        break
+                    now_mono = time.monotonic()
+                    deadline = getattr(getattr(provider, "_client", None),
+                                       "_stage_deadline", None)
+                    if deadline is not None and now_mono >= deadline:
+                        raise KisUSClientError("original order book stage expired")
+                    cached = original_books.get(source_day)
+                    if cached is None or not 0 <= now_mono - cached[0] <= 15.0:
+                        snapshot = provider.get_original_day_order_snapshot(source_day)
+                        book = _verified_original_book(
+                            snapshot, source_day=source_day,
+                            account_fingerprint=account_claim,
+                        )
+                        if book is None:
+                            raise KisUSClientError("original order book unavailable")
+                        cached = (time.monotonic(), book)
+                        original_books[source_day] = cached
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise KisUSClientError("original order book stage expired")
+                    lookup["order_book_snapshot"] = cached[1]
+                evidence = provider.get_fills_by_order_no(**lookup)
+            except KisUSClientError as exc:
+                # One missing historical source must not discard independent
+                # debt processing. The affected lifecycle keeps every fence;
+                # do not retry the same failed source in this invocation.
+                if native_book_provider:
+                    unavailable_days.add(source_day)
+                    original_books.pop(source_day, None)
+                logger.warning(
+                    "[US_STAGE4][STOP_SETTLEMENT][ORIGINAL_UNAVAILABLE] "
+                    "symbol=%s source_day=%s error_type=%s action=KEEP_FENCE",
+                    symbol, source_day, type(exc).__name__,
+                )
+                originals = []
+                break
+            # Native shared evidence also requires exact original SELL and
+            # explicit quantities, not a cancel-child row or inferred zero.
+            if native_book_provider and (
+                    not isinstance(evidence, dict)
+                    or evidence.get("side") != "SELL"
+                    or evidence.get("broker_operation") != "ORDER"
+                    or evidence.get("us_trade_date") != source_day
+                    or evidence.get("requested_qty_present") is not True
+                    or evidence.get("remaining_qty_present") is not True
+                    or any(type(evidence.get(k)) is not int or evidence[k] < 0
+                           for k in ("requested_qty", "filled_qty", "remaining_qty"))
+                    or evidence["filled_qty"] > evidence["requested_qty"]):
+                originals = []
+                break
             if not broker_proves_terminal_after_cancel(order,evidence):
                 originals=[]
                 break
