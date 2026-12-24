@@ -14,6 +14,11 @@ from __future__ import annotations
 
 import functools
 import logging
+from datetime import timezone
+from decimal import Decimal, InvalidOperation
+import hashlib
+import json
+from zoneinfo import ZoneInfo
 from typing import Any
 
 import sqlalchemy as sa
@@ -169,6 +174,106 @@ def _all_buy_fills_by_odno(*, engine, env: str) -> dict[str, list[dict[str, Any]
     return result
 
 
+_NATIVE_CUM = "KIS_ORDER_CUMULATIVE_EXECUTION"
+
+
+def _stored_obj(value: Any) -> dict[str, Any]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            return {}
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _native_cumulative_row(row: dict[str, Any]) -> bool:
+    return (
+        _stored_obj(row.get("fill_meta_json")).get("evidence_kind") == _NATIVE_CUM
+        or str(row.get("broker_fill_id") or row.get("trade_id") or "").startswith("KR_KIS_CUM:")
+    )
+
+
+def _exact_decimal(value: Any) -> Decimal | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        result = Decimal(str(value))
+        return result if result.is_finite() and result >= 0 else None
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+def _exact_kr_buy_cumulative(conn, schema, order, attributed) -> tuple[int, Decimal, Decimal, Decimal] | None:
+    """Read one signed native cumulative snapshot; displayed price is not money proof.
+
+    The native writer uses one stable account/day/order/code/side identifier.
+    Refuse mixed or multiple records, mismatched lifecycle, and inconsistent
+    order watermark. A correction is not a new execution.
+    """
+    from trader.account_state import get_account_key
+
+    if len(attributed) != 1:
+        return None
+    row = attributed[0]
+    meta = _stored_obj(row.get("fill_meta_json"))
+    if meta.get("evidence_kind") != _NATIVE_CUM or meta.get("fill_source") != "daily_ccld_order_cumulative":
+        return None
+    scope = ("order_id", "env", "code", "market", "side", "trading_epoch_id",
+             "portfolio_epoch_id", "position_cycle_id", "kis_odno")
+    if any(not str(order.get(k) or "") or str(row.get(k) or "") != str(order.get(k)) for k in scope):
+        return None
+    account = get_account_key(env="practice")
+    if "unknown" in account.split(":"):
+        return None
+    portfolio = conn.execute(sa.select(schema.portfolio_epochs.c.portfolio_epoch_id)
+        .select_from(schema.portfolio_epochs.join(schema.trading_epochs,
+            schema.portfolio_epochs.c.trading_epoch_id == schema.trading_epochs.c.trading_epoch_id))
+        .where(sa.and_(
+        schema.trading_epochs.c.env == "practice",
+        schema.trading_epochs.c.account_id == account,
+        schema.trading_epochs.c.status == "ACTIVE",
+        schema.portfolio_epochs.c.portfolio_epoch_id == order.get("portfolio_epoch_id"),
+        schema.portfolio_epochs.c.trading_epoch_id == order.get("trading_epoch_id"),
+        schema.portfolio_epochs.c.account_id == account,
+        schema.portfolio_epochs.c.env == "practice",
+        schema.portfolio_epochs.c.strategy == "pb1_pullback_close",
+        schema.portfolio_epochs.c.status == "ACTIVE",
+    ))).scalar_one_or_none()
+    if portfolio is None:
+        return None
+    submitted = order.get("submitted_at") or order.get("created_at")
+    if not hasattr(submitted, "astimezone"):
+        return None
+    if submitted.tzinfo is None:
+        submitted = submitted.replace(tzinfo=timezone.utc)
+    day = submitted.astimezone(ZoneInfo("Asia/Seoul")).strftime("%Y%m%d")
+    odno = str(order["kis_odno"])
+    code = str(order["code"])
+    if len(code) != 6 or not code.isascii() or not code.isdigit() or not odno.isascii() or not odno.isdigit():
+        return None
+    expected = f"KR_KIS_CUM:{hashlib.sha256(account.encode()).hexdigest()}:{day}:{odno}:{code}:BUY"
+    if row.get("broker_fill_id") != expected or row.get("trade_id") != expected:
+        return None
+    native = _stored_obj(_stored_obj(row.get("raw_json")).get("kis_response"))
+    if (str(native.get("ord_dt") or "") != day or str(native.get("odno") or "") != odno
+            or str(native.get("pdno") or "") != code or str(native.get("sll_buy_dvsn_cd") or "") != "02"):
+        return None
+    qty = _exact_decimal(native.get("tot_ccld_qty"))
+    amount = _exact_decimal(native.get("tot_ccld_amt"))
+    fee = _exact_decimal(row.get("fee"))
+    tax = _exact_decimal(row.get("tax"))
+    ack = _stored_obj(order.get("response_json"))
+    if (qty is None or qty <= 0 or qty != qty.to_integral_value()
+            or qty != _exact_decimal(row.get("qty")) or qty > base._qty(order.get("qty"))
+            or amount is None or amount <= 0 or amount != amount.to_integral_value()
+            or fee is None or tax is None
+            or ack.get("broker_cumulative_evidence_type") != _NATIVE_CUM
+            or _exact_decimal(ack.get("confirmed_fill_qty")) != qty
+            or _exact_decimal(ack.get("confirmed_fill_notional")) != amount):
+        return None
+    return int(qty), amount, fee, tax
+
+
 def _link_buy_fills_retry_safe(*, engine, env: str, strategy: str) -> dict[str, int]:
     """Reconcile BUY fills with a durable retry path for already-owned fills."""
     schema = schema_for_engine(engine)
@@ -211,6 +316,21 @@ def _link_buy_fills_retry_safe(*, engine, env: str, strategy: str) -> dict[str, 
                 )
                 continue
 
+            from trader.account_state import env_flag
+            native_guard = (
+                env == "practice" and strategy == "pb1_pullback_close"
+                and env_flag("KR_NATIVE_BUY_EXACT_CUMULATIVE_AMOUNT", default=True)
+            )
+            native_hint = native_guard and (
+                _stored_obj(order.get("response_json")).get("broker_cumulative_evidence_type") == _NATIVE_CUM
+                or any(_native_cumulative_row(fill) for fill in observed_rows)
+            )
+            if native_hint and any(str(fill.get("order_id") or "") != str(order_id) for fill in observed_rows):
+                # A cumulative proof is never attributed here by numeric ODNO
+                # alone. The native writer owns exact linkage and recovery.
+                logger.error("[KR_BROKER_TRUTH][BUY_RETRY][BLOCK] code=%s order_id=%s reason=NATIVE_CUMULATIVE_ECONOMICS_UNVERIFIED", code, order_id)
+                continue
+
             # Claim only still-unowned executions. Already-owned rows are kept in
             # scope so a prior crash after attribution can be repaired here.
             for fill in observed_rows:
@@ -247,6 +367,19 @@ def _link_buy_fills_retry_safe(*, engine, env: str, strategy: str) -> dict[str, 
             )
             cumulative_fee = sum(base._px(row.get("fee")) for row in attributed)
             cumulative_tax = sum(base._px(row.get("tax")) for row in attributed)
+            exact_native = native_guard and (
+                native_hint or any(_native_cumulative_row(row) for row in attributed)
+            )
+            if exact_native:
+                proof = _exact_kr_buy_cumulative(conn, schema, order, attributed)
+                if proof is None:
+                    logger.error(
+                        "[KR_BROKER_TRUTH][BUY_RETRY][BLOCK] code=%s order_id=%s "
+                        "reason=NATIVE_CUMULATIVE_ECONOMICS_UNVERIFIED",
+                        code, order_id,
+                    )
+                    continue
+                cumulative_qty, cumulative_notional, cumulative_fee, cumulative_tax = proof
             order_qty = base._qty(order.get("qty"))
             # A prior cumulative snapshot may already have been written as a
             # separate fill. Summing 22+48 for a 48-share order is NOT 70
@@ -264,6 +397,9 @@ def _link_buy_fills_retry_safe(*, engine, env: str, strategy: str) -> dict[str, 
             )
             # Do not rewrite a terminal/unchanged status every normal tick.
             # This changes no economics and retains the original audit time.
+            if exact_native and str(order.get("status") or "").upper() != canonical_status:
+                logger.error("[KR_BROKER_TRUTH][BUY_RETRY][BLOCK] code=%s order_id=%s reason=NATIVE_CUMULATIVE_STATUS_CONFLICT", code, order_id)
+                continue
             if str(order.get("status") or "").upper() != canonical_status:
                 conn.execute(
                     sa.update(schema.orders)
@@ -347,11 +483,39 @@ def _link_buy_fills_retry_safe(*, engine, env: str, strategy: str) -> dict[str, 
                 )
                 continue
 
+        if exact_native:
+            if position and str(position.get("trading_epoch_id") or "") != str(order.get("trading_epoch_id") or ""):
+                logger.error("[KR_BROKER_TRUTH][BUY_RETRY][BLOCK] code=%s order_id=%s reason=NATIVE_POSITION_EPOCH_MISMATCH", code, order_id)
+                continue
+            marker_qty = _exact_decimal(applied.get("qty", 0))
+            if marker_qty is None or marker_qty != applied_qty:
+                logger.error("[KR_BROKER_TRUTH][BUY_RETRY][BLOCK] code=%s order_id=%s reason=NATIVE_APPLICATION_WATERMARK_INVALID", code, order_id)
+                continue
+            # Do not convert exact original KRW through a REAL display price
+            # or through a floating-point application watermark.
+            stored_amounts = [_exact_decimal(applied.get(key, 0)) for key in ("notional", "fee", "tax")]
+            if any(value is None for value in stored_amounts):
+                logger.error("[KR_BROKER_TRUTH][BUY_RETRY][BLOCK] code=%s order_id=%s reason=NATIVE_APPLICATION_WATERMARK_INVALID", code, order_id)
+                continue
+            applied_notional, applied_fee, applied_tax = stored_amounts
+            if applied and cumulative_qty == applied_qty and (
+                cumulative_notional != applied_notional or cumulative_fee != applied_fee or cumulative_tax != applied_tax
+            ):
+                logger.error(
+                    "[KR_BROKER_TRUTH][BUY_RETRY][REVIEW_REQUIRED] code=%s order_id=%s "
+                    "reason=NATIVE_CUMULATIVE_CORRECTION_REQUIRED source=KIS_CUMULATIVE_V1 "
+                    "delta_qty=0 delta_amount=%s delta_fee=%s delta_tax=%s",
+                    code, order_id, cumulative_notional-applied_notional,
+                    cumulative_fee-applied_fee, cumulative_tax-applied_tax,
+                )
+                continue
+
         delta_qty = cumulative_qty - applied_qty
         delta_notional = cumulative_notional - applied_notional
         delta_fee = cumulative_fee - applied_fee
         delta_tax = cumulative_tax - applied_tax
-        if delta_qty < 0 or delta_notional < -1e-9 or delta_fee < -1e-9 or delta_tax < -1e-9:
+        threshold = Decimal(0) if exact_native else -1e-9
+        if delta_qty < 0 or delta_notional < threshold or delta_fee < threshold or delta_tax < threshold:
             logger.error(
                 "[KR_BROKER_TRUTH][BUY_RETRY][BLOCK] code=%s order_id=%s reason=CUMULATIVE_REGRESSION cumulative=%s applied=%s",
                 code,
@@ -375,9 +539,9 @@ def _link_buy_fills_retry_safe(*, engine, env: str, strategy: str) -> dict[str, 
         new_applied_map = dict(applied_map)
         new_applied_map[str(order_id)] = {
             "qty": cumulative_qty,
-            "notional": cumulative_notional,
-            "fee": cumulative_fee,
-            "tax": cumulative_tax,
+            "notional": int(cumulative_notional) if exact_native else cumulative_notional,
+            "fee": float(cumulative_fee) if exact_native else cumulative_fee,
+            "tax": float(cumulative_tax) if exact_native else cumulative_tax,
         }
         # apply_fill merges entry_meta_json in the same transaction as the
         # quantity/cost update (or position insert). The watermark therefore
@@ -399,9 +563,9 @@ def _link_buy_fills_retry_safe(*, engine, env: str, strategy: str) -> dict[str, 
             market=order.get("market"),
             side="BUY",
             qty=delta_qty,
-            price=delta_notional / delta_qty,
-            fee=max(delta_fee, 0.0),
-            tax=max(delta_tax, 0.0),
+            price=float(delta_notional / delta_qty),
+            fee=float(max(delta_fee, 0)),
+            tax=float(max(delta_tax, 0)),
             filled_at=filled_at,
             entry_meta=entry_meta,
             entry_exit_plan=entry_plan,
