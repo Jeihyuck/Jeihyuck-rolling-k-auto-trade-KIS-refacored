@@ -4,11 +4,16 @@ A bound completed-minute event is advisory, not entry policy or dispatch
 permission. Caller still supplies verified strategy eligibility and cash proof;
 no actual broker, production state or automatic retry is connected.
 """
+from datetime import datetime, timedelta
+from decimal import Decimal
+import hashlib
 import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
 from .buy_cash_gate import IsolatedBuyCashGate, _micros
 from .decision_events import Lane
-from .decision_payload import encode, event_identity
+from .decision_payload import encode, event_identity, _dump, _event
+from .kr_entry_advisory import evaluate_kr_entry_advisory
+from .shared_quotes import QuoteSnapshot
 from .decision_reservation_handoff import HandoffResult
 from .durable_decision_inbox import IsolatedDurableDecisionInbox, DurableDecisionClaim
 
@@ -29,12 +34,59 @@ class IsolatedBuyDecisionHandoff:
             sa.Column("qty", sa.Integer, nullable=False),
             sa.Column("price_micros", sa.BigInteger, nullable=False),
             sa.Column("fee_micros", sa.BigInteger, nullable=False),
-            sa.Column("currency", sa.String, nullable=False))
+            sa.Column("currency", sa.String, nullable=False),
+            sa.Column("native_evidence", sa.String(64), nullable=False))
+
+    def reserve_kr_native_advisory(self, claim, *, quote, now, style, vwap,
+                                   vwap_verified, pivot, trigger_ok, setup_ok,
+                                   verified_quote_owner, max_quote_age,
+                                   policy_witness, **reservation):
+        """Evaluate exact native timing before isolated cash reservation.
+
+        READY_SHADOW remains advisory: independent existing-policy approval,
+        source ownership and cash/custody proofs are mandatory fixture inputs.
+        This path never grants dispatch permission or supplies a live policy.
+        Persist evidence identity with the reservation, not just a READY bit.
+        """
+        out = lambda state: HandoffResult(state, reservation.get("attempt_id"))
+        if reservation.get("verified_entry_authorized") is not True:
+            return out("UNPROVEN_BUY_SCOPE_OR_INPUT")
+        if (not isinstance(claim, DurableDecisionClaim) or claim.scope.market != "KR"
+                or claim.lane is not Lane.ENTRY or not isinstance(quote, QuoteSnapshot)
+                or quote.event.scope != claim.scope or quote.event.symbol != claim.item.event.symbol
+                or not quote.has_two_sided_quote or verified_quote_owner is not True
+                or not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None
+                or not isinstance(max_quote_age, timedelta) or max_quote_age <= timedelta(0)
+                or not timedelta(0) <= now-quote.event.source_at <= max_quote_age
+                or not timedelta(0) <= now-quote.event.observed_at <= max_quote_age
+                or not isinstance(policy_witness, str) or not policy_witness.strip()
+                or not isinstance(style, str) or not all(type(v) is bool for v in
+                    (vwap_verified, trigger_ok, setup_ok))
+                or not isinstance(reservation.get("limit_price"), Decimal)
+                or reservation["limit_price"] != quote.ask
+                or "_native_evidence" in reservation):
+            return out("KR_NATIVE_ENTRY_EVIDENCE_UNPROVEN")
+        try:
+            args = dict(now=now, style=style, vwap=vwap, vwap_verified=vwap_verified,
+                        pivot=pivot, trigger_ok=trigger_ok, setup_ok=setup_ok,
+                        order_price=float(quote.ask), native_price_field="ask")
+            decision = evaluate_kr_entry_advisory(claim.item, quote=quote, **args)
+            if decision.get("state") != "READY_SHADOW" or decision.get("not_order_authorization") is not True:
+                return out("KR_NATIVE_ENTRY_NOT_READY")
+            _, digest = encode(claim.item)
+            proof = _dump(["KR_NATIVE_TIMING_V1", digest, _event(quote.event),
+                           str(quote.last), str(quote.bid), str(quote.ask),
+                           now.isoformat(), style, vwap, vwap_verified, pivot,
+                           trigger_ok, setup_ok, str(max_quote_age), policy_witness, decision])
+            evidence = hashlib.sha256(proof.encode()).hexdigest()
+        except (ValueError, TypeError, ArithmeticError, OverflowError):
+            return out("KR_NATIVE_ENTRY_EVIDENCE_UNPROVEN")
+        return self.reserve_then_complete(claim, _native_evidence=evidence, **reservation)
 
     def reserve_then_complete(self, claim, *, identity, attempt_id, client_order_key,
                               qty, limit_price, fee_buffer, currency, writer_term,
                               cash_snapshot_id, custody_snapshot_id,
-                              verified_fresh_cash, verified_entry_authorized):
+                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only"):
         result = lambda status: HandoffResult(status, attempt_id)
         if (not isinstance(claim, DurableDecisionClaim) or claim.lane is not Lane.ENTRY
                 or claim.item.bar is None or claim.item.window is None
@@ -52,7 +104,7 @@ class IsolatedBuyDecisionHandoff:
         payload, digest = encode(claim.item)
         exact = dict(digest=digest, action_key=identity.action_key, attempt_id=attempt_id,
                      client_key=client_order_key, qty=qty, price_micros=price,
-                     fee_micros=fee, currency=currency)
+                     fee_micros=fee, currency=currency, native_evidence=_native_evidence)
         k = self.inbox.key(claim.scope, Lane.ENTRY)
         with self.inbox.engine.begin() as c:
             owner = self.inbox._lock(c, k)
