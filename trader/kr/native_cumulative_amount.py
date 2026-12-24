@@ -1,5 +1,5 @@
 """Read-only exact KR practice cumulative evidence. No fill or order writes."""
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 from datetime import datetime
 from hashlib import sha256
 from zoneinfo import ZoneInfo
@@ -39,6 +39,53 @@ def object_value(value):
         except (TypeError, ValueError):
             return {}
     return value if isinstance(value, dict) else {}
+
+
+def legacy_buy_marker_bound(order, expected_id, qty, amount):
+    """Only pre-existing canonical native BUY application can replace NULL marker.
+
+    Callers must independently prove raw native row, scope and exact position
+    application. This is not permission to link or apply any new quantity.
+    """
+    ack = object_value(order.get("response_json"))
+    req = object_value(order.get("request_json"))
+    if ("broker_cumulative_evidence_type" not in ack
+            or ack["broker_cumulative_evidence_type"] is not None
+            or order.get("env") != "practice" or order.get("strategy") != "pb1_pullback_close"
+            or order.get("side") != "BUY" or req.get("strategy_owner") != "PB1"
+            or not order.get("kis_odno") or order.get("broker_order_id") != order.get("kis_odno")
+            or ack.get("applied_broker_fill_ids") != [expected_id]
+            or exact_decimal(ack.get("confirmed_fill_qty")) != qty
+            or exact_decimal(ack.get("confirmed_fill_notional")) != amount):
+        return False
+    derived = amount / Decimal(qty)
+    confirmed_price = exact_decimal(ack.get("confirmed_fill_price"))
+    return confirmed_price in (derived, Decimal(str(float(derived))))
+
+
+def native_buy_display_proven(native, row, qty, amount):
+    """Representation only, never an amount tolerance or source correction."""
+    derived = amount / Decimal(qty)
+    displayed = exact_decimal(native.get("avg_prvs"))
+    price = exact_decimal(row.get("price"))
+    if displayed is None or displayed <= 0 or price is None or price <= 0:
+        return False
+    try:
+        display_unit = Decimal(1).scaleb(min(0, displayed.normalize().as_tuple().exponent))
+        if displayed not in (derived.quantize(display_unit, rounding=ROUND_DOWN),
+                             derived.quantize(display_unit, rounding=ROUND_HALF_UP)):
+            return False
+        if price in (displayed, derived, Decimal(str(float(derived)))):
+            return True
+        price_unit = Decimal(1).scaleb(min(0, price.normalize().as_tuple().exponent))
+        # PostgreSQL REAL/decimal display can independently round the derived
+        # average. Bound scale to KRW unit-or-finer, never coarse tens/hundreds.
+        if price_unit > 1:
+            return False
+        return price in (derived.quantize(price_unit, rounding=ROUND_DOWN),
+                         derived.quantize(price_unit, rounding=ROUND_HALF_UP))
+    except (InvalidOperation, ValueError, OverflowError):
+        return False
 
 
 def native_cumulative_row(row):

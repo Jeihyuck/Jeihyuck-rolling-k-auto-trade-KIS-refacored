@@ -113,17 +113,23 @@ def _exact_buy_audit_amount(order, row, native, *, verified_account, applied):
             or amount is None or amount <= 0 or amount != amount.to_integral_value()):
         return "CUMULATIVE_AUDIT_AMOUNT_INVALID", None
     ack = _obj(order.get("response_json"))
-    if (ack.get("broker_cumulative_evidence_type") != NATIVE_CUMULATIVE
-            or _positive_int(ack.get("confirmed_fill_qty")) != qty
+    if (_positive_int(ack.get("confirmed_fill_qty")) != qty
             or _money(ack.get("confirmed_fill_notional")) != amount):
         return "CUMULATIVE_AUDIT_ORDER_WATERMARK_CONFLICT", None
+    if ack.get("broker_cumulative_evidence_type") != NATIVE_CUMULATIVE:
+        from trader.kr.native_cumulative_amount import legacy_buy_marker_bound, native_buy_display_proven
+        if not legacy_buy_marker_bound(order, proof, qty, amount):
+            return "CUMULATIVE_AUDIT_ORDER_WATERMARK_CONFLICT", None
+        if not native_buy_display_proven(native, row, qty, amount):
+            return "CUMULATIVE_AUDIT_DISPLAY_PRICE_UNVERIFIED", None
     # A broker total, not the displayed average, is the monetary authority.
     # Still require the stored price to be the documented broker display or
     # the exact derived average (binary float representation of that value).
     derived = amount / Decimal(qty)
     displayed = _money(native.get("avg_prvs"))
     price = _money(row.get("price"))
-    if price not in (derived, Decimal(str(float(derived)))):
+    if (ack.get("broker_cumulative_evidence_type") == NATIVE_CUMULATIVE
+            and price not in (derived, Decimal(str(float(derived))))):
         try:
             unit = Decimal(1).scaleb(displayed.as_tuple().exponent)
             display_matches = (displayed > 0 and price == displayed
@@ -226,12 +232,15 @@ def summarize_native_order(order: Mapping[str, Any], rows: list[dict], *,
                                 and order.get("side") == "BUY")
             ack = _obj(order.get("response_json"))
             native_ack = ack.get("broker_cumulative_evidence_type") == NATIVE_CUMULATIVE
+            legacy_null = ("broker_cumulative_evidence_type" in ack
+                           and ack["broker_cumulative_evidence_type"] is None
+                           and applied_buy_watermark)
             # Do not broadly recategorize legacy quantity-only proofs. The
             # exact lane is mandatory for a rounded-price exception or an
             # existing modern position watermark. A modern ACK disagreement
             # remains a conflict even when the displayed price happens to
             # multiply to the raw total.
-            if scoped_buy_audit and (display_conflict or (native_ack and applied_buy_watermark)):
+            if scoped_buy_audit and (display_conflict or (native_ack and applied_buy_watermark) or legacy_null):
                 if len(related) != 1:
                     issues.add("CUMULATIVE_AUDIT_MIXED_OR_DUPLICATE")
                     continue

@@ -319,7 +319,7 @@ def collect(engine: sa.Engine, *, env: str) -> dict:
         portfolio_map = {str(x["portfolio_epoch_id"]): x for x in portfolios}
         buys = _records(conn, """
             SELECT order_id, env, strategy, code, market, side, status, qty,
-                created_at, kis_odno, position_cycle_id, portfolio_epoch_id,
+                created_at, submitted_at, kis_odno, broker_order_id, position_cycle_id, portfolio_epoch_id,
                 trading_epoch_id, request_json, response_json
             FROM public.orders
             WHERE env=:env AND trading_epoch_id=:epoch AND side='BUY'

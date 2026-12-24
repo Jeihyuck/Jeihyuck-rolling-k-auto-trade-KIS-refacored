@@ -140,7 +140,7 @@ def test_actual_collect_checks_portfolio_account_before_opt_in(exact):
                     conn.execute(sa.text(f"INSERT INTO public.{name} ({','.join(cols)}) VALUES ({','.join(':'+k for k in cols)})"),values)
             table("trading_epochs",[{"trading_epoch_id":epoch,"env":"practice","account_id":account,"status":"ACTIVE"}],["trading_epoch_id","env","account_id","status"])
             table("portfolio_epochs",[{"portfolio_epoch_id":"portfolio1","account_id":account,"env":"practice","strategy":"pb1_pullback_close","trading_epoch_id":epoch}],["portfolio_epoch_id","account_id","env","strategy","trading_epoch_id"])
-            table("orders",[order],list(order))
+            table("orders",[order],list(dict.fromkeys([*order, "broker_order_id", "submitted_at"])))
             table("positions",[pos],list(pos))
             table("fills",[fill],list(fill))
             table("universe_members",[],["stock_code","name"])
