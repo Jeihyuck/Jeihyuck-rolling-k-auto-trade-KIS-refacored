@@ -174,28 +174,43 @@ class InfiniteRepository:
             sides = {str(r["side"]).upper() for r in rows if str(r["status"]).upper() in _PENDING}
         return "BUY" in sides, "SELL" in sides
 
-    def load_open_orders(self, *, symbol: str, cycle_id: str, side: str | None = None) -> list[dict]:
-        """Load unresolved orders only for this Infinite cycle.
+    def load_open_order_sides(self, *, symbol: str, cycle_id: str) -> set[str]:
+        """Fresh bounded projection for the canonical sleeve's pending-side fence.
 
-        PostgreSQL cannot infer a type from a nullable optional filter reliably,
-        so the unfiltered and side-filtered queries deliberately have separate
-        bind sets.
+        Only the current practice TQQQ cycle with resolved account epoch uses
+        the projection. Identical status, symbol, epoch and existing LIKE
+        prefix predicates are retained; no readiness or pending-order cache.
+        Full rows remain available to reconciliation and cancellation.
         """
-        params = {
-            "symbol": symbol,
-            "cycle_prefix": f"TQQQ_INF_V3:{cycle_id}:%",
-        }
-        sql = """
-            SELECT * FROM us_orders
-            WHERE symbol=:symbol AND client_order_key LIKE :cycle_prefix
-              AND status IN ('INTENT','SUBMITTED','ACK','OPEN','PENDING',
-                             'PARTIALLY_FILLED','RECONCILE_PENDING','ACK_DB_FAILED')
-        """
-        if side is not None:
-            sql += " AND side=:side"
-            params["side"] = str(side).upper()
+        if (os.getenv("KIS_ENV", "").strip().lower() == "practice"
+                and os.getenv("US_TQQQ_OPEN_ORDER_SIDE_PROJECTION", "1") == "1"
+                and symbol == "TQQQ" and bool(cycle_id)):
+            rows = self._load_open_order_rows(symbol=symbol, cycle_id=cycle_id, sides_only=True)
+        else:
+            rows = self.load_open_orders(symbol=symbol, cycle_id=cycle_id)
+        return {str(row.get("side") or "").upper() for row in rows}
+
+    def load_open_orders(self, *, symbol: str, cycle_id: str, side: str | None = None) -> list[dict]:
+        """Load unresolved orders only for this Infinite cycle."""
+        return self._load_open_order_rows(symbol=symbol, cycle_id=cycle_id, side=side)
+
+    def _load_open_order_rows(self, *, symbol: str, cycle_id: str,
+                              side: str | None = None, sides_only: bool = False) -> list[dict]:
+        # Both projections share the existing predicates. An unresolved epoch
+        # retains the full-row path without making another epoch lookup.
+        params = {"symbol": symbol, "cycle_prefix": f"TQQQ_INF_V3:{cycle_id}:%"}
         with self.engine.connect() as conn:
             epoch_id = self._epoch_id(conn)
+            projection = "DISTINCT side" if sides_only and epoch_id else "*"
+            sql = f"""
+                SELECT {projection} FROM us_orders
+                WHERE symbol=:symbol AND client_order_key LIKE :cycle_prefix
+                  AND status IN ('INTENT','SUBMITTED','ACK','OPEN','PENDING',
+                                 'PARTIALLY_FILLED','RECONCILE_PENDING','ACK_DB_FAILED')
+            """
+            if side is not None:
+                sql += " AND side=:side"
+                params["side"] = str(side).upper()
             if epoch_id:
                 sql += " AND trading_epoch_id=:epoch_id"
                 params["epoch_id"] = epoch_id

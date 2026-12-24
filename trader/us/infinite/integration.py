@@ -947,8 +947,13 @@ def run_sleeve(*, positions: list[dict], price: float, trading_date: date, overl
                                 status=Status.ACTIVE)
             repository.save_state(state)
         if state.cycle_id and hasattr(repository, "load_open_orders"):
-            open_orders = repository.load_open_orders(symbol=config.symbol, cycle_id=state.cycle_id)
-            open_sides = {str(order.get("side") or "").upper() for order in open_orders}
+            if (isinstance(repository, InfiniteRepository)
+                    and os.getenv("KIS_ENV", "").strip().lower() == "practice"
+                    and os.getenv("US_TQQQ_OPEN_ORDER_SIDE_PROJECTION", "1") == "1"):
+                open_sides = repository.load_open_order_sides(symbol=config.symbol, cycle_id=state.cycle_id)
+            else:
+                open_orders = repository.load_open_orders(symbol=config.symbol, cycle_id=state.cycle_id)
+                open_sides = {str(order.get("side") or "").upper() for order in open_orders}
             pending_buy, pending_sell = "BUY" in open_sides, "SELL" in open_sides
         else:
             pending_buy, pending_sell = repository.pending_sides(trading_date, config.symbol)
