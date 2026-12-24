@@ -1,0 +1,26 @@
+name: Compact Core V4 Isolated Events
+on:
+  pull_request:
+    branches: [compact-core]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'trader/compact_core_v4/**'
+      - 'tests/compact_core_v4/**'
+      - '.github/workflows/compact-core-v4-isolated-events.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-events:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run standard-library isolated contract tests (no credentials, orders or DB)
+        run: |
+          rm -f .env .env.local .env.price_limit
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" python -m unittest discover -s tests/compact_core_v4 -v
