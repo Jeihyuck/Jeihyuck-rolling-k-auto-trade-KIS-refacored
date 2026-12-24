@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any
@@ -492,6 +493,29 @@ class DurableExecutionClaimRepo:
             active_attempt_id = action_row["active_attempt_id"]
         if terminal_attempt and not superseded and state == "PARTIALLY_FILLED":
             attempt_state = str(attempt_row["attempt_state"])
+
+        # This is intentionally narrower than general observation deduplication.
+        # Only a single exact authoritative KR practice PB1 SELL completion
+        # can retain its original state-change timestamps. All validation,
+        # action/attempt locks and cumulative history checks above still run.
+        if (
+            os.getenv("KR_RECONCILE_COMPLETED_CLAIM_NOOP", "1") == "1"
+            and actions.name == "execution_claims"
+            and str(action_row["env"]) == "practice"
+            and str(action_row["market"]) == "KR"
+            and str(action_row["strategy_owner"]) == "PB1"
+            and str(action_row["action"]).startswith("SELL:")
+            and not superseded and not previous_attempts and not overfilled
+            and state == attempt_state == str(attempt_row["attempt_state"]) == "FILLED"
+            and authoritative and bool(attempt_row["authoritative"])
+            and cumulative_filled_qty is not None
+            and int(cumulative_filled_qty) == observed_qty == previous == requested == target
+            and total == action_row["cumulative_filled_qty"] == target
+            and remaining == action_row["remaining_target_qty"] == 0
+            and action_state == action_row["action_state"] == "SATISFIED"
+            and active_attempt_id is None and action_row["active_attempt_id"] is None
+        ):
+            return self._snapshot(action_row)
 
         conn.execute(
             sa.update(attempts)
