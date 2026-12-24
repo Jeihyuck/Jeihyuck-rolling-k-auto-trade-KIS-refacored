@@ -137,3 +137,47 @@ def test_inconsistent_claim_quantity_is_explicitly_flagged():
     result = summarize_pb1_execution_claim_backlog(rows)
     assert result["unresolved_count"] == 1
     assert result["execution_claims"][0]["reason"] == "CLAIM_QUANTITY_INCONSISTENT"
+
+
+def test_reserved_kodex_matching_66_shares_is_not_pb1_ownership_proof():
+    # Quantity and cost are deliberately identical, but a legacy PB1 mirror
+    # cannot become the dedicated Infinite ledger by matching broker totals.
+    row = {"code":"122630", "status":"OPEN", "qty":66, "total_cost":3570000}
+    snapshot = _broker({"pdno":"A122630", "hldg_qty":"66", "pchs_amt":"3570000"})
+    result = compare_pb1_db_to_kis(positions=[row], broker_snapshot=snapshot,
+                                  source="api", require_economics=True)
+    assert result["verified_match"] is False
+    assert result["status"] == "MISMATCH"
+    assert result["mismatches"] == [
+        {"code":"122630", "reason":"PB1_RESERVED_OWNER_POSITION_OPEN",
+         "db_position_rows":1, "kis_qty":66}
+    ]
+    assert result["reserved_owner_review"]["owner_proven"] is False
+    assert result["reserved_owner_review"]["status"] == "PB1_MIRROR_REVIEW_REQUIRED"
+    assert row["qty"] == 66 and row["status"] == "OPEN"
+
+
+def test_reserved_kodex_duplicate_pb1_mirrors_never_sum_as_holdings():
+    positions = [{"code":"122630", "status":"OPEN", "qty":66},
+                 {"code":"A122630", "status":"OPEN", "qty":66}]
+    result = compare_pb1_db_to_kis(positions=positions,
+            broker_snapshot=_broker({"pdno":"122630","hldg_qty":"66"}), source="api")
+    assert result["verified_match"] is False
+    assert result["reserved_owner_review"]["pb1_open_row_count"] == 2
+    assert result["reserved_owner_review"]["kis_qty"] == 66
+    assert result["mismatches"][0]["reason"] == "PB1_RESERVED_OWNER_POSITION_OPEN"
+
+
+def test_kodex_broker_only_remains_unattributed_until_dedicated_proof():
+    positions = [{"code":"059090", "status":"OPEN","qty":91},
+                 {"code":"122630", "status":"CLOSED","qty":0}]
+    result = compare_pb1_db_to_kis(positions=positions, source="api",
+            broker_snapshot=_broker({"pdno":"059090","hldg_qty":"91"},
+                                    {"pdno":"122630","hldg_qty":"66"}))
+    assert result["verified_match"] is True  # PB1-only, not account-wide
+    assert result["broker_only_symbols_unattributed"] == ["122630"]
+    assert result["reserved_owner_review"] == {
+        "code":"122630", "policy_owner":"KR_INFINITE",
+        "status":"DEDICATED_OWNER_PROOF_NOT_CHECKED",
+        "owner_proven":False, "pb1_open_row_count":0, "kis_qty":66,
+    }

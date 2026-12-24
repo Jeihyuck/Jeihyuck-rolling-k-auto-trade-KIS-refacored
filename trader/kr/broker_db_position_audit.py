@@ -74,6 +74,13 @@ def compare_pb1_db_to_kis(
 
     mismatches = []
     for code, rows in sorted(by_code.items()):
+        if code == "122630":
+            # The runtime reserves 122630 for KR_INFINITE. Matching broker
+            # quantities/cost cannot certify a legacy PB1 open mirror or
+            # authorize its settlement, even when the figures are identical.
+            mismatches.append({"code": code, "reason": "PB1_RESERVED_OWNER_POSITION_OPEN",
+                               "db_position_rows": len(rows), "kis_qty": broker_qty.get(code)})
+            continue
         if len(rows) != 1:
             mismatches.append({"code": code, "reason": "MULTIPLE_OPEN_LIFECYCLES",
                                "db_position_rows": len(rows)})
@@ -93,7 +100,7 @@ def compare_pb1_db_to_kis(
                 mismatches.append({"code": code, "reason": "DB_KIS_COST_MISMATCH",
                                    "db_cost": str(db_amount),
                                    "kis_cost": str(amount)})
-    return {
+    result = {
         "status": "MISMATCH" if mismatches else "MATCH_FOR_PB1_OPEN_SYMBOLS",
         "verified_match": not mismatches,
         "positions_checked": len(by_code),
@@ -101,6 +108,16 @@ def compare_pb1_db_to_kis(
         # Broker-only symbols are deliberately not asserted to be PB1-owned.
         "broker_only_symbols_unattributed": sorted(set(broker_qty) - set(by_code)),
     }
+    if "122630" in by_code or "122630" in broker_qty:
+        result["reserved_owner_review"] = {
+            "code": "122630", "policy_owner": "KR_INFINITE",
+            "status": ("PB1_MIRROR_REVIEW_REQUIRED" if "122630" in by_code
+                       else "DEDICATED_OWNER_PROOF_NOT_CHECKED"),
+            "owner_proven": False,
+            "pb1_open_row_count": len(by_code.get("122630", [])),
+            "kis_qty": broker_qty.get("122630"),
+        }
+    return result
 
 
 def summarize_pb1_execution_claim_backlog(
