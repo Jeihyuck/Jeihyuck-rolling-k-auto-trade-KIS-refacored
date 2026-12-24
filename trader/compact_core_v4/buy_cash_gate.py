@@ -42,6 +42,7 @@ class IsolatedBuyCashGate:
           sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),
           sa.Column("symbol",sa.String,nullable=False),sa.Column("epoch",sa.String,nullable=False),
           sa.Column("action_key",sa.String(64),nullable=False),sa.Column("client_key",sa.String,nullable=False),
+          sa.Column("writer_term",sa.Integer,nullable=False),
           sa.Column("qty",sa.Integer,nullable=False),sa.Column("price_micros",sa.BigInteger,nullable=False),
           sa.Column("fee_micros",sa.BigInteger,nullable=False),sa.Column("reserved_micros",sa.BigInteger,nullable=False),
           sa.Column("currency",sa.String,nullable=False),sa.Column("terminal",sa.Boolean,nullable=False),
@@ -97,5 +98,5 @@ class IsolatedBuyCashGate:
             if required>cash["spendable_micros"]-reserved:return blocked("INSUFFICIENT_UNRESERVED_CASH")
             result=self.g.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=False,allow_partial_retry=False,_conn=c)
             if not result.acquired:return blocked("SEMANTIC_CLAIM_BLOCKED")
-            c.execute(self.reserved.insert().values(**physical,epoch=scope.epoch,attempt_id=attempt_id,action_key=identity.action_key,client_key=client_order_key,qty=qty,price_micros=price,fee_micros=fee,reserved_micros=required,currency=currency,terminal=False))
+            c.execute(self.reserved.insert().values(**physical,epoch=scope.epoch,attempt_id=attempt_id,action_key=identity.action_key,client_key=client_order_key,qty=qty,price_micros=price,fee_micros=fee,reserved_micros=required,currency=currency,writer_term=writer_term,terminal=False))
             return ReservationResult("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",attempt_id,qty)
