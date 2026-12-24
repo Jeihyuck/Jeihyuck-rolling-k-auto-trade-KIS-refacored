@@ -7,7 +7,9 @@ under one stable KR_KIS_CUM identity; individual IDs must come from the broker.
 from __future__ import annotations
 
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
+from hashlib import sha256
+from zoneinfo import ZoneInfo
 from typing import Any, Mapping
 import json
 
@@ -62,7 +64,88 @@ def _scope_missing(order: Mapping[str, Any]) -> list[str]:
     return missing
 
 
-def summarize_native_order(order: Mapping[str, Any], rows: list[dict]) -> dict:
+def _money(value: Any) -> Decimal | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        amount = Decimal(str(value))
+        return amount if amount.is_finite() and amount >= 0 else None
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+def _exact_buy_audit_amount(order, row, native, *, verified_account, applied):
+    """Only auditor-supplied current-account scope may use the exact pair.
+
+    This is read-only proof of recorded economic quantity/amount. It cannot
+    authorize historical recovery, reallocation or a price/cost correction.
+    """
+    if (order.get("env") != "practice" or order.get("strategy") != "pb1_pullback_close"
+            or order.get("side") != "BUY" or not verified_account):
+        return "CUMULATIVE_AUDIT_SCOPE_UNVERIFIED", None
+    from trader.account_state import get_account_key
+    if (verified_account != get_account_key(env="practice")
+            or "unknown" in verified_account.split(":")):
+        return "CUMULATIVE_AUDIT_SCOPE_UNVERIFIED", None
+    code, odno = str(order.get("code") or ""), str(order.get("kis_odno") or "")
+    if len(code) != 6 or not code.isascii() or not code.isdigit() or not _odno(odno):
+        return "CUMULATIVE_AUDIT_SCOPE_UNVERIFIED", None
+    try:
+        at = order.get("submitted_at") or order.get("created_at")
+        if isinstance(at, str):
+            at = datetime.fromisoformat(at.replace("Z", "+00:00"))
+        if at.tzinfo is None or at.utcoffset() is None:
+            return "CUMULATIVE_AUDIT_DATE_UNVERIFIED", None
+        day = at.astimezone(ZoneInfo("Asia/Seoul")).strftime("%Y%m%d")
+    except (TypeError, ValueError, AttributeError):
+        return "CUMULATIVE_AUDIT_DATE_UNVERIFIED", None
+    proof = f"KR_KIS_CUM:{sha256(verified_account.encode()).hexdigest()}:{day}:{odno}:{code}:BUY"
+    meta = _obj(row.get("fill_meta_json"))
+    if (row.get("broker_fill_id") != proof or row.get("trade_id") != proof
+            or meta.get("fill_source") != "daily_ccld_order_cumulative"
+            or str(native.get("ord_dt") or "") != day
+            or str(native.get("odno") or "") != odno
+            or str(native.get("pdno") or "") != code
+            or str(native.get("sll_buy_dvsn_cd") or "") != "02"):
+        return "CUMULATIVE_AUDIT_NATIVE_IDENTITY_UNVERIFIED", None
+    qty, amount = _positive_int(native.get("tot_ccld_qty")), _money(native.get("tot_ccld_amt"))
+    if (not qty or qty != _positive_int(row.get("qty")) or qty > _positive_int(order.get("qty"))
+            or amount is None or amount <= 0 or amount != amount.to_integral_value()):
+        return "CUMULATIVE_AUDIT_AMOUNT_INVALID", None
+    ack = _obj(order.get("response_json"))
+    if (ack.get("broker_cumulative_evidence_type") != NATIVE_CUMULATIVE
+            or _positive_int(ack.get("confirmed_fill_qty")) != qty
+            or _money(ack.get("confirmed_fill_notional")) != amount):
+        return "CUMULATIVE_AUDIT_ORDER_WATERMARK_CONFLICT", None
+    # A broker total, not the displayed average, is the monetary authority.
+    # Still require the stored price to be the documented broker display or
+    # the exact derived average (binary float representation of that value).
+    derived = amount / Decimal(qty)
+    displayed = _money(native.get("avg_prvs"))
+    price = _money(row.get("price"))
+    if price not in (derived, Decimal(str(float(derived)))):
+        try:
+            unit = Decimal(1).scaleb(displayed.as_tuple().exponent)
+            display_matches = (displayed > 0 and price == displayed
+                               and displayed in (derived.quantize(unit, rounding=ROUND_DOWN),
+                                                 derived.quantize(unit, rounding=ROUND_HALF_UP)))
+        except (AttributeError, InvalidOperation, ValueError, OverflowError):
+            display_matches = False
+        if not display_matches:
+            return "CUMULATIVE_AUDIT_DISPLAY_PRICE_UNVERIFIED", None
+    applied = _obj(applied)
+    if _positive_int(applied.get("qty")) != qty or _money(applied.get("notional")) != amount:
+        return "CUMULATIVE_AUDIT_POSITION_WATERMARK_CONFLICT", None
+    for cost in ("fee", "tax"):
+        observed = _money(row.get(cost))
+        if observed is None or _money(applied.get(cost)) != observed:
+            return "CUMULATIVE_AUDIT_COST_WATERMARK_CONFLICT", None
+    return None, amount
+
+
+def summarize_native_order(order: Mapping[str, Any], rows: list[dict], *,
+                           verified_audit_account: str | None = None,
+                           applied_buy_watermark: Mapping[str, Any] | None = None) -> dict:
     """Prove quantity independently for ONE KIS order; never sum order qty.
 
     Quantity of an order-cumulative row is the latest observed watermark;
@@ -86,6 +169,7 @@ def summarize_native_order(order: Mapping[str, Any], rows: list[dict]) -> dict:
     time_quality = "NO_FILL"
     observed_time_quality: set[str] = set()
     fill_notional = Decimal("0")
+    exact_audit_amount = None
     for row in related:
         bad = []
         for key in ("env", "code", "market", "side", "trading_epoch_id",
@@ -135,7 +219,38 @@ def summarize_native_order(order: Mapping[str, Any], rows: list[dict]) -> dict:
             if source_qty != qty:
                 issues.add("CUMULATIVE_QTY_CONFLICT_WITH_ORIGINAL_KIS")
                 continue
-            if abs(Decimal(str(source_amount)) - Decimal(str(row.get("price"))) * Decimal(qty)) > Decimal("0.50"):
+            display_conflict = abs(Decimal(str(source_amount)) - Decimal(str(row.get("price"))) * Decimal(qty)) > Decimal("0.50")
+            scoped_buy_audit = (verified_audit_account is not None
+                                and order.get("env") == "practice"
+                                and order.get("strategy") == "pb1_pullback_close"
+                                and order.get("side") == "BUY")
+            ack = _obj(order.get("response_json"))
+            native_ack = ack.get("broker_cumulative_evidence_type") == NATIVE_CUMULATIVE
+            # Do not broadly recategorize legacy quantity-only proofs. The
+            # exact lane is mandatory for a rounded-price exception or an
+            # existing modern position watermark. A modern ACK disagreement
+            # remains a conflict even when the displayed price happens to
+            # multiply to the raw total.
+            if scoped_buy_audit and (display_conflict or (native_ack and applied_buy_watermark)):
+                if len(related) != 1:
+                    issues.add("CUMULATIVE_AUDIT_MIXED_OR_DUPLICATE")
+                    continue
+                error, exact_audit_amount = _exact_buy_audit_amount(
+                    order, row, native, verified_account=verified_audit_account,
+                    applied=applied_buy_watermark,
+                )
+                if error:
+                    issues.add(error)
+                    continue
+            elif scoped_buy_audit and native_ack:
+                if (_positive_int(ack.get("confirmed_fill_qty")) != qty
+                        or _money(ack.get("confirmed_fill_notional")) != _money(source_amount)):
+                    issues.add("CUMULATIVE_AUDIT_ORDER_WATERMARK_CONFLICT")
+                    continue
+                if any(_money(row.get(cost)) not in (None, Decimal("0")) for cost in ("fee", "tax")):
+                    issues.add("CUMULATIVE_AUDIT_COST_WATERMARK_CONFLICT")
+                    continue
+            elif display_conflict:
                 issues.add("CUMULATIVE_NOTIONAL_CONFLICT_WITH_ORIGINAL_KIS")
                 continue
             proof_id = str(row.get("broker_fill_id") or row.get("trade_id") or "")
@@ -213,5 +328,7 @@ def summarize_native_order(order: Mapping[str, Any], rows: list[dict]) -> dict:
         "evidence_status": evidence_status, "time_quality": time_quality,
         "cumulative_watermark": cum_qty, "individual_unique_qty": individual_qty,
         "native_fill_rows": len(related),
+        "native_exact_buy_notional": str(exact_audit_amount) if qty is not None and exact_audit_amount is not None else None,
+        "native_amount_rule": "ORIGINAL_KIS_PAIR_ORDER_POSITION_WATERMARK_V1" if qty is not None and exact_audit_amount is not None else None,
         "issues": sorted(issues), "source": "STORED_KIS_EVIDENCE_NOT_FRESH_BROKER_CALL",
     }

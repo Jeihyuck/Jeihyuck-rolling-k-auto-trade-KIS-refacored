@@ -83,7 +83,7 @@ def _select_execution_fills(
         SELECT order_id, env, code, market, side, qty, price,
             raw_json, fill_meta_json, kis_odno, position_cycle_id,
             portfolio_epoch_id, trading_epoch_id, broker_fill_id,
-            trade_id, filled_at, created_at
+            trade_id, filled_at, created_at, fee, tax
         FROM {schema_name}.fills
         WHERE env=:env AND trading_epoch_id=:epoch
     """, params)
@@ -110,7 +110,8 @@ def _required_scope(order: dict) -> bool:
 
 def audit_buy(order: dict, *, positions: list[dict], fills: list[dict],
               sells: list[dict], sell_fills: list[dict], names: dict,
-              cycle_buy_orders: list[dict] | None = None) -> dict:
+              cycle_buy_orders: list[dict] | None = None,
+              verified_audit_account: str | None = None) -> dict:
     """Audit one signed PB1 BUY without assigning all cycle sells to that BUY.
 
     If multiple entry orders share a lifecycle, report cycle allocation debt
@@ -175,7 +176,13 @@ def audit_buy(order: dict, *, positions: list[dict], fills: list[dict],
                    and not _same_scope(order, s)]
     if extra_sells:
         issues.append("SELL_SCOPE_OWNER_OR_MARKET_MISMATCH")
-    buy_evidence = summarize_native_order(order, fills)
+    applied_orders = _obj(entry.get("broker_truth_buy_applied_orders"))
+    def summarize_buy(source):
+        return summarize_native_order(
+            source, fills, verified_audit_account=verified_audit_account,
+            applied_buy_watermark=_obj(applied_orders.get(str(source.get("order_id") or ""))),
+        )
+    buy_evidence = summarize_buy(order)
     issues.extend("BUY:" + issue for issue in buy_evidence["issues"])
     if buy_evidence["evidence_status"] not in (
         "ECONOMIC_AND_TIMESTAMP_PROVEN", "ECONOMIC_PROOF_TIMESTAMP_PROXY"
@@ -194,7 +201,7 @@ def audit_buy(order: dict, *, positions: list[dict], fills: list[dict],
     cycle_buys = [b for b in cycle_buy_orders if scope_ok and _same_scope(order, b)]
     if len(cycle_buys) > 1:
         issues.append("MULTIPLE_BUYS_SAME_CYCLE_ALLOCATION_UNPROVEN")
-    cycle_buy_reports = [summarize_native_order(b, fills) for b in cycle_buys]
+    cycle_buy_reports = [summarize_buy(b) for b in cycle_buys]
     cycle_qty = (
         sum(int(b["proven_filled_qty"]) for b in cycle_buy_reports)
         if cycle_buy_reports and all(b["proven_filled_qty"] is not None
@@ -259,6 +266,8 @@ def audit_buy(order: dict, *, positions: list[dict], fills: list[dict],
         "proven_buy_fill_qty": buy_evidence["proven_filled_qty"],
         "buy_time_quality": buy_evidence["time_quality"],
         "buy_evidence_status": buy_evidence["evidence_status"],
+        "buy_native_exact_notional": buy_evidence.get("native_exact_buy_notional"),
+        "buy_native_amount_rule": buy_evidence.get("native_amount_rule"),
         "position_origin": pos.get("position_origin"),
         "position_status": pos.get("status"),
         "remaining_qty": pos.get("qty"),
@@ -303,7 +312,7 @@ def collect(engine: sa.Engine, *, env: str) -> dict:
         if len(bound) != 1:
             raise RuntimeError("KR_CONTRACT_AUDIT_ACCOUNT_EPOCH_NOT_UNIQUE")
         portfolios = _records(conn, """
-            SELECT portfolio_epoch_id, account_id, env, strategy
+            SELECT portfolio_epoch_id, account_id, env, strategy, trading_epoch_id
             FROM public.portfolio_epochs
             WHERE env=:env
         """, params)
@@ -353,11 +362,19 @@ def collect(engine: sa.Engine, *, env: str) -> dict:
         b for b in buys if b.get("strategy") == "pb1_pullback_close"
         and _obj(b.get("request_json")).get("enforce_entry_contract") is True
     ]
+    def verified_audit_account(order):
+        port = portfolio_map.get(str(order.get("portfolio_epoch_id") or ""))
+        return account_key if (env == "practice" and port
+                and port.get("account_id") == account_key and port.get("env") == env
+                and port.get("strategy") == order.get("strategy")
+                and str(port.get("trading_epoch_id") or "") == epoch) else None
+
     reports = [audit_buy(b, positions=positions,
                          fills=[f for f in all_fills if f.get("side") == "BUY"],
                          sells=sells,
                          sell_fills=[f for f in all_fills if f.get("side") == "SELL"],
-                         names=names, cycle_buy_orders=buys)
+                         names=names, cycle_buy_orders=buys,
+                         verified_audit_account=verified_audit_account(b))
                for b in signed]
     for b, report in zip(signed, reports):
         port = portfolio_map.get(str(b.get("portfolio_epoch_id") or ""))

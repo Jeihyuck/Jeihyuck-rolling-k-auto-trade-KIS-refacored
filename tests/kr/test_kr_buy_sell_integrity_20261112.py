@@ -438,7 +438,7 @@ def test_postgres_physical_raw_json_sql_to_real_audit_verdict():
                   qty integer, price real, raw_json text, fill_meta_json jsonb,
                   kis_odno text, position_cycle_id text, portfolio_epoch_id text,
                   trading_epoch_id text, broker_fill_id text, trade_id text,
-                  filled_at timestamptz, created_at text
+                  filled_at timestamptz, created_at text, fee real default 0, tax real default 0
                 )
             """)
             insert = sa.text(f"""
