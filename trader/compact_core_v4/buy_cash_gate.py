@@ -4,6 +4,7 @@ No actual submission. Exact integer currency micros avoid float/DB rounding;
 fee buffer and fresh broker spendable cash proof are explicit fixture inputs.
 Existing risk, sector, frozen PREP, final quote and order gateway still required.
 """
+from contextlib import nullcontext
 from decimal import Decimal
 from hashlib import sha256
 
@@ -47,7 +48,7 @@ class IsolatedBuyCashGate:
           sa.CheckConstraint("qty>0 AND price_micros>0 AND fee_micros>=0 AND reserved_micros>0"))
     def reserve_initial_buy(self,*,scope,identity,symbol,attempt_id,client_order_key,qty,limit_price,
                             fee_buffer,currency,writer_term,cash_snapshot_id,custody_snapshot_id,
-                            verified_fresh_cash,verified_entry_authorized):
+                            verified_fresh_cash,verified_entry_authorized,_conn=None):
         blocked=lambda reason:ReservationResult(reason,attempt_id)
         if (not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or identity.env!="practice" or identity.market!=scope.market
@@ -72,7 +73,9 @@ class IsolatedBuyCashGate:
         if price<=0 or required>MAX_MICROS:return blocked("UNPROVEN_EXACT_CASH_AMOUNT")
         key=dict(market=scope.market,account=identity.account_id)
         physical={**key,"symbol":symbol}
-        with self.engine.begin() as c:
+        if _conn is not None and (_conn.engine is not self.engine or not _conn.in_transaction()):
+            raise ValueError("same isolated active transaction required")
+        with (self.engine.begin() if _conn is None else nullcontext(_conn)) as c:
             writer=self.g._locked(c,self.g.writer,key,"term")
             if writer is None or writer["epoch"]!=scope.epoch or writer["term"]!=writer_term:return blocked("WRITER_NOT_CURRENT")
             cash=self.g._locked(c,self.cash,key,"spendable_micros")
