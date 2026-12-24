@@ -11,7 +11,7 @@ class RoutingContract(unittest.TestCase):
     def setUp(self):
         self.scope = Scope("US", "fake-account", date(2026, 12, 23), "epoch")
         self.at = datetime(2026, 12, 23, 14, tzinfo=timezone.utc)
-        self.work = DecisionWorkset(self.scope, frozenset({"TMO"}), frozenset({"TQQQ"}), frozenset({"AMGN", "TMO"}))
+        self.work = DecisionWorkset(self.scope, frozenset({"TMO"}), frozenset({"TQQQ"}), frozenset({"AMGN", "TMO"}), frozenset({"AMGN", "TMO"}))
 
     def event(self, symbol, kind=EventKind.QUOTE, **kw):
         params = dict(scope=self.scope, symbol=symbol, kind=kind, source_id="fake", generation="g1", sequence=1, source_at=self.at, observed_at=self.at)
@@ -29,13 +29,13 @@ class RoutingContract(unittest.TestCase):
             self.assertEqual((), route_event(self.event(s, EventKind.MINUTE_COMPLETED), self.work))
 
     def test_empty_entry_set_does_not_block_protection(self):
-        work = replace(self.work, observation_candidates=frozenset())
+        work = replace(self.work, observation_candidates=frozenset(), entry_candidates=frozenset())
         self.assertEqual(Lane.PB1_PROTECTION, route_event(self.event("TMO"), work)[0].lane)
         self.assertEqual(Lane.INFINITE_PROTECTION, route_event(self.event("TQQQ"), work)[0].lane)
 
     def test_kr_same_contract(self):
         scope = replace(self.scope, market="KR")
-        work = DecisionWorkset(scope, frozenset({"121600"}), frozenset({"122630"}), frozenset({"086280"}))
+        work = DecisionWorkset(scope, frozenset({"121600"}), frozenset({"122630"}), frozenset({"086280"}), frozenset({"086280"}))
         for symbol, lane in (("121600", Lane.PB1_PROTECTION), ("122630", Lane.INFINITE_PROTECTION)):
             self.assertEqual(lane, route_event(self.event(symbol, scope=scope), work)[0].lane)
         self.assertEqual(Lane.ENTRY, route_event(self.event("086280", EventKind.MINUTE_COMPLETED, scope=scope), work)[0].lane)
@@ -75,7 +75,7 @@ class RoutingContract(unittest.TestCase):
         self.assertEqual([2, 5], [w.event.sequence for w in plan.pb1_protection])
         self.assertEqual([3], [w.event.sequence for w in plan.infinite_protection])
         self.assertEqual([1, 4], [w.event.sequence for w in plan.entry_evaluation])
-        self.assertEqual((), plan_replay(events, replace(self.work, observation_candidates=frozenset())).entry_evaluation)
+        self.assertEqual((), plan_replay(events, replace(self.work, observation_candidates=frozenset(), entry_candidates=frozenset())).entry_evaluation)
 
     def test_sequence_provenance_preserved_not_coalesced(self):
         a, b = self.event("TMO"), self.event("TMO", sequence=2)
