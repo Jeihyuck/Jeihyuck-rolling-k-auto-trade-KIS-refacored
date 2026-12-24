@@ -247,6 +247,7 @@ def audit_sell_settlement(
     inspected = 0
     excluded_infinite_mirror_orders = 0
     stored_infinite_proofs = []
+    native_amount_checks = []
     explicit_preack_rejections_excluded = 0
     bucket_counts = {"today": 0, "historical": 0, "undated": 0}
     certified_mirror_sell_ids = set()
@@ -330,8 +331,20 @@ def audit_sell_settlement(
         closed = str(position.get("status") or "").upper() == "CLOSED"
         pending_reason = str(position.get("closed_reason") or "").upper() == "BROKER_ZERO_ECONOMIC_SETTLEMENT_PENDING"
         missing_qty = max(0, required_priced_qty - durable_qty)
+        native_amount_issue = None
+        # Full production projections prove account, order and lifecycle. Old
+        # narrow fixtures/legacy callers remain quantity-only and cannot claim
+        # that an exact monetary comparison took place.
+        if (order.get("env") == "practice" and order.get("strategy") == "pb1_pullback_close"
+                and order.get("code") != "122630"):
+            from trader.account_state import get_account_key
+            from trader.kr.native_cumulative_amount import native_cumulative_row, audit_native_sell_amount
+            if any(native_cumulative_row(row) for row in rows):
+                check = audit_native_sell_amount(order, rows, position, account=get_account_key(env="practice"))
+                native_amount_checks.append({"order_id": order_id, **check})
+                native_amount_issue = check.get("reason")
         # An order status, even FILLED, cannot substitute for native priced fills.
-        if missing_qty or pending_reason:
+        if missing_qty or pending_reason or native_amount_issue:
             gaps.append({
                 "name": order.get("name") or order.get("code"),
                 "code": order.get("code"),
@@ -347,7 +360,8 @@ def audit_sell_settlement(
                 "missing_priced_sell_qty": missing_qty,
                 "db_position_closed": closed,
                 "db_economic_pending": pending_reason,
-                "reason": "MISSING_NATIVE_KIS_PRICE_OR_QTY" if missing_qty else "MANUAL_SETTLEMENT_NOT_PROVEN",
+                "reason": ("MISSING_NATIVE_KIS_PRICE_OR_QTY" if missing_qty else
+                           native_amount_issue or "MANUAL_SETTLEMENT_NOT_PROVEN"),
             })
     per_bucket_gaps = {
         bucket: sum(gap["trade_day_bucket"] == bucket for gap in gaps)
@@ -376,6 +390,8 @@ def audit_sell_settlement(
         "stored_infinite_owner_sells_verified": len(stored_infinite_proofs),
         "stored_infinite_owner_evidence": stored_infinite_proofs,
         "explicit_preack_rejections_excluded": explicit_preack_rejections_excluded,
+        "native_amount_checks": native_amount_checks,
+        "native_amount_checked_count": len(native_amount_checks),
         "gap_count": len(gaps),
         "gaps": gaps,
         "note": "Read-only DB evidence. Broker-native replay requires separate KIS read-only proof.",
@@ -398,9 +414,36 @@ def load_snapshot(engine: sa.Engine, *, env: str, epoch: str, day: date) -> dict
         else "client_order_key, broker_order_id, acked_at, request_json"
     )
     with engine.connect() as conn:
+        full_native = engine.dialect.name == "postgresql"
+        # Full test schemas may opt into the same projection by having all
+        # native fields. Historical narrow SQLite fixtures retain old SQL.
+        if engine.dialect.name == "sqlite":
+            inspector = sa.inspect(conn)
+            names = set(inspector.get_table_names(schema="public"))
+            if {"orders", "fills", "positions", "portfolio_epochs", "trading_epochs"} <= names:
+                full_native = all(required <= {c["name"] for c in inspector.get_columns(table, schema="public")}
+                                  for table, required in (
+                    ("orders", {"market", "strategy", "submitted_at", "portfolio_epoch_id", "client_order_key", "broker_order_id", "acked_at", "request_json"}),
+                    ("fills", {"market", "code", "kis_odno", "portfolio_epoch_id", "position_cycle_id", "broker_fill_id", "trade_id", "fee", "tax", "raw_json"}),
+                    ("positions", {"portfolio_epoch_id", "position_meta"}),
+                ))
+        if full_native:
+            extra_projection = "client_order_key, broker_order_id, acked_at, request_json"
+        order_native = (""", env, strategy, market, submitted_at, trading_epoch_id, portfolio_epoch_id,
+            (SELECT pe.account_id FROM public.portfolio_epochs pe
+             JOIN public.trading_epochs te ON te.trading_epoch_id=pe.trading_epoch_id
+             WHERE pe.portfolio_epoch_id=orders.portfolio_epoch_id
+               AND pe.trading_epoch_id=orders.trading_epoch_id AND pe.env=orders.env
+               AND pe.strategy=orders.strategy AND pe.status='ACTIVE'
+               AND te.env=orders.env AND te.account_id=pe.account_id AND te.status='ACTIVE')
+                 AS scope_account""" if full_native else "")
+        fill_native = (", env, code, market, kis_odno, trading_epoch_id, portfolio_epoch_id, "
+                       "position_cycle_id, broker_fill_id, trade_id, fee, tax, raw_json, fill_meta_json"
+                       if full_native else "")
+        position_native = ", env, trading_epoch_id, portfolio_epoch_id" if full_native else ""
         orders = [dict(x) for x in conn.execute(text(f"""
             SELECT order_id, code, side, status, qty, kis_odno,
-                   position_cycle_id, {extra_projection}, response_json, created_at
+                   position_cycle_id, {extra_projection}, response_json, created_at{order_native}
             FROM public.orders
             WHERE env=:env AND trading_epoch_id=:epoch AND side='SELL'
               AND created_at < :end_utc
@@ -408,9 +451,9 @@ def load_snapshot(engine: sa.Engine, *, env: str, epoch: str, day: date) -> dict
             "env": env, "epoch": epoch,
             "end_utc": __import__("datetime").datetime.combine(day + timedelta(days=1), __import__("datetime").time.min, tzinfo=__import__("datetime").timezone(__import__("datetime").timedelta(hours=9))).astimezone(__import__("datetime").timezone.utc),
         }).mappings()]
-        fills = [dict(x) for x in conn.execute(text("""
+        fills = [dict(x) for x in conn.execute(text(f"""
             SELECT order_id, side, qty, price,
-                   fill_meta_json ->> 'evidence_kind' AS evidence_kind
+                   fill_meta_json ->> 'evidence_kind' AS evidence_kind{fill_native}
             FROM public.fills WHERE env=:env AND trading_epoch_id=:epoch AND side='SELL'
               AND filled_at < :end_utc
         """), {
@@ -422,11 +465,11 @@ def load_snapshot(engine: sa.Engine, *, env: str, epoch: str, day: date) -> dict
         # continue auditing original missing-price SELLs normally, but can
         # never supply a certified Infinite mirror exemption.
         meta_projection = (
-            "NULL AS position_meta" if engine.dialect.name == "sqlite"
+            "NULL AS position_meta" if not full_native
             else "position_meta"
         )
         positions = [dict(x) for x in conn.execute(text(f"""
-            SELECT code, position_cycle_id, status, qty, closed_reason, {meta_projection}
+            SELECT code, position_cycle_id, status, qty, closed_reason, {meta_projection}{position_native}
             FROM public.positions WHERE env=:env AND trading_epoch_id=:epoch
         """), {"env": env, "epoch": epoch}).mappings()]
         infinite_owner_settlements = []
