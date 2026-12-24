@@ -3,13 +3,14 @@
 Use the existing shared PREP permission, frozen observation/entry split,
 market-state reason, intraday quantity scaling, portfolio cluster guard and
 per-tick slot cap. No owner override, new strategy threshold or broker authority.
-Inputs are verified snapshot witnesses; final projected exposure/risk and
-cross-order reservation of position slots are separate, still required.
+Inputs are verified snapshot witnesses; projected exposure/risk and the
+independently verified next-snapshot transition remain separate requirements.
 """
 from datetime import datetime,timedelta
 import hashlib
 import math
 from .decision_payload import _dump,_scope
+from .buy_cash_gate import IsolatedSlotAdmission
 from .prep_workset import PrepLockEvidence,build_workset
 from .holding_ownership import HoldingProof
 from trader.us.runner.tick_entry_permission import resolve_shared_tick_entry_evaluation_permission
@@ -24,8 +25,8 @@ def evaluate_us_frozen_entry_policy(*,scope,symbol,style,now,snapshot_at,max_sna
                             cluster_guard,candidate,available_slots,original_qty,
                             final_qty,session_execution_mode,timeout_entry_block,
                             verified_policy_sources,original_setup_witness,final_preflight_witness):
-    """Return (reason, evidence digest); accepted result is not dispatch authority."""
-    blocked=lambda reason:(reason,None)
+    """Return (reason, evidence digest, shared slot admission); accepted result is not dispatch authority."""
+    blocked=lambda reason:(reason,None,None)
     if (not isinstance(prep_lock,PrepLockEvidence) or prep_lock.scope!=scope
             or scope.market!="US" or not isinstance(holdings,HoldingProof)
             or holdings.scope!=scope or not holdings.account_proven or holdings.blocked
@@ -114,4 +115,11 @@ def evaluate_us_frozen_entry_policy(*,scope,symbol,style,now,snapshot_at,max_sna
                    original_qty,final_qty,session_execution_mode,timeout_entry_block,
                    original_setup_witness,final_preflight_witness])
     except (ValueError,TypeError,ArithmeticError):return blocked("US_POLICY_EVIDENCE_UNPROVEN")
-    return "US_NATIVE_POLICY_ADVISORY_ALLOWED",hashlib.sha256(raw.encode()).hexdigest()
+    # Candidate-specific evidence is deliberately excluded from the common
+    # capacity identity. Multiple candidates in the same verified snapshot
+    # must contend for the same native remaining-slot bound.
+    slot_raw=_dump(["US_NATIVE_SLOT_SNAPSHOT_V1",_scope(scope),snapshot_at.isoformat(),
+        prep_lock.native_lock_digest,[[p.symbol,p.owner,p.cycle_id,p.quantity,p.orderable] for p in holdings.proven],
+        available_slots,effective,overlay_effective,slots["tick_new_slots_after_cap"]])
+    admission=IsolatedSlotAdmission(scope,hashlib.sha256(slot_raw.encode()).hexdigest(),slots["tick_new_slots_after_cap"])
+    return "US_NATIVE_POLICY_ADVISORY_ALLOWED",hashlib.sha256(raw.encode()).hexdigest(),admission

@@ -6,6 +6,7 @@ Existing risk, sector, frozen PREP, final quote and order gateway still required
 """
 from contextlib import nullcontext
 from decimal import Decimal
+from dataclasses import dataclass
 from hashlib import sha256
 
 import sqlalchemy as sa
@@ -25,6 +26,18 @@ def _micros(value,currency):
     result,remainder=divmod(numerator*1_000_000,denominator)
     if remainder or result>MAX_MICROS:raise ValueError("currency amount outside isolated exact range")
     return result
+
+
+@dataclass(frozen=True)
+class IsolatedSlotAdmission:
+    """One verified native per-Tick capacity snapshot, not a daily cap.
+
+    No implicit reset on terminal status, time, writer takeover or cash refresh.
+    A later independently verified new snapshot transition is a separate slice.
+    """
+    scope: Scope
+    digest: str
+    capacity: int
 
 
 class IsolatedBuyCashGate:
@@ -54,9 +67,17 @@ class IsolatedBuyCashGate:
           sa.Column("account",sa.String,nullable=False),sa.Column("snapshot_id",sa.String,nullable=False),
           sa.Column("previous_snapshot_id",sa.String,nullable=False),sa.Column("proof_digest",sa.String(64),nullable=False),
           sa.UniqueConstraint("market","account","snapshot_id"))
+        self.slot_budget=sa.Table("cc_v4_iso_entry_slot_budget",md,
+          sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
+          sa.Column("epoch",sa.String,nullable=False),sa.Column("digest",sa.String(64),nullable=False),
+          sa.Column("capacity",sa.Integer,nullable=False),sa.CheckConstraint("capacity>0"))
+        self.slot_claims=sa.Table("cc_v4_iso_entry_slot_claim",md,
+          sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),
+          sa.Column("account",sa.String,nullable=False),sa.Column("epoch",sa.String,nullable=False),
+          sa.Column("digest",sa.String(64),nullable=False),sa.Index("ix_cc_v4_iso_slot_account","market","account"))
     def reserve_initial_buy(self,*,scope,identity,symbol,attempt_id,client_order_key,qty,limit_price,
                             fee_buffer,currency,writer_term,cash_snapshot_id,custody_snapshot_id,
-                            verified_fresh_cash,verified_entry_authorized,_conn=None):
+                            verified_fresh_cash,verified_entry_authorized,_conn=None,_slot_admission=None):
         blocked=lambda reason:ReservationResult(reason,attempt_id)
         if (not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or identity.env!="practice" or identity.market!=scope.market
@@ -67,6 +88,12 @@ class IsolatedBuyCashGate:
                 or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,client_order_key,cash_snapshot_id,custody_snapshot_id))
                 or verified_fresh_cash is not True or verified_entry_authorized is not True):
             return blocked("UNPROVEN_BUY_SCOPE_OR_INPUT")
+        if _slot_admission is not None and (not isinstance(_slot_admission,IsolatedSlotAdmission)
+                or scope.market!="US" or _slot_admission.scope!=scope
+                or type(_slot_admission.capacity) is not int or not 0<_slot_admission.capacity<=2**31-1
+                or not isinstance(_slot_admission.digest,str) or len(_slot_admission.digest)!=64
+                or any(ch not in "0123456789abcdef" for ch in _slot_admission.digest)):
+            return blocked("SLOT_SNAPSHOT_UNPROVEN")
         # Initial standard strategy only: dedicated ETF adds/recovery are a
         # separate path and must use their native independent cash policy.
         if scope.market=="KR":
@@ -95,16 +122,37 @@ class IsolatedBuyCashGate:
             if c.execute(sa.select(self.g.reservations.c.attempt_id).where(self.g._where(self.g.reservations,physical),self.g.reservations.c.terminal.is_(False)).limit(1)).first() is not None:return blocked("PRIOR_SELL_RESERVATION_PENDING")
             bind=c.execute(sa.select(self.g.binding.c.symbol).where(self.g._where(self.g.binding,{**key,"epoch":scope.epoch,"owner":identity.strategy_owner,"lifecycle":identity.lifecycle_id}))).scalar_one_or_none()
             if bind!=symbol:return blocked("LIFECYCLE_SYMBOL_UNPROVEN")
+            budget=c.execute(sa.select(self.slot_budget).where(self.g._where(self.slot_budget,key))).mappings().one_or_none()
+            if budget is not None and _slot_admission is None:return blocked("SLOT_ADMISSION_REQUIRED")
+            if budget is not None and (budget["epoch"]!=scope.epoch or budget["digest"]!=_slot_admission.digest
+                    or budget["capacity"]!=_slot_admission.capacity):
+                return blocked("SLOT_SNAPSHOT_REFRESH_REQUIRED")
+            if _slot_admission is not None and budget is None:
+                # Unknown preexisting claims cannot silently disappear from a new budget.
+                if c.execute(sa.select(self.reserved.c.attempt_id).where(
+                        self.g._where(self.reserved,key),self.reserved.c.terminal.is_(False)).limit(1)).first():
+                    return blocked("PRIOR_UNTRACKED_BUY_RESERVATION")
             old=c.execute(sa.select(self.reserved).where(self.reserved.c.attempt_id==attempt_id)).mappings().one_or_none()
             if old is not None:
                 exact=all(old[k]==v for k,v in {**physical,"epoch":scope.epoch,"action_key":identity.action_key,"client_key":client_order_key,"qty":qty,"price_micros":price,"fee_micros":fee,"currency":currency}.items())
+                if _slot_admission is not None:
+                    slot=c.execute(sa.select(self.slot_claims).where(self.slot_claims.c.attempt_id==attempt_id)).mappings().one_or_none()
+                    exact=exact and slot is not None and all(slot[k]==v for k,v in {**key,"epoch":scope.epoch,"digest":_slot_admission.digest}.items())
                 return blocked("ALREADY_RESERVED" if exact else "ATTEMPT_ID_CONFLICT")
             if c.execute(sa.select(self.reserved.c.attempt_id).where(self.g._where(self.reserved,physical),self.reserved.c.terminal.is_(False)).limit(1)).first() is not None:return blocked("SYMBOL_BUY_PENDING")
             # All outstanding account reservations, even older epochs, remain
             # charged until exact terminal proof. No release in this PR.
             reserved=c.execute(sa.select(sa.func.coalesce(sa.func.sum(self.reserved.c.reserved_micros),0)).where(self.g._where(self.reserved,key),self.reserved.c.terminal.is_(False))).scalar_one()
             if required>cash["spendable_micros"]-reserved:return blocked("INSUFFICIENT_UNRESERVED_CASH")
+            if _slot_admission is not None:
+                used=c.execute(sa.select(sa.func.count()).select_from(self.slot_claims).where(
+                    self.g._where(self.slot_claims,key))).scalar_one()
+                if used>=_slot_admission.capacity:return blocked("US_NEW_POSITION_SLOTS_RESERVED")
             result=self.g.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=False,allow_partial_retry=False,_conn=c)
             if not result.acquired:return blocked("SEMANTIC_CLAIM_BLOCKED")
             c.execute(self.reserved.insert().values(**physical,epoch=scope.epoch,attempt_id=attempt_id,action_key=identity.action_key,client_key=client_order_key,qty=qty,price_micros=price,fee_micros=fee,reserved_micros=required,currency=currency,writer_term=writer_term,terminal=False))
+            if _slot_admission is not None:
+                if budget is None:
+                    c.execute(self.slot_budget.insert().values(**key,epoch=scope.epoch,digest=_slot_admission.digest,capacity=_slot_admission.capacity))
+                c.execute(self.slot_claims.insert().values(**key,epoch=scope.epoch,digest=_slot_admission.digest,attempt_id=attempt_id))
             return ReservationResult("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",attempt_id,qty)
