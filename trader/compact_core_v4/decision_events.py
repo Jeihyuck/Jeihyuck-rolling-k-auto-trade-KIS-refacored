@@ -15,6 +15,11 @@ class EventKind(str, Enum):
     MINUTE_COMPLETED = "MINUTE_COMPLETED"
 
 
+class ClockSource(str, Enum):
+    NATIVE_EXCHANGE = "NATIVE_EXCHANGE"
+    LOCAL_RECEIPT_PROXY = "LOCAL_RECEIPT_PROXY"
+
+
 class Lane(str, Enum):
     PB1_PROTECTION = "PB1_PROTECTION"
     INFINITE_PROTECTION = "INFINITE_PROTECTION"
@@ -45,6 +50,7 @@ class DecisionEvent:
     sequence: int
     source_at: datetime
     observed_at: datetime
+    clock_source: ClockSource = ClockSource.NATIVE_EXCHANGE
 
     def __post_init__(self):
         if not isinstance(self.scope, Scope) or any(not isinstance(value, str) or not value for value in (self.symbol, self.source_id, self.generation)):
@@ -54,6 +60,10 @@ class DecisionEvent:
         for clock in (self.source_at, self.observed_at):
             if not isinstance(clock, datetime) or clock.tzinfo is None or clock.utcoffset() is None:
                 raise ValueError("timezone-aware clock required")
+        if not isinstance(self.clock_source, ClockSource):
+            raise ValueError("explicit clock provenance required")
+        if self.clock_source is ClockSource.LOCAL_RECEIPT_PROXY and (self.kind is not EventKind.QUOTE or self.source_at != self.observed_at):
+            raise ValueError("receipt proxy cannot stand for a completed bar or a different source clock")
         if self.source_at > self.observed_at:
             raise ValueError("source clock after observation")
         local = ZoneInfo("Asia/Seoul" if self.scope.market == "KR" else "America/New_York")

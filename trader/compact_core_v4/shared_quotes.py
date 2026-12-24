@@ -10,7 +10,7 @@ from decimal import Decimal
 from threading import RLock
 from zoneinfo import ZoneInfo
 
-from .decision_events import DecisionEvent, EventKind, Scope
+from .decision_events import ClockSource, DecisionEvent, EventKind, Scope
 
 
 def _aware(value):
@@ -102,10 +102,10 @@ class SharedQuoteStore:
 
     def read(self, scope: Scope, source_id: str, symbol: str, *, now: datetime,
              max_source_age: timedelta, max_observed_age: timedelta,
-             require_two_sided: bool) -> QuoteSnapshot | None:
+             require_two_sided: bool, require_exchange_clock: bool = False) -> QuoteSnapshot | None:
         if not _aware(now) or not isinstance(max_source_age, timedelta) or not isinstance(max_observed_age, timedelta) or min(max_source_age, max_observed_age) < timedelta(0):
             raise ValueError("explicit aware freshness bounds required")
-        if type(require_two_sided) is not bool:
+        if type(require_two_sided) is not bool or type(require_exchange_clock) is not bool:
             raise ValueError("explicit quote requirement required")
         if not isinstance(scope, Scope) or not isinstance(source_id, str) or not source_id or not isinstance(symbol, str) or not symbol:
             raise ValueError("explicit quote scope and identity required")
@@ -119,6 +119,8 @@ class SharedQuoteStore:
             source_age = now - quote.event.source_at
             observed_age = now - quote.event.observed_at
             if not (timedelta(0) <= source_age <= max_source_age and timedelta(0) <= observed_age <= max_observed_age):
+                return None
+            if require_exchange_clock and quote.event.clock_source is not ClockSource.NATIVE_EXCHANGE:
                 return None
             if require_two_sided and not quote.has_two_sided_quote:
                 return None
