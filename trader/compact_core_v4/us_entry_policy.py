@@ -3,14 +3,16 @@
 Use the existing shared PREP permission, frozen observation/entry split,
 market-state reason, intraday quantity scaling, portfolio cluster guard and
 per-tick slot cap. No owner override, new strategy threshold or broker authority.
-Inputs are verified snapshot witnesses; projected exposure/risk and the
-independently verified next-snapshot transition remain separate requirements.
+Inputs are verified snapshot witnesses; the gate charges projected cluster
+exposure atomically. Final native risk and verified next-snapshot transition
+remain separate requirements.
 """
 from datetime import datetime,timedelta
 import hashlib
 import math
 from .decision_payload import _dump,_scope
 from .buy_cash_gate import IsolatedSlotAdmission
+from .us_projected_exposure import parse_projected_exposure
 from .prep_workset import PrepLockEvidence,build_workset
 from .holding_ownership import HoldingProof
 from trader.us.runner.tick_entry_permission import resolve_shared_tick_entry_evaluation_permission
@@ -24,7 +26,7 @@ def evaluate_us_frozen_entry_policy(*,scope,symbol,style,now,snapshot_at,max_sna
                             prep_lock,holdings,native_guard,prep_contract,overlay,
                             cluster_guard,candidate,available_slots,original_qty,
                             final_qty,session_execution_mode,timeout_entry_block,
-                            verified_policy_sources,original_setup_witness,final_preflight_witness):
+                            verified_policy_sources,original_setup_witness,final_preflight_witness,projected_risk=None):
     """Return (reason, evidence digest, shared slot admission); accepted result is not dispatch authority."""
     blocked=lambda reason:(reason,None,None)
     if (not isinstance(prep_lock,PrepLockEvidence) or prep_lock.scope!=scope
@@ -107,13 +109,17 @@ def evaluate_us_frozen_entry_policy(*,scope,symbol,style,now,snapshot_at,max_sna
     if blocked_qty:return blocked(reason)
     if qty!=final_qty:return blocked("US_NATIVE_OVERLAY_QTY_MISMATCH")
     try:
+        exposure=parse_projected_exposure(cluster=candidate["theme_cluster"],snapshot_at=snapshot_at,proof=projected_risk)
+    except (ValueError,TypeError,ArithmeticError,OverflowError):
+        return blocked("US_PROJECTED_EXPOSURE_UNPROVEN")
+    try:
         raw=_dump(["US_FROZEN_ENTRY_POLICY_V1",_scope(scope),symbol,style,now.isoformat(),
                    snapshot_at.isoformat(),str(max_snapshot_age),prep_lock.native_lock_digest,
                    prep_lock.hot,prep_lock.warm,sorted(prep_lock.entry_candidates),
                    [[p.symbol,p.owner,p.cycle_id,p.quantity,p.orderable] for p in holdings.proven],
                    native_guard,prep_contract,overlay,cluster_guard,candidate,slots,
                    original_qty,final_qty,session_execution_mode,timeout_entry_block,
-                   original_setup_witness,final_preflight_witness])
+                   original_setup_witness,final_preflight_witness,exposure.digest])
     except (ValueError,TypeError,ArithmeticError):return blocked("US_POLICY_EVIDENCE_UNPROVEN")
     # Candidate-specific evidence is deliberately excluded from the common
     # capacity identity. Multiple candidates in the same verified snapshot
@@ -121,5 +127,5 @@ def evaluate_us_frozen_entry_policy(*,scope,symbol,style,now,snapshot_at,max_sna
     slot_raw=_dump(["US_NATIVE_SLOT_SNAPSHOT_V1",_scope(scope),snapshot_at.isoformat(),
         prep_lock.native_lock_digest,[[p.symbol,p.owner,p.cycle_id,p.quantity,p.orderable] for p in holdings.proven],
         available_slots,effective,overlay_effective,slots["tick_new_slots_after_cap"]])
-    admission=IsolatedSlotAdmission(scope,hashlib.sha256(slot_raw.encode()).hexdigest(),slots["tick_new_slots_after_cap"])
+    admission=IsolatedSlotAdmission(scope,hashlib.sha256(slot_raw.encode()).hexdigest(),slots["tick_new_slots_after_cap"],exposure)
     return "US_NATIVE_POLICY_ADVISORY_ALLOWED",hashlib.sha256(raw.encode()).hexdigest(),admission
