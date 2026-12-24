@@ -68,6 +68,11 @@ class IsolatedReservationGateway:
             sa.Column("digest",sa.String(64),primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),sa.Column("symbol",sa.String,nullable=False),
             sa.Column("attempt_id",sa.String,nullable=False),sa.Column("body",sa.JSON,nullable=False),sa.Column("state",sa.String,nullable=False))
 
+        self.dispatch_journal = sa.Table("cc_v4_iso_dispatch",self.metadata,
+            sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("token_digest",sa.String(64),nullable=False),
+            sa.Column("action_key",sa.String(64),nullable=False),sa.Column("writer_term",sa.Integer,nullable=False),
+            sa.Column("snapshot_id",sa.String,nullable=False),sa.Column("status",sa.String,nullable=False))
+
     @staticmethod
     def _where(table, values):
         return sa.and_(*(table.c[k] == v for k,v in values.items()))

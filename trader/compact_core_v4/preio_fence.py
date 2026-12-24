@@ -1,0 +1,104 @@
+"""S08 isolated final send fence with durable possible-send state.
+
+No real transport adapter or order method exists. The fake request records only
+an in-memory observation. An issued attempt is never re-armed after interruption,
+including the ambiguous gap before any transport was actually invoked.
+"""
+from dataclasses import dataclass
+from hashlib import sha256
+from threading import Lock
+from uuid import uuid4
+
+import sqlalchemy as sa
+from trader.execution_state import SemanticActionIdentity
+from .decision_events import Scope
+from .reservation_gateway import IsolatedReservationGateway
+
+
+@dataclass(frozen=True)
+class _Permit:
+    token: str
+    scope: Scope
+    identity: SemanticActionIdentity
+    symbol: str
+    attempt_id: str
+    writer_term: int
+    snapshot_id: str
+
+
+class FakeTransport:
+    """No network, no generic callable, deterministic simulated evidence only."""
+    def __init__(self,mode="ok",*,entered=None,release=None):
+        if mode not in {"ok","lost_ack","before_send","after_send"}:raise ValueError("unknown fake mode")
+        self.mode=mode
+        self.requests=[]
+        self.entered=entered
+        self.release=release
+    def _send(self,attempt_id):
+        if self.mode=="before_send":raise RuntimeError("simulated stop before fake request")
+        self.requests.append(attempt_id)
+        if self.entered is not None:self.entered.set()
+        if self.release is not None and not self.release.wait(5):raise RuntimeError("fake transport test gate timeout")
+        if self.mode=="after_send":raise RuntimeError("simulated stop after fake request")
+        return "FAKE_ACK_LOST" if self.mode=="lost_ack" else "FAKE_ACK_OBSERVED"
+
+
+class IsolatedPreIOFence:
+    def __init__(self,gateway: IsolatedReservationGateway):
+        if not isinstance(gateway,IsolatedReservationGateway):raise ValueError("isolated gateway required")
+        self.g=gateway
+        self._issued={}
+        self._lock=Lock()
+
+    def _check(self,conn,scope,identity,symbol,attempt,term,snapshot):
+        physical=dict(market=scope.market,account=sha256(scope.account.encode()).hexdigest(),symbol=symbol)
+        if identity.env!="practice" or identity.market!=scope.market or identity.account_id!=physical["account"] or identity.trading_epoch_id!=scope.epoch or identity.trade_date!=scope.trading_date:
+            return None
+        writer=self.g._locked(conn,self.g.writer,{k:v for k,v in physical.items() if k!="symbol"},"term")
+        if writer is None or writer["epoch"]!=scope.epoch or writer["term"]!=term:return None
+        custody=self.g._locked(conn,self.g.custody,physical,"holding")
+        if custody is None or custody["uncertain"] or custody["snapshot_id"]!=snapshot:return None
+        pending=conn.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
+        if pending is not None:return None
+        r=conn.execute(sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id==attempt).with_for_update()).mappings().one_or_none()
+        if (r is None or r["action_key"]!=identity.action_key or r["terminal"] or r["filled"]!=0 or r["writer_term"]!=term
+                or any(r[k]!=v for k,v in physical.items())):return None
+        a=conn.execute(sa.select(self.g.actions).where(self.g.actions.c.action_key==identity.action_key).with_for_update()).mappings().one_or_none()
+        t=conn.execute(sa.select(self.g.attempts).where(self.g.attempts.c.attempt_id==attempt).with_for_update()).mappings().one_or_none()
+        if a is None or t is None or a["active_attempt_id"]!=attempt or t["action_key"]!=identity.action_key:return None
+        return t
+
+    def arm(self,*,scope:Scope,identity:SemanticActionIdentity,symbol:str,attempt_id:str,
+            writer_term:int,custody_snapshot_id:str,verified_fresh_quote:bool) -> _Permit|None:
+        """Persist possible-send before exposing a one-use process-local permit."""
+        if (verified_fresh_quote is not True or not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
+                or type(writer_term) is not int or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,custody_snapshot_id))):return None
+        permit=_Permit(uuid4().hex,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id)
+        with self.g.engine.begin() as conn:
+            t=self._check(conn,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id)
+            if t is None or t["attempt_state"]!="CREATED":return None
+            prior=conn.execute(sa.select(self.g.dispatch_journal.c.attempt_id).where(self.g.dispatch_journal.c.attempt_id==attempt_id)).scalar_one_or_none()
+            if prior is not None:return None
+            # Durable UNKNOWN before any transport, so crash never releases a
+            # potentially sent order as a fresh native CREATED claim.
+            self.g.claims.record_observation(identity,attempt_id=attempt_id,state="UNRESOLVED",cumulative_filled_qty=None,authoritative=False,_conn=conn)
+            conn.execute(self.g.dispatch_journal.insert().values(attempt_id=attempt_id,token_digest=sha256(permit.token.encode()).hexdigest(),action_key=identity.action_key,writer_term=writer_term,snapshot_id=custody_snapshot_id,status="POSSIBLE_SEND"))
+        with self._lock:self._issued[permit.token]=permit
+        return permit
+
+    def dispatch_fake(self,permit: _Permit,transport: FakeTransport,*,verified_fresh_quote:bool) -> str:
+        if not isinstance(permit,_Permit) or type(transport) is not FakeTransport:return "PERMIT_INVALID"
+        with self._lock:
+            if self._issued.get(permit.token) is not permit:return "PERMIT_INVALID_OR_SPENT"
+            del self._issued[permit.token] # consumed before any check or fake request
+        if verified_fresh_quote is not True:return "FINAL_QUOTE_UNPROVEN"
+        with self.g.engine.begin() as conn:
+            t=self._check(conn,permit.scope,permit.identity,permit.symbol,permit.attempt_id,permit.writer_term,permit.snapshot_id)
+            if t is None or t["attempt_state"]!="UNRESOLVED":return "FINAL_PREIO_FENCED"
+            j=conn.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).with_for_update()).mappings().one_or_none()
+            if (j is None or j["status"]!="POSSIBLE_SEND" or j["token_digest"]!=sha256(permit.token.encode()).hexdigest() or j["writer_term"]!=permit.writer_term or j["snapshot_id"]!=permit.snapshot_id or j["action_key"]!=permit.identity.action_key):return "FINAL_PREIO_FENCED"
+            # The account writer lock is held across the fake request. If this
+            # transaction rolls back after transport, POSSIBLE_SEND remains.
+            result=transport._send(permit.attempt_id)
+            conn.execute(self.g.dispatch_journal.update().where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).values(status=result))
+        return result
