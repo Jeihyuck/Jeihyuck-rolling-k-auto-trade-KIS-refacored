@@ -47,7 +47,8 @@ class IsolatedReservationGateway:
         self.custody = sa.Table("cc_v4_iso_custody", self.metadata,
             sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),sa.Column("symbol",sa.String,primary_key=True),
             sa.Column("snapshot_id",sa.String,nullable=False),sa.Column("holding",sa.Integer,nullable=False),sa.Column("orderable",sa.Integer,nullable=False),
-            sa.Column("uncertain",sa.Boolean,nullable=False,server_default=sa.false()),sa.CheckConstraint("holding>=0 AND orderable>=0 AND orderable<=holding"))
+            sa.Column("uncertain",sa.Boolean,nullable=False,server_default=sa.false()),sa.Column("uncertain_reason",sa.String),
+            sa.Column("revision",sa.Integer,nullable=False,server_default="0"),sa.CheckConstraint("holding>=0 AND orderable>=0 AND orderable<=holding"))
         self.binding = sa.Table("cc_v4_iso_binding", self.metadata,
             sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
             sa.Column("epoch",sa.String,primary_key=True),sa.Column("owner",sa.String,primary_key=True),sa.Column("lifecycle",sa.String,primary_key=True),
