@@ -2,12 +2,13 @@
 
 Zero balance is not a fill; this never changes orders, positions or claims.
 """
-from datetime import datetime, time
+from datetime import datetime, time, timezone
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 from pathlib import PurePath
 import traceback
 import logging
+import os
 from trader.kr.day_trade_v2 import frozen_plan
 from trader.kr.day_trade_cancel import is_day_v2_sell, persisted_cancel_proof
 
@@ -103,6 +104,74 @@ def holdings_from_full_raw(raw):
     if errors:
         raise errors[0]
     return result
+
+
+def _legacy_closed_candidates(positions):
+    if os.getenv("KR_DAY_CLOSE_PROVEN_LEGACY_UTC_CLOCK", "1") != "1":
+        return []
+    candidates = []
+    for row in positions:
+        closed = row.get("closed_ts")
+        if (row.get("code") == "122630" or row.get("status") != "CLOSED"
+                or row.get("closed_reason") != "FULL_SELL" or row.get("qty") != 0
+                or not isinstance(closed, datetime) or closed.tzinfo is not None):
+            continue
+        try:
+            if frozen_plan(row) is not None:
+                candidates.append(row)
+        except ValueError:
+            # The normal audit must report the invalid frozen contract.
+            continue
+    return candidates
+
+
+def _with_proven_legacy_closed_clocks(positions, orders, fills, *, account):
+    """Narrow read-only clock representation proof, not new execution proof.
+
+    A legacy TIMESTAMP WITHOUT TIME ZONE may store a UTC wall clock. Do not
+    guess UTC on a generic naive clock: only a unique, latest scoped native
+    SELL with an exact original amount and existing economic watermark may
+    provide its already-persisted aware clock. Timestamp proxy quality stays
+    proxy; the separate economic settlement audit remains authoritative.
+    """
+    from trader.kr.native_cumulative_amount import audit_native_sell_amount, object_value
+    normalized = [dict(row) for row in positions]
+    proofs = []
+    for row in _legacy_closed_candidates(normalized):
+        keys = ("env", "code", "position_cycle_id", "portfolio_epoch_id", "trading_epoch_id")
+        related = [dict(f) for f in fills if f.get("side") == "SELL"
+                   and all(row.get(k) is not None and str(f.get(k)) == str(row[k]) for k in keys)]
+        if not related:
+            continue
+        def aware_at(f):
+            at = f.get("filled_at")
+            return at if isinstance(at, datetime) and at.tzinfo is not None and at.utcoffset() is not None else None
+        if any(aware_at(f) is None for f in related):
+            continue
+        latest = max(aware_at(f) for f in related)
+        final_rows = [f for f in related if aware_at(f) == latest]
+        if len(final_rows) != 1 or latest.astimezone(timezone.utc).replace(tzinfo=None) != row["closed_ts"]:
+            continue
+        final = final_rows[0]
+        matching = [dict(o) for o in orders if str(o.get("order_id") or "") == str(final.get("order_id") or "")
+                    and o.get("side") == "SELL" and o.get("status") == "FILLED"
+                    and all(str(o.get(k) or "") == str(row.get(k) or "") for k in keys)]
+        if len(matching) != 1:
+            continue
+        order = {**matching[0], "scope_account": account}
+        if not order.get("kis_odno") or order.get("broker_order_id") != order["kis_odno"]:
+            continue
+        order_rows = [dict(f) for f in fills if str(f.get("order_id") or "") == str(order["order_id"])]
+        check = audit_native_sell_amount(order, order_rows, row, account=account)
+        if check.get("reason") is not None or check.get("qty") != order.get("qty"):
+            continue
+        source = object_value(final.get("fill_meta_json")).get("filled_at_source")
+        if source not in ("ORDER_TIME_PROXY", "KIS_EXECUTION_TIMESTAMP"):
+            continue
+        row["closed_ts"] = latest
+        proofs.append({"code": row["code"], "source": source,
+                       "rule": "EXACT_PERSISTED_SELL_UTC_CLOCK", "economic_settlement_changed": False})
+    return normalized, proofs
 
 
 def evaluate_obligations(positions,orders,holdings,*,now):
@@ -222,13 +291,39 @@ def _audit(*,engine,kis,env,now):
                     pe.c.status=="ACTIVE")
             positions=conn.execute(scoped(schema.positions)).mappings().all()
             orders=conn.execute(scoped(schema.orders)).mappings().all()
-        return positions,orders
+            candidates = _legacy_closed_candidates(positions)
+            fills = []
+            if candidates:
+                # Only exact same-epoch legacy DAY cycles; no other holdings,
+                # accounts, or whole-market history.
+                f = schema.fills
+                cycles = [p["position_cycle_id"] for p in candidates]
+                order_ids = [o["order_id"] for o in orders if o["position_cycle_id"] in cycles and o["side"]=="SELL"]
+                fills = conn.execute(sa.select(f).where(sa.or_(
+                    sa.and_(f.c.env==env,f.c.trading_epoch_id==scope.trading_epoch_id,
+                        f.c.position_cycle_id.in_(cycles),
+                        f.c.portfolio_epoch_id.in_([p["portfolio_epoch_id"] for p in candidates])),
+                    # Include all rows already linked to these exact order
+                    # IDs, even conflicting scope; never hide mixed evidence.
+                    f.c.order_id.in_(order_ids),
+                )).order_by(f.c.fill_id)).mappings().all()
+        return positions,orders,fills
     try:
-        positions,orders=read()
+        original=read()
+        positions,orders,fills=original
+        positions,proofs=_with_proven_legacy_closed_clocks(
+            positions,orders,fills,account=scope.account_key)
         preliminary=evaluate_obligations(positions,orders,None,now=now)
+        preliminary["day_close_clock_proofs"]=proofs
     except Exception as exc:
         return _failure("LEDGER_EVALUATION", exc)
     if preliminary["day_close_state"]=="NOT_APPLICABLE":
+        if proofs:
+            try:
+                if resolve_kr_recovery_scope(engine=engine,env=env,kis=kis)!=scope or read()!=original:
+                    raise AuditInputError("KR_DAY_CLOSE_LEDGER_CHANGED_DURING_AUDIT", field="ledger", value=positions)
+            except Exception as exc:
+                return _failure("LEDGER_RECHECK", exc, preliminary=preliminary)
         return preliminary
     if kis is None:
         return {**preliminary, "day_close_state":"DAY_EXIT_UNVERIFIED",
@@ -252,9 +347,11 @@ def _audit(*,engine,kis,env,now):
     # Read durable state after broker query. A changed order/position must not
     # be silently treated as if it predated the holdings observation.
     try:
-        if read()!=(positions,orders):
+        if read()!=original:
             raise AuditInputError("KR_DAY_CLOSE_LEDGER_CHANGED_DURING_AUDIT", field="ledger", value=positions)
-        return evaluate_obligations(positions,orders,holdings,now=datetime.now(KST))
+        result=evaluate_obligations(positions,orders,holdings,now=datetime.now(KST))
+        result["day_close_clock_proofs"]=proofs
+        return result
     except Exception as exc:
         return _failure("LEDGER_RECHECK", exc, preliminary=preliminary)
 
