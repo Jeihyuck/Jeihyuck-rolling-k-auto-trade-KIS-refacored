@@ -3078,14 +3078,16 @@ class KisAPI:
         return quote
 
     def get_kr_entry_native_trade_quote(self, code: str) -> dict:
-        """Bounded, uncached native KR trade proof for PB1 practice BUY only.
+        """Bounded native KR trade proof refresh for PB1 practice BUY only.
 
+        Prefer an independently validated trade from the existing WS owner.
         FHPST01060000 returns each trade's exchange HHMMSS, executed price
         and *cumulative* volume together in output2. Never splice a price,
         clock or volume from the ordinary WS/price-cache response. This is
         used only after the normal PB1 volume quote lacks proof; it does not
         alter protective SELL, KR Infinite or any other strategy owner.
-        No network request is made on a disabled gate or outside KR session.
+        No broker REST request is made on a disabled gate or outside KR
+        session. Existing-owner IPC remains independent of the REST gate.
         """
         c = safe_strip(code).lstrip("A")
         if (str(self.env).lower() != "practice"
@@ -3100,6 +3102,35 @@ class KisAPI:
         deadline = getattr(self, "_kr_stage_deadline", None)
         if deadline is not None and deadline - time.monotonic() < 4.0:
             logger.info("[KR][NATIVE_VOLUME_PROOF][SKIP] code=%s reason=stage_deadline", c)
+            return {}
+        # A cached initial tick quote can lack native proof even when a new
+        # complete trade has since arrived. Read the already-running WS
+        # generation without adding subscriptions or using REST capacity.
+        # Keep the same source validation as the owner IPC protocol.
+        from trader.marketdata import kr_ws_shared
+        if kr_ws_shared.enabled():
+            try:
+                existing = kr_ws_shared.read_existing_volume_trade(
+                    get_kis_ws_price_service(), c,
+                    max_age_sec=_env_float("KIS_WS_FRESH_MAX_AGE_SEC_KR", 5.0),
+                    timeout_sec=0.12,
+                )
+                if existing is not None:
+                    if deadline is not None and deadline - time.monotonic() < 4.0:
+                        return {}
+                    logger.info(
+                        "[KR][NATIVE_VOLUME_PROOF][SOURCE] code=%s source=KIS_WEBSOCKET "
+                        "clock=%s accumulated_vol=%s date_native=1",
+                        c, existing["stck_cntg_hour"], existing["acml_vol"],
+                    )
+                    return existing
+            except Exception as exc:
+                logger.warning(
+                    "[KR][NATIVE_VOLUME_PROOF][WS_UNAVAILABLE] code=%s type=%s",
+                    c, type(exc).__name__,
+                )
+        # Recheck the existing deadline after IPC, before entering REST.
+        if deadline is not None and deadline - time.monotonic() < 4.0:
             return {}
         # A distinct read-only KIS endpoint, sharing existing rate gate and
         # KisAPI limiter. One wrapper invocation per eligible code per tick;

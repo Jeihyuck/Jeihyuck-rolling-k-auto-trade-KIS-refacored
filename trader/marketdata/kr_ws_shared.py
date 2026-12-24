@@ -271,3 +271,27 @@ def peek_owner_quote(service, symbol: str, *, max_age_sec: float,
     return read_owner_quote(service, symbol, max_age_sec=max_age_sec,
                             timeout_sec=timeout_sec, required_fields=required_fields,
                             _peek_only=True)
+
+
+def read_existing_volume_trade(service, symbol: str, *, max_age_sec: float,
+                               timeout_sec: float = 0.12) -> dict | None:
+    """Return a complete native trade from an existing WS generation only.
+
+    Volume proof needs last/accumulated volume and native exchange clock,
+    not an executable bid/ask. No subscription, connection or field merge.
+    Both local and remote observations use identical source validation.
+    """
+    required = ("last", "acml_vol")
+    local = service.get_fresh_quote("KR", symbol, max_age_sec=max_age_sec)
+    quote = _validated_quote(local, symbol=symbol, max_age_sec=max_age_sec,
+                             required_fields=required)
+    if quote is not None:
+        return quote
+    if timeout_sec <= 0:
+        return None
+    owner, remote = peek_owner_quote(service, symbol, max_age_sec=max_age_sec,
+                                     timeout_sec=timeout_sec, required_fields=required)
+    if not owner:
+        return None
+    return _validated_quote(remote, symbol=symbol, max_age_sec=max_age_sec,
+                            required_fields=required)
