@@ -92,3 +92,78 @@ def test_targeted_balance_is_never_authoritative(monkeypatch):
     assert result["balance_complete"] is False
     assert result["balance_authoritative"] is False
     assert set(result["failed_exchanges"]) == {"NASD", "AMEX"}
+
+
+# 12/23 Close stage budget inheritance; virtual time and fake GET.
+from trader.us.execution import kis_us_client as mod
+
+@pytest.fixture
+def nested_balance_clock(monkeypatch):
+    clock=[104.585]
+    monkeypatch.setattr(mod.time,"monotonic",lambda:clock[0])
+    monkeypatch.setenv("US_BALANCE_EXCHANGES","NASD,NYSE,AMEX")
+    monkeypatch.setenv("US_BALANCE_FETCH_BUDGET_SEC","30")
+    monkeypatch.setenv("US_SELL_ROUTING_RESERVE_SEC","1")
+    client=mod.KisUSClient(env="practice",offline=True)
+    client._assert_not_offline=lambda _:None
+    client._stage_deadline=110.0
+    client._stage_max_attempts=1
+    return client,clock
+
+def test_original_nested_deadline_is_not_replaced_by_30_seconds(nested_balance_clock,monkeypatch):
+    c,clock=nested_balance_clock
+    seen=[]
+    def get(exchange):
+        seen.append((c._stage_deadline,c._stage_max_attempts,c._request_budget(30)))
+        clock[0]+=1.05
+        return dict(output1=[],output2={})
+    monkeypatch.setattr(c,"_get_us_balance_single_exchange",get)
+    raw=c.get_us_balance(force_refresh=True)
+    assert raw["balance_authoritative"]
+    assert len(seen)==3
+    assert all(deadline==110 and attempts==1 for deadline,attempts,_ in seen)
+    assert seen[0][2]==pytest.approx(5.365)
+    assert c._stage_deadline==110 and c._stage_max_attempts==1
+
+def test_expired_parent_prevents_any_broker_get(nested_balance_clock,monkeypatch):
+    c,clock=nested_balance_clock
+    clock[0]=110.0
+    called=[]
+    monkeypatch.setattr(c,"_get_us_balance_single_exchange",lambda exchange:called.append(exchange) or dict(output1=[],output2={}))
+    with pytest.raises(mod.KisUSTemporaryError,match="budget exhausted"):
+        c.get_us_balance(force_refresh=True)
+    assert called==[] and c._stage_deadline==110 and c._stage_max_attempts==1
+
+def test_partial_snapshot_after_late_exchange_never_cached_as_authoritative(nested_balance_clock,monkeypatch):
+    c,clock=nested_balance_clock
+    seen=[]
+    def get(exchange):
+        seen.append(exchange)
+        clock[0]+=3
+        return dict(output1=[dict(ovrs_pdno=exchange,ovrs_cblc_qty="1")],output2={})
+    monkeypatch.setattr(c,"_get_us_balance_single_exchange",get)
+    raw=c.get_us_balance(force_refresh=True)
+    assert seen==["NASD","NYSE"]
+    assert not raw["balance_complete"] and not raw["balance_authoritative"]
+    assert raw["failed_exchanges"]=={"NYSE":"BALANCE_STAGE_BUDGET_EXHAUSTED","AMEX":"BALANCE_STAGE_BUDGET_EXHAUSTED"}
+    assert [r["ovrs_pdno"] for r in raw["output1"]]==["NASD"]
+    assert not c._response_cache
+    assert c._stage_deadline==110 and c._stage_max_attempts==1
+
+def test_outer_tick_reserve_stricter_than_stage(nested_balance_clock,monkeypatch):
+    c,clock=nested_balance_clock
+    c._tick_context=type("Tick",(),{"remaining_sec":lambda self:3})()
+    seen=[]
+    monkeypatch.setattr(c,"_get_us_balance_single_exchange",lambda ex:seen.append(c._stage_deadline-clock[0]) or dict(output1=[],output2={}))
+    raw=c.get_us_balance(force_refresh=True)
+    assert raw["balance_authoritative"] and seen==[2,2,2]
+    assert c._stage_deadline==110
+
+def test_normal_standalone_balance_budget_unchanged(nested_balance_clock,monkeypatch):
+    c,clock=nested_balance_clock
+    c._stage_deadline=None;c._stage_max_attempts=None
+    seen=[]
+    monkeypatch.setattr(c,"_get_us_balance_single_exchange",lambda ex:seen.append((c._stage_deadline-clock[0],c._stage_max_attempts)) or dict(output1=[],output2={}))
+    raw=c.get_us_balance(force_refresh=True)
+    assert raw["balance_authoritative"] and all(v==pytest.approx(30) and a==2 for v,a in seen)
+    assert c._stage_deadline is None and c._stage_max_attempts is None

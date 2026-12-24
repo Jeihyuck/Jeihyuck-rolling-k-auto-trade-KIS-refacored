@@ -663,13 +663,22 @@ class KisUSClient:
         if cached and not force_refresh and time.time() - cached[0] <= ttl and os.getenv("US_KIS_FORCE_BALANCE_REFRESH", "0") not in {"1", "true", "True"}:
             logger.debug("[US_KIS][CACHE_HIT] endpoint=GET_inquire-balance ttl=%.1f", ttl)
             return cached[1]
-        balance_budget = min(configured_budget, max(0.0, tick_remaining - reserve))
-        if balance_budget <= 0:
-            raise KisUSTemporaryError("balance stage budget exhausted before fetch")
         prior_stage_deadline = self._stage_deadline
         prior_stage_max_attempts = self._stage_max_attempts
-        self._stage_deadline = time.monotonic() + balance_budget
-        self._stage_max_attempts = 2
+        now_mono = time.monotonic()
+        # A nested balance sweep must never extend its parent Stage4/exit
+        # deadline. The old assignment temporarily discarded the fork's
+        # deadline, then restored an already expired parent before the
+        # next source-date inquiry.
+        parent_remaining = (float("inf") if prior_stage_deadline is None
+                            else max(0.0, prior_stage_deadline - now_mono))
+        balance_budget = min(configured_budget, max(0.0, tick_remaining - reserve),
+                             parent_remaining)
+        if balance_budget <= 0:
+            raise KisUSTemporaryError("balance stage budget exhausted before fetch")
+        self._stage_deadline = now_mono + balance_budget
+        self._stage_max_attempts = (2 if prior_stage_max_attempts is None
+                                    else min(2, max(1, int(prior_stage_max_attempts))))
         logger.info("[US_BALANCE] querying exchanges=%s budget_sec=%.3f", exchanges, balance_budget)
         
         try:
@@ -687,6 +696,13 @@ class KisUSClient:
                     break
                 try:
                     exchange_data = self._get_us_balance_single_exchange(exchange_code)
+                    if time.monotonic() >= self._stage_deadline:
+                        # A slow response past the inherited stage budget is
+                        # evidence of an incomplete sweep, not an authoritative
+                        # account snapshot. Preserve the previous full balance.
+                        exchange_result_counts[exchange_code] = 0
+                        failed_exchanges[exchange_code] = "BALANCE_STAGE_BUDGET_EXHAUSTED"
+                        continue
                     raw_by_exchange[exchange_code] = exchange_data
                 
                     # output1 병합
