@@ -5304,13 +5304,21 @@ class OrdersRepo:
                 and str(strategy) == "pb1_pullback_close"
                 and str(status or "").upper() == "FILLED"
             ):
-                from trader.kr.reconcile_order_noop import same_proven_filled_order
+                from trader.kr.reconcile_order_noop import (
+                    same_proven_filled_order, same_native_terminal_order_update,
+                )
                 # The original source/epoch/portfolio collision checks have
                 # already executed. Only omit the identical terminal order
                 # UPDATE. Native KIS evidence, claim/settlement, inbox and
                 # correction paths still execute in the canonical reconciler.
                 if same_proven_filled_order(
                     persisted=existing_row, incoming=payload,
+                ) or (
+                    os.getenv("KR_RECONCILE_TERMINAL_NATIVE_NOOP", "1") == "1"
+                    and same_native_terminal_order_update(
+                        persisted=existing_row, incoming=payload,
+                        sqlite=(conn.dialect.name == "sqlite"),
+                    )
                 ):
                     logger.info(
                         "[KR_P0][FILLED_ORDER_NOOP] code=%s side=%s "
