@@ -14,6 +14,7 @@ from .decision_events import Lane
 from .decision_payload import encode, event_identity, _dump, _event
 from .kr_entry_advisory import evaluate_kr_entry_advisory
 from .us_entry_advisory import evaluate_us_entry_advisory
+from .us_entry_policy import evaluate_us_frozen_entry_policy
 from trader.us.entry_timing.opportunity import select_us_executable_buy_price
 from .shared_quotes import QuoteSnapshot
 from .decision_reservation_handoff import HandoffResult
@@ -84,6 +85,29 @@ class IsolatedBuyDecisionHandoff:
         except (ValueError, TypeError, ArithmeticError, OverflowError):
             return out("KR_NATIVE_ENTRY_EVIDENCE_UNPROVEN")
         return self.reserve_then_complete(claim, _native_evidence=evidence, **reservation)
+
+    def reserve_us_verified_policy(self, claim, *, policy, **reservation):
+        """Narrow policy + timing path; no caller-only entry authorization bit.
+
+        External original setup/final projected preflight witnesses still
+        required. Snapshot-level check is not a shared reservation of sector
+        exposure/slots. Isolated cash gate never authorizes actual transport.
+        """
+        result=lambda state:HandoffResult(state,reservation.get("attempt_id"))
+        if (not isinstance(claim,DurableDecisionClaim) or claim.scope.market!="US"
+                or not isinstance(policy,dict)
+                or any(k in policy for k in ("scope","symbol","style","now","final_qty"))
+                or any(k in reservation for k in ("verified_entry_authorized","policy_witness","_native_evidence"))):
+            return result("US_POLICY_EVIDENCE_UNPROVEN")
+        try:
+            reason,digest=evaluate_us_frozen_entry_policy(scope=claim.scope,
+                symbol=claim.item.event.symbol,style=reservation["style"],now=reservation["now"],
+                final_qty=reservation["qty"],**policy)
+        except (KeyError,TypeError,ValueError,ArithmeticError):
+            return result("US_POLICY_EVIDENCE_UNPROVEN")
+        if digest is None:return result(reason)
+        return self.reserve_us_native_advisory(claim,policy_witness=digest,
+            verified_entry_authorized=True,**reservation)
 
     def reserve_us_native_advisory(self, claim, *, quote, now, style, prep,
                                    thresholds, verified_quote_owner, max_quote_age,
