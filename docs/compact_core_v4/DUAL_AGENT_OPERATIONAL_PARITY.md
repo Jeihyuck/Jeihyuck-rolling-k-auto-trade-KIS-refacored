@@ -62,3 +62,26 @@ Historical original source score/selection/lock artifacts were not complete;
 native selection comparison uses identical synthetic ranked rows. Native
 scoring and native lock producer authentication still require integration.
 #440/#449/#457/#535 coverage is partial, not integrated practice proof.
+
+## Scoped WebSocket publisher lifecycle
+
+The isolated coordinator prevents the two reproduced US failure patterns:
+PREP scan-only phase cannot own the publisher (#452), and a disabled,
+network-ineligible or unverified collector cannot claim it (#454). The
+explicit active phase is independent of inherited PREP policy. Opening
+observer and AM/PM reuse one matching owner token; competing claims cannot
+replace it. After verified disconnect, both reads and publications are fenced,
+and only a higher term/new generation can reconnect. Native ACK is required
+for each symbol/exchange before native parsed quote adaptation and the existing
+freshness gate; no bid/ask or native exchange timestamp is synthesized. This
+also addresses the isolated generation/ACK contract portion of #478. The
+source #469 native KR volume proof and REST avoidance need a separate port.
+
+Same-input regression includes PREP rejection followed by permitted observer,
+AM/PM reuse, disabled owner, concurrent acquisition, stale generation after
+disconnect/reconnect, request without ACK, missing book, wrong exchange,
+KR native clock, account/date/freshness isolation. The coordinator is
+in-process only: authenticated native ACK/PID/session evidence, durable
+cross-process ownership, actual collector connection/reconnect, automatic
+health recovery and native volume proof are NOT yet integrated. All four
+source inventory rows remain PARTIAL_REVIEW. No KIS, production DB or orders.
