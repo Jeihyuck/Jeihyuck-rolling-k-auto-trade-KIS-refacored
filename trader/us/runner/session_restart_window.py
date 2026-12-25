@@ -65,9 +65,9 @@ def main() -> None:
             expected_trade_date=args.trade_date,
         )
     except ValueError as exc:
-        parser.exit(42, f"[US_RESTART_GUARD][BLOCK] reason={exc}\\n")
+        parser.exit(42, f"[US_RESTART_GUARD][BLOCK] reason={exc}\n")
     if remaining < 1:
-        parser.exit(10, "[US_RESTART_GUARD][CUTOVER] remaining_minutes=0 no_broker_submit=1\\n")
+        parser.exit(10, "[US_RESTART_GUARD][CUTOVER] remaining_minutes=0 no_broker_submit=1\n")
     print(remaining)
 
 

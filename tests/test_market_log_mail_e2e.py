@@ -521,6 +521,13 @@ def _seed_us_earlyclose_fixture(tmp_path,trade,case):
     log=[f"[NULLIM_RUN][START] market=US session=afternoon purpose=afternoon run_id={rid} scheduler_task=fixture trade_date_et={attempted_day} pid=1",
          "[US_RESTART_GUARD][CUTOFF] session=afternoon no_broker_submit=1",
          f"[NULLIM_RUN][END] run_id={rid} status=SKIP_SESSION_CUTOFF reason=US_ORIGINAL_SESSION_WINDOW_ENDED exit_code=0 ended_at=fixture"]
+    # Exact 12/24 archived producer bug: argparse emitted literal
+    # backslash-n, then the shell appended the canonical cutoff marker.
+    if case in ("literal_pair","literal_duplicate","literal_wrong","literal_prefix"):
+        log[1]="[US_RESTART_GUARD][CUTOVER] remaining_minutes=0 no_broker_submit=1"+chr(92)+"n"+log[1]
+        if case=="literal_duplicate":log.insert(2,"[US_RESTART_GUARD][CUTOFF] session=afternoon no_broker_submit=1")
+        if case=="literal_wrong":log[1]=log[1].replace("remaining_minutes=0","remaining_minutes=1")
+        if case=="literal_prefix":log[1]="unexpected "+log[1]
     if case=="missing_cut":log.pop(1)
     if case=="wrong_order":log[0],log[1]=log[1],log[0]
     if case=="duplicate_cut":log.insert(2,log[1])
@@ -539,6 +546,10 @@ def _seed_us_earlyclose_fixture(tmp_path,trade,case):
 
 @pytest.mark.parametrize("day,case,want,combined,close",[
     ("2026-12-24","valid","SKIP_SESSION_CUTOFF","COMPLETED","OK"),
+    ("2026-12-24","literal_pair","SKIP_SESSION_CUTOFF","COMPLETED","OK"),
+    ("2026-12-24","literal_duplicate","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","literal_wrong","UNKNOWN","UNKNOWN","OK"),
+    ("2026-12-24","literal_prefix","UNKNOWN","UNKNOWN","OK"),
     ("2026-11-27","valid","SKIP_SESSION_CUTOFF","COMPLETED","OK"),
     ("2026-12-23","valid","UNKNOWN","UNKNOWN","OK"),
     ("2026-12-24","wrong_date","UNKNOWN","UNKNOWN","OK"),
