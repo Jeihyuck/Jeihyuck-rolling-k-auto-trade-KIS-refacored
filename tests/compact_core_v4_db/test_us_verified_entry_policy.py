@@ -9,6 +9,7 @@ from trader.compact_core_v4.buy_decision_handoff import IsolatedBuyDecisionHando
 from trader.compact_core_v4.buy_cash_gate import IsolatedBuyCashGate
 from trader.compact_core_v4.reservation_gateway import IsolatedReservationGateway
 from trader.compact_core_v4.prep_workset import PrepLockEvidence
+from trader.compact_core_v4.us_atr_evidence import USATRSelection,build_us_atr_pool
 from trader.compact_core_v4.holding_ownership import verify_holdings
 from trader.us.market_state_overlay import resolve_market_state_entry_block_reason,apply_intraday_overlay_to_qty
 from tests.compact_core_v4.test_us_entry_advisory import build,PREP,THRESHOLDS
@@ -39,11 +40,17 @@ class VerifiedPolicyEntry(unittest.TestCase):
             prep_contract=dict(contract_version="us_sector_rotation_v3",market_regime_version="us_leading_regime_v1",entry_can_proceed=True,final30_trade_ready=True,cluster_contract_ok=True,allow_new_buy=True,force_entry_block=False,status="OK",cap_violations=[],market_regime="NEUTRAL",effective_max_new_positions=2,score_nonzero_count=21,final30_scored_count=21),
             overlay=dict(market_state="NORMAL",market_regime="NEUTRAL",allow_new_buy=True,allow_ai_tech_buy=False,force_entry_block=False,intraday_market_overlay="NORMAL",intraday_rotation_overlay="NORMAL"),
             cluster_guard=dict(portfolio_cluster_guard_status="OK",blocked_clusters=[]),
-            candidate=dict(symbol=self.symbol,entry_style="ENTRY_PULLBACK",position_state="NOT_HELD",theme_cluster="HEALTHCARE",sector="Healthcare",trend_score=.8,score_final=.8,rank_final30=3),
+            candidate=dict(symbol=self.symbol,entry_style="ENTRY_PULLBACK",position_state="NOT_HELD",theme_cluster="HEALTHCARE",sector="Healthcare",trend_score=.8,score_final=.8,rank_final30=3,atr_pct=.04,atr_status="OK"),
             available_slots=2,original_qty=2,session_execution_mode="NORMAL",timeout_entry_block=False,
             verified_policy_sources=True,original_setup_witness="fixture-native-setup",final_preflight_witness="fixture-projected-risk",
             projected_risk=dict(complete=True,snapshot_at=self.now.isoformat(),source_witness="fixture-projection",
                 cluster_exposure={},cluster_caps_usd={},default_cluster_cap_usd=None,ai_combined_cap_usd=None))
+        self.final_symbols=("S0","S1","AMGN","HCA",*(f"S{i}" for i in range(4,21)))
+        self.atr_pool=build_us_atr_pool(self.us,[dict(symbol=s,atr_pct=.04,atr_status="OK") for s in self.final_symbols],
+                                       source_digest="b"*64,verified_source=True)
+        self.policy["atr_selection"]=USATRSelection(self.atr_pool,self.final_symbols,self.policy["prep_lock"])
+    def refresh_atr_selection(self):
+        self.policy["atr_selection"]=USATRSelection(self.atr_pool,self.final_symbols,self.policy["prep_lock"])
     def reserve(self,policy=None,**changes):
         args=dict(identity=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"US_STANDARD","newAMGN","ENTRY",self.us.trading_date),attempt_id="a",client_order_key="a",qty=2,limit_price=self.quote.ask,fee_buffer=Decimal(1),currency="USD",writer_term=1,cash_snapshot_id="cash",custody_snapshot_id="snap",verified_fresh_cash=True,quote=self.quote,now=self.now,style="ENTRY_PULLBACK",prep=PREP,thresholds=THRESHOLDS,verified_quote_owner=True,max_quote_age=timedelta(seconds=15))|changes
         return self.handoff.reserve_us_verified_policy(self.claim,policy=policy or self.policy,**args).status
@@ -99,6 +106,7 @@ class VerifiedPolicyEntry(unittest.TestCase):
             c.execute(self.g.binding.insert().values(market="US",account=self.account,epoch=self.us.epoch,owner="US_STANDARD",lifecycle="newHCA",symbol="HCA"))
         self.policy=self.policy|dict(available_slots=1,prep_lock=replace(self.policy["prep_lock"],
             hot=("AMGN","HCA"),entry_candidates=frozenset({"AMGN","HCA"})))
+        self.refresh_atr_selection()
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve())
         item,quote,now,_=build(self.us,38,symbol="HCA")
         self.assertEqual("QUEUED",self.inbox.offer(item))
@@ -120,6 +128,7 @@ class VerifiedPolicyEntry(unittest.TestCase):
             hot=("AMGN","HCA"),entry_candidates=frozenset({"AMGN","HCA"})),
             projected_risk=self.policy["projected_risk"]|dict(cluster_exposure={"HEALTHCARE":10},
                 cluster_caps_usd={"HEALTHCARE":str(Decimal(10)+self.quote.ask*2)}))
+        self.refresh_atr_selection()
         self.assertEqual("US_PROJECTED_EXPOSURE_UNPROVEN",self.reserve(self.policy|dict(projected_risk=None)))
         self.assertEqual("US_PROJECTED_EXPOSURE_UNPROVEN",self.reserve(self.policy|dict(projected_risk=self.policy["projected_risk"]|dict(complete=False))))
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve())
@@ -132,3 +141,20 @@ class VerifiedPolicyEntry(unittest.TestCase):
         self.assertEqual("projected_cluster_cap_exceeded",self.reserve(policy,**args))
         self.assertEqual("US_PROJECTED_EXPOSURE_REFRESH_REQUIRED",self.reserve(policy|dict(projected_risk=policy["projected_risk"]|dict(cluster_caps_usd={"HEALTHCARE":1000})),**args))
         self.assertEqual(1,self.count(self.buy.reserved));self.assertEqual(1,self.count(self.buy.slot_claims))
+
+
+    def test_atr_invalid_and_mismatched_proof_cannot_reserve(self):
+        self.make();p=self.policy
+        self.assertEqual("US_PREP_ATR_EVIDENCE_UNPROVEN",self.reserve(p|dict(atr_selection=None)))
+        for bad in (0,-1,None,"bad",float("nan"),float("inf")):
+            self.assertEqual("US_PREP_ATR_EVIDENCE_UNPROVEN",self.reserve(p|dict(candidate=p["candidate"]|dict(atr_pct=bad))))
+        self.assertEqual("US_PREP_ATR_EVIDENCE_UNPROVEN",self.reserve(p|dict(candidate=p["candidate"]|dict(atr_status="INSUFFICIENT_VALID_TR"))))
+        self.assertEqual("US_PREP_ATR_EVIDENCE_UNPROVEN",self.reserve(p|dict(candidate=p["candidate"]|dict(atr_pct=.05))))
+        self.assertEqual("US_PREP_ATR_EVIDENCE_UNPROVEN",self.reserve(p|dict(candidate=p["candidate"]|dict(rank_final30=4))))
+        pool=build_us_atr_pool(self.us,[dict(symbol=s,atr_pct=0,atr_status="INSUFFICIENT_VALID_TR") for s in self.final_symbols],
+                               source_digest="c"*64,verified_source=True)
+        invalid=USATRSelection(pool,self.final_symbols,p["prep_lock"])
+        self.assertEqual("US_PREP_ATR_EVIDENCE_UNPROVEN",self.reserve(p|dict(atr_selection=invalid)))
+        self.assertEqual("US_FROZEN_ENTRY_NOT_ELIGIBLE",self.reserve(p|dict(atr_selection=invalid,prep_lock=invalid.entry_lock)))
+        self.assertEqual(0,self.count(self.buy.reserved));self.assertEqual(0,self.count(self.g.actions))
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve())
