@@ -35,6 +35,8 @@ class NativeSubscription:
 class IngressResult:
     status: str
     quotes: tuple[QuoteSnapshot,...] = ()
+    subscription: tuple[str,str] | None = None
+    fault_reason: str | None = None
 
 
 class NativeWSIngress:
@@ -62,16 +64,16 @@ class NativeWSIngress:
     def record_sent(self, owner, tr_id, tr_key):
         with self._lock:
             key=(tr_id,tr_key)
-            if self._faulted or owner!=self.owner or key not in self._wanted:
+            if self._faulted or owner!=self.owner or key not in self._wanted or not self.gate.is_current(owner):
                 return False
             self._sent.add(key)
             return True
 
-    def _fault(self):
+    def _fault(self, reason):
         self._faulted=True
         self._acked.clear()
         self.gate.quarantine(self.owner)
-        return IngressResult("FEED_QUARANTINED")
+        return IngressResult("FEED_QUARANTINED",fault_reason=reason)
 
     def ingest(self, owner, frame, *, received_at):
         with self._lock:
@@ -102,16 +104,25 @@ class NativeWSIngress:
                     return IngressResult("INVALID_FRAME")
                 # Native app-key contention can lack usable tr_id/tr_key.
                 if code is not None and str(code)!="0" and "APPKEY" in msg and "ALREADY IN USE" in msg:
-                    return self._fault()
-                if key not in self._sent or code is None:
+                    return self._fault("APPKEY_CONTENTION")
+                if code is None or isinstance(code,bool):
                     return IngressResult("ACK_UNPROVEN")
-                if str(code)!="0" or isinstance(code,bool):
-                    return self._fault()
+                if str(code)!="0" and (key is None or not all(key)):
+                    return self._fault("UNKNOWN_SUBSCRIPTION_REJECTION")
+                if key not in self._sent:
+                    return IngressResult("ACK_UNPROVEN")
+                if str(code)!="0":
+                    sub=self._wanted[key]
+                    self._sent.discard(key)
+                    self._acked.discard(key)
+                    if not self.gate.revoke_subscription(owner,sub.symbol):
+                        return IngressResult("GENERATION_FENCED")
+                    return IngressResult("SUBSCRIPTION_REJECTED",subscription=key)
                 sub=self._wanted[key]
                 if not self.gate.acknowledge(owner,sub.symbol,exchange=sub.exchange,native_ack_verified=True):
                     return IngressResult("GENERATION_FENCED")
                 self._acked.add(key)
-                return IngressResult("ACK")
+                return IngressResult("ACK",subscription=key)
             parts=frame.split("|",3)
             expected="H0STCNT0" if owner.scope.market=="KR" else "HDFSCNT0"
             if len(parts)!=4 or parts[0]!="0" or parts[1]!=expected:
