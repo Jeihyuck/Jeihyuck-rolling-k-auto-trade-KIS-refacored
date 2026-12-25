@@ -60,6 +60,15 @@ class IsolatedReservationGateway:
             sa.Column("requested",sa.Integer,nullable=False),sa.Column("filled",sa.Integer,nullable=False,server_default="0"),sa.Column("terminal",sa.Boolean,nullable=False,server_default=sa.false()),
             sa.CheckConstraint("requested>0 AND filled>=0 AND filled<=requested"))
 
+        # Independent recovery cursor: never locked by the protection lane.
+        sa.Index("ix_cc_v4_iso_recovery_pending",self.reservations.c.market,
+                 self.reservations.c.account,self.reservations.c.terminal,self.reservations.c.attempt_id)
+        self.recovery_cursor = sa.Table("cc_v4_iso_recovery_cursor",self.metadata,
+            sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
+            sa.Column("last_attempt_id",sa.String),sa.Column("active_token",sa.String),
+            sa.Column("owner_generation",sa.String),sa.Column("batch_epoch",sa.String),
+            sa.Column("batch_date",sa.Date),sa.Column("active_ids",sa.JSON))
+
         self.ack_bindings = sa.Table("cc_v4_iso_ack", self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),
             sa.Column("symbol",sa.String,nullable=False),sa.Column("side",sa.String,nullable=False),
