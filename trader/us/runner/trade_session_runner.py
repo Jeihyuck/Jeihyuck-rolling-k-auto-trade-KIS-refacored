@@ -1335,6 +1335,26 @@ def run_trade_session(
             )
         
         graceful_deadline = deadline - timedelta(seconds=shutdown_buffer_sec)
+        # The Windows AM restart guard already owns the window through
+        # 13:00 ET (or the earlier exchange close). Do not truncate its
+        # protective coverage at the older 12:30 engine window. Preserve
+        # the original BUY cutoff, one writer, and all native order gates.
+        from trader.us.runner.session_protection_window import plan_am_protection_tail
+        am_protection_tail = plan_am_protection_tail(
+            session=session, now=simulated_now, existing_hard_end=deadline,
+            maximum_end=max_end, entry_stop=graceful_deadline,
+            scheduled_practice=(env=="practice" and not offline and not force_now
+                and max_ticks==0 and not resolved_signal_only and kis_order_allowed
+                and os.getenv("NULLIM_SCHEDULER_OWNER")=="WINDOWS_TASK_SCHEDULER"
+                and os.getenv("US_DISABLE_TICK_PROCESS_ISOLATION")!="1"),
+            cleanup_seconds=float(os.getenv("US_TICK_CLEANUP_RESERVE_SEC","5")),
+            termination_seconds=float(os.getenv("US_TICK_TERMINATE_GRACE_SEC","10")),
+        )
+        if am_protection_tail is not None:
+            deadline=am_protection_tail.hard_end
+            graceful_deadline=am_protection_tail.last_start
+            logger.info("[US_SESSION][AM_PROTECTION_TAIL] entry_stop=%s last_start=%s hard_end=%s",
+                am_protection_tail.entry_stop.isoformat(),graceful_deadline.isoformat(),deadline.isoformat())
         
         logger.info(
             "[US_SESSION][SHUTDOWN_BUFFER] buffer_sec=%d graceful_deadline=%s hard_deadline=%s",
@@ -2399,6 +2419,11 @@ def run_trade_session(
                         tick_kwargs["tqqq_policy_override_allowed"] = False
                         tick_kwargs["session_entry_allowed"] = False
                         tick_kwargs["entry_block_reason"] = "STAGE4_EXIT_ONLY_FALLBACK"
+                    if am_protection_tail is not None:
+                        # Re-read wall time after preflight; an entry wakeup
+                        # that crossed the old cutoff cannot open a BUY.
+                        dispatch_now=_now_ny(None)
+                        am_protection_tail.restrict_entry(dispatch_now,tick_kwargs)
                     # Collector runs in its own subprocess, not a thread in
                     # the parent that will fork the trading tick. Each tick
                     # checks collector liveness so a crashed instance can be
@@ -2412,6 +2437,29 @@ def run_trade_session(
                                 "[US_WS_COLLECTOR][SESSION_START_WARN] err=%s action=REST_FALLBACK",
                                 _collector_exc,
                             )
+                    child_watchdog_sec=tick_timeout_sec
+                    if am_protection_tail is not None:
+                        # Collector startup and DB preflight may have consumed
+                        # time. Bound the actual child with the remaining
+                        # absolute window, including existing cleanup/grace.
+                        dispatch_now=_now_ny(None)
+                        am_protection_tail.restrict_entry(dispatch_now,tick_kwargs)
+                        child_watchdog_sec=am_protection_tail.watchdog_seconds(dispatch_now,tick_timeout_sec)
+                        if child_watchdog_sec <= am_protection_tail.cleanup_seconds:
+                            final_reason="graceful_shutdown"
+                            logger.info("[US_SESSION][AM_PROTECTION_TAIL][CUTOFF] no_new_child=1")
+                            break
+                        child_budget_sec=effective_child_tick_budget(
+                            watchdog_sec=child_watchdog_sec,
+                            configured_deadline_sec=configured_deadline_sec,
+                            cleanup_reserve_sec=cleanup_reserve_sec)
+                        tick_kwargs["tick_deadline_monotonic"]=min(
+                            tick_kwargs["tick_deadline_monotonic"],time_mod.monotonic()+child_budget_sec)
+                        if am_protection_tail.protection_only(dispatch_now):
+                            logger.info("[US_SESSION][AM_PROTECTION_TAIL][CHILD] tick=%s at=%s watchdog_sec=%.3f "
+                                        "entry=BLOCK exit_allowed=%d authority_not_extended=1",
+                                tick_id,dispatch_now.isoformat(),child_watchdog_sec,
+                                int(bool(tick_kwargs.get("exit_can_proceed"))))
                     # Legacy marker retained for deploy-diff scanners; hard timeout
                     # no longer uses: pool.shutdown(wait=False, cancel_futures=True)
                     target_is_injected = getattr(run_trade_tick, "__module__", "") != "trader.us.runner.trade_tick_runner"
@@ -2442,7 +2490,7 @@ def run_trade_session(
                                 _active_watch = ActiveProtectiveWatch(_active_poll)
                         try:
                             process_result = run_tick_in_process(
-                                run_trade_tick, kwargs=tick_kwargs, timeout_sec=tick_timeout_sec,
+                                run_trade_tick, kwargs=tick_kwargs, timeout_sec=child_watchdog_sec,
                                 terminate_grace_sec=float(os.getenv("US_TICK_TERMINATE_GRACE_SEC", "10")),
                                 fence_account_scope=session_account_scope,
                                 **({"observe_while_running": _active_watch} if _active_watch is not None else {}),
@@ -2847,6 +2895,8 @@ def run_trade_session(
                         skipped=0
                     else:
                         sleep_sec, skipped = fixed_rate_slot(session_anchor_monotonic, _normal_tick_count, interval_sec, time_mod.monotonic())
+                    if am_protection_tail is not None:
+                        sleep_sec=min(sleep_sec,max(0.0,(am_protection_tail.last_start-_now_ny(None)).total_seconds()))
                     skipped_slot_count += skipped
                     if skipped:
                         logger.warning("[US_TICK_LOOP][SLOTS_SKIPPED] count=%d total=%d", skipped, skipped_slot_count)
@@ -2901,6 +2951,7 @@ def run_trade_session(
                             and not resolved_signal_only and kis_order_allowed and env=="practice"
                             and _reconcile_mode=="WORKER" and not _unreaped_child_seen
                             and session_execution_mode=="NORMAL" and not timeout_entry_block
+                            and (am_protection_tail is None or not am_protection_tail.protection_only(_now_ny(None)))
                             and bool(prep_guard_result.get("entry_can_proceed",False))
                             and bool(prep_guard_result.get("exit_can_proceed",True))
                             and os.getenv("US_DISABLE_TICK_PROCESS_ISOLATION")!="1"
