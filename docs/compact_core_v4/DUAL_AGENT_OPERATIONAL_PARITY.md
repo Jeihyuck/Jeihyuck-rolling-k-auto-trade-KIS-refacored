@@ -154,3 +154,19 @@ Isolated reservation is not dispatch; native daily-source authentication,
 persistent cumulative watermark, full policy, pre-I/O revalidation and live
 adapter wiring remain separate. No change to existing strategy thresholds,
 no production DB, KIS or real orders. #469 stays PARTIAL_REVIEW.
+
+### Native subscription pacing and failure isolation
+
+Source native WebSocket subscription retry uses base 1 s/cap 15 s and
+0.5 s send spacing by default (blob 9558663f9c0d0b15d652aab526865d470647198a).
+The independent pump claims only one request at a time, requires actual
+send completion, and retry deadlines defer only rejected symbols; later
+healthy symbols continue receiving quotes. Native generation, exact
+subscription request and ACK remain mandatory. The rejected symbol's current
+quote is fenced until a new positive ACK and fresh trade; previous
+sequence/time watermark is retained. Excess symbols are explicit rather
+than exceeding the configured subscription capacity. Anonymous APPKEY or
+unknown rejection fences the whole generation and stops all further send
+claims. Verified socket stop and cross-generation appkey cooldown/reconnect
+still need the supervisor; this module does not open sockets, sleep, or
+release durable ownership. Source coverage remains partial.

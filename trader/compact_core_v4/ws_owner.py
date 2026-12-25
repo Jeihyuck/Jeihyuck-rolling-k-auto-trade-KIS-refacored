@@ -53,6 +53,7 @@ class ScopedWSOwner:
         self._last_term = {}
         self._seen = {}
         self._acks = {}
+        self._awaiting_trade = {}
         self._quotes = SharedQuoteStore()
 
     def acquire(self, owner: WSOwner, *, phase: WSPhase, subscriber_enabled: bool,
@@ -76,7 +77,13 @@ class ScopedWSOwner:
             self._last_term[scope] = owner.term
             self._seen.setdefault(scope, set()).add(owner.generation)
             self._acks[scope] = {}
+            self._awaiting_trade[scope] = set()
             return True
+
+    def is_current(self, owner: WSOwner) -> bool:
+        if not isinstance(owner,WSOwner):return False
+        with self._lock:
+            return self._active.get(owner.scope)==owner
 
     def acknowledge(self, owner: WSOwner, symbol: str, *, exchange: str | None,
                     native_ack_verified: bool) -> bool:
@@ -95,6 +102,15 @@ class ScopedWSOwner:
             acks[symbol] = exchange
             return True
 
+    def revoke_subscription(self, owner: WSOwner, symbol: str) -> bool:
+        """Fence one rejected symbol but retain its old sequence/time watermark."""
+        with self._lock:
+            if self._active.get(owner.scope)!=owner:
+                return False
+            self._acks[owner.scope].pop(symbol,None)
+            self._awaiting_trade[owner.scope].add(symbol)
+            return True
+
     def publish_native(self, owner: WSOwner, symbol: str, row, *, local_sequence: int):
         return self.publish_native_snapshot(owner, symbol, row, local_sequence=local_sequence) is not None
 
@@ -106,12 +122,15 @@ class ScopedWSOwner:
             quote = adapt_native_quote(row, scope=owner.scope, symbol=symbol,
                                        expected_generation=owner.generation, local_sequence=local_sequence,
                                        expected_exchange=self._acks[owner.scope][symbol])
-            return quote if quote is not None and self._quotes.publish(quote) else None
+            if quote is None or not self._quotes.publish(quote):
+                return None
+            self._awaiting_trade[owner.scope].discard(symbol)
+            return quote
 
     def read(self, scope: Scope, symbol: str, **freshness):
         with self._lock:
             current = self._active.get(scope)
-            if current is None or symbol not in self._acks[scope]:
+            if current is None or symbol not in self._acks[scope] or symbol in self._awaiting_trade[scope]:
                 return None
             return self._quotes.read(scope, current.source_id, symbol, **freshness)
 
@@ -129,6 +148,7 @@ class ScopedWSOwner:
                 return False
             del self._active[owner.scope]
             del self._acks[owner.scope]
+            del self._awaiting_trade[owner.scope]
             # Quotes are inaccessible immediately; next generation invalidates
             # them at activation. No read can race retirement inside this gate.
             return True
