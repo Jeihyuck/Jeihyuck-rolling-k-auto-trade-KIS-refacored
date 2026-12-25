@@ -147,7 +147,11 @@ class NativeWSIngress:
                 row.update(requested_symbol=sub.symbol,source_identity="KIS_WS_PARSED_SYMBOL",
                            received_at=received_at.timestamp())
                 if owner.scope.market=="KR":
-                    row.update(source="KIS_WEBSOCKET",shared_generation=owner.generation)
+                    # Preserve the exact same-frame native volume and VWAP,
+                    # rather than the float conversion or another cached row.
+                    row.update(source="KIS_WEBSOCKET",shared_generation=owner.generation,
+                               acml_vol=chunk[13].replace(",","").strip(),
+                               wghn_avrg_stck_prc=chunk[6].replace(",","").strip())
                 else:
                     row.update(source="KIS_WEBSOCKET_COLLECTOR",collector_generation=owner.generation)
                 self._sequence+=1

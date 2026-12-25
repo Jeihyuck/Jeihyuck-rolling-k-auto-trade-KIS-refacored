@@ -39,8 +39,11 @@ def _bar(b):
 def encode(item):
     if not isinstance(item,BoundDecisionInput):raise ValueError("bound decision input required")
     q=item.quote;w=item.window
-    data={"v":1,"lane":item.lane.value,"event":_event(item.event),
-          "quote":None if q is None else [_event(q.event),*map(_dec,(q.last,q.bid,q.ask))],
+    native=q is not None and (q.native_cumulative_volume is not None or q.native_weighted_average is not None)
+    qrow=None if q is None else [_event(q.event),*map(_dec,(q.last,q.bid,q.ask))]
+    if native:qrow.extend(map(_dec,(q.native_cumulative_volume,q.native_weighted_average)))
+    data={"v":2 if native else 1,"lane":item.lane.value,"event":_event(item.event),
+          "quote":qrow,
           "bar":None if item.bar is None else _bar(item.bar),
           "window":None if w is None else [[_bar(b) for b in w.opening_bars],[_bar(b) for b in w.recent_bars],
               w.count,w.volume,_dec(w.turnover),w.opening_complete,w.coverage_has_gap]}
@@ -88,9 +91,12 @@ def decode(payload,digest):
         raise ValueError("journal digest mismatch")
     try:
         d=json.loads(payload,object_pairs_hook=_unique_object)
-        if type(d["v"]) is not int or d["v"]!=1:raise ValueError("unsupported journal version")
+        if type(d["v"]) is not int or d["v"] not in (1,2):raise ValueError("unsupported journal version")
         event=_load_event(d["event"])
         q=d["quote"]
+        if q is not None and (not isinstance(q,list) or len(q)!=(6 if d["v"]==2 else 4)):
+            raise ValueError("invalid quote journal version")
+        if d["v"]==2 and q is None:raise ValueError("native evidence missing")
         quote=None if q is None else QuoteSnapshot(_load_event(q[0]),*map(_d,q[1:]))
         bar=None if d["bar"] is None else _load_bar(d["bar"])
         w=d["window"]

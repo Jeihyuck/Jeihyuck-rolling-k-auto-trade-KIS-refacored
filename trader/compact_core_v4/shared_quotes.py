@@ -27,6 +27,8 @@ class QuoteSnapshot:
     last: Decimal | None = None
     bid: Decimal | None = None
     ask: Decimal | None = None
+    native_cumulative_volume: Decimal | None = None
+    native_weighted_average: Decimal | None = None
 
     def __post_init__(self):
         if not isinstance(self.event, DecisionEvent) or self.event.kind is not EventKind.QUOTE:
@@ -34,6 +36,16 @@ class QuoteSnapshot:
         for value in (self.last, self.bid, self.ask):
             if value is not None and not _positive(value):
                 raise ValueError("quote values must be positive finite Decimal")
+        if any(v is not None for v in (self.native_cumulative_volume, self.native_weighted_average)):
+            if (self.event.scope.market != "KR" or self.event.source_id != "KR_WS_SHARED"
+                    or self.event.clock_source is not ClockSource.NATIVE_EXCHANGE or self.last is None):
+                raise ValueError("native KR trade provenance required")
+            for value in (self.native_cumulative_volume, self.native_weighted_average):
+                if value is not None and not _positive(value):
+                    raise ValueError("native proof requires positive finite Decimal")
+            if (self.native_cumulative_volume is not None and
+                    self.native_cumulative_volume != self.native_cumulative_volume.to_integral_value()):
+                raise ValueError("native cumulative share quantity must be integral")
         if self.bid is not None and self.ask is not None and self.bid > self.ask:
             raise ValueError("crossed quote")
         if all(v is None for v in (self.last, self.bid, self.ask)):
