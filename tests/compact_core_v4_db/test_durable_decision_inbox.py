@@ -86,3 +86,28 @@ class DurableDecisionInboxContract(unittest.TestCase):
                 claim=other.result(timeout=3)
                 self.assertEqual(self.q(),claim.item)
             self.assertTrue(self.inbox.finish(claim))
+
+    def test_native_kr_volume_evidence_survives_durable_restart_without_splicing(self):
+        from trader.compact_core_v4.native_ws_ingress import NativeWSIngress,NativeSubscription
+        from trader.compact_core_v4.ws_owner import WSOwner,WSPhase,ScopedWSOwner
+        from tests.compact_core_v4.test_native_ws_ingress import ack,kr_trade
+        scope=Scope("KR","fake",date(2026,12,24),"epoch")
+        owner=WSOwner(scope,"fixture","g1",1);gate=ScopedWSOwner()
+        now=datetime(2026,12,24,1,0,1,tzinfo=timezone.utc)
+        self.assertTrue(gate.acquire(owner,phase=WSPhase.TRADE_AM,subscriber_enabled=True,native_network_allowed=True,verified_owner=True))
+        ingress=NativeWSIngress(gate,owner,[NativeSubscription("005930")])
+        ingress.record_sent(owner,"H0STCNT0","005930")
+        ingress.ingest(owner,ack("H0STCNT0","005930"),received_at=now)
+        q,=ingress.ingest(owner,"0|H0STCNT0|1|"+kr_trade(),received_at=now).quotes
+        work=DecisionWorkset(scope,frozenset({"005930"}),frozenset(),frozenset())
+        item,=bind_quote(q,work)
+        self.inbox.initialize(scope,Lane.PB1_PROTECTION,term=1,capacity=4)
+        self.assertEqual("QUEUED",self.inbox.offer(item))
+        self.assertEqual("IDENTITY_CONFLICT",self.inbox.offer(replace(item,quote=replace(q,native_cumulative_volume=Decimal("12346")))))
+        self.engine.dispose()
+        other=IsolatedDurableDecisionInbox(self.engine)
+        claim=other.claim_next(scope,Lane.PB1_PROTECTION,term=1)
+        self.assertEqual(item,claim.item)
+        self.assertEqual(Decimal("12345"),claim.item.quote.native_cumulative_volume)
+        self.assertEqual(Decimal("70000"),claim.item.quote.native_weighted_average)
+        self.assertTrue(other.finish(claim))

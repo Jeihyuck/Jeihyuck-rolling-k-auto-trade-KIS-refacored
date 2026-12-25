@@ -47,5 +47,9 @@ def adapt_native_quote(row:Mapping,*,scope:Scope,symbol:str,expected_generation:
         else:
             source=observed;provenance=ClockSource.LOCAL_RECEIPT_PROXY
         event=DecisionEvent(scope,symbol,EventKind.QUOTE,source_id,expected_generation,local_sequence,source,observed,provenance)
+        if scope.market=="KR":
+            volume=_pos(row.get("acml_vol"));average=_pos(row.get("wghn_avrg_stck_prc"))
+            if volume is not None and volume!=volume.to_integral_value():volume=None
+            return QuoteSnapshot(event,last,bid,ask,volume,average)
         return QuoteSnapshot(event,last,bid,ask)
     except (ValueError,TypeError,OverflowError,OSError):return None

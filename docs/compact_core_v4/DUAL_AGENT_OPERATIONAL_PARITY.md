@@ -117,3 +117,22 @@ after an interrupted first generation. Real socket authentication, process
 stop proof, reconnection/backoff scheduling, unsubscribing/rebalancing, and
 KR native cumulative-volume consumption remain to integrate. No network,
 KIS, operating DB or orders; source PR coverage remains partial.
+
+### KR native same-trade volume/VWAP evidence
+
+The KRX native wire [13] cumulative volume and [6] weighted average price
+remain in the same immutable accepted observation, as Decimal from the exact
+frame. Invalid optional data remains missing; new price-only data never
+inherits previous volume, and protection may still consume the valid price.
+The local existing-owner read path requires current generation, exact session
+and economic clock, bounded age and positive integral cumulative volume. It
+does not subscribe or fall back to REST. The exact source
+`trader/kr/volume_proof.py` blob `c2c284b90263c9b99c7d55ada33b1a11cde0abb6`
+is reused unchanged; native proof uses this same snapshot, existing daily
+baseline and trigger/profile inputs, without relaxing strategy thresholds.
+The v2 journal preserves native fields on restart; v1 unchanged when no
+native fields, same event with changed volume yields identity conflict.
+This covers an isolated #469 existing-owner trade/proof path. Native daily
+source authentication, previous cumulative watermark, actual entry-policy
+handoff, broker fallback and real runtime integration remain outstanding.
+No production DB or real broker/order changes.
