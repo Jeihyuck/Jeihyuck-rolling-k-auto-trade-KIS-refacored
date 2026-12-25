@@ -136,3 +136,21 @@ This covers an isolated #469 existing-owner trade/proof path. Native daily
 source authentication, previous cumulative watermark, actual entry-policy
 handoff, broker fallback and real runtime integration remain outstanding.
 No production DB or real broker/order changes.
+
+### KR native WebSocket evidence to isolated BUY reservation
+
+The explicit native WS entry handoff reads the same current owner quote,
+runs the unchanged native cumulative-volume proof and uses its native
+weighted average as VWAP in the existing price-aware evaluator. The owner
+read, native exchange and receipt age, real bid/ask, prior daily-source
+attestation, original trigger/setup and independently verified entry/cash
+policy must all pass. Missing fields, regressing volume, stale or retired
+generation, forged caller VWAP, price mismatch, and unverified daily source
+cannot reserve cash. The legacy non-WS diagnostic route refuses
+`KR_WS_SHARED` quotes, which must traverse the new proof path. Exact quote
+and native volume/VWAP evidence is included in the advisory outcome digest;
+restart exact replay does not reserve twice and a changed event conflicts.
+Isolated reservation is not dispatch; native daily-source authentication,
+persistent cumulative watermark, full policy, pre-I/O revalidation and live
+adapter wiring remain separate. No change to existing strategy thresholds,
+no production DB, KIS or real orders. #469 stays PARTIAL_REVIEW.

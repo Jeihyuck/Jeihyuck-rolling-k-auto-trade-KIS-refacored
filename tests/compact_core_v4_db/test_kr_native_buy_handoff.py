@@ -21,24 +21,24 @@ class NativeKRBuyHandoff(unittest.TestCase):
     def tearDown(self):
         if hasattr(self,"inbox"): self.inbox.metadata.drop_all(self.engine)
         fixture.BuyCashGateTest.tearDown(self)
-    def make(self,n=38):
+    def make(self,n=38,symbol="A"):
         self.inbox=IsolatedDurableDecisionInbox(self.engine)
         self.handoff=IsolatedBuyDecisionHandoff(self.inbox,self.buy)
         self.inbox.metadata.create_all(self.engine)
         self.inbox.initialize(self.scope,Lane.ENTRY,capacity=4,term=1)
         at=datetime(2026,12,24,0,tzinfo=timezone.utc)
         source="KIS_FHKST03010200"
-        w=IncrementalBarWindow(self.scope,"A",source,"g",session_open=at)
+        w=IncrementalBarWindow(self.scope,symbol,source,"g",session_open=at)
         for i in range(n):
             start=at+timedelta(minutes=i);end=start+timedelta(minutes=1)
             px=Decimal(40 if i<30 else 20+i%8)
             row=dict(timestamp=start.isoformat(),open=str(px),high=str(px+Decimal(".1")),low=str(px-1),close=str(px),volume=100 if i<30 else 180)
-            bar=adapt_verified_bar(row,scope=self.scope,symbol="A",source=source,generation="g",local_sequence=i,observed_at=end,session_open=at,session_close=at+timedelta(minutes=390),verified_native_scope=True)
+            bar=adapt_verified_bar(row,scope=self.scope,symbol=symbol,source=source,generation="g",local_sequence=i,observed_at=end,session_open=at,session_close=at+timedelta(minutes=390),verified_native_scope=True)
             self.assertEqual("ADDED",w.add(bar))
         self.now=end
-        e=DecisionEvent(self.scope,"A",EventKind.QUOTE,"fake-ws","q",1,end,end)
+        e=DecisionEvent(self.scope,symbol,EventKind.QUOTE,"fake-ws","q",1,end,end)
         self.quote=QuoteSnapshot(e,px,px-1,px)
-        work=DecisionWorkset(self.scope,frozenset(),frozenset(),frozenset({"A"}),frozenset({"A"}))
+        work=DecisionWorkset(self.scope,frozenset(),frozenset(),frozenset({symbol}),frozenset({symbol}))
         self.assertEqual("QUEUED",self.inbox.offer(bind_completed_bar(bar,w.snapshot(),work)[0]))
         self.claim=self.inbox.claim_next(self.scope,Lane.ENTRY,term=1)
     def reserve(self,**changes):
@@ -72,3 +72,78 @@ class NativeKRBuyHandoff(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.assertEqual("KR_NATIVE_ENTRY_EVIDENCE_UNPROVEN",self.reserve(**changes))
         self.assertEqual(0,self.count(self.buy.reserved));self.assertEqual(0,self.count(self.g.actions))
+
+    def make_ws(self):
+        from trader.compact_core_v4.native_ws_ingress import NativeWSIngress,NativeSubscription
+        from trader.compact_core_v4.ws_owner import ScopedWSOwner,WSOwner,WSPhase
+        from tests.compact_core_v4.test_native_ws_ingress import ack
+        from tests.compact_core_v4.test_kr_ws_volume import DailyFixture
+        self.make(symbol="005930")
+        with self.engine.begin() as c:
+            c.execute(self.g.custody.update().where(self.g.custody.c.market=="KR",self.g.custody.c.symbol=="A").values(symbol="005930"))
+            c.execute(self.g.binding.update().where(self.g.binding.c.market=="KR",self.g.binding.c.symbol=="A").values(symbol="005930"))
+        self.ws_gate=ScopedWSOwner()
+        self.ws_owner=WSOwner(self.scope,"fixture","ws1",1)
+        self.assertTrue(self.ws_gate.acquire(self.ws_owner,phase=WSPhase.TRADE_AM,
+                  subscriber_enabled=True,native_network_allowed=True,verified_owner=True))
+        self.ws_ingress=NativeWSIngress(self.ws_gate,self.ws_owner,[NativeSubscription("005930")])
+        self.ws_ingress.record_sent(self.ws_owner,"H0STCNT0","005930")
+        self.ws_ingress.ingest(self.ws_owner,ack("H0STCNT0","005930"),received_at=self.now)
+        self.daily=DailyFixture([dict(date=self.scope.trading_date-timedelta(days=i),volume=10000+i) for i in range(1,51)])
+        self.ws_trade()
+
+    def ws_trade(self,*,volume="12345",vwap="19",bid="24",ask="25"):
+        from tests.compact_core_v4.test_native_ws_ingress import kr_trade
+        fields=kr_trade().split("^")
+        from zoneinfo import ZoneInfo
+        fields[1]=self.now.astimezone(ZoneInfo("Asia/Seoul")).strftime("%H%M%S")
+        fields[2]=ask;fields[6]=vwap;fields[10]=ask;fields[11]=bid;fields[13]=volume
+        q,=self.ws_ingress.ingest(self.ws_owner,"0|H0STCNT0|1|"+"^".join(fields),received_at=self.now).quotes
+        return q
+
+    def reserve_ws(self,**changes):
+        identity=SemanticActionIdentity("practice",self.account,"KR",self.scope.epoch,"PB1","newA","BUY_ENTRY:ENTRY",self.scope.trading_date)
+        args=dict(identity=identity,attempt_id="a",client_order_key="key-a",qty=2,limit_price=Decimal(25),
+              fee_buffer=Decimal(1),currency="KRW",writer_term=1,cash_snapshot_id="cash",
+              custody_snapshot_id="snap",verified_fresh_cash=True,verified_entry_authorized=True,
+              gate=self.ws_gate,bars=self.daily,now=self.now,style="ENTRY_PULLBACK",
+              daily_source="fixture-native-prior",verified_daily_source=True,pivot=40.0,
+              trigger_ok=True,setup_ok=True,max_quote_age=timedelta(seconds=3),policy_witness="fixture-policy-v1")|changes
+        return self.handoff.reserve_kr_ws_verified_advisory(self.claim,**args).status
+
+    def test_ws_native_source_to_reservation_and_restart(self):
+        self.make_ws()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve_ws())
+        self.engine.dispose()
+        self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g)
+        self.inbox=IsolatedDurableDecisionInbox(self.engine);self.handoff=IsolatedBuyDecisionHandoff(self.inbox,self.buy)
+        self.assertEqual("ALREADY_LINKED_NO_DISPATCH",self.reserve_ws())
+        self.ws_trade(volume="12346")
+        self.assertEqual("ADVISORY_OUTCOME_CONFLICT",self.reserve_ws())
+        self.assertEqual(1,self.count(self.buy.reserved))
+        self.assertEqual(1,self.count(self.g.actions))
+
+    def test_ws_volume_book_and_vwap_gaps_do_not_reserve(self):
+        self.make_ws()
+        for params in (dict(volume="0"),dict(vwap="0"),dict(bid="0")):
+            with self.subTest(params=params):
+                self.ws_trade(**params)
+                self.assertEqual("KR_WS_NATIVE_PROOF_UNPROVEN",self.reserve_ws())
+        self.ws_trade()
+        self.assertEqual("KR_WS_VOLUME_PROOF_NOT_VERIFIED",self.reserve_ws(previous_cumulative=13000))
+        self.assertEqual("KR_WS_NATIVE_PROOF_UNPROVEN",self.reserve_ws(now=self.now+timedelta(seconds=4)))
+        self.assertEqual("KR_WS_NATIVE_PROOF_UNPROVEN",self.reserve_ws(verified_daily_source=False))
+        self.assertEqual("KR_WS_NATIVE_PROOF_UNPROVEN",self.reserve_ws(vwap=19.0))
+        self.assertEqual("KR_NATIVE_ENTRY_EVIDENCE_UNPROVEN",self.reserve_ws(limit_price=Decimal(26)))
+        self.assertEqual("UNPROVEN_BUY_SCOPE_OR_INPUT",self.reserve_ws(verified_entry_authorized=False))
+        self.assertEqual("KR_NATIVE_ENTRY_NOT_READY",self.reserve_ws(setup_ok=False))
+        self.assertEqual(0,self.count(self.buy.reserved))
+        self.assertEqual(0,self.count(self.g.actions))
+
+    def test_ws_legacy_route_cannot_bypass_and_retired_generation_cannot_buy(self):
+        self.make_ws()
+        q=self.ws_trade()
+        self.assertEqual("KR_WS_NATIVE_PROOF_REQUIRED",self.reserve(quote=q,limit_price=q.ask))
+        self.assertTrue(self.ws_gate.retire(self.ws_owner,verified_disconnect=True))
+        self.assertEqual("KR_WS_NATIVE_PROOF_UNPROVEN",self.reserve_ws())
+        self.assertEqual(0,self.count(self.buy.reserved))
