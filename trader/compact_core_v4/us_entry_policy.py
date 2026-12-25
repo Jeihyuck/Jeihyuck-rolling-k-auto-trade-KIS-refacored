@@ -14,6 +14,7 @@ from .decision_payload import _dump,_scope
 from .buy_cash_gate import IsolatedSlotAdmission,risk_holdings_digest
 from .us_projected_exposure import parse_projected_exposure
 from .prep_workset import PrepLockEvidence,build_workset
+from .us_atr_evidence import USATRSelection
 from .holding_ownership import HoldingProof
 from trader.us.runner.tick_entry_permission import resolve_shared_tick_entry_evaluation_permission
 from trader.us.runner.new_position_limit_scope import explain_effective_new_position_limit
@@ -26,7 +27,7 @@ def evaluate_us_frozen_entry_policy(*,scope,symbol,style,now,snapshot_at,max_sna
                             prep_lock,holdings,native_guard,prep_contract,overlay,
                             cluster_guard,candidate,available_slots,original_qty,
                             final_qty,session_execution_mode,timeout_entry_block,
-                            verified_policy_sources,original_setup_witness,final_preflight_witness,projected_risk=None):
+                            verified_policy_sources,original_setup_witness,final_preflight_witness,projected_risk=None,atr_selection=None):
     """Return (reason, evidence digest, shared slot admission); accepted result is not dispatch authority."""
     blocked=lambda reason:(reason,None,None)
     if (not isinstance(prep_lock,PrepLockEvidence) or prep_lock.scope!=scope
@@ -72,6 +73,12 @@ def evaluate_us_frozen_entry_policy(*,scope,symbol,style,now,snapshot_at,max_sna
             or prep_contract["score_nonzero_count"]!=prep_contract["final30_scored_count"]
             or prep_contract.get("market_regime") not in {"RISK_ON","GROWTH_LEADERSHIP","NEUTRAL","DEFENSIVE"}):
         return blocked("US_PREP_CONTRACT_ENTRY_BLOCK")
+    # Data quality is independent of score, rank and native contract flags.
+    # Bind the exact source pool and finalized selector evidence before
+    # considering cash, slots or projected sector exposure.
+    atr_digest=(atr_selection.verify_candidate(prep_lock,candidate,prep_contract["final30_scored_count"])
+                if isinstance(atr_selection,USATRSelection) else None)
+    if atr_digest is None:return blocked("US_PREP_ATR_EVIDENCE_UNPROVEN")
     if (candidate.get("symbol")!=symbol or candidate.get("entry_style")!=style
             or candidate.get("position_state")!="NOT_HELD"
             or not isinstance(candidate.get("theme_cluster"),str)
@@ -119,13 +126,13 @@ def evaluate_us_frozen_entry_policy(*,scope,symbol,style,now,snapshot_at,max_sna
                    [[p.symbol,p.owner,p.cycle_id,p.quantity,p.orderable] for p in holdings.proven],
                    native_guard,prep_contract,overlay,cluster_guard,candidate,slots,
                    original_qty,final_qty,session_execution_mode,timeout_entry_block,
-                   original_setup_witness,final_preflight_witness,exposure.digest])
+                   original_setup_witness,final_preflight_witness,exposure.digest,atr_digest])
     except (ValueError,TypeError,ArithmeticError):return blocked("US_POLICY_EVIDENCE_UNPROVEN")
     # Candidate-specific evidence is deliberately excluded from the common
     # capacity identity. Multiple candidates in the same verified snapshot
     # must contend for the same native remaining-slot bound.
     slot_raw=_dump(["US_NATIVE_SLOT_SNAPSHOT_V1",_scope(scope),snapshot_at.isoformat(),
         prep_lock.native_lock_digest,[[p.symbol,p.owner,p.cycle_id,p.quantity,p.orderable] for p in holdings.proven],
-        available_slots,effective,overlay_effective,slots["tick_new_slots_after_cap"]])
+        available_slots,effective,overlay_effective,slots["tick_new_slots_after_cap"],atr_digest])
     admission=IsolatedSlotAdmission(scope,hashlib.sha256(slot_raw.encode()).hexdigest(),slots["tick_new_slots_after_cap"],exposure,snapshot_at.astimezone(timezone.utc).isoformat(timespec="microseconds"),risk_holdings_digest(holdings))
     return "US_NATIVE_POLICY_ADVISORY_ALLOWED",hashlib.sha256(raw.encode()).hexdigest(),admission
