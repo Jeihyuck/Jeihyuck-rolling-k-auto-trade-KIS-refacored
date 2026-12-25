@@ -59,8 +59,32 @@ class IsolatedDecisionReservationHandoff:
             return blocked("US_HARD_STOP_ACTION_MISMATCH")
         return self.reserve_then_complete(claim,qty=decision.sell_qty,**reservation)
 
+    def reserve_us_soft_stop(self, claim, *, holdings, position, evidence, now,
+                             max_quote_age, native_price_field, risk_witness, **reservation):
+        from .us_soft_stop_protection import evaluate_us_soft_stop
+        blocked=lambda reason:HandoffResult(reason,reservation.get("attempt_id"))
+        if not isinstance(claim,DurableDecisionClaim):
+            return blocked("US_SOFT_STOP_EVIDENCE_UNPROVEN")
+        try:
+            decision=evaluate_us_soft_stop(claim.item,holdings=holdings,position=position,
+                evidence=evidence,now=now,max_quote_age=max_quote_age,native_price_field=native_price_field,
+                risk_witness=risk_witness)
+        except (ValueError,TypeError,ArithmeticError,KeyError):
+            return blocked("US_SOFT_STOP_EVIDENCE_UNPROVEN")
+        if decision.sell_qty<=0:
+            return blocked("US_SOFT_STOP_NOT_TRIGGERED")
+        identity=reservation.get("identity")
+        if (not isinstance(identity,SemanticActionIdentity)
+                or identity.action!="SELL:"+decision.action.upper()
+                or identity.action_instance is not None
+                or identity.lifecycle_id!=position["position_cycle_id"]
+                or "qty" in reservation or "_prior_soft_fill" in reservation):
+            return blocked("US_SOFT_STOP_ACTION_MISMATCH")
+        prior=(decision.prior_client_key,decision.prior_filled_qty) if decision.prior_client_key else None
+        return self.reserve_then_complete(claim,qty=decision.sell_qty,_prior_soft_fill=prior,**reservation)
+
     def reserve_then_complete(self,claim,*,identity,attempt_id,client_order_key,qty,writer_term,
-                              custody_snapshot_id,verified_fresh_custody):
+                              custody_snapshot_id,verified_fresh_custody,_prior_soft_fill=None):
         blocked=lambda reason:HandoffResult(reason,attempt_id)
         if (not isinstance(identity,SemanticActionIdentity) or not isinstance(claim,DurableDecisionClaim) or claim.lane not in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION)
                 or claim.item.quote is None or claim.scope!=claim.item.event.scope
@@ -85,7 +109,7 @@ class IsolatedDecisionReservationHandoff:
                 return blocked("ADVISORY_CLAIM_STALE")
             result=self.gateway.reserve_sell(scope=claim.scope,identity=identity,symbol=claim.item.event.symbol,
                 attempt_id=attempt_id,client_order_key=client_order_key,qty=qty,writer_term=writer_term,
-                custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,_conn=c)
+                custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,_prior_soft_fill=_prior_soft_fill,_conn=c)
             if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":return blocked(result.status)
             c.execute(self.outcomes.insert().values(identity=claim.identity,digest=digest,action_key=identity.action_key,
                 attempt_id=attempt_id,client_key=client_order_key,qty=qty))
