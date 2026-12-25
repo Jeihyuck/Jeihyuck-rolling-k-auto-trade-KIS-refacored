@@ -14,6 +14,7 @@ import sqlalchemy as sa
 from .decision_events import Scope
 from .reservation_gateway import IsolatedReservationGateway
 from .buy_cash_gate import IsolatedBuyCashGate, _micros
+from .close_order_review import compare_orders
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,15 @@ def inspect_final_close(gateway, *, scope, expected_holdings, day_exit_symbols,
     return inspect_close(gateway, scope=scope, expected_holdings=expected_holdings,
         day_exit_symbols=day_exit_symbols, buy_gate=buy_gate,
         _final=(broker_snapshot, close_cutoff, reviewed_at))
+
+
+def inspect_final_order_close(gateway, *, scope, expected_holdings, day_exit_symbols,
+                              buy_gate, broker_snapshot, original_orders, close_cutoff, reviewed_at):
+    """Compare balances AND complete original orders in one read-only snapshot."""
+    return inspect_close(gateway, scope=scope, expected_holdings=expected_holdings,
+        day_exit_symbols=day_exit_symbols, buy_gate=buy_gate,
+        _final=(broker_snapshot, close_cutoff, reviewed_at),
+        _orders=(original_orders, close_cutoff, reviewed_at))
 
 
 def _proof_valid(proof, cutoff, now, scope):
@@ -117,7 +127,7 @@ def _compare_final(proof, cutoff, now, scope, by_symbol, cash, global_reasons, m
 
 
 def inspect_close(gateway:IsolatedReservationGateway,*,scope:Scope,
-                  expected_holdings:frozenset[str],day_exit_symbols:frozenset[str],buy_gate=None,_final=None) -> CloseReview:
+                  expected_holdings:frozenset[str],day_exit_symbols:frozenset[str],buy_gate=None,_final=None,_orders=None) -> CloseReview:
     """Bounded consistent snapshot, advisory close evidence only.
 
     The legacy no-buy-gate path reviews sell reservations only. The combined
@@ -130,6 +140,8 @@ def inspect_close(gateway:IsolatedReservationGateway,*,scope:Scope,
         raise ValueError("explicit validated close workset required")
     if buy_gate is not None and (not isinstance(buy_gate,IsolatedBuyCashGate) or buy_gate.g is not gateway):
         raise ValueError("same isolated BUY/SELL gateway required")
+    if _orders is not None and _final is None:
+        raise ValueError("original order comparison requires final balance evidence")
     if _final is not None and buy_gate is None:
         raise ValueError("final broker comparison requires combined cash gate")
     # Once the combined gateway was constructed, never allow accidentally
@@ -144,15 +156,15 @@ def inspect_close(gateway:IsolatedReservationGateway,*,scope:Scope,
             conn=conn.execution_options(isolation_level="REPEATABLE READ")
             with conn.begin():
                 conn.exec_driver_sql("SET TRANSACTION READ ONLY")
-                return _review(g,conn,scope,key,expected_holdings,day_exit_symbols,buy_gate,_final)
+                return _review(g,conn,scope,key,expected_holdings,day_exit_symbols,buy_gate,_final,_orders)
         if conn.dialect.name=="sqlite":
             conn.exec_driver_sql("BEGIN")
-            try:return _review(g,conn,scope,key,expected_holdings,day_exit_symbols,buy_gate,_final)
+            try:return _review(g,conn,scope,key,expected_holdings,day_exit_symbols,buy_gate,_final,_orders)
             finally:conn.rollback()
         raise ValueError("unsupported isolated review database")
 
 
-def _review(g,conn,scope,key,expected,day_exits,buy_gate,final):
+def _review(g,conn,scope,key,expected,day_exits,buy_gate,final,orders):
     global_reasons=set();reasons={}
     def mark(symbol,reason):reasons.setdefault(symbol,set()).add(reason)
     writer=conn.execute(sa.select(g.writer).where(g._where(g.writer,key))).mappings().one_or_none()
@@ -220,5 +232,7 @@ def _review(g,conn,scope,key,expected,day_exits,buy_gate,final):
         else:mark(symbol,"NATIVE_CLAIM_WITHOUT_RESERVATION")
     if final is not None:
         _compare_final(*final,scope,by_symbol,cash,global_reasons,mark)
+    if orders is not None:
+        compare_orders(g,conn,buy_gate,scope,key,*orders,global_reasons,mark)
     result=tuple(SymbolReview(s,tuple(sorted(r))) for s,r in sorted(reasons.items()))
-    return CloseReview("REVIEW_REQUIRED" if global_reasons or result else ("ISOLATED_BROKER_COMPARISON_CLEAR" if final is not None else "ISOLATED_REVIEW_CLEAR"),tuple(sorted(global_reasons)),result)
+    return CloseReview("REVIEW_REQUIRED" if global_reasons or result else ("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR" if orders is not None else "ISOLATED_BROKER_COMPARISON_CLEAR" if final is not None else "ISOLATED_REVIEW_CLEAR"),tuple(sorted(global_reasons)),result)
