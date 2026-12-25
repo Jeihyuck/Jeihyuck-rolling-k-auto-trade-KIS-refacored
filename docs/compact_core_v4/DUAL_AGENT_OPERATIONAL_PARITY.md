@@ -43,3 +43,22 @@ observation and protection remain independent. The 15-session calendar/source
 attestation is still an input requiring authentication by the future native
 PREP reader; native selection and persistent restart proof are outstanding.
 This is PARTIAL_REVIEW, not a practice-verified #535 replacement.
+
+## Native roster selection after ATR source freeze
+
+The independent US selector executes the source-verified native bucket champion,
+ETF cap, replacement-first actual-denominator cap repair and strict shortlist
+quality functions from dual-agent `a9abeee4` (watchlist blob
+`a54375a1a844151238d762ac4a9c62bbc7adc11b`, rotation
+`cc5ac422a4950fa1aa91017821a2b38916d0baa0`, quality
+`37eb47f592769f2e9677fcbbf61927694cadfe2d`). Source ranking/family qualification
+and concentration penalties must already be verified by the native upstream
+reader; the adapter does not create strategy proof or alter scores. Mismatched
+ATR is not repaired by changing a previously computed score. A 30-name target
+is not a requirement; the native quality and PREP/Risk-Off policies still gate
+BUY, and an explicitly verified observation-only lock cannot promote entry.
+The 8-name underfilled and all-invalid ATR scenarios remain observation-only.
+Historical original source score/selection/lock artifacts were not complete;
+native selection comparison uses identical synthetic ranked rows. Native
+scoring and native lock producer authentication still require integration.
+#440/#449/#457/#535 coverage is partial, not integrated practice proof.

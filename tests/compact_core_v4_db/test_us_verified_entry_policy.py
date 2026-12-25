@@ -195,3 +195,49 @@ class VerifiedPolicyEntry(unittest.TestCase):
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",
                          self.reserve(p|dict(atr_selection=selection,candidate=candidate)))
         self.assertEqual(1,self.count(self.buy.reserved))
+
+    def test_native_selector_quality_to_verified_reservation(self):
+        from tests.compact_core_v4.test_us_prep_selector import rows_for,CLUSTERS,CONSTRAINTS
+        from trader.compact_core_v4.us_prep_selector import select_us_prep,bind_selected_us_prep
+        from trader.compact_core_v4.us_atr_daily_source import DailyATRSource,build_pool_from_daily
+        from trader.compact_core_v4.us_prep_freeze import freeze_us_prep
+        from trader.compact_core_v4.durable_us_prep import IsolatedUSPrepJournal
+        self.make(); p=self.policy
+        days=tuple(d for d in (self.us.trading_date-timedelta(days=i) for i in range(21,0,-1)) if d.weekday()<5)
+        source=DailyATRSource(self.us,"selector-fixture",days,"KIS_US_DAILY",True,.25,.20)
+        daily={symbol:[dict(symbol=symbol,source="KIS_US_DAILY",date=d,open=Decimal("100.25")+i,
+                            high=Decimal("101.50")+i,low=Decimal("99.25")+i,close=Decimal("100.75")+i)
+                       for i,d in enumerate(days)] for symbol in self.final_symbols}
+        pool=build_pool_from_daily(source,self.final_symbols,daily)
+        _,rows=rows_for(21)
+        for i,row in enumerate(rows):
+            row.update(symbol=self.final_symbols[i],trade_date=self.us.trading_date.isoformat(),
+                       theme_cluster="HEALTHCARE" if self.final_symbols[i]=="AMGN" else CLUSTERS[i%len(CLUSTERS)],atr_pct=pool.rows[i].value)
+        args=dict(constraints=CONSTRAINTS,rotation_regime="NEUTRAL",blocked_clusters=frozenset(),
+                  standby_capacity_priority=False,verified_native_scores=True)
+        below=select_us_prep(pool,rows[:8],**args)
+        blocked=bind_selected_us_prep(pool,below,p["prep_lock"])
+        self.assertFalse(blocked.entry_lock.entry_candidates)
+        self.assertEqual("US_FROZEN_ENTRY_NOT_ELIGIBLE",self.reserve(p|dict(atr_selection=blocked,prep_lock=blocked.entry_lock)))
+        self.assertEqual(0,self.count(self.buy.reserved))
+        roster=select_us_prep(pool,rows,**args)
+        self.assertTrue(roster.candidate_quality_ok)
+        self.assertEqual(21,len(roster.final_symbols))
+        selection=bind_selected_us_prep(pool,roster,p["prep_lock"])
+        frozen=freeze_us_prep(source,self.final_symbols,daily,roster.final_symbols,selection.source_lock)
+        self.assertEqual(selection,frozen.selection)
+        expected=dict(expected_scope=self.us,expected_generation=source.generation,
+                      expected_digest=frozen.digest,expected_source_digest=pool.source_digest,
+                      expected_native_lock_digest=selection.source_lock.native_lock_digest)
+        journal=IsolatedUSPrepJournal(self.engine)
+        journal.metadata.create_all(self.engine)
+        try:
+            self.assertEqual("FROZEN",journal.freeze(frozen,**expected))
+            self.engine.dispose()
+            selection=IsolatedUSPrepJournal(self.engine).restore(**expected).selection
+        finally:
+            journal.metadata.drop_all(self.engine)
+        candidate=p["candidate"]|dict(rank_final30=roster.final_symbols.index(self.symbol)+1,
+                                      atr_pct=pool._rows_by_symbol[self.symbol].value)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(p|dict(atr_selection=selection,candidate=candidate)))
+        self.assertEqual(1,self.count(self.buy.reserved))
