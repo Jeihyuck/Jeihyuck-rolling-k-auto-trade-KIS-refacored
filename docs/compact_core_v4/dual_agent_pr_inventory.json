@@ -1,0 +1,3035 @@
+{
+  "snapshot": {
+    "repository": "Jeihyuck/Jeihyuck-rolling-k-auto-trade-KIS-refacored",
+    "source_branch": "dual-agent",
+    "source_sha": "a9abeee40d953efed614a0f75790af0033f54a00",
+    "checked_at": "2026-12-25T08:23:19Z",
+    "merged_pr_count": 375,
+    "scope": "All merged PRs targeting dual-agent, not all are defect fixes. No source PR is presumed irrelevant until reviewed.",
+    "source_pr_ids": [
+      3,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      67,
+      68,
+      69,
+      70,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      100,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      111,
+      113,
+      115,
+      117,
+      119,
+      120,
+      121,
+      125,
+      126,
+      127,
+      128,
+      129,
+      130,
+      131,
+      132,
+      133,
+      135,
+      137,
+      138,
+      139,
+      140,
+      141,
+      144,
+      145,
+      146,
+      147,
+      148,
+      149,
+      150,
+      151,
+      152,
+      154,
+      155,
+      157,
+      158,
+      159,
+      162,
+      163,
+      164,
+      165,
+      166,
+      168,
+      169,
+      170,
+      171,
+      173,
+      174,
+      175,
+      176,
+      177,
+      178,
+      179,
+      180,
+      181,
+      182,
+      184,
+      185,
+      186,
+      187,
+      188,
+      189,
+      190,
+      191,
+      192,
+      193,
+      194,
+      195,
+      196,
+      197,
+      198,
+      199,
+      200,
+      201,
+      202,
+      203,
+      204,
+      205,
+      206,
+      207,
+      208,
+      209,
+      210,
+      211,
+      212,
+      213,
+      214,
+      215,
+      216,
+      218,
+      220,
+      221,
+      222,
+      224,
+      228,
+      229,
+      230,
+      232,
+      233,
+      234,
+      235,
+      236,
+      238,
+      239,
+      240,
+      241,
+      242,
+      243,
+      244,
+      248,
+      249,
+      250,
+      252,
+      253,
+      254,
+      256,
+      257,
+      258,
+      259,
+      260,
+      261,
+      263,
+      264,
+      265,
+      266,
+      267,
+      277,
+      285,
+      291,
+      292,
+      293,
+      294,
+      299,
+      307,
+      308,
+      309,
+      310,
+      311,
+      312,
+      313,
+      314,
+      315,
+      316,
+      320,
+      325,
+      326,
+      327,
+      328,
+      329,
+      331,
+      332,
+      333,
+      334,
+      335,
+      336,
+      340,
+      341,
+      342,
+      343,
+      344,
+      345,
+      346,
+      347,
+      348,
+      349,
+      350,
+      351,
+      352,
+      353,
+      358,
+      359,
+      360,
+      361,
+      362,
+      363,
+      364,
+      365,
+      366,
+      367,
+      368,
+      369,
+      370,
+      371,
+      372,
+      379,
+      380,
+      381,
+      382,
+      383,
+      385,
+      387,
+      389,
+      390,
+      391,
+      392,
+      393,
+      394,
+      395,
+      396,
+      397,
+      398,
+      401,
+      402,
+      409,
+      410,
+      411,
+      412,
+      413,
+      415,
+      416,
+      421,
+      422,
+      423,
+      424,
+      425,
+      426,
+      427,
+      428,
+      430,
+      431,
+      432,
+      433,
+      434,
+      435,
+      436,
+      437,
+      438,
+      439,
+      440,
+      441,
+      442,
+      443,
+      444,
+      445,
+      446,
+      447,
+      448,
+      449,
+      450,
+      451,
+      452,
+      453,
+      454,
+      455,
+      456,
+      457,
+      458,
+      459,
+      460,
+      461,
+      462,
+      463,
+      464,
+      465,
+      466,
+      467,
+      468,
+      469,
+      470,
+      471,
+      472,
+      473,
+      474,
+      475,
+      476,
+      477,
+      478,
+      479,
+      480,
+      481,
+      482,
+      483,
+      484,
+      485,
+      486,
+      487,
+      488,
+      530,
+      532,
+      533,
+      534,
+      535
+    ],
+    "anticipated_next_steps": [
+      "535",
+      "452",
+      "454",
+      "469",
+      "478",
+      "486",
+      "533",
+      "431",
+      "437",
+      "439",
+      "441",
+      "450",
+      "451",
+      "436",
+      "484",
+      "487"
+    ],
+    "unmerged_example": 531,
+    "unmerged_total": 87
+  },
+  "rows": [
+    {
+      "pr": 3,
+      "title": "[KR PB1] Fix swing/day exit routing, DB ACK recovery, sizing, filters, and PNL report",
+      "merged_at": "2026-05-21T07:16:39Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 6,
+      "title": "US workflows: schedule/timezone updates, session locks, offline KIS HTTP audit and guards; Kis client and PnL validator improvements",
+      "merged_at": "2026-06-09T04:44:11Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 7,
+      "title": "Fix KR PB1 late-start entry and blocker logging",
+      "merged_at": "2026-06-09T14:18:08Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 8,
+      "title": "Remove embedded Python heredoc from US workflows and add robust session-lock scripts & runner-start guards",
+      "merged_at": "2026-06-09T15:22:35Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 9,
+      "title": "PB1: Enforce Entry-Exit Plan Contract — build/persist EntryExitPlan and use it for close/restore",
+      "merged_at": "2026-06-10T15:31:27Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 10,
+      "title": "Fix US AM runner gating and reconcile synthetic fills",
+      "merged_at": "2026-06-12T07:00:56Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 11,
+      "title": "Migrate trading schedules to WSL and enforce safe manual-only GitHub workflows",
+      "merged_at": "2026-06-14T13:47:28Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 13,
+      "title": "Fix US daily report prep status loader import",
+      "merged_at": "2026-06-14T15:09:56Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 14,
+      "title": "Fix KR WSL sessions and US order gates",
+      "merged_at": "2026-06-15T15:15:49Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 15,
+      "title": "Restore WSL KR/US session operating contracts",
+      "merged_at": "2026-06-16T15:21:22Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 16,
+      "title": "Stabilize KR WSL trading sessions",
+      "merged_at": "2026-06-17T15:24:56Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 17,
+      "title": "Fix US dual-agent session status and sell idempotency",
+      "merged_at": "2026-06-18T13:25:43Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 18,
+      "title": "KR: canonical-first artifact validation, prep/runner fixes, close balance WARN, AM locks, pykrx disabled",
+      "merged_at": "2026-06-18T13:58:14Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 19,
+      "title": "Stabilize KR canonical final30 injection and classify US max-position sessions as OK_RISK_BLOCKED",
+      "merged_at": "2026-06-19T13:35:05Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 20,
+      "title": "Add KR WSL single-instance locks",
+      "merged_at": "2026-06-19T14:01:32Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 21,
+      "title": "Prevent stale KR prep lock hangs",
+      "merged_at": "2026-06-19T15:16:08Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 22,
+      "title": "Fix KR schedule diagnostic false positives",
+      "merged_at": "2026-06-20T02:46:04Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 23,
+      "title": "Fix KR final30 gate and session retry contracts",
+      "merged_at": "2026-06-22T13:13:01Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 24,
+      "title": "Separate ADD_BUY vs NEW_BUY risk policy; add .running session locks and WSL flocking",
+      "merged_at": "2026-06-23T13:17:14Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 25,
+      "title": "Enforce KR final30 contract across prep and trade",
+      "merged_at": "2026-06-23T15:19:25Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 26,
+      "title": "Fix KR stale locks and scheduled log mail delivery",
+      "merged_at": "2026-06-25T14:59:12Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 27,
+      "title": "KR prep: immediate canonical artifact publish, AM DB-rescue, schedule & timeout, KIS provider fixes",
+      "merged_at": "2026-06-26T01:40:12Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 28,
+      "title": "KR prep: fast core artifact write, bounded DB/session checks, and KIS flow fail‑soft",
+      "merged_at": "2026-06-26T06:52:01Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 29,
+      "title": "Fix KR prep core artifact fast path ordering",
+      "merged_at": "2026-06-26T12:15:33Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 31,
+      "title": "KR prep: publish core artifact before DB save and fail-soft aux",
+      "merged_at": "2026-06-26T13:14:46Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 32,
+      "title": "US trade: route exits despite entry watchlist DB timeout",
+      "merged_at": "2026-06-26T15:28:21Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 33,
+      "title": "Fix US dual-agent exit-first resilience",
+      "merged_at": "2026-06-27T13:00:15Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 34,
+      "title": "Fix KR prep window and artifact handling; KIS marketcap params; balance fail-soft; final30 locking; sell-ACK preservation; DB lock warnings",
+      "merged_at": "2026-06-29T10:47:53Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 35,
+      "title": "US: Separate stop policies, open-vol guard, fill idempotency & daily-report fixes",
+      "merged_at": "2026-06-30T13:17:59Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 36,
+      "title": "PB1: build/validate `entry_plan`, use plan for order submission, and preserve retryable session state",
+      "merged_at": "2026-06-30T14:06:38Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 37,
+      "title": "Improve US session timeout handling, fills degradation, full-position guard, and daily report reconciliation",
+      "merged_at": "2026-07-01T13:23:56Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 39,
+      "title": "Fix PB1 entry plan retry and PM recovery",
+      "merged_at": "2026-07-02T14:03:36Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 40,
+      "title": "US: risk-aware BUY sizing, hard-stop full exits, balance-delta reconcile, reporting and launcher fixes",
+      "merged_at": "2026-07-04T14:33:10Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 41,
+      "title": "PB1: style-specific final30 gates, relax Minervini bridge, PM dedupe and DB lock timeout fixes",
+      "merged_at": "2026-07-05T14:07:53Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 42,
+      "title": "Fix KR practice order submit path: ensure entry->API submit, force-min-trade & price/ATR fallbacks",
+      "merged_at": "2026-07-06T13:58:57Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 43,
+      "title": "Improve US session tick timeout, cache prep/watchlist, and strengthen daily report",
+      "merged_at": "2026-07-07T06:02:20Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 44,
+      "title": "Fix KR entry price normalization, entry_mode UnboundLocalError, and balance fail-soft handling",
+      "merged_at": "2026-07-07T07:52:28Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 45,
+      "title": "US: Broker cash/qty hard checks, reconcile state split, and unified daily report output",
+      "merged_at": "2026-07-08T08:41:38Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 46,
+      "title": "Add US rotation-aware prep allocation and cluster-aware final30 selection",
+      "merged_at": "2026-07-08T11:04:03Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 47,
+      "title": "PR47 — Enforce rotation cluster caps, portfolio cluster guard, session .done separation, and daily-report fallback",
+      "merged_at": "2026-07-09T04:51:41Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 48,
+      "title": "PR48: US long-only market-state overlay (defense + risk-on profit-capture)",
+      "merged_at": "2026-07-09T10:03:35Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 49,
+      "title": "PR49: KR Market State Overlay v2 — KOSPI/KOSDAQ + Sector Rotation, Growth Defense & Profit-Capture",
+      "merged_at": "2026-07-09T13:26:30Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 50,
+      "title": "PR49 restore: KR Market State Overlay v2 review branch",
+      "merged_at": "2026-07-09T14:59:58Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 52,
+      "title": "Add US leading-indicator market regime, contract fields, and regime-based caps/entry controls",
+      "merged_at": "2026-07-10T10:46:55Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 53,
+      "title": "Fix NASDAQ exchange aliases, preserve final30 under RISK_OFF, and improve cap/crash logic",
+      "merged_at": "2026-07-10T13:29:34Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 54,
+      "title": "Allow safe underfilled US final30 contracts with scaled entry limits",
+      "merged_at": "2026-07-10T14:29:52Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 55,
+      "title": "Make prep_runner use prep_contract as authoritative source for trade gate and status",
+      "merged_at": "2026-07-10T15:05:45Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 56,
+      "title": "Fix US prep dispatcher exit policy",
+      "merged_at": "2026-07-10T15:22:42Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 57,
+      "title": "Make US prep guard contract-authoritative; improve DB fallback, logs, exit codes, and daily-report fallback",
+      "merged_at": "2026-07-11T02:18:00Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 58,
+      "title": "Fix US tick underfilled final30 entry gate",
+      "merged_at": "2026-07-11T14:15:20Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 59,
+      "title": "Persist US position lifecycle and add staged trend/time exits",
+      "merged_at": "2026-07-12T14:53:29Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 60,
+      "title": "Recover KR/US WSL trading control plane",
+      "merged_at": "2026-07-13T15:40:45Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 61,
+      "title": "Split US prep permissions and preserve exit/close liveness when Final30/cluster caps block entries",
+      "merged_at": "2026-07-14T01:57:35Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 62,
+      "title": "Fix KR close liquidation guardrails",
+      "merged_at": "2026-07-14T09:47:17Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 63,
+      "title": "Fix US prep volume-missing universe fallback",
+      "merged_at": "2026-07-14T15:08:57Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 67,
+      "title": "Fix US scheduler/prep guard, exit-only fallback, and daily report reconciliation",
+      "merged_at": "2026-07-16T10:44:52Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 68,
+      "title": "Fix all US dual-agent execution, identity, reconcile, restart, and reporting failures",
+      "merged_at": "2026-07-19T02:19:29Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 69,
+      "title": "Fix KR PB1 finalization and buyable backfill",
+      "merged_at": "2026-07-19T12:36:11Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 70,
+      "title": "Fix KR/US Ubuntu canonical path and KR session trading stability",
+      "merged_at": "2026-07-20T10:46:23Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 71,
+      "title": "Fix authoritative US position snapshot stale-close typing and safety",
+      "merged_at": "2026-07-20T14:31:33Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 72,
+      "title": "fix(us): reconcile zero-padded KIS fill order numbers",
+      "merged_at": "2026-07-21T07:32:50Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 73,
+      "title": "fix(kr): prevent PB1 advisory lock false-OK sessions",
+      "merged_at": "2026-07-21T11:04:38Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 74,
+      "title": "fix(us): prevent fill reconcile bind failures and stale AM locks",
+      "merged_at": "2026-07-21T14:50:35Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 75,
+      "title": "fix(us): block orders until failed ACKs reconcile",
+      "merged_at": "2026-07-22T07:12:00Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 76,
+      "title": "Enforce Windows-only KR/US trading scheduler ownership",
+      "merged_at": "2026-07-22T10:41:51Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 77,
+      "title": "fix: harden PR #76 scheduler and ignore stale KR/US repo paths",
+      "merged_at": "2026-07-22T15:21:14Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 78,
+      "title": "Harden market log mail pipeline: fail-closed collectors, session logging, and scheduler installer",
+      "merged_at": "2026-07-27T14:00:22Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 79,
+      "title": "Fix Windows scheduler installer and verifier runtime failures",
+      "merged_at": "2026-07-27T14:43:03Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 80,
+      "title": "Fix scheduler install marker shell quoting",
+      "merged_at": "2026-07-27T14:52:34Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 81,
+      "title": "Do not fail scheduler installation on historical task results",
+      "merged_at": "2026-07-28T13:02:37Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 82,
+      "title": "Write scheduler install marker through WSL stdin",
+      "merged_at": "2026-07-28T13:40:18Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 83,
+      "title": "Fix US Prep exchange registry preparation before daily sync",
+      "merged_at": "2026-07-28T15:30:30Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 84,
+      "title": "Remove KRX/PyKRX hard gates from KR scheduled runtime",
+      "merged_at": "2026-07-29T14:40:50Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 85,
+      "title": "Harden US prep quality gates and preserve JSON log archives",
+      "merged_at": "2026-07-30T07:56:13Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 86,
+      "title": "Fix KR mail final30 evidence date resolution",
+      "merged_at": "2026-07-30T14:39:32Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 87,
+      "title": "feat(us): allow limited entries after confirmed crash rebound",
+      "merged_at": "2026-07-31T07:23:27Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 89,
+      "title": "[P0][KR] Unify KOSPI/KOSDAQ regime gating, remove legacy 229200 regime path",
+      "merged_at": "2026-08-02T14:30:47Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 90,
+      "title": "Fix US market-state filtering before top-N entry selection",
+      "merged_at": "2026-08-02T02:12:23Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 91,
+      "title": "[P0] Fix undefined KR prep benchmark references",
+      "merged_at": "2026-08-03T14:23:13Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 92,
+      "title": "Fix US take-profit and reconciliation safety",
+      "merged_at": "2026-08-04T08:13:19Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 93,
+      "title": "Make preflight non-blocking for dirty working trees, add controlled sync, and fix US fills/avg-price reconciliation",
+      "merged_at": "2026-08-11T07:04:06Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 94,
+      "title": "Add isolated TQQQ Infinite V3 sleeve with additive migration and guarded integration (disabled by default)",
+      "merged_at": "2026-08-11T14:22:18Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 95,
+      "title": "feat(us): TQQQ Infinite ADAPTIVE_RUNWAY_V2 — quote guard, CHOP & Capital Preservation",
+      "merged_at": "2026-08-12T08:24:53Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 96,
+      "title": "PR96: Prevent stale locks from blocking trading sessions",
+      "merged_at": "2026-08-12T15:00:00Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 100,
+      "title": "feat(kr): add isolated KR_INFINITE_V1 adaptive infinite-buy sleeve (additive migration & tests)",
+      "merged_at": "2026-08-14T08:16:26Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 101,
+      "title": "fix(kr): isolate position cycles and block stale-metadata exits",
+      "merged_at": "2026-08-14T10:15:11Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 102,
+      "title": "fix(us): isolate TQQQ Infinite order ownership and remove TQQQ from standard US flows",
+      "merged_at": "2026-08-16T13:48:49Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 103,
+      "title": "Enforce adaptive TP regime maps and adaptive-first exits for KR 122630 and US TQQQ",
+      "merged_at": "2026-08-21T09:43:56Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 104,
+      "title": "Fix US sell PnL audit, duplicate-exit classification, reconcile, exit-merge and session summary counts",
+      "merged_at": "2026-08-23T13:11:58Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 105,
+      "title": "Fix KR/US opening BUY gate and KR sell state handling",
+      "merged_at": "2026-08-25T07:46:52Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 106,
+      "title": "Enforce KR execution-state consistency (lifecycle, balance snapshot, durable sell guard, reconciliation)",
+      "merged_at": "2026-08-31T14:20:02Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 107,
+      "title": "Fix US tick timeout observability, tick-scoped context, and order economics (JNJ notional)",
+      "merged_at": "2026-09-01T06:28:31Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 108,
+      "title": "Enforce KR/US execution integrity: PB1 SELL economics, shared tick deadline, deadline-aware KIS retries, POLICY_MISSING & TP progression fixes",
+      "merged_at": "2026-09-02T07:12:56Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 109,
+      "title": "Fix scoped execution lifecycle and Infinite partial rollover",
+      "merged_at": "2026-09-03T13:41:30Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 111,
+      "title": "Fix PR108 production integrity: Infinite lifecycle, SELL liveness, KR duplicate orders",
+      "merged_at": "2026-09-05T07:05:14Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 113,
+      "title": "Add AI-safe maintenance docs and execution boundary map for dual-agent refactor",
+      "merged_at": "2026-09-06T14:35:53Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 115,
+      "title": "Repair KR 2026-09-07 runtime recovery and isolate KR Infinite",
+      "merged_at": "2026-09-07T15:24:17Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 117,
+      "title": "Fix PR111 US live execution regressions: BUY economics, TQQQ TTL, soft-stop idempotency",
+      "merged_at": "2026-09-09T10:30:53Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 119,
+      "title": "Fix KR live exit integrity: stale Infinite SELL, POLICY_MISSING authority, Close recovery",
+      "merged_at": "2026-09-09T11:28:17Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 120,
+      "title": "Fix KR/US accounting truth: separate equity, risk capital, holdings MV and PnL units",
+      "merged_at": "2026-09-10T03:13:25Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 121,
+      "title": "PR121: US/KR log mail degraded-delivery and completed-trade-date recovery",
+      "merged_at": "2026-09-11T07:03:45Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 125,
+      "title": "Fix KR broker-truth reconciliation, Infinite stale pending, and lifecycle recovery",
+      "merged_at": "2026-09-12T01:31:42Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 126,
+      "title": "Fix US TQQQ stale-pending starvation, TP cost-basis freshness, and audit truth",
+      "merged_at": "2026-09-12T13:27:40Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 127,
+      "title": "Fix residual KR/US runtime integrity: quote freshness, exit truth, TQQQ liveness, timeout I/O, close phase",
+      "merged_at": "2026-09-12T16:13:13Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 128,
+      "title": "PR128: close post-127 runtime integrity gaps",
+      "merged_at": "2026-09-13T13:22:34Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 129,
+      "title": "P0: preserve KR/US policy and TP lifecycle",
+      "merged_at": "2026-09-14T11:51:08Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 130,
+      "title": "P0: eliminate TQQQ stale-pending BUY starvation",
+      "merged_at": "2026-09-15T06:05:04Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 131,
+      "title": "P0: close KR Sep-15 execution, adoption, and Infinite liveness gaps",
+      "merged_at": "2026-09-15T08:40:02Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 132,
+      "title": "P0 KR/US: restore execution integrity, policy adoption, Infinite reconciliation and US runtime safeguards",
+      "merged_at": "2026-09-17T11:18:59Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 133,
+      "title": "P0 KR/US: make BUY entry contracts authoritative for SELL execution",
+      "merged_at": "2026-09-18T10:58:05Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 135,
+      "title": "P0 KR/US: enforce immutable BUY reason contract through SELL lifecycle",
+      "merged_at": "2026-09-20T08:33:57Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 137,
+      "title": "P0 KR/US: preserve old practice DB and start on a fresh database",
+      "merged_at": "2026-09-20T15:42:27Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 138,
+      "title": "P0 KR/US: revert PR137 and restore unified trading epoch on PR135 baseline",
+      "merged_at": "2026-09-21T07:40:45Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 139,
+      "title": "P1 KR: fix PR138 epoch broker-flat daily order query",
+      "merged_at": "2026-09-21T13:53:33Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 140,
+      "title": "P0 KR/US: WebSocket-first prices and repair KR pre-submit retry lifecycle",
+      "merged_at": "2026-09-22T06:11:28Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 141,
+      "title": "P0 KR: recover tick timeouts, repair reconcile run identity, preserve broker-truth budget",
+      "merged_at": "2026-09-22T10:58:50Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 144,
+      "title": "P0 KR/US: fence ambiguous broker submits and preserve staged TP exits",
+      "merged_at": "2026-09-23T08:47:01Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 145,
+      "title": "P1 US: reduce tick deadline pressure and harden PnL/accounting reports",
+      "merged_at": "2026-09-24T05:41:51Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 146,
+      "title": "P1 KR/US: preserve entry contracts and harden US cancel/reconcile path",
+      "merged_at": "2026-09-25T11:04:53Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 147,
+      "title": "P0 KR: repair broker-truth convergence and tick liveness",
+      "merged_at": "2026-09-28T05:57:07Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 148,
+      "title": "P0 KR: converge Sep-29 broker truth and preserve cross-day entry contracts",
+      "merged_at": "2026-09-29T08:39:37Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 149,
+      "title": "P1 KR: restore PB1 tick liveness and close PR140 pretrade quote gap",
+      "merged_at": "2026-09-30T05:56:20Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 150,
+      "title": "P0 US: stop duplicate PREP recovery on valid warning contracts",
+      "merged_at": "2026-09-30T07:49:45Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 151,
+      "title": "P0 US: make trade sessions the sole KIS WebSocket owner",
+      "merged_at": "2026-09-30T07:12:06Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 152,
+      "title": "P0/P1 US: isolate TQQQ runtime gate and keep cluster exposure consistent",
+      "merged_at": "2026-09-30T07:49:59Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 154,
+      "title": "P1 US: restore PB1 entry liveness and cross-day min-hold timing",
+      "merged_at": "2026-10-01T05:36:22Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 155,
+      "title": "Stabilization 1/5: KR/US execution state contract and durable submit claims",
+      "merged_at": "2026-10-05T10:42:12Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 157,
+      "title": "Stabilization 3/5: KR unresolved ACK recovery and SELL liveness",
+      "merged_at": "2026-10-05T13:53:28Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 158,
+      "title": "Stabilization 4/5: KR/US BUY-to-SELL lifecycle and contract recovery",
+      "merged_at": "2026-10-05T14:11:29Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 159,
+      "title": "Stabilization 5/5: runtime liveness, production replay, owner wiring, and close integrity",
+      "merged_at": "2026-10-05T14:46:27Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 162,
+      "title": "Stabilization 2/5 (restacked): US ambiguous ACK recovery and broker-truth attribution",
+      "merged_at": "2026-10-05T13:40:25Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 163,
+      "title": "P1 US: preserve confirmed persistent soft-stop full-exit escalation",
+      "merged_at": "2026-10-06T06:40:46Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 164,
+      "title": "P1 KR: converge execution claims, SELL quantity, lifecycle and entry retries",
+      "merged_at": "2026-10-06T10:16:21Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 165,
+      "title": "Phase 2/4: add KR/US shared settlement evidence and atomic application ledger",
+      "merged_at": "2026-10-06T10:17:06Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 166,
+      "title": "Phase 3/4: KR/US settlement shadow adapters and read-only reconciliation probes",
+      "merged_at": "2026-10-06T10:17:41Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 168,
+      "title": "Phase 4/4: KR/US settlement integrity health and fail-closed release gates",
+      "merged_at": "2026-10-06T10:18:11Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 169,
+      "title": "fix(us): P1 TP final-share safety and broker-open close truth (2026-10-06)",
+      "merged_at": "2026-10-07T06:37:23Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 170,
+      "title": "perf(us): PB1 sustained tick latency and entry liveness (stacked on #169)",
+      "merged_at": "2026-10-07T06:44:43Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 171,
+      "title": "fix(us): scope PB1 lifecycle zero-close by strategy owner (stacked on #170)",
+      "merged_at": "2026-10-07T06:50:57Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 173,
+      "title": "P0 KR: recover KIS token and balance liveness",
+      "merged_at": "2026-10-07T10:18:17Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 174,
+      "title": "P0 KR: restore close owner exit-policy liveness",
+      "merged_at": "2026-10-07T10:18:57Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 175,
+      "title": "P1 KR: guarded atomic settlement writer cutover",
+      "merged_at": "2026-10-07T10:27:33Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 176,
+      "title": "P1 US: guarded atomic settlement writer cutover",
+      "merged_at": "2026-10-07T10:31:53Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 177,
+      "title": "P1/P2 US: preserve legacy frozen TP, broker-safe protective exit recovery, repair proven TP fills",
+      "merged_at": "2026-10-08T07:23:36Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 178,
+      "title": "P0 KR 10/08: restore proven immutable PB1 BUY contract and idempotent watermark",
+      "merged_at": "2026-10-08T10:19:11Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 179,
+      "title": "P0 KR 10/08: fence unknown SELL and persist genuine KIS broker identity separately",
+      "merged_at": "2026-10-08T10:09:10Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 180,
+      "title": "P2 KR 10/08: persist pinned PB1 runtime revision in runs.git_sha",
+      "merged_at": "2026-10-08T10:20:00Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 181,
+      "title": "P1 KR 10/08: fail-visible audit for SELL prices and unresolved realized PnL",
+      "merged_at": "2026-10-08T10:19:38Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 182,
+      "title": "P1 KR 10/08: monotonic KIS limiter and measurable bounded balance-fetch failures",
+      "merged_at": "2026-10-08T10:04:17Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 184,
+      "title": "fix(us): distinguish claim conflicts from duplicate broker submits (Oct 08 incident)",
+      "merged_at": "2026-10-09T07:11:21Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 185,
+      "title": "perf(us): instrument tick phase budget and residual latency (Oct 08)",
+      "merged_at": "2026-10-09T07:11:43Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 186,
+      "title": "audit(us): cross-check broker/local fills and close integrity (Oct 08)",
+      "merged_at": "2026-10-09T07:11:59Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 187,
+      "title": "fix(us): audit stale cross-day TP claims without deleting broker safety evidence",
+      "merged_at": "2026-10-09T12:27:38Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 188,
+      "title": "fix(kr, P0): correct entry RS units and reject mislabeled emergency universe",
+      "merged_at": "2026-10-11T06:38:48Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 189,
+      "title": "feat(kr): preserve independently proven VCP/Minervini buy-to-exit provenance",
+      "merged_at": "2026-10-11T06:40:19Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 190,
+      "title": "feat(us): select independently proven Minervini/VCP entries without pullback fallback",
+      "merged_at": "2026-10-11T06:42:00Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 191,
+      "title": "feat(us): generate Minervini/VCP trend-contraction-pivot proof from completed daily OHLCV",
+      "merged_at": "2026-10-11T06:42:25Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 192,
+      "title": "feat(kr): feed verified Minervini/VCP evidence into independently tradable Final30 setup",
+      "merged_at": "2026-10-11T06:40:46Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 193,
+      "title": "feat(us): run standalone Momentum and confirmed Breakout entry proofs in PREP",
+      "merged_at": "2026-10-11T06:43:10Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 194,
+      "title": "test(us): verify all 4 strategy styles reach BUY and immutable exit contract",
+      "merged_at": "2026-10-11T06:42:48Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 195,
+      "title": "obs(us): audit independent strategy candidate funnel from PREP to Final30",
+      "merged_at": "2026-10-11T06:45:20Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 196,
+      "title": "fix(kr): verify code-only emergency universe venues against current KRX listing",
+      "merged_at": "2026-10-11T06:39:26Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 197,
+      "title": "fix(us): persist four-strategy PREP proof through DB, BUY, and frozen exit contract",
+      "merged_at": "2026-10-11T06:43:41Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 198,
+      "title": "fix(us): block unverified Momentum, Breakout and VCP before live BUY intent",
+      "merged_at": "2026-10-11T06:44:05Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 199,
+      "title": "fix(kr, P0): normalize RS percentiles in tech and Final30 weighted scoring",
+      "merged_at": "2026-10-11T06:41:12Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 200,
+      "title": "fix(us, P1): verify VCP breakout with fresh KIS volume, pivot and chase limits",
+      "merged_at": "2026-10-11T06:44:28Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 201,
+      "title": "fix(us): independently qualify four entry families before owner-safe symbol arbitration",
+      "merged_at": "2026-10-11T06:44:56Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 202,
+      "title": "review(us): opt-in near-pivot VCP arming without weakening live broker breakout trigger",
+      "merged_at": "2026-10-11T08:13:49Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 203,
+      "title": "fix(us, P1): reject inherited US_STANDARD frozen contract in TQQQ Infinite sleeve",
+      "merged_at": "2026-10-11T06:38:12Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 204,
+      "title": "feat(kr): preserve independent four-family candidates before pool cut",
+      "merged_at": "2026-10-11T06:41:32Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 205,
+      "title": "feat(us): evidence-first four-family cohort arbitration and pool admission",
+      "merged_at": "2026-10-11T06:45:43Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 206,
+      "title": "test(integration): verify KR/US four-family OHLCV to BUY contracts before sequential merge",
+      "merged_at": "2026-10-11T06:46:21Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 207,
+      "title": "ci: require merged dual-agent four-family BUY→SELL and TQQQ owner acceptance",
+      "merged_at": "2026-10-11T06:53:11Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 208,
+      "title": "fix(kr): holiday-safe PREP universe recovery and same-day afternoon BUY gate",
+      "merged_at": "2026-10-12T01:48:42Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 209,
+      "title": "fix(kr): correct KIS market-cap TR/market and restore PREP-failure protective SELL",
+      "merged_at": "2026-10-12T10:29:09Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 210,
+      "title": "perf(us, PR-A): batch exact exit risk-history reads without lifecycle policy drift",
+      "merged_at": "2026-10-13T09:31:43Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 211,
+      "title": "perf(us, PR-B): isolate WebSocket collector across forked trading ticks",
+      "merged_at": "2026-10-13T09:32:17Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 212,
+      "title": "fix(us, PR-C): drain tick IPC before join and preserve broker submission uncertainty",
+      "merged_at": "2026-10-13T09:32:56Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 213,
+      "title": "fix(kr): deliver degraded log mail without Final30",
+      "merged_at": "2026-10-14T11:25:39Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 214,
+      "title": "fix(kr): P0 protective SELL latency and single tick watchdog",
+      "merged_at": "2026-10-18T14:41:07Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 215,
+      "title": "perf(kr): PR-B owner-first WS subscriptions and REST overflow preservation",
+      "merged_at": "2026-10-18T14:42:24Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 216,
+      "title": "perf(kr): PR-C start-aligned evaluation cadence with no catch-up overlap",
+      "merged_at": "2026-10-18T14:43:24Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 218,
+      "title": "fix(kr): recover PREP 150+150 from KIS official daily stock masters",
+      "merged_at": "2026-10-14T12:47:48Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 220,
+      "title": "fix(us,P1): repair actual Final30 sector caps and restore TQQQ owner PREP provenance",
+      "merged_at": "2026-10-14T12:03:55Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 221,
+      "title": "fix(us,P1): recover MCK zero-qty close ACK using unique confirmed balance evidence",
+      "merged_at": "2026-10-14T12:02:14Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 222,
+      "title": "perf(us,P1): reuse KIS order evidence within one journal replay without stale cross-tick cache",
+      "merged_at": "2026-10-14T12:03:05Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 224,
+      "title": "fix(us,P1): stop order-capable child tick on parent SIGINT before lock release",
+      "merged_at": "2026-10-14T12:01:09Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 228,
+      "title": "perf(us): PR-A exact per-signal / per-attempt protective SELL latency instrumentation",
+      "merged_at": "2026-10-16T12:21:56Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 229,
+      "title": "perf(us): PR-B opt-in practice-only PB1 HARD STOP early submission",
+      "merged_at": "2026-10-16T12:22:45Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 230,
+      "title": "perf(us): PR-C read-only WS prewarm and safe claim replay memoization",
+      "merged_at": "2026-10-16T12:23:39Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 232,
+      "title": "fix(us): recognize defensive PREP completion with strict preflight run identity",
+      "merged_at": "2026-10-18T02:04:31Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 233,
+      "title": "fix(us): surface protective SELL permission denial and sanitize AM/PM startup diagnosis",
+      "merged_at": "2026-10-18T02:06:39Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 234,
+      "title": "fix(us): bind recovery to exact finished PREP run despite newer STARTED",
+      "merged_at": "2026-10-18T02:05:14Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 235,
+      "title": "fix(us): optional broker-proof fence for synthetic US_STANDARD fills + read-only dry-run audit",
+      "merged_at": "2026-10-18T02:07:27Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 236,
+      "title": "perf(us): lazily retrieve historical claim broker evidence without redundant current-day REST",
+      "merged_at": "2026-10-18T02:07:50Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 238,
+      "title": "fix(us): stop blocked order-intended AM/afternoon sessions before expensive ticks",
+      "merged_at": "2026-10-18T02:07:02Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 239,
+      "title": "fix(us): preflight immutable PREP revision before heavy candidate scan",
+      "merged_at": "2026-10-18T02:06:05Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 240,
+      "title": "fix(us): allow isolated read-only WS subscriber under HTTP AUTO and prove quote readiness",
+      "merged_at": "2026-10-18T02:08:37Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 241,
+      "title": "perf(us): batch account-scoped KIS ACK status reads before protective exits",
+      "merged_at": "2026-10-18T02:08:12Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 242,
+      "title": "fix(kr): 360s PB1 ticks, Final30 proof, audited SELL claim recovery, KR_INFINITE timing",
+      "merged_at": "2026-10-19T08:19:57Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 243,
+      "title": "fix(us): recover practice order path and PREP identity; correct unsent replay",
+      "merged_at": "2026-10-20T09:48:24Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 244,
+      "title": "KR P0: bulk fail-closed BUY dedupe and KIS-number SELL postsubmit reconciliation",
+      "merged_at": "2026-10-20T13:46:26Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 248,
+      "title": "feat(us): default-ON Stage 1–3 KIS PRACTICE WSL integration for tonight's paper test",
+      "merged_at": "2026-10-22T07:24:27Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 249,
+      "title": "KR P0/P1: 10/21-22 cycle integrity, broker-truth settlement and flow recovery",
+      "merged_at": "2026-10-22T15:32:56Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 250,
+      "title": "[Draft][US P0] PB1 -3/-6 stop policy and protective SELL recovery (in progress)",
+      "merged_at": "2026-10-23T13:46:25Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 252,
+      "title": "fix(us): authorize Stage4 WORKER in WSL startup invariant",
+      "merged_at": "2026-10-23T14:05:18Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 253,
+      "title": "fix(us): Stage4 broker-terminal read-only recovery and accurate health",
+      "merged_at": "2026-10-23T14:18:38Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 254,
+      "title": "fix(us): Stage4 native HTTP fencing plus WSL operational proof gates",
+      "merged_at": "2026-10-23T15:56:19Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 256,
+      "title": "[KR 10/26] New practice account / epoch validation and 100m capital alignment",
+      "merged_at": "2026-10-25T15:39:13Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 257,
+      "title": "[Draft][KR PR257] Oct26 PB1 -3/-6 paper execution + safeguarded SELL latency, original KIS evidence and off-hours reconcile worker",
+      "merged_at": "2026-10-26T06:07:22Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 258,
+      "title": "fix(kr): Oct26 epoch isolation, frozen exit routing and truthful close settlement",
+      "merged_at": "2026-10-26T15:19:38Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 259,
+      "title": "[Draft][US] Stage4 READY startup handshake + generation-fenced shutdown (Oct26 AM failure)",
+      "merged_at": "2026-10-27T02:20:08Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 260,
+      "title": "fix(kr): preserve frozen BUY contract across broker fill/import/reconcile (P1 draft)",
+      "merged_at": "2026-10-27T02:38:35Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 261,
+      "title": "fix(kr): restore PR260 frozen BUY contracts from prior trading dates with exact KIS/account proof",
+      "merged_at": "2026-10-27T05:26:02Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 263,
+      "title": "fix(kr) PR-A: fail-closed volume proof for PB1 momentum/breakout BUY",
+      "merged_at": "2026-10-27T10:50:22Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 264,
+      "title": "fix(kr) PR-B: separate PB1 strategy-owner and trigger evidence",
+      "merged_at": "2026-10-27T10:51:22Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 265,
+      "title": "fix(kr) PR-C: prevent KR PB1 entry-style / frozen exit horizon conflict",
+      "merged_at": "2026-10-27T10:52:09Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 266,
+      "title": "diagnostics(kr) PR-D: measure protected SELL evaluation-to-submit latency",
+      "merged_at": "2026-10-27T10:53:00Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 267,
+      "title": "fix(kr) PR-E: reject nonfinite SELL fill prices and preserve unresolved realized PnL",
+      "merged_at": "2026-10-27T10:53:48Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 277,
+      "title": "test(us): PR #268~276 전체 통합 검증 및 충돌 해결 (운영 미적용)",
+      "merged_at": "2026-10-30T02:22:12Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 285,
+      "title": "fix(us): consolidate #255 + #268–#284 with practice ENFORCE (pre-merge)",
+      "merged_at": "2026-10-30T02:22:10Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 291,
+      "title": "test(kr): Oct29 integrated P0 fill/owner/DAY close + practice swing ON + price-aware timing (NO DEPLOY)",
+      "merged_at": "2026-10-29T15:24:13Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 292,
+      "title": "fix(kr P0): automatically settle ALL historic SELLs with original KIS proof and durable retries",
+      "merged_at": "2026-10-30T08:11:24Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 293,
+      "title": "fix(us P0): live intraday risk, WS socket crash and TP1 pre-HTTP recovery",
+      "merged_at": "2026-10-30T07:51:07Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 294,
+      "title": "draft(kr P0): Nov 2 broker-day/epoch identity, reconciliation truth and 0061 migration",
+      "merged_at": "2026-11-02T13:35:39Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 299,
+      "title": "fix(kr P0): AM 12:55, KIS settlement integrity and KR Infinite terminal TP2 freeze recovery",
+      "merged_at": "2026-11-03T09:49:52Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 307,
+      "title": "[Draft][US Stage4 INTEGRATED MERGE CANDIDATE] A+B+C+D+E+F2 clean ancestry",
+      "merged_at": "2026-11-03T07:21:18Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 308,
+      "title": "[TQQQ Infinite][POLICY REVIEW] Guarded two-session $125 first-buy bootstrap in conflicting defensive regime",
+      "merged_at": "2026-11-03T10:02:05Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 309,
+      "title": "fix(us): 180s entry timing, per-symbol clock and proven-unsent BUY retry identity",
+      "merged_at": "2026-11-04T05:45:59Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 310,
+      "title": "[KR][P0/P1] Fix stale OHLCV cache order skips and scope execution-claim reconciliation (2026-11-04)",
+      "merged_at": "2026-11-04T02:55:08Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 311,
+      "title": "fix(us): exact account, epoch and lifecycle fences on historic TP/stop recovery",
+      "merged_at": "2026-11-04T11:12:47Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 312,
+      "title": "[KR][P0/P1/P2] 2026-11-04 full incident recovery: account/epoch fences, execution integrity and runtime diagnostics",
+      "merged_at": "2026-11-06T06:21:13Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 313,
+      "title": "[P0][KR/US] Restore KR sessions: fix migration 0062 COMMIT/SAVEPOINT crash",
+      "merged_at": "2026-11-05T08:22:17Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 314,
+      "title": "fix(us): fence unproven TP retries and failed stage persistence [PR-B 1/3]",
+      "merged_at": "2026-11-05T14:22:13Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 315,
+      "title": "fix(us): assert Stage4 worker deployed SHA matches WSL pin before READY [PR-A 1/3]",
+      "merged_at": "2026-11-05T14:21:36Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 316,
+      "title": "feat(us): v3 giveback partial and ATR-trend runner policy evaluator [PR-C 1/3]",
+      "merged_at": "2026-11-05T14:33:33Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 320,
+      "title": "[KR][P0] Preserve original BUY fill status across KIS reconciliation (#312 follow-up)",
+      "merged_at": "2026-11-06T06:22:35Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 325,
+      "title": "fix(us P0): integrated Stage4 + TP boundary + legacy provenance [code merge candidate]",
+      "merged_at": "2026-11-06T07:13:57Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 326,
+      "title": "[Draft][KR PR-A] 원본 KIS 잔고 신선도 전달 및 대사 성능 정상화 (진행 중)",
+      "merged_at": "2026-11-09T13:33:36Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 327,
+      "title": "[Draft][KR P0] PREP Final30 파일·DB 종목/순위/전략 계약 1:1 정합성 차단",
+      "merged_at": "2026-11-06T13:59:26Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 328,
+      "title": "[Draft][KR PR-B] US_STANDARD +3/+5/+8% 수익보호 계약/TP 정책 parity (SHADOW 준비)",
+      "merged_at": "2026-11-09T13:35:43Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 329,
+      "title": "[Draft][KR diagnostics] AM 종료 코드 137 원인 증거 수집 (매매 영향 없음)",
+      "merged_at": "2026-11-06T13:25:49Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 331,
+      "title": "[US Stage 4] Isolate historical recovery and persist BUY evidence before KIS",
+      "merged_at": "2026-11-06T23:22:26Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 332,
+      "title": "[KR][P0][Draft] 2026-11-09 HASH–fill–cycle audit and KR_INFINITE price evidence fix",
+      "merged_at": "2026-11-09T11:04:18Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 333,
+      "title": "[KR][P1][Draft] Split 2026-11-09 CLOSE priced settlement from older KR_INFINITE debt",
+      "merged_at": "2026-11-09T11:05:19Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 334,
+      "title": "[KR][P1][Draft] Terminalize orphaned 12:41 tick and AM guard after verified child exit",
+      "merged_at": "2026-11-09T11:05:55Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 335,
+      "title": "[KR][P1][Draft] 2026-11-09 quote/volume provenance and residual stop36 regression",
+      "merged_at": "2026-11-09T11:06:25Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 336,
+      "title": "[KR][P0][Draft] 2026-11-09 exact original KIS proof for Kakao/Mico/Infinite recovery",
+      "merged_at": "2026-11-09T11:06:57Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 340,
+      "title": "fix(kr): AM/CLOSE historical once ON + practice PB1 price-aware 1m entry timing ENFORCE",
+      "merged_at": "2026-11-10T08:48:06Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 341,
+      "title": "[US P0] Bind PB1 BUY timing proof to final order identity and close proven unsent attempts",
+      "merged_at": "2026-11-10T09:54:11Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 342,
+      "title": "[US P1] Keep Close warning status and mail intended US trade-date evidence",
+      "merged_at": "2026-11-10T08:47:08Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 343,
+      "title": "[US] Activate Swing V3 for new practice positions in scheduled sessions",
+      "merged_at": "2026-11-11T06:15:04Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 344,
+      "title": "[KR P0] Wire PB1 staged TP to active practice BUY/SELL and KIS durable stage (2026-11-11)",
+      "merged_at": "2026-11-11T10:23:46Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 345,
+      "title": "[US P0] TQQQ Infinite DEFENSIVE $125 first-cycle micro entry (6.1 integrated directive)",
+      "merged_at": "2026-11-11T06:15:22Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 346,
+      "title": "[US P0] AMGN original BUY → lifecycle identity proof bridge (6.1 PR-A)",
+      "merged_at": "2026-11-11T08:50:48Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 347,
+      "title": "[US P0] Fail closed on coerced share quantities at common order identity boundary",
+      "merged_at": "2026-11-11T07:58:57Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 348,
+      "title": "US P0: verified Stage4 stop -> canonical EXIT_ONLY failover for protective SELL",
+      "merged_at": "2026-11-11T11:12:11Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 349,
+      "title": "US Swing V2 holdings: broker-proven forward-only V3 management without historical BUY rewrite",
+      "merged_at": "2026-11-11T11:11:19Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 350,
+      "title": "US P0: historical lifecycle vs BUY placeholder, authenticated nine-position KIS certification",
+      "merged_at": "2026-11-11T08:16:06Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 351,
+      "title": "US P0: executable KIS read-only SELL readiness for nine legacy positions + broker manual rescue runbook",
+      "merged_at": "2026-11-11T09:20:21Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 352,
+      "title": "US P0 ACTIVE: conditional KIS-verified automatic V2 SELL for 9 legacy holdings (no original BUY rewrite)",
+      "merged_at": "2026-11-11T11:12:43Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 353,
+      "title": "[US P0] Preserve original BUY-to-SELL contracts and safe TP remainder",
+      "merged_at": "2026-11-13T07:06:14Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 358,
+      "title": "[DRAFT][TEST-ONLY] KR PR #354–#357 combined offline/PG regression — DO NOT MERGE",
+      "merged_at": "2026-11-13T12:30:10Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 359,
+      "title": "[DRAFT][KR P0] Integrate #354–#357 verified PB1 BUY→SELL fixes for controlled release",
+      "merged_at": "2026-11-13T12:30:08Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 360,
+      "title": "[DRAFT][KR P0] Nov16 opening-bar recovery, active TP freshness, reconcile scope and WS contention",
+      "merged_at": "2026-11-16T14:46:33Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 361,
+      "title": "fix(kr): PB1 동적 후보 집중 1분봉 수집·원본 충돌 복구 안정화",
+      "merged_at": "2026-11-17T11:11:17Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 362,
+      "title": "[DRAFT][US P0] All-symbol TP decision clock, proven-unsent lifecycle & entry filter hardening (6.1 review)",
+      "merged_at": "2026-11-17T10:53:42Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 363,
+      "title": "[DRAFT][US v3][MERGE BLOCKED] Native BUY durable identity, atomic TP release, TQQQ real claim proof and latency",
+      "merged_at": "2026-11-17T11:02:15Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 364,
+      "title": "[US][P0] Remove both PREWARM schedules; run single primary PREP with code pin",
+      "merged_at": "2026-11-18T03:03:38Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 365,
+      "title": "[US P0] Legacy nine SELL: active practice account/Epoch DB originals only; fresh current KIS safety",
+      "merged_at": "2026-11-18T02:56:09Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 366,
+      "title": "[US P0] Preserve legacy V2 protective STOP debt in active Epoch and prove safe cross-day min-hold",
+      "merged_at": "2026-11-18T05:51:53Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 367,
+      "title": "[KR P0] Focus native-minute collection and harden trading integrity",
+      "merged_at": "2026-11-18T14:03:09Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 368,
+      "title": "[US P0] Preserve original BUY linkage after partial SELL for all standard symbols",
+      "merged_at": "2026-11-19T03:47:58Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 369,
+      "title": "[US] Fix residual TP retry proof, post-ACK close health, SELL audit and daily aggregation",
+      "merged_at": "2026-11-19T08:45:24Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 370,
+      "title": "[KR P0] Fix PB1 final-shortlist HOT publisher and silent 1m observer idle",
+      "merged_at": "2026-11-19T10:22:37Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 371,
+      "title": "[US P0] Resolve historical TP stages excluded from claim-only original-day recovery",
+      "merged_at": "2026-11-19T11:27:24Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 372,
+      "title": "[KR P0/P1] 11/19 residual SELL rejection-state reconciliation and settlement evidence hardening",
+      "merged_at": "2026-11-19T11:36:29Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 379,
+      "title": "[US P0 Integrated] 11/20 SST-original + 1m collector + executable BUY + Stage4",
+      "merged_at": "2026-11-20T11:17:52Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 380,
+      "title": "[US P0 preflight] Stage4 cumulative fill permutation-safe memo and failure-path tests",
+      "merged_at": "2026-11-20T12:47:19Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 381,
+      "title": "[US Close P1] Five independent broker/policy/PnL/history/Stage4 evidence axes",
+      "merged_at": "2026-11-20T13:10:38Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 382,
+      "title": "[US P0] Pre-paper native BUY durability/ACK-loss and AMGN original policy fault matrix",
+      "merged_at": "2026-11-20T13:21:29Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 383,
+      "title": "[US P0-A][v2] Refresh verified TP source quotes at decision boundary (draft)",
+      "merged_at": "2026-11-23T08:50:12Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 385,
+      "title": "[US P1-B][v2] Point-in-time pullback sector/stock strength research (no BUY policy change)",
+      "merged_at": "2026-11-23T08:35:03Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 387,
+      "title": "[US P0-B][v2] Preserve verified SPY/QQQ/SMH completed-date proof through PREP",
+      "merged_at": "2026-11-23T08:38:25Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 389,
+      "title": "[US P1-A][v2] Verified unit-invariant standalone momentum score + 213-symbol replay",
+      "merged_at": "2026-11-23T09:16:57Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 390,
+      "title": "[US P1-D][v2][DRAFT] Signed portfolio profit guard: native SELL, HWM, claim/fill, Close integration — acceptance pending",
+      "merged_at": "2026-11-25T09:46:57Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 391,
+      "title": "[US P0-A][v2] Verified DHR 14→7 persistent stop, cross-day fill and UNCERTAIN claim fence",
+      "merged_at": "2026-11-23T09:28:28Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 392,
+      "title": "[US P0-C][v2] Verified native 1m duplicate/conflict quarantine (CI release)",
+      "merged_at": "2026-11-23T09:37:33Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 393,
+      "title": "[KR P0] 11/23 KODEX cross-owner KIS reconcile + blocked 1m decision audit",
+      "merged_at": "2026-11-23T14:42:42Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 394,
+      "title": "[US P0][DRAFT] Position lifecycle SST and BUY-to-SELL E2E completion",
+      "merged_at": "2026-11-24T09:48:31Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 395,
+      "title": "[KR P0][Draft] 11/24 반복 실행 장애 근본 수정: 1m 복구·tick 생존성·주문 상태·SST",
+      "merged_at": "2026-11-24T09:22:52Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 396,
+      "title": "KR PB1: US-aligned active entry opportunity and bounded price policy",
+      "merged_at": "2026-11-24T09:23:20Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 397,
+      "title": "[US P0/P1][DRAFT] 2026-11-25 integrated runtime recovery: ETF daily, PREP, SST, profit protection and lifecycle acceptance",
+      "merged_at": "2026-11-25T09:12:21Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 398,
+      "title": "KR 11/25: current-trading recovery, native minute reliability and Adaptive Entry V3 (historical debt #399)",
+      "merged_at": "2026-11-25T11:55:21Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 401,
+      "title": "[KR P0] 11/26 BUY contract, executable quotes, V3 entry and shared market-data recovery",
+      "merged_at": "2026-11-26T15:38:11Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 402,
+      "title": "[KR P0][FINAL V2.0] PREP collection, shared market data and BUY/SELL latency optimization",
+      "merged_at": "2026-11-28T14:12:18Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 409,
+      "title": "[US rebuild 1/5] Order lifecycle, exact TP retry and Stage4 safety",
+      "merged_at": "2026-11-28T02:19:29Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 410,
+      "title": "[US rebuild 2/5] Native market data, PREP and HOT/WARM collection",
+      "merged_at": "2026-11-28T02:30:07Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 411,
+      "title": "[US rebuild 3/5] Canonical protective SELL and HOT event consumer",
+      "merged_at": "2026-11-28T02:49:16Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 412,
+      "title": "[US rebuild 4/5] Incremental feature engine and measurable runtime acceptance",
+      "merged_at": "2026-11-28T02:59:20Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 413,
+      "title": "[US rebuild 5/5] Portfolio guard and complete migration acceptance",
+      "merged_at": "2026-11-28T03:04:06Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 415,
+      "title": "[US P0] US Locked HOT4/WARM4 Universe and Minute-Based Entry Execution",
+      "merged_at": "2026-12-01T10:15:14Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 416,
+      "title": "[KR P0][DRAFT] PREP Locked HOT5/WARM5 Universe & Minute-Based Entry V2.0",
+      "merged_at": "2026-12-01T12:53:36Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 421,
+      "title": "[US P0 V3] Locked PREP + minute execution + exact TP/Claim + atomic fill settlement and AM continuity",
+      "merged_at": "2026-12-02T11:36:23Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 422,
+      "title": "[KR P0] 12/02 integrated settlement, latency, DAY_TRADE V2 and session remediation",
+      "merged_at": "2026-12-02T15:09:23Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 423,
+      "title": "[US P0 V5 PR A][DRAFT] Canonical PREP atomic readback + actual HOT/WARM reader regression",
+      "merged_at": "2026-12-03T07:35:05Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 424,
+      "title": "[KR P0][DRAFT] Execution latency — scoped minute entry + batched reconcile + CI gates",
+      "merged_at": "2026-12-03T14:45:40Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 425,
+      "title": "[US P0 V5 PR C][DRAFT] Restore 12:30–13:00 ET protective session coverage",
+      "merged_at": "2026-12-03T07:15:42Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 426,
+      "title": "[US P0 V5 PR B][DRAFT][STACKED] Correct native 1m opening coverage denominator before 10:00 ET",
+      "merged_at": "2026-12-03T07:37:51Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 427,
+      "title": "[US P0 V5 PR C][DRAFT] TP late pre-HTTP quote refresh with same Stage4/claim fences",
+      "merged_at": "2026-12-03T07:17:41Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 428,
+      "title": "[KR P0] Isolate prior uncertain PB1 symbols; fix KR Infinite SELL owner reconciliation",
+      "merged_at": "2026-12-04T01:53:01Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 430,
+      "title": "[KR][Practice] Allow one final protective sell after a confirmed partial stop",
+      "merged_at": "2026-12-10T09:10:42Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #507/#512/#520 protective settlement; exact operational policy parity required"
+    },
+    {
+      "pr": 431,
+      "title": "[US] Identify the stage of TP quote expiry without changing orders",
+      "merged_at": "2026-12-10T10:21:59Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 432,
+      "title": "[US][S07] Bound the existing TP1 quote refresh before submit",
+      "merged_at": "2026-12-11T09:06:24Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 433,
+      "title": "[V4/S03] Measure KR and US practice-order HTTP latency",
+      "merged_at": "2026-12-14T07:53:43Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 434,
+      "title": "[V4] 한국장 모의 마감 매도에 장중 공용 요청 한도 적용",
+      "merged_at": "2026-12-15T02:05:17Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 435,
+      "title": "[V4/S07] 미국장 1차 익절의 주문 전 지연 구간 계측",
+      "merged_at": "2026-12-15T08:16:52Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 436,
+      "title": "[KR P0][V4 S10] 접수된 과거 매도의 대사 오류를 장마감 복구에 다시 포함",
+      "merged_at": "2026-12-15T07:43:22Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 437,
+      "title": "[US P0][V4 S07] 모의 익절 실시간 호가 유효시간 완화",
+      "merged_at": "2026-12-16T10:21:09Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 438,
+      "title": "[KR P0][V4] 모의 한국장 장중 Tick 기본 한도 600초 적용",
+      "merged_at": "2026-12-16T10:30:36Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 439,
+      "title": "[US P0][V4] 모의 보호매도 전용 Stage4 증거 대기 한도 확대",
+      "merged_at": "2026-12-16T10:21:59Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 440,
+      "title": "fix(us prep): validate verified practice shortlists below 30",
+      "merged_at": "2026-12-17T01:03:25Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 441,
+      "title": "[KR P0][V4] Record proven no-send on PB1 practice sell pretrade denial",
+      "merged_at": "2026-12-17T01:42:52Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 442,
+      "title": "[Draft][Compact-Core V4 S09][KR] 체결대사 주문 식별 DB 왕복 줄이기",
+      "merged_at": "2026-12-17T08:00:02Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 443,
+      "title": "[V4 US] Prevent late soft-stop fills from overwriting a reopened holding",
+      "merged_at": "2026-12-17T13:26:44Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 444,
+      "title": "[KR] Pass the live AM/afternoon launcher PID to the read-only watchdog",
+      "merged_at": "2026-12-17T07:57:22Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 445,
+      "title": "[Compact-Core V4][KR] 같은 부분체결을 반복 대사할 때 주문 저장 생략",
+      "merged_at": "2026-12-17T08:00:39Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 446,
+      "title": "[Draft][V4][KR] Normalize incoming completed minute bars once",
+      "merged_at": "2026-12-17T13:25:13Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 447,
+      "title": "[Compact-Core V4][KR] 당일 미결 주문을 DB에서 먼저 좁히기",
+      "merged_at": "2026-12-17T13:25:42Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 448,
+      "title": "[V4 US] PREP 계약 검증 실패를 정상 종료로 표시하지 않기",
+      "merged_at": "2026-12-18T03:37:17Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 449,
+      "title": "[V4 US] 모의 PREP의 20~24개 적격 후보 검증 불일치 수정",
+      "merged_at": "2026-12-18T07:41:47Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #505/#523 independent observation/entry workset; native PREP replay pending"
+    },
+    {
+      "pr": 450,
+      "title": "[V4 KR] KIS 호출 한도 거절 후 익절 안전 재평가",
+      "merged_at": "2026-12-18T08:26:26Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 451,
+      "title": "fix(kr practice): reconcile verified late fills after partial close sells",
+      "merged_at": "2026-12-20T12:45:44Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 452,
+      "title": "[V4 US] Keep PREP-only WebSocket disable out of the opening observer",
+      "merged_at": "2026-12-20T12:44:42Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #503 quote provenance exists; collector startup/env isolation not yet proven"
+    },
+    {
+      "pr": 453,
+      "title": "fix(kr): keep preopen WebSocket diagnostics read-only",
+      "merged_at": "2026-12-20T12:45:37Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 454,
+      "title": "fix(us): keep disabled WebSocket collectors from taking ownership",
+      "merged_at": "2026-12-20T12:45:25Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #503 quote provenance; collector ownership not wired"
+    },
+    {
+      "pr": 455,
+      "title": "fix(us mail): distinguish verified early-close afternoon skips",
+      "merged_at": "2026-12-23T11:51:55Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 456,
+      "title": "diagnostics(us): native practice TP quote expiry evidence",
+      "merged_at": "2026-12-23T12:50:34Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 457,
+      "title": "V4 US: observe underfilled PREP HOT/WARM without granting entry",
+      "merged_at": "2026-12-24T08:40:03Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #505/#523 observation-only separation; native PREP replay pending"
+    },
+    {
+      "pr": 458,
+      "title": "V4 US: distinguish verified sparse PREP completion from missing PREP",
+      "merged_at": "2026-12-24T01:51:03Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #505/#523 sparse policy; native runner PREP completion pending"
+    },
+    {
+      "pr": 459,
+      "title": "V4 US: isolate and budget historical protective-stop debt proof at Close",
+      "merged_at": "2026-12-24T01:51:34Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 460,
+      "title": "V4 US: inherit balance stage time budget and reject late partial snapshots",
+      "merged_at": "2026-12-24T02:09:01Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 461,
+      "title": "V4 US: skip BUY-only DB accounting before practice TQQQ profit sells",
+      "merged_at": "2026-12-24T03:28:55Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 462,
+      "title": "V4 US: batch exact lifecycle profit-state reads for practice protection",
+      "merged_at": "2026-12-24T03:32:45Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #510/#542 per-symbol advisory; native profit-state DB bulk query parity pending"
+    },
+    {
+      "pr": 463,
+      "title": "V4 KR: stop recursive CCLD request observation growth while preserving audit history",
+      "merged_at": "2026-12-24T04:04:10Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 464,
+      "title": "V4 KR: skip identical fully executed CCLD order updates",
+      "merged_at": "2026-12-24T04:25:55Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 465,
+      "title": "V4 KR: skip identical fully closed position projection updates",
+      "merged_at": "2026-12-24T04:37:38Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 466,
+      "title": "V4 KR: defer exact SELL ACK probes behind serial sell pass",
+      "merged_at": "2026-12-24T05:00:34Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 467,
+      "title": "V4 KR: rearm durable fill evidence wake after replay failure",
+      "merged_at": "2026-12-24T05:00:06Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 468,
+      "title": "V4 KR: bound nested practice balance page retry attempts",
+      "merged_at": "2026-12-24T05:03:34Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 469,
+      "title": "V4 KR: reuse verified existing native WS trade before REST refresh",
+      "merged_at": "2026-12-24T05:05:18Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #490/#503 shared quote; native KR cache/fallback replay required"
+    },
+    {
+      "pr": 470,
+      "title": "V4 KR: add native multi-holding reconcile performance regressions",
+      "merged_at": "2026-12-24T05:03:51Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 471,
+      "title": "V4 KR: skip exact completed authoritative sell claim replay writes",
+      "merged_at": "2026-12-24T06:11:58Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 472,
+      "title": "V4 US: restrict TQQQ cycle accounting DB transfer to current exact cycle",
+      "merged_at": "2026-12-24T06:48:25Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 473,
+      "title": "V4 KR: exact native BUY cumulative amount in retry",
+      "merged_at": "2026-12-24T07:38:52Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 474,
+      "title": "V4 KR: classify incomplete close audit evidence safely",
+      "merged_at": "2026-12-24T07:39:04Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 475,
+      "title": "V4 KR: stop redundant balance retries while circuit known open",
+      "merged_at": "2026-12-24T07:38:57Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 476,
+      "title": "V4 KR: expose order-level timestamp review reasons without repair",
+      "merged_at": "2026-12-24T07:39:10Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 477,
+      "title": "V4 KR: distinguish reserved KODEX owner from PB1 balance match",
+      "merged_at": "2026-12-24T07:51:33Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #506 ownership proof, #538 final broker custody; original proof integration pending"
+    },
+    {
+      "pr": 478,
+      "title": "V4 KR: invalidate ended WS generations and expose quote lifecycle",
+      "merged_at": "2026-12-24T07:51:39Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #503 generation proof; disconnected generation invalidation not yet integrated"
+    },
+    {
+      "pr": 479,
+      "title": "V4 KR: verify exact native SELL amount and close audit scope",
+      "merged_at": "2026-12-24T07:51:46Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #497/#539 settlement proof; exact native KR replay required"
+    },
+    {
+      "pr": 480,
+      "title": "V4 KR: avoid false native BUY audit notional conflict",
+      "merged_at": "2026-12-24T07:51:52Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 481,
+      "title": "V4 KR: stop redundant orderable-cash retries while circuit open",
+      "merged_at": "2026-12-24T07:51:58Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 482,
+      "title": "V4 KR: read-only archived historical SELL gap evidence inventory",
+      "merged_at": "2026-12-24T07:54:04Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 483,
+      "title": "V4 US: shared TQQQ pending order side projection",
+      "merged_at": "2026-12-24T08:40:59Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #494 TQQQ protection; native pending-side query replay pending"
+    },
+    {
+      "pr": 484,
+      "title": "diagnostics(kr): require complete original historical sell identity proof",
+      "merged_at": "2026-12-24T08:31:42Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #516/#539 original ACK and close proof; actual HMM unresolved"
+    },
+    {
+      "pr": 485,
+      "title": "diagnostics(kr): separate physical ETF custody from PB1 mirror",
+      "merged_at": "2026-12-24T08:32:12Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #506 ownership proof, #538 custody; original KODEX replay pending"
+    },
+    {
+      "pr": 486,
+      "title": "fix(kr): validate already-applied legacy native buy evidence",
+      "merged_at": "2026-12-24T08:32:23Z",
+      "status": "GAP",
+      "evidence": "Legacy cumulative-amount module absent in V4 tree; exact replay required"
+    },
+    {
+      "pr": 487,
+      "title": "diagnostics(kr): record native balance attempt failure and elapsed time",
+      "merged_at": "2026-12-24T08:32:34Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "Native balance attempt diagnostics/circuit evidence not yet V4 operational replay"
+    },
+    {
+      "pr": 488,
+      "title": "fix(kr): verify legacy close-clock representation using exact SELL evidence",
+      "merged_at": "2026-12-24T08:34:05Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 530,
+      "title": "[US P0 A1] Preserve PostgreSQL NUMERIC daily OHLC and native ATR evidence",
+      "merged_at": "2026-12-25T02:06:07Z",
+      "status": "ISOLATED_VERIFIED",
+      "evidence": "V4 #544 merge f22bd2987f99c2fb2263c00936dbd36e672c373d; exact provider + original test; pure 115/115 and PostgreSQL 163/163, CI 7/7. Native full entry mock 13/13. Integrated practice replay pending.",
+      "v4_pr": 544
+    },
+    {
+      "pr": 532,
+      "title": "[US P2 E] Correct early-close cutoff newline and exact archived-marker compatibility",
+      "merged_at": "2026-12-25T02:07:34Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 533,
+      "title": "[US P1 C1] Enforce one stop-settlement boundary deadline at next I/O and scoped SQL",
+      "merged_at": "2026-12-25T02:07:44Z",
+      "status": "GAP",
+      "evidence": "Stage4 budget module absent in V4 legacy tree; native deadline proof required"
+    },
+    {
+      "pr": 534,
+      "title": "[US P1 D] Remove redundant original-position SELECT in legacy protective advisory",
+      "merged_at": "2026-12-25T02:07:56Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": ""
+    },
+    {
+      "pr": 535,
+      "title": "fix(us prep): verified ATR subset and fail-closed candidate quality",
+      "merged_at": "2026-12-25T02:08:07Z",
+      "status": "GAP",
+      "evidence": "V4 native candidate-quality files differ; verify exact #535 before merge"
+    }
+  ]
+}
