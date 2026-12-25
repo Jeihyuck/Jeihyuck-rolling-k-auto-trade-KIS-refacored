@@ -26,6 +26,11 @@ class USSoftStopAdvisory:
 
 def evaluate_us_soft_stop(item, *, holdings, position, evidence, now,
                           max_quote_age, native_price_field, risk_witness):
+    # A prior risk count may have used a different soft threshold; do not
+    # reinterpret it under an approved revision without native count proof.
+    if (position.get("_verified_pb1_stop_revision") is not None
+            or evidence.get("approved_stop_revision") is not None):
+        raise ValueError("revised soft stop confirmation not yet verified")
     hard = evaluate_us_hard_stop(item, holdings=holdings, position=position,
         evidence=evidence, now=now, max_quote_age=max_quote_age,
         native_price_field=native_price_field)
