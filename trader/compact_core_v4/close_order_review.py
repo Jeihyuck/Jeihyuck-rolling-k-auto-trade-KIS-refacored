@@ -1,0 +1,159 @@
+"""Strict isolated S10 original-order comparison. No recovery or transport.
+
+An adapter must construct a complete authoritative fixture snapshot of the
+original order/cancel pages. This module compares it to native claim, ACK,
+reservation and priced settlement rows; it cannot authenticate a live broker.
+"""
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+import sqlalchemy as sa
+from trader.settlement.schema import applications, evidence
+from .decision_events import Scope
+
+
+@dataclass(frozen=True)
+class FinalOrder:
+    symbol: str
+    exchange: str
+    broker_order_no: str
+    side: str
+    requested: int
+    filled: int
+    cancelled: int
+    open_qty: int
+    notional: Decimal
+    cancel_order_no: str | None = None
+
+
+@dataclass(frozen=True)
+class FinalOrderSnapshot:
+    scope: Scope
+    observed_at: datetime
+    source_digest: str
+    complete_original_pages: bool
+    orders: tuple[FinalOrder, ...]
+
+
+def _valid(snapshot, scope, cutoff, now):
+    def clock(v):return isinstance(v,datetime) and v.tzinfo is not None and v.utcoffset() is not None
+    if (not isinstance(snapshot,FinalOrderSnapshot) or snapshot.scope!=scope
+            or snapshot.complete_original_pages is not True
+            or not isinstance(snapshot.source_digest,str) or len(snapshot.source_digest)!=64
+            or any(x not in "0123456789abcdef" for x in snapshot.source_digest)
+            or not all(clock(v) for v in (cutoff,now,snapshot.observed_at))
+            or not cutoff<=snapshot.observed_at<=now
+            or now-snapshot.observed_at>timedelta(minutes=2) or not isinstance(snapshot.orders,tuple)):
+        return False
+    zone=ZoneInfo("Asia/Seoul" if scope.market=="KR" else "America/New_York")
+    if snapshot.observed_at.astimezone(zone).date()!=scope.trading_date or cutoff.astimezone(zone).date()!=scope.trading_date:return False
+    keys=set();cancel_keys=set()
+    for o in snapshot.orders:
+        if (not isinstance(o,FinalOrder) or any(not isinstance(v,str) or not v for v in (o.symbol,o.exchange,o.broker_order_no))
+                or o.side not in ("BUY","SELL") or any(type(v) is not int or not 0<=v<=2**31-1 for v in (o.requested,o.filled,o.cancelled,o.open_qty))
+                or not o.requested or o.requested!=o.filled+o.cancelled+o.open_qty
+                or not isinstance(o.notional,Decimal) or not o.notional.is_finite() or o.notional<0
+                or (o.filled==0)!=(o.notional==0)
+                or (scope.market=="KR" and o.notional!=o.notional.to_integral_value())
+                or (o.cancelled>0 and (not isinstance(o.cancel_order_no,str) or not o.cancel_order_no or o.cancel_order_no==o.broker_order_no))
+                or (o.cancelled==0 and o.cancel_order_no is not None)):
+            return False
+        k=(o.exchange,o.broker_order_no)
+        if k in keys:return False
+        keys.add(k)
+        if o.cancel_order_no is not None:
+            ck=(o.exchange,o.cancel_order_no)
+            if ck in cancel_keys:return False
+            cancel_keys.add(ck)
+    return not bool(keys & cancel_keys)
+
+
+def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_reasons, mark):
+    if not _valid(snapshot,scope,cutoff,now):
+        global_reasons.add("FINAL_ORIGINAL_ORDER_SNAPSHOT_UNPROVEN");return
+    originals={(o.exchange,o.broker_order_no):o for o in snapshot.orders}
+    a,t,k,c=g.actions,g.attempts,g.ack_bindings,g.cancel_proofs
+    # Two reservation projections, one account-scoped SQL round trip. Keep
+    # attempt-level quantities, not action-wide cumulatives across attempts.
+    def project(r, side, requested, filled):
+        return (sa.select(r.c.attempt_id,r.c.symbol,r.c.client_key,r.c.action_key,r.c.terminal,
+            requested.label("requested"),filled.label("filled"),sa.literal(side).label("side"),
+            a.c.env,a.c.market.label("claim_market"),a.c.account_id,a.c.trading_epoch_id,
+            a.c.strategy_owner,a.c.lifecycle_id,a.c.trade_date,a.c.active_attempt_id,
+            t.c.action_key.label("attempt_action_key"),t.c.requested_qty,t.c.client_order_key,
+            t.c.cumulative_filled_qty,t.c.attempt_state,t.c.authoritative,
+            k.c.market.label("ack_market"),k.c.account.label("ack_account"),k.c.symbol.label("ack_symbol"),
+            k.c.side.label("ack_side"),k.c.client_key.label("ack_client"),
+            k.c.trade_date.label("ack_date"),k.c.exchange,k.c.broker_order_no,k.c.proof_digest.label("ack_digest"),
+            c.c.market.label("cancel_market"),c.c.account.label("cancel_account"),
+            c.c.trade_date.label("cancel_date"),c.c.exchange.label("cancel_exchange"),
+            c.c.cancel_order_no,c.c.filled.label("cancel_filled"),c.c.cancelled,c.c.proof_digest.label("cancel_digest"))
+            .select_from(r.outerjoin(a,r.c.action_key==a.c.action_key)
+                .outerjoin(t,r.c.attempt_id==t.c.attempt_id).outerjoin(k,r.c.attempt_id==k.c.attempt_id)
+                .outerjoin(c,r.c.attempt_id==c.c.attempt_id))
+            .where(g._where(r,key),sa.or_(a.c.trade_date==scope.trading_date,a.c.trade_date.is_(None))))
+    rows=conn.execute(sa.union_all(project(g.reservations,"SELL",g.reservations.c.requested,g.reservations.c.filled),
+        project(buy_gate.reserved,"BUY",buy_gate.reserved.c.qty,buy_gate.reserved.c.filled_qty))).mappings().all()
+    # One ledger query with last ORIGINAL evidence, not N queries per order.
+    q=sa.select(applications,evidence.c.broker_order_no,evidence.c.confirmed_cumulative_qty,
+        evidence.c.evidence_type,evidence.c.settlement_key.label("ev_settlement_key"),
+        evidence.c.env.label("ev_env"),evidence.c.market.label("ev_market"),
+        evidence.c.account_scope.label("ev_account"),evidence.c.trading_epoch_id.label("ev_epoch"),
+        evidence.c.strategy_owner.label("ev_owner"),evidence.c.position_cycle_id.label("ev_cycle"),
+        evidence.c.client_order_key.label("ev_client"),evidence.c.broker_trade_date.label("ev_date"),
+        evidence.c.exchange.label("ev_exchange"),evidence.c.side.label("ev_side"),evidence.c.currency.label("ev_currency")
+        ).select_from(applications.outerjoin(evidence,applications.c.last_evidence_id==evidence.c.evidence_id)).where(
+        applications.c.env=="practice",applications.c.market==scope.market,
+        applications.c.account_scope==key["account"],applications.c.broker_trade_date==scope.trading_date)
+    by_ledger={}
+    for l in conn.execute(q).mappings():
+        lk=(l["trading_epoch_id"],l["strategy_owner"],l["position_cycle_id"],l["client_order_key"],l["exchange"],l["side"])
+        by_ledger.setdefault(lk,[]).append(l)
+    matched_orders=set();matched_ledger=set()
+    currency="KRW" if scope.market=="KR" else "USD"
+    for r in rows:
+        symbol=r["symbol"];okey=(r["exchange"],r["broker_order_no"])
+        o=originals.get(okey)
+        if (r["env"]!="practice" or r["claim_market"]!=scope.market or r["account_id"]!=key["account"]
+                or r["trading_epoch_id"]!=scope.epoch or r["trade_date"]!=scope.trading_date
+                or r["ack_market"]!=scope.market or r["ack_account"]!=key["account"]
+                or r["ack_symbol"]!=symbol or r["ack_side"]!=r["side"] or r["ack_client"]!=r["client_key"]
+                or r["ack_date"]!=scope.trading_date or not r["ack_digest"] or o is None):
+            mark(symbol,"FINAL_ORIGINAL_ACK_UNPROVEN");continue
+        if okey in matched_orders:mark(symbol,"FINAL_ORIGINAL_ORDER_DUPLICATE_BINDING");continue
+        matched_orders.add(okey)
+        if (o.symbol!=symbol or o.side!=r["side"] or o.requested!=r["requested"] or o.filled!=r["filled"]):
+            mark(symbol,"FINAL_ORIGINAL_ORDER_QUANTITY_OR_SIDE_MISMATCH")
+        if (not r["terminal"] or o.open_qty or r["active_attempt_id"]==r["attempt_id"]
+                or r["attempt_action_key"]!=r["action_key"] or r["requested_qty"]!=r["requested"]
+                or r["client_order_key"]!=r["client_key"] or r["cumulative_filled_qty"]!=r["filled"]
+                or r["authoritative"] is not True or r["attempt_state"]!=(("CANCELLED_PARTIAL_FILL" if o.filled else "CANCELLED_ZERO_FILL") if o.cancelled else "FILLED")):
+            mark(symbol,"FINAL_ORIGINAL_TERMINAL_STATE_UNPROVEN")
+        if o.cancelled:
+            if (r["cancel_market"]!=scope.market or r["cancel_account"]!=key["account"]
+                    or r["cancel_date"]!=scope.trading_date or r["cancel_exchange"]!=o.exchange
+                    or r["cancel_order_no"]!=o.cancel_order_no or r["cancel_filled"]!=o.filled or r["cancelled"]!=o.cancelled or not r["cancel_digest"]):
+                mark(symbol,"FINAL_ORIGINAL_CANCEL_MISMATCH")
+        elif r["cancel_order_no"] is not None:mark(symbol,"FINAL_ORIGINAL_CANCEL_MISMATCH")
+        lk=(r["trading_epoch_id"],r["strategy_owner"],r["lifecycle_id"],r["client_key"],r["exchange"],r["side"])
+        ls=by_ledger.get(lk,[])
+        if lk in matched_ledger:mark(symbol,"FINAL_NATIVE_LEDGER_DUPLICATE_BINDING")
+        matched_ledger.add(lk)
+        if o.filled==0 and not ls:continue
+        if len(ls)!=1:
+            mark(symbol,"FINAL_NATIVE_PRICED_LEDGER_UNPROVEN");continue
+        l=ls[0]
+        if (l["requested_qty"]!=o.requested or l["applied_qty"]!=o.filled or l["priced_qty"]!=o.filled
+                or l["applied_notional"]!=o.notional or l["currency"]!=currency
+                or (o.filled>0 and (l["price_status"]!="CONFIRMED" or l["broker_order_no"]!=o.broker_order_no
+                    or l["confirmed_cumulative_qty"]!=o.filled or l["evidence_type"]!="KIS_ORDER_CUMULATIVE_ACTUAL"
+                    or l["ev_settlement_key"]!=l["settlement_key"] or l["ev_env"]!="practice"
+                    or l["ev_market"]!=scope.market or l["ev_account"]!=key["account"]
+                    or l["ev_epoch"]!=lk[0] or l["ev_owner"]!=lk[1] or l["ev_cycle"]!=lk[2]
+                    or l["ev_client"]!=lk[3] or l["ev_date"]!=scope.trading_date
+                    or l["ev_exchange"]!=lk[4] or l["ev_side"]!=lk[5] or l["ev_currency"]!=currency))):
+            mark(symbol,"FINAL_NATIVE_PRICED_LEDGER_UNPROVEN")
+    for k,o in originals.items():
+        if k not in matched_orders:mark(o.symbol,"FINAL_ORIGINAL_ORDER_NOT_LINKED_LOCALLY")
+    if set(by_ledger)-matched_ledger:global_reasons.add("FINAL_NATIVE_LEDGER_WITHOUT_ORDER")
