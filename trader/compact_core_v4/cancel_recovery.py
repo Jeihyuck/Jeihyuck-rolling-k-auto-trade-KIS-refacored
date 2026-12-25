@@ -1,12 +1,29 @@
 """S09 exact isolated terminal cancellation proof, not broker recovery authority."""
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 
 import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
 from trader.settlement.schema import applications, evidence
 from .reservation_gateway import IsolatedReservationGateway
 from .recovery_budget import BoundaryRecoveryBudget, RecoveryBudgetExpired
+
+
+@dataclass(frozen=True)
+class CancellationCustodyWitness:
+    writer_term: int
+    revision: int
+    snapshot_id: str
+    holding: int
+    notional: Decimal
+    ack_proof_digest: str
+
+    def valid(self):
+        return (all(type(x) is int and x>=0 for x in (self.writer_term,self.revision,self.holding))
+                and isinstance(self.snapshot_id,str) and bool(self.snapshot_id)
+                and isinstance(self.notional,Decimal) and self.notional.is_finite() and self.notional>=0
+                and isinstance(self.ack_proof_digest,str) and bool(self.ack_proof_digest))
 
 
 @dataclass(frozen=True)
@@ -22,12 +39,15 @@ class TerminalCancellationEvidence:
     open_qty: int
     proof_digest: str
     authoritative: bool
+    custody_witness: CancellationCustodyWitness | None = None
 
     def valid(self):
         return (self.authoritative is True and type(self.trade_date) is date
                 and all(isinstance(v,str) and v for v in (self.broker_order_no,self.cancel_order_no,self.client_key,self.exchange,self.proof_digest))
                 and all(type(v) is int and v>=0 for v in (self.requested,self.filled,self.cancelled,self.open_qty))
-                and self.requested>0 and self.cancelled>0 and self.open_qty==0 and self.filled+self.cancelled==self.requested)
+                and self.requested>0 and self.cancelled>0 and self.open_qty==0 and self.filled+self.cancelled==self.requested
+                and (self.custody_witness is None or (isinstance(self.custody_witness,CancellationCustodyWitness)
+                     and self.custody_witness.valid() and (self.filled==0)==(self.custody_witness.notional==0))))
 
 
 @dataclass(frozen=True)
@@ -72,14 +92,20 @@ class IsolatedCancelRecovery:
                "strategy_owner":identity.strategy_owner,"position_cycle_id":identity.lifecycle_id,"client_order_key":proof.client_key,
                "broker_trade_date":proof.trade_date,"exchange":proof.exchange,"side":"SELL","requested_qty":proof.requested}
         if budget is not None:budget.prepare(conn,"partial_ledger")
-        rows=conn.execute(sa.select(applications).where(self.g._where(applications,where))).mappings().all()
+        lookup={k:v for k,v in where.items() if k!="requested_qty"} if proof.custody_witness is not None else where
+        rows=conn.execute(sa.select(applications).where(self.g._where(applications,lookup))).mappings().all()
+        if proof.custody_witness is not None and any(row["requested_qty"]!=proof.requested for row in rows):return False
         if proof.filled==0:
-            return not rows or (len(rows)==1 and rows[0]["applied_qty"]==0 and rows[0]["priced_qty"]==0)
+            return not rows or (len(rows)==1 and rows[0]["applied_qty"]==0 and rows[0]["priced_qty"]==0
+                                and (proof.custody_witness is None or rows[0]["applied_notional"]==0))
         if len(rows)!=1:return False
         row=rows[0]
         if row["applied_qty"]!=proof.filled or row["priced_qty"]!=proof.filled or not row["last_evidence_id"]:return False
+        if proof.custody_witness is not None and (row["price_status"]!="CONFIRMED" or row["applied_notional"]!=proof.custody_witness.notional):return False
         if budget is not None:budget.prepare(conn,"partial_original_evidence")
         e=conn.execute(sa.select(evidence).where(evidence.c.evidence_id==row["last_evidence_id"])).mappings().one_or_none()
+        if proof.custody_witness is not None and (e is None or any(e[k]!=v for k,v in where.items() if k!="requested_qty")
+                or row["currency"]!=("KRW" if identity.market=="KR" else "USD") or e["currency"]!=row["currency"]):return False
         return (e is not None and e["settlement_key"]==row["settlement_key"] and e["broker_order_no"]==ack["broker_order_no"]
                 and e["confirmed_cumulative_qty"]==proof.filled and e["evidence_type"]=="KIS_ORDER_CUMULATIVE_ACTUAL")
 
@@ -110,6 +136,10 @@ class IsolatedCancelRecovery:
             if budget is not None:budget.prepare(conn,"custody",reserve=.25)
             custody=self.g._locked(conn,self.g.custody,physical,"holding")
             if writer is None or custody is None or writer["epoch"]!=identity.trading_epoch_id:return "CANCEL_SCOPE_UNPROVEN"
+            witness=proof.custody_witness
+            if witness is not None and (writer["term"]!=witness.writer_term or custody["revision"]!=witness.revision
+                    or custody["snapshot_id"]!=witness.snapshot_id or custody["holding"]!=witness.holding):
+                return "CANCEL_STALE_CUSTODY_WITNESS"
             if budget is not None:budget.prepare(conn,"reservation",reserve=.25)
             r=conn.execute(sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()
             if budget is not None:budget.prepare(conn,"original_ack",reserve=.25)
@@ -118,6 +148,9 @@ class IsolatedCancelRecovery:
                     or r["client_key"]!=proof.client_key or r["requested"]!=proof.requested or r["filled"]!=proof.filled
                     or ack["side"]!="SELL" or ack["symbol"]!=symbol or ack["broker_order_no"]!=proof.broker_order_no or ack["client_key"]!=proof.client_key or ack["exchange"]!=proof.exchange or ack["trade_date"]!=proof.trade_date):
                 return "CANCEL_ORIGINAL_ACK_OR_RESERVATION_UNPROVEN"
+            if witness is not None and (r["writer_term"]!=witness.writer_term or ack["market"]!=identity.market
+                    or ack["account"]!=identity.account_id or ack["proof_digest"]!=witness.ack_proof_digest):
+                return "CANCEL_STALE_ORIGINAL_ACK_WITNESS"
             if budget is not None:budget.prepare(conn,"pending_fill",reserve=.25)
             pending=conn.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
             if pending is not None:return "FILL_EVIDENCE_PENDING"
