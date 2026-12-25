@@ -53,7 +53,7 @@ def _date(value):
     return None
 
 
-def build_pool_from_daily(source, ranked_symbols, daily_by_symbol):
+def freeze_daily_source(source, ranked_symbols, daily_by_symbol):
     """Freeze native daily inputs and produce ATR rows with per-symbol isolation.
 
     Inputs are canonical US price_daily/provider rows for the attested 15
@@ -106,7 +106,12 @@ def build_pool_from_daily(source, ranked_symbols, daily_by_symbol):
                 max_bar_tr_pct=source.max_bar_tr_pct, max_atr_pct=source.max_atr_pct)
         rows.append(dict(symbol=symbol, atr_pct=value, atr_status=status))
         evidence.append((symbol, ordered, value, status))
-    digest = hashlib.sha256(_dump(["US_DAILY_ATR_SOURCE_V1", _scope(source.scope),
+    payload = _dump(["US_DAILY_ATR_SOURCE_V1", _scope(source.scope),
         source.generation, [d.isoformat() for d in source.completed_sessions],
-        source.native_source, source.max_bar_tr_pct, source.max_atr_pct, evidence]).encode()).hexdigest()
-    return build_us_atr_pool(source.scope, rows, source_digest=digest, verified_source=True)
+        source.native_source, source.max_bar_tr_pct, source.max_atr_pct, evidence])
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    return build_us_atr_pool(source.scope, rows, source_digest=digest, verified_source=True), payload
+
+
+def build_pool_from_daily(source, ranked_symbols, daily_by_symbol):
+    return freeze_daily_source(source, ranked_symbols, daily_by_symbol)[0]
