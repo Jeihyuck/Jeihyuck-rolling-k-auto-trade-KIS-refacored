@@ -1,0 +1,103 @@
+"""A blocked PB1 symbol cannot stall a healthy protection advisory."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from decimal import Decimal
+import unittest
+import sqlalchemy as sa
+import test_reservation_gateway as fixture
+from trader.compact_core_v4.decision_events import Scope,Lane,DecisionEvent,EventKind,DecisionWorkset
+from trader.compact_core_v4.decision_inputs import bind_quote
+from trader.compact_core_v4.shared_quotes import QuoteSnapshot
+from trader.compact_core_v4.durable_decision_inbox import IsolatedDurableDecisionInbox
+from trader.compact_core_v4.decision_reservation_handoff import IsolatedDecisionReservationHandoff
+from trader.execution_state import SemanticActionIdentity
+from datetime import datetime,timezone
+
+
+class SymbolProtectionInbox(unittest.TestCase):
+    setUp=fixture.ReservationGatewayContract.setUp
+    count=fixture.ReservationGatewayContract.count
+    def tearDown(self):
+        self.inbox.metadata.drop_all(self.engine)
+        fixture.ReservationGatewayContract.tearDown(self)
+    def initialize(self,market,n=2):
+        self.s=Scope(market,self.scope.account,self.scope.trading_date,self.scope.epoch)
+        self.owner="PB1" if market=="KR" else "US_STANDARD"
+        self.inbox=IsolatedDurableDecisionInbox(self.engine)
+        self.handoff=IsolatedDecisionReservationHandoff(self.inbox,self.g)
+        self.inbox.metadata.drop_all(self.engine);self.inbox.metadata.create_all(self.engine)
+        self.inbox.initialize(self.s,Lane.PB1_PROTECTION,capacity=2*n+2,term=1)
+        symbols=tuple(str(100000+i) if market=="KR" else f"S{i}" for i in range(n))
+        self.work=DecisionWorkset(self.s,frozenset(symbols),frozenset(),frozenset())
+        return symbols
+    def q(self,symbol,seq=1):
+        at=datetime(2026,12,24,1 if self.s.market=="KR" else 15,tzinfo=timezone.utc)+timedelta(seconds=seq)
+        e=DecisionEvent(self.s,symbol,EventKind.QUOTE,"fake-ws","g",seq,at,at)
+        return bind_quote(QuoteSnapshot(e,Decimal(94),Decimal(94),Decimal(95)),self.work)[0]
+    def claim(self,term=1):
+        return self.inbox.claim_next_pb1_symbol(self.s,term=term)
+    def test_3_10_20_30_holdings_preserve_per_symbol_fifo(self):
+        for market in ("KR","US"):
+            for n in (3,10,20,30):
+                symbols=self.initialize(market,n)
+                for sym in symbols:
+                    self.assertEqual("QUEUED",self.inbox.offer(self.q(sym)))
+                    self.assertEqual("QUEUED",self.inbox.offer(self.q(sym,2)))
+                blocked=self.claim()
+                self.assertEqual(symbols[0],blocked.item.event.symbol)
+                self.assertIsNone(self.inbox.claim_next(self.s,Lane.PB1_PROTECTION,term=1))
+                for sym in symbols[1:]:
+                    first=self.claim();self.assertEqual(self.q(sym),first.item)
+                    self.assertTrue(self.inbox.finish(first))
+                    second=self.claim();self.assertEqual(self.q(sym,2),second.item)
+                    self.assertTrue(self.inbox.finish(second))
+                self.assertIsNone(self.claim())
+                self.assertTrue(self.inbox.finish(blocked,retry=True))
+                first=self.claim();self.assertEqual(blocked.item,first.item)
+                self.assertTrue(self.inbox.finish(first))
+                self.assertEqual(self.q(symbols[0],2),self.claim().item)
+    def test_five_concurrent_claims_and_takeover(self):
+        symbols=self.initialize("US",5)
+        for sym in symbols:self.inbox.offer(self.q(sym))
+        self.inbox.offer(self.q(symbols[0],2))
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            claims=list(executor.map(lambda _:self.claim(),range(5)))
+        self.assertCountEqual(symbols,[c.item.event.symbol for c in claims])
+        self.assertIsNone(self.claim())
+        self.assertFalse(self.inbox.takeover(self.s,Lane.PB1_PROTECTION,prior_term=1,new_term=2,isolated_owner_stopped=False))
+        self.assertTrue(self.inbox.takeover(self.s,Lane.PB1_PROTECTION,prior_term=1,new_term=2,isolated_owner_stopped=True))
+        for claim in claims:self.assertFalse(self.inbox.finish(claim))
+        self.assertIsNone(self.claim())
+        recovered=[self.claim(2) for _ in symbols]
+        self.assertCountEqual(symbols,[c.item.event.symbol for c in recovered])
+        self.assertIsNone(self.claim(2))
+    def test_symbol_a_block_does_not_prevent_b_reservation(self):
+        a,b=self.initialize("KR")
+        with self.engine.begin() as c:
+            for sym,uncertain in ((a,True),(b,False)):
+                c.execute(self.g.custody.insert().values(market="KR",account=self.account,
+                     symbol=sym,snapshot_id="native",holding=10,orderable=10,uncertain=uncertain))
+                c.execute(self.g.binding.insert().values(market="KR",account=self.account,
+                     epoch=self.s.epoch,owner="PB1",lifecycle=sym,symbol=sym))
+        for sym in (a,b):self.inbox.offer(self.q(sym))
+        self.inbox.offer(self.q(a,2))
+        def reserve(claim):
+            sym=claim.item.event.symbol
+            identity=SemanticActionIdentity("practice",self.account,"KR",self.s.epoch,"PB1",sym,"SELL:FINAL_STOP",self.s.trading_date)
+            return self.handoff.reserve_then_complete(claim,identity=identity,attempt_id=sym,client_order_key="c-"+sym,
+                    qty=10,writer_term=1,custody_snapshot_id="native",verified_fresh_custody=True)
+        ca=self.claim()
+        self.assertNotEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",reserve(ca).status)
+        cb=self.claim()
+        self.assertEqual(b,cb.item.event.symbol)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",reserve(cb).status)
+        self.assertEqual("ALREADY_LINKED_NO_DISPATCH",reserve(cb).status)
+        self.assertEqual(1,self.count(self.g.reservations))
+        self.assertIsNone(self.claim())
+    def test_tampered_claimed_projection_fails_closed(self):
+        a,b=self.initialize("KR")
+        for sym in (a,b):self.inbox.offer(self.q(sym))
+        claim=self.claim()
+        with self.engine.begin() as c:c.execute(self.inbox.events.update().where(self.inbox.events.c.identity==claim.identity).values(symbol=b))
+        with self.assertRaises(ValueError):self.claim()
+        self.assertFalse(self.inbox.finish(claim))

@@ -99,7 +99,7 @@ class IsolatedDecisionReservationHandoff:
             if owner is None or owner["term"]!=claim.term:return blocked("ADVISORY_TERM_STALE")
             e=self.inbox.events
             event=c.execute(sa.select(e).where(e.c.lane_key==k,e.c.identity==claim.identity)).mappings().one_or_none()
-            if event is None or event["digest"]!=digest or event["payload"]!=p:return blocked("ADVISORY_PAYLOAD_MISMATCH")
+            if event is None or event["digest"]!=digest or event["payload"]!=p or event["symbol"]!=claim.item.event.symbol:return blocked("ADVISORY_PAYLOAD_MISMATCH")
             old=c.execute(sa.select(self.outcomes).where(self.outcomes.c.identity==claim.identity)).mappings().one_or_none()
             if old is not None:
                 if event["state"]=="DONE" and all(old[k]==v for k,v in dict(digest=digest,action_key=identity.action_key,attempt_id=attempt_id,client_key=client_order_key,qty=qty).items()):

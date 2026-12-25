@@ -41,10 +41,14 @@ class IsolatedDurableDecisionInbox:
           sa.Column("id",sa.Integer,primary_key=True,autoincrement=True),
           sa.Column("lane_key",sa.String(64),sa.ForeignKey(self.lanes.c.key),nullable=False),
           sa.Column("identity",sa.String(64),nullable=False,unique=True),
+          sa.Column("symbol",sa.String,nullable=False),
           sa.Column("payload",sa.Text,nullable=False),sa.Column("digest",sa.String(64),nullable=False),
           sa.Column("state",sa.String,nullable=False),
           sa.Column("token",sa.String),sa.Column("term",sa.Integer),
           sa.Index("cc_v4_iso_decision_pending","lane_key","state","id"))
+        claimed=self.events.c.state=="CLAIMED"
+        sa.Index("cc_v4_iso_one_claim_per_symbol",self.events.c.lane_key,self.events.c.symbol,
+                 unique=True,sqlite_where=claimed,postgresql_where=claimed)
     @staticmethod
     def key(scope,lane):
         if not isinstance(scope,Scope) or not isinstance(lane,Lane):raise ValueError("scope and lane required")
@@ -66,11 +70,11 @@ class IsolatedDurableDecisionInbox:
         with self.engine.begin() as c:
             row=self._lock(c,k)
             if row is None:return "LANE_UNPROVEN"
-            old=c.execute(sa.select(self.events.c.digest,self.events.c.payload).where(self.events.c.identity==identity)).one_or_none()
-            if old is not None:return "DUPLICATE" if old.digest==digest and old.payload==p else "IDENTITY_CONFLICT"
+            old=c.execute(sa.select(self.events.c.digest,self.events.c.payload,self.events.c.symbol).where(self.events.c.identity==identity)).one_or_none()
+            if old is not None:return "DUPLICATE" if old.digest==digest and old.payload==p and old.symbol==item.event.symbol else "IDENTITY_CONFLICT"
             count=c.execute(sa.select(sa.func.count()).where(self.events.c.lane_key==k,self.events.c.state.in_(("PENDING","CLAIMED")))).scalar_one()
             if count>=row["capacity"]:return "BACKPRESSURE"
-            c.execute(self.events.insert().values(lane_key=k,identity=identity,payload=p,digest=digest,state="PENDING"))
+            c.execute(self.events.insert().values(lane_key=k,identity=identity,symbol=item.event.symbol,payload=p,digest=digest,state="PENDING"))
             return "QUEUED"
     def offer_completed_entries(self,items):
         """Admit an already available entry batch with one lane lock.
@@ -88,45 +92,75 @@ class IsolatedDurableDecisionInbox:
         scope=items[0].event.scope
         if any(i.event.scope!=scope for i in items):
             raise ValueError("one entry scope required")
-        encoded=[(event_identity(i),*encode(i)) for i in items]
-        if sum(len(p) for _,p,_ in encoded)>2_000_000:
+        encoded=[(event_identity(i),i.event.symbol,*encode(i)) for i in items]
+        if sum(len(p) for _,_,p,_ in encoded)>2_000_000:
             raise ValueError("entry batch payload too large")
         k=self.key(scope,Lane.ENTRY)
         with self.engine.begin() as c:
             owner=self._lock(c,k)
             if owner is None:return ("LANE_UNPROVEN",)*len(encoded)
-            old={r.identity:(r.payload,r.digest) for r in c.execute(sa.select(
-                self.events.c.identity,self.events.c.payload,self.events.c.digest
-            ).where(self.events.c.identity.in_({i for i,_,_ in encoded})))}
+            old={r.identity:(r.symbol,r.payload,r.digest) for r in c.execute(sa.select(
+                self.events.c.identity,self.events.c.symbol,self.events.c.payload,self.events.c.digest
+            ).where(self.events.c.identity.in_({i for i,_,_,_ in encoded})))}
             count=c.execute(sa.select(sa.func.count()).where(
                 self.events.c.lane_key==k,self.events.c.state.in_(("PENDING","CLAIMED"))
             )).scalar_one()
             admitted=[];results=[]
-            for identity,p,digest in encoded:
+            for identity,symbol,p,digest in encoded:
                 if identity in old:
-                    results.append("DUPLICATE" if old[identity]==(p,digest) else "IDENTITY_CONFLICT")
+                    results.append("DUPLICATE" if old[identity]==(symbol,p,digest) else "IDENTITY_CONFLICT")
                 elif count>=owner["capacity"]:
                     results.append("BACKPRESSURE")
                 else:
-                    old[identity]=(p,digest);count+=1
-                    admitted.append(dict(lane_key=k,identity=identity,payload=p,digest=digest,state="PENDING"))
+                    old[identity]=(symbol,p,digest);count+=1
+                    admitted.append(dict(lane_key=k,identity=identity,symbol=symbol,payload=p,digest=digest,state="PENDING"))
                     results.append("QUEUED")
             if admitted:c.execute(self.events.insert(),admitted)
             return tuple(results)
     def claim_next(self,scope,lane,*,term):
+        return self._claim(scope,lane,term=term,per_symbol=False)
+    def claim_next_pb1_symbol(self,scope,*,term):
+        """Allow different PB1 symbols to progress while one needs recovery.
+
+        Exactly one active claim per symbol. No earlier same-symbol event is
+        skipped, and a lane takeover fences every earlier claim. This only
+        releases advisory work, never the account order writer or custody gate.
+        Existing isolated DBs need a freshly created test schema; no deployment.
+        """
+        return self._claim(scope,Lane.PB1_PROTECTION,term=term,per_symbol=True)
+    def _claim(self,scope,lane,*,term,per_symbol):
         k=self.key(scope,lane)
         if type(term) is not int:return None
         with self.engine.begin() as c:
             owner=self._lock(c,k)
             if owner is None or owner["term"]!=term:return None
-            if c.execute(sa.select(self.events.c.id).where(self.events.c.lane_key==k,self.events.c.state=="CLAIMED").limit(1)).first() is not None:return None
-            row=c.execute(sa.select(self.events).where(self.events.c.lane_key==k,self.events.c.state=="PENDING").order_by(self.events.c.id).limit(1)).mappings().one_or_none()
+            q=sa.select(self.events).where(self.events.c.lane_key==k,self.events.c.state=="PENDING")
+            if per_symbol:
+                # Validate the claimed projection before using it as a fence.
+                # The active set is bounded by lane capacity, never DONE history.
+                claimed=c.execute(sa.select(self.events).where(self.events.c.lane_key==k,
+                    self.events.c.state=="CLAIMED")).mappings().all()
+                active=set()
+                for r in claimed:
+                    prior=self._verified_row(r,scope,lane)
+                    if prior.event.symbol in active or r["term"]!=term:
+                        raise ValueError("claimed symbol/term conflict")
+                    active.add(prior.event.symbol)
+                if active:q=q.where(self.events.c.symbol.not_in(active))
+            elif c.execute(sa.select(self.events.c.id).where(self.events.c.lane_key==k,self.events.c.state=="CLAIMED").limit(1)).first() is not None:return None
+            row=c.execute(q.order_by(self.events.c.id).limit(1)).mappings().one_or_none()
             if row is None:return None
-            item=decode(row["payload"],row["digest"])
-            if item.event.scope!=scope or item.lane is not lane or event_identity(item)!=row["identity"]:raise ValueError("journal scope/identity mismatch")
+            item=self._verified_row(row,scope,lane)
             token=uuid4().hex
             c.execute(self.events.update().where(self.events.c.id==row["id"]).values(state="CLAIMED",token=token,term=term))
             return DurableDecisionClaim(scope,lane,term,row["identity"],token,item)
+    @staticmethod
+    def _verified_row(row,scope,lane):
+        item=decode(row["payload"],row["digest"])
+        if (item.event.scope!=scope or item.lane is not lane
+                or event_identity(item)!=row["identity"] or item.event.symbol!=row["symbol"]):
+            raise ValueError("journal scope/identity/symbol mismatch")
+        return item
     def finish(self,claim,*,retry=False):
         if not isinstance(claim,DurableDecisionClaim) or type(retry) is not bool:return False
         k=self.key(claim.scope,claim.lane)
@@ -135,7 +169,7 @@ class IsolatedDurableDecisionInbox:
             if owner is None or owner["term"]!=claim.term:return False
             p,digest=encode(claim.item)
             result=c.execute(self.events.update().where(self.events.c.lane_key==k,
-                self.events.c.identity==claim.identity,self.events.c.token==claim.token,
+                self.events.c.identity==claim.identity,self.events.c.symbol==claim.item.event.symbol,self.events.c.token==claim.token,
                 self.events.c.term==claim.term,self.events.c.state=="CLAIMED",
                 self.events.c.digest==digest,self.events.c.payload==p).values(
                 state="PENDING" if retry else "DONE",token=None,term=None))

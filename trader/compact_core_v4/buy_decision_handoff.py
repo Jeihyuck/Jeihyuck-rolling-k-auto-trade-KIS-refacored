@@ -176,7 +176,7 @@ class IsolatedBuyDecisionHandoff:
                 return result("ADVISORY_TERM_STALE")
             e = self.inbox.events
             row = c.execute(sa.select(e).where(e.c.lane_key == k, e.c.identity == claim.identity)).mappings().one_or_none()
-            if row is None or row["digest"] != digest or row["payload"] != payload:
+            if row is None or row["digest"] != digest or row["payload"] != payload or row["symbol"] != claim.item.event.symbol:
                 return result("ADVISORY_PAYLOAD_MISMATCH")
             old = c.execute(sa.select(self.outcomes).where(self.outcomes.c.identity == claim.identity)).mappings().one_or_none()
             if old is not None:
