@@ -95,6 +95,29 @@ class SettlementObservation:
                 raise SettlementConflict("HOLDINGS_NOT_EXECUTION_PRICE_EVIDENCE")
 
 
+@dataclass(frozen=True)
+class ExactKRCumulativeSellObservation(SettlementObservation):
+    """Isolated native KRW cumulative amount, not a rounded display price.
+
+    Existing observations and evidence identities remain unchanged. The
+    market adapter must independently verify the raw original order source.
+    Exact amount is retained in the durable isolated receipt and application;
+    the existing evidence table keeps its compatible display-price column.
+    """
+    cumulative_notional: Decimal | None = None
+
+    def __post_init__(self):
+        super().__post_init__()
+        amount=self.cumulative_notional
+        if (self.market!="KR" or self.side!="SELL" or self.evidence_type!="KIS_ORDER_CUMULATIVE_ACTUAL"
+                or type(self.cumulative_qty) is not int or type(self.requested_qty) is not int
+                or not isinstance(amount,Decimal) or not amount.is_finite()
+                or not 0<amount<Decimal("1e16") or amount!=amount.to_integral_value()
+                or self.cumulative_qty<=0 or self.execution_price is None
+                or self.execution_price!=amount/Decimal(self.cumulative_qty)):
+            raise SettlementConflict("EXACT_KR_SELL_NOTIONAL_UNPROVEN")
+
+
 def canonical_settlement_key(obs: SettlementObservation) -> str:
     # Local client order identity survives an ambiguous ACK and later order
     # number discovery; broker order number alone is never globally unique.
@@ -110,6 +133,8 @@ def _evidence_id(obs: SettlementObservation) -> str:
               obs.evidence_digest, str(obs.cumulative_qty),
               str(obs.execution_price) if obs.execution_price is not None else "",
               str(obs.execution_qty) if obs.execution_qty is not None else "")
+    if isinstance(obs,ExactKRCumulativeSellObservation):
+        fields=(*fields,"KR_EXACT_CUMULATIVE_NOTIONAL_V1",str(int(obs.cumulative_notional)))
     return hashlib.sha256("|".join(fields).encode("utf-8")).hexdigest()
 
 
@@ -156,13 +181,21 @@ def preview_decision(obs: SettlementObservation, *, applied_qty: int = 0,
             new_notional = previous_notional + obs.execution_price * Decimal(execution_qty)
             new_priced_qty = previous_priced_qty + execution_qty
         elif obs.evidence_type == "KIS_ORDER_CUMULATIVE_ACTUAL":
-            target_notional = obs.execution_price * Decimal(obs.cumulative_qty)
+            exact=isinstance(obs,ExactKRCumulativeSellObservation)
+            target_notional = obs.cumulative_notional if exact else obs.execution_price * Decimal(obs.cumulative_qty)
+            if exact and (not previous_notional.is_finite() or previous_notional<0
+                    or previous_notional!=previous_notional.to_integral_value()
+                    or previous_priced_qty!=applied_qty
+                    or (previous_priced_qty>0 and (price_status!="CONFIRMED" or previous_notional<=0))
+                    or (previous_priced_qty==0 and previous_notional!=0)
+                    or (obs.cumulative_qty>previous_priced_qty and target_notional<=previous_notional)):
+                raise SettlementConflict("EXACT_KR_SELL_NOTIONAL_WATERMARK_CONFLICT")
             if obs.cumulative_qty < previous_priced_qty:
                 raise SettlementConflict("PRICED_QUANTITY_REGRESSION")
             if (
                 obs.cumulative_qty == previous_priced_qty
                 and price_status == "CONFIRMED"
-                and abs(target_notional - previous_notional) > Decimal("0.00000001")
+                and (target_notional!=previous_notional if exact else abs(target_notional - previous_notional) > Decimal("0.00000001"))
             ):
                 raise SettlementConflict("CONFLICTING_CONFIRMED_EXECUTION_PRICE")
             new_notional = target_notional

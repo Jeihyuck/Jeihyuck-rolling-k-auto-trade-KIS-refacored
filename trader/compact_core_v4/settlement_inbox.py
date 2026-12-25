@@ -11,7 +11,7 @@ import json
 
 import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
-from trader.settlement.core import SettlementConflict, SettlementObservation, settle_atomic
+from trader.settlement.core import SettlementConflict, SettlementObservation, ExactKRCumulativeSellObservation, settle_atomic
 
 from .reservation_gateway import IsolatedReservationGateway
 
@@ -75,7 +75,7 @@ class IsolatedSettlementInbox:
             conn.execute(table.insert().values(**key,attempt_id=attempt_id,symbol=symbol,side="SELL",client_key=client_key,proof_digest=proof_digest))
         return "ACK_BOUND_NO_DISPATCH"
 
-    def _check_observation(self, conn, identity, physical, attempt_id, obs):
+    def _check_observation(self, conn, identity, physical, attempt_id, obs, *, receiving=False):
         r=self._reservation(conn,identity,physical,attempt_id)
         ack=conn.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==attempt_id)).mappings().one_or_none()
         if (ack is None or ack["side"]!="SELL" or ack["symbol"]!=physical["symbol"] or obs.env!="practice" or obs.market!=identity.market or obs.account_scope!=identity.account_id
@@ -87,6 +87,17 @@ class IsolatedSettlementInbox:
                 or type(obs.cumulative_qty) is not int or not 0<obs.cumulative_qty<=obs.requested_qty
                 or obs.execution_price is None):
             raise SettlementConflict("ISOLATED_FILL_ACK_OR_SCOPE_UNPROVEN")
+        exact=isinstance(obs,ExactKRCumulativeSellObservation)
+        mode=r["native_economics_mode"]
+        if mode=="KR_EXACT_CUMULATIVE_V1" and not exact:
+            raise SettlementConflict("ISOLATED_MIXED_KR_NATIVE_ECONOMICS")
+        if exact and mode!="KR_EXACT_CUMULATIVE_V1":
+            if not receiving or mode is not None:
+                raise SettlementConflict("ISOLATED_EXACT_NATIVE_MODE_UNPROVEN")
+            prior=conn.execute(sa.select(self.g.receipts.c.digest).where(self.g.receipts.c.attempt_id==attempt_id).limit(1)).scalar_one_or_none()
+            if prior is not None:
+                raise SettlementConflict("ISOLATED_MIXED_KR_NATIVE_ECONOMICS")
+            conn.execute(self.g.reservations.update().where(self.g.reservations.c.attempt_id==attempt_id).values(native_economics_mode="KR_EXACT_CUMULATIVE_V1"))
         return r
 
     def receive(self, *, identity: SemanticActionIdentity, symbol: str, attempt_id: str,
@@ -96,11 +107,12 @@ class IsolatedSettlementInbox:
         physical=self._physical(identity,symbol)
         i=asdict(identity);i["trade_date"]=identity.trade_date.isoformat()
         o=asdict(observation);o["broker_trade_date"]=observation.broker_trade_date.isoformat();o["execution_price"]=str(observation.execution_price)
+        if isinstance(observation,ExactKRCumulativeSellObservation):o["cumulative_notional"]=str(int(observation.cumulative_notional))
         body=dict(identity=i,symbol=symbol,attempt_id=attempt_id,observation=o)
         digest=_digest(body)
         with self.engine.begin() as conn:
             self._locked_scope(conn,physical,identity.trading_epoch_id)
-            self._check_observation(conn,identity,physical,attempt_id,observation)
+            self._check_observation(conn,identity,physical,attempt_id,observation,receiving=True)
             row=conn.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one_or_none()
             if row is None:
                 conn.execute(self.g.receipts.insert().values(**physical,attempt_id=attempt_id,digest=digest,body=body,state="PENDING"))
@@ -116,7 +128,10 @@ class IsolatedSettlementInbox:
         if receipt["state"]!="PENDING":return receipt["state"]
         if _digest(body)!=digest:raise SettlementConflict("ISOLATED_RECEIPT_DIGEST_INVALID")
         i=dict(body["identity"]);i["trade_date"]=date.fromisoformat(i["trade_date"]);identity=SemanticActionIdentity(**i)
-        o=dict(body["observation"]);o["broker_trade_date"]=date.fromisoformat(o["broker_trade_date"]);o["execution_price"]=Decimal(o["execution_price"]);obs=SettlementObservation(**o)
+        o=dict(body["observation"]);o["broker_trade_date"]=date.fromisoformat(o["broker_trade_date"]);o["execution_price"]=Decimal(o["execution_price"])
+        if "cumulative_notional" in o:
+            o["cumulative_notional"]=Decimal(o["cumulative_notional"]);obs=ExactKRCumulativeSellObservation(**o)
+        else:obs=SettlementObservation(**o)
         attempt=body["attempt_id"];physical=self._physical(identity,body["symbol"])
         if any(receipt[k]!=v for k,v in physical.items()) or receipt["attempt_id"]!=attempt:
             raise SettlementConflict("ISOLATED_RECEIPT_SCOPE_CONFLICT")

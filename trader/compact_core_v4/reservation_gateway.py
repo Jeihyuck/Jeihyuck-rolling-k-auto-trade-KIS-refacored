@@ -58,6 +58,7 @@ class IsolatedReservationGateway:
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),sa.Column("symbol",sa.String,nullable=False),
             sa.Column("action_key",sa.String(64),nullable=False),sa.Column("writer_term",sa.Integer,nullable=False),sa.Column("client_key",sa.String,nullable=False),
             sa.Column("requested",sa.Integer,nullable=False),sa.Column("filled",sa.Integer,nullable=False,server_default="0"),sa.Column("terminal",sa.Boolean,nullable=False,server_default=sa.false()),
+            sa.Column("native_economics_mode",sa.String),
             sa.CheckConstraint("requested>0 AND filled>=0 AND filled<=requested"))
 
         # Independent recovery cursor: never locked by the protection lane.
