@@ -85,3 +85,16 @@ in-process only: authenticated native ACK/PID/session evidence, durable
 cross-process ownership, actual collector connection/reconnect, automatic
 health recovery and native volume proof are NOT yet integrated. All four
 source inventory rows remain PARTIAL_REVIEW. No KIS, production DB or orders.
+
+### Durable isolated owner lease
+
+The lifecycle registry uses a durable market/account key (not trading
+date/epoch), serializes competing ownership claims, retains generation history,
+and refuses a new term until the old exact token has verified disconnect.
+An explicit supervisor sequence first fences the local source, then retires
+the durable owner, before allowing a replacement. Restart/AM-PM reuses the
+same externally verified token. A new date/epoch cannot bypass retirement.
+The hot quote path does not query the DB; native authentication and the
+supervisor's actual stop/IPC fence still need integration. No automatic
+time-based lease takeover or operating schema change. Isolated SQLite and
+loopback PostgreSQL only. Source #452/#454/#478 coverage stays partial.
