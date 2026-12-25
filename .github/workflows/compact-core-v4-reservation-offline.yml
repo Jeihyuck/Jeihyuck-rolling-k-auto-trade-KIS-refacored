@@ -5,6 +5,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'trader/compact_core_v4/**'
+      - 'trader/us_daily_atr.py'
       - 'tests/compact_core_v4_db/**'
       - 'tests/compact_core_v4/**'
       - 'trader/us/data_provider.py'

@@ -1,0 +1,112 @@
+"""Isolated US PREP producer from completed native daily rows.
+
+Call once per verified PREP source generation, never on a price tick.
+The calendar/source attestation is an external input, not broker authentication.
+No caller-supplied ATR is read; the common native formula is the sole producer.
+"""
+from dataclasses import dataclass
+from datetime import date
+import hashlib
+import math
+from trader.us_daily_atr import compute_atr_pct
+from .decision_events import Scope
+from .decision_payload import _dump, _scope
+from .us_atr_evidence import build_us_atr_pool, _symbol, _value
+
+
+@dataclass(frozen=True)
+class DailyATRSource:
+    scope: Scope
+    generation: str
+    completed_sessions: tuple[date, ...]
+    native_source: str
+    verified: bool
+    max_bar_tr_pct: float
+    max_atr_pct: float
+
+    def __post_init__(self):
+        dates = self.completed_sessions
+        if (not isinstance(self.scope, Scope) or self.scope.market != "US"
+                or not isinstance(self.generation, str) or not self.generation
+                or not isinstance(self.native_source, str) or not self.native_source
+                or self.verified is not True
+                or not isinstance(dates, tuple) or len(dates) != 15
+                or any(type(d) is not date or d >= self.scope.trading_date for d in dates)
+                or tuple(sorted(set(dates))) != dates
+                or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+                       for v in (self.max_bar_tr_pct, self.max_atr_pct))):
+            raise ValueError("unverified completed native daily source")
+
+
+def _date(value):
+    if type(value) is date:
+        return value
+    if not isinstance(value, str):
+        return None
+    try:
+        if len(value) == 8 and value.isdigit():
+            return date(int(value[:4]), int(value[4:6]), int(value[6:]))
+        if len(value) == 10 and value[4] == "-" and value[7] == "-":
+            return date.fromisoformat(value)
+    except ValueError:
+        pass
+    return None
+
+
+def build_pool_from_daily(source, ranked_symbols, daily_by_symbol):
+    """Freeze native daily inputs and produce ATR rows with per-symbol isolation.
+
+    Inputs are canonical US price_daily/provider rows for the attested 15
+    completed exchange sessions, not arbitrary historical/partial candles.
+    Invalid or incomplete per-symbol evidence yields no entry ATR; other
+    symbols can proceed. Native minimum valid TR and sanity limits remain.
+    """
+    if (not isinstance(source, DailyATRSource)
+            or not isinstance(ranked_symbols, (tuple, list))
+            or any(not _symbol(s) for s in ranked_symbols)
+            or len(set(ranked_symbols)) != len(ranked_symbols)
+            or not isinstance(daily_by_symbol, dict)
+            or not set(daily_by_symbol) <= set(ranked_symbols)):
+        raise ValueError("invalid native daily source scope")
+    rows, evidence = [], []
+    expected = set(source.completed_sessions)
+    for symbol in ranked_symbols:
+        batch = daily_by_symbol.get(symbol, ())
+        by_date = {}
+        status = None
+        if not isinstance(batch, (tuple, list)):
+            status = "INVALID_DAILY_SOURCE"
+            batch = ()
+        for raw in batch:
+            if not isinstance(raw, dict):
+                status = "INVALID_DAILY_SOURCE"
+                break
+            day = _date(raw.get("date") or raw.get("xymd"))
+            if (day not in expected or day in by_date
+                    or ("date" in raw and "xymd" in raw and _date(raw["date"]) != _date(raw["xymd"]))
+                    or raw.get("symbol", raw.get("code")) != symbol
+                    or ("code" in raw and raw["code"] != symbol)
+                    or raw.get("market", "US") != "US"
+                    or raw.get("source") != source.native_source):
+                status = "INVALID_DAILY_SOURCE"
+                break
+            # Same positive finite conversion as the native Decimal fix.
+            # Canonical fields only; never fabricate missing OHLC from close.
+            prices = {k: _value(raw.get(k)) for k in ("open", "high", "low", "close")}
+            if "clos" in raw and _value(raw["clos"]) != prices["close"]:
+                status = "INVALID_DAILY_SOURCE"
+                break
+            by_date[day] = dict(prices, date=day.isoformat())
+        if status is None and set(by_date) != expected:
+            status = "INCOMPLETE_COMPLETED_SESSIONS"
+        ordered = [by_date[d] for d in sorted(by_date)]
+        value = None
+        if status is None:
+            value, status = compute_atr_pct(ordered, symbol, return_status=True,
+                max_bar_tr_pct=source.max_bar_tr_pct, max_atr_pct=source.max_atr_pct)
+        rows.append(dict(symbol=symbol, atr_pct=value, atr_status=status))
+        evidence.append((symbol, ordered, value, status))
+    digest = hashlib.sha256(_dump(["US_DAILY_ATR_SOURCE_V1", _scope(source.scope),
+        source.generation, [d.isoformat() for d in source.completed_sessions],
+        source.native_source, source.max_bar_tr_pct, source.max_atr_pct, evidence]).encode()).hexdigest()
+    return build_us_atr_pool(source.scope, rows, source_digest=digest, verified_source=True)

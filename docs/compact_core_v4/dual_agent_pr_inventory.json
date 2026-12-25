@@ -3028,8 +3028,8 @@
       "pr": 535,
       "title": "fix(us prep): verified ATR subset and fail-closed candidate quality",
       "merged_at": "2026-12-25T02:08:07Z",
-      "status": "GAP",
-      "evidence": "V4 native candidate-quality files differ; verify exact #535 before merge"
+      "status": "PARTIAL_REVIEW",
+      "evidence": "#546 isolated ATR gate + completed daily native formula producer; native selector and practice replay pending"
     }
   ]
 }
