@@ -564,9 +564,18 @@ if market == 'us':
                       and f'run_id={rid} ' in line and f'trade_date_et={trade} ' in line]
             ends = [i for i, line in enumerate(logs) if line.startswith(
                 f'[NULLIM_RUN][END] run_id={rid} status=SKIP_SESSION_CUTOFF reason=US_ORIGINAL_SESSION_WINDOW_ENDED exit_code=0 ')]
-            cuts = [i for i, line in enumerate(logs) if line ==
-                    '[US_RESTART_GUARD][CUTOFF] session=afternoon no_broker_submit=1']
-            if not (len(starts) == len(cuts) == len(ends) == 1 and starts[0] < cuts[0] < ends[0]):
+            canonical_cut = '[US_RESTART_GUARD][CUTOFF] session=afternoon no_broker_submit=1'
+            # Older runner emitted literal backslash-n followed by the shell
+            # marker on one physical line. Accept ONLY this exact observed
+            # pair, with the same date/path/attempt/start/end checks above.
+            # Never unescape arbitrary archive text; any extra/ambiguous
+            # cutoff marker fails closed.
+            legacy_cut = ('[US_RESTART_GUARD][CUTOVER] remaining_minutes=0 no_broker_submit=1'
+                          + chr(92) + 'n' + canonical_cut)
+            cuts = [i for i, line in enumerate(logs) if line in (canonical_cut, legacy_cut)]
+            cut_mentions = [i for i, line in enumerate(logs) if '[US_RESTART_GUARD][CUTOFF]' in line]
+            if not (len(starts) == len(cuts) == len(cut_mentions) == len(ends) == 1
+                    and starts[0] < cuts[0] < ends[0]):
                 raise ValueError('LOG_PROOF_MISMATCH')
             sessions['afternoon'] = {
                 'final_status': 'SKIP_SESSION_CUTOFF',
