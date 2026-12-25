@@ -3,11 +3,12 @@
 Preserve the native accelerated soft-stop pilot gate, native open-vol guard,
 first partial ratio, and persistent threshold/precedence. Only an exact
 current-day, already verified risk snapshot may enter this isolated path.
-Repeat same-day partial orders and legacy/forward/revision variants are not
-in this narrow slice; they remain in the native path.
+Approved 3/6 practice revision uses only persisted native same-policy counts.
+Repeat same-day partial orders and legacy/forward variants remain native.
 """
 from dataclasses import dataclass
-from datetime import time
+from datetime import datetime, time
+from decimal import Decimal
 from math import isfinite
 from zoneinfo import ZoneInfo
 from typing import Mapping
@@ -26,11 +27,6 @@ class USSoftStopAdvisory:
 
 def evaluate_us_soft_stop(item, *, holdings, position, evidence, now,
                           max_quote_age, native_price_field, risk_witness):
-    # A prior risk count may have used a different soft threshold; do not
-    # reinterpret it under an approved revision without native count proof.
-    if (position.get("_verified_pb1_stop_revision") is not None
-            or evidence.get("approved_stop_revision") is not None):
-        raise ValueError("revised soft stop confirmation not yet verified")
     hard = evaluate_us_hard_stop(item, holdings=holdings, position=position,
         evidence=evidence, now=now, max_quote_age=max_quote_age,
         native_price_field=native_price_field)
@@ -65,7 +61,20 @@ def evaluate_us_soft_stop(item, *, holdings, position, evidence, now,
     if position.get("legacy_nine_decision_only_provisional") or position.get("exit_resolution_failed"):
         raise ValueError("native resolver/recovery required")
     cfg = position["entry_exit_contract"]["management"]["swing"]
-    soft = cfg["soft_stop"]
+    revised = position.get("_verified_pb1_stop_revision") is not None
+    marker = state.get("soft_stop_policy_revision")
+    if revised:
+        # Native atomic and legacy writers reset count, first/last breach
+        # timestamps and low on policy-code change. The marker is persisted
+        # with the count; never infer the revision from a quote or old PnL.
+        if (marker != "PB1_STOP_3_6_V1" or row.get("symbol") != item.event.symbol
+                or row.get("trading_epoch_id") != scope.epoch):
+            raise ValueError("native revised soft-stop count unverified")
+        soft = 0.03  # exact native approved revision; hard evaluator verified it
+    else:
+        if marker not in (None, ""):
+            raise ValueError("soft-stop count belongs to another policy")
+        soft = cfg["soft_stop"]
     required = cfg["soft_stop_confirm_ticks"]
     persistent = cfg["persistent_soft_stop_ticks"]
     ratio = cfg["soft_stop_sell_ratio"]
@@ -76,9 +85,34 @@ def evaluate_us_soft_stop(item, *, holdings, position, evidence, now,
             or type(required) is not int or required < 1
             or type(persistent) is not int or persistent < 1
             or type(count) is not int or count < 0
-            or type(last_pnl) not in (int,float) or not isfinite(last_pnl)):
+            or type(last_pnl) not in (int,float,Decimal) or not isfinite(last_pnl)):
         raise ValueError("invalid native confirmation or policy")
-    if count < required or last_pnl > -soft or hard.pnl_pct > -soft:
+    if revised:
+        def aware(value):
+            if isinstance(value,str):
+                try:
+                    value=datetime.fromisoformat(value)
+                except ValueError as exc:
+                    raise ValueError("invalid native risk timestamp") from exc
+            if not isinstance(value,datetime) or value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError("native risk timestamp unverified")
+            return value
+        effective=evidence["approved_stop_revision"]["effective_at"]
+        updated=aware(row.get("updated_at"))
+        if not effective <= updated <= now:
+            raise ValueError("revised risk row outside approval interval")
+        if count:
+            first=aware(row.get("first_soft_stop_seen_at"))
+            last=aware(row.get("last_soft_stop_seen_at"))
+            if (not effective <= first <= last <= updated
+                    or first.astimezone(ZoneInfo("America/New_York")).date() != scope.trading_date
+                    or last.astimezone(ZoneInfo("America/New_York")).date() != scope.trading_date):
+                raise ValueError("revised confirmation precedes policy or session")
+        elif row.get("first_soft_stop_seen_at") is not None or row.get("last_soft_stop_seen_at") is not None:
+            raise ValueError("native reset timestamps inconsistent")
+    # Native PostgreSQL NUMERIC is Decimal. Compare using the native float
+    # arithmetic, while excluding bool, NaN/Inf and unsupported types.
+    if count < required or float(last_pnl) > -soft or hard.pnl_pct > -soft:
         return hold(count)
     qty = position["orderable_qty"]
     execution = state.get("soft_stop_execution") or {}
