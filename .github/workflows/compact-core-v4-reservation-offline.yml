@@ -6,6 +6,11 @@ on:
     paths:
       - 'trader/compact_core_v4/**'
       - 'tests/compact_core_v4_db/**'
+      - 'tests/compact_core_v4/**'
+      - 'trader/us/data_provider.py'
+      - 'trader/us/db/price_daily_repo.py'
+      - 'trader/us/universe_builder.py'
+      - 'trader/us/dates.py'
       - '.github/workflows/compact-core-v4-reservation-offline.yml'
 permissions:
   contents: read
