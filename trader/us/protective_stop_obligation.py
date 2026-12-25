@@ -214,7 +214,7 @@ def record_confirmed_stop(position: dict, *, exit_type: str, target_qty: int,
         return False
 
 
-def load_pending_stop_obligations(*, env: str="practice") -> list[dict]:
+def load_pending_stop_obligations(*, env: str="practice",budget=None) -> list[dict]:
     """Return unresolved stop debt; NEVER assert these are safe to resubmit."""
     if env.lower()!="practice":
         raise StopObligationUnavailable("STOP_OBLIGATION_ENV_FORBIDDEN")
@@ -229,7 +229,9 @@ def load_pending_stop_obligations(*, env: str="practice") -> list[dict]:
     engine=_get_engine_or_none()
     if engine is None:
         raise StopObligationUnavailable("STOP_OBLIGATION_DATABASE_UNAVAILABLE")
+    if budget is not None:budget.require("load_pending_connection")
     with engine.connect() as conn:
+        if budget is not None:budget.prepare(conn,"load_pending_epoch")
         epoch=_active_us_epoch(conn)
         if not epoch:
             raise StopObligationUnavailable("STOP_OBLIGATION_EPOCH_MISSING")
@@ -240,6 +242,7 @@ def load_pending_stop_obligations(*, env: str="practice") -> list[dict]:
             ",portfolio_epoch_id,position_cycle_id"
             if os.getenv("WSL_RUN_MARKET", "").upper() == "US" else ""
         )
+        if budget is not None:budget.prepare(conn,"load_pending_rows")
         rows=conn.execute(text("""
             SELECT trading_epoch_id,account_id,symbol,lifecycle_id"""
             + select_scope + """,
@@ -442,7 +445,7 @@ def validate_terminal_broker_proof(debt: dict, proof: dict) -> bool:
     return when.tzinfo is not None
 
 
-def satisfy_stop_obligation_from_broker_proof(*, debt: dict, proof: dict) -> bool:
+def satisfy_stop_obligation_from_broker_proof(*, debt: dict, proof: dict,budget=None) -> bool:
     """Finalize stop debt from independent authoritative KIS recon evidence.
 
     Never alter fills, original Claim/Attempt state, or reservations here.
@@ -494,7 +497,9 @@ def satisfy_stop_obligation_from_broker_proof(*, debt: dict, proof: dict) -> boo
     engine=_get_engine_or_none()
     if engine is None:
         raise StopObligationUnavailable("STOP_OBLIGATION_DATABASE_UNAVAILABLE")
+    if budget is not None:budget.require("terminal_connect",reserve=.25)
     with engine.begin() as conn:
+        if budget is not None:budget.prepare(conn,"terminal_epoch",reserve=.25)
         epoch=_active_us_epoch(conn)
         if not epoch:
             raise StopObligationUnavailable("STOP_OBLIGATION_ACTIVE_EPOCH_UNAVAILABLE")
@@ -506,6 +511,7 @@ def satisfy_stop_obligation_from_broker_proof(*, debt: dict, proof: dict) -> boo
         # after an AM/Afternoon or account-generation rollover; terminal proof
         # still must match that exact original epoch.
         debt_epoch=str(debt["trading_epoch_id"])
+        if budget is not None:budget.prepare(conn,"terminal_update",reserve=.25)
         result=conn.execute(text("""
             UPDATE us_protective_stop_obligations o
                SET obligation_state='SATISFIED',
@@ -539,6 +545,7 @@ def satisfy_stop_obligation_from_broker_proof(*, debt: dict, proof: dict) -> boo
             "symbol":debt["symbol"],"lifecycle":debt["lifecycle_id"],
         })
         committed=result.first() is not None
+        if budget is not None:budget.require("terminal_before_commit",reserve=.25)
     if not committed:
         logger.warning("[US_PROTECTIVE_STOP][TERMINAL_BLOCKED] symbol=%s lifecycle=%s action=retain_debt",
                        debt.get("symbol"),debt.get("lifecycle_id"))
