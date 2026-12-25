@@ -1,0 +1,124 @@
+"""One isolated, explicit WS owner per account/date/epoch and source.
+
+PREP scanning cannot acquire the publisher, even if subscription is enabled.
+The read-only supervisor supplies independently verified owner/generation and
+native subscription evidence; this in-process contract does not authenticate
+a PID, API key, broker ACK or cross-process lock. No broker or order I/O.
+"""
+from dataclasses import dataclass
+from enum import Enum
+from threading import RLock
+
+from .decision_events import Scope
+from .native_quote_adapter import adapt_native_quote
+from .shared_quotes import SharedQuoteStore
+
+
+class WSPhase(str, Enum):
+    PREP_SCAN = "PREP_SCAN"
+    OPENING_OBSERVER = "OPENING_OBSERVER"
+    TRADE_AM = "TRADE_AM"
+    TRADE_PM = "TRADE_PM"
+
+
+@dataclass(frozen=True)
+class WSOwner:
+    scope: Scope
+    owner_id: str
+    generation: str
+    term: int
+
+    def __post_init__(self):
+        if (not isinstance(self.scope, Scope)
+                or any(not isinstance(x, str) or not x for x in (self.owner_id, self.generation))
+                or type(self.term) is not int or self.term < 1):
+            raise ValueError("explicit owner and monotonically increasing term required")
+
+    @property
+    def source_id(self):
+        return "KR_WS_SHARED" if self.scope.market == "KR" else "US_WS_COLLECTOR"
+
+
+class ScopedWSOwner:
+    """Single coordinator for isolated read paths; caller verifies native identity.
+
+    AM/PM reuse keeps the same verified owner. A disconnected generation is
+    retired, never resurrected; a replacement requires a newer term and new
+    generation. A positive native ACK for the same symbol/exchange is required
+    before any observation. Requests alone are not ACKs.
+    """
+    def __init__(self):
+        self._lock = RLock()
+        self._active = {}
+        self._last_term = {}
+        self._seen = {}
+        self._acks = {}
+        self._quotes = SharedQuoteStore()
+
+    def acquire(self, owner: WSOwner, *, phase: WSPhase, subscriber_enabled: bool,
+                native_network_allowed: bool, verified_owner: bool) -> bool:
+        if (not isinstance(owner, WSOwner) or not isinstance(phase, WSPhase)
+                or any(type(x) is not bool for x in
+                       (subscriber_enabled, native_network_allowed, verified_owner))):
+            raise ValueError("explicit owner and eligibility required")
+        if phase is WSPhase.PREP_SCAN or not all((subscriber_enabled, native_network_allowed, verified_owner)):
+            return False
+        scope = owner.scope
+        with self._lock:
+            current = self._active.get(scope)
+            if current is not None:
+                return current == owner
+            if owner.term <= self._last_term.get(scope, 0) or owner.generation in self._seen.get(scope, set()):
+                return False
+            if not self._quotes.activate(scope, owner.source_id, owner.generation, owner.term):
+                return False
+            self._active[scope] = owner
+            self._last_term[scope] = owner.term
+            self._seen.setdefault(scope, set()).add(owner.generation)
+            self._acks[scope] = {}
+            return True
+
+    def acknowledge(self, owner: WSOwner, symbol: str, *, exchange: str | None,
+                    native_ack_verified: bool) -> bool:
+        if not isinstance(owner, WSOwner) or not isinstance(symbol, str) or not symbol or type(native_ack_verified) is not bool:
+            raise ValueError("explicit subscription identity required")
+        if (not native_ack_verified or (owner.scope.market == "US" and
+                (not isinstance(exchange, str) or not exchange)) or
+                (owner.scope.market == "KR" and exchange is not None)):
+            return False
+        with self._lock:
+            if self._active.get(owner.scope) != owner:
+                return False
+            acks = self._acks[owner.scope]
+            if symbol in acks:
+                return acks[symbol] == exchange
+            acks[symbol] = exchange
+            return True
+
+    def publish_native(self, owner: WSOwner, symbol: str, row, *, local_sequence: int):
+        with self._lock:
+            if self._active.get(owner.scope) != owner or symbol not in self._acks[owner.scope]:
+                return False
+            quote = adapt_native_quote(row, scope=owner.scope, symbol=symbol,
+                                       expected_generation=owner.generation, local_sequence=local_sequence,
+                                       expected_exchange=self._acks[owner.scope][symbol])
+            return quote is not None and self._quotes.publish(quote)
+
+    def read(self, scope: Scope, symbol: str, **freshness):
+        with self._lock:
+            current = self._active.get(scope)
+            if current is None or symbol not in self._acks[scope]:
+                return None
+            return self._quotes.read(scope, current.source_id, symbol, **freshness)
+
+    def retire(self, owner: WSOwner, *, verified_disconnect: bool) -> bool:
+        if not isinstance(owner, WSOwner) or type(verified_disconnect) is not bool:
+            raise ValueError("explicit disconnect evidence required")
+        with self._lock:
+            if not verified_disconnect or self._active.get(owner.scope) != owner:
+                return False
+            del self._active[owner.scope]
+            del self._acks[owner.scope]
+            # Quotes are inaccessible immediately; next generation invalidates
+            # them at activation. No read can race retirement inside this gate.
+            return True
