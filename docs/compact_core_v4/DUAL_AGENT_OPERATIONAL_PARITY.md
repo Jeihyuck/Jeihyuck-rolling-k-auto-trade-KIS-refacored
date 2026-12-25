@@ -98,3 +98,22 @@ The hot quote path does not query the DB; native authentication and the
 supervisor's actual stop/IPC fence still need integration. No automatic
 time-based lease takeover or operating schema change. Isolated SQLite and
 loopback PostgreSQL only. Source #452/#454/#478 coverage stays partial.
+
+### Native WebSocket frame ingress and isolated reconnect replay
+
+Native KR/US pure parse methods are copied from exact source blob
+`9558663f9c0d0b15d652aab526865d470647198a` at dual-agent `a9abeee4`.
+The ingress binds the generation, explicit symbol/exchange roster, recorded
+native request and positive correlated ACK before exposing a parsed trade.
+KR 46/47 and US 25/26 field bundles are validated; malformed frames and
+wrong-generation/symbol/exchange evidence cannot wake protection. Accepted
+immutable quotes are returned directly to existing decision binding, no
+subsequent cache lookup or fabricated book. Native APPKEY contention fences
+local reads immediately even without a usable subscription key; it does not
+prove socket stop or release the durable owner. Isolated supervisor replay
+retires the durable owner only with stop evidence before a new generation.
+Synthetic eight-generation, 29-symbol replay produces 203/203 ACK and trades
+after an interrupted first generation. Real socket authentication, process
+stop proof, reconnection/backoff scheduling, unsubscribing/rebalancing, and
+KR native cumulative-volume consumption remain to integrate. No network,
+KIS, operating DB or orders; source PR coverage remains partial.
