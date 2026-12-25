@@ -176,10 +176,22 @@ class VerifiedPolicyEntry(unittest.TestCase):
         self.assertEqual(0,self.count(self.buy.reserved))
         for i,bar in enumerate(daily[self.symbol]):
             bar["high"]=Decimal("101.50")+i
-        pool=build_pool_from_daily(source,self.final_symbols,daily)
-        selection=USATRSelection(pool,self.final_symbols,p["prep_lock"])
+        from trader.compact_core_v4.us_prep_freeze import freeze_us_prep
+        from trader.compact_core_v4.durable_us_prep import IsolatedUSPrepJournal
+        frozen=freeze_us_prep(source,self.final_symbols,daily,self.final_symbols,p["prep_lock"])
+        expected=dict(expected_scope=self.us,expected_generation=source.generation,
+                      expected_digest=frozen.digest,expected_source_digest=frozen.selection.pool.source_digest,
+                      expected_native_lock_digest=p["prep_lock"].native_lock_digest)
+        journal=IsolatedUSPrepJournal(self.engine)
+        journal.metadata.create_all(self.engine)
+        try:
+            self.assertEqual("FROZEN",journal.freeze(frozen,**expected))
+            self.engine.dispose()
+            selection=IsolatedUSPrepJournal(self.engine).restore(**expected).selection
+        finally:
+            journal.metadata.drop_all(self.engine)
         self.assertEqual("US_PREP_ATR_EVIDENCE_UNPROVEN",self.reserve(p|dict(atr_selection=selection)))
-        candidate=p["candidate"]|dict(atr_pct=pool.rows[2].value)
+        candidate=p["candidate"]|dict(atr_pct=selection.pool.rows[2].value)
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",
                          self.reserve(p|dict(atr_selection=selection,candidate=candidate)))
         self.assertEqual(1,self.count(self.buy.reserved))
