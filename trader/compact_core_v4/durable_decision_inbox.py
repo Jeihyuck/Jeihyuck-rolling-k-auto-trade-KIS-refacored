@@ -11,7 +11,7 @@ from tempfile import gettempdir
 from uuid import uuid4
 
 import sqlalchemy as sa
-from .decision_events import Scope,Lane
+from .decision_events import Scope,Lane,DecisionWorkset
 from .decision_inputs import BoundDecisionInput
 from .decision_payload import encode,decode,event_identity
 
@@ -36,7 +36,12 @@ class IsolatedDurableDecisionInbox:
         self.lanes=sa.Table("cc_v4_iso_decision_lane",self.metadata,
           sa.Column("key",sa.String(64),primary_key=True),
           sa.Column("term",sa.Integer,nullable=False),sa.Column("capacity",sa.Integer,nullable=False),
-          sa.CheckConstraint("term>=1 AND capacity>=1"))
+          sa.Column("symbol_capacity",sa.Integer),
+          sa.CheckConstraint("term>=1 AND capacity>=1"),
+          sa.CheckConstraint("symbol_capacity IS NULL OR symbol_capacity>=1"))
+        self.symbols=sa.Table("cc_v4_iso_decision_symbol",self.metadata,
+          sa.Column("lane_key",sa.String(64),sa.ForeignKey(self.lanes.c.key),primary_key=True),
+          sa.Column("symbol",sa.String,primary_key=True))
         self.events=sa.Table("cc_v4_iso_decision_event",self.metadata,
           sa.Column("id",sa.Integer,primary_key=True,autoincrement=True),
           sa.Column("lane_key",sa.String(64),sa.ForeignKey(self.lanes.c.key),nullable=False),
@@ -46,6 +51,7 @@ class IsolatedDurableDecisionInbox:
           sa.Column("state",sa.String,nullable=False),
           sa.Column("token",sa.String),sa.Column("term",sa.Integer),
           sa.Index("cc_v4_iso_decision_pending","lane_key","state","id"))
+        sa.Index("cc_v4_iso_symbol_pending",self.events.c.lane_key,self.events.c.symbol,self.events.c.state)
         claimed=self.events.c.state=="CLAIMED"
         sa.Index("cc_v4_iso_one_claim_per_symbol",self.events.c.lane_key,self.events.c.symbol,
                  unique=True,sqlite_where=claimed,postgresql_where=claimed)
@@ -64,6 +70,24 @@ class IsolatedDurableDecisionInbox:
         if type(capacity) is not int or capacity<1 or type(term) is not int or term<1:raise ValueError("positive capacity and term required")
         with self.engine.begin() as c:
             c.execute(self.lanes.insert().values(key=self.key(scope,lane),capacity=capacity,term=term))
+    def initialize_pb1_symbols(self,workset,*,capacity_per_symbol,term):
+        """Freeze advisory capacity for a verified-input *isolated* workset.
+
+        Each member retains its own capacity; a busy member cannot consume
+        another member's slots. No event is discarded or coalesced. A producer
+        must retain and retry backpressured events in source order; its durable
+        upstream replay and changing holdings are separate runtime contracts.
+        """
+        if not isinstance(workset,DecisionWorkset) or not workset.pb1_holdings:
+            raise ValueError("nonempty PB1 workset required")
+        if type(capacity_per_symbol) is not int or capacity_per_symbol<1 or type(term) is not int or term<1:
+            raise ValueError("positive capacity and term required")
+        k=self.key(workset.scope,Lane.PB1_PROTECTION)
+        capacity=capacity_per_symbol*len(workset.pb1_holdings)
+        if capacity>2_147_483_647:raise ValueError("capacity exceeds DB integer")
+        with self.engine.begin() as c:
+            c.execute(self.lanes.insert().values(key=k,term=term,capacity=capacity,symbol_capacity=capacity_per_symbol))
+            c.execute(self.symbols.insert(),[dict(lane_key=k,symbol=s) for s in sorted(workset.pb1_holdings)])
     def offer(self,item):
         if not isinstance(item,BoundDecisionInput):raise ValueError("bound input required")
         k=self.key(item.event.scope,item.lane);identity=event_identity(item);p,digest=encode(item)
@@ -72,7 +96,15 @@ class IsolatedDurableDecisionInbox:
             if row is None:return "LANE_UNPROVEN"
             old=c.execute(sa.select(self.events.c.digest,self.events.c.payload,self.events.c.symbol).where(self.events.c.identity==identity)).one_or_none()
             if old is not None:return "DUPLICATE" if old.digest==digest and old.payload==p and old.symbol==item.event.symbol else "IDENTITY_CONFLICT"
-            count=c.execute(sa.select(sa.func.count()).where(self.events.c.lane_key==k,self.events.c.state.in_(("PENDING","CLAIMED")))).scalar_one()
+            pending=sa.select(sa.func.count()).where(self.events.c.lane_key==k,self.events.c.state.in_(("PENDING","CLAIMED")))
+            if row["symbol_capacity"] is not None:
+                if item.lane is not Lane.PB1_PROTECTION:raise ValueError("symbol capacity on wrong lane")
+                if c.execute(sa.select(self.symbols.c.symbol).where(
+                    self.symbols.c.lane_key==k,self.symbols.c.symbol==item.event.symbol)).first() is None:
+                    return "SYMBOL_UNPROVEN"
+                count=c.execute(pending.where(self.events.c.symbol==item.event.symbol)).scalar_one()
+                if count>=row["symbol_capacity"]:return "SYMBOL_BACKPRESSURE"
+            count=c.execute(pending).scalar_one()
             if count>=row["capacity"]:return "BACKPRESSURE"
             c.execute(self.events.insert().values(lane_key=k,identity=identity,symbol=item.event.symbol,payload=p,digest=digest,state="PENDING"))
             return "QUEUED"

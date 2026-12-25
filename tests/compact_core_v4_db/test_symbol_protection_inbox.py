@@ -101,3 +101,76 @@ class SymbolProtectionInbox(unittest.TestCase):
         with self.engine.begin() as c:c.execute(self.inbox.events.update().where(self.inbox.events.c.identity==claim.identity).values(symbol=b))
         with self.assertRaises(ValueError):self.claim()
         self.assertFalse(self.inbox.finish(claim))
+
+    def configure_quota(self,market,n=2,quota=2):
+        symbols=self.initialize(market,n)
+        self.inbox.metadata.drop_all(self.engine);self.inbox.metadata.create_all(self.engine)
+        self.inbox.initialize_pb1_symbols(self.work,capacity_per_symbol=quota,term=1)
+        return symbols
+
+    def test_flooded_symbol_reserves_capacity_for_other_holdings(self):
+        for market in ("KR","US"):
+            for n in (3,10,20,30):
+                symbols=self.configure_quota(market,n)
+                a=symbols[0]
+                self.assertEqual("QUEUED",self.inbox.offer(self.q(a)))
+                self.assertEqual("QUEUED",self.inbox.offer(self.q(a,2)))
+                # Claimed work must continue to occupy its symbol's slot.
+                blocked=self.claim()
+                for seq in range(3,3+2*n):
+                    self.assertEqual("SYMBOL_BACKPRESSURE",self.inbox.offer(self.q(a,seq)))
+                self.assertEqual("DUPLICATE",self.inbox.offer(self.q(a)))
+                for sym in symbols[1:]:
+                    for seq in (1,2):
+                        self.assertEqual("QUEUED",self.inbox.offer(self.q(sym,seq)))
+                self.assertEqual(2*n,self.count(self.inbox.events))
+                for sym in symbols[1:]:
+                    for seq in (1,2):
+                        claim=self.claim()
+                        self.assertEqual(self.q(sym,seq),claim.item)
+                        self.assertTrue(self.inbox.finish(claim))
+                self.assertIsNone(self.claim())
+                self.assertTrue(self.inbox.finish(blocked,retry=True))
+                self.assertEqual("SYMBOL_BACKPRESSURE",self.inbox.offer(self.q(a,3)))
+                # Exact retry is not confused with a new event; admitted FIFO
+                # remains unchanged and DONE does not consume a slot.
+                recovered=self.claim()
+                self.assertEqual(blocked.item,recovered.item)
+                self.assertTrue(self.inbox.finish(recovered))
+                self.assertEqual("QUEUED",self.inbox.offer(self.q(a,3)))
+                for seq in (2,3):
+                    claim=self.claim()
+                    self.assertEqual(self.q(a,seq),claim.item)
+                    self.assertTrue(self.inbox.finish(claim))
+                self.assertEqual("DUPLICATE",self.inbox.offer(self.q(a,3)))
+                self.assertEqual(2*n+1,self.count(self.inbox.events))
+
+    def test_concurrent_flood_cannot_exceed_quota(self):
+        symbols=self.configure_quota("US",5,quota=1)
+        items=[self.q(symbols[0],i) for i in range(1,26)]+[self.q(s) for s in symbols[1:]]
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            results=list(executor.map(self.inbox.offer,items))
+        self.assertEqual(1,results[:25].count("QUEUED"))
+        self.assertEqual(24,results[:25].count("SYMBOL_BACKPRESSURE"))
+        self.assertEqual(["QUEUED"]*4,results[25:])
+        self.assertEqual(5,self.count(self.inbox.events))
+        self.assertCountEqual(symbols,[self.claim().item.event.symbol for _ in symbols])
+        self.assertIsNone(self.claim())
+
+    def test_persisted_membership_and_conflict_not_overridden_by_caller(self):
+        from dataclasses import replace
+        a,b=self.configure_quota("US",quota=1)
+        inp=self.q(a)
+        self.assertEqual("QUEUED",self.inbox.offer(inp))
+        # Same native event identity, different executable price is a conflict
+        # even when the quota has already been exhausted.
+        q=QuoteSnapshot(inp.event,Decimal(93),Decimal(93),Decimal(94))
+        self.assertEqual("IDENTITY_CONFLICT",self.inbox.offer(bind_quote(q,self.work)[0]))
+        extra=replace(self.work,pb1_holdings=self.work.pb1_holdings|{"EXTRA"})
+        q=QuoteSnapshot(replace(inp.event,symbol="EXTRA"),Decimal(94),Decimal(94),Decimal(95))
+        self.assertEqual("SYMBOL_UNPROVEN",self.inbox.offer(bind_quote(q,extra)[0]))
+        with self.assertRaises(sa.exc.IntegrityError):
+            self.inbox.initialize_pb1_symbols(extra,capacity_per_symbol=10,term=2)
+        restarted=IsolatedDurableDecisionInbox(self.engine)
+        self.assertEqual("SYMBOL_BACKPRESSURE",restarted.offer(self.q(a,2)))
+        self.assertEqual("QUEUED",restarted.offer(self.q(b)))
