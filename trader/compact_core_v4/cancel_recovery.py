@@ -6,6 +6,7 @@ import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
 from trader.settlement.schema import applications, evidence
 from .reservation_gateway import IsolatedReservationGateway
+from .recovery_budget import BoundaryRecoveryBudget, RecoveryBudgetExpired
 
 
 @dataclass(frozen=True)
@@ -29,62 +30,129 @@ class TerminalCancellationEvidence:
                 and self.requested>0 and self.cancelled>0 and self.open_qty==0 and self.filled+self.cancelled==self.requested)
 
 
+@dataclass(frozen=True)
+class BoundaryCancelCandidate:
+    identity: SemanticActionIdentity
+    symbol: str
+    attempt_id: str
+    proof: TerminalCancellationEvidence
+
+
 class IsolatedCancelRecovery:
     def __init__(self,gateway:IsolatedReservationGateway):
         if not isinstance(gateway,IsolatedReservationGateway):raise ValueError("isolated gateway required")
         self.g=gateway
 
-    def _proven_partial_settlement(self,conn,identity,ack,proof):
+    def recover_boundary(self, *, candidates: tuple[BoundaryCancelCandidate, ...],
+                         budget: BoundaryRecoveryBudget) -> tuple[str, ...]:
+        """Process an already selected, verified-source batch (max four).
+
+        No broker I/O, retry, or original-order inference here. The independent
+        boundary scheduler owns candidate discovery and fair rotation. A deferred
+        candidate and all untouched candidates retain their existing fences.
+        """
+        if (not isinstance(candidates, tuple) or len(candidates)>4
+                or not all(isinstance(c, BoundaryCancelCandidate) for c in candidates)
+                or not isinstance(budget, BoundaryRecoveryBudget)):
+            raise ValueError("bounded recovery batch required")
+        if any(not isinstance(c.attempt_id,str) or not c.attempt_id for c in candidates) or len({c.attempt_id for c in candidates})!=len(candidates):
+            raise ValueError("unique recovery attempt required")
+        results=[]
+        for c in candidates:
+            result=self.apply(identity=c.identity,symbol=c.symbol,attempt_id=c.attempt_id,
+                              proof=c.proof,budget=budget)
+            results.append(result)
+            if result=="DEFERRED_BUDGET":
+                results.extend(["NOT_ATTEMPTED_BUDGET"]*(len(candidates)-len(results)))
+                break
+        return tuple(results)
+
+    def _proven_partial_settlement(self,conn,identity,ack,proof,budget=None):
         where={"env":"practice","market":identity.market,"account_scope":identity.account_id,"trading_epoch_id":identity.trading_epoch_id,
                "strategy_owner":identity.strategy_owner,"position_cycle_id":identity.lifecycle_id,"client_order_key":proof.client_key,
                "broker_trade_date":proof.trade_date,"exchange":proof.exchange,"side":"SELL","requested_qty":proof.requested}
+        if budget is not None:budget.prepare(conn,"partial_ledger")
         rows=conn.execute(sa.select(applications).where(self.g._where(applications,where))).mappings().all()
         if proof.filled==0:
             return not rows or (len(rows)==1 and rows[0]["applied_qty"]==0 and rows[0]["priced_qty"]==0)
         if len(rows)!=1:return False
         row=rows[0]
         if row["applied_qty"]!=proof.filled or row["priced_qty"]!=proof.filled or not row["last_evidence_id"]:return False
+        if budget is not None:budget.prepare(conn,"partial_original_evidence")
         e=conn.execute(sa.select(evidence).where(evidence.c.evidence_id==row["last_evidence_id"])).mappings().one_or_none()
         return (e is not None and e["settlement_key"]==row["settlement_key"] and e["broker_order_no"]==ack["broker_order_no"]
                 and e["confirmed_cumulative_qty"]==proof.filled and e["evidence_type"]=="KIS_ORDER_CUMULATIVE_ACTUAL")
 
-    def apply(self,*,identity:SemanticActionIdentity,symbol:str,attempt_id:str,proof:TerminalCancellationEvidence)->str:
+    def apply(self,*,identity:SemanticActionIdentity,symbol:str,attempt_id:str,proof:TerminalCancellationEvidence,budget:BoundaryRecoveryBudget|None=None)->str:
+        # Only callers in the independent recovery lane supply a shared budget.
+        # Exceptions leave the existing transaction before being classified.
+        if budget is not None and not isinstance(budget,BoundaryRecoveryBudget):
+            raise ValueError("invalid recovery budget")
+        try:
+            return self._apply(identity=identity,symbol=symbol,attempt_id=attempt_id,proof=proof,budget=budget)
+        except RecoveryBudgetExpired:
+            return "DEFERRED_BUDGET"
+        except sa.exc.DBAPIError as exc:
+            state=getattr(exc.orig,"sqlstate",None) or getattr(exc.orig,"pgcode",None)
+            if budget is not None and state in {"57014","55P03"}:
+                return "DEFERRED_BUDGET"
+            raise
+
+    def _apply(self,*,identity,symbol,attempt_id,proof,budget):
         if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice" or not isinstance(proof,TerminalCancellationEvidence)
                 or not proof.valid() or proof.trade_date!=identity.trade_date or not isinstance(symbol,str) or not symbol or not isinstance(attempt_id,str) or not attempt_id):return "CANCEL_PROOF_UNVERIFIED"
         physical=dict(market=identity.market,account=identity.account_id,symbol=symbol)
         key={k:v for k,v in physical.items() if k!="symbol"}
+        if budget is not None:budget.require("connect",reserve=.25)
         with self.g.engine.begin() as conn:
+            if budget is not None:budget.prepare(conn,"writer",reserve=.25)
             writer=self.g._locked(conn,self.g.writer,key,"term")
+            if budget is not None:budget.prepare(conn,"custody",reserve=.25)
             custody=self.g._locked(conn,self.g.custody,physical,"holding")
             if writer is None or custody is None or writer["epoch"]!=identity.trading_epoch_id:return "CANCEL_SCOPE_UNPROVEN"
+            if budget is not None:budget.prepare(conn,"reservation",reserve=.25)
             r=conn.execute(sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()
+            if budget is not None:budget.prepare(conn,"original_ack",reserve=.25)
             ack=conn.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==attempt_id)).mappings().one_or_none()
             if (r is None or ack is None or r["action_key"]!=identity.action_key or any(r[k]!=v for k,v in physical.items())
                     or r["client_key"]!=proof.client_key or r["requested"]!=proof.requested or r["filled"]!=proof.filled
                     or ack["side"]!="SELL" or ack["symbol"]!=symbol or ack["broker_order_no"]!=proof.broker_order_no or ack["client_key"]!=proof.client_key or ack["exchange"]!=proof.exchange or ack["trade_date"]!=proof.trade_date):
                 return "CANCEL_ORIGINAL_ACK_OR_RESERVATION_UNPROVEN"
+            if budget is not None:budget.prepare(conn,"pending_fill",reserve=.25)
             pending=conn.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
             if pending is not None:return "FILL_EVIDENCE_PENDING"
-            if not self._proven_partial_settlement(conn,identity,ack,proof):return "CANCEL_PARTIAL_SETTLEMENT_UNPROVEN"
+            if not self._proven_partial_settlement(conn,identity,ack,proof,budget):return "CANCEL_PARTIAL_SETTLEMENT_UNPROVEN"
             table=self.g.cancel_proofs
             canonical={**key,"trade_date":proof.trade_date,"exchange":proof.exchange,"cancel_order_no":proof.cancel_order_no,"proof_digest":proof.proof_digest,"filled":proof.filled,"cancelled":proof.cancelled}
+            if budget is not None:budget.prepare(conn,"cancel_replay",reserve=.25)
             old=conn.execute(sa.select(table).where(table.c.attempt_id==attempt_id)).mappings().one_or_none()
             if old is not None:
                 if all(old[k]==v for k,v in canonical.items()):return "CANCEL_ALREADY_APPLIED"
+                if budget is not None:budget.prepare(conn,"conflict_fence",reserve=.25)
                 conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="CANCEL_IDENTITY_CONFLICT"))
+                if budget is not None:budget.require("conflict_before_commit",reserve=.25)
                 return "CANCEL_IDENTITY_CONFLICT_FENCED"
             if r["terminal"]:return "CANCEL_TERMINAL_CONFLICT"
+            if budget is not None:budget.prepare(conn,"cancel_peer",reserve=.25)
             peer=conn.execute(sa.select(table.c.attempt_id).where(self.g._where(table,{k:v for k,v in canonical.items() if k not in {"proof_digest","filled","cancelled"}}))).scalar_one_or_none()
             if peer is not None:
+                if budget is not None:budget.prepare(conn,"peer_scope",reserve=.25)
                 other=conn.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==peer)).mappings().one()
                 for affected in (physical,{k:other[k] for k in physical}):
+                    if budget is not None:budget.prepare(conn,"peer_conflict_fence",reserve=.25)
                     conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,affected)).values(uncertain=True,uncertain_reason="CANCEL_IDENTITY_CONFLICT"))
+                if budget is not None:budget.require("peer_conflict_before_commit",reserve=.25)
                 return "CANCEL_IDENTITY_CONFLICT_FENCED"
+            if budget is not None:budget.prepare(conn,"native_claim",reserve=.25)
             snap=self.g.claims.record_observation(identity,attempt_id=attempt_id,state="CANCELLED",cumulative_filled_qty=proof.filled,authoritative=True,_conn=conn)
             if snap.active_attempt_id is not None or snap.cumulative_filled_qty!=proof.filled:
                 raise RuntimeError("native terminal claim state unproven")
+            if budget is not None:budget.prepare(conn,"cancel_proof",reserve=.25)
             conn.execute(table.insert().values(**canonical,attempt_id=attempt_id))
+            if budget is not None:budget.prepare(conn,"terminal_reservation",reserve=.25)
             conn.execute(self.g.reservations.update().where(self.g.reservations.c.attempt_id==attempt_id).values(terminal=True))
             reason=(custody["uncertain_reason"] or "UNCLASSIFIED_CUSTODY_FENCE") if custody["uncertain"] and custody["uncertain_reason"] not in {"FILL_REQUIRES_FRESH_CUSTODY","TERMINAL_REQUIRES_FRESH_CUSTODY"} else "TERMINAL_REQUIRES_FRESH_CUSTODY"
+            if budget is not None:budget.prepare(conn,"custody_fence",reserve=.25)
             conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason=reason,revision=custody["revision"]+1))
+            if budget is not None:budget.require("terminal_before_commit",reserve=.25)
         return "CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED"
