@@ -158,3 +158,28 @@ class VerifiedPolicyEntry(unittest.TestCase):
         self.assertEqual("US_FROZEN_ENTRY_NOT_ELIGIBLE",self.reserve(p|dict(atr_selection=invalid,prep_lock=invalid.entry_lock)))
         self.assertEqual(0,self.count(self.buy.reserved));self.assertEqual(0,self.count(self.g.actions))
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve())
+
+    def test_native_daily_source_to_verified_reservation(self):
+        from trader.compact_core_v4.us_atr_daily_source import DailyATRSource,build_pool_from_daily
+        self.make(); p=self.policy
+        days=tuple(d for d in (self.us.trading_date-timedelta(days=i) for i in range(21,0,-1)) if d.weekday()<5)
+        source=DailyATRSource(self.us,"native-fixture",days,"KIS_US_DAILY",True,.25,.20)
+        daily={s:[dict(symbol=s,source="KIS_US_DAILY",market="US",date=d,
+                       open=Decimal("100.25")+i,high=Decimal("101.50")+i,
+                       low=Decimal("99.25")+i,close=Decimal("100.75")+i)
+                   for i,d in enumerate(days)] for s in self.final_symbols}
+        for bar in daily[self.symbol]:
+            bar["high"]=None
+        invalid=USATRSelection(build_pool_from_daily(source,self.final_symbols,daily),
+                               self.final_symbols,p["prep_lock"])
+        self.assertEqual("US_PREP_ATR_EVIDENCE_UNPROVEN",self.reserve(p|dict(atr_selection=invalid)))
+        self.assertEqual(0,self.count(self.buy.reserved))
+        for i,bar in enumerate(daily[self.symbol]):
+            bar["high"]=Decimal("101.50")+i
+        pool=build_pool_from_daily(source,self.final_symbols,daily)
+        selection=USATRSelection(pool,self.final_symbols,p["prep_lock"])
+        self.assertEqual("US_PREP_ATR_EVIDENCE_UNPROVEN",self.reserve(p|dict(atr_selection=selection)))
+        candidate=p["candidate"]|dict(atr_pct=pool.rows[2].value)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",
+                         self.reserve(p|dict(atr_selection=selection,candidate=candidate)))
+        self.assertEqual(1,self.count(self.buy.reserved))

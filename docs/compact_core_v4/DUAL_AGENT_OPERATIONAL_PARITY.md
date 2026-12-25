@@ -32,3 +32,14 @@ ownership, duplicate-order protections and rollback available.
 The initial inventory explicitly leaves unknown rows outstanding. #530 is
 isolated-verified by #544; #535, WebSocket lifecycle and KR settlement/circuit
 parity remain follow-ups. No actual production/DB/order changes.
+
+## US ATR source prevention
+#544 fixes Decimal normalization; #546 requires positive native ATR proof at
+verified entry. The shared native daily formula and completed-session producer
+then derive a frozen pool from explicit scoped source rows, rather than taking
+ATR from caller candidate fields. A missing, stale, duplicate, wrong-symbol,
+wrong-source or invalid bar cannot manufacture a positive candidate. Verified
+observation and protection remain independent. The 15-session calendar/source
+attestation is still an input requiring authentication by the future native
+PREP reader; native selection and persistent restart proof are outstanding.
+This is PARTIAL_REVIEW, not a practice-verified #535 replacement.
