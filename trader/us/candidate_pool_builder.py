@@ -395,6 +395,8 @@ def _score_symbol_candidate(
         "avg_dollar_volume_20d": avg_dv,
         "history_days": sym_data.get("history_days", 0),
         "atr_pct": atr_pct,
+        # Carry native producer status, do not synthesize OK from a score.
+        "atr_status": sym_data.get("atr_status"),
         # RS
         "rs_20d": rs_20d,
         "rs_60d": rs_60d,
