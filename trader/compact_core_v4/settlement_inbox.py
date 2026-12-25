@@ -5,7 +5,7 @@ no real KIS adapter, release for cancellation, production projection or send pat
 """
 from dataclasses import asdict
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
 
@@ -14,6 +14,7 @@ from trader.execution_state import SemanticActionIdentity
 from trader.settlement.core import SettlementConflict, SettlementObservation, ExactKRCumulativeSellObservation, settle_atomic
 
 from .reservation_gateway import IsolatedReservationGateway
+from .kr_ack_evidence import verify_retained_ack
 
 
 def _digest(body):
@@ -46,6 +47,28 @@ class IsolatedSettlementInbox:
     def bind_ack(self, *, identity: SemanticActionIdentity, symbol: str, attempt_id: str,
                  client_key: str, broker_order_no: str, exchange: str, proof_digest: str,
                  authoritative_ack: bool) -> str:
+        return self._bind_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,
+                              broker_order_no=broker_order_no,exchange=exchange,proof_digest=proof_digest,
+                              authoritative_ack=authoritative_ack,verified_native=None)
+
+    def recover_kr_historical_ack(self, *, identity: SemanticActionIdentity, symbol: str,
+                                  attempt_id: str, client_key: str, bundle) -> str:
+        """Bind only explicitly retained original receipt + complete native book.
+
+        This isolated ACK transition does not apply the verified fill, release
+        custody, or infer an order identifier from balance or symbol.
+        """
+        try:
+            verified=verify_retained_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,
+                                        client_key=client_key,bundle=bundle)
+        except (KeyError,TypeError,ValueError,AttributeError,InvalidOperation,OverflowError) as exc:
+            raise SettlementConflict("KR_RETAINED_ORIGINAL_ACK_UNPROVEN") from exc
+        return self._bind_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,
+                              broker_order_no=verified.broker_order_no,exchange="KRX",proof_digest=verified.proof_digest,
+                              authoritative_ack=True,verified_native=verified)
+
+    def _bind_ack(self, *, identity, symbol, attempt_id, client_key, broker_order_no,
+                  exchange, proof_digest, authoritative_ack, verified_native):
         # This is an offline explicit ACK witness, never derived from balance.
         if authoritative_ack is not True or identity.env!="practice" or not isinstance(identity.trade_date,date) or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,client_key,broker_order_no,exchange,proof_digest)):
             raise SettlementConflict("ISOLATED_ACK_PROVENANCE_UNPROVEN")
@@ -56,6 +79,18 @@ class IsolatedSettlementInbox:
             r=self._reservation(conn,identity,physical,attempt_id)
             if r["client_key"]!=client_key:
                 raise SettlementConflict("ISOLATED_ACK_CLIENT_KEY_CONFLICT")
+            # Native opt-in intents may never bypass exact retained receipt verification.
+            j=None
+            if identity.market=="KR":
+                j=conn.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()
+                if j is not None and j["kr_native_intent"] is not None and verified_native is None:
+                    raise SettlementConflict("KR_RETAINED_ORIGINAL_ACK_REQUIRED")
+            if verified_native is not None:
+                if (j is None or j["kr_native_intent"]!=verified_native.intent or j["token_digest"]!=verified_native.dispatch_token_digest
+                        or j["action_key"]!=identity.action_key or j["writer_term"]!=r["writer_term"]
+                        or j["status"] not in {"POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED"}
+                        or r["requested"]!=verified_native.intent["requested_qty"]):
+                    raise SettlementConflict("KR_RETAINED_POSSIBLE_SEND_UNPROVEN")
             table=self.g.ack_bindings
             prev=conn.execute(sa.select(table).where(table.c.attempt_id==attempt_id)).mappings().one_or_none()
             peer=conn.execute(sa.select(table).where(self.g._where(table,key))).mappings().one_or_none()
@@ -64,6 +99,15 @@ class IsolatedSettlementInbox:
                     return "ACK_ALREADY_BOUND"
                 conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="ACK_IDENTITY_CONFLICT"))
                 return "ACK_IDENTITY_CONFLICT_FENCED"
+            if verified_native is not None:
+                writer=conn.execute(sa.select(self.g.writer).where(self.g._where(self.g.writer,{k:v for k,v in physical.items() if k!="symbol"}))).mappings().one_or_none()
+                a=conn.execute(sa.select(self.g.actions).where(self.g.actions.c.action_key==identity.action_key).with_for_update()).mappings().one_or_none()
+                t=conn.execute(sa.select(self.g.attempts).where(self.g.attempts.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()
+                if (writer is None or writer["term"]!=r["writer_term"] or r["terminal"] or r["filled"]!=0
+                        or a is None or t is None or a["active_attempt_id"]!=attempt_id or a["trade_date"]!=identity.trade_date
+                        or t["action_key"]!=identity.action_key or t["attempt_state"]!="UNRESOLVED"
+                        or t["requested_qty"]!=r["requested"] or t["client_order_key"]!=client_key):
+                    raise SettlementConflict("KR_RETAINED_UNRESOLVED_ATTEMPT_UNPROVEN")
             if peer is not None:
                 peer_physical={k:peer[k] for k in physical}
                 # Account lock already held. Both affected physical symbols

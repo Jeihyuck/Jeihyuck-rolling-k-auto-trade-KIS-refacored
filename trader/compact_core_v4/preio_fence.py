@@ -13,6 +13,7 @@ import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
 from .decision_events import Scope
 from .reservation_gateway import IsolatedReservationGateway
+from .kr_ack_evidence import KRSubmitIntent
 
 
 @dataclass(frozen=True)
@@ -69,7 +70,7 @@ class IsolatedPreIOFence:
         return t
 
     def arm(self,*,scope:Scope,identity:SemanticActionIdentity,symbol:str,attempt_id:str,
-            writer_term:int,custody_snapshot_id:str,verified_fresh_quote:bool) -> _Permit|None:
+            writer_term:int,custody_snapshot_id:str,verified_fresh_quote:bool,kr_intent:KRSubmitIntent|None=None) -> _Permit|None:
         """Persist possible-send before exposing a one-use process-local permit."""
         if (verified_fresh_quote is not True or not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or type(writer_term) is not int or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,custody_snapshot_id))):return None
@@ -79,10 +80,15 @@ class IsolatedPreIOFence:
             if t is None or t["attempt_state"]!="CREATED":return None
             prior=conn.execute(sa.select(self.g.dispatch_journal.c.attempt_id).where(self.g.dispatch_journal.c.attempt_id==attempt_id)).scalar_one_or_none()
             if prior is not None:return None
+            native_intent=None
+            if kr_intent is not None:
+                if not isinstance(kr_intent,KRSubmitIntent):return None
+                try:native_intent=kr_intent.freeze(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=t["client_order_key"],requested_qty=t["requested_qty"])
+                except (ValueError,TypeError,AttributeError):return None
             # Durable UNKNOWN before any transport, so crash never releases a
             # potentially sent order as a fresh native CREATED claim.
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="UNRESOLVED",cumulative_filled_qty=None,authoritative=False,_conn=conn)
-            conn.execute(self.g.dispatch_journal.insert().values(attempt_id=attempt_id,token_digest=sha256(permit.token.encode()).hexdigest(),action_key=identity.action_key,writer_term=writer_term,snapshot_id=custody_snapshot_id,status="POSSIBLE_SEND"))
+            conn.execute(self.g.dispatch_journal.insert().values(attempt_id=attempt_id,token_digest=sha256(permit.token.encode()).hexdigest(),action_key=identity.action_key,writer_term=writer_term,snapshot_id=custody_snapshot_id,status="POSSIBLE_SEND",kr_native_intent=native_intent))
         with self._lock:self._issued[permit.token]=permit
         return permit
 

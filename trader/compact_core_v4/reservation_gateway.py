@@ -83,7 +83,8 @@ class IsolatedReservationGateway:
         self.dispatch_journal = sa.Table("cc_v4_iso_dispatch",self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("token_digest",sa.String(64),nullable=False),
             sa.Column("action_key",sa.String(64),nullable=False),sa.Column("writer_term",sa.Integer,nullable=False),
-            sa.Column("snapshot_id",sa.String,nullable=False),sa.Column("status",sa.String,nullable=False))
+            sa.Column("snapshot_id",sa.String,nullable=False),sa.Column("status",sa.String,nullable=False),
+            sa.Column("kr_native_intent",sa.JSON))
 
         self.cancel_proofs = sa.Table("cc_v4_iso_cancel_proof",self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),
