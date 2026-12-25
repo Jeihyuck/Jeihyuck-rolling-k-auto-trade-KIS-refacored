@@ -72,6 +72,47 @@ class IsolatedDurableDecisionInbox:
             if count>=row["capacity"]:return "BACKPRESSURE"
             c.execute(self.events.insert().values(lane_key=k,identity=identity,payload=p,digest=digest,state="PENDING"))
             return "QUEUED"
+    def offer_completed_entries(self,items):
+        """Admit an already available entry batch with one lane lock.
+
+        This is not a batching timer: producers must not wait for more inputs,
+        and protection quotes continue to use immediate offer(). The results,
+        FIFO position, conflict detection and capacity rules match sequential
+        offers under one transaction. No authority or policy is changed.
+        """
+        if not isinstance(items,(tuple,list)) or len(items)>30:
+            raise ValueError("bounded entry batch required")
+        if not items:return ()
+        if any(not isinstance(i,BoundDecisionInput) or i.lane is not Lane.ENTRY for i in items):
+            raise ValueError("entry batch only")
+        scope=items[0].event.scope
+        if any(i.event.scope!=scope for i in items):
+            raise ValueError("one entry scope required")
+        encoded=[(event_identity(i),*encode(i)) for i in items]
+        if sum(len(p) for _,p,_ in encoded)>2_000_000:
+            raise ValueError("entry batch payload too large")
+        k=self.key(scope,Lane.ENTRY)
+        with self.engine.begin() as c:
+            owner=self._lock(c,k)
+            if owner is None:return ("LANE_UNPROVEN",)*len(encoded)
+            old={r.identity:(r.payload,r.digest) for r in c.execute(sa.select(
+                self.events.c.identity,self.events.c.payload,self.events.c.digest
+            ).where(self.events.c.identity.in_({i for i,_,_ in encoded})))}
+            count=c.execute(sa.select(sa.func.count()).where(
+                self.events.c.lane_key==k,self.events.c.state.in_(("PENDING","CLAIMED"))
+            )).scalar_one()
+            admitted=[];results=[]
+            for identity,p,digest in encoded:
+                if identity in old:
+                    results.append("DUPLICATE" if old[identity]==(p,digest) else "IDENTITY_CONFLICT")
+                elif count>=owner["capacity"]:
+                    results.append("BACKPRESSURE")
+                else:
+                    old[identity]=(p,digest);count+=1
+                    admitted.append(dict(lane_key=k,identity=identity,payload=p,digest=digest,state="PENDING"))
+                    results.append("QUEUED")
+            if admitted:c.execute(self.events.insert(),admitted)
+            return tuple(results)
     def claim_next(self,scope,lane,*,term):
         k=self.key(scope,lane)
         if type(term) is not int:return None
