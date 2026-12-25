@@ -86,6 +86,15 @@ class IsolatedReservationGateway:
             sa.Column("snapshot_id",sa.String,nullable=False),sa.Column("status",sa.String,nullable=False),
             sa.Column("kr_native_intent",sa.JSON))
 
+        self.local_no_send = sa.Table("cc_v4_iso_local_no_send",self.metadata,
+            sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),
+            sa.Column("account",sa.String,nullable=False),sa.Column("symbol",sa.String,nullable=False),
+            sa.Column("epoch",sa.String,nullable=False),sa.Column("lifecycle",sa.String,nullable=False),
+            sa.Column("action_key",sa.String(64),nullable=False),sa.Column("client_key",sa.String,nullable=False),
+            sa.Column("trade_date",sa.Date,nullable=False),sa.Column("writer_term",sa.Integer,nullable=False),
+            sa.Column("requested",sa.Integer,nullable=False),sa.Column("reason",sa.String,nullable=False),
+            sa.Column("broker_submit",sa.Boolean,nullable=False),sa.Column("order_http_attempted",sa.Boolean,nullable=False))
+
         self.cancel_proofs = sa.Table("cc_v4_iso_cancel_proof",self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),
             sa.Column("trade_date",sa.Date,nullable=False),sa.Column("exchange",sa.String,nullable=False),sa.Column("cancel_order_no",sa.String,nullable=False),
@@ -105,7 +114,7 @@ class IsolatedReservationGateway:
     def reserve_sell(self, *, scope: Scope, identity: SemanticActionIdentity,
                      symbol: str, attempt_id: str, client_order_key: str, qty: int,
                      writer_term: int, custody_snapshot_id: str,
-                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None) -> ReservationResult:
+                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False) -> ReservationResult:
         """Reserve an initial native claim; uncertain/prior orders never retried.
 
         All IDs are explicit assertions sourced by the isolated fixture. Native
@@ -181,11 +190,34 @@ class IsolatedReservationGateway:
             if old is not None:
                 exact=(all(old[k]==v for k,v in physical.items()) and old["action_key"]==identity.action_key and old["client_key"]==client_order_key and old["requested"]==qty)
                 return blocked("ALREADY_RESERVED" if exact else "ATTEMPT_ID_CONFLICT")
+            fresh_no_send=False
+            if _prior_no_send is None and _no_send_fresh_decision is not False:
+                return blocked("LOCAL_NO_SEND_RETRY_UNPROVEN")
+            if _prior_no_send is not None:
+                if (_no_send_fresh_decision is not True or scope.market!="KR" or identity.strategy_owner!="PB1" or _prior_soft_fill is not None
+                        or not isinstance(_prior_no_send,str) or not _prior_no_send or _prior_no_send==attempt_id):
+                    return blocked("LOCAL_NO_SEND_RETRY_UNPROVEN")
+                p=self.local_no_send;r=self.reservations;t=self.attempts
+                proof=conn.execute(sa.select(p).where(p.c.attempt_id==_prior_no_send)).mappings().one_or_none()
+                old_reservation=conn.execute(sa.select(r).where(r.c.attempt_id==_prior_no_send)).mappings().one_or_none()
+                latest=conn.execute(sa.select(t).where(t.c.action_key==identity.action_key).order_by(t.c.attempt_no.desc()).limit(1)).mappings().one_or_none()
+                if (proof is None or old_reservation is None or latest is None
+                        or any(proof[k]!=v for k,v in physical.items()) or proof["epoch"]!=scope.epoch
+                        or proof["lifecycle"]!=identity.lifecycle_id or proof["trade_date"]!=scope.trading_date
+                        or proof["action_key"]!=identity.action_key or proof["reason"]!="KR_PB1_SELL_PRETRADE_DENIED"
+                        or proof["broker_submit"] is not False or proof["order_http_attempted"] is not False
+                        or not old_reservation["terminal"] or old_reservation["filled"]!=0
+                        or any(old_reservation[k]!=proof[k] for k in ("market","account","symbol","action_key","client_key","requested","writer_term"))
+                        or latest["attempt_id"]!=_prior_no_send or latest["attempt_state"]!="ABANDONED_PRE_SUBMIT"
+                        or latest["authoritative"] is not True or latest["client_order_key"]!=proof["client_key"]
+                        or latest["requested_qty"]!=proof["requested"] or client_order_key==proof["client_key"]):
+                    return blocked("LOCAL_NO_SEND_RETRY_UNPROVEN")
+                fresh_no_send=True
             remaining=conn.execute(sa.select(sa.func.coalesce(sa.func.sum(self.reservations.c.requested-self.reservations.c.filled),0)).where(self._where(self.reservations,physical),self.reservations.c.terminal.is_(False))).scalar_one()
             if qty>min(inventory["holding"],inventory["orderable"])-remaining:
                 return blocked("INSUFFICIENT_UNRESERVED_CUSTODY")
             # No retry permissions until a separate terminal-evidence path proves them.
-            result=self.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=False,allow_partial_retry=False,_conn=conn)
+            result=self.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=fresh_no_send,allow_partial_retry=False,_conn=conn)
             if not result.acquired:
                 return blocked("SEMANTIC_CLAIM_BLOCKED")
             conn.execute(self.reservations.insert().values(**physical,attempt_id=attempt_id,action_key=identity.action_key,writer_term=writer_term,client_key=client_order_key,requested=qty))

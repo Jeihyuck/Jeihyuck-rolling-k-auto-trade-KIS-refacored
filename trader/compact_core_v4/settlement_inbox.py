@@ -79,6 +79,14 @@ class IsolatedSettlementInbox:
             r=self._reservation(conn,identity,physical,attempt_id)
             if r["client_key"]!=client_key:
                 raise SettlementConflict("ISOLATED_ACK_CLIENT_KEY_CONFLICT")
+            if r["terminal"]:
+                local=conn.execute(sa.select(self.g.local_no_send.c.attempt_id).where(self.g.local_no_send.c.attempt_id==attempt_id)).scalar_one_or_none()
+                if local is not None:
+                    # Contradiction is an incident, not permission to resurrect
+                    # a retired attempt or link a new broker order number.
+                    conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(
+                        uncertain=True,uncertain_reason="LOCAL_NO_SEND_ACK_CONFLICT"))
+                    return "LOCAL_NO_SEND_ACK_CONFLICT_FENCED"
             # Native opt-in intents may never bypass exact retained receipt verification.
             j=None
             if identity.market=="KR":

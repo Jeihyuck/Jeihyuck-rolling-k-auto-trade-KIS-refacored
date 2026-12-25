@@ -520,38 +520,57 @@ class DurableExecutionClaimRepo:
         return self._snapshot(updated_row)
 
     def release_before_submit(
-        self, identity: SemanticActionIdentity | str, *, attempt_id: str,
+        self, identity: SemanticActionIdentity | str, *, attempt_id: str, _conn: Any = None,
     ) -> None:
         key = identity.action_key if isinstance(identity, SemanticActionIdentity) else str(identity)
-        with self.engine.begin() as conn:
-            result = conn.execute(
-                sa.update(self.actions)
-                .where(
-                    self.actions.c.action_key == key,
-                    self.actions.c.active_attempt_id == str(attempt_id),
-                    self.actions.c.action_state == "IN_FLIGHT",
-                )
-                .values(
-                    active_attempt_id=None,
-                    action_state="OPEN",
-                    cumulative_filled_qty=self.actions.c.filled_qty_before_attempt,
-                    remaining_target_qty=(
-                        self.actions.c.target_qty - self.actions.c.filled_qty_before_attempt
-                    ),
-                    updated_at=datetime.now(timezone.utc),
-                )
+        if _conn is None:
+            with self.engine.begin() as conn:
+                return self.release_before_submit(identity,attempt_id=attempt_id,_conn=conn)
+        if _conn.engine is not self.engine or not _conn.in_transaction():
+            raise ValueError("same atomic claim transaction required")
+        conn=_conn
+        result = conn.execute(
+            sa.update(self.actions)
+            .where(
+                self.actions.c.action_key == key,
+                self.actions.c.active_attempt_id == str(attempt_id),
+                self.actions.c.action_state == "IN_FLIGHT",
             )
-            if result.rowcount != 1:
-                raise RuntimeError("execution claim could not be released before submit")
-            conn.execute(
-                sa.update(self.attempts)
-                .where(self.attempts.c.attempt_id == str(attempt_id))
-                .values(
-                    attempt_state="ABANDONED_PRE_SUBMIT",
-                    authoritative=True,
-                    updated_at=datetime.now(timezone.utc),
-                )
+            .values(
+                active_attempt_id=None,
+                action_state="OPEN",
+                cumulative_filled_qty=self.actions.c.filled_qty_before_attempt,
+                remaining_target_qty=(
+                    self.actions.c.target_qty - self.actions.c.filled_qty_before_attempt
+                ),
+                updated_at=datetime.now(timezone.utc),
             )
+        )
+        if result.rowcount != 1:
+            raise RuntimeError("execution claim could not be released before submit")
+        conn.execute(
+            sa.update(self.attempts)
+            .where(self.attempts.c.attempt_id == str(attempt_id))
+            .values(
+                attempt_state="ABANDONED_PRE_SUBMIT",
+                authoritative=True,
+                updated_at=datetime.now(timezone.utc),
+            )
+        )
+
+    def abandon_created_before_submit(self, identity: SemanticActionIdentity, *, attempt_id: str, _conn: Any) -> None:
+        """Strict local pre-submit retirement; caller owns the shared transaction.
+
+        Never represents a broker rejection or terminal external order. The
+        caller must separately prove no dispatch journal, ACK or fill receipt.
+        """
+        if _conn.engine is not self.engine or not _conn.in_transaction():
+            raise ValueError("same atomic claim transaction required")
+        row=_conn.execute(sa.select(self.attempts).where(self.attempts.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()
+        if (row is None or row["action_key"]!=identity.action_key or row["attempt_state"]!="CREATED"
+                or row["authoritative"] is not False or row["cumulative_filled_qty"] is not None):
+            raise RuntimeError("created pre-submit attempt unproven")
+        self.release_before_submit(identity,attempt_id=attempt_id,_conn=_conn)
 
     @staticmethod
     def _action_key(identity: SemanticActionIdentity | str) -> str:
