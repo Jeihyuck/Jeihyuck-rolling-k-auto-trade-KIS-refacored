@@ -5,12 +5,15 @@ holdings and frozen DAY exit obligations. Historical unresolved reservations
 are never silently cleared; per-symbol debt is distinct from unknown accounts.
 """
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+from zoneinfo import ZoneInfo
 from hashlib import sha256
 import sqlalchemy as sa
 
 from .decision_events import Scope
 from .reservation_gateway import IsolatedReservationGateway
-from .buy_cash_gate import IsolatedBuyCashGate
+from .buy_cash_gate import IsolatedBuyCashGate, _micros
 
 
 @dataclass(frozen=True)
@@ -26,8 +29,95 @@ class CloseReview:
     symbols: tuple[SymbolReview,...]
 
 
+@dataclass(frozen=True)
+class FinalBrokerHolding:
+    symbol: str
+    holding: int
+    orderable: int
+
+
+@dataclass(frozen=True)
+class FinalBrokerSnapshot:
+    """Immutable isolated adapter input, not a live broker authentication proof.
+
+    Adapter must attest a complete same-account set of original pages and the
+    same spendable-cash semantics as the local cash table. No price or balance
+    correction, order authority, or terminal-order inference follows from this.
+    """
+    scope: Scope
+    observed_at: datetime
+    source_digest: str
+    complete_pages: bool
+    spendable_before_local_reserves: bool
+    currency: str
+    spendable: Decimal
+    holdings: tuple[FinalBrokerHolding, ...]
+
+
+def inspect_final_close(gateway, *, scope, expected_holdings, day_exit_symbols,
+                        buy_gate, broker_snapshot, close_cutoff, reviewed_at):
+    """Compare isolated end-session broker evidence in the same DB snapshot.
+
+    The caller supplies the calendar-derived cutoff (including early closes).
+    Missing, stale or incomplete evidence never becomes a successful comparison.
+    """
+    return inspect_close(gateway, scope=scope, expected_holdings=expected_holdings,
+        day_exit_symbols=day_exit_symbols, buy_gate=buy_gate,
+        _final=(broker_snapshot, close_cutoff, reviewed_at))
+
+
+def _proof_valid(proof, cutoff, now, scope):
+    def clock(v):
+        return isinstance(v, datetime) and v.tzinfo is not None and v.utcoffset() is not None
+    if (not isinstance(proof, FinalBrokerSnapshot) or proof.scope != scope
+            or proof.complete_pages is not True or proof.spendable_before_local_reserves is not True
+            or proof.currency != ("KRW" if scope.market == "KR" else "USD")
+            or not isinstance(proof.source_digest, str) or len(proof.source_digest) != 64
+            or any(x not in "0123456789abcdef" for x in proof.source_digest)
+            or not all(clock(v) for v in (cutoff, now, proof.observed_at))
+            or not cutoff <= proof.observed_at <= now
+            or now - proof.observed_at > timedelta(minutes=2)
+            or not isinstance(proof.holdings, tuple)):
+        return False
+    zone = ZoneInfo("Asia/Seoul" if scope.market == "KR" else "America/New_York")
+    if cutoff.astimezone(zone).date() != scope.trading_date or proof.observed_at.astimezone(zone).date() != scope.trading_date:
+        return False
+    symbols = set()
+    for row in proof.holdings:
+        if (not isinstance(row, FinalBrokerHolding) or not isinstance(row.symbol, str) or not row.symbol
+                or row.symbol in symbols or type(row.holding) is not int or type(row.orderable) is not int
+                or not 0 <= row.orderable <= row.holding <= 2**31-1):
+            return False
+        symbols.add(row.symbol)
+    try:
+        _micros(proof.spendable, proof.currency)
+    except ValueError:
+        return False
+    return True
+
+
+def _compare_final(proof, cutoff, now, scope, by_symbol, cash, global_reasons, mark):
+    if not _proof_valid(proof, cutoff, now, scope):
+        global_reasons.add("FINAL_BROKER_SNAPSHOT_UNPROVEN")
+        return
+    if cash is None or cash["spendable_micros"] != _micros(proof.spendable, proof.currency):
+        global_reasons.add("FINAL_BROKER_CASH_MISMATCH")
+    original = {row.symbol: row for row in proof.holdings}
+    for symbol in sorted(set(by_symbol) | set(original)):
+        local, broker = by_symbol.get(symbol), original.get(symbol)
+        # Complete original pages may omit flat symbols. They may not omit
+        # positive holdings or invent a physical balance absent from custody.
+        if local is None:
+            if broker.holding: mark(symbol, "FINAL_BROKER_HOLDING_MISSING_LOCALLY")
+        elif broker is None:
+            if local["holding"]: mark(symbol, "FINAL_BROKER_HOLDING_MISSING")
+        else:
+            if local["holding"] != broker.holding: mark(symbol, "FINAL_BROKER_HOLDING_MISMATCH")
+            if local["orderable"] != broker.orderable: mark(symbol, "FINAL_BROKER_ORDERABLE_MISMATCH")
+
+
 def inspect_close(gateway:IsolatedReservationGateway,*,scope:Scope,
-                  expected_holdings:frozenset[str],day_exit_symbols:frozenset[str],buy_gate=None) -> CloseReview:
+                  expected_holdings:frozenset[str],day_exit_symbols:frozenset[str],buy_gate=None,_final=None) -> CloseReview:
     """Bounded consistent snapshot, advisory close evidence only.
 
     The legacy no-buy-gate path reviews sell reservations only. The combined
@@ -40,6 +130,8 @@ def inspect_close(gateway:IsolatedReservationGateway,*,scope:Scope,
         raise ValueError("explicit validated close workset required")
     if buy_gate is not None and (not isinstance(buy_gate,IsolatedBuyCashGate) or buy_gate.g is not gateway):
         raise ValueError("same isolated BUY/SELL gateway required")
+    if _final is not None and buy_gate is None:
+        raise ValueError("final broker comparison requires combined cash gate")
     # Once the combined gateway was constructed, never allow accidentally
     # running the legacy SELL-only review against that gateway.
     if buy_gate is None and "cc_v4_iso_buy_cash" in gateway.metadata.tables:
@@ -52,15 +144,15 @@ def inspect_close(gateway:IsolatedReservationGateway,*,scope:Scope,
             conn=conn.execution_options(isolation_level="REPEATABLE READ")
             with conn.begin():
                 conn.exec_driver_sql("SET TRANSACTION READ ONLY")
-                return _review(g,conn,scope,key,expected_holdings,day_exit_symbols,buy_gate)
+                return _review(g,conn,scope,key,expected_holdings,day_exit_symbols,buy_gate,_final)
         if conn.dialect.name=="sqlite":
             conn.exec_driver_sql("BEGIN")
-            try:return _review(g,conn,scope,key,expected_holdings,day_exit_symbols,buy_gate)
+            try:return _review(g,conn,scope,key,expected_holdings,day_exit_symbols,buy_gate,_final)
             finally:conn.rollback()
         raise ValueError("unsupported isolated review database")
 
 
-def _review(g,conn,scope,key,expected,day_exits,buy_gate):
+def _review(g,conn,scope,key,expected,day_exits,buy_gate,final):
     global_reasons=set();reasons={}
     def mark(symbol,reason):reasons.setdefault(symbol,set()).add(reason)
     writer=conn.execute(sa.select(g.writer).where(g._where(g.writer,key))).mappings().one_or_none()
@@ -126,5 +218,7 @@ def _review(g,conn,scope,key,expected,day_exits,buy_gate):
     for symbol, in conn.execute(unreserved):
         if symbol is None:global_reasons.add("UNBOUND_NATIVE_CLAIM_WITHOUT_RESERVATION")
         else:mark(symbol,"NATIVE_CLAIM_WITHOUT_RESERVATION")
+    if final is not None:
+        _compare_final(*final,scope,by_symbol,cash,global_reasons,mark)
     result=tuple(SymbolReview(s,tuple(sorted(r))) for s,r in sorted(reasons.items()))
-    return CloseReview("REVIEW_REQUIRED" if global_reasons or result else "ISOLATED_REVIEW_CLEAR",tuple(sorted(global_reasons)),result)
+    return CloseReview("REVIEW_REQUIRED" if global_reasons or result else ("ISOLATED_BROKER_COMPARISON_CLEAR" if final is not None else "ISOLATED_REVIEW_CLEAR"),tuple(sorted(global_reasons)),result)
