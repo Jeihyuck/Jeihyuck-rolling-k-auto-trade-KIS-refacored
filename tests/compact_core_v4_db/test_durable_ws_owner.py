@@ -125,3 +125,29 @@ class DurableWSLeaseTest(unittest.TestCase):
         with self.other.engine.connect() as c:
             self.assertEqual(0,c.execute(sa.select(sa.func.count()).select_from(self.other.generations)).scalar_one())
         self.assertTrue(self.claim(registry=self.other))
+
+    def test_native_ingress_quarantine_does_not_release_durable_owner(self):
+        from trader.compact_core_v4.native_ws_ingress import NativeWSIngress,NativeSubscription
+        from tests.compact_core_v4.test_native_ws_ingress import ack,us_trade
+        self.assertTrue(self.claim())
+        local=ScopedWSOwner()
+        self.assertTrue(local.acquire(self.owner,**self.flags))
+        ingress=NativeWSIngress(local,self.owner,[NativeSubscription("AAPL","NASDAQ")])
+        now=datetime(2026,12,23,15,0,1,tzinfo=timezone.utc)
+        self.assertTrue(ingress.record_sent(self.owner,"HDFSCNT0","DNASAAPL"))
+        self.assertEqual("ACK",ingress.ingest(self.owner,ack("HDFSCNT0","DNASAAPL"),received_at=now).status)
+        self.assertEqual(1,len(ingress.ingest(self.owner,"0|HDFSCNT0|1|"+us_trade(),received_at=now).quotes))
+        self.assertEqual("FEED_QUARANTINED",ingress.ingest(self.owner,ack("(null)","","1","APPKEY ALREADY IN USE"),received_at=now).status)
+        self.assertTrue(self.registry.is_current(self.owner))
+        self.assertFalse(self.claim(self.next,registry=self.other))
+        self.assertFalse(ingress.ingest(self.owner,"0|HDFSCNT0|1|"+us_trade(),received_at=now).quotes)
+        # Synthetic supervisor supplies confirmed stop; only then allow replacement.
+        self.assertTrue(self.registry.retire(self.owner,verified_disconnect=True))
+        self.assertTrue(self.claim(self.next,registry=self.other))
+        self.assertTrue(local.acquire(self.next,**self.flags))
+        replacement=NativeWSIngress(local,self.next,[NativeSubscription("AAPL","NASDAQ")])
+        self.assertFalse(replacement.ingest(self.next,"0|HDFSCNT0|1|"+us_trade(),received_at=now).quotes)
+        self.assertTrue(replacement.record_sent(self.next,"HDFSCNT0","DNASAAPL"))
+        self.assertEqual("ACK",replacement.ingest(self.next,ack("HDFSCNT0","DNASAAPL"),received_at=now).status)
+        q,=replacement.ingest(self.next,"0|HDFSCNT0|1|"+us_trade(),received_at=now).quotes
+        self.assertEqual("g2",q.event.generation)

@@ -96,13 +96,17 @@ class ScopedWSOwner:
             return True
 
     def publish_native(self, owner: WSOwner, symbol: str, row, *, local_sequence: int):
+        return self.publish_native_snapshot(owner, symbol, row, local_sequence=local_sequence) is not None
+
+    def publish_native_snapshot(self, owner: WSOwner, symbol: str, row, *, local_sequence: int):
+        """Return the exact accepted immutable observation, not a later cache read."""
         with self._lock:
             if self._active.get(owner.scope) != owner or symbol not in self._acks[owner.scope]:
-                return False
+                return None
             quote = adapt_native_quote(row, scope=owner.scope, symbol=symbol,
                                        expected_generation=owner.generation, local_sequence=local_sequence,
                                        expected_exchange=self._acks[owner.scope][symbol])
-            return quote is not None and self._quotes.publish(quote)
+            return quote if quote is not None and self._quotes.publish(quote) else None
 
     def read(self, scope: Scope, symbol: str, **freshness):
         with self._lock:
@@ -114,8 +118,14 @@ class ScopedWSOwner:
     def retire(self, owner: WSOwner, *, verified_disconnect: bool) -> bool:
         if not isinstance(owner, WSOwner) or type(verified_disconnect) is not bool:
             raise ValueError("explicit disconnect evidence required")
+        return self.quarantine(owner) if verified_disconnect else False
+
+    def quarantine(self, owner: WSOwner) -> bool:
+        """Fence local consumption on feed fault; NOT proof of durable owner stop."""
+        if not isinstance(owner, WSOwner):
+            raise ValueError("explicit owner required")
         with self._lock:
-            if not verified_disconnect or self._active.get(owner.scope) != owner:
+            if self._active.get(owner.scope) != owner:
                 return False
             del self._active[owner.scope]
             del self._acks[owner.scope]
