@@ -280,7 +280,7 @@ class KRInfiniteProtection(unittest.TestCase):
         self.assertEqual("KR_INF_NATIVE_PROTECTION_NOT_TRIGGERED",r.status)
         self.assertEqual(0,self.count(self.g.reservations));self.assertEqual(0,self.count(self.g.dispatch_journal))
 
-    def test_capital_recovery_terminal_proof_requires_exact_original_full_fill(self):
+    def test_capital_recovery_terminal_proof_requires_exact_original_full_fill(self,after_arm_tamper=False):
         from trader.compact_core_v4.kr_infinite_exit_ledger import read_kr_infinite_terminal_exit
         from trader.compact_core_v4.kr_sell_native_amount import NativeKRSellBook,raw_rows_digest
         self.now=at(12,57);w=self.input();w=self.input(state=replace(w.state,cycle_age_trading_days=30))
@@ -405,5 +405,61 @@ class KRInfiniteProtection(unittest.TestCase):
             "practice",self.account,"KR",self.scope.epoch,"KR_INFINITE",cycle,"BUY:KR_INFINITE:UNIT:1",self.scope.trading_date)
         arm=dict(identity=ident,symbol="122630",attempt_id="successor",writer_term=1,cash_snapshot_id="sell-cash",
             custody_snapshot_id="zero",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+        with self.engine.begin() as db:
+            db.execute(self.buy.kr_infinite_cycle_successor.update().values(close_digest="x"*64))
         self.assertIsNone(self.rt.arm_infinite_add(**arm))
+        with self.engine.begin() as db:
+            db.execute(self.buy.kr_infinite_cycle_successor.update().values(close_digest=digest))
+        permit=self.rt.arm_infinite_add(**arm);self.assertIsNotNone(permit)
+        t=FakeTransport("lost_ack")
+        if after_arm_tamper:
+            with self.engine.begin() as db:
+                db.execute(self.buy.kr_infinite_cycle_successor.update().values(close_digest="x"*64))
+            self.assertEqual("FINAL_PREIO_FENCED",self.rt.dispatch_buy_fake(permit,t,verified_fresh_quote=True,
+                verified_entry_authorized=True,verified_fresh_cash=True))
+            self.assertEqual([],t.requests)
+            with self.engine.begin() as db:
+                db.execute(self.buy.kr_infinite_cycle_successor.update().values(close_digest=digest))
+            self.restart()
+            self.assertIsNone(self.rt.arm_infinite_add(**arm))
+            self.assertEqual([],t.requests)
+            return
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_buy_fake(permit,t,verified_fresh_quote=True,
+            verified_entry_authorized=True,verified_fresh_cash=True))
+        self.restart()
+        self.assertIsNone(self.rt.arm_infinite_add(**arm))
+        with self.engine.connect() as db:
+            j=db.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id=="successor")).mappings().one()
+        from trader.compact_core_v4.kr_buy_native_amount import NativeKRBuyBook
+        ack=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j["kr_native_intent"],j["token_digest"],
+            self.now+timedelta(seconds=1),{"rt_cd":"0","output":{"ODNO":"602"}})
+        bound=dict(identity=ident,symbol="122630",attempt_id="successor",client_key="client-successor")
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",self.rt.receipts.bind_buy_ack(**bound,receipt=ack))
+        def original(q):
+            raw=dict(pdno="122630",ord_dt=self.scope.trading_date.strftime("%Y%m%d"),sll_buy_dvsn_cd="02",
+                ord_qty="15",tot_ccld_qty=str(q),tot_ccld_amt=str(q*50000),avg_prvs="50000",odno="0000000602",
+                ord_tmd=self.now.strftime("%H%M%S"),market="J",ord_dvsn_cd="00",ord_unpr="50000",
+                rmn_qty=str(15-q),cncl_cfrm_qty="0",rjct_qty="0")
+            return NativeKRBuyBook(self.account,self.scope.epoch,self.scope.trading_date,"kis_authenticated_order_book",
+                True,True,"native",1,(raw,),raw_rows_digest((raw,)))
+        partial=self.rt.receipts.receive_buy(**bound,broker_order_no="0000000602",book=original(5))
+        with self.engine.begin() as db:
+            db.execute(self.buy.kr_infinite_cycle_successor.update().values(close_digest="x"*64))
+        with self.assertRaises(SettlementConflict):self.rt.receipts.drain_buy(partial)
+        self.assertEqual(0,self.count(self.buy.kr_infinite_units))
+        with self.engine.begin() as db:
+            db.execute(self.buy.kr_infinite_cycle_successor.update().values(close_digest=digest))
+        self.assertEqual("APPLIED",self.rt.receipts.drain_buy(partial))
+        self.restart()
+        final=self.rt.receipts.receive_buy(**bound,broker_order_no="0000000602",book=original(15))
+        self.assertEqual("APPLIED",self.rt.receipts.drain_buy(final))
+        self.assertEqual("APPLIED",self.rt.receipts.drain_buy(final))
+        with self.engine.connect() as db:
+            unit=db.execute(sa.select(self.buy.kr_infinite_units)).mappings().one()
+            self.assertEqual((1,15,750000_000000,True),tuple(unit[k] for k in ("unit_no","filled_qty","filled_cost_micros","terminal")))
+            self.assertEqual(old_day.isoformat(),unit["state"]["last_exit_date"])
+        self.assertEqual(["successor"],t.requests)
         self.assertEqual(["capital"],fake.requests)
+
+    def test_successor_final_send_rejects_changed_predecessor_after_arm(self):
+        self.test_capital_recovery_terminal_proof_requires_exact_original_full_fill(after_arm_tamper=True)

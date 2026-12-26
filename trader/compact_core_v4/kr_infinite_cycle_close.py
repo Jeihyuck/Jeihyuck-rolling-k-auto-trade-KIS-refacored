@@ -75,3 +75,38 @@ def kr_successor_reservation_values(db,buy,*,scope,proof,attempt_id,outcomes,eve
     if other:return None
     return dict(**key,previous_cycle=w.cycle,next_cycle=proof.identity.lifecycle_id,attempt_id=attempt_id,
         portfolio_epoch=w.portfolio_epoch,close_digest=digest)
+
+
+def linked_kr_successor_history(db,buy,*,scope,identity,attempt_id,data,outcomes,events):
+    """Historical link is immutable even after subsequent partial fills."""
+    try:
+        w=data["completed_cycle"]
+        if (not isinstance(w,dict) or w["scope"]!={"market":"KR","account":scope.account,
+            "epoch":scope.epoch,"trading_date":scope.trading_date.isoformat()}
+            or w["cycle"]==identity.lifecycle_id or w["portfolio_epoch"]!=data["portfolio_epoch_id"]
+            or data["unit_no"]!=1 or data["holding"]!=0 or data["orderable"]!=0):return False
+        t=buy.kr_infinite_cycle_successor
+        key=dict(market="KR",account=identity.account_id,epoch=scope.epoch,previous_cycle=w["cycle"])
+        row=db.execute(sa.select(t).where(buy.g._where(t,key))).mappings().one_or_none()
+        if (row is None or row["next_cycle"]!=identity.lifecycle_id or row["attempt_id"]!=attempt_id
+            or row["portfolio_epoch"]!=w["portfolio_epoch"] or row["close_digest"]!=w["close_digest"]):return False
+        digest=verified_kr_close_history(db,buy,scope=scope,cycle=w["cycle"],exit_day=date.fromisoformat(w["exit_day"]),
+            portfolio_epoch=w["portfolio_epoch"],outcomes=outcomes,events=events)
+        return digest is not None and digest==w["close_digest"]
+    except (KeyError,ValueError,TypeError,AttributeError,ArithmeticError):return False
+
+
+def linked_kr_successor_current(db,buy,*,scope,identity,attempt_id,data,outcomes,events):
+    if not linked_kr_successor_history(db,buy,scope=scope,identity=identity,attempt_id=attempt_id,
+        data=data,outcomes=outcomes,events=events):return False
+    key=dict(market="KR",account=identity.account_id);g=buy.g
+    cash=g._locked(db,buy.cash,key,"spendable_micros");physical={**key,"symbol":"122630"}
+    custody=g._locked(db,g.custody,physical,"holding")
+    if (cash is None or cash["epoch"]!=scope.epoch or cash["currency"]!="KRW" or cash["uncertain"]
+        or cash["snapshot_id"]!=data["cash_snapshot_id"] or custody is None or custody["uncertain"]
+        or custody["holding"]!=0 or custody["orderable"]!=0 or custody["snapshot_id"]!=data["custody_snapshot_id"]):return False
+    for table in (g.reservations,buy.reserved):
+        if db.execute(sa.select(table.c.attempt_id).where(g._where(table,physical),table.c.terminal.is_(False),
+            table.c.attempt_id!=attempt_id).limit(1)).first():return False
+    return db.execute(sa.select(g.receipts.c.digest).where(g._where(g.receipts,physical),
+        g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first() is None

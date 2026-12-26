@@ -282,8 +282,18 @@ def freeze_infinite_buy_intent(payload,*,identity,symbol,attempt_id,client_key,r
     from zoneinfo import ZoneInfo
     from .kr_ack_evidence import _clock
     data=payload["data"]
-    if "completed_cycle" in data:raise ValueError("KODEX successor final proof required")
-    expected_fields={f.name for f in fields(KRInfiniteAddProof)}-{"completed_cycle"}
+    expected_fields={f.name for f in fields(KRInfiniteAddProof)}
+    if "completed_cycle" not in data:expected_fields.remove("completed_cycle")
+    else:
+        w=data["completed_cycle"]
+        if (not isinstance(w,dict) or set(w)!={"scope","cycle","exit_day","portfolio_epoch","close_digest"}
+            or w["scope"]!=data["scope"] or w["cycle"]==identity.lifecycle_id
+            or w["portfolio_epoch"]!=data["portfolio_epoch_id"] or data["unit_no"]!=1
+            or data["holding"]!=0 or data["orderable"]!=0
+            or date.fromisoformat(w["exit_day"])>=identity.trade_date
+            or not isinstance(w["close_digest"],str) or len(w["close_digest"])!=64
+            or any(ch not in "0123456789abcdef" for ch in w["close_digest"])):
+            raise ValueError("KODEX successor proof shape")
     if payload["kind"]=="KR_INFINITE_NATIVE_ADD_V1":expected_fields.remove("native_state")
     if "new_cycle_digest" not in data:expected_fields.remove("new_cycle_digest")
     elif (not isinstance(data["new_cycle_digest"],str) or len(data["new_cycle_digest"])!=64):

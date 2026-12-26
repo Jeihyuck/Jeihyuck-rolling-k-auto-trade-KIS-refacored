@@ -25,9 +25,10 @@ def buy_receipt_body(identity,symbol,attempt_id,observation):
 
 
 class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
-    def __init__(self,cash_gate,*,tqqq_stage_tables=None):
+    def __init__(self,cash_gate,*,tqqq_stage_tables=None,kr_stage_tables=None):
         super().__init__(cash_gate)
         self._tqqq_stage_tables=tqqq_stage_tables
+        self._kr_stage_tables=kr_stage_tables
 
     def _check(self,c,identity,symbol,attempt_id,obs,*,receiving=False,native_proof=None):
         physical,r,custody,cash=self._lock(c,identity,symbol,attempt_id)
@@ -133,7 +134,7 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
             if ident.strategy_owner=="KR_INFINITE":
                 from .kr_infinite_unit_state import advance_kr_infinite_unit
                 advance_kr_infinite_unit(c,self.buy,identity=ident,res=res,obs=observation,total=total,
-                    delta_qty=decision.qty_delta,delta_cost=delta)
+                    delta_qty=decision.qty_delta,delta_cost=delta,kr_stage_tables=self._kr_stage_tables)
             if ident.strategy_owner=="TQQQ_INFINITE":
                 from .tqqq_cycle_settlement import advance_tqqq_cycle
                 advance_tqqq_cycle(c,self.buy,identity=ident,res=res,custody=custody,obs=observation,total=total,
