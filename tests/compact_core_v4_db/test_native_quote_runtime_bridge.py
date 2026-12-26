@@ -163,6 +163,37 @@ class KRBridge(BridgeFixture,unittest.TestCase):
         self.assertIsNone(self.arm(out,"005930"))
         self.assertEqual(0,self.count(self.g.dispatch_journal))
 
+    def kodex_native_reserve(self,attempt):
+        import test_kr_infinite_add as add
+        from trader.execution_state import SemanticActionIdentity
+        add.KRInfiniteAdd.fund(self);w,c=add.KRInfiniteAdd.witnesses(self)
+        self.wire_start(self.rt,[NativeSubscription("122630")])
+        self.receive(kr_trade("122630","52000"));self.assertEqual("QUEUED",self.bridge.dispatch_one("122630"))
+        claim=self.bridge.claim_protection(Lane.INFINITE_PROTECTION,term=1).claim
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",add.KRInfiniteAdd.reserve(self,claim,w,c,attempt).status)
+        identity=SemanticActionIdentity("practice",self.account,"KR",self.scope.epoch,"KR_INFINITE","c3","BUY:KR_INFINITE:UNIT:6",self.scope.trading_date)
+        return dict(identity=identity,symbol="122630",attempt_id=attempt,writer_term=1,cash_snapshot_id="cash",custody_snapshot_id="snap",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+
+    def test_kodex_native_add_lost_generation_before_arm(self):
+        arm=self.kodex_native_reserve("kodex-arm");self.s.gate.quarantine(self.s.owner)
+        self.assertIsNone(self.rt.arm_infinite_add(**arm))
+        self.assertEqual(0,self.count(self.g.dispatch_journal))
+
+    def test_kodex_native_add_final_generation_lost_after_arm(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        arm=self.kodex_native_reserve("kodex-final");p=self.rt.arm_infinite_add(**arm);self.assertIsNotNone(p)
+        self.s.gate.quarantine(self.s.owner)
+        fake=FakeTransport()
+        self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",self.rt.dispatch_buy_fake(p,fake,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        self.assertEqual([],fake.requests)
+
+    def test_kodex_native_add_current_generation_fake_submission(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        arm=self.kodex_native_reserve("kodex-good");p=self.rt.arm_infinite_add(**arm);self.assertIsNotNone(p)
+        fake=FakeTransport()
+        self.assertEqual("FAKE_ACK_OBSERVED",self.rt.dispatch_buy_fake(p,fake,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        self.assertEqual(["kodex-good"],fake.requests)
+
     def test_kodex_native_add_disconnect_during_cash_reserve_rolls_back(self):
         import test_kr_infinite_add as add
         add.KRInfiniteAdd.fund(self);w,c=add.KRInfiniteAdd.witnesses(self)

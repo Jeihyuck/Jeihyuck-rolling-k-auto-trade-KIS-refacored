@@ -49,7 +49,9 @@ class IsolatedBuyDecisionHandoff:
             sa.Column("currency", sa.String, nullable=False),
             sa.Column("native_evidence", sa.String(64), nullable=False),
             sa.Column("native_kr_buy_proof", sa.JSON),
-            sa.Column("native_kr_buy_digest", sa.String(64)))
+            sa.Column("native_kr_buy_digest", sa.String(64)),
+            sa.Column("native_quote_deadline",sa.String),
+            sa.Column("native_quote_deadline_digest",sa.String(64)))
 
     def reserve_kr_native_advisory(self, claim, *, quote, **inputs):
         """Legacy isolated non-WS evidence route; native WS must use its gate."""
@@ -247,10 +249,20 @@ class IsolatedBuyDecisionHandoff:
         except ValueError:
             return result("UNPROVEN_EXACT_CASH_AMOUNT")
         payload, digest = encode(claim.item)
+        native_deadline=None
+        if self._native_quote_fence is not None and self._native_quote_fence.applies(claim.item.event):
+            if _kr_infinite_add is None:return result("NATIVE_QUOTE_DEADLINE_UNPROVEN")
+            try:
+                native_deadline=datetime.fromisoformat(_kr_infinite_add.quote_deadline)
+                if native_deadline.tzinfo is None or native_deadline.utcoffset() is None:return result("NATIVE_QUOTE_DEADLINE_UNPROVEN")
+            except (ValueError,TypeError,AttributeError):return result("NATIVE_QUOTE_DEADLINE_UNPROVEN")
+        deadline_text=native_deadline.isoformat() if native_deadline is not None else None
+        deadline_digest=NativeQuoteGenerationFence.deadline_digest(claim.identity,digest,identity.action_key,attempt_id,deadline_text) if deadline_text is not None else None
         exact = dict(digest=digest, action_key=identity.action_key, attempt_id=attempt_id,
                      client_key=client_order_key, qty=qty, price_micros=price,
                      fee_micros=fee, currency=currency, native_evidence=_native_evidence,
-                     native_kr_buy_proof=_kr_buy_proof,native_kr_buy_digest=kr_digest(_kr_buy_proof) if _kr_buy_proof is not None else None)
+                     native_kr_buy_proof=_kr_buy_proof,native_kr_buy_digest=kr_digest(_kr_buy_proof) if _kr_buy_proof is not None else None,
+                     native_quote_deadline=deadline_text,native_quote_deadline_digest=deadline_digest)
         if _kr_infinite_add is not None and _kr_infinite_add.event_digest!=digest:return result("KR_INF_ADD_NATIVE_PROOF_UNPROVEN")
         k = self.inbox.key(claim.scope, claim.lane)
         def allowed_now():
