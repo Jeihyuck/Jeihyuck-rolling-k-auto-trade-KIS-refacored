@@ -1011,8 +1011,8 @@
       "pr": 102,
       "title": "fix(us): isolate TQQQ Infinite order ownership and remove TQQQ from standard US flows",
       "merged_at": "2026-08-16T13:48:49Z",
-      "status": "REVIEW_REQUIRED",
-      "evidence": ""
+      "status": "PARTIAL_REVIEW",
+      "evidence": "Source PR #102 ownership contract/router/standard flows and tests reviewed. V4 #596–598 (merged) use dedicated TQQQ native reason, account writer, shared cash and separate PB1 slot; #602 (merged) separate native TP stages. Original recovery from unowned broker positions, all standard-flow exclusions, and Practice replay remain unverified."
     },
     {
       "pr": 103,
@@ -1998,8 +1998,8 @@
       "pr": 308,
       "title": "[TQQQ Infinite][POLICY REVIEW] Guarded two-session $125 first-buy bootstrap in conflicting defensive regime",
       "merged_at": "2026-11-03T10:02:05Z",
-      "status": "REVIEW_REQUIRED",
-      "evidence": ""
+      "status": "PARTIAL_REVIEW",
+      "evidence": "Source #308 conditional bootstrap strategy/policy-state/integration and tests reviewed. V4 #596 exact native conditional first BUY, two-session supplied confirmation, $125 cap and hard risk restrictions in pure fixture; #597–598 reserve/final fences merged. Independent original confirmation producer and current account epoch, retry and KIS practice remain unverified."
     },
     {
       "pr": 309,
@@ -2180,8 +2180,8 @@
       "pr": 345,
       "title": "[US P0] TQQQ Infinite DEFENSIVE $125 first-cycle micro entry (6.1 integrated directive)",
       "merged_at": "2026-11-11T06:15:22Z",
-      "status": "REVIEW_REQUIRED",
-      "evidence": ""
+      "status": "PARTIAL_REVIEW",
+      "evidence": "Source #345 native strategy and pre-HTTP defensive micro budget fence reviewed. V4 #596 native micro sizing and distinct reason, #597–598 account reserve/final fence merged. Audit found missing explicit max(native cost buffer, broker safety buffer) gross $125 gate; separate isolated correction staged with exact adverse buffer/fee fixture, not yet registered or merged at this audit. Original broker config and Practice unverified."
     },
     {
       "pr": 346,
@@ -2803,8 +2803,8 @@
       "pr": 461,
       "title": "V4 US: skip BUY-only DB accounting before practice TQQQ profit sells",
       "merged_at": "2026-12-24T03:28:55Z",
-      "status": "REVIEW_REQUIRED",
-      "evidence": ""
+      "status": "PARTIAL_REVIEW",
+      "evidence": "Source #461 skips only two BUY accounting lookups for the original TQQQ 29→20 defense TP. V4 #566 independent runtime/protection and #602 merged exact stage replays 29→20→9; actual native runtime latency, DB query and 300s scheduling parity remain unverified."
     },
     {
       "pr": 462,
@@ -2880,8 +2880,8 @@
       "pr": 472,
       "title": "V4 US: restrict TQQQ cycle accounting DB transfer to current exact cycle",
       "merged_at": "2026-12-24T06:48:25Z",
-      "status": "REVIEW_REQUIRED",
-      "evidence": ""
+      "status": "PARTIAL_REVIEW",
+      "evidence": "Source #472 literal exact cycle/account epoch/practice query filter and parity tests reviewed. V4 #599 atomic exact native BUY cycle ledger and #601 previous state/cash/custody evidence on next BUY merged. Current native production data source filtering and all prior-cycle migration/late receipts remain unverified."
     },
     {
       "pr": 473,
