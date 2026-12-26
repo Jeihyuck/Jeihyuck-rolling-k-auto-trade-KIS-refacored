@@ -397,3 +397,43 @@ class TQQQRuntime(source.BridgeFixture,unittest.TestCase):
         self.assertEqual("APPLIED",self.runtime.receipts.drain(d2))
         with self.engine.connect() as db:nextrow=db.execute(sa.select(self.buy.tqqq_cycle_state)).mappings().one()
         self.assertEqual((14,1985600000,"TP1_DEFENSE_FILLED"),(nextrow["holding"],nextrow["core_micros"],nextrow["state"]["metadata"]["profit_stage"]))
+        with self.engine.connect() as db:
+            cash=db.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="US")).mappings().one()
+            custody=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+        bal=TQQQBalanceWitness(self.us,"tqqq-life","snap3","snap4",custody["revision"],14,14,Decimal("53.32"),"",True)
+        bal=replace(bal,source_digest=balance_digest(bal))
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_tqqq_custody(witness=bal,writer_term=1))
+        cp=TerminalBuyCashProof("sell-cash","cash3",cash["revision"],1,broker2,"NASD","USD",Decimal("207.8"),Decimal(".05"),Decimal("1913.85"),"fixture-native-cash-2",True,True)
+        with self.engine.connect() as db:nextrow=db.execute(sa.select(self.buy.tqqq_cycle_state)).mappings().one()
+        st=InfiniteState(cycle_id="tqqq-life",cycle_start_date=date(2026,12,1),status=Status.ACTIVE,core_filled_notional=float(nextrow["state"]["core_filled_notional"]),
+            last_buy_date=self.us.trading_date,anchor_price=nextrow["state"]["anchor_price"],metadata=nextrow["state"]["metadata"])
+        self.now+=timedelta(seconds=1)
+        h=verify_holdings(scope=self.us,broker_rows=(BrokerHolding(self.us,"TQQQ",14,14),),
+            ledger_rows=(OwnershipWitness(self.us,"TQQQ","TQQQ_INFINITE","tqqq-life",14),),broker_snapshot_complete=True,ledger_scope_verified=True)
+        native=dict(config=InfiniteConfig(),state=st,position=PositionSnapshot(14,14,53.32,60),authoritative_position=True,
+            pending_buy=False,pending_sell=False,daily_filled_buy_notional=207.8,overlay={"market_state":"RISK_OFF","tqqq_context_quality":"ok"},
+            trading_sessions=frozenset({self.us.trading_date}),entry_allowed=False,buy_multiplier=1.,regime_reserve_permission=False,
+            effective_regime_name="RISK_OFF",native_price_field="last")
+        claim=self.claim("60")
+        def final_reserve():
+            return self.runtime.reserve_tqqq_native_tp(claim,native=native,holdings=h,verified_quote_owner=True,
+                max_quote_age=timedelta(seconds=5),attempt_id="expanded-tp2",writer_term=1,custody_snapshot_id="snap4",verified_fresh_custody=True)
+        with self.engine.begin() as db:db.execute(self.buy.tqqq_cycle_state.update().values(state_digest="0"*64))
+        self.assertEqual("TQQQ_NATIVE_STAGE_CUSTODY_MISMATCH",final_reserve().status)
+        with self.engine.begin() as db:db.execute(self.buy.tqqq_cycle_state.update().values(state_digest=nextrow["state_digest"]))
+        out=final_reserve();self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED","TP2",14),(out.status,out.identity.action_instance,out.qty))
+        arm=self.runtime.arm_sell(identity=out.identity,symbol="TQQQ",attempt_id="expanded-tp2",writer_term=1,custody_snapshot_id="snap4",verified_fresh_quote=True)
+        self.assertIsNotNone(arm)
+        # SELL does not wait for cash-release completion and the independent
+        # cash refresh between ARM and final I/O does not invalidate custody.
+        self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",self.runtime.refresh_buy_cash(identity=ident2,symbol="TQQQ",attempt_id="post-tp-buy",client_key=client2,proof=cp))
+        self.assertEqual("FAKE_ACK_LOST",self.runtime.dispatch_sell_fake(arm,FakeTransport("lost_ack"),verified_fresh_quote=True))
+        cl="TQQQ_INF_V3:tqqq-life:2026-12-24:TP2";bk="000565"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,out.identity,"TQQQ","expanded-tp2",cl,bk,"SELL"))
+        d=self.runtime.receipts.receive(identity=out.identity,symbol="TQQQ",attempt_id="expanded-tp2",
+            observation=us.receipt(out.identity,cl,bk,"SELL",14,14,"59.99"),authoritative_fill=True)
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
+        from trader.compact_core_v4.tqqq_exit_ledger import terminal_exit
+        with self.engine.connect() as db:
+            done=terminal_exit(db,self.g,scope=self.us,cycle="tqqq-life",outcomes=self.runtime._sell.outcomes,events=self.runtime._inbox.events)
+            self.assertEqual(("TQQQ_TERMINAL_EXIT_VERIFIED",14,0),(done.status,done.qty,done.residual))

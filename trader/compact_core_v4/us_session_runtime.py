@@ -154,7 +154,7 @@ class IsolatedUSSessionRuntime:
         from trader.execution_state import SemanticActionIdentity
         from trader.us.infinite.models import InfiniteState,PositionSnapshot,Status
         from .tqqq_protection import evaluate_tqqq_protection
-        from .tqqq_exit_ledger import TQQQExitProof,first_exit,ACTION,INITIAL_STAGES
+        from .tqqq_exit_ledger import TQQQExitProof,first_exit,verified_post_tp1_holding,ACTION,INITIAL_STAGES
         from .holding_ownership import HoldingProof
         from .decision_payload import encode
         from dataclasses import replace
@@ -173,10 +173,10 @@ class IsolatedUSSessionRuntime:
             owned=[h for h in holdings.proven if h.symbol=="TQQQ"]
             if len(owned)!=1 or (owned[0].owner,owned[0].cycle_id,owned[0].quantity,owned[0].orderable)!=("TQQQ_INFINITE",state.cycle_id,position.qty,position.orderable_qty):
                 return out("TQQQ_NATIVE_EXIT_CUSTODY_UNPROVEN")
+            expanded=None
             with self._inbox.engine.connect() as db:
                 prior=first_exit(db,self._gateway,scope=self._scope,cycle=state.cycle_id,outcomes=self._sell.outcomes,events=self._inbox.events)
             if prior.status=="TQQQ_FIRST_EXIT_VERIFIED":
-                if prior.residual!=position.qty:return out("TQQQ_NATIVE_STAGE_CUSTODY_MISMATCH")
                 state=replace(state,status=Status.ACTIVE,metadata={**state.metadata,"profit_stage":prior.stage+"_FILLED",
                     "pending_profit_stage":None,"tp1_sold_qty":prior.qty})
             elif prior.status=="TQQQ_FIRST_EXIT_ABSENT":
@@ -188,10 +188,16 @@ class IsolatedUSSessionRuntime:
             stage=d.native_reason.removeprefix("TAKE_PROFIT_");group="TP1" if stage.startswith("TP1") else stage
             if (stage not in INITIAL_STAGES|{"TP2"} or (group=="TP2")!=(prior.status=="TQQQ_FIRST_EXIT_VERIFIED")):
                 return out("TQQQ_NATIVE_STAGE_MISMATCH")
+            # Expanded original BUY evidence is required only for a candidate
+            # exit, not for every no-signal price event.
+            if group=="TP2" and prior.residual!=position.qty:
+                with self._inbox.engine.connect() as db:
+                    expanded=verified_post_tp1_holding(db,self._gateway,scope=self._scope,cycle=state.cycle_id,prior=prior,holding=position.qty)
+                if expanded is None:return out("TQQQ_NATIVE_STAGE_CUSTODY_MISMATCH")
             identity=SemanticActionIdentity("practice",sha256(self._scope.account.encode()).hexdigest(),"US",self._scope.epoch,
                 "TQQQ_INFINITE",state.cycle_id,ACTION,self._scope.trading_date,action_instance=group)
             client=f"TQQQ_INF_V3:{state.cycle_id}:{self._scope.trading_date.isoformat()}:{stage}"
-            proof=TQQQExitProof(self._scope,identity,stage,group,d.advisory_sell_qty,position.qty,position.orderable_qty,claim.identity,encode(claim.item)[1],prior.digest)
+            proof=TQQQExitProof(self._scope,identity,stage,group,d.advisory_sell_qty,position.qty,position.orderable_qty,claim.identity,encode(claim.item)[1],prior.digest,expanded)
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return out("TQQQ_NATIVE_EXIT_PROOF_UNPROVEN")
         result=self._sell.reserve_then_complete(claim,identity=identity,attempt_id=attempt_id,client_order_key=client,qty=proof.qty,writer_term=writer_term,
             custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,_tqqq_exit_proof=proof,
