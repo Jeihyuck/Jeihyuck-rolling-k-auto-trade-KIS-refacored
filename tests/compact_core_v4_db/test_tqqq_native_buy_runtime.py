@@ -120,6 +120,59 @@ class TQQQRuntime(source.BridgeFixture,unittest.TestCase):
         self.assertEqual("FINAL_PREIO_FENCED",self.runtime.dispatch_buy_fake(p,fake,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
         self.assertEqual([],fake.requests)
 
+    def test_existing_tqqq_partial_final_atomic_cycle_and_replay(self):
+        from trader.compact_core_v4 import tqqq_cycle_settlement as st
+        self.init();self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.claim()).status)
+        arm=self.arm_inputs();ident=arm["identity"];permit=self.runtime.arm_buy(**arm);self.assertIsNotNone(permit)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.runtime.dispatch_buy_fake(permit,fake,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        client="TQQQ_INF_V3:tqqq-life:2026-12-23:BUY";broker="000123"
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,ident,"TQQQ","tq",client,broker,"BUY"))
+        partial=us.receipt(ident,client,broker,"BUY",4,2,"52.9")
+        d1=self.runtime.receipts.receive(identity=ident,symbol="TQQQ",attempt_id="tq",observation=partial,authoritative_fill=True)
+        real=st.advance_tqqq_cycle
+        def fail(*args,**kw):real(*args,**kw);raise RuntimeError("fixture atomic rollback")
+        with patch.object(st,"advance_tqqq_cycle",side_effect=fail):
+            with self.assertRaises(RuntimeError):self.runtime.receipts.drain(d1)
+        self.assertEqual(0,self.count(self.buy.tqqq_cycle_state))
+        with self.engine.connect() as db:
+            r=db.execute(sa.select(self.buy.reserved).where(self.buy.reserved.c.attempt_id=="tq")).mappings().one()
+            self.assertEqual(0,r["filled_qty"])
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(d1))
+        with self.engine.connect() as db:
+            r=db.execute(sa.select(self.buy.tqqq_cycle_state)).mappings().one()
+            self.assertEqual((2,105800000,1671800000,31),(r["filled_qty"],r["filled_cost_micros"],r["core_micros"],r["holding"]))
+        self.runtime=self.reopen()
+        final=us.receipt(ident,client,broker,"BUY",4,4,"52.95")
+        d2=self.runtime.receipts.receive(identity=ident,symbol="TQQQ",attempt_id="tq",observation=final,authoritative_fill=True)
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(d2))
+        for _ in range(3):self.assertEqual("APPLIED",self.runtime.receipts.drain(d2))
+        with self.engine.connect() as db:
+            r=db.execute(sa.select(self.buy.tqqq_cycle_state)).mappings().one()
+            self.assertEqual((4,211800000,1777800000,0,33,True,False),(r["filled_qty"],r["filled_cost_micros"],r["core_micros"],r["reserve_micros"],r["holding"],r["fill_complete"],r["custody_proven"]))
+            self.assertEqual([106000000,2],r["state"]["metadata"]["last_buy_attributed_delta_ratio"])
+            self.assertEqual(53.0,r["state"]["metadata"]["last_buy_fill_price"])
+            self.assertEqual("UNKNOWN_KIS_ORDER_CUMULATIVE",r["state"]["metadata"]["broker_execution_time_status"])
+            self.assertEqual(r["state_digest"],st.state_digest(r))
+
+    def test_new_tqqq_cycle_stays_ready_until_original_balance_activation(self):
+        self.init(held=False);self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.claim()).status)
+        ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"TQQQ_INFINITE",self.newid,"TQQQ_INFINITE_BUY",self.us.trading_date,action_instance=self.us.trading_date.isoformat())
+        arm=self.arm_inputs();arm["identity"]=ident;p=self.runtime.arm_buy(**arm);self.assertIsNotNone(p)
+        self.assertEqual("FAKE_ACK_OBSERVED",self.runtime.dispatch_buy_fake(p,FakeTransport(),verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        client=f"TQQQ_INF_V3:{self.newid}:2026-12-23:BUY";broker="000124"
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,ident,"TQQQ","tq",client,broker,"BUY"))
+        partial=us.receipt(ident,client,broker,"BUY",3,1,"52.8")
+        final=us.receipt(ident,client,broker,"BUY",3,3,"52.9")
+        for obs in (partial,final):
+            digest=self.runtime.receipts.receive(identity=ident,symbol="TQQQ",attempt_id="tq",observation=obs,authoritative_fill=True)
+            self.assertEqual("APPLIED",self.runtime.receipts.drain(digest))
+        with self.engine.connect() as db:
+            r=db.execute(sa.select(self.buy.tqqq_cycle_state)).mappings().one()
+            self.assertEqual((3,158700000,3,"READY",False),(r["filled_qty"],r["core_micros"],r["holding"],r["state"]["status"],r["custody_proven"]))
+            self.assertEqual(52.8,r["state"]["anchor_price"])
+            self.assertTrue(r["state"]["metadata"]["ready_activation_pending_broker_balance"])
+
     def test_tqqq_dedicated_native_buy_not_blocked_by_pb1_cutoff(self):
         self.init(hour=12,minute=30)
         self.assertEqual("SESSION_FENCED",self.runtime.claim_next(Lane.ENTRY,term=1).status)

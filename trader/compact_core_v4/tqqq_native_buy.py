@@ -90,6 +90,7 @@ class TQQQBuyProof:
     cycle_committed_micros:int
     daily_cap_micros:int
     cycle_cap_micros:int
+    core_cap_micros:int
     core_before_micros:int
     reserve_before_micros:int
     holding:int
@@ -196,7 +197,7 @@ def propose_tqqq_native_buy(item,*,scope,now,holdings,witness,fee_buffer,max_quo
         ident=SemanticActionIdentity("practice",sha256(scope.account.encode()).hexdigest(),"US",scope.epoch,"TQQQ_INFINITE",
             next_state.cycle_id,"TQQQ_INFINITE_BUY",day,action_instance=day.isoformat())
         proof=TQQQBuyProof(scope,ident,"TQQQ",event_identity(item),encode(item)[1],witness.native_source_digest,d.reason,d.qty,price,fee,
-            available,daily,cycle,daily_cap,cycle_cap,core,reserve_before,p.qty,p.orderable_qty,witness.cash_snapshot_id,witness.custody_snapshot_id,
+            available,daily,cycle,daily_cap,cycle_cap,_micros(Decimal(str(c.core_capital_usd)),"USD"),core,reserve_before,p.qty,p.orderable_qty,witness.cash_snapshot_id,witness.custody_snapshot_id,
             (min(item.event.source_at,item.event.observed_at)+max_quote_age).isoformat(),(witness.observed_at+max_cash_age).isoformat(),
             regime,deepcopy(d.metadata),next_state)
         proof.payload() # canonical exact integrity; no authority
