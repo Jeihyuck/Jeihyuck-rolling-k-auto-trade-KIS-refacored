@@ -326,3 +326,25 @@ class KRInfiniteProtection(unittest.TestCase):
         self.assertEqual("KR_INF_CYCLE_COMPLETE_NO_ORDER_AUTHORITY",self.rt.complete_infinite_cycle(cycle="c3",proof=proof))
         self.assertEqual("KR_INF_CYCLE_CLOSE_ALREADY_PROVEN",self.rt.complete_infinite_cycle(cycle="c3",proof=proof))
         self.assertEqual(1,self.count(self.buy.kr_infinite_cycle_close))
+        from trader.compact_core_v4.kr_infinite_cycle_close import verified_kr_completed_cycle
+        next_scope=replace(self.scope,trading_date=self.scope.trading_date+timedelta(days=4))
+        args=dict(scope=next_scope,cycle="c3",exit_day=self.scope.trading_date,portfolio_epoch="portfolio",
+            cash_snapshot_id="sell-cash",custody_snapshot_id="zero",outcomes=self.rt._sell.outcomes,events=self.rt._inbox.events)
+        def prior(**changes):
+            with self.engine.begin() as db:
+                return verified_kr_completed_cycle(db,self.buy,**{**args,**changes})
+        with self.engine.connect() as db:
+            digest=db.execute(sa.select(self.buy.kr_infinite_cycle_close.c.close_digest)).scalar_one()
+        self.assertEqual(digest,prior())
+        for changes in (dict(scope=self.scope),dict(portfolio_epoch="foreign"),
+                        dict(cash_snapshot_id="stale"),dict(custody_snapshot_id="stale"),
+                        dict(scope=replace(next_scope,epoch="foreign")),dict(cycle="foreign")):
+            self.assertIsNone(prior(**changes))
+        with self.engine.begin() as db:
+            db.execute(self.buy.kr_infinite_cycle_close.update().values(exit_digest="f"*64))
+            self.assertIsNone(verified_kr_completed_cycle(db,self.buy,**args))
+            db.execute(self.buy.kr_infinite_cycle_close.update().values(exit_digest=done.digest))
+            self.assertEqual(digest,verified_kr_completed_cycle(db,self.buy,**args))
+            db.execute(self.buy.sell_cash_refreshes.update().values(proof_digest="e"*64))
+            self.assertIsNone(verified_kr_completed_cycle(db,self.buy,**args))
+        self.assertEqual(["capital"],fake.requests)
