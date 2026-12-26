@@ -90,6 +90,16 @@ class IsolatedBuyCashGate:
           sa.Column("state",sa.JSON,nullable=False),sa.Column("state_digest",sa.String(64),nullable=False),
           sa.Column("reservation_proof_digest",sa.String(64),nullable=False),
           sa.CheckConstraint("unit_no>=1 AND unit_no<=40 AND filled_qty>0 AND filled_cost_micros>0"))
+        self.tqqq_cycle_state=sa.Table("cc_v4_iso_tqqq_cycle_state",md,
+          sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
+          sa.Column("epoch",sa.String,primary_key=True),sa.Column("cycle",sa.String,primary_key=True),
+          sa.Column("attempt_id",sa.String,nullable=False),sa.Column("filled_qty",sa.Integer,nullable=False),
+          sa.Column("filled_cost_micros",sa.BigInteger,nullable=False),sa.Column("core_micros",sa.BigInteger,nullable=False),
+          sa.Column("reserve_micros",sa.BigInteger,nullable=False),sa.Column("holding",sa.Integer,nullable=False),
+          sa.Column("fill_complete",sa.Boolean,nullable=False),sa.Column("custody_proven",sa.Boolean,nullable=False),
+          sa.Column("state",sa.JSON,nullable=False),sa.Column("state_digest",sa.String(64),nullable=False),
+          sa.Column("reservation_proof_digest",sa.String(64),nullable=False),
+          sa.CheckConstraint("filled_qty>0 AND filled_cost_micros>0 AND core_micros>=0 AND reserve_micros>=0 AND holding>=filled_qty"))
         self.cash_refreshes=sa.Table("cc_v4_iso_buy_cash_refresh",md,
           sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),
           sa.Column("account",sa.String,nullable=False),sa.Column("snapshot_id",sa.String,nullable=False),
