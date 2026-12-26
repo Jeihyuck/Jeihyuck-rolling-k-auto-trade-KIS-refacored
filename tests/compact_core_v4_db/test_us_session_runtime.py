@@ -6,6 +6,8 @@ from unittest.mock import patch
 import unittest
 import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
+from trader.settlement.core import SettlementObservation, SettlementConflict
+from trader.settlement.schema import metadata as settlement_md, applications
 from trader.compact_core_v4.decision_events import Scope,Lane,DecisionEvent,DecisionWorkset,EventKind
 from trader.compact_core_v4.completed_bars import CompletedBar,IncrementalBarWindow
 from trader.compact_core_v4.shared_quotes import QuoteSnapshot
@@ -22,10 +24,22 @@ import test_us_session_gate as session_fixture
 
 at,plan=session_fixture.at,session_fixture.plan
 
+def receipt(identity, client, broker, side, requested, total, price):
+    return SettlementObservation("practice","US",identity.account_id,identity.trading_epoch_id,
+        identity.strategy_owner,identity.lifecycle_id,client,identity.trade_date,"NASD",broker,
+        side,requested,total,"KIS_ORDER_CUMULATIVE_ACTUAL",f"native-{side}-{total}","USD",Decimal(price))
+
+def ack(runtime, identity, symbol, attempt, client, broker, side, authoritative=True):
+    return runtime.receipts.bind_ack(side=side,identity=identity,symbol=symbol,attempt_id=attempt,
+        client_key=client,broker_order_no=broker,exchange="NASD",proof_digest="original-"+broker,
+        authoritative_ack=authoritative)
+
+
 class MandatoryProtectionRuntime(unittest.TestCase):
     setUp=cash_fixture.BuyCashGateTest.setUp
     count=cash_fixture.BuyCashGateTest.count
     def tearDown(self):
+        settlement_md.drop_all(self.engine)
         if hasattr(self,"runtime"):self.runtime.metadata.drop_all(self.engine)
         cash_fixture.BuyCashGateTest.tearDown(self)
     def start(self,day=date(2026,12,24)):
@@ -39,6 +53,7 @@ class MandatoryProtectionRuntime(unittest.TestCase):
         self.now=at(12,19,day=day)
         self.runtime=self.reopen()
         self.runtime.metadata.create_all(self.engine)
+        settlement_md.drop_all(self.engine);settlement_md.create_all(self.engine)
         self.runtime._inbox.initialize_pb1_symbols(self.work,capacity_per_symbol=4,term=1)
         for lane in (Lane.ENTRY,Lane.INFINITE_PROTECTION):self.runtime._inbox.initialize(self.us,lane,capacity=4,term=1)
     def reopen(self,owner="am"):
@@ -85,14 +100,46 @@ class MandatoryProtectionRuntime(unittest.TestCase):
         with self.engine.connect() as c:
             rows=c.execute(sa.select(self.g.reservations.c.attempt_id,self.g.reservations.c.requested)).all()
         self.assertEqual({"hard":10,"tq":20},dict(rows))
-        fake=FakeTransport()
+        fake=FakeTransport("lost_ack")
         for a,sym in ((r,"A"),(targs,"TQQQ")):
+            with self.assertRaises(SettlementConflict):
+                ack(self.runtime,a["identity"],sym,a["attempt_id"],a["client_order_key"],sym+"-broker","SELL")
             p=self.runtime.arm_sell(identity=a["identity"],symbol=sym,attempt_id=a["attempt_id"],writer_term=1,custody_snapshot_id="snap",verified_fresh_quote=True)
             self.assertIsNotNone(p)
-            self.assertEqual("FAKE_ACK_OBSERVED",self.runtime.dispatch_sell_fake(p,fake,verified_fresh_quote=True))
+            self.assertEqual("FAKE_ACK_LOST",self.runtime.dispatch_sell_fake(p,fake,verified_fresh_quote=True))
             self.assertEqual("PERMIT_INVALID_OR_SPENT",self.runtime.dispatch_sell_fake(p,fake,verified_fresh_quote=True))
         self.assertEqual(["hard","tq"],fake.requests)
         self.now=at(13,0);self.assertEqual("SESSION_FENCED",self.runtime.claim_next(Lane.PB1_PROTECTION,term=1).status)
+        # Lost ACK is not a fill; only an explicit original witness links it.
+        for a,sym,qty,price in ((r,"A",10,"93"),(targs,"TQQQ",20,"53.24")):
+            ident,attempt,client=a["identity"],a["attempt_id"],a["client_order_key"]
+            broker=sym+"-broker"
+            observation=receipt(ident,client,broker,"SELL",qty,1,price)
+            with self.assertRaises(SettlementConflict):
+                self.runtime.receipts.receive(identity=ident,symbol=sym,attempt_id=attempt,observation=observation,authoritative_fill=True)
+            with self.assertRaises(SettlementConflict):
+                ack(self.runtime,ident,sym,attempt,client,broker,"SELL",False)
+            with self.assertRaises(SettlementConflict):
+                ack(self.runtime,ident,sym,attempt,"different-client",broker,"SELL")
+            with self.assertRaises(SettlementConflict):
+                ack(self.runtime,ident,"B",attempt,client,broker,"SELL")
+            self.assertEqual("ACK_BOUND_NO_DISPATCH",ack(self.runtime,ident,sym,attempt,client,broker,"SELL"))
+            self.assertEqual("ACK_ALREADY_BOUND",ack(self.runtime,ident,sym,attempt,client,broker,"SELL"))
+            # Pending partial then restart, exact replay, final cumulative.
+            for n in (1,qty):
+                obs=receipt(ident,client,broker,"SELL",qty,n,price)
+                digest=self.runtime.receipts.receive(identity=ident,symbol=sym,attempt_id=attempt,observation=obs,authoritative_fill=True)
+                self.engine.dispose();self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g);self.runtime=self.reopen()
+                self.assertEqual("APPLIED",self.runtime.receipts.drain(digest))
+                self.assertEqual("APPLIED",self.runtime.receipts.drain(digest))
+                self.assertEqual(digest,self.runtime.receipts.receive(identity=ident,symbol=sym,attempt_id=attempt,observation=obs,authoritative_fill=True))
+        with self.engine.connect() as c:
+            rows=c.execute(sa.select(self.g.custody.c.symbol,self.g.custody.c.holding).where(
+                self.g.custody.c.market=="US",self.g.custody.c.symbol.in_(("A","TQQQ")))).all()
+            self.assertEqual({"A":0,"TQQQ":9},dict(rows))
+            self.assertCountEqual([(10,Decimal(930)),(20,Decimal("1064.8"))],c.execute(
+                sa.select(applications.c.applied_qty,applications.c.applied_notional)).all())
+        self.assertEqual(["hard","tq"],fake.requests)
 
     def test_close_during_semantic_reservation_rolls_back(self):
         self.start();self.now=at(12,55);claim,args,r=self.put_hard()
@@ -111,6 +158,10 @@ class MandatoryProtectionRuntime(unittest.TestCase):
         self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",r.status)
         self.assertIsNone(self.runtime.arm_sell(identity=identity,symbol="A",attempt_id="raw",writer_term=1,custody_snapshot_id="snap",verified_fresh_quote=True))
         self.assertEqual(0,self.count(self.g.dispatch_journal))
+        with self.assertRaises(SettlementConflict):
+            ack(self.runtime,identity,"A","raw","raw","raw-broker","SELL")
+        self.assertEqual(0,self.count(self.g.ack_bindings))
+        with self.assertRaises(SettlementConflict):self.runtime.receipts.drain("not-an-existing-receipt")
 
     def test_pm_retires_am_event_without_order_then_fresh_event(self):
         d=date(2026,12,23);self.start(d);self.now=at(12,55,day=d)
@@ -132,7 +183,9 @@ class MandatoryProtectionRuntime(unittest.TestCase):
 
 class MandatoryEntryRuntime(unittest.TestCase):
     setUp=entry_fixture.VerifiedPolicyEntry.setUp
-    tearDown=entry_fixture.VerifiedPolicyEntry.tearDown
+    def tearDown(self):
+        settlement_md.drop_all(self.engine)
+        entry_fixture.VerifiedPolicyEntry.tearDown(self)
     make=entry_fixture.VerifiedPolicyEntry.make
     count=entry_fixture.VerifiedPolicyEntry.count
     def setup_runtime(self):
@@ -141,6 +194,7 @@ class MandatoryEntryRuntime(unittest.TestCase):
         self.runtime=IsolatedUSSessionRuntime(gateway=self.g,cash_gate=self.buy,window=plan(self.us),
             workset=work,clock=lambda:self.now,writer_term=1)
         self.runtime.metadata.create_all(self.engine)
+        settlement_md.drop_all(self.engine);settlement_md.create_all(self.engine)
         # Fixture created a claimed item; preserve exact replay, go through
         # the mandatory facade's claim route rather than use that claim.
         self.assertTrue(self.inbox.finish(self.claim,retry=True))
@@ -186,4 +240,23 @@ class MandatoryEntryRuntime(unittest.TestCase):
         verified=dict(verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True,risk_proof=proof)
         self.assertEqual("FAKE_ACK_OBSERVED",self.runtime.dispatch_buy_fake(permit,fake,**verified))
         self.assertEqual("PERMIT_INVALID_OR_SPENT",self.runtime.dispatch_buy_fake(permit,fake,**verified))
+        self.assertEqual(["a"],fake.requests)
+        self.now=at(13,0)
+        ident=self.inputs["identity"]
+        with self.assertRaises(SettlementConflict):
+            ack(self.runtime,ident,self.symbol,"a","a","buy-broker","SELL")
+        with self.assertRaises(SettlementConflict):
+            ack(self.runtime,replace(ident,trade_date=date(2026,12,23)),self.symbol,"a","a","buy-broker","BUY")
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",ack(self.runtime,ident,self.symbol,"a","a","buy-broker","BUY"))
+        self.assertEqual("BUY_ACK_ALREADY_BOUND",ack(self.runtime,ident,self.symbol,"a","a","buy-broker","BUY"))
+        for n in (1,2):
+            obs=receipt(ident,"a","buy-broker","BUY",2,n,str(self.inputs["limit_price"]))
+            d=self.runtime.receipts.receive(identity=ident,symbol=self.symbol,attempt_id="a",observation=obs,authoritative_fill=True)
+            self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
+            self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
+        with self.engine.connect() as c:
+            row=c.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol==self.symbol)).mappings().one()
+            self.assertEqual(2,row["holding"]);self.assertEqual(0,row["orderable"]);self.assertTrue(row["uncertain"])
+            cash=c.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="US")).mappings().one()
+            self.assertTrue(cash["uncertain"])
         self.assertEqual(["a"],fake.requests)
