@@ -374,7 +374,7 @@ class IsolatedUSSessionRuntime:
             return "TQQQ_NATIVE_CANCEL_PROOF_UNVERIFIED"
         try:self.receipts._linked(side="SELL",identity=identity,symbol="TQQQ",attempt_id=attempt_id,client_key=client_key)
         except SettlementConflict:return "TQQQ_NATIVE_CANCEL_PROOF_UNVERIFIED"
-        return IsolatedCancelRecovery(self._gateway).apply(identity=identity,symbol="TQQQ",attempt_id=attempt_id,proof=proof)
+        return IsolatedCancelRecovery(self._gateway,tqqq_stage_tables=(self._sell.outcomes,self._inbox.events)).apply(identity=identity,symbol="TQQQ",attempt_id=attempt_id,proof=proof)
 
     def complete_tqqq_cycle(self,*,cycle,proof):
         from .tqqq_cycle_close import complete_cycle

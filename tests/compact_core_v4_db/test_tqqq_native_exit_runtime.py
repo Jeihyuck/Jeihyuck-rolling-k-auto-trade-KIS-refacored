@@ -394,7 +394,7 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         self.assertEqual("TQQQ_NATIVE_PRIOR_STAGE_REQUIRED",result.status)
         self.assertEqual(0,self.count(self.g.reservations))
 
-    def _partial_final_original(self,capital,after_arm_tamper=False):
+    def _partial_final_original(self,capital,after_arm_tamper=False,multi_partial=False):
         from dataclasses import replace
         from trader.compact_core_v4.cancel_recovery import TerminalCancellationEvidence,CancellationCustodyWitness,tqqq_cancel_digest
         from trader.compact_core_v4.tqqq_exit_ledger import partial_final_exit
@@ -500,6 +500,37 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         client3=f"TQQQ_INF_V3:tqqq-life:2026-12-23:{group}:P:"+sha256("final-partial".encode()).hexdigest()[:16]
         broker3="000593"
         self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,continuation.identity,"TQQQ","final-residual",client3,broker3,"SELL"))
+        if multi_partial:
+            second_partial=2;last_remaining=remaining-second_partial
+            self.fill(continuation,client3,broker3,second_partial,"55.99")
+            c=current()
+            cut=TerminalCancellationEvidence(broker3,"cancel-final-593",client3,self.us.trading_date,"NASD",
+                remaining,second_partial,last_remaining,0,"",True,
+                CancellationCustodyWitness(1,c["revision"],c["snapshot_id"],last_remaining,Decimal("55.99")*second_partial,"original-"+broker3))
+            cut=replace(cut,proof_digest=tqqq_cancel_digest(continuation.identity,"final-residual",cut))
+            with self.engine.begin() as db:
+                db.execute(self.g.tqqq_cancel_proofs.update().where(self.g.tqqq_cancel_proofs.c.attempt_id=="final-partial").values(digest="0"*64))
+            self.assertEqual("TQQQ_PARTIAL_EXIT_LINEAGE_UNPROVEN",self.runtime.recover_tqqq_sell_cancel(
+                identity=continuation.identity,attempt_id="final-residual",client_key=client3,proof=cut))
+            with self.engine.begin() as db:
+                db.execute(self.g.tqqq_cancel_proofs.update().where(self.g.tqqq_cancel_proofs.c.attempt_id=="final-partial").values(digest=proof.proof_digest))
+            self.assertEqual("CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED",self.runtime.recover_tqqq_sell_cancel(
+                identity=continuation.identity,attempt_id="final-residual",client_key=client3,proof=cut))
+            second=read(group)
+            self.assertEqual((second_partial,last_remaining,holding),(second.qty,second.residual,second.stage_target))
+            refresh(last_remaining,"third-fresh")
+            self.now+=timedelta(seconds=1)
+            third=self.reserve(self.quote("56"),"third",last_remaining,"56","third-fresh",state=stage_state)
+            self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",last_remaining),(third.status,third.qty))
+            self.dispatch(third,"third-fresh")
+            client4=f"TQQQ_INF_V3:tqqq-life:2026-12-23:{group}:P:"+sha256("final-residual".encode()).hexdigest()[:16]
+            broker4="000594"
+            self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,third.identity,"TQQQ","third",client4,broker4,"SELL"))
+            self.fill(third,client4,broker4,last_remaining,"55.99")
+            done=self.terminal()
+            self.assertEqual(("TQQQ_TERMINAL_EXIT_VERIFIED",last_remaining,0,holding),(done.status,done.qty,done.residual,done.stage_target))
+            self.assertEqual(0,current()["holding"])
+            return
         obs=us.receipt(continuation.identity,client3,broker3,"SELL",remaining,remaining,"55.99")
         r=self.runtime.receipts.receive(identity=continuation.identity,symbol="TQQQ",attempt_id="final-residual",
             observation=obs,authoritative_fill=True)
@@ -523,3 +554,6 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
 
     def test_partial_final_after_arm_tamper_fenced(self):
         self._partial_final_original(False,after_arm_tamper=True)
+
+    def test_partial_final_two_terminal_cancellations_exact_residual(self):
+        self._partial_final_original(False,multi_partial=True)
