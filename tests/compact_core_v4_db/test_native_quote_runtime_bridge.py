@@ -1,5 +1,5 @@
 """Native holding events -> independent real isolated session decision inboxes."""
-from datetime import date
+from datetime import date,timedelta
 from hashlib import sha256
 from threading import Event
 from concurrent.futures import ThreadPoolExecutor
@@ -56,6 +56,7 @@ class KRBridge(BridgeFixture,unittest.TestCase):
     position=kr.KRRuntimeProtection.position
     contract=kr.KRRuntimeProtection.contract
     reserve=kr.KRRuntimeProtection.reserve
+    arm=kr.KRRuntimeProtection.arm
     def setUp(self):
         kr.KRRuntimeProtection.setUp(self)
         self.now=kr.at(10,0,1)
@@ -138,6 +139,30 @@ class KRBridge(BridgeFixture,unittest.TestCase):
         self.assertEqual("STALE_NATIVE_CLAIM_RETIRED",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
         self.assertEqual("CLAIMED",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
 
+    def test_native_kr_sell_final_disconnect_consumes_permit_no_request(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        self.wire_start(self.rt,[NativeSubscription("005930")])
+        self.receive(kr_trade("005930","93"));self.bridge.dispatch_one("005930")
+        claim=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).claim
+        out=self.reserve(claim,"kr-final",contract=None,verified_stage_state=False)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+        token=self.arm(out,"005930");self.assertIsNotNone(token)
+        self.s.gate.quarantine(self.s.owner)
+        fake=FakeTransport()
+        self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",self.rt.dispatch_sell_fake(token,fake,verified_fresh_quote=True))
+        self.assertEqual([],fake.requests)
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_sell_fake(token,fake,verified_fresh_quote=True))
+
+    def test_native_kr_sell_disconnect_before_arm_blocks(self):
+        self.wire_start(self.rt,[NativeSubscription("005930")])
+        self.receive(kr_trade("005930","93"));self.bridge.dispatch_one("005930")
+        claim=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).claim
+        out=self.reserve(claim,"kr-arm",contract=None,verified_stage_state=False)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+        self.s.gate.quarantine(self.s.owner)
+        self.assertIsNone(self.arm(out,"005930"))
+        self.assertEqual(0,self.count(self.g.dispatch_journal))
+
     def test_kodex_native_add_disconnect_during_cash_reserve_rolls_back(self):
         import test_kr_infinite_add as add
         add.KRInfiniteAdd.fund(self);w,c=add.KRInfiniteAdd.witnesses(self)
@@ -198,6 +223,36 @@ class USBridge(BridgeFixture,unittest.TestCase):
     reopen=us.MandatoryProtectionRuntime.reopen
     def tearDown(self):
         self.wire_end();us.MandatoryProtectionRuntime.tearDown(self)
+    def native_us_reservation(self,attempt):
+        from trader.execution_state import SemanticActionIdentity
+        self.start(day=date(2026,12,24));self.now=us.at(10,15,1,day=self.us.trading_date)
+        self.wire_start(self.runtime,[NativeSubscription("A","NASDAQ")])
+        frame=wire.trade(("HDFSCNT0","DNASA")).replace("20261223","20261224").replace("203.5","93.5").replace("203.4","93.4").replace("203.6","93.6")
+        self.receive(frame);self.bridge.dispatch_one("A")
+        claim=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).claim
+        _,args=us.hard_fixture(self.us,93,symbol="A");args.pop("now")
+        ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"US_STANDARD","cycle","SELL:HARD_STOP_FULL_EXIT",self.us.trading_date)
+        res=dict(identity=ident,attempt_id=attempt,client_order_key=attempt+"-key",writer_term=1,custody_snapshot_id="snap",verified_fresh_custody=True)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.runtime.reserve_hard_stop(claim,**args,**res).status)
+        return dict(identity=ident,symbol="A",attempt_id=attempt,writer_term=1,custody_snapshot_id="snap",verified_fresh_quote=True)
+
+    def test_us_original_quote_deadline_fences_final_even_true_caller_flag(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        arm=self.native_us_reservation("us-deadline")
+        token=self.runtime.arm_sell(**arm);self.assertIsNotNone(token)
+        self.now+=timedelta(seconds=6)
+        fake=FakeTransport()
+        self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",self.runtime.dispatch_sell_fake(token,fake,verified_fresh_quote=True))
+        self.assertEqual([],fake.requests)
+
+    def test_us_original_deadline_tamper_blocks_arm(self):
+        arm=self.native_us_reservation("us-tamper")
+        with self.engine.begin() as db:
+            o=self.runtime._sell.outcomes
+            db.execute(o.update().where(o.c.attempt_id=="us-tamper").values(native_quote_deadline=(self.now+timedelta(hours=1)).isoformat()))
+        self.assertIsNone(self.runtime.arm_sell(**arm))
+        self.assertEqual(0,self.count(self.g.dispatch_journal))
+
     def test_us_native_stop_disconnect_during_reserve_rolls_back(self):
         from trader.execution_state import SemanticActionIdentity
         self.start(day=date(2026,12,24));self.now=us.at(10,15,1,day=self.us.trading_date)

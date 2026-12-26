@@ -46,7 +46,8 @@ class IsolatedUSSessionRuntime:
         self._inbox=IsolatedDurableDecisionInbox(gateway.engine)
         self._sell=IsolatedDecisionReservationHandoff(self._inbox,gateway,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence)
         self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence)
-        self._sell_fence=IsolatedPreIOFence(gateway,us_session_gate=self._gate)
+        self._sell_fence=IsolatedPreIOFence(gateway,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence,
+            native_outcomes=self._sell.outcomes,native_events=self._inbox.events)
         self._buy_fence=IsolatedBuyPreIOFence(cash_gate,us_session_gate=self._gate)
         self._gateway,self._cash_gate=gateway,cash_gate
         self._cash_refresh=IsolatedBuyCashRefresh(cash_gate)
@@ -136,7 +137,8 @@ class IsolatedUSSessionRuntime:
                 return out("TQQQ_ACTION_MISMATCH")
         except (ValueError,TypeError,AttributeError,KeyError,ArithmeticError):
             return out("TQQQ_EVIDENCE_UNPROVEN")
-        return self._sell.reserve_then_complete(claim,qty=decision.advisory_sell_qty,**reservation)
+        return self._sell.reserve_then_complete(claim,qty=decision.advisory_sell_qty,
+            _native_quote_deadline=min(event.source_at,event.observed_at)+max_quote_age,**reservation)
 
     def reserve_verified_entry(self,claim,**inputs):
         if not self._valid_reservation(claim,inputs) or "now" in inputs:

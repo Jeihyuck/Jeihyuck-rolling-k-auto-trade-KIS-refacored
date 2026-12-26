@@ -86,7 +86,7 @@ class LoopbackWire(unittest.TestCase):
 
 
 class LoopbackRuntimeBridge(unittest.TestCase):
-    def test_actual_native_wire_reaches_existing_us_protection_inbox(self):
+    def test_actual_native_wire_reaches_existing_us_protection_inbox_and_fake_order(self):
         import test_us_session_runtime as us
         from trader.compact_core_v4.decision_events import Lane
         from trader.compact_core_v4.durable_ws_owner import IsolatedWSLeaseRegistry
@@ -96,12 +96,13 @@ class LoopbackRuntimeBridge(unittest.TestCase):
         registry=None;s=None
         finish=Event()
         try:
-            rt.start(day=date(2026,12,23));rt.now=us.at(10,15,1,day=rt.us.trading_date)
+            rt.start(day=date(2026,12,24));rt.now=us.at(10,15,1,day=rt.us.trading_date)
             registry=IsolatedWSLeaseRegistry(rt.engine,fixture_clock=lambda:1_800_000_000.)
             registry.metadata.create_all(rt.engine)
             key=("HDFSCNT0","DNASA")
             def handler(conn):
-                conn.recv(timeout=2);conn.send(fixture.ack(key));conn.send(fixture.trade(key))
+                conn.recv(timeout=2);conn.send(fixture.ack(key))
+                conn.send(fixture.trade(key).replace("20261223","20261224").replace("203.5","93.5").replace("203.4","93.4").replace("203.6","93.6"))
                 finish.wait(3);conn.close()
             with serve(handler,"127.0.0.1",19453,ping_interval=None) as server:
                 th=Thread(target=server.serve_forever,daemon=True);th.start()
@@ -120,6 +121,17 @@ class LoopbackRuntimeBridge(unittest.TestCase):
                     self.assertEqual("QUEUED",bridge.dispatch_one("A"))
                     claim=bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
                     self.assertEqual(("CLAIMED","A","US_WS_COLLECTOR"),(claim.status,claim.claim.item.event.symbol,claim.claim.item.event.source_id))
+                    from trader.execution_state import SemanticActionIdentity
+                    from trader.compact_core_v4.preio_fence import FakeTransport
+                    _,args=us.hard_fixture(rt.us,93,symbol="A");args.pop("now")
+                    identity=SemanticActionIdentity("practice",rt.account,"US",rt.us.epoch,"US_STANDARD","cycle","SELL:HARD_STOP_FULL_EXIT",rt.us.trading_date)
+                    out=rt.runtime.reserve_hard_stop(claim.claim,**args,identity=identity,attempt_id="wire-hard",client_order_key="wire-hard-key",writer_term=1,custody_snapshot_id="snap",verified_fresh_custody=True)
+                    self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+                    permit=rt.runtime.arm_sell(identity=identity,symbol="A",attempt_id="wire-hard",writer_term=1,custody_snapshot_id="snap",verified_fresh_quote=True)
+                    self.assertIsNotNone(permit)
+                    fake=FakeTransport()
+                    self.assertEqual("FAKE_ACK_OBSERVED",rt.runtime.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+                    self.assertEqual(["wire-hard"],fake.requests)
                 finally:
                     finish.set()
                     if s:s.stop()

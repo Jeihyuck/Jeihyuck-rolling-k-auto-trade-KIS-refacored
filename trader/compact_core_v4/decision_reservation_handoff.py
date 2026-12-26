@@ -5,6 +5,7 @@ and physical reservation are durable. Transaction rollback preserves the origina
 advisory. A linked result is still not transport authority or broker ACK.
 """
 from dataclasses import dataclass
+from datetime import datetime
 import sqlalchemy as sa
 from .us_session_gate import SessionReservationExpired
 from .native_quote_generation_fence import NativeQuoteGenerationFence,NativeGenerationExpired
@@ -41,7 +42,9 @@ class IsolatedDecisionReservationHandoff:
           sa.Column("client_key",sa.String,nullable=False),
           sa.Column("qty",sa.Integer,nullable=False),
           sa.Column("native_kr_proof",sa.JSON),
-          sa.Column("native_kr_proof_digest",sa.String(64)))
+          sa.Column("native_kr_proof_digest",sa.String(64)),
+          sa.Column("native_quote_deadline",sa.String),
+          sa.Column("native_quote_deadline_digest",sa.String(64)))
     def reserve_us_hard_stop(self, claim, *, holdings, position, evidence, now,
                              max_quote_age, native_price_field, **reservation):
         """Re-evaluate a scoped hard stop before the atomic SELL handoff.
@@ -67,7 +70,8 @@ class IsolatedDecisionReservationHandoff:
                 or identity.lifecycle_id!=position["position_cycle_id"]
                 or "qty" in reservation):
             return blocked("US_HARD_STOP_ACTION_MISMATCH")
-        return self.reserve_then_complete(claim,qty=decision.sell_qty,**reservation)
+        return self.reserve_then_complete(claim,qty=decision.sell_qty,
+            _native_quote_deadline=min(claim.item.event.source_at,claim.item.event.observed_at)+max_quote_age,**reservation)
 
     def reserve_us_soft_stop(self, claim, *, holdings, position, evidence, now,
                              max_quote_age, native_price_field, risk_witness, **reservation):
@@ -91,10 +95,11 @@ class IsolatedDecisionReservationHandoff:
                 or "qty" in reservation or "_prior_soft_fill" in reservation):
             return blocked("US_SOFT_STOP_ACTION_MISMATCH")
         prior=(decision.prior_client_key,decision.prior_filled_qty) if decision.prior_client_key else None
-        return self.reserve_then_complete(claim,qty=decision.sell_qty,_prior_soft_fill=prior,**reservation)
+        return self.reserve_then_complete(claim,qty=decision.sell_qty,_prior_soft_fill=prior,
+            _native_quote_deadline=min(claim.item.event.source_at,claim.item.event.observed_at)+max_quote_age,**reservation)
 
     def reserve_then_complete(self,claim,*,identity,attempt_id,client_order_key,qty,writer_term,
-                              custody_snapshot_id,verified_fresh_custody,_prior_soft_fill=None,_kr_native_proof=None,_kr_stage_guard=None):
+                              custody_snapshot_id,verified_fresh_custody,_prior_soft_fill=None,_kr_native_proof=None,_kr_stage_guard=None,_native_quote_deadline=None):
         blocked=lambda reason:HandoffResult(reason,attempt_id)
         if (not isinstance(identity,SemanticActionIdentity) or not isinstance(claim,DurableDecisionClaim) or claim.lane not in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION)
                 or claim.item.quote is None or claim.scope!=claim.item.event.scope
@@ -150,7 +155,19 @@ class IsolatedDecisionReservationHandoff:
                     or _kr_native_proof.stage!="KR_US_"+_kr_stage_guard.next_stage
                     or _kr_stage_guard.outcomes is not self.outcomes or _kr_stage_guard.events is not self.inbox.events):
                 return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
-        def native_current():return self._native_quote_fence is None or self._native_quote_fence.current(claim.item.event)
+        native_deadline=None
+        if self._native_quote_fence is not None and self._native_quote_fence.applies(claim.item.event):
+            try:
+                native_deadline=datetime.fromisoformat(_kr_native_proof.quote_deadline) if _kr_native_proof is not None else _native_quote_deadline
+                if not isinstance(native_deadline,datetime) or native_deadline.tzinfo is None or native_deadline.utcoffset() is None or self._session is None:
+                    return blocked("NATIVE_QUOTE_DEADLINE_UNPROVEN")
+            except (ValueError,TypeError,AttributeError):return blocked("NATIVE_QUOTE_DEADLINE_UNPROVEN")
+        def native_current():
+            if self._native_quote_fence is None:return True
+            if not self._native_quote_fence.current(claim.item.event):return False
+            return native_deadline is None or claim.item.event.observed_at<=self._session.clock()<=native_deadline
+        deadline_text=native_deadline.isoformat() if native_deadline is not None else None
+        deadline_digest=NativeQuoteGenerationFence.deadline_digest(claim.identity,digest,identity.action_key,attempt_id,deadline_text) if deadline_text is not None else None
         if not native_current():return blocked("NATIVE_QUOTE_GENERATION_FENCED")
         native_payload=_kr_native_proof.payload() if _kr_native_proof is not None else None
         native_digest=kr_proof_digest(native_payload) if native_payload is not None else None
@@ -164,7 +181,7 @@ class IsolatedDecisionReservationHandoff:
                 if event is None or event["digest"]!=digest or event["payload"]!=p or event["symbol"]!=claim.item.event.symbol:return blocked("ADVISORY_PAYLOAD_MISMATCH")
                 old=c.execute(sa.select(self.outcomes).where(self.outcomes.c.identity==claim.identity)).mappings().one_or_none()
                 if old is not None:
-                    if event["state"]=="DONE" and all(old[k]==v for k,v in dict(digest=digest,action_key=identity.action_key,attempt_id=attempt_id,client_key=client_order_key,qty=qty,native_kr_proof=native_payload,native_kr_proof_digest=native_digest).items()):
+                    if event["state"]=="DONE" and all(old[k]==v for k,v in dict(digest=digest,action_key=identity.action_key,attempt_id=attempt_id,client_key=client_order_key,qty=qty,native_kr_proof=native_payload,native_kr_proof_digest=native_digest,native_quote_deadline=deadline_text,native_quote_deadline_digest=deadline_digest).items()):
                         return blocked("ALREADY_LINKED_NO_DISPATCH")
                     return blocked("ADVISORY_OUTCOME_CONFLICT")
                 if event["state"]!="CLAIMED" or event["token"]!=claim.token or event["term"]!=claim.term:
@@ -184,7 +201,7 @@ class IsolatedDecisionReservationHandoff:
                 if not native_current():raise NativeGenerationExpired()
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
                 c.execute(self.outcomes.insert().values(identity=claim.identity,digest=digest,action_key=identity.action_key,
-                    attempt_id=attempt_id,client_key=client_order_key,qty=qty,native_kr_proof=native_payload,native_kr_proof_digest=native_digest))
+                    attempt_id=attempt_id,client_key=client_order_key,qty=qty,native_kr_proof=native_payload,native_kr_proof_digest=native_digest,native_quote_deadline=deadline_text,native_quote_deadline_digest=deadline_digest))
                 done=c.execute(e.update().where(e.c.id==event["id"],e.c.state=="CLAIMED",e.c.token==claim.token,
                     e.c.term==claim.term).values(state="DONE",token=None,term=None))
                 if done.rowcount!=1:raise RuntimeError("advisory acknowledgement lost; roll back reservation")
