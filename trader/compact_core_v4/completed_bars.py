@@ -82,6 +82,9 @@ class IncrementalBarWindow:
         self._open = session_open
         self._opening_end = session_open + 30 * MINUTE
         self._recent = deque(maxlen=recent_limit)
+        # Bounded timestamp index alongside the deque. Repeated overlapping
+        # native REST pages are common: duplicates must not scan both windows.
+        self._recent_by_start = {}
         self._opening = {}
         self._count = self._volume = 0
         self._turnover = Decimal(0)
@@ -97,10 +100,9 @@ class IncrementalBarWindow:
             return "SCOPE_REJECTED"
         with self._lock:
             if self._last is not None and bar.start <= self._last.start:
-                for prior in (*self._opening.values(), *self._recent):
-                    if prior.start == bar.start:
-                        return "DUPLICATE" if prior == bar else "REBUILD_REQUIRED"
-                return "REBUILD_REQUIRED"
+                prior=self._opening.get(bar.start)
+                if prior is None:prior=self._recent_by_start.get(bar.start)
+                return "DUPLICATE" if prior is not None and prior==bar else "REBUILD_REQUIRED"
             if self._last is not None and (e.sequence <= self._last.event.sequence or e.source_at < self._last.event.source_at or e.observed_at < self._last.event.observed_at):
                 return "REBUILD_REQUIRED"
             expected = self._open if self._last is None else self._last.start + MINUTE
@@ -108,7 +110,10 @@ class IncrementalBarWindow:
                 self._gap = True  # cannot infer whether absent interval had no trades
             if bar.start < self._opening_end:
                 self._opening[bar.start] = bar
+            if len(self._recent)==self._recent.maxlen:
+                self._recent_by_start.pop(self._recent[0].start)
             self._recent.append(bar)
+            self._recent_by_start[bar.start]=bar
             self._count += 1
             self._volume += bar.volume
             self._turnover = (self._turnover + bar.turnover
