@@ -42,6 +42,15 @@ class IsolatedReservationGateway:
         self.metadata = sa.MetaData()
         self.actions, self.attempts = build_execution_claim_tables(self.metadata, "cc_v4_iso_claim", "cc_v4_iso_attempt")
         self.claims = DurableExecutionClaimRepo(engine, self.actions, self.attempts)
+        # Runner partial/final is a lifecycle-wide budget, including prior
+        # Trading Epochs. Index the bounded stage lookup; no full claim scan.
+        sa.Index("ix_cc_v4_iso_runner_lifecycle",self.actions.c.market,self.actions.c.account_id,
+            self.actions.c.strategy_owner,self.actions.c.lifecycle_id,self.actions.c.action,self.actions.c.action_instance)
+        self.us_runner_proofs=sa.Table("cc_v4_iso_us_runner_proof",self.metadata,
+            sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("account",sa.String,nullable=False),
+            sa.Column("cycle",sa.String,nullable=False),sa.Column("stage",sa.String,nullable=False),
+            sa.Column("payload",sa.JSON,nullable=False),sa.Column("proof_digest",sa.String(64),nullable=False),
+            sa.Index("ix_cc_v4_iso_us_runner_proof_cycle","account","cycle","stage"))
         self.writer = sa.Table("cc_v4_iso_writer", self.metadata,
             sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
             sa.Column("epoch",sa.String,nullable=False),sa.Column("term",sa.Integer,nullable=False))
