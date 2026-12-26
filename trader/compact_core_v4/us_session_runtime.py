@@ -9,6 +9,7 @@ must still be wired before practice deployment.
 from dataclasses import dataclass
 from datetime import timedelta
 import sqlalchemy as sa
+from .native_quote_generation_fence import NativeQuoteGenerationFence
 
 from .decision_events import Lane, DecisionWorkset, route_event
 from .durable_decision_inbox import IsolatedDurableDecisionInbox, DurableDecisionClaim
@@ -41,9 +42,10 @@ class IsolatedUSSessionRuntime:
             raise ValueError("one isolated US account/session and writer term required")
         self._scope, self._workset, self._writer_term = window.scope, workset, writer_term
         self._gate=IsolatedUSSessionGate(window,clock)
+        self._native_quote_fence=NativeQuoteGenerationFence(self._scope)
         self._inbox=IsolatedDurableDecisionInbox(gateway.engine)
-        self._sell=IsolatedDecisionReservationHandoff(self._inbox,gateway,us_session_gate=self._gate)
-        self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,us_session_gate=self._gate)
+        self._sell=IsolatedDecisionReservationHandoff(self._inbox,gateway,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence)
+        self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence)
         self._sell_fence=IsolatedPreIOFence(gateway,us_session_gate=self._gate)
         self._buy_fence=IsolatedBuyPreIOFence(cash_gate,us_session_gate=self._gate)
         self._gateway,self._cash_gate=gateway,cash_gate

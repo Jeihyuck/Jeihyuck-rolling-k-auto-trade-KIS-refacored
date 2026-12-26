@@ -7,6 +7,7 @@ advisory. A linked result is still not transport authority or broker ACK.
 from dataclasses import dataclass
 import sqlalchemy as sa
 from .us_session_gate import SessionReservationExpired
+from .native_quote_generation_fence import NativeQuoteGenerationFence,NativeGenerationExpired
 from .kr_session_gate import IsolatedKRSessionGate,select_isolated_session_gate, advisory_fence_status
 from .kr_pb1_native_proposal import KRProtectionProof,kr_proof_digest
 from trader.execution_state import SemanticActionIdentity
@@ -24,9 +25,12 @@ class HandoffResult:
 
 
 class IsolatedDecisionReservationHandoff:
-    def __init__(self,inbox,gateway, *, us_session_gate=None, kr_session_gate=None):
+    def __init__(self,inbox,gateway, *, us_session_gate=None, kr_session_gate=None,native_quote_fence=None):
         if (not isinstance(inbox,IsolatedDurableDecisionInbox) or not isinstance(gateway,IsolatedReservationGateway)
                 or inbox.engine is not gateway.engine):raise ValueError("same isolated engine required")
+        if native_quote_fence is not None and type(native_quote_fence) is not NativeQuoteGenerationFence:
+            raise ValueError("exact isolated native fence required")
+        self._native_quote_fence=native_quote_fence
         self._session=select_isolated_session_gate(us_session_gate,kr_session_gate)
         self.inbox=inbox;self.gateway=gateway
         self.outcomes=sa.Table("cc_v4_iso_advisory_reservation",inbox.metadata,
@@ -146,6 +150,8 @@ class IsolatedDecisionReservationHandoff:
                     or _kr_native_proof.stage!="KR_US_"+_kr_stage_guard.next_stage
                     or _kr_stage_guard.outcomes is not self.outcomes or _kr_stage_guard.events is not self.inbox.events):
                 return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
+        def native_current():return self._native_quote_fence is None or self._native_quote_fence.current(claim.item.event)
+        if not native_current():return blocked("NATIVE_QUOTE_GENERATION_FENCED")
         native_payload=_kr_native_proof.payload() if _kr_native_proof is not None else None
         native_digest=kr_proof_digest(native_payload) if native_payload is not None else None
         if self._session is not None and not self._session.allows_item(claim.item):return blocked(advisory_fence_status(self._session))
@@ -164,6 +170,7 @@ class IsolatedDecisionReservationHandoff:
                 if event["state"]!="CLAIMED" or event["token"]!=claim.token or event["term"]!=claim.term:
                     return blocked("ADVISORY_CLAIM_STALE")
                 if self._session is not None and not self._session.allows_item(claim.item):return blocked(advisory_fence_status(self._session))
+                if not native_current():return blocked("NATIVE_QUOTE_GENERATION_FENCED")
                 result=self.gateway.reserve_sell(scope=claim.scope,identity=identity,symbol=claim.item.event.symbol,
                     attempt_id=attempt_id,client_order_key=client_order_key,qty=qty,writer_term=writer_term,
                     custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,_prior_soft_fill=_prior_soft_fill,_conn=c,
@@ -174,6 +181,7 @@ class IsolatedDecisionReservationHandoff:
                     _kr_infinite_stage_tables=(self.outcomes,self.inbox.events) if _kr_native_proof is not None
                         and identity.strategy_owner=="KR_INFINITE" else None)
                 if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":return blocked(result.status)
+                if not native_current():raise NativeGenerationExpired()
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
                 c.execute(self.outcomes.insert().values(identity=claim.identity,digest=digest,action_key=identity.action_key,
                     attempt_id=attempt_id,client_key=client_order_key,qty=qty,native_kr_proof=native_payload,native_kr_proof_digest=native_digest))
@@ -181,6 +189,9 @@ class IsolatedDecisionReservationHandoff:
                     e.c.term==claim.term).values(state="DONE",token=None,term=None))
                 if done.rowcount!=1:raise RuntimeError("advisory acknowledgement lost; roll back reservation")
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
+                if not native_current():raise NativeGenerationExpired()
                 return blocked("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED")
+        except NativeGenerationExpired:
+            return blocked("NATIVE_QUOTE_GENERATION_FENCED")
         except SessionReservationExpired:
             return blocked(advisory_fence_status(self._session))

@@ -18,6 +18,7 @@ import test_us_session_runtime as us
 
 def kr_trade(symbol,price="70100"):
     fields=[symbol,"100000",price,"2","100","0.14","70000","69900","70200","69800","70200","70100","25","12345"]
+    fields[10]=str(int(price)+1);fields[11]=price
     fields+=['0']*(46-len(fields));fields[33]="20261224"
     return "0|H0STCNT0|1|"+"^".join(fields)
 
@@ -52,6 +53,9 @@ class BridgeFixture:
 class KRBridge(BridgeFixture,unittest.TestCase):
     count=kr.KRRuntimeProtection.count
     connect=kr.KRRuntimeProtection.connect
+    position=kr.KRRuntimeProtection.position
+    contract=kr.KRRuntimeProtection.contract
+    reserve=kr.KRRuntimeProtection.reserve
     def setUp(self):
         kr.KRRuntimeProtection.setUp(self)
         self.now=kr.at(10,0,1)
@@ -134,6 +138,45 @@ class KRBridge(BridgeFixture,unittest.TestCase):
         self.assertEqual("STALE_NATIVE_CLAIM_RETIRED",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
         self.assertEqual("CLAIMED",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
 
+    def test_kodex_native_add_disconnect_during_cash_reserve_rolls_back(self):
+        import test_kr_infinite_add as add
+        add.KRInfiniteAdd.fund(self);w,c=add.KRInfiniteAdd.witnesses(self)
+        self.wire_start(self.rt,[NativeSubscription("122630")])
+        self.receive(kr_trade("122630","52000"));self.assertEqual("QUEUED",self.bridge.dispatch_one("122630"))
+        claim=self.bridge.claim_protection(Lane.INFINITE_PROTECTION,term=1).claim
+        original=self.buy.reserve_initial_buy
+        def after_reserve(**kw):
+            result=original(**kw);self.assertEqual("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",result.status)
+            self.s.gate.quarantine(self.s.owner);return result
+        with patch.object(self.buy,"reserve_initial_buy",side_effect=after_reserve):
+            self.assertEqual("NATIVE_QUOTE_GENERATION_FENCED",add.KRInfiniteAdd.reserve(self,claim,w,c,"kodex-stale").status)
+        self.assertEqual(0,self.count(self.buy.reserved))
+        self.assertEqual(0,self.count(self.rt._buy.outcomes))
+
+    def test_kr_native_stop_disconnect_during_reserve_rolls_back(self):
+        self.wire_start(self.rt,[NativeSubscription("005930")])
+        self.receive(kr_trade("005930","93"));self.assertEqual("QUEUED",self.bridge.dispatch_one("005930"))
+        claim=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).claim
+        original=self.g.reserve_sell
+        def after_reserve(**kw):
+            result=original(**kw)
+            self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",result.status)
+            self.s.gate.quarantine(self.s.owner)
+            return result
+        with patch.object(self.g,"reserve_sell",side_effect=after_reserve):
+            out=self.reserve(claim,"kr-stale",contract=None,verified_stage_state=False)
+        self.assertEqual("NATIVE_QUOTE_GENERATION_FENCED",out.status)
+        self.assertEqual(0,self.count(self.g.reservations))
+        self.assertEqual(0,self.count(self.rt._sell.outcomes))
+        self.assertEqual("NATIVE_QUOTE_GENERATION_FENCED",self.reserve(claim,"kr-stale",contract=None,verified_stage_state=False).status)
+        self.assertTrue(self.rt._inbox.finish(claim,retry=True))
+        self.assertTrue(self.s.stop())
+        self.wire_start(self.rt,[NativeSubscription("005930")],term=2)
+        self.receive(kr_trade("005930","93"));self.assertEqual("QUEUED",self.bridge.dispatch_one("005930"))
+        self.assertEqual("STALE_NATIVE_CLAIM_RETIRED",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
+        fresh=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).claim
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(fresh,"kr-fresh",contract=None,verified_stage_state=False).status)
+
     def test_disconnect_after_journal_old_generation_retired_not_dispatched(self):
         self.wire_start(self.rt,[NativeSubscription("005930")])
         self.receive(kr_trade("005930"));self.assertEqual("QUEUED",self.bridge.dispatch_one("005930"))
@@ -155,6 +198,25 @@ class USBridge(BridgeFixture,unittest.TestCase):
     reopen=us.MandatoryProtectionRuntime.reopen
     def tearDown(self):
         self.wire_end();us.MandatoryProtectionRuntime.tearDown(self)
+    def test_us_native_stop_disconnect_during_reserve_rolls_back(self):
+        from trader.execution_state import SemanticActionIdentity
+        self.start(day=date(2026,12,24));self.now=us.at(10,15,1,day=self.us.trading_date)
+        self.wire_start(self.runtime,[NativeSubscription("A","NASDAQ")])
+        frame=wire.trade(("HDFSCNT0","DNASA")).replace("20261223","20261224").replace("203.5","93.5").replace("203.4","93.4").replace("203.6","93.6")
+        self.receive(frame);self.assertEqual("QUEUED",self.bridge.dispatch_one("A"))
+        claim=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).claim
+        _,args=us.hard_fixture(self.us,93,symbol="A");args.pop("now")
+        ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"US_STANDARD","cycle","SELL:HARD_STOP_FULL_EXIT",self.us.trading_date)
+        res=dict(identity=ident,attempt_id="us-stale",client_order_key="us-stale-key",writer_term=1,custody_snapshot_id="snap",verified_fresh_custody=True)
+        original=self.g.reserve_sell
+        def after_reserve(**kw):
+            result=original(**kw);self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",result.status)
+            self.s.gate.quarantine(self.s.owner);return result
+        with patch.object(self.g,"reserve_sell",side_effect=after_reserve):
+            self.assertEqual("NATIVE_QUOTE_GENERATION_FENCED",self.runtime.reserve_hard_stop(claim,**args,**res).status)
+        self.assertEqual(0,self.count(self.g.reservations))
+        self.assertEqual(0,self.count(self.runtime._sell.outcomes))
+
     def test_pb1_tqqq_independent_quote_lanes_no_entry_wakeup(self):
         self.start(day=date(2026,12,23));self.now=us.at(10,15,1,day=self.us.trading_date)
         self.wire_start(self.runtime,[NativeSubscription(s,"NASDAQ") for s in ("A","TQQQ","B")])

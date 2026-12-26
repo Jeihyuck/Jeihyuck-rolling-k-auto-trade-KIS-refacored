@@ -9,6 +9,7 @@ from decimal import Decimal
 import hashlib
 import sqlalchemy as sa
 from .us_session_gate import SessionReservationExpired
+from .native_quote_generation_fence import NativeQuoteGenerationFence,NativeGenerationExpired
 from .kr_session_gate import select_isolated_session_gate, advisory_fence_status
 from trader.execution_state import SemanticActionIdentity
 from .buy_cash_gate import IsolatedBuyCashGate, _micros
@@ -26,11 +27,14 @@ from .durable_decision_inbox import IsolatedDurableDecisionInbox, DurableDecisio
 
 
 class IsolatedBuyDecisionHandoff:
-    def __init__(self, inbox, cash_gate, *, us_session_gate=None, kr_session_gate=None):
+    def __init__(self, inbox, cash_gate, *, us_session_gate=None, kr_session_gate=None,native_quote_fence=None):
         if (not isinstance(inbox, IsolatedDurableDecisionInbox)
                 or not isinstance(cash_gate, IsolatedBuyCashGate)
                 or inbox.engine is not cash_gate.engine):
             raise ValueError("same isolated engine required")
+        if native_quote_fence is not None and type(native_quote_fence) is not NativeQuoteGenerationFence:
+            raise ValueError("exact isolated native fence required")
+        self._native_quote_fence=native_quote_fence
         self._session=select_isolated_session_gate(us_session_gate,kr_session_gate)
         self.inbox, self.cash_gate = inbox, cash_gate
         self.outcomes = sa.Table("cc_v4_iso_buy_advisory", inbox.metadata,
@@ -259,6 +263,8 @@ class IsolatedBuyDecisionHandoff:
                     and now<=datetime.fromisoformat(_kr_infinite_add.quote_deadline)
                     and now<=datetime.fromisoformat(_kr_infinite_add.cash_deadline))
             return True
+        def native_current():return self._native_quote_fence is None or self._native_quote_fence.current(claim.item.event)
+        if not native_current():return result("NATIVE_QUOTE_GENERATION_FENCED")
         if not allowed_now():return result(advisory_fence_status(self._session))
         try:
             with self.inbox.engine.begin() as c:
@@ -277,6 +283,7 @@ class IsolatedBuyDecisionHandoff:
                 if row["state"] != "CLAIMED" or row["token"] != claim.token or row["term"] != claim.term:
                     return result("ADVISORY_CLAIM_STALE")
                 if not allowed_now():return result(advisory_fence_status(self._session))
+                if not native_current():return result("NATIVE_QUOTE_GENERATION_FENCED")
                 reserve = self.cash_gate.reserve_initial_buy(scope=claim.scope, identity=identity,
                     symbol=claim.item.event.symbol, attempt_id=attempt_id, client_order_key=client_order_key,
                     qty=qty, limit_price=limit_price, fee_buffer=fee_buffer, currency=currency,
@@ -284,6 +291,7 @@ class IsolatedBuyDecisionHandoff:
                     verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c, _slot_admission=_slot_admission,_kr_infinite_add=_kr_infinite_add)
                 if reserve.status != "CASH_RESERVED_NOT_DISPATCH_AUTHORIZED":
                     return result(reserve.status)
+                if not native_current():raise NativeGenerationExpired()
                 if not allowed_now():raise SessionReservationExpired()
                 if _kr_buy_proof is not None:
                     c.execute(self.cash_gate.reserved.update().where(
@@ -293,7 +301,10 @@ class IsolatedBuyDecisionHandoff:
                     e.c.token == claim.token, e.c.term == claim.term).values(state="DONE", token=None, term=None))
                 if done.rowcount != 1:
                     raise RuntimeError("entry acknowledgement lost; roll back native claim and cash")
+                if not native_current():raise NativeGenerationExpired()
                 if not allowed_now():raise SessionReservationExpired()
                 return result("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED")
+        except NativeGenerationExpired:
+            return result("NATIVE_QUOTE_GENERATION_FENCED")
         except SessionReservationExpired:
             return result(advisory_fence_status(self._session))
