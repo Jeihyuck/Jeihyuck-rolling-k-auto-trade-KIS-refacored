@@ -1,0 +1,160 @@
+"""One physical read-only fixture socket per durable lease; no broker I/O.
+
+The fixture transport explicitly models send, receive and proven closure.
+It cannot authenticate to KIS. Real transport and reconnect scheduling are
+separate integration gates. Scope/term never derives from inherited PREP env.
+"""
+from collections import deque
+from threading import RLock
+
+from .durable_ws_owner import IsolatedWSLeaseRegistry
+from .native_ws_ingress import NativeWSIngress, IngressResult
+from .ws_owner import ScopedWSOwner, WSOwner, WSPhase
+from .ws_retry import NativeSubscriptionPump
+
+
+class FixtureNativeSocket:
+    """In-memory read-only transport: typed native subscriptions and wire frames."""
+    def __init__(self, *, close_proven=True):
+        if type(close_proven) is not bool:
+            raise ValueError("explicit fixture closure outcome")
+        self.close_proven=close_proven
+        self.opened=False
+        self.closed=False
+        self.submitted=[]
+        self.incoming=deque()
+        self.echoes=[]
+        self.open_calls=0
+        self._open_guard=RLock()
+
+    def open(self):
+        with self._open_guard:
+            if self.opened or self.closed:
+                return False
+            self.opened=True
+            self.open_calls+=1
+            return True
+
+    def send_subscription(self,key):
+        if not self.opened or self.closed:
+            return False
+        self.submitted.append(key)
+        return True
+
+    def receive(self):
+        return self.incoming.popleft() if self.opened and not self.closed and self.incoming else None
+
+    def echo(self,frame):
+        if not self.opened or self.closed:
+            return False
+        self.echoes.append(frame)
+        return True
+
+    def close(self):
+        if not self.close_proven:
+            return False
+        self.closed=True
+        return True
+
+
+class IsolatedNativeSocketSupervisor:
+    def __init__(self,registry,gate,owner,transport,subscriptions,*,max_subscriptions,**pump_policy):
+        if (not isinstance(registry,IsolatedWSLeaseRegistry) or not isinstance(gate,ScopedWSOwner)
+            or not isinstance(owner,WSOwner) or type(transport) is not FixtureNativeSocket):
+            raise ValueError("isolated registry, owner, and exact fixture transport required")
+        self.registry=registry
+        self.gate=gate
+        self.owner=owner
+        self.transport=transport
+        subs=tuple(subscriptions)
+        self.ingress=NativeWSIngress(gate,owner,subs)
+        self.pump=NativeSubscriptionPump(self.ingress,subs,max_subscriptions=max_subscriptions,**pump_policy)
+        self._guard=RLock()
+        self._claimed=False
+        self._running=False
+        self._terminated=False
+
+    def start(self,*,phase,subscriber_enabled,native_network_allowed,verified_owner):
+        flags=dict(phase=phase,subscriber_enabled=subscriber_enabled,native_network_allowed=native_network_allowed,verified_owner=verified_owner)
+        with self._guard:
+            if self._terminated or self._claimed:
+                return False
+            if not self.registry.acquire_fresh(self.owner,**flags):
+                return False
+            self._claimed=True
+            if not self.gate.acquire(self.owner,**flags):
+                self.registry.retire(self.owner,verified_disconnect=True) # no transport opened
+                self._claimed=False
+                self._terminated=True
+                return False
+            if not self.transport.open():
+                self.gate.quarantine(self.owner)
+                self.registry.retire(self.owner,verified_disconnect=True) # no transport opened by this supervisor
+                self._claimed=False
+                self._terminated=True
+                return False
+            self._running=True
+            return True
+
+    def transition(self,phase):
+        with self._guard:
+            return (self._running and phase in (WSPhase.TRADE_AM,WSPhase.TRADE_PM)
+                    and self.registry.is_current(self.owner) and self.gate.is_current(self.owner))
+
+    def send_step(self,*,now_mono):
+        with self._guard:
+            if not self._running:
+                return None
+            key=self.pump.claim_next(now_mono=now_mono)
+            if key is None:
+                return None
+            sent=self.transport.send_subscription(key)
+            return key if self.pump.complete_send(key,now_mono=now_mono,sent=sent) else None
+
+    def receive_step(self,*,received_at,now_mono):
+        with self._guard:
+            if not self._running:
+                return IngressResult("GENERATION_FENCED")
+            frame=self.transport.receive()
+            if frame is None:
+                return IngressResult("NO_FRAME")
+            result=self.pump.ingest(self.owner,frame,received_at=received_at,now_mono=now_mono)
+            if result.status=="HEARTBEAT":
+                if not self.transport.echo(frame):
+                    self.stop()
+            elif result.status=="FEED_QUARANTINED":
+                self.stop()
+            return result
+
+    def health(self,*,now,max_source_age,max_observed_age):
+        """Per-symbol observed feed health, not REST success or process existence."""
+        with self._guard:
+            out={}
+            for key,sub in self.ingress._wanted.items():
+                if not self._running or not self.gate.is_current(self.owner):
+                    out[sub.symbol]="DISCONNECTED"
+                elif key in self.pump.excess:
+                    out[sub.symbol]="NOT_SUBSCRIBED_CAPACITY"
+                elif key not in self.pump._acked:
+                    out[sub.symbol]="ACK_PENDING"
+                else:
+                    f=dict(now=now,max_source_age=max_source_age,max_observed_age=max_observed_age)
+                    q=self.gate.read(self.owner.scope,sub.symbol,require_two_sided=False,**f)
+                    out[sub.symbol]=("NO_FRESH_TRADE" if q is None else
+                                      "FRESH_TWO_SIDED" if q.has_two_sided_quote else "NO_EXECUTABLE_BOOK")
+            return out
+
+    def stop(self):
+        with self._guard:
+            if not self._claimed:
+                return False
+            self._running=False
+            self._terminated=True
+            self.gate.quarantine(self.owner)
+            # Unknown physical closure keeps the durable token reserved.
+            if not self.transport.close():
+                return False
+            retired=self.registry.retire(self.owner,verified_disconnect=True)
+            if retired:
+                self._claimed=False
+            return retired
