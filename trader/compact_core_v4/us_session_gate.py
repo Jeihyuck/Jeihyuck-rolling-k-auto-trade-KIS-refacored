@@ -76,14 +76,33 @@ class IsolatedUSSessionGate:
     def allows(self, scope, *, entry):
         return self.window.allows(scope, Lane.ENTRY if entry else Lane.PB1_PROTECTION, self.clock())
 
-    def _filter(self, items):
+    def allows_item(self, item):
+        from .decision_inputs import BoundDecisionInput
+        if not isinstance(item, BoundDecisionInput):
+            return False
         now = self.clock()
-        return tuple(i for i in items if self.window.allows(i.event.scope, i.lane, now)
-                     and self.window.start <= i.event.source_at <= i.event.observed_at <= now
-                     and self.window.allows(i.event.scope, i.lane, i.event.observed_at))
+        return (self.window.allows(item.event.scope, item.lane, now)
+                and self.window.start <= item.event.source_at <= item.event.observed_at <= now
+                and self.window.allows(item.event.scope, item.lane, item.event.observed_at))
+
+    def prior_session_item(self, item):
+        """Only a verified same-day prior-owner event can be retired."""
+        from .decision_inputs import BoundDecisionInput
+        return (isinstance(item, BoundDecisionInput)
+                and item.event.scope == self.window.scope
+                and self.window.owner == "afternoon"
+                and self.window.allows(item.event.scope, item.lane, self.clock())
+                and item.event.source_at < self.window.start)
+
+    def _filter(self, items):
+        return tuple(i for i in items if self.allows_item(i))
 
     def quote(self, observation, workset):
         return self._filter(bind_quote(observation, workset))
 
     def bar(self, completed, window, workset):
         return self._filter(bind_completed_bar(completed, window, workset))
+
+
+class SessionReservationExpired(RuntimeError):
+    """Rollback an uncommitted advisory reservation when its session ends."""

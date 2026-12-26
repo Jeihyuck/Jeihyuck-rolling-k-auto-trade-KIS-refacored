@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
 import sqlalchemy as sa
+from .us_session_gate import IsolatedUSSessionGate, SessionReservationExpired
 from trader.execution_state import SemanticActionIdentity
 from .buy_cash_gate import IsolatedBuyCashGate, _micros
 from .decision_events import Lane
@@ -23,11 +24,14 @@ from .durable_decision_inbox import IsolatedDurableDecisionInbox, DurableDecisio
 
 
 class IsolatedBuyDecisionHandoff:
-    def __init__(self, inbox, cash_gate):
+    def __init__(self, inbox, cash_gate, *, us_session_gate=None):
         if (not isinstance(inbox, IsolatedDurableDecisionInbox)
                 or not isinstance(cash_gate, IsolatedBuyCashGate)
                 or inbox.engine is not cash_gate.engine):
             raise ValueError("same isolated engine required")
+        if us_session_gate is not None and not isinstance(us_session_gate, IsolatedUSSessionGate):
+            raise ValueError("isolated US session required")
+        self._session=us_session_gate
         self.inbox, self.cash_gate = inbox, cash_gate
         self.outcomes = sa.Table("cc_v4_iso_buy_advisory", inbox.metadata,
             sa.Column("identity", sa.String(64), primary_key=True),
@@ -224,31 +228,38 @@ class IsolatedBuyDecisionHandoff:
                      client_key=client_order_key, qty=qty, price_micros=price,
                      fee_micros=fee, currency=currency, native_evidence=_native_evidence)
         k = self.inbox.key(claim.scope, Lane.ENTRY)
-        with self.inbox.engine.begin() as c:
-            owner = self.inbox._lock(c, k)
-            if owner is None or owner["term"] != claim.term:
-                return result("ADVISORY_TERM_STALE")
-            e = self.inbox.events
-            row = c.execute(sa.select(e).where(e.c.lane_key == k, e.c.identity == claim.identity)).mappings().one_or_none()
-            if row is None or row["digest"] != digest or row["payload"] != payload or row["symbol"] != claim.item.event.symbol:
-                return result("ADVISORY_PAYLOAD_MISMATCH")
-            old = c.execute(sa.select(self.outcomes).where(self.outcomes.c.identity == claim.identity)).mappings().one_or_none()
-            if old is not None:
-                if row["state"] == "DONE" and all(old[key] == val for key,val in exact.items()):
-                    return result("ALREADY_LINKED_NO_DISPATCH")
-                return result("ADVISORY_OUTCOME_CONFLICT")
-            if row["state"] != "CLAIMED" or row["token"] != claim.token or row["term"] != claim.term:
-                return result("ADVISORY_CLAIM_STALE")
-            reserve = self.cash_gate.reserve_initial_buy(scope=claim.scope, identity=identity,
-                symbol=claim.item.event.symbol, attempt_id=attempt_id, client_order_key=client_order_key,
-                qty=qty, limit_price=limit_price, fee_buffer=fee_buffer, currency=currency,
-                writer_term=writer_term, cash_snapshot_id=cash_snapshot_id, custody_snapshot_id=custody_snapshot_id,
-                verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c, _slot_admission=_slot_admission)
-            if reserve.status != "CASH_RESERVED_NOT_DISPATCH_AUTHORIZED":
-                return result(reserve.status)
-            c.execute(self.outcomes.insert().values(identity=claim.identity, **exact))
-            done = c.execute(e.update().where(e.c.id == row["id"], e.c.state == "CLAIMED",
-                e.c.token == claim.token, e.c.term == claim.term).values(state="DONE", token=None, term=None))
-            if done.rowcount != 1:
-                raise RuntimeError("entry acknowledgement lost; roll back native claim and cash")
-            return result("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED")
+        if self._session is not None and not self._session.allows_item(claim.item):return result("US_SESSION_ADVISORY_FENCED")
+        try:
+            with self.inbox.engine.begin() as c:
+                owner = self.inbox._lock(c, k)
+                if owner is None or owner["term"] != claim.term:
+                    return result("ADVISORY_TERM_STALE")
+                e = self.inbox.events
+                row = c.execute(sa.select(e).where(e.c.lane_key == k, e.c.identity == claim.identity)).mappings().one_or_none()
+                if row is None or row["digest"] != digest or row["payload"] != payload or row["symbol"] != claim.item.event.symbol:
+                    return result("ADVISORY_PAYLOAD_MISMATCH")
+                old = c.execute(sa.select(self.outcomes).where(self.outcomes.c.identity == claim.identity)).mappings().one_or_none()
+                if old is not None:
+                    if row["state"] == "DONE" and all(old[key] == val for key,val in exact.items()):
+                        return result("ALREADY_LINKED_NO_DISPATCH")
+                    return result("ADVISORY_OUTCOME_CONFLICT")
+                if row["state"] != "CLAIMED" or row["token"] != claim.token or row["term"] != claim.term:
+                    return result("ADVISORY_CLAIM_STALE")
+                if self._session is not None and not self._session.allows_item(claim.item):return result("US_SESSION_ADVISORY_FENCED")
+                reserve = self.cash_gate.reserve_initial_buy(scope=claim.scope, identity=identity,
+                    symbol=claim.item.event.symbol, attempt_id=attempt_id, client_order_key=client_order_key,
+                    qty=qty, limit_price=limit_price, fee_buffer=fee_buffer, currency=currency,
+                    writer_term=writer_term, cash_snapshot_id=cash_snapshot_id, custody_snapshot_id=custody_snapshot_id,
+                    verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c, _slot_admission=_slot_admission)
+                if reserve.status != "CASH_RESERVED_NOT_DISPATCH_AUTHORIZED":
+                    return result(reserve.status)
+                if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
+                c.execute(self.outcomes.insert().values(identity=claim.identity, **exact))
+                done = c.execute(e.update().where(e.c.id == row["id"], e.c.state == "CLAIMED",
+                    e.c.token == claim.token, e.c.term == claim.term).values(state="DONE", token=None, term=None))
+                if done.rowcount != 1:
+                    raise RuntimeError("entry acknowledgement lost; roll back native claim and cash")
+                if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
+                return result("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED")
+        except SessionReservationExpired:
+            return result("US_SESSION_ADVISORY_FENCED")

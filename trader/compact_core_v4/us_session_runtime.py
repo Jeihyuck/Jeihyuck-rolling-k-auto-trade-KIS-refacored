@@ -1,0 +1,159 @@
+"""Mandatory isolated US session entry point; no live transport or scheduler.
+
+Compose the native policy adapters and existing durable queues/order fences
+rather than implement a second strategy or sender. Fixture-only lower-level
+APIs remain available for their existing regression tests, never as a live
+fallback. Real clock, scheduler, source authentication and process ownership
+must still be wired before practice deployment.
+"""
+from dataclasses import dataclass
+from datetime import timedelta
+import sqlalchemy as sa
+
+from .decision_events import Lane, DecisionWorkset, route_event
+from .durable_decision_inbox import IsolatedDurableDecisionInbox, DurableDecisionClaim
+from .reservation_gateway import IsolatedReservationGateway
+from .buy_cash_gate import IsolatedBuyCashGate
+from .decision_reservation_handoff import IsolatedDecisionReservationHandoff, HandoffResult
+from .buy_decision_handoff import IsolatedBuyDecisionHandoff
+from .preio_fence import IsolatedPreIOFence
+from .buy_preio_fence import IsolatedBuyPreIOFence
+from .us_session_gate import IsolatedUSSessionGate, USSessionWindow
+
+
+@dataclass(frozen=True)
+class ClaimOutcome:
+    status: str
+    claim: DurableDecisionClaim | None = None
+
+
+class IsolatedUSSessionRuntime:
+    def __init__(self, *, gateway, cash_gate, window, workset, clock, writer_term):
+        if (not isinstance(gateway, IsolatedReservationGateway)
+                or not isinstance(cash_gate, IsolatedBuyCashGate) or cash_gate.g is not gateway
+                or not isinstance(window, USSessionWindow) or not isinstance(workset, DecisionWorkset)
+                or window.scope != workset.scope or type(writer_term) is not int or writer_term<1):
+            raise ValueError("one isolated US account/session and writer term required")
+        self._scope, self._workset, self._writer_term = window.scope, workset, writer_term
+        self._gate=IsolatedUSSessionGate(window,clock)
+        self._inbox=IsolatedDurableDecisionInbox(gateway.engine)
+        self._sell=IsolatedDecisionReservationHandoff(self._inbox,gateway,us_session_gate=self._gate)
+        self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,us_session_gate=self._gate)
+        self._sell_fence=IsolatedPreIOFence(gateway,us_session_gate=self._gate)
+        self._buy_fence=IsolatedBuyPreIOFence(cash_gate,us_session_gate=self._gate)
+
+    @property
+    def metadata(self):
+        """Only existing isolated test schema; never creates tables itself."""
+        return self._inbox.metadata
+
+    def offer_quote(self, quote):
+        return tuple(self._inbox.offer(i) for i in self._gate.quote(quote,self._workset))
+
+    def offer_bars(self, bars):
+        # Already available concurrent minute results, never wait for a batch.
+        if not isinstance(bars, (tuple,list)) or len(bars)>30:
+            raise ValueError("bounded entry batch required")
+        items=tuple(i for b,w in bars for i in self._gate.bar(b,w,self._workset))
+        return self._inbox.offer_completed_entries(items)
+
+    def claim_next(self,lane,*,term):
+        if not self._gate.window.allows(self._scope,lane,self._gate.clock()):
+            return ClaimOutcome("SESSION_FENCED")
+        claim=(self._inbox.claim_next_pb1_symbol(self._scope,term=term)
+               if lane is Lane.PB1_PROTECTION else self._inbox.claim_next(self._scope,lane,term=term))
+        if claim is None:return ClaimOutcome("EMPTY_OR_BUSY")
+        if self._gate.prior_session_item(claim.item):
+            retired=self._inbox.expire_prior_us_session(claim,self._gate)
+            return ClaimOutcome("PRIOR_SESSION_EXPIRED" if retired else "STALE_CLAIM")
+        if not self._valid_claim(claim):
+            # Do not silently mark uncertain work as handled.
+            self._inbox.finish(claim,retry=True)
+            return ClaimOutcome("SESSION_OR_WORKSET_FENCED")
+        return ClaimOutcome("CLAIMED",claim)
+
+    def takeover_lane(self,lane,*,prior_term,new_term,isolated_owner_stopped):
+        # Only the durable advisory owner rotates. The account order writer
+        # remains independently fenced; no implicit clock-based takeover.
+        if not self._gate.window.allows(self._scope,lane,self._gate.clock()):
+            return False
+        return self._inbox.takeover(self._scope,lane,prior_term=prior_term,new_term=new_term,
+            isolated_owner_stopped=isolated_owner_stopped)
+
+    def _valid_claim(self,claim):
+        return (isinstance(claim,DurableDecisionClaim) and claim.scope==self._scope
+                and self._gate.allows_item(claim.item)
+                and any(w.lane is claim.lane for w in route_event(claim.item.event,self._workset)))
+
+    def _valid_reservation(self,claim,reservation):
+        return self._valid_claim(claim) and reservation.get("writer_term")==self._writer_term
+
+    def reserve_hard_stop(self,claim,**inputs):
+        if not self._valid_reservation(claim,inputs) or "now" in inputs:
+            return HandoffResult("US_RUNTIME_FENCED",inputs.get("attempt_id"))
+        return self._sell.reserve_us_hard_stop(claim,now=self._gate.clock(),**inputs)
+
+    def reserve_soft_stop(self,claim,**inputs):
+        if not self._valid_reservation(claim,inputs) or "now" in inputs:
+            return HandoffResult("US_RUNTIME_FENCED",inputs.get("attempt_id"))
+        return self._sell.reserve_us_soft_stop(claim,now=self._gate.clock(),**inputs)
+
+    def reserve_tqqq_tp(self,claim,*,native,verified_quote_owner,max_quote_age,**reservation):
+        from trader.execution_state import SemanticActionIdentity
+        from .tqqq_protection import evaluate_tqqq_protection
+        out=lambda reason:HandoffResult(reason,reservation.get("attempt_id"))
+        if (not self._valid_reservation(claim,reservation) or claim.lane is not Lane.INFINITE_PROTECTION
+                or not isinstance(native,dict) or "scope" in native or "qty" in reservation
+                or verified_quote_owner is not True or not isinstance(max_quote_age,timedelta)
+                or max_quote_age<=timedelta(0)):
+            return out("US_RUNTIME_FENCED")
+        now=self._gate.clock();event=claim.item.event
+        if not (timedelta(0)<=now-event.source_at<=max_quote_age
+                and timedelta(0)<=now-event.observed_at<=max_quote_age):
+            return out("TQQQ_QUOTE_UNPROVEN")
+        try:
+            decision=evaluate_tqqq_protection(claim.item,scope=self._scope,**native)
+            if decision.advisory_sell_qty<=0:return out("TQQQ_PROTECTION_NOT_TRIGGERED")
+            identity=reservation.get("identity")
+            if (not decision.native_reason.startswith("TAKE_PROFIT_")
+                    or not isinstance(identity,SemanticActionIdentity)
+                    or identity.action!="TAKE_PROFIT_TQQQ_INFINITE"
+                    or identity.action_instance is not None
+                    or identity.lifecycle_id!=native["state"].cycle_id):
+                return out("TQQQ_ACTION_MISMATCH")
+        except (ValueError,TypeError,AttributeError,KeyError,ArithmeticError):
+            return out("TQQQ_EVIDENCE_UNPROVEN")
+        return self._sell.reserve_then_complete(claim,qty=decision.advisory_sell_qty,**reservation)
+
+    def reserve_verified_entry(self,claim,**inputs):
+        if not self._valid_reservation(claim,inputs) or "now" in inputs:
+            return HandoffResult("US_RUNTIME_FENCED",inputs.get("attempt_id"))
+        return self._buy.reserve_us_verified_policy(claim,now=self._gate.clock(),**inputs)
+
+    def _linked(self,table,inputs):
+        from trader.execution_state import SemanticActionIdentity
+        ident=inputs.get("identity")
+        if (not isinstance(ident,SemanticActionIdentity) or inputs.get("writer_term")!=self._writer_term
+                or "scope" in inputs or ident.market!="US" or ident.trade_date!=self._scope.trading_date
+                or ident.trading_epoch_id!=self._scope.epoch):
+            return False
+        with self._inbox.engine.connect() as c:
+            return c.execute(sa.select(table.c.identity).where(
+                table.c.attempt_id==inputs.get("attempt_id"),table.c.action_key==ident.action_key)).first() is not None
+
+    def arm_sell(self,**inputs):
+        if not self._linked(self._sell.outcomes,inputs):return None
+        return self._sell_fence.arm(scope=self._scope,**inputs)
+
+    def arm_buy(self,**inputs):
+        if not self._linked(self._buy.outcomes,inputs):return None
+        # The final risk snapshot age must use this session's clock.
+        if "risk_now" in inputs:return None
+        return self._buy_fence.arm(scope=self._scope,risk_now=self._gate.clock(),**inputs)
+
+    def dispatch_sell_fake(self,permit,transport,**proof):
+        return self._sell_fence.dispatch_fake(permit,transport,**proof)
+
+    def dispatch_buy_fake(self,permit,transport,**proof):
+        if "risk_now" in proof:return "US_RUNTIME_FENCED"
+        return self._buy_fence.dispatch_fake(permit,transport,risk_now=self._gate.clock(),**proof)

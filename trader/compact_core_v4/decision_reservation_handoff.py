@@ -6,6 +6,7 @@ advisory. A linked result is still not transport authority or broker ACK.
 """
 from dataclasses import dataclass
 import sqlalchemy as sa
+from .us_session_gate import IsolatedUSSessionGate, SessionReservationExpired
 from trader.execution_state import SemanticActionIdentity
 
 from .decision_events import Lane
@@ -21,9 +22,12 @@ class HandoffResult:
 
 
 class IsolatedDecisionReservationHandoff:
-    def __init__(self,inbox,gateway):
+    def __init__(self,inbox,gateway, *, us_session_gate=None):
         if (not isinstance(inbox,IsolatedDurableDecisionInbox) or not isinstance(gateway,IsolatedReservationGateway)
                 or inbox.engine is not gateway.engine):raise ValueError("same isolated engine required")
+        if us_session_gate is not None and not isinstance(us_session_gate, IsolatedUSSessionGate):
+            raise ValueError("isolated US session required")
+        self._session=us_session_gate
         self.inbox=inbox;self.gateway=gateway
         self.outcomes=sa.Table("cc_v4_iso_advisory_reservation",inbox.metadata,
           sa.Column("identity",sa.String(64),primary_key=True),
@@ -94,26 +98,33 @@ class IsolatedDecisionReservationHandoff:
         expected_owner=("PB1" if claim.scope.market=="KR" else "US_STANDARD") if claim.lane is Lane.PB1_PROTECTION else ("KR_INFINITE" if claim.scope.market=="KR" else "TQQQ_INFINITE")
         if identity.strategy_owner!=expected_owner:return blocked("ADVISORY_OWNER_MISMATCH")
         k=self.inbox.key(claim.scope,claim.lane);p,digest=encode(claim.item)
-        with self.inbox.engine.begin() as c:
-            owner=self.inbox._lock(c,k)
-            if owner is None or owner["term"]!=claim.term:return blocked("ADVISORY_TERM_STALE")
-            e=self.inbox.events
-            event=c.execute(sa.select(e).where(e.c.lane_key==k,e.c.identity==claim.identity)).mappings().one_or_none()
-            if event is None or event["digest"]!=digest or event["payload"]!=p or event["symbol"]!=claim.item.event.symbol:return blocked("ADVISORY_PAYLOAD_MISMATCH")
-            old=c.execute(sa.select(self.outcomes).where(self.outcomes.c.identity==claim.identity)).mappings().one_or_none()
-            if old is not None:
-                if event["state"]=="DONE" and all(old[k]==v for k,v in dict(digest=digest,action_key=identity.action_key,attempt_id=attempt_id,client_key=client_order_key,qty=qty).items()):
-                    return blocked("ALREADY_LINKED_NO_DISPATCH")
-                return blocked("ADVISORY_OUTCOME_CONFLICT")
-            if event["state"]!="CLAIMED" or event["token"]!=claim.token or event["term"]!=claim.term:
-                return blocked("ADVISORY_CLAIM_STALE")
-            result=self.gateway.reserve_sell(scope=claim.scope,identity=identity,symbol=claim.item.event.symbol,
-                attempt_id=attempt_id,client_order_key=client_order_key,qty=qty,writer_term=writer_term,
-                custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,_prior_soft_fill=_prior_soft_fill,_conn=c)
-            if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":return blocked(result.status)
-            c.execute(self.outcomes.insert().values(identity=claim.identity,digest=digest,action_key=identity.action_key,
-                attempt_id=attempt_id,client_key=client_order_key,qty=qty))
-            done=c.execute(e.update().where(e.c.id==event["id"],e.c.state=="CLAIMED",e.c.token==claim.token,
-                e.c.term==claim.term).values(state="DONE",token=None,term=None))
-            if done.rowcount!=1:raise RuntimeError("advisory acknowledgement lost; roll back reservation")
-            return blocked("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED")
+        if self._session is not None and not self._session.allows_item(claim.item):return blocked("US_SESSION_ADVISORY_FENCED")
+        try:
+            with self.inbox.engine.begin() as c:
+                owner=self.inbox._lock(c,k)
+                if owner is None or owner["term"]!=claim.term:return blocked("ADVISORY_TERM_STALE")
+                e=self.inbox.events
+                event=c.execute(sa.select(e).where(e.c.lane_key==k,e.c.identity==claim.identity)).mappings().one_or_none()
+                if event is None or event["digest"]!=digest or event["payload"]!=p or event["symbol"]!=claim.item.event.symbol:return blocked("ADVISORY_PAYLOAD_MISMATCH")
+                old=c.execute(sa.select(self.outcomes).where(self.outcomes.c.identity==claim.identity)).mappings().one_or_none()
+                if old is not None:
+                    if event["state"]=="DONE" and all(old[k]==v for k,v in dict(digest=digest,action_key=identity.action_key,attempt_id=attempt_id,client_key=client_order_key,qty=qty).items()):
+                        return blocked("ALREADY_LINKED_NO_DISPATCH")
+                    return blocked("ADVISORY_OUTCOME_CONFLICT")
+                if event["state"]!="CLAIMED" or event["token"]!=claim.token or event["term"]!=claim.term:
+                    return blocked("ADVISORY_CLAIM_STALE")
+                if self._session is not None and not self._session.allows_item(claim.item):return blocked("US_SESSION_ADVISORY_FENCED")
+                result=self.gateway.reserve_sell(scope=claim.scope,identity=identity,symbol=claim.item.event.symbol,
+                    attempt_id=attempt_id,client_order_key=client_order_key,qty=qty,writer_term=writer_term,
+                    custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,_prior_soft_fill=_prior_soft_fill,_conn=c)
+                if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":return blocked(result.status)
+                if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
+                c.execute(self.outcomes.insert().values(identity=claim.identity,digest=digest,action_key=identity.action_key,
+                    attempt_id=attempt_id,client_key=client_order_key,qty=qty))
+                done=c.execute(e.update().where(e.c.id==event["id"],e.c.state=="CLAIMED",e.c.token==claim.token,
+                    e.c.term==claim.term).values(state="DONE",token=None,term=None))
+                if done.rowcount!=1:raise RuntimeError("advisory acknowledgement lost; roll back reservation")
+                if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
+                return blocked("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED")
+        except SessionReservationExpired:
+            return blocked("US_SESSION_ADVISORY_FENCED")

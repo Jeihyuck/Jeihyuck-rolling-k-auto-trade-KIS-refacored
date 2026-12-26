@@ -217,3 +217,27 @@ class IsolatedDurableDecisionInbox:
             c.execute(self.lanes.update().where(self.lanes.c.key==k).values(term=new_term))
             c.execute(self.events.update().where(self.events.c.lane_key==k,self.events.c.state=="CLAIMED").values(state="PENDING",token=None,term=None))
             return True
+
+    def expire_prior_us_session(self, claim, gate):
+        """Preserve exact old AM advisory without transferring order authority.
+
+        Only the current claim owner may retire it. Reservation handoff is
+        atomic with DONE, so a still-CLAIMED row has not linked any order.
+        This never expires an actual order or clears a custody reservation.
+        """
+        from .us_session_gate import IsolatedUSSessionGate
+        if (not isinstance(claim, DurableDecisionClaim)
+                or not isinstance(gate, IsolatedUSSessionGate)
+                or not gate.prior_session_item(claim.item)):
+            return False
+        k=self.key(claim.scope,claim.lane);p,digest=encode(claim.item)
+        with self.engine.begin() as c:
+            owner=self._lock(c,k)
+            if owner is None or owner["term"]!=claim.term or not gate.prior_session_item(claim.item):
+                return False
+            result=c.execute(self.events.update().where(self.events.c.lane_key==k,
+                self.events.c.identity==claim.identity,self.events.c.symbol==claim.item.event.symbol,
+                self.events.c.token==claim.token,self.events.c.term==claim.term,self.events.c.state=="CLAIMED",
+                self.events.c.digest==digest,self.events.c.payload==p).values(
+                state="SESSION_EXPIRED",token=None,term=None))
+            return result.rowcount==1
