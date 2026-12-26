@@ -2,7 +2,7 @@
 
 One shared account writer and durable claims/reservations. PB1 native hard/
 soft-stop and exact staged TP1/2/3 are evaluated before the common handoff.
-Runner, cancelled-stage retry, additional native protective reasons and KODEX policy need
+V3 runner uses the native completed-daily policy. Cancelled-stage retry, additional native protective reasons and KODEX policy need
 their exact independent producers. This is not a live scheduler or adapter.
 """
 from dataclasses import dataclass
@@ -19,8 +19,8 @@ from .buy_cash_gate import IsolatedBuyCashGate
 from .decision_reservation_handoff import IsolatedDecisionReservationHandoff,HandoffResult
 from .buy_decision_handoff import IsolatedBuyDecisionHandoff
 from .kr_session_gate import IsolatedKRSessionGate,KRSessionWindow
-from .kr_pb1_native_proposal import propose_pb1_protection,kr_proof_digest,KRProtectionProposal
-from .kr_tp_stage_ledger import read_stage_ledger,KRStageGuard,STAGES
+from .kr_pb1_native_proposal import propose_pb1_protection,kr_proof_digest,KRProtectionProposal,KRRunnerDailyProof
+from .kr_tp_stage_ledger import read_stage_ledger,KRStageGuard,STAGES,RUNNER_STAGES
 from trader.kr.us_standard_profit_parity import verified_contract
 from .preio_fence import IsolatedPreIOFence
 from .buy_preio_fence import IsolatedBuyPreIOFence
@@ -133,7 +133,11 @@ class IsolatedKRSessionRuntime:
             # screen. Hard/soft stop wins before any TP ledger SQL. Verify
             # only possible TP quotes against the exact bounded stage ledger.
             proposal=propose_pb1_protection(claim.item,now=self._protection.clock(),**(native|{"stage_states":{}}))
-            if proposal.status=="KR_NATIVE_EXACT_STAGE_LEDGER_REQUIRED":
+            contract=native.get("contract")
+            runner_mode=isinstance(contract,Mapping) and contract.get("runner_version")=="US_V3"
+            if (proposal.status=="KR_NATIVE_EXACT_STAGE_LEDGER_REQUIRED"
+                    or runner_mode and proposal.status=="KR_NATIVE_PROTECTION_NOT_TRIGGERED"
+                        and isinstance(native.get("runner_daily"),KRRunnerDailyProof)):
                 contract=native["contract"];position=native["position"];external=native["stage_states"]
                 if not verified_contract(contract) or not isinstance(external,Mapping):
                     proposal=KRProtectionProposal("KR_NATIVE_STAGE_SCOPE_UNPROVEN")
@@ -143,7 +147,7 @@ class IsolatedKRSessionRuntime:
                         with self._inbox.engine.connect() as conn:
                             ledger=read_stage_ledger(conn,self._sell.gateway,scope=self._scope,symbol=symbol,cycle=cycle,
                                 native_lifecycle=position["position_lifecycle_id"],portfolio_epoch=position["portfolio_epoch_id"],
-                                contract_sha=contract["sha256"],outcomes=self._sell.outcomes,events=self._inbox.events)
+                                contract_sha=contract["sha256"],outcomes=self._sell.outcomes,events=self._inbox.events,include_runner=runner_mode)
                     except sa.exc.SQLAlchemyError:
                         # Do not let the missing/unavailable TP ledger
                         # suppress another symbol's independent hard stop.
@@ -152,19 +156,20 @@ class IsolatedKRSessionRuntime:
                     if ledger.status!="KR_NATIVE_STAGE_LEDGER_VERIFIED":
                         proposal=KRProtectionProposal(ledger.status)
                     elif any(str((external.get(stage) or {}).get("status") or "").upper()=="FILLED" and
-                             stage not in ledger.states for stage in STAGES):
+                             stage not in ledger.states for stage in STAGES+RUNNER_STAGES):
                         proposal=KRProtectionProposal("KR_NATIVE_EXACT_STAGE_LEDGER_REQUIRED")
                     else:
                         states=dict(external)|ledger.states
                         proposal=propose_pb1_protection(claim.item,now=self._protection.clock(),
                             **(native|{"stage_states":states,"stage_ledger_digest":ledger.digest}))
                         if proposal.proof is not None and proposal.proof.contract_sha is not None:
-                            if proposal.proof.stage!="KR_US_"+str(ledger.next_stage):
+                            selected=proposal.proof.stage.removeprefix("KR_US_")
+                            if selected!=ledger.next_stage and selected not in ledger.eligible_runner_stages:
                                 proposal=KRProtectionProposal("KR_NATIVE_STAGE_SEQUENCE_UNPROVEN")
                             else:
                                 guard=KRStageGuard(self._scope,symbol,cycle,position["position_lifecycle_id"],
-                                    position["portfolio_epoch_id"],contract["sha256"],ledger.digest,ledger.next_stage,
-                                    self._sell.outcomes,self._inbox.events)
+                                    position["portfolio_epoch_id"],contract["sha256"],ledger.digest,selected,
+                                    self._sell.outcomes,self._inbox.events,runner_mode)
         except (ValueError,TypeError,ArithmeticError,KeyError,AttributeError):return out("KR_NATIVE_PROTECTION_UNPROVEN")
         if proposal.proof is None:
             # An exact price event produced no order; do not let an absent TP

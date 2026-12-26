@@ -100,6 +100,95 @@ class KRExactTPStages(unittest.TestCase):
         self.assertEqual((5,Decimal(540)),row);self.assertEqual(5,remaining)
         self.assertEqual(3,self.count(self.g.dispatch_journal))
 
+    def test_native_v3_runner_partial_then_final_even_below_tp_threshold(self):
+        from dataclasses import replace
+        import os
+        from trader.kr.us_standard_profit_parity import build_new_swing_parity_contract
+        from trader.kr.us_v3_runner_active import evaluate_kr_v3_runner
+        from trader.compact_core_v4.kr_pb1_native_proposal import KRRunnerDailyProof,kr_proof_digest
+        self.now=at(12,57)
+        with patch.dict(os.environ,{"KR_SWING_US_PROFIT_MODE":"ACTIVE_PRACTICE","KIS_ENV":"practice"}):
+            c=build_new_swing_parity_contract(strategy_owner="PB1",exit_policy_family="SWING_STAGED_EXIT",
+                trade_horizon="SWING",position_action="NEW_POSITION_BUY",account_id=self.scope.account,
+                trading_epoch_id=self.scope.epoch,position_cycle_id="c1",runner_version="US_V3",code=self.symbol)
+        def ledger():
+            with self.engine.connect() as db:
+                return read_stage_ledger(db,self.g,scope=self.scope,symbol=self.symbol,cycle="c1",
+                    native_lifecycle="native-life-c1",portfolio_epoch="portfolio",contract_sha=c["sha256"],
+                    outcomes=self.rt._sell.outcomes,events=self.rt._inbox.events,include_runner=True)
+        def position(q):
+            return self.updated(q)["position"]|{"entry_date":"2026-11-20"}
+        rows=tuple({"date":(self.scope.trading_date-timedelta(days=n)).isoformat(),
+            "high":130 if n<4 else 129,"low":125,"close":127}
+            for n in range(40,0,-1) if (self.scope.trading_date-timedelta(days=n)).weekday()<5)
+        daily=KRRunnerDailyProof(self.scope,self.symbol,"c1","kis",rows,kr_proof_digest(rows),True)
+        for n,qty,next_qty in ((1,10,8),(2,8,6),(3,6,5)):
+            snap="snap" if n==1 else "after-"+str(n-1)
+            out=self.propose(n,qty,snap,contract=c,position=position(qty),runner_daily=daily)
+            self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+            self.original_fill(out,n,snap);self.refresh(snap,"after-"+str(n),next_qty);self.restart()
+        self.assertEqual(("PROFIT_DEFENSE_PARTIAL","RUNNER_FINAL"),ledger().eligible_runner_stages)
+        bad=self.propose(4,5,"after-3",mark=115,contract=c,position=position(5),
+                         runner_daily=replace(daily,source="db"))
+        self.assertEqual("KR_NATIVE_RUNNER_ROUTE_REQUIRED",bad.status)
+        states=ledger().states
+        native=evaluate_kr_v3_runner(contract=c,stage_states=states,position=position(5),verified_entry_price=100,
+            executable_price=115,holding_qty=5,orderable_qty=5,completed_daily=list(rows),
+            completed_daily_source="kis",today=self.scope.trading_date,unresolved_sell=False)
+        out=self.propose(5,5,"after-3",mark=115,contract=c,position=position(5),runner_daily=daily)
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",native["qty"],
+            "SELL:KR_TAKE_PROFIT_PROFIT_DEFENSE_PARTIAL:KR_US_PROFIT_DEFENSE_PARTIAL"),(out.status,out.qty,out.identity.action))
+        self.original_fill(out,5,"after-3");self.refresh("after-3","after-5",3);self.restart()
+        l=ledger();self.assertEqual(("RUNNER_FINAL",),l.eligible_runner_stages)
+        self.assertEqual(2,l.states["PROFIT_DEFENSE_PARTIAL"]["cumulative_filled_qty"])
+        # 1% gain is below the first TP threshold: R4 still must execute
+        # from independent original runner evidence, not wait for TP1.
+        native=evaluate_kr_v3_runner(contract=c,stage_states=l.states,position=position(3),verified_entry_price=100,
+            executable_price=101,holding_qty=3,orderable_qty=3,completed_daily=list(rows),
+            completed_daily_source="kis",today=self.scope.trading_date,unresolved_sell=False)
+        out=self.propose(6,3,"after-5",mark=101,contract=c,position=position(3),runner_daily=daily)
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",native["qty"],
+            "SELL:KR_TAKE_PROFIT_RUNNER_FINAL:KR_US_RUNNER_FINAL"),(out.status,out.qty,out.identity.action))
+        self.original_fill(out,6,"after-5");self.refresh("after-5","after-6",0);self.restart()
+        self.assertEqual((),ledger().eligible_runner_stages);self.assertEqual(5,len(ledger().states))
+        self.assertEqual(5,self.count(self.g.dispatch_journal))
+
+    def test_native_v3_final_can_skip_partial_but_not_unsettled_stage(self):
+        from dataclasses import replace
+        import os
+        from trader.kr.us_standard_profit_parity import build_new_swing_parity_contract
+        from trader.compact_core_v4.kr_pb1_native_proposal import KRRunnerDailyProof,kr_proof_digest
+        self.now=at(12,57)
+        with patch.dict(os.environ,{"KR_SWING_US_PROFIT_MODE":"ACTIVE_PRACTICE","KIS_ENV":"practice"}):
+            c=build_new_swing_parity_contract(strategy_owner="PB1",exit_policy_family="SWING_STAGED_EXIT",
+                trade_horizon="SWING",position_action="NEW_POSITION_BUY",account_id=self.scope.account,
+                trading_epoch_id=self.scope.epoch,position_cycle_id="c1",runner_version="US_V3",code=self.symbol)
+        def position(q):return self.updated(q)["position"]|{"entry_date":"2026-11-20"}
+        rows=tuple({"date":(self.scope.trading_date-timedelta(days=n)).isoformat(),
+            "high":130 if n<4 else 129,"low":125,"close":127}
+            for n in range(40,0,-1) if (self.scope.trading_date-timedelta(days=n)).weekday()<5)
+        daily=KRRunnerDailyProof(self.scope,self.symbol,"c1","kis",rows,kr_proof_digest(rows),True)
+        for n,qty,next_qty in ((1,10,8),(2,8,6),(3,6,5)):
+            snap="snap" if n==1 else "after-"+str(n-1)
+            out=self.propose(n,qty,snap,contract=c,position=position(qty),runner_daily=daily)
+            self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+            self.original_fill(out,n,snap);self.refresh(snap,"after-"+str(n),next_qty);self.restart()
+        bad=self.propose(4,5,"after-3",mark=108,contract=c,position=position(5),
+            runner_daily=replace(daily,digest="bad"))
+        self.assertEqual("KR_NATIVE_RUNNER_ROUTE_REQUIRED",bad.status)
+        out=self.propose(5,5,"after-3",mark=108,contract=c,position=position(5),runner_daily=daily)
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",5,
+                          "SELL:KR_TAKE_PROFIT_RUNNER_FINAL:KR_US_RUNNER_FINAL"),(out.status,out.qty,out.identity.action))
+        self.original_fill(out,5,"after-3");self.refresh("after-3","after-5",0);self.restart()
+        with self.engine.connect() as db:
+            l=read_stage_ledger(db,self.g,scope=self.scope,symbol=self.symbol,cycle="c1",
+                native_lifecycle="native-life-c1",portfolio_epoch="portfolio",contract_sha=c["sha256"],
+                outcomes=self.rt._sell.outcomes,events=self.rt._inbox.events,include_runner=True)
+        self.assertEqual("KR_NATIVE_STAGE_LEDGER_VERIFIED",l.status)
+        self.assertEqual((),l.eligible_runner_stages)
+        self.assertNotIn("PROFIT_DEFENSE_PARTIAL",l.states)
+        self.assertEqual(4,self.count(self.g.dispatch_journal))
+
     def test_partial_tp_and_caller_filled_flag_cannot_advance(self):
         self.now=at(12,57);out=self.propose(1,10,"snap")
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
