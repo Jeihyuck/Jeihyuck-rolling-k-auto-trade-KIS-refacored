@@ -386,6 +386,11 @@ class IsolatedKRSessionRuntime:
             new_snapshot_id=new_snapshot_id,broker_holding=broker_holding,broker_orderable=broker_orderable,
             verified_fresh_custody=verified_fresh_custody)
 
+    def complete_infinite_cycle(self,*,cycle,proof):
+        from .infinite_cycle_close import complete_native_cycle
+        return complete_native_cycle(self._cash_gate,scope=self._scope,writer_term=self._writer_term,now=self._protection.clock(),
+            cycle=cycle,proof=proof,outcomes=self._sell.outcomes,events=self._inbox.events,market="KR")
+
     def refresh_sell_cash(self,proof):
         return self._sell_cash_refresh.refresh(scope=self._scope,writer_term=self._writer_term,
             now=self._protection.clock,proof=proof)

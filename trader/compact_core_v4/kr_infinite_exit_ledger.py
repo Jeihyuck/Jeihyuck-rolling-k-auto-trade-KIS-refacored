@@ -32,6 +32,9 @@ class KRInfiniteExitEvidence:
     residual:int=0
     digest:str|None=None
     portfolio_epoch:str|None=None
+    day:date|None=None
+    attempt_id:str|None=None
+    broker_order_no:str|None=None
 
 
 def _read_kr_infinite_exit(conn,g,*,scope,cycle,outcomes,events,action,prior=None):
@@ -111,7 +114,7 @@ def _read_kr_infinite_exit(conn,g,*,scope,cycle,outcomes,events,action,prior=Non
             return fail("KR_INF_INITIAL_EXIT_RECEIPT_UNPROVEN")
         digest=kr_proof_digest([ident.action_key,x[k.c.native_receipt_digest],x[o.c.native_kr_proof_digest],
             z[ev.c.evidence_id],receipt_digest,qty,str(int(amount))])
-        return KRInfiniteExitEvidence("KR_INF_INITIAL_EXIT_VERIFIED" if action==ACTION else "KR_INF_FINAL_EXIT_VERIFIED",proof["reason"],qty,amount,proof["holding"]-qty,digest,proof["portfolio_epoch"])
+        return KRInfiniteExitEvidence("KR_INF_INITIAL_EXIT_VERIFIED" if action==ACTION else "KR_INF_FINAL_EXIT_VERIFIED",proof["reason"],qty,amount,proof["holding"]-qty,digest,proof["portfolio_epoch"],day,attempt,x[k.c.broker_order_no])
     except (KeyError,ValueError,TypeError,ArithmeticError,AttributeError,SettlementConflict):
         return fail("KR_INF_INITIAL_EXIT_EVIDENCE_UNPROVEN")
 
@@ -127,8 +130,8 @@ def read_kr_infinite_terminal_exit(conn,g,*,scope,cycle,outcomes,events):
         return KRInfiniteExitEvidence("KR_INF_TERMINAL_EXIT_UNPROVEN")
     if first.native_reason=="TAKE_PROFIT_CAPITAL_RECOVERY":
         if first.residual!=0:return KRInfiniteExitEvidence("KR_INF_TERMINAL_EXIT_UNPROVEN")
-        return KRInfiniteExitEvidence("KR_INF_TERMINAL_EXIT_VERIFIED",first.native_reason,first.qty,first.amount,0,first.digest,first.portfolio_epoch)
+        return KRInfiniteExitEvidence("KR_INF_TERMINAL_EXIT_VERIFIED",first.native_reason,first.qty,first.amount,0,first.digest,first.portfolio_epoch,first.day,first.attempt_id,first.broker_order_no)
     final=_read_kr_infinite_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,action=FINAL_ACTION,prior=first)
     if final.status!="KR_INF_FINAL_EXIT_VERIFIED" or final.residual!=0:
         return KRInfiniteExitEvidence("KR_INF_TERMINAL_EXIT_UNPROVEN")
-    return KRInfiniteExitEvidence("KR_INF_TERMINAL_EXIT_VERIFIED",final.native_reason,final.qty,final.amount,0,final.digest,final.portfolio_epoch)
+    return KRInfiniteExitEvidence("KR_INF_TERMINAL_EXIT_VERIFIED",final.native_reason,final.qty,final.amount,0,final.digest,final.portfolio_epoch,final.day,final.attempt_id,final.broker_order_no)

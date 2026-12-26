@@ -309,3 +309,20 @@ class KRInfiniteProtection(unittest.TestCase):
         self.assertEqual(("KR_INF_TERMINAL_EXIT_VERIFIED","TAKE_PROFIT_CAPITAL_RECOVERY",66,Decimal(3828000),0),
             (done.status,done.native_reason,done.qty,done.amount,done.residual))
         self.assertEqual(["capital"],fake.requests)
+        from trader.compact_core_v4.us_sell_cash_refresh import KRSellCashProof
+        from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+        from trader.compact_core_v4.close_order_review import FinalOrderSnapshot,FinalOrder
+        with self.engine.connect() as db:
+            c=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="KR",self.g.custody.c.symbol=="122630")).mappings().one()
+            cash=db.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="KR")).mappings().one()
+        original=FinalOrderSnapshot(self.scope,self.now,"b"*64,True,(FinalOrder("122630","KRX","0000000601","SELL",66,66,0,0,Decimal(3828000)),))
+        broker=FinalBrokerSnapshot(self.scope,self.now,"a"*64,True,True,"KRW",Decimal(3827950),
+            (FinalBrokerHolding("005930",10,10),FinalBrokerHolding("086280",10,10)))
+        proof=KRSellCashProof(self.scope,cash["snapshot_id"],"sell-cash",cash["revision"],1,original,broker)
+        self.assertEqual("KR_INF_CLOSE_CASH_OR_CUSTODY_UNPROVEN",self.rt.complete_infinite_cycle(cycle="c3",proof=proof))
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.rt.refresh_custody(symbol="122630",expected_revision=c["revision"],
+            previous_snapshot_id=c["snapshot_id"],new_snapshot_id="zero",broker_holding=0,broker_orderable=0,verified_fresh_custody=True))
+        self.assertEqual("SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY",self.rt.refresh_sell_cash(proof))
+        self.assertEqual("KR_INF_CYCLE_COMPLETE_NO_ORDER_AUTHORITY",self.rt.complete_infinite_cycle(cycle="c3",proof=proof))
+        self.assertEqual("KR_INF_CYCLE_CLOSE_ALREADY_PROVEN",self.rt.complete_infinite_cycle(cycle="c3",proof=proof))
+        self.assertEqual(1,self.count(self.buy.kr_infinite_cycle_close))
