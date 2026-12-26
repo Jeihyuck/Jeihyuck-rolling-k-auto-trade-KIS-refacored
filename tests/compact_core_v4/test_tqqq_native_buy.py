@@ -4,6 +4,7 @@ from datetime import date,datetime,timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 import unittest
+from unittest.mock import patch
 from trader.us.infinite.config import InfiniteConfig
 from trader.us.infinite.models import InfiniteState,PositionSnapshot,Status,Action
 from trader.us.infinite.risk_adapter import effective_regime
@@ -17,6 +18,10 @@ from trader.compact_core_v4.tqqq_native_buy import TQQQBuyWitness,witness_digest
 
 class NativeTQQQBuy(unittest.TestCase):
     def setUp(self):
+        # Built-in 2026 exchange calendar is a fixture; production still
+        # fails closed if the configured YAML calendar cannot load.
+        calendar=patch('trader.compact_core_v4.tqqq_native_buy.us_calendar_load_error',return_value=None)
+        calendar.start();self.addCleanup(calendar.stop)
         self.day=date(2026,12,23);self.scope=Scope("US","isolated",self.day,"epoch")
         self.now=datetime(2026,12,23,10,15,1,tzinfo=ZoneInfo("America/New_York"))
         self.newid="11111111-1111-4111-8111-111111111111"
@@ -93,6 +98,11 @@ class NativeTQQQBuy(unittest.TestCase):
         item,w,h=self.context()
         self.assertEqual("TQQQ_NATIVE_QUOTE_OR_CASH_STALE",self.propose(item,w,h,max_quote_age=timedelta(microseconds=1)).status)
         self.assertEqual("TQQQ_NATIVE_BUY_EVIDENCE_UNPROVEN",self.propose(item,replace(w,orderable_cash=Decimal("9999")),h).status)
+
+    def test_missing_native_calendar_fails_closed(self):
+        item,w,h=self.context()
+        with patch("trader.compact_core_v4.tqqq_native_buy.us_calendar_load_error",return_value="FIXTURE_CONFIG_MISSING"):
+            self.assertEqual("TQQQ_NATIVE_CALENDAR_UNPROVEN",self.propose(item,w,h).status)
 
     def test_risk_off_new_cycle_and_complete_are_not_silently_reopened(self):
         item,w,h=self.context(overlay=self.overlay|dict(market_state="DEFENSE_RISK_OFF",market_regime="DEFENSIVE"))
