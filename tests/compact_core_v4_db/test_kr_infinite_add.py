@@ -325,3 +325,75 @@ class KRInfiniteAdd(unittest.TestCase):
         out=self.reserve(self.quote_claim(52001,1),w,c)
         self.assertEqual("KR_INF_ADD_NATIVE_CAPITAL_LIMIT",out.status)
         self.assertEqual(0,self.count(self.buy.reserved))
+
+    def test_new_cycle_unit_one_exact_equity_zero_holding_and_opening_delay(self):
+        from dataclasses import replace
+        from trader.compact_core_v4.kr_infinite_add import KRInfiniteNewCycleWitness,new_cycle_digest
+        from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+        from trader.compact_core_v4.decision_events import DecisionWorkset
+        from trader.compact_core_v4.kr_session_runtime import IsolatedKRSessionRuntime
+        from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
+        from test_kr_session_gate import window
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        from trader.compact_core_v4.kr_ack_evidence import RetainedKRAck
+        from trader.compact_core_v4.kr_buy_native_amount import NativeKRBuyBook
+        from trader.compact_core_v4.kr_sell_native_amount import raw_rows_digest
+        self.fund();cycle="KRINF-"+self.scope.trading_date.strftime("%Y%m%d")+"-abcdef01"
+        with self.engine.begin() as db:
+            db.execute(self.g.custody.update().where(self.g.custody.c.market=="KR",self.g.custody.c.symbol=="122630").values(holding=0,orderable=0))
+            db.execute(self.g.binding.insert().values(market="KR",account=self.account,epoch=self.scope.epoch,
+                owner="KR_INFINITE",lifecycle=cycle,symbol="122630"))
+        self.work=DecisionWorkset(self.scope,self.work.pb1_holdings,frozenset(),self.work.observation_candidates,
+            self.work.entry_candidates,frozenset({"122630"}))
+        self.rt=IsolatedKRSessionRuntime(gateway=self.g,cash_gate=self.buy,protection_window=window(self.scope,"protection_day"),
+            entry_window=window(self.scope),workset=self.work,clock=lambda:self.now,writer_term=1)
+        self.hp=verify_holdings(scope=self.scope,broker_rows=(BrokerHolding(self.scope,"122630",0,0),
+            BrokerHolding(self.scope,"005930",10,10),BrokerHolding(self.scope,"086280",10,10)),
+            ledger_rows=(OwnershipWitness(self.scope,"005930","PB1","c1",10),OwnershipWitness(self.scope,"086280","PB1","c2",10)),
+            broker_snapshot_complete=True,ledger_scope_verified=True)
+        def proofs():
+            s=State(cycle_id=cycle,cycle_start_date=self.scope.trading_date,allocated_capital_krw=30_000_000,
+                unit_krw=750_000,status=Status.READY)
+            w=KRInfiniteCycleWitness(self.scope,s,BrokerPosition(0,0,0,50000),"portfolio","KIS_NATIVE_CYCLE_RECONCILED","",False,False,True)
+            w=replace(w,source_digest=cycle_witness_digest(w))
+            c=KRInfiniteCashWitness(self.scope,"122630","cash","psbl_order","ord_psbl_cash","1000000",
+                Decimal(1000000),Decimal(50000),self.now,"",True)
+            c=replace(c,source_digest=cash_witness_digest(c))
+            b=FinalBrokerSnapshot(self.scope,self.now,"b"*64,True,True,"KRW",Decimal(1000000),
+                (FinalBrokerHolding("005930",10,10),FinalBrokerHolding("086280",10,10)))
+            nw=KRInfiniteNewCycleWitness(self.scope,cycle,"portfolio",b,Decimal(100_000_000),"tot_evlu_amt",
+                "100000000","KIS_ORIGINAL_BALANCE",True,True,"",True)
+            return w,c,replace(nw,source_digest=new_cycle_digest(nw))
+        self.now=at(9,5);w,c,nw=proofs()
+        claim=self.quote_claim(50000,1)
+        self.assertEqual("KR_INF_ADD_NATIVE_WAIT",self.reserve(claim,w,c,"early",new_cycle=nw).status)
+        self.assertTrue(self.rt._inbox.finish_kr_protection_no_order(claim,"KR_INF_OPENING_WAIT"))
+        self.now=at(9,11);w,c,nw=proofs();claim=self.quote_claim(50000,2)
+        bad=replace(nw,raw_equity="150000000");bad=replace(bad,source_digest=new_cycle_digest(bad))
+        self.assertEqual("KR_INF_NEW_CYCLE_UNPROVEN",self.reserve(claim,w,c,"bad-equity",new_cycle=bad).status)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim,w,c,"initial",new_cycle=nw).status)
+        ident=SemanticActionIdentity("practice",self.account,"KR",self.scope.epoch,"KR_INFINITE",cycle,"BUY:KR_INFINITE:UNIT:1",self.scope.trading_date)
+        arm=dict(identity=ident,symbol="122630",attempt_id="initial",writer_term=1,cash_snapshot_id="cash",
+            custody_snapshot_id="snap",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+        p=self.rt.arm_infinite_add(**arm);self.assertIsNotNone(p)
+        t=FakeTransport()
+        self.assertEqual("FAKE_ACK_OBSERVED",self.rt.dispatch_buy_fake(p,t,verified_fresh_quote=True,
+            verified_entry_authorized=True,verified_fresh_cash=True))
+        with self.engine.connect() as db:j=db.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id=="initial")).mappings().one()
+        self.assertEqual((15,1,0),(j["kr_native_intent"]["requested_qty"],j["kr_native_intent"]["unit_no"],j["kr_native_intent"]["prior_holding"]))
+        receipt=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j["kr_native_intent"],j["token_digest"],
+            self.now+timedelta(seconds=1),{"rt_cd":"0","output":{"ODNO":"999"}})
+        args=dict(identity=ident,symbol="122630",attempt_id="initial",client_key="client-initial")
+        self.rt.receipts.bind_buy_ack(**args,receipt=receipt)
+        raw=dict(pdno="122630",ord_dt=self.scope.trading_date.strftime("%Y%m%d"),sll_buy_dvsn_cd="02",
+            ord_qty="15",tot_ccld_qty="15",tot_ccld_amt="750000",avg_prvs="50000",odno="0000000999",
+            ord_tmd=self.now.strftime("%H%M%S"),market="J",ord_dvsn_cd="00",ord_unpr="50000",
+            rmn_qty="0",cncl_cfrm_qty="0",rjct_qty="0")
+        b=NativeKRBuyBook(self.account,self.scope.epoch,self.scope.trading_date,"kis_authenticated_order_book",
+            True,True,"native",1,(raw,),raw_rows_digest((raw,)))
+        d=self.rt.receipts.receive_buy(**args,broker_order_no="0000000999",book=b)
+        self.assertEqual("APPLIED",self.rt.receipts.drain_buy(d))
+        with self.engine.connect() as db:
+            state=db.execute(sa.select(self.buy.kr_infinite_units)).mappings().one()
+        self.assertEqual((1,"ACTIVE","750000"),(state["state"]["units_used"],state["state"]["status"],state["state"]["core_filled_notional"]))
+        self.assertEqual(["initial"],t.requests)

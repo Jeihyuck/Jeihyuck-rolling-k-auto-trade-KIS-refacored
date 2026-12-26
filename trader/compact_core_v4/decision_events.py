@@ -78,17 +78,21 @@ class DecisionWorkset:
     infinite_holdings: frozenset[str]
     observation_candidates: frozenset[str]
     entry_candidates: frozenset[str] = frozenset()
+    infinite_entry_candidates: frozenset[str] = frozenset()
 
     def __post_init__(self):
         if not isinstance(self.scope, Scope):
             raise ValueError("unproven workset scope")
-        for values in (self.pb1_holdings, self.infinite_holdings, self.observation_candidates, self.entry_candidates):
+        for values in (self.pb1_holdings, self.infinite_holdings, self.observation_candidates, self.entry_candidates,self.infinite_entry_candidates):
             if not isinstance(values, frozenset) or any(not isinstance(v, str) or not v for v in values):
                 raise ValueError("workset must be an immutable set of symbols")
         if not self.entry_candidates <= self.observation_candidates:
             raise ValueError("entry candidate missing from frozen observation set")
         if self.pb1_holdings & self.infinite_holdings:
             raise ValueError("ambiguous strategy ownership")
+        dedicated=frozenset({"122630"} if self.scope.market=="KR" else {"TQQQ"})
+        if not self.infinite_entry_candidates<=dedicated or self.infinite_entry_candidates&(self.pb1_holdings|self.entry_candidates):
+            raise ValueError("independent strategy entry candidate conflicts with PB1")
 
 
 @dataclass(frozen=True)
@@ -111,7 +115,7 @@ def route_event(event: DecisionEvent, workset: DecisionWorkset) -> tuple[Decisio
     if event.kind is EventKind.QUOTE:
         if event.symbol in workset.pb1_holdings:
             return (DecisionWakeup(Lane.PB1_PROTECTION, event),)
-        if event.symbol in workset.infinite_holdings:
+        if event.symbol in workset.infinite_holdings|workset.infinite_entry_candidates:
             return (DecisionWakeup(Lane.INFINITE_PROTECTION, event),)
     elif event.kind is EventKind.MINUTE_COMPLETED:
         if event.symbol in workset.entry_candidates:

@@ -6,6 +6,7 @@ New cycles, unit fill accounting and order send remain independent boundaries.
 """
 from dataclasses import asdict,dataclass,replace
 from datetime import date,datetime,timedelta
+from trader.kr.infinite.risk_adapter import permits_dedicated_new_cycle
 from decimal import Decimal,ROUND_FLOOR
 from functools import lru_cache
 from hashlib import sha256
@@ -65,6 +66,52 @@ def strict_trading_gap(start,end):
 
 
 @dataclass(frozen=True)
+class KRInfiniteNewCycleWitness:
+    scope:Scope
+    cycle_id:str
+    portfolio_epoch_id:str
+    broker_snapshot:object
+    equity:Decimal
+    equity_field:str
+    raw_equity:str
+    source:str
+    no_prior_active_cycle:bool
+    original_orders_clear:bool
+    source_digest:str
+    authoritative:bool
+
+
+def new_cycle_digest(w):
+    return kr_proof_digest(_json(dict(scope=asdict(w.scope),cycle=w.cycle_id,portfolio=w.portfolio_epoch_id,
+        balance=asdict(w.broker_snapshot),equity=w.equity,equity_field=w.equity_field,
+        raw_equity=w.raw_equity,source=w.source,no_prior=w.no_prior_active_cycle,orders_clear=w.original_orders_clear)))
+
+
+def _valid_new_cycle(w,scope,state,portfolio,config,market_state,now):
+    from .close_review import FinalBrokerSnapshot,_proof_valid
+    import re
+    if (not isinstance(w,KRInfiniteNewCycleWitness) or w.scope!=scope or w.cycle_id!=state.cycle_id
+            or w.portfolio_epoch_id!=portfolio or w.source!="KIS_ORIGINAL_BALANCE"
+            or w.authoritative is not True or w.no_prior_active_cycle is not True or w.original_orders_clear is not True
+            or not isinstance(w.broker_snapshot,FinalBrokerSnapshot)
+            or not _proof_valid(w.broker_snapshot,w.broker_snapshot.observed_at,now,scope)
+            or any(h.symbol==SYMBOL and (h.holding or h.orderable) for h in w.broker_snapshot.holdings)
+            or w.equity_field not in ("tot_evlu_amt","tot_asst_icdc_amt","nass_amt")
+            or not isinstance(w.raw_equity,str) or Decimal(w.raw_equity)!=w.equity or w.equity<=0
+            or w.source_digest!=new_cycle_digest(w)
+            or not re.fullmatch(r"KRINF-"+scope.trading_date.strftime("%Y%m%d")+r"-[0-9a-f]{8}",state.cycle_id or "")
+            or not permits_dedicated_new_cycle(market_state,symbol=SYMBOL)):
+        return False
+    allocated=w.equity*Decimal(str(config.account_exposure_pct))
+    return (state.cycle_start_date==scope.trading_date and state.status is Status.READY
+            and state.units_used==state.core_units_used==state.reserve_units_used==0
+            and Decimal(str(state.allocated_capital_krw))==allocated
+            and Decimal(str(state.unit_krw))==allocated/Decimal(config.total_units)
+            and Decimal(str(state.core_filled_notional))==Decimal(str(state.reserve_filled_notional))==0
+            and state.last_buy_date is None and state.last_exit_date is None and not state.reserve_unlocked)
+
+
+@dataclass(frozen=True)
 class KRInfiniteAddProof:
     scope:Scope
     identity:SemanticActionIdentity
@@ -93,11 +140,13 @@ class KRInfiniteAddProof:
     native_reason:str
     native_state:dict|None=None
     prior_unit_digest:str|None=None
+    new_cycle_digest:str|None=None
 
     def payload(self):
         data=_json(asdict(self))
         if self.native_state is None:data.pop("native_state")
         if self.prior_unit_digest is None:data.pop("prior_unit_digest")
+        if self.new_cycle_digest is None:data.pop("new_cycle_digest")
         return dict(kind="KR_INFINITE_NATIVE_ADD_V1" if self.native_state is None else "KR_INFINITE_NATIVE_ADD_V2",
                     data=data,digest=kr_proof_digest(data))
 
@@ -110,7 +159,7 @@ class KRInfiniteAddProposal:
 
 def propose_kr_infinite_add(item,*,holdings,witness,cash_witness,config,market_state,
         native_price_field,now,max_quote_age,max_cash_age,verified_quote_owner,
-        cash_snapshot_id,custody_snapshot_id,fee_buffer):
+        cash_snapshot_id,custody_snapshot_id,fee_buffer,new_cycle=None,session_open=None):
     block=lambda reason:KRInfiniteAddProposal(reason)
     try:
         if (not isinstance(item,BoundDecisionInput) or item.lane is not Lane.INFINITE_PROTECTION
@@ -128,16 +177,27 @@ def propose_kr_infinite_add(item,*,holdings,witness,cash_witness,config,market_s
         scope=item.event.scope;s=witness.state;p=witness.position;e=item.event
         if not (timedelta(0)<=now-e.source_at<=max_quote_age and timedelta(0)<=now-e.observed_at<=max_quote_age):
             return block("KR_INF_ADD_QUOTE_UNPROVEN")
-        if Decimal(str(p.current_price))!=getattr(item.quote,native_price_field) or not math.isfinite(p.average_price) or p.average_price<=0:
+        if Decimal(str(p.current_price))!=getattr(item.quote,native_price_field) or not math.isfinite(p.average_price) or p.average_price<0:
             return block("KR_INF_ADD_QUOTE_UNPROVEN")
         matches=[h for h in holdings.proven if h.symbol==SYMBOL and h.owner=="KR_INFINITE"]
-        if len(matches)!=1:return block("KR_INF_ADD_OWNERSHIP_UNPROVEN")
-        h=matches[0]
-        if (s.strategy_id!="KR_INFINITE_V1" or s.symbol!=SYMBOL or s.status is not Status.ACTIVE
-                or s.cycle_id!=h.cycle_id or not s.cycle_start_date or s.cycle_start_date>scope.trading_date
-                or type(s.units_used) is not int or not 0<s.units_used<40 or type(s.version) is not int or s.version<1
-                or type(p.qty) is not int or type(p.orderable_qty) is not int or not 0<=p.orderable_qty<=p.qty or p.qty<=0
-                or (p.qty,p.orderable_qty)!=(h.quantity,h.orderable)
+        new=p.qty==0
+        if new:
+            if (matches or any(x[0]==SYMBOL for x in holdings.blocked)
+                    or not _valid_new_cycle(new_cycle,scope,s,witness.portfolio_epoch_id,config,market_state,now)
+                    or p.orderable_qty!=0 or p.average_price!=0 or not isinstance(session_open,datetime)
+                    or session_open.tzinfo is None or now<session_open):
+                return block("KR_INF_NEW_CYCLE_UNPROVEN")
+            quantity,orderable=0,0
+        else:
+            if new_cycle is not None or len(matches)!=1 or p.average_price<=0:return block("KR_INF_ADD_OWNERSHIP_UNPROVEN")
+            h=matches[0];quantity,orderable=h.quantity,h.orderable
+            if s.cycle_id!=h.cycle_id or s.status is not Status.ACTIVE or not 0<s.units_used<40:
+                return block("KR_INF_ADD_NATIVE_CYCLE_UNPROVEN")
+        if (s.strategy_id!="KR_INFINITE_V1" or s.symbol!=SYMBOL
+                or not s.cycle_start_date or s.cycle_start_date>scope.trading_date
+                or type(s.units_used) is not int or not 0<=s.units_used<40 or type(s.version) is not int or s.version<1
+                or type(p.qty) is not int or type(p.orderable_qty) is not int or not 0<=p.orderable_qty<=p.qty
+                or (p.qty,p.orderable_qty)!=(quantity,orderable)
                 or not isinstance(s.metadata,dict) or s.metadata.get("ownership_source")=="KR_INF_EXIT_ONLY_BROKER_ADOPTION"
                 or s.metadata.get("pending_profit_stage") or s.metadata.get("fill_balance_pending")
                 or str(s.metadata.get("profit_stage") or "NONE").upper()!="NONE"
@@ -152,7 +212,7 @@ def propose_kr_infinite_add(item,*,holdings,witness,cash_witness,config,market_s
                 or not timedelta(0)<=now-cash_witness.observed_at<=max_cash_age):
             return block("KR_INF_ADD_NATIVE_CASH_UNPROVEN")
         cash=_micros(cash_witness.orderable_cash,"KRW")
-        gap=strict_trading_gap(s.last_buy_date,scope.trading_date)
+        gap=10000 if new else strict_trading_gap(s.last_buy_date,scope.trading_date)
         # PG numeric fields can mix Decimal and legacy float. Keep all
         # monetary state operands exact Decimal; native price comparison
         # still receives its original finite floating-point reference.
@@ -171,9 +231,10 @@ def propose_kr_infinite_add(item,*,holdings,witness,cash_witness,config,market_s
         s=replace(s,**money)
         result=evaluate(config=config,state=s,position=p,trade_date=scope.trading_date,
             market_state=market_state,trading_days_since_last_buy=gap,orderable_cash=float(cash_witness.orderable_cash),
-            pending_buy=False,pending_sell=False,allow_entry=True,best_ask=float(item.quote.ask),quote_stale=False)
+            pending_buy=False,pending_sell=False,allow_entry=True,best_ask=float(item.quote.ask),quote_stale=False,
+            minutes_since_open=(now-session_open).total_seconds()/60 if new else None)
         if result.action not in (Action.BUY,Action.RECOVERY):return block("KR_INF_ADD_NATIVE_"+result.action.value)
-        if (result.reason not in ("ADAPTIVE_ADD_BUY","RECOVERY_PROBE") or type(result.qty) is not int or result.qty<=0
+        if (result.reason not in (("NEW_CYCLE_BUY","RECOVERY_PROBE") if new else ("ADAPTIVE_ADD_BUY","RECOVERY_PROBE")) or type(result.qty) is not int or result.qty<=0
                 or not isinstance(result.idempotency_key,str) or not result.idempotency_key):
             return block("KR_INF_ADD_NATIVE_INTENT_UNPROVEN")
         submit_price,_=normalize_kr_etf_order_price(float(result.notional)/result.qty,side="BUY")
@@ -191,10 +252,10 @@ def propose_kr_infinite_add(item,*,holdings,witness,cash_witness,config,market_s
         pd=kr_proof_digest(_json(dict(config=asdict(config),regime=market_state,native=asdict(result),gap=gap,
              native_field=native_price_field,mark=str(p.current_price),cycle=witness.source_digest,cash=cash_witness.source_digest)))
         return KRInfiniteAddProposal("KR_INF_ADD_NATIVE_PROPOSED",KRInfiniteAddProof(scope,ident,SYMBOL,event_identity(item),
-            digest,witness.source_digest,cash_witness.source_digest,h.quantity,h.orderable,unit,result.qty,price,fee,
+            digest,witness.source_digest,cash_witness.source_digest,quantity,orderable,unit,result.qty,price,fee,
             cash,budget,remaining,scope.trading_date,cash_snapshot_id,custody_snapshot_id,witness.portfolio_epoch_id,
             (min(e.source_at,e.observed_at)+max_quote_age).isoformat(),
-            (cash_witness.observed_at+max_cash_age).isoformat(),pd,result.reason,_json(asdict(s))))
+            (cash_witness.observed_at+max_cash_age).isoformat(),pd,result.reason,_json(asdict(s)),new_cycle_digest=new_cycle.source_digest if new else None))
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,AssertionError):
         return block("KR_INF_ADD_NATIVE_PROOF_UNPROVEN")
 
@@ -207,6 +268,9 @@ def freeze_infinite_buy_intent(payload,*,identity,symbol,attempt_id,client_key,r
     data=payload["data"]
     expected_fields={f.name for f in fields(KRInfiniteAddProof)}
     if payload["kind"]=="KR_INFINITE_NATIVE_ADD_V1":expected_fields.remove("native_state")
+    if "new_cycle_digest" not in data:expected_fields.remove("new_cycle_digest")
+    elif (not isinstance(data["new_cycle_digest"],str) or len(data["new_cycle_digest"])!=64):
+        raise ValueError("new cycle digest required")
     if "prior_unit_digest" not in data:expected_fields.remove("prior_unit_digest")
     elif (not isinstance(data["prior_unit_digest"],str) or len(data["prior_unit_digest"])!=64
           or any(ch not in "0123456789abcdef" for ch in data["prior_unit_digest"])):
@@ -246,13 +310,14 @@ def validate_infinite_buy_intent(intent,*,identity,symbol,attempt_id,client_key)
         trade_date=identity.trade_date.isoformat(),order_type="LIMIT")
     unit=intent["unit_no"];submitted=datetime.fromisoformat(intent["submitted_at"])
     if (identity.env!="practice" or identity.market!="KR" or identity.strategy_owner!="KR_INFINITE"
-            or identity.action_instance is not None or symbol!="122630" or type(unit) is not int or not 2<=unit<=40
+            or identity.action_instance is not None or symbol!="122630" or type(unit) is not int or not 1<=unit<=40
             or identity.action!=ADD_PREFIX+str(unit) or any(intent[k]!=v for k,v in expected.items())
             or type(intent["requested_qty"]) is not int or not 0<intent["requested_qty"]<=2**31-1
             or type(intent["price_micros"]) is not int or intent["price_micros"]<=0 or intent["price_micros"]%1_000_000
             or type(intent["prior_holding"]) is not int or type(intent["prior_orderable"]) is not int
-            or not 0<=intent["prior_orderable"]<=intent["prior_holding"] or intent["prior_holding"]<=0
-            or intent["native_reason"] not in ("ADAPTIVE_ADD_BUY","RECOVERY_PROBE")
+            or not 0<=intent["prior_orderable"]<=intent["prior_holding"]
+            or (unit==1 and intent["prior_holding"]!=0) or (unit>1 and intent["prior_holding"]<=0)
+            or intent["native_reason"] not in (("NEW_CYCLE_BUY","RECOVERY_PROBE") if unit==1 else ("ADAPTIVE_ADD_BUY","RECOVERY_PROBE"))
             or any(not isinstance(intent[k],str) or not intent[k] for k in ("portfolio_epoch_id","attempt_id","client_key","cash_snapshot_id","custody_snapshot_id"))
             or any(not isinstance(intent[k],str) or len(intent[k])!=64 or any(c not in "0123456789abcdef" for c in intent[k])
                    for k in ("evidence","event_id","event_digest"))

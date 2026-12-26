@@ -60,7 +60,7 @@ class IsolatedKRSessionRuntime:
                     or entry_window.hours!=protection_window.hours)
                 or not isinstance(workset,DecisionWorkset) or workset.scope!=protection_window.scope
                 or "122630" in workset.pb1_holdings or "122630" in workset.entry_candidates
-                or workset.infinite_holdings-frozenset({"122630"})
+                or workset.infinite_holdings-frozenset({"122630"}) or workset.infinite_entry_candidates-frozenset({"122630"})
                 or type(writer_term) is not int or writer_term<1):
             raise ValueError("one isolated KR account, protection window and verified entry window required")
         self._scope,self._workset,self._writer_term=workset.scope,workset,writer_term
@@ -164,11 +164,11 @@ class IsolatedKRSessionRuntime:
         if (not self._valid_claim(claim) or claim.lane is not Lane.INFINITE_PROTECTION
                 or writer_term!=self._writer_term or verified_fresh_cash is not True
                 or not self._entry.allows(self._scope,entry=True)
-                or any(k in native for k in ("now","identity","qty"))):
+                or any(k in native for k in ("now","identity","qty","session_open"))):
             return blocked("KR_INF_ADD_SESSION_FENCED")
         try:
             proposal=propose_kr_infinite_add(claim.item,now=self._entry.clock(),cash_snapshot_id=cash_snapshot_id,
-                custody_snapshot_id=custody_snapshot_id,fee_buffer=fee_buffer,**native)
+                custody_snapshot_id=custody_snapshot_id,fee_buffer=fee_buffer,session_open=self._entry.window.market_open,**native)
         except (TypeError,ValueError,KeyError,AttributeError,ArithmeticError):
             return blocked("KR_INF_ADD_NATIVE_PROOF_UNPROVEN")
         p=proposal.proof
