@@ -2,6 +2,7 @@ from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 import unittest
+from unittest.mock import patch
 
 from trader.compact_core_v4.decision_events import Scope
 from trader.compact_core_v4.prep_workset import PrepLockEvidence, build_workset
@@ -12,6 +13,11 @@ from trader.us_daily_atr import compute_atr_pct
 
 class DailyATRSourceTest(unittest.TestCase):
     def setUp(self):
+        # The pure CI suite has no YAML dependency. December 2026 fixture
+        # dates are explicitly known exchange sessions; production loader
+        # failure behavior is separately exercised by USATRCalendar.
+        loaded=patch("trader.compact_core_v4.us_atr_daily_source.us_calendar_load_error",return_value=None)
+        loaded.start();self.addCleanup(loaded.stop)
         scope = Scope("US", "fixture", date(2026, 12, 24), "epoch")
         days = tuple(d for d in (scope.trading_date-timedelta(days=i) for i in range(21,0,-1)) if d.weekday()<5)
         self.source = DailyATRSource(scope, "verified-generation", days, "KIS_US_DAILY", True, .25, .20)
@@ -88,3 +94,4 @@ class DailyATRSourceTest(unittest.TestCase):
         self.assertNotEqual(pool.source_digest,strict.source_digest)
         swapped=build_pool_from_daily(self.source,["S0"],{"S0":list(reversed(rows))})
         self.assertEqual(pool,swapped)
+

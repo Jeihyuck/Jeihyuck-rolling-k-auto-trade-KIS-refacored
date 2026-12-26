@@ -32,6 +32,12 @@ def commitments(snapshot,generation):
 
 
 class USPrepFreeze(unittest.TestCase):
+    def setUp(self):
+        # Pure offline tests use the known December 2026 fixture calendar,
+        # not a YAML loader. The missing-calendar path has its own test.
+        loaded=patch("trader.compact_core_v4.us_atr_daily_source.us_calendar_load_error",return_value=None)
+        loaded.start();self.addCleanup(loaded.stop)
+
     def test_exact_restart_and_no_intraday_recompute(self):
         source,symbols,daily,lock=fixture()
         snap=freeze_us_prep(source,symbols,daily,symbols[:21],lock)
@@ -78,3 +84,4 @@ class USPrepFreeze(unittest.TestCase):
     def test_invalid_hot_warm_lock_rejected_before_freeze(self):
         source,symbols,daily,lock=fixture()
         with self.assertRaises(ValueError):freeze_us_prep(source,symbols,daily,symbols[:21],replace(lock,hot=symbols[:5]))
+
