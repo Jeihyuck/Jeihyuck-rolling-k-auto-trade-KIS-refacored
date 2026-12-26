@@ -31,6 +31,7 @@ class KRInfiniteExitEvidence:
     amount:Decimal=Decimal(0)
     residual:int=0
     digest:str|None=None
+    portfolio_epoch:str|None=None
 
 
 def read_kr_infinite_first_exit(conn,g,*,scope,cycle,outcomes,events):
@@ -106,6 +107,6 @@ def read_kr_infinite_first_exit(conn,g,*,scope,cycle,outcomes,events):
             return fail("KR_INF_INITIAL_EXIT_RECEIPT_UNPROVEN")
         digest=kr_proof_digest([ident.action_key,x[k.c.native_receipt_digest],x[o.c.native_kr_proof_digest],
             z[ev.c.evidence_id],receipt_digest,qty,str(int(amount))])
-        return KRInfiniteExitEvidence("KR_INF_INITIAL_EXIT_VERIFIED",proof["reason"],qty,amount,proof["holding"]-qty,digest)
+        return KRInfiniteExitEvidence("KR_INF_INITIAL_EXIT_VERIFIED",proof["reason"],qty,amount,proof["holding"]-qty,digest,proof["portfolio_epoch"])
     except (KeyError,ValueError,TypeError,ArithmeticError,AttributeError,SettlementConflict):
         return fail("KR_INF_INITIAL_EXIT_EVIDENCE_UNPROVEN")

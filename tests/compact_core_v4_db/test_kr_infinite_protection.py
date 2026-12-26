@@ -44,9 +44,9 @@ class KRInfiniteProtection(unittest.TestCase):
         c=self.rt.claim_next_infinite(term=1)
         self.assertEqual("CLAIMED",c.status);return c.claim
 
-    def decide(self,claim,witness,attempt,regime="KR_NORMAL"):
+    def decide(self,claim,witness,attempt,regime="KR_NORMAL",snap="snap"):
         return self.rt.reserve_infinite_protection(claim,attempt_id=attempt,client_order_key="client-"+attempt,
-            writer_term=1,custody_snapshot_id="snap",verified_fresh_custody=True,holdings=self.hp,witness=witness,
+            writer_term=1,custody_snapshot_id=snap,verified_fresh_custody=True,holdings=self.hp,witness=witness,
             config=InfiniteConfig(),market_state=regime,native_price_field="bid",max_quote_age=timedelta(seconds=10),
             verified_quote_owner=True)
 
@@ -157,6 +157,87 @@ class KRInfiniteProtection(unittest.TestCase):
         with self.engine.begin() as db:db.execute(applications.update().values(applied_notional=1914000))
         self.assertNotEqual("KR_INF_INITIAL_EXIT_VERIFIED",ledger().status)
 
+    def first_defense_fill(self):
+        from trader.compact_core_v4.kr_sell_native_amount import NativeKRSellBook,raw_rows_digest
+        from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
+        self.now=at(12,57);w=self.input()
+        out=self.decide(self.offer(58000,1),w,"first","KR_DEFENSE_RISK_OFF")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",56),(out.status,out.qty))
+        def execute(out,number,snap,price):
+            arm=dict(identity=out.identity,symbol="122630",attempt_id=out.attempt_id,writer_term=1,
+                custody_snapshot_id=snap,verified_fresh_quote=True)
+            t=FakeTransport()
+            self.assertEqual("FAKE_ACK_OBSERVED",self.rt.dispatch_sell_fake(self.rt.arm_infinite_sell(**arm),t,verified_fresh_quote=True))
+            with self.engine.connect() as c:j=c.execute(sa.select(self.g.dispatch_journal).where(
+                self.g.dispatch_journal.c.attempt_id==out.attempt_id)).mappings().one()
+            odno=str(number).zfill(10)
+            ack=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j["kr_native_intent"],j["token_digest"],
+                self.now+timedelta(seconds=1),{"rt_cd":"0","output":{"ODNO":odno}})
+            bound=dict(identity=out.identity,symbol="122630",attempt_id=out.attempt_id,client_key="client-"+out.attempt_id)
+            self.assertEqual("ACK_BOUND_NO_DISPATCH",self.rt.receipts.bind_sell_ack(**bound,receipt=ack))
+            raw=dict(pdno="122630",ord_dt=self.scope.trading_date.strftime("%Y%m%d"),sll_buy_dvsn_cd="01",
+                ord_dvsn_cd="01",ord_qty=str(out.qty),tot_ccld_qty=str(out.qty),tot_ccld_amt=str(out.qty*price),
+                avg_prvs=str(price),odno=odno,ord_tmd=self.now.strftime("%H%M%S"),market="J",rmn_qty="0",
+                cncl_cfrm_qty="0",rjct_qty="0")
+            b=NativeKRSellBook(self.account,self.scope.epoch,self.scope.trading_date,"kis_authenticated_order_book",
+                True,True,"native",1,(raw,),raw_rows_digest((raw,)))
+            d=self.rt.receipts.receive_sell(**bound,broker_order_no=odno,book=b)
+            self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+            self.assertEqual(["first" if number==501 else "final"],t.requests)
+            return d
+        execute(out,501,"snap",58000)
+        with self.engine.connect() as db:
+            h=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="KR",self.g.custody.c.symbol=="122630")).mappings().one()
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.rt.refresh_custody(symbol="122630",
+            expected_revision=h["revision"],previous_snapshot_id="snap",new_snapshot_id="after-first",
+            broker_holding=10,broker_orderable=10,verified_fresh_custody=True))
+        self.hp=verify_holdings(scope=self.scope,broker_rows=(BrokerHolding(self.scope,"122630",10,10),),
+            ledger_rows=(OwnershipWitness(self.scope,"122630","KR_INFINITE","c3",10),),
+            broker_snapshot_complete=True,ledger_scope_verified=True)
+        self.restart()
+        # Native accounting persists this actual variant label.
+        next_state=replace(w.state,metadata={"profit_stage":"TP1_DEFENSE_FILLED"})
+        next_witness=self.input(state=next_state,position=replace(w.position,qty=10,orderable_qty=10))
+        return next_witness,execute
+
+    def test_exact_defense_first_exit_unlocks_existing_tp2_not_10pct_fallback(self):
+        from trader.compact_core_v4.kr_infinite_protection import FINAL_ACTION
+        from trader.settlement.schema import applications
+        w,execute=self.first_defense_fill()
+        old=evaluate(config=InfiniteConfig(),state=w.state,position=w.position,trade_date=self.scope.trading_date,
+            market_state="KR_DEFENSE_RISK_OFF",allow_entry=False)
+        from trader.kr.infinite.models import Action
+        self.assertEqual(Action.WAIT,old.action) # actual existing label mismatch
+        canonical=evaluate(config=InfiniteConfig(),state=replace(w.state,metadata={"profit_stage":"TP1_FILLED"}),
+            position=w.position,trade_date=self.scope.trading_date,market_state="KR_DEFENSE_RISK_OFF",allow_entry=False)
+        self.assertEqual(("TAKE_PROFIT_TP2",10),(canonical.reason,canonical.qty))
+        self.now+=timedelta(seconds=1)
+        out=self.decide(self.offer(58000,2),w,"final","KR_DEFENSE_RISK_OFF",snap="after-first")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",10,FINAL_ACTION),(out.status,out.qty,out.identity.action))
+        # A changed first original receipt cannot arm the final order.
+        with self.engine.begin() as db:db.execute(applications.update().values(applied_notional=1))
+        arm=dict(identity=out.identity,symbol="122630",attempt_id="final",writer_term=1,
+            custody_snapshot_id="after-first",verified_fresh_quote=True)
+        self.assertIsNone(self.rt.arm_infinite_sell(**arm))
+        with self.engine.begin() as db:db.execute(applications.update().values(applied_notional=56*58000))
+        execute(out,502,"after-first",58000)
+        with self.engine.connect() as db:
+            q=db.execute(sa.select(self.g.custody.c.holding).where(self.g.custody.c.market=="KR",self.g.custody.c.symbol=="122630")).scalar_one()
+        self.assertEqual(0,q);self.assertEqual(2,self.count(self.g.dispatch_journal))
+
+    def test_exact_first_exit_changed_after_arm_never_dispatches(self):
+        from trader.settlement.schema import applications
+        w,_=self.first_defense_fill()
+        self.now+=timedelta(seconds=1)
+        out=self.decide(self.offer(58000,2),w,"final","KR_DEFENSE_RISK_OFF",snap="after-first")
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+        arm=dict(identity=out.identity,symbol="122630",attempt_id="final",writer_term=1,
+            custody_snapshot_id="after-first",verified_fresh_quote=True)
+        p=self.rt.arm_infinite_sell(**arm);self.assertIsNotNone(p)
+        with self.engine.begin() as db:db.execute(applications.update().values(applied_qty=55))
+        t=FakeTransport();self.assertEqual("FINAL_PREIO_FENCED",self.rt.dispatch_sell_fake(p,t,verified_fresh_quote=True))
+        self.assertEqual([],t.requests);self.assertIsNone(self.rt.arm_infinite_sell(**arm))
+
     def test_all_regime_native_qty_parity_and_capital_recovery(self):
         from trader.kr.regime import STATE_ORDER
         from trader.compact_core_v4.kr_infinite_protection import propose_kr_infinite_first_exit
@@ -183,7 +264,7 @@ class KRInfiniteProtection(unittest.TestCase):
         for n,bad in enumerate(cases,1):
             self.now+=timedelta(seconds=1)
             r=self.decide(self.offer(58000,n),bad,"bad"+str(n))
-            self.assertIn(r.status,("KR_INF_NATIVE_PROOF_UNPROVEN","KR_INF_NATIVE_CYCLE_UNPROVEN","KR_INF_NATIVE_ORDER_PENDING"))
+            self.assertIn(r.status,("KR_INF_NATIVE_PROOF_UNPROVEN","KR_INF_NATIVE_CYCLE_UNPROVEN","KR_INF_NATIVE_ORDER_PENDING","KR_INF_INITIAL_EXIT_EVIDENCE_UNPROVEN"))
         r=self.decide(self.offer(53000,6),self.input(price=53000),"no-buy")
         self.assertEqual("KR_INF_NATIVE_PROTECTION_NOT_TRIGGERED",r.status)
         self.assertEqual(0,self.count(self.g.reservations));self.assertEqual(0,self.count(self.g.dispatch_journal))

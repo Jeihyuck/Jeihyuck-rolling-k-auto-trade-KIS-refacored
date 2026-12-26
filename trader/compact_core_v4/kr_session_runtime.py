@@ -2,8 +2,8 @@
 
 One shared account writer and durable claims/reservations. PB1 native hard/
 soft-stop and exact staged TP1/2/3 are evaluated before the common handoff.
-V3 runner uses the native completed-daily policy. Cancelled-stage retry, additional native protective reasons and KODEX follow-on TP/BUY need
-their exact independent producers. KODEX first exit is isolated from PB1. This is not a live scheduler or adapter.
+V3 runner uses the native completed-daily policy. Cancelled-stage retry, additional native protective reasons and KODEX ADD BUY need
+their exact independent producers. KODEX staged exit is isolated from PB1. This is not a live scheduler or adapter.
 """
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,7 +20,7 @@ from .decision_reservation_handoff import IsolatedDecisionReservationHandoff,Han
 from .buy_decision_handoff import IsolatedBuyDecisionHandoff
 from .kr_session_gate import IsolatedKRSessionGate,KRSessionWindow
 from .kr_pb1_native_proposal import propose_pb1_protection,kr_proof_digest,KRProtectionProposal,KRRunnerDailyProof
-from .kr_infinite_protection import propose_kr_infinite_first_exit,ACTION as KR_INF_ACTION
+from .kr_infinite_protection import propose_kr_infinite_first_exit,ACTION as KR_INF_ACTION,FINAL_ACTION as KR_INF_FINAL
 from .kr_tp_stage_ledger import read_stage_ledger,KRStageGuard,STAGES,RUNNER_STAGES
 from trader.kr.us_standard_profit_parity import verified_contract
 from .preio_fence import IsolatedPreIOFence
@@ -126,10 +126,21 @@ class IsolatedKRSessionRuntime:
     def reserve_infinite_protection(self,claim,*,attempt_id,client_order_key,writer_term,
                                     custody_snapshot_id,verified_fresh_custody,**native):
         if (not self._valid_claim(claim) or claim.lane is not Lane.INFINITE_PROTECTION
-                or writer_term!=self._writer_term or any(k in native for k in ("now","identity","qty"))):
+                or writer_term!=self._writer_term or any(k in native for k in ("now","identity","qty","prior_exit"))):
             return KRProtectionOutcome("KR_RUNTIME_FENCED",attempt_id)
-        try:proposal=propose_kr_infinite_first_exit(claim.item,now=self._protection.clock(),**native)
-        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+        try:
+            from .kr_infinite_exit_ledger import read_kr_infinite_first_exit
+            with self._inbox.engine.connect() as db:
+                prior=read_kr_infinite_first_exit(db,self._gateway,scope=self._scope,
+                    cycle=native["witness"].state.cycle_id,outcomes=self._sell.outcomes,events=self._inbox.events)
+            if prior.status=="KR_INF_INITIAL_EXIT_UNRESOLVED":
+                proposal=KRProtectionProposal("KR_NATIVE_UNRESOLVED_SELL")
+            elif prior.status not in ("KR_INF_INITIAL_EXIT_ABSENT","KR_INF_INITIAL_EXIT_VERIFIED"):
+                proposal=KRProtectionProposal(prior.status)
+            else:
+                proposal=propose_kr_infinite_first_exit(claim.item,now=self._protection.clock(),
+                    prior_exit=prior if prior.status=="KR_INF_INITIAL_EXIT_VERIFIED" else None,**native)
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
             proposal=KRProtectionProposal("KR_INF_NATIVE_PROOF_UNPROVEN")
         if proposal.proof is None:
             if not self._inbox.finish_kr_protection_no_order(claim,proposal.status):
@@ -270,19 +281,23 @@ class IsolatedKRSessionRuntime:
 
     def arm_infinite_sell(self,*,identity,symbol,attempt_id,writer_term,custody_snapshot_id,verified_fresh_quote):
         row=self._linked(self._sell.outcomes,identity,attempt_id,writer_term,infinite=True)
-        if row is None or symbol!="122630" or symbol not in self._workset.infinite_holdings or identity.strategy_owner!="KR_INFINITE" or identity.action!=KR_INF_ACTION:return None
+        if row is None or symbol!="122630" or symbol not in self._workset.infinite_holdings or identity.strategy_owner!="KR_INFINITE" or identity.action not in (KR_INF_ACTION,KR_INF_FINAL):return None
         try:
             proof=row["native_kr_proof"]
             if (proof["kind"]!="KR_INFINITE_NATIVE_PROTECTION_V1" or proof["action_key"]!=identity.action_key
                     or proof["symbol"]!=symbol or proof["cycle"]!=identity.lifecycle_id or proof["native_lifecycle"]!=identity.lifecycle_id
                     or proof["event_id"]!=row["identity"] or proof["event_digest"]!=row["digest"] or proof["qty"]!=row["qty"]
-                    or proof["order_type"]!="MARKET" or kr_proof_digest(proof)!=row["native_kr_proof_digest"]):
+                    or proof["order_type"]!="MARKET" or kr_proof_digest(proof)!=row["native_kr_proof_digest"]
+                    or (identity.action==KR_INF_FINAL and (proof.get("stage")!="KR_INFINITE_FINAL_EXIT"
+                        or not isinstance(proof.get("prior_exit_digest"),str)))):
                 return None
             return self._sell_fence.arm(scope=self._scope,identity=identity,symbol=symbol,attempt_id=attempt_id,
                 writer_term=writer_term,custody_snapshot_id=custody_snapshot_id,verified_fresh_quote=verified_fresh_quote,
                 kr_intent=KRSubmitIntent(proof["portfolio_epoch"],"MARKET",self._protection.clock()),
                 kr_quote_deadline=datetime.fromisoformat(proof["quote_deadline"]),
-                kr_expected_custody=(proof["holding"],proof["orderable"]))
+                kr_expected_custody=(proof["holding"],proof["orderable"]),
+                kr_infinite_stage=(proof["prior_exit_digest"],proof["portfolio_epoch"],self._sell.outcomes,self._inbox.events)
+                    if identity.action==KR_INF_FINAL else None)
         except (ValueError,TypeError,KeyError,AttributeError):return None
 
     def arm_buy(self,**inputs):

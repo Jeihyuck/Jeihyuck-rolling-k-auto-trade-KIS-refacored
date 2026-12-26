@@ -37,7 +37,7 @@ class IsolatedKRReceiptRuntime:
 
     def _linked(self,*,identity,symbol,attempt_id,client_key):
         infinite=(isinstance(identity,SemanticActionIdentity) and identity.strategy_owner=="KR_INFINITE"
-                    and symbol=="122630" and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT")
+                    and symbol=="122630" and identity.action in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT"))
         if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
                 or identity.market!="KR" or identity.account_id!=self.account
                 or identity.trading_epoch_id!=self.scope.epoch or identity.trade_date!=self.scope.trading_date

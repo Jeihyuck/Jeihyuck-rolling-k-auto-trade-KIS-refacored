@@ -163,7 +163,7 @@ class IsolatedSettlementInbox:
                 or type(obs.cumulative_qty) is not int or not 0<obs.cumulative_qty<=obs.requested_qty
                 or obs.execution_price is None):
             raise SettlementConflict("ISOLATED_FILL_ACK_OR_SCOPE_UNPROVEN")
-        if identity.market=="KR" and identity.strategy_owner=="KR_INFINITE" and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT":
+        if identity.market=="KR" and identity.strategy_owner=="KR_INFINITE" and identity.action in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT"):
             from .kr_sell_native_amount import verify_kodex_original_sell
             j=conn.execute(sa.select(self.g.dispatch_journal).where(
                 self.g.dispatch_journal.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()
@@ -213,7 +213,7 @@ class IsolatedSettlementInbox:
                 # replay. Do not overwrite provenance or bless a raw receipt.
                 if not verify_native_kr_book_proof(row["native_kr_book_proof"],body=body):
                     raise SettlementConflict("ISOLATED_KR_BOOK_PROOF_CONFLICT")
-                if identity.strategy_owner=="KR_INFINITE" and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT":
+                if identity.strategy_owner=="KR_INFINITE" and identity.action in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT"):
                     self._check_observation(conn,identity,physical,attempt_id,observation,receiving=True,
                                             native_proof=row["native_kr_book_proof"],body=body)
         return digest
@@ -233,7 +233,7 @@ class IsolatedSettlementInbox:
         if any(receipt[k]!=v for k,v in physical.items()) or receipt["attempt_id"]!=attempt:
             raise SettlementConflict("ISOLATED_RECEIPT_SCOPE_CONFLICT")
         if receipt["state"]!="PENDING":
-            if identity.strategy_owner=="KR_INFINITE" and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT":
+            if identity.strategy_owner=="KR_INFINITE" and identity.action in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT"):
                 with self.engine.begin() as conn:
                     self._locked_scope(conn,physical,identity.trading_epoch_id)
                     self._check_observation(conn,identity,physical,attempt,obs,native_proof=receipt["native_kr_book_proof"],body=body)

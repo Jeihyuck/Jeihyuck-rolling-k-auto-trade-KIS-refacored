@@ -110,15 +110,20 @@ class IsolatedDecisionReservationHandoff:
                     or _prior_soft_fill is not None):
                 return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
         if _kr_native_proof is not None:
-            from .kr_infinite_protection import KRInfiniteProtectionProof, ACTION as KR_INF_ACTION, REASONS as KR_INF_REASONS
+            from .kr_infinite_protection import KRInfiniteProtectionProof, ACTION as KR_INF_ACTION, FINAL_ACTION as KR_INF_FINAL, REASONS as KR_INF_REASONS
             from trader.kr.pb1_stability import normalize_sell_reason_family
             stage=_kr_native_proof.stage
             if isinstance(_kr_native_proof,KRInfiniteProtectionProof):
                 if (claim.lane is not Lane.INFINITE_PROTECTION or identity.strategy_owner!="KR_INFINITE"
-                        or identity.action!=KR_INF_ACTION or identity.action_instance is not None
-                        or _kr_native_proof.symbol!="122630" or stage!="KR_INFINITE_INITIAL_EXIT"
-                        or _kr_native_proof.reason not in KR_INF_REASONS or _kr_native_proof.order_type!="MARKET"
-                        or _kr_native_proof.contract_sha is not None or _kr_stage_guard is not None):
+                        or identity.action not in (KR_INF_ACTION,KR_INF_FINAL) or identity.action_instance is not None
+                        or _kr_native_proof.symbol!="122630" or _kr_native_proof.order_type!="MARKET"
+                        or _kr_native_proof.contract_sha is not None or _kr_stage_guard is not None
+                        or (identity.action==KR_INF_ACTION and (stage!="KR_INFINITE_INITIAL_EXIT"
+                            or _kr_native_proof.reason not in KR_INF_REASONS or _kr_native_proof.prior_exit_digest is not None))
+                        or (identity.action==KR_INF_FINAL and (stage!="KR_INFINITE_FINAL_EXIT"
+                            or _kr_native_proof.reason!="TAKE_PROFIT_TP2"
+                            or not isinstance(_kr_native_proof.prior_exit_digest,str)
+                            or len(_kr_native_proof.prior_exit_digest)!=64))):
                     return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
             else:
                 if identity.strategy_owner!="PB1" or claim.lane is not Lane.PB1_PROTECTION or _kr_native_proof.symbol=="122630":
@@ -165,6 +170,8 @@ class IsolatedDecisionReservationHandoff:
                     _kr_expected_custody=(_kr_native_proof.holding,_kr_native_proof.orderable) if _kr_native_proof is not None else None,
                     _kr_stage_guard=_kr_stage_guard,
                     _kr_infinite_proof=_kr_native_proof if _kr_native_proof is not None
+                        and identity.strategy_owner=="KR_INFINITE" else None,
+                    _kr_infinite_stage_tables=(self.outcomes,self.inbox.events) if _kr_native_proof is not None
                         and identity.strategy_owner=="KR_INFINITE" else None)
                 if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":return blocked(result.status)
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()

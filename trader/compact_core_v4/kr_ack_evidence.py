@@ -49,7 +49,7 @@ class KRSubmitIntent:
         if (identity.env!="practice" or identity.market!="KR"
                 or not ((identity.strategy_owner=="PB1" and symbol!="122630")
                         or (identity.strategy_owner=="KR_INFINITE" and symbol=="122630"
-                            and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT" and identity.action_instance is None and self.order_type=="MARKET"))
+                            and identity.action in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT") and identity.action_instance is None and self.order_type=="MARKET"))
                 or type(identity.trade_date) is not date or self.submitted_at.astimezone(KST).date()!=identity.trade_date
                 or not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal()
                 or not isinstance(self.portfolio_epoch_id,str) or not self.portfolio_epoch_id
