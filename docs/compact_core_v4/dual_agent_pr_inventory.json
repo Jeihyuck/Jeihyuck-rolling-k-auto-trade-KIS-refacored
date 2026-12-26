@@ -2663,8 +2663,8 @@
       "pr": 441,
       "title": "[KR P0][V4] Record proven no-send on PB1 practice sell pretrade denial",
       "merged_at": "2026-12-17T01:42:52Z",
-      "status": "REVIEW_REQUIRED",
-      "evidence": ""
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #561 merge f292924666efff3c223719eea5ab568b2d10f548 and #562 merge b523faf0f455c65e81ad412f0de4f57f358b7011: atomic exact pre-I/O no-send retirement + original Close proof, fresh decision retry only; actual legacy EXPIRED Nano/HMM evidence and native producer unverified."
     },
     {
       "pr": 442,
@@ -2720,7 +2720,7 @@
       "title": "[V4 US] 모의 PREP의 20~24개 적격 후보 검증 불일치 수정",
       "merged_at": "2026-12-18T07:41:47Z",
       "status": "PARTIAL_REVIEW",
-      "evidence": "V4 #505/#523 independent observation/entry workset; native PREP replay pending"
+      "evidence": "V4 #549 merge 773a581822cff54562bd4585b77f0350c45ec3fb: native selection same-input 7/7 (25 and 21 qualified supported, 8 observation-only); actual PREP score/lock provenance and practice replay pending."
     },
     {
       "pr": 450,
@@ -2741,7 +2741,7 @@
       "title": "[V4 US] Keep PREP-only WebSocket disable out of the opening observer",
       "merged_at": "2026-12-20T12:44:42Z",
       "status": "PARTIAL_REVIEW",
-      "evidence": "V4 #503 quote provenance exists; collector startup/env isolation not yet proven"
+      "evidence": "V4 #550/#551/#552/#555 native phase/owner eligibility, durable lease, request/ACK/trade generation proof and paced subscription retry; actual subprocess environment and authenticated socket recovery pending."
     },
     {
       "pr": 453,
@@ -2755,7 +2755,7 @@
       "title": "fix(us): keep disabled WebSocket collectors from taking ownership",
       "merged_at": "2026-12-20T12:45:25Z",
       "status": "PARTIAL_REVIEW",
-      "evidence": "V4 #503 quote provenance; collector ownership not wired"
+      "evidence": "V4 #550 merge faedf68d56c37f2203f0c563eb9b1bb177eb77ab and #551 merge 347b39e0223a0524e0376cb4b66e4eac98231d31; PREP/ineligible owner denied, two DB connections serialize exact ownership, verified stop before takeover; actual native supervisor identity/stop evidence pending."
     },
     {
       "pr": 455,
@@ -2776,7 +2776,7 @@
       "title": "V4 US: observe underfilled PREP HOT/WARM without granting entry",
       "merged_at": "2026-12-24T08:40:03Z",
       "status": "PARTIAL_REVIEW",
-      "evidence": "V4 #505/#523 observation-only separation; native PREP replay pending"
+      "evidence": "V4 #549 merge 773a581822cff54562bd4585b77f0350c45ec3fb: 8 observation-only, sector cap and Risk-Off prevent BUY admission, native selector 7/7; actual PREP lock/score and practice input pending."
     },
     {
       "pr": 458,
@@ -2860,7 +2860,7 @@
       "title": "V4 KR: reuse verified existing native WS trade before REST refresh",
       "merged_at": "2026-12-24T05:05:18Z",
       "status": "PARTIAL_REVIEW",
-      "evidence": "V4 #490/#503 shared quote; native KR cache/fallback replay required"
+      "evidence": "V4 #552-#555 native WS frame/ACK, cumulative volume/VWAP bound to completed-minute claim and KR BUY reservation; external daily/prior cumulative attestation and actual native cache-vs-REST operation pending."
     },
     {
       "pr": 470,
@@ -2923,14 +2923,14 @@
       "title": "V4 KR: invalidate ended WS generations and expose quote lifecycle",
       "merged_at": "2026-12-24T07:51:39Z",
       "status": "PARTIAL_REVIEW",
-      "evidence": "V4 #503 generation proof; disconnected generation invalidation not yet integrated"
+      "evidence": "V4 #550-#555: verified disconnect fences old generation; native parser fixture 203/203 ACK+trade and retired reads denied; paced per-symbol rejection/retry. Native socket/supervisor authentication and real reconnect pending."
     },
     {
       "pr": 479,
       "title": "V4 KR: verify exact native SELL amount and close audit scope",
       "merged_at": "2026-12-24T07:51:46Z",
       "status": "PARTIAL_REVIEW",
-      "evidence": "V4 #497/#539 settlement proof; exact native KR replay required"
+      "evidence": "V4 #559 merge 1cccddcf75ac2b7facbd73dd3ffa2f8afb4bdc21: exact native KR cumulative SELL amount 2,108,000 vs rounded 2,107,998, partial/final restart and duplicate proof; #539 Close comparison. Real original books and legacy close audit integration pending."
     },
     {
       "pr": 480,
@@ -2965,7 +2965,7 @@
       "title": "diagnostics(kr): require complete original historical sell identity proof",
       "merged_at": "2026-12-24T08:31:42Z",
       "status": "PARTIAL_REVIEW",
-      "evidence": "V4 #516/#539 original ACK and close proof; actual HMM unresolved"
+      "evidence": "V4 #560 merge 8cb68e90564b983dc74ac44857f2933e532fc9b2: original retained pre-I/O receipt and unique exact native ACK/full SELL book proof, synthetic HMM-like 107->54 once. Actual HMM original receipt unavailable; partial/cancel chains pending."
     },
     {
       "pr": 485,
@@ -2978,8 +2978,9 @@
       "pr": 486,
       "title": "fix(kr): validate already-applied legacy native buy evidence",
       "merged_at": "2026-12-24T08:32:23Z",
-      "status": "GAP",
-      "evidence": "Legacy cumulative-amount module absent in V4 tree; exact replay required"
+      "status": "ISOLATED_VERIFIED",
+      "evidence": "V4 #563 and #564 merge 3d2f234f0d28a69e9a1dd89959a96e0fb84c4298: legacy read-only exact BUY explicit-NULL proof, three sanitized original-value cases 41 replays each unchanged, 64 local scoped tests, PostgreSQL 254/254, CI 7/7. No historical import/correction or authenticated practice replay.",
+      "v4_pr": 564
     },
     {
       "pr": 487,
@@ -3014,8 +3015,8 @@
       "pr": 533,
       "title": "[US P1 C1] Enforce one stop-settlement boundary deadline at next I/O and scoped SQL",
       "merged_at": "2026-12-25T02:07:44Z",
-      "status": "GAP",
-      "evidence": "Stage4 budget module absent in V4 legacy tree; native deadline proof required"
+      "status": "PARTIAL_REVIEW",
+      "evidence": "V4 #556/#557/#558 merges 5ed44aae7e5ff2127c48d81dbc60149769b04d41, 234abcacf703307cdeb9cf0b40d3e6f2397e4424, 0606df892b4b8f72dbeb12be7bd418b3ce2a9e4b: one monotonic AM10s/Close45s deadline, late terminal rollback, 10.1s DB preflight zero subsequent source calls, durable fair <=4 recovery cursor; native worker/transport and non-cancellation stop debt remain unverified."
     },
     {
       "pr": 534,
@@ -3029,7 +3030,7 @@
       "title": "fix(us prep): verified ATR subset and fail-closed candidate quality",
       "merged_at": "2026-12-25T02:08:07Z",
       "status": "PARTIAL_REVIEW",
-      "evidence": "#546 isolated ATR gate + completed daily native formula producer; native selector and practice replay pending"
+      "evidence": "V4 #546-#549 native daily ATR, frozen PREP and selector 7/7, 211 invalid mixed->21 verified, all-invalid observation-only, 25 concentrated->11 with entry blocked; authentic native scores/lock source and practice replay pending."
     }
   ]
 }

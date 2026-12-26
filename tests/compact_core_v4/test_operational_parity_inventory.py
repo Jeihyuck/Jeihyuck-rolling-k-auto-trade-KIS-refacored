@@ -47,3 +47,17 @@ class OperationalParityInventory(unittest.TestCase):
         self.assertTrue(self.review(sample,ids=(1,2)).coverage_ready)
         sample["rows"][0]["status"]="ISOLATED_VERIFIED"
         self.assertFalse(self.review(sample,ids=(1,2)).coverage_ready)
+
+    def test_verified_slices_update_inventory_without_replacement_authority(self):
+        rows={r["pr"]:r for r in self.data["rows"]}
+        self.assertEqual(rows[486]["status"],"ISOLATED_VERIFIED")
+        self.assertEqual(rows[486]["v4_pr"],564)
+        self.assertIn("3d2f234f0d28a69e9a1dd89959a96e0fb84c4298",rows[486]["evidence"])
+        for n in (441,449,452,454,457,469,478,479,484,533,535):
+            self.assertEqual(rows[n]["status"],"PARTIAL_REVIEW")
+            self.assertTrue(rows[n]["evidence"])
+        report=self.review()
+        self.assertIn(486,report.isolated_prs)
+        self.assertIn(486,report.outstanding_prs)
+        self.assertIn(533,report.outstanding_prs)
+        self.assertFalse(report.coverage_ready)
