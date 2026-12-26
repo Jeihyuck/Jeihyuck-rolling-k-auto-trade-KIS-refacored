@@ -102,6 +102,21 @@ class IsolatedUSSessionRuntime:
             return ClaimOutcome("SESSION_OR_WORKSET_FENCED")
         return ClaimOutcome("CLAIMED",claim)
 
+    def claim_urgent_hard_stop(self,quote,*,term,holdings,position,evidence,max_quote_age,native_price_field):
+        """Isolated explicit priority, preserving all older unlinked advisory work."""
+        from .decision_inputs import bind_quote
+        try:
+            items=bind_quote(quote,self._workset)
+            if len(items)!=1 or items[0].lane is not Lane.PB1_PROTECTION or term!=self._writer_term:
+                return ClaimOutcome("US_URGENT_SCOPE_FENCED")
+            claim=self._inbox.claim_us_urgent_hard_stop(items[0],term=term,holdings=holdings,position=position,
+                evidence=evidence,max_quote_age=max_quote_age,native_price_field=native_price_field,
+                gate=self._gate,native_fence=self._native_quote_fence,outcomes=self._sell.outcomes)
+            if claim is None:return ClaimOutcome("US_URGENT_NOT_PROVEN_OR_BUSY")
+            return ClaimOutcome("CLAIMED_URGENT_HARD_STOP",claim)
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
+            return ClaimOutcome("US_URGENT_EVIDENCE_UNPROVEN")
+
     def takeover_lane(self,lane,*,prior_term,new_term,isolated_owner_stopped):
         # Only the durable advisory owner rotates. The account order writer
         # remains independently fenced; no implicit clock-based takeover.
