@@ -236,6 +236,33 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         self.assertIsNone(self.runtime.arm_buy(**arm))
         self.assertNotEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",reserve_new(self.quote("53"),"other",other).status)
         self.assertEqual(1,self.count(self.buy.tqqq_cycle_successor))
+        if not tamper_after_arm:
+            from trader.settlement.core import SettlementConflict
+            client2=f"TQQQ_INF_V3:{new}:2026-12-24:BUY";broker2="000559"
+            self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,ident,"TQQQ","next",client2,broker2,"BUY"))
+            with self.engine.connect() as db:
+                r=db.execute(sa.select(self.buy.reserved).where(self.buy.reserved.c.attempt_id=="next")).mappings().one()
+            self.assertEqual(3,r["qty"])
+            obs=us.receipt(ident,client2,broker2,"BUY",3,1,"52.8")
+            receipt=self.runtime.receipts.receive(identity=ident,symbol="TQQQ",attempt_id="next",observation=obs,authoritative_fill=True)
+            # Actual received fill remains durable pending on contradiction;
+            # no partial ledger write and no second send occur.
+            with self.engine.begin() as db:db.execute(self.buy.tqqq_cycle_successor.update().values(close_digest="0"*64))
+            with self.assertRaises(SettlementConflict):self.runtime.receipts.drain(receipt)
+            self.assertEqual(0,self.count(self.buy.tqqq_cycle_state))
+            with self.engine.begin() as db:
+                db.execute(self.buy.tqqq_cycle_successor.update().values(close_digest=digest))
+                self.assertEqual("PENDING",db.execute(sa.select(self.g.receipts.c.state).where(self.g.receipts.c.digest==receipt)).scalar_one())
+            self.assertEqual("APPLIED",self.runtime.receipts.drain(receipt))
+            obs2=us.receipt(ident,client2,broker2,"BUY",3,3,"52.9")
+            final=self.runtime.receipts.receive(identity=ident,symbol="TQQQ",attempt_id="next",observation=obs2,authoritative_fill=True)
+            self.runtime=self.reopen()
+            self.assertEqual("APPLIED",self.runtime.receipts.drain(final))
+            self.assertEqual("APPLIED",self.runtime.receipts.drain(final))
+            with self.engine.connect() as db:
+                state_row=db.execute(sa.select(self.buy.tqqq_cycle_state)).mappings().one()
+                self.assertEqual((new,3,158700000,0,"READY"),(state_row["cycle"],state_row["holding"],state_row["core_micros"],state_row["reserve_micros"],state_row["state"]["status"]))
+            self.assertEqual(1,self.count(self.buy.tqqq_cycle_close))
 
     def test_completed_cycle_successor_rechecks_final_proof(self):
         self._completed_cycle_successor(tamper_after_arm=True)
