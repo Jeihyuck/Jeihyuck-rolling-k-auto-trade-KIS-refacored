@@ -197,3 +197,33 @@ budget. The clean CI fixtures use native built-in 2026 holiday rules with
 simulated successful calendar load; source calendar failure is separately
 tested. No live scheduler, KIS, production DB or source #531 merge.
 This is isolated design parity, not practice proof of the original gap.
+
+### One isolated US session runtime entry point
+
+The scoped runtime now constructs the same calendar gate for quote/bar
+ingress, per-symbol PB1 and TQQQ/entry claims, native hard/soft stop and TQQQ
+take-profit adapters, verified native PREP/ATR entry policy, both atomic
+decision-to-reservation handoffs, and both one-shot fake transport fences.
+It refuses to arm an order that has no durable advisory-to-reservation link.
+No caller clock override is accepted for native decision or final BUY risk
+validation. One fixed account writer term is used through the existing
+reservation fences, not a new independent sender. No queue lane is waited
+on by another. If DB reservation crosses the original entry cutoff or close
+during its transaction, the reservation, semantic claim, cash/slot charge
+and advisory acknowledgement all roll back. This is not a broker cancel,
+and does not touch possible-send orders. On regular AM/PM handoff a verified
+old-owner stop and lane-term takeover precede retirement of an exact prior
+AM advisory; the retained SESSION_EXPIRED row is distinct from DONE and
+never used as an order or fill result.
+
+Isolated replay holds a BUY claim open, admits a native 10-share hard stop
+and native 29-to-20 TQQQ take-profit at 12:55 ET, restarts and fake-sends
+each exactly once. Native entry policy/ATR and final BUY risk proof are
+exercised before cutoff; the injected delay in both reservation paths leaves
+zero new semantic/cash/custody claims. A normal PM replays the old AM claim
+under the new lane term and retires it before fresh events. Direct raw
+reservation cannot arm via this runtime. Real collection, original cutoff/
+configuration and account/process/clock authentication, pending order
+recovery, actual KIS submission and session scheduling remain unintegrated;
+lower-level fixture-only APIs are not production alternatives. The
+operating #531 remains an independent approval-pending change.
