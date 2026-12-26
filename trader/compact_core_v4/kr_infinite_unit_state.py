@@ -42,7 +42,7 @@ def advance_kr_infinite_unit(conn,buy,*,identity,res,obs,total,delta_qty,delta_c
         old=conn.execute(sa.select(table).where(buy.g._where(table,key)).with_for_update()).mappings().one_or_none()
         baseline=_decode_state(data["native_state"]);unit=data["unit_no"]
         if (baseline.strategy_id!="KR_INFINITE_V1" or baseline.symbol!="122630" or baseline.cycle_id!=identity.lifecycle_id
-                or baseline.units_used!=unit-1 or baseline.status is not Status.ACTIVE):
+                or baseline.units_used!=unit-1 or baseline.status is not (Status.READY if unit==1 else Status.ACTIVE)):
             raise ValueError("unit baseline identity")
         validate_invariants(baseline,data["holding"])
         if old is None:

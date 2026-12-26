@@ -146,9 +146,11 @@ class IsolatedBuyCashGate:
                 and _kr_infinite_add.identity==identity and _kr_infinite_add.scope==scope and _kr_infinite_add.symbol==symbol
                 and _kr_infinite_add.trade_date==scope.trading_date and identity.action_instance is None
                 and identity.action==ADD_PREFIX+str(_kr_infinite_add.unit_no)
-                and type(_kr_infinite_add.unit_no) is int and 2<=_kr_infinite_add.unit_no<=40
+                and type(_kr_infinite_add.unit_no) is int and 1<=_kr_infinite_add.unit_no<=40
                 and _kr_infinite_add.qty==qty and _kr_infinite_add.cash_snapshot_id==cash_snapshot_id
-                and _kr_infinite_add.custody_snapshot_id==custody_snapshot_id and _kr_infinite_add.holding>0)
+                and _kr_infinite_add.custody_snapshot_id==custody_snapshot_id
+                and ((_kr_infinite_add.unit_no==1 and _kr_infinite_add.holding==0 and isinstance(_kr_infinite_add.new_cycle_digest,str))
+                     or (_kr_infinite_add.unit_no>1 and _kr_infinite_add.holding>0 and _kr_infinite_add.new_cycle_digest is None)))
         elif scope.market=="KR":
             allowed=identity.strategy_owner=="PB1" and (identity.action.startswith("BUY_ENTRY:") or identity.action=="BUY_CLOSE_ENTRY:PB1-CLOSE") and symbol!="122630"
         else:
@@ -196,6 +198,10 @@ class IsolatedBuyCashGate:
             if _kr_infinite_add is not None:
                 from .kr_infinite_protection import ACTION,FINAL_ACTION
                 a=self.g.actions
+                if _kr_infinite_add.unit_no==1 and c.execute(sa.select(a.c.action_key).where(a.c.env=="practice",
+                        a.c.market=="KR",a.c.account_id==identity.account_id,a.c.strategy_owner=="KR_INFINITE",
+                        a.c.lifecycle_id!=identity.lifecycle_id).limit(1)).first():
+                    return blocked("KR_INF_NEW_CYCLE_PREDECESSOR_REQUIRED")
                 if c.execute(sa.select(a.c.action_key).where(a.c.env=="practice",a.c.market=="KR",
                     a.c.account_id==identity.account_id,a.c.trading_epoch_id==scope.epoch,
                     a.c.lifecycle_id==identity.lifecycle_id,a.c.strategy_owner=="KR_INFINITE",
