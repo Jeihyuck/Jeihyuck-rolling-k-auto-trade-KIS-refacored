@@ -52,7 +52,7 @@ class IsolatedUSSessionRuntime:
         self._gateway,self._cash_gate=gateway,cash_gate
         self._cash_refresh=IsolatedBuyCashRefresh(cash_gate)
         self._sell_cash_refresh=IsolatedUSSellCashRefresh(cash_gate)
-        self._custody_refresh=IsolatedCustodyRefresh(gateway)
+        self._custody_refresh=IsolatedCustodyRefresh(gateway,cash_gate=cash_gate)
         self.receipts=IsolatedUSReceiptRuntime(scope=self._scope,gateway=gateway,cash_gate=cash_gate,
             sell_outcomes=self._sell.outcomes,buy_outcomes=self._buy.outcomes)
 
@@ -201,6 +201,14 @@ class IsolatedUSSessionRuntime:
             return "US_RUNTIME_CASH_PROOF_FENCED"
         return self._cash_refresh.refresh(identity=identity,symbol=symbol,attempt_id=attempt_id,
                                           proof=proof,cancellation=cancellation)
+
+    def refresh_tqqq_custody(self,*,witness,writer_term):
+        from .tqqq_custody_activation import TQQQBalanceWitness
+        if not isinstance(witness,TQQQBalanceWitness) or witness.scope!=self._scope or writer_term!=self._writer_term:
+            return "TQQQ_ORIGINAL_BALANCE_UNPROVEN"
+        return self._custody_refresh.refresh(scope=self._scope,symbol="TQQQ",writer_term=writer_term,expected_revision=witness.expected_revision,
+            previous_snapshot_id=witness.previous_snapshot_id,new_snapshot_id=witness.new_snapshot_id,broker_holding=witness.holding,
+            broker_orderable=witness.orderable,verified_fresh_custody=True,_tqqq_witness=witness)
 
     def refresh_custody(self, *, symbol, expected_revision, previous_snapshot_id,
                         new_snapshot_id, broker_holding, broker_orderable, verified_fresh_custody):
