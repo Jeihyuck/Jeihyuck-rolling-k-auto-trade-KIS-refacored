@@ -234,6 +234,20 @@ def verified_post_tp1_holding(conn,g,*,scope,cycle,prior,holding):
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return None
 
 
+def _final_remainder_witness(conn,g,*,scope,cycle,group,outcomes,events,prior_digest=None,attempt_id=None):
+    positive=_stage_exit(conn,g,scope=scope,cycle=cycle,group=group,outcomes=outcomes,events=events,
+        prior_digest=prior_digest,attempt_id=attempt_id)
+    if positive.status=="TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED":return positive
+    zero=zero_stage_cancellation(conn,g,scope=scope,cycle=cycle,group=group,outcomes=outcomes,events=events,attempt_id=attempt_id)
+    if (zero.status=="TQQQ_ZERO_STAGE_CANCEL_VERIFIED" and zero.stage_target is not None
+        and zero.stage_target>zero.requested and zero.requested==zero.holding and zero.holding>0):
+        # qty is already-proved stage fill, not a fictitious fill of the zero attempt.
+        return FirstExit("TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED",group,zero.holding,zero.digest,
+            zero.stage_target-zero.requested,zero.day,zero.attempt_id,None,zero.observed_at,
+            zero.post_tp1_state_digest,zero.stage_target)
+    return FirstExit("TQQQ_FINAL_PARTIAL_CANCEL_UNPROVEN")
+
+
 def partial_final_exit(conn,g,*,scope,cycle,group,outcomes,events):
     """Prove a cancelled full-exit remainder, not a completed cycle.
 
@@ -246,7 +260,7 @@ def partial_final_exit(conn,g,*,scope,cycle,group,outcomes,events):
     first=first_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events)
     if group=="TP2":
         if first.status!="TQQQ_FIRST_EXIT_VERIFIED":return fail()
-        final=_stage_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,
+        final=_final_remainder_witness(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,
             group=group,prior_digest=first.digest)
         if final.status!="TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED":return fail()
         initial=final.stage_target
@@ -260,7 +274,7 @@ def partial_final_exit(conn,g,*,scope,cycle,group,outcomes,events):
         if conn.execute(sa.select(a.c.action_key).where(a.c.market=="US",a.c.account_id==account,
             a.c.trading_epoch_id==scope.epoch,a.c.strategy_owner=="TQQQ_INFINITE",a.c.lifecycle_id==cycle,
             a.c.action==ACTION,sa.or_(a.c.action_instance.is_(None),a.c.action_instance!=group)).limit(1)).first():return fail()
-        final=_stage_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,group=group)
+        final=_final_remainder_witness(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,group=group)
     if final.status!="TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED" or final.residual<=0:return fail()
     return final
 
@@ -334,6 +348,9 @@ class ZeroStageCancellation:
     requested:int=0
     holding:int=0
     observed_at:datetime|None=None
+    stage_target:int|None=None
+    day:date|None=None
+    post_tp1_state_digest:str|None=None
 
 
 def zero_stage_cancellation(conn,g,*,scope,cycle,group,outcomes,events,attempt_id=None):
@@ -355,14 +372,18 @@ def zero_stage_cancellation(conn,g,*,scope,cycle,group,outcomes,events,attempt_i
     try:
         proof=x[pt.c.payload];p=proof["data"];req=x[r.c.requested];aid=x[r.c.attempt_id];client=x[r.c.client_key]
         day=date.fromisoformat(p["identity"]["trade_date"])
+        target=x[a.c.target_qty]
+        continued=p.get("partial_parent") is not None
+        if (type(target) is not int or target<req or not continued and target!=req
+            or continued and (group not in ("TP2","CAPITAL_RECOVERY") or target<=req or p["holding"]!=req)):return fail()
         old=asdict(SemanticActionIdentity("practice",account,"US",scope.epoch,"TQQQ_INFINITE",cycle,ACTION,day,action_instance=group));old["trade_date"]=day.isoformat()
         if (day>scope.trading_date or p["identity"]!=old or p["scope"]!=_scope(type(scope)(scope.market,scope.account,day,scope.epoch))
             or p["group"]!=group or p["stage"] not in ({"TP1","TP1_DEFENSE","TP1_REBOUND"} if group=="TP1" else {group})
             or p["qty"]!=req or p["holding"]<req or p["orderable"]<req
             or proof["digest"]!=sha256(_dump(p).encode()).hexdigest() or proof["digest"]!=x[pt.c.proof_digest]
-            or x[a.c.action_key]!=ident.action_key or x[a.c.target_qty]!=req
-            or attempt_id is None and (x[a.c.action_state]!="RETRYABLE" or x[a.c.active_attempt_id] is not None
-                or x[a.c.cumulative_filled_qty]!=0 or x[a.c.remaining_target_qty]!=req)
+            or x[a.c.action_key]!=ident.action_key
+            or attempt_id is None and (x[a.c.action_state]!=("PARTIALLY_SATISFIED" if continued else "RETRYABLE") or x[a.c.active_attempt_id] is not None
+                or x[a.c.cumulative_filled_qty]!=target-req or x[a.c.remaining_target_qty]!=req)
             or x[r.c.market]!="US" or x[r.c.account]!=account or x[r.c.symbol]!="TQQQ" or x[r.c.terminal] is not True or x[r.c.filled]!=0
             or x[t.c.attempt_state]!="CANCELLED_ZERO_FILL" or x[t.c.authoritative] is not True or x[t.c.cumulative_filled_qty]!=0
             or x[t.c.requested_qty]!=req or x[t.c.client_order_key]!=client or x[k.c.side]!="SELL" or x[k.c.symbol]!="TQQQ"
@@ -372,7 +393,7 @@ def zero_stage_cancellation(conn,g,*,scope,cycle,group,outcomes,events,attempt_i
         event=decode(x[e.c.payload],x[e.c.digest])
         latest=conn.execute(sa.select(t.c.attempt_id).where(t.c.action_key==ident.action_key).order_by(t.c.attempt_no.desc()).limit(1)).scalar_one_or_none()
         if (event_identity(event)!=p["event_id"] or event.event.symbol!="TQQQ" or event.event.scope.trading_date!=day or attempt_id is None and latest!=aid or
-            not verify_zero_retry_lineage(conn,g,scope=scope,cycle=cycle,group=group,data=p,attempt_id=aid,
+            not verify_exit_retry_lineage(conn,g,scope=scope,cycle=cycle,group=group,data=p,attempt_id=aid,
                 attempt_no=x[t.c.attempt_no],observed_at=event.event.observed_at,outcomes=outcomes,events=events)):return fail()
         cb=x[nc.c.body];cp=cb["proof"];cw=cp["custody_witness"]
         if (x[nc.c.digest]!=_digest(cb) or x[ct.c.proof_digest]!=x[nc.c.digest] or cb["identity"]!=old or cb["symbol"]!="TQQQ" or cb["attempt_id"]!=aid
@@ -389,7 +410,7 @@ def zero_stage_cancellation(conn,g,*,scope,cycle,group,outcomes,events,attempt_i
         if econ is not None and (econ["applied_qty"]!=0 or econ["priced_qty"]!=0 or econ["applied_notional"]!=0):return fail()
         if conn.execute(sa.select(g.receipts.c.digest).where(g.receipts.c.attempt_id==aid).limit(1)).first():return fail()
         digest=sha256(_dump([proof["digest"],x[k.c.proof_digest],x[nc.c.digest],req,aid]).encode()).hexdigest()
-        return ZeroStageCancellation("TQQQ_ZERO_STAGE_CANCEL_VERIFIED",group,aid,digest,req,p["holding"],event.event.observed_at)
+        return ZeroStageCancellation("TQQQ_ZERO_STAGE_CANCEL_VERIFIED",group,aid,digest,req,p["holding"],event.event.observed_at,target,day,p.get("post_tp1_state_digest"))
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,RecursionError):return fail()
 
 
@@ -422,7 +443,7 @@ def verify_exit_retry_lineage(conn,g,*,scope,cycle,group,data,attempt_id,attempt
     key=conn.execute(sa.select(t.c.action_key).where(t.c.attempt_id==attempt_id)).scalar_one_or_none()
     predecessor=conn.execute(sa.select(t.c.attempt_id).where(t.c.action_key==key,t.c.attempt_no==attempt_no-1)).scalar_one_or_none()
     if predecessor!=previous:return False
-    parent=_stage_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,
+    parent=_final_remainder_witness(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,
         group=group,prior_digest=data["prior_digest"],attempt_id=previous)
     if (parent.status!="TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED" or parent.digest!=digest
         or parent.residual!=data["qty"] or parent.residual!=data["holding"] or parent.residual!=data["orderable"]

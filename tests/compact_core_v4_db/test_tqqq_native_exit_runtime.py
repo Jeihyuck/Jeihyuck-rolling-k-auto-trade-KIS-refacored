@@ -394,7 +394,7 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         self.assertEqual("TQQQ_NATIVE_PRIOR_STAGE_REQUIRED",result.status)
         self.assertEqual(0,self.count(self.g.reservations))
 
-    def _partial_final_original(self,capital,after_arm_tamper=False,multi_partial=False):
+    def _partial_final_original(self,capital,after_arm_tamper=False,multi_partial=False,zero_after_partial=False):
         from dataclasses import replace
         from trader.compact_core_v4.cancel_recovery import TerminalCancellationEvidence,CancellationCustodyWitness,tqqq_cancel_digest
         from trader.compact_core_v4.tqqq_exit_ledger import partial_final_exit
@@ -501,8 +501,8 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         broker3="000593"
         self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,continuation.identity,"TQQQ","final-residual",client3,broker3,"SELL"))
         if multi_partial:
-            second_partial=2;last_remaining=remaining-second_partial
-            self.fill(continuation,client3,broker3,second_partial,"55.99")
+            second_partial=0 if zero_after_partial else 2;last_remaining=remaining-second_partial
+            if second_partial:self.fill(continuation,client3,broker3,second_partial,"55.99")
             c=current()
             cut=TerminalCancellationEvidence(broker3,"cancel-final-593",client3,self.us.trading_date,"NASD",
                 remaining,second_partial,last_remaining,0,"",True,
@@ -517,7 +517,7 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
             self.assertEqual("CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED",self.runtime.recover_tqqq_sell_cancel(
                 identity=continuation.identity,attempt_id="final-residual",client_key=client3,proof=cut))
             second=read(group)
-            self.assertEqual((second_partial,last_remaining,holding),(second.qty,second.residual,second.stage_target))
+            self.assertEqual((partial if zero_after_partial else second_partial,last_remaining,holding),(second.qty,second.residual,second.stage_target))
             refresh(last_remaining,"third-fresh")
             self.now+=timedelta(seconds=1)
             third=self.reserve(self.quote("56"),"third",last_remaining,"56","third-fresh",state=stage_state)
@@ -557,3 +557,6 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
 
     def test_partial_final_two_terminal_cancellations_exact_residual(self):
         self._partial_final_original(False,multi_partial=True)
+
+    def test_partial_final_then_zero_cancel_retries_remaining_exactly(self):
+        self._partial_final_original(False,multi_partial=True,zero_after_partial=True)
