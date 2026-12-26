@@ -217,6 +217,16 @@ class IsolatedDurableDecisionInbox:
                 or claim.lane not in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION)
                 or claim.lane is Lane.INFINITE_PROTECTION and claim.item.event.symbol!="122630"
                 or not isinstance(reason,str) or not 0<len(reason)<=120):return False
+        return self._finish_protection_no_order(claim,reason)
+
+    def finish_us_pb1_hold(self,claim,reason):
+        """Retire only the exact evaluated US PB1 advisory, never an order."""
+        if (not isinstance(claim,DurableDecisionClaim) or claim.scope.market!="US"
+                or claim.lane is not Lane.PB1_PROTECTION or claim.item.event.symbol=="TQQQ"
+                or reason not in ("US_NATIVE_PROTECTION_HOLD","US_NATIVE_PROTECTION_ONE_SHARE")):return False
+        return self._finish_protection_no_order(claim,reason)
+
+    def _finish_protection_no_order(self,claim,reason):
         k=self.key(claim.scope,claim.lane);p,digest=encode(claim.item)
         with self.engine.begin() as c:
             owner=self._lock(c,k)
