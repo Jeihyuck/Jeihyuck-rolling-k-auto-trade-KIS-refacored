@@ -118,6 +118,8 @@ class IsolatedBuyPreIOFence:
                 or data["daily_committed_micros"]+r["qty"]*r["price_micros"]>data["daily_cap_micros"]
                 or data["cycle_committed_micros"]+r["qty"]*r["price_micros"]>data["cycle_cap_micros"]
                 or r["reserved_micros"]>data["available_micros"]):return None
+            from .tqqq_native_buy import defensive_micro_budget_valid
+            if not defensive_micro_budget_valid(data):return None
             now=self._session.clock()
             if now>datetime.fromisoformat(data["quote_deadline"]) or now>datetime.fromisoformat(data["cash_deadline"]):return None
             outcome=self._native_buy.outcomes;event=self._native_buy.inbox.events

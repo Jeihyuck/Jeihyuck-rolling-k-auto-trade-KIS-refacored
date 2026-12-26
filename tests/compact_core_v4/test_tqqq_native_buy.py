@@ -136,3 +136,21 @@ class NativeTQQQBuy(unittest.TestCase):
         item,w,h=self.context(state=same)
         self.assertEqual("TQQQ_NATIVE_BLOCK",self.propose(item,w,h,new_cycle_id=self.newid,
             completed_cycle=replace(close,exit_day=self.day)).status)
+
+
+    def test_defensive_micro_all_in_original_router_cap(self):
+        item,w,h=self.context(overlay=self.overlay|dict(market_state="DEFENSE_CAUTION",market_regime="DEFENSIVE"))
+        d=self.native(w);self.assertEqual(("DEFENSIVE_MICRO_FIRST_BUY",2),(d.reason,d.qty))
+        self.assertIsNotNone(self.propose(item,w,h).proof)
+        self.assertEqual("TQQQ_DEFENSIVE_MICRO_BUDGET_EXCEEDED",self.propose(item,w,h,fee_buffer=Decimal("20")).status)
+        # Native strategy still proposes 106 USD, but the configured broker
+        # reserve factor makes the all-in gross 127.20 USD, above the cap.
+        w2=replace(w,broker_cash_buffer=Decimal("1.20"))
+        self.assertEqual("TQQQ_NATIVE_BUY_EVIDENCE_UNPROVEN",self.propose(item,w2,h).status)
+        w2=replace(w2,native_source_digest=witness_digest(w2))
+        self.assertEqual("TQQQ_DEFENSIVE_MICRO_BUDGET_EXCEEDED",self.propose(item,w2,h).status)
+        from trader.compact_core_v4.tqqq_native_buy import defensive_micro_budget_valid
+        proof=self.propose(item,w,h).proof.payload()["data"]
+        self.assertTrue(defensive_micro_budget_valid(proof))
+        for invalid in (dict(broker_cash_buffer="NaN"),dict(broker_cash_buffer=".99"),dict(fee_micros=20_000_000)):
+            self.assertFalse(defensive_micro_budget_valid(proof|invalid))

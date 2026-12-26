@@ -199,6 +199,9 @@ class IsolatedBuyCashGate:
                 or required>_kr_infinite_add.available_micros
                 or qty*price>min(_kr_infinite_add.unit_budget_micros,_kr_infinite_add.remaining_capital_micros)):
             return blocked("KR_INF_ADD_NATIVE_CAPITAL_LIMIT")
+        if _tqqq_buy is not None:
+            from .tqqq_native_buy import defensive_micro_budget_valid
+            if not defensive_micro_budget_valid(_tqqq_buy.payload()["data"]):return blocked("TQQQ_DEFENSIVE_MICRO_BUDGET_EXCEEDED")
         if _tqqq_buy is not None and (price!=_tqqq_buy.price_micros or fee!=_tqqq_buy.fee_micros
                 or required>_tqqq_buy.available_micros or _tqqq_buy.daily_committed_micros+qty*price>_tqqq_buy.daily_cap_micros
                 or _tqqq_buy.cycle_committed_micros+qty*price>_tqqq_buy.cycle_cap_micros):
