@@ -245,3 +245,21 @@ or broker/DB connection, no policy changes. Native authenticated receipt
 source, broker cash/custody refresh and close integration remain required.
 Rollback: revert this facade linkage; lower-level isolated settlement kernels
 are unchanged. No production migrations or deployment.
+
+### US session integration: verified stock custody, BUY cash and close
+The session runtime now binds custody refresh to the same account and writer,
+terminal BUY cash refresh to the same durable receipt link, and full read-only
+close review to the native exchange's actual regular/early close timestamp
+instead of the AM boundary or owner cap. Reuse existing exact proof kernels.
+Native isolated BUY 2 partial→final: verify actual debit/fee and cash revision,
+refresh orderable quantity 1 (not automatically 2), compare full original order
+and holdings/cash, reject notional or sellable mismatch. Normal AM 13:00 must not
+clear end-of-day review; native day closes at 16:00, early day 13:00.
+Integrated SELL positive settlement delta now invalidates the shared account
+cash revision in the same atomic economic transaction, including rollback on
+cash-write failure and idempotent replay. No theoretical sell proceeds credited;
+PB1/TQQQ original order and holding totals match, but final cash remains
+unverified pending a separate fresh SELL cash proof. Legacy isolated tests
+without a combined cash gate retain their previous behavior.
+No real provider credentials, scheduler, production DB, trading policy
+or order authority added. Rollback: revert this isolated linkage change.

@@ -22,11 +22,16 @@ def _digest(body):
 
 
 class IsolatedSettlementInbox:
-    def __init__(self, gateway: IsolatedReservationGateway):
+    def __init__(self, gateway: IsolatedReservationGateway, *, cash_gate=None):
         if not isinstance(gateway, IsolatedReservationGateway):
             raise ValueError("isolated gateway required")
+        if cash_gate is not None:
+            from .buy_cash_gate import IsolatedBuyCashGate
+            if not isinstance(cash_gate,IsolatedBuyCashGate) or cash_gate.g is not gateway:
+                raise ValueError("same isolated cash gate required")
         self.g=gateway
         self.engine=gateway.engine
+        self._cash_gate=cash_gate
 
     def _physical(self, identity, symbol):
         return dict(market=identity.market,account=identity.account_id,symbol=symbol)
@@ -197,6 +202,16 @@ class IsolatedSettlementInbox:
             if snap.cumulative_filled_qty!=observation.cumulative_qty or (full and snap.active_attempt_id is not None):
                 raise SettlementConflict("ISOLATED_NATIVE_CLAIM_DELTA_CONFLICT")
             conn.execute(self.g.reservations.update().where(self.g.reservations.c.attempt_id==attempt).values(filled=observation.cumulative_qty,terminal=full))
+            if self._cash_gate is not None and decision.qty_delta>0:
+                # A SELL can alter broker spendable funds. Invalidate the
+                # shared cash revision atomically with the economic delta;
+                # do not credit a theoretical amount or clear BUY reserves.
+                key={k:v for k,v in physical.items() if k!="symbol"}
+                cash=self.g._locked(conn,self._cash_gate.cash,key,"spendable_micros")
+                if cash is None or cash["epoch"]!=identity.trading_epoch_id or cash["currency"]!=observation.currency:
+                    raise SettlementConflict("SELL_CASH_SCOPE_UNPROVEN")
+                conn.execute(self._cash_gate.cash.update().where(self.g._where(self._cash_gate.cash,key)).values(
+                    uncertain=True,revision=cash["revision"]+1))
             remaining=custody["holding"]-decision.qty_delta
             reason = (custody["uncertain_reason"] or "UNCLASSIFIED_CUSTODY_FENCE") if custody["uncertain"] else "FILL_REQUIRES_FRESH_CUSTODY"
             conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(holding=remaining,orderable=min(custody["orderable"],remaining),uncertain=True,

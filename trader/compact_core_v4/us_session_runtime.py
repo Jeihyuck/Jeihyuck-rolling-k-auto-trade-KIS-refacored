@@ -20,6 +20,9 @@ from .preio_fence import IsolatedPreIOFence
 from .buy_preio_fence import IsolatedBuyPreIOFence
 from .us_session_gate import IsolatedUSSessionGate, USSessionWindow
 from .us_receipt_runtime import IsolatedUSReceiptRuntime
+from .buy_cash_refresh import IsolatedBuyCashRefresh, TerminalBuyCashProof
+from .custody_refresh import IsolatedCustodyRefresh
+from .close_review import inspect_final_order_close
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,9 @@ class IsolatedUSSessionRuntime:
         self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,us_session_gate=self._gate)
         self._sell_fence=IsolatedPreIOFence(gateway,us_session_gate=self._gate)
         self._buy_fence=IsolatedBuyPreIOFence(cash_gate,us_session_gate=self._gate)
+        self._gateway,self._cash_gate=gateway,cash_gate
+        self._cash_refresh=IsolatedBuyCashRefresh(cash_gate)
+        self._custody_refresh=IsolatedCustodyRefresh(gateway)
         self.receipts=IsolatedUSReceiptRuntime(scope=self._scope,gateway=gateway,cash_gate=cash_gate,
             sell_outcomes=self._sell.outcomes,buy_outcomes=self._buy.outcomes)
 
@@ -160,3 +166,32 @@ class IsolatedUSSessionRuntime:
     def dispatch_buy_fake(self,permit,transport,**proof):
         if "risk_now" in proof:return "US_RUNTIME_FENCED"
         return self._buy_fence.dispatch_fake(permit,transport,risk_now=self._gate.clock(),**proof)
+
+    def refresh_buy_cash(self, *, identity, symbol, attempt_id, client_key, proof, cancellation=None):
+        # Original order and durable possible-send link survive session close.
+        # Cash may be released only by native terminal economics, not a
+        # theoretical credit or the order execution cutoff.
+        self.receipts._linked(side="BUY",identity=identity,symbol=symbol,
+                              attempt_id=attempt_id,client_key=client_key)
+        if not isinstance(proof,TerminalBuyCashProof) or proof.writer_term!=self._writer_term:
+            return "US_RUNTIME_CASH_PROOF_FENCED"
+        return self._cash_refresh.refresh(identity=identity,symbol=symbol,attempt_id=attempt_id,
+                                          proof=proof,cancellation=cancellation)
+
+    def refresh_custody(self, *, symbol, expected_revision, previous_snapshot_id,
+                        new_snapshot_id, broker_holding, broker_orderable, verified_fresh_custody):
+        # No current roster/entry window check: a native fill can arrive late.
+        # The isolated kernel refuses pending or contradictory receipts,
+        # mismatched quantities, unproven revisions and stale account writers.
+        return self._custody_refresh.refresh(scope=self._scope,symbol=symbol,writer_term=self._writer_term,
+            expected_revision=expected_revision,previous_snapshot_id=previous_snapshot_id,
+            new_snapshot_id=new_snapshot_id,broker_holding=broker_holding,
+            broker_orderable=broker_orderable,verified_fresh_custody=verified_fresh_custody)
+
+    def review_close(self, *, expected_holdings, day_exit_symbols, broker_snapshot, original_orders):
+        # The official regular/early close is distinct from the AM boundary
+        # or an owner cap. No caller-selected shorter deadline or review clock.
+        return inspect_final_order_close(self._gateway,scope=self._scope,
+            expected_holdings=expected_holdings,day_exit_symbols=day_exit_symbols,
+            buy_gate=self._cash_gate,broker_snapshot=broker_snapshot,original_orders=original_orders,
+            close_cutoff=self._gate.window.market_close,reviewed_at=self._gate.clock())

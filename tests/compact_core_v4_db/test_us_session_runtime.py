@@ -8,6 +8,9 @@ import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
 from trader.settlement.core import SettlementObservation, SettlementConflict
 from trader.settlement.schema import metadata as settlement_md, applications
+from trader.compact_core_v4.buy_cash_refresh import TerminalBuyCashProof
+from trader.compact_core_v4.close_review import FinalBrokerSnapshot, FinalBrokerHolding
+from trader.compact_core_v4.close_order_review import FinalOrderSnapshot, FinalOrder
 from trader.compact_core_v4.decision_events import Scope,Lane,DecisionEvent,DecisionWorkset,EventKind
 from trader.compact_core_v4.completed_bars import CompletedBar,IncrementalBarWindow
 from trader.compact_core_v4.shared_quotes import QuoteSnapshot
@@ -139,7 +142,73 @@ class MandatoryProtectionRuntime(unittest.TestCase):
             self.assertEqual({"A":0,"TQQQ":9},dict(rows))
             self.assertCountEqual([(10,Decimal(930)),(20,Decimal("1064.8"))],c.execute(
                 sa.select(applications.c.applied_qty,applications.c.applied_notional)).all())
+        with self.engine.connect() as c:
+            cash=c.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="US")).mappings().one()
+            # Four unique positive economic deltas; replay cannot increment.
+            self.assertEqual(4,cash["revision"]);self.assertTrue(cash["uncertain"])
+            self.assertEqual(100_000_000,cash["spendable_micros"])
+        for sym,qty in (("A",0),("TQQQ",9)):
+            args=dict(symbol=sym,expected_revision=2,previous_snapshot_id="snap",new_snapshot_id="post-"+sym,
+                      broker_holding=qty,broker_orderable=qty,verified_fresh_custody=True)
+            self.assertEqual("STALE_REFRESH_REVISION",self.runtime.refresh_custody(**(args|{"expected_revision":1})))
+            self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_custody(**args))
+        now=self.now
+        broker=FinalBrokerSnapshot(self.us,now,"a"*64,True,True,"USD",Decimal("2094.8"),
+            (FinalBrokerHolding("TQQQ",9,9),))
+        orders=FinalOrderSnapshot(self.us,now,"b"*64,True,(
+            FinalOrder("A","NASD","A-broker","SELL",10,10,0,0,Decimal(930)),
+            FinalOrder("TQQQ","NASD","TQQQ-broker","SELL",20,20,0,0,Decimal("1064.8"))))
+        result=self.runtime.review_close(expected_holdings=frozenset({"A","TQQQ"}),day_exit_symbols=frozenset(),
+                                            broker_snapshot=broker,original_orders=orders)
+        self.assertEqual("REVIEW_REQUIRED",result.state)
+        self.assertIn("BUY_CASH_SNAPSHOT_UNVERIFIED",result.global_reasons)
+        self.assertIn("FINAL_BROKER_CASH_MISMATCH",result.global_reasons)
+        self.assertEqual((),result.symbols)  # Exact SELL order ledger/stock proof match.
         self.assertEqual(["hard","tq"],fake.requests)
+
+    def test_am_end_is_not_market_close(self):
+        d=date(2026,12,23);self.start(d);self.now=at(13,0,day=d)
+        broker=FinalBrokerSnapshot(self.us,self.now,"a"*64,True,True,"USD",Decimal(100),
+            (FinalBrokerHolding("A",10,10),FinalBrokerHolding("TQQQ",29,29)))
+        orders=FinalOrderSnapshot(self.us,self.now,"b"*64,True,())
+        kwargs=dict(expected_holdings=frozenset({"A","TQQQ"}),day_exit_symbols=frozenset(),
+                    broker_snapshot=broker,original_orders=orders)
+        result=self.runtime.review_close(**kwargs)
+        self.assertEqual("REVIEW_REQUIRED",result.state)
+        self.assertIn("FINAL_BROKER_SNAPSHOT_UNPROVEN",result.global_reasons)
+        self.now=at(16,0,day=d)
+        self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",self.runtime.review_close(**(
+            kwargs|dict(broker_snapshot=replace(broker,observed_at=self.now),
+                        original_orders=replace(orders,observed_at=self.now)))).state)
+
+    def test_sell_cash_and_economics_rollback_together(self):
+        self.start();claim,args,r=self.put_hard()
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.runtime.reserve_hard_stop(claim,**args,**r).status)
+        ident=r["identity"]
+        p=self.runtime.arm_sell(identity=ident,symbol="A",attempt_id="hard",writer_term=1,
+                               custody_snapshot_id="snap",verified_fresh_quote=True)
+        fake=FakeTransport()
+        self.assertEqual("FAKE_ACK_OBSERVED",self.runtime.dispatch_sell_fake(p,fake,verified_fresh_quote=True))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",ack(self.runtime,ident,"A","hard","hard-key","A-broker","SELL"))
+        d=self.runtime.receipts.receive(identity=ident,symbol="A",attempt_id="hard",
+            observation=receipt(ident,"hard-key","A-broker","SELL",10,10,"93"),authoritative_fill=True)
+        def fail(conn,cursor,statement,parameters,context,executemany):
+            if statement.startswith("UPDATE cc_v4_iso_buy_cash SET uncertain="):
+                raise RuntimeError("simulated cash invalidation failure")
+        sa.event.listen(self.engine,"before_cursor_execute",fail)
+        try:
+            with self.assertRaises(RuntimeError):self.runtime.receipts.drain(d)
+        finally:sa.event.remove(self.engine,"before_cursor_execute",fail)
+        with self.engine.connect() as c:
+            self.assertEqual(0,c.execute(sa.select(sa.func.count()).select_from(applications)).scalar_one())
+            self.assertEqual(10,c.execute(sa.select(self.g.custody.c.holding).where(
+                self.g.custody.c.market=="US",self.g.custody.c.symbol=="A")).scalar_one())
+            self.assertEqual("PENDING",c.execute(sa.select(self.g.receipts.c.state).where(self.g.receipts.c.digest==d)).scalar_one())
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
+        with self.engine.connect() as c:
+            self.assertEqual((1,True),tuple(c.execute(sa.select(self.buy.cash.c.revision,self.buy.cash.c.uncertain).where(self.buy.cash.c.market=="US")).one()))
+        self.assertEqual(["hard"],fake.requests)
 
     def test_close_during_semantic_reservation_rolls_back(self):
         self.start();self.now=at(12,55);claim,args,r=self.put_hard()
@@ -259,4 +328,31 @@ class MandatoryEntryRuntime(unittest.TestCase):
             self.assertEqual(2,row["holding"]);self.assertEqual(0,row["orderable"]);self.assertTrue(row["uncertain"])
             cash=c.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="US")).mappings().one()
             self.assertTrue(cash["uncertain"])
+        self.assertEqual(["a"],fake.requests)
+        # The same facade now runs terminal BUY cash, custody and full close.
+        cost=self.inputs["limit_price"]*2
+        cashproof=TerminalBuyCashProof("cash","buy-cash2",2,1,"buy-broker","NASD","USD",
+            cost,Decimal("0.25"),Decimal(500)-cost-Decimal("0.25"),"original-cash-proof",True,True)
+        refresh=dict(identity=ident,symbol=self.symbol,attempt_id="a",client_key="a")
+        self.assertEqual("CASH_REFRESH_FULL_FILL_OR_DEBIT_UNPROVEN",self.runtime.refresh_buy_cash(
+            **refresh,proof=replace(cashproof,debit=cost+1)))
+        self.assertEqual("CASH_REFRESH_REVISION_STALE",self.runtime.refresh_buy_cash(
+            **refresh,proof=replace(cashproof,revision=1)))
+        self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",self.runtime.refresh_buy_cash(
+            **refresh,proof=cashproof))
+        self.assertEqual("CASH_REFRESH_ALREADY_APPLIED",self.runtime.refresh_buy_cash(**refresh,proof=cashproof))
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_custody(
+            symbol=self.symbol,expected_revision=2,previous_snapshot_id="snap",new_snapshot_id="buy-holding2",
+            broker_holding=2,broker_orderable=1,verified_fresh_custody=True))
+        broker=FinalBrokerSnapshot(self.us,self.now,"c"*64,True,True,"USD",cashproof.spendable,
+            (FinalBrokerHolding(self.symbol,2,1),))
+        orders=FinalOrderSnapshot(self.us,self.now,"d"*64,True,(
+            FinalOrder(self.symbol,"NASD","buy-broker","BUY",2,2,0,0,cost),))
+        review=dict(expected_holdings=frozenset({self.symbol}),day_exit_symbols=frozenset(),
+                    broker_snapshot=broker,original_orders=orders)
+        self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",self.runtime.review_close(**review).state)
+        bad=replace(orders,orders=(replace(orders.orders[0],notional=cost+1),))
+        self.assertEqual("REVIEW_REQUIRED",self.runtime.review_close(**(review|{"original_orders":bad})).state)
+        bad=replace(broker,holdings=(FinalBrokerHolding(self.symbol,2,2),))
+        self.assertEqual("REVIEW_REQUIRED",self.runtime.review_close(**(review|{"broker_snapshot":bad})).state)
         self.assertEqual(["a"],fake.requests)
