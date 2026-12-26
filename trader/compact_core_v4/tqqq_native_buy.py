@@ -102,6 +102,8 @@ class TQQQBuyProof:
     regime:str
     native_metadata:dict
     cycle_after:InfiniteState
+    broker_average_price_exact:str
+    prior_state_digest:str|None=None
 
     def payload(self):
         data=_canonical(asdict(self));data["scope"]=_scope(self.scope)
@@ -199,7 +201,7 @@ def propose_tqqq_native_buy(item,*,scope,now,holdings,witness,fee_buffer,max_quo
         proof=TQQQBuyProof(scope,ident,"TQQQ",event_identity(item),encode(item)[1],witness.native_source_digest,d.reason,d.qty,price,fee,
             available,daily,cycle,daily_cap,cycle_cap,_micros(Decimal(str(c.core_capital_usd)),"USD"),core,reserve_before,p.qty,p.orderable_qty,witness.cash_snapshot_id,witness.custody_snapshot_id,
             (min(item.event.source_at,item.event.observed_at)+max_quote_age).isoformat(),(witness.observed_at+max_cash_age).isoformat(),
-            regime,deepcopy(d.metadata),next_state)
+            regime,deepcopy(d.metadata),next_state,str(Decimal(str(p.average_price))))
         proof.payload() # canonical exact integrity; no authority
         return TQQQBuyProposal("TQQQ_NATIVE_BUY_PROPOSED_NOT_AUTHORIZED",proof,d.action.value,d.reason)
     except (TypeError,ValueError,AttributeError,ArithmeticError,KeyError):

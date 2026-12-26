@@ -126,6 +126,9 @@ class IsolatedBuyPreIOFence:
                 or linked[1] is None or linked[1].isoformat()!=data["quote_deadline"]):return None
             evidence=c.execute(sa.select(outcome.c.native_evidence).where(outcome.c.attempt_id==p.attempt_id)).scalar_one_or_none()
             if evidence!=actual:return None
+            if data["prior_state_digest"] is not None:
+                from .tqqq_cycle_settlement import ready_tqqq_predecessor
+                if ready_tqqq_predecessor(c,self.buy,proof_data=data)!=data["prior_state_digest"]:return None
             # No ordinary PB1 slot claim may be attached to the dedicated sleeve.
             if c.execute(sa.select(self.buy.slot_claims.c.attempt_id).where(self.buy.slot_claims.c.attempt_id==p.attempt_id)).first():return None
             return actual,data["cash_deadline"]

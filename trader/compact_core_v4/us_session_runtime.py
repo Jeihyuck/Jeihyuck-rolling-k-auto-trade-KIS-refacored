@@ -152,6 +152,17 @@ class IsolatedUSSessionRuntime:
             native_price_field=native_price_field,verified_quote_owner=verified_quote_owner,new_cycle_id=new_cycle_id)
         p=proposal.proof
         if p is None:return out(proposal.status)
+        from .tqqq_cycle_settlement import ready_tqqq_predecessor
+        from dataclasses import replace
+        table=self._cash_gate.tqqq_cycle_state
+        key=dict(market="US",account=p.identity.account_id,epoch=self._scope.epoch,cycle=p.identity.lifecycle_id)
+        with self._inbox.engine.begin() as db:
+            writer=self._gateway._locked(db,self._gateway.writer,{k:key[k] for k in ("market","account")},"term")
+            if writer is None or writer["term"]!=writer_term or writer["epoch"]!=self._scope.epoch:return out("WRITER_NOT_CURRENT")
+            if db.execute(sa.select(table.c.attempt_id).where(self._gateway._where(table,key))).first():
+                prior=ready_tqqq_predecessor(db,self._cash_gate,proof_data=p.payload()["data"])
+                if prior is None:return out("TQQQ_PREVIOUS_NATIVE_BUY_SETTLEMENT_REQUIRED")
+                p=replace(p,prior_state_digest=prior)
         client=f"TQQQ_INF_V3:{p.identity.lifecycle_id}:{self._scope.trading_date.isoformat()}:BUY"
         return self._buy.reserve_then_complete(claim,identity=p.identity,attempt_id=attempt_id,client_order_key=client,qty=p.qty,
             limit_price=Decimal(p.price_micros)/1_000_000,fee_buffer=fee_buffer,currency="USD",writer_term=writer_term,
