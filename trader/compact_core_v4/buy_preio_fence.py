@@ -12,6 +12,7 @@ from uuid import uuid4
 import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
 from .decision_events import Scope
+from .native_quote_generation_fence import NativeQuoteGenerationFence
 from .buy_cash_gate import IsolatedBuyCashGate
 from .preio_fence import FakeTransport
 from .buy_risk_preio import BuyRiskPreIOProof,check_risk_before_fake_send
@@ -39,12 +40,15 @@ class _BuyPermit:
 
 
 class IsolatedBuyPreIOFence:
-    def __init__(self, cash_gate, *, us_session_gate=None, kr_session_gate=None, kr_buy_handoff=None):
+    def __init__(self, cash_gate, *, us_session_gate=None, kr_session_gate=None, kr_buy_handoff=None,native_quote_fence=None):
         if not isinstance(cash_gate, IsolatedBuyCashGate):
             raise ValueError("isolated cash gate required")
         self._session=select_isolated_session_gate(us_session_gate,kr_session_gate)
         self.buy, self.g = cash_gate, cash_gate.g
         self._kr_buy=kr_buy_handoff
+        if native_quote_fence is not None and (type(native_quote_fence) is not NativeQuoteGenerationFence or self._session is None or kr_buy_handoff is None):
+            raise ValueError("exact isolated native BUY linked fence required")
+        self._native_quote_fence=native_quote_fence
         self._issued, self._lock = {}, Lock()
 
     def _native(self,c,p,r,now,custody):
@@ -130,6 +134,11 @@ class IsolatedBuyPreIOFence:
                 or t["cumulative_filled_qty"] not in (None,0)):return None
         return t
 
+    def _native_generation_current(self,c,p):
+        if self._native_quote_fence is None or p.identity.strategy_owner!="KR_INFINITE":return True
+        linked=self._native_quote_fence.linked_item(c,self._kr_buy.outcomes,self._kr_buy.inbox.events,identity=p.identity,attempt_id=p.attempt_id,symbol=p.symbol)
+        return self._native_quote_fence.linked_current(linked,self._session.clock())
+
     def arm(self, *, scope, identity, symbol, attempt_id, writer_term, custody_snapshot_id,
             cash_snapshot_id, verified_fresh_quote, verified_entry_authorized, verified_fresh_cash, risk_proof=None, risk_now=None, kr_native_intent=None):
         if (verified_fresh_quote is not True or verified_entry_authorized is not True or verified_fresh_cash is not True
@@ -143,6 +152,7 @@ class IsolatedBuyPreIOFence:
             if self._session is not None and not self._session.allows(scope,entry=True):return None
             j=self.g.dispatch_journal
             if c.execute(sa.select(j.c.attempt_id).where(j.c.attempt_id==attempt_id)).first() is not None:return None
+            if not self._native_generation_current(c,p):return None
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="UNRESOLVED",cumulative_filled_qty=None,authoritative=False,_conn=c)
             c.execute(j.insert().values(attempt_id=attempt_id,token_digest=p.token_digest(),action_key=identity.action_key,writer_term=writer_term,snapshot_id=custody_snapshot_id,status="POSSIBLE_SEND",kr_native_intent=p.kr_native_intent))
         with self._lock:self._issued[p.token]=p
@@ -169,6 +179,7 @@ class IsolatedBuyPreIOFence:
                     or row["action_key"]!=p.identity.action_key or row["writer_term"]!=p.writer_term
                     or row["snapshot_id"]!=p.custody_snapshot_id or row["kr_native_intent"]!=p.kr_native_intent):return "FINAL_PREIO_FENCED"
             if self._session is not None and not self._session.allows(p.scope,entry=True):return session_fence_status(self._session,"FINAL")
+            if not self._native_generation_current(c,p):return "FINAL_NATIVE_QUOTE_FENCED"
             result=transport._send(p.attempt_id)
             c.execute(j.update().where(j.c.attempt_id==p.attempt_id).values(status=result))
         return result

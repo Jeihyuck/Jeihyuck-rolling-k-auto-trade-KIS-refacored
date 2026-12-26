@@ -77,7 +77,7 @@ class IsolatedKRSessionRuntime:
         self._sell_cash_refresh=IsolatedKRSellCashRefresh(cash_gate)
         self._sell_fence=IsolatedPreIOFence(gateway,kr_session_gate=self._protection,native_quote_fence=self._native_quote_fence,
             native_outcomes=self._sell.outcomes,native_events=self._inbox.events)
-        self._buy_fence=IsolatedBuyPreIOFence(cash_gate,kr_session_gate=self._entry,kr_buy_handoff=self._buy)
+        self._buy_fence=IsolatedBuyPreIOFence(cash_gate,kr_session_gate=self._entry,kr_buy_handoff=self._buy,native_quote_fence=self._native_quote_fence)
         self.receipts=IsolatedKRReceiptRuntime(scope=self._scope,gateway=gateway,cash_gate=cash_gate,
             decision_inbox=self._inbox,sell_outcomes=self._sell.outcomes,buy_outcomes=self._buy.outcomes)
 
