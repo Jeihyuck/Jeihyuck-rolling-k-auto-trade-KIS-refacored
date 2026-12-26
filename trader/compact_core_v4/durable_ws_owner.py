@@ -6,6 +6,7 @@ Verified stop is required before replacement. No expiry-based takeover, PID
 guess, environment inheritance, broker connection, or production DB access.
 """
 from hashlib import sha256
+from math import isfinite
 from pathlib import Path
 import re
 from tempfile import gettempdir
@@ -18,13 +19,15 @@ from .ws_owner import WSOwner, WSPhase
 
 
 class IsolatedWSLeaseRegistry:
-    def __init__(self, engine):
+    def __init__(self, engine, *, fixture_clock=None):
         u = engine.url
         local_sqlite = u.get_backend_name() == "sqlite" and (u.database == ":memory:" or
             (u.database and Path(u.database).resolve().is_relative_to(Path(gettempdir()).resolve())))
         local_pg = u.get_backend_name() == "postgresql" and u.host in {"localhost", "127.0.0.1"} and u.database == "cc_v4_isolated"
         if not (local_sqlite or local_pg):
             raise ValueError("isolated WS lease DB only")
+        if fixture_clock is not None and not callable(fixture_clock):raise ValueError('fixture clock must be callable')
+        self._fixture_clock=fixture_clock
         self.engine = engine
         self.metadata = sa.MetaData()
         self.owners = sa.Table("cc_v4_iso_ws_owner", self.metadata,
@@ -35,7 +38,10 @@ class IsolatedWSLeaseRegistry:
             sa.Column("credential_fingerprint",sa.String(64),nullable=True))
         self.credentials=sa.Table("cc_v4_iso_ws_credential",self.metadata,
             sa.Column("fingerprint",sa.String(64),primary_key=True),
-            sa.Column("token",sa.Text,nullable=True))
+            sa.Column("token",sa.Text,nullable=True),
+            sa.Column("busy_events",sa.BigInteger,nullable=False,server_default="0"),
+            sa.Column("busy_until_us",sa.BigInteger,nullable=False,server_default="0"),
+            sa.Column("last_fault_token",sa.Text,nullable=True))
         self.generations = sa.Table("cc_v4_iso_ws_generation", self.metadata,
             sa.Column("key", sa.String(64), primary_key=True),
             sa.Column("generation_key", sa.String(64), primary_key=True))
@@ -79,7 +85,7 @@ class IsolatedWSLeaseRegistry:
                           .on_conflict_do_nothing(index_elements=["fingerprint"]))
                 credential=c.execute(sa.select(self.credentials).where(
                     self.credentials.c.fingerprint==_credential_fingerprint).with_for_update()).mappings().one()
-                if credential["token"] is not None:
+                if credential["token"] is not None or credential["busy_until_us"]>self._now_us(c):
                     return False
             # A write first also serializes competing SQLite writers. In PG
             # the existing owner row is locked before generation history.
@@ -122,6 +128,34 @@ class IsolatedWSLeaseRegistry:
             if not current or credential_fingerprint is None:return current
             return c.execute(sa.select(self.credentials.c.fingerprint).where(
                 self.credentials.c.fingerprint==credential_fingerprint,self.credentials.c.token==token)).scalar_one_or_none() is not None
+
+    def _now_us(self,c):
+        # Persist a common isolated DB wall-clock deadline across process restarts.
+        # Production clock qualification is a separate integration gate.
+        if self._fixture_clock is not None:
+            seconds=self._fixture_clock()
+        elif c.dialect.name=='postgresql':
+            seconds=float(c.execute(sa.text('SELECT EXTRACT(EPOCH FROM clock_timestamp())')).scalar_one())
+        else:
+            seconds=float(c.execute(sa.text("SELECT (julianday('now') - 2440587.5)*86400.0")).scalar_one())
+        if type(seconds) not in (int,float) or not isfinite(seconds) or not 0<=seconds<2**62/1_000_000:
+            raise ValueError('valid isolated clock required')
+        return int(seconds*1_000_000)
+
+    def mark_appkey_contention(self, owner, *, credential_fingerprint):
+        """Fence all scopes for broker-wide anonymous conflict, exactly once per generation."""
+        token=self.token(owner);self._fingerprint(credential_fingerprint)
+        with self.engine.begin() as c:
+            row=c.execute(sa.select(self.credentials).where(self.credentials.c.fingerprint==credential_fingerprint)
+                          .with_for_update()).mappings().one_or_none()
+            if row is None or row['token']!=token:return False
+            if row['last_fault_token']==token:return True
+            # Existing KIS WS source default: 60s base, exponential, 300s cap.
+            n=min(row['busy_events']+1,6)
+            until=max(row['busy_until_us'],self._now_us(c)+min(300,60*2**(n-1))*1_000_000)
+            c.execute(self.credentials.update().where(self.credentials.c.fingerprint==credential_fingerprint)
+                      .values(busy_events=n,busy_until_us=until,last_fault_token=token))
+            return True
 
     def retire(self, owner, *, verified_disconnect, credential_fingerprint=None):
         token = self.token(owner)

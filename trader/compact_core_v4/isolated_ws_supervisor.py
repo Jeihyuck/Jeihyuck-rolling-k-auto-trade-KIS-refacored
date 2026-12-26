@@ -74,6 +74,7 @@ class IsolatedNativeSocketSupervisor:
         self._claimed=False
         self._running=False
         self._terminated=False
+        self._pending_contention=False
 
     def start(self,*,phase,subscriber_enabled,native_network_allowed,verified_owner):
         flags=dict(phase=phase,subscriber_enabled=subscriber_enabled,native_network_allowed=native_network_allowed,verified_owner=verified_owner)
@@ -124,6 +125,7 @@ class IsolatedNativeSocketSupervisor:
                 if not self.transport.echo(frame):
                     self.stop()
             elif result.status=="FEED_QUARANTINED":
+                self._pending_contention=result.fault_reason=="APPKEY_CONTENTION"
                 self.stop()
             return result
 
@@ -132,7 +134,9 @@ class IsolatedNativeSocketSupervisor:
         with self._guard:
             out={}
             for key,sub in self.ingress._wanted.items():
-                if not self._running or not self.gate.is_current(self.owner):
+                if self._pending_contention:
+                    out[sub.symbol]="COOLDOWN_PERSISTENCE_UNPROVEN"
+                elif not self._running or not self.gate.is_current(self.owner):
                     out[sub.symbol]="DISCONNECTED"
                 elif key in self.pump.excess:
                     out[sub.symbol]="NOT_SUBSCRIBED_CAPACITY"
@@ -152,6 +156,15 @@ class IsolatedNativeSocketSupervisor:
             self._running=False
             self._terminated=True
             self.gate.quarantine(self.owner)
+            # Persist credential-wide cooldown before release, including after
+            # restart/DB error. Failure keeps the token held and local quote fenced.
+            if self._pending_contention:
+                try:
+                    if not self.registry.mark_appkey_contention(self.owner,credential_fingerprint=self.credential_fingerprint):
+                        return False
+                except Exception:
+                    return False
+                self._pending_contention=False
             # Unknown physical closure keeps the durable token reserved.
             if not self.transport.close():
                 return False
