@@ -18,13 +18,8 @@ from .settlement_inbox import _digest
 
 
 class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
-    def _check(self,c,identity,symbol,attempt_id,obs,*,receiving=False):
+    def _check(self,c,identity,symbol,attempt_id,obs,*,receiving=False,native_proof=None):
         physical,r,custody,cash=self._lock(c,identity,symbol,attempt_id)
-        # An original native runtime ACK is not a fill. Until its exact
-        # linked native-book receipt lane is connected, generic observations
-        # cannot change economics on this reservation.
-        if r["native_kr_order_required"]:
-            raise SettlementConflict("KR_BUY_LINKED_ORIGINAL_BOOK_REQUIRED")
         ack=c.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==attempt_id)).mappings().one_or_none()
         if (ack is None or ack["side"]!="BUY" or ack["symbol"]!=symbol or obs.env!="practice"
                 or obs.market!=identity.market or obs.account_scope!=identity.account_id
@@ -35,6 +30,17 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
                 or obs.requested_qty!=r["qty"] or type(obs.requested_qty) is not int or type(obs.cumulative_qty) is not int
                 or not 0<obs.cumulative_qty<=obs.requested_qty or obs.evidence_type!="KIS_ORDER_CUMULATIVE_ACTUAL"
                 or obs.execution_price is None):raise SettlementConflict("BUY_FILL_ACK_OR_SCOPE_UNPROVEN")
+        if r["native_kr_order_required"]:
+            from .kr_buy_native_amount import verify_linked_native_buy_book
+            j=c.execute(sa.select(self.g.dispatch_journal).where(
+                self.g.dispatch_journal.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()
+            if (j is None or j["action_key"]!=identity.action_key or j["writer_term"]!=r["writer_term"]
+                    or j["status"] not in {"POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED"}
+                    or not verify_linked_native_buy_book(native_proof,identity=identity,symbol=symbol,obs=obs,
+                        ack=ack,intent=j["kr_native_intent"])):
+                raise SettlementConflict("KR_BUY_LINKED_ORIGINAL_BOOK_REQUIRED")
+        elif native_proof is not None:
+            raise SettlementConflict("KR_BUY_LINKED_ORIGINAL_BOOK_REQUIRED")
         # The cumulative broker average may be fractional KRW; only the total
         # cost must be exact in currency units. Never round an unproven total.
         exact=isinstance(obs,ExactKRCumulativeBuyObservation)
@@ -61,7 +67,7 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
             raise SettlementConflict("BUY_FILL_EXCEEDS_LIMIT")
         return physical,r,custody,cash,total
 
-    def receive(self,*,identity,symbol,attempt_id,observation,authoritative_fill):
+    def receive(self,*,identity,symbol,attempt_id,observation,authoritative_fill,_native_kr_book_proof=None):
         if (authoritative_fill is not True or not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
                 or type(identity.trade_date) is not date or not isinstance(observation,SettlementObservation)):
             raise SettlementConflict("BUY_FILL_PROVENANCE_UNPROVEN")
@@ -70,7 +76,7 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
         if isinstance(observation,ExactKRCumulativeBuyObservation):o["cumulative_notional"]=str(int(observation.cumulative_notional))
         body=dict(identity=i,symbol=symbol,attempt_id=attempt_id,observation=o);digest=_digest(body)
         with self.engine.begin() as c:
-            physical,res,custody,cash,total=self._check(c,identity,symbol,attempt_id,observation,receiving=True)
+            physical,res,custody,cash,total=self._check(c,identity,symbol,attempt_id,observation,receiving=True,native_proof=_native_kr_book_proof)
             old=c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one_or_none()
             if old is None:
                 # A new authoritative fill contradicts an already released
@@ -78,12 +84,16 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
                 # immediately, before another symbol can spend stale funds.
                 conflict=res["terminal"] and (observation.cumulative_qty>res["filled_qty"]
                     or (observation.cumulative_qty==res["filled_qty"] and total!=res["filled_cost_micros"]))
-                c.execute(self.g.receipts.insert().values(**physical,attempt_id=attempt_id,digest=digest,body=body,state="CONFLICT" if conflict else "PENDING"))
+                c.execute(self.g.receipts.insert().values(**physical,attempt_id=attempt_id,digest=digest,body=body,state="CONFLICT" if conflict else "PENDING",native_kr_book_proof=_native_kr_book_proof))
                 if conflict:
                     key={k:v for k,v in physical.items() if k!="symbol"}
                     c.execute(self.buy.cash.update().where(self.g._where(self.buy.cash,key)).values(uncertain=True,revision=cash["revision"]+1))
                     c.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="BUY_TERMINAL_FILL_CONFLICT",revision=custody["revision"]+1))
             elif old["body"]!=body:raise SettlementConflict("BUY_RECEIPT_DIGEST_CONFLICT")
+            elif _native_kr_book_proof is not None:
+                # Identity is the single native row; a later complete book
+                # query containing that row keeps its original durable witness.
+                self._check(c,identity,symbol,attempt_id,observation,receiving=True,native_proof=old["native_kr_book_proof"])
         return digest
 
     def drain(self,digest):
@@ -98,9 +108,13 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
         attempt,symbol=body["attempt_id"],body["symbol"]
         if any(r[k]!=v for k,v in dict(market=ident.market,account=ident.account_id,symbol=symbol,attempt_id=attempt).items()):
             raise SettlementConflict("BUY_RECEIPT_SCOPE_CONFLICT")
-        if r["state"]!="PENDING":return r["state"]
+        if r["state"]!="PENDING":
+            if r["native_kr_book_proof"] is not None:
+                with self.engine.begin() as c:
+                    self._check(c,ident,symbol,attempt,obs,native_proof=r["native_kr_book_proof"])
+            return r["state"]
         def apply(c,observation,decision):
-            physical,res,custody,cash,total=self._check(c,ident,symbol,attempt,observation)
+            physical,res,custody,cash,total=self._check(c,ident,symbol,attempt,observation,native_proof=r["native_kr_book_proof"])
             try:delta=_micros(decision.notional_delta,res["currency"])
             except ValueError as exc:raise SettlementConflict("BUY_FILL_DELTA_COST_UNPROVEN") from exc
             if (res["filled_qty"]+decision.qty_delta!=observation.cumulative_qty
@@ -121,6 +135,6 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
             c.execute(self.buy.cash.update().where(self.g._where(self.buy.cash,key)).values(uncertain=True,revision=cash["revision"]+1))
         settle_atomic(self.engine,obs,apply)
         with self.engine.begin() as c:
-            self._check(c,ident,symbol,attempt,obs)
+            self._check(c,ident,symbol,attempt,obs,native_proof=r["native_kr_book_proof"])
             c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==digest,self.g.receipts.c.state=="PENDING").values(state="APPLIED"))
         return "APPLIED"

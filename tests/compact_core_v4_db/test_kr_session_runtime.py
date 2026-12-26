@@ -217,7 +217,10 @@ class KRRuntimeProtection(unittest.TestCase):
 
 class KRRuntimeBuy(unittest.TestCase):
     setUp=native_buy_fixture.NativeKRBuyHandoff.setUp
-    tearDown=native_buy_fixture.NativeKRBuyHandoff.tearDown
+    def tearDown(self):
+        if getattr(self,"_settlement_created",False):
+            settlement_metadata.drop_all(self.engine)
+        native_buy_fixture.NativeKRBuyHandoff.tearDown(self)
     count=native_buy_fixture.NativeKRBuyHandoff.count
     make=native_buy_fixture.NativeKRBuyHandoff.make
     make_ws=native_buy_fixture.NativeKRBuyHandoff.make_ws
@@ -253,6 +256,68 @@ class KRRuntimeBuy(unittest.TestCase):
         self.assertEqual("FINAL_PREIO_FENCED",rt.dispatch_buy_fake(p,t,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
         self.assertEqual([],t.requests)
         self.assertIsNone(rt.arm_buy(**arm))
+
+    def test_native_buy_partial_final_receipt_after_close_and_restart(self):
+        from dataclasses import replace
+        from trader.compact_core_v4.kr_buy_native_amount import NativeKRBuyBook
+        from trader.compact_core_v4.kr_sell_native_amount import raw_rows_digest
+        from trader.settlement.schema import applications,evidence
+        rt,ident,args,arm=self.setup_native_buy()
+        settlement_metadata.drop_all(self.engine);settlement_metadata.create_all(self.engine)
+        self._settlement_created=True
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",rt.reserve_verified_entry(self.claim,**args).status)
+        p=rt.arm_buy(**arm);t=FakeTransport()
+        self.assertEqual("FAKE_ACK_OBSERVED",rt.dispatch_buy_fake(p,t,verified_fresh_quote=True,
+                                                        verified_entry_authorized=True,verified_fresh_cash=True))
+        with self.engine.connect() as c:
+            j=c.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id=="a")).mappings().one()
+        bound=dict(identity=ident,symbol="005930",attempt_id="a",client_key="key-a")
+        receipt=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j["kr_native_intent"],j["token_digest"],
+            self.now+timedelta(milliseconds=500),{"rt_cd":"0","output":{"ODNO":"123"}})
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",rt.receipts.bind_buy_ack(**bound,receipt=receipt))
+        from zoneinfo import ZoneInfo
+        row=dict(pdno="005930",ord_dt=self.scope.trading_date.strftime("%Y%m%d"),
+                 sll_buy_dvsn_cd="02",ord_qty="2",tot_ccld_qty="1",tot_ccld_amt="24",avg_prvs="24",
+                 odno="0000000123",ord_tmd=self.now.astimezone(ZoneInfo("Asia/Seoul")).strftime("%H%M%S"),
+                 market="J",ord_dvsn_cd="00",ord_unpr="25",rmn_qty="1",cncl_cfrm_qty="0",rjct_qty="0")
+        def book(**changes):
+            r=row|changes
+            return NativeKRBuyBook(self.account,self.scope.epoch,self.scope.trading_date,
+                "kis_authenticated_order_book",True,True,"query",1,(r,),raw_rows_digest((r,)))
+        def receive(b):return rt.receipts.receive_buy(**bound,broker_order_no="0000000123",book=b)
+        for b in (book(ord_unpr="26"),book(ord_tmd="130000"),book(rmn_qty="0"),book(ord_dvsn_cd="01"),
+                  replace(book(),complete=False)):
+            with self.assertRaises(SettlementConflict):receive(b)
+        self.assertEqual(0,self.count(self.g.receipts));self.assertEqual(0,self.count(applications))
+        d=receive(book())
+        with self.engine.begin() as c:
+            saved=c.execute(sa.select(self.g.receipts.c.native_kr_book_proof).where(self.g.receipts.c.digest==d)).scalar_one()
+            c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==d).values(native_kr_book_proof=dict(saved,digest="bad")))
+        with self.assertRaises(SettlementConflict):rt.receipts.drain_buy(d)
+        self.assertEqual(0,self.count(applications))
+        with self.engine.begin() as c:
+            c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==d).values(native_kr_book_proof=saved))
+        self.now=at(15,40);self.engine.dispose()
+        self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g)
+        rt=IsolatedKRSessionRuntime(gateway=self.g,cash_gate=self.buy,protection_window=window(self.scope,"protection_day"),
+                                 entry_window=None,workset=rt._workset,clock=lambda:self.now,writer_term=1)
+        self.assertEqual("APPLIED",rt.receipts.drain_buy(d))
+        self.assertEqual(d,receive(replace(book(),query_id="later-query")))
+        self.assertEqual("APPLIED",rt.receipts.drain_buy(d))
+        final=book(tot_ccld_qty="2",tot_ccld_amt="49",avg_prvs="24",rmn_qty="0")
+        f=receive(final)
+        self.assertEqual("APPLIED",rt.receipts.drain_buy(f))
+        self.assertEqual(f,receive(final))
+        self.assertEqual("APPLIED",rt.receipts.drain_buy(f))
+        with self.engine.connect() as c:
+            a=c.execute(sa.select(applications)).mappings().one()
+            r=c.execute(sa.select(self.buy.reserved).where(self.buy.reserved.c.attempt_id=="a")).mappings().one()
+            h=c.execute(sa.select(self.g.custody).where(self.g.custody.c.symbol=="005930")).mappings().one()
+            cash=c.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="KR",self.buy.cash.c.account==self.account)).mappings().one()
+        self.assertEqual((2,Decimal(49)),(a["applied_qty"],a["applied_notional"]))
+        self.assertEqual((2,49_000_000,False),(r["filled_qty"],r["filled_cost_micros"],r["terminal"]))
+        self.assertEqual((2,True),(h["holding"],h["uncertain"]))
+        self.assertTrue(cash["uncertain"]);self.assertEqual(2,self.count(evidence));self.assertEqual(["a"],t.requests)
 
     def test_native_ws_bar_to_runtime_buy_and_fake_dispatch(self):
         rt,ident,args,arm=self.setup_native_buy()
