@@ -173,6 +173,23 @@ class IsolatedKRSessionRuntime:
             return blocked("KR_INF_ADD_NATIVE_PROOF_UNPROVEN")
         p=proposal.proof
         if p is None:return blocked(proposal.status)
+        # For a subsequent native unit bind the exact completed predecessor,
+        # only when an actual ADD decision exists. Recheck under the order
+        # writer at reservation, pre-I/O and first economic fill.
+        from .kr_infinite_unit_state import read_ready_prior_unit
+        from dataclasses import replace
+        key=dict(market="KR",account=p.identity.account_id)
+        units=self._cash_gate.kr_infinite_units
+        with self._inbox.engine.begin() as db:
+            exists=db.execute(sa.select(units.c.unit_no).where(self._gateway._where(units,
+                dict(key,epoch=self._scope.epoch,cycle=p.identity.lifecycle_id))).limit(1)).first()
+            if exists:
+                writer=self._gateway._locked(db,self._gateway.writer,key,"term")
+                if writer is None or writer["term"]!=self._writer_term or writer["epoch"]!=self._scope.epoch:
+                    return blocked("WRITER_NOT_CURRENT")
+                prior=read_ready_prior_unit(db,self._cash_gate,scope=self._scope,cycle=p.identity.lifecycle_id)
+                if prior is None:return blocked("KR_INF_ADD_PRIOR_UNIT_PROOF_REQUIRED")
+                p=replace(p,prior_unit_digest=prior["proof_digest"])
         from decimal import Decimal
         return self._buy.reserve_then_complete(claim,identity=p.identity,attempt_id=attempt_id,client_order_key=client_order_key,
             qty=p.qty,limit_price=Decimal(p.price_micros)/1_000_000,fee_buffer=fee_buffer,currency="KRW",

@@ -220,13 +220,13 @@ class IsolatedBuyCashGate:
                 if c.execute(sa.select(self.reserved.c.attempt_id).where(
                         self.g._where(self.reserved,physical),self.reserved.c.infinite_trade_date==scope.trading_date).limit(1)).first():
                     return blocked("KR_INF_ADD_DAILY_UNIT_RESERVED")
-                # This first slice does not yet advance the durable owned unit
-                # ledger. Never accept another unit from a caller-only state.
                 if c.execute(sa.select(self.reserved.c.attempt_id).select_from(self.reserved.join(
                         self.g.actions,self.g.actions.c.action_key==self.reserved.c.action_key)).where(
                         self.g._where(self.reserved,physical),self.g.actions.c.lifecycle_id==identity.lifecycle_id,
                         self.g.actions.c.strategy_owner=="KR_INFINITE",self.reserved.c.infinite_trade_date.is_not(None)).limit(1)).first():
-                    return blocked("KR_INF_ADD_PRIOR_UNIT_PROOF_REQUIRED")
+                    from .kr_infinite_unit_state import verify_next_kr_unit
+                    if not verify_next_kr_unit(c,self,scope=scope,proof_payload=_kr_infinite_add.payload()):
+                        return blocked("KR_INF_ADD_PRIOR_UNIT_PROOF_REQUIRED")
             if c.execute(sa.select(self.reserved.c.attempt_id).where(self.g._where(self.reserved,physical),self.reserved.c.terminal.is_(False)).limit(1)).first() is not None:return blocked("SYMBOL_BUY_PENDING")
             # All outstanding account reservations, even older epochs, remain
             # charged until exact terminal proof. No release in this PR.
