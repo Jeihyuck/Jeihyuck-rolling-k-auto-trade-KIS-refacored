@@ -227,3 +227,21 @@ configuration and account/process/clock authentication, pending order
 recovery, actual KIS submission and session scheduling remain unintegrated;
 lower-level fixture-only APIs are not production alternatives. The
 operating #531 remains an independent approval-pending change.
+
+### US session integration: original receipt lane (isolated)
+The same US session facade now exposes a separate receipt lane. It requires the
+durable advisory outcome, matching side-specific reservation, and possible-send
+journal (same account, epoch, date, symbol, action, client and quantity).
+It delegates explicit original ACK and cumulative USD fill evidence to the
+existing atomic settlement kernels; fake transport success/loss never creates
+an original ACK. Receipt processing does not depend on entry cutoff, close,
+or current roster. An old epoch/day needs its matching scope, not reassignment.
+Tests extend the native PB1 hard-stop and TQQQ 29→20 fixture with lost ACK,
+post-close partial and final receipts, restart replay, and exact ledger
+economics; native BUY 2 fills after close, cash remains fenced and orderable
+quantity remains zero until verified refresh. Wrong side/client/symbol/day,
+raw/unarmed reservation and missing original ACK are rejected. No new send
+or broker/DB connection, no policy changes. Native authenticated receipt
+source, broker cash/custody refresh and close integration remain required.
+Rollback: revert this facade linkage; lower-level isolated settlement kernels
+are unchanged. No production migrations or deployment.

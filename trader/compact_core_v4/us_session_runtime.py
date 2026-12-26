@@ -19,6 +19,7 @@ from .buy_decision_handoff import IsolatedBuyDecisionHandoff
 from .preio_fence import IsolatedPreIOFence
 from .buy_preio_fence import IsolatedBuyPreIOFence
 from .us_session_gate import IsolatedUSSessionGate, USSessionWindow
+from .us_receipt_runtime import IsolatedUSReceiptRuntime
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,8 @@ class IsolatedUSSessionRuntime:
         self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,us_session_gate=self._gate)
         self._sell_fence=IsolatedPreIOFence(gateway,us_session_gate=self._gate)
         self._buy_fence=IsolatedBuyPreIOFence(cash_gate,us_session_gate=self._gate)
+        self.receipts=IsolatedUSReceiptRuntime(scope=self._scope,gateway=gateway,cash_gate=cash_gate,
+            sell_outcomes=self._sell.outcomes,buy_outcomes=self._buy.outcomes)
 
     @property
     def metadata(self):
