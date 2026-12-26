@@ -120,6 +120,54 @@ class IsolatedUSSessionRuntime:
             return HandoffResult("US_RUNTIME_FENCED",inputs.get("attempt_id"))
         return self._sell.reserve_us_soft_stop(claim,now=self._gate.clock(),**inputs)
 
+    def complete_pb1_hold(self,claim,*,holdings,position,evidence,risk_witness,runner_evidence,
+                          max_quote_age,native_price_field):
+        """Release a no-signal quote only after all native PB1 paths agree.
+
+        Evaluating only hard stop is NOT enough: soft stop or the native
+        runner may still require a SELL. A verified HOLD never changes
+        confirmations, positions, orders, cash or reservations. The next
+        exact price can be claimed without waiting for an unrelated Tick.
+        """
+        from collections.abc import Mapping
+        from .us_hard_stop_protection import evaluate_us_hard_stop
+        from .us_soft_stop_protection import evaluate_us_soft_stop
+        from .us_runner_protection import evaluate_us_runner_protection
+        if (not self._valid_claim(claim) or claim.lane is not Lane.PB1_PROTECTION
+                or not self._native_quote_fence.current(claim.item.event)):
+            return "US_RUNTIME_FENCED"
+        now=self._gate.clock()
+        try:
+            native=dict(holdings=holdings,position=position,evidence=evidence,now=now,
+                        max_quote_age=max_quote_age,native_price_field=native_price_field)
+            hard=evaluate_us_hard_stop(claim.item,**native)
+            if hard.sell_qty:return "US_HARD_STOP_REQUIRES_ORDER"
+            if (not isinstance(risk_witness,Mapping) or risk_witness.get("verified_native_risk_row") is not True
+                    or risk_witness.get("scope")!=self._scope or risk_witness.get("symbol")!=claim.item.event.symbol
+                    or risk_witness.get("contract_sha")!=hard.contract_sha
+                    or type(risk_witness.get("pilot_enabled")) is not bool):
+                return "US_SOFT_STOP_EVIDENCE_UNPROVEN"
+            soft=evaluate_us_soft_stop(claim.item,**native,risk_witness=risk_witness)
+            if soft.sell_qty:return "US_SOFT_STOP_REQUIRES_ORDER"
+            if (not isinstance(runner_evidence,Mapping) or runner_evidence.get("high_verified") is not True
+                    or runner_evidence.get("trend_verified") is not True
+                    or runner_evidence.get("trend_state") not in ("HEALTHY","WARNING","TRIM","EXIT")
+                    or runner_evidence.get("partial_stage_status")!="NOT_TRIGGERED"
+                    or runner_evidence.get("final_stage_status")!="NOT_TRIGGERED"):
+                return "US_RUNNER_EVIDENCE_UNPROVEN"
+            mark=getattr(claim.item.quote,native_price_field)
+            runner=evaluate_us_runner_protection(claim.item,holdings=holdings,position=position,
+                evidence=runner_evidence,native_mark=float(mark),native_price_field=native_price_field)
+            if runner.get("action")=="SELL":return "US_RUNNER_REQUIRES_ORDER"
+            if runner.get("action")!="HOLD" or runner.get("reason") not in ("V3_RUNNER_HOLD","ONE_SHARE_RUNNER"):
+                return "US_RUNNER_HOLD_UNPROVEN"
+            reason="US_NATIVE_PROTECTION_ONE_SHARE" if runner["reason"]=="ONE_SHARE_RUNNER" else "US_NATIVE_PROTECTION_HOLD"
+            if not self._native_quote_fence.current(claim.item.event):return "US_RUNTIME_FENCED"
+            if not self._inbox.finish_us_pb1_hold(claim,reason):return "US_ADVISORY_CLAIM_STALE"
+            return "US_NATIVE_PROTECTION_HOLD_RECORDED"
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
+            return "US_PROTECTION_HOLD_UNPROVEN"
+
     def reserve_tqqq_tp(self,claim,*,native,verified_quote_owner,max_quote_age,**reservation):
         from trader.execution_state import SemanticActionIdentity
         from .tqqq_protection import evaluate_tqqq_protection
