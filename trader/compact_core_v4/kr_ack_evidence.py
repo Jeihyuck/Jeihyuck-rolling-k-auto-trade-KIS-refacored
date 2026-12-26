@@ -46,14 +46,17 @@ class KRSubmitIntent:
 
     def freeze(self,*,identity,symbol,attempt_id,client_key,requested_qty):
         stamp=_clock(self.submitted_at)
-        if (identity.env!="practice" or identity.market!="KR" or identity.strategy_owner!="PB1"
+        if (identity.env!="practice" or identity.market!="KR"
+                or not ((identity.strategy_owner=="PB1" and symbol!="122630")
+                        or (identity.strategy_owner=="KR_INFINITE" and symbol=="122630"
+                            and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT" and identity.action_instance is None and self.order_type=="MARKET"))
                 or type(identity.trade_date) is not date or self.submitted_at.astimezone(KST).date()!=identity.trade_date
-                or not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal() or symbol=="122630"
+                or not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal()
                 or not isinstance(self.portfolio_epoch_id,str) or not self.portfolio_epoch_id
                 or self.order_type not in ("MARKET","LIMIT") or not isinstance(attempt_id,str) or not attempt_id
                 or not isinstance(client_key,str) or not client_key or type(requested_qty) is not int or requested_qty<=0):
             raise ValueError("KR native intent scope required")
-        return dict(env="practice",market="KR",side="SELL",strategy_owner="PB1",
+        return dict(env="practice",market="KR",side="SELL",strategy_owner=identity.strategy_owner,
                     account_scope=identity.account_id,trading_epoch_id=identity.trading_epoch_id,
                     portfolio_epoch_id=self.portfolio_epoch_id,position_cycle_id=identity.lifecycle_id,
                     action_key=identity.action_key,attempt_id=attempt_id,client_key=client_key,
@@ -175,7 +178,7 @@ def verify_original_ack(*,identity,symbol,attempt_id,client_key,receipt,side="SE
 def verify_retained_ack(*,identity,symbol,attempt_id,client_key,bundle):
     """Historical lost-ACK recovery additionally requires full terminal book."""
     from .kr_sell_native_amount import NativeKRSellBook,raw_rows_digest,_exact_decimal
-    if not isinstance(bundle,KRHistoricalAckBundle):raise ValueError("retained original ACK required")
+    if not isinstance(bundle,KRHistoricalAckBundle) or identity.strategy_owner!="PB1":raise ValueError("retained original ACK required")
     a=bundle.receipt;b=bundle.book
     ack=verify_original_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,receipt=a)
     expected=ack.intent;received=ack.received_at;odno=ack.broker_order_no

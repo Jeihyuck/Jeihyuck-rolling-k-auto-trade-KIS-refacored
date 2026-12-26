@@ -33,14 +33,17 @@ class IsolatedKRReceiptRuntime:
         self.entry_key=decision_inbox.key(scope,Lane.ENTRY)
         self.events=decision_inbox.events
         self.lane_key=decision_inbox.key(scope,Lane.PB1_PROTECTION)
+        self.infinite_key=decision_inbox.key(scope,Lane.INFINITE_PROTECTION)
 
     def _linked(self,*,identity,symbol,attempt_id,client_key):
+        infinite=(isinstance(identity,SemanticActionIdentity) and identity.strategy_owner=="KR_INFINITE"
+                    and symbol=="122630" and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT")
         if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
                 or identity.market!="KR" or identity.account_id!=self.account
                 or identity.trading_epoch_id!=self.scope.epoch or identity.trade_date!=self.scope.trading_date
-                or identity.strategy_owner!="PB1" or identity.action_instance is not None
+                or not (infinite or identity.strategy_owner=="PB1" and symbol!="122630") or identity.action_instance is not None
                 or not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal()
-                or symbol=="122630" or any(not isinstance(v,str) or not v for v in (attempt_id,client_key))):
+                or any(not isinstance(v,str) or not v for v in (attempt_id,client_key))):
             raise SettlementConflict("KR_RECEIPT_SCOPE_UNPROVEN")
         o,r,j,e=self.outcomes,self.g.reservations,self.g.dispatch_journal,self.events
         stmt=sa.select(o.c.identity,o.c.digest,o.c.qty,o.c.native_kr_proof,o.c.native_kr_proof_digest,
@@ -51,12 +54,12 @@ class IsolatedKRReceiptRuntime:
             r.c.action_key==identity.action_key,r.c.client_key==client_key,r.c.market=="KR",r.c.account==self.account,
             r.c.symbol==symbol,o.c.qty==r.c.requested,j.c.action_key==identity.action_key,j.c.writer_term==r.c.writer_term,
             j.c.status.in_(("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")),
-            e.c.state=="DONE",e.c.digest==o.c.digest,e.c.lane_key==self.lane_key,e.c.symbol==symbol)
+            e.c.state=="DONE",e.c.digest==o.c.digest,e.c.lane_key==(self.infinite_key if infinite else self.lane_key),e.c.symbol==symbol)
         with self.engine.connect() as c:row=c.execute(stmt).mappings().one_or_none()
         if row is None:raise SettlementConflict("KR_RECEIPT_LINKED_POSSIBLE_SEND_UNPROVEN")
         try:
             proof=row["native_kr_proof"];intent=row["kr_native_intent"]
-            if (not isinstance(proof,dict) or proof.get("kind") not in ("KR_PB1_NATIVE_INITIAL_V1","KR_PB1_NATIVE_PROTECTION_V2")
+            if (not isinstance(proof,dict) or proof.get("kind") not in (("KR_INFINITE_NATIVE_PROTECTION_V1",) if infinite else ("KR_PB1_NATIVE_INITIAL_V1","KR_PB1_NATIVE_PROTECTION_V2"))
                     or proof.get("action_key")!=identity.action_key or proof.get("symbol")!=symbol
                     or proof.get("cycle")!=identity.lifecycle_id or proof.get("event_id")!=row["identity"]
                     or proof.get("event_digest")!=row["digest"] or proof.get("qty")!=row["qty"]

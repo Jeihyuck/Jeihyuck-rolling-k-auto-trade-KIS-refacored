@@ -120,7 +120,7 @@ class IsolatedReservationGateway:
     def reserve_sell(self, *, scope: Scope, identity: SemanticActionIdentity,
                      symbol: str, attempt_id: str, client_order_key: str, qty: int,
                      writer_term: int, custody_snapshot_id: str,
-                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None) -> ReservationResult:
+                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None,_kr_infinite_proof=None) -> ReservationResult:
         """Reserve an initial native claim; uncertain/prior orders never retried.
 
         All IDs are explicit assertions sourced by the isolated fixture. Native
@@ -144,6 +144,13 @@ class IsolatedReservationGateway:
         action=identity.action.upper()
         if not (action.startswith("SELL:") or (identity.strategy_owner == "TQQQ_INFINITE" and action == "TAKE_PROFIT_TQQQ_INFINITE")):
             return blocked("UNPROVEN_SELL_ACTION")
+        native_infinite=identity.strategy_owner=="KR_INFINITE" and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT"
+        if native_infinite or _kr_infinite_proof is not None:
+            from .kr_infinite_protection import KRInfiniteProtectionProof
+            if (not native_infinite or symbol!="122630" or not isinstance(_kr_infinite_proof,KRInfiniteProtectionProof)
+                    or _kr_infinite_proof.identity!=identity or _kr_infinite_proof.symbol!=symbol or _kr_infinite_proof.qty!=qty
+                    or _kr_expected_custody!=(_kr_infinite_proof.holding,_kr_infinite_proof.orderable)):
+                return blocked("KR_INF_NATIVE_CYCLE_UNPROVEN")
         key={"market":scope.market,"account":identity.account_id}
         physical={**key,"symbol":symbol}
         if _conn is not None and (_conn.engine is not self.engine or not _conn.in_transaction()):
@@ -156,11 +163,18 @@ class IsolatedReservationGateway:
             if inventory is None or inventory["uncertain"] or inventory["snapshot_id"] != custody_snapshot_id:
                 return blocked("CUSTODY_UNPROVEN")
             if _kr_expected_custody is not None:
-                if (scope.market!="KR" or identity.strategy_owner!="PB1"
+                if (scope.market!="KR" or not ((identity.strategy_owner=="PB1" and symbol!="122630")
+                        or (identity.strategy_owner=="KR_INFINITE" and symbol=="122630"
+                            and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT"))
                         or not isinstance(_kr_expected_custody,tuple) or len(_kr_expected_custody)!=2
                         or any(type(v) is not int for v in _kr_expected_custody)
                         or _kr_expected_custody!=(inventory["holding"],inventory["orderable"])):
                     return blocked("KR_NATIVE_CUSTODY_CHANGED")
+            if identity.strategy_owner=="KR_INFINITE" and symbol=="122630" and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT":
+                buy=self.metadata.tables.get("cc_v4_iso_buy_cash_reservation")
+                if buy is None or conn.execute(sa.select(buy.c.attempt_id).where(
+                    self._where(buy,physical),buy.c.terminal.is_(False)).limit(1)).first():
+                    return blocked("KR_INF_NATIVE_ORDER_PENDING")
             pending=conn.execute(sa.select(self.receipts.c.digest).where(self._where(self.receipts,physical),self.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
             if pending is not None:
                 return blocked("FILL_EVIDENCE_PENDING")

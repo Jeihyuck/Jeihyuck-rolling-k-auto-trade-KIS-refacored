@@ -2,8 +2,8 @@
 
 One shared account writer and durable claims/reservations. PB1 native hard/
 soft-stop and exact staged TP1/2/3 are evaluated before the common handoff.
-V3 runner uses the native completed-daily policy. Cancelled-stage retry, additional native protective reasons and KODEX policy need
-their exact independent producers. This is not a live scheduler or adapter.
+V3 runner uses the native completed-daily policy. Cancelled-stage retry, additional native protective reasons and KODEX follow-on TP/BUY need
+their exact independent producers. KODEX first exit is isolated from PB1. This is not a live scheduler or adapter.
 """
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,6 +20,7 @@ from .decision_reservation_handoff import IsolatedDecisionReservationHandoff,Han
 from .buy_decision_handoff import IsolatedBuyDecisionHandoff
 from .kr_session_gate import IsolatedKRSessionGate,KRSessionWindow
 from .kr_pb1_native_proposal import propose_pb1_protection,kr_proof_digest,KRProtectionProposal,KRRunnerDailyProof
+from .kr_infinite_protection import propose_kr_infinite_first_exit,ACTION as KR_INF_ACTION
 from .kr_tp_stage_ledger import read_stage_ledger,KRStageGuard,STAGES,RUNNER_STAGES
 from trader.kr.us_standard_profit_parity import verified_contract
 from .preio_fence import IsolatedPreIOFence
@@ -112,6 +113,39 @@ class IsolatedKRSessionRuntime:
             return KRClaimOutcome("SESSION_OR_WORKSET_FENCED")
         return KRClaimOutcome("CLAIMED",claim)
 
+    def claim_next_infinite(self,*,term):
+        if not self._protection.window.allows(self._scope,Lane.INFINITE_PROTECTION,self._protection.clock()):
+            return KRClaimOutcome("SESSION_FENCED")
+        claim=self._inbox.claim_next(self._scope,Lane.INFINITE_PROTECTION,term=term)
+        if claim is None:return KRClaimOutcome("EMPTY_OR_BUSY")
+        if not self._valid_claim(claim) or claim.item.event.symbol!="122630":
+            self._inbox.finish(claim,retry=True)
+            return KRClaimOutcome("SESSION_OR_WORKSET_FENCED")
+        return KRClaimOutcome("CLAIMED",claim)
+
+    def reserve_infinite_protection(self,claim,*,attempt_id,client_order_key,writer_term,
+                                    custody_snapshot_id,verified_fresh_custody,**native):
+        if (not self._valid_claim(claim) or claim.lane is not Lane.INFINITE_PROTECTION
+                or writer_term!=self._writer_term or any(k in native for k in ("now","identity","qty"))):
+            return KRProtectionOutcome("KR_RUNTIME_FENCED",attempt_id)
+        try:proposal=propose_kr_infinite_first_exit(claim.item,now=self._protection.clock(),**native)
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+            proposal=KRProtectionProposal("KR_INF_NATIVE_PROOF_UNPROVEN")
+        if proposal.proof is None:
+            if not self._inbox.finish_kr_protection_no_order(claim,proposal.status):
+                return KRProtectionOutcome("KR_ADVISORY_CLAIM_STALE",attempt_id)
+            return KRProtectionOutcome(proposal.status,attempt_id)
+        proof=proposal.proof
+        result=self._sell.reserve_then_complete(claim,identity=proof.identity,attempt_id=attempt_id,
+            client_order_key=client_order_key,qty=proof.qty,writer_term=writer_term,
+            custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,
+            _kr_native_proof=proof)
+        if result.status not in ("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED","ALREADY_LINKED_NO_DISPATCH"):
+            if not self._inbox.finish_kr_protection_no_order(claim,result.status):
+                return KRProtectionOutcome("KR_ADVISORY_CLAIM_STALE",attempt_id)
+            return KRProtectionOutcome(result.status,attempt_id)
+        return KRProtectionOutcome(result.status,attempt_id,proof.identity,proof.qty)
+
     def takeover_lane(self,lane,*,prior_term,new_term,isolated_owner_stopped):
         gate=self._gate(lane)
         if not gate.window.allows(self._scope,lane,gate.clock()):return False
@@ -200,14 +234,14 @@ class IsolatedKRSessionRuntime:
             return HandoffResult("KR_RUNTIME_FENCED",inputs.get("attempt_id"))
         return self._buy.reserve_kr_ws_verified_advisory(claim,now=self._entry.clock(),**inputs)
 
-    def _linked(self,table,identity,attempt_id,writer_term):
+    def _linked(self,table,identity,attempt_id,writer_term,*,infinite=False):
         if (not isinstance(identity,SemanticActionIdentity) or writer_term!=self._writer_term
                 or identity.env!="practice" or identity.market!="KR"
                 or identity.account_id!=sha256(self._scope.account.encode()).hexdigest()
                 or identity.trade_date!=self._scope.trading_date or identity.trading_epoch_id!=self._scope.epoch):
             return None
         e=self._inbox.events
-        lane=Lane.PB1_PROTECTION if table is self._sell.outcomes else Lane.ENTRY
+        lane=(Lane.INFINITE_PROTECTION if infinite else Lane.PB1_PROTECTION) if table is self._sell.outcomes else Lane.ENTRY
         with self._inbox.engine.connect() as c:
             return c.execute(sa.select(table).select_from(table.join(e,e.c.identity==table.c.identity)).where(
                 table.c.attempt_id==attempt_id,table.c.action_key==identity.action_key,
@@ -233,6 +267,23 @@ class IsolatedKRSessionRuntime:
                 kr_expected_custody=(proof["holding"],proof["orderable"]))
         except (ValueError,TypeError,KeyError,AttributeError):
             return None
+
+    def arm_infinite_sell(self,*,identity,symbol,attempt_id,writer_term,custody_snapshot_id,verified_fresh_quote):
+        row=self._linked(self._sell.outcomes,identity,attempt_id,writer_term,infinite=True)
+        if row is None or symbol!="122630" or symbol not in self._workset.infinite_holdings or identity.strategy_owner!="KR_INFINITE" or identity.action!=KR_INF_ACTION:return None
+        try:
+            proof=row["native_kr_proof"]
+            if (proof["kind"]!="KR_INFINITE_NATIVE_PROTECTION_V1" or proof["action_key"]!=identity.action_key
+                    or proof["symbol"]!=symbol or proof["cycle"]!=identity.lifecycle_id or proof["native_lifecycle"]!=identity.lifecycle_id
+                    or proof["event_id"]!=row["identity"] or proof["event_digest"]!=row["digest"] or proof["qty"]!=row["qty"]
+                    or proof["order_type"]!="MARKET" or kr_proof_digest(proof)!=row["native_kr_proof_digest"]):
+                return None
+            return self._sell_fence.arm(scope=self._scope,identity=identity,symbol=symbol,attempt_id=attempt_id,
+                writer_term=writer_term,custody_snapshot_id=custody_snapshot_id,verified_fresh_quote=verified_fresh_quote,
+                kr_intent=KRSubmitIntent(proof["portfolio_epoch"],"MARKET",self._protection.clock()),
+                kr_quote_deadline=datetime.fromisoformat(proof["quote_deadline"]),
+                kr_expected_custody=(proof["holding"],proof["orderable"]))
+        except (ValueError,TypeError,KeyError,AttributeError):return None
 
     def arm_buy(self,**inputs):
         if any(k in inputs for k in ("scope","risk_now","kr_native_intent")):return None

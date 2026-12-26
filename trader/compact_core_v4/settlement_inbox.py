@@ -152,6 +152,9 @@ class IsolatedSettlementInbox:
         return "ACK_BOUND_NO_DISPATCH"
 
     def _check_observation(self, conn, identity, physical, attempt_id, obs, *, receiving=False):
+        if (identity.market=="KR" and identity.strategy_owner=="KR_INFINITE"
+                and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT"):
+            raise SettlementConflict("KR_INF_LINKED_ORIGINAL_BOOK_REQUIRED")
         r=self._reservation(conn,identity,physical,attempt_id)
         ack=conn.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==attempt_id)).mappings().one_or_none()
         if (ack is None or ack["side"]!="SELL" or ack["symbol"]!=physical["symbol"] or obs.env!="practice" or obs.market!=identity.market or obs.account_scope!=identity.account_id

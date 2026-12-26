@@ -1,0 +1,128 @@
+"""Independent 122630 owner native strategy, initial exit and exact ACK."""
+from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal
+import unittest
+import sqlalchemy as sa
+
+from trader.kr.infinite.config import InfiniteConfig
+from trader.kr.infinite.models import BrokerPosition,State,Status
+from trader.kr.infinite.strategy import evaluate
+from trader.compact_core_v4.kr_infinite_protection import KRInfiniteCycleWitness,cycle_witness_digest,ACTION
+from trader.compact_core_v4.kr_ack_evidence import RetainedKRAck
+from trader.compact_core_v4.decision_events import Lane
+from trader.compact_core_v4.preio_fence import FakeTransport,IsolatedPreIOFence
+from trader.settlement.core import SettlementConflict,SettlementObservation
+from test_kr_session_gate import at,quote
+import test_kr_session_runtime as fixture
+
+
+class KRInfiniteProtection(unittest.TestCase):
+    setUp=fixture.KRRuntimeProtection.setUp
+    tearDown=fixture.KRRuntimeProtection.tearDown
+    count=fixture.KRRuntimeProtection.count
+    connect=fixture.KRRuntimeProtection.connect
+    restart=fixture.KRRuntimeProtection.restart
+    position=fixture.KRRuntimeProtection.position
+    contract=fixture.KRRuntimeProtection.contract
+    claim=fixture.KRRuntimeProtection.claim
+    reserve=fixture.KRRuntimeProtection.reserve
+    arm=fixture.KRRuntimeProtection.arm
+
+    def input(self,price=58000,**changes):
+        state=State(cycle_id="c3",cycle_start_date=self.scope.trading_date-timedelta(days=10),
+            allocated_capital_krw=29_701_693,unit_krw=742542,core_filled_notional=3_574_360,
+            units_used=5,core_units_used=5,status=Status.ACTIVE)
+        position=BrokerPosition(66,66,3_574_360/66,price)
+        w=KRInfiniteCycleWitness(self.scope,state,position,"portfolio","KIS_NATIVE_CYCLE_RECONCILED","",
+            False,False,True)
+        w=replace(w,**changes);return replace(w,source_digest=cycle_witness_digest(w))
+
+    def offer(self,price,seq):
+        self.assertEqual(("QUEUED",),self.rt.offer_quote(quote(self.scope,"122630",self.now,price,seq)))
+        self.assertEqual("KR_INFINITE_OWNER_ROUTE_REQUIRED",self.rt.claim_next(Lane.INFINITE_PROTECTION,term=1).status)
+        c=self.rt.claim_next_infinite(term=1)
+        self.assertEqual("CLAIMED",c.status);return c.claim
+
+    def decide(self,claim,witness,attempt,regime="KR_NORMAL"):
+        return self.rt.reserve_infinite_protection(claim,attempt_id=attempt,client_order_key="client-"+attempt,
+            writer_term=1,custody_snapshot_id="snap",verified_fresh_custody=True,holdings=self.hp,witness=witness,
+            config=InfiniteConfig(),market_state=regime,native_price_field="bid",max_quote_age=timedelta(seconds=10),
+            verified_quote_owner=True)
+
+    def test_normal_tp1_same_native_qty_and_regime_flip_never_duplicates(self):
+        self.now=at(12,57);w=self.input()
+        from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
+        # Actual physical 66, not 132 from a PB1 custody mirror.
+        self.hp=verify_holdings(scope=self.scope,
+            broker_rows=(BrokerHolding(self.scope,"122630",66,66),BrokerHolding(self.scope,"005930",10,10)),
+            ledger_rows=(OwnershipWitness(self.scope,"122630","KR_INFINITE","c3",66),
+                OwnershipWitness(self.scope,"122630","PB1","mirror-c3",66,"c3",True),
+                OwnershipWitness(self.scope,"005930","PB1","c1",10)),broker_snapshot_complete=True,ledger_scope_verified=True)
+        native=evaluate(config=InfiniteConfig(),state=w.state,position=w.position,trade_date=self.scope.trading_date,
+            market_state="KR_NORMAL",allow_entry=False)
+        out=self.decide(self.offer(58000,1),w,"inf")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",native.qty,33,ACTION),
+            (out.status,out.qty,out.qty,out.identity.action))
+        arm=dict(identity=out.identity,symbol="122630",attempt_id="inf",writer_term=1,
+            custody_snapshot_id="snap",verified_fresh_quote=True)
+        self.assertIsNone(self.rt.arm_sell(**arm))
+        self.assertIsNone(IsolatedPreIOFence(self.g).arm(scope=self.scope,**arm))
+        self.restart();permit=self.rt.arm_infinite_sell(**arm);self.assertIsNotNone(permit)
+        t=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_sell_fake(permit,t,verified_fresh_quote=True))
+        self.restart();self.assertIsNone(self.rt.arm_infinite_sell(**arm))
+        self.now+=timedelta(seconds=1)
+        out2=self.decide(self.offer(58000,2),w,"regime-flip","KR_DEFENSE_RISK_OFF")
+        self.assertEqual("KR_NATIVE_UNRESOLVED_SELL",out2.status)
+        # Independent normal-stock hard stop is not blocked by KODEX ambiguity.
+        stop=self.reserve(self.claim("005930",94),"pb1",contract=None,verified_stage_state=False)
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",10),(stop.status,stop.qty))
+        with self.engine.connect() as c:
+            j=c.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id=="inf")).mappings().one()
+        self.assertEqual("KR_INFINITE",j["kr_native_intent"]["strategy_owner"])
+        self.assertEqual(33,j["kr_native_intent"]["requested_qty"])
+        receipt=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j["kr_native_intent"],j["token_digest"],
+            self.now,{"rt_cd":"0","output":{"ODNO":"505"}})
+        bound=dict(identity=out.identity,symbol="122630",attempt_id="inf",client_key="client-inf")
+        with self.assertRaises(SettlementConflict):self.rt.receipts.bind_sell_ack(**bound,
+            receipt=replace(receipt,intent=receipt.intent|{"strategy_owner":"PB1"}))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",self.rt.receipts.bind_sell_ack(**bound,receipt=receipt))
+        self.assertEqual("ACK_ALREADY_BOUND",self.rt.receipts.bind_sell_ack(**bound,receipt=receipt))
+        obs=SettlementObservation("practice","KR",self.account,self.scope.epoch,"KR_INFINITE","c3",
+            "client-inf",self.scope.trading_date,"KRX","0000000505","SELL",33,33,
+            "KIS_ORDER_CUMULATIVE_ACTUAL","raw","KRW",execution_price=Decimal(58000))
+        with self.assertRaises(SettlementConflict):self.rt.receipts.sell.receive(identity=out.identity,
+            symbol="122630",attempt_id="inf",observation=obs,authoritative_fill=True)
+        self.assertEqual(["inf"],t.requests);self.assertEqual(0,self.count(self.g.receipts))
+
+    def test_all_regime_native_qty_parity_and_capital_recovery(self):
+        from trader.kr.regime import STATE_ORDER
+        from trader.compact_core_v4.kr_infinite_protection import propose_kr_infinite_first_exit
+        self.now=at(12,57);w=self.input()
+        c=self.offer(58000,1)
+        for regime in STATE_ORDER:
+            native=evaluate(config=InfiniteConfig(),state=w.state,position=w.position,trade_date=self.scope.trading_date,
+                market_state=regime,allow_entry=False)
+            out=propose_kr_infinite_first_exit(c.item,holdings=self.hp,witness=w,config=InfiniteConfig(),
+                market_state=regime,native_price_field="bid",now=self.now,max_quote_age=timedelta(seconds=10),verified_quote_owner=True)
+            self.assertEqual((native.qty,native.reason,ACTION),(out.proof.qty,out.proof.reason,out.proof.identity.action))
+        recovery=self.input(state=replace(w.state,cycle_age_trading_days=30))
+        out=propose_kr_infinite_first_exit(c.item,holdings=self.hp,witness=recovery,config=InfiniteConfig(),
+                market_state="KR_NORMAL",native_price_field="bid",now=self.now,max_quote_age=timedelta(seconds=10),verified_quote_owner=True)
+        self.assertEqual((66,"TAKE_PROFIT_CAPITAL_RECOVERY"),(out.proof.qty,out.proof.reason))
+        self.assertEqual(0,self.count(self.g.reservations))
+
+    def test_source_scope_owner_unknown_stage_and_negative_price_never_submit(self):
+        self.now=at(12,57)
+        w=self.input()
+        cases=(replace(w,source_digest="bad"),self.input(source="PB1_MIRROR"),
+               self.input(state=replace(w.state,metadata={"profit_stage":"TP1_FILLED"})),
+               self.input(pending_buy=True),self.input(position=replace(w.position,qty=132)))
+        for n,bad in enumerate(cases,1):
+            self.now+=timedelta(seconds=1)
+            r=self.decide(self.offer(58000,n),bad,"bad"+str(n))
+            self.assertIn(r.status,("KR_INF_NATIVE_PROOF_UNPROVEN","KR_INF_NATIVE_CYCLE_UNPROVEN","KR_INF_NATIVE_ORDER_PENDING"))
+        r=self.decide(self.offer(53000,6),self.input(price=53000),"no-buy")
+        self.assertEqual("KR_INF_NATIVE_PROTECTION_NOT_TRIGGERED",r.status)
+        self.assertEqual(0,self.count(self.g.reservations));self.assertEqual(0,self.count(self.g.dispatch_journal))
