@@ -42,7 +42,11 @@ def advance_tqqq_cycle(c,buy,*,identity,res,custody,obs,total,delta_qty,delta_co
             raise ValueError("TQQQ linked fill proof mismatch")
         row=c.execute(sa.select(t).where(buy.g._where(t,key)).with_for_update()).mappings().one_or_none()
         if row is None:
-            if res["filled_qty"] or res["filled_cost_micros"]:raise ValueError("TQQQ missing cumulative predecessor")
+            if res["filled_qty"] or res["filled_cost_micros"] or p.get("prior_state_digest") is not None:raise ValueError("TQQQ missing cumulative predecessor")
+            state=deepcopy(p["cycle_after"])
+        elif row["attempt_id"]!=res["attempt_id"]:
+            if res["filled_qty"] or res["filled_cost_micros"] or p.get("prior_state_digest")!=row["state_digest"] or ready_tqqq_predecessor(c,buy,proof_data=p)!=row["state_digest"]:
+                raise ValueError("TQQQ prior native unit proof changed")
             state=deepcopy(p["cycle_after"])
         else:
             if (row["attempt_id"]!=res["attempt_id"] or row["reservation_proof_digest"]!=digest
@@ -88,3 +92,34 @@ def verified_tqqq_fill_state(c,buy,*,identity,res):
             and (row["filled_qty"],row["filled_cost_micros"])==(res["filled_qty"],res["filled_cost_micros"])
             and row["holding"]==res["native_tqqq_buy_proof"]["data"]["holding"]+res["filled_qty"])
     except (TypeError,KeyError,ValueError):return False
+
+
+def ready_tqqq_predecessor(c,buy,*,proof_data):
+    """Bounded exact previous daily native BUY ledger, balance and cash proof."""
+    p=proof_data;ident=p["identity"]
+    key=dict(market="US",account=ident["account_id"],epoch=ident["trading_epoch_id"],cycle=ident["lifecycle_id"])
+    t,r,j=buy.tqqq_cycle_state,buy.reserved,buy.cash_refreshes
+    row=c.execute(sa.select(t).where(buy.g._where(t,key)).with_for_update()).mappings().one_or_none()
+    if row is None:return None
+    prior=c.execute(sa.select(r).where(r.c.attempt_id==row["attempt_id"])).mappings().one_or_none()
+    terminal=c.execute(sa.select(j.c.proof_digest).where(j.c.attempt_id==row["attempt_id"])).scalar_one_or_none()
+    try:
+        if (prior is None or not prior["terminal"] or terminal is None or not row["custody_proven"] or
+            row["state_digest"]!=state_digest(row) or row["reservation_proof_digest"]!=prior["native_tqqq_buy_proof"]["digest"]
+            or p["core_cap_micros"]!=prior["native_tqqq_buy_proof"]["data"]["core_cap_micros"]
+            or (row["filled_qty"],row["filled_cost_micros"])!=(prior["filled_qty"],prior["filled_cost_micros"])
+            or row["holding"]!=p["holding"] or row["core_micros"]!=p["core_before_micros"] or row["reserve_micros"]!=p["reserve_before_micros"]
+            or row["state"]["status"] not in ("ACTIVE","RESERVE") or row["state"]["cycle_id"]!=ident["lifecycle_id"]
+            or row["state"]["last_buy_date"]!=p["cycle_after"]["last_buy_date"]
+            or row["state"]["anchor_price"]!=p["cycle_after"]["anchor_price"]
+            or row["state"]["metadata"].get("last_buy_fill_price")!=p["cycle_after"]["metadata"].get("last_buy_fill_price")
+            or row["state"]["metadata"].get("broker_balance_snapshot_id")!=p["custody_snapshot_id"]
+            or Decimal(row["state"]["metadata"]["broker_average_price_exact"])!=Decimal(p["broker_average_price_exact"])
+            or row["state"]["metadata"].get("recovery_accounting_uncertain") is not False):
+            return None
+        if not row["fill_complete"]:
+            cancel=buy.g.cancel_proofs
+            cr=c.execute(sa.select(cancel.c.filled,cancel.c.cancelled).where(cancel.c.attempt_id==row["attempt_id"])).one_or_none()
+            if cr is None or tuple(cr)!=(row["filled_qty"],prior["qty"]-row["filled_qty"]):return None
+        return row["state_digest"]
+    except (KeyError,TypeError,ValueError,ArithmeticError):return None

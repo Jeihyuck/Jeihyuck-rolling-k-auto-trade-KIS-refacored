@@ -276,7 +276,10 @@ class IsolatedBuyCashGate:
                         self.g.actions.c.action_key==self.reserved.c.action_key)).where(self.g._where(self.reserved,physical),
                         self.g.actions.c.lifecycle_id==identity.lifecycle_id,self.g.actions.c.strategy_owner=="TQQQ_INFINITE",
                         self.reserved.c.infinite_trade_date.is_not(None)).limit(1)).first():
-                    return blocked("TQQQ_PREVIOUS_NATIVE_BUY_SETTLEMENT_REQUIRED")
+                    from .tqqq_cycle_settlement import ready_tqqq_predecessor
+                    prior=ready_tqqq_predecessor(c,self,proof_data=_tqqq_buy.payload()["data"])
+                    if prior is None or _tqqq_buy.prior_state_digest!=prior:return blocked("TQQQ_PREVIOUS_NATIVE_BUY_SETTLEMENT_REQUIRED")
+                elif _tqqq_buy.prior_state_digest is not None:return blocked("TQQQ_PREVIOUS_NATIVE_BUY_SETTLEMENT_REQUIRED")
             if c.execute(sa.select(self.reserved.c.attempt_id).where(self.g._where(self.reserved,physical),self.reserved.c.terminal.is_(False)).limit(1)).first() is not None:return blocked("SYMBOL_BUY_PENDING")
             # All outstanding account reservations, even older epochs, remain
             # charged until exact terminal proof. No release in this PR.
