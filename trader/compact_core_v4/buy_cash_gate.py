@@ -76,6 +76,9 @@ class IsolatedBuyCashGate:
           sa.Column("filled_cost_micros",sa.BigInteger,nullable=False,server_default="0"),
           sa.Column("native_economics_mode",sa.String),
           sa.Column("native_kr_order_required",sa.Boolean,nullable=False,server_default=sa.false()),
+          sa.Column("native_infinite_buy_proof",sa.JSON),
+          sa.Column("infinite_trade_date",sa.Date),
+          sa.UniqueConstraint("market","account","symbol","infinite_trade_date"),
           sa.CheckConstraint("qty>0 AND price_micros>0 AND fee_micros>=0 AND reserved_micros>0 AND filled_qty>=0 AND filled_qty<=qty AND filled_cost_micros>=0 AND filled_cost_micros<=reserved_micros"))
         self.cash_refreshes=sa.Table("cc_v4_iso_buy_cash_refresh",md,
           sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),
@@ -104,7 +107,7 @@ class IsolatedBuyCashGate:
           sa.UniqueConstraint("market","account","new_digest"))
     def reserve_initial_buy(self,*,scope,identity,symbol,attempt_id,client_order_key,qty,limit_price,
                             fee_buffer,currency,writer_term,cash_snapshot_id,custody_snapshot_id,
-                            verified_fresh_cash,verified_entry_authorized,_conn=None,_slot_admission=None):
+                            verified_fresh_cash,verified_entry_authorized,_conn=None,_slot_admission=None,_kr_infinite_add=None):
         blocked=lambda reason:ReservationResult(reason,attempt_id)
         if (not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or identity.env!="practice" or identity.market!=scope.market
@@ -127,7 +130,17 @@ class IsolatedBuyCashGate:
         exposure_digest=None if exposure is None else exposure.digest
         # Initial standard strategy only: dedicated ETF adds/recovery are a
         # separate path and must use their native independent cash policy.
-        if scope.market=="KR":
+        if _kr_infinite_add is not None:
+            from .kr_infinite_add import KRInfiniteAddProof,ADD_PREFIX
+            allowed=(isinstance(_kr_infinite_add,KRInfiniteAddProof) and scope.market=="KR"
+                and identity.strategy_owner=="KR_INFINITE" and symbol=="122630" and _slot_admission is None
+                and _kr_infinite_add.identity==identity and _kr_infinite_add.scope==scope and _kr_infinite_add.symbol==symbol
+                and _kr_infinite_add.trade_date==scope.trading_date and identity.action_instance is None
+                and identity.action==ADD_PREFIX+str(_kr_infinite_add.unit_no)
+                and type(_kr_infinite_add.unit_no) is int and 2<=_kr_infinite_add.unit_no<=40
+                and _kr_infinite_add.qty==qty and _kr_infinite_add.cash_snapshot_id==cash_snapshot_id
+                and _kr_infinite_add.custody_snapshot_id==custody_snapshot_id and _kr_infinite_add.holding>0)
+        elif scope.market=="KR":
             allowed=identity.strategy_owner=="PB1" and (identity.action.startswith("BUY_ENTRY:") or identity.action=="BUY_CLOSE_ENTRY:PB1-CLOSE") and symbol!="122630"
         else:
             allowed=identity.strategy_owner=="US_STANDARD" and identity.action=="ENTRY" and symbol!="TQQQ"
@@ -137,6 +150,10 @@ class IsolatedBuyCashGate:
         except ValueError:return blocked("UNPROVEN_EXACT_CASH_AMOUNT")
         required=qty*price+fee
         if price<=0 or required>MAX_MICROS:return blocked("UNPROVEN_EXACT_CASH_AMOUNT")
+        if _kr_infinite_add is not None and (price!=_kr_infinite_add.price_micros or fee!=_kr_infinite_add.fee_micros
+                or required>_kr_infinite_add.available_micros
+                or qty*price>min(_kr_infinite_add.unit_budget_micros,_kr_infinite_add.remaining_capital_micros)):
+            return blocked("KR_INF_ADD_NATIVE_CAPITAL_LIMIT")
         key=dict(market=scope.market,account=identity.account_id)
         physical={**key,"symbol":symbol}
         if _conn is not None and (_conn.engine is not self.engine or not _conn.in_transaction()):
@@ -148,7 +165,11 @@ class IsolatedBuyCashGate:
             if cash is None or cash["uncertain"] or cash["epoch"]!=scope.epoch or cash["currency"]!=currency or cash["snapshot_id"]!=cash_snapshot_id:return blocked("CASH_UNPROVEN")
             if c.execute(sa.select(self.g.custody.c.symbol).where(self.g._where(self.g.custody,key),self.g.custody.c.uncertain_reason=="CANCEL_IDENTITY_CONFLICT").limit(1)).first():return blocked("ACCOUNT_CANCEL_CONFLICT")
             custody=self.g._locked(c,self.g.custody,physical,"holding")
-            if custody is None or custody["uncertain"] or custody["snapshot_id"]!=custody_snapshot_id or custody["holding"]!=0:return blocked("INITIAL_CUSTODY_UNPROVEN")
+            if custody is None or custody["uncertain"] or custody["snapshot_id"]!=custody_snapshot_id:return blocked("INITIAL_CUSTODY_UNPROVEN")
+            if _kr_infinite_add is None:
+                if custody["holding"]!=0:return blocked("INITIAL_CUSTODY_UNPROVEN")
+            elif (custody["holding"],custody["orderable"])!=(_kr_infinite_add.holding,_kr_infinite_add.orderable):
+                return blocked("KR_INF_ADD_CUSTODY_CHANGED")
             if c.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first() is not None:return blocked("FILL_EVIDENCE_PENDING")
             if c.execute(sa.select(self.g.reservations.c.attempt_id).where(self.g._where(self.g.reservations,physical),self.g.reservations.c.terminal.is_(False)).limit(1)).first() is not None:return blocked("PRIOR_SELL_RESERVATION_PENDING")
             bind=c.execute(sa.select(self.g.binding.c.symbol).where(self.g._where(self.g.binding,{**key,"epoch":scope.epoch,"owner":identity.strategy_owner,"lifecycle":identity.lifecycle_id}))).scalar_one_or_none()
@@ -163,6 +184,14 @@ class IsolatedBuyCashGate:
                 return blocked("SLOT_SNAPSHOT_REFRESH_REQUIRED")
             if budget is not None and budget["exposure_digest"]!=exposure_digest:
                 return blocked("US_PROJECTED_EXPOSURE_REFRESH_REQUIRED")
+            if _kr_infinite_add is not None:
+                from .kr_infinite_protection import ACTION,FINAL_ACTION
+                a=self.g.actions
+                if c.execute(sa.select(a.c.action_key).where(a.c.env=="practice",a.c.market=="KR",
+                    a.c.account_id==identity.account_id,a.c.trading_epoch_id==scope.epoch,
+                    a.c.lifecycle_id==identity.lifecycle_id,a.c.strategy_owner=="KR_INFINITE",
+                    a.c.action.in_((ACTION,FINAL_ACTION))).limit(1)).first():
+                    return blocked("KR_INF_ADD_EXIT_STAGE_PRESENT")
             if _slot_admission is not None and budget is None:
                 # Unknown preexisting claims cannot silently disappear from a new budget.
                 if c.execute(sa.select(self.reserved.c.attempt_id).where(
@@ -171,10 +200,24 @@ class IsolatedBuyCashGate:
             old=c.execute(sa.select(self.reserved).where(self.reserved.c.attempt_id==attempt_id)).mappings().one_or_none()
             if old is not None:
                 exact=all(old[k]==v for k,v in {**physical,"epoch":scope.epoch,"action_key":identity.action_key,"client_key":client_order_key,"qty":qty,"price_micros":price,"fee_micros":fee,"currency":currency}.items())
+                if _kr_infinite_add is not None:
+                    exact=exact and old["native_infinite_buy_proof"]==_kr_infinite_add.payload()
+                elif old["native_infinite_buy_proof"] is not None:exact=False
                 if _slot_admission is not None:
                     slot=c.execute(sa.select(self.slot_claims).where(self.slot_claims.c.attempt_id==attempt_id)).mappings().one_or_none()
                     exact=exact and slot is not None and all(slot[k]==v for k,v in {**key,"epoch":scope.epoch,"digest":_slot_admission.digest,"cluster":None if exposure is None else exposure.cluster,"notional_micros":None if exposure is None else qty*price}.items())
                 return blocked("ALREADY_RESERVED" if exact else "ATTEMPT_ID_CONFLICT")
+            if _kr_infinite_add is not None:
+                if c.execute(sa.select(self.reserved.c.attempt_id).where(
+                        self.g._where(self.reserved,physical),self.reserved.c.infinite_trade_date==scope.trading_date).limit(1)).first():
+                    return blocked("KR_INF_ADD_DAILY_UNIT_RESERVED")
+                # This first slice does not yet advance the durable owned unit
+                # ledger. Never accept another unit from a caller-only state.
+                if c.execute(sa.select(self.reserved.c.attempt_id).select_from(self.reserved.join(
+                        self.g.actions,self.g.actions.c.action_key==self.reserved.c.action_key)).where(
+                        self.g._where(self.reserved,physical),self.g.actions.c.lifecycle_id==identity.lifecycle_id,
+                        self.g.actions.c.strategy_owner=="KR_INFINITE",self.reserved.c.infinite_trade_date.is_not(None)).limit(1)).first():
+                    return blocked("KR_INF_ADD_PRIOR_UNIT_PROOF_REQUIRED")
             if c.execute(sa.select(self.reserved.c.attempt_id).where(self.g._where(self.reserved,physical),self.reserved.c.terminal.is_(False)).limit(1)).first() is not None:return blocked("SYMBOL_BUY_PENDING")
             # All outstanding account reservations, even older epochs, remain
             # charged until exact terminal proof. No release in this PR.
@@ -200,7 +243,10 @@ class IsolatedBuyCashGate:
                 if used>=_slot_admission.capacity:return blocked("US_NEW_POSITION_SLOTS_RESERVED")
             result=self.g.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=False,allow_partial_retry=False,_conn=c)
             if not result.acquired:return blocked("SEMANTIC_CLAIM_BLOCKED")
-            c.execute(self.reserved.insert().values(**physical,epoch=scope.epoch,attempt_id=attempt_id,action_key=identity.action_key,client_key=client_order_key,qty=qty,price_micros=price,fee_micros=fee,reserved_micros=required,currency=currency,writer_term=writer_term,terminal=False))
+            c.execute(self.reserved.insert().values(**physical,epoch=scope.epoch,attempt_id=attempt_id,action_key=identity.action_key,client_key=client_order_key,qty=qty,price_micros=price,fee_micros=fee,reserved_micros=required,currency=currency,writer_term=writer_term,terminal=False,
+                native_kr_order_required=_kr_infinite_add is not None,
+                native_infinite_buy_proof=None if _kr_infinite_add is None else _kr_infinite_add.payload(),
+                infinite_trade_date=None if _kr_infinite_add is None else scope.trading_date))
             if _slot_admission is not None:
                 if budget is None:
                     c.execute(self.slot_budget.insert().values(**key,epoch=scope.epoch,digest=_slot_admission.digest,capacity=_slot_admission.capacity,exposure_digest=exposure_digest,snapshot_at=_slot_admission.snapshot_at,holdings_digest=_slot_admission.holdings_digest))

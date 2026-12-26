@@ -20,6 +20,7 @@ from .decision_reservation_handoff import IsolatedDecisionReservationHandoff,Han
 from .buy_decision_handoff import IsolatedBuyDecisionHandoff
 from .kr_session_gate import IsolatedKRSessionGate,KRSessionWindow
 from .kr_pb1_native_proposal import propose_pb1_protection,kr_proof_digest,KRProtectionProposal,KRRunnerDailyProof
+from .kr_infinite_add import propose_kr_infinite_add
 from .kr_infinite_protection import propose_kr_infinite_first_exit,ACTION as KR_INF_ACTION,FINAL_ACTION as KR_INF_FINAL
 from .kr_tp_stage_ledger import read_stage_ledger,KRStageGuard,STAGES,RUNNER_STAGES
 from trader.kr.us_standard_profit_parity import verified_contract
@@ -156,6 +157,27 @@ class IsolatedKRSessionRuntime:
                 return KRProtectionOutcome("KR_ADVISORY_CLAIM_STALE",attempt_id)
             return KRProtectionOutcome(result.status,attempt_id)
         return KRProtectionOutcome(result.status,attempt_id,proof.identity,proof.qty)
+
+    def reserve_infinite_add(self,claim,*,attempt_id,client_order_key,writer_term,cash_snapshot_id,
+                             custody_snapshot_id,fee_buffer,verified_fresh_cash,**native):
+        blocked=lambda reason:HandoffResult(reason,attempt_id)
+        if (not self._valid_claim(claim) or claim.lane is not Lane.INFINITE_PROTECTION
+                or writer_term!=self._writer_term or verified_fresh_cash is not True
+                or not self._entry.allows(self._scope,entry=True)
+                or any(k in native for k in ("now","identity","qty"))):
+            return blocked("KR_INF_ADD_SESSION_FENCED")
+        try:
+            proposal=propose_kr_infinite_add(claim.item,now=self._entry.clock(),cash_snapshot_id=cash_snapshot_id,
+                custody_snapshot_id=custody_snapshot_id,fee_buffer=fee_buffer,**native)
+        except (TypeError,ValueError,KeyError,AttributeError,ArithmeticError):
+            return blocked("KR_INF_ADD_NATIVE_PROOF_UNPROVEN")
+        p=proposal.proof
+        if p is None:return blocked(proposal.status)
+        from decimal import Decimal
+        return self._buy.reserve_then_complete(claim,identity=p.identity,attempt_id=attempt_id,client_order_key=client_order_key,
+            qty=p.qty,limit_price=Decimal(p.price_micros)/1_000_000,fee_buffer=fee_buffer,currency="KRW",
+            writer_term=writer_term,cash_snapshot_id=cash_snapshot_id,custody_snapshot_id=custody_snapshot_id,
+            verified_fresh_cash=True,verified_entry_authorized=True,_native_evidence=p.payload()["digest"],_kr_infinite_add=p)
 
     def takeover_lane(self,lane,*,prior_term,new_term,isolated_owner_stopped):
         gate=self._gate(lane)

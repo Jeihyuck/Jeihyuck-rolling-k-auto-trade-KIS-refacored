@@ -220,13 +220,20 @@ class IsolatedBuyDecisionHandoff:
     def reserve_then_complete(self, claim, *, identity, attempt_id, client_order_key,
                               qty, limit_price, fee_buffer, currency, writer_term,
                               cash_snapshot_id, custody_snapshot_id,
-                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None, _kr_buy_proof=None):
+                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None, _kr_buy_proof=None,_kr_infinite_add=None):
         result = lambda status: HandoffResult(status, attempt_id)
-        if (not isinstance(claim, DurableDecisionClaim) or claim.lane is not Lane.ENTRY
-                or claim.item.bar is None or claim.item.window is None
-                or claim.item.lane is not Lane.ENTRY or claim.scope != claim.item.event.scope
-                or event_identity(claim.item) != claim.identity
-                or not isinstance(identity, SemanticActionIdentity)):
+        if (not isinstance(claim, DurableDecisionClaim) or claim.scope != claim.item.event.scope
+                or event_identity(claim.item) != claim.identity or not isinstance(identity, SemanticActionIdentity)):
+            return result("ENTRY_ADVISORY_UNPROVEN")
+        if _kr_infinite_add is not None:
+            from .kr_infinite_add import KRInfiniteAddProof
+            from .kr_session_gate import IsolatedKRSessionGate
+            if (not isinstance(_kr_infinite_add,KRInfiniteAddProof) or not isinstance(self._session,IsolatedKRSessionGate)
+                    or claim.lane is not Lane.INFINITE_PROTECTION or claim.item.quote is None or claim.item.event.symbol!="122630"
+                    or _kr_infinite_add.event_id!=claim.identity or _kr_infinite_add.identity!=identity
+                    or _kr_buy_proof is not None or _slot_admission is not None):
+                return result("KR_INF_ADD_NATIVE_PROOF_UNPROVEN")
+        elif (claim.lane is not Lane.ENTRY or claim.item.bar is None or claim.item.window is None or claim.item.lane is not Lane.ENTRY):
             return result("ENTRY_ADVISORY_UNPROVEN")
         if (verified_entry_authorized is not True or verified_fresh_cash is not True
                 or type(qty) is not int or qty <= 0 or currency != ("KRW" if claim.scope.market == "KR" else "USD")):
@@ -240,8 +247,19 @@ class IsolatedBuyDecisionHandoff:
                      client_key=client_order_key, qty=qty, price_micros=price,
                      fee_micros=fee, currency=currency, native_evidence=_native_evidence,
                      native_kr_buy_proof=_kr_buy_proof,native_kr_buy_digest=kr_digest(_kr_buy_proof) if _kr_buy_proof is not None else None)
-        k = self.inbox.key(claim.scope, Lane.ENTRY)
-        if self._session is not None and not self._session.allows_item(claim.item):return result(advisory_fence_status(self._session))
+        if _kr_infinite_add is not None and _kr_infinite_add.event_digest!=digest:return result("KR_INF_ADD_NATIVE_PROOF_UNPROVEN")
+        k = self.inbox.key(claim.scope, claim.lane)
+        def allowed_now():
+            if self._session is None:return _kr_infinite_add is None
+            if not self._session.allows_item(claim.item):return False
+            if _kr_infinite_add is not None:
+                now=self._session.clock()
+                return (self._session.allows(claim.scope,entry=True)
+                    and self._session.window.allows(claim.scope,Lane.ENTRY,claim.item.event.observed_at)
+                    and now<=datetime.fromisoformat(_kr_infinite_add.quote_deadline)
+                    and now<=datetime.fromisoformat(_kr_infinite_add.cash_deadline))
+            return True
+        if not allowed_now():return result(advisory_fence_status(self._session))
         try:
             with self.inbox.engine.begin() as c:
                 owner = self.inbox._lock(c, k)
@@ -258,15 +276,15 @@ class IsolatedBuyDecisionHandoff:
                     return result("ADVISORY_OUTCOME_CONFLICT")
                 if row["state"] != "CLAIMED" or row["token"] != claim.token or row["term"] != claim.term:
                     return result("ADVISORY_CLAIM_STALE")
-                if self._session is not None and not self._session.allows_item(claim.item):return result(advisory_fence_status(self._session))
+                if not allowed_now():return result(advisory_fence_status(self._session))
                 reserve = self.cash_gate.reserve_initial_buy(scope=claim.scope, identity=identity,
                     symbol=claim.item.event.symbol, attempt_id=attempt_id, client_order_key=client_order_key,
                     qty=qty, limit_price=limit_price, fee_buffer=fee_buffer, currency=currency,
                     writer_term=writer_term, cash_snapshot_id=cash_snapshot_id, custody_snapshot_id=custody_snapshot_id,
-                    verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c, _slot_admission=_slot_admission)
+                    verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c, _slot_admission=_slot_admission,_kr_infinite_add=_kr_infinite_add)
                 if reserve.status != "CASH_RESERVED_NOT_DISPATCH_AUTHORIZED":
                     return result(reserve.status)
-                if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
+                if not allowed_now():raise SessionReservationExpired()
                 if _kr_buy_proof is not None:
                     c.execute(self.cash_gate.reserved.update().where(
                         self.cash_gate.reserved.c.attempt_id==attempt_id).values(native_kr_order_required=True))
@@ -275,7 +293,7 @@ class IsolatedBuyDecisionHandoff:
                     e.c.token == claim.token, e.c.term == claim.term).values(state="DONE", token=None, term=None))
                 if done.rowcount != 1:
                     raise RuntimeError("entry acknowledgement lost; roll back native claim and cash")
-                if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
+                if not allowed_now():raise SessionReservationExpired()
                 return result("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED")
         except SessionReservationExpired:
             return result(advisory_fence_status(self._session))
