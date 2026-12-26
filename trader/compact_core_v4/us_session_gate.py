@@ -27,6 +27,7 @@ class USSessionWindow:
     owner_cap: datetime
     start: datetime = field(init=False)
     hard_end: datetime = field(init=False)
+    market_close: datetime = field(init=False)
     last_start: datetime = field(init=False)
 
     def __post_init__(self):
@@ -53,6 +54,7 @@ class USSessionWindow:
             raise ValueError("empty or inconsistent US window")
         object.__setattr__(self, "start", start)
         object.__setattr__(self, "hard_end", end)
+        object.__setattr__(self, "market_close", datetime.combine(day,close,NY))
         # Existing #531 cleanup 5s + terminate 10s + strict 1s reserve.
         object.__setattr__(self, "last_start", end - timedelta(seconds=16))
 
