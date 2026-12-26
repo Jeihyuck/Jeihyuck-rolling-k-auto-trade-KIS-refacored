@@ -47,6 +47,36 @@ class NativeKRSellBook:
     rows_sha256: str
 
 
+def native_kr_book_proof(*,identity,symbol,obs,book):
+    """Separate provenance from receipt identity; repeated books keep one receipt."""
+    stable=dict(source="kis_authenticated_order_book",account=identity.account_id,
+        epoch=identity.trading_epoch_id,date=identity.trade_date.isoformat(),
+        symbol=symbol,broker_order_no=obs.broker_order_no,side="SELL",
+        requested=obs.requested_qty,filled=obs.cumulative_qty,
+        cumulative_notional=str(int(obs.cumulative_notional)),row_digest=obs.evidence_digest)
+    data=dict(stable=stable,query_id=book.query_id,pages=book.pages,book_rows_sha256=book.rows_sha256)
+    return dict(data=data,digest=raw_rows_digest(data))
+
+
+def verify_native_kr_book_proof(proof,*,body):
+    """Verify the durable exact-book witness without accepting caller-only fills."""
+    try:
+        data=proof["data"];stable=data["stable"];obs=body["observation"];ident=body["identity"]
+        exact=dict(source="kis_authenticated_order_book",account=ident["account_id"],
+                 epoch=ident["trading_epoch_id"],date=ident["trade_date"],
+                 symbol=body["symbol"],broker_order_no=obs["broker_order_no"],side="SELL",
+                 requested=obs["requested_qty"],filled=obs["cumulative_qty"],
+                 cumulative_notional=obs["cumulative_notional"],row_digest=obs["evidence_digest"])
+        return (set(proof)=={"data","digest"} and set(data)=={"stable","query_id","pages","book_rows_sha256"}
+                and proof["digest"]==raw_rows_digest(data) and stable==exact
+                and isinstance(data["query_id"],str) and bool(data["query_id"])
+                and type(data["pages"]) is int and data["pages"]>=1
+                and isinstance(data["book_rows_sha256"],str) and len(data["book_rows_sha256"])==64
+                and all(x in "0123456789abcdef" for x in data["book_rows_sha256"]))
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
 def receive_native_kr_sell(inbox, *, identity, symbol, attempt_id, client_key,
                            broker_order_no, requested_qty, book):
     """Validate original source and receive exact amount through native inbox.
@@ -95,4 +125,5 @@ def receive_native_kr_sell(inbox, *, identity, symbol, attempt_id, client_key,
                 execution_price=amount/filled,cumulative_notional=amount)
     except (ValueError,TypeError,KeyError,InvalidOperation,OverflowError) as exc:
         raise SettlementConflict("ISOLATED_KR_NATIVE_ORIGINAL_UNPROVEN") from exc
-    return inbox.receive(identity=identity,symbol=symbol,attempt_id=attempt_id,observation=obs,authoritative_fill=True)
+    return inbox.receive(identity=identity,symbol=symbol,attempt_id=attempt_id,observation=obs,authoritative_fill=True,
+        _native_kr_book_proof=native_kr_book_proof(identity=identity,symbol=symbol,obs=obs,book=book))

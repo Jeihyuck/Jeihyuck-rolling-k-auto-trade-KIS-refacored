@@ -1,0 +1,152 @@
+"""Native original KR ACK then partial/final exact SELL, no live broker."""
+from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal
+import unittest
+import sqlalchemy as sa
+
+from trader.compact_core_v4.kr_ack_evidence import RetainedKRAck,KRHistoricalAckBundle,amendment_history_digest
+from trader.compact_core_v4.kr_sell_native_amount import NativeKRSellBook,raw_rows_digest
+from trader.compact_core_v4.preio_fence import FakeTransport
+from trader.settlement.core import SettlementConflict,ExactKRCumulativeSellObservation
+from trader.settlement.schema import metadata,applications,evidence
+from test_kr_session_gate import at
+import test_kr_session_runtime as runtime_fixture
+
+
+class KRReceiptRuntimeTest(unittest.TestCase):
+    setUp=runtime_fixture.KRRuntimeProtection.setUp
+    count=runtime_fixture.KRRuntimeProtection.count
+    connect=runtime_fixture.KRRuntimeProtection.connect
+    restart=runtime_fixture.KRRuntimeProtection.restart
+    position=runtime_fixture.KRRuntimeProtection.position
+    contract=runtime_fixture.KRRuntimeProtection.contract
+    claim=runtime_fixture.KRRuntimeProtection.claim
+    reserve=runtime_fixture.KRRuntimeProtection.reserve
+    arm=runtime_fixture.KRRuntimeProtection.arm
+    def tearDown(self):
+        metadata.drop_all(self.engine)
+        runtime_fixture.KRRuntimeProtection.tearDown(self)
+    def pending(self,*,arm=True,send=True):
+        metadata.drop_all(self.engine);metadata.create_all(self.engine)
+        self.now=at(12,57)
+        self.symbol="005930";self.odno="0000000321"
+        c=self.claim(self.symbol,108)
+        out=self.reserve(c,"tp");self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+        self.ident=out.identity;self.qty=out.qty;self.out=out
+        self.t=FakeTransport("lost_ack")
+        if not arm:return
+        token=self.arm(out,self.symbol);self.assertIsNotNone(token);self.token=token
+        if send:self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_sell_fake(token,self.t,verified_fresh_quote=True))
+        with self.engine.connect() as db:j=db.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id=="tp")).mappings().one()
+        self.ack=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j["kr_native_intent"],j["token_digest"],
+            self.now+timedelta(seconds=1),{"rt_cd":"0","output":{"ODNO":self.odno}})
+        self.raw=dict(pdno=self.symbol,sll_buy_dvsn_cd="01",ord_dvsn_cd="01",ord_qty=str(self.qty),
+            tot_ccld_qty="1",tot_ccld_amt="108",avg_prvs="108",odno=self.odno,ord_dt=self.scope.trading_date.strftime("%Y%m%d"),
+            ord_tmd="125700",market="J",rmn_qty="1",cncl_cfrm_qty="0",rjct_qty="0")
+    def book(self,**changes):
+        r=self.raw|changes
+        return NativeKRSellBook(self.account,self.scope.epoch,self.scope.trading_date,"kis_authenticated_order_book",
+            True,True,"fixture-native-page",1,(r,),raw_rows_digest((r,)))
+    def bind(self,receipt=None,**changes):
+        return self.rt.receipts.bind_sell_ack(**(dict(identity=self.ident,symbol=self.symbol,attempt_id="tp",client_key="client-tp",receipt=receipt or self.ack)|changes))
+    def receive(self,book=None,**changes):
+        return self.rt.receipts.receive_sell(**(dict(identity=self.ident,symbol=self.symbol,attempt_id="tp",client_key="client-tp",
+            broker_order_no=self.odno,book=book or self.book())|changes))
+    def economic(self):
+        with self.engine.connect() as c:
+            h=c.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="KR",self.g.custody.c.symbol==self.symbol)).mappings().one()
+            cash=c.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="KR")).mappings().one()
+            a=c.execute(sa.select(applications)).mappings().one_or_none()
+            r=c.execute(sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id=="tp")).mappings().one()
+            return (h["holding"],r["filled"],r["terminal"],cash["uncertain"],cash["revision"],
+                    None if a is None else (a["applied_qty"],a["applied_notional"]))
+
+    def test_original_ack_without_full_book_then_partial_final_after_close_restart(self):
+        self.pending();self.now=at(15,31);self.restart()
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",self.bind())
+        self.assertEqual((10,0,False,False,0,None),self.economic())
+        self.assertEqual("ACK_ALREADY_BOUND",self.bind())
+        digest=self.receive()
+        self.assertEqual(digest,self.receive(replace(self.book(),query_id="later-complete-query",pages=2)))
+        self.assertEqual(1,self.count(self.g.receipts))
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(digest))
+        self.assertEqual((9,1,False,True,1,(1,Decimal(108))),self.economic())
+        self.restart();self.assertEqual("APPLIED",self.rt.receipts.drain_sell(digest))
+        final=self.book(tot_ccld_qty="2",tot_ccld_amt="217",avg_prvs="109",rmn_qty="0")
+        d=self.receive(final);self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+        self.assertEqual((8,2,True,True,2,(2,Decimal(217))),self.economic())
+        self.restart()
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(digest))
+        self.assertEqual((8,2,True,True,2,(2,Decimal(217))),self.economic())
+        self.assertEqual(2,self.count(evidence))
+        bundle=KRHistoricalAckBundle(self.ack,final,True,(),amendment_history_digest(()))
+        self.assertEqual("ACK_ALREADY_BOUND",self.rt.receipts.recover_sell_ack(identity=self.ident,symbol=self.symbol,
+            attempt_id="tp",client_key="client-tp",bundle=bundle))
+        self.assertEqual(1,self.count(self.g.ack_bindings));self.assertEqual(["tp"],self.t.requests)
+        self.assertIsNone(self.arm(self.out,self.symbol))
+
+    def test_before_arm_no_ack_or_receipt_even_matching_fields(self):
+        self.pending(arm=False)
+        with self.assertRaisesRegex(SettlementConflict,"KR_RECEIPT_LINKED_POSSIBLE_SEND_UNPROVEN"):
+            self.rt.receipts.bind_sell_ack(identity=self.ident,symbol=self.symbol,attempt_id="tp",client_key="client-tp",receipt=None)
+        self.assertEqual(0,self.count(self.g.ack_bindings));self.assertEqual((10,0,False,False,0,None),self.economic())
+
+    def test_no_synthetic_or_wrong_token_or_generic_ack(self):
+        self.pending()
+        for a in (replace(self.ack,dispatch_token_digest="a"*64),
+                  replace(self.ack,response={"rt_cd":"0","output":{"ODNO":self.odno,"_stub":True}}),
+                  replace(self.ack,source="BALANCE_MATCH"),
+                  replace(self.ack,intent=self.ack.intent|{"portfolio_epoch_id":"other"}),
+                  replace(self.ack,received_at=self.now-timedelta(seconds=1))):
+            with self.assertRaises(SettlementConflict):self.bind(a)
+        with self.assertRaisesRegex(SettlementConflict,"KR_RETAINED_ORIGINAL_ACK_REQUIRED"):
+            self.rt.receipts.sell.bind_ack(identity=self.ident,symbol=self.symbol,attempt_id="tp",client_key="client-tp",
+                broker_order_no=self.odno,exchange="KRX",proof_digest="guess",authoritative_ack=True)
+        self.assertEqual(0,self.count(self.g.ack_bindings));self.assertEqual((10,0,False,False,0,None),self.economic())
+
+    def test_exact_book_type_time_scope_quantity_conservation(self):
+        self.pending();self.assertEqual("ACK_BOUND_NO_DISPATCH",self.bind())
+        for b in (self.book(ord_dvsn_cd="00"),self.book(ord_tmd="125659"),self.book(ord_tmd="125702"),
+                  self.book(rmn_qty="0"),self.book(sll_buy_dvsn_cd="02"),self.book(tot_ccld_amt="108.5"),
+                  replace(self.book(),complete=False),replace(self.book(),account_scope="other"),
+                  self.book(odno="0000000001")):
+            with self.assertRaises(SettlementConflict):self.receive(b)
+        self.assertEqual(0,self.count(self.g.receipts));self.assertEqual((10,0,False,False,0,None),self.economic())
+
+    def test_receipt_rollback_preserves_original_cash_and_custody(self):
+        self.pending();self.bind();digest=self.receive()
+        def fail(c,cursor,statement,params,context,many):
+            if statement.startswith("UPDATE cc_v4_iso_buy_cash"):raise RuntimeError("injected cash update failure")
+        sa.event.listen(self.engine,"before_cursor_execute",fail)
+        try:
+            with self.assertRaisesRegex(RuntimeError,"injected"):self.rt.receipts.drain_sell(digest)
+        finally:sa.event.remove(self.engine,"before_cursor_execute",fail)
+        self.assertEqual((10,0,False,False,0,None),self.economic())
+        self.restart()
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(digest))
+        self.assertEqual((9,1,False,True,1,(1,Decimal(108))),self.economic())
+
+    def test_applied_digest_corruption_rejected_and_ack_identity_conflict(self):
+        self.pending();self.bind();digest=self.receive()
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(digest))
+        with self.engine.begin() as c:
+            body=c.execute(sa.select(self.g.receipts.c.body).where(self.g.receipts.c.digest==digest)).scalar_one()
+            c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==digest).values(body=body|{"symbol":"086280"}))
+        with self.assertRaisesRegex(SettlementConflict,"KR_RECEIPT_DIGEST_SCOPE_UNPROVEN"):self.rt.receipts.drain_sell(digest)
+        self.assertEqual("ACK_IDENTITY_CONFLICT_FENCED",self.bind(replace(self.ack,response={"rt_cd":"0","output":{"ODNO":"0000000322"}})))
+        self.assertEqual(1,self.count(self.g.ack_bindings));self.assertEqual((9,1,False,True,1,(1,Decimal(108))),self.economic())
+
+    def test_raw_exact_receipt_without_verified_book_cannot_be_promoted(self):
+        self.pending();self.bind()
+        obs=ExactKRCumulativeSellObservation("practice","KR",self.account,self.scope.epoch,"PB1",
+            self.ident.lifecycle_id,"client-tp",self.scope.trading_date,"KRX",self.odno,"SELL",
+            self.qty,1,"KIS_ORDER_CUMULATIVE_ACTUAL",raw_rows_digest((self.raw,)),"KRW",
+            execution_price=Decimal(108),cumulative_notional=Decimal(108))
+        d=self.rt.receipts.sell.receive(identity=self.ident,symbol=self.symbol,attempt_id="tp",
+            observation=obs,authoritative_fill=True)
+        with self.assertRaisesRegex(SettlementConflict,"KR_RECEIPT_DIGEST_SCOPE_UNPROVEN"):
+            self.rt.receipts.drain_sell(d)
+        with self.assertRaisesRegex(SettlementConflict,"ISOLATED_KR_BOOK_PROOF_CONFLICT"):self.receive()
+        self.assertEqual((10,0,False,False,0,None),self.economic())

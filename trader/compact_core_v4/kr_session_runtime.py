@@ -22,6 +22,7 @@ from .kr_pb1_native_proposal import propose_pb1_protection,kr_proof_digest
 from .preio_fence import IsolatedPreIOFence
 from .buy_preio_fence import IsolatedBuyPreIOFence
 from .kr_ack_evidence import KRSubmitIntent
+from .kr_receipt_runtime import IsolatedKRReceiptRuntime
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,8 @@ class IsolatedKRSessionRuntime:
         self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,kr_session_gate=self._entry)
         self._sell_fence=IsolatedPreIOFence(gateway,kr_session_gate=self._protection)
         self._buy_fence=IsolatedBuyPreIOFence(cash_gate,kr_session_gate=self._entry)
+        self.receipts=IsolatedKRReceiptRuntime(scope=self._scope,gateway=gateway,cash_gate=cash_gate,
+            decision_inbox=self._inbox,sell_outcomes=self._sell.outcomes)
 
     @property
     def metadata(self):
