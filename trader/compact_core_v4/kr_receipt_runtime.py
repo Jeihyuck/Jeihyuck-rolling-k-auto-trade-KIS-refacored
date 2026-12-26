@@ -51,7 +51,7 @@ class IsolatedKRReceiptRuntime:
         if row is None:raise SettlementConflict("KR_RECEIPT_LINKED_POSSIBLE_SEND_UNPROVEN")
         try:
             proof=row["native_kr_proof"];intent=row["kr_native_intent"]
-            if (not isinstance(proof,dict) or proof.get("kind")!="KR_PB1_NATIVE_INITIAL_V1"
+            if (not isinstance(proof,dict) or proof.get("kind") not in ("KR_PB1_NATIVE_INITIAL_V1","KR_PB1_NATIVE_PROTECTION_V2")
                     or proof.get("action_key")!=identity.action_key or proof.get("symbol")!=symbol
                     or proof.get("cycle")!=identity.lifecycle_id or proof.get("event_id")!=row["identity"]
                     or proof.get("event_digest")!=row["digest"] or proof.get("qty")!=row["qty"]

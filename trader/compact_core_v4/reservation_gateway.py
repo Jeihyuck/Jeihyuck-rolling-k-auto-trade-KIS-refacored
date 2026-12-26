@@ -61,6 +61,8 @@ class IsolatedReservationGateway:
             sa.Column("native_economics_mode",sa.String),
             sa.CheckConstraint("requested>0 AND filled>=0 AND filled<=requested"))
 
+        # Bounded stage and exact-receipt joins never scan unrelated history.
+        sa.Index("ix_cc_v4_iso_reservation_action",self.reservations.c.action_key,self.reservations.c.attempt_id)
         # Independent recovery cursor: never locked by the protection lane.
         sa.Index("ix_cc_v4_iso_recovery_pending",self.reservations.c.market,
                  self.reservations.c.account,self.reservations.c.terminal,self.reservations.c.attempt_id)
@@ -82,6 +84,7 @@ class IsolatedReservationGateway:
             sa.Column("digest",sa.String(64),primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),sa.Column("symbol",sa.String,nullable=False),
             sa.Column("attempt_id",sa.String,nullable=False),sa.Column("body",sa.JSON,nullable=False),sa.Column("state",sa.String,nullable=False),
             sa.Column("native_kr_book_proof",sa.JSON))
+        sa.Index("ix_cc_v4_iso_receipt_attempt",self.receipts.c.attempt_id,self.receipts.c.state)
 
         self.dispatch_journal = sa.Table("cc_v4_iso_dispatch",self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("token_digest",sa.String(64),nullable=False),
@@ -117,7 +120,7 @@ class IsolatedReservationGateway:
     def reserve_sell(self, *, scope: Scope, identity: SemanticActionIdentity,
                      symbol: str, attempt_id: str, client_order_key: str, qty: int,
                      writer_term: int, custody_snapshot_id: str,
-                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None) -> ReservationResult:
+                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None) -> ReservationResult:
         """Reserve an initial native claim; uncertain/prior orders never retried.
 
         All IDs are explicit assertions sourced by the isolated fixture. Native
@@ -232,6 +235,11 @@ class IsolatedReservationGateway:
                 remaining=conn.execute(sa.select(residual).where(active,self.reservations.c.terminal.is_(False))).scalar_one()
             if qty>min(inventory["holding"],inventory["orderable"])-remaining:
                 return blocked("INSUFFICIENT_UNRESERVED_CUSTODY")
+            if _kr_stage_guard is not None:
+                from .kr_tp_stage_ledger import validate_stage_guard
+                if _kr_expected_custody is None or not validate_stage_guard(conn,self,_kr_stage_guard,
+                        scope=scope,identity=identity,symbol=symbol):
+                    return blocked("KR_NATIVE_STAGE_CHANGED")
             # No retry permissions until a separate terminal-evidence path proves them.
             result=self.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=fresh_no_send,allow_partial_retry=False,_conn=conn)
             if not result.acquired:
