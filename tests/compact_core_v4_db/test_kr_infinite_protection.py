@@ -214,6 +214,11 @@ class KRInfiniteProtection(unittest.TestCase):
         self.now+=timedelta(seconds=1)
         out=self.decide(self.offer(58000,2),w,"final","KR_DEFENSE_RISK_OFF",snap="after-first")
         self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",10,FINAL_ACTION),(out.status,out.qty,out.identity.action))
+        from trader.compact_core_v4.kr_infinite_exit_ledger import read_kr_infinite_terminal_exit
+        def terminal():
+            with self.engine.connect() as db:return read_kr_infinite_terminal_exit(db,self.g,scope=self.scope,
+                cycle="c3",outcomes=self.rt._sell.outcomes,events=self.rt._inbox.events)
+        self.assertEqual("KR_INF_TERMINAL_EXIT_UNPROVEN",terminal().status)
         # A changed first original receipt cannot arm the final order.
         with self.engine.begin() as db:db.execute(applications.update().values(applied_notional=1))
         arm=dict(identity=out.identity,symbol="122630",attempt_id="final",writer_term=1,
@@ -224,6 +229,12 @@ class KRInfiniteProtection(unittest.TestCase):
         with self.engine.connect() as db:
             q=db.execute(sa.select(self.g.custody.c.holding).where(self.g.custody.c.market=="KR",self.g.custody.c.symbol=="122630")).scalar_one()
         self.assertEqual(0,q);self.assertEqual(2,self.count(self.g.dispatch_journal))
+        done=terminal()
+        self.assertEqual(("KR_INF_TERMINAL_EXIT_VERIFIED","TAKE_PROFIT_TP2",10,Decimal(580000),0),
+            (done.status,done.native_reason,done.qty,done.amount,done.residual))
+        self.assertEqual(done,terminal())
+        with self.engine.begin() as db:db.execute(applications.update().where(applications.c.client_order_key=="client-final").values(applied_notional=580001))
+        self.assertEqual("KR_INF_TERMINAL_EXIT_UNPROVEN",terminal().status)
 
     def test_exact_first_exit_changed_after_arm_never_dispatches(self):
         from trader.settlement.schema import applications
@@ -268,3 +279,33 @@ class KRInfiniteProtection(unittest.TestCase):
         r=self.decide(self.offer(53000,6),self.input(price=53000),"no-buy")
         self.assertEqual("KR_INF_NATIVE_PROTECTION_NOT_TRIGGERED",r.status)
         self.assertEqual(0,self.count(self.g.reservations));self.assertEqual(0,self.count(self.g.dispatch_journal))
+
+    def test_capital_recovery_terminal_proof_requires_exact_original_full_fill(self):
+        from trader.compact_core_v4.kr_infinite_exit_ledger import read_kr_infinite_terminal_exit
+        from trader.compact_core_v4.kr_sell_native_amount import NativeKRSellBook,raw_rows_digest
+        self.now=at(12,57);w=self.input();w=self.input(state=replace(w.state,cycle_age_trading_days=30))
+        out=self.decide(self.offer(58000,1),w,"capital","KR_NORMAL")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",66),(out.status,out.qty))
+        def terminal():
+            with self.engine.connect() as db:return read_kr_infinite_terminal_exit(db,self.g,scope=self.scope,
+                cycle="c3",outcomes=self.rt._sell.outcomes,events=self.rt._inbox.events)
+        self.assertEqual("KR_INF_TERMINAL_EXIT_UNPROVEN",terminal().status)
+        arm=dict(identity=out.identity,symbol="122630",attempt_id="capital",writer_term=1,custody_snapshot_id="snap",verified_fresh_quote=True)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_sell_fake(self.rt.arm_infinite_sell(**arm),fake,verified_fresh_quote=True))
+        with self.engine.connect() as db:j=db.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id=="capital")).mappings().one()
+        ack=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j["kr_native_intent"],j["token_digest"],self.now+timedelta(seconds=1),{"rt_cd":"0","output":{"ODNO":"601"}})
+        bound=dict(identity=out.identity,symbol="122630",attempt_id="capital",client_key="client-capital")
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",self.rt.receipts.bind_sell_ack(**bound,receipt=ack))
+        def fill(q):
+            raw=dict(pdno="122630",ord_dt=self.scope.trading_date.strftime("%Y%m%d"),sll_buy_dvsn_cd="01",
+                ord_dvsn_cd="01",ord_qty="66",tot_ccld_qty=str(q),tot_ccld_amt=str(q*58000),avg_prvs="58000",odno="0000000601",
+                ord_tmd=self.now.strftime("%H%M%S"),market="J",rmn_qty=str(66-q),cncl_cfrm_qty="0",rjct_qty="0")
+            book=NativeKRSellBook(self.account,self.scope.epoch,self.scope.trading_date,"kis_authenticated_order_book",True,True,"native",1,(raw,),raw_rows_digest((raw,)))
+            d=self.rt.receipts.receive_sell(**bound,broker_order_no="0000000601",book=book)
+            self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+        fill(20);self.assertEqual("KR_INF_TERMINAL_EXIT_UNPROVEN",terminal().status)
+        fill(66);done=terminal()
+        self.assertEqual(("KR_INF_TERMINAL_EXIT_VERIFIED","TAKE_PROFIT_CAPITAL_RECOVERY",66,Decimal(3828000),0),
+            (done.status,done.native_reason,done.qty,done.amount,done.residual))
+        self.assertEqual(["capital"],fake.requests)
