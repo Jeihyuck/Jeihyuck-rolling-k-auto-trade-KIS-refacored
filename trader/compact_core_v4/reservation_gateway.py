@@ -75,10 +75,13 @@ class IsolatedReservationGateway:
             sa.Column("symbol",sa.String,nullable=False),sa.Column("side",sa.String,nullable=False),
             sa.Column("trade_date",sa.Date,nullable=False),sa.Column("exchange",sa.String,nullable=False),sa.Column("broker_order_no",sa.String,nullable=False),
             sa.Column("client_key",sa.String,nullable=False),sa.Column("proof_digest",sa.String,nullable=False),
+            sa.Column("native_receipt_digest",sa.String(64)),
+            sa.Column("native_received_at",sa.String),
             sa.UniqueConstraint("market","account","trade_date","exchange","broker_order_no"))
         self.receipts = sa.Table("cc_v4_iso_fill_receipt", self.metadata,
             sa.Column("digest",sa.String(64),primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),sa.Column("symbol",sa.String,nullable=False),
-            sa.Column("attempt_id",sa.String,nullable=False),sa.Column("body",sa.JSON,nullable=False),sa.Column("state",sa.String,nullable=False))
+            sa.Column("attempt_id",sa.String,nullable=False),sa.Column("body",sa.JSON,nullable=False),sa.Column("state",sa.String,nullable=False),
+            sa.Column("native_kr_book_proof",sa.JSON))
 
         self.dispatch_journal = sa.Table("cc_v4_iso_dispatch",self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("token_digest",sa.String(64),nullable=False),

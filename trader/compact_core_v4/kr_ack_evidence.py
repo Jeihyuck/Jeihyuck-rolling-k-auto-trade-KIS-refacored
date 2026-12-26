@@ -90,14 +90,18 @@ class VerifiedKRAck:
     dispatch_token_digest: str
     broker_order_no: str
     proof_digest: str
+    receipt_digest: str
+    received_at: str
 
 
-def verify_retained_ack(*,identity,symbol,attempt_id,client_key,bundle):
-    """Pure full-terminal original ACK witness, not an order/fill decision."""
-    from .kr_sell_native_amount import NativeKRSellBook,raw_rows_digest,_exact_decimal
-    if not isinstance(bundle,KRHistoricalAckBundle) or not isinstance(bundle.receipt,RetainedKRAck):
-        raise ValueError("retained original ACK required")
-    a=bundle.receipt;b=bundle.book
+def verify_original_ack(*,identity,symbol,attempt_id,client_key,receipt):
+    """Exact submit receipt alone proves ACK identity, never any fill.
+
+    The retained raw response must match the durable possible-send intent and
+    token inside the caller's locked ACK transaction. No full-fill dependency.
+    """
+    if not isinstance(receipt,RetainedKRAck):raise ValueError("retained original ACK required")
+    a=receipt
     if not isinstance(a.intent,dict):raise ValueError("original submit linkage required")
     submitted=datetime.fromisoformat(a.intent["submitted_at"])
     received=_clock(a.received_at)
@@ -108,9 +112,25 @@ def verify_retained_ack(*,identity,symbol,attempt_id,client_key,bundle):
             or any(c not in "0123456789abcdef" for c in a.dispatch_token_digest)
             or a.received_at<submitted or a.received_at.astimezone(KST).date()!=identity.trade_date
             or not isinstance(a.response,dict) or str(a.response.get("rt_cd"))!="0"
-            or any(a.response.get(k) for k in ("_stub","_diag_stub","synthetic","_kis_disabled"))):
+            or any(a.response.get(k) for k in ("_stub","_diag_stub","synthetic","is_synthetic","_kis_disabled"))):
         raise ValueError("original submit receipt unproven")
-    odno=_no(a.response["output"]["ODNO"])
+    output=a.response["output"]
+    if not isinstance(output,dict) or any(output.get(k) for k in ("_stub","_diag_stub","synthetic","is_synthetic","_kis_disabled")):
+        raise ValueError("original ACK output unproven")
+    odno=_no(output["ODNO"])
+    digest=_digest(dict(intent=expected,dispatch_token_digest=a.dispatch_token_digest,
+                        received_at=received,response=a.response))
+    return VerifiedKRAck(expected,a.dispatch_token_digest,odno,digest,digest,received)
+
+
+def verify_retained_ack(*,identity,symbol,attempt_id,client_key,bundle):
+    """Historical lost-ACK recovery additionally requires full terminal book."""
+    from .kr_sell_native_amount import NativeKRSellBook,raw_rows_digest,_exact_decimal
+    if not isinstance(bundle,KRHistoricalAckBundle):raise ValueError("retained original ACK required")
+    a=bundle.receipt;b=bundle.book
+    ack=verify_original_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,receipt=a)
+    expected=ack.intent;received=ack.received_at;odno=ack.broker_order_no
+    submitted=datetime.fromisoformat(expected["submitted_at"])
     if (not isinstance(b,NativeKRSellBook) or b.account_scope!=identity.account_id or b.trading_epoch_id!=identity.trading_epoch_id
             or b.original_date!=identity.trade_date or b.source!="kis_authenticated_order_book"
             or b.verified is not True or b.complete is not True or not isinstance(b.query_id,str) or not b.query_id
@@ -144,4 +164,4 @@ def verify_retained_ack(*,identity,symbol,attempt_id,client_key,bundle):
         raise ValueError("original order identity or terminal economics unproven")
     digest=_digest(dict(intent=expected,dispatch_token_digest=a.dispatch_token_digest,received_at=received,
                         response=a.response,original_row=raw))
-    return VerifiedKRAck(expected,a.dispatch_token_digest,odno,digest)
+    return VerifiedKRAck(expected,a.dispatch_token_digest,odno,digest,ack.receipt_digest,received)

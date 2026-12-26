@@ -14,7 +14,7 @@ from trader.execution_state import SemanticActionIdentity
 from trader.settlement.core import SettlementConflict, SettlementObservation, ExactKRCumulativeSellObservation, settle_atomic
 
 from .reservation_gateway import IsolatedReservationGateway
-from .kr_ack_evidence import verify_retained_ack
+from .kr_ack_evidence import verify_retained_ack,verify_original_ack
 
 
 def _digest(body):
@@ -55,6 +55,17 @@ class IsolatedSettlementInbox:
         return self._bind_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,
                               broker_order_no=broker_order_no,exchange=exchange,proof_digest=proof_digest,
                               authoritative_ack=authoritative_ack,verified_native=None)
+
+    def bind_kr_original_ack(self,*,identity,symbol,attempt_id,client_key,receipt):
+        """Bind native original ACK immediately, with no synthetic fill."""
+        try:
+            verified=verify_original_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,
+                                         client_key=client_key,receipt=receipt)
+        except (KeyError,TypeError,ValueError,AttributeError,InvalidOperation,OverflowError) as exc:
+            raise SettlementConflict("KR_RETAINED_ORIGINAL_ACK_UNPROVEN") from exc
+        return self._bind_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,
+            broker_order_no=verified.broker_order_no,exchange="KRX",proof_digest=verified.proof_digest,
+            authoritative_ack=True,verified_native=verified)
 
     def recover_kr_historical_ack(self, *, identity: SemanticActionIdentity, symbol: str,
                                   attempt_id: str, client_key: str, bundle) -> str:
@@ -108,7 +119,13 @@ class IsolatedSettlementInbox:
             prev=conn.execute(sa.select(table).where(table.c.attempt_id==attempt_id)).mappings().one_or_none()
             peer=conn.execute(sa.select(table).where(self.g._where(table,key))).mappings().one_or_none()
             if prev is not None:
-                if all(prev[k]==v for k,v in key.items()) and prev["client_key"]==client_key and prev["proof_digest"]==proof_digest and prev["symbol"]==symbol and prev["side"]=="SELL":
+                same_receipt=(verified_native is not None
+                    and prev["native_receipt_digest"]==verified_native.receipt_digest
+                    and prev["native_received_at"]==verified_native.received_at)
+                # The original ACK may later be corroborated by a terminal
+                # full book (different evidence hash). Only the exact same
+                # raw receipt and durable identity may replay as one ACK.
+                if all(prev[k]==v for k,v in key.items()) and prev["client_key"]==client_key and (prev["proof_digest"]==proof_digest or same_receipt) and prev["symbol"]==symbol and prev["side"]=="SELL":
                     return "ACK_ALREADY_BOUND"
                 conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="ACK_IDENTITY_CONFLICT"))
                 return "ACK_IDENTITY_CONFLICT_FENCED"
@@ -129,7 +146,9 @@ class IsolatedSettlementInbox:
                     conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,affected)).values(uncertain=True,uncertain_reason="ACK_IDENTITY_CONFLICT"))
                 return "ACK_ORDER_ALREADY_BOUND_FENCED"
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="ACKED",cumulative_filled_qty=0,authoritative=True,_conn=conn)
-            conn.execute(table.insert().values(**key,attempt_id=attempt_id,symbol=symbol,side="SELL",client_key=client_key,proof_digest=proof_digest))
+            conn.execute(table.insert().values(**key,attempt_id=attempt_id,symbol=symbol,side="SELL",client_key=client_key,proof_digest=proof_digest,
+                native_receipt_digest=verified_native.receipt_digest if verified_native is not None else None,
+                native_received_at=verified_native.received_at if verified_native is not None else None))
         return "ACK_BOUND_NO_DISPATCH"
 
     def _check_observation(self, conn, identity, physical, attempt_id, obs, *, receiving=False):
@@ -158,7 +177,7 @@ class IsolatedSettlementInbox:
         return r
 
     def receive(self, *, identity: SemanticActionIdentity, symbol: str, attempt_id: str,
-                observation: SettlementObservation, authoritative_fill: bool) -> str:
+                observation: SettlementObservation, authoritative_fill: bool, _native_kr_book_proof=None) -> str:
         if authoritative_fill is not True or not isinstance(observation,SettlementObservation):
             raise SettlementConflict("ISOLATED_NATIVE_FILL_UNPROVEN")
         physical=self._physical(identity,symbol)
@@ -167,14 +186,25 @@ class IsolatedSettlementInbox:
         if isinstance(observation,ExactKRCumulativeSellObservation):o["cumulative_notional"]=str(int(observation.cumulative_notional))
         body=dict(identity=i,symbol=symbol,attempt_id=attempt_id,observation=o)
         digest=_digest(body)
+        if _native_kr_book_proof is not None:
+            from .kr_sell_native_amount import verify_native_kr_book_proof
+            if not isinstance(observation,ExactKRCumulativeSellObservation) or not verify_native_kr_book_proof(_native_kr_book_proof,body=body):
+                raise SettlementConflict("ISOLATED_KR_BOOK_PROOF_UNPROVEN")
         with self.engine.begin() as conn:
             self._locked_scope(conn,physical,identity.trading_epoch_id)
             self._check_observation(conn,identity,physical,attempt_id,observation,receiving=True)
             row=conn.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one_or_none()
             if row is None:
-                conn.execute(self.g.receipts.insert().values(**physical,attempt_id=attempt_id,digest=digest,body=body,state="PENDING"))
+                conn.execute(self.g.receipts.insert().values(**physical,attempt_id=attempt_id,digest=digest,body=body,state="PENDING",
+                    native_kr_book_proof=_native_kr_book_proof))
             elif row["body"]!=body:
                 raise SettlementConflict("ISOLATED_RECEIPT_DIGEST_CONFLICT")
+            elif _native_kr_book_proof is not None:
+                from .kr_sell_native_amount import verify_native_kr_book_proof
+                # Same exact source row from a later complete book is a
+                # replay. Do not overwrite provenance or bless a raw receipt.
+                if not verify_native_kr_book_proof(row["native_kr_book_proof"],body=body):
+                    raise SettlementConflict("ISOLATED_KR_BOOK_PROOF_CONFLICT")
         return digest
 
     def drain(self, digest: str) -> str:
