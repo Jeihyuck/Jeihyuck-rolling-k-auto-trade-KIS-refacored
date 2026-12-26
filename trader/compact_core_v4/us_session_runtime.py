@@ -23,6 +23,7 @@ from .us_receipt_runtime import IsolatedUSReceiptRuntime
 from .buy_cash_refresh import IsolatedBuyCashRefresh, TerminalBuyCashProof
 from .custody_refresh import IsolatedCustodyRefresh
 from .close_review import inspect_final_order_close
+from .us_sell_cash_refresh import IsolatedUSSellCashRefresh
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,7 @@ class IsolatedUSSessionRuntime:
         self._buy_fence=IsolatedBuyPreIOFence(cash_gate,us_session_gate=self._gate)
         self._gateway,self._cash_gate=gateway,cash_gate
         self._cash_refresh=IsolatedBuyCashRefresh(cash_gate)
+        self._sell_cash_refresh=IsolatedUSSellCashRefresh(cash_gate)
         self._custody_refresh=IsolatedCustodyRefresh(gateway)
         self.receipts=IsolatedUSReceiptRuntime(scope=self._scope,gateway=gateway,cash_gate=cash_gate,
             sell_outcomes=self._sell.outcomes,buy_outcomes=self._buy.outcomes)
@@ -195,3 +197,7 @@ class IsolatedUSSessionRuntime:
             expected_holdings=expected_holdings,day_exit_symbols=day_exit_symbols,
             buy_gate=self._cash_gate,broker_snapshot=broker_snapshot,original_orders=original_orders,
             close_cutoff=self._gate.window.market_close,reviewed_at=self._gate.clock())
+
+    def refresh_sell_cash(self, proof):
+        return self._sell_cash_refresh.refresh(scope=self._scope,writer_term=self._writer_term,
+            now=self._gate.clock(),proof=proof)

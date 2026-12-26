@@ -81,6 +81,13 @@ class IsolatedBuyCashGate:
           sa.Column("account",sa.String,nullable=False),sa.Column("snapshot_id",sa.String,nullable=False),
           sa.Column("previous_snapshot_id",sa.String,nullable=False),sa.Column("proof_digest",sa.String(64),nullable=False),
           sa.UniqueConstraint("market","account","snapshot_id"))
+        self.sell_cash_refreshes=sa.Table("cc_v4_iso_sell_cash_refresh",md,
+          sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
+          sa.Column("snapshot_id",sa.String,primary_key=True),
+          sa.Column("previous_snapshot_id",sa.String,nullable=False),
+          sa.Column("proof_digest",sa.String(64),nullable=False),
+          sa.Column("source_digest",sa.String(64),nullable=False),
+          sa.UniqueConstraint("market","account","source_digest"))
         self.slot_budget=sa.Table("cc_v4_iso_entry_slot_budget",md,
           sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
           sa.Column("epoch",sa.String,nullable=False),sa.Column("digest",sa.String(64),nullable=False),
