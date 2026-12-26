@@ -116,6 +116,36 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         done=self.terminal()
         self.assertEqual(("TQQQ_TERMINAL_EXIT_VERIFIED","CAPITAL_RECOVERY",29,0,broker),(done.status,done.stage,done.qty,done.residual,done.broker_order_no))
         self.assertEqual(done,self.terminal())
+        from trader.compact_core_v4.us_sell_cash_refresh import USSellCashProof
+        from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+        from trader.compact_core_v4.close_order_review import FinalOrderSnapshot,FinalOrder
+        with self.engine.connect() as db:
+            c=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+            cash=db.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="US")).mappings().one()
+        broker_snapshot=FinalBrokerSnapshot(self.us,self.now,"a"*64,True,True,"USD",Decimal("1643.20"),(FinalBrokerHolding("A",10,10),))
+        original=FinalOrderSnapshot(self.us,self.now,"b"*64,True,(FinalOrder("TQQQ","NASD",broker,"SELL",29,29,0,0,Decimal("1543.96")),))
+        proof=USSellCashProof(self.us,cash["snapshot_id"],"sell-cash",cash["revision"],1,original,broker_snapshot)
+        self.assertEqual("TQQQ_CLOSE_CASH_OR_CUSTODY_UNPROVEN",self.runtime.complete_tqqq_cycle(cycle="tqqq-life",proof=proof))
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_custody(symbol="TQQQ",
+            expected_revision=c["revision"],previous_snapshot_id=c["snapshot_id"],new_snapshot_id="zero",broker_holding=0,broker_orderable=0,verified_fresh_custody=True))
+        self.assertEqual("TQQQ_CLOSE_CASH_OR_CUSTODY_UNPROVEN",self.runtime.complete_tqqq_cycle(cycle="tqqq-life",proof=proof))
+        self.assertEqual("SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_sell_cash(proof))
+        self.assertEqual("TQQQ_CYCLE_COMPLETE_NO_ORDER_AUTHORITY",self.runtime.complete_tqqq_cycle(cycle="tqqq-life",proof=proof))
+        self.assertEqual("TQQQ_CYCLE_CLOSE_ALREADY_PROVEN",self.runtime.complete_tqqq_cycle(cycle="tqqq-life",proof=proof))
+        self.assertEqual(1,self.count(self.buy.tqqq_cycle_close))
+        from trader.compact_core_v4.tqqq_cycle_close import verified_completed_cycle
+        from trader.compact_core_v4.decision_events import Scope
+        following=Scope("US",self.us.account,date(2026,12,24),self.us.epoch)
+        def restart_proof(scope):
+            with self.engine.begin() as db:
+                return verified_completed_cycle(db,self.buy,scope=scope,cycle="tqqq-life",exit_day=self.us.trading_date,
+                    cash_snapshot_id="sell-cash",custody_snapshot_id="zero",outcomes=self.runtime._sell.outcomes,events=self.runtime._inbox.events)
+        self.assertIsNone(restart_proof(self.us))
+        self.assertIsNotNone(restart_proof(following))
+        with self.engine.begin() as db:
+            db.execute(self.buy.tqqq_cycle_close.update().values(custody_revision=999))
+        self.assertEqual("TQQQ_CYCLE_CLOSE_CONFLICT",self.runtime.complete_tqqq_cycle(cycle="tqqq-life",proof=proof))
+        self.assertIsNone(restart_proof(following))
         # Original brokerage trade date remains the 23rd after a new session.
         # A reviewer on the 24th sees the same immutable terminal evidence.
         from trader.compact_core_v4.tqqq_exit_ledger import terminal_exit
