@@ -13,7 +13,7 @@ from trader.compact_core_v4.decision_events import Scope,DecisionEvent,DecisionW
 from trader.compact_core_v4.decision_inputs import bind_quote
 from trader.compact_core_v4.shared_quotes import QuoteSnapshot
 from trader.compact_core_v4.holding_ownership import verify_holdings,BrokerHolding,OwnershipWitness
-from trader.compact_core_v4.tqqq_native_buy import TQQQBuyWitness,witness_digest,propose_tqqq_native_buy
+from trader.compact_core_v4.tqqq_native_buy import TQQQBuyWitness,TQQQCompletedCycleWitness,witness_digest,propose_tqqq_native_buy
 
 
 class NativeTQQQBuy(unittest.TestCase):
@@ -113,3 +113,26 @@ class NativeTQQQBuy(unittest.TestCase):
         result=self.propose(item,w,h)
         self.assertIsNone(result.proof)
         self.assertIn(result.status,("TQQQ_COMPLETED_CYCLE_PROOF_REQUIRED","TQQQ_NATIVE_WAIT","TQQQ_NATIVE_BLOCK"))
+
+
+    def test_later_completed_cycle_reuses_native_decision_and_resets_cost(self):
+        exit_day=date(2026,12,22)
+        st=InfiniteState(cycle_id="old",cycle_start_date=date(2026,12,1),cycle_complete_date=exit_day,
+            last_exit_date=exit_day,status=Status.COMPLETE,core_filled_notional=1000,anchor_price=54,
+            last_buy_date=date(2026,12,18),metadata={"profit_stage":"CAPITAL_RECOVERY_FILLED"})
+        item,w,h=self.context(state=st);d=self.native(w)
+        self.assertEqual(Action.BUY,d.action)
+        close=TQQQCompletedCycleWitness(self.scope,"old",exit_day,"a"*64)
+        p=self.propose(item,w,h,new_cycle_id=self.newid,completed_cycle=close).proof
+        self.assertIsNotNone(p)
+        self.assertEqual((d.qty,d.reason),(p.qty,p.reason))
+        self.assertEqual((self.newid,Status.READY,0,0),(p.identity.lifecycle_id,p.cycle_after.status,p.core_before_micros,p.reserve_before_micros))
+        self.assertEqual(0,p.cycle_after.total_filled_notional)
+        self.assertIsNone(p.cycle_after.anchor_price)
+        self.assertEqual(close,p.completed_cycle)
+        for bad in (replace(close,cycle="foreign"),replace(close,exit_day=self.day),replace(close,close_digest="bad")):
+            self.assertIsNone(self.propose(item,w,h,new_cycle_id=self.newid,completed_cycle=bad).proof)
+        same=replace(st,last_exit_date=self.day,cycle_complete_date=self.day)
+        item,w,h=self.context(state=same)
+        self.assertEqual("TQQQ_NATIVE_BLOCK",self.propose(item,w,h,new_cycle_id=self.newid,
+            completed_cycle=replace(close,exit_day=self.day)).status)

@@ -74,6 +74,15 @@ def witness_digest(w):
 
 
 @dataclass(frozen=True)
+class TQQQCompletedCycleWitness:
+    """Pure typed previous-cycle evidence; must be proven under the DB writer."""
+    scope:Scope
+    cycle:str
+    exit_day:date
+    close_digest:str
+
+
+@dataclass(frozen=True)
 class TQQQBuyProof:
     scope:Scope
     identity:SemanticActionIdentity
@@ -104,6 +113,7 @@ class TQQQBuyProof:
     cycle_after:InfiniteState
     broker_average_price_exact:str
     prior_state_digest:str|None=None
+    completed_cycle:TQQQCompletedCycleWitness|None=None
 
     def payload(self):
         data=_canonical(asdict(self));data["scope"]=_scope(self.scope)
@@ -119,7 +129,7 @@ class TQQQBuyProposal:
 
 
 def propose_tqqq_native_buy(item,*,scope,now,holdings,witness,fee_buffer,max_quote_age,max_cash_age,
-                            native_price_field,verified_quote_owner,new_cycle_id=None):
+                            native_price_field,verified_quote_owner,new_cycle_id=None,completed_cycle=None):
     out=lambda status,d=None:TQQQBuyProposal(status,None,d.action.value if d else None,d.reason if d else None)
     if (not isinstance(scope,Scope) or scope.market!="US" or not isinstance(item,BoundDecisionInput)
         or item.lane is not Lane.INFINITE_PROTECTION or item.event.scope!=scope or item.event.symbol!="TQQQ"
@@ -171,13 +181,24 @@ def propose_tqqq_native_buy(item,*,scope,now,holdings,witness,fee_buffer,max_quo
         if d.action is not Action.BUY:return out("TQQQ_NATIVE_"+d.action.value,d)
         if not c.real_order:return out("TQQQ_NATIVE_SHADOW",d)
         if overlay.get("entry_can_proceed") is not True:return out("SESSION_SAFE_DEGRADED",d)
-        if st.status is Status.COMPLETE:return out("TQQQ_COMPLETED_CYCLE_PROOF_REQUIRED",d)
+        restarting=st.status is Status.COMPLETE
+        if restarting:
+            if (type(completed_cycle) is not TQQQCompletedCycleWitness or completed_cycle.scope!=scope
+                    or not st.cycle_id or completed_cycle.cycle!=st.cycle_id or p.qty!=0 or p.orderable_qty!=0
+                    or type(completed_cycle.exit_day) is not date or completed_cycle.exit_day>=day
+                    or completed_cycle.exit_day!=st.last_exit_date or completed_cycle.exit_day!=st.cycle_complete_date
+                    or not isinstance(completed_cycle.close_digest,str) or len(completed_cycle.close_digest)!=64
+                    or any(ch not in "0123456789abcdef" for ch in completed_cycle.close_digest)):
+                return out("TQQQ_COMPLETED_CYCLE_PROOF_REQUIRED",d)
+        elif completed_cycle is not None:return out("TQQQ_COMPLETED_CYCLE_PROOF_REQUIRED",d)
         if type(d.qty) is not int or d.qty<=0 or not isclose(d.notional,d.qty*p.price,rel_tol=1e-12,abs_tol=1e-9):
             return out("TQQQ_NATIVE_SIZE_UNPROVEN",d)
         price=_micros(Decimal(str(p.price)),"USD");fee=_micros(fee_buffer,"USD")
         daily=_micros(witness.daily_filled+witness.pending_buy_notional,"USD")
-        core=_micros(Decimal(str(st.core_filled_notional)),"USD")
-        reserve_before=_micros(Decimal(str(st.reserve_filled_notional)),"USD")
+        # Preserve native evaluate() above; only the new-cycle reservation
+        # accounting resets the previous closed cycle's attributed cost.
+        core=0 if restarting else _micros(Decimal(str(st.core_filled_notional)),"USD")
+        reserve_before=0 if restarting else _micros(Decimal(str(st.reserve_filled_notional)),"USD")
         cycle=core+reserve_before+_micros(witness.pending_buy_notional,"USD")
         available=_micros(witness.orderable_cash,"USD")
         daily_cap=_micros(Decimal(str(c.max_daily_buy_usd)),"USD");cycle_cap=_micros(Decimal(str(c.max_total_capital_usd)),"USD")
@@ -185,8 +206,8 @@ def propose_tqqq_native_buy(item,*,scope,now,holdings,witness,fee_buffer,max_quo
             or witness.pending_buy_notional!=0):
             return out("TQQQ_NATIVE_CAPITAL_OR_CASH_BLOCK",d)
         next_state=replace(st,status=d.next_status or st.status,metadata={**st.metadata,**dict(d.metadata)})
-        if not st.cycle_id:
-            if not isinstance(new_cycle_id,str) or str(UUID(new_cycle_id))!=new_cycle_id:return out("TQQQ_NEW_CYCLE_ID_UNPROVEN",d)
+        if not st.cycle_id or restarting:
+            if not isinstance(new_cycle_id,str) or str(UUID(new_cycle_id))!=new_cycle_id or new_cycle_id==st.cycle_id:return out("TQQQ_NEW_CYCLE_ID_UNPROVEN",d)
             next_state=reserve_new_cycle(st,day,cycle_id=new_cycle_id)
             if d.reason=="CONFLICT_STRONG_RISK_ON_FIRST_BUY":
                 next_state=replace(next_state,metadata={"conflict_first_buy_confirmed_dates":list(d.metadata["conflict_first_buy_confirmed_dates"]),
@@ -201,7 +222,7 @@ def propose_tqqq_native_buy(item,*,scope,now,holdings,witness,fee_buffer,max_quo
         proof=TQQQBuyProof(scope,ident,"TQQQ",event_identity(item),encode(item)[1],witness.native_source_digest,d.reason,d.qty,price,fee,
             available,daily,cycle,daily_cap,cycle_cap,_micros(Decimal(str(c.core_capital_usd)),"USD"),core,reserve_before,p.qty,p.orderable_qty,witness.cash_snapshot_id,witness.custody_snapshot_id,
             (min(item.event.source_at,item.event.observed_at)+max_quote_age).isoformat(),(witness.observed_at+max_cash_age).isoformat(),
-            regime,deepcopy(d.metadata),next_state,str(Decimal(str(p.average_price))))
+            regime,deepcopy(d.metadata),next_state,str(Decimal(str(p.average_price))),completed_cycle=completed_cycle)
         proof.payload() # canonical exact integrity; no authority
         return TQQQBuyProposal("TQQQ_NATIVE_BUY_PROPOSED_NOT_AUTHORIZED",proof,d.action.value,d.reason)
     except (TypeError,ValueError,AttributeError,ArithmeticError,KeyError):
