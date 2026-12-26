@@ -114,7 +114,7 @@ class IsolatedReservationGateway:
     def reserve_sell(self, *, scope: Scope, identity: SemanticActionIdentity,
                      symbol: str, attempt_id: str, client_order_key: str, qty: int,
                      writer_term: int, custody_snapshot_id: str,
-                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False) -> ReservationResult:
+                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None) -> ReservationResult:
         """Reserve an initial native claim; uncertain/prior orders never retried.
 
         All IDs are explicit assertions sourced by the isolated fixture. Native
@@ -149,6 +149,12 @@ class IsolatedReservationGateway:
             inventory=self._locked(conn,self.custody,physical,"holding")
             if inventory is None or inventory["uncertain"] or inventory["snapshot_id"] != custody_snapshot_id:
                 return blocked("CUSTODY_UNPROVEN")
+            if _kr_expected_custody is not None:
+                if (scope.market!="KR" or identity.strategy_owner!="PB1"
+                        or not isinstance(_kr_expected_custody,tuple) or len(_kr_expected_custody)!=2
+                        or any(type(v) is not int for v in _kr_expected_custody)
+                        or _kr_expected_custody!=(inventory["holding"],inventory["orderable"])):
+                    return blocked("KR_NATIVE_CUSTODY_CHANGED")
             pending=conn.execute(sa.select(self.receipts.c.digest).where(self._where(self.receipts,physical),self.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
             if pending is not None:
                 return blocked("FILL_EVIDENCE_PENDING")
@@ -213,7 +219,14 @@ class IsolatedReservationGateway:
                         or latest["requested_qty"]!=proof["requested"] or client_order_key==proof["client_key"]):
                     return blocked("LOCAL_NO_SEND_RETRY_UNPROVEN")
                 fresh_no_send=True
-            remaining=conn.execute(sa.select(sa.func.coalesce(sa.func.sum(self.reservations.c.requested-self.reservations.c.filled),0)).where(self._where(self.reservations,physical),self.reservations.c.terminal.is_(False))).scalar_one()
+            active=self._where(self.reservations,physical)
+            residual=sa.func.coalesce(sa.func.sum(self.reservations.c.requested-self.reservations.c.filled),0)
+            if _kr_expected_custody is not None:
+                remaining,active_count=conn.execute(sa.select(residual,sa.func.count()).where(
+                    active,self.reservations.c.terminal.is_(False))).one()
+                if active_count:return blocked("KR_NATIVE_UNRESOLVED_SELL")
+            else:
+                remaining=conn.execute(sa.select(residual).where(active,self.reservations.c.terminal.is_(False))).scalar_one()
             if qty>min(inventory["holding"],inventory["orderable"])-remaining:
                 return blocked("INSUFFICIENT_UNRESERVED_CUSTODY")
             # No retry permissions until a separate terminal-evidence path proves them.

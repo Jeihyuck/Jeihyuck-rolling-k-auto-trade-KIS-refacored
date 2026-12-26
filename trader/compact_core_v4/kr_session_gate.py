@@ -158,6 +158,12 @@ class IsolatedKRSessionGate:
                    and b.event.source_at<=b.event.observed_at<=now
                    for b in (*opening,*item.window.recent_bars))
 
+    def prior_session_item(self,item):
+        return (isinstance(item,BoundDecisionInput) and item.lane is Lane.ENTRY
+                and item.event.scope==self.window.scope and self.window.owner=="afternoon"
+                and self.window.allows(item.event.scope,item.lane,self.clock())
+                and item.event.source_at<self.window.start)
+
     def quote(self,observation,workset):
         return tuple(i for i in bind_quote(observation,workset) if self.allows_item(i))
 

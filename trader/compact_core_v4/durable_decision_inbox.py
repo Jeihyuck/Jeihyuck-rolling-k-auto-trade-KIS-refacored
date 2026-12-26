@@ -50,6 +50,7 @@ class IsolatedDurableDecisionInbox:
           sa.Column("payload",sa.Text,nullable=False),sa.Column("digest",sa.String(64),nullable=False),
           sa.Column("state",sa.String,nullable=False),
           sa.Column("token",sa.String),sa.Column("term",sa.Integer),
+          sa.Column("no_order_reason",sa.String(120)),
           sa.Index("cc_v4_iso_decision_pending","lane_key","state","id"))
         sa.Index("cc_v4_iso_symbol_pending",self.events.c.lane_key,self.events.c.symbol,self.events.c.state)
         claimed=self.events.c.state=="CLAIMED"
@@ -206,6 +207,26 @@ class IsolatedDurableDecisionInbox:
                 self.events.c.digest==digest,self.events.c.payload==p).values(
                 state="PENDING" if retry else "DONE",token=None,term=None))
             return result.rowcount==1
+    def finish_kr_protection_no_order(self,claim,reason):
+        """Record an evaluated KR price event with no linked order.
+
+        An independent later price may trigger a stop despite this event's
+        missing TP stage evidence. This never clears a native reservation.
+        """
+        if (not isinstance(claim,DurableDecisionClaim) or claim.scope.market!="KR"
+                or claim.lane is not Lane.PB1_PROTECTION
+                or not isinstance(reason,str) or not 0<len(reason)<=120):return False
+        k=self.key(claim.scope,claim.lane);p,digest=encode(claim.item)
+        with self.engine.begin() as c:
+            owner=self._lock(c,k)
+            if owner is None or owner["term"]!=claim.term:return False
+            result=c.execute(self.events.update().where(self.events.c.lane_key==k,
+                self.events.c.identity==claim.identity,self.events.c.symbol==claim.item.event.symbol,
+                self.events.c.token==claim.token,self.events.c.term==claim.term,self.events.c.state=="CLAIMED",
+                self.events.c.digest==digest,self.events.c.payload==p).values(
+                state="NO_ORDER",no_order_reason=reason,token=None,term=None))
+            return result.rowcount==1
+
     def takeover(self,scope,lane,*,prior_term,new_term,isolated_owner_stopped):
         # This explicit input is *not* real process ownership proof. Production
         # takeover needs the real writer/worker authority contract separately.
@@ -226,9 +247,16 @@ class IsolatedDurableDecisionInbox:
         This never expires an actual order or clears a custody reservation.
         """
         from .us_session_gate import IsolatedUSSessionGate
-        if (not isinstance(claim, DurableDecisionClaim)
-                or not isinstance(gate, IsolatedUSSessionGate)
-                or not gate.prior_session_item(claim.item)):
+        if not isinstance(gate,IsolatedUSSessionGate):return False
+        return self._expire_prior_session(claim,gate)
+
+    def expire_prior_kr_session(self,claim,gate):
+        from .kr_session_gate import IsolatedKRSessionGate
+        if not isinstance(gate,IsolatedKRSessionGate):return False
+        return self._expire_prior_session(claim,gate)
+
+    def _expire_prior_session(self,claim,gate):
+        if not isinstance(claim,DurableDecisionClaim) or not gate.prior_session_item(claim.item):
             return False
         k=self.key(claim.scope,claim.lane);p,digest=encode(claim.item)
         with self.engine.begin() as c:
