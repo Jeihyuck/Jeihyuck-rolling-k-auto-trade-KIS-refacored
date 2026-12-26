@@ -451,13 +451,42 @@ class KRInfiniteProtection(unittest.TestCase):
             db.execute(self.buy.kr_infinite_cycle_successor.update().values(close_digest=digest))
         self.assertEqual("APPLIED",self.rt.receipts.drain_buy(partial))
         self.restart()
-        final=self.rt.receipts.receive_buy(**bound,broker_order_no="0000000602",book=original(15))
+        final_book=original(15)
+        final=self.rt.receipts.receive_buy(**bound,broker_order_no="0000000602",book=final_book)
         self.assertEqual("APPLIED",self.rt.receipts.drain_buy(final))
         self.assertEqual("APPLIED",self.rt.receipts.drain_buy(final))
         with self.engine.connect() as db:
             unit=db.execute(sa.select(self.buy.kr_infinite_units)).mappings().one()
             self.assertEqual((1,15,750000_000000,True),tuple(unit[k] for k in ("unit_no","filled_qty","filled_cost_micros","terminal")))
             self.assertEqual(old_day.isoformat(),unit["state"]["last_exit_date"])
+        from trader.compact_core_v4.kr_buy_cash_source import KRBuyCashSource,KRBuyFeeWitness,kr_buy_cash_source_digest
+        from trader.compact_core_v4.buy_cash_refresh import TerminalBuyCashProof
+        from trader.compact_core_v4.kr_infinite_unit_state import read_ready_prior_unit
+        with self.engine.connect() as db:
+            c=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="KR",self.g.custody.c.symbol=="122630")).mappings().one()
+            cash=db.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="KR")).mappings().one()
+        self.now+=timedelta(seconds=2)
+        new_broker=FinalBrokerSnapshot(self.scope,self.now,"c"*64,True,True,"KRW",Decimal(3077850),
+            (FinalBrokerHolding("122630",15,15),FinalBrokerHolding("005930",10,10),FinalBrokerHolding("086280",10,10)))
+        source=KRBuyCashSource(new_broker,final_book,KRBuyFeeWitness(self.account,self.scope.epoch,
+            "0000000602",self.scope.trading_date,Decimal(100),"f"*64,True))
+        cash_proof=TerminalBuyCashProof("sell-cash","successor-cash",cash["revision"],1,"0000000602","KRX","KRW",
+            Decimal(750000),Decimal(100),Decimal(3077850),kr_buy_cash_source_digest(source),True,True)
+        with self.engine.begin() as db:
+            db.execute(self.buy.kr_infinite_cycle_successor.update().values(close_digest="x"*64))
+        self.assertEqual("KR_INF_NATIVE_UNIT_ACCOUNTING_UNPROVEN",self.rt.refresh_buy_cash(**bound,proof=cash_proof,source=source))
+        with self.engine.begin() as db:
+            db.execute(self.buy.kr_infinite_cycle_successor.update().values(close_digest=digest))
+        self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",self.rt.refresh_buy_cash(**bound,proof=cash_proof,source=source))
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.rt.refresh_custody(symbol="122630",expected_revision=c["revision"],
+            previous_snapshot_id="zero",new_snapshot_id="successor-custody",broker_holding=15,broker_orderable=15,verified_fresh_custody=True))
+        following=replace(self.scope,trading_date=self.scope.trading_date+timedelta(days=1))
+        stages=(self.rt._sell.outcomes,self.rt._inbox.events)
+        with self.engine.begin() as db:
+            prior_unit=read_ready_prior_unit(db,self.buy,scope=following,cycle=cycle,kr_stage_tables=stages)
+            self.assertEqual((1,15),(prior_unit["prior_unit"],prior_unit["holding"]))
+            db.execute(self.buy.kr_infinite_cycle_successor.update().values(close_digest="x"*64))
+            self.assertIsNone(read_ready_prior_unit(db,self.buy,scope=following,cycle=cycle,kr_stage_tables=stages))
         self.assertEqual(["successor"],t.requests)
         self.assertEqual(["capital"],fake.requests)
 

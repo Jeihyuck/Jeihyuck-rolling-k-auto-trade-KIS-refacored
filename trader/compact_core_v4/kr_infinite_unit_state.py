@@ -59,7 +59,7 @@ def advance_kr_infinite_unit(conn,buy,*,identity,res,obs,total,delta_qty,delta_c
         elif old["attempt_id"]!=res["attempt_id"]:
             from .decision_events import Scope
             scope=Scope("KR",data["scope"]["account"],identity.trade_date,identity.trading_epoch_id)
-            if (res["filled_qty"] or res["filled_cost_micros"] or not verify_next_kr_unit(conn,buy,scope=scope,proof_payload=payload)):
+            if (res["filled_qty"] or res["filled_cost_micros"] or not verify_next_kr_unit(conn,buy,scope=scope,proof_payload=payload,kr_stage_tables=kr_stage_tables)):
                 raise ValueError("prior unit transition unproven")
             state=baseline
         else:
@@ -101,9 +101,16 @@ def advance_kr_infinite_unit(conn,buy,*,identity,res,obs,total,delta_qty,delta_c
         raise SettlementConflict("KR_INF_NATIVE_UNIT_ACCOUNTING_UNPROVEN") from exc
 
 
-def verified_terminal_unit(conn,buy,identity,res):
+def verified_terminal_unit(conn,buy,identity,res,kr_stage_tables=None):
     try:
         payload=res["native_infinite_buy_proof"];data=payload["data"]
+        if data.get("completed_cycle") is not None:
+            from .decision_events import Scope
+            from .kr_infinite_cycle_close import linked_kr_successor_history
+            scope=Scope("KR",data["scope"]["account"],identity.trade_date,identity.trading_epoch_id)
+            if (not isinstance(kr_stage_tables,tuple) or len(kr_stage_tables)!=2
+                or not linked_kr_successor_history(conn,buy,scope=scope,identity=identity,attempt_id=res["attempt_id"],
+                    data=data,outcomes=kr_stage_tables[0],events=kr_stage_tables[1])):return False
         key=dict(market="KR",account=identity.account_id,epoch=identity.trading_epoch_id,cycle=identity.lifecycle_id)
         table=buy.kr_infinite_units
         row=conn.execute(sa.select(table).where(buy.g._where(table,key)).with_for_update()).mappings().one_or_none()
@@ -122,7 +129,7 @@ def verified_terminal_unit(conn,buy,identity,res):
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
 
 
-def read_ready_prior_unit(conn,buy,*,scope,cycle):
+def read_ready_prior_unit(conn,buy,*,scope,cycle,kr_stage_tables=None):
     """Bounded current unit + exact original receipt/cash/custody, no history scan."""
     from hashlib import sha256
     from trader.execution_state import SemanticActionIdentity
@@ -146,7 +153,7 @@ def read_ready_prior_unit(conn,buy,*,scope,cycle):
         if (ident.lifecycle_id!=cycle or ident.trading_epoch_id!=scope.epoch or ident.trade_date>=scope.trading_date
                 or r["action_key"]!=ident.action_key or r["market"]!="KR" or r["account"]!=account
                 or r["symbol"]!="122630" or r["epoch"]!=scope.epoch
-                or not verified_terminal_unit(conn,buy,ident,r)):
+                or not verified_terminal_unit(conn,buy,ident,r,kr_stage_tables)):
             return None
         cash=conn.execute(sa.select(buy.cash_refreshes).where(buy.cash_refreshes.c.attempt_id==r["attempt_id"])).mappings().one_or_none()
         physical=dict(market="KR",account=account,symbol="122630")
@@ -200,12 +207,12 @@ def read_ready_prior_unit(conn,buy,*,scope,cycle):
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,SettlementConflict):return None
 
 
-def verify_next_kr_unit(conn,buy,*,scope,proof_payload):
+def verify_next_kr_unit(conn,buy,*,scope,proof_payload,kr_stage_tables=None):
     """Verify source economics match the prior completed native unit."""
     try:
         data=proof_payload["data"]
         if proof_payload["kind"]!="KR_INFINITE_NATIVE_ADD_V2" or kr_proof_digest(data)!=proof_payload["digest"]:return False
-        prior=read_ready_prior_unit(conn,buy,scope=scope,cycle=data["identity"]["lifecycle_id"])
+        prior=read_ready_prior_unit(conn,buy,scope=scope,cycle=data["identity"]["lifecycle_id"],kr_stage_tables=kr_stage_tables)
         if prior is None:return False
         current=_decode_state(data["native_state"]);old=prior["state"]
         # Verified current regime/age may be recomputed by the native caller;

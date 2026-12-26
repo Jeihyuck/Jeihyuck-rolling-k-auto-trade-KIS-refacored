@@ -315,7 +315,7 @@ class IsolatedBuyCashGate:
                         self.g._where(self.reserved,physical),self.g.actions.c.lifecycle_id==identity.lifecycle_id,
                         self.g.actions.c.strategy_owner=="KR_INFINITE",self.reserved.c.infinite_trade_date.is_not(None)).limit(1)).first():
                     from .kr_infinite_unit_state import verify_next_kr_unit
-                    if not verify_next_kr_unit(c,self,scope=scope,proof_payload=_kr_infinite_add.payload()):
+                    if not verify_next_kr_unit(c,self,scope=scope,proof_payload=_kr_infinite_add.payload(),kr_stage_tables=_kr_close_tables):
                         return blocked("KR_INF_ADD_PRIOR_UNIT_PROOF_REQUIRED")
             if _tqqq_buy is not None:
                 if c.execute(sa.select(self.reserved.c.attempt_id).where(self.g._where(self.reserved,physical),

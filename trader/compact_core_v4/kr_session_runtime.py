@@ -190,7 +190,7 @@ class IsolatedKRSessionRuntime:
                 writer=self._gateway._locked(db,self._gateway.writer,key,"term")
                 if writer is None or writer["term"]!=self._writer_term or writer["epoch"]!=self._scope.epoch:
                     return blocked("WRITER_NOT_CURRENT")
-                prior=read_ready_prior_unit(db,self._cash_gate,scope=self._scope,cycle=p.identity.lifecycle_id)
+                prior=read_ready_prior_unit(db,self._cash_gate,scope=self._scope,cycle=p.identity.lifecycle_id,kr_stage_tables=(self._sell.outcomes,self._inbox.events))
                 if prior is None:return blocked("KR_INF_ADD_PRIOR_UNIT_PROOF_REQUIRED")
                 p=replace(p,prior_unit_digest=prior["proof_digest"])
         from decimal import Decimal
@@ -378,7 +378,7 @@ class IsolatedKRSessionRuntime:
         if not isinstance(proof,TerminalBuyCashProof) or proof.writer_term!=self._writer_term or not isinstance(source,KRBuyCashSource):
             return "KR_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
         return self._buy_cash_refresh.refresh(identity=identity,symbol=symbol,attempt_id=attempt_id,proof=proof,
-            _kr_source=source,_kr_scope=self._scope,_kr_clock=self._protection.clock)
+            _kr_source=source,_kr_scope=self._scope,_kr_clock=self._protection.clock,_kr_stage_tables=(self._sell.outcomes,self._inbox.events))
 
     def refresh_custody(self,*,symbol,expected_revision,previous_snapshot_id,new_snapshot_id,
                         broker_holding,broker_orderable,verified_fresh_custody):

@@ -88,7 +88,7 @@ class IsolatedBuyPreIOFence:
                         other.c.attempt_id!=p.attempt_id,other.c.infinite_trade_date.is_not(None),
                         a.c.lifecycle_id==p.identity.lifecycle_id,a.c.strategy_owner=="KR_INFINITE").limit(1)).first():
                     from .kr_infinite_unit_state import verify_next_kr_unit
-                    if not verify_next_kr_unit(c,self.buy,scope=p.scope,proof_payload=payload):return False
+                    if not verify_next_kr_unit(c,self.buy,scope=p.scope,proof_payload=payload,kr_stage_tables=(self._kr_sell.outcomes,e) if self._kr_sell is not None else None):return False
                 return p.kr_native_intent==freeze_infinite_buy_intent(payload,identity=p.identity,symbol=p.symbol,
                     attempt_id=p.attempt_id,client_key=r["client_key"],requested_qty=r["qty"],
                     submitted_at=datetime.fromisoformat(p.kr_native_intent["submitted_at"]))
