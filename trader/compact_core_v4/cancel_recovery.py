@@ -71,9 +71,10 @@ class BoundaryCancelCandidate:
 
 
 class IsolatedCancelRecovery:
-    def __init__(self,gateway:IsolatedReservationGateway):
+    def __init__(self,gateway:IsolatedReservationGateway,*,tqqq_stage_tables=None):
         if not isinstance(gateway,IsolatedReservationGateway):raise ValueError("isolated gateway required")
         self.g=gateway
+        self._tqqq_stage_tables=tqqq_stage_tables
 
     def recover_boundary(self, *, candidates: tuple[BoundaryCancelCandidate, ...],
                          budget: BoundaryRecoveryBudget) -> tuple[str, ...]:
@@ -209,9 +210,29 @@ class IsolatedCancelRecovery:
                     conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,affected)).values(uncertain=True,uncertain_reason="CANCEL_IDENTITY_CONFLICT"))
                 if budget is not None:budget.require("peer_conflict_before_commit",reserve=.25)
                 return "CANCEL_IDENTITY_CONFLICT_FENCED"
+            base_qty=0
+            if native_tqqq:
+                action=conn.execute(sa.select(self.g.actions.c.filled_qty_before_attempt).where(
+                    self.g.actions.c.action_key==identity.action_key)).scalar_one_or_none()
+                if action:
+                    from .tqqq_exit_ledger import verified_partial_attempt_base
+                    from .decision_events import Scope
+                    from hashlib import sha256
+                    if self._tqqq_stage_tables is None:return "TQQQ_PARTIAL_EXIT_LINEAGE_UNPROVEN"
+                    pr=conn.execute(sa.select(self.g.tqqq_exit_proofs.c.payload).where(
+                        self.g.tqqq_exit_proofs.c.attempt_id==attempt_id)).scalar_one_or_none()
+                    try:
+                        market,account,day,epoch=pr["data"]["scope"]
+                        if (market!="US" or date.fromisoformat(day)!=identity.trade_date or epoch!=identity.trading_epoch_id
+                            or sha256(account.encode()).hexdigest()!=identity.account_id):return "TQQQ_PARTIAL_EXIT_LINEAGE_UNPROVEN"
+                        scope=Scope(market,account,identity.trade_date,epoch)
+                    except (KeyError,TypeError,AttributeError,ValueError):return "TQQQ_PARTIAL_EXIT_LINEAGE_UNPROVEN"
+                    base_qty=verified_partial_attempt_base(conn,self.g,identity=identity,attempt_id=attempt_id,scope=scope,
+                        outcomes=self._tqqq_stage_tables[0],events=self._tqqq_stage_tables[1])
+                    if base_qty is None or base_qty!=action:return "TQQQ_PARTIAL_EXIT_LINEAGE_UNPROVEN"
             if budget is not None:budget.prepare(conn,"native_claim",reserve=.25)
             snap=self.g.claims.record_observation(identity,attempt_id=attempt_id,state="CANCELLED",cumulative_filled_qty=proof.filled,authoritative=True,_conn=conn)
-            if snap.active_attempt_id is not None or snap.cumulative_filled_qty!=proof.filled:
+            if snap.active_attempt_id is not None or snap.cumulative_filled_qty!=base_qty+proof.filled:
                 raise RuntimeError("native terminal claim state unproven")
             if budget is not None:budget.prepare(conn,"cancel_proof",reserve=.25)
             conn.execute(table.insert().values(**canonical,attempt_id=attempt_id))
