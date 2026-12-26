@@ -107,6 +107,9 @@ class IsolatedReservationGateway:
             sa.Column("requested",sa.Integer,nullable=False),sa.Column("reason",sa.String,nullable=False),
             sa.Column("broker_submit",sa.Boolean,nullable=False),sa.Column("order_http_attempted",sa.Boolean,nullable=False))
 
+        self.tqqq_cancel_proofs=sa.Table("cc_v4_iso_tqqq_native_cancel_proof",self.metadata,
+            sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("digest",sa.String(64),nullable=False),
+            sa.Column("body",sa.JSON,nullable=False))
         self.cancel_proofs = sa.Table("cc_v4_iso_cancel_proof",self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),
             sa.Column("trade_date",sa.Date,nullable=False),sa.Column("exchange",sa.String,nullable=False),sa.Column("cancel_order_no",sa.String,nullable=False),
