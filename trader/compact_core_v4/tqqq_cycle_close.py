@@ -97,3 +97,27 @@ def verified_completed_cycle(db,buy,*,scope,cycle,exit_day,cash_snapshot_id,cust
     if db.execute(sa.select(g.receipts.c.digest).where(g._where(g.receipts,physical),
             g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():return None
     return digest
+
+
+def successor_reservation_values(db,buy,*,scope,proof,attempt_id,outcomes,events):
+    """One successor can consume a completed lifecycle, under account writer."""
+    from .tqqq_native_buy import TQQQCompletedCycleWitness
+    w=proof.completed_cycle
+    if (type(w) is not TQQQCompletedCycleWitness or w.scope!=scope or w.cycle==proof.identity.lifecycle_id
+        or proof.holding or proof.orderable or proof.core_before_micros or proof.reserve_before_micros):return None
+    digest=verified_completed_cycle(db,buy,scope=scope,cycle=w.cycle,exit_day=w.exit_day,
+        cash_snapshot_id=proof.cash_snapshot_id,custody_snapshot_id=proof.custody_snapshot_id,outcomes=outcomes,events=events)
+    if digest is None or digest!=w.close_digest:return None
+    key=dict(market="US",account=proof.identity.account_id,epoch=scope.epoch)
+    t=buy.tqqq_cycle_successor;g=buy.g;a=g.actions
+    if db.execute(sa.select(t.c.attempt_id).where(g._where(t,key),
+            sa.or_(t.c.previous_cycle==w.cycle,t.c.next_cycle==proof.identity.lifecycle_id))).first():return None
+    # No foreign trading epoch or other unclosed historical lifecycle can be
+    # bypassed by pointing to a convenient closed cycle. The previous current
+    # cycle must be the only unconsumed predecessor.
+    other=db.execute(sa.select(a.c.action_key).select_from(a.outerjoin(t,sa.and_(
+        t.c.market==a.c.market,t.c.account==a.c.account_id,t.c.epoch==a.c.trading_epoch_id,t.c.previous_cycle==a.c.lifecycle_id))).where(
+        a.c.env=="practice",a.c.market=="US",a.c.account_id==proof.identity.account_id,a.c.strategy_owner=="TQQQ_INFINITE",
+        a.c.lifecycle_id!=w.cycle,sa.or_(a.c.trading_epoch_id!=scope.epoch,t.c.attempt_id.is_(None))).limit(1)).first()
+    if other:return None
+    return dict(**key,previous_cycle=w.cycle,next_cycle=proof.identity.lifecycle_id,attempt_id=attempt_id,close_digest=digest)
