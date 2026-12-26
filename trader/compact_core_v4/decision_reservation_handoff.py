@@ -99,12 +99,25 @@ class IsolatedDecisionReservationHandoff:
             _native_quote_deadline=min(claim.item.event.source_at,claim.item.event.observed_at)+max_quote_age,**reservation)
 
     def reserve_then_complete(self,claim,*,identity,attempt_id,client_order_key,qty,writer_term,
-                              custody_snapshot_id,verified_fresh_custody,_prior_soft_fill=None,_kr_native_proof=None,_kr_stage_guard=None,_native_quote_deadline=None,_tqqq_exit_proof=None):
+                              custody_snapshot_id,verified_fresh_custody,_prior_soft_fill=None,_kr_native_proof=None,_kr_stage_guard=None,_native_quote_deadline=None,_tqqq_exit_proof=None,_us_runner_proof=None):
         blocked=lambda reason:HandoffResult(reason,attempt_id)
         if (not isinstance(identity,SemanticActionIdentity) or not isinstance(claim,DurableDecisionClaim) or claim.lane not in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION)
                 or claim.item.quote is None or claim.scope!=claim.item.event.scope
                 or claim.item.lane is not claim.lane or event_identity(claim.item)!=claim.identity):
             return blocked("ADVISORY_IDENTITY_UNPROVEN")
+        from .us_runner_stage_ledger import is_runner_action
+        native_runner=is_runner_action(identity)
+        if native_runner or _us_runner_proof is not None:
+            from .us_runner_native_proposal import USRunnerProof,runner_client_key
+            from .us_session_gate import IsolatedUSSessionGate
+            if (not native_runner or type(_us_runner_proof) is not USRunnerProof
+                    or _us_runner_proof.identity!=identity or _us_runner_proof.scope!=claim.scope
+                    or _us_runner_proof.symbol!=claim.item.event.symbol or _us_runner_proof.qty!=qty
+                    or _us_runner_proof.event_id!=claim.identity or _us_runner_proof.event_digest!=encode(claim.item)[1]
+                    or client_order_key!=runner_client_key(identity) or claim.lane is not Lane.PB1_PROTECTION
+                    or not isinstance(self._session,IsolatedUSSessionGate)
+                    or _tqqq_exit_proof is not None or _kr_native_proof is not None or _prior_soft_fill is not None):
+                return blocked("US_RUNNER_NATIVE_PROOF_REQUIRED")
         if _tqqq_exit_proof is not None:
             from .tqqq_exit_ledger import TQQQExitProof
             if (type(_tqqq_exit_proof) is not TQQQExitProof or _tqqq_exit_proof.identity!=identity
@@ -162,15 +175,14 @@ class IsolatedDecisionReservationHandoff:
                     or _kr_stage_guard.outcomes is not self.outcomes or _kr_stage_guard.events is not self.inbox.events):
                 return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
         native_deadline=None
-        if self._native_quote_fence is not None and self._native_quote_fence.applies(claim.item.event):
+        if native_runner or self._native_quote_fence is not None and self._native_quote_fence.applies(claim.item.event):
             try:
-                native_deadline=datetime.fromisoformat(_kr_native_proof.quote_deadline) if _kr_native_proof is not None else _native_quote_deadline
+                native_deadline=datetime.fromisoformat(_us_runner_proof.quote_deadline) if native_runner else datetime.fromisoformat(_kr_native_proof.quote_deadline) if _kr_native_proof is not None else _native_quote_deadline
                 if not isinstance(native_deadline,datetime) or native_deadline.tzinfo is None or native_deadline.utcoffset() is None or self._session is None:
                     return blocked("NATIVE_QUOTE_DEADLINE_UNPROVEN")
             except (ValueError,TypeError,AttributeError):return blocked("NATIVE_QUOTE_DEADLINE_UNPROVEN")
         def native_current():
-            if self._native_quote_fence is None:return True
-            if not self._native_quote_fence.current(claim.item.event):return False
+            if self._native_quote_fence is not None and not self._native_quote_fence.current(claim.item.event):return False
             return native_deadline is None or claim.item.event.observed_at<=self._session.clock()<=native_deadline
         deadline_text=native_deadline.isoformat() if native_deadline is not None else None
         deadline_digest=NativeQuoteGenerationFence.deadline_digest(claim.identity,digest,identity.action_key,attempt_id,deadline_text) if deadline_text is not None else None
@@ -188,6 +200,10 @@ class IsolatedDecisionReservationHandoff:
                 old=c.execute(sa.select(self.outcomes).where(self.outcomes.c.identity==claim.identity)).mappings().one_or_none()
                 if old is not None:
                     if event["state"]=="DONE" and all(old[k]==v for k,v in dict(digest=digest,action_key=identity.action_key,attempt_id=attempt_id,client_key=client_order_key,qty=qty,native_kr_proof=native_payload,native_kr_proof_digest=native_digest,native_quote_deadline=deadline_text,native_quote_deadline_digest=deadline_digest).items()):
+                        if native_runner:
+                            table=self.gateway.us_runner_proofs
+                            prior=c.execute(sa.select(table.c.payload).where(table.c.attempt_id==attempt_id)).scalar_one_or_none()
+                            if prior!=_us_runner_proof.payload():return blocked("ADVISORY_OUTCOME_CONFLICT")
                         if _tqqq_exit_proof is not None:
                             table=self.gateway.tqqq_exit_proofs
                             prior=c.execute(sa.select(table.c.payload).where(table.c.attempt_id==attempt_id)).scalar_one_or_none()
@@ -207,7 +223,8 @@ class IsolatedDecisionReservationHandoff:
                         and identity.strategy_owner=="KR_INFINITE" else None,
                     _kr_infinite_stage_tables=(self.outcomes,self.inbox.events) if _kr_native_proof is not None
                         and identity.strategy_owner=="KR_INFINITE" else None,
-                    _tqqq_exit_proof=_tqqq_exit_proof,_tqqq_stage_tables=(self.outcomes,self.inbox.events) if _tqqq_exit_proof is not None else None)
+                    _tqqq_exit_proof=_tqqq_exit_proof,_tqqq_stage_tables=(self.outcomes,self.inbox.events) if _tqqq_exit_proof is not None else None,
+                    _us_runner_proof=_us_runner_proof,_us_runner_stage_tables=(self.outcomes,self.inbox.events) if native_runner else None)
                 if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":return blocked(result.status)
                 if not native_current():raise NativeGenerationExpired()
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()

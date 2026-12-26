@@ -138,7 +138,7 @@ class IsolatedReservationGateway:
     def reserve_sell(self, *, scope: Scope, identity: SemanticActionIdentity,
                      symbol: str, attempt_id: str, client_order_key: str, qty: int,
                      writer_term: int, custody_snapshot_id: str,
-                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None,_kr_infinite_proof=None,_kr_infinite_stage_tables=None,_tqqq_exit_proof=None,_tqqq_stage_tables=None) -> ReservationResult:
+                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None,_kr_infinite_proof=None,_kr_infinite_stage_tables=None,_tqqq_exit_proof=None,_tqqq_stage_tables=None,_us_runner_proof=None,_us_runner_stage_tables=None) -> ReservationResult:
         """Reserve an initial native claim; uncertain/prior orders never retried.
 
         All IDs are explicit assertions sourced by the isolated fixture. Native
@@ -162,6 +162,16 @@ class IsolatedReservationGateway:
         action=identity.action.upper()
         if not (action.startswith("SELL:") or (identity.strategy_owner == "TQQQ_INFINITE" and action == "TAKE_PROFIT_TQQQ_INFINITE")):
             return blocked("UNPROVEN_SELL_ACTION")
+        from .us_runner_stage_ledger import is_runner_action
+        native_runner=is_runner_action(identity)
+        if native_runner or _us_runner_proof is not None or _us_runner_stage_tables is not None:
+            from .us_runner_native_proposal import USRunnerProof,runner_client_key
+            if (not native_runner or type(_us_runner_proof) is not USRunnerProof or _us_runner_proof.identity!=identity
+                    or _us_runner_proof.scope!=scope or _us_runner_proof.symbol!=symbol or _us_runner_proof.qty!=qty
+                    or client_order_key!=runner_client_key(identity) or not isinstance(_us_runner_stage_tables,tuple)
+                    or len(_us_runner_stage_tables)!=2 or _prior_soft_fill is not None or _prior_no_send is not None
+                    or _tqqq_exit_proof is not None or _kr_expected_custody is not None):
+                return blocked("US_RUNNER_NATIVE_PROOF_REQUIRED")
         if _tqqq_exit_proof is not None:
             from .tqqq_exit_ledger import TQQQExitProof,ACTION,INITIAL_STAGES
             p=_tqqq_exit_proof
@@ -291,6 +301,11 @@ class IsolatedReservationGateway:
                 remaining=conn.execute(sa.select(residual).where(active,self.reservations.c.terminal.is_(False))).scalar_one()
             if qty>min(inventory["holding"],inventory["orderable"])-remaining:
                 return blocked("INSUFFICIENT_UNRESERVED_CUSTODY")
+            if native_runner:
+                from .us_runner_stage_ledger import validate_runner_reservation
+                if not validate_runner_reservation(conn,self,_us_runner_proof,scope=scope,identity=identity,
+                        symbol=symbol,qty=qty,custody=inventory,outcomes=_us_runner_stage_tables[0],events=_us_runner_stage_tables[1]):
+                    return blocked("US_RUNNER_STAGE_OR_CUSTODY_CHANGED")
             if _kr_stage_guard is not None:
                 from .kr_tp_stage_ledger import validate_stage_guard
                 if _kr_expected_custody is None or not validate_stage_guard(conn,self,_kr_stage_guard,
@@ -351,6 +366,10 @@ class IsolatedReservationGateway:
             if not result.acquired:
                 return blocked("SEMANTIC_CLAIM_BLOCKED")
             conn.execute(self.reservations.insert().values(**physical,attempt_id=attempt_id,action_key=identity.action_key,writer_term=writer_term,client_key=client_order_key,requested=qty))
+            if native_runner:
+                p=_us_runner_proof;payload=p.payload()
+                conn.execute(self.us_runner_proofs.insert().values(attempt_id=attempt_id,account=identity.account_id,
+                    cycle=identity.lifecycle_id,stage=p.stage,payload=payload,proof_digest=payload["digest"]))
             if _tqqq_exit_proof is not None:
                 p=_tqqq_exit_proof;payload=p.payload()
                 conn.execute(self.tqqq_exit_proofs.insert().values(attempt_id=attempt_id,market="US",account=identity.account_id,epoch=scope.epoch,cycle=identity.lifecycle_id,stage_group=p.group,payload=payload,proof_digest=payload["digest"]))
