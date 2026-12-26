@@ -14,6 +14,7 @@ from trader.execution_state import SemanticActionIdentity
 from .decision_events import Scope
 from .reservation_gateway import IsolatedReservationGateway
 from .kr_ack_evidence import KRSubmitIntent
+from .us_session_gate import IsolatedUSSessionGate
 
 
 @dataclass(frozen=True)
@@ -45,9 +46,11 @@ class FakeTransport:
 
 
 class IsolatedPreIOFence:
-    def __init__(self,gateway: IsolatedReservationGateway):
+    def __init__(self,gateway: IsolatedReservationGateway, *, us_session_gate=None):
         if not isinstance(gateway,IsolatedReservationGateway):raise ValueError("isolated gateway required")
+        if us_session_gate is not None and not isinstance(us_session_gate, IsolatedUSSessionGate):raise ValueError("isolated US session required")
         self.g=gateway
+        self._session=us_session_gate
         self._issued={}
         self._lock=Lock()
 
@@ -74,10 +77,12 @@ class IsolatedPreIOFence:
         """Persist possible-send before exposing a one-use process-local permit."""
         if (verified_fresh_quote is not True or not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or type(writer_term) is not int or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,custody_snapshot_id))):return None
+        if self._session is not None and not self._session.allows(scope,entry=False):return None
         permit=_Permit(uuid4().hex,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id)
         with self.g.engine.begin() as conn:
             t=self._check(conn,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id)
             if t is None or t["attempt_state"]!="CREATED":return None
+            if self._session is not None and not self._session.allows(scope,entry=False):return None
             prior=conn.execute(sa.select(self.g.dispatch_journal.c.attempt_id).where(self.g.dispatch_journal.c.attempt_id==attempt_id)).scalar_one_or_none()
             if prior is not None:return None
             native_intent=None
@@ -105,6 +110,7 @@ class IsolatedPreIOFence:
             if (j is None or j["status"]!="POSSIBLE_SEND" or j["token_digest"]!=sha256(permit.token.encode()).hexdigest() or j["writer_term"]!=permit.writer_term or j["snapshot_id"]!=permit.snapshot_id or j["action_key"]!=permit.identity.action_key):return "FINAL_PREIO_FENCED"
             # The account writer lock is held across the fake request. If this
             # transaction rolls back after transport, POSSIBLE_SEND remains.
+            if self._session is not None and not self._session.allows(permit.scope,entry=False):return "FINAL_US_SESSION_FENCED"
             result=transport._send(permit.attempt_id)
             conn.execute(self.g.dispatch_journal.update().where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).values(status=result))
         return result
