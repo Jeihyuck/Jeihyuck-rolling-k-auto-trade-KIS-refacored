@@ -9,8 +9,8 @@ from trader.us.pb1.swing_runner_exit_v3 import evaluate_v3_runner
 from tests.compact_core_v4.test_us_hard_stop_protection import fixture
 
 
-def runner_inputs(scope,mark=104.5,high=110,trend="HEALTHY",partial="NOT_TRIGGERED",final="NOT_TRIGGERED",qty=10,orderable=10):
-    item,a=fixture(scope,mark=mark,qty=qty,orderable=orderable)
+def runner_inputs(scope,mark=104.5,high=110,trend="HEALTHY",partial="NOT_TRIGGERED",final="NOT_TRIGGERED",qty=10,orderable=10,symbol="TMO",cycle="cycle"):
+    item,a=fixture(scope,mark=mark,qty=qty,orderable=orderable,symbol=symbol,cycle=cycle)
     p=a["position"];e=a["evidence"];now=a["now"]
     life=dict(is_open=True,account_id=scope.account,strategy_owner="US_STANDARD",trading_epoch_id=scope.epoch,
         portfolio_epoch_id=p["portfolio_epoch_id"],position_cycle_id=p["position_cycle_id"],
