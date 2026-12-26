@@ -179,3 +179,16 @@ class IsolatedWSLeaseRegistry:
                 c.execute(self.credentials.update().where(self.credentials.c.fingerprint==credential_fingerprint)
                           .values(token=None))
             return True
+
+    def reconnect_admission(self,scope,*,credential_fingerprint):
+        """Read-only advisory for a replacement socket, never acquisition."""
+        self._fingerprint(credential_fingerprint)
+        with self.engine.connect() as c:
+            row=c.execute(sa.select(self.owners).where(self.owners.c.key==self.key(scope))).mappings().one_or_none()
+            term=0 if row is None else row["term"]
+            if row is not None and row["active"]:return "OWNER_ACTIVE",term
+            credential=c.execute(sa.select(self.credentials).where(self.credentials.c.fingerprint==credential_fingerprint)).mappings().one_or_none()
+            if credential is not None:
+                if credential["token"] is not None:return "CREDENTIAL_ACTIVE",term
+                if credential["busy_until_us"]>self._now_us(c):return "CREDENTIAL_COOLDOWN",term
+            return "RECONNECT_ELIGIBLE",term
