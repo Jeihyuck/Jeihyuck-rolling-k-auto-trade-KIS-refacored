@@ -28,6 +28,8 @@ from .kr_ack_evidence import KRSubmitIntent, KRBuyOrderWitness, freeze_buy_inten
 from .custody_refresh import IsolatedCustodyRefresh
 from .buy_cash_refresh import IsolatedBuyCashRefresh, TerminalBuyCashProof
 from .kr_buy_cash_source import KRBuyCashSource
+from .us_sell_cash_refresh import IsolatedKRSellCashRefresh
+from .close_review import inspect_final_order_close
 from .kr_receipt_runtime import IsolatedKRReceiptRuntime
 
 
@@ -60,6 +62,7 @@ class IsolatedKRSessionRuntime:
                 or type(writer_term) is not int or writer_term<1):
             raise ValueError("one isolated KR account, protection window and verified entry window required")
         self._scope,self._workset,self._writer_term=workset.scope,workset,writer_term
+        self._gateway,self._cash_gate=gateway,cash_gate
         self._protection=IsolatedKRSessionGate(protection_window,clock)
         self._entry=IsolatedKRSessionGate(entry_window or protection_window,clock)
         self._inbox=IsolatedDurableDecisionInbox(gateway.engine)
@@ -67,6 +70,7 @@ class IsolatedKRSessionRuntime:
         self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,kr_session_gate=self._entry)
         self._custody_refresh=IsolatedCustodyRefresh(gateway)
         self._buy_cash_refresh=IsolatedBuyCashRefresh(cash_gate)
+        self._sell_cash_refresh=IsolatedKRSellCashRefresh(cash_gate)
         self._sell_fence=IsolatedPreIOFence(gateway,kr_session_gate=self._protection)
         self._buy_fence=IsolatedBuyPreIOFence(cash_gate,kr_session_gate=self._entry,kr_buy_handoff=self._buy)
         self.receipts=IsolatedKRReceiptRuntime(scope=self._scope,gateway=gateway,cash_gate=cash_gate,
@@ -252,6 +256,16 @@ class IsolatedKRSessionRuntime:
             expected_revision=expected_revision,previous_snapshot_id=previous_snapshot_id,
             new_snapshot_id=new_snapshot_id,broker_holding=broker_holding,broker_orderable=broker_orderable,
             verified_fresh_custody=verified_fresh_custody)
+
+    def refresh_sell_cash(self,proof):
+        return self._sell_cash_refresh.refresh(scope=self._scope,writer_term=self._writer_term,
+            now=self._protection.clock,proof=proof)
+
+    def review_close(self,*,expected_holdings,day_exit_symbols,broker_snapshot,original_orders):
+        return inspect_final_order_close(self._gateway,scope=self._scope,
+            expected_holdings=expected_holdings,day_exit_symbols=day_exit_symbols,buy_gate=self._cash_gate,
+            broker_snapshot=broker_snapshot,original_orders=original_orders,
+            close_cutoff=self._protection.window.market_close,reviewed_at=self._protection.clock())
 
     def dispatch_sell_fake(self,permit,transport,**proof):
         return self._sell_fence.dispatch_fake(permit,transport,**proof)

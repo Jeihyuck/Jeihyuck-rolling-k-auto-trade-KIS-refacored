@@ -1,4 +1,4 @@
-"""Isolated account-wide original SELL cash refresh; no calculated credit.
+"""Isolated KR/US account-wide original SELL cash refresh; no calculated credit.
 
 The adapter supplies a complete current-day original order book, a fresh
 independent broker balance/cash sample (including actual fee/settlement
@@ -28,6 +28,11 @@ class USSellCashProof:
     broker_snapshot: FinalBrokerSnapshot
 
 
+@dataclass(frozen=True)
+class KRSellCashProof(USSellCashProof):
+    """Distinct native KRW account scope; never accepted by the US gateway."""
+
+
 def _json(value):
     if isinstance(value, dict): return {k:_json(v) for k,v in value.items()}
     if isinstance(value, (list, tuple)): return [_json(v) for v in value]
@@ -37,13 +42,17 @@ def _json(value):
 
 
 class IsolatedUSSellCashRefresh:
+    market="US"
+    currency="USD"
+    proof_type=USSellCashProof
+
     def __init__(self, cash_gate):
         if not isinstance(cash_gate,IsolatedBuyCashGate):
             raise ValueError("isolated cash gate required")
         self.buy,self.g=cash_gate,cash_gate.g
 
     def refresh(self, *, scope, writer_term, now, proof):
-        if (not isinstance(scope,Scope) or scope.market!="US" or not isinstance(proof,USSellCashProof)
+        if (not isinstance(scope,Scope) or scope.market!=self.market or type(proof) is not self.proof_type
                 or proof.scope!=scope or type(writer_term) is not int or writer_term<1
                 or type(proof.writer_term) is not int or proof.writer_term!=writer_term
                 or type(proof.revision) is not int or proof.revision<0
@@ -52,6 +61,8 @@ class IsolatedUSSellCashRefresh:
                 or not isinstance(proof.original_orders,FinalOrderSnapshot)
                 or not isinstance(proof.broker_snapshot,FinalBrokerSnapshot)):
             return "SELL_CASH_PROOF_UNPROVEN"
+        clock=now if callable(now) else None
+        now=clock() if clock is not None else now
         orders,broker=proof.original_orders,proof.broker_snapshot
         # Original order pages must be at or before the cash sample. Both
         # must be fresh and same day. The clock is owned by the runtime.
@@ -60,15 +71,19 @@ class IsolatedUSSellCashRefresh:
                 or not any(o.side=="SELL" and o.filled>0 for o in orders.orders)):
             return "SELL_CASH_ORIGINAL_EVIDENCE_UNPROVEN"
         digest=_digest(_json(asdict(proof)))
-        key=dict(market="US",account=sha256(scope.account.encode()).hexdigest())
+        key=dict(market=self.market,account=sha256(scope.account.encode()).hexdigest())
         g,b=self.g,self.buy
         journal=b.sell_cash_refreshes
         with g.engine.begin() as c:
             writer=g._locked(c,g.writer,key,"term")
             cash=g._locked(c,b.cash,key,"spendable_micros")
             if (writer is None or writer["epoch"]!=scope.epoch or writer["term"]!=writer_term
-                    or cash is None or cash["epoch"]!=scope.epoch or cash["currency"]!="USD"):
+                    or cash is None or cash["epoch"]!=scope.epoch or cash["currency"]!=self.currency):
                 return "SELL_CASH_WRITER_OR_SCOPE_UNPROVEN"
+            if clock is not None:
+                now=clock()
+                if not _valid(orders,scope,orders.observed_at,now) or not _proof_valid(broker,orders.observed_at,now,scope):
+                    return "SELL_CASH_ORIGINAL_EVIDENCE_UNPROVEN"
             old=c.execute(sa.select(journal).where(g._where(journal,key),journal.c.snapshot_id==proof.snapshot_id)).mappings().one_or_none()
             if old is not None:
                 return ("SELL_CASH_ALREADY_APPLIED" if old["proof_digest"]==digest
@@ -94,13 +109,13 @@ class IsolatedUSSellCashRefresh:
             br=b.reserved
             if c.execute(sa.select(br.c.attempt_id).select_from(br.outerjoin(bj,br.c.attempt_id==bj.c.attempt_id)).where(
                     g._where(br,key),br.c.terminal.is_(True),
-                    sa.or_(bj.c.attempt_id.is_(None),bj.c.market!="US",bj.c.account!=key["account"])).limit(1)).first():
+                    sa.or_(bj.c.attempt_id.is_(None),bj.c.market!=self.market,bj.c.account!=key["account"])).limit(1)).first():
                 return "SELL_CASH_TERMINAL_BUY_PROOF_MISSING"
             if c.execute(sa.select(g.receipts.c.digest).where(g._where(g.receipts,key),
                     g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():
                 return "SELL_CASH_PENDING_ACCOUNT_RECEIPT"
             a=g.actions
-            if c.execute(sa.select(a.c.action_key).where(a.c.market=="US",a.c.account_id==key["account"],
+            if c.execute(sa.select(a.c.action_key).where(a.c.market==self.market,a.c.account_id==key["account"],
                     a.c.env=="practice",sa.or_(a.c.active_attempt_id.is_not(None),a.c.action_state=="UNCERTAIN")).limit(1)).first():
                 return "SELL_CASH_UNRESOLVED_NATIVE_CLAIM"
             actual={r["symbol"]:r for r in c.execute(sa.select(g.custody).where(g._where(g.custody,key))).mappings()}
@@ -122,5 +137,12 @@ class IsolatedUSSellCashRefresh:
             c.execute(journal.insert().values(**key,snapshot_id=proof.snapshot_id,
                 previous_snapshot_id=proof.previous_snapshot_id,proof_digest=digest,source_digest=broker.source_digest))
             c.execute(b.cash.update().where(g._where(b.cash,key)).values(snapshot_id=proof.snapshot_id,
-                spendable_micros=_micros(broker.spendable,"USD"),uncertain=False,revision=proof.revision+1))
+                spendable_micros=_micros(broker.spendable,self.currency),uncertain=False,revision=proof.revision+1))
         return "SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY"
+
+
+class IsolatedKRSellCashRefresh(IsolatedUSSellCashRefresh):
+    """Use the same account-wide economic gate; scope and currency are strict."""
+    market="KR"
+    currency="KRW"
+    proof_type=KRSellCashProof
