@@ -4,62 +4,17 @@ A complete original broker order/cash snapshot already accepted by the
 account-wide SELL cash gate must include this exact terminal receipt. Zero
 custody alone cannot close a cycle. The historical BUY ledger is immutable.
 """
-from dataclasses import asdict
 from hashlib import sha256
 import sqlalchemy as sa
 from .decision_payload import _dump
-from .settlement_inbox import _digest
-from .us_sell_cash_refresh import USSellCashProof, _json
-from .close_order_review import _valid,FinalOrderSnapshot
-from .close_review import _proof_valid,FinalBrokerSnapshot
 from .decision_events import Scope
-from .buy_cash_gate import _micros
 from .tqqq_exit_ledger import terminal_exit
 
 
 def complete_cycle(buy,*,scope,writer_term,now,cycle,proof,outcomes,events):
-    if (not isinstance(cycle,str) or not cycle or type(proof) is not USSellCashProof
-        or not isinstance(scope,Scope) or type(writer_term) is not int or writer_term<1
-        or not isinstance(proof.original_orders,FinalOrderSnapshot) or not isinstance(proof.broker_snapshot,FinalBrokerSnapshot)
-        or proof.scope!=scope or scope.market!="US" or proof.writer_term!=writer_term
-        or not _valid(proof.original_orders,scope,proof.original_orders.observed_at,now)
-        or not _proof_valid(proof.broker_snapshot,proof.original_orders.observed_at,now,scope)):
-        return "TQQQ_CLOSE_ORIGINAL_EVIDENCE_UNPROVEN"
-    key=dict(market="US",account=sha256(scope.account.encode()).hexdigest())
-    g=buy.g;t=buy.tqqq_cycle_close;k={**key,"epoch":scope.epoch,"cycle":cycle}
-    pd=_digest(_json(asdict(proof)))
-    with g.engine.begin() as db:
-        writer=g._locked(db,g.writer,key,"term")
-        cash=g._locked(db,buy.cash,key,"spendable_micros")
-        custody=g._locked(db,g.custody,{**key,"symbol":"TQQQ"},"holding")
-        if (writer is None or writer["epoch"]!=scope.epoch or writer["term"]!=writer_term
-            or cash is None or cash["epoch"]!=scope.epoch or cash["uncertain"] or cash["snapshot_id"]!=proof.snapshot_id
-            or cash["revision"]!=proof.revision+1 or cash["spendable_micros"]!=_micros(proof.broker_snapshot.spendable,"USD")
-            or custody is None or custody["uncertain"]
-            or custody["holding"]!=0 or custody["orderable"]!=0
-            or any(h.symbol=="TQQQ" and (h.holding or h.orderable) for h in proof.broker_snapshot.holdings)):
-            return "TQQQ_CLOSE_CASH_OR_CUSTODY_UNPROVEN"
-        binding=db.execute(sa.select(g.binding.c.symbol).where(g._where(g.binding,{**key,"epoch":scope.epoch,
-            "owner":"TQQQ_INFINITE","lifecycle":cycle}))).scalar_one_or_none()
-        if binding!="TQQQ":return "TQQQ_CLOSE_CYCLE_UNPROVEN"
-        applied=db.execute(sa.select(buy.sell_cash_refreshes).where(g._where(buy.sell_cash_refreshes,key),
-            buy.sell_cash_refreshes.c.snapshot_id==proof.snapshot_id)).mappings().one_or_none()
-        if (applied is None or applied["proof_digest"]!=pd or applied["source_digest"]!=proof.broker_snapshot.source_digest
-                or applied["previous_snapshot_id"]!=proof.previous_snapshot_id):
-            return "TQQQ_CLOSE_CASH_PROOF_NOT_APPLIED"
-        final=terminal_exit(db,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events)
-        if final.status!="TQQQ_TERMINAL_EXIT_VERIFIED" or final.day!=scope.trading_date:
-            return "TQQQ_CLOSE_TERMINAL_RECEIPT_UNPROVEN"
-        originals=[o for o in proof.original_orders.orders if o.symbol=="TQQQ" and o.side=="SELL"
-            and o.broker_order_no==final.broker_order_no and o.requested==o.filled==final.qty and o.cancelled==o.open_qty==0]
-        if len(originals)!=1:return "TQQQ_CLOSE_TERMINAL_ORDER_UNPROVEN"
-        values=dict(exit_day=final.day,exit_attempt=final.attempt_id,exit_digest=final.digest,
-            cash_snapshot_id=proof.snapshot_id,cash_proof_digest=pd,custody_snapshot_id=custody["snapshot_id"],custody_revision=custody["revision"])
-        digest=sha256(_dump({**k,**values,"exit_day":final.day.isoformat()}).encode()).hexdigest()
-        row=db.execute(sa.select(t).where(g._where(t,k))).mappings().one_or_none()
-        if row is not None:return "TQQQ_CYCLE_CLOSE_ALREADY_PROVEN" if row["close_digest"]==digest and all(row[v]==x for v,x in values.items()) else "TQQQ_CYCLE_CLOSE_CONFLICT"
-        db.execute(t.insert().values(**k,**values,close_digest=digest))
-    return "TQQQ_CYCLE_COMPLETE_NO_ORDER_AUTHORITY"
+    from .infinite_cycle_close import complete_native_cycle
+    return complete_native_cycle(buy,scope=scope,writer_term=writer_term,now=now,cycle=cycle,proof=proof,
+        outcomes=outcomes,events=events,market="US")
 
 
 def verified_close_history(db,buy,*,scope,cycle,exit_day,outcomes,events):
@@ -152,7 +107,6 @@ def linked_successor_history(db,buy,*,scope,identity,attempt_id,data,outcomes,ev
 
 def linked_successor_current(db,buy,*,scope,identity,attempt_id,data,outcomes,events):
     """Recheck the exact consumed close and fresh zero custody before send."""
-    from datetime import date
     if not linked_successor_history(db,buy,scope=scope,identity=identity,attempt_id=attempt_id,data=data,outcomes=outcomes,events=events):return False
     # The account writer is already held. Do not repeat the original receipt
     # reads merely to check cash and custody immediately before I/O.
