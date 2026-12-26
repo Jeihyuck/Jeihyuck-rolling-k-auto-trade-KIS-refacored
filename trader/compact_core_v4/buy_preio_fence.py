@@ -67,6 +67,14 @@ class IsolatedBuyPreIOFence:
                         or (custody["holding"],custody["orderable"])!=(data["holding"],data["orderable"])
                         or now>datetime.fromisoformat(data["quote_deadline"]) or now>datetime.fromisoformat(data["cash_deadline"])):
                     return False
+                other=self.buy.reserved.alias("earlier_infinite_unit")
+                a=self.g.actions
+                if c.execute(sa.select(other.c.attempt_id).select_from(other.join(a,a.c.action_key==other.c.action_key)).where(
+                        self.g._where(other,dict(market="KR",account=p.identity.account_id,symbol=p.symbol)),
+                        other.c.attempt_id!=p.attempt_id,other.c.infinite_trade_date.is_not(None),
+                        a.c.lifecycle_id==p.identity.lifecycle_id,a.c.strategy_owner=="KR_INFINITE").limit(1)).first():
+                    from .kr_infinite_unit_state import verify_next_kr_unit
+                    if not verify_next_kr_unit(c,self.buy,scope=p.scope,proof_payload=payload):return False
                 return p.kr_native_intent==freeze_infinite_buy_intent(payload,identity=p.identity,symbol=p.symbol,
                     attempt_id=p.attempt_id,client_key=r["client_key"],requested_qty=r["qty"],
                     submitted_at=datetime.fromisoformat(p.kr_native_intent["submitted_at"]))

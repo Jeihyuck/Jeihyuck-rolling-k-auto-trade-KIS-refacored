@@ -92,10 +92,12 @@ class KRInfiniteAddProof:
     policy_digest:str
     native_reason:str
     native_state:dict|None=None
+    prior_unit_digest:str|None=None
 
     def payload(self):
         data=_json(asdict(self))
         if self.native_state is None:data.pop("native_state")
+        if self.prior_unit_digest is None:data.pop("prior_unit_digest")
         return dict(kind="KR_INFINITE_NATIVE_ADD_V1" if self.native_state is None else "KR_INFINITE_NATIVE_ADD_V2",
                     data=data,digest=kr_proof_digest(data))
 
@@ -205,6 +207,10 @@ def freeze_infinite_buy_intent(payload,*,identity,symbol,attempt_id,client_key,r
     data=payload["data"]
     expected_fields={f.name for f in fields(KRInfiniteAddProof)}
     if payload["kind"]=="KR_INFINITE_NATIVE_ADD_V1":expected_fields.remove("native_state")
+    if "prior_unit_digest" not in data:expected_fields.remove("prior_unit_digest")
+    elif (not isinstance(data["prior_unit_digest"],str) or len(data["prior_unit_digest"])!=64
+          or any(ch not in "0123456789abcdef" for ch in data["prior_unit_digest"])):
+        raise ValueError("prior unit digest required")
     if (set(payload)!={"kind","data","digest"} or payload["kind"] not in ("KR_INFINITE_NATIVE_ADD_V1","KR_INFINITE_NATIVE_ADD_V2")
             or set(data)!=expected_fields
             or kr_proof_digest(data)!=payload["digest"] or data["identity"]!=_json(asdict(identity))

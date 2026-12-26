@@ -204,6 +204,73 @@ class KRInfiniteAdd(unittest.TestCase):
         self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.rt.refresh_custody(symbol="122630",expected_revision=h["revision"],
             previous_snapshot_id="snap",new_snapshot_id="custody-new",broker_holding=80,broker_orderable=80,verified_fresh_custody=True))
         self.assertEqual(2,self.count(evidence))
+        # On the next eligible trading date, derive the canonical state from
+        # exact terminal unit, broker cash release and fresh custody only.
+        from datetime import date
+        from trader.compact_core_v4.kr_infinite_unit_state import read_ready_prior_unit
+        from trader.compact_core_v4.decision_events import Scope,DecisionWorkset
+        from trader.compact_core_v4.kr_session_runtime import IsolatedKRSessionRuntime
+        from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
+        from test_kr_session_gate import window
+        self.scope=Scope("KR",self.scope.account,date(2026,12,29),self.scope.epoch)
+        self.now=at(10,day=self.scope.trading_date)
+        self.work=DecisionWorkset(self.scope,self.work.pb1_holdings,self.work.infinite_holdings,
+            self.work.observation_candidates,self.work.entry_candidates)
+        self.rt=IsolatedKRSessionRuntime(gateway=self.g,cash_gate=self.buy,protection_window=window(self.scope,"protection_day"),
+            entry_window=window(self.scope),workset=self.work,clock=lambda:self.now,writer_term=1)
+        self.rt._inbox.initialize(self.scope,Lane.INFINITE_PROTECTION,capacity=4,term=1)
+        with self.engine.begin() as db:prior=read_ready_prior_unit(db,self.buy,scope=self.scope,cycle="c3")
+        self.assertIsNotNone(prior);self.assertEqual(6,prior["state"].units_used)
+        self.assertFalse(prior["state"].metadata.get("fill_balance_pending",False))
+        self.hp=verify_holdings(scope=self.scope,
+            broker_rows=(BrokerHolding(self.scope,"122630",80,80),BrokerHolding(self.scope,"005930",10,10),
+                         BrokerHolding(self.scope,"086280",10,10)),
+            ledger_rows=(OwnershipWitness(self.scope,"122630","KR_INFINITE","c3",80),
+                         OwnershipWitness(self.scope,"005930","PB1","c1",10),OwnershipWitness(self.scope,"086280","PB1","c2",10)),
+            broker_snapshot_complete=True,ledger_scope_verified=True)
+        ws=KRInfiniteCycleWitness(self.scope,prior["state"],BrokerPosition(80,80,4302359/80,51500),"portfolio",
+            "KIS_NATIVE_CYCLE_RECONCILED","",False,False,True)
+        ws=replace(ws,source_digest=cycle_witness_digest(ws))
+        cs=KRInfiniteCashWitness(self.scope,"122630","cash-new","psbl_order","ord_psbl_cash","271901",
+            Decimal(271901),Decimal(51500),self.now,"",True)
+        cs=replace(cs,source_digest=cash_witness_digest(cs))
+        claim=self.quote_claim(51500,1)
+        altered=replace(ws,state=replace(ws.state,core_filled_notional=Decimal(4302358)))
+        altered=replace(altered,source_digest=cycle_witness_digest(altered))
+        options=dict(cash_snapshot_id="cash-new",custody_snapshot_id="custody-new")
+        self.assertEqual("KR_INF_ADD_PRIOR_UNIT_PROOF_REQUIRED",self.reserve(claim,altered,cs,"bad-unit",**options).status)
+        out=self.reserve(claim,ws,cs,"unit7",**options)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+        with self.engine.connect() as db:
+            v=db.execute(sa.select(self.buy.reserved).where(self.buy.reserved.c.attempt_id=="unit7")).mappings().one()
+        self.assertEqual((7,5),(v["native_infinite_buy_proof"]["data"]["unit_no"],v["qty"]))
+        ident7=SemanticActionIdentity("practice",self.account,"KR",self.scope.epoch,"KR_INFINITE","c3","BUY:KR_INFINITE:UNIT:7",self.scope.trading_date)
+        arm7=dict(identity=ident7,symbol="122630",attempt_id="unit7",writer_term=1,cash_snapshot_id="cash-new",
+            custody_snapshot_id="custody-new",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+        with self.engine.begin() as db:
+            db.execute(applications.update().values(applied_notional=727998))
+        self.assertIsNone(self.rt.arm_infinite_add(**arm7))
+        with self.engine.begin() as db:
+            db.execute(applications.update().values(applied_notional=727999))
+        p7=self.rt.arm_infinite_add(**arm7);self.assertIsNotNone(p7)
+        fake7=FakeTransport();self.assertEqual("FAKE_ACK_OBSERVED",self.rt.dispatch_buy_fake(p7,fake7,
+            verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        with self.engine.connect() as db:j7=db.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id=="unit7")).mappings().one()
+        ack7=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j7["kr_native_intent"],j7["token_digest"],
+            self.now+timedelta(seconds=1),{"rt_cd":"0","output":{"ODNO":"988"}})
+        args7=dict(identity=ident7,symbol="122630",attempt_id="unit7",client_key="client-unit7")
+        self.rt.receipts.bind_buy_ack(**args7,receipt=ack7)
+        raw7=dict(pdno="122630",ord_dt=self.scope.trading_date.strftime("%Y%m%d"),sll_buy_dvsn_cd="02",
+            ord_qty="5",tot_ccld_qty="5",tot_ccld_amt="257500",avg_prvs="51500",odno="0000000988",
+            ord_tmd=self.now.strftime("%H%M%S"),market="J",ord_dvsn_cd="00",ord_unpr="51500",
+            rmn_qty="0",cncl_cfrm_qty="0",rjct_qty="0")
+        b7=NativeKRBuyBook(self.account,self.scope.epoch,self.scope.trading_date,"kis_authenticated_order_book",
+            True,True,"fixture7",1,(raw7,),raw_rows_digest((raw7,)))
+        d7=self.rt.receipts.receive_buy(**args7,broker_order_no="0000000988",book=b7)
+        self.assertEqual("APPLIED",self.rt.receipts.drain_buy(d7))
+        self.assertEqual("APPLIED",self.rt.receipts.drain_buy(d7))
+        f7=state();self.assertEqual((7,"4559859"),(f7["state"]["units_used"],f7["state"]["core_filled_notional"]))
+        self.assertEqual(["unit7"],fake7.requests)
 
     def test_add_custody_or_final_quote_changed_even_under_same_snapshot(self):
         from trader.compact_core_v4.preio_fence import FakeTransport
