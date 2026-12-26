@@ -35,9 +35,11 @@ def native_kr_buy_observation(*, identity, symbol, attempt_id, client_key,
     """Pure original-book validation; does not prove a local ACK or apply money."""
     try:
         if (not isinstance(identity,SemanticActionIdentity)
-                or identity.env!="practice" or identity.market!="KR" or identity.strategy_owner!="PB1"
-                or not identity.action.upper().startswith("BUY_ENTRY:")
-                or not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal() or symbol=="122630"
+                or identity.env!="practice" or identity.market!="KR"
+                or not ((identity.strategy_owner=="PB1" and symbol!="122630" and identity.action.upper().startswith("BUY_ENTRY:"))
+                    or (identity.strategy_owner=="KR_INFINITE" and symbol=="122630"
+                        and identity.action.startswith("BUY:KR_INFINITE:UNIT:") and identity.action_instance is None))
+                or not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal()
                 or any(not isinstance(x,str) or not x for x in (attempt_id,client_key))
                 or not isinstance(book,NativeKRBuyBook) or book.account_scope!=identity.account_id
                 or book.trading_epoch_id!=identity.trading_epoch_id or type(identity.trade_date) is not date

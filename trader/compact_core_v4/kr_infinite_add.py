@@ -91,10 +91,13 @@ class KRInfiniteAddProof:
     cash_deadline:str
     policy_digest:str
     native_reason:str
+    native_state:dict|None=None
 
     def payload(self):
         data=_json(asdict(self))
-        return dict(kind="KR_INFINITE_NATIVE_ADD_V1",data=data,digest=kr_proof_digest(data))
+        if self.native_state is None:data.pop("native_state")
+        return dict(kind="KR_INFINITE_NATIVE_ADD_V1" if self.native_state is None else "KR_INFINITE_NATIVE_ADD_V2",
+                    data=data,digest=kr_proof_digest(data))
 
 
 @dataclass(frozen=True)
@@ -189,7 +192,7 @@ def propose_kr_infinite_add(item,*,holdings,witness,cash_witness,config,market_s
             digest,witness.source_digest,cash_witness.source_digest,h.quantity,h.orderable,unit,result.qty,price,fee,
             cash,budget,remaining,scope.trading_date,cash_snapshot_id,custody_snapshot_id,witness.portfolio_epoch_id,
             (min(e.source_at,e.observed_at)+max_quote_age).isoformat(),
-            (cash_witness.observed_at+max_cash_age).isoformat(),pd,result.reason))
+            (cash_witness.observed_at+max_cash_age).isoformat(),pd,result.reason,_json(asdict(s))))
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,AssertionError):
         return block("KR_INF_ADD_NATIVE_PROOF_UNPROVEN")
 
@@ -200,8 +203,10 @@ def freeze_infinite_buy_intent(payload,*,identity,symbol,attempt_id,client_key,r
     from zoneinfo import ZoneInfo
     from .kr_ack_evidence import _clock
     data=payload["data"]
-    if (set(payload)!={"kind","data","digest"} or payload["kind"]!="KR_INFINITE_NATIVE_ADD_V1"
-            or set(data)!={f.name for f in fields(KRInfiniteAddProof)}
+    expected_fields={f.name for f in fields(KRInfiniteAddProof)}
+    if payload["kind"]=="KR_INFINITE_NATIVE_ADD_V1":expected_fields.remove("native_state")
+    if (set(payload)!={"kind","data","digest"} or payload["kind"] not in ("KR_INFINITE_NATIVE_ADD_V1","KR_INFINITE_NATIVE_ADD_V2")
+            or set(data)!=expected_fields
             or kr_proof_digest(data)!=payload["digest"] or data["identity"]!=_json(asdict(identity))
             or data["scope"]["market"]!="KR" or sha256(data["scope"]["account"].encode()).hexdigest()!=identity.account_id
             or data["scope"]["epoch"]!=identity.trading_epoch_id

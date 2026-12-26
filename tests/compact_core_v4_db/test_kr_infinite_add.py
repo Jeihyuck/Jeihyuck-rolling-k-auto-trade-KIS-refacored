@@ -122,6 +122,89 @@ class KRInfiniteAdd(unittest.TestCase):
             attempt_id="add",observation=obs,authoritative_fill=True)
         self.assertEqual(["add"],t.requests);self.assertEqual(0,self.count(self.g.receipts))
 
+    def test_native_add_partial_and_final_update_unit_once_atomically(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        from trader.compact_core_v4.kr_ack_evidence import RetainedKRAck
+        from trader.compact_core_v4.kr_buy_native_amount import NativeKRBuyBook
+        from trader.compact_core_v4.kr_sell_native_amount import raw_rows_digest
+        from trader.settlement.schema import applications,evidence
+        self.now=at(10);self.fund();w,c=self.witnesses()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.quote_claim(52000,1),w,c).status)
+        ident=SemanticActionIdentity("practice",self.account,"KR",self.scope.epoch,"KR_INFINITE","c3","BUY:KR_INFINITE:UNIT:6",self.scope.trading_date)
+        arm=dict(identity=ident,symbol="122630",attempt_id="add",writer_term=1,cash_snapshot_id="cash",
+            custody_snapshot_id="snap",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+        t=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_buy_fake(self.rt.arm_infinite_add(**arm),t,
+            verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        with self.engine.connect() as db:j=db.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id=="add")).mappings().one()
+        ack=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j["kr_native_intent"],j["token_digest"],
+            self.now+timedelta(seconds=1),{"rt_cd":"0","output":{"ODNO":"987"}})
+        args=dict(identity=ident,symbol="122630",attempt_id="add",client_key="client-add")
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",self.rt.receipts.bind_buy_ack(**args,receipt=ack))
+        row=dict(pdno="122630",ord_dt=self.scope.trading_date.strftime("%Y%m%d"),sll_buy_dvsn_cd="02",
+            ord_qty="14",tot_ccld_qty="5",tot_ccld_amt="260000",avg_prvs="52000",odno="0000000987",
+            ord_tmd=self.now.strftime("%H%M%S"),market="J",ord_dvsn_cd="00",ord_unpr="52000",
+            rmn_qty="9",cncl_cfrm_qty="0",rjct_qty="0")
+        def book(**changes):
+            raw=row|changes
+            return NativeKRBuyBook(self.account,self.scope.epoch,self.scope.trading_date,"kis_authenticated_order_book",
+                True,True,"fixture",1,(raw,),raw_rows_digest((raw,)))
+        def receive(b):return self.rt.receipts.receive_buy(**args,broker_order_no="0000000987",book=b)
+        def state():
+            with self.engine.connect() as db:
+                return db.execute(sa.select(self.buy.kr_infinite_units)).mappings().one_or_none()
+        for b in (book(pdno="005930"),book(ord_unpr="52005"),book(rmn_qty="0"),book(ord_dvsn_cd="01")):
+            from trader.settlement.core import SettlementConflict
+            with self.assertRaises(SettlementConflict):receive(b)
+        partial=receive(book())
+        self.assertIsNone(state())
+        # An injected DB failure rolls back the shared native claim, exact
+        # economics, strategy unit, physical custody and cash together.
+        def fail(conn,cursor,statement,parameters,context,many):
+            if statement.startswith("INSERT INTO cc_v4_iso_kr_infinite_units"):raise RuntimeError("unit-write-failed")
+        sa.event.listen(self.engine,"before_cursor_execute",fail)
+        try:
+            with self.assertRaisesRegex(RuntimeError,"unit-write-failed"):self.rt.receipts.drain_buy(partial)
+        finally:sa.event.remove(self.engine,"before_cursor_execute",fail)
+        self.assertIsNone(state());self.assertEqual(0,self.count(applications))
+        self.restart()
+        self.assertEqual("APPLIED",self.rt.receipts.drain_buy(partial))
+        self.assertEqual(partial,receive(replace(book(),query_id="later-complete-query")))
+        self.assertEqual("APPLIED",self.rt.receipts.drain_buy(partial))
+        first=state();self.assertEqual((6,5,260_000_000000,False),(first["state"]["units_used"],first["filled_qty"],
+            first["filled_cost_micros"],first["terminal"]))
+        self.assertEqual("3834360",first["state"]["core_filled_notional"])
+        final=book(tot_ccld_qty="14",tot_ccld_amt="727999",avg_prvs="51999",rmn_qty="0")
+        d=receive(final)
+        self.now=at(15,31);self.restart()
+        self.assertEqual("APPLIED",self.rt.receipts.drain_buy(d))
+        self.assertEqual(d,receive(final));self.assertEqual("APPLIED",self.rt.receipts.drain_buy(d))
+        f=state();self.assertEqual((6,14,727_999_000000,True),(f["state"]["units_used"],f["filled_qty"],f["filled_cost_micros"],f["terminal"]))
+        self.assertEqual("4302359",f["state"]["core_filled_notional"])
+        self.assertAlmostEqual(51999.88888888889,f["state"]["last_buy_price"])
+        self.assertTrue(f["state"]["metadata"]["fill_balance_pending"])
+        with self.engine.connect() as db:
+            h=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="KR",self.g.custody.c.symbol=="122630")).mappings().one()
+            a=db.execute(sa.select(applications)).mappings().one()
+            cash=db.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="KR")).mappings().one()
+        self.assertEqual((80,True),(h["holding"],h["uncertain"]))
+        self.assertEqual((14,Decimal(727999)),(a["applied_qty"],a["applied_notional"]))
+        self.assertTrue(cash["uncertain"]);self.assertEqual(["add"],t.requests)
+        # Full paid quantity does not imply a broker spendable balance.
+        from trader.compact_core_v4.kr_buy_cash_source import KRBuyCashSource,KRBuyFeeWitness,kr_buy_cash_source_digest
+        from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+        from trader.compact_core_v4.buy_cash_refresh import TerminalBuyCashProof
+        broker=FinalBrokerSnapshot(self.scope,self.now,"b"*64,True,True,"KRW",Decimal(271901),
+            (FinalBrokerHolding("122630",80,80),FinalBrokerHolding("005930",10,10),FinalBrokerHolding("086280",10,10)))
+        source=KRBuyCashSource(broker,final,KRBuyFeeWitness(self.account,self.scope.epoch,
+            "0000000987",self.scope.trading_date,Decimal(100),"f"*64,True))
+        proof=TerminalBuyCashProof("cash","cash-new",cash["revision"],1,"0000000987","KRX","KRW",
+            Decimal(727999),Decimal(100),Decimal(271901),kr_buy_cash_source_digest(source),True,True)
+        self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",self.rt.refresh_buy_cash(**args,proof=proof,source=source))
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.rt.refresh_custody(symbol="122630",expected_revision=h["revision"],
+            previous_snapshot_id="snap",new_snapshot_id="custody-new",broker_holding=80,broker_orderable=80,verified_fresh_custody=True))
+        self.assertEqual(2,self.count(evidence))
+
     def test_add_custody_or_final_quote_changed_even_under_same_snapshot(self):
         from trader.compact_core_v4.preio_fence import FakeTransport
         self.now=at(10);self.fund();w,c=self.witnesses()
