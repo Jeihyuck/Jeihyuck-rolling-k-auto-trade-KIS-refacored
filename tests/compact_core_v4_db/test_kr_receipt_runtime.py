@@ -87,6 +87,47 @@ class KRReceiptRuntimeTest(unittest.TestCase):
         self.assertEqual(1,self.count(self.g.ack_bindings));self.assertEqual(["tp"],self.t.requests)
         self.assertIsNone(self.arm(self.out,self.symbol))
 
+    def test_native_kr_sell_cash_and_official_close_review(self):
+        from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+        from trader.compact_core_v4.close_order_review import FinalOrderSnapshot,FinalOrder
+        from trader.compact_core_v4.us_sell_cash_refresh import KRSellCashProof,USSellCashProof
+        self.pending();self.bind()
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(self.receive()))
+        final=self.book(tot_ccld_qty="2",tot_ccld_amt="217",avg_prvs="109",rmn_qty="0")
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(self.receive(final)))
+        self.now=at(15,31);self.restart()
+        with self.engine.connect() as c:
+            h=c.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="KR",self.g.custody.c.symbol==self.symbol)).mappings().one()
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.rt.refresh_custody(symbol=self.symbol,
+            expected_revision=h["revision"],previous_snapshot_id="snap",new_snapshot_id="post-sell",
+            broker_holding=8,broker_orderable=8,verified_fresh_custody=True))
+        broker=FinalBrokerSnapshot(self.scope,self.now,"a"*64,True,True,"KRW",Decimal(316),
+            (FinalBrokerHolding("005930",8,8),FinalBrokerHolding("086280",10,10),FinalBrokerHolding("122630",66,66)))
+        orders=FinalOrderSnapshot(self.scope,self.now,"b"*64,True,(
+            FinalOrder("005930","KRX",self.odno,"SELL",2,2,0,0,Decimal(217)),))
+        proof=KRSellCashProof(self.scope,"cash","sell-cash",2,1,orders,broker)
+        holdings=frozenset({"005930","086280","122630"})
+        before=self.rt.review_close(expected_holdings=holdings,day_exit_symbols=frozenset(),broker_snapshot=broker,original_orders=orders)
+        self.assertEqual("REVIEW_REQUIRED",before.state)
+        self.assertIn("FINAL_BROKER_CASH_MISMATCH",before.global_reasons)
+        self.assertEqual("SELL_CASH_PROOF_UNPROVEN",self.rt.refresh_sell_cash(USSellCashProof(
+            self.scope,"cash","sell-cash",2,1,orders,broker)))
+        self.assertEqual("SELL_CASH_ORIGINAL_ORDER_MISMATCH",self.rt.refresh_sell_cash(replace(proof,
+            original_orders=replace(orders,orders=(replace(orders.orders[0],notional=Decimal(218)),)))))
+        self.assertEqual("SELL_CASH_CUSTODY_MISMATCH",self.rt.refresh_sell_cash(replace(proof,
+            broker_snapshot=replace(broker,holdings=broker.holdings[:2]))))
+        self.assertEqual("SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY",self.rt.refresh_sell_cash(proof))
+        self.restart()
+        self.assertEqual("SELL_CASH_ALREADY_APPLIED",self.rt.refresh_sell_cash(proof))
+        self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",self.rt.review_close(
+            expected_holdings=holdings,day_exit_symbols=frozenset(),broker_snapshot=broker,original_orders=orders).state)
+        self.now=at(15,29)
+        self.assertEqual("REVIEW_REQUIRED",self.rt.review_close(expected_holdings=holdings,day_exit_symbols=frozenset(),
+            broker_snapshot=replace(broker,observed_at=self.now),original_orders=replace(orders,observed_at=self.now)).state)
+        with self.engine.connect() as c:
+            cash=c.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="KR")).mappings().one()
+        self.assertEqual(316_000_000,cash["spendable_micros"]);self.assertEqual(1,self.count(self.buy.sell_cash_refreshes))
+
     def test_before_arm_no_ack_or_receipt_even_matching_fields(self):
         self.pending(arm=False)
         with self.assertRaisesRegex(SettlementConflict,"KR_RECEIPT_LINKED_POSSIBLE_SEND_UNPROVEN"):
