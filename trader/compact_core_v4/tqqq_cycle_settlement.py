@@ -128,6 +128,9 @@ def ready_tqqq_predecessor(c,buy,*,proof_data):
             or Decimal(row["state"]["metadata"]["broker_average_price_exact"])!=Decimal(p["broker_average_price_exact"])
             or row["state"]["metadata"].get("recovery_accounting_uncertain") is not False):
             return None
+        if row["state"]["metadata"].get("post_tp1_exit_digest") is not None:
+            if any(row["state"]["metadata"].get(k)!=p["cycle_after"]["metadata"].get(k) for k in
+                ("post_tp1_exit_digest","post_tp1_residual","profit_stage","tp1_sold_qty")):return None
         if not row["fill_complete"]:
             cancel=buy.g.cancel_proofs
             cr=c.execute(sa.select(cancel.c.filled,cancel.c.cancelled).where(cancel.c.attempt_id==row["attempt_id"])).one_or_none()
