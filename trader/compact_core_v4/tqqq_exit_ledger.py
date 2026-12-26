@@ -32,11 +32,13 @@ class TQQQExitProof:
     event_id:str
     event_digest:str
     prior_digest:str|None
+    post_tp1_state_digest:str|None=None
 
     def payload(self):
         i=asdict(self.identity);i["trade_date"]=self.identity.trade_date.isoformat()
         data=dict(scope=_scope(self.scope),identity=i,stage=self.native_stage,group=self.group,qty=self.qty,holding=self.holding,
-                  orderable=self.orderable,event_id=self.event_id,event_digest=self.event_digest,prior_digest=self.prior_digest)
+                  orderable=self.orderable,event_id=self.event_id,event_digest=self.event_digest,prior_digest=self.prior_digest,
+                  post_tp1_state_digest=self.post_tp1_state_digest)
         return {"data":data,"digest":sha256(_dump(data).encode()).hexdigest()}
 
 
@@ -51,6 +53,7 @@ class FirstExit:
     attempt_id:str|None=None
     broker_order_no:str|None=None
     observed_at:datetime|None=None
+    post_tp1_state_digest:str|None=None
 
 
 def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None):
@@ -75,6 +78,7 @@ def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None):
                 or x[r.c.market]!="US" or x[r.c.account]!=account or x[r.c.symbol]!="TQQQ"
                 or proof["digest"]!=sha256(_dump(p).encode()).hexdigest() or x[pt.c.proof_digest]!=proof["digest"] or p["group"]!=group or p["stage"] not in ({"TP1","TP1_DEFENSE","TP1_REBOUND"} if group=="TP1" else {group})
                 or p["identity"]["lifecycle_id"]!=cycle or p["qty"]!=requested or p["holding"]<requested or p["prior_digest"]!=prior_digest
+                or group!="TP2" and p.get("post_tp1_state_digest") is not None
                 or x[a.c.action_key]!=ident.action_key or x[a.c.action_instance]!=group or not (partial or full) or x[a.c.active_attempt_id] is not None
                 or x[a.c.target_qty]!=requested or x[a.c.cumulative_filled_qty]!=qty
                 or x[r.c.terminal] is not True or x[t.c.authoritative] is not True
@@ -130,12 +134,83 @@ def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None):
                 return fail("TQQQ_FIRST_EXIT_CANCEL_UNPROVEN")
             digest_parts.append(c[nc.c.digest])
         digest=sha256(_dump(digest_parts).encode()).hexdigest()
-        return FirstExit("TQQQ_FIRST_EXIT_VERIFIED" if group=="TP1" else "TQQQ_TERMINAL_EXIT_VERIFIED",p["stage"],residual,digest,qty,day,attempt,x[k.c.broker_order_no],linked_event.event.observed_at)
+        return FirstExit("TQQQ_FIRST_EXIT_VERIFIED" if group=="TP1" else "TQQQ_TERMINAL_EXIT_VERIFIED",p["stage"],residual,digest,qty,day,attempt,x[k.c.broker_order_no],linked_event.event.observed_at,p.get("post_tp1_state_digest"))
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return fail("TQQQ_FIRST_EXIT_EVIDENCE_UNPROVEN")
 
 
 def first_exit(conn,g,*,scope,cycle,outcomes,events):
     return _stage_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,group="TP1")
+
+
+def verified_post_tp1_holding(conn,g,*,scope,cycle,prior,holding):
+    """Bounded current cycle original BUY proof after a verified TP1.
+
+    No synthetic increase to residual quantity: later BUY must have actual
+    attributed receipt, cash/position evidence and preserved stage lineage.
+    """
+    if prior.status!="TQQQ_FIRST_EXIT_VERIFIED" or holding<=prior.residual:return None
+    from .tqqq_cycle_settlement import state_digest
+    md=g.metadata.tables
+    t=md.get("cc_v4_iso_tqqq_cycle_state");r=md.get("cc_v4_iso_buy_cash_reservation");j=md.get("cc_v4_iso_buy_cash_refresh")
+    if any(x is None for x in (t,r,j)):return None
+    account=sha256(scope.account.encode()).hexdigest()
+    key=dict(market="US",account=account,epoch=scope.epoch,cycle=cycle)
+    row=conn.execute(sa.select(t).where(g._where(t,key))).mappings().one_or_none()
+    if row is None:return None
+    try:
+        meta=row["state"]["metadata"]
+        if (row["state_digest"]!=state_digest(row) or not row["custody_proven"] or row["holding"]!=holding
+            or row["state"]["cycle_id"]!=cycle or meta["post_tp1_exit_digest"]!=prior.digest or meta["post_tp1_residual"]!=prior.residual
+            or meta["profit_stage"]!=prior.stage+"_FILLED" or meta["tp1_sold_qty"]!=prior.qty
+            or meta["broker_qty"]!=holding or date.fromisoformat(row["state"]["last_buy_date"])<prior.day):return None
+        aid=row["attempt_id"];res=conn.execute(sa.select(r).where(r.c.attempt_id==aid)).mappings().one_or_none()
+        paid=conn.execute(sa.select(j).where(j.c.attempt_id==aid)).mappings().one_or_none()
+        ack=conn.execute(sa.select(g.ack_bindings).where(g.ack_bindings.c.attempt_id==aid)).mappings().one_or_none()
+        if res is None or ack is None:return None
+        payload=res["native_tqqq_buy_proof"];p=payload["data"];pmeta=p["cycle_after"]["metadata"];i=p["identity"]
+        if (payload["digest"]!=row["reservation_proof_digest"] or payload["digest"]!=sha256(_dump(p).encode()).hexdigest()
+            or res["filled_qty"]!=row["filled_qty"] or res["filled_cost_micros"]!=row["filled_cost_micros"]
+            or p["holding"]<prior.residual or p["holding"]+row["filled_qty"]!=holding or not p["prior_state_digest"]
+            or any(pmeta.get(k)!=meta.get(k) for k in ("post_tp1_exit_digest","post_tp1_residual","profit_stage","tp1_sold_qty"))
+            or i["account_id"]!=account or i["trading_epoch_id"]!=scope.epoch or i["lifecycle_id"]!=cycle
+            or i["strategy_owner"]!="TQQQ_INFINITE" or i["action"]!="TQQQ_INFINITE_BUY"
+            or ack["side"]!="BUY" or ack["symbol"]!="TQQQ" or ack["market"]!="US" or ack["account"]!=account
+            or ack["client_key"]!=res["client_key"]):return None
+        action=conn.execute(sa.select(g.actions).where(g.actions.c.action_key==res["action_key"])).mappings().one_or_none()
+        attempt=conn.execute(sa.select(g.attempts).where(g.attempts.c.attempt_id==aid)).mappings().one_or_none()
+        if (action is None or attempt is None or action["active_attempt_id"] is not None
+            or action["cumulative_filled_qty"]!=row["filled_qty"] or attempt["cumulative_filled_qty"]!=row["filled_qty"]
+            or attempt["authoritative"] is not True or attempt["action_key"]!=res["action_key"]):return None
+        cancel_digest=None
+        if row["filled_qty"]==res["qty"]:
+            # Risk-reducing SELL may proceed with verified actual custody even
+            # while the independent BUY cash release is still pending.
+            if action["action_state"]!="SATISFIED" or attempt["attempt_state"]!="FILLED" or not row["fill_complete"]:return None
+        else:
+            cancel=conn.execute(sa.select(g.cancel_proofs).where(g.cancel_proofs.c.attempt_id==aid)).mappings().one_or_none()
+            if (not res["terminal"] or paid is None or paid["market"]!="US" or paid["account"]!=account
+                or action["action_state"]!="PARTIALLY_SATISFIED" or attempt["attempt_state"]!="CANCELLED_PARTIAL_FILL"
+                or cancel is None or cancel["filled"]!=row["filled_qty"] or cancel["cancelled"]!=res["qty"]-row["filled_qty"]):return None
+            cancel_digest=cancel["proof_digest"]
+        ns=SimpleNamespace(env="practice",market="US",account_scope=account,trading_epoch_id=scope.epoch,strategy_owner="TQQQ_INFINITE",
+            position_cycle_id=cycle,client_order_key=res["client_key"],side="BUY",broker_trade_date=ack["trade_date"],exchange=ack["exchange"])
+        sk=canonical_settlement_key(ns)
+        econ=conn.execute(sa.select(applications,evidence).select_from(applications.join(evidence,evidence.c.evidence_id==applications.c.last_evidence_id)).where(applications.c.settlement_key==sk)).mappings().one_or_none()
+        qty=row["filled_qty"]
+        if (econ is None or qty<=0 or econ[applications.c.applied_qty]!=qty or econ[applications.c.priced_qty]!=qty
+            or econ[applications.c.applied_notional]*1_000_000!=row["filled_cost_micros"] or econ[applications.c.price_status]!="CONFIRMED"
+            or econ[evidence.c.evidence_type]!="KIS_ORDER_CUMULATIVE_ACTUAL" or econ[evidence.c.confirmed_cumulative_qty]!=qty
+            or econ[evidence.c.broker_order_no]!=ack["broker_order_no"] or any(econ[applications.c[k]]!=v or econ[evidence.c[k]]!=v for k,v in vars(ns).items())):return None
+        rr=g.receipts;receipts=conn.execute(sa.select(rr).where(rr.c.attempt_id==aid,rr.c.state=="APPLIED",
+            rr.c.body["observation"]["cumulative_qty"].as_integer()==qty,
+            rr.c.body["observation"]["evidence_digest"].as_string()==econ[evidence.c.evidence_digest]).limit(2)).mappings().all()
+        if len(receipts)!=1:return None
+        body=receipts[0]["body"];od=dict(body["observation"]);od["broker_trade_date"]=date.fromisoformat(od["broker_trade_date"]);od["execution_price"]=Decimal(od["execution_price"])
+        obs=SettlementObservation(**od)
+        if (_digest(body)!=receipts[0]["digest"] or body["attempt_id"]!=aid or body["symbol"]!="TQQQ"
+            or _evidence_id(obs)!=econ[evidence.c.evidence_id] or canonical_settlement_key(obs)!=sk):return None
+        return sha256(_dump([prior.digest,row["state_digest"],payload["digest"],cancel_digest,receipts[0]["digest"],holding]).encode()).hexdigest()
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return None
 
 
 def terminal_exit(conn,g,*,scope,cycle,outcomes,events):
@@ -148,8 +223,11 @@ def terminal_exit(conn,g,*,scope,cycle,outcomes,events):
     if prior.status=="TQQQ_FIRST_EXIT_VERIFIED":
         final=_stage_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,
             group="TP2",prior_digest=prior.digest)
-        if final.status!="TQQQ_TERMINAL_EXIT_VERIFIED" or final.qty!=prior.residual:
-            return FirstExit("TQQQ_TERMINAL_EXIT_UNPROVEN")
+        if final.status!="TQQQ_TERMINAL_EXIT_VERIFIED":return FirstExit("TQQQ_TERMINAL_EXIT_UNPROVEN")
+        if final.qty!=prior.residual:
+            expanded=verified_post_tp1_holding(conn,g,scope=scope,cycle=cycle,prior=prior,holding=final.qty)
+            if expanded is None or expanded!=final.post_tp1_state_digest:return FirstExit("TQQQ_TERMINAL_EXIT_UNPROVEN")
+        elif final.post_tp1_state_digest is not None:return FirstExit("TQQQ_TERMINAL_EXIT_UNPROVEN")
     else:
         # CAPITAL_RECOVERY is an alternative initial full-exit stage.
         # An unresolved TP1 or unclassified historic action is not evidence
@@ -182,6 +260,9 @@ def linked_stage_current(conn,g,*,scope,identity,symbol,attempt_id,custody,outco
         if linked is None or tuple(linked)!=(p["event_id"],p["event_digest"],p["qty"]):return False
         if p["group"]=="TP2":
             prior=first_exit(conn,g,scope=scope,cycle=identity.lifecycle_id,outcomes=outcomes,events=events)
-            return prior.status=="TQQQ_FIRST_EXIT_VERIFIED" and prior.digest==p["prior_digest"] and prior.residual==p["holding"]
-        return p["group"] in ("TP1","CAPITAL_RECOVERY") and p["prior_digest"] is None
+            if prior.status!="TQQQ_FIRST_EXIT_VERIFIED" or prior.digest!=p["prior_digest"]:return False
+            if prior.residual==p["holding"]:return p.get("post_tp1_state_digest") is None
+            expanded=verified_post_tp1_holding(conn,g,scope=scope,cycle=identity.lifecycle_id,prior=prior,holding=p["holding"])
+            return expanded is not None and expanded==p.get("post_tp1_state_digest")
+        return p["group"] in ("TP1","CAPITAL_RECOVERY") and p["prior_digest"] is None and p.get("post_tp1_state_digest") is None
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False

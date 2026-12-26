@@ -289,13 +289,19 @@ class IsolatedReservationGateway:
                             or prior.residual!=inventory["holding"] or qty!=inventory["holding"])):
                     return blocked("KR_INF_INITIAL_EXIT_CHANGED")
             if _tqqq_exit_proof is not None:
-                from .tqqq_exit_ledger import first_exit
+                from .tqqq_exit_ledger import first_exit,verified_post_tp1_holding
                 p=_tqqq_exit_proof
                 if (inventory["holding"],inventory["orderable"])!=(p.holding,p.orderable):return blocked("TQQQ_NATIVE_CUSTODY_CHANGED")
                 if remaining:return blocked("TQQQ_NATIVE_EXIT_PENDING")
                 prior=first_exit(conn,self,scope=scope,cycle=identity.lifecycle_id,outcomes=_tqqq_stage_tables[0],events=_tqqq_stage_tables[1])
-                if (p.group=="TP2" and (prior.status!="TQQQ_FIRST_EXIT_VERIFIED" or prior.digest!=p.prior_digest or prior.residual!=inventory["holding"] or qty!=inventory["orderable"])
-                    or p.group!="TP2" and (prior.status!="TQQQ_FIRST_EXIT_ABSENT" or p.prior_digest is not None)):
+                if p.group=="TP2":
+                    if prior.status!="TQQQ_FIRST_EXIT_VERIFIED" or prior.digest!=p.prior_digest or qty!=inventory["orderable"]:
+                        return blocked("TQQQ_NATIVE_STAGE_CHANGED")
+                    if prior.residual!=inventory["holding"]:
+                        expanded=verified_post_tp1_holding(conn,self,scope=scope,cycle=identity.lifecycle_id,prior=prior,holding=inventory["holding"])
+                        if expanded is None or expanded!=p.post_tp1_state_digest:return blocked("TQQQ_NATIVE_STAGE_CHANGED")
+                    elif p.post_tp1_state_digest is not None:return blocked("TQQQ_NATIVE_STAGE_CHANGED")
+                elif prior.status!="TQQQ_FIRST_EXIT_ABSENT" or p.prior_digest is not None or p.post_tp1_state_digest is not None:
                     return blocked("TQQQ_NATIVE_STAGE_CHANGED")
             # No retry permissions until a separate terminal-evidence path proves them.
             result=self.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=fresh_no_send,allow_partial_retry=False,_conn=conn)
