@@ -8,6 +8,8 @@ import unittest
 import sqlalchemy as sa
 
 from trader.compact_core_v4.kr_session_runtime import IsolatedKRSessionRuntime
+from trader.compact_core_v4.kr_ack_evidence import KRBuyOrderWitness,RetainedKRAck
+from trader.settlement.core import SettlementConflict
 from trader.compact_core_v4.decision_events import Lane,DecisionWorkset
 from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
 from trader.compact_core_v4.preio_fence import FakeTransport
@@ -220,7 +222,7 @@ class KRRuntimeBuy(unittest.TestCase):
     make=native_buy_fixture.NativeKRBuyHandoff.make
     make_ws=native_buy_fixture.NativeKRBuyHandoff.make_ws
     ws_trade=native_buy_fixture.NativeKRBuyHandoff.ws_trade
-    def test_native_ws_bar_to_runtime_buy_and_fake_dispatch(self):
+    def setup_native_buy(self):
         self.make_ws()
         work=DecisionWorkset(self.scope,frozenset(),frozenset(),frozenset({"005930"}),frozenset({"005930"}))
         rt=IsolatedKRSessionRuntime(gateway=self.g,cash_gate=self.buy,protection_window=window(self.scope,"protection_day"),
@@ -232,13 +234,61 @@ class KRRuntimeBuy(unittest.TestCase):
             custody_snapshot_id="snap",verified_fresh_cash=True,verified_entry_authorized=True,
             gate=self.ws_gate,bars=self.daily,style="ENTRY_PULLBACK",daily_source="fixture-native-prior",
             verified_daily_source=True,pivot=40.0,trigger_ok=True,setup_ok=True,max_quote_age=timedelta(seconds=3),
-            policy_witness="fixture-policy-v1")
-        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",rt.reserve_verified_entry(self.claim,**args).status)
+            policy_witness="fixture-policy-v1",kr_order_witness=KRBuyOrderWitness("portfolio-A","LIMIT",True))
         arm=dict(identity=ident,symbol="005930",attempt_id="a",writer_term=1,custody_snapshot_id="snap",
             cash_snapshot_id="cash",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+        return rt,ident,args,arm
+
+    def test_native_buy_requires_witness_and_exact_fresh_linked_preio(self):
+        from trader.compact_core_v4.buy_preio_fence import IsolatedBuyPreIOFence
+        rt,ident,args,arm=self.setup_native_buy()
+        self.assertEqual("KR_RUNTIME_FENCED",rt.reserve_verified_entry(self.claim,**{k:v for k,v in args.items() if k!="kr_order_witness"}).status)
+        self.assertEqual("KR_NATIVE_ENTRY_EVIDENCE_UNPROVEN",rt.reserve_verified_entry(self.claim,**(args|{"kr_order_witness":KRBuyOrderWitness("portfolio-A","MARKET",True)})).status)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",rt.reserve_verified_entry(self.claim,**args).status)
+        self.assertIsNone(IsolatedBuyPreIOFence(self.buy).arm(scope=self.scope,**arm))
+        self.assertIsNone(rt.arm_buy(**(arm|{"symbol":"000660"})))
+        p=rt.arm_buy(**arm);self.assertIsNotNone(p)
+        self.now+=timedelta(seconds=4)
+        t=FakeTransport()
+        self.assertEqual("FINAL_PREIO_FENCED",rt.dispatch_buy_fake(p,t,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        self.assertEqual([],t.requests)
+        self.assertIsNone(rt.arm_buy(**arm))
+
+    def test_native_ws_bar_to_runtime_buy_and_fake_dispatch(self):
+        rt,ident,args,arm=self.setup_native_buy()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",rt.reserve_verified_entry(self.claim,**args).status)
         p=rt.arm_buy(**arm);self.assertIsNotNone(p)
         t=FakeTransport()
         self.assertEqual("FAKE_ACK_OBSERVED",rt.dispatch_buy_fake(p,t,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
         self.assertEqual(["a"],t.requests)
         self.assertIsNone(rt.arm_buy(**arm))
+        with self.engine.connect() as c:
+            j=c.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id=="a")).mappings().one()
+        self.assertEqual("BUY",j["kr_native_intent"]["side"])
+        self.assertEqual(25_000_000,j["kr_native_intent"]["price_micros"])
+        self.assertEqual("portfolio-A",j["kr_native_intent"]["portfolio_epoch_id"])
+        bound=dict(identity=ident,symbol="005930",attempt_id="a",client_key="key-a")
+        receipt=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j["kr_native_intent"],j["token_digest"],
+            self.now+timedelta(milliseconds=500),{"rt_cd":"0","output":{"ODNO":"123"}})
+        from dataclasses import replace
+        for bad in (replace(receipt,source="GUESSED"),replace(receipt,dispatch_token_digest="a"*64),
+                    replace(receipt,intent=dict(receipt.intent,requested_qty=3)),
+                    replace(receipt,response={"rt_cd":"0","output":{"ODNO":"123","_stub":True}})):
+            with self.assertRaises(SettlementConflict):rt.receipts.bind_buy_ack(**bound,receipt=bad)
+        with self.assertRaises(SettlementConflict):
+            rt.receipts.buy.bind_ack(**bound,broker_order_no="0000000123",exchange="KRX",proof_digest="raw",authoritative_ack=True)
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",rt.receipts.bind_buy_ack(**bound,receipt=receipt))
+        from trader.compact_core_v4.buy_settlement_inbox import IsolatedBuySettlementInbox
+        from trader.settlement.core import SettlementObservation
+        obs=SettlementObservation("practice","KR",self.account,self.scope.epoch,"PB1","newA","key-a",
+                self.scope.trading_date,"KRX","0000000123","BUY",2,1,"KIS_ORDER_CUMULATIVE_ACTUAL","raw","KRW",execution_price=Decimal(25))
+        with self.assertRaisesRegex(SettlementConflict,"KR_BUY_LINKED_ORIGINAL_BOOK_REQUIRED"):
+            IsolatedBuySettlementInbox(self.buy).receive(identity=ident,symbol="005930",attempt_id="a",observation=obs,authoritative_fill=True)
+        self.assertEqual(0,self.count(self.g.receipts))
+        self.engine.dispose()
+        self.assertEqual("BUY_ACK_ALREADY_BOUND",rt.receipts.bind_buy_ack(**bound,receipt=receipt))
+        with self.assertRaises(SettlementConflict):
+            rt.receipts.buy.bind_ack(**bound,broker_order_no="0000000123",exchange="KRX",proof_digest="raw",authoritative_ack=True)
+        self.assertEqual("BUY_ACK_IDENTITY_CONFLICT_FENCED",rt.receipts.bind_buy_ack(**bound,
+            receipt=replace(receipt,response={"rt_cd":"0","output":{"ODNO":"124"}})))
         rt.metadata.drop_all(self.engine)

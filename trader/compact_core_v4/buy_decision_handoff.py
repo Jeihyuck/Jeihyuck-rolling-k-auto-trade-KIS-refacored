@@ -16,6 +16,7 @@ from .decision_events import Lane
 from .decision_payload import encode, event_identity, _dump, _event
 from .kr_entry_advisory import evaluate_kr_entry_advisory
 from .kr_ws_volume import native_volume_proof
+from .kr_ack_evidence import KRBuyOrderWitness, _digest as kr_digest
 from .us_entry_advisory import evaluate_us_entry_advisory
 from .us_entry_policy import evaluate_us_frozen_entry_policy
 from trader.us.entry_timing.opportunity import select_us_executable_buy_price
@@ -42,13 +43,15 @@ class IsolatedBuyDecisionHandoff:
             sa.Column("price_micros", sa.BigInteger, nullable=False),
             sa.Column("fee_micros", sa.BigInteger, nullable=False),
             sa.Column("currency", sa.String, nullable=False),
-            sa.Column("native_evidence", sa.String(64), nullable=False))
+            sa.Column("native_evidence", sa.String(64), nullable=False),
+            sa.Column("native_kr_buy_proof", sa.JSON),
+            sa.Column("native_kr_buy_digest", sa.String(64)))
 
     def reserve_kr_native_advisory(self, claim, *, quote, **inputs):
         """Legacy isolated non-WS evidence route; native WS must use its gate."""
         if isinstance(quote, QuoteSnapshot) and quote.event.source_id == "KR_WS_SHARED":
             return HandoffResult("KR_WS_NATIVE_PROOF_REQUIRED", inputs.get("attempt_id"))
-        if "_ws_proof" in inputs:
+        if any(k in inputs for k in ("_ws_proof","kr_order_witness","_kr_buy_proof")):
             return HandoffResult("KR_NATIVE_ENTRY_EVIDENCE_UNPROVEN", inputs.get("attempt_id"))
         return self._reserve_kr_native_advisory(claim, quote=quote, **inputs)
 
@@ -56,7 +59,7 @@ class IsolatedBuyDecisionHandoff:
                                        max_quote_age, daily_source, verified_daily_source,
                                        pivot, trigger_ok, setup_ok, policy_witness,
                                        trigger_info=None, previous_cumulative=None,
-                                       expected_intraday_fraction=None, **reservation):
+                                       expected_intraday_fraction=None, kr_order_witness=None, **reservation):
         """Use the current owner observation, never a caller-supplied VWAP.
 
         External authentication of the daily history, existing eligibility and
@@ -70,7 +73,7 @@ class IsolatedBuyDecisionHandoff:
                 or daily_source.strip().upper()=="UNKNOWN"
                 or not isinstance(policy_witness,str) or not policy_witness.strip()
                 or not all(type(v) is bool for v in (trigger_ok,setup_ok))
-                or any(k in reservation for k in ("quote","vwap","vwap_verified","verified_quote_owner","_ws_proof","_native_evidence","_slot_admission"))):
+                or any(k in reservation for k in ("quote","vwap","vwap_verified","verified_quote_owner","_ws_proof","_native_evidence","_slot_admission","_kr_buy_proof"))):
             return out("KR_WS_NATIVE_PROOF_UNPROVEN")
         try:
             q,proof=native_volume_proof(gate,claim.scope,claim.item.event.symbol,now=now,
@@ -90,14 +93,14 @@ class IsolatedBuyDecisionHandoff:
             return self._reserve_kr_native_advisory(claim,quote=q,now=now,style=style,
                 vwap=float(q.native_weighted_average),vwap_verified=True,pivot=pivot,
                 trigger_ok=trigger_ok,setup_ok=setup_ok,verified_quote_owner=True,
-                max_quote_age=max_quote_age,policy_witness=policy_witness,_ws_proof=native_witness,**reservation)
+                max_quote_age=max_quote_age,policy_witness=policy_witness,_ws_proof=native_witness,kr_order_witness=kr_order_witness,**reservation)
         except (ValueError,TypeError,ArithmeticError,OverflowError):
             return out("KR_WS_NATIVE_PROOF_UNPROVEN")
 
     def _reserve_kr_native_advisory(self, claim, *, quote, now, style, vwap,
                                    vwap_verified, pivot, trigger_ok, setup_ok,
                                    verified_quote_owner, max_quote_age,
-                                   policy_witness, _ws_proof=None, **reservation):
+                                   policy_witness, _ws_proof=None, kr_order_witness=None, **reservation):
         """Evaluate exact native timing before isolated cash reservation.
 
         READY_SHADOW remains advisory: independent existing-policy approval,
@@ -139,9 +142,19 @@ class IsolatedBuyDecisionHandoff:
                 proof_data[0]="KR_NATIVE_WS_TIMING_V2"
                 proof_data.append(_ws_proof)
             evidence = hashlib.sha256(_dump(proof_data).encode()).hexdigest()
-        except (ValueError, TypeError, ArithmeticError, OverflowError):
+            native=None
+            if kr_order_witness is not None:
+                if _ws_proof is None or not isinstance(kr_order_witness,KRBuyOrderWitness):
+                    return out("KR_NATIVE_BUY_ORDER_UNPROVEN")
+                native=kr_order_witness.freeze(identity=reservation["identity"],symbol=claim.item.event.symbol,
+                    attempt_id=reservation["attempt_id"],client_key=reservation["client_order_key"],
+                    requested_qty=reservation["qty"],price_micros=_micros(reservation["limit_price"],"KRW"),
+                    evidence=evidence,event_id=claim.identity,event_digest=digest,
+                    cash_snapshot_id=reservation["cash_snapshot_id"],custody_snapshot_id=reservation["custody_snapshot_id"],
+                    quote_deadline=min(quote.event.source_at,quote.event.observed_at)+max_quote_age)
+        except (ValueError, TypeError, ArithmeticError, OverflowError, KeyError, AttributeError):
             return out("KR_NATIVE_ENTRY_EVIDENCE_UNPROVEN")
-        return self.reserve_then_complete(claim, _native_evidence=evidence, **reservation)
+        return self.reserve_then_complete(claim, _native_evidence=evidence, _kr_buy_proof=native, **reservation)
 
     def reserve_us_verified_policy(self, claim, *, policy, **reservation):
         """Narrow policy + timing path; no caller-only entry authorization bit.
@@ -207,7 +220,7 @@ class IsolatedBuyDecisionHandoff:
     def reserve_then_complete(self, claim, *, identity, attempt_id, client_order_key,
                               qty, limit_price, fee_buffer, currency, writer_term,
                               cash_snapshot_id, custody_snapshot_id,
-                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None):
+                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None, _kr_buy_proof=None):
         result = lambda status: HandoffResult(status, attempt_id)
         if (not isinstance(claim, DurableDecisionClaim) or claim.lane is not Lane.ENTRY
                 or claim.item.bar is None or claim.item.window is None
@@ -225,7 +238,8 @@ class IsolatedBuyDecisionHandoff:
         payload, digest = encode(claim.item)
         exact = dict(digest=digest, action_key=identity.action_key, attempt_id=attempt_id,
                      client_key=client_order_key, qty=qty, price_micros=price,
-                     fee_micros=fee, currency=currency, native_evidence=_native_evidence)
+                     fee_micros=fee, currency=currency, native_evidence=_native_evidence,
+                     native_kr_buy_proof=_kr_buy_proof,native_kr_buy_digest=kr_digest(_kr_buy_proof) if _kr_buy_proof is not None else None)
         k = self.inbox.key(claim.scope, Lane.ENTRY)
         if self._session is not None and not self._session.allows_item(claim.item):return result(advisory_fence_status(self._session))
         try:
@@ -253,6 +267,9 @@ class IsolatedBuyDecisionHandoff:
                 if reserve.status != "CASH_RESERVED_NOT_DISPATCH_AUTHORIZED":
                     return result(reserve.status)
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
+                if _kr_buy_proof is not None:
+                    c.execute(self.cash_gate.reserved.update().where(
+                        self.cash_gate.reserved.c.attempt_id==attempt_id).values(native_kr_order_required=True))
                 c.execute(self.outcomes.insert().values(identity=claim.identity, **exact))
                 done = c.execute(e.update().where(e.c.id == row["id"], e.c.state == "CLAIMED",
                     e.c.token == claim.token, e.c.term == claim.term).values(state="DONE", token=None, term=None))

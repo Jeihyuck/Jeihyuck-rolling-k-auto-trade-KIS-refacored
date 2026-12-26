@@ -62,6 +62,49 @@ class KRSubmitIntent:
 
 
 @dataclass(frozen=True)
+class KRBuyOrderWitness:
+    portfolio_epoch_id: str
+    order_type: str
+    authoritative: bool
+
+    def freeze(self, *, identity, symbol, attempt_id, client_key, requested_qty,
+               price_micros, evidence, event_id, event_digest, cash_snapshot_id,
+               custody_snapshot_id, quote_deadline):
+        if (self.authoritative is not True or self.order_type!="LIMIT"
+                or not isinstance(self.portfolio_epoch_id,str) or not self.portfolio_epoch_id
+                or identity.env!="practice" or identity.market!="KR" or identity.strategy_owner!="PB1"
+                or identity.action_instance is not None or not identity.action.startswith("BUY_ENTRY:")
+                or not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal()
+                or symbol=="122630" or type(requested_qty) is not int or not 0<requested_qty<=2**31-1
+                or type(price_micros) is not int or price_micros<=0 or price_micros%1_000_000
+                or any(not isinstance(v,str) or not v for v in (attempt_id,client_key,cash_snapshot_id,custody_snapshot_id))
+                or any(not isinstance(v,str) or len(v)!=64 or any(c not in "0123456789abcdef" for c in v)
+                       for v in (evidence,event_id,event_digest))):
+            raise ValueError("verified KR limit BUY order required")
+        return dict(env="practice",market="KR",side="BUY",strategy_owner="PB1",
+            account_scope=identity.account_id,trading_epoch_id=identity.trading_epoch_id,
+            portfolio_epoch_id=self.portfolio_epoch_id,position_cycle_id=identity.lifecycle_id,
+            action_key=identity.action_key,attempt_id=attempt_id,client_key=client_key,
+            symbol=symbol,requested_qty=requested_qty,trade_date=identity.trade_date.isoformat(),
+            order_type=self.order_type,price_micros=price_micros,evidence=evidence,event_id=event_id,
+            event_digest=event_digest,cash_snapshot_id=cash_snapshot_id,custody_snapshot_id=custody_snapshot_id,
+            quote_deadline=_clock(quote_deadline))
+
+
+def freeze_buy_intent(proof, *, identity, symbol, attempt_id, client_key, requested_qty, submitted_at):
+    expected=KRBuyOrderWitness(proof["portfolio_epoch_id"],proof["order_type"],True).freeze(
+        identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,requested_qty=requested_qty,
+        price_micros=proof["price_micros"],evidence=proof["evidence"],event_id=proof["event_id"],
+        event_digest=proof["event_digest"],cash_snapshot_id=proof["cash_snapshot_id"],
+        custody_snapshot_id=proof["custody_snapshot_id"],quote_deadline=datetime.fromisoformat(proof["quote_deadline"]))
+    stamp=_clock(submitted_at)
+    if (proof!=expected or submitted_at.astimezone(KST).date()!=identity.trade_date
+            or submitted_at>datetime.fromisoformat(expected["quote_deadline"])):
+        raise ValueError("KR BUY intent mismatch or expired")
+    return dict(expected,submitted_at=stamp)
+
+
+@dataclass(frozen=True)
 class RetainedKRAck:
     source: str
     authoritative: bool
@@ -94,7 +137,7 @@ class VerifiedKRAck:
     received_at: str
 
 
-def verify_original_ack(*,identity,symbol,attempt_id,client_key,receipt):
+def verify_original_ack(*,identity,symbol,attempt_id,client_key,receipt,side="SELL"):
     """Exact submit receipt alone proves ACK identity, never any fill.
 
     The retained raw response must match the durable possible-send intent and
@@ -105,8 +148,14 @@ def verify_original_ack(*,identity,symbol,attempt_id,client_key,receipt):
     if not isinstance(a.intent,dict):raise ValueError("original submit linkage required")
     submitted=datetime.fromisoformat(a.intent["submitted_at"])
     received=_clock(a.received_at)
-    expected=KRSubmitIntent(a.intent["portfolio_epoch_id"],a.intent["order_type"],submitted).freeze(
-        identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,requested_qty=a.intent["requested_qty"])
+    if side=="BUY":
+        expected=freeze_buy_intent({k:v for k,v in a.intent.items() if k!="submitted_at"},
+            identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,
+            requested_qty=a.intent["requested_qty"],submitted_at=submitted)
+    elif side=="SELL":
+        expected=KRSubmitIntent(a.intent["portfolio_epoch_id"],a.intent["order_type"],submitted).freeze(
+            identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,requested_qty=a.intent["requested_qty"])
+    else:raise ValueError("native ACK side unproven")
     if (a.intent!=expected or a.source!="ORIGINAL_SUBMIT_RECEIPT" or a.authoritative is not True
             or not isinstance(a.dispatch_token_digest,str) or len(a.dispatch_token_digest)!=64
             or any(c not in "0123456789abcdef" for c in a.dispatch_token_digest)

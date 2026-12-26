@@ -20,6 +20,11 @@ from .settlement_inbox import _digest
 class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
     def _check(self,c,identity,symbol,attempt_id,obs,*,receiving=False):
         physical,r,custody,cash=self._lock(c,identity,symbol,attempt_id)
+        # An original native runtime ACK is not a fill. Until its exact
+        # linked native-book receipt lane is connected, generic observations
+        # cannot change economics on this reservation.
+        if r["native_kr_order_required"]:
+            raise SettlementConflict("KR_BUY_LINKED_ORIGINAL_BOOK_REQUIRED")
         ack=c.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==attempt_id)).mappings().one_or_none()
         if (ack is None or ack["side"]!="BUY" or ack["symbol"]!=symbol or obs.env!="practice"
                 or obs.market!=identity.market or obs.account_scope!=identity.account_id
