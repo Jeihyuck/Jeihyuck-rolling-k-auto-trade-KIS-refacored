@@ -100,6 +100,13 @@ class IsolatedBuyCashGate:
           sa.Column("state",sa.JSON,nullable=False),sa.Column("state_digest",sa.String(64),nullable=False),
           sa.Column("reservation_proof_digest",sa.String(64),nullable=False),
           sa.CheckConstraint("filled_qty>0 AND filled_cost_micros>0 AND core_micros>=0 AND reserve_micros>=0 AND holding>=filled_qty"))
+        self.tqqq_cycle_close=sa.Table("cc_v4_iso_tqqq_cycle_close",md,
+          sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
+          sa.Column("epoch",sa.String,primary_key=True),sa.Column("cycle",sa.String,primary_key=True),
+          sa.Column("exit_day",sa.Date,nullable=False),sa.Column("exit_attempt",sa.String,nullable=False),
+          sa.Column("exit_digest",sa.String(64),nullable=False),sa.Column("cash_snapshot_id",sa.String,nullable=False),
+          sa.Column("cash_proof_digest",sa.String(64),nullable=False),sa.Column("custody_snapshot_id",sa.String,nullable=False),
+          sa.Column("custody_revision",sa.Integer,nullable=False),sa.Column("close_digest",sa.String(64),nullable=False))
         self.cash_refreshes=sa.Table("cc_v4_iso_buy_cash_refresh",md,
           sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),
           sa.Column("account",sa.String,nullable=False),sa.Column("snapshot_id",sa.String,nullable=False),

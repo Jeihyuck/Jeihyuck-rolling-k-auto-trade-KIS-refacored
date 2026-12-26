@@ -297,6 +297,11 @@ class IsolatedUSSessionRuntime:
             buy_gate=self._cash_gate,broker_snapshot=broker_snapshot,original_orders=original_orders,
             close_cutoff=self._gate.window.market_close,reviewed_at=self._gate.clock())
 
+    def complete_tqqq_cycle(self,*,cycle,proof):
+        from .tqqq_cycle_close import complete_cycle
+        return complete_cycle(self._cash_gate,scope=self._scope,writer_term=self._writer_term,
+            now=self._gate.clock(),cycle=cycle,proof=proof,outcomes=self._sell.outcomes,events=self._inbox.events)
+
     def refresh_sell_cash(self, proof):
         return self._sell_cash_refresh.refresh(scope=self._scope,writer_term=self._writer_term,
             now=self._gate.clock(),proof=proof)
