@@ -28,16 +28,11 @@ class NativeKRBuyBook:
     rows_sha256: str
 
 
-def receive_native_kr_buy(inbox, *, identity, symbol, attempt_id, client_key,
-                           broker_order_no, requested_qty, book):
-    """Validate original source and receive exact amount through native inbox.
-
-    Existing inbox requires a durable matching original ACK, reservation,
-    account/epoch/owner/cycle and exact client key. No original ACK discovery,
-    cancellation, position correction, KIS call, or real order authority.
-    """
+def native_kr_buy_observation(*, identity, symbol, attempt_id, client_key,
+                              broker_order_no, requested_qty, book):
+    """Pure original-book validation; does not prove a local ACK or apply money."""
     try:
-        if (not isinstance(inbox,IsolatedBuySettlementInbox) or not isinstance(identity,SemanticActionIdentity)
+        if (not isinstance(identity,SemanticActionIdentity)
                 or identity.env!="practice" or identity.market!="KR" or identity.strategy_owner!="PB1"
                 or not identity.action.upper().startswith("BUY_ENTRY:")
                 or not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal() or symbol=="122630"
@@ -80,4 +75,14 @@ def receive_native_kr_buy(inbox, *, identity, symbol, attempt_id, client_key,
                 execution_price=amount/filled,cumulative_notional=amount)
     except (ValueError,TypeError,KeyError,InvalidOperation,OverflowError) as exc:
         raise SettlementConflict("ISOLATED_KR_NATIVE_ORIGINAL_UNPROVEN") from exc
+    return obs
+
+
+def receive_native_kr_buy(inbox, *, identity, symbol, attempt_id, client_key,
+                           broker_order_no, requested_qty, book):
+    """Native receipt requires the isolated inbox's durable matching ACK."""
+    if not isinstance(inbox,IsolatedBuySettlementInbox):
+        raise SettlementConflict("ISOLATED_KR_NATIVE_ORIGINAL_UNPROVEN")
+    obs=native_kr_buy_observation(identity=identity,symbol=symbol,attempt_id=attempt_id,
+        client_key=client_key,broker_order_no=broker_order_no,requested_qty=requested_qty,book=book)
     return inbox.receive(identity=identity,symbol=symbol,attempt_id=attempt_id,observation=obs,authoritative_fill=True)
