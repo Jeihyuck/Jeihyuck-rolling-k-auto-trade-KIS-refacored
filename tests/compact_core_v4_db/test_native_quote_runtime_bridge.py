@@ -1,0 +1,170 @@
+"""Native holding events -> independent real isolated session decision inboxes."""
+from datetime import date
+from hashlib import sha256
+from threading import Event
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+import unittest
+from trader.compact_core_v4.decision_events import Lane
+from trader.compact_core_v4.durable_ws_owner import IsolatedWSLeaseRegistry
+from trader.compact_core_v4.isolated_ws_supervisor import FixtureNativeSocket,IsolatedNativeSocketSupervisor
+from trader.compact_core_v4.native_quote_runtime_bridge import IsolatedNativeQuoteRuntimeBridge
+from trader.compact_core_v4.native_ws_ingress import NativeSubscription
+from trader.compact_core_v4.ws_owner import ScopedWSOwner,WSOwner,WSPhase
+import test_isolated_ws_supervisor as wire
+import test_kr_session_runtime as kr
+import test_us_session_runtime as us
+
+
+def kr_trade(symbol,price="70100"):
+    fields=[symbol,"100000",price,"2","100","0.14","70000","69900","70200","69800","70200","70100","25","12345"]
+    fields+=['0']*(46-len(fields));fields[33]="20261224"
+    return "0|H0STCNT0|1|"+"^".join(fields)
+
+
+class BridgeFixture:
+    def wire_start(self,rt,subs,*,term=1,cap=4):
+        if not hasattr(self,"registry"):
+            self.registry=IsolatedWSLeaseRegistry(self.engine,fixture_clock=lambda:1_800_000_000.)
+            self.registry.metadata.drop_all(self.engine);self.registry.metadata.create_all(self.engine)
+            self.gate=ScopedWSOwner()
+        self.socket=FixtureNativeSocket()
+        self.s=IsolatedNativeSocketSupervisor(self.registry,self.gate,WSOwner(rt._scope,"bridge",f"g{term}",term),
+            self.socket,subs,max_subscriptions=len(subs),credential_fingerprint=sha256(b"fixture-bridge").hexdigest())
+        self.assertTrue(self.s.start(phase=WSPhase.TRADE_AM,subscriber_enabled=True,native_network_allowed=True,verified_owner=True))
+        self.bridge=IsolatedNativeQuoteRuntimeBridge(self.s,rt,capacity_per_symbol=cap)
+        for i,sub in enumerate(subs):
+            key=self.s.send_step(now_mono=i)
+            self.assertEqual(sub.key(rt._scope.market),key)
+            self.socket.incoming.append(wire.ack(key))
+            self.assertEqual("ACK",self.bridge.receive_step(received_at=self.now,now_mono=i+.1).ingress_status)
+        self.t=len(subs)+1
+
+    def receive(self,frame):
+        self.socket.incoming.append(frame);self.t+=.1
+        return self.bridge.receive_step(received_at=self.now,now_mono=self.t)
+
+    def wire_end(self):
+        if hasattr(self,"s"):self.s.stop()
+        if hasattr(self,"registry"):self.registry.metadata.drop_all(self.engine)
+
+
+class KRBridge(BridgeFixture,unittest.TestCase):
+    count=kr.KRRuntimeProtection.count
+    connect=kr.KRRuntimeProtection.connect
+    def setUp(self):
+        kr.KRRuntimeProtection.setUp(self)
+        self.now=kr.at(10,0,1)
+    def tearDown(self):
+        self.wire_end();kr.KRRuntimeProtection.tearDown(self)
+
+    def test_blocked_db_does_not_stop_receiver_or_other_symbol(self):
+        self.wire_start(self.rt,[NativeSubscription(s) for s in ("005930","086280","122630","000660")],cap=2)
+        self.assertEqual(1,self.receive(kr_trade("005930")).queued)
+        blocked=Event();release=Event();original=self.rt.offer_quote
+        def offer(q):
+            if q.event.symbol=="005930":
+                blocked.set()
+                if not release.wait(3):raise RuntimeError("fixture timeout")
+            return original(q)
+        with patch.object(self.rt,"offer_quote",side_effect=offer),ThreadPoolExecutor(max_workers=2) as pool:
+            f=pool.submit(self.bridge.dispatch_one,"005930")
+            try:
+                self.assertTrue(blocked.wait(1))
+                self.assertEqual(1,self.receive(kr_trade("005930")).queued)
+                self.assertEqual(1,self.receive(kr_trade("005930")).overflow)
+                self.assertEqual(1,self.receive(kr_trade("086280")).queued)
+                self.assertEqual("SYMBOL_WORKER_BUSY",self.bridge.dispatch_one("005930"))
+                self.assertEqual("QUEUED",pool.submit(self.bridge.dispatch_one,"086280").result(timeout=2))
+                self.assertEqual(1,self.receive(kr_trade("122630")).queued)
+                self.assertEqual("QUEUED",self.bridge.dispatch_one("122630"))
+                self.assertEqual(1,self.receive(kr_trade("000660")).unrouted)
+                other=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+                self.assertEqual(("CLAIMED","086280"),(other.status,other.claim.item.event.symbol))
+                inf=self.bridge.claim_protection(Lane.INFINITE_PROTECTION,term=1)
+                self.assertEqual(("CLAIMED","122630"),(inf.status,inf.claim.item.event.symbol))
+            finally:release.set()
+            self.assertEqual("QUEUED",f.result(timeout=2))
+        self.assertEqual("QUEUED",self.bridge.dispatch_one("005930"))
+        h=self.bridge.health()["005930"]
+        self.assertEqual((0,1,True),(h["pending"],h["overflow"],h["degraded"]))
+        first=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+        self.assertEqual("005930",first.claim.item.event.symbol)
+        self.assertTrue(self.rt._inbox.finish(first.claim))
+        second=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+        self.assertGreater(second.claim.item.event.sequence,first.claim.item.event.sequence)
+
+    def test_durable_symbol_backpressure_preserves_fifo_and_other_symbol(self):
+        self.wire_start(self.rt,[NativeSubscription("005930"),NativeSubscription("086280")])
+        for i in range(4):
+            self.receive(kr_trade("005930"));self.assertEqual("QUEUED",self.bridge.dispatch_one("005930"))
+        self.receive(kr_trade("005930"))
+        self.assertEqual("SYMBOL_BACKPRESSURE",self.bridge.dispatch_one("005930"))
+        self.assertEqual(1,self.bridge.health()["005930"]["pending"])
+        self.receive(kr_trade("086280"));self.assertEqual("QUEUED",self.bridge.dispatch_one("086280"))
+        c=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+        self.assertEqual("005930",c.claim.item.event.symbol)
+        self.assertTrue(self.rt._inbox.finish(c.claim))
+        self.assertEqual("QUEUED",self.bridge.dispatch_one("005930"))
+        self.assertFalse(self.bridge.health()["005930"]["degraded"])
+
+    def test_non_native_claim_is_returned_not_silently_retired(self):
+        self.wire_start(self.rt,[NativeSubscription("005930")])
+        self.assertEqual(("QUEUED",),self.rt.offer_quote(kr.quote(self.scope,"005930",self.now,93,1)))
+        self.assertEqual("NON_NATIVE_CLAIM_RETURNED",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
+        self.assertEqual("CLAIMED",self.rt.claim_next(Lane.PB1_PROTECTION,term=1).status)
+
+    def test_db_uncertainty_retries_same_quote_and_subscription_fence(self):
+        self.wire_start(self.rt,[NativeSubscription("005930")])
+        self.receive(kr_trade("005930"))
+        original=self.rt.offer_quote
+        def after_commit(q):
+            original(q);raise RuntimeError("after commit acknowledgment lost")
+        with patch.object(self.rt,"offer_quote",side_effect=after_commit):
+            self.assertEqual("DB_OFFER_UNCERTAIN",self.bridge.dispatch_one("005930"))
+        self.assertTrue(self.bridge.health()["005930"]["degraded"])
+        self.assertEqual("DUPLICATE",self.bridge.dispatch_one("005930"))
+        self.assertFalse(self.bridge.health()["005930"]["degraded"])
+        # Same connection loses and regains subscription: a fresh ACK alone
+        # cannot restore earlier queued values; a new trade establishes floor.
+        self.assertTrue(self.s.gate.revoke_subscription(self.s.owner,"005930"))
+        self.assertTrue(self.s.gate.acknowledge(self.s.owner,"005930",exchange=None,native_ack_verified=True))
+        self.receive(kr_trade("005930"))
+        self.assertEqual("QUEUED",self.bridge.dispatch_one("005930"))
+        self.assertEqual("STALE_NATIVE_CLAIM_RETIRED",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
+        self.assertEqual("CLAIMED",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
+
+    def test_disconnect_after_journal_old_generation_retired_not_dispatched(self):
+        self.wire_start(self.rt,[NativeSubscription("005930")])
+        self.receive(kr_trade("005930"));self.assertEqual("QUEUED",self.bridge.dispatch_one("005930"))
+        self.receive(kr_trade("005930"));old=self.bridge
+        self.assertTrue(self.s.stop())
+        self.assertEqual("GENERATION_OR_SUBSCRIPTION_FENCED",old.dispatch_one("005930"))
+        self.assertEqual("GENERATION_FENCED",old.claim_protection(Lane.PB1_PROTECTION,term=1).status)
+        self.wire_start(self.rt,[NativeSubscription("005930")],term=2)
+        self.receive(kr_trade("005930"));self.assertEqual("QUEUED",self.bridge.dispatch_one("005930"))
+        self.assertEqual("STALE_NATIVE_CLAIM_RETIRED",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
+        c=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+        self.assertEqual(("CLAIMED","g2"),(c.status,c.claim.item.event.generation))
+
+
+class USBridge(BridgeFixture,unittest.TestCase):
+    count=us.MandatoryProtectionRuntime.count
+    setUp=us.MandatoryProtectionRuntime.setUp
+    start=us.MandatoryProtectionRuntime.start
+    reopen=us.MandatoryProtectionRuntime.reopen
+    def tearDown(self):
+        self.wire_end();us.MandatoryProtectionRuntime.tearDown(self)
+    def test_pb1_tqqq_independent_quote_lanes_no_entry_wakeup(self):
+        self.start(day=date(2026,12,23));self.now=us.at(10,15,1,day=self.us.trading_date)
+        self.wire_start(self.runtime,[NativeSubscription(s,"NASDAQ") for s in ("A","TQQQ","B")])
+        for s in ("A","TQQQ"):
+            self.assertEqual(1,self.receive(wire.trade(("HDFSCNT0","DNAS"+s))).queued)
+            self.assertEqual("QUEUED",self.bridge.dispatch_one(s))
+        self.assertEqual(1,self.receive(wire.trade(("HDFSCNT0","DNASB"))).unrouted)
+        a=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+        t=self.bridge.claim_protection(Lane.INFINITE_PROTECTION,term=1)
+        self.assertEqual(("CLAIMED","A","US_WS_COLLECTOR"),(a.status,a.claim.item.event.symbol,a.claim.item.event.source_id))
+        self.assertEqual(("CLAIMED","TQQQ"),(t.status,t.claim.item.event.symbol))
+        self.assertEqual("PROTECTION_ONLY",self.bridge.claim_protection(Lane.ENTRY,term=1).status)
+        self.assertEqual("EMPTY_OR_BUSY",self.runtime.claim_next(Lane.ENTRY,term=1).status)
