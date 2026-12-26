@@ -7,6 +7,7 @@ guess, environment inheritance, broker connection, or production DB access.
 """
 from hashlib import sha256
 from pathlib import Path
+import re
 from tempfile import gettempdir
 import sqlalchemy as sa
 from sqlalchemy.dialects import sqlite, postgresql
@@ -30,7 +31,11 @@ class IsolatedWSLeaseRegistry:
             sa.Column("key", sa.String(64), primary_key=True),
             sa.Column("term", sa.BigInteger, nullable=False),
             sa.Column("active", sa.Boolean, nullable=False),
-            sa.Column("token", sa.Text, nullable=True))
+            sa.Column("token", sa.Text, nullable=True),
+            sa.Column("credential_fingerprint",sa.String(64),nullable=True))
+        self.credentials=sa.Table("cc_v4_iso_ws_credential",self.metadata,
+            sa.Column("fingerprint",sa.String(64),primary_key=True),
+            sa.Column("token",sa.Text,nullable=True))
         self.generations = sa.Table("cc_v4_iso_ws_generation", self.metadata,
             sa.Column("key", sa.String(64), primary_key=True),
             sa.Column("generation_key", sa.String(64), primary_key=True))
@@ -48,8 +53,14 @@ class IsolatedWSLeaseRegistry:
         return _dump({"scope":_scope(owner.scope),"owner_id":owner.owner_id,
                       "generation":owner.generation,"term":owner.term})
 
+    @staticmethod
+    def _fingerprint(value):
+        if not isinstance(value,str) or not re.fullmatch(r"[0-9a-f]{64}",value):
+            raise ValueError("opaque credential fingerprint required, never a raw appkey")
+        return value
+
     def acquire(self, owner, *, phase, subscriber_enabled, native_network_allowed,
-                verified_owner, _allow_same_owner=True):
+                verified_owner, _allow_same_owner=True, _credential_fingerprint=None):
         token = self.token(owner)
         if not isinstance(phase, WSPhase) or any(type(v) is not bool for v in
                 (subscriber_enabled, native_network_allowed, verified_owner)):
@@ -60,6 +71,16 @@ class IsolatedWSLeaseRegistry:
         gen = sha256(owner.generation.encode()).hexdigest()
         with self.engine.begin() as c:
             insert = sqlite.insert if c.dialect.name == "sqlite" else postgresql.insert
+            if _credential_fingerprint is not None:
+                self._fingerprint(_credential_fingerprint)
+                # Broker credential is shared across market/account/date scopes.
+                # Always lock this row before the scoped owner row.
+                c.execute(insert(self.credentials).values(fingerprint=_credential_fingerprint,token=None)
+                          .on_conflict_do_nothing(index_elements=["fingerprint"]))
+                credential=c.execute(sa.select(self.credentials).where(
+                    self.credentials.c.fingerprint==_credential_fingerprint).with_for_update()).mappings().one()
+                if credential["token"] is not None:
+                    return False
             # A write first also serializes competing SQLite writers. In PG
             # the existing owner row is locked before generation history.
             c.execute(insert(self.owners).values(key=key,term=0,active=False,token=None)
@@ -67,7 +88,8 @@ class IsolatedWSLeaseRegistry:
             row = c.execute(sa.select(self.owners).where(self.owners.c.key==key)
                             .with_for_update()).mappings().one()
             if row["active"]:
-                return _allow_same_owner and row["token"] == token and row["term"] == owner.term
+                return (_allow_same_owner and row["credential_fingerprint"] is None
+                        and row["token"] == token and row["term"] == owner.term)
             if owner.term <= row["term"]:
                 return False
             claimed = c.execute(insert(self.generations).values(key=key,generation_key=gen)
@@ -75,32 +97,51 @@ class IsolatedWSLeaseRegistry:
             if claimed.rowcount != 1:
                 return False
             c.execute(self.owners.update().where(self.owners.c.key==key)
-                      .values(term=owner.term,active=True,token=token))
+                      .values(term=owner.term,active=True,token=token,credential_fingerprint=_credential_fingerprint))
+            if _credential_fingerprint is not None:
+                c.execute(self.credentials.update().where(self.credentials.c.fingerprint==_credential_fingerprint)
+                          .values(token=token))
             return True
 
-    def acquire_fresh(self, owner, *, phase, subscriber_enabled, native_network_allowed, verified_owner):
+    def acquire_fresh(self, owner, *, phase, subscriber_enabled, native_network_allowed, verified_owner, credential_fingerprint):
         """Claim a new physical connection; an active identical token is not permission."""
+        self._fingerprint(credential_fingerprint)
         return self.acquire(owner,phase=phase,subscriber_enabled=subscriber_enabled,
                             native_network_allowed=native_network_allowed,verified_owner=verified_owner,
-                            _allow_same_owner=False)
+                            _allow_same_owner=False,_credential_fingerprint=credential_fingerprint)
 
-    def is_current(self, owner):
+    def is_current(self, owner, *, credential_fingerprint=None):
         """Read-only exact token check for supervisor lifecycle boundaries."""
         token = self.token(owner)
+        if credential_fingerprint is not None:self._fingerprint(credential_fingerprint)
         with self.engine.connect() as c:
-            return c.execute(sa.select(self.owners.c.key).where(
+            current=c.execute(sa.select(self.owners.c.key).where(
                 self.owners.c.key==self.key(owner.scope), self.owners.c.active.is_(True),
-                self.owners.c.term==owner.term, self.owners.c.token==token)).scalar_one_or_none() is not None
+                self.owners.c.term==owner.term, self.owners.c.token==token,
+                self.owners.c.credential_fingerprint==credential_fingerprint)).scalar_one_or_none() is not None
+            if not current or credential_fingerprint is None:return current
+            return c.execute(sa.select(self.credentials.c.fingerprint).where(
+                self.credentials.c.fingerprint==credential_fingerprint,self.credentials.c.token==token)).scalar_one_or_none() is not None
 
-    def retire(self, owner, *, verified_disconnect):
+    def retire(self, owner, *, verified_disconnect, credential_fingerprint=None):
         token = self.token(owner)
         if type(verified_disconnect) is not bool:
             raise ValueError("explicit stop evidence required")
         if not verified_disconnect:
             return False
+        if credential_fingerprint is not None:self._fingerprint(credential_fingerprint)
         with self.engine.begin() as c:
+            if credential_fingerprint is not None:
+                credential=c.execute(sa.select(self.credentials).where(
+                    self.credentials.c.fingerprint==credential_fingerprint).with_for_update()).mappings().one_or_none()
+                if credential is None or credential["token"]!=token:return False
             result = c.execute(self.owners.update().where(
                 self.owners.c.key==self.key(owner.scope),self.owners.c.active.is_(True),
-                self.owners.c.term==owner.term,self.owners.c.token==token)
+                self.owners.c.term==owner.term,self.owners.c.token==token,
+                self.owners.c.credential_fingerprint==credential_fingerprint)
                 .values(active=False))
-            return result.rowcount == 1
+            if result.rowcount!=1:return False
+            if credential_fingerprint is not None:
+                c.execute(self.credentials.update().where(self.credentials.c.fingerprint==credential_fingerprint)
+                          .values(token=None))
+            return True
