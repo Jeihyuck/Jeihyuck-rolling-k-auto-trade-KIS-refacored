@@ -348,3 +348,62 @@ class KRInfiniteProtection(unittest.TestCase):
             db.execute(self.buy.sell_cash_refreshes.update().values(proof_digest="e"*64))
             self.assertIsNone(verified_kr_completed_cycle(db,self.buy,**args))
         self.assertEqual(["capital"],fake.requests)
+        # Restore exact historical journal then start a later native cycle.
+        from trader.compact_core_v4.kr_infinite_restart_policy import KRCompletedCycleWitness,propose_kr_restart
+        from trader.compact_core_v4.kr_infinite_add import KRInfiniteCashWitness,KRInfiniteNewCycleWitness,cash_witness_digest,new_cycle_digest
+        from trader.compact_core_v4.decision_events import DecisionWorkset
+        from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
+        from test_kr_session_gate import window
+        from trader.compact_core_v4.kr_session_runtime import IsolatedKRSessionRuntime
+        with self.engine.begin() as db:
+            pd=db.execute(sa.select(self.buy.kr_infinite_cycle_close.c.cash_proof_digest)).scalar_one()
+            db.execute(self.buy.sell_cash_refreshes.update().values(proof_digest=pd))
+        old_day=self.scope.trading_date;self.scope=next_scope;self.now=at(10,day=self.scope.trading_date)
+        cycle="KRINF-"+self.scope.trading_date.strftime("%Y%m%d")+"-abcdef01"
+        with self.engine.begin() as db:
+            db.execute(self.g.binding.insert().values(market="KR",account=self.account,epoch=self.scope.epoch,
+                owner="KR_INFINITE",lifecycle=cycle,symbol="122630"))
+        self.work=DecisionWorkset(self.scope,self.work.pb1_holdings,frozenset(),self.work.observation_candidates,
+            self.work.entry_candidates,frozenset({"122630"}))
+        self.rt=IsolatedKRSessionRuntime(gateway=self.g,cash_gate=self.buy,protection_window=window(self.scope,"protection_day"),
+            entry_window=window(self.scope),workset=self.work,clock=lambda:self.now,writer_term=1)
+        self.rt._inbox.initialize(self.scope,Lane.INFINITE_PROTECTION,capacity=4,term=1)
+        hp=verify_holdings(scope=self.scope,broker_rows=(BrokerHolding(self.scope,"122630",0,0),
+            BrokerHolding(self.scope,"005930",10,10),BrokerHolding(self.scope,"086280",10,10)),
+            ledger_rows=(OwnershipWitness(self.scope,"005930","PB1","c1",10),OwnershipWitness(self.scope,"086280","PB1","c2",10)),
+            broker_snapshot_complete=True,ledger_scope_verified=True)
+        previous=replace(w.state,status=Status.COMPLETE,last_exit_date=old_day,cycle_complete_date=old_day)
+        prior=KRCompletedCycleWitness(self.scope,"c3",old_day,"portfolio",digest)
+        next_state=propose_kr_restart(scope=self.scope,previous=previous,state_proof=prior,next_cycle=cycle,
+            equity=Decimal(100000000),config=InfiniteConfig(),market_state="KR_NORMAL",regime_quality="OK",
+            holding=0,orderable=0,pending_buy=False,pending_sell=False,allow_entry=True)
+        nw=KRInfiniteCycleWitness(self.scope,next_state,BrokerPosition(0,0,0,50000),"portfolio",
+            "KIS_NATIVE_CYCLE_RECONCILED","",False,False,True);nw=replace(nw,source_digest=cycle_witness_digest(nw))
+        cash_w=KRInfiniteCashWitness(self.scope,"122630","sell-cash","psbl_order","ord_psbl_cash","3827950",
+            Decimal(3827950),Decimal(50000),self.now,"",True);cash_w=replace(cash_w,source_digest=cash_witness_digest(cash_w))
+        broker=replace(broker,scope=self.scope,observed_at=self.now)
+        startup=KRInfiniteNewCycleWitness(self.scope,cycle,"portfolio",broker,Decimal(100000000),"tot_evlu_amt",
+            "100000000","KIS_ORIGINAL_BALANCE",True,True,"",True,prior,previous)
+        startup=replace(startup,source_digest=new_cycle_digest(startup))
+        claim=self.offer(50000,1)
+        kwargs=dict(client_order_key="client-successor",writer_term=1,cash_snapshot_id="sell-cash",custody_snapshot_id="zero",
+            fee_buffer=Decimal(100),verified_fresh_cash=True,holdings=hp,witness=nw,cash_witness=cash_w,config=InfiniteConfig(),
+            market_state="KR_NORMAL",native_price_field="last",max_quote_age=timedelta(seconds=10),
+            max_cash_age=timedelta(seconds=30),verified_quote_owner=True)
+        tamper=replace(startup,completed_cycle=replace(prior,close_digest="b"*64))
+        tamper=replace(tamper,source_digest=new_cycle_digest(tamper))
+        self.assertEqual("KR_INF_NEW_CYCLE_PREDECESSOR_REQUIRED",self.rt.reserve_infinite_add(claim,attempt_id="wrong",new_cycle=tamper,**kwargs).status)
+        self.assertEqual(0,self.count(self.buy.kr_infinite_cycle_successor))
+        result=self.rt.reserve_infinite_add(claim,attempt_id="successor",new_cycle=startup,**kwargs)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",result.status)
+        self.assertEqual(1,self.count(self.buy.kr_infinite_cycle_successor))
+        with self.engine.connect() as db:
+            link=db.execute(sa.select(self.buy.kr_infinite_cycle_successor)).mappings().one()
+            self.assertEqual(("c3",cycle,"successor",digest),tuple(link[k] for k in ("previous_cycle","next_cycle","attempt_id","close_digest")))
+        from trader.execution_state import SemanticActionIdentity
+        ident=SemanticActionIdentity(
+            "practice",self.account,"KR",self.scope.epoch,"KR_INFINITE",cycle,"BUY:KR_INFINITE:UNIT:1",self.scope.trading_date)
+        arm=dict(identity=ident,symbol="122630",attempt_id="successor",writer_term=1,cash_snapshot_id="sell-cash",
+            custody_snapshot_id="zero",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+        self.assertIsNone(self.rt.arm_infinite_add(**arm))
+        self.assertEqual(["capital"],fake.requests)
