@@ -74,13 +74,22 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
         global_reasons.add("FINAL_ORIGINAL_ORDER_SNAPSHOT_UNPROVEN");return
     originals={(o.exchange,o.broker_order_no):o for o in snapshot.orders}
     a,t,k,c=g.actions,g.attempts,g.ack_bindings,g.cancel_proofs
+    n=g.local_no_send;binding=g.binding
     # Two reservation projections, one account-scoped SQL round trip. Keep
     # attempt-level quantities, not action-wide cumulatives across attempts.
     def project(r, side, requested, filled):
         return (sa.select(r.c.attempt_id,r.c.symbol,r.c.client_key,r.c.action_key,r.c.terminal,
             requested.label("requested"),filled.label("filled"),sa.literal(side).label("side"),
             a.c.env,a.c.market.label("claim_market"),a.c.account_id,a.c.trading_epoch_id,
-            a.c.strategy_owner,a.c.lifecycle_id,a.c.trade_date,a.c.active_attempt_id,
+            a.c.strategy_owner,a.c.lifecycle_id,a.c.trade_date,a.c.active_attempt_id,a.c.action,
+            r.c.writer_term.label("reservation_term"),
+            (r.c.native_economics_mode if side=="SELL" else sa.null()).label("native_economics_mode"),
+            *(col.label("no_send_"+col.name) for col in n.c),
+            sa.exists(sa.select(g.dispatch_journal.c.attempt_id).where(g.dispatch_journal.c.attempt_id==r.c.attempt_id)).label("has_dispatch"),
+            sa.exists(sa.select(g.receipts.c.attempt_id).where(g.receipts.c.attempt_id==r.c.attempt_id)).label("has_receipt"),
+            sa.exists(sa.select(binding.c.symbol).where(binding.c.market==r.c.market,binding.c.account==r.c.account,
+                binding.c.epoch==a.c.trading_epoch_id,binding.c.owner==a.c.strategy_owner,
+                binding.c.lifecycle==a.c.lifecycle_id,binding.c.symbol==r.c.symbol)).label("has_binding"),
             t.c.action_key.label("attempt_action_key"),t.c.requested_qty,t.c.client_order_key,
             t.c.cumulative_filled_qty,t.c.attempt_state,t.c.authoritative,
             k.c.market.label("ack_market"),k.c.account.label("ack_account"),k.c.symbol.label("ack_symbol"),
@@ -91,7 +100,7 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
             c.c.cancel_order_no,c.c.filled.label("cancel_filled"),c.c.cancelled,c.c.proof_digest.label("cancel_digest"))
             .select_from(r.outerjoin(a,r.c.action_key==a.c.action_key)
                 .outerjoin(t,r.c.attempt_id==t.c.attempt_id).outerjoin(k,r.c.attempt_id==k.c.attempt_id)
-                .outerjoin(c,r.c.attempt_id==c.c.attempt_id))
+                .outerjoin(c,r.c.attempt_id==c.c.attempt_id).outerjoin(n,r.c.attempt_id==n.c.attempt_id))
             .where(g._where(r,key),sa.or_(a.c.trade_date==scope.trading_date,a.c.trade_date.is_(None))))
     rows=conn.execute(sa.union_all(project(g.reservations,"SELL",g.reservations.c.requested,g.reservations.c.filled),
         project(buy_gate.reserved,"BUY",buy_gate.reserved.c.qty,buy_gate.reserved.c.filled_qty))).mappings().all()
@@ -106,15 +115,45 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
         ).select_from(applications.outerjoin(evidence,applications.c.last_evidence_id==evidence.c.evidence_id)).where(
         applications.c.env=="practice",applications.c.market==scope.market,
         applications.c.account_scope==key["account"],applications.c.broker_trade_date==scope.trading_date)
-    by_ledger={}
+    by_ledger={};ledger_clients=set()
     for l in conn.execute(q).mappings():
         lk=(l["trading_epoch_id"],l["strategy_owner"],l["position_cycle_id"],l["client_order_key"],l["exchange"],l["side"])
         by_ledger.setdefault(lk,[]).append(l)
+        ledger_clients.add((*lk[:4],lk[5]))
     matched_orders=set();matched_ledger=set()
     currency="KRW" if scope.market=="KR" else "USD"
     for r in rows:
         symbol=r["symbol"];okey=(r["exchange"],r["broker_order_no"])
         o=originals.get(okey)
+        if r["no_send_attempt_id"] is not None:
+            # An exact terminal CREATED denial has no broker order to match.
+            # Never infer this from a missing ACK, a terminal flag or an
+            # EXPIRED record. All contradictory evidence remains visible.
+            client=(r["trading_epoch_id"],r["strategy_owner"],r["lifecycle_id"],r["client_key"],r["side"])
+            expected=dict(market=scope.market,account=key["account"],symbol=symbol,
+                epoch=scope.epoch,lifecycle=r["lifecycle_id"],action_key=r["action_key"],
+                client_key=r["client_key"],trade_date=scope.trading_date,
+                writer_term=r["reservation_term"],requested=r["requested"],
+                reason="KR_PB1_SELL_PRETRADE_DENIED")
+            valid=(scope.market=="KR" and r["side"]=="SELL" and r["env"]=="practice"
+                and r["claim_market"]=="KR" and r["account_id"]==key["account"]
+                and r["trade_date"]==scope.trading_date and r["trading_epoch_id"]==scope.epoch
+                and r["strategy_owner"]=="PB1" and isinstance(r["action"],str)
+                and r["action"].upper().startswith("SELL:")
+                and isinstance(symbol,str) and len(symbol)==6 and symbol.isascii() and symbol.isdecimal()
+                and symbol!="122630" and r["has_binding"] is True
+                and all(r["no_send_"+k]==v for k,v in expected.items())
+                and r["no_send_broker_submit"] is False and r["no_send_order_http_attempted"] is False
+                and r["terminal"] is True and r["filled"]==0 and r["native_economics_mode"] is None
+                and r["attempt_action_key"]==r["action_key"] and r["requested_qty"]==r["requested"]
+                and r["client_order_key"]==r["client_key"] and r["cumulative_filled_qty"] is None
+                and r["attempt_state"]=="ABANDONED_PRE_SUBMIT" and r["authoritative"] is True
+                and r["active_attempt_id"]!=r["attempt_id"] and not r["has_dispatch"] and not r["has_receipt"]
+                and r["ack_market"] is None and r["cancel_market"] is None and client not in ledger_clients)
+            if not valid:mark(symbol,"FINAL_LOCAL_NO_SEND_UNPROVEN")
+            # Do not consume any broker original or native ledger entry.
+            # A later distinct attempt is reviewed normally in its own row.
+            continue
         if (r["env"]!="practice" or r["claim_market"]!=scope.market or r["account_id"]!=key["account"]
                 or r["trading_epoch_id"]!=scope.epoch or r["trade_date"]!=scope.trading_date
                 or r["ack_market"]!=scope.market or r["ack_account"]!=key["account"]
