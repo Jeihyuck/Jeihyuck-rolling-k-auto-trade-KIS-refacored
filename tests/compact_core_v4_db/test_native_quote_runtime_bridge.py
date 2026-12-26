@@ -163,6 +163,42 @@ class KRBridge(BridgeFixture,unittest.TestCase):
         self.assertIsNone(self.arm(out,"005930"))
         self.assertEqual(0,self.count(self.g.dispatch_journal))
 
+    def test_kr_native_urgent_6pct_stop_survives_overflow_and_stalled_tp(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        import sqlalchemy as sa
+        self.wire_start(self.rt,[NativeSubscription("005930"),NativeSubscription("086280")],cap=1)
+        self.assertEqual(1,self.receive(kr_trade("005930","108")).queued)
+        self.assertEqual("QUEUED",self.bridge.dispatch_one("005930"))
+        old=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).claim
+        self.assertEqual(1,self.receive(kr_trade("005930","97")).queued)
+        args=dict(term=1,holdings=self.hp,position=self.position("005930"),native_tick_id="native-tick-urgent",
+            native_price_field="bid",max_quote_age=timedelta(seconds=30),verified_quote_owner=True,
+            verified_native_policy=True,order_type="MARKET")
+        # A 3% breach must preserve the original two-confirmation soft-stop
+        # cadence, not become an urgent full sell on each websocket trade.
+        self.assertEqual("KR_URGENT_NOT_PROVEN_OR_BUSY",self.bridge.claim_urgent_native_kr_hard_stop("005930",**args).status)
+        self.assertEqual(1,self.receive(kr_trade("005930","93")).overflow)
+        urgent=self.bridge.claim_urgent_native_kr_hard_stop("005930",**args)
+        self.assertEqual("CLAIMED_URGENT_HARD_STOP",urgent.status)
+        self.assertFalse(self.rt._inbox.finish(old))
+        out=self.reserve(urgent.claim,"urgent-kr",contract=None,verified_stage_state=False,
+            native_tick_id="native-tick-urgent")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",10,"SELL:HARD_STOP:FULL_EXIT"),
+            (out.status,out.qty,out.identity.action))
+        token=self.arm(out,"005930");self.assertIsNotNone(token)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_sell_fake(token,fake,verified_fresh_quote=True))
+        self.assertEqual(["urgent-kr"],fake.requests)
+        self.assertEqual("QUEUED",self.bridge.dispatch_one("005930"))
+        self.assertEqual(1,self.receive(kr_trade("086280","93")).queued)
+        self.assertEqual("QUEUED",self.bridge.dispatch_one("086280"))
+        with self.engine.connect() as db:
+            rows=db.execute(sa.select(self.rt._inbox.events.c.state,self.rt._inbox.events.c.urgent_hard).where(
+                self.rt._inbox.events.c.symbol=="005930")).all()
+        self.assertCountEqual([("PENDING",False),("DONE",True),("PENDING",False)],rows)
+        self.s.gate.quarantine(self.s.owner)
+        self.assertEqual("GENERATION_FENCED",self.bridge.claim_urgent_native_kr_hard_stop("005930",**args).status)
+
     def kodex_native_reserve(self,attempt):
         import test_kr_infinite_add as add
         from trader.execution_state import SemanticActionIdentity

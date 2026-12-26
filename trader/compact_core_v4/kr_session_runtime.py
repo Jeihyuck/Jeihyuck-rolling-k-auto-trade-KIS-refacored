@@ -117,6 +117,23 @@ class IsolatedKRSessionRuntime:
             return KRClaimOutcome("SESSION_OR_WORKSET_FENCED")
         return KRClaimOutcome("CLAIMED",claim)
 
+    def claim_urgent_hard_stop(self,quote,*,term,holdings,position,native_tick_id,native_price_field,
+                              max_quote_age,verified_quote_owner,verified_native_policy,order_type):
+        """KR urgent native hard-stop advisory, preserving ordinary quotes."""
+        from .decision_inputs import bind_quote
+        try:
+            items=bind_quote(quote,self._workset)
+            if len(items)!=1 or items[0].lane is not Lane.PB1_PROTECTION or term!=self._writer_term:
+                return KRClaimOutcome("KR_URGENT_SCOPE_FENCED")
+            claim=self._inbox.claim_kr_urgent_hard_stop(items[0],term=term,holdings=holdings,position=position,
+                native_tick_id=native_tick_id,native_price_field=native_price_field,max_quote_age=max_quote_age,
+                verified_quote_owner=verified_quote_owner,verified_native_policy=verified_native_policy,order_type=order_type,
+                gate=self._protection,native_fence=self._native_quote_fence,outcomes=self._sell.outcomes)
+            if claim is None:return KRClaimOutcome("KR_URGENT_NOT_PROVEN_OR_BUSY")
+            return KRClaimOutcome("CLAIMED_URGENT_HARD_STOP",claim)
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
+            return KRClaimOutcome("KR_URGENT_EVIDENCE_UNPROVEN")
+
     def claim_next_infinite(self,*,term):
         if not self._protection.window.allows(self._scope,Lane.INFINITE_PROTECTION,self._protection.clock()):
             return KRClaimOutcome("SESSION_FENCED")
