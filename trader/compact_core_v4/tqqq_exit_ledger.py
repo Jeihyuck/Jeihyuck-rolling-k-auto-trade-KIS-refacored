@@ -47,28 +47,32 @@ class FirstExit:
     residual:int=0
     digest:str|None=None
     qty:int=0
+    day:date|None=None
+    attempt_id:str|None=None
+    broker_order_no:str|None=None
 
 
-def first_exit(conn,g,*,scope,cycle,outcomes,events):
+def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None):
     fail=lambda reason:FirstExit(reason)
     account=sha256(scope.account.encode()).hexdigest()
-    ident=SemanticActionIdentity("practice",account,"US",scope.epoch,"TQQQ_INFINITE",cycle,ACTION,scope.trading_date,action_instance="TP1")
+    ident=SemanticActionIdentity("practice",account,"US",scope.epoch,"TQQQ_INFINITE",cycle,ACTION,scope.trading_date,action_instance=group)
     pt,a,r,t,k,o,e,j=g.tqqq_exit_proofs,g.actions,g.reservations,g.attempts,g.ack_bindings,outcomes,events,g.dispatch_journal
     src=pt.join(r,r.c.attempt_id==pt.c.attempt_id).join(a,a.c.action_key==r.c.action_key).join(t,t.c.attempt_id==r.c.attempt_id).outerjoin(k,k.c.attempt_id==r.c.attempt_id).outerjoin(o,o.c.attempt_id==r.c.attempt_id).outerjoin(e,e.c.identity==o.c.identity).outerjoin(j,j.c.attempt_id==r.c.attempt_id)
-    x=conn.execute(sa.select(pt,a,r,t,k,o,e,j).select_from(src).where(pt.c.market=="US",pt.c.account==account,pt.c.epoch==scope.epoch,pt.c.cycle==cycle,pt.c.stage_group=="TP1")).mappings().one_or_none()
+    x=conn.execute(sa.select(pt,a,r,t,k,o,e,j).select_from(src).where(pt.c.market=="US",pt.c.account==account,pt.c.epoch==scope.epoch,pt.c.cycle==cycle,pt.c.stage_group==group)).mappings().one_or_none()
     if x is None:
+        if group!="TP1":return fail("TQQQ_TERMINAL_EXIT_ABSENT")
         # An earlier untracked legacy exit cannot be treated as no exit.
         prior=conn.execute(sa.select(a.c.action_key).where(a.c.market=="US",a.c.account_id==account,a.c.trading_epoch_id==scope.epoch,
             a.c.strategy_owner=="TQQQ_INFINITE",a.c.lifecycle_id==cycle,a.c.action==ACTION).limit(1)).first()
         return fail("TQQQ_FIRST_EXIT_LEGACY_PROOF_REQUIRED" if prior else "TQQQ_FIRST_EXIT_ABSENT")
     try:
         proof=x[pt.c.payload];p=proof["data"];day=x[a.c.trade_date];qty=x[r.c.requested];attempt=x[r.c.attempt_id];client=x[r.c.client_key]
-        old_identity=asdict(SemanticActionIdentity("practice",account,"US",scope.epoch,"TQQQ_INFINITE",cycle,ACTION,day,action_instance="TP1"));old_identity["trade_date"]=day.isoformat()
+        old_identity=asdict(SemanticActionIdentity("practice",account,"US",scope.epoch,"TQQQ_INFINITE",cycle,ACTION,day,action_instance=group));old_identity["trade_date"]=day.isoformat()
         if (p["identity"]!=old_identity or p["scope"]!=_scope(type(scope)(scope.market,scope.account,day,scope.epoch))
                 or x[r.c.market]!="US" or x[r.c.account]!=account or x[r.c.symbol]!="TQQQ"
-                or proof["digest"]!=sha256(_dump(p).encode()).hexdigest() or x[pt.c.proof_digest]!=proof["digest"] or p["group"]!="TP1" or p["stage"] not in {"TP1","TP1_DEFENSE","TP1_REBOUND"}
-                or p["identity"]["lifecycle_id"]!=cycle or p["qty"]!=qty or p["holding"]<qty or p["prior_digest"] is not None
-                or x[a.c.action_key]!=ident.action_key or x[a.c.action_instance]!="TP1" or x[a.c.action_state]!="SATISFIED" or x[a.c.active_attempt_id] is not None
+                or proof["digest"]!=sha256(_dump(p).encode()).hexdigest() or x[pt.c.proof_digest]!=proof["digest"] or p["group"]!=group or p["stage"] not in ({"TP1","TP1_DEFENSE","TP1_REBOUND"} if group=="TP1" else {group})
+                or p["identity"]["lifecycle_id"]!=cycle or p["qty"]!=qty or p["holding"]<qty or p["prior_digest"]!=prior_digest
+                or x[a.c.action_key]!=ident.action_key or x[a.c.action_instance]!=group or x[a.c.action_state]!="SATISFIED" or x[a.c.active_attempt_id] is not None
                 or x[r.c.terminal] is not True or x[r.c.filled]!=qty or x[t.c.attempt_state]!="FILLED" or x[t.c.authoritative] is not True
                 or x[t.c.cumulative_filled_qty]!=qty or x[t.c.client_order_key]!=client or x[k.c.side]!="SELL"
                 or x[k.c.market]!="US" or x[k.c.account]!=account or x[k.c.symbol]!="TQQQ" or x[k.c.client_key]!=client or x[k.c.trade_date]!=day
@@ -100,8 +104,39 @@ def first_exit(conn,g,*,scope,cycle,outcomes,events):
             return fail("TQQQ_FIRST_EXIT_RECEIPT_UNPROVEN")
         residual=p["holding"]-qty
         digest=sha256(_dump([proof["digest"],x[k.c.proof_digest],z[evidence.c.evidence_id],rows[0]["digest"],qty,str(z[applications.c.applied_notional])]).encode()).hexdigest()
-        return FirstExit("TQQQ_FIRST_EXIT_VERIFIED",p["stage"],residual,digest,qty)
+        return FirstExit("TQQQ_FIRST_EXIT_VERIFIED" if group=="TP1" else "TQQQ_TERMINAL_EXIT_VERIFIED",p["stage"],residual,digest,qty,day,attempt,x[k.c.broker_order_no])
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return fail("TQQQ_FIRST_EXIT_EVIDENCE_UNPROVEN")
+
+
+def first_exit(conn,g,*,scope,cycle,outcomes,events):
+    return _stage_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,group="TP1")
+
+
+def terminal_exit(conn,g,*,scope,cycle,outcomes,events):
+    """Prove full exit using exact linked native receipt, never a zero balance alone.
+
+    This is deliberately read-only. Cash and complete broker custody must
+    independently establish cycle completion before any restart authorization.
+    """
+    prior=first_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events)
+    if prior.status=="TQQQ_FIRST_EXIT_VERIFIED":
+        final=_stage_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,
+            group="TP2",prior_digest=prior.digest)
+        if final.status!="TQQQ_TERMINAL_EXIT_VERIFIED" or final.qty!=prior.residual:
+            return FirstExit("TQQQ_TERMINAL_EXIT_UNPROVEN")
+    else:
+        # CAPITAL_RECOVERY is an alternative initial full-exit stage.
+        # An unresolved TP1 or unclassified historic action is not evidence
+        # that this alternative is safe.
+        a=g.actions;account=sha256(scope.account.encode()).hexdigest()
+        other=conn.execute(sa.select(a.c.action_key).where(a.c.market=="US",a.c.account_id==account,
+            a.c.trading_epoch_id==scope.epoch,a.c.strategy_owner=="TQQQ_INFINITE",a.c.lifecycle_id==cycle,a.c.action==ACTION,
+            sa.or_(a.c.action_instance.is_(None),a.c.action_instance!="CAPITAL_RECOVERY")).limit(1)).first()
+        if other:return FirstExit("TQQQ_TERMINAL_EXIT_UNPROVEN")
+        final=_stage_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,group="CAPITAL_RECOVERY")
+    if final.status!="TQQQ_TERMINAL_EXIT_VERIFIED" or final.residual!=0:
+        return FirstExit("TQQQ_TERMINAL_EXIT_UNPROVEN")
+    return final
 
 
 def linked_stage_current(conn,g,*,scope,identity,symbol,attempt_id,custody,outcomes,events):

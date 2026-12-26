@@ -89,9 +89,43 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         self.dispatch(final,"snap2")
         client2="TQQQ_INF_V3:tqqq-life:2026-12-23:TP2";broker2="000556"
         self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,final.identity,"TQQQ","tp2",client2,broker2,"SELL"))
+        self.assertEqual("TQQQ_TERMINAL_EXIT_UNPROVEN",self.terminal().status)
         self.fill(final,client2,broker2,9,"55.99")
+        done=self.terminal()
+        self.assertEqual(("TQQQ_TERMINAL_EXIT_VERIFIED","TP2",9,0,broker2),(done.status,done.stage,done.qty,done.residual,done.broker_order_no))
         self.assertEqual(2,self.count(self.g.tqqq_exit_proofs))
         with self.engine.connect() as db:self.assertEqual(0,db.execute(sa.select(self.g.custody.c.holding).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).scalar_one())
+
+    def terminal(self):
+        from trader.compact_core_v4.tqqq_exit_ledger import terminal_exit
+        with self.engine.connect() as db:
+            return terminal_exit(db,self.g,scope=self.us,cycle="tqqq-life",outcomes=self.runtime._sell.outcomes,events=self.runtime._inbox.events)
+
+    def test_capital_recovery_requires_original_full_exit_receipt(self):
+        from dataclasses import replace
+        self.init();self.state=replace(self.state,cycle_age_trading_days=30)
+        out=self.reserve(self.quote("53.245"),"recovery",29,"53.245")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED","CAPITAL_RECOVERY",29),(out.status,out.identity.action_instance,out.qty))
+        self.assertEqual("TQQQ_TERMINAL_EXIT_UNPROVEN",self.terminal().status)
+        self.dispatch(out)
+        client="TQQQ_INF_V3:tqqq-life:2026-12-23:CAPITAL_RECOVERY";broker="000557"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,out.identity,"TQQQ","recovery",client,broker,"SELL"))
+        self.fill(out,client,broker,10,"53.24")
+        self.assertEqual("TQQQ_TERMINAL_EXIT_UNPROVEN",self.terminal().status)
+        self.fill(out,client,broker,29,"53.24")
+        done=self.terminal()
+        self.assertEqual(("TQQQ_TERMINAL_EXIT_VERIFIED","CAPITAL_RECOVERY",29,0,broker),(done.status,done.stage,done.qty,done.residual,done.broker_order_no))
+        self.assertEqual(done,self.terminal())
+        # Original brokerage trade date remains the 23rd after a new session.
+        # A reviewer on the 24th sees the same immutable terminal evidence.
+        from trader.compact_core_v4.tqqq_exit_ledger import terminal_exit
+        from trader.compact_core_v4.decision_events import Scope
+        following=Scope("US",self.us.account,date(2026,12,24),self.us.epoch)
+        with self.engine.connect() as db:
+            self.assertEqual(done,terminal_exit(db,self.g,scope=following,cycle="tqqq-life",outcomes=self.runtime._sell.outcomes,events=self.runtime._inbox.events))
+        with self.engine.begin() as db:
+            db.execute(self.g.tqqq_exit_proofs.update().where(self.g.tqqq_exit_proofs.c.attempt_id=="recovery").values(proof_digest="0"*64))
+        self.assertEqual("TQQQ_TERMINAL_EXIT_UNPROVEN",self.terminal().status)
 
     def test_caller_tp1_filled_without_original_proof_is_fenced(self):
         from dataclasses import replace
