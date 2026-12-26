@@ -50,3 +50,28 @@ def verified_kr_completed_cycle(db,buy,*,scope,cycle,exit_day,portfolio_epoch,
     if db.execute(sa.select(g.receipts.c.digest).where(g._where(g.receipts,physical),
         g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():return None
     return digest
+
+
+def kr_successor_reservation_values(db,buy,*,scope,proof,attempt_id,outcomes,events):
+    """Consume one exact prior KODEX cycle under the account writer."""
+    from .kr_infinite_restart_policy import KRCompletedCycleWitness
+    w=proof.completed_cycle
+    if (type(w) is not KRCompletedCycleWitness or w.scope!=scope
+        or w.portfolio_epoch!=proof.portfolio_epoch_id or w.cycle==proof.identity.lifecycle_id
+        or proof.unit_no!=1 or proof.holding or proof.orderable):return None
+    digest=verified_kr_completed_cycle(db,buy,scope=scope,cycle=w.cycle,exit_day=w.exit_day,
+        portfolio_epoch=w.portfolio_epoch,cash_snapshot_id=proof.cash_snapshot_id,
+        custody_snapshot_id=proof.custody_snapshot_id,outcomes=outcomes,events=events)
+    if digest is None or digest!=w.close_digest:return None
+    key=dict(market="KR",account=proof.identity.account_id,epoch=scope.epoch)
+    t=buy.kr_infinite_cycle_successor;g=buy.g;a=g.actions
+    if db.execute(sa.select(t.c.attempt_id).where(g._where(t,key),
+        sa.or_(t.c.previous_cycle==w.cycle,t.c.next_cycle==proof.identity.lifecycle_id))).first():return None
+    # Reject other active/historically unresolved lifecycles and foreign epochs.
+    other=db.execute(sa.select(a.c.action_key).select_from(a.outerjoin(t,sa.and_(
+        t.c.market==a.c.market,t.c.account==a.c.account_id,t.c.epoch==a.c.trading_epoch_id,t.c.previous_cycle==a.c.lifecycle_id))).where(
+        a.c.env=="practice",a.c.market=="KR",a.c.account_id==proof.identity.account_id,a.c.strategy_owner=="KR_INFINITE",
+        sa.or_(a.c.trading_epoch_id!=scope.epoch,sa.and_(a.c.lifecycle_id!=w.cycle,t.c.attempt_id.is_(None)))).limit(1)).first()
+    if other:return None
+    return dict(**key,previous_cycle=w.cycle,next_cycle=proof.identity.lifecycle_id,attempt_id=attempt_id,
+        portfolio_epoch=w.portfolio_epoch,close_digest=digest)

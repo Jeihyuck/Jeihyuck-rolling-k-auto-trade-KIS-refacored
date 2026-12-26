@@ -197,7 +197,8 @@ class IsolatedKRSessionRuntime:
         return self._buy.reserve_then_complete(claim,identity=p.identity,attempt_id=attempt_id,client_order_key=client_order_key,
             qty=p.qty,limit_price=Decimal(p.price_micros)/1_000_000,fee_buffer=fee_buffer,currency="KRW",
             writer_term=writer_term,cash_snapshot_id=cash_snapshot_id,custody_snapshot_id=custody_snapshot_id,
-            verified_fresh_cash=True,verified_entry_authorized=True,_native_evidence=p.payload()["digest"],_kr_infinite_add=p)
+            verified_fresh_cash=True,verified_entry_authorized=True,_native_evidence=p.payload()["digest"],_kr_infinite_add=p,
+            _kr_close_tables=(self._sell.outcomes,self._inbox.events))
 
     def takeover_lane(self,lane,*,prior_term,new_term,isolated_owner_stopped):
         gate=self._gate(lane)
