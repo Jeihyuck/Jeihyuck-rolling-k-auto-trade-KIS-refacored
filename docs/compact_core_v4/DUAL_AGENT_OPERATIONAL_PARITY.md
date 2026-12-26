@@ -282,3 +282,21 @@ only after this proof; wrong monetary amount, missing order, stale revision,
 incomplete/earlier broker snapshot and pending receipts block. Rollback and
 restart exact replay do not double-credit or release a BUY reservation.
 No real source, transfer, broker action, strategy change or deployment.
+
+
+### TQQQ source parity pass, 2026-12-27 KST
+
+The source head is still `a9abeee40d953efed614a0f75790af0033f54a00`.
+Read source PR changes and tests for #102 (ownership), #308 (two-session
+bootstrap), #345 (defensive micro entry), #461 (BUY-only DB accounting skipped
+for a native SELL), and #472 (exact-cycle DB query). Map independently merged
+V4 #596–602 and #566 to their bounded verified portions only. No applicable row
+is closed. In particular, #345's order-router budget check uses
+`max(1 + policy_cost_buffer, broker_cash_safety_buffer)` and hard $125
+all-in cap, not just the strategy notional. An isolated correction was
+developed and tested against adverse buffer/fee values, but not yet registered
+or merged when this audit was prepared. Original account configuration and
+real Practice tests are still required. #102's recovery, #308's daily original
+confirmation producer, #461 latency/actual DB query count, and #472 source
+filter/migration all remain explicit open parity obligations. No production
+branch, broker action, policy or DB change.
