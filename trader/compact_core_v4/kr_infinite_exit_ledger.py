@@ -16,7 +16,7 @@ from trader.settlement.core import ExactKRCumulativeSellObservation, SettlementC
 from trader.settlement.schema import applications,evidence
 from .decision_events import Scope,Lane
 from .durable_decision_inbox import IsolatedDurableDecisionInbox
-from .kr_infinite_protection import ACTION,REASONS
+from .kr_infinite_protection import ACTION,FINAL_ACTION,REASONS
 from .kr_ack_evidence import KRSubmitIntent
 from .kr_pb1_native_proposal import kr_proof_digest
 from .kr_sell_native_amount import verify_kodex_original_sell
@@ -34,12 +34,12 @@ class KRInfiniteExitEvidence:
     portfolio_epoch:str|None=None
 
 
-def read_kr_infinite_first_exit(conn,g,*,scope,cycle,outcomes,events):
+def _read_kr_infinite_exit(conn,g,*,scope,cycle,outcomes,events,action,prior=None):
     fail=lambda code:KRInfiniteExitEvidence(code)
     if not isinstance(scope,Scope) or scope.market!="KR" or not isinstance(cycle,str) or not cycle:
         return fail("KR_INF_INITIAL_EXIT_SCOPE_UNPROVEN")
     account=sha256(scope.account.encode()).hexdigest()
-    ident=SemanticActionIdentity("practice",account,"KR",scope.epoch,"KR_INFINITE",cycle,ACTION,scope.trading_date)
+    ident=SemanticActionIdentity("practice",account,"KR",scope.epoch,"KR_INFINITE",cycle,action,scope.trading_date)
     a,r,t,k,o,e,j=g.actions,g.reservations,g.attempts,g.ack_bindings,outcomes,events,g.dispatch_journal
     src=(a.outerjoin(r,r.c.action_key==a.c.action_key).outerjoin(t,t.c.attempt_id==r.c.attempt_id)
          .outerjoin(k,k.c.attempt_id==r.c.attempt_id).outerjoin(o,o.c.attempt_id==r.c.attempt_id)
@@ -52,7 +52,7 @@ def read_kr_infinite_first_exit(conn,g,*,scope,cycle,outcomes,events):
         day=x[a.c.trade_date];qty=x[r.c.requested];attempt=x[r.c.attempt_id];client=x[r.c.client_key]
         if (type(day) is not date or day>scope.trading_date or x[a.c.env]!="practice" or x[a.c.market]!="KR"
                 or x[a.c.account_id]!=account or x[a.c.trading_epoch_id]!=scope.epoch or x[a.c.strategy_owner]!="KR_INFINITE"
-                or x[a.c.lifecycle_id]!=cycle or x[a.c.action]!=ACTION or x[a.c.action_instance] is not None
+                or x[a.c.lifecycle_id]!=cycle or x[a.c.action]!=action or x[a.c.action_instance] is not None
                 or type(qty) is not int or qty<=0 or x[a.c.action_state]!="SATISFIED"
                 or x[a.c.active_attempt_id] is not None or x[a.c.target_qty]!=qty or x[a.c.cumulative_filled_qty]!=qty
                 or x[r.c.terminal] is not True or x[r.c.filled]!=qty or x[r.c.market]!="KR" or x[r.c.account]!=account
@@ -66,7 +66,11 @@ def read_kr_infinite_first_exit(conn,g,*,scope,cycle,outcomes,events):
         proof=x[o.c.native_kr_proof];intent=x[j.c.kr_native_intent]
         if (not isinstance(proof,dict) or proof.get("kind")!="KR_INFINITE_NATIVE_PROTECTION_V1"
                 or proof.get("action_key")!=ident.action_key or proof.get("cycle")!=cycle or proof.get("native_lifecycle")!=cycle
-                or proof.get("symbol")!="122630" or proof.get("qty")!=qty or proof.get("reason") not in REASONS
+                or proof.get("symbol")!="122630" or proof.get("qty")!=qty
+                or proof.get("reason") not in (REASONS if action==ACTION else {"TAKE_PROFIT_TP2"})
+                or (action==ACTION and proof.get("prior_exit_digest") is not None)
+                or (action==FINAL_ACTION and (prior is None or proof.get("prior_exit_digest")!=prior.digest
+                    or proof.get("portfolio_epoch")!=prior.portfolio_epoch or proof.get("holding")!=prior.residual or qty!=prior.residual))
                 or type(proof.get("holding")) is not int or proof["holding"]<qty
                 or proof.get("event_id")!=x[o.c.identity] or proof.get("event_digest")!=x[o.c.digest]
                 or kr_proof_digest(proof)!=x[o.c.native_kr_proof_digest] or x[o.c.client_key]!=client
@@ -75,7 +79,7 @@ def read_kr_infinite_first_exit(conn,g,*,scope,cycle,outcomes,events):
                 or x[j.c.action_key]!=ident.action_key or x[j.c.writer_term]!=x[r.c.writer_term]
                 or x[j.c.status] not in ("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")):
             return fail("KR_INF_INITIAL_EXIT_PROPOSAL_UNPROVEN")
-        old_ident=SemanticActionIdentity("practice",account,"KR",scope.epoch,"KR_INFINITE",cycle,ACTION,day)
+        old_ident=SemanticActionIdentity("practice",account,"KR",scope.epoch,"KR_INFINITE",cycle,action,day)
         if KRSubmitIntent(proof["portfolio_epoch"],"MARKET",datetime.fromisoformat(intent["submitted_at"])).freeze(
                 identity=old_ident,symbol="122630",attempt_id=attempt,client_key=client,requested_qty=qty)!=intent:
             return fail("KR_INF_INITIAL_EXIT_PROPOSAL_UNPROVEN")
@@ -107,6 +111,24 @@ def read_kr_infinite_first_exit(conn,g,*,scope,cycle,outcomes,events):
             return fail("KR_INF_INITIAL_EXIT_RECEIPT_UNPROVEN")
         digest=kr_proof_digest([ident.action_key,x[k.c.native_receipt_digest],x[o.c.native_kr_proof_digest],
             z[ev.c.evidence_id],receipt_digest,qty,str(int(amount))])
-        return KRInfiniteExitEvidence("KR_INF_INITIAL_EXIT_VERIFIED",proof["reason"],qty,amount,proof["holding"]-qty,digest,proof["portfolio_epoch"])
+        return KRInfiniteExitEvidence("KR_INF_INITIAL_EXIT_VERIFIED" if action==ACTION else "KR_INF_FINAL_EXIT_VERIFIED",proof["reason"],qty,amount,proof["holding"]-qty,digest,proof["portfolio_epoch"])
     except (KeyError,ValueError,TypeError,ArithmeticError,AttributeError,SettlementConflict):
         return fail("KR_INF_INITIAL_EXIT_EVIDENCE_UNPROVEN")
+
+
+def read_kr_infinite_first_exit(conn,g,*,scope,cycle,outcomes,events):
+    return _read_kr_infinite_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,action=ACTION)
+
+
+def read_kr_infinite_terminal_exit(conn,g,*,scope,cycle,outcomes,events):
+    """Original exact full KODEX exit, independent cash/custody still required."""
+    first=read_kr_infinite_first_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events)
+    if first.status!="KR_INF_INITIAL_EXIT_VERIFIED":
+        return KRInfiniteExitEvidence("KR_INF_TERMINAL_EXIT_UNPROVEN")
+    if first.native_reason=="TAKE_PROFIT_CAPITAL_RECOVERY":
+        if first.residual!=0:return KRInfiniteExitEvidence("KR_INF_TERMINAL_EXIT_UNPROVEN")
+        return KRInfiniteExitEvidence("KR_INF_TERMINAL_EXIT_VERIFIED",first.native_reason,first.qty,first.amount,0,first.digest,first.portfolio_epoch)
+    final=_read_kr_infinite_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,action=FINAL_ACTION,prior=first)
+    if final.status!="KR_INF_FINAL_EXIT_VERIFIED" or final.residual!=0:
+        return KRInfiniteExitEvidence("KR_INF_TERMINAL_EXIT_UNPROVEN")
+    return KRInfiniteExitEvidence("KR_INF_TERMINAL_EXIT_VERIFIED",final.native_reason,final.qty,final.amount,0,final.digest,final.portfolio_epoch)
