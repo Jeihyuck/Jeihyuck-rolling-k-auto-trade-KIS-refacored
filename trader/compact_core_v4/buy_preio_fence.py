@@ -126,6 +126,9 @@ class IsolatedBuyPreIOFence:
                 or linked[1] is None or linked[1].isoformat()!=data["quote_deadline"]):return None
             evidence=c.execute(sa.select(outcome.c.native_evidence).where(outcome.c.attempt_id==p.attempt_id)).scalar_one_or_none()
             if evidence!=actual:return None
+            # Restart reservations are not yet dispatch authorization;
+            # the next slice rechecks the exact predecessor at final send.
+            if data.get("completed_cycle") is not None:return None
             if data["prior_state_digest"] is not None:
                 from .tqqq_cycle_settlement import ready_tqqq_predecessor
                 if ready_tqqq_predecessor(c,self.buy,proof_data=data)!=data["prior_state_digest"]:return None

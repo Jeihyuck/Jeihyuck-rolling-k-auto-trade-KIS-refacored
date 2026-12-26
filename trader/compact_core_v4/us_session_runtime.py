@@ -205,9 +205,27 @@ class IsolatedUSSessionRuntime:
         out=lambda reason:HandoffResult(reason,attempt_id)
         if (not self._valid_claim(claim) or claim.lane is not Lane.INFINITE_PROTECTION or writer_term!=self._writer_term):
             return out("TQQQ_NATIVE_BUY_RUNTIME_FENCED")
+        from trader.us.infinite.models import Status,InfiniteState
+        from .tqqq_native_buy import TQQQBuyWitness,TQQQCompletedCycleWitness,witness_digest
+        from .tqqq_cycle_close import verified_completed_cycle
+        completed=None
+        if isinstance(witness,TQQQBuyWitness) and isinstance(witness.state,InfiniteState) and witness.state.status is Status.COMPLETE:
+            from hashlib import sha256
+            try:
+                if witness.scope!=self._scope or witness_digest(witness)!=witness.native_source_digest:return out("TQQQ_NATIVE_BUY_EVIDENCE_UNPROVEN")
+            except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return out("TQQQ_NATIVE_BUY_EVIDENCE_UNPROVEN")
+            if witness.state.last_exit_date==self._scope.trading_date:return out("TQQQ_NATIVE_BLOCK")
+            key=dict(market="US",account=sha256(self._scope.account.encode()).hexdigest())
+            with self._inbox.engine.begin() as db:
+                writer=self._gateway._locked(db,self._gateway.writer,key,"term")
+                if writer is None or writer["term"]!=writer_term or writer["epoch"]!=self._scope.epoch:return out("WRITER_NOT_CURRENT")
+                digest=verified_completed_cycle(db,self._cash_gate,scope=self._scope,cycle=witness.state.cycle_id,exit_day=witness.state.last_exit_date,
+                    cash_snapshot_id=witness.cash_snapshot_id,custody_snapshot_id=witness.custody_snapshot_id,outcomes=self._sell.outcomes,events=self._inbox.events)
+            if digest is None:return out("TQQQ_COMPLETED_CYCLE_PROOF_REQUIRED")
+            completed=TQQQCompletedCycleWitness(self._scope,witness.state.cycle_id,witness.state.last_exit_date,digest)
         proposal=propose_tqqq_native_buy(claim.item,scope=self._scope,now=self._gate.clock(),holdings=holdings,
             witness=witness,fee_buffer=fee_buffer,max_quote_age=max_quote_age,max_cash_age=max_cash_age,
-            native_price_field=native_price_field,verified_quote_owner=verified_quote_owner,new_cycle_id=new_cycle_id)
+            native_price_field=native_price_field,verified_quote_owner=verified_quote_owner,new_cycle_id=new_cycle_id,completed_cycle=completed)
         p=proposal.proof
         if p is None:return out(proposal.status)
         from .tqqq_cycle_settlement import ready_tqqq_predecessor
@@ -225,7 +243,8 @@ class IsolatedUSSessionRuntime:
         return self._buy.reserve_then_complete(claim,identity=p.identity,attempt_id=attempt_id,client_order_key=client,qty=p.qty,
             limit_price=Decimal(p.price_micros)/1_000_000,fee_buffer=fee_buffer,currency="USD",writer_term=writer_term,
             cash_snapshot_id=p.cash_snapshot_id,custody_snapshot_id=p.custody_snapshot_id,
-            verified_fresh_cash=True,verified_entry_authorized=True,_native_evidence=p.payload()["digest"],_tqqq_buy=p)
+            verified_fresh_cash=True,verified_entry_authorized=True,_native_evidence=p.payload()["digest"],_tqqq_buy=p,
+            _tqqq_close_tables=(self._sell.outcomes,self._inbox.events))
 
     def reserve_verified_entry(self,claim,**inputs):
         if not self._valid_reservation(claim,inputs) or "now" in inputs:

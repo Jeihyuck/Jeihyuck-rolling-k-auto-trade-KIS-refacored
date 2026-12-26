@@ -226,7 +226,7 @@ class IsolatedBuyDecisionHandoff:
     def reserve_then_complete(self, claim, *, identity, attempt_id, client_order_key,
                               qty, limit_price, fee_buffer, currency, writer_term,
                               cash_snapshot_id, custody_snapshot_id,
-                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None, _kr_buy_proof=None,_kr_infinite_add=None,_tqqq_buy=None):
+                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None, _kr_buy_proof=None,_kr_infinite_add=None,_tqqq_buy=None,_tqqq_close_tables=None):
         result = lambda status: HandoffResult(status, attempt_id)
         if (not isinstance(claim, DurableDecisionClaim) or claim.scope != claim.item.event.scope
                 or event_identity(claim.item) != claim.identity or not isinstance(identity, SemanticActionIdentity)):
@@ -313,7 +313,7 @@ class IsolatedBuyDecisionHandoff:
                     symbol=claim.item.event.symbol, attempt_id=attempt_id, client_order_key=client_order_key,
                     qty=qty, limit_price=limit_price, fee_buffer=fee_buffer, currency=currency,
                     writer_term=writer_term, cash_snapshot_id=cash_snapshot_id, custody_snapshot_id=custody_snapshot_id,
-                    verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c, _slot_admission=_slot_admission,_kr_infinite_add=_kr_infinite_add,_tqqq_buy=_tqqq_buy)
+                    verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c, _slot_admission=_slot_admission,_kr_infinite_add=_kr_infinite_add,_tqqq_buy=_tqqq_buy,_tqqq_close_tables=_tqqq_close_tables)
                 if reserve.status != "CASH_RESERVED_NOT_DISPATCH_AUTHORIZED":
                     return result(reserve.status)
                 if not native_current():raise NativeGenerationExpired()

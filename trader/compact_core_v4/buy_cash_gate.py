@@ -107,6 +107,12 @@ class IsolatedBuyCashGate:
           sa.Column("exit_digest",sa.String(64),nullable=False),sa.Column("cash_snapshot_id",sa.String,nullable=False),
           sa.Column("cash_proof_digest",sa.String(64),nullable=False),sa.Column("custody_snapshot_id",sa.String,nullable=False),
           sa.Column("custody_revision",sa.Integer,nullable=False),sa.Column("close_digest",sa.String(64),nullable=False))
+        self.tqqq_cycle_successor=sa.Table("cc_v4_iso_tqqq_cycle_successor",md,
+          sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
+          sa.Column("epoch",sa.String,primary_key=True),sa.Column("previous_cycle",sa.String,primary_key=True),
+          sa.Column("next_cycle",sa.String,nullable=False),sa.Column("attempt_id",sa.String,nullable=False,unique=True),
+          sa.Column("close_digest",sa.String(64),nullable=False),
+          sa.UniqueConstraint("market","account","epoch","next_cycle"))
         self.cash_refreshes=sa.Table("cc_v4_iso_buy_cash_refresh",md,
           sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),
           sa.Column("account",sa.String,nullable=False),sa.Column("snapshot_id",sa.String,nullable=False),
@@ -134,7 +140,7 @@ class IsolatedBuyCashGate:
           sa.UniqueConstraint("market","account","new_digest"))
     def reserve_initial_buy(self,*,scope,identity,symbol,attempt_id,client_order_key,qty,limit_price,
                             fee_buffer,currency,writer_term,cash_snapshot_id,custody_snapshot_id,
-                            verified_fresh_cash,verified_entry_authorized,_conn=None,_slot_admission=None,_kr_infinite_add=None,_tqqq_buy=None):
+                            verified_fresh_cash,verified_entry_authorized,_conn=None,_slot_admission=None,_kr_infinite_add=None,_tqqq_buy=None,_tqqq_close_tables=None):
         blocked=lambda reason:ReservationResult(reason,attempt_id)
         if (not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or identity.env!="practice" or identity.market!=scope.market
@@ -242,11 +248,20 @@ class IsolatedBuyCashGate:
                     a.c.lifecycle_id==identity.lifecycle_id,a.c.strategy_owner=="KR_INFINITE",
                     a.c.action.in_((ACTION,FINAL_ACTION))).limit(1)).first():
                     return blocked("KR_INF_ADD_EXIT_STAGE_PRESENT")
+            successor=None
             if _tqqq_buy is not None and _tqqq_buy.holding==0:
+                from .tqqq_cycle_close import successor_reservation_values
                 a=self.g.actions
-                if c.execute(sa.select(a.c.action_key).where(a.c.env=="practice",a.c.market=="US",a.c.account_id==identity.account_id,
-                        a.c.strategy_owner=="TQQQ_INFINITE",a.c.lifecycle_id!=identity.lifecycle_id).limit(1)).first():
-                    return blocked("TQQQ_NEW_CYCLE_PREDECESSOR_REQUIRED")
+                prior_exists=c.execute(sa.select(a.c.action_key).where(a.c.env=="practice",a.c.market=="US",a.c.account_id==identity.account_id,
+                    a.c.strategy_owner=="TQQQ_INFINITE",a.c.lifecycle_id!=identity.lifecycle_id).limit(1)).first() is not None
+                if _tqqq_buy.completed_cycle is not None:
+                    if not isinstance(_tqqq_close_tables,tuple) or len(_tqqq_close_tables)!=2:return blocked("TQQQ_NEW_CYCLE_PREDECESSOR_REQUIRED")
+                    successor=successor_reservation_values(c,self,scope=scope,proof=_tqqq_buy,attempt_id=attempt_id,
+                        outcomes=_tqqq_close_tables[0],events=_tqqq_close_tables[1])
+                    if successor is None:return blocked("TQQQ_NEW_CYCLE_PREDECESSOR_REQUIRED")
+                elif prior_exists:return blocked("TQQQ_NEW_CYCLE_PREDECESSOR_REQUIRED")
+            elif _tqqq_buy is not None and _tqqq_buy.completed_cycle is not None:
+                return blocked("TQQQ_NEW_CYCLE_PREDECESSOR_REQUIRED")
             if _slot_admission is not None and budget is None:
                 # Unknown preexisting claims cannot silently disappear from a new budget.
                 if c.execute(sa.select(self.reserved.c.attempt_id).where(
@@ -312,6 +327,8 @@ class IsolatedBuyCashGate:
                 if used>=_slot_admission.capacity:return blocked("US_NEW_POSITION_SLOTS_RESERVED")
             result=self.g.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=False,allow_partial_retry=False,_conn=c)
             if not result.acquired:return blocked("SEMANTIC_CLAIM_BLOCKED")
+            if successor is not None:
+                c.execute(self.tqqq_cycle_successor.insert().values(**successor))
             c.execute(self.reserved.insert().values(**physical,epoch=scope.epoch,attempt_id=attempt_id,action_key=identity.action_key,client_key=client_order_key,qty=qty,price_micros=price,fee_micros=fee,reserved_micros=required,currency=currency,writer_term=writer_term,terminal=False,
                 native_kr_order_required=_kr_infinite_add is not None,
                 native_infinite_buy_proof=None if _kr_infinite_add is None else _kr_infinite_add.payload(),
