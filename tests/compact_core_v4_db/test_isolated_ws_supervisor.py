@@ -1,3 +1,4 @@
+from hashlib import sha256
 from datetime import date, datetime, timedelta, timezone
 import json
 import os
@@ -33,6 +34,7 @@ class SupervisorTest(unittest.TestCase):
         self.registry.metadata.drop_all(self.engine);self.registry.metadata.create_all(self.engine)
         self.gate=ScopedWSOwner()
         self.scope=Scope("US","isolated",date(2026,12,23),"epoch")
+        self.fingerprint=sha256(b'fixture-credential').hexdigest()
         self.owner=WSOwner(self.scope,"fixture","g1",1)
         self.subs=[NativeSubscription("AAPL","NASDAQ"),NativeSubscription("IBM","NYSE")]
         self.flags=dict(phase=WSPhase.TRADE_AM,subscriber_enabled=True,native_network_allowed=True,verified_owner=True)
@@ -50,12 +52,38 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual(1,a.transport.open_calls+b.transport.open_calls)
         self.assertTrue((a if outcomes[0] else b).stop())
 
-    def make(self,owner=None,transport=None,gate=None,subs=None):
-        return IsolatedNativeSocketSupervisor(self.registry,gate or self.gate,owner or self.owner,transport or FixtureNativeSocket(),subs or self.subs,max_subscriptions=29,ack_timeout=2)
+    def make(self,owner=None,transport=None,gate=None,subs=None,fingerprint=None):
+        return IsolatedNativeSocketSupervisor(self.registry,gate or self.gate,owner or self.owner,transport or FixtureNativeSocket(),subs or self.subs,max_subscriptions=29,credential_fingerprint=fingerprint or self.fingerprint,ack_timeout=2)
 
     def feed(self,s,frame,t):
         s.transport.incoming.append(frame)
         return s.receive_step(received_at=self.now,now_mono=t)
+
+    def test_same_credential_cross_market_account_and_epoch_single_owner(self):
+        a=self.make();self.assertTrue(a.start(**self.flags))
+        scope=Scope('KR','different-account',date(2026,12,24),'new-epoch')
+        other=WSOwner(scope,'other','kr-g1',1)
+        b=self.make(owner=other,subs=[NativeSubscription('005930')])
+        self.assertFalse(b.start(**self.flags))
+        self.assertEqual(0,b.transport.open_calls)
+        self.assertFalse(self.registry.retire(self.owner,verified_disconnect=True))
+        self.assertFalse(self.registry.retire(self.owner,verified_disconnect=True,credential_fingerprint=sha256(b'wrong').hexdigest()))
+        self.assertTrue(self.registry.is_current(self.owner,credential_fingerprint=self.fingerprint))
+        # A distinct proof digest has separate credential capacity.
+        c=self.make(owner=other,subs=[NativeSubscription('005930')],fingerprint=sha256(b'other-fixture').hexdigest())
+        self.assertTrue(c.start(**self.flags));self.assertTrue(c.stop())
+        self.assertTrue(a.stop())
+        b2=self.make(owner=WSOwner(scope,'other','kr-g2',2),subs=[NativeSubscription('005930')])
+        self.assertTrue(b2.start(**self.flags));self.assertTrue(b2.stop())
+
+    def test_cross_scope_concurrency_one_credential_socket(self):
+        a=self.make();other=WSOwner(Scope('KR','different',date(2026,12,24),'epoch'),'other','kr',1)
+        b=self.make(owner=other,subs=[NativeSubscription('005930')])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=[f.result() for f in (pool.submit(a.start,**self.flags),pool.submit(b.start,**self.flags))]
+        self.assertCountEqual([True,False],results)
+        self.assertEqual(1,a.transport.open_calls+b.transport.open_calls)
+        self.assertTrue((a if results[0] else b).stop())
 
     def test_prep_and_duplicate_socket_blocked_am_pm_reuses(self):
         s=self.make()
@@ -100,7 +128,7 @@ class SupervisorTest(unittest.TestCase):
         self.feed(s,trade(a),.2)
         self.assertEqual("FEED_QUARANTINED",self.feed(s,ack(("(null)",""),"1","APPKEY ALREADY IN USE"),.3).status)
         self.assertIsNone(self.gate.read(self.scope,"AAPL",**self.fresh))
-        self.assertTrue(self.registry.is_current(self.owner))
+        self.assertTrue(self.registry.is_current(self.owner,credential_fingerprint=self.fingerprint))
         new=self.make(owner=WSOwner(self.scope,"fixture","g2",2))
         self.assertFalse(new.start(**self.flags))
         t.close_proven=True

@@ -58,11 +58,12 @@ class FixtureNativeSocket:
 
 
 class IsolatedNativeSocketSupervisor:
-    def __init__(self,registry,gate,owner,transport,subscriptions,*,max_subscriptions,**pump_policy):
+    def __init__(self,registry,gate,owner,transport,subscriptions,*,max_subscriptions,credential_fingerprint,**pump_policy):
         if (not isinstance(registry,IsolatedWSLeaseRegistry) or not isinstance(gate,ScopedWSOwner)
             or not isinstance(owner,WSOwner) or type(transport) is not FixtureNativeSocket):
             raise ValueError("isolated registry, owner, and exact fixture transport required")
         self.registry=registry
+        self.credential_fingerprint=registry._fingerprint(credential_fingerprint)
         self.gate=gate
         self.owner=owner
         self.transport=transport
@@ -79,17 +80,17 @@ class IsolatedNativeSocketSupervisor:
         with self._guard:
             if self._terminated or self._claimed:
                 return False
-            if not self.registry.acquire_fresh(self.owner,**flags):
+            if not self.registry.acquire_fresh(self.owner,credential_fingerprint=self.credential_fingerprint,**flags):
                 return False
             self._claimed=True
             if not self.gate.acquire(self.owner,**flags):
-                self.registry.retire(self.owner,verified_disconnect=True) # no transport opened
+                self.registry.retire(self.owner,verified_disconnect=True,credential_fingerprint=self.credential_fingerprint) # no transport opened
                 self._claimed=False
                 self._terminated=True
                 return False
             if not self.transport.open():
                 self.gate.quarantine(self.owner)
-                self.registry.retire(self.owner,verified_disconnect=True) # no transport opened by this supervisor
+                self.registry.retire(self.owner,verified_disconnect=True,credential_fingerprint=self.credential_fingerprint) # no transport opened by this supervisor
                 self._claimed=False
                 self._terminated=True
                 return False
@@ -99,7 +100,7 @@ class IsolatedNativeSocketSupervisor:
     def transition(self,phase):
         with self._guard:
             return (self._running and phase in (WSPhase.TRADE_AM,WSPhase.TRADE_PM)
-                    and self.registry.is_current(self.owner) and self.gate.is_current(self.owner))
+                    and self.registry.is_current(self.owner,credential_fingerprint=self.credential_fingerprint) and self.gate.is_current(self.owner))
 
     def send_step(self,*,now_mono):
         with self._guard:
@@ -154,7 +155,7 @@ class IsolatedNativeSocketSupervisor:
             # Unknown physical closure keeps the durable token reserved.
             if not self.transport.close():
                 return False
-            retired=self.registry.retire(self.owner,verified_disconnect=True)
+            retired=self.registry.retire(self.owner,verified_disconnect=True,credential_fingerprint=self.credential_fingerprint)
             if retired:
                 self._claimed=False
             return retired
