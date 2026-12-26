@@ -19,7 +19,7 @@ def state_digest(values):
         "reserve_micros","holding","fill_complete","custody_proven","state","reservation_proof_digest")]).encode()).hexdigest()
 
 
-def advance_tqqq_cycle(c,buy,*,identity,res,custody,obs,total,delta_qty,delta_cost):
+def advance_tqqq_cycle(c,buy,*,identity,res,custody,obs,total,delta_qty,delta_cost,tqqq_stage_tables=None):
     t=buy.tqqq_cycle_state
     key=dict(market="US",account=identity.account_id,epoch=identity.trading_epoch_id,cycle=identity.lifecycle_id)
     try:
@@ -40,6 +40,17 @@ def advance_tqqq_cycle(c,buy,*,identity,res,custody,obs,total,delta_qty,delta_co
             or custody["holding"]!=p["holding"]+res["filled_qty"]
             or res["filled_qty"]+delta_qty!=obs.cumulative_qty or res["filled_cost_micros"]+delta_cost!=total):
             raise ValueError("TQQQ linked fill proof mismatch")
+        if p.get("completed_cycle") is not None:
+            from datetime import date
+            from .decision_events import Scope
+            from .tqqq_cycle_close import linked_successor_history
+            ps=p["scope"];scope=Scope(ps[0],ps[1],date.fromisoformat(ps[2]),ps[3])
+            if (scope.market!=identity.market or sha256(scope.account.encode()).hexdigest()!=identity.account_id
+                or scope.trading_date!=identity.trade_date or scope.epoch!=identity.trading_epoch_id
+                or not isinstance(tqqq_stage_tables,tuple) or len(tqqq_stage_tables)!=2
+                or not linked_successor_history(c,buy,scope=scope,identity=identity,attempt_id=res["attempt_id"],data=p,
+                    outcomes=tqqq_stage_tables[0],events=tqqq_stage_tables[1])):
+                raise ValueError("TQQQ previous close or successor changed")
         row=c.execute(sa.select(t).where(buy.g._where(t,key)).with_for_update()).mappings().one_or_none()
         if row is None:
             if res["filled_qty"] or res["filled_cost_micros"] or p.get("prior_state_digest") is not None:raise ValueError("TQQQ missing cumulative predecessor")

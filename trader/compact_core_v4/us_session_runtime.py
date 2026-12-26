@@ -62,7 +62,7 @@ class IsolatedUSSessionRuntime:
         self._sell_cash_refresh=IsolatedUSSellCashRefresh(cash_gate)
         self._custody_refresh=IsolatedCustodyRefresh(gateway,cash_gate=cash_gate)
         self.receipts=IsolatedUSReceiptRuntime(scope=self._scope,gateway=gateway,cash_gate=cash_gate,
-            sell_outcomes=self._sell.outcomes,buy_outcomes=self._buy.outcomes)
+            sell_outcomes=self._sell.outcomes,buy_outcomes=self._buy.outcomes,native_events=self._inbox.events)
 
     @property
     def metadata(self):

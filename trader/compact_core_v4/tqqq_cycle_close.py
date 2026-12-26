@@ -62,23 +62,15 @@ def complete_cycle(buy,*,scope,writer_term,now,cycle,proof,outcomes,events):
     return "TQQQ_CYCLE_COMPLETE_NO_ORDER_AUTHORITY"
 
 
-def verified_completed_cycle(db,buy,*,scope,cycle,exit_day,cash_snapshot_id,custody_snapshot_id,outcomes,events,own_attempt_id=None):
-    """Return immutable prior close digest only for a later, zero-custody cycle.
-
-    Call under the account writer lock. This is evidence, not a BUY permit.
-    Current cash/custody may have refreshed since the terminal session; the
-    historical cash journal and original SELL receipt still must match.
-    """
+def verified_close_history(db,buy,*,scope,cycle,exit_day,outcomes,events):
+    """Bounded original terminal receipt and immutable close/cash journal."""
     from datetime import date
     if (not isinstance(scope,Scope) or scope.market!="US" or type(exit_day) is not date or exit_day>=scope.trading_date
             or not isinstance(cycle,str) or not cycle):return None
     key=dict(market="US",account=sha256(scope.account.encode()).hexdigest());g=buy.g;t=buy.tqqq_cycle_close
     k={**key,"epoch":scope.epoch,"cycle":cycle}
     row=db.execute(sa.select(t).where(g._where(t,k))).mappings().one_or_none()
-    cash=g._locked(db,buy.cash,key,"spendable_micros");custody=g._locked(db,g.custody,{**key,"symbol":"TQQQ"},"holding")
-    if (row is None or row["exit_day"]!=exit_day or cash is None or cash["epoch"]!=scope.epoch or cash["uncertain"]
-        or cash["snapshot_id"]!=cash_snapshot_id or custody is None or custody["uncertain"] or custody["holding"]!=0
-        or custody["orderable"]!=0 or custody["snapshot_id"]!=custody_snapshot_id):return None
+    if row is None or row["exit_day"]!=exit_day:return None
     values={name:row[name] for name in ("exit_day","exit_attempt","exit_digest","cash_snapshot_id","cash_proof_digest","custody_snapshot_id","custody_revision")}
     digest=sha256(_dump({**k,**values,"exit_day":exit_day.isoformat()}).encode()).hexdigest()
     if digest!=row["close_digest"]:return None
@@ -88,6 +80,23 @@ def verified_completed_cycle(db,buy,*,scope,cycle,exit_day,cash_snapshot_id,cust
     final=terminal_exit(db,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events)
     if (final.status!="TQQQ_TERMINAL_EXIT_VERIFIED" or final.day!=exit_day
         or final.attempt_id!=row["exit_attempt"] or final.digest!=row["exit_digest"]):return None
+    return digest
+
+
+def verified_completed_cycle(db,buy,*,scope,cycle,exit_day,cash_snapshot_id,custody_snapshot_id,outcomes,events,own_attempt_id=None):
+    """Return immutable prior close digest only for a later, zero-custody cycle.
+
+    Call under the account writer lock. This is evidence, not a BUY permit.
+    Current cash/custody may have refreshed since the terminal session; the
+    historical cash journal and original SELL receipt still must match.
+    """
+    digest=verified_close_history(db,buy,scope=scope,cycle=cycle,exit_day=exit_day,outcomes=outcomes,events=events)
+    if digest is None:return None
+    key=dict(market="US",account=sha256(scope.account.encode()).hexdigest());g=buy.g
+    cash=g._locked(db,buy.cash,key,"spendable_micros");custody=g._locked(db,g.custody,{**key,"symbol":"TQQQ"},"holding")
+    if (cash is None or cash["epoch"]!=scope.epoch or cash["uncertain"]
+        or cash["snapshot_id"]!=cash_snapshot_id or custody is None or custody["uncertain"] or custody["holding"]!=0
+        or custody["orderable"]!=0 or custody["snapshot_id"]!=custody_snapshot_id):return None
     # Do not use a historic zero-balance proof while another lifecycle has
     # an unresolved BUY/SELL or an unprocessed native receipt on this symbol.
     physical={**key,"symbol":"TQQQ"}
@@ -123,8 +132,8 @@ def successor_reservation_values(db,buy,*,scope,proof,attempt_id,outcomes,events
     return dict(**key,previous_cycle=w.cycle,next_cycle=proof.identity.lifecycle_id,attempt_id=attempt_id,close_digest=digest)
 
 
-def linked_successor_current(db,buy,*,scope,identity,attempt_id,data,outcomes,events):
-    """Recheck the exact consumed close and fresh zero custody before send."""
+def linked_successor_history(db,buy,*,scope,identity,attempt_id,data,outcomes,events):
+    """Verify the exact consumed predecessor and original terminal evidence."""
     from datetime import date
     try:
         w=data["completed_cycle"]
@@ -136,8 +145,25 @@ def linked_successor_current(db,buy,*,scope,identity,attempt_id,data,outcomes,ev
         row=db.execute(sa.select(t).where(buy.g._where(t,key))).mappings().one_or_none()
         if (row is None or row["next_cycle"]!=identity.lifecycle_id or row["attempt_id"]!=attempt_id
             or row["close_digest"]!=w["close_digest"]):return False
-        digest=verified_completed_cycle(db,buy,scope=scope,cycle=w["cycle"],exit_day=date.fromisoformat(w["exit_day"]),
-            cash_snapshot_id=data["cash_snapshot_id"],custody_snapshot_id=data["custody_snapshot_id"],
-            outcomes=outcomes,events=events,own_attempt_id=attempt_id)
+        digest=verified_close_history(db,buy,scope=scope,cycle=w["cycle"],exit_day=date.fromisoformat(w["exit_day"]),outcomes=outcomes,events=events)
         return digest is not None and digest==w["close_digest"]
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
+
+
+def linked_successor_current(db,buy,*,scope,identity,attempt_id,data,outcomes,events):
+    """Recheck the exact consumed close and fresh zero custody before send."""
+    from datetime import date
+    if not linked_successor_history(db,buy,scope=scope,identity=identity,attempt_id=attempt_id,data=data,outcomes=outcomes,events=events):return False
+    # The account writer is already held. Do not repeat the original receipt
+    # reads merely to check cash and custody immediately before I/O.
+    key=dict(market="US",account=identity.account_id);g=buy.g
+    cash=g._locked(db,buy.cash,key,"spendable_micros");custody=g._locked(db,g.custody,{**key,"symbol":"TQQQ"},"holding")
+    if (cash is None or cash["epoch"]!=scope.epoch or cash["uncertain"] or cash["snapshot_id"]!=data["cash_snapshot_id"]
+        or custody is None or custody["uncertain"] or custody["holding"]!=0 or custody["orderable"]!=0
+        or custody["snapshot_id"]!=data["custody_snapshot_id"]):return False
+    physical={**key,"symbol":"TQQQ"}
+    for table in (g.reservations,buy.reserved):
+        if db.execute(sa.select(table.c.attempt_id).where(g._where(table,physical),table.c.terminal.is_(False),
+            table.c.attempt_id!=attempt_id).limit(1)).first():return False
+    return db.execute(sa.select(g.receipts.c.digest).where(g._where(g.receipts,physical),
+        g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first() is None

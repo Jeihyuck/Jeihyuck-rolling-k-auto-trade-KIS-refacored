@@ -25,6 +25,10 @@ def buy_receipt_body(identity,symbol,attempt_id,observation):
 
 
 class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
+    def __init__(self,cash_gate,*,tqqq_stage_tables=None):
+        super().__init__(cash_gate)
+        self._tqqq_stage_tables=tqqq_stage_tables
+
     def _check(self,c,identity,symbol,attempt_id,obs,*,receiving=False,native_proof=None):
         physical,r,custody,cash=self._lock(c,identity,symbol,attempt_id)
         ack=c.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==attempt_id)).mappings().one_or_none()
@@ -133,7 +137,7 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
             if ident.strategy_owner=="TQQQ_INFINITE":
                 from .tqqq_cycle_settlement import advance_tqqq_cycle
                 advance_tqqq_cycle(c,self.buy,identity=ident,res=res,custody=custody,obs=observation,total=total,
-                    delta_qty=decision.qty_delta,delta_cost=delta)
+                    delta_qty=decision.qty_delta,delta_cost=delta,tqqq_stage_tables=self._tqqq_stage_tables)
             full=observation.cumulative_qty==res["qty"]
             snap=self.g.claims.record_observation(ident,attempt_id=attempt,state="FILLED" if full else "PARTIALLY_FILLED",cumulative_filled_qty=observation.cumulative_qty,authoritative=True,_conn=c)
             if snap.cumulative_filled_qty!=observation.cumulative_qty or (full and snap.active_attempt_id is not None):
