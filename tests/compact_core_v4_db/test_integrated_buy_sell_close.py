@@ -38,6 +38,12 @@ from trader.us.pb1.swing_runner_exit_v3 import evaluate_v3_runner
 from trader.settlement.core import SettlementObservation
 from trader.settlement.schema import metadata as settlement_md,applications
 import test_buy_cash_gate as fixture
+from trader.compact_core_v4.us_session_gate import IsolatedUSSessionGate
+from trader.compact_core_v4.native_quote_generation_fence import NativeQuoteGenerationFence
+from trader.compact_core_v4.us_runner_native_proposal import propose_us_runner,runner_client_key
+from trader.compact_core_v4.us_runner_stage_ledger import read_runner_stages
+from tests.compact_core_v4.test_us_runner_native_proposal import runner_inputs
+from test_us_session_gate import plan
 
 
 class IntegratedBuySellClose(unittest.TestCase):
@@ -55,6 +61,7 @@ class IntegratedBuySellClose(unittest.TestCase):
         self.exchange="KRX" if market=="KR" else "NASD"
         self.qty=12 if market=="KR" else 10
         self.at=datetime(2026,12,24,0 if market=="KR" else 14,30,tzinfo=timezone.utc)
+        self.now=self.at
         self.ident=SemanticActionIdentity("practice",self.account,market,self.s.epoch,self.owner,"cycle","BUY_ENTRY:ENTRY" if market=="KR" else "ENTRY",self.s.trading_date)
         settlement_md.drop_all(self.engine);settlement_md.create_all(self.engine)
         with self.engine.begin() as c:
@@ -67,7 +74,12 @@ class IntegratedBuySellClose(unittest.TestCase):
     def connect_lanes(self):
         self.inbox=IsolatedDurableDecisionInbox(self.engine)
         self.buy_handoff=IsolatedBuyDecisionHandoff(self.inbox,self.buy)
-        self.sell_handoff=IsolatedDecisionReservationHandoff(self.inbox,self.g)
+        if self.s.market=="US":
+            self.us_gate=IsolatedUSSessionGate(plan(self.s),lambda:self.now)
+            self.us_native=NativeQuoteGenerationFence(self.s)
+            self.sell_handoff=IsolatedDecisionReservationHandoff(self.inbox,self.g,
+                us_session_gate=self.us_gate,native_quote_fence=self.us_native)
+        else:self.sell_handoff=IsolatedDecisionReservationHandoff(self.inbox,self.g)
     def restart(self):
         self.engine.dispose();self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g);self.connect_lanes()
     def close(self,expected=None,day=frozenset()):
@@ -111,7 +123,7 @@ class IntegratedBuySellClose(unittest.TestCase):
         self.assertEqual(["buy"],fake.requests)
     def protection(self):
         mark=108 if self.s.market=="KR" else 114
-        at=self.at+timedelta(hours=1)
+        at=self.at+timedelta(hours=1);self.now=at
         e=DecisionEvent(self.s,self.symbol,EventKind.QUOTE,"ws","g",1,at,at)
         q=QuoteSnapshot(e,Decimal(mark),Decimal(mark),Decimal(mark+1))
         work=DecisionWorkset(self.s,frozenset({self.symbol}),frozenset(),frozenset())
@@ -131,18 +143,30 @@ class IntegratedBuySellClose(unittest.TestCase):
             proof=verify_holdings(scope=self.s,broker_rows=(BrokerHolding(self.s,self.symbol,self.qty,self.qty),),ledger_rows=(OwnershipWitness(self.s,self.symbol,self.owner,"cycle",self.qty),),broker_snapshot_complete=True,ledger_scope_verified=True)
             d=evaluate_us_runner_protection(claim.item,holdings=proof,position=position,evidence=ev,native_mark=mark,native_price_field="bid")
             self.assertEqual(d,evaluate_v3_runner(entry_price=100.0,verified_high=120.0,current_price=mark,holding_qty=self.qty,orderable_qty=self.qty,trend_state="HEALTHY",trend_verified=True,high_verified=True,atr_evidence=ev["atr_evidence"],partial_stage_status="NOT_TRIGGERED",final_stage_status="NOT_TRIGGERED",policy=contract["management"]["runner_exit"]))
-            qty=d["qty"];action="SELL:RUNNER_PARTIAL"
+            qty=d["qty"];action="SELL:PROFIT_DEFENSE_PARTIAL"
+            _,native=runner_inputs(self.s,mark=mark,high=120,qty=self.qty,orderable=self.qty,symbol=self.symbol,cycle="cycle")
+            native["now"]=at;native["holdings"]=proof
+            with self.engine.connect() as db:
+                native["stage"]=read_runner_stages(db,self.g,scope=self.s,symbol=self.symbol,cycle="cycle",
+                    native_lifecycle="life",portfolio_epoch="portfolio",contract_sha=native["stage"].contract_sha,
+                    outcomes=self.sell_handoff.outcomes,events=self.inbox.events)
+            proposed=propose_us_runner(claim.item,**native)
+            self.assertEqual(("US_RUNNER_PROPOSED",qty),(proposed.status,proposed.proof.qty))
         self.assertEqual(3 if self.s.market=="KR" else 5,qty)
         ident=SemanticActionIdentity("practice",self.account,self.s.market,self.s.epoch,self.owner,"cycle",action,self.s.trading_date)
-        args=dict(identity=ident,attempt_id="sell",client_order_key="sell-client",qty=qty,writer_term=1,custody_snapshot_id="postbuy-holding",verified_fresh_custody=True)
+        client="sell-client";extra={}
+        if self.s.market=="US":ident=proposed.proof.identity;client=runner_client_key(ident);extra={"_us_runner_proof":proposed.proof}
+        args=dict(identity=ident,attempt_id="sell",client_order_key=client,qty=qty,writer_term=1,custody_snapshot_id="postbuy-holding",verified_fresh_custody=True)|extra
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.sell_handoff.reserve_then_complete(claim,**args).status)
         self.restart();self.assertEqual("ALREADY_LINKED_NO_DISPATCH",self.sell_handoff.reserve_then_complete(claim,**args).status)
-        fence=IsolatedPreIOFence(self.g);p=fence.arm(scope=self.s,identity=ident,symbol=self.symbol,attempt_id="sell",writer_term=1,custody_snapshot_id="postbuy-holding",verified_fresh_quote=True)
+        fence=IsolatedPreIOFence(self.g,us_session_gate=self.us_gate,native_quote_fence=self.us_native,
+            native_outcomes=self.sell_handoff.outcomes,native_events=self.inbox.events) if self.s.market=="US" else IsolatedPreIOFence(self.g)
+        p=fence.arm(scope=self.s,identity=ident,symbol=self.symbol,attempt_id="sell",writer_term=1,custody_snapshot_id="postbuy-holding",verified_fresh_quote=True)
         fake=FakeTransport();self.assertEqual("FAKE_ACK_OBSERVED",fence.dispatch_fake(p,fake,verified_fresh_quote=True))
         inbox=IsolatedSettlementInbox(self.g)
-        self.assertEqual("ACK_BOUND_NO_DISPATCH",inbox.bind_ack(identity=ident,symbol=self.symbol,attempt_id="sell",client_key="sell-client",broker_order_no="sell-broker",exchange=self.exchange,proof_digest="verified-sell-ack",authoritative_ack=True))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",inbox.bind_ack(identity=ident,symbol=self.symbol,attempt_id="sell",client_key=client,broker_order_no="sell-broker",exchange=self.exchange,proof_digest="verified-sell-ack",authoritative_ack=True))
         for total in (1,qty):
-            inbox,d=self.receipt(ident,"sell","sell-client","sell-broker","SELL",qty,total,str(mark))
+            inbox,d=self.receipt(ident,"sell",client,"sell-broker","SELL",qty,total,str(mark))
             self.assertEqual("APPLIED",inbox.drain(d));self.assertEqual("APPLIED",inbox.drain(d))
         remain=self.qty-qty
         self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",IsolatedCustodyRefresh(self.g).refresh(scope=self.s,symbol=self.symbol,writer_term=1,expected_revision=5,previous_snapshot_id="postbuy-holding",new_snapshot_id="postsell-holding",broker_holding=remain,broker_orderable=remain,verified_fresh_custody=True))
@@ -155,7 +179,7 @@ class IntegratedBuySellClose(unittest.TestCase):
         self.final_sell(remain)
     def final_sell(self,remain):
         mark=94 if self.s.market=="KR" else 114
-        at=self.at+timedelta(hours=2)
+        at=self.at+timedelta(hours=2);self.now=at
         event=DecisionEvent(self.s,self.symbol,EventKind.QUOTE,"ws","g",2,at,at)
         work=DecisionWorkset(self.s,frozenset({self.symbol}),frozenset(),frozenset())
         q=QuoteSnapshot(event,Decimal(mark),Decimal(mark),Decimal(mark+1))
@@ -175,15 +199,28 @@ class IntegratedBuySellClose(unittest.TestCase):
             d=evaluate_us_runner_protection(claim.item,holdings=holdings,position=p,evidence=ev,native_mark=mark,native_price_field="bid")
             self.assertEqual(d,evaluate_v3_runner(entry_price=100.0,verified_high=120.0,current_price=mark,holding_qty=remain,orderable_qty=remain,trend_state="EXIT",trend_verified=True,high_verified=True,atr_evidence=ev["atr_evidence"],partial_stage_status="DONE",final_stage_status="NOT_TRIGGERED",policy=contract["management"]["runner_exit"]))
             qty=d["qty"];action="SELL:RUNNER_FINAL"
+            _,native=runner_inputs(self.s,mark=mark,high=120,trend="EXIT",qty=remain,orderable=remain,symbol=self.symbol,cycle="cycle")
+            native["now"]=at;native["holdings"]=holdings
+            with self.engine.connect() as db:
+                native["stage"]=read_runner_stages(db,self.g,scope=self.s,symbol=self.symbol,cycle="cycle",
+                    native_lifecycle="life",portfolio_epoch="portfolio",contract_sha=native["stage"].contract_sha,
+                    outcomes=self.sell_handoff.outcomes,events=self.inbox.events)
+            self.assertEqual("DONE",native["stage"].partial)
+            proposed=propose_us_runner(claim.item,**native)
+            self.assertEqual(("US_RUNNER_PROPOSED",qty),(proposed.status,proposed.proof.qty))
         self.assertEqual(remain,qty)
         ident=SemanticActionIdentity("practice",self.account,self.s.market,self.s.epoch,self.owner,"cycle",action,self.s.trading_date)
-        args=dict(identity=ident,attempt_id="final",client_order_key="final-client",qty=qty,writer_term=1,custody_snapshot_id="postsell-holding",verified_fresh_custody=True)
+        client="final-client";extra={}
+        if self.s.market=="US":ident=proposed.proof.identity;client=runner_client_key(ident);extra={"_us_runner_proof":proposed.proof}
+        args=dict(identity=ident,attempt_id="final",client_order_key=client,qty=qty,writer_term=1,custody_snapshot_id="postsell-holding",verified_fresh_custody=True)|extra
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.sell_handoff.reserve_then_complete(claim,**args).status)
-        fence=IsolatedPreIOFence(self.g);permit=fence.arm(scope=self.s,identity=ident,symbol=self.symbol,attempt_id="final",writer_term=1,custody_snapshot_id="postsell-holding",verified_fresh_quote=True)
+        fence=IsolatedPreIOFence(self.g,us_session_gate=self.us_gate,native_quote_fence=self.us_native,
+            native_outcomes=self.sell_handoff.outcomes,native_events=self.inbox.events) if self.s.market=="US" else IsolatedPreIOFence(self.g)
+        permit=fence.arm(scope=self.s,identity=ident,symbol=self.symbol,attempt_id="final",writer_term=1,custody_snapshot_id="postsell-holding",verified_fresh_quote=True)
         fake=FakeTransport();self.assertEqual("FAKE_ACK_OBSERVED",fence.dispatch_fake(permit,fake,verified_fresh_quote=True))
         inbox=IsolatedSettlementInbox(self.g)
-        self.assertEqual("ACK_BOUND_NO_DISPATCH",inbox.bind_ack(identity=ident,symbol=self.symbol,attempt_id="final",client_key="final-client",broker_order_no="final-broker",exchange=self.exchange,proof_digest="verified-final-ack",authoritative_ack=True))
-        inbox,d=self.receipt(ident,"final","final-client","final-broker","SELL",qty,qty,str(mark))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",inbox.bind_ack(identity=ident,symbol=self.symbol,attempt_id="final",client_key=client,broker_order_no="final-broker",exchange=self.exchange,proof_digest="verified-final-ack",authoritative_ack=True))
+        inbox,d=self.receipt(ident,"final",client,"final-broker","SELL",qty,qty,str(mark))
         self.assertEqual("APPLIED",inbox.drain(d))
         self.restart();self.assertEqual("APPLIED",IsolatedSettlementInbox(self.g).drain(d))
         self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",IsolatedCustodyRefresh(self.g).refresh(scope=self.s,symbol=self.symbol,writer_term=1,expected_revision=7,previous_snapshot_id="postsell-holding",new_snapshot_id="final-holding",broker_holding=0,broker_orderable=0,verified_fresh_custody=True))

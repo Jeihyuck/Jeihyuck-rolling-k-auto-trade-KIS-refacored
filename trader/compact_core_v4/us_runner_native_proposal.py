@@ -38,6 +38,11 @@ def runner_identity(scope,cycle,contract_sha,stage):
         "US_STANDARD",cycle,"SELL:"+stage,scope.trading_date,action_instance=contract_sha)
 
 
+def runner_client_key(identity):
+    """Stable internal one-time stage client identity across trading dates."""
+    return f"V4_US_RUNNER:{identity.lifecycle_id}:{identity.action_instance}:{identity.action.removeprefix('SELL:')}"
+
+
 @dataclass(frozen=True)
 class USRunnerStageSnapshot:
     scope: Scope

@@ -41,6 +41,14 @@ class TQQQExitOutcome:
     qty:int=0
 
 
+@dataclass(frozen=True)
+class USRunnerOutcome:
+    status:str
+    attempt_id:str
+    identity:object|None=None
+    qty:int=0
+
+
 class IsolatedUSSessionRuntime:
     def __init__(self, *, gateway, cash_gate, window, workset, clock, writer_term):
         if (not isinstance(gateway, IsolatedReservationGateway)
@@ -167,6 +175,45 @@ class IsolatedUSSessionRuntime:
             return "US_NATIVE_PROTECTION_HOLD_RECORDED"
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
             return "US_PROTECTION_HOLD_UNPROVEN"
+
+    def reserve_native_runner(self,claim,*,holdings,position,evidence,max_quote_age,native_price_field,
+                          daily=None,attempt_id,writer_term,custody_snapshot_id,verified_fresh_custody):
+        """Scoped native V3 Runner -> exact stage reader -> atomic gateway.
+
+        The stage and requested quantity are never caller supplied. Original
+        lifecycle proof is rechecked under the same account lock at reservation
+        and at both pre-I/O checks. This route is fixture transport only.
+        """
+        from .us_runner_native_proposal import propose_us_runner,runner_client_key
+        from .us_runner_stage_ledger import read_runner_stages
+        from .us_hard_stop_protection import evaluate_us_hard_stop
+        out=lambda reason:USRunnerOutcome(reason,attempt_id)
+        if (not self._valid_claim(claim) or claim.lane is not Lane.PB1_PROTECTION
+                or writer_term!=self._writer_term or not self._native_quote_fence.current(claim.item.event)):
+            return out("US_RUNTIME_FENCED")
+        try:
+            now=self._gate.clock()
+            hard=evaluate_us_hard_stop(claim.item,holdings=holdings,position=position,evidence=evidence,
+                now=now,max_quote_age=max_quote_age,native_price_field=native_price_field)
+            if hard.sell_qty:return out("US_RUNNER_HARD_STOP_PRECEDENCE")
+            soft=.03 if position.get("_verified_pb1_stop_revision") is not None else position["entry_exit_contract"]["management"]["swing"]["soft_stop"]
+            if hard.pnl_pct<=-soft:return out("US_RUNNER_SOFT_STOP_PRECEDENCE")
+            with self._inbox.engine.connect() as db:
+                stage=read_runner_stages(db,self._gateway,scope=self._scope,symbol=claim.item.event.symbol,
+                    cycle=position["position_cycle_id"],native_lifecycle=position["position_lifecycle_id"],
+                    portfolio_epoch=position["portfolio_epoch_id"],contract_sha=hard.contract_sha,
+                    outcomes=self._sell.outcomes,events=self._inbox.events)
+            proposed=propose_us_runner(claim.item,holdings=holdings,position=position,evidence=evidence,
+                stage=stage,now=self._gate.clock(),max_quote_age=max_quote_age,native_price_field=native_price_field,daily=daily)
+            p=proposed.proof
+            if p is None:return out(proposed.status)
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
+            return out("US_RUNNER_EVIDENCE_UNPROVEN")
+        result=self._sell.reserve_then_complete(claim,identity=p.identity,attempt_id=attempt_id,
+            client_order_key=runner_client_key(p.identity),qty=p.qty,writer_term=writer_term,
+            custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,
+            _us_runner_proof=p)
+        return USRunnerOutcome(result.status,attempt_id,p.identity,p.qty)
 
     def reserve_tqqq_tp(self,claim,*,native,verified_quote_owner,max_quote_age,**reservation):
         from trader.execution_state import SemanticActionIdentity

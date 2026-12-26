@@ -5,7 +5,7 @@ from decimal import Decimal
 import unittest
 import sqlalchemy as sa
 from trader.compact_core_v4.decision_events import Lane
-from trader.compact_core_v4.us_runner_native_proposal import propose_us_runner,runner_identity
+from trader.compact_core_v4.us_runner_native_proposal import propose_us_runner,runner_identity,runner_client_key
 from trader.compact_core_v4.us_runner_stage_ledger import read_runner_stages
 from trader.compact_core_v4.preio_fence import FakeTransport
 from trader.settlement.schema import applications
@@ -27,8 +27,6 @@ class USRunnerStageLedger(unittest.TestCase):
             outcomes=self.rt._sell.outcomes,events=self.rt._inbox.events)|changes
         with self.engine.connect() as c:return read_runner_stages(c,self.g,**a)
     def reserve_fixture(self,proof=True):
-        # The next PR connects the typed proof atomically. This isolated
-        # fixture synthesizes exactly the durable linkage to test the reader.
         stage=self.ledger()
         e=replace(self.item.event,source_at=self.now,observed_at=self.now)
         q=replace(self.item.quote,event=e)
@@ -37,15 +35,19 @@ class USRunnerStageLedger(unittest.TestCase):
         a=self.args|dict(stage=stage,holdings=self.hp,now=self.now)
         d=propose_us_runner(c.item,**a)
         self.assertEqual("US_RUNNER_PROPOSED",d.status);p=d.proof
-        out=self.rt._sell.reserve_then_complete(c,identity=p.identity,attempt_id="runner-part",
-             client_order_key="runner-part-client",qty=p.qty,writer_term=1,custody_snapshot_id="snap",
-             verified_fresh_custody=True)
-        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
-        if proof:
-            data=p.payload()
-            with self.engine.begin() as db:db.execute(self.g.us_runner_proofs.insert().values(
-                attempt_id="runner-part",account=self.account,cycle=p.identity.lifecycle_id,
-                stage=p.stage,payload=data,proof_digest=data["digest"]))
+        if not proof:
+            raw=self.rt._sell.reserve_then_complete(c,identity=p.identity,attempt_id="runner-part",
+                client_order_key=runner_client_key(p.identity),qty=p.qty,writer_term=1,custody_snapshot_id="snap",
+                verified_fresh_custody=True)
+            self.assertEqual("US_RUNNER_NATIVE_PROOF_REQUIRED",raw.status)
+            # An imported bare claim is not evidence of the historical stage.
+            self.assertTrue(self.g.claims.acquire(p.identity,attempt_id="legacy",requested_qty=p.qty,
+                client_order_key=runner_client_key(p.identity)).acquired)
+            return p
+        a.pop("stage");a.pop("now")
+        out=self.rt.reserve_native_runner(c,**a,attempt_id="runner-part",writer_term=1,
+            custody_snapshot_id="snap",verified_fresh_custody=True)
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",p.identity,p.qty),(out.status,out.identity,out.qty))
         return p
     def settle(self,p):
         permit=self.rt.arm_sell(identity=p.identity,symbol=self.sym,attempt_id="runner-part",writer_term=1,
@@ -53,8 +55,8 @@ class USRunnerStageLedger(unittest.TestCase):
         self.assertIsNotNone(permit)
         self.assertEqual("FAKE_ACK_OBSERVED",self.rt.dispatch_sell_fake(permit,FakeTransport(),verified_fresh_quote=True))
         self.assertEqual("ACK_BOUND_NO_DISPATCH",receipts.ack(self.rt,p.identity,self.sym,"runner-part",
-            "runner-part-client","us-runner-order","SELL"))
-        obs=receipts.receipt(p.identity,"runner-part-client","us-runner-order","SELL",5,5,"104.50")
+            runner_client_key(p.identity),"us-runner-order","SELL"))
+        obs=receipts.receipt(p.identity,runner_client_key(p.identity),"us-runner-order","SELL",5,5,"104.50")
         d=self.rt.receipts.receive(identity=p.identity,symbol=self.sym,attempt_id="runner-part",observation=obs,authoritative_fill=True)
         self.assertEqual("APPLIED",self.rt.receipts.drain(d))
         return d
@@ -79,3 +81,84 @@ class USRunnerStageLedger(unittest.TestCase):
     def test_raw_runner_action_without_native_proof_never_becomes_done(self):
         self.reserve_fixture(proof=False)
         self.assertEqual("BLOCKED",self.ledger().partial)
+
+    def test_exact_partial_then_next_day_final_replay_no_double_sell(self):
+        from trader.compact_core_v4.us_session_runtime import IsolatedUSSessionRuntime
+        from trader.compact_core_v4.reservation_gateway import IsolatedReservationGateway
+        from trader.compact_core_v4.buy_cash_gate import IsolatedBuyCashGate
+        from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
+        from trader.compact_core_v4.decision_events import DecisionWorkset
+        from test_us_session_gate import at,plan
+        from copy import deepcopy
+        from datetime import timedelta
+        p=self.reserve_fixture();first=self.settle(p)
+        # Exactly 5 shares settled, broker re-observation authorizes remaining
+        # inventory but never resurrects the already satisfied first stage.
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.rt.refresh_custody(symbol=self.sym,
+            expected_revision=1,previous_snapshot_id="snap",new_snapshot_id="after-partial",
+            broker_holding=5,broker_orderable=5,verified_fresh_custody=True))
+        self.assertEqual("APPLIED",self.rt.receipts.drain(first))
+        self.engine.dispose();self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g)
+        new=replace(self.s,trading_date=date(2026,12,28))
+        self.now=at(11,10,day=new.trading_date)
+        work=DecisionWorkset(new,frozenset({self.sym}),frozenset(),frozenset(),frozenset())
+        self.rt=IsolatedUSSessionRuntime(gateway=self.g,cash_gate=self.buy,window=plan(new),
+            workset=work,clock=lambda:self.now,writer_term=1)
+        self.rt._inbox.initialize_pb1_symbols(work,capacity_per_symbol=3,term=1)
+        self.s=new
+        hp=verify_holdings(scope=new,broker_rows=(BrokerHolding(new,self.sym,5,5),),
+            ledger_rows=(OwnershipWitness(new,self.sym,"US_STANDARD",p.identity.lifecycle_id,5),),
+            broker_snapshot_complete=True,ledger_scope_verified=True)
+        position=deepcopy(self.args["position"]);position.update(qty=5,orderable_qty=5)
+        life=position["risk_state"]["state"]["lifecycle"];life.update(high_watermark=120,
+            high_watermark_at=(self.now-timedelta(seconds=1)).isoformat())
+        trend=position["risk_state"]["state"]["trend"];trend.update(last_daily_update_trade_date=new.trading_date.isoformat(),
+            trend_state="EXIT")
+        evidence=self.args["evidence"]|{"scope":new}
+        e=replace(self.item.event,scope=new,source_at=self.now,observed_at=self.now,sequence=2)
+        q=replace(self.item.quote,event=e,last=Decimal(105),bid=Decimal(105),ask=Decimal("105.01"))
+        self.assertEqual(("QUEUED",),self.rt.offer_quote(q))
+        c=self.rt.claim_next(Lane.PB1_PROTECTION,term=1).claim
+        out=self.rt.reserve_native_runner(c,holdings=hp,position=position,evidence=evidence,
+            max_quote_age=timedelta(seconds=5),native_price_field="bid",attempt_id="runner-final",
+            writer_term=1,custody_snapshot_id="after-partial",verified_fresh_custody=True)
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",5,"SELL:RUNNER_FINAL"),
+            (out.status,out.qty,out.identity.action))
+        permit=self.rt.arm_sell(identity=out.identity,symbol=self.sym,attempt_id="runner-final",writer_term=1,
+            custody_snapshot_id="after-partial",verified_fresh_quote=True)
+        self.assertIsNotNone(permit)
+        transport=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_sell_fake(permit,transport,verified_fresh_quote=True))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_sell_fake(permit,transport,verified_fresh_quote=True))
+        client=runner_client_key(out.identity)
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",receipts.ack(self.rt,out.identity,self.sym,"runner-final",client,
+            "us-final-original","SELL"))
+        obs=receipts.receipt(out.identity,client,"us-final-original","SELL",5,5,"105.00")
+        d=self.rt.receipts.receive(identity=out.identity,symbol=self.sym,attempt_id="runner-final",
+            observation=obs,authoritative_fill=True)
+        for _ in range(3):self.assertEqual("APPLIED",self.rt.receipts.drain(d))
+        self.assertEqual(["runner-final"],transport.requests)
+        self.assertEqual(("DONE","DONE"),(self.ledger().partial,self.ledger().final))
+        with self.engine.connect() as db:
+            self.assertEqual(0,db.execute(sa.select(self.g.custody.c.holding).where(
+                self.g.custody.c.market=="US",self.g.custody.c.symbol==self.sym)).scalar_one())
+            self.assertCountEqual([(5,Decimal("522.50")),(5,Decimal("525.00"))],
+                db.execute(sa.select(applications.c.applied_qty,applications.c.applied_notional)).all())
+
+    def test_tampered_proof_and_stale_final_permit_never_dispatch(self):
+        from datetime import timedelta
+        p=self.reserve_fixture()
+        with self.engine.begin() as db:
+            raw=db.execute(sa.select(self.g.us_runner_proofs.c.payload)).scalar_one()
+            db.execute(self.g.us_runner_proofs.update().values(payload=raw|{"data":raw["data"]|{"holding":11}}))
+        a=dict(identity=p.identity,symbol=self.sym,attempt_id="runner-part",writer_term=1,
+               custody_snapshot_id="snap",verified_fresh_quote=True)
+        self.assertIsNone(self.rt.arm_sell(**a))
+        with self.engine.begin() as db:db.execute(self.g.us_runner_proofs.update().values(payload=raw))
+        permit=self.rt.arm_sell(**a);self.assertIsNotNone(permit)
+        self.now+=timedelta(seconds=6)
+        fake=FakeTransport()
+        self.assertEqual("FINAL_PREIO_FENCED",self.rt.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.assertEqual([],fake.requests)
+        self.assertEqual("ACTIVE_ORDER",self.ledger().partial)
+        self.assertIsNone(self.rt.arm_sell(**a))

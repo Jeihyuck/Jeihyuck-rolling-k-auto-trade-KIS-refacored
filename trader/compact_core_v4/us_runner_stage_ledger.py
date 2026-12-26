@@ -14,7 +14,7 @@ from trader.settlement.schema import applications,evidence
 from .decision_events import Scope,Lane
 from .decision_payload import decode,event_identity
 from .settlement_inbox import _digest
-from .us_runner_native_proposal import (STAGES,USRunnerStageSnapshot,runner_identity,digest,_sha)
+from .us_runner_native_proposal import (STAGES,USRunnerStageSnapshot,runner_identity,runner_client_key,digest,_sha)
 
 ACTIONS=tuple("SELL:"+stage for stage in STAGES)
 ACTIVE={"OPEN","IN_FLIGHT","UNCERTAIN","PARTIALLY_SATISFIED"}
@@ -42,7 +42,7 @@ def _match_proof(row,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epoch,con
                 or row[r.c.action_key]!=identity.action_key or row[r.c.market]!="US"
                 or row[r.c.account]!=account or row[r.c.symbol]!=symbol
                 or row[t.c.action_key]!=identity.action_key or row[t.c.requested_qty]!=qty
-                or row[t.c.client_order_key]!=row[r.c.client_key]
+                or row[t.c.client_order_key]!=row[r.c.client_key] or row[r.c.client_key]!=runner_client_key(identity)
                 or row[p.c.account]!=account or row[p.c.cycle]!=cycle or row[p.c.stage]!=stage
                 or raw["digest"]!=digest(d) or raw["digest"]!=row[p.c.proof_digest]
                 or d["kind"]!="US_NATIVE_V3_RUNNER_V1" or d["scope"]!=["US",scope.account,old.trading_date.isoformat(),old.epoch]
@@ -153,3 +153,70 @@ def read_runner_stages(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_ep
             records.append([stage,row[a.c.action_key],row[r.c.attempt_id],new,row[p.c.proof_digest],economic])
     return USRunnerStageSnapshot(scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha,
         states[STAGES[0]],states[STAGES[1]],digest([states,sorted(records,key=str)]))
+
+
+def stage_eligible(snapshot,stage):
+    return (snapshot.final=="NOT_TRIGGERED" and
+        (stage=="PROFIT_DEFENSE_PARTIAL" and snapshot.partial=="NOT_TRIGGERED"
+         or stage=="RUNNER_FINAL" and snapshot.partial in ("NOT_TRIGGERED","DONE")))
+
+
+def runner_no_other_orders(conn,g,physical,*,exclude_attempt=None):
+    sell=g.reservations
+    query=sa.select(sell.c.attempt_id).where(g._where(sell,physical),sell.c.terminal.is_(False))
+    if exclude_attempt is not None:query=query.where(sell.c.attempt_id!=exclude_attempt)
+    if conn.execute(query.limit(1)).first():return False
+    buy=g.metadata.tables.get("cc_v4_iso_buy_cash_reservation")
+    return buy is not None and not conn.execute(sa.select(buy.c.attempt_id).where(
+        g._where(buy,physical),buy.c.terminal.is_(False)).limit(1)).first()
+
+
+def validate_runner_reservation(conn,g,proof,*,scope,identity,symbol,qty,custody,outcomes,events):
+    from .us_runner_native_proposal import USRunnerProof
+    if (type(proof) is not USRunnerProof or proof.identity!=identity or proof.scope!=scope or proof.symbol!=symbol
+            or proof.qty!=qty or proof.stage not in STAGES or identity!=runner_identity(scope,
+                identity.lifecycle_id,proof.contract_sha,proof.stage)
+            or (proof.holding,proof.orderable)!=(custody["holding"],custody["orderable"])
+            or proof.stage=="RUNNER_FINAL" and qty!=custody["holding"]):
+        return False
+    physical=dict(market="US",account=identity.account_id,symbol=symbol)
+    if not runner_no_other_orders(conn,g,physical):return False
+    prior=read_runner_stages(conn,g,scope=scope,symbol=symbol,cycle=identity.lifecycle_id,
+        native_lifecycle=proof.native_lifecycle,portfolio_epoch=proof.portfolio_epoch,contract_sha=proof.contract_sha,
+        outcomes=outcomes,events=events)
+    return prior.digest==proof.stage_digest and stage_eligible(prior,proof.stage)
+
+
+def linked_runner_current(conn,g,*,scope,identity,symbol,attempt_id,custody,outcomes,events,now):
+    """Recheck exact durable quote/lifecycle/stage under final account lock.
+
+    Exclude only the current linked reservation from prior-stage truth. A
+    second reservation, changed ledger, new epoch, unavailable quantity or
+    stale price cannot become permission to dispatch.
+    """
+    a,r,t,p=g.actions,g.reservations,g.attempts,g.us_runner_proofs;o,e=outcomes,events
+    if not is_runner_action(identity):return False
+    source=a.join(r,r.c.action_key==a.c.action_key).join(t,t.c.attempt_id==r.c.attempt_id).join(
+        p,p.c.attempt_id==r.c.attempt_id).join(o,o.c.attempt_id==r.c.attempt_id).join(e,e.c.identity==o.c.identity)
+    rows=conn.execute(sa.select(a,r,t,p,o,e).select_from(source).where(a.c.action_key==identity.action_key).limit(2)).mappings().all()
+    if len(rows)!=1 or rows[0][r.c.attempt_id]!=attempt_id:return False
+    row=rows[0];raw=row[p.c.payload]
+    try:
+        proof=raw["data"]
+        matched=_match_proof(row,g,scope=scope,symbol=symbol,cycle=identity.lifecycle_id,
+            native_lifecycle=proof["native_lifecycle"],portfolio_epoch=proof["portfolio_epoch"],
+            contract_sha=identity.action_instance,outcomes=o,events=e)
+        if (matched is None or matched[0]!=identity
+                or (proof["holding"],proof["orderable"])!=(custody["holding"],custody["orderable"])
+                or row[r.c.filled]!=0 or row[r.c.terminal] or row[a.c.active_attempt_id]!=attempt_id
+                or row[o.c.native_quote_deadline]!=proof["quote_deadline"]):
+            return False
+        deadline=datetime.fromisoformat(proof["quote_deadline"])
+        if not matched[2].event.observed_at<=now<=deadline:return False
+        physical=dict(market="US",account=identity.account_id,symbol=symbol)
+        if not runner_no_other_orders(conn,g,physical,exclude_attempt=attempt_id):return False
+        prior=read_runner_stages(conn,g,scope=scope,symbol=symbol,cycle=identity.lifecycle_id,
+            native_lifecycle=proof["native_lifecycle"],portfolio_epoch=proof["portfolio_epoch"],
+            contract_sha=identity.action_instance,outcomes=o,events=e,exclude_action_key=identity.action_key)
+        return prior.digest==proof["stage_digest"] and stage_eligible(prior,proof["stage"])
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
