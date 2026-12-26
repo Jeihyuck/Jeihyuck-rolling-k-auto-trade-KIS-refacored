@@ -10,14 +10,15 @@ from datetime import date
 from decimal import Decimal
 import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
-from trader.settlement.core import SettlementConflict,SettlementObservation,settle_atomic
+from trader.settlement.core import SettlementConflict,SettlementObservation,ExactKRCumulativeBuyObservation,canonical_settlement_key,settle_atomic
+from trader.settlement.schema import applications
 from .buy_ack_inbox import IsolatedBuyAckInbox
 from .buy_cash_gate import _micros, MAX_MICROS
 from .settlement_inbox import _digest
 
 
 class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
-    def _check(self,c,identity,symbol,attempt_id,obs):
+    def _check(self,c,identity,symbol,attempt_id,obs,*,receiving=False):
         physical,r,custody,cash=self._lock(c,identity,symbol,attempt_id)
         ack=c.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==attempt_id)).mappings().one_or_none()
         if (ack is None or ack["side"]!="BUY" or ack["symbol"]!=symbol or obs.env!="practice"
@@ -31,10 +32,26 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
                 or obs.execution_price is None):raise SettlementConflict("BUY_FILL_ACK_OR_SCOPE_UNPROVEN")
         # The cumulative broker average may be fractional KRW; only the total
         # cost must be exact in currency units. Never round an unproven total.
-        numerator,denominator=obs.execution_price.as_integer_ratio()
-        total,remainder=divmod(numerator*obs.cumulative_qty*1_000_000,denominator)
-        if remainder or total>MAX_MICROS or (r["currency"]=="KRW" and total%1_000_000):
-            raise SettlementConflict("BUY_FILL_COST_UNPROVEN")
+        exact=isinstance(obs,ExactKRCumulativeBuyObservation)
+        mode=r["native_economics_mode"]
+        if mode=="KR_EXACT_CUMULATIVE_V1" and not exact:
+            raise SettlementConflict("BUY_MIXED_KR_NATIVE_ECONOMICS")
+        if exact:
+            if mode!="KR_EXACT_CUMULATIVE_V1":
+                if not receiving or mode is not None or r["filled_qty"] or r["filled_cost_micros"] or r["terminal"]:
+                    raise SettlementConflict("BUY_EXACT_NATIVE_MODE_UNPROVEN")
+                prior=c.execute(sa.select(self.g.receipts.c.digest).where(self.g.receipts.c.attempt_id==attempt_id).limit(1)).scalar_one_or_none()
+                ledger=c.execute(sa.select(applications.c.settlement_key).where(applications.c.settlement_key==canonical_settlement_key(obs))).scalar_one_or_none()
+                if prior is not None or ledger is not None:
+                    raise SettlementConflict("BUY_MIXED_KR_NATIVE_ECONOMICS")
+                c.execute(self.buy.reserved.update().where(self.buy.reserved.c.attempt_id==attempt_id).values(native_economics_mode="KR_EXACT_CUMULATIVE_V1"))
+            try:total=_micros(obs.cumulative_notional,r["currency"])
+            except ValueError as exc:raise SettlementConflict("BUY_FILL_COST_UNPROVEN") from exc
+        else:
+            numerator,denominator=obs.execution_price.as_integer_ratio()
+            total,remainder=divmod(numerator*obs.cumulative_qty*1_000_000,denominator)
+            if remainder or total>MAX_MICROS or (r["currency"]=="KRW" and total%1_000_000):
+                raise SettlementConflict("BUY_FILL_COST_UNPROVEN")
         if total<=0 or total>r["price_micros"]*obs.cumulative_qty:
             raise SettlementConflict("BUY_FILL_EXCEEDS_LIMIT")
         return physical,r,custody,cash,total
@@ -45,9 +62,10 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
             raise SettlementConflict("BUY_FILL_PROVENANCE_UNPROVEN")
         i=asdict(identity);i["trade_date"]=identity.trade_date.isoformat()
         o=asdict(observation);o["broker_trade_date"]=observation.broker_trade_date.isoformat();o["execution_price"]=str(observation.execution_price)
+        if isinstance(observation,ExactKRCumulativeBuyObservation):o["cumulative_notional"]=str(int(observation.cumulative_notional))
         body=dict(identity=i,symbol=symbol,attempt_id=attempt_id,observation=o);digest=_digest(body)
         with self.engine.begin() as c:
-            physical,res,custody,cash,total=self._check(c,identity,symbol,attempt_id,observation)
+            physical,res,custody,cash,total=self._check(c,identity,symbol,attempt_id,observation,receiving=True)
             old=c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one_or_none()
             if old is None:
                 # A new authoritative fill contradicts an already released
@@ -68,7 +86,10 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
         body=r["body"]
         if _digest(body)!=digest or body["observation"]["side"]!="BUY":raise SettlementConflict("BUY_RECEIPT_IDENTITY_UNPROVEN")
         i=dict(body["identity"]);i["trade_date"]=date.fromisoformat(i["trade_date"]);ident=SemanticActionIdentity(**i)
-        o=dict(body["observation"]);o["broker_trade_date"]=date.fromisoformat(o["broker_trade_date"]);o["execution_price"]=Decimal(o["execution_price"]);obs=SettlementObservation(**o)
+        o=dict(body["observation"]);o["broker_trade_date"]=date.fromisoformat(o["broker_trade_date"]);o["execution_price"]=Decimal(o["execution_price"])
+        if "cumulative_notional" in o:
+            o["cumulative_notional"]=Decimal(o["cumulative_notional"]);obs=ExactKRCumulativeBuyObservation(**o)
+        else:obs=SettlementObservation(**o)
         attempt,symbol=body["attempt_id"],body["symbol"]
         if any(r[k]!=v for k,v in dict(market=ident.market,account=ident.account_id,symbol=symbol,attempt_id=attempt).items()):
             raise SettlementConflict("BUY_RECEIPT_SCOPE_CONFLICT")
