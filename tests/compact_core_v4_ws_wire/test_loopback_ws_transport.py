@@ -139,3 +139,76 @@ class LoopbackRuntimeBridge(unittest.TestCase):
         finally:
             if registry:registry.metadata.drop_all(rt.engine)
             rt.tearDown()
+
+    def test_physical_loopback_automatic_reconnect_fences_old_quote_and_resumes_protection(self):
+        import test_us_session_runtime as us
+        from trader.compact_core_v4.decision_events import Lane
+        from trader.compact_core_v4.ws_reconnect_coordinator import IsolatedWSReconnectCoordinator
+        from trader.compact_core_v4.durable_ws_owner import IsolatedWSLeaseRegistry
+        from trader.execution_state import SemanticActionIdentity
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        rt=us.MandatoryProtectionRuntime("test_two_protective_native_decisions_during_held_entry_and_restart")
+        rt.setUp();registry=None;control=None;finish=Event();connections=Queue()
+        try:
+            rt.start(day=date(2026,12,24));rt.now=us.at(10,15,1,day=rt.us.trading_date)
+            registry=IsolatedWSLeaseRegistry(rt.engine,fixture_clock=lambda:1_800_000_000.)
+            registry.metadata.create_all(rt.engine)
+            sub=[NativeSubscription("A","NASDAQ")];key=("HDFSCNT0","DNASA");seen=[]
+            def handler(conn):
+                request=json.loads(conn.recv(timeout=2))
+                seen.append(request);connections.put(len(seen))
+                conn.send(fixture.ack(key))
+                conn.send(fixture.trade(key).replace("20261223","20261224").replace("203.5","93.5").replace("203.4","93.4").replace("203.6","93.6"))
+                if len(seen)>1:finish.wait(3)
+                conn.close()
+            with serve(handler,"127.0.0.1",19453,ping_interval=None) as server:
+                th=Thread(target=server.serve_forever,daemon=True);th.start()
+                try:
+                    control=IsolatedWSReconnectCoordinator(registry=registry,gate=ScopedWSOwner(),runtime=rt.runtime,
+                        subscriptions=sub,transport_factory=lambda:LoopbackKISQuoteTransport(port=19453,market="US",
+                            subscriptions=sub,approval="V4-FIXTURE-"+"3"*32),owner_id="wire-recovery",
+                        credential_fingerprint=sha256(b"wire-recovery").hexdigest(),max_subscriptions=1,capacity_per_symbol=4)
+                    flags=dict(phase=WSPhase.TRADE_AM,subscriber_enabled=True,native_network_allowed=True,verified_owner=True)
+                    self.assertEqual("STARTED",control.step(now_mono=0,**flags))
+                    old=control.supervisor;old_bridge=control.bridge
+                    self.assertEqual(key,old.send_step(now_mono=0));self.assertEqual(1,connections.get(timeout=2))
+                    for i in range(1,65):
+                        r=old_bridge.receive_step(received_at=rt.now,now_mono=i/100)
+                        if r.queued:break
+                    self.assertEqual(1,r.queued)
+                    self.assertEqual("QUEUED",old_bridge.dispatch_one("A"))
+                    for i in range(65,130):
+                        r=old_bridge.receive_step(received_at=rt.now,now_mono=i/100)
+                        if r.ingress_status=="SOCKET_DISCONNECTED":break
+                    self.assertEqual("SOCKET_DISCONNECTED",r.ingress_status)
+                    self.assertEqual("RECONNECT_BACKOFF",control.step(now_mono=2,**flags))
+                    self.assertEqual("BACKOFF",control.step(now_mono=2.5,**flags))
+                    self.assertEqual("RECONNECTED",control.step(now_mono=3,**flags))
+                    new=control.supervisor;self.assertGreater(new.owner.term,old.owner.term)
+                    self.assertEqual(key,new.send_step(now_mono=3));self.assertEqual(2,connections.get(timeout=2))
+                    bridge=control.bridge;rt.now+=timedelta(seconds=1)
+                    for i in range(1,65):
+                        r=bridge.receive_step(received_at=rt.now,now_mono=3+i/100)
+                        if r.queued:break
+                    self.assertEqual(1,r.queued);self.assertEqual("QUEUED",bridge.dispatch_one("A"))
+                    claim=bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+                    if claim.claim is None:claim=bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+                    self.assertEqual(("CLAIMED",new.owner.generation),(claim.status,claim.claim.item.event.generation))
+                    _,args=us.hard_fixture(rt.us,93,symbol="A");args.pop("now")
+                    identity=SemanticActionIdentity("practice",rt.account,"US",rt.us.epoch,"US_STANDARD","cycle","SELL:HARD_STOP_FULL_EXIT",rt.us.trading_date)
+                    out=rt.runtime.reserve_hard_stop(claim.claim,**args,identity=identity,attempt_id="reconnected-hard",
+                        client_order_key="reconnected-hard-key",writer_term=1,custody_snapshot_id="snap",verified_fresh_custody=True)
+                    self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+                    permit=rt.runtime.arm_sell(identity=identity,symbol="A",attempt_id="reconnected-hard",writer_term=1,
+                        custody_snapshot_id="snap",verified_fresh_quote=True)
+                    fake=FakeTransport()
+                    self.assertEqual("FAKE_ACK_OBSERVED",rt.runtime.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+                    self.assertEqual(["reconnected-hard"],fake.requests)
+                    self.assertEqual(2,len(seen))
+                finally:
+                    finish.set()
+                    if control and control.supervisor:control.supervisor.stop()
+                    server.shutdown();th.join(3)
+        finally:
+            if registry:registry.metadata.drop_all(rt.engine)
+            rt.tearDown()
