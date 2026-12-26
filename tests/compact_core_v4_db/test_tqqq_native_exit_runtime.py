@@ -394,7 +394,7 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         self.assertEqual("TQQQ_NATIVE_PRIOR_STAGE_REQUIRED",result.status)
         self.assertEqual(0,self.count(self.g.reservations))
 
-    def _partial_final_original(self,capital,after_arm_tamper=False,multi_partial=False,zero_after_partial=False):
+    def _partial_final_original(self,capital,after_arm_tamper=False,multi_partial=False,zero_after_partial=False,next_day=False):
         from dataclasses import replace
         from trader.compact_core_v4.cancel_recovery import TerminalCancellationEvidence,CancellationCustodyWitness,tqqq_cancel_digest
         from trader.compact_core_v4.tqqq_exit_ledger import partial_final_exit
@@ -471,6 +471,14 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
             native=native|{"position":PositionSnapshot(remaining,remaining,50.691,50.0)}))))
         self.assertEqual(1 if capital else 2,self.count(self.g.tqqq_exit_proofs))
         self.assertTrue(self.runtime._inbox.finish(low))
+        if next_day:
+            from trader.compact_core_v4.decision_events import DecisionWorkset
+            self.assertTrue(self.s.stop());self.us=replace(self.us,trading_date=date(2026,12,24))
+            self.work=DecisionWorkset(self.us,self.work.pb1_holdings,self.work.infinite_holdings,
+                self.work.observation_candidates,self.work.entry_candidates)
+            self.now=us.at(10,15,1,day=self.us.trading_date);self.runtime=self.reopen()
+            self.runtime._inbox.initialize(self.us,Lane.INFINITE_PROTECTION,capacity=4,term=1)
+            self.wire_start(self.runtime,[NativeSubscription("TQQQ","NASDAQ")],term=2)
         self.now+=timedelta(seconds=1);res_claim=self.quote("56")
         continuation=self.reserve(res_claim,"final-residual",remaining,"56","final-cancel-fresh",state=stage_state)
         self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",group,remaining),
@@ -497,7 +505,7 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
             return
         self.dispatch(continuation,"final-cancel-fresh")
         from hashlib import sha256
-        client3=f"TQQQ_INF_V3:tqqq-life:2026-12-23:{group}:P:"+sha256("final-partial".encode()).hexdigest()[:16]
+        client3=f"TQQQ_INF_V3:tqqq-life:{self.us.trading_date.isoformat()}:{group}:P:"+sha256("final-partial".encode()).hexdigest()[:16]
         broker3="000593"
         self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,continuation.identity,"TQQQ","final-residual",client3,broker3,"SELL"))
         if multi_partial:
@@ -545,6 +553,20 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         done=self.terminal()
         self.assertEqual(("TQQQ_TERMINAL_EXIT_VERIFIED",remaining,0,holding),(done.status,done.qty,done.residual,done.stage_target))
         self.assertEqual(0,current()["holding"])
+        if next_day:
+            from trader.compact_core_v4.us_sell_cash_refresh import USSellCashProof
+            from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+            from trader.compact_core_v4.close_order_review import FinalOrderSnapshot,FinalOrder
+            refresh(0,"second-day-zero")
+            with self.engine.connect() as db:
+                cash=db.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="US")).mappings().one()
+            originals=FinalOrderSnapshot(self.us,self.now,"b"*64,True,(FinalOrder("TQQQ","NASD",broker3,"SELL",
+                remaining,remaining,0,0,Decimal("55.99")*remaining),))
+            broker_balance=FinalBrokerSnapshot(self.us,self.now,"a"*64,True,True,"USD",Decimal("1643.20"),
+                (FinalBrokerHolding("A",10,10),))
+            cash_proof=USSellCashProof(self.us,cash["snapshot_id"],"second-day-cash",cash["revision"],1,originals,broker_balance)
+            self.assertEqual("SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_sell_cash(cash_proof))
+            self.assertEqual("TQQQ_CYCLE_COMPLETE_NO_ORDER_AUTHORITY",self.runtime.complete_tqqq_cycle(cycle="tqqq-life",proof=cash_proof))
 
     def test_partial_final_tp2_cancel_proves_only_residual(self):
         self._partial_final_original(False)
@@ -560,3 +582,6 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
 
     def test_partial_final_then_zero_cancel_retries_remaining_exactly(self):
         self._partial_final_original(False,multi_partial=True,zero_after_partial=True)
+
+    def test_partial_final_next_day_close_uses_original_attempt_dates(self):
+        self._partial_final_original(False,next_day=True)
