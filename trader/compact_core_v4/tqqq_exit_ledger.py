@@ -266,3 +266,65 @@ def linked_stage_current(conn,g,*,scope,identity,symbol,attempt_id,custody,outco
             return expanded is not None and expanded==p.get("post_tp1_state_digest")
         return p["group"] in ("TP1","CAPITAL_RECOVERY") and p["prior_digest"] is None and p.get("post_tp1_state_digest") is None
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
+
+
+@dataclass(frozen=True)
+class ZeroStageCancellation:
+    status:str
+    group:str|None=None
+    attempt_id:str|None=None
+    digest:str|None=None
+    requested:int=0
+    holding:int=0
+    observed_at:datetime|None=None
+
+
+def zero_stage_cancellation(conn,g,*,scope,cycle,group,outcomes,events):
+    """Read exact terminal zero-fill native stage, never infer from silence.
+
+    No retry authority follows from this function. Current claim remains
+    retryable only after original broker cancellation + zero economics proof.
+    """
+    fail=lambda:ZeroStageCancellation("TQQQ_ZERO_STAGE_UNPROVEN")
+    if group not in ("TP1","TP2","CAPITAL_RECOVERY"):return fail()
+    account=sha256(scope.account.encode()).hexdigest()
+    ident=SemanticActionIdentity("practice",account,"US",scope.epoch,"TQQQ_INFINITE",cycle,ACTION,scope.trading_date,action_instance=group)
+    pt,a,r,t,k,ct,nc,j,o,e=g.tqqq_exit_proofs,g.actions,g.reservations,g.attempts,g.ack_bindings,g.cancel_proofs,g.tqqq_cancel_proofs,g.dispatch_journal,outcomes,events
+    src=pt.join(r,pt.c.attempt_id==r.c.attempt_id).join(a,r.c.action_key==a.c.action_key).join(t,t.c.attempt_id==r.c.attempt_id).join(k,k.c.attempt_id==r.c.attempt_id).join(ct,ct.c.attempt_id==r.c.attempt_id).join(nc,nc.c.attempt_id==r.c.attempt_id).join(j,j.c.attempt_id==r.c.attempt_id).join(o,o.c.attempt_id==r.c.attempt_id).join(e,e.c.identity==o.c.identity)
+    x=conn.execute(sa.select(pt,a,r,t,k,ct,nc,j,o,e).select_from(src).where(pt.c.market=="US",pt.c.account==account,
+        pt.c.epoch==scope.epoch,pt.c.cycle==cycle,pt.c.stage_group==group)).mappings().one_or_none()
+    if x is None:return fail()
+    try:
+        proof=x[pt.c.payload];p=proof["data"];req=x[r.c.requested];aid=x[r.c.attempt_id];client=x[r.c.client_key]
+        day=date.fromisoformat(p["identity"]["trade_date"])
+        old=asdict(SemanticActionIdentity("practice",account,"US",scope.epoch,"TQQQ_INFINITE",cycle,ACTION,day,action_instance=group));old["trade_date"]=day.isoformat()
+        if (day>scope.trading_date or p["identity"]!=old or p["scope"]!=_scope(type(scope)(scope.market,scope.account,day,scope.epoch))
+            or p["group"]!=group or p["qty"]!=req or p["holding"]<req or p["orderable"]<req
+            or proof["digest"]!=sha256(_dump(p).encode()).hexdigest() or proof["digest"]!=x[pt.c.proof_digest]
+            or x[a.c.action_key]!=ident.action_key or x[a.c.action_state]!="RETRYABLE" or x[a.c.active_attempt_id] is not None
+            or x[a.c.target_qty]!=req or x[a.c.cumulative_filled_qty]!=0 or x[a.c.remaining_target_qty]!=req
+            or x[r.c.market]!="US" or x[r.c.account]!=account or x[r.c.symbol]!="TQQQ" or x[r.c.terminal] is not True or x[r.c.filled]!=0
+            or x[t.c.attempt_state]!="CANCELLED_ZERO_FILL" or x[t.c.authoritative] is not True or x[t.c.cumulative_filled_qty]!=0
+            or x[t.c.requested_qty]!=req or x[t.c.client_order_key]!=client or x[k.c.side]!="SELL" or x[k.c.symbol]!="TQQQ"
+            or x[k.c.market]!="US" or x[k.c.account]!=account or x[k.c.trade_date]!=day or x[k.c.client_key]!=client
+            or x[j.c.action_key]!=ident.action_key or x[j.c.status] not in ("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")
+            or x[o.c.identity]!=p["event_id"] or x[o.c.digest]!=p["event_digest"] or x[e.c.state]!="DONE" or x[e.c.digest]!=p["event_digest"]):return fail()
+        event=decode(x[e.c.payload],x[e.c.digest])
+        if event_identity(event)!=p["event_id"]:return fail()
+        cb=x[nc.c.body];cp=cb["proof"];cw=cp["custody_witness"]
+        if (x[nc.c.digest]!=_digest(cb) or x[ct.c.proof_digest]!=x[nc.c.digest] or cb["identity"]!=old or cb["symbol"]!="TQQQ" or cb["attempt_id"]!=aid
+            or cp["authoritative"] is not True or cp["requested"]!=req or cp["filled"]!=0 or cp["cancelled"]!=req or cp["open_qty"]!=0
+            or cp["trade_date"]!=day.isoformat() or cp["broker_order_no"]!=x[k.c.broker_order_no] or cp["client_key"]!=client or cp["exchange"]!=x[k.c.exchange]
+            or x[ct.c.market]!="US" or x[ct.c.account]!=account or x[ct.c.trade_date]!=day or x[ct.c.exchange]!=cp["exchange"]
+            or x[ct.c.cancel_order_no]!=cp["cancel_order_no"] or x[ct.c.filled]!=0 or x[ct.c.cancelled]!=req
+            or cw["ack_proof_digest"]!=x[k.c.proof_digest] or cw["writer_term"]!=x[r.c.writer_term]
+            or cw["holding"]!=p["holding"] or Decimal(cw["notional"])!=0):return fail()
+        ns=SimpleNamespace(env="practice",market="US",account_scope=account,trading_epoch_id=scope.epoch,strategy_owner="TQQQ_INFINITE",
+            position_cycle_id=cycle,client_order_key=client,side="SELL",broker_trade_date=day,exchange=x[k.c.exchange])
+        ek=canonical_settlement_key(ns)
+        econ=conn.execute(sa.select(applications).where(applications.c.settlement_key==ek)).mappings().one_or_none()
+        if econ is not None and (econ["applied_qty"]!=0 or econ["priced_qty"]!=0 or econ["applied_notional"]!=0):return fail()
+        if conn.execute(sa.select(g.receipts.c.digest).where(g.receipts.c.attempt_id==aid).limit(1)).first():return fail()
+        digest=sha256(_dump([proof["digest"],x[k.c.proof_digest],x[nc.c.digest],req,aid]).encode()).hexdigest()
+        return ZeroStageCancellation("TQQQ_ZERO_STAGE_CANCEL_VERIFIED",group,aid,digest,req,p["holding"],event.event.observed_at)
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return fail()

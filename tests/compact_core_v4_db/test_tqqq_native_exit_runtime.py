@@ -314,6 +314,30 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         self.fill(final,client2,broker2,19,"55.99")
         self.assertEqual(("TQQQ_TERMINAL_EXIT_VERIFIED",0,19),(self.terminal().status,self.terminal().residual,self.terminal().qty))
 
+    def test_exact_zero_cancel_is_evidence_not_retry_authority(self):
+        from dataclasses import replace
+        from trader.compact_core_v4.cancel_recovery import TerminalCancellationEvidence,CancellationCustodyWitness,tqqq_cancel_digest
+        from trader.compact_core_v4.tqqq_exit_ledger import zero_stage_cancellation
+        self.init();first=self.reserve(self.quote("53.245"),"zero-tp1",29,"53.245");self.dispatch(first)
+        client="TQQQ_INF_V3:tqqq-life:2026-12-23:TP1_DEFENSE";broker="000566"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,first.identity,"TQQQ","zero-tp1",client,broker,"SELL"))
+        def result():
+            with self.engine.connect() as db:
+                return zero_stage_cancellation(db,self.g,scope=self.us,cycle="tqqq-life",group="TP1",outcomes=self.runtime._sell.outcomes,events=self.runtime._inbox.events)
+        self.assertEqual("TQQQ_ZERO_STAGE_UNPROVEN",result().status)
+        with self.engine.connect() as db:c=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+        proof=TerminalCancellationEvidence(broker,"cancel-566",client,self.us.trading_date,"NASD",20,0,20,0,"",True,
+            CancellationCustodyWitness(1,c["revision"],c["snapshot_id"],29,Decimal("0"),"original-"+broker))
+        proof=replace(proof,proof_digest=tqqq_cancel_digest(first.identity,"zero-tp1",proof))
+        self.assertEqual("CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED",self.runtime.recover_tqqq_sell_cancel(
+            identity=first.identity,attempt_id="zero-tp1",client_key=client,proof=proof))
+        done=result()
+        self.assertEqual(("TQQQ_ZERO_STAGE_CANCEL_VERIFIED",20,29),(done.status,done.requested,done.holding))
+        with self.engine.begin() as db:db.execute(self.g.tqqq_cancel_proofs.update().values(digest="0"*64))
+        self.assertEqual("TQQQ_ZERO_STAGE_UNPROVEN",result().status)
+        with self.engine.begin() as db:db.execute(self.g.tqqq_cancel_proofs.update().values(digest=proof.proof_digest))
+        self.assertEqual(done,result())
+
     def test_caller_tp1_filled_without_original_proof_is_fenced(self):
         from dataclasses import replace
         self.init();state=replace(self.state,metadata={**self.state.metadata,"profit_stage":"TP1_DEFENSE_FILLED"})
