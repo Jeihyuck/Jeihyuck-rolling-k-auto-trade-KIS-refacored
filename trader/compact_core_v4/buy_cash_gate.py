@@ -80,6 +80,15 @@ class IsolatedBuyCashGate:
           sa.Column("infinite_trade_date",sa.Date),
           sa.UniqueConstraint("market","account","symbol","infinite_trade_date"),
           sa.CheckConstraint("qty>0 AND price_micros>0 AND fee_micros>=0 AND reserved_micros>0 AND filled_qty>=0 AND filled_qty<=qty AND filled_cost_micros>=0 AND filled_cost_micros<=reserved_micros"))
+        self.kr_infinite_units=sa.Table("cc_v4_iso_kr_infinite_units",md,
+          sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
+          sa.Column("epoch",sa.String,primary_key=True),sa.Column("cycle",sa.String,primary_key=True),
+          sa.Column("portfolio_epoch",sa.String,nullable=False),sa.Column("attempt_id",sa.String,nullable=False),
+          sa.Column("unit_no",sa.Integer,nullable=False),sa.Column("filled_qty",sa.Integer,nullable=False),
+          sa.Column("filled_cost_micros",sa.BigInteger,nullable=False),sa.Column("terminal",sa.Boolean,nullable=False),
+          sa.Column("state",sa.JSON,nullable=False),sa.Column("state_digest",sa.String(64),nullable=False),
+          sa.Column("reservation_proof_digest",sa.String(64),nullable=False),
+          sa.CheckConstraint("unit_no>=1 AND unit_no<=40 AND filled_qty>0 AND filled_cost_micros>0"))
         self.cash_refreshes=sa.Table("cc_v4_iso_buy_cash_refresh",md,
           sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),
           sa.Column("account",sa.String,nullable=False),sa.Column("snapshot_id",sa.String,nullable=False),

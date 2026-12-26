@@ -114,6 +114,9 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                         or e["side"]!="BUY" or e["confirmed_cumulative_qty"]!=filled or e["evidence_type"]!="KIS_ORDER_CUMULATIVE_ACTUAL"):
                     return "CASH_REFRESH_LEDGER_UNPROVEN"
                 if r["native_kr_order_required"]:
+                    if identity.strategy_owner=="KR_INFINITE":
+                        from .kr_infinite_unit_state import verified_terminal_unit
+                        if not verified_terminal_unit(c,self.buy,identity,r):return "KR_INF_NATIVE_UNIT_ACCOUNTING_UNPROVEN"
                     from .kr_buy_cash_source import verify_kr_terminal_cash_source
                     from .decision_events import Scope
                     from hashlib import sha256
