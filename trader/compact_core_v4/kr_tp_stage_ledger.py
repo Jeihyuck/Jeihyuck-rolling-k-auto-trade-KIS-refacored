@@ -1,0 +1,219 @@
+"""Bounded exact KR TP1/2/3 stage proof from original settled V4 orders.
+
+Bounded indexed queries over three canonical cycle action keys and exact settlement keys, not full historical
+fills. No caller FILLED flag or amount/display inference. Cancelled, partial,
+multiple-attempt and legacy missing markers remain unresolved. Intended for
+the isolated runtime only; actual legacy migration requires separate proof.
+"""
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from hashlib import sha256
+import json
+from types import SimpleNamespace
+import sqlalchemy as sa
+
+from trader.execution_state import SemanticActionIdentity
+from trader.settlement.core import ExactKRCumulativeSellObservation, canonical_settlement_key,_evidence_id
+from trader.settlement.schema import applications,evidence
+from .decision_events import Scope,Lane
+from .durable_decision_inbox import IsolatedDurableDecisionInbox
+from .kr_pb1_native_proposal import kr_proof_digest
+from .kr_sell_native_amount import verify_native_kr_book_proof
+from .settlement_inbox import _digest
+
+STAGES=("TP1","TP2","TP3")
+
+
+def stage_identity(scope,cycle,stage):
+    if stage not in STAGES:raise ValueError("native TP stage")
+    return SemanticActionIdentity("practice",sha256(scope.account.encode()).hexdigest(),"KR",scope.epoch,
+        "PB1",cycle,f"SELL:KR_TAKE_PROFIT_{stage}:KR_US_{stage}",scope.trading_date)
+
+
+@dataclass(frozen=True)
+class KRStageLedger:
+    status: str
+    states: dict
+    digest: str | None = None
+    next_stage: str | None = None
+
+
+@dataclass(frozen=True)
+class KRStageGuard:
+    scope: Scope
+    symbol: str
+    cycle: str
+    native_lifecycle: str
+    portfolio_epoch: str
+    contract_sha: str
+    digest: str
+    next_stage: str
+    outcomes: object
+    events: object
+
+
+def _sha(v):
+    return isinstance(v,str) and len(v)==64 and all(c in "0123456789abcdef" for c in v)
+
+
+def read_stage_ledger(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha,outcomes,events):
+    """Return only a contiguous prefix of completely settled, priced stages.
+
+    Called once for decision and again under the existing account writer and
+    physical inventory lock before reservation. A newly changed stage or
+    contradictory evidence fails the compare, rather than using stale state.
+    """
+    blocked=lambda reason:KRStageLedger(reason,{})
+    if (not isinstance(scope,Scope) or scope.market!="KR" or
+            not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal()
+            or symbol=="122630" or any(not isinstance(v,str) or not v for v in (cycle,native_lifecycle,portfolio_epoch))
+            or not _sha(contract_sha)):
+        return blocked("KR_NATIVE_STAGE_SCOPE_UNPROVEN")
+    keys={stage_identity(scope,cycle,stage).action_key:stage for stage in STAGES}
+    a,r,t,k,o,e,app,ev,rec=g.actions,g.reservations,g.attempts,g.ack_bindings,outcomes,events,applications,evidence,g.receipts
+    # First use exactly three indexed semantic action keys. A pending
+    # prior stage is a blocker without any historical economic read.
+    source=(a.outerjoin(r,r.c.action_key==a.c.action_key)
+        .outerjoin(t,t.c.attempt_id==r.c.attempt_id).outerjoin(k,k.c.attempt_id==r.c.attempt_id)
+        .outerjoin(o,o.c.attempt_id==r.c.attempt_id).outerjoin(e,e.c.identity==o.c.identity))
+    first=conn.execute(sa.select(a,r,t,k,o,e).select_from(source)
+                       .where(a.c.action_key.in_(tuple(keys))).limit(7)).mappings().all()
+    # Compute the native canonical settlement key from those exact order
+    # identities, then fetch via its primary key. Do not join a growing
+    # application table on an unindexed multi-field equality.
+    key_by_action={};attempt_ids=[]
+    for row in first:
+        try:
+            action_key=row[a.c.action_key];day=row[a.c.trade_date]
+            if action_key in key_by_action:return blocked("KR_NATIVE_STAGE_ATTEMPT_AMBIGUOUS")
+            if (row[r.c.terminal] is not True or row[a.c.action_state]!="SATISFIED"
+                    or type(day) is not date or not isinstance(row[r.c.client_key],str)
+                    or not isinstance(row[r.c.attempt_id],str)):
+                return blocked("KR_NATIVE_STAGE_TERMINAL_UNPROVEN")
+            # canonical_settlement_key needs identity fields only. This
+            # namespace contains no fabricated execution/price evidence.
+            key_by_action[action_key]=canonical_settlement_key(SimpleNamespace(env="practice",market="KR",
+                account_scope=sha256(scope.account.encode()).hexdigest(),trading_epoch_id=scope.epoch,
+                strategy_owner="PB1",position_cycle_id=cycle,client_order_key=row[r.c.client_key],
+                side="SELL",broker_trade_date=day,exchange="KRX"))
+            attempt_ids.append(row[r.c.attempt_id])
+        except (ValueError,TypeError,KeyError,AttributeError):
+            return blocked("KR_NATIVE_STAGE_EVIDENCE_UNPROVEN")
+    rows=[]
+    if first:
+        economic_source=(app.outerjoin(ev,ev.c.evidence_id==app.c.last_evidence_id)
+            .outerjoin(rec,sa.and_(rec.c.attempt_id.in_(attempt_ids),rec.c.state=="APPLIED",
+                rec.c.body["observation"]["evidence_digest"].as_string()==ev.c.evidence_digest,
+                rec.c.body["observation"]["client_order_key"].as_string()==app.c.client_order_key)))
+        economic=conn.execute(sa.select(app,ev,rec).select_from(economic_source)
+            .where(app.c.settlement_key.in_(tuple(key_by_action.values()))).limit(7)).mappings().all()
+        by_key={}
+        for row in economic:
+            key=row[app.c.settlement_key]
+            if key in by_key:return blocked("KR_NATIVE_STAGE_RECEIPT_AMBIGUOUS")
+            by_key[key]=row
+        for row in first:
+            match=by_key.get(key_by_action[row[a.c.action_key]])
+            if match is None:return blocked("KR_NATIVE_STAGE_ECONOMICS_UNPROVEN")
+            # RowMapping permits column-object keys, preserving names across
+            # joins without string aliasing.
+            combined={col:row[col] for table in (a,r,t,k,o,e) for col in table.c}
+            combined.update({col:match[col] for table in (app,ev,rec) for col in table.c})
+            rows.append(combined)
+    states={};proofs={};prior_digests={}
+    for row in rows:
+        try:
+            stage=keys[row[a.c.action_key]]
+            if stage in states:return blocked("KR_NATIVE_STAGE_ATTEMPT_AMBIGUOUS")
+            requested=row[r.c.requested];day=row[a.c.trade_date];account=sha256(scope.account.encode()).hexdigest()
+            if (row[a.c.env]!="practice" or row[a.c.market]!="KR" or row[a.c.account_id]!=account
+                    or row[a.c.trading_epoch_id]!=scope.epoch or row[a.c.strategy_owner]!="PB1"
+                    or row[a.c.lifecycle_id]!=cycle or row[a.c.action]!=stage_identity(scope,cycle,stage).action
+                    or row[a.c.action_instance] is not None or type(day) is not date or day>scope.trading_date
+                    or type(requested) is not int or requested<=0
+                    or row[a.c.target_qty]!=requested or row[a.c.cumulative_filled_qty]!=requested
+                    or row[a.c.action_state]!="SATISFIED" or row[a.c.active_attempt_id] is not None
+                    or row[r.c.market]!="KR" or row[r.c.account]!=account or row[r.c.symbol]!=symbol
+                    or row[r.c.terminal] is not True or row[r.c.filled]!=requested
+                    or row[r.c.native_economics_mode]!="KR_EXACT_CUMULATIVE_V1"
+                    or row[t.c.action_key]!=row[a.c.action_key] or row[t.c.requested_qty]!=requested
+                    or row[t.c.attempt_state]!="FILLED" or row[t.c.authoritative] is not True
+                    or row[t.c.cumulative_filled_qty]!=requested or row[t.c.client_order_key]!=row[r.c.client_key]
+                    or row[k.c.account]!=account or row[k.c.market]!="KR" or row[k.c.symbol]!=symbol
+                    or row[k.c.side]!="SELL" or row[k.c.trade_date]!=day or row[k.c.exchange]!="KRX"
+                    or row[k.c.client_key]!=row[r.c.client_key] or not _sha(row[k.c.native_receipt_digest])):
+                return blocked("KR_NATIVE_STAGE_TERMINAL_UNPROVEN")
+            native=row[o.c.native_kr_proof]
+            if (not isinstance(native,dict) or native.get("kind")!="KR_PB1_NATIVE_PROTECTION_V2"
+                    or native.get("action_key")!=row[a.c.action_key] or native.get("cycle")!=cycle
+                    or native.get("native_lifecycle")!=native_lifecycle or native.get("portfolio_epoch")!=portfolio_epoch
+                    or native.get("symbol")!=symbol or native.get("stage")!="KR_US_"+stage
+                    or native.get("contract_sha")!=contract_sha or native.get("qty")!=requested
+                    or not _sha(native.get("stage_ledger_digest"))
+                    or native.get("event_id")!=row[o.c.identity] or native.get("event_digest")!=row[o.c.digest]
+                    or kr_proof_digest(native)!=row[o.c.native_kr_proof_digest]
+                    or row[o.c.action_key]!=row[a.c.action_key] or row[o.c.client_key]!=row[r.c.client_key] or row[o.c.qty]!=requested
+                    or row[e.c.state]!="DONE" or row[e.c.digest]!=row[o.c.digest] or row[e.c.symbol]!=symbol
+                    or row[e.c.lane_key]!=IsolatedDurableDecisionInbox.key(Scope("KR",scope.account,day,scope.epoch),Lane.PB1_PROTECTION)):
+                return blocked("KR_NATIVE_STAGE_ORIGINAL_PROPOSAL_UNPROVEN")
+            body=row[rec.c.body]
+            if (not isinstance(body,dict) or row[rec.c.market]!="KR" or row[rec.c.account]!=account
+                    or row[rec.c.attempt_id]!=row[r.c.attempt_id] or row[rec.c.symbol]!=symbol
+                    or row[rec.c.state]!="APPLIED" or _digest(body)!=row[rec.c.digest]
+                    or body.get("symbol")!=symbol or body.get("attempt_id")!=row[r.c.attempt_id]
+                    or not verify_native_kr_book_proof(row[rec.c.native_kr_book_proof],body=body)):
+                return blocked("KR_NATIVE_STAGE_ORIGINAL_RECEIPT_UNPROVEN")
+            raw_id=dict(body["identity"]);raw_id["trade_date"]=date.fromisoformat(raw_id["trade_date"])
+            same_id=SemanticActionIdentity(**raw_id)
+            q=dict(body["observation"]);q["broker_trade_date"]=date.fromisoformat(q["broker_trade_date"])
+            q["execution_price"]=Decimal(q["execution_price"]);q["cumulative_notional"]=Decimal(q["cumulative_notional"])
+            obs=ExactKRCumulativeSellObservation(**q)
+            if (same_id.action_key!=row[a.c.action_key] or same_id.trade_date!=day
+                    or obs.account_scope!=account or obs.trading_epoch_id!=scope.epoch or obs.strategy_owner!="PB1"
+                    or obs.position_cycle_id!=cycle or obs.side!="SELL" or obs.currency!="KRW"
+                    or obs.broker_trade_date!=day or obs.exchange!="KRX" or obs.broker_order_no!=row[k.c.broker_order_no]
+                    or obs.client_order_key!=row[r.c.client_key] or obs.requested_qty!=requested or obs.cumulative_qty!=requested
+                    or row[app.c.settlement_key]!=canonical_settlement_key(obs)
+                    or row[app.c.requested_qty]!=requested or row[app.c.applied_qty]!=requested
+                    or row[app.c.priced_qty]!=requested or row[app.c.applied_notional]!=obs.cumulative_notional
+                    or row[app.c.currency]!="KRW" or row[app.c.price_status]!="CONFIRMED" or row[app.c.settlement_status]!="SETTLED"
+                    or row[ev.c.evidence_id]!=_evidence_id(obs) or row[ev.c.evidence_digest]!=obs.evidence_digest
+                    or row[ev.c.confirmed_cumulative_qty]!=requested or row[ev.c.broker_order_no]!=obs.broker_order_no
+                    or row[ev.c.settlement_key]!=row[app.c.settlement_key]
+                    or row[ev.c.env]!="practice" or row[ev.c.market]!="KR" or row[ev.c.account_scope]!=account
+                    or row[ev.c.trading_epoch_id]!=scope.epoch or row[ev.c.strategy_owner]!="PB1"
+                    or row[ev.c.position_cycle_id]!=cycle or row[ev.c.client_order_key]!=obs.client_order_key
+                    or row[ev.c.broker_trade_date]!=day or row[ev.c.exchange]!="KRX"
+                    or row[ev.c.side]!="SELL" or row[ev.c.currency]!="KRW"
+                    or row[ev.c.evidence_type]!="KIS_ORDER_CUMULATIVE_ACTUAL"):
+                return blocked("KR_NATIVE_STAGE_ECONOMICS_UNPROVEN")
+            states[stage]=dict(status="FILLED",broker_fill_proven=True,target_qty=requested,filled_qty=requested)
+            prior_digests[stage]=native["stage_ledger_digest"]
+            proofs[stage]=[row[a.c.action_key],row[r.c.attempt_id],row[k.c.native_receipt_digest],
+                row[o.c.native_kr_proof_digest],row[rec.c.digest],row[ev.c.evidence_id],requested,str(int(obs.cumulative_notional))]
+        except (ValueError,TypeError,ArithmeticError,KeyError,AttributeError):
+            return blocked("KR_NATIVE_STAGE_EVIDENCE_UNPROVEN")
+    prefix=tuple(stage for stage in STAGES if stage in states)
+    if prefix!=STAGES[:len(prefix)]:return blocked("KR_NATIVE_STAGE_SEQUENCE_UNPROVEN")
+    data=[scope.market,scope.account,scope.epoch,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha]
+    def chain_digest(previous):
+        return sha256(json.dumps(data+[previous],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    prior=[]
+    for stage in prefix:
+        if prior_digests[stage]!=chain_digest(prior):
+            return blocked("KR_NATIVE_STAGE_CHAIN_UNPROVEN")
+        prior.append(proofs[stage])
+    digest=chain_digest(prior)
+    return KRStageLedger("KR_NATIVE_STAGE_LEDGER_VERIFIED",states,digest,STAGES[len(prefix)] if len(prefix)<len(STAGES) else None)
+
+
+def validate_stage_guard(conn,g,guard,*,scope,identity,symbol):
+    if (not isinstance(guard,KRStageGuard) or guard.scope!=scope or guard.symbol!=symbol
+            or guard.cycle!=identity.lifecycle_id or guard.next_stage not in STAGES
+            or stage_identity(scope,guard.cycle,guard.next_stage)!=identity):
+        return False
+    actual=read_stage_ledger(conn,g,scope=scope,symbol=symbol,cycle=guard.cycle,native_lifecycle=guard.native_lifecycle,
+        portfolio_epoch=guard.portfolio_epoch,contract_sha=guard.contract_sha,outcomes=guard.outcomes,events=guard.events)
+    return (actual.status=="KR_NATIVE_STAGE_LEDGER_VERIFIED" and actual.digest==guard.digest
+            and actual.next_stage==guard.next_stage)

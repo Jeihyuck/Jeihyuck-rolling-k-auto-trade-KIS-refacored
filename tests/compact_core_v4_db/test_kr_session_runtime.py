@@ -14,6 +14,7 @@ from trader.compact_core_v4.preio_fence import FakeTransport
 from trader.compact_core_v4.reservation_gateway import IsolatedReservationGateway
 from trader.compact_core_v4.buy_cash_gate import IsolatedBuyCashGate
 from trader.execution_state import SemanticActionIdentity
+from trader.settlement.schema import metadata as settlement_metadata
 from trader.kr.us_standard_profit_parity import build_new_swing_parity_contract
 from trader.kr.paper_stop36_policy import evaluate_kr_pb1_paper_stop36
 from test_kr_session_gate import at,window,quote,bars
@@ -25,6 +26,7 @@ class KRRuntimeProtection(unittest.TestCase):
     count=fixture.BuyCashGateTest.count
     def setUp(self):
         fixture.BuyCashGateTest.setUp(self)
+        settlement_metadata.drop_all(self.engine);settlement_metadata.create_all(self.engine)
         self.now=at(12,54)
         self.work=DecisionWorkset(self.scope,frozenset({"005930","086280"}),
             frozenset({"122630"}),frozenset({"000660"}),frozenset({"000660"}))
@@ -47,6 +49,7 @@ class KRRuntimeProtection(unittest.TestCase):
             workset=self.work,clock=lambda:self.now,writer_term=1)
     def tearDown(self):
         self.rt.metadata.drop_all(self.engine)
+        settlement_metadata.drop_all(self.engine)
         fixture.BuyCashGateTest.tearDown(self)
     def restart(self,owner="am"):
         self.engine.dispose();self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g)

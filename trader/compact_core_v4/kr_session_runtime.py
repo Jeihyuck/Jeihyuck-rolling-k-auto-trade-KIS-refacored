@@ -1,13 +1,14 @@
 """KR independent day-protection and entry-window runtime, isolated fake only.
 
 One shared account writer and durable claims/reservations. PB1 native hard/
-soft-stop and first staged TP are evaluated before the common handoff.
-Later TP/runner, additional native protective reasons and KODEX policy need
+soft-stop and exact staged TP1/2/3 are evaluated before the common handoff.
+Runner, cancelled-stage retry, additional native protective reasons and KODEX policy need
 their exact independent producers. This is not a live scheduler or adapter.
 """
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
+from typing import Mapping
 import sqlalchemy as sa
 
 from trader.execution_state import SemanticActionIdentity
@@ -18,10 +19,13 @@ from .buy_cash_gate import IsolatedBuyCashGate
 from .decision_reservation_handoff import IsolatedDecisionReservationHandoff,HandoffResult
 from .buy_decision_handoff import IsolatedBuyDecisionHandoff
 from .kr_session_gate import IsolatedKRSessionGate,KRSessionWindow
-from .kr_pb1_native_proposal import propose_pb1_protection,kr_proof_digest
+from .kr_pb1_native_proposal import propose_pb1_protection,kr_proof_digest,KRProtectionProposal
+from .kr_tp_stage_ledger import read_stage_ledger,KRStageGuard,STAGES
+from trader.kr.us_standard_profit_parity import verified_contract
 from .preio_fence import IsolatedPreIOFence
 from .buy_preio_fence import IsolatedBuyPreIOFence
 from .kr_ack_evidence import KRSubmitIntent
+from .custody_refresh import IsolatedCustodyRefresh
 from .kr_receipt_runtime import IsolatedKRReceiptRuntime
 
 
@@ -59,6 +63,7 @@ class IsolatedKRSessionRuntime:
         self._inbox=IsolatedDurableDecisionInbox(gateway.engine)
         self._sell=IsolatedDecisionReservationHandoff(self._inbox,gateway,kr_session_gate=self._protection)
         self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,kr_session_gate=self._entry)
+        self._custody_refresh=IsolatedCustodyRefresh(gateway)
         self._sell_fence=IsolatedPreIOFence(gateway,kr_session_gate=self._protection)
         self._buy_fence=IsolatedBuyPreIOFence(cash_gate,kr_session_gate=self._entry)
         self.receipts=IsolatedKRReceiptRuntime(scope=self._scope,gateway=gateway,cash_gate=cash_gate,
@@ -113,8 +118,47 @@ class IsolatedKRSessionRuntime:
         if (not self._valid_claim(claim) or claim.lane is not Lane.PB1_PROTECTION
                 or writer_term!=self._writer_term or "now" in native or "identity" in native or "qty" in native):
             return out("KR_RUNTIME_FENCED")
-        try:proposal=propose_pb1_protection(claim.item,now=self._protection.clock(),**native)
-        except (ValueError,TypeError,ArithmeticError,KeyError):return out("KR_NATIVE_PROTECTION_UNPROVEN")
+        guard=None
+        try:
+            if "stage_ledger_digest" in native or type(native.get("verified_stage_state")) is not bool:
+                return out("KR_NATIVE_PROTECTION_UNPROVEN")
+            # Existing native first-TP calculation is a cheap threshold
+            # screen. Hard/soft stop wins before any TP ledger SQL. Verify
+            # only possible TP quotes against the exact bounded stage ledger.
+            proposal=propose_pb1_protection(claim.item,now=self._protection.clock(),**(native|{"stage_states":{}}))
+            if proposal.status=="KR_NATIVE_EXACT_STAGE_LEDGER_REQUIRED":
+                contract=native["contract"];position=native["position"];external=native["stage_states"]
+                if not verified_contract(contract) or not isinstance(external,Mapping):
+                    proposal=KRProtectionProposal("KR_NATIVE_STAGE_SCOPE_UNPROVEN")
+                else:
+                    cycle=position["position_cycle_id"];symbol=claim.item.event.symbol
+                    try:
+                        with self._inbox.engine.connect() as conn:
+                            ledger=read_stage_ledger(conn,self._sell.gateway,scope=self._scope,symbol=symbol,cycle=cycle,
+                                native_lifecycle=position["position_lifecycle_id"],portfolio_epoch=position["portfolio_epoch_id"],
+                                contract_sha=contract["sha256"],outcomes=self._sell.outcomes,events=self._inbox.events)
+                    except sa.exc.SQLAlchemyError:
+                        # Do not let the missing/unavailable TP ledger
+                        # suppress another symbol's independent hard stop.
+                        from .kr_tp_stage_ledger import KRStageLedger
+                        ledger=KRStageLedger("KR_NATIVE_STAGE_LEDGER_UNAVAILABLE",{})
+                    if ledger.status!="KR_NATIVE_STAGE_LEDGER_VERIFIED":
+                        proposal=KRProtectionProposal(ledger.status)
+                    elif any(str((external.get(stage) or {}).get("status") or "").upper()=="FILLED" and
+                             stage not in ledger.states for stage in STAGES):
+                        proposal=KRProtectionProposal("KR_NATIVE_EXACT_STAGE_LEDGER_REQUIRED")
+                    else:
+                        states=dict(external)|ledger.states
+                        proposal=propose_pb1_protection(claim.item,now=self._protection.clock(),
+                            **(native|{"stage_states":states,"stage_ledger_digest":ledger.digest}))
+                        if proposal.proof is not None and proposal.proof.contract_sha is not None:
+                            if proposal.proof.stage!="KR_US_"+str(ledger.next_stage):
+                                proposal=KRProtectionProposal("KR_NATIVE_STAGE_SEQUENCE_UNPROVEN")
+                            else:
+                                guard=KRStageGuard(self._scope,symbol,cycle,position["position_lifecycle_id"],
+                                    position["portfolio_epoch_id"],contract["sha256"],ledger.digest,ledger.next_stage,
+                                    self._sell.outcomes,self._inbox.events)
+        except (ValueError,TypeError,ArithmeticError,KeyError,AttributeError):return out("KR_NATIVE_PROTECTION_UNPROVEN")
         if proposal.proof is None:
             # An exact price event produced no order; do not let an absent TP
             # state prevent the next price's hard-stop evaluation. No economic
@@ -126,8 +170,8 @@ class IsolatedKRSessionRuntime:
         result=self._sell.reserve_then_complete(claim,identity=proof.identity,attempt_id=attempt_id,
             client_order_key=client_order_key,qty=proof.qty,writer_term=writer_term,
             custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,
-            _kr_native_proof=proof)
-        if result.status in ("KR_NATIVE_UNRESOLVED_SELL","KR_NATIVE_CUSTODY_CHANGED","CUSTODY_UNPROVEN",
+            _kr_native_proof=proof,_kr_stage_guard=guard)
+        if result.status in ("KR_NATIVE_STAGE_CHANGED","KR_NATIVE_UNRESOLVED_SELL","KR_NATIVE_CUSTODY_CHANGED","CUSTODY_UNPROVEN",
                             "FILL_EVIDENCE_PENDING","SEMANTIC_CLAIM_BLOCKED","INSUFFICIENT_UNRESERVED_CUSTODY"):
             # Only the advisory is retired. The pending broker/order proof
             # still fences this symbol and never blocks other symbols.
@@ -161,7 +205,7 @@ class IsolatedKRSessionRuntime:
         row=self._linked(self._sell.outcomes,identity,attempt_id,writer_term)
         if row is None or symbol not in self._workset.pb1_holdings or identity.strategy_owner!="PB1":return None
         proof=row["native_kr_proof"]
-        if (not isinstance(proof,dict) or proof.get("kind")!="KR_PB1_NATIVE_INITIAL_V1"
+        if (not isinstance(proof,dict) or proof.get("kind")!="KR_PB1_NATIVE_PROTECTION_V2"
                 or proof.get("action_key")!=identity.action_key or proof.get("symbol")!=symbol
                 or proof.get("cycle")!=identity.lifecycle_id or proof.get("event_id")!=row["identity"]
                 or proof.get("event_digest")!=row["digest"] or proof.get("qty")!=row["qty"]):
@@ -183,6 +227,13 @@ class IsolatedKRSessionRuntime:
         if row is None or not isinstance(row["native_evidence"],str) or len(row["native_evidence"])!=64 or any(
                 c not in "0123456789abcdef" for c in row["native_evidence"]):return None
         return self._buy_fence.arm(scope=self._scope,**inputs)
+
+    def refresh_custody(self,*,symbol,expected_revision,previous_snapshot_id,new_snapshot_id,
+                        broker_holding,broker_orderable,verified_fresh_custody):
+        return self._custody_refresh.refresh(scope=self._scope,symbol=symbol,writer_term=self._writer_term,
+            expected_revision=expected_revision,previous_snapshot_id=previous_snapshot_id,
+            new_snapshot_id=new_snapshot_id,broker_holding=broker_holding,broker_orderable=broker_orderable,
+            verified_fresh_custody=verified_fresh_custody)
 
     def dispatch_sell_fake(self,permit,transport,**proof):
         return self._sell_fence.dispatch_fake(permit,transport,**proof)
