@@ -185,6 +185,49 @@ class IsolatedSettlementInbox:
             conn.execute(self.g.reservations.update().where(self.g.reservations.c.attempt_id==attempt_id).values(native_economics_mode="KR_EXACT_CUMULATIVE_V1"))
         return r
 
+    def _exact_terminal_kr_pb1_replay(self,identity,physical,attempt_id,obs,body,digest):
+        """Read-only exact already-applied original receipt, never a new fill.
+
+        Narrow PB1 practice original cumulatives only. The immutable receipt,
+        terminal reservation, ACK, current writer epoch and economic ledger all
+        match in one indexed statement before any account lock or projection.
+        Current holding can belong to a later cycle; it is never changed here.
+        """
+        from trader.settlement.core import canonical_settlement_key,_evidence_id
+        from trader.settlement.schema import applications,evidence
+        from .kr_sell_native_amount import verify_native_kr_book_proof
+        if (identity.market!="KR" or identity.strategy_owner!="PB1" or identity.env!="practice"
+            or not isinstance(obs,ExactKRCumulativeSellObservation) or obs.cumulative_qty!=obs.requested_qty):
+            return False
+        g=self.g;rr,r,k,w,c=g.receipts,g.reservations,g.ack_bindings,g.writer,g.custody
+        key={x:y for x,y in physical.items() if x!="symbol"}
+        econ_key=canonical_settlement_key(obs);eid=_evidence_id(obs)
+        src=rr.join(r,r.c.attempt_id==rr.c.attempt_id).join(k,k.c.attempt_id==r.c.attempt_id).join(
+            w,sa.and_(w.c.market==r.c.market,w.c.account==r.c.account)).join(c,sa.and_(c.c.market==r.c.market,
+                c.c.account==r.c.account,c.c.symbol==r.c.symbol)).join(applications,applications.c.settlement_key==econ_key).join(
+            evidence,evidence.c.evidence_id==applications.c.last_evidence_id)
+        scope_fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
+            "client_order_key","broker_trade_date","exchange","side","currency")
+        where=[rr.c.digest==digest,rr.c.state=="APPLIED",rr.c.attempt_id==attempt_id,g._where(rr,physical),
+            g._where(r,physical),r.c.action_key==identity.action_key,r.c.client_key==obs.client_order_key,
+            r.c.requested==obs.requested_qty,r.c.filled==obs.requested_qty,r.c.terminal.is_(True),
+            r.c.native_economics_mode=="KR_EXACT_CUMULATIVE_V1",g._where(k,physical),k.c.side=="SELL",
+            k.c.exchange==obs.exchange,k.c.broker_order_no==obs.broker_order_no,k.c.client_key==obs.client_order_key,
+            k.c.trade_date==identity.trade_date,g._where(w,key),w.c.epoch==identity.trading_epoch_id,
+            applications.c.requested_qty==obs.requested_qty,applications.c.applied_qty==obs.requested_qty,
+            applications.c.priced_qty==obs.requested_qty,applications.c.applied_notional==obs.cumulative_notional,
+            applications.c.price_status=="CONFIRMED",applications.c.settlement_status=="SETTLED",
+            evidence.c.evidence_id==eid,evidence.c.settlement_key==econ_key,
+            evidence.c.broker_order_no==obs.broker_order_no,evidence.c.confirmed_cumulative_qty==obs.requested_qty,
+            evidence.c.evidence_type=="KIS_ORDER_CUMULATIVE_ACTUAL",
+            *(applications.c[f]==getattr(obs,f) for f in scope_fields),*(evidence.c[f]==getattr(obs,f) for f in scope_fields)]
+        with self.engine.connect() as conn:
+            row=conn.execute(sa.select(rr.c.body,rr.c.native_kr_book_proof).select_from(src).where(*where)).mappings().one_or_none()
+        if row is None:return False
+        if row["body"]!=body or not verify_native_kr_book_proof(row["native_kr_book_proof"],body=body):
+            raise SettlementConflict("ISOLATED_KR_BOOK_PROOF_CONFLICT")
+        return True
+
     def receive(self, *, identity: SemanticActionIdentity, symbol: str, attempt_id: str,
                 observation: SettlementObservation, authoritative_fill: bool, _native_kr_book_proof=None) -> str:
         if authoritative_fill is not True or not isinstance(observation,SettlementObservation):
@@ -199,6 +242,7 @@ class IsolatedSettlementInbox:
             from .kr_sell_native_amount import verify_native_kr_book_proof
             if not isinstance(observation,ExactKRCumulativeSellObservation) or not verify_native_kr_book_proof(_native_kr_book_proof,body=body):
                 raise SettlementConflict("ISOLATED_KR_BOOK_PROOF_UNPROVEN")
+            if self._exact_terminal_kr_pb1_replay(identity,physical,attempt_id,observation,body,digest):return digest
         with self.engine.begin() as conn:
             self._locked_scope(conn,physical,identity.trading_epoch_id)
             self._check_observation(conn,identity,physical,attempt_id,observation,receiving=True,native_proof=_native_kr_book_proof,body=body)

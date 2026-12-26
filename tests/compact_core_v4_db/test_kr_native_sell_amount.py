@@ -136,3 +136,34 @@ class NativeKRSellAmountContract(unittest.TestCase):
                     dict(applied_qty=4,priced_qty=4,applied_notional=Decimal(920000),price_status="PRICE_PENDING")):
             with self.assertRaisesRegex(SettlementConflict,"EXACT_KR_SELL_NOTIONAL_WATERMARK_CONFLICT"):
                 preview_decision(obs,**bad)
+
+    def test_hundred_exact_native_replays_do_not_write_or_grow_original_receipt(self):
+        self.make();digest=self.receive()
+        self.assertEqual("APPLIED",self.inbox.drain(digest))
+        from trader.compact_core_v4.settlement_inbox import _digest
+        with self.engine.connect() as c:
+            before=dict(c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one())
+        writes=[];queries=[]
+        def trace(conn,cursor,statement,parameters,context,executemany):
+            op=statement.lstrip().split(None,1)[0].upper()
+            queries.append(op)
+            if op in ("INSERT","UPDATE","DELETE"):writes.append(statement)
+        from unittest.mock import patch
+        sa.event.listen(self.engine,"before_cursor_execute",trace)
+        try:
+            with patch.object(self.inbox,"_exact_terminal_kr_pb1_replay",return_value=False):
+                for _ in range(100):
+                    self.assertEqual(digest,self.receive());self.assertEqual("APPLIED",self.inbox.drain(digest))
+            baseline_calls=len(queries);baseline_writes=len(writes)
+            queries.clear();writes.clear()
+            for _ in range(100):
+                self.assertEqual(digest,self.receive());self.assertEqual("APPLIED",self.inbox.drain(digest))
+        finally:sa.event.remove(self.engine,"before_cursor_execute",trace)
+        self.assertEqual([],writes)
+        self.assertEqual(200,len(queries));self.assertGreater(baseline_calls,len(queries))
+        with self.engine.connect() as c:
+            after=dict(c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one())
+        self.assertEqual(before,after);self.assertEqual(digest,_digest(after["body"]))
+        self.assertEqual(((9,Decimal(2108000)),0),self.snapshot())
+        self.assertEqual((1,1),(self.count(self.g.receipts),self.count(evidence)))
+        print(f"V4_EXACT_REPLAY_FIXTURE repeats=100 old_sql={baseline_calls} new_sql={len(queries)} old_lock_writes={baseline_writes} new_writes={len(writes)}")
