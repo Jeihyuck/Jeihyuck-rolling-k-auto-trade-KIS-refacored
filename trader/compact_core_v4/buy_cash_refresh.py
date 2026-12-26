@@ -33,7 +33,7 @@ class TerminalBuyCashProof:
 
 
 class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
-    def refresh(self,*,identity,symbol,attempt_id,proof,cancellation=None,_kr_source=None,_kr_scope=None,_kr_clock=None):
+    def refresh(self,*,identity,symbol,attempt_id,proof,cancellation=None,_kr_source=None,_kr_scope=None,_kr_clock=None,_kr_stage_tables=None):
         if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
                 or not isinstance(proof,TerminalBuyCashProof) or proof.authoritative is not True
                 or proof.spendable_after_debit_before_local_reserves is not True
@@ -119,7 +119,7 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                 if r["native_kr_order_required"]:
                     if identity.strategy_owner=="KR_INFINITE":
                         from .kr_infinite_unit_state import verified_terminal_unit
-                        if not verified_terminal_unit(c,self.buy,identity,r):return "KR_INF_NATIVE_UNIT_ACCOUNTING_UNPROVEN"
+                        if not verified_terminal_unit(c,self.buy,identity,r,_kr_stage_tables):return "KR_INF_NATIVE_UNIT_ACCOUNTING_UNPROVEN"
                     from .kr_buy_cash_source import verify_kr_terminal_cash_source
                     from .decision_events import Scope
                     from hashlib import sha256
