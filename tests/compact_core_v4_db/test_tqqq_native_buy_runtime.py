@@ -1,0 +1,130 @@
+"""Existing TQQQ BUY proposal -> independent common account cash reserve."""
+from dataclasses import replace
+from datetime import date,timedelta
+from decimal import Decimal
+import unittest
+from unittest.mock import patch
+import sqlalchemy as sa
+from trader.execution_state import SemanticActionIdentity
+from trader.us.infinite.config import InfiniteConfig
+from trader.us.infinite.models import InfiniteState,PositionSnapshot,Status
+from trader.compact_core_v4.decision_events import Lane,DecisionWorkset
+from trader.compact_core_v4.holding_ownership import verify_holdings,BrokerHolding,OwnershipWitness
+from trader.compact_core_v4.native_ws_ingress import NativeSubscription
+from trader.compact_core_v4.tqqq_native_buy import TQQQBuyWitness,witness_digest
+from trader.compact_core_v4.buy_cash_gate import IsolatedSlotAdmission
+from trader.compact_core_v4.buy_preio_fence import IsolatedBuyPreIOFence
+import test_us_session_runtime as us
+import test_native_quote_runtime_bridge as source
+import test_isolated_ws_supervisor as wire
+
+
+class TQQQRuntime(source.BridgeFixture,unittest.TestCase):
+    count=us.MandatoryProtectionRuntime.count
+    def setUp(self):
+        calendar=patch('trader.compact_core_v4.tqqq_native_buy.us_calendar_load_error',return_value=None)
+        calendar.start();self.addCleanup(calendar.stop)
+        us.MandatoryProtectionRuntime.setUp(self)
+    start=us.MandatoryProtectionRuntime.start
+    reopen=us.MandatoryProtectionRuntime.reopen
+    def tearDown(self):
+        self.wire_end();us.MandatoryProtectionRuntime.tearDown(self)
+
+    def init(self,*,held=True,available="250",slot=False):
+        self.start(day=date(2026,12,23));self.now=us.at(10,15,1,day=self.us.trading_date)
+        self.newid="11111111-1111-4111-8111-111111111111"
+        with self.engine.begin() as db:
+            db.execute(self.buy.cash.update().where(self.buy.cash.c.market=="US").values(spendable_micros=int(Decimal(available)*1_000_000)))
+            if not held:
+                db.execute(self.g.custody.update().where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ").values(holding=0,orderable=0))
+                db.execute(self.g.binding.delete().where(self.g.binding.c.market=="US",self.g.binding.c.owner=="TQQQ_INFINITE"))
+                db.execute(self.g.binding.insert().values(market="US",account=self.account,epoch=self.us.epoch,owner="TQQQ_INFINITE",lifecycle=self.newid,symbol="TQQQ"))
+            if slot:
+                db.execute(self.buy.slot_budget.insert().values(market="US",account=self.account,epoch=self.us.epoch,digest="a"*64,capacity=1))
+                db.execute(self.buy.slot_claims.insert().values(attempt_id="existing-pb1",market="US",account=self.account,epoch=self.us.epoch,digest="a"*64))
+        if not held:
+            self.work=DecisionWorkset(self.us,frozenset({"A"}),frozenset(),frozenset({"B"}),frozenset({"B"}),frozenset({"TQQQ"}))
+            self.runtime=self.reopen()
+        state=InfiniteState(cycle_id="tqqq-life",cycle_start_date=date(2026,12,1),status=Status.ACTIVE,
+            core_filled_notional=1566,last_buy_date=date(2026,12,18),anchor_price=54,
+            metadata={"last_buy_fill_price":54,"long_trend":"BULL"}) if held else InfiniteState()
+        position=PositionSnapshot(29 if held else 0,29 if held else 0,54 if held else 0,53,"NASDAQ")
+        overlay=dict(market_state="RISK_OFF" if held else "NORMAL",market_regime="DEFENSIVE" if held else "NORMAL",
+            entry_can_proceed=True,exit_can_proceed=True,allow_new_buy=True,allow_add_to_existing=True,opening_buy_blocked=False,
+            tqqq_context_quality="ok",qqq_completed_close=450,qqq_ma50=440,qqq_ma200=420,qqq_ma200_slope=.01,
+            qqq_20d_return=.02,qqq_drawdown_252=-.05,qqq_realized_vol_20d=.2,qqq_trend_efficiency_20d=.6)
+        self.w=TQQQBuyWitness(self.us,InfiniteConfig(),state,position,overlay,False,False,Decimal(0),Decimal(0),Decimal(available),
+            "cash","snap",self.now,"",True)
+        self.w=replace(self.w,native_source_digest=witness_digest(self.w))
+        self.h=verify_holdings(scope=self.us,broker_rows=(BrokerHolding(self.us,"TQQQ",29,29),) if held else (),
+            ledger_rows=(OwnershipWitness(self.us,"TQQQ","TQQQ_INFINITE","tqqq-life",29),) if held else (),
+            broker_snapshot_complete=True,ledger_scope_verified=True)
+        self.wire_start(self.runtime,[NativeSubscription("TQQQ","NASDAQ")])
+
+    def claim(self):
+        frame=wire.trade(("HDFSCNT0","DNASTQQQ")).replace("203.5","53").replace("203.4","52.99").replace("203.6","53.01")
+        self.assertEqual(1,self.receive(frame).queued);self.assertEqual("QUEUED",self.bridge.dispatch_one("TQQQ"))
+        c=self.bridge.claim_protection(Lane.INFINITE_PROTECTION,term=1)
+        self.assertEqual("CLAIMED",c.status);return c.claim
+
+    def reserve(self,c,attempt="tq"):
+        return self.runtime.reserve_tqqq_buy(c,attempt_id=attempt,writer_term=1,witness=self.w,holdings=self.h,fee_buffer=Decimal(".10"),
+            max_quote_age=timedelta(seconds=5),max_cash_age=timedelta(seconds=20),native_price_field="last",verified_quote_owner=True,
+            new_cycle_id=self.newid if self.w.state.cycle_id is None else None)
+
+    def test_existing_cycle_fast_dip_shared_cash_daily_unique_and_no_pb1_slot(self):
+        self.init(slot=True)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.claim()).status)
+        with self.engine.connect() as db:
+            r=db.execute(sa.select(self.buy.reserved).where(self.buy.reserved.c.attempt_id=="tq")).mappings().one()
+            self.assertEqual((4,212100000,"TQQQ_INF_V3:tqqq-life:2026-12-23:BUY"),(r["qty"],r["reserved_micros"],r["client_key"]))
+            self.assertEqual("FAST_DIP_ADD_BUY",r["native_tqqq_buy_proof"]["data"]["reason"])
+            self.assertEqual(self.us.trading_date,r["infinite_trade_date"])
+        self.assertEqual(1,self.count(self.buy.slot_claims))
+        self.assertEqual("TQQQ_DAILY_BUY_RESERVED",self.reserve(self.claim(),"duplicate").status)
+        self.assertEqual(1,self.count(self.buy.reserved))
+        ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"TQQQ_INFINITE","tqqq-life","TQQQ_INFINITE_BUY",self.us.trading_date,action_instance=self.us.trading_date.isoformat())
+        self.assertIsNone(self.runtime.arm_buy(identity=ident,symbol="TQQQ",attempt_id="tq",writer_term=1,cash_snapshot_id="cash",
+            custody_snapshot_id="snap",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+
+    def test_initial_cycle_zero_custody_uses_same_cash_once_no_early_send(self):
+        self.init(held=False)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.claim()).status)
+        with self.engine.connect() as db:
+            r=db.execute(sa.select(self.buy.reserved).where(self.buy.reserved.c.attempt_id=="tq")).mappings().one()
+        self.assertEqual((3,159100000),(r["qty"],r["reserved_micros"]))
+        self.assertEqual(self.newid,r["native_tqqq_buy_proof"]["data"]["cycle_after"]["cycle_id"])
+        ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"TQQQ_INFINITE",self.newid,"TQQQ_INFINITE_BUY",self.us.trading_date,action_instance=self.us.trading_date.isoformat())
+        arm=dict(identity=ident,symbol="TQQQ",attempt_id="tq",writer_term=1,cash_snapshot_id="cash",
+            custody_snapshot_id="snap",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+        self.assertIsNone(self.runtime.arm_buy(**arm))
+        self.assertIsNone(IsolatedBuyPreIOFence(self.buy).arm(scope=self.us,**arm))
+        self.assertEqual(0,self.count(self.g.dispatch_journal))
+
+    def test_tqqq_reservation_does_not_prevent_initial_pb1_slot_budget(self):
+        self.init(available="1000")
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.claim()).status)
+        ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"US_STANDARD","newB","ENTRY",self.us.trading_date)
+        self.assertEqual("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.buy.reserve_initial_buy(scope=self.us,identity=ident,symbol="B",
+            attempt_id="pb1",client_order_key="pb1-key",qty=3,limit_price=Decimal("20"),fee_buffer=Decimal(0),currency="USD",
+            writer_term=1,cash_snapshot_id="cash",custody_snapshot_id="snap",verified_fresh_cash=True,verified_entry_authorized=True,
+            _slot_admission=IsolatedSlotAdmission(self.us,"a"*64,1)).status)
+        self.assertEqual((2,1),(self.count(self.buy.reserved),self.count(self.buy.slot_claims)))
+
+    def test_tqqq_generation_loss_during_cash_reservation_rolls_back(self):
+        self.init();claim=self.claim();original=self.buy.reserve_initial_buy
+        def after_reservation(**kw):
+            result=original(**kw);self.assertEqual("CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",result.status)
+            self.s.gate.quarantine(self.s.owner);return result
+        with patch.object(self.buy,"reserve_initial_buy",side_effect=after_reservation):
+            self.assertEqual("NATIVE_QUOTE_GENERATION_FENCED",self.reserve(claim).status)
+        self.assertEqual((0,0),(self.count(self.buy.reserved),self.count(self.runtime._buy.outcomes)))
+
+    def test_shared_cash_standard_buy_cannot_spend_tqqq_reserved_money(self):
+        self.init()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.claim()).status)
+        ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"US_STANDARD","newB","ENTRY",self.us.trading_date)
+        self.assertEqual("INSUFFICIENT_UNRESERVED_CASH",self.buy.reserve_initial_buy(scope=self.us,identity=ident,symbol="B",
+            attempt_id="pb1",client_order_key="pb1-key",qty=3,limit_price=Decimal("20"),fee_buffer=Decimal(0),currency="USD",
+            writer_term=1,cash_snapshot_id="cash",custody_snapshot_id="snap",verified_fresh_cash=True,verified_entry_authorized=True).status)
+        self.assertEqual(1,self.count(self.buy.reserved))

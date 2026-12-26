@@ -226,12 +226,20 @@ class IsolatedBuyDecisionHandoff:
     def reserve_then_complete(self, claim, *, identity, attempt_id, client_order_key,
                               qty, limit_price, fee_buffer, currency, writer_term,
                               cash_snapshot_id, custody_snapshot_id,
-                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None, _kr_buy_proof=None,_kr_infinite_add=None):
+                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None, _kr_buy_proof=None,_kr_infinite_add=None,_tqqq_buy=None):
         result = lambda status: HandoffResult(status, attempt_id)
         if (not isinstance(claim, DurableDecisionClaim) or claim.scope != claim.item.event.scope
                 or event_identity(claim.item) != claim.identity or not isinstance(identity, SemanticActionIdentity)):
             return result("ENTRY_ADVISORY_UNPROVEN")
-        if _kr_infinite_add is not None:
+        if _kr_infinite_add is not None and _tqqq_buy is not None:return result("ENTRY_ADVISORY_UNPROVEN")
+        if _tqqq_buy is not None:
+            from .tqqq_native_buy import TQQQBuyProof
+            from .us_session_gate import IsolatedUSSessionGate
+            if (type(_tqqq_buy) is not TQQQBuyProof or not isinstance(self._session,IsolatedUSSessionGate)
+                or claim.lane is not Lane.INFINITE_PROTECTION or claim.item.quote is None or claim.item.event.symbol!="TQQQ"
+                or _tqqq_buy.event_id!=claim.identity or _tqqq_buy.identity!=identity or _kr_buy_proof is not None or _slot_admission is not None):
+                return result("TQQQ_NATIVE_ADVISORY_PROOF_UNPROVEN")
+        elif _kr_infinite_add is not None:
             from .kr_infinite_add import KRInfiniteAddProof
             from .kr_session_gate import IsolatedKRSessionGate
             if (not isinstance(_kr_infinite_add,KRInfiniteAddProof) or not isinstance(self._session,IsolatedKRSessionGate)
@@ -251,9 +259,10 @@ class IsolatedBuyDecisionHandoff:
         payload, digest = encode(claim.item)
         native_deadline=None
         if self._native_quote_fence is not None and self._native_quote_fence.applies(claim.item.event):
-            if _kr_infinite_add is None:return result("NATIVE_QUOTE_DEADLINE_UNPROVEN")
+            quote_proof=_kr_infinite_add if _kr_infinite_add is not None else _tqqq_buy
+            if quote_proof is None:return result("NATIVE_QUOTE_DEADLINE_UNPROVEN")
             try:
-                native_deadline=datetime.fromisoformat(_kr_infinite_add.quote_deadline)
+                native_deadline=datetime.fromisoformat(quote_proof.quote_deadline)
                 if native_deadline.tzinfo is None or native_deadline.utcoffset() is None:return result("NATIVE_QUOTE_DEADLINE_UNPROVEN")
             except (ValueError,TypeError,AttributeError):return result("NATIVE_QUOTE_DEADLINE_UNPROVEN")
         deadline_text=native_deadline.isoformat() if native_deadline is not None else None
@@ -264,10 +273,14 @@ class IsolatedBuyDecisionHandoff:
                      native_kr_buy_proof=_kr_buy_proof,native_kr_buy_digest=kr_digest(_kr_buy_proof) if _kr_buy_proof is not None else None,
                      native_quote_deadline=deadline_text,native_quote_deadline_digest=deadline_digest)
         if _kr_infinite_add is not None and _kr_infinite_add.event_digest!=digest:return result("KR_INF_ADD_NATIVE_PROOF_UNPROVEN")
+        if _tqqq_buy is not None and _tqqq_buy.event_digest!=digest:return result("TQQQ_NATIVE_ADVISORY_PROOF_UNPROVEN")
         k = self.inbox.key(claim.scope, claim.lane)
         def allowed_now():
-            if self._session is None:return _kr_infinite_add is None
+            if self._session is None:return _kr_infinite_add is None and _tqqq_buy is None
             if not self._session.allows_item(claim.item):return False
+            if _tqqq_buy is not None:
+                now=self._session.clock()
+                return now<=datetime.fromisoformat(_tqqq_buy.quote_deadline) and now<=datetime.fromisoformat(_tqqq_buy.cash_deadline)
             if _kr_infinite_add is not None:
                 now=self._session.clock()
                 return (self._session.allows(claim.scope,entry=True)
@@ -300,7 +313,7 @@ class IsolatedBuyDecisionHandoff:
                     symbol=claim.item.event.symbol, attempt_id=attempt_id, client_order_key=client_order_key,
                     qty=qty, limit_price=limit_price, fee_buffer=fee_buffer, currency=currency,
                     writer_term=writer_term, cash_snapshot_id=cash_snapshot_id, custody_snapshot_id=custody_snapshot_id,
-                    verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c, _slot_admission=_slot_admission,_kr_infinite_add=_kr_infinite_add)
+                    verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c, _slot_admission=_slot_admission,_kr_infinite_add=_kr_infinite_add,_tqqq_buy=_tqqq_buy)
                 if reserve.status != "CASH_RESERVED_NOT_DISPATCH_AUTHORIZED":
                     return result(reserve.status)
                 if not native_current():raise NativeGenerationExpired()
