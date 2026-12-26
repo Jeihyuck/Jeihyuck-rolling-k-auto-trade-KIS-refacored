@@ -12,13 +12,15 @@ from .reservation_gateway import IsolatedReservationGateway
 
 
 class IsolatedCustodyRefresh:
-    def __init__(self,gateway: IsolatedReservationGateway):
+    def __init__(self,gateway: IsolatedReservationGateway,*,cash_gate=None):
         if not isinstance(gateway,IsolatedReservationGateway):raise ValueError("isolated gateway required")
         self.g=gateway
+        if cash_gate is not None and getattr(cash_gate,"g",None) is not gateway:raise ValueError("same isolated cash gate required")
+        self._cash_gate=cash_gate
 
     def refresh(self,*,scope: Scope,symbol: str,writer_term: int,expected_revision: int,
                 previous_snapshot_id: str,new_snapshot_id: str,broker_holding: int,
-                broker_orderable: int,verified_fresh_custody: bool) -> str:
+                broker_orderable: int,verified_fresh_custody: bool,_tqqq_witness=None) -> str:
         if (not isinstance(scope,Scope) or not isinstance(symbol,str) or not symbol
                 or not isinstance(previous_snapshot_id,str) or not previous_snapshot_id
                 or not isinstance(new_snapshot_id,str) or not new_snapshot_id or new_snapshot_id==previous_snapshot_id
@@ -26,6 +28,10 @@ class IsolatedCustodyRefresh:
                 or type(broker_holding) is not int or type(broker_orderable) is not int
                 or not 0<=broker_orderable<=broker_holding or verified_fresh_custody is not True):
             return "UNPROVEN_REFRESH_EVIDENCE"
+        if _tqqq_witness is not None:
+            from .tqqq_custody_activation import valid_balance
+            if symbol!="TQQQ" or self._cash_gate is None or not valid_balance(_tqqq_witness,scope,previous_snapshot_id,new_snapshot_id,expected_revision,broker_holding,broker_orderable):
+                return "TQQQ_ORIGINAL_BALANCE_UNPROVEN"
         key=dict(market=scope.market,account=sha256(scope.account.encode()).hexdigest())
         physical={**key,"symbol":symbol}
         with self.g.engine.begin() as conn:
@@ -43,6 +49,9 @@ class IsolatedCustodyRefresh:
             if broker_holding!=row["holding"]:
                 conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="CUSTODY_MISMATCH"))
                 return "BROKER_LEDGER_HOLDING_MISMATCH"
+            if _tqqq_witness is not None:
+                from .tqqq_custody_activation import activate_tqqq_custody
+                if not activate_tqqq_custody(conn,self._cash_gate,_tqqq_witness):return "TQQQ_ATTRIBUTED_FILL_CUSTODY_UNPROVEN"
             # Exact known holdings must match; no position changes or claim
             # release are inferred from a snapshot. Reservation subtraction is
             # still enforced on every subsequent reserve.

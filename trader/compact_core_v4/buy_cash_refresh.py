@@ -113,6 +113,9 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                 if (e is None or e["broker_order_no"]!=proof.broker_order_no or e["settlement_key"]!=ledger["settlement_key"]
                         or e["side"]!="BUY" or e["confirmed_cumulative_qty"]!=filled or e["evidence_type"]!="KIS_ORDER_CUMULATIVE_ACTUAL"):
                     return "CASH_REFRESH_LEDGER_UNPROVEN"
+                if identity.strategy_owner=="TQQQ_INFINITE":
+                    from .tqqq_cycle_settlement import verified_tqqq_fill_state
+                    if not verified_tqqq_fill_state(c,self.buy,identity=identity,res=r):return "TQQQ_CYCLE_FILL_ACCOUNTING_UNPROVEN"
                 if r["native_kr_order_required"]:
                     if identity.strategy_owner=="KR_INFINITE":
                         from .kr_infinite_unit_state import verified_terminal_unit

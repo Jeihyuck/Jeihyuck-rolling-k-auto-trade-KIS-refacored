@@ -155,7 +155,7 @@ class TQQQRuntime(source.BridgeFixture,unittest.TestCase):
             self.assertEqual("UNKNOWN_KIS_ORDER_CUMULATIVE",r["state"]["metadata"]["broker_execution_time_status"])
             self.assertEqual(r["state_digest"],st.state_digest(r))
 
-    def test_new_tqqq_cycle_stays_ready_until_original_balance_activation(self):
+    def test_new_tqqq_cycle_activates_only_on_original_balance_and_exact_cash_release(self):
         self.init(held=False);self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.claim()).status)
         ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"TQQQ_INFINITE",self.newid,"TQQQ_INFINITE_BUY",self.us.trading_date,action_instance=self.us.trading_date.isoformat())
         arm=self.arm_inputs();arm["identity"]=ident;p=self.runtime.arm_buy(**arm);self.assertIsNotNone(p)
@@ -172,6 +172,27 @@ class TQQQRuntime(source.BridgeFixture,unittest.TestCase):
             self.assertEqual((3,158700000,3,"READY",False),(r["filled_qty"],r["core_micros"],r["holding"],r["state"]["status"],r["custody_proven"]))
             self.assertEqual(52.8,r["state"]["anchor_price"])
             self.assertTrue(r["state"]["metadata"]["ready_activation_pending_broker_balance"])
+            cash=db.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="US")).mappings().one()
+            custody=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+        from trader.compact_core_v4.tqqq_custody_activation import TQQQBalanceWitness,balance_digest
+        from trader.compact_core_v4.buy_cash_refresh import TerminalBuyCashProof
+        witness=TQQQBalanceWitness(self.us,self.newid,"snap","fresh-custody",custody["revision"],3,3,Decimal("52.9"),"",True)
+        witness=replace(witness,source_digest=balance_digest(witness))
+        self.assertEqual("TQQQ_ORIGINAL_BALANCE_UNPROVEN",self.runtime.refresh_tqqq_custody(witness=replace(witness,source_digest="wrong"),writer_term=1))
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_tqqq_custody(witness=witness,writer_term=1))
+        proof=TerminalBuyCashProof("cash","cash-fresh",cash["revision"],1,broker,"NASD","USD",Decimal("158.7"),Decimal(".05"),Decimal("91.25"),"fixture-native-cash",True,True)
+        with self.engine.begin() as db:
+            t=self.buy.tqqq_cycle_state;good=db.execute(sa.select(t.c.state_digest)).scalar_one()
+            db.execute(t.update().values(state_digest="bad"))
+        self.assertEqual("TQQQ_CYCLE_FILL_ACCOUNTING_UNPROVEN",self.runtime.refresh_buy_cash(identity=ident,symbol="TQQQ",attempt_id="tq",client_key=client,proof=proof))
+        with self.engine.begin() as db:db.execute(t.update().values(state_digest=good))
+        self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",self.runtime.refresh_buy_cash(identity=ident,symbol="TQQQ",attempt_id="tq",client_key=client,proof=proof))
+        with self.engine.connect() as db:
+            r=db.execute(sa.select(self.buy.tqqq_cycle_state)).mappings().one()
+            cash=db.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="US")).mappings().one()
+            reserved=db.execute(sa.select(self.buy.reserved).where(self.buy.reserved.c.attempt_id=="tq")).mappings().one()
+        self.assertEqual(("ACTIVE",True,"CURRENT_CYCLE_KIS_ACTUAL_FILL_AND_BROKER_BALANCE"),(r["state"]["status"],r["custody_proven"],r["state"]["metadata"]["ready_activation_proof"]))
+        self.assertEqual((91250000,True),(cash["spendable_micros"],reserved["terminal"]))
 
     def test_tqqq_dedicated_native_buy_not_blocked_by_pb1_cutoff(self):
         self.init(hour=12,minute=30)

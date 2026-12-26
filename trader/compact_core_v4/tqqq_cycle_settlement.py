@@ -75,3 +75,16 @@ def advance_tqqq_cycle(c,buy,*,identity,res,custody,obs,total,delta_qty,delta_co
         raise SettlementConflict("TQQQ_NATIVE_CYCLE_FILL_UNPROVEN") from exc
     if row is None:c.execute(t.insert().values(**key,**values))
     else:c.execute(t.update().where(buy.g._where(t,key)).values(**values))
+
+
+def verified_tqqq_fill_state(c,buy,*,identity,res):
+    """Exact attributed cumulative state must match the terminal BUY ledger."""
+    t=buy.tqqq_cycle_state
+    key=dict(market="US",account=identity.account_id,epoch=identity.trading_epoch_id,cycle=identity.lifecycle_id)
+    row=c.execute(sa.select(t).where(buy.g._where(t,key)).with_for_update()).mappings().one_or_none()
+    try:
+        return (row is not None and row["attempt_id"]==res["attempt_id"] and row["state_digest"]==state_digest(row)
+            and row["reservation_proof_digest"]==res["native_tqqq_buy_proof"]["digest"]
+            and (row["filled_qty"],row["filled_cost_micros"])==(res["filled_qty"],res["filled_cost_micros"])
+            and row["holding"]==res["native_tqqq_buy_proof"]["data"]["holding"]+res["filled_qty"])
+    except (TypeError,KeyError,ValueError):return False
