@@ -26,6 +26,8 @@ from .preio_fence import IsolatedPreIOFence
 from .buy_preio_fence import IsolatedBuyPreIOFence
 from .kr_ack_evidence import KRSubmitIntent, KRBuyOrderWitness, freeze_buy_intent, _digest as kr_buy_digest
 from .custody_refresh import IsolatedCustodyRefresh
+from .buy_cash_refresh import IsolatedBuyCashRefresh, TerminalBuyCashProof
+from .kr_buy_cash_source import KRBuyCashSource
 from .kr_receipt_runtime import IsolatedKRReceiptRuntime
 
 
@@ -64,6 +66,7 @@ class IsolatedKRSessionRuntime:
         self._sell=IsolatedDecisionReservationHandoff(self._inbox,gateway,kr_session_gate=self._protection)
         self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,kr_session_gate=self._entry)
         self._custody_refresh=IsolatedCustodyRefresh(gateway)
+        self._buy_cash_refresh=IsolatedBuyCashRefresh(cash_gate)
         self._sell_fence=IsolatedPreIOFence(gateway,kr_session_gate=self._protection)
         self._buy_fence=IsolatedBuyPreIOFence(cash_gate,kr_session_gate=self._entry,kr_buy_handoff=self._buy)
         self.receipts=IsolatedKRReceiptRuntime(scope=self._scope,gateway=gateway,cash_gate=cash_gate,
@@ -235,6 +238,13 @@ class IsolatedKRSessionRuntime:
                 submitted_at=self._entry.clock())
         except (ValueError,TypeError,KeyError,AttributeError):return None
         return self._buy_fence.arm(scope=self._scope,kr_native_intent=intent,**inputs)
+
+    def refresh_buy_cash(self,*,identity,symbol,attempt_id,client_key,proof,source):
+        self.receipts._linked_buy(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
+        if not isinstance(proof,TerminalBuyCashProof) or proof.writer_term!=self._writer_term or not isinstance(source,KRBuyCashSource):
+            return "KR_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
+        return self._buy_cash_refresh.refresh(identity=identity,symbol=symbol,attempt_id=attempt_id,proof=proof,
+            _kr_source=source,_kr_scope=self._scope,_kr_clock=self._protection.clock)
 
     def refresh_custody(self,*,symbol,expected_revision,previous_snapshot_id,new_snapshot_id,
                         broker_holding,broker_orderable,verified_fresh_custody):

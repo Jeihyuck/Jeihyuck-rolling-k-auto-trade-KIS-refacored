@@ -17,6 +17,13 @@ from .buy_cash_gate import _micros, MAX_MICROS
 from .settlement_inbox import _digest
 
 
+def buy_receipt_body(identity,symbol,attempt_id,observation):
+    i=asdict(identity);i["trade_date"]=identity.trade_date.isoformat()
+    o=asdict(observation);o["broker_trade_date"]=observation.broker_trade_date.isoformat();o["execution_price"]=str(observation.execution_price)
+    if isinstance(observation,ExactKRCumulativeBuyObservation):o["cumulative_notional"]=str(int(observation.cumulative_notional))
+    return dict(identity=i,symbol=symbol,attempt_id=attempt_id,observation=o)
+
+
 class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
     def _check(self,c,identity,symbol,attempt_id,obs,*,receiving=False,native_proof=None):
         physical,r,custody,cash=self._lock(c,identity,symbol,attempt_id)
@@ -71,10 +78,7 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
         if (authoritative_fill is not True or not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
                 or type(identity.trade_date) is not date or not isinstance(observation,SettlementObservation)):
             raise SettlementConflict("BUY_FILL_PROVENANCE_UNPROVEN")
-        i=asdict(identity);i["trade_date"]=identity.trade_date.isoformat()
-        o=asdict(observation);o["broker_trade_date"]=observation.broker_trade_date.isoformat();o["execution_price"]=str(observation.execution_price)
-        if isinstance(observation,ExactKRCumulativeBuyObservation):o["cumulative_notional"]=str(int(observation.cumulative_notional))
-        body=dict(identity=i,symbol=symbol,attempt_id=attempt_id,observation=o);digest=_digest(body)
+        body=buy_receipt_body(identity,symbol,attempt_id,observation);digest=_digest(body)
         with self.engine.begin() as c:
             physical,res,custody,cash,total=self._check(c,identity,symbol,attempt_id,observation,receiving=True,native_proof=_native_kr_book_proof)
             old=c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one_or_none()
