@@ -371,6 +371,31 @@ class KRInfiniteAdd(unittest.TestCase):
         self.now=at(9,11);w,c,nw=proofs();claim=self.quote_claim(50000,2)
         bad=replace(nw,raw_equity="150000000");bad=replace(bad,source_digest=new_cycle_digest(bad))
         self.assertEqual("KR_INF_NEW_CYCLE_UNPROVEN",self.reserve(claim,w,c,"bad-equity",new_cycle=bad).status)
+        # Prior native lifecycle is carried into a typed restart proposal but
+        # never gets reservation/send authority before the writer consumes it.
+        from trader.compact_core_v4.kr_infinite_restart_policy import KRCompletedCycleWitness,propose_kr_restart
+        from trader.compact_core_v4.kr_infinite_add import propose_kr_infinite_add
+        old_day=self.scope.trading_date-timedelta(days=4)
+        old=State(cycle_id="old-closed",cycle_start_date=old_day-timedelta(days=10),cycle_complete_date=old_day,
+            last_exit_date=old_day,status=Status.COMPLETE,units_used=5,core_units_used=5,core_filled_notional=3574360)
+        prior=KRCompletedCycleWitness(self.scope,old.cycle_id,old_day,"portfolio","a"*64)
+        reset=propose_kr_restart(scope=self.scope,previous=old,state_proof=prior,next_cycle=cycle,
+            equity=nw.equity,config=InfiniteConfig(),market_state="KR_NORMAL",regime_quality="OK",
+            holding=0,orderable=0,pending_buy=False,pending_sell=False,allow_entry=True)
+        restart_w=replace(w,state=reset);restart_w=replace(restart_w,source_digest=cycle_witness_digest(restart_w))
+        restart_nw=replace(nw,completed_cycle=prior,previous_state=old)
+        restart_nw=replace(restart_nw,source_digest=new_cycle_digest(restart_nw))
+        proposal=propose_kr_infinite_add(claim.item,holdings=self.hp,witness=restart_w,cash_witness=c,
+            config=InfiniteConfig(),market_state="KR_NORMAL",native_price_field="last",now=self.now,
+            max_quote_age=timedelta(seconds=10),max_cash_age=timedelta(seconds=30),verified_quote_owner=True,
+            cash_snapshot_id="cash",custody_snapshot_id="snap",fee_buffer=Decimal(100),new_cycle=restart_nw,
+            session_open=at(9))
+        self.assertEqual("KR_INF_ADD_NATIVE_PROPOSED",proposal.status)
+        self.assertEqual((15,old_day.isoformat(),old.cycle_id),(proposal.proof.qty,
+            proposal.proof.native_state["last_exit_date"],proposal.proof.payload()["data"]["completed_cycle"]["cycle"]))
+        self.assertEqual("KR_INF_NEW_CYCLE_PREDECESSOR_REQUIRED",self.reserve(claim,restart_w,c,"restart",new_cycle=restart_nw).status)
+        self.assertEqual(0,self.count(self.buy.reserved))
+        self.assertEqual("KR_INF_NEW_CYCLE_UNPROVEN",self.reserve(claim,w,c,"stale-reset",new_cycle=restart_nw).status)
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim,w,c,"initial",new_cycle=nw).status)
         ident=SemanticActionIdentity("practice",self.account,"KR",self.scope.epoch,"KR_INFINITE",cycle,"BUY:KR_INFINITE:UNIT:1",self.scope.trading_date)
         arm=dict(identity=ident,symbol="122630",attempt_id="initial",writer_term=1,cash_snapshot_id="cash",

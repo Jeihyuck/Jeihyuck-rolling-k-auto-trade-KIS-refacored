@@ -248,6 +248,7 @@ class IsolatedBuyCashGate:
             if _tqqq_buy is None and budget is not None and budget["exposure_digest"]!=exposure_digest:
                 return blocked("US_PROJECTED_EXPOSURE_REFRESH_REQUIRED")
             if _kr_infinite_add is not None:
+                if _kr_infinite_add.completed_cycle is not None:return blocked("KR_INF_NEW_CYCLE_PREDECESSOR_REQUIRED")
                 from .kr_infinite_protection import ACTION,FINAL_ACTION
                 a=self.g.actions
                 if _kr_infinite_add.unit_no==1 and c.execute(sa.select(a.c.action_key).where(a.c.env=="practice",
