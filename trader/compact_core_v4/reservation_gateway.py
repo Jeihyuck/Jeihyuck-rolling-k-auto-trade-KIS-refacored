@@ -162,12 +162,17 @@ class IsolatedReservationGateway:
                     or (p.group=="TP1" and p.native_stage not in INITIAL_STAGES-{"CAPITAL_RECOVERY"})
                     or (p.group!="TP1" and p.native_stage!=p.group)
                     or not isinstance(_tqqq_stage_tables,tuple) or len(_tqqq_stage_tables)!=2
+                    or (p.partial_parent is None)!=(p.partial_digest is None)
+                    or p.partial_parent is not None and (p.group not in ("TP2","CAPITAL_RECOVERY") or p.retry_parent is not None
+                        or not isinstance(p.partial_parent,str) or not p.partial_parent or p.partial_parent==attempt_id
+                        or not isinstance(p.partial_digest,str) or len(p.partial_digest)!=64)
                     or (p.retry_parent is None)!=(p.retry_digest is None)
                     or p.retry_parent is not None and (not isinstance(p.retry_parent,str) or not p.retry_parent or p.retry_parent==attempt_id
                         or not isinstance(p.retry_digest,str) or len(p.retry_digest)!=64)):
                 return blocked("TQQQ_NATIVE_EXIT_PROOF_UNPROVEN")
             expected=f"TQQQ_INF_V3:{identity.lifecycle_id}:{scope.trading_date.isoformat()}:{p.native_stage}"
             if p.retry_parent is not None:expected+=":R:"+sha256(p.retry_parent.encode()).hexdigest()[:16]
+            if p.partial_parent is not None:expected+=":P:"+sha256(p.partial_parent.encode()).hexdigest()[:16]
             if client_order_key!=expected:return blocked("TQQQ_NATIVE_EXIT_PROOF_UNPROVEN")
         elif identity.strategy_owner=="TQQQ_INFINITE" and identity.action_instance is not None:
             return blocked("TQQQ_NATIVE_EXIT_PROOF_REQUIRED")
@@ -296,7 +301,7 @@ class IsolatedReservationGateway:
                     return blocked("KR_INF_INITIAL_EXIT_CHANGED")
             tqqq_retry=False
             if _tqqq_exit_proof is not None:
-                from .tqqq_exit_ledger import first_exit,verified_post_tp1_holding,zero_stage_cancellation
+                from .tqqq_exit_ledger import first_exit,verified_post_tp1_holding,zero_stage_cancellation,partial_final_exit
                 from .decision_payload import decode
                 p=_tqqq_exit_proof
                 if (inventory["holding"],inventory["orderable"])!=(p.holding,p.orderable):return blocked("TQQQ_NATIVE_CUSTODY_CHANGED")
@@ -310,7 +315,20 @@ class IsolatedReservationGateway:
                         or retry.requested!=qty or retry.holding!=inventory["holding"] or ev is None
                         or decode(ev["payload"],ev["digest"]).event.observed_at<=retry.observed_at):return blocked("TQQQ_ZERO_STAGE_RETRY_REVALIDATION_REQUIRED")
                     tqqq_retry=True
-                if p.group=="TP2":
+                if p.partial_parent is not None:
+                    partial=partial_final_exit(conn,self,scope=scope,cycle=identity.lifecycle_id,group=p.group,
+                        outcomes=_tqqq_stage_tables[0],events=_tqqq_stage_tables[1])
+                    events=_tqqq_stage_tables[1]
+                    ev=conn.execute(sa.select(events).where(events.c.identity==p.event_id,events.c.digest==p.event_digest)).mappings().one_or_none()
+                    if (partial.status!="TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED" or partial.attempt_id!=p.partial_parent
+                        or partial.digest!=p.partial_digest or partial.residual!=qty or qty!=inventory["holding"] or qty!=inventory["orderable"]
+                        or partial.post_tp1_state_digest!=p.post_tp1_state_digest or ev is None
+                        or decode(ev["payload"],ev["digest"]).event.observed_at<=partial.observed_at
+                        or p.group=="TP2" and (prior.status!="TQQQ_FIRST_EXIT_VERIFIED" or prior.digest!=p.prior_digest)
+                        or p.group=="CAPITAL_RECOVERY" and p.prior_digest is not None):
+                        return blocked("TQQQ_FINAL_PARTIAL_REVALIDATION_REQUIRED")
+                    tqqq_retry=True
+                elif p.group=="TP2":
                     if prior.status!="TQQQ_FIRST_EXIT_VERIFIED" or prior.digest!=p.prior_digest or qty!=inventory["orderable"]:
                         return blocked("TQQQ_NATIVE_STAGE_CHANGED")
                     if prior.residual!=inventory["holding"]:

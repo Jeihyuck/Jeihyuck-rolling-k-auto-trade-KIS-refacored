@@ -154,7 +154,7 @@ class IsolatedUSSessionRuntime:
         from trader.execution_state import SemanticActionIdentity
         from trader.us.infinite.models import InfiniteState,PositionSnapshot,Status
         from .tqqq_protection import evaluate_tqqq_protection
-        from .tqqq_exit_ledger import TQQQExitProof,first_exit,verified_post_tp1_holding,zero_stage_cancellation,ACTION,INITIAL_STAGES
+        from .tqqq_exit_ledger import TQQQExitProof,first_exit,verified_post_tp1_holding,zero_stage_cancellation,partial_final_exit,ACTION,INITIAL_STAGES
         from .holding_ownership import HoldingProof
         from .decision_payload import encode
         from dataclasses import replace
@@ -173,14 +173,41 @@ class IsolatedUSSessionRuntime:
             owned=[h for h in holdings.proven if h.symbol=="TQQQ"]
             if len(owned)!=1 or (owned[0].owner,owned[0].cycle_id,owned[0].quantity,owned[0].orderable)!=("TQQQ_INFINITE",state.cycle_id,position.qty,position.orderable_qty):
                 return out("TQQQ_NATIVE_EXIT_CUSTODY_UNPROVEN")
-            expanded=None;retry=None
+            expanded=None;retry=None;partial=None;predecision=None
             with self._inbox.engine.connect() as db:
                 prior=first_exit(db,self._gateway,scope=self._scope,cycle=state.cycle_id,outcomes=self._sell.outcomes,events=self._inbox.events)
-                if prior.status not in ("TQQQ_FIRST_EXIT_VERIFIED","TQQQ_FIRST_EXIT_ABSENT"):
+                if prior.status=="TQQQ_FIRST_EXIT_VERIFIED":
+                    # No historic terminal-stage query for a no-signal event.
+                    candidate_state=replace(state,status=Status.ACTIVE,metadata={**state.metadata,
+                        "profit_stage":prior.stage+"_FILLED","pending_profit_stage":None,"tp1_sold_qty":prior.qty})
+                    predecision=evaluate_tqqq_protection(claim.item,scope=self._scope,**(native|{"state":candidate_state}))
+                    if predecision.advisory_sell_qty>0:
+                        partial=partial_final_exit(db,self._gateway,scope=self._scope,cycle=state.cycle_id,group="TP2",
+                            outcomes=self._sell.outcomes,events=self._inbox.events)
+                elif prior.status!="TQQQ_FIRST_EXIT_ABSENT":
+                    partial=partial_final_exit(db,self._gateway,scope=self._scope,cycle=state.cycle_id,group="CAPITAL_RECOVERY",
+                        outcomes=self._sell.outcomes,events=self._inbox.events)
+                if prior.status not in ("TQQQ_FIRST_EXIT_VERIFIED","TQQQ_FIRST_EXIT_ABSENT") and (
+                        partial is None or partial.status!="TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED"):
                     candidates=[zero_stage_cancellation(db,self._gateway,scope=self._scope,cycle=state.cycle_id,group=g,
                         outcomes=self._sell.outcomes,events=self._inbox.events) for g in ("TP1","CAPITAL_RECOVERY")]
                     matches=[r for r in candidates if r.status=="TQQQ_ZERO_STAGE_CANCEL_VERIFIED"]
                     if len(matches)==1:retry=matches[0]
+            if partial is not None and partial.status=="TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED":
+                from .tqqq_partial_final_policy import propose_partial_final
+                candidate=propose_partial_final(claim.item,scope=self._scope,native=native,partial=partial,
+                    first=prior if partial.stage=="TP2" else None,now=now,max_quote_age=max_quote_age)
+                if candidate is None:return out("TQQQ_FINAL_PARTIAL_REVALIDATION_REQUIRED")
+                identity=SemanticActionIdentity("practice",sha256(self._scope.account.encode()).hexdigest(),"US",self._scope.epoch,
+                    "TQQQ_INFINITE",state.cycle_id,ACTION,self._scope.trading_date,action_instance=candidate.group)
+                client=f"TQQQ_INF_V3:{state.cycle_id}:{self._scope.trading_date.isoformat()}:{candidate.group}:P:"+sha256(candidate.parent_attempt.encode()).hexdigest()[:16]
+                proof=TQQQExitProof(self._scope,identity,candidate.group,candidate.group,candidate.qty,position.qty,position.orderable_qty,
+                    claim.identity,encode(claim.item)[1],prior.digest if candidate.group=="TP2" else None,
+                    partial.post_tp1_state_digest,partial_parent=candidate.parent_attempt,partial_digest=candidate.parent_digest)
+                result=self._sell.reserve_then_complete(claim,identity=identity,attempt_id=attempt_id,client_order_key=client,
+                    qty=proof.qty,writer_term=writer_term,custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,
+                    _tqqq_exit_proof=proof,_native_quote_deadline=min(event.source_at,event.observed_at)+max_quote_age)
+                return TQQQExitOutcome(result.status,attempt_id,identity,proof.qty)
             if prior.status=="TQQQ_FIRST_EXIT_VERIFIED":
                 state=replace(state,status=Status.ACTIVE,metadata={**state.metadata,"profit_stage":prior.stage+"_FILLED",
                     "pending_profit_stage":None,"tp1_sold_qty":prior.qty})
@@ -190,7 +217,7 @@ class IsolatedUSSessionRuntime:
             elif retry is not None:
                 state=replace(state,status=Status.ACTIVE,metadata={**state.metadata,"profit_stage":"NONE","pending_profit_stage":None})
             else:return out(prior.status)
-            d=evaluate_tqqq_protection(claim.item,scope=self._scope,**(native|{"state":state}))
+            d=predecision if predecision is not None else evaluate_tqqq_protection(claim.item,scope=self._scope,**(native|{"state":state}))
             if d.advisory_sell_qty<=0:return out("TQQQ_PROTECTION_NOT_TRIGGERED")
             stage=d.native_reason.removeprefix("TAKE_PROFIT_");group="TP1" if stage.startswith("TP1") else stage
             if (stage not in INITIAL_STAGES|{"TP2"} or (group=="TP2")!=(prior.status=="TQQQ_FIRST_EXIT_VERIFIED")):

@@ -470,6 +470,17 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         self.assertIsNone(propose_partial_final(low.item,**(inputs|dict(now=self.now,
             native=native|{"position":PositionSnapshot(remaining,remaining,50.691,50.0)}))))
         self.assertEqual(1 if capital else 2,self.count(self.g.tqqq_exit_proofs))
+        self.assertTrue(self.runtime._inbox.finish(low))
+        self.now+=timedelta(seconds=1);res_claim=self.quote("56")
+        continuation=self.reserve(res_claim,"final-residual",remaining,"56","final-cancel-fresh",state=stage_state)
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",group,remaining),
+            (continuation.status,continuation.identity.action_instance,continuation.qty))
+        self.assertEqual(out.identity.action_key,continuation.identity.action_key)
+        with self.engine.connect() as db:
+            row=db.execute(sa.select(self.g.actions).where(self.g.actions.c.action_key==out.identity.action_key)).mappings().one()
+            self.assertEqual((holding,partial,None,None),(row["target_qty"],row["filled_qty_before_attempt"],row["cumulative_filled_qty"],row["remaining_target_qty"]))
+        self.assertIsNone(self.runtime.arm_sell(identity=continuation.identity,symbol="TQQQ",attempt_id="final-residual",writer_term=1,
+            custody_snapshot_id="final-cancel-fresh",verified_fresh_quote=True))
 
     def test_partial_final_tp2_cancel_proves_only_residual(self):
         self._partial_final_original(False)

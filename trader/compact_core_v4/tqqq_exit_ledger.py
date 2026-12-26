@@ -35,12 +35,15 @@ class TQQQExitProof:
     post_tp1_state_digest:str|None=None
     retry_parent:str|None=None
     retry_digest:str|None=None
+    partial_parent:str|None=None
+    partial_digest:str|None=None
 
     def payload(self):
         i=asdict(self.identity);i["trade_date"]=self.identity.trade_date.isoformat()
         data=dict(scope=_scope(self.scope),identity=i,stage=self.native_stage,group=self.group,qty=self.qty,holding=self.holding,
                   orderable=self.orderable,event_id=self.event_id,event_digest=self.event_digest,prior_digest=self.prior_digest,
                   post_tp1_state_digest=self.post_tp1_state_digest,retry_parent=self.retry_parent,retry_digest=self.retry_digest)
+        if self.partial_parent is not None:data.update(partial_parent=self.partial_parent,partial_digest=self.partial_digest)
         return {"data":data,"digest":sha256(_dump(data).encode()).hexdigest()}
 
 
