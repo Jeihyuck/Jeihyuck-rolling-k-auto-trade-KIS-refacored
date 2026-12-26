@@ -1,6 +1,6 @@
-"""Bounded exact KR TP1/2/3 stage proof from original settled V4 orders.
+"""Bounded exact KR TP1/2/3 and optional runner stage proof from settled orders.
 
-Bounded indexed queries over three canonical cycle action keys and exact settlement keys, not full historical
+Bounded indexed queries over three TP (or five V3) canonical cycle action keys and exact settlement keys, not full historical
 fills. No caller FILLED flag or amount/display inference. Cancelled, partial,
 multiple-attempt and legacy missing markers remain unresolved. Intended for
 the isolated runtime only; actual legacy migration requires separate proof.
@@ -23,10 +23,11 @@ from .kr_sell_native_amount import verify_native_kr_book_proof
 from .settlement_inbox import _digest
 
 STAGES=("TP1","TP2","TP3")
+RUNNER_STAGES=("PROFIT_DEFENSE_PARTIAL","RUNNER_FINAL")
 
 
 def stage_identity(scope,cycle,stage):
-    if stage not in STAGES:raise ValueError("native TP stage")
+    if stage not in STAGES+RUNNER_STAGES:raise ValueError("native TP stage")
     return SemanticActionIdentity("practice",sha256(scope.account.encode()).hexdigest(),"KR",scope.epoch,
         "PB1",cycle,f"SELL:KR_TAKE_PROFIT_{stage}:KR_US_{stage}",scope.trading_date)
 
@@ -37,6 +38,7 @@ class KRStageLedger:
     states: dict
     digest: str | None = None
     next_stage: str | None = None
+    eligible_runner_stages: tuple[str,...] = ()
 
 
 @dataclass(frozen=True)
@@ -51,13 +53,14 @@ class KRStageGuard:
     next_stage: str
     outcomes: object
     events: object
+    include_runner: bool = False
 
 
 def _sha(v):
     return isinstance(v,str) and len(v)==64 and all(c in "0123456789abcdef" for c in v)
 
 
-def read_stage_ledger(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha,outcomes,events):
+def read_stage_ledger(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha,outcomes,events,include_runner=False):
     """Return only a contiguous prefix of completely settled, priced stages.
 
     Called once for decision and again under the existing account writer and
@@ -70,15 +73,16 @@ def read_stage_ledger(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epo
             or symbol=="122630" or any(not isinstance(v,str) or not v for v in (cycle,native_lifecycle,portfolio_epoch))
             or not _sha(contract_sha)):
         return blocked("KR_NATIVE_STAGE_SCOPE_UNPROVEN")
-    keys={stage_identity(scope,cycle,stage).action_key:stage for stage in STAGES}
+    stages=STAGES+RUNNER_STAGES if include_runner else STAGES
+    keys={stage_identity(scope,cycle,stage).action_key:stage for stage in stages}
     a,r,t,k,o,e,app,ev,rec=g.actions,g.reservations,g.attempts,g.ack_bindings,outcomes,events,applications,evidence,g.receipts
-    # First use exactly three indexed semantic action keys. A pending
+    # First use exactly three TP or five V3 indexed semantic action keys. A pending
     # prior stage is a blocker without any historical economic read.
     source=(a.outerjoin(r,r.c.action_key==a.c.action_key)
         .outerjoin(t,t.c.attempt_id==r.c.attempt_id).outerjoin(k,k.c.attempt_id==r.c.attempt_id)
         .outerjoin(o,o.c.attempt_id==r.c.attempt_id).outerjoin(e,e.c.identity==o.c.identity))
     first=conn.execute(sa.select(a,r,t,k,o,e).select_from(source)
-                       .where(a.c.action_key.in_(tuple(keys))).limit(7)).mappings().all()
+                       .where(a.c.action_key.in_(tuple(keys))).limit(2*len(stages)+1)).mappings().all()
     # Compute the native canonical settlement key from those exact order
     # identities, then fetch via its primary key. Do not join a growing
     # application table on an unindexed multi-field equality.
@@ -107,7 +111,7 @@ def read_stage_ledger(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epo
                 rec.c.body["observation"]["evidence_digest"].as_string()==ev.c.evidence_digest,
                 rec.c.body["observation"]["client_order_key"].as_string()==app.c.client_order_key)))
         economic=conn.execute(sa.select(app,ev,rec).select_from(economic_source)
-            .where(app.c.settlement_key.in_(tuple(key_by_action.values()))).limit(7)).mappings().all()
+            .where(app.c.settlement_key.in_(tuple(key_by_action.values()))).limit(2*len(stages)+1)).mappings().all()
         by_key={}
         for row in economic:
             key=row[app.c.settlement_key]
@@ -189,31 +193,39 @@ def read_stage_ledger(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epo
                     or row[ev.c.evidence_type]!="KIS_ORDER_CUMULATIVE_ACTUAL"):
                 return blocked("KR_NATIVE_STAGE_ECONOMICS_UNPROVEN")
             states[stage]=dict(status="FILLED",broker_fill_proven=True,target_qty=requested,filled_qty=requested)
+            if stage in RUNNER_STAGES:
+                states[stage].update(cumulative_filled_qty=requested,broker_odno=obs.broker_order_no)
             prior_digests[stage]=native["stage_ledger_digest"]
             proofs[stage]=[row[a.c.action_key],row[r.c.attempt_id],row[k.c.native_receipt_digest],
                 row[o.c.native_kr_proof_digest],row[rec.c.digest],row[ev.c.evidence_id],requested,str(int(obs.cumulative_notional))]
         except (ValueError,TypeError,ArithmeticError,KeyError,AttributeError):
             return blocked("KR_NATIVE_STAGE_EVIDENCE_UNPROVEN")
     prefix=tuple(stage for stage in STAGES if stage in states)
-    if prefix!=STAGES[:len(prefix)]:return blocked("KR_NATIVE_STAGE_SEQUENCE_UNPROVEN")
+    if prefix!=STAGES[:len(prefix)] or (len(prefix)<len(STAGES) and any(stage in states for stage in RUNNER_STAGES)):
+        return blocked("KR_NATIVE_STAGE_SEQUENCE_UNPROVEN")
+    ordered=prefix+tuple(stage for stage in RUNNER_STAGES if stage in states)
     data=[scope.market,scope.account,scope.epoch,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha]
     def chain_digest(previous):
         return sha256(json.dumps(data+[previous],sort_keys=True,separators=(",",":")).encode()).hexdigest()
     prior=[]
-    for stage in prefix:
+    for stage in ordered:
         if prior_digests[stage]!=chain_digest(prior):
             return blocked("KR_NATIVE_STAGE_CHAIN_UNPROVEN")
         prior.append(proofs[stage])
     digest=chain_digest(prior)
-    return KRStageLedger("KR_NATIVE_STAGE_LEDGER_VERIFIED",states,digest,STAGES[len(prefix)] if len(prefix)<len(STAGES) else None)
+    eligible=()
+    if include_runner and len(prefix)==len(STAGES) and "RUNNER_FINAL" not in states:
+        eligible=tuple(stage for stage in RUNNER_STAGES if stage not in states)
+    return KRStageLedger("KR_NATIVE_STAGE_LEDGER_VERIFIED",states,digest,
+        STAGES[len(prefix)] if len(prefix)<len(STAGES) else None,eligible)
 
 
 def validate_stage_guard(conn,g,guard,*,scope,identity,symbol):
     if (not isinstance(guard,KRStageGuard) or guard.scope!=scope or guard.symbol!=symbol
-            or guard.cycle!=identity.lifecycle_id or guard.next_stage not in STAGES
+            or guard.cycle!=identity.lifecycle_id or guard.next_stage not in STAGES+RUNNER_STAGES
             or stage_identity(scope,guard.cycle,guard.next_stage)!=identity):
         return False
     actual=read_stage_ledger(conn,g,scope=scope,symbol=symbol,cycle=guard.cycle,native_lifecycle=guard.native_lifecycle,
-        portfolio_epoch=guard.portfolio_epoch,contract_sha=guard.contract_sha,outcomes=guard.outcomes,events=guard.events)
+        portfolio_epoch=guard.portfolio_epoch,contract_sha=guard.contract_sha,outcomes=guard.outcomes,events=guard.events,include_runner=guard.include_runner)
     return (actual.status=="KR_NATIVE_STAGE_LEDGER_VERIFIED" and actual.digest==guard.digest
-            and actual.next_stage==guard.next_stage)
+            and (actual.next_stage==guard.next_stage or guard.next_stage in actual.eligible_runner_stages))

@@ -3,7 +3,7 @@
 The canonical V4 economic identity is the proven *position cycle*. The exact
 native lifecycle and portfolio epoch are retained beside it, not silently
 substituted for it. No broker authentication or live order authority here.
-Later TP stages require their exact settled stage journal; cancelled retries remain separate.
+Later TP and V3 runner stages require exact settled stage journal; cancelled retries remain separate.
 """
 from dataclasses import dataclass
 from datetime import timedelta
@@ -15,12 +15,29 @@ import json
 from trader.execution_state import SemanticActionIdentity, exit_stage_for_reason
 from trader.kr.pb1_stability import normalize_sell_reason_family
 from trader.position_lifecycle import lifecycle_is_authoritative
-from .decision_events import Lane
+from .decision_events import Lane,Scope
 from .decision_inputs import BoundDecisionInput
 from .decision_payload import encode, event_identity
 from .holding_ownership import HoldingProof
 from .kr_stop_protection import evaluate_kr_stop_protection
 from .kr_tp_protection import evaluate_kr_tp_protection
+
+
+@dataclass(frozen=True)
+class KRRunnerDailyProof:
+    """Externally verified completed KIS daily bars, frozen to this scope/cycle."""
+    scope: Scope
+    symbol: str
+    cycle: str
+    source: str
+    rows: tuple
+    digest: str
+    verified: bool
+
+    def valid(self,scope,symbol,cycle):
+        return (self.scope==scope and self.symbol==symbol and self.cycle==cycle
+            and self.source=="kis" and self.verified is True and isinstance(self.rows,tuple)
+            and 24<=len(self.rows)<=120 and self.digest==kr_proof_digest(self.rows))
 
 
 @dataclass(frozen=True)
@@ -67,7 +84,7 @@ def propose_pb1_protection(item, *, holdings, position, contract, stage_states,
                            native_tick_id, native_mark, native_price_field,
                            now, max_quote_age, verified_quote_owner,
                            verified_native_policy, verified_stage_state,
-                           unresolved_sell, other_safety_exit, order_type, stage_ledger_digest=None):
+                           unresolved_sell, other_safety_exit, order_type, stage_ledger_digest=None, runner_daily=None):
     """Native paper stop takes precedence over TP and unavailable TP state.
 
     The independent producer must supply verified current position and policy
@@ -128,23 +145,43 @@ def propose_pb1_protection(item, *, holdings, position, contract, stage_states,
                 verified_entry_price=position["avg_buy_price"],native_decision_price=native_mark,
                 native_price_field=native_price_field,unresolved_sell=False)
             if tp.action=="BLOCK":return blocked("KR_NATIVE_TP_BLOCKED")
-            if tp.action=="RUNNER":return blocked("KR_NATIVE_RUNNER_ROUTE_REQUIRED")
-            if tp.action!="ACTIVE_TP" or tp.target_qty<=0:return blocked("KR_NATIVE_PROTECTION_NOT_TRIGGERED")
-            # No stage flags alone. The runtime reads a bounded exact native
-            # ledger, and the gateway revalidates its digest under writer lock.
-            # Cancellation retry still belongs to a separate exact proof path.
-            state=stage_states.get(tp.stage) or {}
-            if (tp.stage not in ("TP1","TP2","TP3") or tp.reason!="REQUIRES_KR_DURABLE_BROKER_STAGE_GATE"
-                    or not isinstance(stage_ledger_digest,str) or len(stage_ledger_digest)!=64
-                    or any(c not in "0123456789abcdef" for c in stage_ledger_digest)
-                    or str(state.get("status") or "NOT_TRIGGERED").upper()!="NOT_TRIGGERED"
-                    or state.get("target_qty",0) not in (0,None)
-                    or state.get("filled_qty",0) not in (0,None)):
-                return blocked("KR_NATIVE_EXACT_STAGE_LEDGER_REQUIRED")
-            qty=tp.target_qty;reason="KR_TAKE_PROFIT_"+tp.stage;stage="KR_US_"+tp.stage
-            active_contract_sha=contract["sha256"]
-            policy=dict(tp_reason=tp.reason,contract_sha=active_contract_sha,stage_state=dict(state),
-                        stage_ledger_digest=stage_ledger_digest,stop_reason=stop.native.reason,metadata=stop.native.update_meta)
+            if tp.action=="RUNNER":
+                if not isinstance(runner_daily,KRRunnerDailyProof) or not runner_daily.valid(s,e.symbol,h.cycle_id):
+                    return blocked("KR_NATIVE_RUNNER_ROUTE_REQUIRED")
+                from trader.kr.us_v3_runner_active import evaluate_kr_v3_runner
+                native_runner=evaluate_kr_v3_runner(contract=contract,stage_states=stage_states,position=position,
+                    verified_entry_price=position["avg_buy_price"],executable_price=native_mark,
+                    holding_qty=h.quantity,orderable_qty=h.orderable,completed_daily=list(runner_daily.rows),
+                    completed_daily_source=runner_daily.source,today=s.trading_date,unresolved_sell=False)
+                if native_runner.get("action")!="ACTIVE_RUNNER":
+                    return blocked("KR_NATIVE_RUNNER_NOT_TRIGGERED")
+                selected=native_runner.get("stage")
+                if (selected not in ("PROFIT_DEFENSE_PARTIAL","RUNNER_FINAL") or native_runner.get("cancel_retry") is True
+                        or not isinstance(stage_ledger_digest,str) or len(stage_ledger_digest)!=64
+                        or any(c not in "0123456789abcdef" for c in stage_ledger_digest)
+                        or str((stage_states.get(selected) or {}).get("status") or "NOT_TRIGGERED").upper()!="NOT_TRIGGERED"):
+                    return blocked("KR_NATIVE_EXACT_STAGE_LEDGER_REQUIRED")
+                qty=native_runner["qty"];reason="KR_TAKE_PROFIT_"+selected;stage="KR_US_"+selected
+                active_contract_sha=contract["sha256"]
+                policy=dict(runner=native_runner,daily_digest=runner_daily.digest,contract_sha=active_contract_sha,
+                    stage_ledger_digest=stage_ledger_digest,stop_reason=stop.native.reason,metadata=stop.native.update_meta)
+            elif tp.action!="ACTIVE_TP" or tp.target_qty<=0:return blocked("KR_NATIVE_PROTECTION_NOT_TRIGGERED")
+            else:
+                # No stage flags alone. The runtime reads a bounded exact native
+                # ledger, and the gateway revalidates its digest under writer lock.
+                # Cancellation retry still belongs to a separate exact proof path.
+                state=stage_states.get(tp.stage) or {}
+                if (tp.stage not in ("TP1","TP2","TP3") or tp.reason!="REQUIRES_KR_DURABLE_BROKER_STAGE_GATE"
+                        or not isinstance(stage_ledger_digest,str) or len(stage_ledger_digest)!=64
+                        or any(c not in "0123456789abcdef" for c in stage_ledger_digest)
+                        or str(state.get("status") or "NOT_TRIGGERED").upper()!="NOT_TRIGGERED"
+                        or state.get("target_qty",0) not in (0,None)
+                        or state.get("filled_qty",0) not in (0,None)):
+                    return blocked("KR_NATIVE_EXACT_STAGE_LEDGER_REQUIRED")
+                qty=tp.target_qty;reason="KR_TAKE_PROFIT_"+tp.stage;stage="KR_US_"+tp.stage
+                active_contract_sha=contract["sha256"]
+                policy=dict(tp_reason=tp.reason,contract_sha=active_contract_sha,stage_state=dict(state),
+                            stage_ledger_digest=stage_ledger_digest,stop_reason=stop.native.reason,metadata=stop.native.update_meta)
         if type(qty) is not int or not 0<qty<=h.orderable:return blocked("KR_NATIVE_SELL_QTY_UNPROVEN")
         # Native action labels (PB1 engine uses SELL:{reason_family}:{stage});
         # V4 keys by the verified economic cycle, retains native lifecycle
