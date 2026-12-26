@@ -18,7 +18,7 @@ class IsolatedUSReceiptRuntime:
     def __init__(self, *, scope, gateway, cash_gate, sell_outcomes, buy_outcomes, native_events=None):
         self.scope, self.g, self.engine = scope, gateway, gateway.engine
         self.account = sha256(scope.account.encode()).hexdigest()
-        self.sell = IsolatedSettlementInbox(gateway,cash_gate=cash_gate)
+        self.sell = IsolatedSettlementInbox(gateway,cash_gate=cash_gate,tqqq_stage_tables=(sell_outcomes,native_events) if native_events is not None else None)
         self.buy = IsolatedBuySettlementInbox(cash_gate,tqqq_stage_tables=(sell_outcomes,native_events) if native_events is not None else None)
         self.routes = {
             "SELL": (self.sell, sell_outcomes, gateway.reservations, gateway.reservations.c.requested),

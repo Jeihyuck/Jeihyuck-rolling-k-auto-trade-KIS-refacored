@@ -394,7 +394,7 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         self.assertEqual("TQQQ_NATIVE_PRIOR_STAGE_REQUIRED",result.status)
         self.assertEqual(0,self.count(self.g.reservations))
 
-    def _partial_final_original(self,capital):
+    def _partial_final_original(self,capital,after_arm_tamper=False):
         from dataclasses import replace
         from trader.compact_core_v4.cancel_recovery import TerminalCancellationEvidence,CancellationCustodyWitness,tqqq_cancel_digest
         from trader.compact_core_v4.tqqq_exit_ledger import partial_final_exit
@@ -479,11 +479,47 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         with self.engine.connect() as db:
             row=db.execute(sa.select(self.g.actions).where(self.g.actions.c.action_key==out.identity.action_key)).mappings().one()
             self.assertEqual((holding,partial,None,None),(row["target_qty"],row["filled_qty_before_attempt"],row["cumulative_filled_qty"],row["remaining_target_qty"]))
+        with self.engine.begin() as db:
+            db.execute(self.g.tqqq_cancel_proofs.update().where(self.g.tqqq_cancel_proofs.c.attempt_id=="final-partial").values(digest="0"*64))
         self.assertIsNone(self.runtime.arm_sell(identity=continuation.identity,symbol="TQQQ",attempt_id="final-residual",writer_term=1,
             custody_snapshot_id="final-cancel-fresh",verified_fresh_quote=True))
+        with self.engine.begin() as db:
+            db.execute(self.g.tqqq_cancel_proofs.update().where(self.g.tqqq_cancel_proofs.c.attempt_id=="final-partial").values(digest=proof.proof_digest))
+        if after_arm_tamper:
+            permit=self.runtime.arm_sell(identity=continuation.identity,symbol="TQQQ",attempt_id="final-residual",
+                writer_term=1,custody_snapshot_id="final-cancel-fresh",verified_fresh_quote=True)
+            self.assertIsNotNone(permit)
+            with self.engine.begin() as db:
+                db.execute(self.g.tqqq_cancel_proofs.update().where(self.g.tqqq_cancel_proofs.c.attempt_id=="final-partial").values(digest="0"*64))
+            fake=FakeTransport()
+            self.assertEqual("FINAL_PREIO_FENCED",self.runtime.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+            self.assertEqual([],fake.requests)
+            return
+        self.dispatch(continuation,"final-cancel-fresh")
+        from hashlib import sha256
+        client3=f"TQQQ_INF_V3:tqqq-life:2026-12-23:{group}:P:"+sha256("final-partial".encode()).hexdigest()[:16]
+        broker3="000593"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,continuation.identity,"TQQQ","final-residual",client3,broker3,"SELL"))
+        obs=us.receipt(continuation.identity,client3,broker3,"SELL",remaining,remaining,"55.99")
+        r=self.runtime.receipts.receive(identity=continuation.identity,symbol="TQQQ",attempt_id="final-residual",
+            observation=obs,authoritative_fill=True)
+        from trader.settlement.core import SettlementConflict
+        with self.engine.begin() as db:
+            db.execute(self.g.tqqq_cancel_proofs.update().where(self.g.tqqq_cancel_proofs.c.attempt_id=="final-partial").values(digest="0"*64))
+        with self.assertRaises(SettlementConflict):self.runtime.receipts.drain(r)
+        self.assertEqual(remaining,current()["holding"])
+        with self.engine.begin() as db:
+            db.execute(self.g.tqqq_cancel_proofs.update().where(self.g.tqqq_cancel_proofs.c.attempt_id=="final-partial").values(digest=proof.proof_digest))
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(r));self.assertEqual("APPLIED",self.runtime.receipts.drain(r))
+        done=self.terminal()
+        self.assertEqual(("TQQQ_TERMINAL_EXIT_VERIFIED",remaining,0,holding),(done.status,done.qty,done.residual,done.stage_target))
+        self.assertEqual(0,current()["holding"])
 
     def test_partial_final_tp2_cancel_proves_only_residual(self):
         self._partial_final_original(False)
 
     def test_partial_final_capital_cancel_proves_only_residual(self):
         self._partial_final_original(True)
+
+    def test_partial_final_after_arm_tamper_fenced(self):
+        self._partial_final_original(False,after_arm_tamper=True)

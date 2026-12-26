@@ -22,7 +22,7 @@ def _digest(body):
 
 
 class IsolatedSettlementInbox:
-    def __init__(self, gateway: IsolatedReservationGateway, *, cash_gate=None):
+    def __init__(self, gateway: IsolatedReservationGateway, *, cash_gate=None,tqqq_stage_tables=None):
         if not isinstance(gateway, IsolatedReservationGateway):
             raise ValueError("isolated gateway required")
         if cash_gate is not None:
@@ -32,6 +32,7 @@ class IsolatedSettlementInbox:
         self.g=gateway
         self.engine=gateway.engine
         self._cash_gate=cash_gate
+        self._tqqq_stage_tables=tqqq_stage_tables
 
     def _physical(self, identity, symbol):
         return dict(market=identity.market,account=identity.account_id,symbol=symbol)
@@ -244,8 +245,28 @@ class IsolatedSettlementInbox:
             if r["filled"]+decision.qty_delta!=observation.cumulative_qty or custody["holding"]<decision.qty_delta or (r["terminal"] and decision.qty_delta):
                 raise SettlementConflict("ISOLATED_FILL_DELTA_CONFLICT")
             full=observation.cumulative_qty==r["requested"]
+            base_qty=0
+            if identity.market=="US" and identity.strategy_owner=="TQQQ_INFINITE":
+                from .tqqq_exit_ledger import verified_partial_attempt_base
+                from .decision_events import Scope
+                action=conn.execute(sa.select(self.g.actions.c.filled_qty_before_attempt).where(
+                    self.g.actions.c.action_key==identity.action_key)).scalar_one_or_none()
+                if action:
+                    # The previous attempt's confirmed quantity is not a
+                    # duplicate fill in the continuation's native receipt.
+                    if self._tqqq_stage_tables is None:raise SettlementConflict("TQQQ_PARTIAL_EXIT_LINEAGE_UNPROVEN")
+                    pr=conn.execute(sa.select(self.g.tqqq_exit_proofs.c.payload).where(self.g.tqqq_exit_proofs.c.attempt_id==attempt)).scalar_one_or_none()
+                    try:
+                        market,account,day,epoch=pr["data"]["scope"]
+                        if (market!="US" or date.fromisoformat(day)!=identity.trade_date or epoch!=identity.trading_epoch_id
+                            or sha256(account.encode()).hexdigest()!=identity.account_id):raise ValueError("scope mismatch")
+                        scope=Scope(market,account,identity.trade_date,epoch)
+                    except (KeyError,TypeError,AttributeError,ValueError) as exc:raise SettlementConflict("TQQQ_PARTIAL_EXIT_LINEAGE_UNPROVEN") from exc
+                    base_qty=verified_partial_attempt_base(conn,self.g,identity=identity,attempt_id=attempt,scope=scope,
+                        outcomes=self._tqqq_stage_tables[0],events=self._tqqq_stage_tables[1])
+                    if base_qty is None or base_qty!=action:raise SettlementConflict("TQQQ_PARTIAL_EXIT_LINEAGE_UNPROVEN")
             snap=self.g.claims.record_observation(identity,attempt_id=attempt,state="FILLED" if full else "PARTIALLY_FILLED",cumulative_filled_qty=observation.cumulative_qty,authoritative=True,_conn=conn)
-            if snap.cumulative_filled_qty!=observation.cumulative_qty or (full and snap.active_attempt_id is not None):
+            if snap.cumulative_filled_qty!=base_qty+observation.cumulative_qty or (full and snap.active_attempt_id is not None):
                 raise SettlementConflict("ISOLATED_NATIVE_CLAIM_DELTA_CONFLICT")
             conn.execute(self.g.reservations.update().where(self.g.reservations.c.attempt_id==attempt).values(filled=observation.cumulative_qty,terminal=full))
             if self._cash_gate is not None and decision.qty_delta>0:
