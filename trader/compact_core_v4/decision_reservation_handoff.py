@@ -110,16 +110,27 @@ class IsolatedDecisionReservationHandoff:
                     or _prior_soft_fill is not None):
                 return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
         if _kr_native_proof is not None:
+            from .kr_infinite_protection import KRInfiniteProtectionProof, ACTION as KR_INF_ACTION, REASONS as KR_INF_REASONS
             from trader.kr.pb1_stability import normalize_sell_reason_family
             stage=_kr_native_proof.stage
-            if identity.action!=f"SELL:{normalize_sell_reason_family(_kr_native_proof.reason)}:{stage}":
-                return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
-            is_tp=stage in ("KR_US_TP1","KR_US_TP2","KR_US_TP3","KR_US_PROFIT_DEFENSE_PARTIAL","KR_US_RUNNER_FINAL")
-            if (is_tp and (_kr_native_proof.reason!="KR_TAKE_PROFIT_"+stage.removeprefix("KR_US_")
-                           or _kr_native_proof.contract_sha is None or _kr_stage_guard is None)
-                    or not is_tp and (_kr_native_proof.reason.startswith("KR_TAKE_PROFIT_")
-                        or _kr_native_proof.contract_sha is not None or _kr_stage_guard is not None)):
-                return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
+            if isinstance(_kr_native_proof,KRInfiniteProtectionProof):
+                if (claim.lane is not Lane.INFINITE_PROTECTION or identity.strategy_owner!="KR_INFINITE"
+                        or identity.action!=KR_INF_ACTION or identity.action_instance is not None
+                        or _kr_native_proof.symbol!="122630" or stage!="KR_INFINITE_INITIAL_EXIT"
+                        or _kr_native_proof.reason not in KR_INF_REASONS or _kr_native_proof.order_type!="MARKET"
+                        or _kr_native_proof.contract_sha is not None or _kr_stage_guard is not None):
+                    return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
+            else:
+                if identity.strategy_owner!="PB1" or claim.lane is not Lane.PB1_PROTECTION or _kr_native_proof.symbol=="122630":
+                    return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
+                if identity.action!=f"SELL:{normalize_sell_reason_family(_kr_native_proof.reason)}:{stage}":
+                    return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
+                is_tp=stage in ("KR_US_TP1","KR_US_TP2","KR_US_TP3","KR_US_PROFIT_DEFENSE_PARTIAL","KR_US_RUNNER_FINAL")
+                if (is_tp and (_kr_native_proof.reason!="KR_TAKE_PROFIT_"+stage.removeprefix("KR_US_")
+                               or _kr_native_proof.contract_sha is None or _kr_stage_guard is None)
+                        or not is_tp and (_kr_native_proof.reason.startswith("KR_TAKE_PROFIT_")
+                            or _kr_native_proof.contract_sha is not None or _kr_stage_guard is not None)):
+                    return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
         if _kr_stage_guard is not None or (_kr_native_proof is not None and _kr_native_proof.contract_sha is not None):
             from .kr_tp_stage_ledger import KRStageGuard
             if (not isinstance(_kr_stage_guard,KRStageGuard) or _kr_native_proof is None
@@ -152,7 +163,9 @@ class IsolatedDecisionReservationHandoff:
                     attempt_id=attempt_id,client_order_key=client_order_key,qty=qty,writer_term=writer_term,
                     custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,_prior_soft_fill=_prior_soft_fill,_conn=c,
                     _kr_expected_custody=(_kr_native_proof.holding,_kr_native_proof.orderable) if _kr_native_proof is not None else None,
-                    _kr_stage_guard=_kr_stage_guard)
+                    _kr_stage_guard=_kr_stage_guard,
+                    _kr_infinite_proof=_kr_native_proof if _kr_native_proof is not None
+                        and identity.strategy_owner=="KR_INFINITE" else None)
                 if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":return blocked(result.status)
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
                 c.execute(self.outcomes.insert().values(identity=claim.identity,digest=digest,action_key=identity.action_key,

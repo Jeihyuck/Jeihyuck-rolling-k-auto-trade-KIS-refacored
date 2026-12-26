@@ -66,6 +66,10 @@ class IsolatedPreIOFence:
         if custody is None or custody["uncertain"] or custody["snapshot_id"]!=snapshot:return None
         if kr_expected_custody is not None:
             if (custody["holding"],custody["orderable"]) != kr_expected_custody:return None
+        if identity.strategy_owner=="KR_INFINITE" and symbol=="122630" and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT":
+            buy=self.g.metadata.tables.get("cc_v4_iso_buy_cash_reservation")
+            if buy is None or conn.execute(sa.select(buy.c.attempt_id).where(
+                self.g._where(buy,physical),buy.c.terminal.is_(False)).limit(1)).first():return None
         pending=conn.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
         if pending is not None:return None
         r_query=sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id==attempt)
@@ -88,9 +92,15 @@ class IsolatedPreIOFence:
         if (verified_fresh_quote is not True or not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or type(writer_term) is not int or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,custody_snapshot_id))):return None
         if self._session is not None and not self._session.allows(scope,entry=False):return None
+        if (identity.strategy_owner=="KR_INFINITE" and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT"
+                and (symbol!="122630" or kr_quote_deadline is None or kr_expected_custody is None or kr_intent is None)):
+            return None
         if kr_quote_deadline is not None or kr_expected_custody is not None:
             if (not isinstance(self._session,IsolatedKRSessionGate) or scope.market!="KR"
-                    or identity.strategy_owner!="PB1" or not isinstance(kr_intent,KRSubmitIntent)
+                    or not ((identity.strategy_owner=="PB1" and symbol!="122630")
+                        or (identity.strategy_owner=="KR_INFINITE" and symbol=="122630"
+                            and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT"))
+                    or not isinstance(kr_intent,KRSubmitIntent)
                     or not isinstance(kr_quote_deadline,datetime) or kr_quote_deadline.tzinfo is None
                     or kr_quote_deadline.utcoffset() is None or self._session.clock()>kr_quote_deadline
                     or not isinstance(kr_expected_custody,tuple) or len(kr_expected_custody)!=2

@@ -214,7 +214,8 @@ class IsolatedDurableDecisionInbox:
         missing TP stage evidence. This never clears a native reservation.
         """
         if (not isinstance(claim,DurableDecisionClaim) or claim.scope.market!="KR"
-                or claim.lane is not Lane.PB1_PROTECTION
+                or claim.lane not in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION)
+                or claim.lane is Lane.INFINITE_PROTECTION and claim.item.event.symbol!="122630"
                 or not isinstance(reason,str) or not 0<len(reason)<=120):return False
         k=self.key(claim.scope,claim.lane);p,digest=encode(claim.item)
         with self.engine.begin() as c:
