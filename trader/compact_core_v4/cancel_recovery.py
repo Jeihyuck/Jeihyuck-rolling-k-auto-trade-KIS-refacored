@@ -1,5 +1,5 @@
 """S09 exact isolated terminal cancellation proof, not broker recovery authority."""
-from dataclasses import dataclass
+from dataclasses import dataclass,asdict
 from datetime import date
 from decimal import Decimal
 
@@ -48,6 +48,18 @@ class TerminalCancellationEvidence:
                 and self.requested>0 and self.cancelled>0 and self.open_qty==0 and self.filled+self.cancelled==self.requested
                 and (self.custody_witness is None or (isinstance(self.custody_witness,CancellationCustodyWitness)
                      and self.custody_witness.valid() and (self.filled==0)==(self.custody_witness.notional==0))))
+
+
+def tqqq_cancel_body(identity,attempt_id,proof):
+    i=asdict(identity);i["trade_date"]=identity.trade_date.isoformat()
+    p=asdict(proof);p.pop("proof_digest");p["trade_date"]=proof.trade_date.isoformat()
+    if proof.custody_witness is not None:p["custody_witness"]["notional"]=str(proof.custody_witness.notional)
+    return dict(identity=i,symbol="TQQQ",attempt_id=attempt_id,proof=p)
+
+
+def tqqq_cancel_digest(identity,attempt_id,proof):
+    from .settlement_inbox import _digest
+    return _digest(tqqq_cancel_body(identity,attempt_id,proof))
 
 
 @dataclass(frozen=True)
@@ -127,6 +139,13 @@ class IsolatedCancelRecovery:
     def _apply(self,*,identity,symbol,attempt_id,proof,budget):
         if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice" or not isinstance(proof,TerminalCancellationEvidence)
                 or not proof.valid() or proof.trade_date!=identity.trade_date or not isinstance(symbol,str) or not symbol or not isinstance(attempt_id,str) or not attempt_id):return "CANCEL_PROOF_UNVERIFIED"
+        native_tqqq=(identity.market=="US" and symbol=="TQQQ" and identity.strategy_owner=="TQQQ_INFINITE"
+            and identity.action=="TAKE_PROFIT_TQQQ_INFINITE" and identity.action_instance is not None)
+        native_body=None
+        if native_tqqq:
+            if (proof.custody_witness is None or proof.proof_digest!=tqqq_cancel_digest(identity,attempt_id,proof)):
+                return "TQQQ_NATIVE_CANCEL_PROOF_UNVERIFIED"
+            native_body=tqqq_cancel_body(identity,attempt_id,proof)
         physical=dict(market=identity.market,account=identity.account_id,symbol=symbol)
         key={k:v for k,v in physical.items() if k!="symbol"}
         if budget is not None:budget.require("connect",reserve=.25)
@@ -137,6 +156,16 @@ class IsolatedCancelRecovery:
             custody=self.g._locked(conn,self.g.custody,physical,"holding")
             if writer is None or custody is None or writer["epoch"]!=identity.trading_epoch_id:return "CANCEL_SCOPE_UNPROVEN"
             witness=proof.custody_witness
+            if native_tqqq:
+                recorded=conn.execute(sa.select(self.g.tqqq_cancel_proofs).where(self.g.tqqq_cancel_proofs.c.attempt_id==attempt_id)).mappings().one_or_none()
+                if recorded is not None:
+                    terminal=conn.execute(sa.select(self.g.cancel_proofs).where(self.g.cancel_proofs.c.attempt_id==attempt_id)).mappings().one_or_none()
+                    expected={**key,"trade_date":proof.trade_date,"exchange":proof.exchange,"cancel_order_no":proof.cancel_order_no,
+                        "proof_digest":proof.proof_digest,"filled":proof.filled,"cancelled":proof.cancelled}
+                    if (recorded["digest"]==proof.proof_digest and recorded["body"]==native_body and terminal is not None
+                        and all(terminal[k]==v for k,v in expected.items())):return "CANCEL_ALREADY_APPLIED"
+                    conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="CANCEL_IDENTITY_CONFLICT"))
+                    return "CANCEL_IDENTITY_CONFLICT_FENCED"
             if witness is not None and (writer["term"]!=witness.writer_term or custody["revision"]!=witness.revision
                     or custody["snapshot_id"]!=witness.snapshot_id or custody["holding"]!=witness.holding):
                 return "CANCEL_STALE_CUSTODY_WITNESS"
@@ -160,7 +189,11 @@ class IsolatedCancelRecovery:
             if budget is not None:budget.prepare(conn,"cancel_replay",reserve=.25)
             old=conn.execute(sa.select(table).where(table.c.attempt_id==attempt_id)).mappings().one_or_none()
             if old is not None:
-                if all(old[k]==v for k,v in canonical.items()):return "CANCEL_ALREADY_APPLIED"
+                exact=all(old[k]==v for k,v in canonical.items())
+                if native_tqqq:
+                    recorded=conn.execute(sa.select(self.g.tqqq_cancel_proofs).where(self.g.tqqq_cancel_proofs.c.attempt_id==attempt_id)).mappings().one_or_none()
+                    exact=exact and recorded is not None and recorded["digest"]==proof.proof_digest and recorded["body"]==native_body
+                if exact:return "CANCEL_ALREADY_APPLIED"
                 if budget is not None:budget.prepare(conn,"conflict_fence",reserve=.25)
                 conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="CANCEL_IDENTITY_CONFLICT"))
                 if budget is not None:budget.require("conflict_before_commit",reserve=.25)
@@ -182,6 +215,8 @@ class IsolatedCancelRecovery:
                 raise RuntimeError("native terminal claim state unproven")
             if budget is not None:budget.prepare(conn,"cancel_proof",reserve=.25)
             conn.execute(table.insert().values(**canonical,attempt_id=attempt_id))
+            if native_tqqq:
+                conn.execute(self.g.tqqq_cancel_proofs.insert().values(attempt_id=attempt_id,digest=proof.proof_digest,body=native_body))
             if budget is not None:budget.prepare(conn,"terminal_reservation",reserve=.25)
             conn.execute(self.g.reservations.update().where(self.g.reservations.c.attempt_id==attempt_id).values(terminal=True))
             reason=(custody["uncertain_reason"] or "UNCLASSIFIED_CUSTODY_FENCE") if custody["uncertain"] and custody["uncertain_reason"] not in {"FILL_REQUIRES_FRESH_CUSTODY","TERMINAL_REQUIRES_FRESH_CUSTODY"} else "TERMINAL_REQUIRES_FRESH_CUSTODY"

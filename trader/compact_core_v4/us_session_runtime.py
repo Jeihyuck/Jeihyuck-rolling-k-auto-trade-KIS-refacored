@@ -316,6 +316,18 @@ class IsolatedUSSessionRuntime:
             buy_gate=self._cash_gate,broker_snapshot=broker_snapshot,original_orders=original_orders,
             close_cutoff=self._gate.window.market_close,reviewed_at=self._gate.clock())
 
+    def recover_tqqq_sell_cancel(self,*,identity,attempt_id,client_key,proof):
+        # Original cancellation is terminal only after exact existing SELL
+        # attempt/ACK/fill linkage. No cancellation or new send is performed.
+        from .cancel_recovery import IsolatedCancelRecovery,TerminalCancellationEvidence
+        from trader.settlement.core import SettlementConflict
+        from trader.execution_state import SemanticActionIdentity
+        if not isinstance(proof,TerminalCancellationEvidence) or not isinstance(identity,SemanticActionIdentity) or identity.strategy_owner!="TQQQ_INFINITE" or identity.action_instance is None:
+            return "TQQQ_NATIVE_CANCEL_PROOF_UNVERIFIED"
+        try:self.receipts._linked(side="SELL",identity=identity,symbol="TQQQ",attempt_id=attempt_id,client_key=client_key)
+        except SettlementConflict:return "TQQQ_NATIVE_CANCEL_PROOF_UNVERIFIED"
+        return IsolatedCancelRecovery(self._gateway).apply(identity=identity,symbol="TQQQ",attempt_id=attempt_id,proof=proof)
+
     def complete_tqqq_cycle(self,*,cycle,proof):
         from .tqqq_cycle_close import complete_cycle
         return complete_cycle(self._cash_gate,scope=self._scope,writer_term=self._writer_term,

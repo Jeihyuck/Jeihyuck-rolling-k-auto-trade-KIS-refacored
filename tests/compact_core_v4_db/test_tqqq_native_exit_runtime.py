@@ -270,6 +270,36 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
     def test_completed_cycle_successor_fake_send_once(self):
         self._completed_cycle_successor(tamper_after_arm=False)
 
+    def test_native_partial_cancel_requires_linked_original_custody_and_receipt(self):
+        from dataclasses import replace
+        from trader.compact_core_v4.cancel_recovery import TerminalCancellationEvidence,CancellationCustodyWitness,tqqq_cancel_digest
+        self.init();first=self.reserve(self.quote("53.245"),"cancel-tp1",29,"53.245");self.dispatch(first)
+        client="TQQQ_INF_V3:tqqq-life:2026-12-23:TP1_DEFENSE";broker="000560"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,first.identity,"TQQQ","cancel-tp1",client,broker,"SELL"))
+        self.fill(first,client,broker,10,"53.24")
+        with self.engine.connect() as db:
+            c=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+        witness=CancellationCustodyWitness(1,c["revision"],c["snapshot_id"],19,Decimal("532.40"),"original-"+broker)
+        proof=TerminalCancellationEvidence(broker,"cancel-560",client,self.us.trading_date,"NASD",20,10,10,0,"bad",True,witness)
+        def apply(p):
+            return self.runtime.recover_tqqq_sell_cancel(identity=first.identity,attempt_id="cancel-tp1",client_key=client,proof=p)
+        self.assertEqual("TQQQ_NATIVE_CANCEL_PROOF_UNVERIFIED",apply(proof))
+        wrong=replace(proof,custody_witness=replace(witness,notional=Decimal("532.39")))
+        wrong=replace(wrong,proof_digest=tqqq_cancel_digest(first.identity,"cancel-tp1",wrong))
+        self.assertEqual("CANCEL_PARTIAL_SETTLEMENT_UNPROVEN",apply(wrong))
+        proof=replace(proof,proof_digest=tqqq_cancel_digest(first.identity,"cancel-tp1",proof))
+        self.assertEqual("CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED",apply(proof))
+        self.assertEqual("CANCEL_ALREADY_APPLIED",apply(proof))
+        self.assertEqual(1,self.count(self.g.tqqq_cancel_proofs))
+        with self.engine.connect() as db:
+            row=db.execute(sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id=="cancel-tp1")).mappings().one()
+            self.assertEqual((True,10),(row["terminal"],row["filled"]))
+            c=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+            self.assertEqual((True,19),(c["uncertain"],c["holding"]))
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_custody(symbol="TQQQ",
+            expected_revision=c["revision"],previous_snapshot_id=c["snapshot_id"],new_snapshot_id="cancel-fresh",broker_holding=19,broker_orderable=19,verified_fresh_custody=True))
+        self.assertEqual("CANCEL_ALREADY_APPLIED",apply(proof))
+
     def test_caller_tp1_filled_without_original_proof_is_fenced(self):
         from dataclasses import replace
         self.init();state=replace(self.state,metadata={**self.state.metadata,"profit_stage":"TP1_DEFENSE_FILLED"})
