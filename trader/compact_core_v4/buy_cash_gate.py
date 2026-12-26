@@ -74,6 +74,7 @@ class IsolatedBuyCashGate:
           sa.Column("currency",sa.String,nullable=False),sa.Column("terminal",sa.Boolean,nullable=False),
           sa.Column("filled_qty",sa.Integer,nullable=False,server_default="0"),
           sa.Column("filled_cost_micros",sa.BigInteger,nullable=False,server_default="0"),
+          sa.Column("native_economics_mode",sa.String),
           sa.CheckConstraint("qty>0 AND price_micros>0 AND fee_micros>=0 AND reserved_micros>0 AND filled_qty>=0 AND filled_qty<=qty AND filled_cost_micros>=0 AND filled_cost_micros<=reserved_micros"))
         self.cash_refreshes=sa.Table("cc_v4_iso_buy_cash_refresh",md,
           sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),
