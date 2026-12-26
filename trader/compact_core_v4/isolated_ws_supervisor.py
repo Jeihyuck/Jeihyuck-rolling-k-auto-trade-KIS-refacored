@@ -8,6 +8,7 @@ from collections import deque
 from threading import RLock
 
 from .durable_ws_owner import IsolatedWSLeaseRegistry
+from .loopback_ws_transport import LoopbackKISQuoteTransport
 from .native_ws_ingress import NativeWSIngress, IngressResult
 from .ws_owner import ScopedWSOwner, WSOwner, WSPhase
 from .ws_retry import NativeSubscriptionPump
@@ -60,8 +61,8 @@ class FixtureNativeSocket:
 class IsolatedNativeSocketSupervisor:
     def __init__(self,registry,gate,owner,transport,subscriptions,*,max_subscriptions,credential_fingerprint,**pump_policy):
         if (not isinstance(registry,IsolatedWSLeaseRegistry) or not isinstance(gate,ScopedWSOwner)
-            or not isinstance(owner,WSOwner) or type(transport) is not FixtureNativeSocket):
-            raise ValueError("isolated registry, owner, and exact fixture transport required")
+            or not isinstance(owner,WSOwner) or type(transport) not in (FixtureNativeSocket,LoopbackKISQuoteTransport)):
+            raise ValueError("isolated registry, owner, and exact isolated transport required")
         self.registry=registry
         self.credential_fingerprint=registry._fingerprint(credential_fingerprint)
         self.gate=gate
@@ -69,6 +70,8 @@ class IsolatedNativeSocketSupervisor:
         self.transport=transport
         subs=tuple(subscriptions)
         self.ingress=NativeWSIngress(gate,owner,subs)
+        if type(transport) is LoopbackKISQuoteTransport and (transport.market!=owner.scope.market or transport._keys!=frozenset(self.ingress._wanted)):
+            raise ValueError('loopback market/roster must match owner')
         self.pump=NativeSubscriptionPump(self.ingress,subs,max_subscriptions=max_subscriptions,**pump_policy)
         self._guard=RLock()
         self._claimed=False
@@ -89,7 +92,13 @@ class IsolatedNativeSocketSupervisor:
                 self._claimed=False
                 self._terminated=True
                 return False
-            if not self.transport.open():
+            try:opened=self.transport.open()
+            except Exception:
+                # Never release a lease after an unproven physical open failure.
+                self.gate.quarantine(self.owner)
+                self._terminated=True
+                return False
+            if not opened:
                 self.gate.quarantine(self.owner)
                 self.registry.retire(self.owner,verified_disconnect=True,credential_fingerprint=self.credential_fingerprint) # no transport opened by this supervisor
                 self._claimed=False
@@ -117,7 +126,10 @@ class IsolatedNativeSocketSupervisor:
         with self._guard:
             if not self._running:
                 return IngressResult("GENERATION_FENCED")
-            frame=self.transport.receive()
+            try:frame=self.transport.receive()
+            except Exception:
+                self.stop()
+                return IngressResult('SOCKET_DISCONNECTED')
             if frame is None:
                 return IngressResult("NO_FRAME")
             result=self.pump.ingest(self.owner,frame,received_at=received_at,now_mono=now_mono)
