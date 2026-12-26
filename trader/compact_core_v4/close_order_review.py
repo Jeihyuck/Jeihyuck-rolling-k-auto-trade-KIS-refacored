@@ -78,10 +78,11 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
     # Two reservation projections, one account-scoped SQL round trip. Keep
     # attempt-level quantities, not action-wide cumulatives across attempts.
     def project(r, side, requested, filled):
+        attempt_day=sa.func.coalesce(k.c.trade_date,n.c.trade_date,a.c.trade_date)
         return (sa.select(r.c.attempt_id,r.c.symbol,r.c.client_key,r.c.action_key,r.c.terminal,
             requested.label("requested"),filled.label("filled"),sa.literal(side).label("side"),
             a.c.env,a.c.market.label("claim_market"),a.c.account_id,a.c.trading_epoch_id,
-            a.c.strategy_owner,a.c.lifecycle_id,a.c.trade_date,a.c.active_attempt_id,a.c.action,
+            a.c.strategy_owner,a.c.lifecycle_id,attempt_day.label("trade_date"),a.c.active_attempt_id,a.c.action,
             r.c.writer_term.label("reservation_term"),
             (r.c.native_economics_mode if side=="SELL" else sa.null()).label("native_economics_mode"),
             *(col.label("no_send_"+col.name) for col in n.c),
@@ -101,7 +102,9 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
             .select_from(r.outerjoin(a,r.c.action_key==a.c.action_key)
                 .outerjoin(t,r.c.attempt_id==t.c.attempt_id).outerjoin(k,r.c.attempt_id==k.c.attempt_id)
                 .outerjoin(c,r.c.attempt_id==c.c.attempt_id).outerjoin(n,r.c.attempt_id==n.c.attempt_id))
-            .where(g._where(r,key),sa.or_(a.c.trade_date==scope.trading_date,a.c.trade_date.is_(None))))
+            .where(g._where(r,key),sa.or_(k.c.trade_date==scope.trading_date,n.c.trade_date==scope.trading_date,
+                    sa.and_(k.c.trade_date.is_(None),n.c.trade_date.is_(None),
+                        sa.or_(a.c.trade_date==scope.trading_date,a.c.trade_date.is_(None))))))
     rows=conn.execute(sa.union_all(project(g.reservations,"SELL",g.reservations.c.requested,g.reservations.c.filled),
         project(buy_gate.reserved,"BUY",buy_gate.reserved.c.qty,buy_gate.reserved.c.filled_qty))).mappings().all()
     # One ledger query with last ORIGINAL evidence, not N queries per order.
