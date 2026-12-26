@@ -236,7 +236,7 @@ class IsolatedUSSessionRuntime:
             writer=self._gateway._locked(db,self._gateway.writer,{k:key[k] for k in ("market","account")},"term")
             if writer is None or writer["term"]!=writer_term or writer["epoch"]!=self._scope.epoch:return out("WRITER_NOT_CURRENT")
             if db.execute(sa.select(table.c.attempt_id).where(self._gateway._where(table,key))).first():
-                prior=ready_tqqq_predecessor(db,self._cash_gate,proof_data=p.payload()["data"])
+                prior=ready_tqqq_predecessor(db,self._cash_gate,proof_data=p.payload()["data"],stage_tables=(self._sell.outcomes,self._inbox.events))
                 if prior is None:return out("TQQQ_PREVIOUS_NATIVE_BUY_SETTLEMENT_REQUIRED")
                 p=replace(p,prior_state_digest=prior)
         client=f"TQQQ_INF_V3:{p.identity.lifecycle_id}:{self._scope.trading_date.isoformat()}:BUY"
