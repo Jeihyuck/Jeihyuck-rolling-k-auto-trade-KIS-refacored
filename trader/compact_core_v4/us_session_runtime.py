@@ -56,7 +56,7 @@ class IsolatedUSSessionRuntime:
         self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence)
         self._sell_fence=IsolatedPreIOFence(gateway,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence,
             native_outcomes=self._sell.outcomes,native_events=self._inbox.events)
-        self._buy_fence=IsolatedBuyPreIOFence(cash_gate,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence,us_buy_handoff=self._buy)
+        self._buy_fence=IsolatedBuyPreIOFence(cash_gate,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence,us_buy_handoff=self._buy,tqqq_sell_handoff=self._sell)
         self._gateway,self._cash_gate=gateway,cash_gate
         self._cash_refresh=IsolatedBuyCashRefresh(cash_gate)
         self._sell_cash_refresh=IsolatedUSSellCashRefresh(cash_gate)

@@ -62,7 +62,7 @@ def complete_cycle(buy,*,scope,writer_term,now,cycle,proof,outcomes,events):
     return "TQQQ_CYCLE_COMPLETE_NO_ORDER_AUTHORITY"
 
 
-def verified_completed_cycle(db,buy,*,scope,cycle,exit_day,cash_snapshot_id,custody_snapshot_id,outcomes,events):
+def verified_completed_cycle(db,buy,*,scope,cycle,exit_day,cash_snapshot_id,custody_snapshot_id,outcomes,events,own_attempt_id=None):
     """Return immutable prior close digest only for a later, zero-custody cycle.
 
     Call under the account writer lock. This is evidence, not a BUY permit.
@@ -93,7 +93,7 @@ def verified_completed_cycle(db,buy,*,scope,cycle,exit_day,cash_snapshot_id,cust
     physical={**key,"symbol":"TQQQ"}
     for table in (g.reservations,buy.reserved):
         if db.execute(sa.select(table.c.attempt_id).where(g._where(table,physical),
-                table.c.terminal.is_(False)).limit(1)).first():return None
+                table.c.terminal.is_(False),table.c.attempt_id!=own_attempt_id if own_attempt_id is not None else sa.true()).limit(1)).first():return None
     if db.execute(sa.select(g.receipts.c.digest).where(g._where(g.receipts,physical),
             g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():return None
     return digest
@@ -121,3 +121,23 @@ def successor_reservation_values(db,buy,*,scope,proof,attempt_id,outcomes,events
         a.c.lifecycle_id!=w.cycle,sa.or_(a.c.trading_epoch_id!=scope.epoch,t.c.attempt_id.is_(None))).limit(1)).first()
     if other:return None
     return dict(**key,previous_cycle=w.cycle,next_cycle=proof.identity.lifecycle_id,attempt_id=attempt_id,close_digest=digest)
+
+
+def linked_successor_current(db,buy,*,scope,identity,attempt_id,data,outcomes,events):
+    """Recheck the exact consumed close and fresh zero custody before send."""
+    from datetime import date
+    try:
+        w=data["completed_cycle"]
+        if (not isinstance(w,dict) or w["scope"]!={"market":scope.market,"account":scope.account,"trading_date":scope.trading_date.isoformat(),"epoch":scope.epoch}
+            or w["cycle"]==identity.lifecycle_id or data["holding"]!=0 or data["orderable"]!=0
+            or data["core_before_micros"]!=0 or data["reserve_before_micros"]!=0):return False
+        key=dict(market="US",account=identity.account_id,epoch=scope.epoch,previous_cycle=w["cycle"])
+        t=buy.tqqq_cycle_successor
+        row=db.execute(sa.select(t).where(buy.g._where(t,key))).mappings().one_or_none()
+        if (row is None or row["next_cycle"]!=identity.lifecycle_id or row["attempt_id"]!=attempt_id
+            or row["close_digest"]!=w["close_digest"]):return False
+        digest=verified_completed_cycle(db,buy,scope=scope,cycle=w["cycle"],exit_day=date.fromisoformat(w["exit_day"]),
+            cash_snapshot_id=data["cash_snapshot_id"],custody_snapshot_id=data["custody_snapshot_id"],
+            outcomes=outcomes,events=events,own_attempt_id=attempt_id)
+        return digest is not None and digest==w["close_digest"]
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
