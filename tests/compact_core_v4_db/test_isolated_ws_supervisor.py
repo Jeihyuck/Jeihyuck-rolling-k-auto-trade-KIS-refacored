@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from concurrent.futures import ThreadPoolExecutor
 import unittest
+from unittest.mock import patch
 import sqlalchemy as sa
 from trader.compact_core_v4.decision_events import Scope
 from trader.compact_core_v4.durable_ws_owner import IsolatedWSLeaseRegistry
@@ -30,7 +31,8 @@ class SupervisorTest(unittest.TestCase):
             self.engine=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
         else:
             self.engine=sa.create_engine(f"sqlite:///{Path(self.tmp.name)/'ws.sqlite'}",connect_args={"timeout":10})
-        self.registry=IsolatedWSLeaseRegistry(self.engine)
+        self.wall=1_800_000_000.0
+        self.registry=IsolatedWSLeaseRegistry(self.engine,fixture_clock=lambda:self.wall)
         self.registry.metadata.drop_all(self.engine);self.registry.metadata.create_all(self.engine)
         self.gate=ScopedWSOwner()
         self.scope=Scope("US","isolated",date(2026,12,23),"epoch")
@@ -133,6 +135,8 @@ class SupervisorTest(unittest.TestCase):
         self.assertFalse(new.start(**self.flags))
         t.close_proven=True
         self.assertTrue(s.stop())
+        self.assertFalse(new.start(**self.flags))
+        self.wall+=60
         self.assertTrue(new.start(**self.flags))
         self.assertEqual("GENERATION_FENCED",self.feed(s,trade(a),.5).status)
         self.assertIsNone(self.gate.read(self.scope,"AAPL",**self.fresh))
@@ -155,6 +159,33 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual(28,list(health.values()).count("FRESH_TWO_SIDED"))
         self.assertEqual("NO_EXECUTABLE_BOOK",health[subs[0].symbol])
         self.assertTrue(s.stop())
+
+    def test_appkey_cooldown_persists_cross_scope_and_restarts_60_120_240_300(self):
+        # Recreate registry/supervisor, use distinct session scope, keep exact DB deadline.
+        for i,delay in enumerate((60,120,240,300,300),1):
+            scope=Scope('US',f'acct{i}',date(2026,12,23),'epoch')
+            owner=WSOwner(scope,'fixture',f'g{i}',1)
+            s=self.make(owner=owner);self.assertTrue(s.start(**self.flags))
+            self.assertEqual('FEED_QUARANTINED',self.feed(s,ack(('(null)',''),'1','APPKEY ALREADY IN USE'),0).status)
+            self.registry=IsolatedWSLeaseRegistry(self.engine,fixture_clock=lambda:self.wall)
+            other=WSOwner(Scope('KR',f'kr{i}',date(2026,12,24),'epoch'),'fixture',f'kr{i}',1)
+            denied=self.make(owner=other,subs=[NativeSubscription('005930')])
+            self.assertFalse(denied.start(**self.flags));self.wall+=delay-1
+            self.assertFalse(denied.start(**self.flags));self.wall+=1
+            self.assertTrue(denied.start(**self.flags));self.assertTrue(denied.stop())
+
+    def test_cooldown_write_failure_fences_and_retains_claim(self):
+        s=self.make();self.assertTrue(s.start(**self.flags))
+        with patch.object(self.registry,'mark_appkey_contention',side_effect=RuntimeError('fixture DB unavailable')):
+            self.assertEqual('FEED_QUARANTINED',self.feed(s,ack(('(null)',''),'1','APPKEY ALREADY IN USE'),0).status)
+            self.assertTrue(self.registry.is_current(self.owner,credential_fingerprint=self.fingerprint))
+            self.assertIsNone(s.send_step(now_mono=1))
+            h=s.health(now=self.now,max_source_age=timedelta(seconds=3),max_observed_age=timedelta(seconds=3))
+            self.assertEqual({'COOLDOWN_PERSISTENCE_UNPROVEN'},set(h.values()))
+        self.assertTrue(s.stop())
+        new=self.make(owner=WSOwner(self.scope,'fixture','g2',2))
+        self.assertFalse(new.start(**self.flags));self.wall+=60
+        self.assertTrue(new.start(**self.flags));self.assertTrue(new.stop())
 
     def test_8_symbols_one_connection_verified_bid_ask(self):
         subs=[NativeSubscription(x,"NASDAQ") for x in ("AAPL","MSFT","AMD","NVDA","AMZN","TSLA","META","GOOG")]
