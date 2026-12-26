@@ -71,7 +71,7 @@ class IsolatedReservationGateway:
             sa.Column("account",sa.String,nullable=False),sa.Column("epoch",sa.String,nullable=False),
             sa.Column("cycle",sa.String,nullable=False),sa.Column("stage_group",sa.String,nullable=False),
             sa.Column("payload",sa.JSON,nullable=False),sa.Column("proof_digest",sa.String(64),nullable=False),
-            sa.UniqueConstraint("market","account","epoch","cycle","stage_group"))
+            sa.Index("ix_cc_v4_iso_tqqq_stage_group","market","account","epoch","cycle","stage_group"))
         self.recovery_cursor = sa.Table("cc_v4_iso_recovery_cursor",self.metadata,
             sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
             sa.Column("last_attempt_id",sa.String),sa.Column("active_token",sa.String),
@@ -161,8 +161,14 @@ class IsolatedReservationGateway:
                     or p.group not in ("TP1","TP2","CAPITAL_RECOVERY")
                     or (p.group=="TP1" and p.native_stage not in INITIAL_STAGES-{"CAPITAL_RECOVERY"})
                     or (p.group!="TP1" and p.native_stage!=p.group)
-                    or not isinstance(_tqqq_stage_tables,tuple) or len(_tqqq_stage_tables)!=2):
+                    or not isinstance(_tqqq_stage_tables,tuple) or len(_tqqq_stage_tables)!=2
+                    or (p.retry_parent is None)!=(p.retry_digest is None)
+                    or p.retry_parent is not None and (not isinstance(p.retry_parent,str) or not p.retry_parent or p.retry_parent==attempt_id
+                        or not isinstance(p.retry_digest,str) or len(p.retry_digest)!=64)):
                 return blocked("TQQQ_NATIVE_EXIT_PROOF_UNPROVEN")
+            expected=f"TQQQ_INF_V3:{identity.lifecycle_id}:{scope.trading_date.isoformat()}:{p.native_stage}"
+            if p.retry_parent is not None:expected+=":R:"+sha256(p.retry_parent.encode()).hexdigest()[:16]
+            if client_order_key!=expected:return blocked("TQQQ_NATIVE_EXIT_PROOF_UNPROVEN")
         elif identity.strategy_owner=="TQQQ_INFINITE" and identity.action_instance is not None:
             return blocked("TQQQ_NATIVE_EXIT_PROOF_REQUIRED")
         native_infinite=identity.strategy_owner=="KR_INFINITE" and identity.action in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT")
@@ -288,12 +294,22 @@ class IsolatedReservationGateway:
                             or prior.portfolio_epoch!=_kr_infinite_proof.portfolio_epoch_id
                             or prior.residual!=inventory["holding"] or qty!=inventory["holding"])):
                     return blocked("KR_INF_INITIAL_EXIT_CHANGED")
+            tqqq_retry=False
             if _tqqq_exit_proof is not None:
-                from .tqqq_exit_ledger import first_exit,verified_post_tp1_holding
+                from .tqqq_exit_ledger import first_exit,verified_post_tp1_holding,zero_stage_cancellation
+                from .decision_payload import decode
                 p=_tqqq_exit_proof
                 if (inventory["holding"],inventory["orderable"])!=(p.holding,p.orderable):return blocked("TQQQ_NATIVE_CUSTODY_CHANGED")
                 if remaining:return blocked("TQQQ_NATIVE_EXIT_PENDING")
                 prior=first_exit(conn,self,scope=scope,cycle=identity.lifecycle_id,outcomes=_tqqq_stage_tables[0],events=_tqqq_stage_tables[1])
+                if p.retry_parent is not None:
+                    retry=zero_stage_cancellation(conn,self,scope=scope,cycle=identity.lifecycle_id,group=p.group,outcomes=_tqqq_stage_tables[0],events=_tqqq_stage_tables[1])
+                    events=_tqqq_stage_tables[1]
+                    ev=conn.execute(sa.select(events).where(events.c.identity==p.event_id,events.c.digest==p.event_digest)).mappings().one_or_none()
+                    if (retry.status!="TQQQ_ZERO_STAGE_CANCEL_VERIFIED" or retry.attempt_id!=p.retry_parent or retry.digest!=p.retry_digest
+                        or retry.requested!=qty or retry.holding!=inventory["holding"] or ev is None
+                        or decode(ev["payload"],ev["digest"]).event.observed_at<=retry.observed_at):return blocked("TQQQ_ZERO_STAGE_RETRY_REVALIDATION_REQUIRED")
+                    tqqq_retry=True
                 if p.group=="TP2":
                     if prior.status!="TQQQ_FIRST_EXIT_VERIFIED" or prior.digest!=p.prior_digest or qty!=inventory["orderable"]:
                         return blocked("TQQQ_NATIVE_STAGE_CHANGED")
@@ -301,10 +317,10 @@ class IsolatedReservationGateway:
                         expanded=verified_post_tp1_holding(conn,self,scope=scope,cycle=identity.lifecycle_id,prior=prior,holding=inventory["holding"])
                         if expanded is None or expanded!=p.post_tp1_state_digest:return blocked("TQQQ_NATIVE_STAGE_CHANGED")
                     elif p.post_tp1_state_digest is not None:return blocked("TQQQ_NATIVE_STAGE_CHANGED")
-                elif prior.status!="TQQQ_FIRST_EXIT_ABSENT" or p.prior_digest is not None or p.post_tp1_state_digest is not None:
+                elif (prior.status!="TQQQ_FIRST_EXIT_ABSENT" and not tqqq_retry) or p.prior_digest is not None or p.post_tp1_state_digest is not None:
                     return blocked("TQQQ_NATIVE_STAGE_CHANGED")
             # No retry permissions until a separate terminal-evidence path proves them.
-            result=self.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=fresh_no_send,allow_partial_retry=False,_conn=conn)
+            result=self.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=fresh_no_send or tqqq_retry,allow_partial_retry=False,_conn=conn)
             if not result.acquired:
                 return blocked("SEMANTIC_CLAIM_BLOCKED")
             conn.execute(self.reservations.insert().values(**physical,attempt_id=attempt_id,action_key=identity.action_key,writer_term=writer_term,client_key=client_order_key,requested=qty))
