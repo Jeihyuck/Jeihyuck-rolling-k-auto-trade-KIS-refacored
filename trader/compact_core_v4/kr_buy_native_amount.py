@@ -6,12 +6,14 @@ page authentication remains an adapter boundary, not something inferred here.
 """
 from dataclasses import dataclass
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 
 from trader.execution_state import SemanticActionIdentity
 from trader.settlement.core import ExactKRCumulativeBuyObservation, SettlementConflict
 from .buy_settlement_inbox import IsolatedBuySettlementInbox
 from .kr_sell_native_amount import raw_rows_digest, _order_no, _exact_decimal
+from .kr_ack_evidence import _qty
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,44 @@ def native_kr_buy_observation(*, identity, symbol, attempt_id, client_key,
     except (ValueError,TypeError,KeyError,InvalidOperation,OverflowError) as exc:
         raise SettlementConflict("ISOLATED_KR_NATIVE_ORIGINAL_UNPROVEN") from exc
     return obs
+
+
+def linked_native_buy_book_proof(*,identity,symbol,obs,book):
+    """Retain the single original row, not the accumulated historical book."""
+    raw,=[r for r in book.rows if _order_no(r["odno"])==obs.broker_order_no]
+    stable=dict(account=identity.account_id,epoch=identity.trading_epoch_id,date=identity.trade_date.isoformat(),
+                symbol=symbol,broker_order_no=obs.broker_order_no,side="BUY",requested=obs.requested_qty,
+                filled=obs.cumulative_qty,notional=str(int(obs.cumulative_notional)),row_digest=obs.evidence_digest)
+    data=dict(stable=stable,row=dict(raw),source=book.source,query_id=book.query_id,pages=book.pages,
+              book_rows_sha256=book.rows_sha256)
+    return dict(data=data,digest=raw_rows_digest(data))
+
+
+def verify_linked_native_buy_book(proof,*,identity,symbol,obs,ack,intent):
+    """At both receive and drain check exact original ACK and economic row."""
+    try:
+        if not isinstance(obs,ExactKRCumulativeBuyObservation) or ack["native_receipt_digest"] is None:
+            return False
+        d=proof["data"];raw=d["row"];stamp=raw["ord_tmd"];day=identity.trade_date.strftime("%Y%m%d")
+        submitted=datetime.fromisoformat(intent["submitted_at"]);received=datetime.fromisoformat(ack["native_received_at"])
+        native_time=datetime.strptime(day+stamp,"%Y%m%d%H%M%S").replace(tzinfo=ZoneInfo("Asia/Seoul"))
+        # Re-run the exact native observation decoder on the retained row.
+        one=NativeKRBuyBook(identity.account_id,identity.trading_epoch_id,identity.trade_date,
+            d["source"],True,True,d["query_id"],d["pages"],(raw,),raw_rows_digest((raw,)))
+        decoded=native_kr_buy_observation(identity=identity,symbol=symbol,attempt_id=intent["attempt_id"],
+            client_key=intent["client_key"],broker_order_no=ack["broker_order_no"],requested_qty=intent["requested_qty"],book=one)
+        expected=linked_native_buy_book_proof(identity=identity,symbol=symbol,obs=decoded,book=one)["data"]["stable"]
+        filled=_qty(raw["tot_ccld_qty"]);remaining=_qty(raw["rmn_qty"]);cancelled=_qty(raw["cncl_cfrm_qty"]);rejected=_qty(raw["rjct_qty"])
+        return (set(proof)=={"data","digest"} and set(d)=={"stable","row","source","query_id","pages","book_rows_sha256"}
+                and proof["digest"]==raw_rows_digest(d) and d["stable"]==expected and decoded==obs
+                and isinstance(d["book_rows_sha256"],str) and len(d["book_rows_sha256"])==64
+                and all(x in "0123456789abcdef" for x in d["book_rows_sha256"])
+                and intent["side"]=="BUY" and intent["order_type"]=="LIMIT" and raw["ord_dvsn_cd"]=="00"
+                and _exact_decimal(raw["ord_unpr"])*1_000_000==intent["price_micros"]
+                and submitted.replace(microsecond=0)<=native_time<=received
+                and filled+remaining+cancelled+rejected==intent["requested_qty"])
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,SettlementConflict):
+        return False
 
 
 def receive_native_kr_buy(inbox, *, identity, symbol, attempt_id, client_key,

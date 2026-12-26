@@ -15,7 +15,8 @@ from .decision_events import Lane
 from .settlement_inbox import IsolatedSettlementInbox,_digest
 from .kr_sell_native_amount import NativeKRSellBook,receive_native_kr_sell,_order_no,verify_native_kr_book_proof
 from .kr_ack_evidence import KRSubmitIntent,_qty,freeze_buy_intent,_digest as kr_buy_digest
-from .buy_ack_inbox import IsolatedBuyAckInbox
+from .buy_settlement_inbox import IsolatedBuySettlementInbox
+from .kr_buy_native_amount import native_kr_buy_observation, linked_native_buy_book_proof
 from .kr_pb1_native_proposal import kr_proof_digest
 
 KST=ZoneInfo("Asia/Seoul")
@@ -27,7 +28,7 @@ class IsolatedKRReceiptRuntime:
         self.account=sha256(scope.account.encode()).hexdigest()
         self.sell=IsolatedSettlementInbox(gateway,cash_gate=cash_gate)
         self.outcomes=sell_outcomes
-        self.buy=IsolatedBuyAckInbox(cash_gate)
+        self.buy=IsolatedBuySettlementInbox(cash_gate)
         self.buy_outcomes=buy_outcomes
         self.entry_key=decision_inbox.key(scope,Lane.ENTRY)
         self.events=decision_inbox.events
@@ -103,6 +104,30 @@ class IsolatedKRReceiptRuntime:
         self._linked_buy(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
         return self.buy.bind_kr_original_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,
                                              client_key=client_key,receipt=receipt)
+
+    def receive_buy(self,*,identity,symbol,attempt_id,client_key,broker_order_no,book):
+        row=self._linked_buy(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
+        obs=native_kr_buy_observation(identity=identity,symbol=symbol,attempt_id=attempt_id,
+            client_key=client_key,broker_order_no=broker_order_no,requested_qty=row["qty"],book=book)
+        proof=linked_native_buy_book_proof(identity=identity,symbol=symbol,obs=obs,book=book)
+        return self.buy.receive(identity=identity,symbol=symbol,attempt_id=attempt_id,observation=obs,
+            authoritative_fill=True,_native_kr_book_proof=proof)
+
+    def drain_buy(self,digest):
+        with self.engine.connect() as c:
+            row=c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest,
+                self.g.receipts.c.market=="KR",self.g.receipts.c.account==self.account)).mappings().one_or_none()
+        try:
+            body=row["body"];d=dict(body["identity"]);d["trade_date"]=date.fromisoformat(d["trade_date"])
+            identity=SemanticActionIdentity(**d);obs=body["observation"]
+            if (_digest(body)!=digest or row["symbol"]!=body["symbol"] or row["attempt_id"]!=body["attempt_id"]
+                    or obs["side"]!="BUY" or obs["currency"]!="KRW" or "cumulative_notional" not in obs
+                    or not isinstance(row["native_kr_book_proof"],dict)):
+                raise ValueError("native exact BUY receipt required")
+        except (KeyError,TypeError,ValueError,AttributeError) as exc:
+            raise SettlementConflict("KR_BUY_RECEIPT_DIGEST_SCOPE_UNPROVEN") from exc
+        self._linked_buy(identity=identity,symbol=row["symbol"],attempt_id=row["attempt_id"],client_key=obs["client_order_key"])
+        return self.buy.drain(digest)
 
     def bind_sell_ack(self,*,identity,symbol,attempt_id,client_key,receipt):
         self._linked(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
