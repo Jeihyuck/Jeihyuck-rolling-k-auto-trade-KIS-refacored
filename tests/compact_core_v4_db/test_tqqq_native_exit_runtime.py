@@ -447,6 +447,29 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         self.assertEqual(got,read(group))
         self.assertEqual("TQQQ_TERMINAL_EXIT_UNPROVEN",self.terminal().status)
         self.assertEqual(1 if capital else 2,self.count(self.g.tqqq_exit_proofs))
+        from trader.compact_core_v4.tqqq_exit_ledger import first_exit
+        from trader.compact_core_v4.tqqq_partial_final_policy import propose_partial_final
+        with self.engine.connect() as db:
+            first=None if capital else first_exit(db,self.g,scope=self.us,cycle="tqqq-life",outcomes=self.runtime._sell.outcomes,events=self.runtime._inbox.events)
+        stage_state=replace(self.state,status=Status.EXIT_PENDING,metadata={**self.state.metadata,"profit_stage":group+"_FILLED"})
+        self.now+=timedelta(seconds=1)
+        claim=self.quote("56")
+        native=dict(config=InfiniteConfig(),state=stage_state,position=PositionSnapshot(remaining,remaining,50.691,56.0),
+            authoritative_position=True,pending_buy=False,pending_sell=False,daily_filled_buy_notional=0.0,
+            overlay={"market_state":"RISK_OFF","tqqq_context_quality":"ok"},trading_sessions=frozenset({self.us.trading_date}),
+            entry_allowed=False,buy_multiplier=1.,regime_reserve_permission=False,effective_regime_name="RISK_OFF",native_price_field="last")
+        inputs=dict(scope=self.us,native=native,partial=got,first=first,now=self.now,max_quote_age=timedelta(seconds=5))
+        proposed=propose_partial_final(claim.item,**inputs)
+        self.assertEqual((group,remaining,got.attempt_id,got.digest),(proposed.group,proposed.qty,proposed.parent_attempt,proposed.parent_digest))
+        for changes in (dict(native=native|{"pending_buy":True}),dict(native=native|{"pending_sell":True}),
+            dict(native=native|{"position":PositionSnapshot(remaining+1,remaining,50.691,56.0)}),
+            dict(now=self.now+timedelta(seconds=6))):
+            self.assertIsNone(propose_partial_final(claim.item,**(inputs|changes)))
+        self.assertTrue(self.runtime._inbox.finish(claim))
+        self.now+=timedelta(seconds=1);low=self.quote("50")
+        self.assertIsNone(propose_partial_final(low.item,**(inputs|dict(now=self.now,
+            native=native|{"position":PositionSnapshot(remaining,remaining,50.691,50.0)}))))
+        self.assertEqual(1 if capital else 2,self.count(self.g.tqqq_exit_proofs))
 
     def test_partial_final_tp2_cancel_proves_only_residual(self):
         self._partial_final_original(False)
