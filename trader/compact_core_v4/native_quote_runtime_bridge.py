@@ -37,6 +37,8 @@ class IsolatedNativeQuoteRuntimeBridge:
             supervisor.owner.scope!=runtime._scope or
             type(capacity_per_symbol) is not int or not 1<=capacity_per_symbol<=4096):
             raise ValueError("one isolated native feed and same-scope runtime required")
+        if not runtime._native_quote_fence.bind(supervisor.gate,supervisor.owner):
+            raise ValueError("active native source binding required")
         self._supervisor=supervisor
         self._runtime=runtime
         self._capacity=capacity_per_symbol

@@ -10,6 +10,7 @@ from datetime import datetime
 from hashlib import sha256
 from typing import Mapping
 import sqlalchemy as sa
+from .native_quote_generation_fence import NativeQuoteGenerationFence
 
 from trader.execution_state import SemanticActionIdentity
 from .decision_events import Lane,DecisionWorkset,route_event
@@ -67,9 +68,10 @@ class IsolatedKRSessionRuntime:
         self._gateway,self._cash_gate=gateway,cash_gate
         self._protection=IsolatedKRSessionGate(protection_window,clock)
         self._entry=IsolatedKRSessionGate(entry_window or protection_window,clock)
+        self._native_quote_fence=NativeQuoteGenerationFence(self._scope)
         self._inbox=IsolatedDurableDecisionInbox(gateway.engine)
-        self._sell=IsolatedDecisionReservationHandoff(self._inbox,gateway,kr_session_gate=self._protection)
-        self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,kr_session_gate=self._entry)
+        self._sell=IsolatedDecisionReservationHandoff(self._inbox,gateway,kr_session_gate=self._protection,native_quote_fence=self._native_quote_fence)
+        self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,kr_session_gate=self._entry,native_quote_fence=self._native_quote_fence)
         self._custody_refresh=IsolatedCustodyRefresh(gateway)
         self._buy_cash_refresh=IsolatedBuyCashRefresh(cash_gate)
         self._sell_cash_refresh=IsolatedKRSellCashRefresh(cash_gate)
