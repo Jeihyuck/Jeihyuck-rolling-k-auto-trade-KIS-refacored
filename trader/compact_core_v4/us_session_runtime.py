@@ -154,7 +154,7 @@ class IsolatedUSSessionRuntime:
         from trader.execution_state import SemanticActionIdentity
         from trader.us.infinite.models import InfiniteState,PositionSnapshot,Status
         from .tqqq_protection import evaluate_tqqq_protection
-        from .tqqq_exit_ledger import TQQQExitProof,first_exit,verified_post_tp1_holding,ACTION,INITIAL_STAGES
+        from .tqqq_exit_ledger import TQQQExitProof,first_exit,verified_post_tp1_holding,zero_stage_cancellation,ACTION,INITIAL_STAGES
         from .holding_ownership import HoldingProof
         from .decision_payload import encode
         from dataclasses import replace
@@ -173,15 +173,22 @@ class IsolatedUSSessionRuntime:
             owned=[h for h in holdings.proven if h.symbol=="TQQQ"]
             if len(owned)!=1 or (owned[0].owner,owned[0].cycle_id,owned[0].quantity,owned[0].orderable)!=("TQQQ_INFINITE",state.cycle_id,position.qty,position.orderable_qty):
                 return out("TQQQ_NATIVE_EXIT_CUSTODY_UNPROVEN")
-            expanded=None
+            expanded=None;retry=None
             with self._inbox.engine.connect() as db:
                 prior=first_exit(db,self._gateway,scope=self._scope,cycle=state.cycle_id,outcomes=self._sell.outcomes,events=self._inbox.events)
+                if prior.status not in ("TQQQ_FIRST_EXIT_VERIFIED","TQQQ_FIRST_EXIT_ABSENT"):
+                    candidates=[zero_stage_cancellation(db,self._gateway,scope=self._scope,cycle=state.cycle_id,group=g,
+                        outcomes=self._sell.outcomes,events=self._inbox.events) for g in ("TP1","CAPITAL_RECOVERY")]
+                    matches=[r for r in candidates if r.status=="TQQQ_ZERO_STAGE_CANCEL_VERIFIED"]
+                    if len(matches)==1:retry=matches[0]
             if prior.status=="TQQQ_FIRST_EXIT_VERIFIED":
                 state=replace(state,status=Status.ACTIVE,metadata={**state.metadata,"profit_stage":prior.stage+"_FILLED",
                     "pending_profit_stage":None,"tp1_sold_qty":prior.qty})
             elif prior.status=="TQQQ_FIRST_EXIT_ABSENT":
                 if str(state.metadata.get("profit_stage") or "NONE").upper() not in ("NONE","TP1_PENDING") or state.metadata.get("pending_profit_stage"):
                     return out("TQQQ_NATIVE_PRIOR_STAGE_REQUIRED")
+            elif retry is not None:
+                state=replace(state,status=Status.ACTIVE,metadata={**state.metadata,"profit_stage":"NONE","pending_profit_stage":None})
             else:return out(prior.status)
             d=evaluate_tqqq_protection(claim.item,scope=self._scope,**(native|{"state":state}))
             if d.advisory_sell_qty<=0:return out("TQQQ_PROTECTION_NOT_TRIGGERED")
@@ -194,10 +201,18 @@ class IsolatedUSSessionRuntime:
                 with self._inbox.engine.connect() as db:
                     expanded=verified_post_tp1_holding(db,self._gateway,scope=self._scope,cycle=state.cycle_id,prior=prior,holding=position.qty)
                 if expanded is None:return out("TQQQ_NATIVE_STAGE_CUSTODY_MISMATCH")
+            if group=="TP2":
+                with self._inbox.engine.connect() as db:
+                    zr=zero_stage_cancellation(db,self._gateway,scope=self._scope,cycle=state.cycle_id,group="TP2",outcomes=self._sell.outcomes,events=self._inbox.events)
+                if zr.status=="TQQQ_ZERO_STAGE_CANCEL_VERIFIED":retry=zr
+            if retry is not None and (retry.group!=group or retry.requested!=d.advisory_sell_qty or retry.holding!=position.qty
+                or retry.observed_at>=event.observed_at):return out("TQQQ_ZERO_STAGE_RETRY_REVALIDATION_REQUIRED")
             identity=SemanticActionIdentity("practice",sha256(self._scope.account.encode()).hexdigest(),"US",self._scope.epoch,
                 "TQQQ_INFINITE",state.cycle_id,ACTION,self._scope.trading_date,action_instance=group)
             client=f"TQQQ_INF_V3:{state.cycle_id}:{self._scope.trading_date.isoformat()}:{stage}"
-            proof=TQQQExitProof(self._scope,identity,stage,group,d.advisory_sell_qty,position.qty,position.orderable_qty,claim.identity,encode(claim.item)[1],prior.digest,expanded)
+            if retry is not None:client+=":R:"+sha256(retry.attempt_id.encode()).hexdigest()[:16]
+            proof=TQQQExitProof(self._scope,identity,stage,group,d.advisory_sell_qty,position.qty,position.orderable_qty,claim.identity,encode(claim.item)[1],
+                prior.digest,expanded,None if retry is None else retry.attempt_id,None if retry is None else retry.digest)
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return out("TQQQ_NATIVE_EXIT_PROOF_UNPROVEN")
         result=self._sell.reserve_then_complete(claim,identity=identity,attempt_id=attempt_id,client_order_key=client,qty=proof.qty,writer_term=writer_term,
             custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,_tqqq_exit_proof=proof,

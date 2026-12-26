@@ -337,6 +337,55 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         self.assertEqual("TQQQ_ZERO_STAGE_UNPROVEN",result().status)
         with self.engine.begin() as db:db.execute(self.g.tqqq_cancel_proofs.update().values(digest=proof.proof_digest))
         self.assertEqual(done,result())
+        from hashlib import sha256
+        with self.engine.connect() as db:c=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_custody(symbol="TQQQ",
+            expected_revision=c["revision"],previous_snapshot_id=c["snapshot_id"],new_snapshot_id="zero-fresh",broker_holding=29,broker_orderable=29,verified_fresh_custody=True))
+        self.now+=timedelta(seconds=1)
+        claim=self.quote("53.245")
+        with self.engine.begin() as db:db.execute(self.g.tqqq_cancel_proofs.update().values(digest="0"*64))
+        self.assertNotEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim,"retry-tp1",29,"53.245","zero-fresh").status)
+        with self.engine.begin() as db:db.execute(self.g.tqqq_cancel_proofs.update().values(digest=proof.proof_digest))
+        retry=self.reserve(claim,"retry-tp1",29,"53.245","zero-fresh")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",first.identity.action_key,20),(retry.status,retry.identity.action_key,retry.qty))
+        client2=client+":R:"+sha256(b"zero-tp1").hexdigest()[:16];broker2="000567"
+        with self.engine.begin() as db:
+            db.execute(self.g.tqqq_cancel_proofs.update().values(digest="0"*64))
+        self.assertIsNone(self.runtime.arm_sell(identity=retry.identity,symbol="TQQQ",attempt_id="retry-tp1",writer_term=1,custody_snapshot_id="zero-fresh",verified_fresh_quote=True))
+        with self.engine.begin() as db:db.execute(self.g.tqqq_cancel_proofs.update().values(digest=proof.proof_digest))
+        self.dispatch(retry,"zero-fresh")
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,retry.identity,"TQQQ","retry-tp1",client2,broker2,"SELL"))
+        self.fill(retry,client2,broker2,20,"53.24")
+        from trader.compact_core_v4.tqqq_exit_ledger import first_exit
+        with self.engine.connect() as db:
+            done=first_exit(db,self.g,scope=self.us,cycle="tqqq-life",outcomes=self.runtime._sell.outcomes,events=self.runtime._inbox.events)
+            self.assertEqual(("TQQQ_FIRST_EXIT_VERIFIED",20,9),(done.status,done.qty,done.residual))
+            c=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_custody(symbol="TQQQ",
+            expected_revision=c["revision"],previous_snapshot_id=c["snapshot_id"],new_snapshot_id="retry-fill",broker_holding=9,broker_orderable=9,verified_fresh_custody=True))
+        self.now+=timedelta(seconds=1)
+        final=self.reserve(self.quote("56"),"retry-tp2",9,"56","retry-fill")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED","TP2",9),(final.status,final.identity.action_instance,final.qty))
+        self.dispatch(final,"retry-fill")
+        client3="TQQQ_INF_V3:tqqq-life:2026-12-23:TP2";broker3="000568"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,final.identity,"TQQQ","retry-tp2",client3,broker3,"SELL"))
+        with self.engine.connect() as db:c=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+        proof2=TerminalCancellationEvidence(broker3,"cancel-568",client3,self.us.trading_date,"NASD",9,0,9,0,"",True,
+            CancellationCustodyWitness(1,c["revision"],c["snapshot_id"],9,Decimal("0"),"original-"+broker3))
+        proof2=replace(proof2,proof_digest=tqqq_cancel_digest(final.identity,"retry-tp2",proof2))
+        self.assertEqual("CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED",self.runtime.recover_tqqq_sell_cancel(
+            identity=final.identity,attempt_id="retry-tp2",client_key=client3,proof=proof2))
+        with self.engine.connect() as db:c=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_custody(symbol="TQQQ",
+            expected_revision=c["revision"],previous_snapshot_id=c["snapshot_id"],new_snapshot_id="final-zero-fresh",broker_holding=9,broker_orderable=9,verified_fresh_custody=True))
+        self.now+=timedelta(seconds=1)
+        r2=self.reserve(self.quote("56"),"retry-tp2-again",9,"56","final-zero-fresh")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",final.identity.action_key,9),(r2.status,r2.identity.action_key,r2.qty))
+        self.dispatch(r2,"final-zero-fresh")
+        c4=client3+":R:"+sha256(b"retry-tp2").hexdigest()[:16];b4="000569"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,r2.identity,"TQQQ","retry-tp2-again",c4,b4,"SELL"))
+        self.fill(r2,c4,b4,9,"55.99")
+        self.assertEqual(("TQQQ_TERMINAL_EXIT_VERIFIED",9,0),(self.terminal().status,self.terminal().qty,self.terminal().residual))
 
     def test_caller_tp1_filled_without_original_proof_is_fenced(self):
         from dataclasses import replace
