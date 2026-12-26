@@ -170,3 +170,30 @@ unknown rejection fences the whole generation and stops all further send
 claims. Verified socket stop and cross-generation appkey cooldown/reconnect
 still need the supervisor; this module does not open sockets, sleep, or
 release durable ownership. Source coverage remains partial.
+
+### Independent US half-day protection lane (#531 pending source decision)
+
+The 12/24 AM original ended around 12:22 ET while afternoon was skipped at
+the 13:00 ET early close. The new isolated gate takes the native calendar,
+immutable account/date/epoch, existing entry cutoff and explicit owner cap.
+Its AM boundary is 13:00 ET or the earlier native close; normal PM starts
+at 13:00 without overlap and early-close PM cannot be constructed. As in the
+pending source proposal, the original entry cutoff is not moved; an observed
+new BUY event after that cutoff cannot enter the isolated lane. Protection
+events remain eligible until the existing 16-second cleanup/termination
+reserve. A stricter explicit owner cap, unknown calendar or wrong date
+cannot extend the window.
+
+The scope-bound gate is connected to actual quote/completed-bar binding and
+both isolated fake pre-I/O fences. A delayed database check crossing the
+old entry cutoff or exchange close blocks the fake call after lock checks;
+possible-send evidence is retained, never blindly re-armed. The two
+protection lanes still use the native semantic claims, account writer and
+physical reservation, including restart. Legacy fixture-only entry points
+remain unmodified when a session gate is not provided; future runtime must
+make this gate mandatory and authenticate native calendar/configuration,
+current owner and cutoff, freshness, and actual process/transport time
+budget. The clean CI fixtures use native built-in 2026 holiday rules with
+simulated successful calendar load; source calendar failure is separately
+tested. No live scheduler, KIS, production DB or source #531 merge.
+This is isolated design parity, not practice proof of the original gap.

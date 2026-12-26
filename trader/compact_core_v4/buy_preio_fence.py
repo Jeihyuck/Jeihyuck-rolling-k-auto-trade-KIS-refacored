@@ -15,6 +15,7 @@ from .decision_events import Scope
 from .buy_cash_gate import IsolatedBuyCashGate
 from .preio_fence import FakeTransport
 from .buy_risk_preio import BuyRiskPreIOProof,check_risk_before_fake_send
+from .us_session_gate import IsolatedUSSessionGate
 
 
 @dataclass(frozen=True)
@@ -36,9 +37,11 @@ class _BuyPermit:
 
 
 class IsolatedBuyPreIOFence:
-    def __init__(self, cash_gate):
+    def __init__(self, cash_gate, *, us_session_gate=None):
         if not isinstance(cash_gate, IsolatedBuyCashGate):
             raise ValueError("isolated cash gate required")
+        if us_session_gate is not None and not isinstance(us_session_gate, IsolatedUSSessionGate):raise ValueError("isolated US session required")
+        self._session=us_session_gate
         self.buy, self.g = cash_gate, cash_gate.g
         self._issued, self._lock = {}, Lock()
 
@@ -83,10 +86,12 @@ class IsolatedBuyPreIOFence:
         if (verified_fresh_quote is not True or verified_entry_authorized is not True or verified_fresh_cash is not True
                 or not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or type(writer_term) is not int or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,custody_snapshot_id,cash_snapshot_id))):return None
+        if self._session is not None and not self._session.allows(scope,entry=True):return None
         p=_BuyPermit(uuid4().hex,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id,cash_snapshot_id,risk_proof,risk_now)
         with self.g.engine.begin() as c:
             t=self._check(c,p,risk_now)
             if t is None or t["attempt_state"]!="CREATED":return None
+            if self._session is not None and not self._session.allows(scope,entry=True):return None
             j=self.g.dispatch_journal
             if c.execute(sa.select(j.c.attempt_id).where(j.c.attempt_id==attempt_id)).first() is not None:return None
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="UNRESOLVED",cumulative_filled_qty=None,authoritative=False,_conn=c)
@@ -114,6 +119,7 @@ class IsolatedBuyPreIOFence:
             if (row is None or row["status"]!="POSSIBLE_SEND" or row["token_digest"]!=p.token_digest()
                     or row["action_key"]!=p.identity.action_key or row["writer_term"]!=p.writer_term
                     or row["snapshot_id"]!=p.custody_snapshot_id):return "FINAL_PREIO_FENCED"
+            if self._session is not None and not self._session.allows(p.scope,entry=True):return "FINAL_US_SESSION_FENCED"
             result=transport._send(p.attempt_id)
             c.execute(j.update().where(j.c.attempt_id==p.attempt_id).values(status=result))
         return result
