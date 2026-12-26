@@ -1,5 +1,10 @@
 """One scoped isolated native feed binding; no price or order authority."""
 from threading import RLock
+from datetime import datetime
+from hashlib import sha256
+from .decision_payload import _dump
+import sqlalchemy as sa
+from .decision_payload import decode,event_identity
 from .decision_events import Scope,EventKind
 from .ws_owner import ScopedWSOwner,WSOwner
 
@@ -38,3 +43,32 @@ class NativeQuoteGenerationFence:
             if self._bound is None:return False
             gate,owner=self._bound
             return event.scope==self.scope and gate.is_event_current(owner,event)
+
+    @staticmethod
+    def deadline_digest(event_id,event_digest,action_key,attempt_id,deadline):
+        return sha256(_dump([event_id,event_digest,action_key,attempt_id,deadline]).encode()).hexdigest()
+
+    def linked_item(self,conn,outcomes,events,*,identity,attempt_id,symbol):
+        """Exact indexed reservation-to-advisory proof, not a cache-wide scan."""
+        row=conn.execute(sa.select(events.c.identity,events.c.payload,events.c.digest,events.c.symbol,
+            outcomes.c.native_quote_deadline,outcomes.c.native_quote_deadline_digest).select_from(outcomes.join(events,events.c.identity==outcomes.c.identity)).where(
+            outcomes.c.attempt_id==attempt_id,outcomes.c.action_key==identity.action_key,
+            events.c.state=="DONE",events.c.digest==outcomes.c.digest,events.c.symbol==symbol)).mappings().one_or_none()
+        if row is None:return None
+        try:
+            item=decode(row["payload"],row["digest"])
+            if item.event.scope!=self.scope or item.event.symbol!=symbol or event_identity(item)!=row["identity"]:return None
+            if self.applies(item.event):
+                expected=self.deadline_digest(row["identity"],row["digest"],identity.action_key,attempt_id,row["native_quote_deadline"])
+                if row["native_quote_deadline_digest"]!=expected:return None
+            deadline=datetime.fromisoformat(row["native_quote_deadline"]) if row["native_quote_deadline"] is not None else None
+            return item,deadline
+        except (ValueError,TypeError,KeyError):return None
+
+    def linked_current(self,proof,now):
+        if proof is None:return False
+        item,deadline=proof
+        if not self.applies(item.event):return True
+        return (isinstance(deadline,datetime) and deadline.tzinfo is not None and deadline.utcoffset() is not None
+                and isinstance(now,datetime) and now.tzinfo is not None and now.utcoffset() is not None
+                and item.event.observed_at<=now<=deadline and self.current(item.event))

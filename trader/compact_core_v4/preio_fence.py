@@ -13,6 +13,7 @@ from uuid import uuid4
 import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
 from .decision_events import Scope
+from .native_quote_generation_fence import NativeQuoteGenerationFence
 from .reservation_gateway import IsolatedReservationGateway
 from .kr_ack_evidence import KRSubmitIntent
 from .kr_session_gate import IsolatedKRSessionGate,select_isolated_session_gate, session_fence_status
@@ -50,10 +51,14 @@ class FakeTransport:
 
 
 class IsolatedPreIOFence:
-    def __init__(self,gateway: IsolatedReservationGateway, *, us_session_gate=None, kr_session_gate=None):
+    def __init__(self,gateway: IsolatedReservationGateway, *, us_session_gate=None, kr_session_gate=None,native_quote_fence=None,native_outcomes=None,native_events=None):
         if not isinstance(gateway,IsolatedReservationGateway):raise ValueError("isolated gateway required")
         self.g=gateway
         self._session=select_isolated_session_gate(us_session_gate,kr_session_gate)
+        if native_quote_fence is not None and (type(native_quote_fence) is not NativeQuoteGenerationFence or
+                self._session is None or not isinstance(native_outcomes,sa.Table) or not isinstance(native_events,sa.Table)):
+            raise ValueError("exact native linked decision fence required")
+        self._native=native_quote_fence;self._native_outcomes=native_outcomes;self._native_events=native_events
         self._issued={}
         self._lock=Lock()
 
@@ -133,6 +138,9 @@ class IsolatedPreIOFence:
                 if not isinstance(kr_intent,KRSubmitIntent):return None
                 try:native_intent=kr_intent.freeze(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=t["client_order_key"],requested_qty=t["requested_qty"])
                 except (ValueError,TypeError,AttributeError):return None
+            if self._native is not None:
+                linked=self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=identity,attempt_id=attempt_id,symbol=symbol)
+                if not self._native.linked_current(linked,self._session.clock()):return None
             # Durable UNKNOWN before any transport, so crash never releases a
             # potentially sent order as a fresh native CREATED claim.
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="UNRESOLVED",cumulative_filled_qty=None,authoritative=False,_conn=conn)
@@ -155,6 +163,9 @@ class IsolatedPreIOFence:
             # transaction rolls back after transport, POSSIBLE_SEND remains.
             if self._session is not None and not self._session.allows(permit.scope,entry=False):return session_fence_status(self._session,"FINAL")
             if permit.kr_quote_deadline is not None and self._session.clock()>permit.kr_quote_deadline:return "FINAL_KR_QUOTE_FENCED"
+            if self._native is not None:
+                linked=self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=permit.identity,attempt_id=permit.attempt_id,symbol=permit.symbol)
+                if not self._native.linked_current(linked,self._session.clock()):return "FINAL_NATIVE_QUOTE_FENCED"
             result=transport._send(permit.attempt_id)
             conn.execute(self.g.dispatch_journal.update().where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).values(status=result))
         return result
