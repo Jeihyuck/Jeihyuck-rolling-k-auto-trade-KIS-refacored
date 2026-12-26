@@ -51,6 +51,9 @@ class IsolatedDurableDecisionInbox:
           sa.Column("state",sa.String,nullable=False),
           sa.Column("token",sa.String),sa.Column("term",sa.Integer),
           sa.Column("no_order_reason",sa.String(120)),
+          # One independent hard-stop scheduling slot per PB1 symbol. The
+          # marker grants no order authority; old regular quotes are retained.
+          sa.Column("urgent_hard",sa.Boolean,nullable=False,server_default=sa.false()),
           sa.Index("cc_v4_iso_decision_pending","lane_key","state","id"))
         sa.Index("cc_v4_iso_symbol_pending",self.events.c.lane_key,self.events.c.symbol,self.events.c.state)
         claimed=self.events.c.state=="CLAIMED"
@@ -97,7 +100,8 @@ class IsolatedDurableDecisionInbox:
             if row is None:return "LANE_UNPROVEN"
             old=c.execute(sa.select(self.events.c.digest,self.events.c.payload,self.events.c.symbol).where(self.events.c.identity==identity)).one_or_none()
             if old is not None:return "DUPLICATE" if old.digest==digest and old.payload==p and old.symbol==item.event.symbol else "IDENTITY_CONFLICT"
-            pending=sa.select(sa.func.count()).where(self.events.c.lane_key==k,self.events.c.state.in_(("PENDING","CLAIMED")))
+            pending=sa.select(sa.func.count()).where(self.events.c.lane_key==k,self.events.c.state.in_(("PENDING","CLAIMED")),
+                self.events.c.urgent_hard.is_(False))
             if row["symbol_capacity"] is not None:
                 if item.lane is not Lane.PB1_PROTECTION:raise ValueError("symbol capacity on wrong lane")
                 if c.execute(sa.select(self.symbols.c.symbol).where(
@@ -161,6 +165,74 @@ class IsolatedDurableDecisionInbox:
         Existing isolated DBs need a freshly created test schema; no deployment.
         """
         return self._claim(scope,Lane.PB1_PROTECTION,term=term,per_symbol=True)
+    def claim_us_urgent_hard_stop(self,item,*,term,holdings,position,evidence,max_quote_age,native_price_field,
+                                  gate,native_fence,outcomes):
+        """Priority claim of a newer, verified hard-stop quote, not an order.
+
+        A stalled earlier *advisory* can return to PENDING while the new hard
+        stop is evaluated. Preserve every prior event/payload, the same-symbol
+        one-claim invariant and all economic reservations. A single dedicated
+        emergency slot cannot consume ordinary symbol or other-symbol capacity.
+        The runtime and gateway still revalidate before reservation and send.
+        """
+        from .us_hard_stop_protection import evaluate_us_hard_stop
+        from .us_session_gate import IsolatedUSSessionGate
+        from .native_quote_generation_fence import NativeQuoteGenerationFence
+        if (not isinstance(item,BoundDecisionInput) or item.lane is not Lane.PB1_PROTECTION or item.event.scope.market!="US"
+                or item.event.symbol=="TQQQ" or type(term) is not int
+                or not isinstance(gate,IsolatedUSSessionGate) or type(native_fence) is not NativeQuoteGenerationFence
+                or outcomes.metadata is not self.metadata):
+            return None
+        scope=item.event.scope;e=item.event;k=self.key(scope,item.lane);ident=event_identity(item);payload,digest=encode(item)
+        def eligible():
+            if not gate.allows_item(item) or not native_fence.current(e):return False
+            try:return evaluate_us_hard_stop(item,holdings=holdings,position=position,evidence=evidence,
+                now=gate.clock(),max_quote_age=max_quote_age,native_price_field=native_price_field).sell_qty>0
+            except (ValueError,TypeError,ArithmeticError,KeyError,AttributeError):return False
+        if not eligible():return None
+        with self.engine.begin() as db:
+            owner=self._lock(db,k)
+            if (owner is None or owner["term"]!=term or owner["symbol_capacity"] is None
+                    or not eligible()):return None
+            if not db.execute(sa.select(self.symbols.c.symbol).where(self.symbols.c.lane_key==k,
+                self.symbols.c.symbol==e.symbol)).first():return None
+            table=self.events
+            original=db.execute(sa.select(table).where(table.c.identity==ident)).mappings().one_or_none()
+            if original is not None and (original["lane_key"]!=k or original["symbol"]!=e.symbol
+                or original["state"]!="PENDING" or original["digest"]!=digest or original["payload"]!=payload):return None
+            active=db.execute(sa.select(table).where(table.c.lane_key==k,table.c.symbol==e.symbol,
+                table.c.state.in_(("PENDING","CLAIMED"))).limit(owner["symbol_capacity"]+2)).mappings().all()
+            if len(active)>owner["symbol_capacity"]+1:return None
+            prior_claim=None
+            for row in active:
+                if row["identity"]==ident:continue
+                old=self._verified_row(row,scope,item.lane)
+                oe=old.event
+                # Never supersede another urgent claim, newer input, or a
+                # different/native-disconnected source whose ordering is unknown.
+                if (row["urgent_hard"] or oe.source_id!=e.source_id or oe.generation!=e.generation
+                        or oe.sequence>=e.sequence or oe.source_at>e.source_at or oe.observed_at>e.observed_at):
+                    return None
+                if row["state"]=="CLAIMED":
+                    if prior_claim is not None or row["term"]!=term:return None
+                    if db.execute(sa.select(outcomes.c.identity).where(outcomes.c.identity==row["identity"])).first():return None
+                    prior_claim=row
+            if not eligible():return None
+            if prior_claim is not None:
+                if db.execute(table.update().where(table.c.id==prior_claim["id"],table.c.state=="CLAIMED",
+                    table.c.term==term,table.c.token==prior_claim["token"]).values(state="PENDING",token=None,term=None)).rowcount!=1:
+                    raise RuntimeError("prior advisory changed under lane lock")
+            token=uuid4().hex
+            if original is None:
+                db.execute(table.insert().values(lane_key=k,identity=ident,symbol=e.symbol,payload=payload,
+                    digest=digest,state="CLAIMED",term=term,token=token,urgent_hard=True))
+            else:
+                if db.execute(table.update().where(table.c.id==original["id"],table.c.state=="PENDING").values(
+                    state="CLAIMED",term=term,token=token,urgent_hard=True)).rowcount!=1:
+                    raise RuntimeError("urgent advisory changed under lane lock")
+            if not eligible():raise ValueError("urgent native quote no longer current")
+            return DurableDecisionClaim(scope,item.lane,term,ident,token,item)
+
     def _claim(self,scope,lane,*,term,per_symbol):
         k=self.key(scope,lane)
         if type(term) is not int:return None
@@ -181,7 +253,7 @@ class IsolatedDurableDecisionInbox:
                     active.add(prior.event.symbol)
                 if active:q=q.where(self.events.c.symbol.not_in(active))
             elif c.execute(sa.select(self.events.c.id).where(self.events.c.lane_key==k,self.events.c.state=="CLAIMED").limit(1)).first() is not None:return None
-            row=c.execute(q.order_by(self.events.c.id).limit(1)).mappings().one_or_none()
+            row=c.execute(q.order_by(self.events.c.urgent_hard.desc(),self.events.c.id).limit(1)).mappings().one_or_none()
             if row is None:return None
             item=self._verified_row(row,scope,lane)
             token=uuid4().hex
