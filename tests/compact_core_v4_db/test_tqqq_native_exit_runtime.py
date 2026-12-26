@@ -299,6 +299,20 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_custody(symbol="TQQQ",
             expected_revision=c["revision"],previous_snapshot_id=c["snapshot_id"],new_snapshot_id="cancel-fresh",broker_holding=19,broker_orderable=19,verified_fresh_custody=True))
         self.assertEqual("CANCEL_ALREADY_APPLIED",apply(proof))
+        # Only the actual 10 shares were executed. The existing native TP2
+        # logic must evaluate the remaining 19, not use the requested 20.
+        self.now+=timedelta(seconds=1)
+        claim=self.quote("56")
+        with self.engine.begin() as db:db.execute(self.g.tqqq_cancel_proofs.update().values(digest="0"*64))
+        self.assertEqual("TQQQ_FIRST_EXIT_CANCEL_UNPROVEN",self.reserve(claim,"partial-tp2",19,"56","cancel-fresh").status)
+        with self.engine.begin() as db:db.execute(self.g.tqqq_cancel_proofs.update().values(digest=proof.proof_digest))
+        final=self.reserve(claim,"partial-tp2",19,"56","cancel-fresh")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED","TP2",19),(final.status,final.identity.action_instance,final.qty))
+        self.dispatch(final,"cancel-fresh")
+        client2="TQQQ_INF_V3:tqqq-life:2026-12-23:TP2";broker2="000561"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,final.identity,"TQQQ","partial-tp2",client2,broker2,"SELL"))
+        self.fill(final,client2,broker2,19,"55.99")
+        self.assertEqual(("TQQQ_TERMINAL_EXIT_VERIFIED",0,19),(self.terminal().status,self.terminal().residual,self.terminal().qty))
 
     def test_caller_tp1_filled_without_original_proof_is_fenced(self):
         from dataclasses import replace
