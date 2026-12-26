@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from enum import Enum
 from threading import RLock
 
-from .decision_events import Scope
+from .decision_events import Scope, DecisionEvent, EventKind
 from .native_quote_adapter import adapt_native_quote
 from .shared_quotes import SharedQuoteStore
 
@@ -54,6 +54,8 @@ class ScopedWSOwner:
         self._seen = {}
         self._acks = {}
         self._awaiting_trade = {}
+        self._sequence_floor = {}
+        self._sequence_ceiling = {}
         self._quotes = SharedQuoteStore()
 
     def acquire(self, owner: WSOwner, *, phase: WSPhase, subscriber_enabled: bool,
@@ -78,6 +80,8 @@ class ScopedWSOwner:
             self._seen.setdefault(scope, set()).add(owner.generation)
             self._acks[scope] = {}
             self._awaiting_trade[scope] = set()
+            self._sequence_floor[scope] = {}
+            self._sequence_ceiling[scope] = {}
             return True
 
     def is_current(self, owner: WSOwner) -> bool:
@@ -109,6 +113,8 @@ class ScopedWSOwner:
                 return False
             self._acks[owner.scope].pop(symbol,None)
             self._awaiting_trade[owner.scope].add(symbol)
+            self._sequence_floor[owner.scope].pop(symbol,None)
+            self._sequence_ceiling[owner.scope].pop(symbol,None)
             return True
 
     def publish_native(self, owner: WSOwner, symbol: str, row, *, local_sequence: int):
@@ -124,8 +130,20 @@ class ScopedWSOwner:
                                        expected_exchange=self._acks[owner.scope][symbol])
             if quote is None or not self._quotes.publish(quote):
                 return None
+            self._sequence_floor[owner.scope].setdefault(symbol,quote.event.sequence)
+            self._sequence_ceiling[owner.scope][symbol]=quote.event.sequence
             self._awaiting_trade[owner.scope].discard(symbol)
             return quote
+
+    def is_event_current(self,owner:WSOwner,event:DecisionEvent)->bool:
+        """Local generation/subscription fence; not order authority or a freshness claim."""
+        if not isinstance(owner,WSOwner) or not isinstance(event,DecisionEvent):return False
+        with self._lock:
+            if self._active.get(owner.scope)!=owner or event.scope!=owner.scope or event.kind is not EventKind.QUOTE or event.source_id!=owner.source_id or event.generation!=owner.generation:
+                return False
+            floor=self._sequence_floor[owner.scope].get(event.symbol)
+            return (floor is not None and floor<=event.sequence<=self._sequence_ceiling[owner.scope][event.symbol] and event.symbol in self._acks[owner.scope]
+                    and event.symbol not in self._awaiting_trade[owner.scope])
 
     def read(self, scope: Scope, symbol: str, **freshness):
         with self._lock:
@@ -149,6 +167,8 @@ class ScopedWSOwner:
             del self._active[owner.scope]
             del self._acks[owner.scope]
             del self._awaiting_trade[owner.scope]
+            del self._sequence_floor[owner.scope]
+            del self._sequence_ceiling[owner.scope]
             # Quotes are inaccessible immediately; next generation invalidates
             # them at activation. No read can race retirement inside this gate.
             return True

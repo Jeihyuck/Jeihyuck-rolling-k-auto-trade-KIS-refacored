@@ -83,3 +83,47 @@ class LoopbackWire(unittest.TestCase):
         with self.assertRaises(ValueError):
             IsolatedNativeSocketSupervisor(self.registry,self.gate,self.owner,t,[NativeSubscription("IBM","NYSE")],
                 max_subscriptions=1,credential_fingerprint=self.fingerprint)
+
+
+class LoopbackRuntimeBridge(unittest.TestCase):
+    def test_actual_native_wire_reaches_existing_us_protection_inbox(self):
+        import test_us_session_runtime as us
+        from trader.compact_core_v4.decision_events import Lane
+        from trader.compact_core_v4.durable_ws_owner import IsolatedWSLeaseRegistry
+        from trader.compact_core_v4.native_quote_runtime_bridge import IsolatedNativeQuoteRuntimeBridge
+        rt=us.MandatoryProtectionRuntime("test_two_protective_native_decisions_during_held_entry_and_restart")
+        rt.setUp()
+        registry=None;s=None
+        finish=Event()
+        try:
+            rt.start(day=date(2026,12,23));rt.now=us.at(10,15,1,day=rt.us.trading_date)
+            registry=IsolatedWSLeaseRegistry(rt.engine,fixture_clock=lambda:1_800_000_000.)
+            registry.metadata.create_all(rt.engine)
+            key=("HDFSCNT0","DNASA")
+            def handler(conn):
+                conn.recv(timeout=2);conn.send(fixture.ack(key));conn.send(fixture.trade(key))
+                finish.wait(3);conn.close()
+            with serve(handler,"127.0.0.1",19453,ping_interval=None) as server:
+                th=Thread(target=server.serve_forever,daemon=True);th.start()
+                try:
+                    sub=[NativeSubscription("A","NASDAQ")]
+                    t=LoopbackKISQuoteTransport(port=19453,market="US",subscriptions=sub,approval="V4-FIXTURE-"+"2"*32)
+                    s=IsolatedNativeSocketSupervisor(registry,ScopedWSOwner(),WSOwner(rt.us,"wire-bridge","g1",1),t,sub,
+                        max_subscriptions=1,credential_fingerprint=sha256(b"wire-bridge").hexdigest())
+                    self.assertTrue(s.start(phase=WSPhase.TRADE_AM,subscriber_enabled=True,native_network_allowed=True,verified_owner=True))
+                    bridge=IsolatedNativeQuoteRuntimeBridge(s,rt.runtime,capacity_per_symbol=4)
+                    self.assertEqual(key,s.send_step(now_mono=0))
+                    for i in range(1,65):
+                        result=bridge.receive_step(received_at=rt.now,now_mono=i/100)
+                        if result.queued:break
+                    self.assertEqual(1,result.queued)
+                    self.assertEqual("QUEUED",bridge.dispatch_one("A"))
+                    claim=bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+                    self.assertEqual(("CLAIMED","A","US_WS_COLLECTOR"),(claim.status,claim.claim.item.event.symbol,claim.claim.item.event.source_id))
+                finally:
+                    finish.set()
+                    if s:s.stop()
+                    server.shutdown();th.join(3)
+        finally:
+            if registry:registry.metadata.drop_all(rt.engine)
+            rt.tearDown()
