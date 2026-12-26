@@ -160,9 +160,11 @@ class VerifiedPolicyEntry(unittest.TestCase):
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve())
 
     def test_native_daily_source_to_verified_reservation(self):
-        from trader.compact_core_v4.us_atr_daily_source import DailyATRSource,build_pool_from_daily
+        from trader.compact_core_v4.us_atr_daily_source import DailyATRSource,build_pool_from_daily,required_completed_sessions
+        from unittest.mock import patch
+        calendar=patch("trader.compact_core_v4.us_atr_daily_source.us_calendar_load_error",return_value=None);calendar.start();self.addCleanup(calendar.stop)
         self.make(); p=self.policy
-        days=tuple(d for d in (self.us.trading_date-timedelta(days=i) for i in range(21,0,-1)) if d.weekday()<5)
+        days=required_completed_sessions(self.us)
         source=DailyATRSource(self.us,"native-fixture",days,"KIS_US_DAILY",True,.25,.20)
         daily={s:[dict(symbol=s,source="KIS_US_DAILY",market="US",date=d,
                        open=Decimal("100.25")+i,high=Decimal("101.50")+i,
@@ -199,11 +201,13 @@ class VerifiedPolicyEntry(unittest.TestCase):
     def test_native_selector_quality_to_verified_reservation(self):
         from tests.compact_core_v4.test_us_prep_selector import rows_for,CLUSTERS,CONSTRAINTS
         from trader.compact_core_v4.us_prep_selector import select_us_prep,bind_selected_us_prep
-        from trader.compact_core_v4.us_atr_daily_source import DailyATRSource,build_pool_from_daily
+        from trader.compact_core_v4.us_atr_daily_source import DailyATRSource,build_pool_from_daily,required_completed_sessions
+        from unittest.mock import patch
+        calendar=patch("trader.compact_core_v4.us_atr_daily_source.us_calendar_load_error",return_value=None);calendar.start();self.addCleanup(calendar.stop)
         from trader.compact_core_v4.us_prep_freeze import freeze_us_prep
         from trader.compact_core_v4.durable_us_prep import IsolatedUSPrepJournal
         self.make(); p=self.policy
-        days=tuple(d for d in (self.us.trading_date-timedelta(days=i) for i in range(21,0,-1)) if d.weekday()<5)
+        days=required_completed_sessions(self.us)
         source=DailyATRSource(self.us,"selector-fixture",days,"KIS_US_DAILY",True,.25,.20)
         daily={symbol:[dict(symbol=symbol,source="KIS_US_DAILY",date=d,open=Decimal("100.25")+i,
                             high=Decimal("101.50")+i,low=Decimal("99.25")+i,close=Decimal("100.75")+i)

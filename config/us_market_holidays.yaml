@@ -1,5 +1,7 @@
 # us_market_holidays.yaml — 미국 증시 휴장일 정의
-# NYSE/NASDAQ 기준
+# NYSE/NASDAQ 기준 (2026-12-27 공식 일정 대조)
+# https://www.nyse.com/trade/hours-calendars
+# https://www.nasdaq.com/market-activity/stock-market-holiday-schedule
 # full_close: 완전 휴장
 # early_close: 조기 마감 (13:00 ET)
 
@@ -21,7 +23,7 @@ full_close:
   - "2027-02-15"  # Presidents' Day
   - "2027-03-26"  # Good Friday
   - "2027-05-31"  # Memorial Day
-  - "2027-06-19"  # Juneteenth
+  - "2027-06-18"  # Juneteenth (observed)
   - "2027-07-05"  # Independence Day (observed)
   - "2027-09-06"  # Labor Day
   - "2027-11-25"  # Thanksgiving Day
@@ -33,4 +35,3 @@ early_close:
   - "2026-12-24"  # Christmas Eve
   # 2027
   - "2027-11-26"  # Day after Thanksgiving
-  - "2027-12-31"  # New Year's Eve

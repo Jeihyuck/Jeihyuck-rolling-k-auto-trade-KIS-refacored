@@ -5,13 +5,33 @@ The calendar/source attestation is an external input, not broker authentication.
 No caller-supplied ATR is read; the common native formula is the sole producer.
 """
 from dataclasses import dataclass
-from datetime import date
+from datetime import date,timedelta
 import hashlib
 import math
 from trader.us_daily_atr import compute_atr_pct
+from trader.us.market_calendar import is_us_trading_day,us_calendar_load_error,us_calendar_supported_years
 from .decision_events import Scope
 from .decision_payload import _dump, _scope
 from .us_atr_evidence import build_us_atr_pool, _symbol, _value
+
+
+def required_completed_sessions(scope):
+    """Exactly the 15 exchange sessions before this PREP trading date.
+
+    Unsupported or failed configured exchange calendar never becomes weekday
+    arithmetic. Early-close days count as completed sessions, full closes do not.
+    """
+    if not isinstance(scope,Scope) or scope.market!="US" or us_calendar_load_error():
+        raise ValueError("US daily ATR exchange calendar unproven")
+    years=us_calendar_supported_years()
+    if scope.trading_date.year not in years or not is_us_trading_day(scope.trading_date):
+        raise ValueError("US daily ATR trading date unsupported")
+    result=[];day=scope.trading_date-timedelta(days=1)
+    while len(result)<15:
+        if day.year not in years:raise ValueError("US daily ATR prior calendar unsupported")
+        if is_us_trading_day(day):result.append(day)
+        day-=timedelta(days=1)
+    return tuple(reversed(result))
 
 
 @dataclass(frozen=True)
@@ -36,6 +56,8 @@ class DailyATRSource:
                 or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
                        for v in (self.max_bar_tr_pct, self.max_atr_pct))):
             raise ValueError("unverified completed native daily source")
+        if dates!=required_completed_sessions(self.scope):
+            raise ValueError("US daily ATR completed exchange sessions mismatch")
 
 
 def _date(value):

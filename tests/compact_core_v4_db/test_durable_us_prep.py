@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from concurrent.futures import ThreadPoolExecutor
 import unittest
+from unittest.mock import patch
 import sqlalchemy as sa
 from tests.compact_core_v4.test_us_prep_freeze import fixture,commitments
 from trader.compact_core_v4.us_prep_freeze import freeze_us_prep
@@ -10,6 +11,10 @@ from trader.compact_core_v4.durable_us_prep import IsolatedUSPrepJournal
 
 class DurableUSPrepTest(unittest.TestCase):
     def setUp(self):
+        # This replay fixture uses the same explicitly known December 2026
+        # exchange calendar as its pure PREP producer tests. The DB CI omits YAML.
+        loaded=patch("trader.compact_core_v4.us_atr_daily_source.us_calendar_load_error",return_value=None)
+        loaded.start();self.addCleanup(loaded.stop)
         self.tmp=TemporaryDirectory()
         if os.getenv("CC_V4_ISOLATED_PG")=="1":
             self.url="postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated"
@@ -51,3 +56,4 @@ class DurableUSPrepTest(unittest.TestCase):
         with self.engine.begin() as c:
             c.execute(self.journal.snapshots.update().values(payload="[]"))
         with self.assertRaises(ValueError):self.journal.restore(**self.exp)
+
