@@ -125,6 +125,23 @@ class IsolatedNativeQuoteRuntimeBridge:
             return BridgeClaim(result.status,result.claim)
         except (ValueError,TypeError,AttributeError):return BridgeClaim("US_URGENT_NATIVE_QUOTE_UNPROVEN")
 
+    def claim_urgent_native_kr_hard_stop(self,symbol,*,term,holdings,position,native_tick_id,native_price_field,
+                                        max_quote_age,verified_quote_owner,verified_native_policy,order_type):
+        """Independent native KR hard-stop worker reads the same shared quote."""
+        rt=self._runtime
+        if type(rt) is not IsolatedKRSessionRuntime or symbol not in rt._workset.pb1_holdings:
+            return BridgeClaim("KR_URGENT_SCOPE_FENCED")
+        if not self._supervisor.gate.is_current(self._supervisor.owner):return BridgeClaim("GENERATION_FENCED")
+        try:
+            q=self._supervisor.gate.read(rt._scope,symbol,now=rt._protection.clock(),
+                max_source_age=max_quote_age,max_observed_age=max_quote_age,require_two_sided=False)
+            if q is None or not self._current(q.event):return BridgeClaim("KR_URGENT_NATIVE_QUOTE_UNAVAILABLE")
+            result=rt.claim_urgent_hard_stop(q,term=term,holdings=holdings,position=position,
+                native_tick_id=native_tick_id,native_price_field=native_price_field,max_quote_age=max_quote_age,
+                verified_quote_owner=verified_quote_owner,verified_native_policy=verified_native_policy,order_type=order_type)
+            return BridgeClaim(result.status,result.claim)
+        except (ValueError,TypeError,AttributeError):return BridgeClaim("KR_URGENT_NATIVE_QUOTE_UNPROVEN")
+
     def claim_protection(self,lane,*,term):
         if lane not in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION):
             return BridgeClaim("PROTECTION_ONLY")

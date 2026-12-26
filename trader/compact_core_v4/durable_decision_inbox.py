@@ -183,12 +183,40 @@ class IsolatedDurableDecisionInbox:
                 or not isinstance(gate,IsolatedUSSessionGate) or type(native_fence) is not NativeQuoteGenerationFence
                 or outcomes.metadata is not self.metadata):
             return None
-        scope=item.event.scope;e=item.event;k=self.key(scope,item.lane);ident=event_identity(item);payload,digest=encode(item)
+        e=item.event
         def eligible():
             if not gate.allows_item(item) or not native_fence.current(e):return False
             try:return evaluate_us_hard_stop(item,holdings=holdings,position=position,evidence=evidence,
                 now=gate.clock(),max_quote_age=max_quote_age,native_price_field=native_price_field).sell_qty>0
             except (ValueError,TypeError,ArithmeticError,KeyError,AttributeError):return False
+        return self._claim_verified_urgent_hard(item,term=term,outcomes=outcomes,eligible=eligible)
+
+    def claim_kr_urgent_hard_stop(self,item,*,term,holdings,position,native_tick_id,native_price_field,
+                                  max_quote_age,verified_quote_owner,verified_native_policy,order_type,
+                                  gate,native_fence,outcomes):
+        """KR's own frozen 6%/tighter stop only; no soft-tick policy change."""
+        from .kr_pb1_native_proposal import propose_pb1_protection
+        from .kr_session_gate import IsolatedKRSessionGate
+        from .native_quote_generation_fence import NativeQuoteGenerationFence
+        if (not isinstance(item,BoundDecisionInput) or item.lane is not Lane.PB1_PROTECTION or item.event.scope.market!="KR"
+                or item.event.symbol=="122630" or type(term) is not int
+                or not isinstance(gate,IsolatedKRSessionGate) or type(native_fence) is not NativeQuoteGenerationFence
+                or outcomes.metadata is not self.metadata):
+            return None
+        def eligible():
+            if not gate.allows_item(item) or not native_fence.current(item.event):return False
+            try:
+                result=propose_pb1_protection(item,holdings=holdings,position=position,contract=None,stage_states={},
+                    native_tick_id=native_tick_id,native_mark=float(getattr(item.quote,native_price_field)),
+                    native_price_field=native_price_field,now=gate.clock(),max_quote_age=max_quote_age,
+                    verified_quote_owner=verified_quote_owner,verified_native_policy=verified_native_policy,
+                    verified_stage_state=False,unresolved_sell=False,other_safety_exit=False,order_type=order_type)
+                return result.proof is not None and result.proof.reason=="EXIT_HARD_STOP" and result.proof.qty>0
+            except (ValueError,TypeError,ArithmeticError,KeyError,AttributeError):return False
+        return self._claim_verified_urgent_hard(item,term=term,outcomes=outcomes,eligible=eligible)
+
+    def _claim_verified_urgent_hard(self,item,*,term,outcomes,eligible):
+        scope=item.event.scope;e=item.event;k=self.key(scope,item.lane);ident=event_identity(item);payload,digest=encode(item)
         if not eligible():return None
         with self.engine.begin() as db:
             owner=self._lock(db,k)
