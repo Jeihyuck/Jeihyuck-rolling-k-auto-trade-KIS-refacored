@@ -1,0 +1,101 @@
+"""Native TQQQ first partial exit and final TP2 are separate durable stages."""
+from datetime import date,timedelta
+from decimal import Decimal
+import unittest
+import sqlalchemy as sa
+from trader.us.infinite.config import InfiniteConfig
+from trader.us.infinite.models import InfiniteState,PositionSnapshot,Status
+from trader.compact_core_v4.decision_events import Lane
+from trader.compact_core_v4.holding_ownership import verify_holdings,BrokerHolding,OwnershipWitness
+from trader.compact_core_v4.native_ws_ingress import NativeSubscription
+from trader.compact_core_v4.preio_fence import FakeTransport
+import test_us_session_runtime as us
+import test_native_quote_runtime_bridge as source
+import test_isolated_ws_supervisor as wire
+
+
+class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
+    count=us.MandatoryProtectionRuntime.count
+    setUp=us.MandatoryProtectionRuntime.setUp
+    start=us.MandatoryProtectionRuntime.start
+    reopen=us.MandatoryProtectionRuntime.reopen
+    def tearDown(self):
+        self.wire_end();us.MandatoryProtectionRuntime.tearDown(self)
+
+    def init(self):
+        self.start(day=date(2026,12,23));self.now=us.at(10,15,1,day=self.us.trading_date)
+        self.wire_start(self.runtime,[NativeSubscription("TQQQ","NASDAQ")])
+        self.state=InfiniteState(cycle_id="tqqq-life",status=Status.ACTIVE,anchor_price=59.355,
+            core_filled_notional=1470.045,cycle_age_trading_days=29,metadata={"units_used":6,"strategy_owner":"TQQQ_INFINITE","sleeve_id":"TQQQ_INFINITE"})
+
+    def quote(self,price):
+        price=Decimal(price)
+        frame=wire.trade(("HDFSCNT0","DNASTQQQ")).replace("203.5",str(price)).replace("203.4",str(price-Decimal(".005"))).replace("203.6",str(price+Decimal(".005")))
+        self.assertEqual(1,self.receive(frame).queued);self.assertEqual("QUEUED",self.bridge.dispatch_one("TQQQ"))
+        c=self.bridge.claim_protection(Lane.INFINITE_PROTECTION,term=1);self.assertEqual("CLAIMED",c.status);return c.claim
+
+    def reserve(self,claim,attempt,qty,price,snapshot="snap",state=None):
+        native=dict(config=InfiniteConfig(),state=state or self.state,position=PositionSnapshot(qty,qty,50.691,float(price)),
+            authoritative_position=True,pending_buy=False,pending_sell=False,daily_filled_buy_notional=0.0,
+            overlay={"market_state":"RISK_OFF","tqqq_context_quality":"ok"},trading_sessions=frozenset({self.us.trading_date}),
+            entry_allowed=False,buy_multiplier=1.,regime_reserve_permission=False,effective_regime_name="RISK_OFF",native_price_field="last")
+        h=verify_holdings(scope=self.us,broker_rows=(BrokerHolding(self.us,"TQQQ",qty,qty),),
+            ledger_rows=(OwnershipWitness(self.us,"TQQQ","TQQQ_INFINITE","tqqq-life",qty),),
+            broker_snapshot_complete=True,ledger_scope_verified=True)
+        return self.runtime.reserve_tqqq_native_tp(claim,native=native,holdings=h,verified_quote_owner=True,max_quote_age=timedelta(seconds=5),
+            attempt_id=attempt,writer_term=1,custody_snapshot_id=snapshot,verified_fresh_custody=True)
+
+    def dispatch(self,out,snapshot="snap"):
+        p=self.runtime.arm_sell(identity=out.identity,symbol="TQQQ",attempt_id=out.attempt_id,writer_term=1,
+            custody_snapshot_id=snapshot,verified_fresh_quote=True);self.assertIsNotNone(p)
+        fake=FakeTransport("lost_ack");self.assertEqual("FAKE_ACK_LOST",self.runtime.dispatch_sell_fake(p,fake,verified_fresh_quote=True))
+        self.assertEqual([out.attempt_id],fake.requests)
+
+    def fill(self,out,client,broker,cumulative,price):
+        obs=us.receipt(out.identity,client,broker,"SELL",out.qty,cumulative,price)
+        d=self.runtime.receipts.receive(identity=out.identity,symbol="TQQQ",attempt_id=out.attempt_id,observation=obs,authoritative_fill=True)
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
+
+    def test_defensive_twenty_share_then_final_nine_same_cycle_distinct_stage(self):
+        self.init();first=self.reserve(self.quote("53.245"),"tp1",29,"53.245")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED","TP1",20),(first.status,first.identity.action_instance,first.qty))
+        self.dispatch(first);client="TQQQ_INF_V3:tqqq-life:2026-12-23:TP1_DEFENSE";broker="000555"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,first.identity,"TQQQ","tp1",client,broker,"SELL"))
+        self.fill(first,client,broker,10,"53.24")
+        self.now+=timedelta(seconds=1)
+        blocked_claim=self.quote("56")
+        self.assertEqual("TQQQ_FIRST_EXIT_UNRESOLVED",self.reserve(blocked_claim,"early",19,"56").status)
+        self.assertTrue(self.runtime._inbox.finish(blocked_claim))
+        self.fill(first,client,broker,20,"53.24")
+        with self.engine.connect() as db:
+            row=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+            self.assertEqual(9,row["holding"])
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_custody(symbol="TQQQ",
+            expected_revision=row["revision"],previous_snapshot_id="snap",new_snapshot_id="snap2",broker_holding=9,broker_orderable=9,verified_fresh_custody=True))
+        self.now+=timedelta(seconds=1)
+        final=self.reserve(self.quote("56"),"tp2",9,"56","snap2")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED","TP2",9),(final.status,final.identity.action_instance,final.qty))
+        self.assertNotEqual(first.identity.action_key,final.identity.action_key)
+        # A reservation is not authorization: the original prior-stage witness
+        # must be unchanged again at the final arm / send fence.
+        proof_table=self.g.tqqq_exit_proofs
+        with self.engine.begin() as db:
+            original=db.execute(sa.select(proof_table.c.proof_digest).where(proof_table.c.attempt_id=="tp1")).scalar_one()
+            db.execute(proof_table.update().where(proof_table.c.attempt_id=="tp1").values(proof_digest="0"*64))
+        self.assertIsNone(self.runtime.arm_sell(identity=final.identity,symbol="TQQQ",attempt_id="tp2",writer_term=1,
+            custody_snapshot_id="snap2",verified_fresh_quote=True))
+        with self.engine.begin() as db:
+            db.execute(proof_table.update().where(proof_table.c.attempt_id=="tp1").values(proof_digest=original))
+        self.dispatch(final,"snap2")
+        client2="TQQQ_INF_V3:tqqq-life:2026-12-23:TP2";broker2="000556"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,final.identity,"TQQQ","tp2",client2,broker2,"SELL"))
+        self.fill(final,client2,broker2,9,"55.99")
+        self.assertEqual(2,self.count(self.g.tqqq_exit_proofs))
+        with self.engine.connect() as db:self.assertEqual(0,db.execute(sa.select(self.g.custody.c.holding).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).scalar_one())
+
+    def test_caller_tp1_filled_without_original_proof_is_fenced(self):
+        from dataclasses import replace
+        self.init();state=replace(self.state,metadata={**self.state.metadata,"profit_stage":"TP1_DEFENSE_FILLED"})
+        result=self.reserve(self.quote("56"),"bad",29,"56",state=state)
+        self.assertEqual("TQQQ_NATIVE_PRIOR_STAGE_REQUIRED",result.status)
+        self.assertEqual(0,self.count(self.g.reservations))
