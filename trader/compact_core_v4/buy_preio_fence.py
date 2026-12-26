@@ -133,7 +133,7 @@ class IsolatedBuyPreIOFence:
                     attempt_id=p.attempt_id,data=data,outcomes=self._tqqq_sell.outcomes,events=event):return None
             if data["prior_state_digest"] is not None:
                 from .tqqq_cycle_settlement import ready_tqqq_predecessor
-                if ready_tqqq_predecessor(c,self.buy,proof_data=data)!=data["prior_state_digest"]:return None
+                if ready_tqqq_predecessor(c,self.buy,proof_data=data,stage_tables=(self._tqqq_sell.outcomes,event) if self._tqqq_sell is not None else None)!=data["prior_state_digest"]:return None
             # No ordinary PB1 slot claim may be attached to the dedicated sleeve.
             if c.execute(sa.select(self.buy.slot_claims.c.attempt_id).where(self.buy.slot_claims.c.attempt_id==p.attempt_id)).first():return None
             return actual,data["cash_deadline"]

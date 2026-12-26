@@ -358,3 +358,42 @@ class TQQQRuntime(source.BridgeFixture,unittest.TestCase):
             after["filled_cost_micros"],after["core_micros"],after["state"]["metadata"]["profit_stage"]))
         self.assertEqual(after["state_digest"],state_digest(after));self.assertEqual("snap3",after["state"]["metadata"]["broker_balance_snapshot_id"])
         self.assertEqual(23,after["state"]["metadata"]["tp1_sold_qty"])
+        from trader.compact_core_v4.us_sell_cash_refresh import USSellCashProof
+        from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+        from trader.compact_core_v4.close_order_review import FinalOrderSnapshot,FinalOrder
+        from trader.compact_core_v4.decision_events import Scope
+        with self.engine.connect() as db:cash=db.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="US")).mappings().one()
+        b=FinalBrokerSnapshot(self.us,self.now,"a"*64,True,True,"USD",Decimal("2121.70"),(FinalBrokerHolding("A",10,10),FinalBrokerHolding("TQQQ",10,10)))
+        orders=FinalOrderSnapshot(self.us,self.now,"c"*64,True,(
+            FinalOrder("TQQQ","NASD",broker,"BUY",4,4,0,0,Decimal("211.8")),
+            FinalOrder("TQQQ","NASD",sell_broker,"SELL",23,23,0,0,Decimal("1333.77"))))
+        cp=USSellCashProof(self.us,"cash2","sell-cash",cash["revision"],1,orders,b)
+        self.assertEqual("SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_sell_cash(cp))
+        self.assertTrue(self.s.stop())
+        self.us=Scope("US",self.us.account,date(2026,12,24),self.us.epoch);self.now=us.at(10,15,1,day=self.us.trading_date)
+        self.work=DecisionWorkset(self.us,frozenset({"A"}),frozenset({"TQQQ"}),frozenset({"B"}),frozenset({"B"}))
+        self.runtime=self.reopen();self.runtime._inbox.initialize_pb1_symbols(self.work,capacity_per_symbol=4,term=1)
+        for lane in (Lane.ENTRY,Lane.INFINITE_PROTECTION):self.runtime._inbox.initialize(self.us,lane,capacity=4,term=1)
+        st=InfiniteState(cycle_id="tqqq-life",cycle_start_date=date(2026,12,1),status=Status.ACTIVE,
+            core_filled_notional=float(after["state"]["core_filled_notional"]),reserve_filled_notional=float(after["state"]["reserve_filled_notional"]),
+            last_buy_date=date.fromisoformat(after["state"]["last_buy_date"]),anchor_price=after["state"]["anchor_price"],metadata=after["state"]["metadata"])
+        self.w=TQQQBuyWitness(self.us,InfiniteConfig(),st,PositionSnapshot(10,10,53.87,52,"NASDAQ"),self.w.overlay,False,False,
+            Decimal(0),Decimal(0),Decimal("2121.70"),"sell-cash","snap3",self.now,"",True)
+        self.w=replace(self.w,native_source_digest=witness_digest(self.w));self.h=verify_holdings(scope=self.us,broker_rows=(BrokerHolding(self.us,"TQQQ",10,10),),
+            ledger_rows=(OwnershipWitness(self.us,"TQQQ","TQQQ_INFINITE","tqqq-life",10),),broker_snapshot_complete=True,ledger_scope_verified=True)
+        self.wire_start(self.runtime,[NativeSubscription("TQQQ","NASDAQ")],term=2)
+        claim=self.claim("52")
+        with self.engine.begin() as db:db.execute(stage.update().where(stage.c.attempt_id=="post-tp1").values(proof_digest="0"*64))
+        self.assertEqual("TQQQ_PREVIOUS_NATIVE_BUY_SETTLEMENT_REQUIRED",self.reserve(claim,"post-tp-buy").status)
+        with self.engine.begin() as db:db.execute(stage.update().where(stage.c.attempt_id=="post-tp1").values(proof_digest=old))
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim,"post-tp-buy").status)
+        arm=self.arm_inputs("post-tp-buy")|dict(cash_snapshot_id="sell-cash",custody_snapshot_id="snap3")
+        p=self.runtime.arm_buy(**arm);self.assertIsNotNone(p)
+        self.assertEqual("FAKE_ACK_LOST",self.runtime.dispatch_buy_fake(p,FakeTransport("lost_ack"),verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        client2="TQQQ_INF_V3:tqqq-life:2026-12-24:BUY";broker2="000564";ident2=arm["identity"]
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,ident2,"TQQQ","post-tp-buy",client2,broker2,"BUY"))
+        obs2=us.receipt(ident2,client2,broker2,"BUY",4,4,"51.95")
+        d2=self.runtime.receipts.receive(identity=ident2,symbol="TQQQ",attempt_id="post-tp-buy",observation=obs2,authoritative_fill=True)
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(d2))
+        with self.engine.connect() as db:nextrow=db.execute(sa.select(self.buy.tqqq_cycle_state)).mappings().one()
+        self.assertEqual((14,1985600000,"TP1_DEFENSE_FILLED"),(nextrow["holding"],nextrow["core_micros"],nextrow["state"]["metadata"]["profit_stage"]))

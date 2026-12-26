@@ -299,7 +299,7 @@ class IsolatedBuyCashGate:
                         self.g.actions.c.lifecycle_id==identity.lifecycle_id,self.g.actions.c.strategy_owner=="TQQQ_INFINITE",
                         self.reserved.c.infinite_trade_date.is_not(None)).limit(1)).first():
                     from .tqqq_cycle_settlement import ready_tqqq_predecessor
-                    prior=ready_tqqq_predecessor(c,self,proof_data=_tqqq_buy.payload()["data"])
+                    prior=ready_tqqq_predecessor(c,self,proof_data=_tqqq_buy.payload()["data"],stage_tables=_tqqq_close_tables)
                     if prior is None or _tqqq_buy.prior_state_digest!=prior:return blocked("TQQQ_PREVIOUS_NATIVE_BUY_SETTLEMENT_REQUIRED")
                 elif _tqqq_buy.prior_state_digest is not None:return blocked("TQQQ_PREVIOUS_NATIVE_BUY_SETTLEMENT_REQUIRED")
             if c.execute(sa.select(self.reserved.c.attempt_id).where(self.g._where(self.reserved,physical),self.reserved.c.terminal.is_(False)).limit(1)).first() is not None:return blocked("SYMBOL_BUY_PENDING")

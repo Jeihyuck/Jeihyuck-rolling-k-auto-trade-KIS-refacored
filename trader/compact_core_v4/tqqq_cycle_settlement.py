@@ -56,7 +56,7 @@ def advance_tqqq_cycle(c,buy,*,identity,res,custody,obs,total,delta_qty,delta_co
             if res["filled_qty"] or res["filled_cost_micros"] or p.get("prior_state_digest") is not None:raise ValueError("TQQQ missing cumulative predecessor")
             state=deepcopy(p["cycle_after"])
         elif row["attempt_id"]!=res["attempt_id"]:
-            if res["filled_qty"] or res["filled_cost_micros"] or p.get("prior_state_digest")!=row["state_digest"] or ready_tqqq_predecessor(c,buy,proof_data=p)!=row["state_digest"]:
+            if res["filled_qty"] or res["filled_cost_micros"] or p.get("prior_state_digest")!=row["state_digest"] or ready_tqqq_predecessor(c,buy,proof_data=p,stage_tables=tqqq_stage_tables)!=row["state_digest"]:
                 raise ValueError("TQQQ prior native unit proof changed")
             state=deepcopy(p["cycle_after"])
         else:
@@ -105,7 +105,7 @@ def verified_tqqq_fill_state(c,buy,*,identity,res):
     except (TypeError,KeyError,ValueError):return False
 
 
-def ready_tqqq_predecessor(c,buy,*,proof_data):
+def ready_tqqq_predecessor(c,buy,*,proof_data,stage_tables=None):
     """Bounded exact previous daily native BUY ledger, balance and cash proof."""
     p=proof_data;ident=p["identity"]
     key=dict(market="US",account=ident["account_id"],epoch=ident["trading_epoch_id"],cycle=ident["lifecycle_id"])
@@ -129,8 +129,17 @@ def ready_tqqq_predecessor(c,buy,*,proof_data):
             or row["state"]["metadata"].get("recovery_accounting_uncertain") is not False):
             return None
         if row["state"]["metadata"].get("post_tp1_exit_digest") is not None:
-            if any(row["state"]["metadata"].get(k)!=p["cycle_after"]["metadata"].get(k) for k in
+            from datetime import date
+            from .decision_events import Scope
+            from .tqqq_exit_ledger import first_exit
+            meta=row["state"]["metadata"]
+            if not isinstance(stage_tables,tuple) or len(stage_tables)!=2 or any(meta.get(k)!=p["cycle_after"]["metadata"].get(k) for k in
                 ("post_tp1_exit_digest","post_tp1_residual","profit_stage","tp1_sold_qty")):return None
+            ps=p["scope"];scope=Scope(ps[0],ps[1],date.fromisoformat(ps[2]),ps[3])
+            if scope.market!="US" or scope.epoch!=ident["trading_epoch_id"] or sha256(scope.account.encode()).hexdigest()!=ident["account_id"]:return None
+            stage=first_exit(c,buy.g,scope=scope,cycle=ident["lifecycle_id"],outcomes=stage_tables[0],events=stage_tables[1])
+            if (stage.status!="TQQQ_FIRST_EXIT_VERIFIED" or stage.digest!=meta["post_tp1_exit_digest"]
+                or stage.residual!=meta["post_tp1_residual"] or stage.qty!=meta["tp1_sold_qty"] or stage.stage+"_FILLED"!=meta["profit_stage"]):return None
         if not row["fill_complete"]:
             cancel=buy.g.cancel_proofs
             cr=c.execute(sa.select(cancel.c.filled,cancel.c.cancelled).where(cancel.c.attempt_id==row["attempt_id"])).one_or_none()
