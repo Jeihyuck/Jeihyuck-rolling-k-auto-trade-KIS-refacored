@@ -14,6 +14,7 @@ from trader.compact_core_v4.native_ws_ingress import NativeSubscription
 from trader.compact_core_v4.tqqq_native_buy import TQQQBuyWitness,witness_digest
 from trader.compact_core_v4.buy_cash_gate import IsolatedSlotAdmission
 from trader.compact_core_v4.buy_preio_fence import IsolatedBuyPreIOFence
+from trader.compact_core_v4.preio_fence import FakeTransport
 import test_us_session_runtime as us
 import test_native_quote_runtime_bridge as source
 import test_isolated_ws_supervisor as wire
@@ -30,8 +31,8 @@ class TQQQRuntime(source.BridgeFixture,unittest.TestCase):
     def tearDown(self):
         self.wire_end();us.MandatoryProtectionRuntime.tearDown(self)
 
-    def init(self,*,held=True,available="250",slot=False):
-        self.start(day=date(2026,12,23));self.now=us.at(10,15,1,day=self.us.trading_date)
+    def init(self,*,held=True,available="250",slot=False,hour=10,minute=15):
+        self.start(day=date(2026,12,23));self.now=us.at(hour,minute,1,day=self.us.trading_date)
         self.newid="11111111-1111-4111-8111-111111111111"
         with self.engine.begin() as db:
             db.execute(self.buy.cash.update().where(self.buy.cash.c.market=="US").values(spendable_micros=int(Decimal(available)*1_000_000)))
@@ -84,10 +85,14 @@ class TQQQRuntime(source.BridgeFixture,unittest.TestCase):
         self.assertEqual("TQQQ_DAILY_BUY_RESERVED",self.reserve(self.claim(),"duplicate").status)
         self.assertEqual(1,self.count(self.buy.reserved))
         ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"TQQQ_INFINITE","tqqq-life","TQQQ_INFINITE_BUY",self.us.trading_date,action_instance=self.us.trading_date.isoformat())
-        self.assertIsNone(self.runtime.arm_buy(identity=ident,symbol="TQQQ",attempt_id="tq",writer_term=1,cash_snapshot_id="cash",
-            custody_snapshot_id="snap",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        arm=dict(identity=ident,symbol="TQQQ",attempt_id="tq",writer_term=1,cash_snapshot_id="cash",
+            custody_snapshot_id="snap",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+        self.assertIsNone(IsolatedBuyPreIOFence(self.buy).arm(scope=self.us,**arm))
+        permit=self.runtime.arm_buy(**arm);self.assertIsNotNone(permit)
+        fake=FakeTransport();self.assertEqual("FAKE_ACK_OBSERVED",self.runtime.dispatch_buy_fake(permit,fake,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        self.assertEqual(["tq"],fake.requests)
 
-    def test_initial_cycle_zero_custody_uses_same_cash_once_no_early_send(self):
+    def test_initial_cycle_zero_custody_uses_same_cash_once_and_fake_send(self):
         self.init(held=False)
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.claim()).status)
         with self.engine.connect() as db:
@@ -97,8 +102,48 @@ class TQQQRuntime(source.BridgeFixture,unittest.TestCase):
         ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"TQQQ_INFINITE",self.newid,"TQQQ_INFINITE_BUY",self.us.trading_date,action_instance=self.us.trading_date.isoformat())
         arm=dict(identity=ident,symbol="TQQQ",attempt_id="tq",writer_term=1,cash_snapshot_id="cash",
             custody_snapshot_id="snap",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
-        self.assertIsNone(self.runtime.arm_buy(**arm))
         self.assertIsNone(IsolatedBuyPreIOFence(self.buy).arm(scope=self.us,**arm))
+        p=self.runtime.arm_buy(**arm);self.assertIsNotNone(p)
+        fake=FakeTransport("lost_ack");self.assertEqual("FAKE_ACK_LOST",self.runtime.dispatch_buy_fake(p,fake,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        self.assertEqual(["tq"],fake.requests);self.assertIsNone(self.runtime.arm_buy(**arm))
+        self.assertEqual(1,self.count(self.g.dispatch_journal))
+
+    def arm_inputs(self,attempt="tq"):
+        ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"TQQQ_INFINITE","tqqq-life","TQQQ_INFINITE_BUY",self.us.trading_date,action_instance=self.us.trading_date.isoformat())
+        return dict(identity=ident,symbol="TQQQ",attempt_id=attempt,writer_term=1,cash_snapshot_id="cash",
+            custody_snapshot_id="snap",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+
+    def test_tqqq_final_native_generation_disconnected_no_fake_request(self):
+        self.init();self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.claim()).status)
+        p=self.runtime.arm_buy(**self.arm_inputs());self.assertIsNotNone(p)
+        self.s.gate.quarantine(self.s.owner);fake=FakeTransport()
+        self.assertEqual("FINAL_PREIO_FENCED",self.runtime.dispatch_buy_fake(p,fake,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        self.assertEqual([],fake.requests)
+
+    def test_tqqq_dedicated_native_buy_not_blocked_by_pb1_cutoff(self):
+        self.init(hour=12,minute=30)
+        self.assertEqual("SESSION_FENCED",self.runtime.claim_next(Lane.ENTRY,term=1).status)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.claim()).status)
+        p=self.runtime.arm_buy(**self.arm_inputs());self.assertIsNotNone(p)
+        fake=FakeTransport()
+        self.assertEqual("FAKE_ACK_OBSERVED",self.runtime.dispatch_buy_fake(p,fake,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        self.assertEqual(["tq"],fake.requests)
+
+    def test_tqqq_cash_change_after_arm_blocks_final(self):
+        self.init();self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.claim()).status)
+        p=self.runtime.arm_buy(**self.arm_inputs());self.assertIsNotNone(p)
+        with self.engine.begin() as db:db.execute(self.buy.cash.update().where(self.buy.cash.c.market=="US").values(snapshot_id="changed"))
+        fake=FakeTransport()
+        self.assertEqual("FINAL_PREIO_FENCED",self.runtime.dispatch_buy_fake(p,fake,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        self.assertEqual([],fake.requests)
+
+    def test_tqqq_native_proof_tamper_blocks_arm(self):
+        self.init();self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.claim()).status)
+        with self.engine.begin() as db:
+            r=db.execute(sa.select(self.buy.reserved).where(self.buy.reserved.c.attempt_id=="tq")).mappings().one()
+            proof=r["native_tqqq_buy_proof"];proof["data"]["qty"]=100
+            db.execute(self.buy.reserved.update().where(self.buy.reserved.c.attempt_id=="tq").values(native_tqqq_buy_proof=proof))
+        self.assertIsNone(self.runtime.arm_buy(**self.arm_inputs()))
         self.assertEqual(0,self.count(self.g.dispatch_journal))
 
     def test_tqqq_reservation_does_not_prevent_initial_pb1_slot_budget(self):

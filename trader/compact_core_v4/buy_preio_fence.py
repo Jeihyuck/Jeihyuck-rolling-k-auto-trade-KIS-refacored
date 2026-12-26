@@ -4,7 +4,7 @@ Cash and custody are rechecked under the same account writer lock both before
 arming and before the one-shot fake request; absence of an ACK never re-arms.
 Fresh quote/eligibility/cash proof is supplied only by isolated fixtures.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,replace,asdict
 from datetime import datetime
 from hashlib import sha256
 from threading import Lock
@@ -12,6 +12,7 @@ from uuid import uuid4
 import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
 from .decision_events import Scope
+from .decision_payload import _dump,_scope,encode,event_identity
 from .native_quote_generation_fence import NativeQuoteGenerationFence
 from .buy_cash_gate import IsolatedBuyCashGate
 from .preio_fence import FakeTransport
@@ -33,20 +34,23 @@ class _BuyPermit:
     risk_proof: BuyRiskPreIOProof|None=None
     armed_at: datetime|None=None
     kr_native_intent: dict|None=None
+    tqqq_proof_digest: str|None=None
 
     def token_digest(self):
+        if self.tqqq_proof_digest is not None:return sha256((self.token+":"+self.tqqq_proof_digest).encode()).hexdigest()
         if self.risk_proof is None:return sha256(self.token.encode()).hexdigest()
         return sha256((self.token+":"+self.risk_proof.digest()).encode()).hexdigest()
 
 
 class IsolatedBuyPreIOFence:
-    def __init__(self, cash_gate, *, us_session_gate=None, kr_session_gate=None, kr_buy_handoff=None,native_quote_fence=None):
+    def __init__(self, cash_gate, *, us_session_gate=None, kr_session_gate=None, kr_buy_handoff=None,native_quote_fence=None,us_buy_handoff=None):
         if not isinstance(cash_gate, IsolatedBuyCashGate):
             raise ValueError("isolated cash gate required")
         self._session=select_isolated_session_gate(us_session_gate,kr_session_gate)
         self.buy, self.g = cash_gate, cash_gate.g
         self._kr_buy=kr_buy_handoff
-        if native_quote_fence is not None and (type(native_quote_fence) is not NativeQuoteGenerationFence or self._session is None or kr_buy_handoff is None):
+        self._native_buy=kr_buy_handoff or us_buy_handoff
+        if native_quote_fence is not None and (type(native_quote_fence) is not NativeQuoteGenerationFence or self._session is None or self._native_buy is None):
             raise ValueError("exact isolated native BUY linked fence required")
         self._native_quote_fence=native_quote_fence
         self._issued, self._lock = {}, Lock()
@@ -97,6 +101,36 @@ class IsolatedBuyPreIOFence:
                 submitted_at=datetime.fromisoformat(p.kr_native_intent["submitted_at"]))
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
 
+    def _tqqq(self,c,p,r,custody):
+        if (p.identity.strategy_owner!="TQQQ_INFINITE" or p.scope.market!="US" or p.symbol!="TQQQ"
+                or self._native_quote_fence is None or self._native_buy is None or self._kr_buy is not None or p.risk_proof is not None):return None
+        try:
+            proof=r["native_tqqq_buy_proof"];data=proof["data"];actual=sha256(_dump(data).encode()).hexdigest()
+            i=asdict(p.identity);i["trade_date"]=p.identity.trade_date.isoformat()
+            if (proof["kind"]!="TQQQ_NATIVE_BUY_V1" or proof["digest"]!=actual
+                or p.tqqq_proof_digest is not None and p.tqqq_proof_digest!=actual
+                or data["scope"]!=_scope(p.scope) or data["identity"]!=i or data["symbol"]!=p.symbol
+                or data["qty"]!=r["qty"] or data["price_micros"]!=r["price_micros"] or data["fee_micros"]!=r["fee_micros"]
+                or data["cash_snapshot_id"]!=p.cash_snapshot_id or data["custody_snapshot_id"]!=p.custody_snapshot_id
+                or (data["holding"],data["orderable"])!=(custody["holding"],custody["orderable"])
+                or r["client_key"]!=f"TQQQ_INF_V3:{p.identity.lifecycle_id}:{p.scope.trading_date.isoformat()}:BUY"
+                or data["daily_committed_micros"]+r["qty"]*r["price_micros"]>data["daily_cap_micros"]
+                or data["cycle_committed_micros"]+r["qty"]*r["price_micros"]>data["cycle_cap_micros"]
+                or r["reserved_micros"]>data["available_micros"]):return None
+            now=self._session.clock()
+            if now>datetime.fromisoformat(data["quote_deadline"]) or now>datetime.fromisoformat(data["cash_deadline"]):return None
+            outcome=self._native_buy.outcomes;event=self._native_buy.inbox.events
+            linked=self._native_quote_fence.linked_item(c,outcome,event,identity=p.identity,attempt_id=p.attempt_id,symbol=p.symbol)
+            if not self._native_quote_fence.linked_current(linked,now):return None
+            if (event_identity(linked[0])!=data["event_id"] or encode(linked[0])[1]!=data["event_digest"]
+                or linked[1] is None or linked[1].isoformat()!=data["quote_deadline"]):return None
+            evidence=c.execute(sa.select(outcome.c.native_evidence).where(outcome.c.attempt_id==p.attempt_id)).scalar_one_or_none()
+            if evidence!=actual:return None
+            # No ordinary PB1 slot claim may be attached to the dedicated sleeve.
+            if c.execute(sa.select(self.buy.slot_claims.c.attempt_id).where(self.buy.slot_claims.c.attempt_id==p.attempt_id)).first():return None
+            return actual,data["cash_deadline"]
+        except (ValueError,TypeError,AttributeError,KeyError,ArithmeticError):return None
+
     def _check(self, c, p, risk_now=None):
         scope, ident = p.scope, p.identity
         key = dict(market=scope.market,account=sha256(scope.account.encode()).hexdigest())
@@ -112,7 +146,7 @@ class IsolatedBuyPreIOFence:
                 or cash["snapshot_id"] != p.cash_snapshot_id): return None
         if c.execute(sa.select(self.g.custody.c.symbol).where(self.g._where(self.g.custody,key),self.g.custody.c.uncertain_reason=="CANCEL_IDENTITY_CONFLICT").limit(1)).first():return None
         custody = self.g._locked(c,self.g.custody,physical,"holding")
-        if (custody is None or custody["uncertain"] or (custody["holding"] != 0 and ident.strategy_owner!="KR_INFINITE")
+        if (custody is None or custody["uncertain"] or (custody["holding"] != 0 and ident.strategy_owner not in ("KR_INFINITE","TQQQ_INFINITE"))
                 or custody["snapshot_id"] != p.custody_snapshot_id): return None
         if c.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first() is not None:return None
         if c.execute(sa.select(self.g.reservations.c.attempt_id).where(self.g._where(self.g.reservations,physical),self.g.reservations.c.terminal.is_(False)).limit(1)).first() is not None:return None
@@ -120,10 +154,14 @@ class IsolatedBuyPreIOFence:
         if (r is None or r["terminal"] or r["action_key"]!=ident.action_key or r["epoch"]!=scope.epoch
                 or r["writer_term"]!=p.writer_term or r["currency"]!=cash["currency"]
                 or any(r[k]!=v for k,v in physical.items())):return None
-        if r["native_tqqq_buy_proof"] is not None:return None # dedicated native BUY pre-I/O follows separately
+        tq=None
+        if ident.strategy_owner=="TQQQ_INFINITE":
+            tq=self._tqqq(c,p,r,custody)
+            if tq is None:return None
+        elif r["native_tqqq_buy_proof"] is not None:return None
         if r["reserved_micros"] != r["qty"]*r["price_micros"]+r["fee_micros"]:return None
         if not self._native(c,p,r,self._session.clock() if self._kr_buy is not None else None,custody):return None
-        if not check_risk_before_fake_send(c,self.buy,key,r,scope,p.risk_proof,risk_now,cash["revision"]):return None
+        if tq is None and not check_risk_before_fake_send(c,self.buy,key,r,scope,p.risk_proof,risk_now,cash["revision"]):return None
         binding=c.execute(sa.select(self.g.binding.c.symbol).where(self.g._where(self.g.binding,{**key,"epoch":scope.epoch,"owner":ident.strategy_owner,"lifecycle":ident.lifecycle_id}))).scalar_one_or_none()
         if binding!=p.symbol:return None
         reserved=c.execute(sa.select(sa.func.coalesce(sa.func.sum(self.buy.reserved.c.reserved_micros),0)).where(self.g._where(self.buy.reserved,key),self.buy.reserved.c.terminal.is_(False))).scalar_one()
@@ -133,11 +171,12 @@ class IsolatedBuyPreIOFence:
         if (a is None or t is None or a["active_attempt_id"]!=p.attempt_id or t["action_key"]!=ident.action_key
                 or a["target_qty"]!=r["qty"] or t["requested_qty"]!=r["qty"] or t["client_order_key"]!=r["client_key"]
                 or t["cumulative_filled_qty"] not in (None,0)):return None
-        return t
+        return dict(t)|{"tqqq_proof_digest":tq[0],"tqqq_cash_deadline":tq[1]} if tq is not None else t
 
-    def _native_generation_current(self,c,p):
-        if self._native_quote_fence is None or p.identity.strategy_owner!="KR_INFINITE":return True
-        linked=self._native_quote_fence.linked_item(c,self._kr_buy.outcomes,self._kr_buy.inbox.events,identity=p.identity,attempt_id=p.attempt_id,symbol=p.symbol)
+    def _native_generation_current(self,c,p,t):
+        if self._native_quote_fence is None or p.identity.strategy_owner not in ("KR_INFINITE","TQQQ_INFINITE"):return True
+        if p.identity.strategy_owner=="TQQQ_INFINITE" and (p.tqqq_proof_digest!=t.get("tqqq_proof_digest") or self._session.clock()>datetime.fromisoformat(t["tqqq_cash_deadline"])):return False
+        linked=self._native_quote_fence.linked_item(c,self._native_buy.outcomes,self._native_buy.inbox.events,identity=p.identity,attempt_id=p.attempt_id,symbol=p.symbol)
         return self._native_quote_fence.linked_current(linked,self._session.clock())
 
     def arm(self, *, scope, identity, symbol, attempt_id, writer_term, custody_snapshot_id,
@@ -145,15 +184,16 @@ class IsolatedBuyPreIOFence:
         if (verified_fresh_quote is not True or verified_entry_authorized is not True or verified_fresh_cash is not True
                 or not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or type(writer_term) is not int or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,custody_snapshot_id,cash_snapshot_id))):return None
-        if self._session is not None and not self._session.allows(scope,entry=True):return None
+        if self._session is not None and not self._session.allows(scope,entry=identity.strategy_owner!="TQQQ_INFINITE"):return None
         p=_BuyPermit(uuid4().hex,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id,cash_snapshot_id,risk_proof,risk_now,kr_native_intent)
         with self.g.engine.begin() as c:
             t=self._check(c,p,risk_now)
             if t is None or t["attempt_state"]!="CREATED":return None
-            if self._session is not None and not self._session.allows(scope,entry=True):return None
+            if self._session is not None and not self._session.allows(scope,entry=identity.strategy_owner!="TQQQ_INFINITE"):return None
             j=self.g.dispatch_journal
             if c.execute(sa.select(j.c.attempt_id).where(j.c.attempt_id==attempt_id)).first() is not None:return None
-            if not self._native_generation_current(c,p):return None
+            if identity.strategy_owner=="TQQQ_INFINITE":p=replace(p,tqqq_proof_digest=t.get("tqqq_proof_digest"))
+            if not self._native_generation_current(c,p,t):return None
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="UNRESOLVED",cumulative_filled_qty=None,authoritative=False,_conn=c)
             c.execute(j.insert().values(attempt_id=attempt_id,token_digest=p.token_digest(),action_key=identity.action_key,writer_term=writer_term,snapshot_id=custody_snapshot_id,status="POSSIBLE_SEND",kr_native_intent=p.kr_native_intent))
         with self._lock:self._issued[p.token]=p
@@ -179,8 +219,8 @@ class IsolatedBuyPreIOFence:
             if (row is None or row["status"]!="POSSIBLE_SEND" or row["token_digest"]!=p.token_digest()
                     or row["action_key"]!=p.identity.action_key or row["writer_term"]!=p.writer_term
                     or row["snapshot_id"]!=p.custody_snapshot_id or row["kr_native_intent"]!=p.kr_native_intent):return "FINAL_PREIO_FENCED"
-            if self._session is not None and not self._session.allows(p.scope,entry=True):return session_fence_status(self._session,"FINAL")
-            if not self._native_generation_current(c,p):return "FINAL_NATIVE_QUOTE_FENCED"
+            if self._session is not None and not self._session.allows(p.scope,entry=p.identity.strategy_owner!="TQQQ_INFINITE"):return session_fence_status(self._session,"FINAL")
+            if not self._native_generation_current(c,p,t):return "FINAL_NATIVE_QUOTE_FENCED"
             result=transport._send(p.attempt_id)
             c.execute(j.update().where(j.c.attempt_id==p.attempt_id).values(status=result))
         return result
