@@ -99,7 +99,7 @@ class IsolatedBuyCashGate:
           sa.Column("fill_complete",sa.Boolean,nullable=False),sa.Column("custody_proven",sa.Boolean,nullable=False),
           sa.Column("state",sa.JSON,nullable=False),sa.Column("state_digest",sa.String(64),nullable=False),
           sa.Column("reservation_proof_digest",sa.String(64),nullable=False),
-          sa.CheckConstraint("filled_qty>0 AND filled_cost_micros>0 AND core_micros>=0 AND reserve_micros>=0 AND holding>=filled_qty"))
+          sa.CheckConstraint("filled_qty>0 AND filled_cost_micros>0 AND core_micros>=0 AND reserve_micros>=0 AND holding>=0"))
         self.tqqq_cycle_close=sa.Table("cc_v4_iso_tqqq_cycle_close",md,
           sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
           sa.Column("epoch",sa.String,primary_key=True),sa.Column("cycle",sa.String,primary_key=True),

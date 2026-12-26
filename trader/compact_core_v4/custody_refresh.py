@@ -20,7 +20,7 @@ class IsolatedCustodyRefresh:
 
     def refresh(self,*,scope: Scope,symbol: str,writer_term: int,expected_revision: int,
                 previous_snapshot_id: str,new_snapshot_id: str,broker_holding: int,
-                broker_orderable: int,verified_fresh_custody: bool,_tqqq_witness=None) -> str:
+                broker_orderable: int,verified_fresh_custody: bool,_tqqq_witness=None,_tqqq_stage_tables=None) -> str:
         if (not isinstance(scope,Scope) or not isinstance(symbol,str) or not symbol
                 or not isinstance(previous_snapshot_id,str) or not previous_snapshot_id
                 or not isinstance(new_snapshot_id,str) or not new_snapshot_id or new_snapshot_id==previous_snapshot_id
@@ -51,7 +51,7 @@ class IsolatedCustodyRefresh:
                 return "BROKER_LEDGER_HOLDING_MISMATCH"
             if _tqqq_witness is not None:
                 from .tqqq_custody_activation import activate_tqqq_custody
-                if not activate_tqqq_custody(conn,self._cash_gate,_tqqq_witness):return "TQQQ_ATTRIBUTED_FILL_CUSTODY_UNPROVEN"
+                if not activate_tqqq_custody(conn,self._cash_gate,_tqqq_witness,stage_tables=_tqqq_stage_tables):return "TQQQ_ATTRIBUTED_FILL_CUSTODY_UNPROVEN"
             # Exact known holdings must match; no position changes or claim
             # release are inferred from a snapshot. Reservation subtraction is
             # still enforced on every subsequent reserve.

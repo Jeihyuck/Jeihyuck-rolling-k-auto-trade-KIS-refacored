@@ -296,7 +296,7 @@ class IsolatedUSSessionRuntime:
             return "TQQQ_ORIGINAL_BALANCE_UNPROVEN"
         return self._custody_refresh.refresh(scope=self._scope,symbol="TQQQ",writer_term=writer_term,expected_revision=witness.expected_revision,
             previous_snapshot_id=witness.previous_snapshot_id,new_snapshot_id=witness.new_snapshot_id,broker_holding=witness.holding,
-            broker_orderable=witness.orderable,verified_fresh_custody=True,_tqqq_witness=witness)
+            broker_orderable=witness.orderable,verified_fresh_custody=True,_tqqq_witness=witness,_tqqq_stage_tables=(self._sell.outcomes,self._inbox.events))
 
     def refresh_custody(self, *, symbol, expected_revision, previous_snapshot_id,
                         new_snapshot_id, broker_holding, broker_orderable, verified_fresh_custody):

@@ -5,7 +5,7 @@ own group after confirmed first-stage fill and fresh residual custody.
 No new thresholds, no inferred fills, no broker or production access.
 """
 from dataclasses import asdict,dataclass
-from datetime import date
+from datetime import date,datetime
 from decimal import Decimal
 from hashlib import sha256
 from types import SimpleNamespace
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
 from trader.settlement.core import SettlementObservation,canonical_settlement_key,_evidence_id
 from trader.settlement.schema import applications,evidence
-from .decision_payload import _dump,_scope
+from .decision_payload import _dump,_scope,decode,event_identity
 from .settlement_inbox import _digest
 
 ACTION="TAKE_PROFIT_TQQQ_INFINITE"
@@ -50,6 +50,7 @@ class FirstExit:
     day:date|None=None
     attempt_id:str|None=None
     broker_order_no:str|None=None
+    observed_at:datetime|None=None
 
 
 def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None):
@@ -83,6 +84,9 @@ def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None):
                 or x[j.c.action_key]!=ident.action_key or x[j.c.status] not in ("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")
                 or type(day) is not date or day>scope.trading_date):
             return fail("TQQQ_FIRST_EXIT_UNRESOLVED")
+        linked_event=decode(x[e.c.payload],x[e.c.digest])
+        if event_identity(linked_event)!=p["event_id"] or linked_event.event.symbol!="TQQQ" or linked_event.event.scope.trading_date!=day:
+            return fail("TQQQ_FIRST_EXIT_EVIDENCE_UNPROVEN")
         ns=SimpleNamespace(env="practice",market="US",account_scope=account,trading_epoch_id=scope.epoch,strategy_owner="TQQQ_INFINITE",
             position_cycle_id=cycle,client_order_key=client,side="SELL",broker_trade_date=day,exchange=x[k.c.exchange])
         key=canonical_settlement_key(ns)
@@ -126,7 +130,7 @@ def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None):
                 return fail("TQQQ_FIRST_EXIT_CANCEL_UNPROVEN")
             digest_parts.append(c[nc.c.digest])
         digest=sha256(_dump(digest_parts).encode()).hexdigest()
-        return FirstExit("TQQQ_FIRST_EXIT_VERIFIED" if group=="TP1" else "TQQQ_TERMINAL_EXIT_VERIFIED",p["stage"],residual,digest,qty,day,attempt,x[k.c.broker_order_no])
+        return FirstExit("TQQQ_FIRST_EXIT_VERIFIED" if group=="TP1" else "TQQQ_TERMINAL_EXIT_VERIFIED",p["stage"],residual,digest,qty,day,attempt,x[k.c.broker_order_no],linked_event.event.observed_at)
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return fail("TQQQ_FIRST_EXIT_EVIDENCE_UNPROVEN")
 
 
