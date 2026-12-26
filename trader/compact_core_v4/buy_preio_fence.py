@@ -120,6 +120,7 @@ class IsolatedBuyPreIOFence:
         if (r is None or r["terminal"] or r["action_key"]!=ident.action_key or r["epoch"]!=scope.epoch
                 or r["writer_term"]!=p.writer_term or r["currency"]!=cash["currency"]
                 or any(r[k]!=v for k,v in physical.items())):return None
+        if r["native_tqqq_buy_proof"] is not None:return None # dedicated native BUY pre-I/O follows separately
         if r["reserved_micros"] != r["qty"]*r["price_micros"]+r["fee_micros"]:return None
         if not self._native(c,p,r,self._session.clock() if self._kr_buy is not None else None,custody):return None
         if not check_risk_before_fake_send(c,self.buy,key,r,scope,p.risk_proof,risk_now,cash["revision"]):return None

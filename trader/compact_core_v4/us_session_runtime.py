@@ -140,6 +140,24 @@ class IsolatedUSSessionRuntime:
         return self._sell.reserve_then_complete(claim,qty=decision.advisory_sell_qty,
             _native_quote_deadline=min(event.source_at,event.observed_at)+max_quote_age,**reservation)
 
+    def reserve_tqqq_buy(self,claim,*,attempt_id,writer_term,witness,holdings,fee_buffer,max_quote_age,max_cash_age,
+                         native_price_field,verified_quote_owner,new_cycle_id=None):
+        from .tqqq_native_buy import propose_tqqq_native_buy
+        from decimal import Decimal
+        out=lambda reason:HandoffResult(reason,attempt_id)
+        if (not self._valid_claim(claim) or claim.lane is not Lane.INFINITE_PROTECTION or writer_term!=self._writer_term):
+            return out("TQQQ_NATIVE_BUY_RUNTIME_FENCED")
+        proposal=propose_tqqq_native_buy(claim.item,scope=self._scope,now=self._gate.clock(),holdings=holdings,
+            witness=witness,fee_buffer=fee_buffer,max_quote_age=max_quote_age,max_cash_age=max_cash_age,
+            native_price_field=native_price_field,verified_quote_owner=verified_quote_owner,new_cycle_id=new_cycle_id)
+        p=proposal.proof
+        if p is None:return out(proposal.status)
+        client=f"TQQQ_INF_V3:{p.identity.lifecycle_id}:{self._scope.trading_date.isoformat()}:BUY"
+        return self._buy.reserve_then_complete(claim,identity=p.identity,attempt_id=attempt_id,client_order_key=client,qty=p.qty,
+            limit_price=Decimal(p.price_micros)/1_000_000,fee_buffer=fee_buffer,currency="USD",writer_term=writer_term,
+            cash_snapshot_id=p.cash_snapshot_id,custody_snapshot_id=p.custody_snapshot_id,
+            verified_fresh_cash=True,verified_entry_authorized=True,_native_evidence=p.payload()["digest"],_tqqq_buy=p)
+
     def reserve_verified_entry(self,claim,**inputs):
         if not self._valid_reservation(claim,inputs) or "now" in inputs:
             return HandoffResult("US_RUNTIME_FENCED",inputs.get("attempt_id"))
@@ -161,6 +179,9 @@ class IsolatedUSSessionRuntime:
         return self._sell_fence.arm(scope=self._scope,**inputs)
 
     def arm_buy(self,**inputs):
+        # Dedicated TQQQ reservation is advisory until its exact native
+        # pre-I/O and receipt contract is connected.
+        if getattr(inputs.get("identity"),"strategy_owner",None)=="TQQQ_INFINITE":return None
         if not self._linked(self._buy.outcomes,inputs):return None
         # The final risk snapshot age must use this session's clock.
         if "risk_now" in inputs:return None
