@@ -86,7 +86,7 @@ def check_risk_before_fake_send(c,buy,key,reservation,scope,proof,now,cash_revis
     # budget; an orphan or inconsistent charge cannot silently vanish.
     r,sc=buy.reserved,buy.slot_claims
     invalid=c.execute(sa.select(r.c.attempt_id).select_from(r.outerjoin(sc,r.c.attempt_id==sc.c.attempt_id)).where(
-        g._where(r,key),r.c.terminal.is_(False),sa.or_(sc.c.attempt_id.is_(None),
+        g._where(r,key),r.c.terminal.is_(False),sa.or_(r.c.infinite_trade_date.is_(None),r.c.symbol!="TQQQ"),sa.or_(sc.c.attempt_id.is_(None),
         sc.c.market!=r.c.market,sc.c.account!=r.c.account,sc.c.epoch!=r.c.epoch,
         sc.c.digest!=a.digest,sc.c.cluster.is_(None),sc.c.notional_micros.is_(None),
         sc.c.notional_micros!=r.c.qty*r.c.price_micros)).limit(1)).first()

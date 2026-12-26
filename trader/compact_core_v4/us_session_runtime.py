@@ -48,7 +48,7 @@ class IsolatedUSSessionRuntime:
         self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence)
         self._sell_fence=IsolatedPreIOFence(gateway,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence,
             native_outcomes=self._sell.outcomes,native_events=self._inbox.events)
-        self._buy_fence=IsolatedBuyPreIOFence(cash_gate,us_session_gate=self._gate)
+        self._buy_fence=IsolatedBuyPreIOFence(cash_gate,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence,us_buy_handoff=self._buy)
         self._gateway,self._cash_gate=gateway,cash_gate
         self._cash_refresh=IsolatedBuyCashRefresh(cash_gate)
         self._sell_cash_refresh=IsolatedUSSellCashRefresh(cash_gate)
@@ -179,9 +179,6 @@ class IsolatedUSSessionRuntime:
         return self._sell_fence.arm(scope=self._scope,**inputs)
 
     def arm_buy(self,**inputs):
-        # Dedicated TQQQ reservation is advisory until its exact native
-        # pre-I/O and receipt contract is connected.
-        if getattr(inputs.get("identity"),"strategy_owner",None)=="TQQQ_INFINITE":return None
         if not self._linked(self._buy.outcomes,inputs):return None
         # The final risk snapshot age must use this session's clock.
         if "risk_now" in inputs:return None
