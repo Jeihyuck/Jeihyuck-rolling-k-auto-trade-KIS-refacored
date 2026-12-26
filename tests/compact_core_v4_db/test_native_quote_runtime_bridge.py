@@ -316,3 +316,54 @@ class USBridge(BridgeFixture,unittest.TestCase):
         self.assertEqual(("CLAIMED","TQQQ"),(t.status,t.claim.item.event.symbol))
         self.assertEqual("PROTECTION_ONLY",self.bridge.claim_protection(Lane.ENTRY,term=1).status)
         self.assertEqual("EMPTY_OR_BUSY",self.runtime.claim_next(Lane.ENTRY,term=1).status)
+
+    def test_native_urgent_hard_stop_survives_fifo_overflow_and_stalled_prior(self):
+        from trader.execution_state import SemanticActionIdentity
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        import sqlalchemy as sa
+        self.start(day=date(2026,12,24));self.now=us.at(10,15,1,day=self.us.trading_date)
+        self.wire_start(self.runtime,[NativeSubscription("A","NASDAQ")],cap=1)
+        raw=wire.trade(("HDFSCNT0","DNASA")).replace("20261223","20261224")
+        normal=raw.replace("203.5","100.0").replace("203.4","99.9").replace("203.6","100.1")
+        hard=raw.replace("203.5","93.5").replace("203.4","93.4").replace("203.6","93.6")
+        self.assertEqual(1,self.receive(normal).queued)
+        self.assertEqual("QUEUED",self.bridge.dispatch_one("A"))
+        prior=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).claim
+        self.assertIsNotNone(prior)
+        self.assertEqual(1,self.receive(normal).queued)
+        self.assertEqual(1,self.receive(hard).overflow)
+        _,args=us.hard_fixture(self.us,93,symbol="A");args.pop("now")
+        result=self.bridge.claim_urgent_native_hard_stop("A",term=1,**args)
+        self.assertEqual("CLAIMED_URGENT_HARD_STOP",result.status)
+        self.assertEqual("US_WS_COLLECTOR",result.claim.item.event.source_id)
+        self.assertFalse(self.runtime._inbox.finish(prior))
+        ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"US_STANDARD","cycle",
+            "SELL:HARD_STOP_FULL_EXIT",self.us.trading_date)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.runtime.reserve_hard_stop(result.claim,**args,
+            identity=ident,attempt_id="urgent-native",client_order_key="urgent-native",writer_term=1,
+            custody_snapshot_id="snap",verified_fresh_custody=True).status)
+        token=self.runtime.arm_sell(identity=ident,symbol="A",attempt_id="urgent-native",writer_term=1,
+            custody_snapshot_id="snap",verified_fresh_quote=True)
+        self.assertIsNotNone(token)
+        fake=FakeTransport()
+        self.assertEqual("FAKE_ACK_OBSERVED",self.runtime.dispatch_sell_fake(token,fake,verified_fresh_quote=True))
+        self.assertEqual(["urgent-native"],fake.requests)
+        # Existing buffered ordinary event is retained and later admitted.
+        self.assertEqual(1,self.bridge.health()["A"]["pending"])
+        self.assertEqual("QUEUED",self.bridge.dispatch_one("A"))
+        with self.engine.connect() as db:
+            rows=db.execute(sa.select(self.runtime._inbox.events.c.state,self.runtime._inbox.events.c.urgent_hard)
+                .where(self.runtime._inbox.events.c.symbol=="A")).all()
+        self.assertCountEqual([("PENDING",False),("DONE",True),("PENDING",False)],rows)
+        self.s.gate.quarantine(self.s.owner)
+        self.assertEqual("GENERATION_FENCED",self.bridge.claim_urgent_native_hard_stop("A",term=1,**args).status)
+
+    def test_urgent_native_uses_fresh_price_only_no_fallback(self):
+        self.start(day=date(2026,12,24));self.now=us.at(10,15,1,day=self.us.trading_date)
+        self.wire_start(self.runtime,[NativeSubscription("A","NASDAQ")])
+        _,args=us.hard_fixture(self.us,93,symbol="A");args.pop("now")
+        self.assertEqual("US_URGENT_NATIVE_QUOTE_UNAVAILABLE",self.bridge.claim_urgent_native_hard_stop("A",term=1,**args).status)
+        frame=wire.trade(("HDFSCNT0","DNASA")).replace("20261223","20261224").replace("203.5","93.5").replace("203.4","93.4").replace("203.6","93.6")
+        self.receive(frame);self.now+=timedelta(seconds=6)
+        self.assertEqual("US_URGENT_NATIVE_QUOTE_UNAVAILABLE",self.bridge.claim_urgent_native_hard_stop("A",term=1,**args).status)
+        self.assertEqual(0,self.count(self.g.reservations))

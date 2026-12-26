@@ -103,6 +103,28 @@ class IsolatedNativeQuoteRuntimeBridge:
         finally:
             with self._lock:self._inflight.discard(symbol)
 
+    def claim_urgent_native_hard_stop(self,symbol,*,term,holdings,position,evidence,max_quote_age,native_price_field):
+        """Independent US hard-stop worker reads the shared current quote.
+
+        A full FIFO or an old symbol DB offer cannot hide a fresh native
+        price. No second socket, REST call, coalescing of admitted events or
+        receiver-held DB lock. Existing quote ownership/freshness and order
+        safety remain enforced by the runtime and common gateway.
+        """
+        rt=self._runtime
+        if type(rt) is not IsolatedUSSessionRuntime or symbol not in rt._workset.pb1_holdings:
+            return BridgeClaim("US_URGENT_SCOPE_FENCED")
+        if not self._supervisor.gate.is_current(self._supervisor.owner):
+            return BridgeClaim("GENERATION_FENCED")
+        try:
+            q=self._supervisor.gate.read(rt._scope,symbol,now=rt._gate.clock(),
+                max_source_age=max_quote_age,max_observed_age=max_quote_age,require_two_sided=False)
+            if q is None or not self._current(q.event):return BridgeClaim("US_URGENT_NATIVE_QUOTE_UNAVAILABLE")
+            result=rt.claim_urgent_hard_stop(q,term=term,holdings=holdings,position=position,evidence=evidence,
+                max_quote_age=max_quote_age,native_price_field=native_price_field)
+            return BridgeClaim(result.status,result.claim)
+        except (ValueError,TypeError,AttributeError):return BridgeClaim("US_URGENT_NATIVE_QUOTE_UNPROVEN")
+
     def claim_protection(self,lane,*,term):
         if lane not in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION):
             return BridgeClaim("PROTECTION_ONLY")
