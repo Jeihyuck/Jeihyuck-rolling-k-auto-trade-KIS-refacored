@@ -15,6 +15,7 @@ from .decision_events import Scope
 from .buy_cash_gate import IsolatedBuyCashGate
 from .preio_fence import FakeTransport
 from .buy_risk_preio import BuyRiskPreIOProof,check_risk_before_fake_send
+from .kr_ack_evidence import freeze_buy_intent, _digest as kr_digest
 from .kr_session_gate import select_isolated_session_gate, session_fence_status
 
 
@@ -30,6 +31,7 @@ class _BuyPermit:
     cash_snapshot_id: str
     risk_proof: BuyRiskPreIOProof|None=None
     armed_at: datetime|None=None
+    kr_native_intent: dict|None=None
 
     def token_digest(self):
         if self.risk_proof is None:return sha256(self.token.encode()).hexdigest()
@@ -37,12 +39,36 @@ class _BuyPermit:
 
 
 class IsolatedBuyPreIOFence:
-    def __init__(self, cash_gate, *, us_session_gate=None, kr_session_gate=None):
+    def __init__(self, cash_gate, *, us_session_gate=None, kr_session_gate=None, kr_buy_handoff=None):
         if not isinstance(cash_gate, IsolatedBuyCashGate):
             raise ValueError("isolated cash gate required")
         self._session=select_isolated_session_gate(us_session_gate,kr_session_gate)
         self.buy, self.g = cash_gate, cash_gate.g
+        self._kr_buy=kr_buy_handoff
         self._issued, self._lock = {}, Lock()
+
+    def _native(self,c,p,r,now):
+        if self._kr_buy is None:return p.kr_native_intent is None and not r["native_kr_order_required"]
+        if not r["native_kr_order_required"]:return False
+        if p.kr_native_intent is None:return False
+        o,e=self._kr_buy.outcomes,self._kr_buy.inbox.events
+        row=c.execute(sa.select(o).select_from(o.join(e,e.c.identity==o.c.identity)).where(
+            o.c.attempt_id==p.attempt_id,o.c.action_key==p.identity.action_key,
+            e.c.state=="DONE",e.c.digest==o.c.digest,e.c.symbol==p.symbol).with_for_update(of=o)).mappings().one_or_none()
+        try:
+            proof=row["native_kr_buy_proof"]
+            # Recheck the exact durable linked decision under the account writer.
+            if (kr_digest(proof)!=row["native_kr_buy_digest"] or proof["evidence"]!=row["native_evidence"]
+                    or proof["event_id"]!=row["identity"] or proof["event_digest"]!=row["digest"]
+                    or proof["cash_snapshot_id"]!=p.cash_snapshot_id or proof["custody_snapshot_id"]!=p.custody_snapshot_id
+                    or row["currency"]!="KRW" or row["qty"]!=r["qty"] or row["price_micros"]!=r["price_micros"]
+                    or proof["price_micros"]!=r["price_micros"] or row["client_key"]!=r["client_key"]
+                    or row["fee_micros"]!=r["fee_micros"] or now>datetime.fromisoformat(proof["quote_deadline"])):
+                return False
+            return p.kr_native_intent==freeze_buy_intent(proof,identity=p.identity,symbol=p.symbol,
+                attempt_id=p.attempt_id,client_key=r["client_key"],requested_qty=r["qty"],
+                submitted_at=datetime.fromisoformat(p.kr_native_intent["submitted_at"]))
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
 
     def _check(self, c, p, risk_now=None):
         scope, ident = p.scope, p.identity
@@ -68,6 +94,7 @@ class IsolatedBuyPreIOFence:
                 or r["writer_term"]!=p.writer_term or r["currency"]!=cash["currency"]
                 or any(r[k]!=v for k,v in physical.items())):return None
         if r["reserved_micros"] != r["qty"]*r["price_micros"]+r["fee_micros"]:return None
+        if not self._native(c,p,r,self._session.clock() if self._kr_buy is not None else None):return None
         if not check_risk_before_fake_send(c,self.buy,key,r,scope,p.risk_proof,risk_now,cash["revision"]):return None
         binding=c.execute(sa.select(self.g.binding.c.symbol).where(self.g._where(self.g.binding,{**key,"epoch":scope.epoch,"owner":ident.strategy_owner,"lifecycle":ident.lifecycle_id}))).scalar_one_or_none()
         if binding!=p.symbol:return None
@@ -81,12 +108,12 @@ class IsolatedBuyPreIOFence:
         return t
 
     def arm(self, *, scope, identity, symbol, attempt_id, writer_term, custody_snapshot_id,
-            cash_snapshot_id, verified_fresh_quote, verified_entry_authorized, verified_fresh_cash, risk_proof=None, risk_now=None):
+            cash_snapshot_id, verified_fresh_quote, verified_entry_authorized, verified_fresh_cash, risk_proof=None, risk_now=None, kr_native_intent=None):
         if (verified_fresh_quote is not True or verified_entry_authorized is not True or verified_fresh_cash is not True
                 or not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or type(writer_term) is not int or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,custody_snapshot_id,cash_snapshot_id))):return None
         if self._session is not None and not self._session.allows(scope,entry=True):return None
-        p=_BuyPermit(uuid4().hex,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id,cash_snapshot_id,risk_proof,risk_now)
+        p=_BuyPermit(uuid4().hex,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id,cash_snapshot_id,risk_proof,risk_now,kr_native_intent)
         with self.g.engine.begin() as c:
             t=self._check(c,p,risk_now)
             if t is None or t["attempt_state"]!="CREATED":return None
@@ -94,7 +121,7 @@ class IsolatedBuyPreIOFence:
             j=self.g.dispatch_journal
             if c.execute(sa.select(j.c.attempt_id).where(j.c.attempt_id==attempt_id)).first() is not None:return None
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="UNRESOLVED",cumulative_filled_qty=None,authoritative=False,_conn=c)
-            c.execute(j.insert().values(attempt_id=attempt_id,token_digest=p.token_digest(),action_key=identity.action_key,writer_term=writer_term,snapshot_id=custody_snapshot_id,status="POSSIBLE_SEND"))
+            c.execute(j.insert().values(attempt_id=attempt_id,token_digest=p.token_digest(),action_key=identity.action_key,writer_term=writer_term,snapshot_id=custody_snapshot_id,status="POSSIBLE_SEND",kr_native_intent=p.kr_native_intent))
         with self._lock:self._issued[p.token]=p
         return p
 
@@ -117,7 +144,7 @@ class IsolatedBuyPreIOFence:
             row=c.execute(sa.select(j).where(j.c.attempt_id==p.attempt_id).with_for_update()).mappings().one_or_none()
             if (row is None or row["status"]!="POSSIBLE_SEND" or row["token_digest"]!=p.token_digest()
                     or row["action_key"]!=p.identity.action_key or row["writer_term"]!=p.writer_term
-                    or row["snapshot_id"]!=p.custody_snapshot_id):return "FINAL_PREIO_FENCED"
+                    or row["snapshot_id"]!=p.custody_snapshot_id or row["kr_native_intent"]!=p.kr_native_intent):return "FINAL_PREIO_FENCED"
             if self._session is not None and not self._session.allows(p.scope,entry=True):return session_fence_status(self._session,"FINAL")
             result=transport._send(p.attempt_id)
             c.execute(j.update().where(j.c.attempt_id==p.attempt_id).values(status=result))

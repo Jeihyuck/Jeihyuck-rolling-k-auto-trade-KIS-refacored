@@ -24,7 +24,7 @@ from .kr_tp_stage_ledger import read_stage_ledger,KRStageGuard,STAGES
 from trader.kr.us_standard_profit_parity import verified_contract
 from .preio_fence import IsolatedPreIOFence
 from .buy_preio_fence import IsolatedBuyPreIOFence
-from .kr_ack_evidence import KRSubmitIntent
+from .kr_ack_evidence import KRSubmitIntent, KRBuyOrderWitness, freeze_buy_intent, _digest as kr_buy_digest
 from .custody_refresh import IsolatedCustodyRefresh
 from .kr_receipt_runtime import IsolatedKRReceiptRuntime
 
@@ -65,9 +65,9 @@ class IsolatedKRSessionRuntime:
         self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,kr_session_gate=self._entry)
         self._custody_refresh=IsolatedCustodyRefresh(gateway)
         self._sell_fence=IsolatedPreIOFence(gateway,kr_session_gate=self._protection)
-        self._buy_fence=IsolatedBuyPreIOFence(cash_gate,kr_session_gate=self._entry)
+        self._buy_fence=IsolatedBuyPreIOFence(cash_gate,kr_session_gate=self._entry,kr_buy_handoff=self._buy)
         self.receipts=IsolatedKRReceiptRuntime(scope=self._scope,gateway=gateway,cash_gate=cash_gate,
-            decision_inbox=self._inbox,sell_outcomes=self._sell.outcomes)
+            decision_inbox=self._inbox,sell_outcomes=self._sell.outcomes,buy_outcomes=self._buy.outcomes)
 
     @property
     def metadata(self):
@@ -183,7 +183,8 @@ class IsolatedKRSessionRuntime:
     def reserve_verified_entry(self,claim,**inputs):
         if (not self._valid_claim(claim) or claim.lane is not Lane.ENTRY
                 or claim.item.event.symbol in self._workset.pb1_holdings|self._workset.infinite_holdings
-                or inputs.get("writer_term")!=self._writer_term or "now" in inputs):
+                or inputs.get("writer_term")!=self._writer_term or "now" in inputs
+                or not isinstance(inputs.get("kr_order_witness"),KRBuyOrderWitness)):
             return HandoffResult("KR_RUNTIME_FENCED",inputs.get("attempt_id"))
         return self._buy.reserve_kr_ws_verified_advisory(claim,now=self._entry.clock(),**inputs)
 
@@ -222,11 +223,18 @@ class IsolatedKRSessionRuntime:
             return None
 
     def arm_buy(self,**inputs):
-        if "scope" in inputs or "risk_now" in inputs:return None
+        if any(k in inputs for k in ("scope","risk_now","kr_native_intent")):return None
         row=self._linked(self._buy.outcomes,inputs.get("identity"),inputs.get("attempt_id"),inputs.get("writer_term"))
         if row is None or not isinstance(row["native_evidence"],str) or len(row["native_evidence"])!=64 or any(
                 c not in "0123456789abcdef" for c in row["native_evidence"]):return None
-        return self._buy_fence.arm(scope=self._scope,**inputs)
+        try:
+            proof=row["native_kr_buy_proof"]
+            if kr_buy_digest(proof)!=row["native_kr_buy_digest"]:return None
+            intent=freeze_buy_intent(proof,identity=inputs["identity"],symbol=inputs["symbol"],
+                attempt_id=inputs["attempt_id"],client_key=row["client_key"],requested_qty=row["qty"],
+                submitted_at=self._entry.clock())
+        except (ValueError,TypeError,KeyError,AttributeError):return None
+        return self._buy_fence.arm(scope=self._scope,kr_native_intent=intent,**inputs)
 
     def refresh_custody(self,*,symbol,expected_revision,previous_snapshot_id,new_snapshot_id,
                         broker_holding,broker_orderable,verified_fresh_custody):

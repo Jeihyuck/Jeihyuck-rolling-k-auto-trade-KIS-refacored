@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
 from trader.settlement.core import SettlementConflict
 from .buy_cash_gate import IsolatedBuyCashGate
+from .kr_ack_evidence import verify_original_ack
 
 
 class IsolatedBuyAckInbox:
@@ -32,6 +33,21 @@ class IsolatedBuyAckInbox:
         return physical,r,custody,cash
 
     def bind_ack(self,*,identity,symbol,attempt_id,client_key,broker_order_no,exchange,proof_digest,authoritative_ack):
+        return self._bind_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,
+            broker_order_no=broker_order_no,exchange=exchange,proof_digest=proof_digest,
+            authoritative_ack=authoritative_ack,verified_native=None)
+
+    def bind_kr_original_ack(self,*,identity,symbol,attempt_id,client_key,receipt):
+        try:
+            native=verify_original_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,
+                client_key=client_key,receipt=receipt,side="BUY")
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as exc:
+            raise SettlementConflict("KR_BUY_ORIGINAL_ACK_UNPROVEN") from exc
+        return self._bind_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,
+            broker_order_no=native.broker_order_no,exchange="KRX",proof_digest=native.proof_digest,
+            authoritative_ack=True,verified_native=native)
+
+    def _bind_ack(self,*,identity,symbol,attempt_id,client_key,broker_order_no,exchange,proof_digest,authoritative_ack,verified_native):
         if (authoritative_ack is not True or not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
                 or type(identity.trade_date) is not date or any(not isinstance(x,str) or not x for x in (symbol,attempt_id,client_key,broker_order_no,exchange,proof_digest))):
             raise SettlementConflict("BUY_ACK_PROVENANCE_UNPROVEN")
@@ -40,13 +56,20 @@ class IsolatedBuyAckInbox:
         with self.engine.begin() as c:
             physical,r,_,_=self._lock(c,identity,symbol,attempt_id)
             if r["client_key"]!=client_key:raise SettlementConflict("BUY_ACK_CLIENT_KEY_CONFLICT")
+            j=c.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()
+            if (r["native_kr_order_required"] or j is not None and j["kr_native_intent"] is not None) and verified_native is None:
+                raise SettlementConflict("KR_BUY_RETAINED_ORIGINAL_ACK_REQUIRED")
+            if verified_native is not None and (not r["native_kr_order_required"] or j is None or j["kr_native_intent"]!=verified_native.intent
+                    or j["token_digest"]!=verified_native.dispatch_token_digest or j["action_key"]!=identity.action_key
+                    or j["writer_term"]!=r["writer_term"] or j["status"] not in {"POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED"}
+                    or r["qty"]!=verified_native.intent["requested_qty"] or r["price_micros"]!=verified_native.intent["price_micros"]):
+                raise SettlementConflict("KR_BUY_RETAINED_POSSIBLE_SEND_UNPROVEN")
             previous=c.execute(sa.select(table).where(table.c.attempt_id==attempt_id)).mappings().one_or_none()
             if previous is not None:
-                if all(previous[k]==v for k,v in key.items()) and previous["client_key"]==client_key and previous["proof_digest"]==proof_digest and previous["side"]=="BUY" and previous["symbol"]==symbol:
+                if all(previous[k]==v for k,v in key.items()) and previous["client_key"]==client_key and previous["proof_digest"]==proof_digest and previous["side"]=="BUY" and previous["symbol"]==symbol and (verified_native is None or (previous["native_receipt_digest"]==verified_native.receipt_digest and previous["native_received_at"]==verified_native.received_at)):
                     return "BUY_ACK_ALREADY_BOUND"
                 self._fence(c,physical)
                 return "BUY_ACK_IDENTITY_CONFLICT_FENCED"
-            j=c.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()
             a=c.execute(sa.select(self.g.actions).where(self.g.actions.c.action_key==identity.action_key).with_for_update()).mappings().one_or_none()
             t=c.execute(sa.select(self.g.attempts).where(self.g.attempts.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()
             if (r["terminal"] or j is None or j["action_key"]!=identity.action_key or j["writer_term"]!=r["writer_term"]
@@ -59,7 +82,9 @@ class IsolatedBuyAckInbox:
                 for affected in (physical,{k:peer[k] for k in physical}):self._fence(c,affected)
                 return "BUY_ACK_ORDER_ALREADY_BOUND_FENCED"
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="ACKED",cumulative_filled_qty=0,authoritative=True,_conn=c)
-            c.execute(table.insert().values(**key,attempt_id=attempt_id,symbol=symbol,side="BUY",client_key=client_key,proof_digest=proof_digest))
+            c.execute(table.insert().values(**key,attempt_id=attempt_id,symbol=symbol,side="BUY",client_key=client_key,proof_digest=proof_digest,
+                native_receipt_digest=verified_native.receipt_digest if verified_native is not None else None,
+                native_received_at=verified_native.received_at if verified_native is not None else None))
         return "BUY_ACK_BOUND_NO_DISPATCH"
 
     def _fence(self,c,physical):

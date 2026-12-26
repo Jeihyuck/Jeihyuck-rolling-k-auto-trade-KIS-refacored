@@ -14,18 +14,22 @@ from trader.settlement.core import SettlementConflict
 from .decision_events import Lane
 from .settlement_inbox import IsolatedSettlementInbox,_digest
 from .kr_sell_native_amount import NativeKRSellBook,receive_native_kr_sell,_order_no,verify_native_kr_book_proof
-from .kr_ack_evidence import KRSubmitIntent,_qty
+from .kr_ack_evidence import KRSubmitIntent,_qty,freeze_buy_intent,_digest as kr_buy_digest
+from .buy_ack_inbox import IsolatedBuyAckInbox
 from .kr_pb1_native_proposal import kr_proof_digest
 
 KST=ZoneInfo("Asia/Seoul")
 
 
 class IsolatedKRReceiptRuntime:
-    def __init__(self,*,scope,gateway,cash_gate,decision_inbox,sell_outcomes):
+    def __init__(self,*,scope,gateway,cash_gate,decision_inbox,sell_outcomes,buy_outcomes=None):
         self.scope,self.g,self.engine=scope,gateway,gateway.engine
         self.account=sha256(scope.account.encode()).hexdigest()
         self.sell=IsolatedSettlementInbox(gateway,cash_gate=cash_gate)
         self.outcomes=sell_outcomes
+        self.buy=IsolatedBuyAckInbox(cash_gate)
+        self.buy_outcomes=buy_outcomes
+        self.entry_key=decision_inbox.key(scope,Lane.ENTRY)
         self.events=decision_inbox.events
         self.lane_key=decision_inbox.key(scope,Lane.PB1_PROTECTION)
 
@@ -64,6 +68,41 @@ class IsolatedKRReceiptRuntime:
             return row
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as exc:
             raise SettlementConflict("KR_RECEIPT_NATIVE_INTENT_UNPROVEN") from exc
+
+    def _linked_buy(self,*,identity,symbol,attempt_id,client_key):
+        if (self.buy_outcomes is None or not isinstance(identity,SemanticActionIdentity)
+                or identity.env!="practice" or identity.market!="KR" or identity.account_id!=self.account
+                or identity.trading_epoch_id!=self.scope.epoch or identity.trade_date!=self.scope.trading_date
+                or identity.strategy_owner!="PB1"):
+            raise SettlementConflict("KR_BUY_RECEIPT_SCOPE_UNPROVEN")
+        o,r,j,e=self.buy_outcomes,self.buy.buy.reserved,self.g.dispatch_journal,self.events
+        stmt=sa.select(o,j.c.kr_native_intent,j.c.token_digest).select_from(
+            o.join(r,o.c.attempt_id==r.c.attempt_id).join(j,j.c.attempt_id==r.c.attempt_id)
+             .join(e,e.c.identity==o.c.identity)).where(
+            o.c.attempt_id==attempt_id,o.c.action_key==identity.action_key,o.c.client_key==client_key,
+            r.c.action_key==identity.action_key,r.c.client_key==client_key,r.c.market=="KR",r.c.account==self.account,
+            r.c.symbol==symbol,r.c.native_kr_order_required.is_(True),o.c.qty==r.c.qty,o.c.price_micros==r.c.price_micros,
+            j.c.action_key==identity.action_key,j.c.writer_term==r.c.writer_term,
+            j.c.status.in_(("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")),e.c.state=="DONE",
+            e.c.digest==o.c.digest,e.c.lane_key==self.entry_key,e.c.symbol==symbol)
+        with self.engine.connect() as c:row=c.execute(stmt).mappings().one_or_none()
+        try:
+            proof=row["native_kr_buy_proof"];intent=row["kr_native_intent"]
+            if (kr_buy_digest(proof)!=row["native_kr_buy_digest"] or proof["evidence"]!=row["native_evidence"]
+                    or proof["event_id"]!=row["identity"] or proof["event_digest"]!=row["digest"]
+                    or proof["price_micros"]!=row["price_micros"]
+                    or freeze_buy_intent(proof,identity=identity,symbol=symbol,attempt_id=attempt_id,
+                        client_key=client_key,requested_qty=row["qty"],
+                        submitted_at=datetime.fromisoformat(intent["submitted_at"]))!=intent):
+                raise ValueError("linked original BUY intent mismatch")
+            return row
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError) as exc:
+            raise SettlementConflict("KR_BUY_RECEIPT_NATIVE_INTENT_UNPROVEN") from exc
+
+    def bind_buy_ack(self,*,identity,symbol,attempt_id,client_key,receipt):
+        self._linked_buy(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
+        return self.buy.bind_kr_original_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,
+                                             client_key=client_key,receipt=receipt)
 
     def bind_sell_ack(self,*,identity,symbol,attempt_id,client_key,receipt):
         self._linked(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
