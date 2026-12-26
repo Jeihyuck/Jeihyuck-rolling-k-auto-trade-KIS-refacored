@@ -99,12 +99,18 @@ class IsolatedDecisionReservationHandoff:
             _native_quote_deadline=min(claim.item.event.source_at,claim.item.event.observed_at)+max_quote_age,**reservation)
 
     def reserve_then_complete(self,claim,*,identity,attempt_id,client_order_key,qty,writer_term,
-                              custody_snapshot_id,verified_fresh_custody,_prior_soft_fill=None,_kr_native_proof=None,_kr_stage_guard=None,_native_quote_deadline=None):
+                              custody_snapshot_id,verified_fresh_custody,_prior_soft_fill=None,_kr_native_proof=None,_kr_stage_guard=None,_native_quote_deadline=None,_tqqq_exit_proof=None):
         blocked=lambda reason:HandoffResult(reason,attempt_id)
         if (not isinstance(identity,SemanticActionIdentity) or not isinstance(claim,DurableDecisionClaim) or claim.lane not in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION)
                 or claim.item.quote is None or claim.scope!=claim.item.event.scope
                 or claim.item.lane is not claim.lane or event_identity(claim.item)!=claim.identity):
             return blocked("ADVISORY_IDENTITY_UNPROVEN")
+        if _tqqq_exit_proof is not None:
+            from .tqqq_exit_ledger import TQQQExitProof
+            if (type(_tqqq_exit_proof) is not TQQQExitProof or _tqqq_exit_proof.identity!=identity
+                    or _tqqq_exit_proof.scope!=claim.scope or _tqqq_exit_proof.qty!=qty or _tqqq_exit_proof.event_id!=claim.identity
+                    or _tqqq_exit_proof.event_digest!=encode(claim.item)[1] or claim.lane is not Lane.INFINITE_PROTECTION
+                    or _kr_native_proof is not None or _prior_soft_fill is not None):return blocked("TQQQ_NATIVE_EXIT_PROOF_UNPROVEN")
         # The original account/owner/lifecycle proof stays in native gateway.
         expected_owner=("PB1" if claim.scope.market=="KR" else "US_STANDARD") if claim.lane is Lane.PB1_PROTECTION else ("KR_INFINITE" if claim.scope.market=="KR" else "TQQQ_INFINITE")
         if identity.strategy_owner!=expected_owner:return blocked("ADVISORY_OWNER_MISMATCH")
@@ -182,6 +188,10 @@ class IsolatedDecisionReservationHandoff:
                 old=c.execute(sa.select(self.outcomes).where(self.outcomes.c.identity==claim.identity)).mappings().one_or_none()
                 if old is not None:
                     if event["state"]=="DONE" and all(old[k]==v for k,v in dict(digest=digest,action_key=identity.action_key,attempt_id=attempt_id,client_key=client_order_key,qty=qty,native_kr_proof=native_payload,native_kr_proof_digest=native_digest,native_quote_deadline=deadline_text,native_quote_deadline_digest=deadline_digest).items()):
+                        if _tqqq_exit_proof is not None:
+                            table=self.gateway.tqqq_exit_proofs
+                            prior=c.execute(sa.select(table.c.payload).where(table.c.attempt_id==attempt_id)).scalar_one_or_none()
+                            if prior!=_tqqq_exit_proof.payload():return blocked("ADVISORY_OUTCOME_CONFLICT")
                         return blocked("ALREADY_LINKED_NO_DISPATCH")
                     return blocked("ADVISORY_OUTCOME_CONFLICT")
                 if event["state"]!="CLAIMED" or event["token"]!=claim.token or event["term"]!=claim.term:
@@ -196,7 +206,8 @@ class IsolatedDecisionReservationHandoff:
                     _kr_infinite_proof=_kr_native_proof if _kr_native_proof is not None
                         and identity.strategy_owner=="KR_INFINITE" else None,
                     _kr_infinite_stage_tables=(self.outcomes,self.inbox.events) if _kr_native_proof is not None
-                        and identity.strategy_owner=="KR_INFINITE" else None)
+                        and identity.strategy_owner=="KR_INFINITE" else None,
+                    _tqqq_exit_proof=_tqqq_exit_proof,_tqqq_stage_tables=(self.outcomes,self.inbox.events) if _tqqq_exit_proof is not None else None)
                 if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":return blocked(result.status)
                 if not native_current():raise NativeGenerationExpired()
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()

@@ -66,6 +66,12 @@ class IsolatedReservationGateway:
         # Independent recovery cursor: never locked by the protection lane.
         sa.Index("ix_cc_v4_iso_recovery_pending",self.reservations.c.market,
                  self.reservations.c.account,self.reservations.c.terminal,self.reservations.c.attempt_id)
+        self.tqqq_exit_proofs=sa.Table("cc_v4_iso_tqqq_exit_proof",self.metadata,
+            sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),
+            sa.Column("account",sa.String,nullable=False),sa.Column("epoch",sa.String,nullable=False),
+            sa.Column("cycle",sa.String,nullable=False),sa.Column("stage_group",sa.String,nullable=False),
+            sa.Column("payload",sa.JSON,nullable=False),sa.Column("proof_digest",sa.String(64),nullable=False),
+            sa.UniqueConstraint("market","account","epoch","cycle","stage_group"))
         self.recovery_cursor = sa.Table("cc_v4_iso_recovery_cursor",self.metadata,
             sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
             sa.Column("last_attempt_id",sa.String),sa.Column("active_token",sa.String),
@@ -120,7 +126,7 @@ class IsolatedReservationGateway:
     def reserve_sell(self, *, scope: Scope, identity: SemanticActionIdentity,
                      symbol: str, attempt_id: str, client_order_key: str, qty: int,
                      writer_term: int, custody_snapshot_id: str,
-                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None,_kr_infinite_proof=None,_kr_infinite_stage_tables=None) -> ReservationResult:
+                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None,_kr_infinite_proof=None,_kr_infinite_stage_tables=None,_tqqq_exit_proof=None,_tqqq_stage_tables=None) -> ReservationResult:
         """Reserve an initial native claim; uncertain/prior orders never retried.
 
         All IDs are explicit assertions sourced by the isolated fixture. Native
@@ -144,6 +150,18 @@ class IsolatedReservationGateway:
         action=identity.action.upper()
         if not (action.startswith("SELL:") or (identity.strategy_owner == "TQQQ_INFINITE" and action == "TAKE_PROFIT_TQQQ_INFINITE")):
             return blocked("UNPROVEN_SELL_ACTION")
+        if _tqqq_exit_proof is not None:
+            from .tqqq_exit_ledger import TQQQExitProof,ACTION,INITIAL_STAGES
+            p=_tqqq_exit_proof
+            if (type(p) is not TQQQExitProof or scope.market!="US" or symbol!="TQQQ" or identity.strategy_owner!="TQQQ_INFINITE"
+                    or identity.action!=ACTION or p.identity!=identity or p.scope!=scope or p.qty!=qty or identity.action_instance!=p.group
+                    or p.group not in ("TP1","TP2","CAPITAL_RECOVERY")
+                    or (p.group=="TP1" and p.native_stage not in INITIAL_STAGES-{"CAPITAL_RECOVERY"})
+                    or (p.group!="TP1" and p.native_stage!=p.group)
+                    or not isinstance(_tqqq_stage_tables,tuple) or len(_tqqq_stage_tables)!=2):
+                return blocked("TQQQ_NATIVE_EXIT_PROOF_UNPROVEN")
+        elif identity.strategy_owner=="TQQQ_INFINITE" and identity.action_instance is not None:
+            return blocked("TQQQ_NATIVE_EXIT_PROOF_REQUIRED")
         native_infinite=identity.strategy_owner=="KR_INFINITE" and identity.action in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT")
         if native_infinite or _kr_infinite_proof is not None:
             from .kr_infinite_protection import KRInfiniteProtectionProof
@@ -267,9 +285,21 @@ class IsolatedReservationGateway:
                             or prior.portfolio_epoch!=_kr_infinite_proof.portfolio_epoch_id
                             or prior.residual!=inventory["holding"] or qty!=inventory["holding"])):
                     return blocked("KR_INF_INITIAL_EXIT_CHANGED")
+            if _tqqq_exit_proof is not None:
+                from .tqqq_exit_ledger import first_exit
+                p=_tqqq_exit_proof
+                if (inventory["holding"],inventory["orderable"])!=(p.holding,p.orderable):return blocked("TQQQ_NATIVE_CUSTODY_CHANGED")
+                if remaining:return blocked("TQQQ_NATIVE_EXIT_PENDING")
+                prior=first_exit(conn,self,scope=scope,cycle=identity.lifecycle_id,outcomes=_tqqq_stage_tables[0],events=_tqqq_stage_tables[1])
+                if (p.group=="TP2" and (prior.status!="TQQQ_FIRST_EXIT_VERIFIED" or prior.digest!=p.prior_digest or prior.residual!=inventory["holding"] or qty!=inventory["orderable"])
+                    or p.group!="TP2" and (prior.status!="TQQQ_FIRST_EXIT_ABSENT" or p.prior_digest is not None)):
+                    return blocked("TQQQ_NATIVE_STAGE_CHANGED")
             # No retry permissions until a separate terminal-evidence path proves them.
             result=self.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=fresh_no_send,allow_partial_retry=False,_conn=conn)
             if not result.acquired:
                 return blocked("SEMANTIC_CLAIM_BLOCKED")
             conn.execute(self.reservations.insert().values(**physical,attempt_id=attempt_id,action_key=identity.action_key,writer_term=writer_term,client_key=client_order_key,requested=qty))
+            if _tqqq_exit_proof is not None:
+                p=_tqqq_exit_proof;payload=p.payload()
+                conn.execute(self.tqqq_exit_proofs.insert().values(attempt_id=attempt_id,market="US",account=identity.account_id,epoch=scope.epoch,cycle=identity.lifecycle_id,stage_group=p.group,payload=payload,proof_digest=payload["digest"]))
         return ReservationResult("RESERVED_NOT_DISPATCH_AUTHORIZED",attempt_id,qty)

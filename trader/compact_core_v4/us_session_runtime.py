@@ -33,6 +33,14 @@ class ClaimOutcome:
     claim: DurableDecisionClaim | None = None
 
 
+@dataclass(frozen=True)
+class TQQQExitOutcome:
+    status:str
+    attempt_id:str
+    identity:object|None=None
+    qty:int=0
+
+
 class IsolatedUSSessionRuntime:
     def __init__(self, *, gateway, cash_gate, window, workset, clock, writer_term):
         if (not isinstance(gateway, IsolatedReservationGateway)
@@ -116,6 +124,7 @@ class IsolatedUSSessionRuntime:
         from trader.execution_state import SemanticActionIdentity
         from .tqqq_protection import evaluate_tqqq_protection
         out=lambda reason:HandoffResult(reason,reservation.get("attempt_id"))
+        if isinstance(claim,DurableDecisionClaim) and claim.item.event.source_id=="US_WS_COLLECTOR":return out("TQQQ_NATIVE_STAGE_ROUTE_REQUIRED")
         if (not self._valid_reservation(claim,reservation) or claim.lane is not Lane.INFINITE_PROTECTION
                 or not isinstance(native,dict) or "scope" in native or "qty" in reservation
                 or verified_quote_owner is not True or not isinstance(max_quote_age,timedelta)
@@ -139,6 +148,55 @@ class IsolatedUSSessionRuntime:
             return out("TQQQ_EVIDENCE_UNPROVEN")
         return self._sell.reserve_then_complete(claim,qty=decision.advisory_sell_qty,
             _native_quote_deadline=min(event.source_at,event.observed_at)+max_quote_age,**reservation)
+
+    def reserve_tqqq_native_tp(self,claim,*,native,holdings,verified_quote_owner,max_quote_age,attempt_id,writer_term,
+                               custody_snapshot_id,verified_fresh_custody):
+        from trader.execution_state import SemanticActionIdentity
+        from trader.us.infinite.models import InfiniteState,PositionSnapshot,Status
+        from .tqqq_protection import evaluate_tqqq_protection
+        from .tqqq_exit_ledger import TQQQExitProof,first_exit,ACTION,INITIAL_STAGES
+        from .holding_ownership import HoldingProof
+        from .decision_payload import encode
+        from dataclasses import replace
+        from hashlib import sha256
+        out=lambda reason:TQQQExitOutcome(reason,attempt_id)
+        if (not self._valid_claim(claim) or claim.lane is not Lane.INFINITE_PROTECTION or claim.item.event.source_id!="US_WS_COLLECTOR"
+            or writer_term!=self._writer_term or verified_quote_owner is not True or verified_fresh_custody is not True
+            or not isinstance(native,dict) or "scope" in native or not isinstance(max_quote_age,timedelta) or max_quote_age<=timedelta(0)
+            or not isinstance(holdings,HoldingProof) or holdings.scope!=self._scope or not holdings.account_proven
+            or any(s in ("*","TQQQ") for s,_ in holdings.blocked)):return out("TQQQ_NATIVE_EXIT_PROOF_UNPROVEN")
+        try:
+            state=native["state"];position=native["position"];event=claim.item.event;now=self._gate.clock()
+            if (not isinstance(state,InfiniteState) or not state.cycle_id or not isinstance(position,PositionSnapshot)
+                or not timedelta(0)<=now-event.source_at<=max_quote_age or not timedelta(0)<=now-event.observed_at<=max_quote_age):
+                return out("TQQQ_NATIVE_EXIT_PROOF_UNPROVEN")
+            owned=[h for h in holdings.proven if h.symbol=="TQQQ"]
+            if len(owned)!=1 or (owned[0].owner,owned[0].cycle_id,owned[0].quantity,owned[0].orderable)!=("TQQQ_INFINITE",state.cycle_id,position.qty,position.orderable_qty):
+                return out("TQQQ_NATIVE_EXIT_CUSTODY_UNPROVEN")
+            with self._inbox.engine.connect() as db:
+                prior=first_exit(db,self._gateway,scope=self._scope,cycle=state.cycle_id,outcomes=self._sell.outcomes,events=self._inbox.events)
+            if prior.status=="TQQQ_FIRST_EXIT_VERIFIED":
+                if prior.residual!=position.qty:return out("TQQQ_NATIVE_STAGE_CUSTODY_MISMATCH")
+                state=replace(state,status=Status.ACTIVE,metadata={**state.metadata,"profit_stage":prior.stage+"_FILLED",
+                    "pending_profit_stage":None,"tp1_sold_qty":prior.qty})
+            elif prior.status=="TQQQ_FIRST_EXIT_ABSENT":
+                if str(state.metadata.get("profit_stage") or "NONE").upper() not in ("NONE","TP1_PENDING") or state.metadata.get("pending_profit_stage"):
+                    return out("TQQQ_NATIVE_PRIOR_STAGE_REQUIRED")
+            else:return out(prior.status)
+            d=evaluate_tqqq_protection(claim.item,scope=self._scope,**(native|{"state":state}))
+            if d.advisory_sell_qty<=0:return out("TQQQ_PROTECTION_NOT_TRIGGERED")
+            stage=d.native_reason.removeprefix("TAKE_PROFIT_");group="TP1" if stage.startswith("TP1") else stage
+            if (stage not in INITIAL_STAGES|{"TP2"} or (group=="TP2")!=(prior.status=="TQQQ_FIRST_EXIT_VERIFIED")):
+                return out("TQQQ_NATIVE_STAGE_MISMATCH")
+            identity=SemanticActionIdentity("practice",sha256(self._scope.account.encode()).hexdigest(),"US",self._scope.epoch,
+                "TQQQ_INFINITE",state.cycle_id,ACTION,self._scope.trading_date,action_instance=group)
+            client=f"TQQQ_INF_V3:{state.cycle_id}:{self._scope.trading_date.isoformat()}:{stage}"
+            proof=TQQQExitProof(self._scope,identity,stage,group,d.advisory_sell_qty,position.qty,position.orderable_qty,claim.identity,encode(claim.item)[1],prior.digest)
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return out("TQQQ_NATIVE_EXIT_PROOF_UNPROVEN")
+        result=self._sell.reserve_then_complete(claim,identity=identity,attempt_id=attempt_id,client_order_key=client,qty=proof.qty,writer_term=writer_term,
+            custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,_tqqq_exit_proof=proof,
+            _native_quote_deadline=min(event.source_at,event.observed_at)+max_quote_age)
+        return TQQQExitOutcome(result.status,attempt_id,identity,proof.qty)
 
     def reserve_tqqq_buy(self,claim,*,attempt_id,writer_term,witness,holdings,fee_buffer,max_quote_age,max_cash_age,
                          native_price_field,verified_quote_owner,new_cycle_id=None):

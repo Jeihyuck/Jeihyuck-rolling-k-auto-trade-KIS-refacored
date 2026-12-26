@@ -98,6 +98,10 @@ class IsolatedPreIOFence:
                     or prior.portfolio_epoch!=kr_infinite_stage[1] or prior.residual!=custody["holding"]
                     or r["requested"]!=custody["holding"]):
                 return None
+        if identity.strategy_owner=="TQQQ_INFINITE" and identity.action_instance is not None:
+            from .tqqq_exit_ledger import linked_stage_current
+            if self._native is None or not linked_stage_current(conn,self.g,scope=scope,identity=identity,symbol=symbol,
+                    attempt_id=attempt,custody=custody,outcomes=self._native_outcomes,events=self._native_events):return None
         return t
 
     def arm(self,*,scope:Scope,identity:SemanticActionIdentity,symbol:str,attempt_id:str,
