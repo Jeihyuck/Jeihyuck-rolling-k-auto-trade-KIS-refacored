@@ -11,6 +11,7 @@ from trader.settlement.schema import metadata as settlement_md, applications
 from trader.compact_core_v4.buy_cash_refresh import TerminalBuyCashProof
 from trader.compact_core_v4.close_review import FinalBrokerSnapshot, FinalBrokerHolding
 from trader.compact_core_v4.close_order_review import FinalOrderSnapshot, FinalOrder
+from trader.compact_core_v4.us_sell_cash_refresh import USSellCashProof
 from trader.compact_core_v4.decision_events import Scope,Lane,DecisionEvent,DecisionWorkset,EventKind
 from trader.compact_core_v4.completed_bars import CompletedBar,IncrementalBarWindow
 from trader.compact_core_v4.shared_quotes import QuoteSnapshot
@@ -164,6 +165,53 @@ class MandatoryProtectionRuntime(unittest.TestCase):
         self.assertIn("BUY_CASH_SNAPSHOT_UNVERIFIED",result.global_reasons)
         self.assertIn("FINAL_BROKER_CASH_MISMATCH",result.global_reasons)
         self.assertEqual((),result.symbols)  # Exact SELL order ledger/stock proof match.
+        # Broker spendable is independently observed, not computed as
+        # initial cash + gross receipts (0.70 difference in this fixture).
+        broker=replace(broker,spendable=Decimal("2094.10"))
+        proof=USSellCashProof(self.us,"cash","sell-cash",4,1,orders,broker)
+        self.assertEqual("SELL_CASH_REVISION_STALE",self.runtime.refresh_sell_cash(replace(proof,revision=3)))
+        self.assertEqual("SELL_CASH_PROOF_UNPROVEN",self.runtime.refresh_sell_cash(replace(proof,writer_term=2)))
+        self.assertEqual("SELL_CASH_ORIGINAL_EVIDENCE_UNPROVEN",self.runtime.refresh_sell_cash(
+            replace(proof,broker_snapshot=replace(broker,spendable_before_local_reserves=False))))
+        self.assertEqual("SELL_CASH_ORIGINAL_EVIDENCE_UNPROVEN",self.runtime.refresh_sell_cash(
+            replace(proof,broker_snapshot=replace(broker,observed_at=now-timedelta(seconds=1)))))
+        self.assertEqual("SELL_CASH_ORIGINAL_ORDER_MISMATCH",self.runtime.refresh_sell_cash(
+            replace(proof,original_orders=replace(orders,orders=orders.orders[:1]))))
+        bad=replace(orders,orders=(orders.orders[0],replace(orders.orders[1],notional=Decimal("1064.79"))))
+        self.assertEqual("SELL_CASH_ORIGINAL_ORDER_MISMATCH",self.runtime.refresh_sell_cash(replace(proof,original_orders=bad)))
+        self.assertEqual("SELL_CASH_CUSTODY_MISMATCH",self.runtime.refresh_sell_cash(
+            replace(proof,broker_snapshot=replace(broker,holdings=(FinalBrokerHolding("TQQQ",9,8),)))))
+        # An unaccounted pending receipt blocks even a matching original book.
+        with self.engine.begin() as c:
+            c.execute(self.g.receipts.insert().values(digest="unverified",market="US",account=self.account,
+                symbol="B",attempt_id="old",body={},state="PENDING"))
+        self.assertEqual("SELL_CASH_PENDING_ACCOUNT_RECEIPT",self.runtime.refresh_sell_cash(proof))
+        with self.engine.begin() as c:
+            c.execute(self.g.receipts.delete().where(self.g.receipts.c.digest=="unverified"))
+        def fail_cash(conn,cursor,statement,parameters,context,executemany):
+            if statement.startswith("UPDATE cc_v4_iso_buy_cash SET snapshot_id="):
+                raise RuntimeError("simulated post-journal write failure")
+        sa.event.listen(self.engine,"before_cursor_execute",fail_cash)
+        try:
+            with self.assertRaises(RuntimeError):self.runtime.refresh_sell_cash(proof)
+        finally:sa.event.remove(self.engine,"before_cursor_execute",fail_cash)
+        self.assertEqual(0,self.count(self.buy.sell_cash_refreshes))
+        with self.engine.connect() as c:
+            self.assertEqual((4,True,100000000),tuple(c.execute(sa.select(self.buy.cash.c.revision,
+                self.buy.cash.c.uncertain,self.buy.cash.c.spendable_micros).where(self.buy.cash.c.market=="US")).one()))
+        self.assertEqual("SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_sell_cash(proof))
+        self.engine.dispose();self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g);self.runtime=self.reopen()
+        self.assertEqual("SELL_CASH_ALREADY_APPLIED",self.runtime.refresh_sell_cash(proof))
+        with self.engine.connect() as c:
+            self.assertEqual((5,False,2094100000),tuple(c.execute(sa.select(self.buy.cash.c.revision,
+                self.buy.cash.c.uncertain,self.buy.cash.c.spendable_micros).where(self.buy.cash.c.market=="US")).one()))
+            self.assertEqual(1,c.execute(sa.select(sa.func.count()).select_from(self.buy.sell_cash_refreshes)).scalar_one())
+        final=self.runtime.review_close(expected_holdings=frozenset({"A","TQQQ"}),day_exit_symbols=frozenset({"A"}),
+                                        broker_snapshot=broker,original_orders=orders)
+        self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",final.state)
+        self.assertEqual("SELL_CASH_SNAPSHOT_REUSED_OR_STALE",self.runtime.refresh_sell_cash(
+            replace(proof,broker_snapshot=replace(broker,spendable=Decimal("2094.80")))))
+
         self.assertEqual(["hard","tq"],fake.requests)
 
     def test_am_end_is_not_market_close(self):

@@ -69,6 +69,10 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                 return "CASH_REFRESH_CANCEL_EVIDENCE_UNPROVEN"
             if r["terminal"] or (cancellation is None and filled!=r["qty"]) or debit!=r["filled_cost_micros"] or fee>r["fee_micros"]:
                 return "CASH_REFRESH_FULL_FILL_OR_DEBIT_UNPROVEN"
+            sell_journal=self.buy.sell_cash_refreshes
+            if c.execute(sa.select(sell_journal.c.snapshot_id).where(self.g._where(sell_journal,key),sa.or_(
+                    sell_journal.c.snapshot_id==proof.snapshot_id,sell_journal.c.previous_snapshot_id==proof.snapshot_id))).first():
+                return "CASH_REFRESH_SNAPSHOT_REUSED"
             if c.execute(sa.select(journal.c.attempt_id).where(self.g._where(journal,key),sa.or_(journal.c.snapshot_id==proof.snapshot_id,journal.c.previous_snapshot_id==proof.snapshot_id))).first():
                 return "CASH_REFRESH_SNAPSHOT_REUSED"
             if c.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,key),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():

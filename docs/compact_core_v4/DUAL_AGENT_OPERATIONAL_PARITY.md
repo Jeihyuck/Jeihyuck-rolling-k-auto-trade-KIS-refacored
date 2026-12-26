@@ -263,3 +263,22 @@ unverified pending a separate fresh SELL cash proof. Legacy isolated tests
 without a combined cash gate retain their previous behavior.
 No real provider credentials, scheduler, production DB, trading policy
 or order authority added. Rollback: revert this isolated linkage change.
+
+### US session integration: account-wide terminal SELL cash proof
+After the SELL atomic cash invalidation, the runtime can now clear that cash
+fence only from an independent complete same-account USD spendable snapshot
+and matching complete original order book (not calculated proceeds).
+Cash revision and current writer are checked under account lock, original
+orders precede the fresh cash sample; unresolved reservations/claims,
+pending receipts, missing terminal BUY cash proof, uncertain or mismatching
+custody and original order economics all prevent refresh. One batched order
+and ledger compare covers the account; no per-symbol cash fetch. Durable
+proof journal + cash update are atomic. Snapshot IDs are non-reusable across
+BUY/SELL refresh journals; same snapshot replay only succeeds while current.
+The native PB1 10 / TQQQ 20 synthetic fixture's gross receipts total 1994.80,
+but independent broker spendable 2094.10 (rather than 2094.80) is used exactly.
+Full original order, holdings, orderable and cash Close comparison clears
+only after this proof; wrong monetary amount, missing order, stale revision,
+incomplete/earlier broker snapshot and pending receipts block. Rollback and
+restart exact replay do not double-credit or release a BUY reservation.
+No real source, transfer, broker action, strategy change or deployment.
