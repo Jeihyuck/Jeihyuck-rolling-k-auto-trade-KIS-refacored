@@ -28,7 +28,7 @@ class IsolatedKRReceiptRuntime:
         self.account=sha256(scope.account.encode()).hexdigest()
         self.sell=IsolatedSettlementInbox(gateway,cash_gate=cash_gate)
         self.outcomes=sell_outcomes
-        self.buy=IsolatedBuySettlementInbox(cash_gate)
+        self.buy=IsolatedBuySettlementInbox(cash_gate,kr_stage_tables=(sell_outcomes,decision_inbox.events))
         self.buy_outcomes=buy_outcomes
         self.entry_key=decision_inbox.key(scope,Lane.ENTRY)
         self.events=decision_inbox.events

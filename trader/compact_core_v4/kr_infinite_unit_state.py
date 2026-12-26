@@ -29,7 +29,7 @@ def _decode_state(raw):
     return State(**d)
 
 
-def advance_kr_infinite_unit(conn,buy,*,identity,res,obs,total,delta_qty,delta_cost):
+def advance_kr_infinite_unit(conn,buy,*,identity,res,obs,total,delta_qty,delta_cost,kr_stage_tables=None):
     try:
         payload=res["native_infinite_buy_proof"];data=payload["data"]
         if (payload["kind"]!="KR_INFINITE_NATIVE_ADD_V2" or kr_proof_digest(data)!=payload["digest"]
@@ -37,6 +37,14 @@ def advance_kr_infinite_unit(conn,buy,*,identity,res,obs,total,delta_qty,delta_c
                 or identity.action!="BUY:KR_INFINITE:UNIT:"+str(data["unit_no"])
                 or data["identity"]!=_json(asdict(identity)) or data["qty"]!=res["qty"]):
             raise ValueError("original unit baseline missing")
+        if data.get("completed_cycle") is not None:
+            from .decision_events import Scope
+            from .kr_infinite_cycle_close import linked_kr_successor_history
+            scope=Scope("KR",data["scope"]["account"],identity.trade_date,identity.trading_epoch_id)
+            if (not isinstance(kr_stage_tables,tuple) or len(kr_stage_tables)!=2
+                or not linked_kr_successor_history(conn,buy,scope=scope,identity=identity,attempt_id=res["attempt_id"],
+                    data=data,outcomes=kr_stage_tables[0],events=kr_stage_tables[1])):
+                raise ValueError("predecessor original closure conflict")
         key=dict(market="KR",account=identity.account_id,epoch=identity.trading_epoch_id,cycle=identity.lifecycle_id)
         table=buy.kr_infinite_units
         old=conn.execute(sa.select(table).where(buy.g._where(table,key)).with_for_update()).mappings().one_or_none()

@@ -43,7 +43,7 @@ class _BuyPermit:
 
 
 class IsolatedBuyPreIOFence:
-    def __init__(self, cash_gate, *, us_session_gate=None, kr_session_gate=None, kr_buy_handoff=None,native_quote_fence=None,us_buy_handoff=None,tqqq_sell_handoff=None):
+    def __init__(self, cash_gate, *, us_session_gate=None, kr_session_gate=None, kr_buy_handoff=None,native_quote_fence=None,us_buy_handoff=None,tqqq_sell_handoff=None,kr_sell_handoff=None):
         if not isinstance(cash_gate, IsolatedBuyCashGate):
             raise ValueError("isolated cash gate required")
         self._session=select_isolated_session_gate(us_session_gate,kr_session_gate)
@@ -51,6 +51,7 @@ class IsolatedBuyPreIOFence:
         self._kr_buy=kr_buy_handoff
         self._native_buy=kr_buy_handoff or us_buy_handoff
         self._tqqq_sell=tqqq_sell_handoff
+        self._kr_sell=kr_sell_handoff
         if native_quote_fence is not None and (type(native_quote_fence) is not NativeQuoteGenerationFence or self._session is None or self._native_buy is None):
             raise ValueError("exact isolated native BUY linked fence required")
         self._native_quote_fence=native_quote_fence
@@ -76,6 +77,10 @@ class IsolatedBuyPreIOFence:
                         or (custody["holding"],custody["orderable"])!=(data["holding"],data["orderable"])
                         or now>datetime.fromisoformat(data["quote_deadline"]) or now>datetime.fromisoformat(data["cash_deadline"])):
                     return False
+                if data.get("completed_cycle") is not None:
+                    from .kr_infinite_cycle_close import linked_kr_successor_current
+                    if self._kr_sell is None or not linked_kr_successor_current(c,self.buy,scope=p.scope,identity=p.identity,
+                        attempt_id=p.attempt_id,data=data,outcomes=self._kr_sell.outcomes,events=e):return False
                 other=self.buy.reserved.alias("earlier_infinite_unit")
                 a=self.g.actions
                 if c.execute(sa.select(other.c.attempt_id).select_from(other.join(a,a.c.action_key==other.c.action_key)).where(
