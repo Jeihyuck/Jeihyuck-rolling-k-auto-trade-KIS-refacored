@@ -2733,8 +2733,8 @@
       "pr": 451,
       "title": "fix(kr practice): reconcile verified late fills after partial close sells",
       "merged_at": "2026-12-20T12:45:44Z",
-      "status": "REVIEW_REQUIRED",
-      "evidence": ""
+      "status": "PARTIAL_REVIEW",
+      "evidence": "Source PR #451 exact current-invocation CLOSE partial SELL probe, cached-auth one shared CCLD budget and no order writes reviewed. V4 #573 merge f2b9cd872d1c770cebbc14189771a2036b4936e6 retains original ACK and applies partial/final native economic receipt across close/restart. Native cached-token targeted close query and original runner parity still pending."
     },
     {
       "pr": 452,
@@ -2789,15 +2789,15 @@
       "pr": 459,
       "title": "V4 US: isolate and budget historical protective-stop debt proof at Close",
       "merged_at": "2026-12-24T01:51:34Z",
-      "status": "REVIEW_REQUIRED",
-      "evidence": ""
+      "status": "PARTIAL_REVIEW",
+      "evidence": "Source PR #459 increases only CLOSE stop-debt budget to 45s and verifies source-day account/page completeness before sharing broker book. V4 #556/#557 independent bounded worker and account/date source sharing; #558 fair rotation. Source KIS reader, actual 45s CLOSE budget and restart/practice parity not verified."
     },
     {
       "pr": 460,
       "title": "V4 US: inherit balance stage time budget and reject late partial snapshots",
       "merged_at": "2026-12-24T02:09:01Z",
-      "status": "REVIEW_REQUIRED",
-      "evidence": ""
+      "status": "PARTIAL_REVIEW",
+      "evidence": "Source PR #460 nested balance inherits min(parent deadline, tick remaining, local budget), caps attempts and rejects late incomplete exchange snapshots. V4 #556 merge 5ed44aae7e5ff2127c48d81dbc60149769b04d41 has isolated deadline check and rollback; #557 original account snapshot reuse. Actual three-exchange KIS balance sweep and nested deadline parity not implemented here."
     },
     {
       "pr": 461,
@@ -2817,22 +2817,22 @@
       "pr": 463,
       "title": "V4 KR: stop recursive CCLD request observation growth while preserving audit history",
       "merged_at": "2026-12-24T04:04:10Z",
-      "status": "REVIEW_REQUIRED",
-      "evidence": ""
+      "status": "PARTIAL_REVIEW",
+      "evidence": "Source PR #463 removes recursive request observation JSON echo and retains legacy nested chain for audit. V4 #559 merge 1cccddcf75ac2b7facbd73dd3ffa2f8afb4bdc21 stores separate immutable exact native receipt digest and one economic evidence across 5 replays. Legacy nested JSON migration/archive and original same-input operational comparison pending."
     },
     {
       "pr": 464,
       "title": "V4 KR: skip identical fully executed CCLD order updates",
       "merged_at": "2026-12-24T04:25:55Z",
-      "status": "REVIEW_REQUIRED",
-      "evidence": ""
+      "status": "PARTIAL_REVIEW",
+      "evidence": "Source PR #464 skips identical fully executed native CCLD order UPDATE without bypassing claim or settlement. V4 #559 exact native receipt/settlement replay preserves original 9-share 2,108,000 KRW and one receipt/evidence. Original dual-agent projection-field equivalence and operational PostgreSQL execution-time comparison pending."
     },
     {
       "pr": 465,
       "title": "V4 KR: skip identical fully closed position projection updates",
       "merged_at": "2026-12-24T04:37:38Z",
-      "status": "REVIEW_REQUIRED",
-      "evidence": ""
+      "status": "PARTIAL_REVIEW",
+      "evidence": "Source PR #465 skips exact fully closed position UPDATE only after priced qty/PnL checks. V4 #559 exact full SELL repeated receipt preserves zero custody and native amount; V4 uses atomic economic watermark instead of old position UPDATE. Legacy realized-PnL projection parity and operational DB performance pending."
     },
     {
       "pr": 466,
@@ -2887,8 +2887,8 @@
       "pr": 473,
       "title": "V4 KR: exact native BUY cumulative amount in retry",
       "merged_at": "2026-12-24T07:38:52Z",
-      "status": "REVIEW_REQUIRED",
-      "evidence": ""
+      "status": "PARTIAL_REVIEW",
+      "evidence": "Source PR #473 original retry native BUY cumulative quantity/amount and identity validation reviewed. V4 #563 merge 18725668c042e76b401d8d74d79c3683b257351d exact native 9/19/34-share amounts, partial/final and one-won mismatch; #564 already applied legacy BUY proof. Original retry adapter/recovery path practice evidence pending."
     },
     {
       "pr": 474,
@@ -2936,8 +2936,8 @@
       "pr": 480,
       "title": "V4 KR: avoid false native BUY audit notional conflict",
       "merged_at": "2026-12-24T07:51:52Z",
-      "status": "REVIEW_REQUIRED",
-      "evidence": ""
+      "status": "PARTIAL_REVIEW",
+      "evidence": "Source PR #480 distinguishes exact cumulative BUY original amount from rounded display average and verifies account/portfolio applied watermark in read-only audit. V4 #563 exact BUY and #564 merge 3d2f234f0d28a69e9a1dd89959a96e0fb84c4298 read-only legacy BUY evidence and no duplicate economic write. Final original account audit parity/practice pending."
     },
     {
       "pr": 481,

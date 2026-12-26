@@ -300,3 +300,18 @@ real Practice tests are still required. #102's recovery, #308's daily original
 confirmation producer, #461 latency/actual DB query count, and #472 source
 filter/migration all remain explicit open parity obligations. No production
 branch, broker action, policy or DB change.
+
+## KR cumulative replay and US boundary proof comparison
+
+Source patches #451, #459, #460, #463–465, #473 and #480 were reviewed by
+their actual changed paths. The current independent code separates immutable
+receipt identity, exact cumulative economic evidence, and projection changes.
+An exact previously applied receipt is not a new fill. Native KR BUY and SELL
+original-amount fixtures include 9 shares and 2,108,000 KRW despite a rounded
+234,222 KRW display average. Original CLOSE partial SELL recovery, cached
+authenticated targeted CCLD and full legacy realized-PnL/portfolio audit
+remain separate acceptance items. US boundary replay must also preserve the
+actual nested three-exchange budget and never relabel incomplete account
+snapshots as complete. The eight records move only to PARTIAL_REVIEW: the
+source patches and isolated target behavior were compared; none has practice
+evidence. Nothing here authorizes deployment or writes to the operating DB.
