@@ -18,10 +18,10 @@ def _finite(x):
 
 class NativeSubscriptionPump:
     def __init__(self, ingress, subscriptions, *, max_subscriptions,
-                 interval=0.5,retry_base=1.0,retry_cap=15.0):
+                 interval=0.5,retry_base=1.0,retry_cap=15.0,ack_timeout=10.0):
         if (not isinstance(ingress,NativeWSIngress) or type(max_subscriptions) is not int
-                or max_subscriptions<=0 or not all(_finite(x) for x in (interval,retry_base,retry_cap))
-                or interval<0 or retry_base<0.1 or retry_cap<retry_base):
+                or max_subscriptions<=0 or not all(_finite(x) for x in (interval,retry_base,retry_cap,ack_timeout))
+                or interval<0 or retry_base<0.1 or retry_cap<retry_base or ack_timeout<=0):
             raise ValueError("explicit bounded subscription policy required")
         keys=[]
         for s in subscriptions:
@@ -36,12 +36,14 @@ class NativeSubscriptionPump:
         self.interval=interval
         self.retry_base=retry_base
         self.retry_cap=retry_cap
+        self.ack_timeout=ack_timeout
         self._lock=RLock()
         self._clock=None
         self._next_send=0.0
         self._pending=None
         self._sent=set()
         self._acked=set()
+        self._sent_at={}
         self._attempts={}
         self._retry_after={}
         self._faulted=False
@@ -58,6 +60,12 @@ class NativeSubscriptionPump:
             if (self._faulted or not self.ingress.gate.is_current(self.ingress.owner)
                     or self._pending is not None or now_mono<self._next_send):
                 return None
+            for key, sent_at in tuple(self._sent_at.items()):
+                if key not in self._acked and now_mono-sent_at>=self.ack_timeout:
+                    if not self.ingress.forget_unacknowledged(self.ingress.owner,key):
+                        self._faulted=True
+                        return None
+                    self._retry(key,now_mono)
             for key in self.keys:
                 if key not in self._sent and now_mono>=self._retry_after.get(key,0):
                     self._pending=key
@@ -69,6 +77,7 @@ class NativeSubscriptionPump:
         n=self._attempts.get(key,0)+1
         self._attempts[key]=n
         self._sent.discard(key)
+        self._sent_at.pop(key,None)
         self._acked.discard(key)
         self._retry_after[key]=now_mono+min(self.retry_cap,self.retry_base*2**min(n-1,60))
 
@@ -88,6 +97,7 @@ class NativeSubscriptionPump:
                 self._faulted=True
                 return False
             self._sent.add(key)
+            self._sent_at[key]=now_mono
             return True
 
     def ingest(self,owner,frame,*,received_at,now_mono):
@@ -98,6 +108,7 @@ class NativeSubscriptionPump:
                 self._retry(result.subscription,now_mono)
             elif result.status=="ACK" and result.subscription in self._sent:
                 self._acked.add(result.subscription)
+                self._sent_at.pop(result.subscription,None)
                 self._attempts.pop(result.subscription,None)
                 self._retry_after.pop(result.subscription,None)
             elif result.status=="FEED_QUARANTINED":

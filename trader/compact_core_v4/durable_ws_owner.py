@@ -49,7 +49,7 @@ class IsolatedWSLeaseRegistry:
                       "generation":owner.generation,"term":owner.term})
 
     def acquire(self, owner, *, phase, subscriber_enabled, native_network_allowed,
-                verified_owner):
+                verified_owner, _allow_same_owner=True):
         token = self.token(owner)
         if not isinstance(phase, WSPhase) or any(type(v) is not bool for v in
                 (subscriber_enabled, native_network_allowed, verified_owner)):
@@ -67,7 +67,7 @@ class IsolatedWSLeaseRegistry:
             row = c.execute(sa.select(self.owners).where(self.owners.c.key==key)
                             .with_for_update()).mappings().one()
             if row["active"]:
-                return row["token"] == token and row["term"] == owner.term
+                return _allow_same_owner and row["token"] == token and row["term"] == owner.term
             if owner.term <= row["term"]:
                 return False
             claimed = c.execute(insert(self.generations).values(key=key,generation_key=gen)
@@ -77,6 +77,12 @@ class IsolatedWSLeaseRegistry:
             c.execute(self.owners.update().where(self.owners.c.key==key)
                       .values(term=owner.term,active=True,token=token))
             return True
+
+    def acquire_fresh(self, owner, *, phase, subscriber_enabled, native_network_allowed, verified_owner):
+        """Claim a new physical connection; an active identical token is not permission."""
+        return self.acquire(owner,phase=phase,subscriber_enabled=subscriber_enabled,
+                            native_network_allowed=native_network_allowed,verified_owner=verified_owner,
+                            _allow_same_owner=False)
 
     def is_current(self, owner):
         """Read-only exact token check for supervisor lifecycle boundaries."""

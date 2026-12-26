@@ -69,6 +69,14 @@ class NativeWSIngress:
             self._sent.add(key)
             return True
 
+    def forget_unacknowledged(self, owner, key):
+        """Fence unanswered requests before retry; ignore ACKs until another send."""
+        with self._lock:
+            if self._faulted or owner!=self.owner or key not in self._sent or key in self._acked:
+                return False
+            self._sent.discard(key)
+            return self.gate.revoke_subscription(owner,self._wanted[key].symbol)
+
     def _fault(self, reason):
         self._faulted=True
         self._acked.clear()
