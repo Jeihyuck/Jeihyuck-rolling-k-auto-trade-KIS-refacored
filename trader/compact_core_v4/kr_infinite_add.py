@@ -192,3 +192,60 @@ def propose_kr_infinite_add(item,*,holdings,witness,cash_witness,config,market_s
             (cash_witness.observed_at+max_cash_age).isoformat(),pd,result.reason))
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,AssertionError):
         return block("KR_INF_ADD_NATIVE_PROOF_UNPROVEN")
+
+
+def freeze_infinite_buy_intent(payload,*,identity,symbol,attempt_id,client_key,requested_qty,submitted_at):
+    """Freeze the original dedicated LIMIT BUY from its durable unit witness."""
+    from dataclasses import fields
+    from zoneinfo import ZoneInfo
+    from .kr_ack_evidence import _clock
+    data=payload["data"]
+    if (set(payload)!={"kind","data","digest"} or payload["kind"]!="KR_INFINITE_NATIVE_ADD_V1"
+            or set(data)!={f.name for f in fields(KRInfiniteAddProof)}
+            or kr_proof_digest(data)!=payload["digest"] or data["identity"]!=_json(asdict(identity))
+            or data["scope"]["market"]!="KR" or sha256(data["scope"]["account"].encode()).hexdigest()!=identity.account_id
+            or data["scope"]["epoch"]!=identity.trading_epoch_id
+            or data["scope"]["trading_date"]!=identity.trade_date.isoformat()
+            or data["symbol"]!=symbol or data["qty"]!=requested_qty):
+        raise ValueError("durable original KODEX BUY proof mismatch")
+    intent=dict(kind="KR_INFINITE_BUY_INTENT_V1",env="practice",market="KR",side="BUY",strategy_owner="KR_INFINITE",
+        account_scope=identity.account_id,trading_epoch_id=identity.trading_epoch_id,portfolio_epoch_id=data["portfolio_epoch_id"],
+        position_cycle_id=identity.lifecycle_id,action_key=identity.action_key,attempt_id=attempt_id,client_key=client_key,
+        symbol=symbol,requested_qty=requested_qty,trade_date=identity.trade_date.isoformat(),order_type="LIMIT",
+        price_micros=data["price_micros"],evidence=payload["digest"],event_id=data["event_id"],
+        event_digest=data["event_digest"],cash_snapshot_id=data["cash_snapshot_id"],custody_snapshot_id=data["custody_snapshot_id"],
+        quote_deadline=data["quote_deadline"],cash_deadline=data["cash_deadline"],unit_no=data["unit_no"],
+        prior_holding=data["holding"],prior_orderable=data["orderable"],submitted_at=_clock(submitted_at),
+        native_reason=data["native_reason"])
+    return validate_infinite_buy_intent(intent,identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
+
+
+def validate_infinite_buy_intent(intent,*,identity,symbol,attempt_id,client_key):
+    """Strict original receipt shape; the inbox also compares locked journal."""
+    from zoneinfo import ZoneInfo
+    from .kr_ack_evidence import _clock
+    keys={"kind","env","market","side","strategy_owner","account_scope","trading_epoch_id","portfolio_epoch_id",
+        "position_cycle_id","action_key","attempt_id","client_key","symbol","requested_qty","trade_date","order_type",
+        "price_micros","evidence","event_id","event_digest","cash_snapshot_id","custody_snapshot_id","quote_deadline",
+        "cash_deadline","unit_no","prior_holding","prior_orderable","submitted_at","native_reason"}
+    if not isinstance(intent,dict) or set(intent)!=keys:raise ValueError("native KODEX BUY intent shape")
+    expected=dict(kind="KR_INFINITE_BUY_INTENT_V1",env="practice",market="KR",side="BUY",strategy_owner="KR_INFINITE",
+        account_scope=identity.account_id,trading_epoch_id=identity.trading_epoch_id,position_cycle_id=identity.lifecycle_id,
+        action_key=identity.action_key,attempt_id=attempt_id,client_key=client_key,symbol="122630",
+        trade_date=identity.trade_date.isoformat(),order_type="LIMIT")
+    unit=intent["unit_no"];submitted=datetime.fromisoformat(intent["submitted_at"])
+    if (identity.env!="practice" or identity.market!="KR" or identity.strategy_owner!="KR_INFINITE"
+            or identity.action_instance is not None or symbol!="122630" or type(unit) is not int or not 2<=unit<=40
+            or identity.action!=ADD_PREFIX+str(unit) or any(intent[k]!=v for k,v in expected.items())
+            or type(intent["requested_qty"]) is not int or not 0<intent["requested_qty"]<=2**31-1
+            or type(intent["price_micros"]) is not int or intent["price_micros"]<=0 or intent["price_micros"]%1_000_000
+            or type(intent["prior_holding"]) is not int or type(intent["prior_orderable"]) is not int
+            or not 0<=intent["prior_orderable"]<=intent["prior_holding"] or intent["prior_holding"]<=0
+            or intent["native_reason"] not in ("ADAPTIVE_ADD_BUY","RECOVERY_PROBE")
+            or any(not isinstance(intent[k],str) or not intent[k] for k in ("portfolio_epoch_id","attempt_id","client_key","cash_snapshot_id","custody_snapshot_id"))
+            or any(not isinstance(intent[k],str) or len(intent[k])!=64 or any(c not in "0123456789abcdef" for c in intent[k])
+                   for k in ("evidence","event_id","event_digest"))
+            or intent["submitted_at"]!=_clock(submitted) or submitted.astimezone(ZoneInfo("Asia/Seoul")).date()!=identity.trade_date
+            or any(submitted>datetime.fromisoformat(intent[k]) for k in ("quote_deadline","cash_deadline"))):
+        raise ValueError("native KODEX BUY identity or deadline unproven")
+    return dict(intent)

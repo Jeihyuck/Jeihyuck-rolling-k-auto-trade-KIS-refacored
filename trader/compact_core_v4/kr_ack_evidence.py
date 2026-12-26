@@ -151,7 +151,10 @@ def verify_original_ack(*,identity,symbol,attempt_id,client_key,receipt,side="SE
     if not isinstance(a.intent,dict):raise ValueError("original submit linkage required")
     submitted=datetime.fromisoformat(a.intent["submitted_at"])
     received=_clock(a.received_at)
-    if side=="BUY":
+    if side=="BUY" and identity.strategy_owner=="KR_INFINITE":
+        from .kr_infinite_add import validate_infinite_buy_intent
+        expected=validate_infinite_buy_intent(a.intent,identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
+    elif side=="BUY":
         expected=freeze_buy_intent({k:v for k,v in a.intent.items() if k!="submitted_at"},
             identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,
             requested_qty=a.intent["requested_qty"],submitted_at=submitted)

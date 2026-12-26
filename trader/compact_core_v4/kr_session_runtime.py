@@ -274,7 +274,7 @@ class IsolatedKRSessionRuntime:
                 or identity.trade_date!=self._scope.trading_date or identity.trading_epoch_id!=self._scope.epoch):
             return None
         e=self._inbox.events
-        lane=(Lane.INFINITE_PROTECTION if infinite else Lane.PB1_PROTECTION) if table is self._sell.outcomes else Lane.ENTRY
+        lane=Lane.INFINITE_PROTECTION if infinite else Lane.PB1_PROTECTION if table is self._sell.outcomes else Lane.ENTRY
         with self._inbox.engine.connect() as c:
             return c.execute(sa.select(table).select_from(table.join(e,e.c.identity==table.c.identity)).where(
                 table.c.attempt_id==attempt_id,table.c.action_key==identity.action_key,
@@ -321,6 +321,22 @@ class IsolatedKRSessionRuntime:
                 kr_infinite_stage=(proof["prior_exit_digest"],proof["portfolio_epoch"],self._sell.outcomes,self._inbox.events)
                     if identity.action==KR_INF_FINAL else None)
         except (ValueError,TypeError,KeyError,AttributeError):return None
+
+    def arm_infinite_add(self,**inputs):
+        if any(k in inputs for k in ("scope","risk_now","kr_native_intent")):return None
+        ident=inputs.get("identity");attempt=inputs.get("attempt_id")
+        row=self._linked(self._buy.outcomes,ident,attempt,inputs.get("writer_term"),infinite=True)
+        if row is None or ident.strategy_owner!="KR_INFINITE" or inputs.get("symbol")!="122630":return None
+        r=self._cash_gate.reserved
+        with self._inbox.engine.connect() as db:
+            payload=db.execute(sa.select(r.c.native_infinite_buy_proof).where(r.c.attempt_id==attempt)).scalar_one_or_none()
+        try:
+            from .kr_infinite_add import freeze_infinite_buy_intent
+            if payload["digest"]!=row["native_evidence"]:return None
+            intent=freeze_infinite_buy_intent(payload,identity=ident,symbol="122630",attempt_id=attempt,
+                client_key=row["client_key"],requested_qty=row["qty"],submitted_at=self._entry.clock())
+        except (ValueError,TypeError,KeyError,AttributeError):return None
+        return self._buy_fence.arm(scope=self._scope,kr_native_intent=intent,**inputs)
 
     def arm_buy(self,**inputs):
         if any(k in inputs for k in ("scope","risk_now","kr_native_intent")):return None
