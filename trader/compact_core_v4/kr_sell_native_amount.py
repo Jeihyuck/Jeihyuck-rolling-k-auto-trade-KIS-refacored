@@ -70,7 +70,7 @@ def verify_native_kr_book_proof(proof,*,body):
                  requested=obs["requested_qty"],filled=obs["cumulative_qty"],
                  cumulative_notional=obs["cumulative_notional"],row_digest=obs["evidence_digest"])
         native_kodex=(ident["strategy_owner"]=="KR_INFINITE" and body["symbol"]=="122630"
-                      and ident["action"]=="SELL:KR_INFINITE:INITIAL_EXIT")
+                      and ident["action"] in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT"))
         expected_fields={"stable","query_id","pages","book_rows_sha256"}|({"row"} if native_kodex else set())
         return (set(proof)=={"data","digest"} and set(data)==expected_fields
                 and (not native_kodex or raw_rows_digest((data["row"],))==obs["evidence_digest"])
@@ -127,7 +127,7 @@ def receive_native_kr_sell(inbox, *, identity, symbol, attempt_id, client_key,
         if (not isinstance(inbox,IsolatedSettlementInbox) or not isinstance(identity,SemanticActionIdentity)
                 or identity.env!="practice" or identity.market!="KR"
                 or not ((identity.strategy_owner=="PB1" and symbol!="122630") or
-                    (identity.strategy_owner=="KR_INFINITE" and symbol=="122630" and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT"))
+                    (identity.strategy_owner=="KR_INFINITE" and symbol=="122630" and identity.action in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT")))
                 or not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal()
                 or any(not isinstance(x,str) or not x for x in (attempt_id,client_key))
                 or not isinstance(book,NativeKRSellBook) or book.account_scope!=identity.account_id
