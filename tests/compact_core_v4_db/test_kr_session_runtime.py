@@ -318,6 +318,34 @@ class KRRuntimeBuy(unittest.TestCase):
         self.assertEqual((2,49_000_000,False),(r["filled_qty"],r["filled_cost_micros"],r["terminal"]))
         self.assertEqual((2,True),(h["holding"],h["uncertain"]))
         self.assertTrue(cash["uncertain"]);self.assertEqual(2,self.count(evidence));self.assertEqual(["a"],t.requests)
+        from trader.compact_core_v4.buy_cash_refresh import TerminalBuyCashProof,IsolatedBuyCashRefresh
+        from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+        from trader.compact_core_v4.kr_buy_cash_source import KRBuyCashSource,KRBuyFeeWitness,kr_buy_cash_source_digest
+        broker=FinalBrokerSnapshot(self.scope,self.now,"b"*64,True,True,"KRW",Decimal(49),
+            (FinalBrokerHolding("005930",2,2),))
+        source=KRBuyCashSource(broker,final,KRBuyFeeWitness(self.account,self.scope.epoch,
+            "0000000123",self.scope.trading_date,Decimal(1),"f"*64,True))
+        proof=TerminalBuyCashProof("cash","cash-new",cash["revision"],1,"0000000123","KRX","KRW",
+            Decimal(49),Decimal(1),Decimal(49),kr_buy_cash_source_digest(source),True,True)
+        self.assertEqual("KR_BUY_NATIVE_TERMINAL_CASH_REQUIRED",IsolatedBuyCashRefresh(self.buy).refresh(
+            identity=ident,symbol="005930",attempt_id="a",proof=proof))
+        for bad in (replace(source,book=book()),replace(source,fee=replace(source.fee,authoritative=False)),
+                    replace(source,broker=replace(broker,holdings=(FinalBrokerHolding("005930",3,3),))),
+                    replace(source,broker=replace(broker,observed_at=self.now-timedelta(minutes=3)))):
+            bp=replace(proof,source_digest=kr_buy_cash_source_digest(bad))
+            self.assertIn(rt.refresh_buy_cash(**bound,proof=bp,source=bad),
+                ("KR_BUY_NATIVE_TERMINAL_CASH_REQUIRED","KR_BUY_NATIVE_CASH_CUSTODY_MISMATCH"))
+        self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",rt.refresh_buy_cash(**bound,proof=proof,source=source))
+        self.assertEqual("CASH_REFRESH_ALREADY_APPLIED",rt.refresh_buy_cash(**bound,proof=proof,source=source))
+        with self.engine.connect() as c:
+            r=c.execute(sa.select(self.buy.reserved).where(self.buy.reserved.c.attempt_id=="a")).mappings().one()
+            cash=c.execute(sa.select(self.buy.cash).where(self.buy.cash.c.market=="KR",self.buy.cash.c.account==self.account)).mappings().one()
+            h=c.execute(sa.select(self.g.custody).where(self.g.custody.c.symbol=="005930")).mappings().one()
+        self.assertTrue(r["terminal"]);self.assertEqual(49_000_000,cash["spendable_micros"]);self.assertFalse(cash["uncertain"])
+        self.assertTrue(h["uncertain"])
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",rt.refresh_custody(symbol="005930",
+            expected_revision=h["revision"],previous_snapshot_id=h["snapshot_id"],new_snapshot_id="fresh",
+            broker_holding=2,broker_orderable=2,verified_fresh_custody=True))
 
     def test_native_ws_bar_to_runtime_buy_and_fake_dispatch(self):
         rt,ident,args,arm=self.setup_native_buy()

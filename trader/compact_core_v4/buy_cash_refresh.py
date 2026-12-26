@@ -33,7 +33,7 @@ class TerminalBuyCashProof:
 
 
 class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
-    def refresh(self,*,identity,symbol,attempt_id,proof,cancellation=None):
+    def refresh(self,*,identity,symbol,attempt_id,proof,cancellation=None,_kr_source=None,_kr_scope=None,_kr_clock=None):
         if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
                 or not isinstance(proof,TerminalBuyCashProof) or proof.authoritative is not True
                 or proof.spendable_after_debit_before_local_reserves is not True
@@ -57,6 +57,10 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
             key={k:v for k,v in physical.items() if k!="symbol"}
             writer=c.execute(sa.select(self.g.writer).where(self.g._where(self.g.writer,key))).mappings().one()
             if writer["term"]!=proof.writer_term:return "CASH_REFRESH_WRITER_STALE"
+            if r["native_kr_order_required"]:
+                if cancellation is not None or _kr_source is None or _kr_scope is None or not callable(_kr_clock):
+                    return "KR_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
+            elif _kr_source is not None:return "KR_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
             journal=self.buy.cash_refreshes
             old=c.execute(sa.select(journal).where(journal.c.attempt_id==attempt_id)).mappings().one_or_none()
             if old is not None:
@@ -109,6 +113,41 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                 if (e is None or e["broker_order_no"]!=proof.broker_order_no or e["settlement_key"]!=ledger["settlement_key"]
                         or e["side"]!="BUY" or e["confirmed_cumulative_qty"]!=filled or e["evidence_type"]!="KIS_ORDER_CUMULATIVE_ACTUAL"):
                     return "CASH_REFRESH_LEDGER_UNPROVEN"
+                if r["native_kr_order_required"]:
+                    from .kr_buy_cash_source import verify_kr_terminal_cash_source
+                    from .decision_events import Scope
+                    from hashlib import sha256
+                    if (not isinstance(_kr_scope,Scope) or _kr_scope.market!="KR"
+                            or sha256(_kr_scope.account.encode()).hexdigest()!=identity.account_id
+                            or _kr_scope.epoch!=identity.trading_epoch_id or _kr_scope.trading_date!=identity.trade_date):
+                        return "KR_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
+                    j=c.execute(sa.select(self.g.dispatch_journal).where(
+                        self.g.dispatch_journal.c.attempt_id==attempt_id).with_for_update()).mappings().one_or_none()
+                    # The economic ledger's exact last evidence identifies one
+                    # durable native receipt (no scan of historical books).
+                    from trader.settlement.core import ExactKRCumulativeBuyObservation
+                    from .buy_settlement_inbox import buy_receipt_body
+                    amount=Decimal(int(proof.debit))
+                    obs=ExactKRCumulativeBuyObservation("practice","KR",identity.account_id,identity.trading_epoch_id,
+                        identity.strategy_owner,identity.lifecycle_id,r["client_key"],identity.trade_date,proof.exchange,
+                        proof.broker_order_no,"BUY",r["qty"],filled,"KIS_ORDER_CUMULATIVE_ACTUAL",e["evidence_digest"],
+                        "KRW",execution_price=amount/filled,cumulative_notional=amount)
+                    body=buy_receipt_body(identity,symbol,attempt_id,obs)
+                    rr=self.g.receipts
+                    receipt=c.execute(sa.select(rr).where(rr.c.digest==_digest(body),rr.c.attempt_id==attempt_id,
+                        rr.c.state=="APPLIED")).mappings().one_or_none()
+                    if (j is None or j["action_key"]!=identity.action_key or j["writer_term"]!=r["writer_term"]
+                            or receipt is None or receipt["body"]!=body or not verify_kr_terminal_cash_source(_kr_source,identity=identity,
+                                symbol=symbol,attempt_id=attempt_id,proof=proof,scope=_kr_scope,now=_kr_clock(),
+                                ack=ack,intent=j["kr_native_intent"],ledger=ledger,receipt=receipt)):
+                        return "KR_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
+                    # Balance is complete and exact, but release does not
+                    # silently turn a freshly filled position into sellable.
+                    local={x["symbol"]:x["holding"] for x in c.execute(sa.select(self.g.custody).where(
+                        self.g._where(self.g.custody,key))).mappings()}
+                    remote={x.symbol:x.holding for x in _kr_source.broker.holdings}
+                    if any(local.get(s,0)!=remote.get(s,0) for s in set(local)|set(remote)):
+                        return "KR_BUY_NATIVE_CASH_CUSTODY_MISMATCH"
             if cancellation is not None:
                 table=self.g.cancel_proofs
                 canonical={**key,"trade_date":cancellation.trade_date,"exchange":cancellation.exchange,
