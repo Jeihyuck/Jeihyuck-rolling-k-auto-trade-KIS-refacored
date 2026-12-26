@@ -25,6 +25,7 @@ from .holding_ownership import HoldingProof
 from .kr_infinite_protection import KRInfiniteCycleWitness,cycle_witness_digest,_json,SYMBOL
 from .kr_pb1_native_proposal import kr_proof_digest
 from .buy_cash_gate import _micros
+from .kr_infinite_restart_policy import KRCompletedCycleWitness,propose_kr_restart
 
 ADD_PREFIX="BUY:KR_INFINITE:UNIT:"
 
@@ -79,12 +80,17 @@ class KRInfiniteNewCycleWitness:
     original_orders_clear:bool
     source_digest:str
     authoritative:bool
+    completed_cycle:KRCompletedCycleWitness|None=None
+    previous_state:State|None=None
 
 
 def new_cycle_digest(w):
-    return kr_proof_digest(_json(dict(scope=asdict(w.scope),cycle=w.cycle_id,portfolio=w.portfolio_epoch_id,
+    values=dict(scope=asdict(w.scope),cycle=w.cycle_id,portfolio=w.portfolio_epoch_id,
         balance=asdict(w.broker_snapshot),equity=w.equity,equity_field=w.equity_field,
-        raw_equity=w.raw_equity,source=w.source,no_prior=w.no_prior_active_cycle,orders_clear=w.original_orders_clear)))
+        raw_equity=w.raw_equity,source=w.source,no_prior=w.no_prior_active_cycle,orders_clear=w.original_orders_clear)
+    if w.completed_cycle is not None:values["completed_cycle"]=asdict(w.completed_cycle)
+    if w.previous_state is not None:values["previous_state"]=asdict(w.previous_state)
+    return kr_proof_digest(_json(values))
 
 
 def _valid_new_cycle(w,scope,state,portfolio,config,market_state,now):
@@ -102,6 +108,13 @@ def _valid_new_cycle(w,scope,state,portfolio,config,market_state,now):
             or not re.fullmatch(r"KRINF-"+scope.trading_date.strftime("%Y%m%d")+r"-[0-9a-f]{8}",state.cycle_id or "")
             or not permits_dedicated_new_cycle(market_state,symbol=SYMBOL)):
         return False
+    if w.completed_cycle is not None:
+        if type(w.completed_cycle) is not KRCompletedCycleWitness or w.completed_cycle.portfolio_epoch!=portfolio:return False
+        proposed=propose_kr_restart(scope=scope,previous=w.previous_state,state_proof=w.completed_cycle,next_cycle=state.cycle_id,
+            equity=w.equity,config=config,market_state=market_state,regime_quality="OK",holding=0,orderable=0,
+            pending_buy=False,pending_sell=False,allow_entry=True)
+        return proposed is not None and state==proposed
+    if w.previous_state is not None:return False
     allocated=w.equity*Decimal(str(config.account_exposure_pct))
     return (state.cycle_start_date==scope.trading_date and state.status is Status.READY
             and state.units_used==state.core_units_used==state.reserve_units_used==0
@@ -141,12 +154,14 @@ class KRInfiniteAddProof:
     native_state:dict|None=None
     prior_unit_digest:str|None=None
     new_cycle_digest:str|None=None
+    completed_cycle:KRCompletedCycleWitness|None=None
 
     def payload(self):
         data=_json(asdict(self))
         if self.native_state is None:data.pop("native_state")
         if self.prior_unit_digest is None:data.pop("prior_unit_digest")
         if self.new_cycle_digest is None:data.pop("new_cycle_digest")
+        if self.completed_cycle is None:data.pop("completed_cycle")
         return dict(kind="KR_INFINITE_NATIVE_ADD_V1" if self.native_state is None else "KR_INFINITE_NATIVE_ADD_V2",
                     data=data,digest=kr_proof_digest(data))
 
@@ -255,7 +270,8 @@ def propose_kr_infinite_add(item,*,holdings,witness,cash_witness,config,market_s
             digest,witness.source_digest,cash_witness.source_digest,quantity,orderable,unit,result.qty,price,fee,
             cash,budget,remaining,scope.trading_date,cash_snapshot_id,custody_snapshot_id,witness.portfolio_epoch_id,
             (min(e.source_at,e.observed_at)+max_quote_age).isoformat(),
-            (cash_witness.observed_at+max_cash_age).isoformat(),pd,result.reason,_json(asdict(s)),new_cycle_digest=new_cycle.source_digest if new else None))
+            (cash_witness.observed_at+max_cash_age).isoformat(),pd,result.reason,_json(asdict(s)),new_cycle_digest=new_cycle.source_digest if new else None,
+            completed_cycle=new_cycle.completed_cycle if new else None))
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,AssertionError):
         return block("KR_INF_ADD_NATIVE_PROOF_UNPROVEN")
 
@@ -266,7 +282,8 @@ def freeze_infinite_buy_intent(payload,*,identity,symbol,attempt_id,client_key,r
     from zoneinfo import ZoneInfo
     from .kr_ack_evidence import _clock
     data=payload["data"]
-    expected_fields={f.name for f in fields(KRInfiniteAddProof)}
+    if "completed_cycle" in data:raise ValueError("KODEX successor final proof required")
+    expected_fields={f.name for f in fields(KRInfiniteAddProof)}-{"completed_cycle"}
     if payload["kind"]=="KR_INFINITE_NATIVE_ADD_V1":expected_fields.remove("native_state")
     if "new_cycle_digest" not in data:expected_fields.remove("new_cycle_digest")
     elif (not isinstance(data["new_cycle_digest"],str) or len(data["new_cycle_digest"])!=64):
