@@ -8,7 +8,8 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
 import sqlalchemy as sa
-from .us_session_gate import IsolatedUSSessionGate, SessionReservationExpired
+from .us_session_gate import SessionReservationExpired
+from .kr_session_gate import select_isolated_session_gate, advisory_fence_status
 from trader.execution_state import SemanticActionIdentity
 from .buy_cash_gate import IsolatedBuyCashGate, _micros
 from .decision_events import Lane
@@ -24,14 +25,12 @@ from .durable_decision_inbox import IsolatedDurableDecisionInbox, DurableDecisio
 
 
 class IsolatedBuyDecisionHandoff:
-    def __init__(self, inbox, cash_gate, *, us_session_gate=None):
+    def __init__(self, inbox, cash_gate, *, us_session_gate=None, kr_session_gate=None):
         if (not isinstance(inbox, IsolatedDurableDecisionInbox)
                 or not isinstance(cash_gate, IsolatedBuyCashGate)
                 or inbox.engine is not cash_gate.engine):
             raise ValueError("same isolated engine required")
-        if us_session_gate is not None and not isinstance(us_session_gate, IsolatedUSSessionGate):
-            raise ValueError("isolated US session required")
-        self._session=us_session_gate
+        self._session=select_isolated_session_gate(us_session_gate,kr_session_gate)
         self.inbox, self.cash_gate = inbox, cash_gate
         self.outcomes = sa.Table("cc_v4_iso_buy_advisory", inbox.metadata,
             sa.Column("identity", sa.String(64), primary_key=True),
@@ -228,7 +227,7 @@ class IsolatedBuyDecisionHandoff:
                      client_key=client_order_key, qty=qty, price_micros=price,
                      fee_micros=fee, currency=currency, native_evidence=_native_evidence)
         k = self.inbox.key(claim.scope, Lane.ENTRY)
-        if self._session is not None and not self._session.allows_item(claim.item):return result("US_SESSION_ADVISORY_FENCED")
+        if self._session is not None and not self._session.allows_item(claim.item):return result(advisory_fence_status(self._session))
         try:
             with self.inbox.engine.begin() as c:
                 owner = self.inbox._lock(c, k)
@@ -245,7 +244,7 @@ class IsolatedBuyDecisionHandoff:
                     return result("ADVISORY_OUTCOME_CONFLICT")
                 if row["state"] != "CLAIMED" or row["token"] != claim.token or row["term"] != claim.term:
                     return result("ADVISORY_CLAIM_STALE")
-                if self._session is not None and not self._session.allows_item(claim.item):return result("US_SESSION_ADVISORY_FENCED")
+                if self._session is not None and not self._session.allows_item(claim.item):return result(advisory_fence_status(self._session))
                 reserve = self.cash_gate.reserve_initial_buy(scope=claim.scope, identity=identity,
                     symbol=claim.item.event.symbol, attempt_id=attempt_id, client_order_key=client_order_key,
                     qty=qty, limit_price=limit_price, fee_buffer=fee_buffer, currency=currency,
@@ -262,4 +261,4 @@ class IsolatedBuyDecisionHandoff:
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
                 return result("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED")
         except SessionReservationExpired:
-            return result("US_SESSION_ADVISORY_FENCED")
+            return result(advisory_fence_status(self._session))

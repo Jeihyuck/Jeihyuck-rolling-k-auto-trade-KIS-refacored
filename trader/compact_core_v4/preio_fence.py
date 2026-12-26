@@ -14,7 +14,7 @@ from trader.execution_state import SemanticActionIdentity
 from .decision_events import Scope
 from .reservation_gateway import IsolatedReservationGateway
 from .kr_ack_evidence import KRSubmitIntent
-from .us_session_gate import IsolatedUSSessionGate
+from .kr_session_gate import select_isolated_session_gate, session_fence_status
 
 
 @dataclass(frozen=True)
@@ -46,11 +46,10 @@ class FakeTransport:
 
 
 class IsolatedPreIOFence:
-    def __init__(self,gateway: IsolatedReservationGateway, *, us_session_gate=None):
+    def __init__(self,gateway: IsolatedReservationGateway, *, us_session_gate=None, kr_session_gate=None):
         if not isinstance(gateway,IsolatedReservationGateway):raise ValueError("isolated gateway required")
-        if us_session_gate is not None and not isinstance(us_session_gate, IsolatedUSSessionGate):raise ValueError("isolated US session required")
         self.g=gateway
-        self._session=us_session_gate
+        self._session=select_isolated_session_gate(us_session_gate,kr_session_gate)
         self._issued={}
         self._lock=Lock()
 
@@ -110,7 +109,7 @@ class IsolatedPreIOFence:
             if (j is None or j["status"]!="POSSIBLE_SEND" or j["token_digest"]!=sha256(permit.token.encode()).hexdigest() or j["writer_term"]!=permit.writer_term or j["snapshot_id"]!=permit.snapshot_id or j["action_key"]!=permit.identity.action_key):return "FINAL_PREIO_FENCED"
             # The account writer lock is held across the fake request. If this
             # transaction rolls back after transport, POSSIBLE_SEND remains.
-            if self._session is not None and not self._session.allows(permit.scope,entry=False):return "FINAL_US_SESSION_FENCED"
+            if self._session is not None and not self._session.allows(permit.scope,entry=False):return session_fence_status(self._session,"FINAL")
             result=transport._send(permit.attempt_id)
             conn.execute(self.g.dispatch_journal.update().where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).values(status=result))
         return result
