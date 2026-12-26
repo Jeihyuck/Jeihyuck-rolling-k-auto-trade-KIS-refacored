@@ -7,6 +7,7 @@ on:
       - 'trader/compact_core_v4/**'
       - 'trader/us_daily_atr.py'
       - 'tests/compact_core_v4_db/**'
+      - 'tests/compact_core_v4_ws_wire/**'
       - 'tests/compact_core_v4/**'
       - 'trader/us/data_provider.py'
       - 'trader/us/db/price_daily_repo.py'
@@ -41,9 +42,12 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install isolated DB test dependencies
-        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
       - name: Test temporary SQLite and dedicated loopback PostgreSQL
         run: |
           rm -f .env .env.local .env.price_limit
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_db/run_isolated.py
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py
+
+      - name: Test exact isolated WebSocket loopback wire
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" python tests/compact_core_v4_ws_wire/run_wire_isolated.py
