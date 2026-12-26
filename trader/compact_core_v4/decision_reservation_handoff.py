@@ -7,7 +7,8 @@ advisory. A linked result is still not transport authority or broker ACK.
 from dataclasses import dataclass
 import sqlalchemy as sa
 from .us_session_gate import SessionReservationExpired
-from .kr_session_gate import select_isolated_session_gate, advisory_fence_status
+from .kr_session_gate import IsolatedKRSessionGate,select_isolated_session_gate, advisory_fence_status
+from .kr_pb1_native_proposal import KRProtectionProof,kr_proof_digest
 from trader.execution_state import SemanticActionIdentity
 
 from .decision_events import Lane
@@ -34,7 +35,9 @@ class IsolatedDecisionReservationHandoff:
           sa.Column("action_key",sa.String(64),nullable=False),
           sa.Column("attempt_id",sa.String,nullable=False,unique=True),
           sa.Column("client_key",sa.String,nullable=False),
-          sa.Column("qty",sa.Integer,nullable=False))
+          sa.Column("qty",sa.Integer,nullable=False),
+          sa.Column("native_kr_proof",sa.JSON),
+          sa.Column("native_kr_proof_digest",sa.String(64)))
     def reserve_us_hard_stop(self, claim, *, holdings, position, evidence, now,
                              max_quote_age, native_price_field, **reservation):
         """Re-evaluate a scoped hard stop before the atomic SELL handoff.
@@ -87,7 +90,7 @@ class IsolatedDecisionReservationHandoff:
         return self.reserve_then_complete(claim,qty=decision.sell_qty,_prior_soft_fill=prior,**reservation)
 
     def reserve_then_complete(self,claim,*,identity,attempt_id,client_order_key,qty,writer_term,
-                              custody_snapshot_id,verified_fresh_custody,_prior_soft_fill=None):
+                              custody_snapshot_id,verified_fresh_custody,_prior_soft_fill=None,_kr_native_proof=None):
         blocked=lambda reason:HandoffResult(reason,attempt_id)
         if (not isinstance(identity,SemanticActionIdentity) or not isinstance(claim,DurableDecisionClaim) or claim.lane not in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION)
                 or claim.item.quote is None or claim.scope!=claim.item.event.scope
@@ -97,6 +100,17 @@ class IsolatedDecisionReservationHandoff:
         expected_owner=("PB1" if claim.scope.market=="KR" else "US_STANDARD") if claim.lane is Lane.PB1_PROTECTION else ("KR_INFINITE" if claim.scope.market=="KR" else "TQQQ_INFINITE")
         if identity.strategy_owner!=expected_owner:return blocked("ADVISORY_OWNER_MISMATCH")
         k=self.inbox.key(claim.scope,claim.lane);p,digest=encode(claim.item)
+        if _kr_native_proof is not None:
+            if (not isinstance(self._session,IsolatedKRSessionGate)
+                    or not isinstance(_kr_native_proof,KRProtectionProof)
+                    or _kr_native_proof.identity!=identity
+                    or _kr_native_proof.symbol!=claim.item.event.symbol
+                    or _kr_native_proof.event_id!=claim.identity
+                    or _kr_native_proof.event_digest!=digest or _kr_native_proof.qty!=qty
+                    or _prior_soft_fill is not None):
+                return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
+        native_payload=_kr_native_proof.payload() if _kr_native_proof is not None else None
+        native_digest=kr_proof_digest(native_payload) if native_payload is not None else None
         if self._session is not None and not self._session.allows_item(claim.item):return blocked(advisory_fence_status(self._session))
         try:
             with self.inbox.engine.begin() as c:
@@ -107,7 +121,7 @@ class IsolatedDecisionReservationHandoff:
                 if event is None or event["digest"]!=digest or event["payload"]!=p or event["symbol"]!=claim.item.event.symbol:return blocked("ADVISORY_PAYLOAD_MISMATCH")
                 old=c.execute(sa.select(self.outcomes).where(self.outcomes.c.identity==claim.identity)).mappings().one_or_none()
                 if old is not None:
-                    if event["state"]=="DONE" and all(old[k]==v for k,v in dict(digest=digest,action_key=identity.action_key,attempt_id=attempt_id,client_key=client_order_key,qty=qty).items()):
+                    if event["state"]=="DONE" and all(old[k]==v for k,v in dict(digest=digest,action_key=identity.action_key,attempt_id=attempt_id,client_key=client_order_key,qty=qty,native_kr_proof=native_payload,native_kr_proof_digest=native_digest).items()):
                         return blocked("ALREADY_LINKED_NO_DISPATCH")
                     return blocked("ADVISORY_OUTCOME_CONFLICT")
                 if event["state"]!="CLAIMED" or event["token"]!=claim.token or event["term"]!=claim.term:
@@ -115,11 +129,12 @@ class IsolatedDecisionReservationHandoff:
                 if self._session is not None and not self._session.allows_item(claim.item):return blocked(advisory_fence_status(self._session))
                 result=self.gateway.reserve_sell(scope=claim.scope,identity=identity,symbol=claim.item.event.symbol,
                     attempt_id=attempt_id,client_order_key=client_order_key,qty=qty,writer_term=writer_term,
-                    custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,_prior_soft_fill=_prior_soft_fill,_conn=c)
+                    custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,_prior_soft_fill=_prior_soft_fill,_conn=c,
+                    _kr_expected_custody=(_kr_native_proof.holding,_kr_native_proof.orderable) if _kr_native_proof is not None else None)
                 if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":return blocked(result.status)
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
                 c.execute(self.outcomes.insert().values(identity=claim.identity,digest=digest,action_key=identity.action_key,
-                    attempt_id=attempt_id,client_key=client_order_key,qty=qty))
+                    attempt_id=attempt_id,client_key=client_order_key,qty=qty,native_kr_proof=native_payload,native_kr_proof_digest=native_digest))
                 done=c.execute(e.update().where(e.c.id==event["id"],e.c.state=="CLAIMED",e.c.token==claim.token,
                     e.c.term==claim.term).values(state="DONE",token=None,term=None))
                 if done.rowcount!=1:raise RuntimeError("advisory acknowledgement lost; roll back reservation")

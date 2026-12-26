@@ -1,0 +1,241 @@
+"""PB1 native policy -> independent day lane -> durable proof -> fake send."""
+from datetime import timedelta
+from decimal import Decimal
+from unittest.mock import patch
+import os
+import unittest
+
+import sqlalchemy as sa
+
+from trader.compact_core_v4.kr_session_runtime import IsolatedKRSessionRuntime
+from trader.compact_core_v4.decision_events import Lane,DecisionWorkset
+from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
+from trader.compact_core_v4.preio_fence import FakeTransport
+from trader.compact_core_v4.reservation_gateway import IsolatedReservationGateway
+from trader.compact_core_v4.buy_cash_gate import IsolatedBuyCashGate
+from trader.execution_state import SemanticActionIdentity
+from trader.kr.us_standard_profit_parity import build_new_swing_parity_contract
+from trader.kr.paper_stop36_policy import evaluate_kr_pb1_paper_stop36
+from test_kr_session_gate import at,window,quote,bars
+import test_buy_cash_gate as fixture
+import test_kr_native_buy_handoff as native_buy_fixture
+
+
+class KRRuntimeProtection(unittest.TestCase):
+    count=fixture.BuyCashGateTest.count
+    def setUp(self):
+        fixture.BuyCashGateTest.setUp(self)
+        self.now=at(12,54)
+        self.work=DecisionWorkset(self.scope,frozenset({"005930","086280"}),
+            frozenset({"122630"}),frozenset({"000660"}),frozenset({"000660"}))
+        self.rt=self.connect()
+        self.rt.metadata.drop_all(self.engine);self.rt.metadata.create_all(self.engine)
+        self.rt._inbox.initialize_pb1_symbols(self.work,capacity_per_symbol=4,term=1)
+        for lane in (Lane.INFINITE_PROTECTION,Lane.ENTRY):self.rt._inbox.initialize(self.scope,lane,capacity=4,term=1)
+        with self.engine.begin() as c:
+            for symbol,cycle,owner,qty in (("005930","c1","PB1",10),("086280","c2","PB1",10),("122630","c3","KR_INFINITE",66),("000660","new","PB1",0)):
+                c.execute(self.g.custody.insert().values(market="KR",account=self.account,symbol=symbol,snapshot_id="snap",holding=qty,orderable=qty,uncertain=False))
+                c.execute(self.g.binding.insert().values(market="KR",account=self.account,epoch=self.scope.epoch,owner=owner,lifecycle=cycle,symbol=symbol))
+        self.hp=verify_holdings(scope=self.scope,
+            broker_rows=tuple(BrokerHolding(self.scope,s,q,q) for s,q in (("005930",10),("086280",10),("122630",66))),
+            ledger_rows=tuple(OwnershipWitness(self.scope,s,o,l,q) for s,o,l,q in (
+                ("005930","PB1","c1",10),("086280","PB1","c2",10),("122630","KR_INFINITE","c3",66))),
+            broker_snapshot_complete=True,ledger_scope_verified=True)
+    def connect(self,owner="am"):
+        return IsolatedKRSessionRuntime(gateway=self.g,cash_gate=self.buy,
+            protection_window=window(self.scope,"protection_day"),entry_window=window(self.scope,owner),
+            workset=self.work,clock=lambda:self.now,writer_term=1)
+    def tearDown(self):
+        self.rt.metadata.drop_all(self.engine)
+        fixture.BuyCashGateTest.tearDown(self)
+    def restart(self,owner="am"):
+        self.engine.dispose();self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g)
+        self.rt=self.connect(owner)
+    def position(self,symbol):
+        cycle={"005930":"c1","086280":"c2"}[symbol]
+        return dict(env="practice",strategy="pb1_pullback_close",status="OPEN",position_origin="SYSTEM",position_book="SWING_BOOK",
+            exit_policy_family="SWING_STAGED_EXIT",code=symbol,position_cycle_id=cycle,
+            position_lifecycle_id="native-life-"+cycle,portfolio_epoch_id="portfolio",
+            trading_epoch_id=self.scope.epoch,avg_buy_price=100.0,stop_price_at_entry=92.0,
+            qty=10,orderable_qty=10,position_meta={},
+            entry_exit_plan_json={"exit_policy_family":"SWING_STAGED_EXIT","risk_plan":{"risk_R":8.0,"initial_stop":92.0}})
+    def contract(self,symbol):
+        p=self.position(symbol)
+        with patch.dict(os.environ,{"KR_SWING_US_PROFIT_MODE":"ACTIVE_PRACTICE","KIS_ENV":"practice"}):
+            return build_new_swing_parity_contract(strategy_owner="PB1",exit_policy_family="SWING_STAGED_EXIT",
+                trade_horizon="SWING",position_action="NEW_POSITION_BUY",account_id=self.scope.account,
+                trading_epoch_id=self.scope.epoch,position_cycle_id=p["position_cycle_id"],runner_version="US_V2",code=symbol)
+    def claim(self,symbol,mark,seq=1,term=1):
+        self.assertEqual(("QUEUED",),self.rt.offer_quote(quote(self.scope,symbol,self.now,mark,seq)))
+        c=self.rt.claim_next(Lane.PB1_PROTECTION,term=term)
+        self.assertEqual("CLAIMED",c.status);self.assertEqual(symbol,c.claim.item.event.symbol)
+        return c.claim
+    def reserve(self,c,attempt,**changes):
+        symbol=c.item.event.symbol
+        inputs=dict(holdings=self.hp,position=self.position(symbol),contract=self.contract(symbol),stage_states={},
+            native_tick_id="native-tick-1",native_mark=float(c.item.quote.bid),native_price_field="bid",
+            max_quote_age=timedelta(seconds=30),verified_quote_owner=True,verified_native_policy=True,
+            verified_stage_state=True,unresolved_sell=False,other_safety_exit=False,order_type="MARKET",
+            attempt_id=attempt,client_order_key="client-"+attempt,writer_term=1,
+            custody_snapshot_id="snap",verified_fresh_custody=True)|changes
+        return self.rt.reserve_pb1_protection(c,**inputs)
+    def arm(self,out,symbol,**changes):
+        return self.rt.arm_sell(**(dict(identity=out.identity,symbol=symbol,attempt_id=out.attempt_id,
+            writer_term=1,custody_snapshot_id="snap",verified_fresh_quote=True)|changes))
+    def test_pb1_native_tp_and_hard_stop_independent_of_held_entry_and_ack(self):
+        b,w=bars(self.scope,"000660",at(9),234)
+        self.assertEqual(("QUEUED",),self.rt.offer_bars(((b,w),)))
+        self.assertEqual("CLAIMED",self.rt.claim_next(Lane.ENTRY,term=1).status)
+        self.now=at(12,57) # AM entry expired; new independent protection day remains.
+        self.assertEqual("SESSION_FENCED",self.rt.claim_next(Lane.ENTRY,term=1).status)
+        c=self.claim("005930",108)
+        out=self.reserve(c,"tp")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",2,"SELL:KR_TAKE_PROFIT_TP1:KR_US_TP1"),
+             (out.status,out.qty,out.identity.action))
+        self.assertEqual("c1",out.identity.lifecycle_id)
+        self.restart()
+        token=self.arm(out,"005930");self.assertIsNotNone(token)
+        t=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_sell_fake(token,t,verified_fresh_quote=True))
+        self.restart()
+        self.assertIsNone(self.arm(out,"005930"))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_sell_fake(token,t,verified_fresh_quote=True))
+        # Same physical symbol remains blocked despite a hard stop and an
+        # optimistic caller-only unresolved=False. A second healthy symbol
+        # retains its independent protective path.
+        self.now+=timedelta(seconds=1)
+        c=self.claim("005930",94,2)
+        self.assertEqual("KR_NATIVE_UNRESOLVED_SELL",self.reserve(c,"blocked").status)
+        c=self.claim("086280",94)
+        stop=self.reserve(c,"stop",contract=None,verified_stage_state=False)
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",10,"SELL:HARD_STOP:FULL_EXIT"),
+            (stop.status,stop.qty,stop.identity.action))
+        t2=FakeTransport();self.assertEqual("FAKE_ACK_OBSERVED",self.rt.dispatch_sell_fake(self.arm(stop,"086280"),t2,verified_fresh_quote=True))
+        self.assertEqual(("QUEUED",),self.rt.offer_quote(quote(self.scope,"122630",self.now,108)))
+        self.assertEqual("KR_INFINITE_OWNER_ROUTE_REQUIRED",self.rt.claim_next(Lane.INFINITE_PROTECTION,term=1).status)
+        self.assertEqual(["tp"],t.requests);self.assertEqual(["stop"],t2.requests)
+        with self.engine.connect() as c:
+            proof=c.execute(sa.select(self.rt._sell.outcomes.c.native_kr_proof).where(self.rt._sell.outcomes.c.attempt_id=="tp")).scalar_one()
+            stamp=c.execute(sa.select(self.g.dispatch_journal.c.kr_native_intent).where(self.g.dispatch_journal.c.attempt_id=="tp")).scalar_one()
+        self.assertEqual(("c1","native-life-c1","portfolio"),(proof["cycle"],proof["native_lifecycle"],proof["portfolio_epoch"]))
+        self.assertEqual((2,"c1","portfolio"),(stamp["requested_qty"],stamp["position_cycle_id"],stamp["portfolio_epoch_id"]))
+
+    def test_missing_tp_evidence_does_not_block_next_price_hard_stop(self):
+        c=self.claim("005930",107)
+        self.assertEqual("KR_NATIVE_TP_STAGE_UNPROVEN",self.reserve(c,"no-tp",verified_stage_state=False).status)
+        self.assertEqual(0,self.count(self.g.reservations))
+        self.now+=timedelta(seconds=1)
+        c=self.claim("005930",94,2)
+        out=self.reserve(c,"stop",contract=None,verified_stage_state=False)
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",10),(out.status,out.qty))
+        with self.engine.connect() as db:
+            rows=db.execute(sa.select(self.rt._inbox.events.c.state,self.rt._inbox.events.c.no_order_reason).order_by(self.rt._inbox.events.c.id)).all()
+        self.assertEqual([("NO_ORDER","KR_NATIVE_TP_STAGE_UNPROVEN"),("DONE",None)],rows)
+
+    def test_native_soft_confirmation_not_counted_from_each_ws_event(self):
+        p=self.position("005930")
+        native=evaluate_kr_pb1_paper_stop36(p,mark=97,env="practice",strategy_owner="pb1_pullback_close",tick_id="native-tick-1")
+        self.assertEqual(0,native.sell_qty)
+        p["position_meta"]=native.update_meta
+        c=self.claim("005930",97)
+        self.assertEqual("KR_NATIVE_PROTECTION_NOT_TRIGGERED",self.reserve(c,"same",position=p).status)
+        self.now+=timedelta(seconds=1)
+        c=self.claim("005930",97,2)
+        out=self.reserve(c,"soft",position=p,native_tick_id="native-tick-2")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",5,"SELL:SWING_STAGED_EXIT:KR_PAPER_SOFT_STOP_PARTIAL_1"),
+            (out.status,out.qty,out.identity.action))
+
+    def test_prior_stage_flags_and_wrong_position_identity_never_arm(self):
+        c=self.claim("005930",108)
+        out=self.reserve(c,"tp2",stage_states={"TP1":{"status":"FILLED","broker_fill_proven":True}})
+        self.assertEqual("KR_NATIVE_EXACT_STAGE_LEDGER_REQUIRED",out.status)
+        self.now+=timedelta(seconds=1)
+        c=self.claim("005930",94,2)
+        p=self.position("005930");p["position_lifecycle_id"]="PB1_POSITION_FALLBACK:005930"
+        self.assertEqual("KR_NATIVE_POSITION_IDENTITY_UNPROVEN",self.reserve(c,"bad",position=p).status)
+        self.assertEqual(0,self.count(self.g.reservations))
+        self.assertEqual(0,self.count(self.g.dispatch_journal))
+
+    def test_wrong_raw_attempt_or_tampered_proof_cannot_arm(self):
+        ident=SemanticActionIdentity("practice",self.account,"KR",self.scope.epoch,"PB1","c1","SELL:TP1",self.scope.trading_date)
+        self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",self.g.reserve_sell(scope=self.scope,identity=ident,symbol="005930",
+            attempt_id="raw",client_order_key="raw",qty=1,writer_term=1,custody_snapshot_id="snap",verified_fresh_custody=True).status)
+        self.assertIsNone(self.rt.arm_sell(identity=ident,symbol="005930",attempt_id="raw",writer_term=1,custody_snapshot_id="snap",verified_fresh_quote=True))
+        c=self.claim("086280",108);out=self.reserve(c,"tp")
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+        with self.engine.begin() as db:
+            row=db.execute(sa.select(self.rt._sell.outcomes.c.native_kr_proof).where(self.rt._sell.outcomes.c.attempt_id=="tp")).scalar_one()
+            db.execute(self.rt._sell.outcomes.update().where(self.rt._sell.outcomes.c.attempt_id=="tp").values(native_kr_proof=row|{"portfolio_epoch":"changed"}))
+        self.assertIsNone(self.arm(out,"086280"))
+        self.assertEqual(0,self.count(self.g.dispatch_journal))
+
+    def test_raw_linked_advisory_without_native_policy_proof_not_armed(self):
+        c=self.claim("005930",108)
+        other=SemanticActionIdentity("practice",self.account,"KR",self.scope.epoch,"PB1","c1","SELL:TP2",self.scope.trading_date)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.rt._sell.reserve_then_complete(c,identity=other,
+            attempt_id="raw-linked",client_order_key="raw-linked",qty=1,writer_term=1,custody_snapshot_id="snap",verified_fresh_custody=True).status)
+        self.assertIsNone(self.rt.arm_sell(identity=other,symbol="005930",attempt_id="raw-linked",writer_term=1,custody_snapshot_id="snap",verified_fresh_quote=True))
+
+    def test_custody_revision_and_final_quote_deadline_checked_after_lock(self):
+        c=self.claim("005930",108);out=self.reserve(c,"tp")
+        with self.engine.begin() as db:
+            db.execute(self.g.custody.update().where(self.g.custody.c.market=="KR",self.g.custody.c.symbol=="005930").values(orderable=8))
+        self.assertIsNone(self.arm(out,"005930"))
+        with self.engine.begin() as db:
+            db.execute(self.g.custody.update().where(self.g.custody.c.market=="KR",self.g.custody.c.symbol=="005930").values(orderable=10))
+        token=self.arm(out,"005930");self.assertIsNotNone(token)
+        origin=self.rt._sell_fence._check
+        def slow(*a):
+            result=origin(*a);self.now+=timedelta(seconds=31);return result
+        t=FakeTransport()
+        with patch.object(self.rt._sell_fence,"_check",side_effect=slow):
+            self.assertEqual("FINAL_KR_QUOTE_FENCED",self.rt.dispatch_sell_fake(token,t,verified_fresh_quote=True))
+        self.assertEqual([],t.requests)
+        self.assertIsNone(self.arm(out,"005930"))
+        with self.engine.connect() as db:self.assertEqual("POSSIBLE_SEND",db.execute(sa.select(self.g.dispatch_journal.c.status)).scalar_one())
+
+    def test_afternoon_retires_previous_am_advisory_only(self):
+        b,w=bars(self.scope,"000660",at(9),234)
+        self.assertEqual(("QUEUED",),self.rt.offer_bars(((b,w),)))
+        old=self.rt.claim_next(Lane.ENTRY,term=1)
+        self.assertEqual("CLAIMED",old.status)
+        self.now=at(13,1)
+        self.restart("afternoon")
+        self.assertFalse(self.rt.takeover_lane(Lane.ENTRY,prior_term=1,new_term=2,isolated_owner_stopped=False))
+        self.assertTrue(self.rt.takeover_lane(Lane.ENTRY,prior_term=1,new_term=2,isolated_owner_stopped=True))
+        self.assertEqual("PRIOR_SESSION_EXPIRED",self.rt.claim_next(Lane.ENTRY,term=2).status)
+        b,w=bars(self.scope,"000660",at(9),241)
+        self.assertEqual(("QUEUED",),self.rt.offer_bars(((b,w),)))
+        self.assertEqual("CLAIMED",self.rt.claim_next(Lane.ENTRY,term=2).status)
+        self.assertEqual(0,self.count(self.buy.reserved))
+        self.assertEqual(0,self.count(self.g.reservations))
+
+class KRRuntimeBuy(unittest.TestCase):
+    setUp=native_buy_fixture.NativeKRBuyHandoff.setUp
+    tearDown=native_buy_fixture.NativeKRBuyHandoff.tearDown
+    count=native_buy_fixture.NativeKRBuyHandoff.count
+    make=native_buy_fixture.NativeKRBuyHandoff.make
+    make_ws=native_buy_fixture.NativeKRBuyHandoff.make_ws
+    ws_trade=native_buy_fixture.NativeKRBuyHandoff.ws_trade
+    def test_native_ws_bar_to_runtime_buy_and_fake_dispatch(self):
+        self.make_ws()
+        work=DecisionWorkset(self.scope,frozenset(),frozenset(),frozenset({"005930"}),frozenset({"005930"}))
+        rt=IsolatedKRSessionRuntime(gateway=self.g,cash_gate=self.buy,protection_window=window(self.scope,"protection_day"),
+            entry_window=window(self.scope),workset=work,clock=lambda:self.now,writer_term=1)
+        rt.metadata.create_all(self.engine)
+        ident=SemanticActionIdentity("practice",self.account,"KR",self.scope.epoch,"PB1","newA","BUY_ENTRY:ENTRY",self.scope.trading_date)
+        args=dict(identity=ident,attempt_id="a",client_order_key="key-a",qty=2,limit_price=Decimal(25),
+            fee_buffer=Decimal(1),currency="KRW",writer_term=1,cash_snapshot_id="cash",
+            custody_snapshot_id="snap",verified_fresh_cash=True,verified_entry_authorized=True,
+            gate=self.ws_gate,bars=self.daily,style="ENTRY_PULLBACK",daily_source="fixture-native-prior",
+            verified_daily_source=True,pivot=40.0,trigger_ok=True,setup_ok=True,max_quote_age=timedelta(seconds=3),
+            policy_witness="fixture-policy-v1")
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",rt.reserve_verified_entry(self.claim,**args).status)
+        arm=dict(identity=ident,symbol="005930",attempt_id="a",writer_term=1,custody_snapshot_id="snap",
+            cash_snapshot_id="cash",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+        p=rt.arm_buy(**arm);self.assertIsNotNone(p)
+        t=FakeTransport()
+        self.assertEqual("FAKE_ACK_OBSERVED",rt.dispatch_buy_fake(p,t,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        self.assertEqual(["a"],t.requests)
+        self.assertIsNone(rt.arm_buy(**arm))
+        rt.metadata.drop_all(self.engine)

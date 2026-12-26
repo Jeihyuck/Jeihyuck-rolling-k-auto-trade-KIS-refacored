@@ -5,6 +5,7 @@ an in-memory observation. An issued attempt is never re-armed after interruption
 including the ambiguous gap before any transport was actually invoked.
 """
 from dataclasses import dataclass
+from datetime import datetime
 from hashlib import sha256
 from threading import Lock
 from uuid import uuid4
@@ -14,7 +15,7 @@ from trader.execution_state import SemanticActionIdentity
 from .decision_events import Scope
 from .reservation_gateway import IsolatedReservationGateway
 from .kr_ack_evidence import KRSubmitIntent
-from .kr_session_gate import select_isolated_session_gate, session_fence_status
+from .kr_session_gate import IsolatedKRSessionGate,select_isolated_session_gate, session_fence_status
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,8 @@ class _Permit:
     attempt_id: str
     writer_term: int
     snapshot_id: str
+    kr_quote_deadline: datetime | None = None
+    kr_expected_custody: tuple[int,int] | None = None
 
 
 class FakeTransport:
@@ -53,7 +56,7 @@ class IsolatedPreIOFence:
         self._issued={}
         self._lock=Lock()
 
-    def _check(self,conn,scope,identity,symbol,attempt,term,snapshot):
+    def _check(self,conn,scope,identity,symbol,attempt,term,snapshot,kr_expected_custody=None):
         physical=dict(market=scope.market,account=sha256(scope.account.encode()).hexdigest(),symbol=symbol)
         if identity.env!="practice" or identity.market!=scope.market or identity.account_id!=physical["account"] or identity.trading_epoch_id!=scope.epoch or identity.trade_date!=scope.trading_date:
             return None
@@ -61,9 +64,16 @@ class IsolatedPreIOFence:
         if writer is None or writer["epoch"]!=scope.epoch or writer["term"]!=term:return None
         custody=self.g._locked(conn,self.g.custody,physical,"holding")
         if custody is None or custody["uncertain"] or custody["snapshot_id"]!=snapshot:return None
+        if kr_expected_custody is not None:
+            if (custody["holding"],custody["orderable"]) != kr_expected_custody:return None
         pending=conn.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
         if pending is not None:return None
-        r=conn.execute(sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id==attempt).with_for_update()).mappings().one_or_none()
+        r_query=sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id==attempt)
+        if kr_expected_custody is not None:
+            other=self.g.reservations.alias("other_native_sell")
+            r_query=r_query.where(~sa.exists(sa.select(other.c.attempt_id).where(
+                self.g._where(other,physical),other.c.attempt_id!=attempt,other.c.terminal.is_(False))))
+        r=conn.execute(r_query.with_for_update()).mappings().one_or_none()
         if (r is None or r["action_key"]!=identity.action_key or r["terminal"] or r["filled"]!=0 or r["writer_term"]!=term
                 or any(r[k]!=v for k,v in physical.items())):return None
         a=conn.execute(sa.select(self.g.actions).where(self.g.actions.c.action_key==identity.action_key).with_for_update()).mappings().one_or_none()
@@ -72,16 +82,26 @@ class IsolatedPreIOFence:
         return t
 
     def arm(self,*,scope:Scope,identity:SemanticActionIdentity,symbol:str,attempt_id:str,
-            writer_term:int,custody_snapshot_id:str,verified_fresh_quote:bool,kr_intent:KRSubmitIntent|None=None) -> _Permit|None:
+            writer_term:int,custody_snapshot_id:str,verified_fresh_quote:bool,kr_intent:KRSubmitIntent|None=None,
+            kr_quote_deadline:datetime|None=None,kr_expected_custody:tuple[int,int]|None=None) -> _Permit|None:
         """Persist possible-send before exposing a one-use process-local permit."""
         if (verified_fresh_quote is not True or not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or type(writer_term) is not int or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,custody_snapshot_id))):return None
         if self._session is not None and not self._session.allows(scope,entry=False):return None
-        permit=_Permit(uuid4().hex,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id)
+        if kr_quote_deadline is not None or kr_expected_custody is not None:
+            if (not isinstance(self._session,IsolatedKRSessionGate) or scope.market!="KR"
+                    or identity.strategy_owner!="PB1" or not isinstance(kr_intent,KRSubmitIntent)
+                    or not isinstance(kr_quote_deadline,datetime) or kr_quote_deadline.tzinfo is None
+                    or kr_quote_deadline.utcoffset() is None or self._session.clock()>kr_quote_deadline
+                    or not isinstance(kr_expected_custody,tuple) or len(kr_expected_custody)!=2
+                    or any(type(v) is not int or v<0 for v in kr_expected_custody)
+                    or kr_expected_custody[1]>kr_expected_custody[0]):return None
+        permit=_Permit(uuid4().hex,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id,kr_quote_deadline,kr_expected_custody)
         with self.g.engine.begin() as conn:
-            t=self._check(conn,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id)
+            t=self._check(conn,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id,kr_expected_custody)
             if t is None or t["attempt_state"]!="CREATED":return None
             if self._session is not None and not self._session.allows(scope,entry=False):return None
+            if kr_quote_deadline is not None and self._session.clock()>kr_quote_deadline:return None
             prior=conn.execute(sa.select(self.g.dispatch_journal.c.attempt_id).where(self.g.dispatch_journal.c.attempt_id==attempt_id)).scalar_one_or_none()
             if prior is not None:return None
             native_intent=None
@@ -103,13 +123,14 @@ class IsolatedPreIOFence:
             del self._issued[permit.token] # consumed before any check or fake request
         if verified_fresh_quote is not True:return "FINAL_QUOTE_UNPROVEN"
         with self.g.engine.begin() as conn:
-            t=self._check(conn,permit.scope,permit.identity,permit.symbol,permit.attempt_id,permit.writer_term,permit.snapshot_id)
+            t=self._check(conn,permit.scope,permit.identity,permit.symbol,permit.attempt_id,permit.writer_term,permit.snapshot_id,permit.kr_expected_custody)
             if t is None or t["attempt_state"]!="UNRESOLVED":return "FINAL_PREIO_FENCED"
             j=conn.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).with_for_update()).mappings().one_or_none()
             if (j is None or j["status"]!="POSSIBLE_SEND" or j["token_digest"]!=sha256(permit.token.encode()).hexdigest() or j["writer_term"]!=permit.writer_term or j["snapshot_id"]!=permit.snapshot_id or j["action_key"]!=permit.identity.action_key):return "FINAL_PREIO_FENCED"
             # The account writer lock is held across the fake request. If this
             # transaction rolls back after transport, POSSIBLE_SEND remains.
             if self._session is not None and not self._session.allows(permit.scope,entry=False):return session_fence_status(self._session,"FINAL")
+            if permit.kr_quote_deadline is not None and self._session.clock()>permit.kr_quote_deadline:return "FINAL_KR_QUOTE_FENCED"
             result=transport._send(permit.attempt_id)
             conn.execute(self.g.dispatch_journal.update().where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).values(status=result))
         return result
