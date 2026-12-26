@@ -43,13 +43,14 @@ class _BuyPermit:
 
 
 class IsolatedBuyPreIOFence:
-    def __init__(self, cash_gate, *, us_session_gate=None, kr_session_gate=None, kr_buy_handoff=None,native_quote_fence=None,us_buy_handoff=None):
+    def __init__(self, cash_gate, *, us_session_gate=None, kr_session_gate=None, kr_buy_handoff=None,native_quote_fence=None,us_buy_handoff=None,tqqq_sell_handoff=None):
         if not isinstance(cash_gate, IsolatedBuyCashGate):
             raise ValueError("isolated cash gate required")
         self._session=select_isolated_session_gate(us_session_gate,kr_session_gate)
         self.buy, self.g = cash_gate, cash_gate.g
         self._kr_buy=kr_buy_handoff
         self._native_buy=kr_buy_handoff or us_buy_handoff
+        self._tqqq_sell=tqqq_sell_handoff
         if native_quote_fence is not None and (type(native_quote_fence) is not NativeQuoteGenerationFence or self._session is None or self._native_buy is None):
             raise ValueError("exact isolated native BUY linked fence required")
         self._native_quote_fence=native_quote_fence
@@ -126,9 +127,10 @@ class IsolatedBuyPreIOFence:
                 or linked[1] is None or linked[1].isoformat()!=data["quote_deadline"]):return None
             evidence=c.execute(sa.select(outcome.c.native_evidence).where(outcome.c.attempt_id==p.attempt_id)).scalar_one_or_none()
             if evidence!=actual:return None
-            # Restart reservations are not yet dispatch authorization;
-            # the next slice rechecks the exact predecessor at final send.
-            if data.get("completed_cycle") is not None:return None
+            if data.get("completed_cycle") is not None:
+                from .tqqq_cycle_close import linked_successor_current
+                if self._tqqq_sell is None or not linked_successor_current(c,self.buy,scope=p.scope,identity=p.identity,
+                    attempt_id=p.attempt_id,data=data,outcomes=self._tqqq_sell.outcomes,events=event):return None
             if data["prior_state_digest"] is not None:
                 from .tqqq_cycle_settlement import ready_tqqq_predecessor
                 if ready_tqqq_predecessor(c,self.buy,proof_data=data)!=data["prior_state_digest"]:return None

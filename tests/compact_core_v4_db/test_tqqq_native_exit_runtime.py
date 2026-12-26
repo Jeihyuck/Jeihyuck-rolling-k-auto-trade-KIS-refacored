@@ -157,7 +157,7 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
             db.execute(self.g.tqqq_exit_proofs.update().where(self.g.tqqq_exit_proofs.c.attempt_id=="recovery").values(proof_digest="0"*64))
         self.assertEqual("TQQQ_TERMINAL_EXIT_UNPROVEN",self.terminal().status)
 
-    def test_completed_cycle_reserves_one_successor_with_original_witness(self):
+    def _completed_cycle_successor(self,*,tamper_after_arm):
         from dataclasses import replace
         from unittest.mock import patch
         from trader.compact_core_v4.decision_events import Scope,DecisionWorkset
@@ -220,12 +220,28 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
             row=db.execute(sa.select(self.buy.tqqq_cycle_successor)).mappings().one()
             self.assertEqual(("tqqq-life",new,digest),(row["previous_cycle"],row["next_cycle"],row["close_digest"]))
         ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"TQQQ_INFINITE",new,"TQQQ_INFINITE_BUY",self.us.trading_date,action_instance=self.us.trading_date.isoformat())
-        # This slice deliberately stops at reservation until final fence binds
-        # the immutable previous close evidence as well.
-        self.assertIsNone(self.runtime.arm_buy(identity=ident,symbol="TQQQ",attempt_id="next",writer_term=1,
-            cash_snapshot_id="sell-cash",custody_snapshot_id="zero",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        arm=dict(identity=ident,symbol="TQQQ",attempt_id="next",writer_term=1,
+            cash_snapshot_id="sell-cash",custody_snapshot_id="zero",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+        with self.engine.begin() as db:db.execute(close.update().values(close_digest="0"*64))
+        self.assertIsNone(self.runtime.arm_buy(**arm))
+        with self.engine.begin() as db:db.execute(close.update().values(close_digest=digest))
+        permit=self.runtime.arm_buy(**arm);self.assertIsNotNone(permit)
+        # Mutation after ARM must also prevent the fake HTTP call.
+        if tamper_after_arm:
+            with self.engine.begin() as db:db.execute(close.update().values(close_digest="0"*64))
+        fake=FakeTransport("lost_ack")
+        expected="FINAL_PREIO_FENCED" if tamper_after_arm else "FAKE_ACK_LOST"
+        self.assertEqual(expected,self.runtime.dispatch_buy_fake(permit,fake,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        self.assertEqual([] if tamper_after_arm else ["next"],fake.requests)
+        self.assertIsNone(self.runtime.arm_buy(**arm))
         self.assertNotEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",reserve_new(self.quote("53"),"other",other).status)
         self.assertEqual(1,self.count(self.buy.tqqq_cycle_successor))
+
+    def test_completed_cycle_successor_rechecks_final_proof(self):
+        self._completed_cycle_successor(tamper_after_arm=True)
+
+    def test_completed_cycle_successor_fake_send_once(self):
+        self._completed_cycle_successor(tamper_after_arm=False)
 
     def test_caller_tp1_filled_without_original_proof_is_fenced(self):
         from dataclasses import replace
