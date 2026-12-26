@@ -64,6 +64,16 @@ class IsolatedBuyAckInbox:
                     or j["writer_term"]!=r["writer_term"] or j["status"] not in {"POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED"}
                     or r["qty"]!=verified_native.intent["requested_qty"] or r["price_micros"]!=verified_native.intent["price_micros"]):
                 raise SettlementConflict("KR_BUY_RETAINED_POSSIBLE_SEND_UNPROVEN")
+            if verified_native is not None and identity.strategy_owner=="KR_INFINITE":
+                try:
+                    from .kr_infinite_add import freeze_infinite_buy_intent
+                    from datetime import datetime
+                    canonical=freeze_infinite_buy_intent(r["native_infinite_buy_proof"],identity=identity,
+                        symbol=symbol,attempt_id=attempt_id,client_key=client_key,requested_qty=r["qty"],
+                        submitted_at=datetime.fromisoformat(verified_native.intent["submitted_at"]))
+                    if canonical!=verified_native.intent:raise ValueError("native unit mismatch")
+                except (ValueError,TypeError,KeyError,AttributeError):
+                    raise SettlementConflict("KR_BUY_RETAINED_POSSIBLE_SEND_UNPROVEN")
             previous=c.execute(sa.select(table).where(table.c.attempt_id==attempt_id)).mappings().one_or_none()
             if previous is not None:
                 if all(previous[k]==v for k,v in key.items()) and previous["client_key"]==client_key and previous["proof_digest"]==proof_digest and previous["side"]=="BUY" and previous["symbol"]==symbol and (verified_native is None or (previous["native_receipt_digest"]==verified_native.receipt_digest and previous["native_received_at"]==verified_native.received_at)):

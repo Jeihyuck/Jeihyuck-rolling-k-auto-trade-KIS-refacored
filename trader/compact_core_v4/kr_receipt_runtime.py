@@ -74,13 +74,15 @@ class IsolatedKRReceiptRuntime:
             raise SettlementConflict("KR_RECEIPT_NATIVE_INTENT_UNPROVEN") from exc
 
     def _linked_buy(self,*,identity,symbol,attempt_id,client_key):
+        infinite=(isinstance(identity,SemanticActionIdentity) and identity.strategy_owner=="KR_INFINITE"
+                  and symbol=="122630" and identity.action.startswith("BUY:KR_INFINITE:UNIT:"))
         if (self.buy_outcomes is None or not isinstance(identity,SemanticActionIdentity)
                 or identity.env!="practice" or identity.market!="KR" or identity.account_id!=self.account
                 or identity.trading_epoch_id!=self.scope.epoch or identity.trade_date!=self.scope.trading_date
-                or identity.strategy_owner!="PB1"):
+                or not (infinite or identity.strategy_owner=="PB1" and symbol!="122630")):
             raise SettlementConflict("KR_BUY_RECEIPT_SCOPE_UNPROVEN")
         o,r,j,e=self.buy_outcomes,self.buy.buy.reserved,self.g.dispatch_journal,self.events
-        stmt=sa.select(o,j.c.kr_native_intent,j.c.token_digest).select_from(
+        stmt=sa.select(o,j.c.kr_native_intent,j.c.token_digest,r.c.native_infinite_buy_proof).select_from(
             o.join(r,o.c.attempt_id==r.c.attempt_id).join(j,j.c.attempt_id==r.c.attempt_id)
              .join(e,e.c.identity==o.c.identity)).where(
             o.c.attempt_id==attempt_id,o.c.action_key==identity.action_key,o.c.client_key==client_key,
@@ -88,9 +90,19 @@ class IsolatedKRReceiptRuntime:
             r.c.symbol==symbol,r.c.native_kr_order_required.is_(True),o.c.qty==r.c.qty,o.c.price_micros==r.c.price_micros,
             j.c.action_key==identity.action_key,j.c.writer_term==r.c.writer_term,
             j.c.status.in_(("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")),e.c.state=="DONE",
-            e.c.digest==o.c.digest,e.c.lane_key==self.entry_key,e.c.symbol==symbol)
+            e.c.digest==o.c.digest,e.c.lane_key==(self.infinite_key if infinite else self.entry_key),e.c.symbol==symbol)
         with self.engine.connect() as c:row=c.execute(stmt).mappings().one_or_none()
         try:
+            if infinite:
+                from .kr_infinite_add import freeze_infinite_buy_intent
+                payload=row["native_infinite_buy_proof"];intent=row["kr_native_intent"];data=payload["data"]
+                if (payload["digest"]!=row["native_evidence"] or data["event_id"]!=row["identity"]
+                        or data["event_digest"]!=row["digest"] or data["price_micros"]!=row["price_micros"]
+                        or freeze_infinite_buy_intent(payload,identity=identity,symbol=symbol,attempt_id=attempt_id,
+                            client_key=client_key,requested_qty=row["qty"],submitted_at=datetime.fromisoformat(intent["submitted_at"]))!=intent):
+                    raise ValueError("linked original KODEX BUY intent mismatch")
+                return row
+            if row["native_infinite_buy_proof"] is not None:raise ValueError("wrong native BUY owner")
             proof=row["native_kr_buy_proof"];intent=row["kr_native_intent"]
             if (kr_buy_digest(proof)!=row["native_kr_buy_digest"] or proof["evidence"]!=row["native_evidence"]
                     or proof["event_id"]!=row["identity"] or proof["event_digest"]!=row["digest"]

@@ -86,6 +86,61 @@ class KRInfiniteAdd(unittest.TestCase):
             verified_fresh_cash=True,verified_entry_authorized=True).status)
         self.assertEqual(1,self.count(self.buy.reserved));self.assertEqual(0,self.count(self.g.dispatch_journal))
 
+    def test_native_add_lost_ack_recovery_never_resends(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        from trader.compact_core_v4.kr_ack_evidence import RetainedKRAck
+        from trader.settlement.core import SettlementConflict,SettlementObservation
+        self.now=at(10);self.fund();w,c=self.witnesses()
+        claim=self.quote_claim(52000,1)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim,w,c).status)
+        ident=SemanticActionIdentity("practice",self.account,"KR",self.scope.epoch,"KR_INFINITE","c3","BUY:KR_INFINITE:UNIT:6",self.scope.trading_date)
+        arm=dict(identity=ident,symbol="122630",attempt_id="add",writer_term=1,cash_snapshot_id="cash",
+            custody_snapshot_id="snap",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+        self.assertIsNone(self.rt.arm_buy(**arm))
+        self.assertIsNone(IsolatedBuyPreIOFence(self.buy).arm(scope=self.scope,**arm))
+        self.restart()
+        p=self.rt.arm_infinite_add(**arm);self.assertIsNotNone(p)
+        t=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_buy_fake(p,t,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        self.restart()
+        self.assertIsNone(self.rt.arm_infinite_add(**arm))
+        with self.engine.connect() as db:
+            j=db.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id=="add")).mappings().one()
+        self.assertEqual((6,66,52_000_000000,14),(j["kr_native_intent"]["unit_no"],j["kr_native_intent"]["prior_holding"],
+            j["kr_native_intent"]["price_micros"],j["kr_native_intent"]["requested_qty"]))
+        ack=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j["kr_native_intent"],j["token_digest"],
+            self.now+timedelta(seconds=1),{"rt_cd":"0","output":{"ODNO":"987"}})
+        args=dict(identity=ident,symbol="122630",attempt_id="add",client_key="client-add")
+        for bad in (replace(ack,intent=ack.intent|{"unit_no":7}),replace(ack,intent=ack.intent|{"prior_holding":132}),
+                    replace(ack,dispatch_token_digest="a"*64)):
+            with self.assertRaises(SettlementConflict):self.rt.receipts.bind_buy_ack(**args,receipt=bad)
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",self.rt.receipts.bind_buy_ack(**args,receipt=ack))
+        self.assertEqual("BUY_ACK_ALREADY_BOUND",self.rt.receipts.bind_buy_ack(**args,receipt=ack))
+        obs=SettlementObservation("practice","KR",self.account,self.scope.epoch,"KR_INFINITE","c3","client-add",
+            self.scope.trading_date,"KRX","0000000987","BUY",14,14,"KIS_ORDER_CUMULATIVE_ACTUAL","raw","KRW",Decimal(52000))
+        with self.assertRaises(SettlementConflict):self.rt.receipts.buy.receive(identity=ident,symbol="122630",
+            attempt_id="add",observation=obs,authoritative_fill=True)
+        self.assertEqual(["add"],t.requests);self.assertEqual(0,self.count(self.g.receipts))
+
+    def test_add_custody_or_final_quote_changed_even_under_same_snapshot(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        self.now=at(10);self.fund();w,c=self.witnesses()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.quote_claim(52000,1),w,c).status)
+        ident=SemanticActionIdentity("practice",self.account,"KR",self.scope.epoch,"KR_INFINITE","c3","BUY:KR_INFINITE:UNIT:6",self.scope.trading_date)
+        arm=dict(identity=ident,symbol="122630",attempt_id="add",writer_term=1,cash_snapshot_id="cash",
+            custody_snapshot_id="snap",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+        with self.engine.begin() as db:db.execute(self.g.custody.update().where(
+            self.g.custody.c.market=="KR",self.g.custody.c.symbol=="122630").values(holding=67))
+        self.assertIsNone(self.rt.arm_infinite_add(**arm))
+        with self.engine.begin() as db:db.execute(self.g.custody.update().where(
+            self.g.custody.c.market=="KR",self.g.custody.c.symbol=="122630").values(holding=66))
+        p=self.rt.arm_infinite_add(**arm);self.assertIsNotNone(p)
+        self.now+=timedelta(seconds=11)
+        t=FakeTransport()
+        self.assertEqual("FINAL_PREIO_FENCED",self.rt.dispatch_buy_fake(p,t,verified_fresh_quote=True,
+            verified_entry_authorized=True,verified_fresh_cash=True))
+        self.assertEqual([],t.requests);self.assertIsNone(self.rt.arm_infinite_add(**arm))
+
     def test_native_pg_decimal_state_and_etf_tick_are_exact(self):
         self.now=at(10);self.fund();w,c=self.witnesses(price=52001)
         w=replace(w,state=replace(w.state,core_filled_notional=3574360.0,

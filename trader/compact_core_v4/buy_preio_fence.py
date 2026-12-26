@@ -47,7 +47,7 @@ class IsolatedBuyPreIOFence:
         self._kr_buy=kr_buy_handoff
         self._issued, self._lock = {}, Lock()
 
-    def _native(self,c,p,r,now):
+    def _native(self,c,p,r,now,custody):
         if self._kr_buy is None:return p.kr_native_intent is None and not r["native_kr_order_required"]
         if not r["native_kr_order_required"]:return False
         if p.kr_native_intent is None:return False
@@ -56,6 +56,21 @@ class IsolatedBuyPreIOFence:
             o.c.attempt_id==p.attempt_id,o.c.action_key==p.identity.action_key,
             e.c.state=="DONE",e.c.digest==o.c.digest,e.c.symbol==p.symbol).with_for_update(of=o)).mappings().one_or_none()
         try:
+            if p.identity.strategy_owner=="KR_INFINITE":
+                from .kr_infinite_add import freeze_infinite_buy_intent
+                payload=r["native_infinite_buy_proof"];data=payload["data"]
+                if (payload["digest"]!=row["native_evidence"] or data["event_id"]!=row["identity"]
+                        or data["event_digest"]!=row["digest"] or data["price_micros"]!=r["price_micros"]
+                        or data["qty"]!=r["qty"] or data["fee_micros"]!=r["fee_micros"]
+                        or data["cash_snapshot_id"]!=p.cash_snapshot_id or data["custody_snapshot_id"]!=p.custody_snapshot_id
+                        or row["client_key"]!=r["client_key"]
+                        or (custody["holding"],custody["orderable"])!=(data["holding"],data["orderable"])
+                        or now>datetime.fromisoformat(data["quote_deadline"]) or now>datetime.fromisoformat(data["cash_deadline"])):
+                    return False
+                return p.kr_native_intent==freeze_infinite_buy_intent(payload,identity=p.identity,symbol=p.symbol,
+                    attempt_id=p.attempt_id,client_key=r["client_key"],requested_qty=r["qty"],
+                    submitted_at=datetime.fromisoformat(p.kr_native_intent["submitted_at"]))
+            if r["native_infinite_buy_proof"] is not None:return False
             proof=row["native_kr_buy_proof"]
             # Recheck the exact durable linked decision under the account writer.
             if (kr_digest(proof)!=row["native_kr_buy_digest"] or proof["evidence"]!=row["native_evidence"]
@@ -85,7 +100,7 @@ class IsolatedBuyPreIOFence:
                 or cash["snapshot_id"] != p.cash_snapshot_id): return None
         if c.execute(sa.select(self.g.custody.c.symbol).where(self.g._where(self.g.custody,key),self.g.custody.c.uncertain_reason=="CANCEL_IDENTITY_CONFLICT").limit(1)).first():return None
         custody = self.g._locked(c,self.g.custody,physical,"holding")
-        if (custody is None or custody["uncertain"] or custody["holding"] != 0
+        if (custody is None or custody["uncertain"] or (custody["holding"] != 0 and ident.strategy_owner!="KR_INFINITE")
                 or custody["snapshot_id"] != p.custody_snapshot_id): return None
         if c.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first() is not None:return None
         if c.execute(sa.select(self.g.reservations.c.attempt_id).where(self.g._where(self.g.reservations,physical),self.g.reservations.c.terminal.is_(False)).limit(1)).first() is not None:return None
@@ -94,7 +109,7 @@ class IsolatedBuyPreIOFence:
                 or r["writer_term"]!=p.writer_term or r["currency"]!=cash["currency"]
                 or any(r[k]!=v for k,v in physical.items())):return None
         if r["reserved_micros"] != r["qty"]*r["price_micros"]+r["fee_micros"]:return None
-        if not self._native(c,p,r,self._session.clock() if self._kr_buy is not None else None):return None
+        if not self._native(c,p,r,self._session.clock() if self._kr_buy is not None else None,custody):return None
         if not check_risk_before_fake_send(c,self.buy,key,r,scope,p.risk_proof,risk_now,cash["revision"]):return None
         binding=c.execute(sa.select(self.g.binding.c.symbol).where(self.g._where(self.g.binding,{**key,"epoch":scope.epoch,"owner":ident.strategy_owner,"lifecycle":ident.lifecycle_id}))).scalar_one_or_none()
         if binding!=p.symbol:return None
