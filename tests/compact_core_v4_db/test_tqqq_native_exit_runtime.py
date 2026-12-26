@@ -393,3 +393,63 @@ class NativeTQQQExit(source.BridgeFixture,unittest.TestCase):
         result=self.reserve(self.quote("56"),"bad",29,"56",state=state)
         self.assertEqual("TQQQ_NATIVE_PRIOR_STAGE_REQUIRED",result.status)
         self.assertEqual(0,self.count(self.g.reservations))
+
+    def _partial_final_original(self,capital):
+        from dataclasses import replace
+        from trader.compact_core_v4.cancel_recovery import TerminalCancellationEvidence,CancellationCustodyWitness,tqqq_cancel_digest
+        from trader.compact_core_v4.tqqq_exit_ledger import partial_final_exit
+        self.init()
+        def read(group):
+            with self.engine.connect() as db:
+                return partial_final_exit(db,self.g,scope=self.us,cycle="tqqq-life",group=group,
+                    outcomes=self.runtime._sell.outcomes,events=self.runtime._inbox.events)
+        def current():
+            with self.engine.connect() as db:return db.execute(sa.select(self.g.custody).where(
+                self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+        def refresh(rem,new):
+            c=current()
+            self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_custody(symbol="TQQQ",
+                expected_revision=c["revision"],previous_snapshot_id=c["snapshot_id"],new_snapshot_id=new,
+                broker_holding=rem,broker_orderable=rem,verified_fresh_custody=True))
+        if capital:
+            self.state=replace(self.state,cycle_age_trading_days=30)
+            group="CAPITAL_RECOVERY";holding=29;partial=10;price="53.24";snapshot="snap"
+            out=self.reserve(self.quote("53.245"),"final-partial",holding,"53.245")
+        else:
+            first=self.reserve(self.quote("53.245"),"tp1",29,"53.245");self.dispatch(first)
+            c1="TQQQ_INF_V3:tqqq-life:2026-12-23:TP1_DEFENSE";b1="000591"
+            self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,first.identity,"TQQQ","tp1",c1,b1,"SELL"))
+            self.fill(first,c1,b1,20,"53.24");refresh(9,"first-fresh")
+            self.now+=timedelta(seconds=1)
+            group="TP2";holding=9;partial=4;price="55.99";snapshot="first-fresh"
+            out=self.reserve(self.quote("56"),"final-partial",holding,"56",snapshot)
+        self.assertEqual((group,holding),(out.identity.action_instance,out.qty));self.dispatch(out,snapshot)
+        client=f"TQQQ_INF_V3:tqqq-life:2026-12-23:{group}";broker="000592"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,out.identity,"TQQQ","final-partial",client,broker,"SELL"))
+        self.fill(out,client,broker,partial,price)
+        self.assertEqual("TQQQ_FINAL_PARTIAL_CANCEL_UNPROVEN",read(group).status)
+        c=current();remaining=holding-partial
+        proof=TerminalCancellationEvidence(broker,"cancel-final-592",client,self.us.trading_date,"NASD",holding,partial,remaining,0,"",True,
+            CancellationCustodyWitness(1,c["revision"],c["snapshot_id"],remaining,Decimal(price)*partial,"original-"+broker))
+        proof=replace(proof,proof_digest=tqqq_cancel_digest(out.identity,"final-partial",proof))
+        self.assertEqual("CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED",self.runtime.recover_tqqq_sell_cancel(
+            identity=out.identity,attempt_id="final-partial",client_key=client,proof=proof))
+        got=read(group)
+        self.assertEqual(("TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED",partial,remaining,group),(got.status,got.qty,got.residual,got.stage))
+        self.assertEqual("TQQQ_TERMINAL_EXIT_UNPROVEN",self.terminal().status)
+        refresh(remaining,"final-cancel-fresh")
+        self.assertEqual(got,read(group))
+        with self.engine.begin() as db:
+            db.execute(self.g.tqqq_cancel_proofs.update().where(self.g.tqqq_cancel_proofs.c.attempt_id=="final-partial").values(digest="0"*64))
+        self.assertEqual("TQQQ_FINAL_PARTIAL_CANCEL_UNPROVEN",read(group).status)
+        with self.engine.begin() as db:
+            db.execute(self.g.tqqq_cancel_proofs.update().where(self.g.tqqq_cancel_proofs.c.attempt_id=="final-partial").values(digest=proof.proof_digest))
+        self.assertEqual(got,read(group))
+        self.assertEqual("TQQQ_TERMINAL_EXIT_UNPROVEN",self.terminal().status)
+        self.assertEqual(1 if capital else 2,self.count(self.g.tqqq_exit_proofs))
+
+    def test_partial_final_tp2_cancel_proves_only_residual(self):
+        self._partial_final_original(False)
+
+    def test_partial_final_capital_cancel_proves_only_residual(self):
+        self._partial_final_original(True)

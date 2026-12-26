@@ -73,7 +73,7 @@ def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None):
         return fail("TQQQ_FIRST_EXIT_LEGACY_PROOF_REQUIRED" if prior else "TQQQ_FIRST_EXIT_ABSENT")
     try:
         proof=x[pt.c.payload];p=proof["data"];day=date.fromisoformat(p["identity"]["trade_date"]);requested=x[r.c.requested];qty=x[r.c.filled];attempt=x[r.c.attempt_id];client=x[r.c.client_key]
-        partial=group=="TP1" and 0<qty<requested and x[t.c.attempt_state]=="CANCELLED_PARTIAL_FILL" and x[a.c.action_state]=="PARTIALLY_SATISFIED"
+        partial=group in ("TP1","TP2","CAPITAL_RECOVERY") and 0<qty<requested and x[t.c.attempt_state]=="CANCELLED_PARTIAL_FILL" and x[a.c.action_state]=="PARTIALLY_SATISFIED"
         full=0<qty==requested and x[t.c.attempt_state]=="FILLED" and x[a.c.action_state]=="SATISFIED"
         old_identity=asdict(SemanticActionIdentity("practice",account,"US",scope.epoch,"TQQQ_INFINITE",cycle,ACTION,day,action_instance=group));old_identity["trade_date"]=day.isoformat()
         if (p["identity"]!=old_identity or p["scope"]!=_scope(type(scope)(scope.market,scope.account,day,scope.epoch))
@@ -83,6 +83,7 @@ def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None):
                 or group!="TP2" and p.get("post_tp1_state_digest") is not None
                 or x[a.c.action_key]!=ident.action_key or x[a.c.action_instance]!=group or not (partial or full) or x[a.c.active_attempt_id] is not None
                 or x[a.c.target_qty]!=requested or x[a.c.cumulative_filled_qty]!=qty
+                or group!="TP1" and partial and (p["holding"]!=requested or x[a.c.remaining_target_qty]!=requested-qty)
                 or x[r.c.terminal] is not True or x[t.c.authoritative] is not True
                 or x[t.c.cumulative_filled_qty]!=qty or x[t.c.client_order_key]!=client or x[k.c.side]!="SELL"
                 or x[k.c.market]!="US" or x[k.c.account]!=account or x[k.c.symbol]!="TQQQ" or x[k.c.client_key]!=client or x[k.c.trade_date]!=day
@@ -139,7 +140,8 @@ def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None):
                 return fail("TQQQ_FIRST_EXIT_CANCEL_UNPROVEN")
             digest_parts.append(c[nc.c.digest])
         digest=sha256(_dump(digest_parts).encode()).hexdigest()
-        return FirstExit("TQQQ_FIRST_EXIT_VERIFIED" if group=="TP1" else "TQQQ_TERMINAL_EXIT_VERIFIED",p["stage"],residual,digest,qty,day,attempt,x[k.c.broker_order_no],linked_event.event.observed_at,p.get("post_tp1_state_digest"))
+        status="TQQQ_FIRST_EXIT_VERIFIED" if group=="TP1" else "TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED" if partial else "TQQQ_TERMINAL_EXIT_VERIFIED"
+        return FirstExit(status,p["stage"],residual,digest,qty,day,attempt,x[k.c.broker_order_no],linked_event.event.observed_at,p.get("post_tp1_state_digest"))
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,RecursionError):return fail("TQQQ_FIRST_EXIT_EVIDENCE_UNPROVEN")
 
 
@@ -216,6 +218,37 @@ def verified_post_tp1_holding(conn,g,*,scope,cycle,prior,holding):
             or _evidence_id(obs)!=econ[evidence.c.evidence_id] or canonical_settlement_key(obs)!=sk):return None
         return sha256(_dump([prior.digest,row["state_digest"],payload["digest"],cancel_digest,receipts[0]["digest"],holding]).encode()).hexdigest()
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return None
+
+
+def partial_final_exit(conn,g,*,scope,cycle,group,outcomes,events):
+    """Prove a cancelled full-exit remainder, not a completed cycle.
+
+    Native repository labels any attributed positive fill as *_FILLED,
+    while the strategy then suppresses TP2/CAPITAL_RECOVERY. Retain precise
+    residual evidence without changing the threshold or issuing an order.
+    """
+    fail=lambda:FirstExit("TQQQ_FINAL_PARTIAL_CANCEL_UNPROVEN")
+    if group not in ("TP2","CAPITAL_RECOVERY"):return fail()
+    first=first_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events)
+    if group=="TP2":
+        if first.status!="TQQQ_FIRST_EXIT_VERIFIED":return fail()
+        final=_stage_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,
+            group=group,prior_digest=first.digest)
+        if final.status!="TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED":return fail()
+        initial=final.qty+final.residual
+        if initial==first.residual:
+            if final.post_tp1_state_digest is not None:return fail()
+        else:
+            expanded=verified_post_tp1_holding(conn,g,scope=scope,cycle=cycle,prior=first,holding=initial)
+            if expanded is None or expanded!=final.post_tp1_state_digest:return fail()
+    else:
+        a=g.actions;account=sha256(scope.account.encode()).hexdigest()
+        if conn.execute(sa.select(a.c.action_key).where(a.c.market=="US",a.c.account_id==account,
+            a.c.trading_epoch_id==scope.epoch,a.c.strategy_owner=="TQQQ_INFINITE",a.c.lifecycle_id==cycle,
+            a.c.action==ACTION,sa.or_(a.c.action_instance.is_(None),a.c.action_instance!=group)).limit(1)).first():return fail()
+        final=_stage_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,group=group)
+    if final.status!="TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED" or final.residual<=0:return fail()
+    return final
 
 
 def terminal_exit(conn,g,*,scope,cycle,outcomes,events):
