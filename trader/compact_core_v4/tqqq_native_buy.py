@@ -65,12 +65,15 @@ class TQQQBuyWitness:
     observed_at:datetime
     native_source_digest:str
     complete_original_state:bool
+    # Isolated default mirrors native router default; live adapter must bind
+    # the actual configured broker safety buffer into the original witness.
+    broker_cash_buffer:Decimal=Decimal("1.01")
 
 
 def witness_digest(w):
     return sha256(_dump(_canonical([_scope(w.scope),asdict(w.config),asdict(w.state),asdict(w.position),
         w.overlay,w.pending_buy,w.pending_sell,w.daily_filled,w.pending_buy_notional,w.orderable_cash,
-        w.cash_snapshot_id,w.custody_snapshot_id,w.observed_at,w.complete_original_state])).encode()).hexdigest()
+        w.cash_snapshot_id,w.custody_snapshot_id,w.observed_at,w.complete_original_state,w.broker_cash_buffer])).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -114,10 +117,31 @@ class TQQQBuyProof:
     broker_average_price_exact:str
     prior_state_digest:str|None=None
     completed_cycle:TQQQCompletedCycleWitness|None=None
+    broker_cash_buffer:str="1.01"
 
     def payload(self):
         data=_canonical(asdict(self));data["scope"]=_scope(self.scope)
         return {"kind":"TQQQ_NATIVE_BUY_V1","data":data,"digest":sha256(_dump(data).encode()).hexdigest()}
+
+
+def defensive_micro_budget_valid(data):
+    """Native #345 pre-HTTP limit, exact arithmetic and actual reserved fee.
+
+    The native strategy's price buffer and broker cash buffer are independent.
+    Do not treat a strategy notional under $125 as sufficient order authority.
+    """
+    if data.get("reason")!="DEFENSIVE_MICRO_FIRST_BUY":return True
+    try:
+        m=data["native_metadata"];px=data["price_micros"];qty=data["qty"];fee=data["fee_micros"]
+        cap=Decimal(str(m["defensive_micro_first_buy_max_usd"]))*1_000_000
+        policy=Decimal(str(m["defensive_micro_first_buy_cost_buffer_pct"]))
+        broker=Decimal(data["broker_cash_buffer"])
+        if (type(px) is not int or type(qty) is not int or type(fee) is not int or min(px,qty)<=0 or fee<0
+            or not all(x.is_finite() for x in (cap,policy,broker)) or not 0<cap<=125_000_000
+            or not Decimal(0)<=policy<=Decimal(".03") or broker<1):return False
+        gross=Decimal(qty*px)*max(Decimal(1)+policy,broker)
+        return gross<=cap and qty*px+fee<=cap
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
 
 
 @dataclass(frozen=True)
@@ -140,6 +164,7 @@ def propose_tqqq_native_buy(item,*,scope,now,holdings,witness,fee_buffer,max_quo
         or not isinstance(witness.config,InfiniteConfig) or witness.config.symbol!="TQQQ"
         or not isinstance(witness.state,InfiniteState) or witness.state.symbol!="TQQQ"
         or not isinstance(witness.position,PositionSnapshot) or not isinstance(witness.overlay,dict)
+        or not isinstance(witness.broker_cash_buffer,Decimal) or not witness.broker_cash_buffer.is_finite() or witness.broker_cash_buffer<1
         or any(type(x) is not bool for x in (witness.pending_buy,witness.pending_sell))
         or any(not isinstance(x,str) or not x for x in (witness.cash_snapshot_id,witness.custody_snapshot_id))
         or not isinstance(now,datetime) or now.tzinfo is None or now.utcoffset() is None
@@ -222,8 +247,9 @@ def propose_tqqq_native_buy(item,*,scope,now,holdings,witness,fee_buffer,max_quo
         proof=TQQQBuyProof(scope,ident,"TQQQ",event_identity(item),encode(item)[1],witness.native_source_digest,d.reason,d.qty,price,fee,
             available,daily,cycle,daily_cap,cycle_cap,_micros(Decimal(str(c.core_capital_usd)),"USD"),core,reserve_before,p.qty,p.orderable_qty,witness.cash_snapshot_id,witness.custody_snapshot_id,
             (min(item.event.source_at,item.event.observed_at)+max_quote_age).isoformat(),(witness.observed_at+max_cash_age).isoformat(),
-            regime,deepcopy(d.metadata),next_state,str(Decimal(str(p.average_price))),completed_cycle=completed_cycle)
-        proof.payload() # canonical exact integrity; no authority
+            regime,deepcopy(d.metadata),next_state,str(Decimal(str(p.average_price))),completed_cycle=completed_cycle,broker_cash_buffer=str(witness.broker_cash_buffer))
+        payload=proof.payload() # canonical exact integrity; no authority
+        if not defensive_micro_budget_valid(payload["data"]):return out("TQQQ_DEFENSIVE_MICRO_BUDGET_EXCEEDED",d)
         return TQQQBuyProposal("TQQQ_NATIVE_BUY_PROPOSED_NOT_AUTHORIZED",proof,d.action.value,d.reason)
     except (TypeError,ValueError,AttributeError,ArithmeticError,KeyError):
         return out("TQQQ_NATIVE_BUY_EVIDENCE_UNPROVEN")

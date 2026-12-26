@@ -437,3 +437,20 @@ class TQQQRuntime(source.BridgeFixture,unittest.TestCase):
         with self.engine.connect() as db:
             done=terminal_exit(db,self.g,scope=self.us,cycle="tqqq-life",outcomes=self.runtime._sell.outcomes,events=self.runtime._inbox.events)
             self.assertEqual(("TQQQ_TERMINAL_EXIT_VERIFIED",14,0),(done.status,done.qty,done.residual))
+
+    def test_defensive_micro_broker_all_in_limit_at_shared_reserve(self):
+        self.init(held=False,available="1000")
+        self.w=replace(self.w,overlay={**self.w.overlay,"market_state":"DEFENSE_CAUTION","market_regime":"DEFENSIVE"},
+            broker_cash_buffer=Decimal("1.20"))
+        self.w=replace(self.w,native_source_digest=witness_digest(self.w))
+        c=self.claim()
+        self.assertEqual("TQQQ_DEFENSIVE_MICRO_BUDGET_EXCEEDED",self.reserve(c).status)
+        self.assertEqual(0,self.count(self.buy.reserved))
+        self.w=replace(self.w,broker_cash_buffer=Decimal("1.01"))
+        self.w=replace(self.w,native_source_digest=witness_digest(self.w))
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(c).status)
+        ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"TQQQ_INFINITE",self.newid,"TQQQ_INFINITE_BUY",self.us.trading_date,action_instance=self.us.trading_date.isoformat())
+        arm=self.arm_inputs();arm["identity"]=ident;p=self.runtime.arm_buy(**arm);self.assertIsNotNone(p)
+        self.assertEqual("FAKE_ACK_LOST",self.runtime.dispatch_buy_fake(p,FakeTransport("lost_ack"),verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        with self.engine.connect() as db:r=db.execute(sa.select(self.buy.reserved)).mappings().one()
+        self.assertEqual((2,106100000),(r["qty"],r["reserved_micros"]))
