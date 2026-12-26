@@ -6,6 +6,7 @@ page authentication remains an adapter boundary, not something inferred here.
 """
 from dataclasses import dataclass
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
@@ -47,7 +48,7 @@ class NativeKRSellBook:
     rows_sha256: str
 
 
-def native_kr_book_proof(*,identity,symbol,obs,book):
+def native_kr_book_proof(*,identity,symbol,obs,book,raw=None):
     """Separate provenance from receipt identity; repeated books keep one receipt."""
     stable=dict(source="kis_authenticated_order_book",account=identity.account_id,
         epoch=identity.trading_epoch_id,date=identity.trade_date.isoformat(),
@@ -55,6 +56,7 @@ def native_kr_book_proof(*,identity,symbol,obs,book):
         requested=obs.requested_qty,filled=obs.cumulative_qty,
         cumulative_notional=str(int(obs.cumulative_notional)),row_digest=obs.evidence_digest)
     data=dict(stable=stable,query_id=book.query_id,pages=book.pages,book_rows_sha256=book.rows_sha256)
+    if raw is not None:data["row"]=dict(raw)
     return dict(data=data,digest=raw_rows_digest(data))
 
 
@@ -67,7 +69,11 @@ def verify_native_kr_book_proof(proof,*,body):
                  symbol=body["symbol"],broker_order_no=obs["broker_order_no"],side="SELL",
                  requested=obs["requested_qty"],filled=obs["cumulative_qty"],
                  cumulative_notional=obs["cumulative_notional"],row_digest=obs["evidence_digest"])
-        return (set(proof)=={"data","digest"} and set(data)=={"stable","query_id","pages","book_rows_sha256"}
+        native_kodex=(ident["strategy_owner"]=="KR_INFINITE" and body["symbol"]=="122630"
+                      and ident["action"]=="SELL:KR_INFINITE:INITIAL_EXIT")
+        expected_fields={"stable","query_id","pages","book_rows_sha256"}|({"row"} if native_kodex else set())
+        return (set(proof)=={"data","digest"} and set(data)==expected_fields
+                and (not native_kodex or raw_rows_digest((data["row"],))==obs["evidence_digest"])
                 and proof["digest"]==raw_rows_digest(data) and stable==exact
                 and isinstance(data["query_id"],str) and bool(data["query_id"])
                 and type(data["pages"]) is int and data["pages"]>=1
@@ -75,6 +81,38 @@ def verify_native_kr_book_proof(proof,*,body):
                 and all(x in "0123456789abcdef" for x in data["book_rows_sha256"]))
     except (ValueError,TypeError,KeyError,AttributeError):
         return False
+
+
+def verify_kodex_original_sell(proof,*,body,ack,intent,obs):
+    """Exact retained original row against the already-bound KODEX market order."""
+    try:
+        ident=body["identity"]
+        if (not verify_native_kr_book_proof(proof,body=body) or not isinstance(obs,ExactKRCumulativeSellObservation)
+                or not isinstance(ack["native_receipt_digest"],str) or len(ack["native_receipt_digest"])!=64
+                or not isinstance(intent,dict) or intent["strategy_owner"]!="KR_INFINITE" or intent["symbol"]!="122630"
+                or intent["action_key"]!=SemanticActionIdentity(**(ident|{"trade_date":date.fromisoformat(ident["trade_date"])})).action_key
+                or intent["side"]!="SELL" or intent["order_type"]!="MARKET"
+                or intent["attempt_id"]!=body["attempt_id"] or intent["client_key"]!=obs.client_order_key
+                or intent["position_cycle_id"]!=obs.position_cycle_id
+                or intent["requested_qty"]!=obs.requested_qty):
+            return False
+        raw=proof["data"]["row"]
+        submitted=datetime.fromisoformat(intent["submitted_at"]);received=datetime.fromisoformat(ack["native_received_at"])
+        day=obs.broker_trade_date.strftime("%Y%m%d")
+        native_time=datetime.strptime(day+raw["ord_tmd"],"%Y%m%d%H%M%S").replace(tzinfo=ZoneInfo("Asia/Seoul"))
+        ordered=_exact_decimal(raw["ord_qty"]);filled=_exact_decimal(raw["tot_ccld_qty"])
+        amount=_exact_decimal(raw["tot_ccld_amt"]);display=_exact_decimal(raw["avg_prvs"])
+        remain=_exact_decimal(raw["rmn_qty"]);cancelled=_exact_decimal(raw["cncl_cfrm_qty"]);rejected=_exact_decimal(raw["rjct_qty"])
+        return (raw.get("pdno")=="122630" and raw.get("ord_dt")==day and raw.get("sll_buy_dvsn_cd")=="01"
+                and raw.get("market")=="J" and raw.get("ord_dvsn_cd")=="01"
+                and _order_no(raw["odno"])==obs.broker_order_no==ack["broker_order_no"]
+                and submitted.replace(microsecond=0)<=native_time<=received
+                and ordered==obs.requested_qty and filled==obs.cumulative_qty
+                and all(x==x.to_integral_value() for x in (ordered,filled,remain,cancelled,rejected))
+                and filled+remain+cancelled+rejected==ordered and amount==obs.cumulative_notional
+                and abs(amount/filled-display)<=max(Decimal("1"),display*Decimal("0.001"))
+                and not any(raw.get(k) for k in ("ccld_no","trade_id","exec_id","_diag_stub","_stub","synthetic","is_synthetic","_kis_disabled")))
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
 
 
 def receive_native_kr_sell(inbox, *, identity, symbol, attempt_id, client_key,
@@ -87,8 +125,10 @@ def receive_native_kr_sell(inbox, *, identity, symbol, attempt_id, client_key,
     """
     try:
         if (not isinstance(inbox,IsolatedSettlementInbox) or not isinstance(identity,SemanticActionIdentity)
-                or identity.env!="practice" or identity.market!="KR" or identity.strategy_owner!="PB1"
-                or not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal() or symbol=="122630"
+                or identity.env!="practice" or identity.market!="KR"
+                or not ((identity.strategy_owner=="PB1" and symbol!="122630") or
+                    (identity.strategy_owner=="KR_INFINITE" and symbol=="122630" and identity.action=="SELL:KR_INFINITE:INITIAL_EXIT"))
+                or not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal()
                 or any(not isinstance(x,str) or not x for x in (attempt_id,client_key))
                 or not isinstance(book,NativeKRSellBook) or book.account_scope!=identity.account_id
                 or book.trading_epoch_id!=identity.trading_epoch_id or type(identity.trade_date) is not date
@@ -126,4 +166,5 @@ def receive_native_kr_sell(inbox, *, identity, symbol, attempt_id, client_key,
     except (ValueError,TypeError,KeyError,InvalidOperation,OverflowError) as exc:
         raise SettlementConflict("ISOLATED_KR_NATIVE_ORIGINAL_UNPROVEN") from exc
     return inbox.receive(identity=identity,symbol=symbol,attempt_id=attempt_id,observation=obs,authoritative_fill=True,
-        _native_kr_book_proof=native_kr_book_proof(identity=identity,symbol=symbol,obs=obs,book=book))
+        _native_kr_book_proof=native_kr_book_proof(identity=identity,symbol=symbol,obs=obs,book=book,
+            raw=raw if identity.strategy_owner=="KR_INFINITE" else None))

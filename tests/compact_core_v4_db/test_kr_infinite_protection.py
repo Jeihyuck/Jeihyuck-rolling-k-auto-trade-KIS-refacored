@@ -96,6 +96,67 @@ class KRInfiniteProtection(unittest.TestCase):
             symbol="122630",attempt_id="inf",observation=obs,authoritative_fill=True)
         self.assertEqual(["inf"],t.requests);self.assertEqual(0,self.count(self.g.receipts))
 
+    def test_kodex_original_partial_then_final_after_close_restart(self):
+        from trader.compact_core_v4.kr_sell_native_amount import NativeKRSellBook,raw_rows_digest
+        from trader.settlement.schema import applications,evidence
+        self.now=at(12,57);w=self.input()
+        out=self.decide(self.offer(58000,1),w,"inf")
+        self.assertEqual(33,out.qty)
+        arm=dict(identity=out.identity,symbol="122630",attempt_id="inf",writer_term=1,
+            custody_snapshot_id="snap",verified_fresh_quote=True)
+        t=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_sell_fake(self.rt.arm_infinite_sell(**arm),t,verified_fresh_quote=True))
+        with self.engine.connect() as c:
+            j=c.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id=="inf")).mappings().one()
+        receipt=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j["kr_native_intent"],j["token_digest"],
+            self.now+timedelta(seconds=1),{"rt_cd":"0","output":{"ODNO":"505"}})
+        bound=dict(identity=out.identity,symbol="122630",attempt_id="inf",client_key="client-inf")
+        self.rt.receipts.bind_sell_ack(**bound,receipt=receipt)
+        raw=dict(pdno="122630",ord_dt=self.scope.trading_date.strftime("%Y%m%d"),sll_buy_dvsn_cd="01",
+            ord_dvsn_cd="01",ord_qty="33",tot_ccld_qty="12",tot_ccld_amt="696000",avg_prvs="58000",
+            odno="0000000505",ord_tmd="125700",market="J",rmn_qty="21",cncl_cfrm_qty="0",rjct_qty="0")
+        def book(**kw):
+            r=raw|kw
+            return NativeKRSellBook(self.account,self.scope.epoch,self.scope.trading_date,"kis_authenticated_order_book",
+                True,True,"native-fixture",1,(r,),raw_rows_digest((r,)))
+        def receive(b):return self.rt.receipts.receive_sell(**bound,broker_order_no="0000000505",book=b)
+        for bad in (book(pdno="005930"),book(sll_buy_dvsn_cd="02"),book(ord_dvsn_cd="00"),
+                    book(ord_tmd="125702"),book(rmn_qty="0"),replace(book(),complete=False)):
+            with self.assertRaises(SettlementConflict):receive(bad)
+        self.assertEqual(0,self.count(self.g.receipts))
+        d=receive(book())
+        with self.engine.begin() as c:
+            marker=c.execute(sa.select(self.g.receipts.c.native_kr_book_proof).where(self.g.receipts.c.digest==d)).scalar_one()
+            c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==d).values(native_kr_book_proof=marker|{"digest":"bad"}))
+        with self.assertRaises(SettlementConflict):self.rt.receipts.drain_sell(d)
+        with self.engine.begin() as c:
+            c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==d).values(native_kr_book_proof=marker))
+        self.now=at(15,31);self.restart()
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+        from trader.compact_core_v4.kr_infinite_exit_ledger import read_kr_infinite_first_exit
+        def ledger():
+            with self.engine.connect() as c:return read_kr_infinite_first_exit(c,self.g,scope=self.scope,
+                cycle="c3",outcomes=self.rt._sell.outcomes,events=self.rt._inbox.events)
+        self.assertEqual("KR_INF_INITIAL_EXIT_UNRESOLVED",ledger().status)
+        self.assertEqual(d,receive(replace(book(),query_id="new-query")))
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+        final=book(tot_ccld_qty="33",tot_ccld_amt="1913999",rmn_qty="0")
+        f=receive(final);self.assertEqual("APPLIED",self.rt.receipts.drain_sell(f))
+        self.restart();self.assertEqual("APPLIED",self.rt.receipts.drain_sell(f))
+        with self.engine.connect() as c:
+            h=c.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="KR",self.g.custody.c.symbol=="122630")).mappings().one()
+            a=c.execute(sa.select(applications)).mappings().one()
+            r=c.execute(sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id=="inf")).mappings().one()
+        self.assertEqual((33,33,True),(h["holding"],h["orderable"],h["uncertain"]))
+        self.assertEqual((33,True),(r["filled"],r["terminal"]))
+        self.assertEqual((33,Decimal(1913999)),(a["applied_qty"],a["applied_notional"]))
+        self.assertEqual(2,self.count(evidence));self.assertEqual(["inf"],t.requests)
+        l=ledger();self.assertEqual(("KR_INF_INITIAL_EXIT_VERIFIED","TAKE_PROFIT_TP1",33,Decimal(1913999),33),
+            (l.status,l.native_reason,l.qty,l.amount,l.residual))
+        # Corrupt terminal economics cannot become a TP2 stage witness.
+        with self.engine.begin() as db:db.execute(applications.update().values(applied_notional=1914000))
+        self.assertNotEqual("KR_INF_INITIAL_EXIT_VERIFIED",ledger().status)
+
     def test_all_regime_native_qty_parity_and_capital_recovery(self):
         from trader.kr.regime import STATE_ORDER
         from trader.compact_core_v4.kr_infinite_protection import propose_kr_infinite_first_exit
