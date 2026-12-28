@@ -36,7 +36,10 @@ def _digest(v):
 
 def _num(v):
     if isinstance(v, bool): raise ValueError("boolean quantity")
-    n = Decimal(str(v))
+    try:
+        n = Decimal(str(v))
+    except (ArithmeticError, ValueError, TypeError) as exc:
+        raise ValueError("invalid numeric evidence") from exc
     if not n.is_finite() or n < 0: raise ValueError("invalid quantity")
     return n
 
@@ -180,7 +183,7 @@ def durable_no_send_proof_matches(row):
     except (KeyError,TypeError,ValueError,ArithmeticError):return False
 
 
-def _local(conn, schema, *, order_id, archive_text, epoch, lock=False):
+def _local(conn, schema, *, order_id, archive_text, epoch, account, lock=False):
     """Re-prove the exact old row, retry economics, and closed/new cycles."""
     import sqlalchemy as sa
     o,f,p=schema.orders,schema.fills,schema.positions
@@ -190,6 +193,13 @@ def _local(conn, schema, *, order_id, archive_text, epoch, lock=False):
         if len(result)!=1:raise ValueError("LOCAL_ROW_NOT_UNIQUE")
         return dict(result[0])
     old=one(sa.select(o).where(o.c.order_id==order_id))
+    # A restart may observe our one already-reviewed terminal marker.
+    # Recover its exact original identity only for re-proving the archive,
+    # current local evidence and original KIS book; never infer from ERROR.
+    already_reviewed = None
+    if durable_no_send_proof_matches(old):
+        already_reviewed = _obj(old.get("response_json"))["historical_no_send_proof"]
+        old = dict(old,status="EXPIRED",response_json=None)
     if not _old_valid(old) or str(old["trading_epoch_id"])!=epoch:
         raise ValueError("OLD_EXPIRED_SCOPE_UNPROVEN")
     trace=archive_pretrade_proof(old,archive_text)
@@ -215,8 +225,13 @@ def _local(conn, schema, *, order_id, archive_text, epoch, lock=False):
             claims.c.market=="KR").limit(1)).first():
         raise ValueError("ORIGINAL_EXECUTION_CLAIM_CONTRADICTION")
     response=_obj(retry.get("response_json")); qty=old["qty"]
-    if (_num(response.get("confirmed_fill_qty"))!=qty or _num(response.get("confirmed_fill_notional"))<=0
-            or _num(response.get("confirmed_fill_price"))<=0):
+    exact_notional = _num(response.get("confirmed_fill_notional"))
+    exact_price = _num(response.get("confirmed_fill_price"))
+    # Only exact local economic parity qualifies for this narrow historical
+    # no-send repair; any representation exception belongs to an independently
+    # proven native SELL reconciliation path, not a status release.
+    if (_num(response.get("confirmed_fill_qty"))!=qty or exact_notional<=0
+            or exact_price<=0 or exact_price * qty != exact_notional):
         raise ValueError("RETRY_ECONOMICS_UNPROVEN")
     fills=conn.execute(sa.select(f).where(f.c.order_id==retry["order_id"])).mappings().all()
     if len(fills)!=1:
@@ -224,7 +239,7 @@ def _local(conn, schema, *, order_id, archive_text, epoch, lock=False):
     fill=fills[0]
     if (any(fill.get(k)!=old.get(k) for k in ("env","code","side","position_cycle_id","portfolio_epoch_id","trading_epoch_id"))
             or fill.get("kis_odno")!=retry["kis_odno"] or _num(fill.get("qty"))!=qty
-            or _num(fill.get("price"))<=0
+            or _num(fill.get("price"))!=exact_price
             or _obj(fill.get("fill_meta_json")).get("evidence_kind")!="KIS_ORDER_CUMULATIVE_EXECUTION"):
         raise ValueError("RETRY_FILL_NOT_EXACT_NATIVE")
     common=(p.c.env==old["env"],p.c.strategy==old["strategy"],p.c.code==old["code"],
@@ -235,6 +250,8 @@ def _local(conn, schema, *, order_id, archive_text, epoch, lock=False):
     if (previous.get("status")!="CLOSED" or previous.get("qty")!=0
             or previous.get("closed_reason")!="FULL_SELL"
             or any(_num(wm.get(k))!=qty for k in ("confirmed_cumulative_qty","qty_accounted","pnl_accounted_qty"))
+            or _num(wm.get("fill_price"))!=exact_price
+            or _num(wm.get("pnl_accounted_notional"))!=exact_notional
             or wm.get("realized_pnl_status")!="CONFIRMED"):
         raise ValueError("OLD_CYCLE_NOT_EXACTLY_SETTLED")
     current=one(sa.select(p).where(*common,p.c.status=="OPEN",p.c.qty>0))
@@ -243,14 +260,51 @@ def _local(conn, schema, *, order_id, archive_text, epoch, lock=False):
     # Narrow supported shape: a distinct, fully filled PB1 re-entry with
     # unchanged positive custody. Other old orders remain conservatively fenced.
     new=one(sa.select(o).where(o.c.env==old["env"],o.c.code==old["code"],
-        o.c.trading_epoch_id==old["trading_epoch_id"],o.c.position_cycle_id==new_cycle,
+        o.c.strategy==old["strategy"],o.c.trading_epoch_id==old["trading_epoch_id"],o.c.position_cycle_id==new_cycle,
         o.c.side=="BUY",o.c.status=="FILLED"))
     if (new.get("qty")!=current.get("qty") or new.get("portfolio_epoch_id")!=current.get("portfolio_epoch_id")
             or _ts(new["created_at"])<=_ts(retry["acked_at"])
             or _obj(new.get("request_json")).get("strategy_owner")!="PB1"
-            or not new.get("kis_odno") or not new.get("acked_at")):
+            or not new.get("kis_odno") or new.get("broker_order_id")!=new.get("kis_odno")
+            or not new.get("acked_at")):
         raise ValueError("NEW_CYCLE_BUY_UNPROVEN")
-    return old,retry,dict(original=_identity(old),current_cycle=new_cycle,**trace)
+    # Confirm the distinct new holding is backed by its own exact retained
+    # native original BUY, not just a FILLED status or symbol-level quantity.
+    from trader.kr.native_cumulative_amount import (
+        KIND, exact_pair, native_buy_display_proven, legacy_buy_marker_bound,
+    )
+    new_fill=one(sa.select(f).where(f.c.order_id==new["order_id"]))
+    native=_obj(_obj(new_fill.get("raw_json")).get("kis_response"))
+    new_response=_obj(new.get("response_json"))
+    meta=_obj(new_fill.get("fill_meta_json"))
+    buy_day=_ts(new["created_at"]).astimezone(KST).strftime("%Y%m%d")
+    broker_id=new["kis_odno"]
+    native_key=f"KR_KIS_CUM:{sha256(str(account).encode()).hexdigest()}:{buy_day}:{broker_id}:{new['code']}:BUY"
+    pair=exact_pair(native,new["qty"])
+    if (pair is None or pair[0]!=new["qty"]
+            or not isinstance(broker_id,str) or re.fullmatch(r"[0-9]{10}",broker_id) is None
+            or any(new_fill.get(k)!=new.get(k) for k in (
+                "env","code","side","position_cycle_id","portfolio_epoch_id","trading_epoch_id","kis_odno"))
+            or _num(new_fill.get("qty"))!=new["qty"]
+            or native.get("ord_dt")!=buy_day or native.get("odno")!=broker_id
+            or native.get("pdno")!=new["code"] or native.get("sll_buy_dvsn_cd")!="02"
+            or meta.get("evidence_kind")!=KIND or meta.get("fill_source")!="daily_ccld_order_cumulative"
+            or new_fill.get("broker_fill_id")!=native_key or new_fill.get("trade_id")!=native_key
+            or new_response.get("applied_broker_fill_ids")!=[native_key]
+            or _num(new_response.get("confirmed_fill_qty"))!=pair[0]
+            or _num(new_response.get("confirmed_fill_notional"))!=pair[1]
+            or _num(new_response.get("confirmed_fill_price")) not in (
+                pair[1]/Decimal(pair[0]), Decimal(str(float(pair[1]/Decimal(pair[0])))))
+            or not native_buy_display_proven(native,new_fill,*pair)
+            or not (new_response.get("broker_cumulative_evidence_type")==KIND
+                or legacy_buy_marker_bound(new,native_key,*pair))):
+        raise ValueError("NEW_CYCLE_BUY_NATIVE_ECONOMICS_UNPROVEN")
+    # Bind the economics in the approval digest. A changed amount or lifecycle
+    # cannot reuse the previously shown preview.
+    return old,retry,dict(original=_identity(old),current_cycle=new_cycle,**trace,
+        retry_notional=str(exact_notional), retry_price=str(exact_price),
+        current_buy_order_id=str(new["order_id"]),current_buy_qty=pair[0],
+        current_buy_notional=str(pair[1]),current_buy_evidence_sha256=_digest(native_key)),already_reviewed
 
 
 def recover_historical_pretrade_sell(*, engine, kis, order_id, archive_path, member,
@@ -277,14 +331,19 @@ def recover_historical_pretrade_sell(*, engine, kis, order_id, archive_path, mem
     if _ts(stamp).astimezone(KST).date()<=day:raise ValueError("HISTORICAL_DAY_REQUIRED")
     archive_text,_=read_am_archive(Path(archive_path),member,day)
     with engine.connect() as conn:
-        old,retry,proof=_local(conn,schema,order_id=order_id,archive_text=archive_text,epoch=str(epoch))
+        old,retry,proof,already_reviewed=_local(conn,schema,order_id=order_id,archive_text=archive_text,epoch=str(epoch),account=account)
     payload=_daily_ccld_all_pages_for_date(kis,day)
     proof["original_kis_book_sha256"]=_broker_proof(payload,old,retry)
     preview_sha256=_digest(proof)
-    if approved_preview_sha256 is None:
-        return {"state":"PREVIEW_READY_NO_DB_CHANGE","preview_sha256":preview_sha256,
+    if already_reviewed is not None and already_reviewed != proof:
+        raise ValueError("REVIEWED_PROOF_CHANGED")
+    def result(state, modified=False):
+        return {"state":state,"preview_sha256":preview_sha256,
                 "code":old["code"],"original_date":day.isoformat(),"qty":old["qty"],
-                "actual_order_sent":False,"database_modified":False}
+                "actual_order_sent":False,"database_modified":modified}
+    if approved_preview_sha256 is None:
+        return result("EXACT_HISTORICAL_NO_SEND_ALREADY_REPAIRED" if already_reviewed is not None
+                      else "PREVIEW_READY_NO_DB_CHANGE")
     if approved_preview_sha256!=preview_sha256:raise ValueError("APPROVED_PREVIEW_CHANGED")
     # The CLI also requires explicit off-session practice controls. Never
     # allow this reviewed recovery inside the active regular session.
@@ -294,19 +353,23 @@ def recover_historical_pretrade_sell(*, engine, kis, order_id, archive_path, mem
     with engine.begin() as conn:
         current_epoch=active_trading_epoch_id(conn,env="practice",account_id=account,required=True)
         if str(current_epoch)!=str(epoch):raise ValueError("ACTIVE_EPOCH_CHANGED")
-        old2,retry2,local2=_local(conn,schema,order_id=order_id,archive_text=archive_text,epoch=str(epoch),lock=True)
+        old2,retry2,local2,reviewed2=_local(conn,schema,order_id=order_id,archive_text=archive_text,epoch=str(epoch),account=account,lock=True)
         if local2|{"original_kis_book_sha256":_broker_proof(payload,old2,retry2)}!=proof:
             raise ValueError("LOCAL_EVIDENCE_CHANGED")
+        if reviewed2 is not None:
+            if reviewed2 != proof:raise ValueError("REVIEWED_PROOF_CHANGED")
+            # Idempotent across process restart or a concurrent successful
+            # repair: leave every row, quantity and timestamp unchanged.
+            return result("EXACT_HISTORICAL_NO_SEND_ALREADY_REPAIRED")
+        if already_reviewed is not None:raise ValueError("REVIEWED_PROOF_DISAPPEARED")
         o=schema.orders
-        result=conn.execute(o.update().where(o.c.order_id==old2["order_id"],o.c.client_order_key==old2["client_order_key"],
+        update=conn.execute(o.update().where(o.c.order_id==old2["order_id"],o.c.client_order_key==old2["client_order_key"],
             o.c.status=="EXPIRED",o.c.env=="practice",o.c.strategy=="pb1_pullback_close",
             o.c.trading_epoch_id==old2["trading_epoch_id"],o.c.portfolio_epoch_id==old2["portfolio_epoch_id"],
             o.c.position_cycle_id==old2["position_cycle_id"],o.c.qty==old2["qty"],o.c.side=="SELL",
             o.c.kis_odno.is_(None),o.c.broker_order_id.is_(None),o.c.submitted_at.is_(None),
             o.c.acked_at.is_(None),o.c.response_json.is_(None)).values(status="ERROR",response_json=response,updated_at=sa.func.now()))
-        if result.rowcount!=1:raise ValueError("EXACT_REPAIR_ROW_CHANGED")
+        if update.rowcount!=1:raise ValueError("EXACT_REPAIR_ROW_CHANGED")
         after=dict(conn.execute(sa.select(o).where(o.c.order_id==old2["order_id"])).mappings().one())
         if not durable_no_send_proof_matches(after):raise ValueError("DURABLE_PROOF_READBACK_FAILED")
-    return {"state":"EXACT_HISTORICAL_NO_SEND_REPAIRED","preview_sha256":preview_sha256,
-            "code":old["code"],"original_date":day.isoformat(),"qty":old["qty"],
-            "actual_order_sent":False,"database_modified":True}
+    return result("EXACT_HISTORICAL_NO_SEND_REPAIRED", modified=True)

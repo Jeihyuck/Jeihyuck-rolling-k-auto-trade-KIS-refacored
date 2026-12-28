@@ -95,6 +95,42 @@ def native_cumulative_row(row):
             or str(row.get("trade_id") or "").startswith("KR_KIS_CUM:"))
 
 
+def _legacy_native_sell_float_projection_matches(*, state, ack, raw, row, qty, amount, recorded, expected_id):
+    """Recognize only the exact legacy gross proceeds float write, not a tolerance.
+
+    PositionsRepo reconciles a provisional manual MTS price with the original
+    native order and persists float(native_average) * cumulative_quantity.
+    The resulting binary-float representation is not a second economic amount.
+    All independent native order/fill/ACK identity checks precede this helper.
+    """
+    if (recorded is None
+            or state.get("manual_mts_price_provisional") is not False
+            or not isinstance(state.get("manual_mts_source"), str) or not state["manual_mts_source"]
+            or state.get("manual_mts_source_superseded_by") != "KIS_ORIGINAL_ORDER_EXECUTION"
+            or state.get("realized_pnl_status") != "CONFIRMED"
+            or state.get("realized_pnl_value_basis") != "GROSS_EX_FEES_TAX"
+            or state.get("realized_pnl_net_status") != "FEES_TAX_UNVERIFIED"
+            or exact_decimal(state.get("confirmed_cumulative_qty")) != qty
+            or ack.get("applied_broker_fill_ids") != [expected_id]
+            or not native_buy_display_proven(native=raw, row=row, qty=qty, amount=amount)):
+        return False
+    try:
+        derived = amount / Decimal(qty)
+        native_float = float(derived)
+        expected_price = Decimal(str(native_float))
+        # Reproduce the persisted writer expression, not rounded stored
+        # fill-display price or a generic amount epsilon. Reject ambiguity
+        # large enough to affect even KRW-unit rounding.
+        expected_notional = exact_decimal(native_float * qty)
+        return (expected_notional is not None
+                and exact_decimal(state.get("fill_price")) == expected_price
+                and exact_decimal(ack.get("confirmed_fill_price")) == expected_price
+                and 0 < abs(expected_notional - amount) < Decimal("0.5")
+                and recorded == expected_notional)
+    except (ValueError, OverflowError, InvalidOperation, ZeroDivisionError):
+        return False
+
+
 def audit_native_sell_amount(order, rows, position, *, account):
     """One scoped original snapshot, no authority to rewrite economic values."""
     def pending(reason):
@@ -150,12 +186,17 @@ def audit_native_sell_amount(order, rows, position, *, account):
     applied = object_value(ack.get("broker_truth_sell_applied"))
     # Only compare existing proven watermarks, never infer realized net from
     # the display price or replace missing evidence with zero.
+    position_amount_evidence = None
     if state:
         if exact_decimal(state.get("qty_accounted")) != qty or exact_decimal(state.get("pnl_accounted_qty")) != qty:
             return pending("NATIVE_CUMULATIVE_POSITION_QTY_CONFLICT")
         recorded = exact_decimal(state.get("pnl_accounted_notional"))
         if recorded != amount:
-            return pending("NATIVE_CUMULATIVE_POSITION_AMOUNT_CONFLICT")
+            if not _legacy_native_sell_float_projection_matches(
+                    state=state, ack=ack, raw=raw, row=row, qty=qty,
+                    amount=amount, recorded=recorded, expected_id=expected):
+                return pending("NATIVE_CUMULATIVE_POSITION_AMOUNT_CONFLICT")
+            position_amount_evidence = "EXACT_LEGACY_GROSS_FLOAT_PROJECTION"
     elif not applied:
         return pending("NATIVE_CUMULATIVE_POSITION_WATERMARK_MISSING")
     fee, tax = exact_decimal(row.get("fee")), exact_decimal(row.get("tax"))
@@ -170,5 +211,8 @@ def audit_native_sell_amount(order, rows, position, *, account):
         return pending("NATIVE_CUMULATIVE_COST_UNVERIFIED")
     # The normal SELL writer's position metadata records gross P&L, fees
     # and taxes remain explicitly unverified; do not pretend otherwise.
-    return {"reason": None, "rule_version": VERSION, "qty": qty, "notional": str(amount),
-            "cost_status": "WATERMARK_MATCHED" if applied else "FEES_TAX_UNVERIFIED"}
+    result = {"reason": None, "rule_version": VERSION, "qty": qty, "notional": str(amount),
+              "cost_status": "WATERMARK_MATCHED" if applied else "FEES_TAX_UNVERIFIED"}
+    if position_amount_evidence is not None:
+        result["position_amount_evidence"] = position_amount_evidence
+    return result

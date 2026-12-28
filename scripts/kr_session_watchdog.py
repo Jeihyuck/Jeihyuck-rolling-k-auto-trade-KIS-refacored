@@ -77,6 +77,44 @@ def inspect(*, root, trade_date, session, run_id, started, now,
             "last_tick_completion_age_sec": round(age, 1), "alerts": alerts}
 
 
+def sample_process_tree(parent_pid, *, proc_root=Path("/proc"), max_processes=64):
+    """Bounded read-only snapshot; VmHWM is per-process, not a kill verdict.
+
+    Traverse only wrapper descendants, cross-check PPid and never collect
+    command-line arguments or the process environment.
+    """
+    pending = [(parent_pid, None)]
+    visited = set()
+    processes = []
+    complete = True
+    while pending and len(visited) < max_processes:
+        pid, expected_parent = pending.pop(0)
+        if pid in visited:
+            continue
+        visited.add(pid)
+        try:
+            status = (proc_root / str(pid) / "status").read_text()
+            fields = dict(line.split(":", 1) for line in status.splitlines() if ":" in line)
+            ppid = int(fields["PPid"].strip())
+            if expected_parent is not None and ppid != expected_parent:
+                complete = False  # Exited/reparented/reused between snapshots.
+                continue
+            def kb(key):
+                value = fields.get(key, "").strip().split()
+                return int(value[0]) if len(value) == 2 and value[1] == "kB" else None
+            processes.append({"pid": pid, "ppid": ppid, "name": fields.get("Name", "").strip(),
+                              "state": fields.get("State", "").strip(),
+                              "rss_kb": kb("VmRSS"), "peak_rss_kb": kb("VmHWM"),
+                              "signal_pending": fields.get("SigPnd", "").strip(),
+                              "shared_signal_pending": fields.get("ShdPnd", "").strip()})
+            children = (proc_root / str(pid) / "task" / str(pid) / "children").read_text().split()
+            pending.extend((int(child), pid) for child in children if child.isdecimal())
+        except (OSError, ValueError, KeyError, IndexError):
+            complete = False
+    return {"processes": processes, "sample_complete": complete and not pending,
+            "sample_scope": "wrapper_descendants", "kill_cause": "UNVERIFIED"}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--date", required=True)
@@ -94,6 +132,7 @@ def main(argv=None):
         raise RuntimeError("PRACTICE_READ_ONLY_REQUIRED")
     started = datetime.now(timezone.utc)
     last = None
+    next_resource_sample = 0.0
     while (datetime.now(timezone.utc)-started).total_seconds() < 24000:
         try:
             os.kill(args.parent_pid,0)
@@ -115,6 +154,15 @@ def main(argv=None):
             last = key
         if result["state"] == "TERMINAL" or not alive:
             return
+        if time.monotonic() >= next_resource_sample:
+            # This existing watchdog log is already part of the daily archive.
+            # Periodic HWM evidence survives a later SIGKILL of the worker.
+            resource = sample_process_tree(args.parent_pid)
+            print("[KR][SESSION_WATCHDOG][RESOURCE] " + json.dumps(
+                {"date": args.date, "session": args.session, "run_id": args.run_id,
+                 "observed_at": datetime.now(timezone.utc).isoformat(), **resource},
+                sort_keys=True), flush=True)
+            next_resource_sample = time.monotonic() + 60.0
         time.sleep(20)
 
 

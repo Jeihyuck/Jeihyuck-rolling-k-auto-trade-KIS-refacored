@@ -125,6 +125,7 @@ from trader.kis_wrapper import (
     KisTemporaryError,
     clear_kr_tick_deadline,
     get_breaker_runtime_stats,
+    kr_balance_circuit_remaining_seconds,
     get_price_runtime_stats,
     set_kr_tick_deadline,
     get_kr_tick_deadline,
@@ -4050,6 +4051,29 @@ def _kr_balance_retry_delay(*, env: str, session_kind: str, result_status: str,
         return 0, None
     count = min(max(0, consecutive) + 1, 4)
     return count, min(float((5, 10, 20, 30)[count - 1]), max(0.0, remaining_s))
+
+
+
+def _wait_kr_balance_retry(*, delay_sec, session_end_dt, stop_requested,
+                           now, monotonic, sleep, circuit_remaining):
+    """Keep one serial retry pending; never consume entry/fill wake hints here.
+
+    Re-read only the process-local endpoint horizon, so an extension of the
+    balance breaker cannot cause an early tick. Producers are not stopped.
+    Normal precheck and reconciliation still run on the next canonical tick.
+    No balance cache or order permission is issued by this wait.
+    """
+    not_before = monotonic() + max(0.0, float(delay_sec))
+    while True:
+        if stop_requested():
+            return "sigterm"
+        session_remaining = (session_end_dt - now()).total_seconds()
+        if session_remaining <= 0:
+            return "session_end"
+        remaining = max(0.0, not_before - monotonic(), circuit_remaining())
+        if remaining <= 0:
+            return "ready"
+        sleep(min(remaining, session_remaining, 1.0))
 
 
 def _sleep_until_start_aligned_tick(
@@ -9946,9 +9970,24 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     if balance_retry_delay <= 0:
                         exit_reason = "session_end"
                         break
-                    # Preserve the existing single canonical writer. Do not
-                    # consume event hints or bypass any broker/position fence.
-                    time_mod.sleep(balance_retry_delay)
+                    # The local balance breaker can remain open longer than
+                    # the #654 30s pacing cap. Do not start another full tick
+                    # or spend any HTTP admission until both waits expire.
+                    circuit_remaining = kr_balance_circuit_remaining_seconds(env=ctx.env)
+                    logger.info(
+                        "[KR_BALANCE][TICK_CIRCUIT_DEFER] breaker_remaining_sec=%.3f "
+                        "scheduled_minimum_delay_sec=%.3f order_authorization=0",
+                        circuit_remaining, balance_retry_delay,
+                    )
+                    wait_outcome = _wait_kr_balance_retry(
+                        delay_sec=balance_retry_delay, session_end_dt=session_end_dt,
+                        stop_requested=lambda: stop_requested["value"], now=_get_now_kst,
+                        monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                        circuit_remaining=lambda: kr_balance_circuit_remaining_seconds(env=ctx.env),
+                    )
+                    if wait_outcome != "ready":
+                        exit_reason = wait_outcome
+                        break
                     continue
                 if result_status == "NONTRADING_SMOKE_DONE":
                     logger.info("[PB1][LOOP] non-trading-day exit status=%s", result_status)

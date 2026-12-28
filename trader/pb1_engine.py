@@ -2895,7 +2895,26 @@ class PB1Engine:
         )
         providers = []
         if kis:
-            providers.append(KISOHLCVProvider(kis))
+            # KR practice PB1 creates the repositories from one runner-owned
+            # Engine. Reuse only that proven common PostgreSQL pool, not a
+            # transaction/connection, and preserve every provider policy.
+            shared_ohlcv_engine = (
+                self.engine if (
+                    self.env == "practice" and not self.dry_run
+                    and self.STRATEGY_NAME == "pb1_pullback_close"
+                    and os.getenv("KR_PB1_OHLCV_REUSE_DB_ENGINE", "1") == "1"
+                    and isinstance(self.engine, sa.Engine)
+                    and self.engine.dialect.name == "postgresql"
+                    and all(getattr(repo, "engine", None) is self.engine
+                            for repo in (self.universe_repo, self.orders_repo, self.fills_repo,
+                                         self.positions_repo, self.ledger_repo))
+                ) else None
+            )
+            if shared_ohlcv_engine is not None:
+                providers.append(KISOHLCVProvider(kis, db_engine=shared_ohlcv_engine))
+                logger.info("[KR_OHLCV_DB_ENGINE] mode=REUSE_PB1_REPO_POOL")
+            else:
+                providers.append(KISOHLCVProvider(kis))
         providers.append(KRXOHLCVProvider())
         self.ohlcv_provider = ChainOHLCVProvider(providers, env=env)
         self._now_kst = now_kst_value or now_kst()
