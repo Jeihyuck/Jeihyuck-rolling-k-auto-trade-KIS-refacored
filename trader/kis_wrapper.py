@@ -53,6 +53,9 @@ from trader.marketdata.kis_ws_price import get_kis_ws_price_service
 from trader.eventlog import emit_event
 from trader.kr_price_utils import krx_tick, normalize_kr_order_price, normalize_kr_etf_order_price
 
+from trader.kr.tick_io_trace import (measure_kr_tick_io, kr_tick_io_wait_reason,
+    current_kr_tick_wait_reason)
+
 logger = logging.getLogger(__name__)
 
 
@@ -413,7 +416,8 @@ def _kr_sleep_with_budget(
             remaining,
         )
         return False
-    time.sleep(delay)
+    with measure_kr_tick_io("KIS_WAIT", current_kr_tick_wait_reason()):
+        time.sleep(delay)
     return True
 
 
@@ -1650,10 +1654,11 @@ class KisAPI:
                             "[KIS][ENDPOINT_THROTTLE] endpoint=%s sleep=%.3f min_interval=%.3f",
                             endpoint, sleep_sec, min_interval,
                         )
-                        if not _kr_sleep_with_budget(
-                            sleep_sec, stage_deadline=getattr(self, "_kr_stage_deadline", None)
-                        ):
-                            raise KisTemporaryError("KR_TICK_DEADLINE_EXHAUSTED_DURING_ENDPOINT_THROTTLE")
+                        with kr_tick_io_wait_reason("ENDPOINT_THROTTLE"):
+                            if not _kr_sleep_with_budget(
+                                sleep_sec, stage_deadline=getattr(self, "_kr_stage_deadline", None)
+                            ):
+                                raise KisTemporaryError("KR_TICK_DEADLINE_EXHAUSTED_DURING_ENDPOINT_THROTTLE")
                     self._limiter.last_at[endpoint] = time.time()
         
         # ✅ MINERVINI_ONLY: FORCE_HTTP 없으면 전체 차단
@@ -2016,16 +2021,18 @@ class KisAPI:
                         )
 
                 try:
-                    if method.upper() == "POST" and path.endswith("/trading/order-cash"):
-                        from trader._s03_transport_timing_candidate import invoke
-                        resp = invoke("KR", lambda: self.session.request(method, url, timeout=request_timeout, **kwargs), environment=self.env)
-                    else:
-                        resp = self.session.request(
-                            method,
-                            url,
-                            timeout=request_timeout,
-                            **kwargs,
-                        )
+                    with measure_kr_tick_io("KIS_HTTP", endpoint_name) as io_sample:
+                        if method.upper() == "POST" and path.endswith("/trading/order-cash"):
+                            from trader._s03_transport_timing_candidate import invoke
+                            resp = invoke("KR", lambda: self.session.request(method, url, timeout=request_timeout, **kwargs), environment=self.env)
+                        else:
+                            resp = self.session.request(
+                                method,
+                                url,
+                                timeout=request_timeout,
+                                **kwargs,
+                            )
+                        io_sample.http_status(resp.status_code)
                 except Exception as native_exc:
                     if detail_balance_read:
                         detail_attempt_ended = time.monotonic()
@@ -2417,10 +2424,11 @@ class KisAPI:
                 sleep_s,
                 last_err,
             )
-            if not _kr_sleep_with_budget(
-                sleep_s, stage_deadline=getattr(self, "_kr_stage_deadline", None)
-            ):
-                raise KisTemporaryError("KR_TICK_DEADLINE_EXHAUSTED_BEFORE_KIS_RETRY")
+            with kr_tick_io_wait_reason("HTTP_RETRY"):
+                if not _kr_sleep_with_budget(
+                    sleep_s, stage_deadline=getattr(self, "_kr_stage_deadline", None)
+                ):
+                    raise KisTemporaryError("KR_TICK_DEADLINE_EXHAUSTED_BEFORE_KIS_RETRY")
         raise KisTemporaryError(f"request failed after retries: {url} err={last_err}")
 
     @classmethod

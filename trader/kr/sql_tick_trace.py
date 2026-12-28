@@ -14,6 +14,7 @@ from time import monotonic
 
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
+from trader.kr.tick_io_trace import KRTickIOTrace
 
 _SQL_TYPES = frozenset(("SELECT","INSERT","UPDATE","DELETE","WITH","SET","BEGIN",
     "COMMIT","ROLLBACK","CREATE","ALTER","DROP","TRUNCATE","SHOW","EXPLAIN",
@@ -56,6 +57,7 @@ class KRTickSQLTrace:
         self.setup_error_type=None
         self.detach_errors=0
         self.started_sample_count=0
+        self.io_trace=None
 
     def _safe(self, fn):
         def listener(*args, **kwargs):
@@ -154,6 +156,8 @@ class KRTickSQLTrace:
                 event.listen(target,name,callback)
                 self.attached.append((target,name,callback))
             self.active=True
+            self.io_trace=KRTickIOTrace(self.origin, self.max_samples)
+            self.io_trace.__enter__()
         except Exception as exc:
             if type(exc).__name__=="TickTimeoutError":
                 self._detach()
@@ -174,7 +178,11 @@ class KRTickSQLTrace:
         self.attached.clear()
 
     def __exit__(self, exc_type, exc, tb):
-        self._detach()
+        try:
+            if self.io_trace is not None:
+                self.io_trace.__exit__(exc_type, exc, tb)
+        finally:
+            self._detach()
         return False
 
     def snapshot(self):
@@ -196,4 +204,5 @@ class KRTickSQLTrace:
             "detach_errors":self.detach_errors,
             "checkout_wait_before_event_proven":False,
             "cursor_duration_excludes_fetch":True,
+            "io_timing":self.io_trace.snapshot() if self.io_trace else {"enabled":False},
         }
