@@ -5064,6 +5064,209 @@ def test_postgres_hwm_atomic_pair_preserved_under_delayed_writer(pg_engine, monk
     assert result["high_watermark_at"] == newer["high_watermark_at"]
 
 
+def test_historical_ack_zero_fill_approval_atomic_concurrent_and_fresh_tp_pg(pg_engine, monkeypatch):
+    """Original KIS BUY + ACKed SELL, full page zero-terminal, explicit approval.
+
+    Uses only the disposable PostgreSQL service and a synthetic provider. No
+    real credentials, broker POST, DB repair approval or server deployment.
+    """
+    import hashlib
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+    from sqlalchemy import text
+    from trader import account_state
+    from trader.us.db import repos
+    from trader.us.entry_exit_contract import build_us_entry_exit_contract
+    from trader.us.execution.historical_ack_zero_fill_repair import resolve_historical_ack_zero_fill
+    from trader.us.execution.historical_tp_resolution import digest
+    from trader.us.profit_capture import authoritative_broker_avg
+    from trader.us.market_state_overlay import build_profit_capture_intents
+
+    symbol, buy_day, source_day, today = "ABBV", "2026-10-27", "2026-10-30", "2026-12-28"
+    epoch="ack-zero-terminal-fixture"
+    raw_account="practice:fixture:ack-zero"
+    account=hashlib.sha256(raw_account.encode()).hexdigest()
+    life="synthetic-original-legacy-life-ack-zero"
+    key=f"US_PC_{source_day}_{symbol}_{life}_TAKE_PROFIT_TP1"
+    buy_key, buy_no, sell_no, aid, action = "ack-zero-original-buy", "00000100", "00000200", "ack-zero-attempt", "ack-zero-claim"
+    monkeypatch.setenv("KIS_ENV","practice")
+    monkeypatch.setenv("WSL_RUN_MARKET","US")
+    monkeypatch.setenv("US_SWING_EXIT_MODE","LEGACY_V2")
+    monkeypatch.setattr(account_state,"resolve_env_name",lambda:"practice")
+    monkeypatch.setattr(account_state,"get_account_key",lambda **kw:raw_account)
+    monkeypatch.setattr(repos,"_active_us_epoch",lambda *args,**kw:epoch)
+    # The fixture writes only a simulated original practice history. The
+    # immutable BUY chain is NOT stubbed; real legacy verifier reads it.
+    contract=build_us_entry_exit_contract({
+        "symbol":symbol,"strategy_owner":"US_STANDARD","book":"SWING_BOOK",
+        "horizon":"SWING_CARRY","entry_reason":"TEST_ORIGINAL_BUY",
+    })
+    buy_meta={"strategy_owner":"US_STANDARD","position_lifecycle_id":"ENTRY:US_STANDARD:"+symbol,
+              "entry_exit_contract":contract,"entry_exit_contract_sha256":contract["sha256"]}
+    fill_meta={**buy_meta,"fill_evidence_type":"KIS_ORDER_CUMULATIVE_ACTUAL","is_synthetic":False}
+    life_meta={"strategy_owner":"US_STANDARD","position_lifecycle_id":life,
+               "entry_exit_contract":contract,"entry_exit_contract_sha256":contract["sha256"]}
+    risk={"lifecycle":{"lifecycle_id":life,"opened_trade_date":buy_day,"is_open":True,
+                       "env":"practice","strategy_owner":"US_STANDARD","account_id":raw_account,
+                       "trading_epoch_id":epoch}}
+    sell_meta={"strategy_owner":"US_STANDARD","position_lifecycle_id":life,
+               "profit_capture_stage":"tp1","trading_epoch_id":epoch,
+               "execution_action_key":action,"submit_attempt_id":aid}
+    with pg_engine.begin() as db:
+        db.execute(text("""
+            CREATE TABLE IF NOT EXISTS us_position_risk_state(
+                trade_date DATE NOT NULL,symbol TEXT NOT NULL,
+                soft_stop_breach_count INTEGER NOT NULL DEFAULT 0,
+                first_soft_stop_seen_at TIMESTAMPTZ,last_soft_stop_seen_at TIMESTAMPTZ,
+                lowest_price_since_breach NUMERIC,last_price NUMERIC,last_pnl_pct NUMERIC,
+                state JSONB NOT NULL DEFAULT '{}'::jsonb,updated_at TIMESTAMPTZ DEFAULT NOW(),
+                trading_epoch_id TEXT NOT NULL)
+        """))
+        db.execute(text("DELETE FROM us_position_risk_state WHERE trading_epoch_id=:e"),{"e":epoch})
+        db.execute(text("DELETE FROM us_positions WHERE trading_epoch_id=:e"),{"e":epoch})
+        db.execute(text("""INSERT INTO us_position_risk_state(trade_date,symbol,trading_epoch_id,state)
+                           VALUES(:day,:s,:e,CAST(:state AS jsonb))"""),
+                   {"day":today,"s":symbol,"e":epoch,"state":json.dumps(risk)})
+        db.execute(text("""INSERT INTO us_positions(as_of,symbol,exchange,qty,avg_cost,current_px,meta,trading_epoch_id)
+                           VALUES(:day,:s,'NYSE',5,100,105,CAST(:meta AS jsonb),:e)"""),
+                   {"day":today,"s":symbol,"e":epoch,"meta":json.dumps(life_meta)})
+        for day, order_key, no, side, qty, filled, status, meta in (
+            (buy_day,buy_key,buy_no,"BUY",5,5,"FILLED",buy_meta),
+            (source_day,key,sell_no,"SELL",1,0,"OPEN",sell_meta),
+        ):
+            p={"day":day,"key":order_key,"no":no,"side":side,"qty":qty,"filled":filled,
+               "status":status,"s":symbol,"e":epoch,"price":100 if filled else None,"meta":json.dumps(meta)}
+            db.execute(text("""INSERT INTO us_order_intents(trade_date,client_order_key,symbol,exchange,side,qty,status,meta,trading_epoch_id)
+                               VALUES(:day,:key,:s,'NYSE',:side,:qty,'SENT',CAST(:meta AS jsonb),:e)"""),p)
+            db.execute(text("""INSERT INTO us_orders(trade_date,client_order_key,symbol,exchange,side,qty_requested,
+                               qty_filled,avg_price_usd,order_no,status,dry_run,env,meta,trading_epoch_id)
+                               VALUES(:day,:key,:s,'NYSE',:side,:qty,:filled,:price,:no,:status,false,'practice',
+                                      CAST(:meta AS jsonb),:e)"""),p)
+        db.execute(text("""INSERT INTO us_fills(trade_date,symbol,exchange,side,qty,price_usd,order_no,client_order_key,
+                           filled_at,meta,fill_idempotency_key,trading_epoch_id)
+                           VALUES(:day,:s,'NYSE','BUY',5,100,:no,:key,now(),CAST(:meta AS jsonb),'ack-zero-buy-fill',:e)"""),
+                   {"day":buy_day,"s":symbol,"no":buy_no,"key":buy_key,"meta":json.dumps(fill_meta),"e":epoch})
+        db.execute(text("""INSERT INTO us_execution_claims(action_key,env,account_id,market,trading_epoch_id,
+                           strategy_owner,lifecycle_id,action,target_qty,cumulative_filled_qty,remaining_target_qty,
+                           filled_qty_before_attempt,active_attempt_id,action_state,claim_conflicts,trade_date)
+                           VALUES(:action,'practice',:account,'US',:e,'US_STANDARD',:cycle,'TP1',1,0,1,0,
+                                  :aid,'IN_FLIGHT',0,:day)"""),
+                   {"action":action,"account":account,"e":epoch,"cycle":life,"aid":aid,"day":source_day})
+        db.execute(text("""INSERT INTO us_execution_attempts(attempt_id,action_key,attempt_no,requested_qty,
+                           client_order_key,cumulative_filled_qty,attempt_state,authoritative)
+                           VALUES(:aid,:action,1,1,:key,0,'ACKED',false)"""),
+                   {"aid":aid,"action":action,"key":key})
+    repos.mark_us_profit_capture_stage(source_day,symbol,"tp1",order_key=key,qty=1,
+        position_lifecycle_id=life,broker_order_no=sell_no,status="OPEN",filled_qty=0,
+        evidence_type="KIS_ORDER_STATUS_ACTUAL")
+    for kind in ("BROKER_CLAIM_PREPARED","BROKER_SUBMIT_STARTED","BROKER_ACK_RECEIVED"):
+        from uuid import uuid4
+        event={"event_id":str(uuid4()),"trade_date":source_day,"event_type":kind,
+               "event_timestamp":datetime.now(timezone.utc).isoformat(),"session":None,
+               "session_run_id":None,"tick_id":None,"client_order_key":key,"submit_attempt_id":aid,
+               "symbol":symbol,"side":"SELL","requested_qty":1,
+               "raw_broker_order_no":sell_no if kind=="BROKER_ACK_RECEIVED" else None,
+               "canonical_broker_order_no":"200" if kind=="BROKER_ACK_RECEIVED" else None,
+               "position_lifecycle_id":life,"profit_capture_stage":"tp1","cumulative_filled_qty":0,
+               "trading_epoch_id":epoch,"idempotency_key":"ack-zero-"+kind,
+               "payload":{"client_order_key":key,"submit_attempt_id":aid,"symbol":symbol,"side":"SELL",
+                          "exchange":"NYSE","qty":1,"position_lifecycle_id":life,"trading_epoch_id":epoch,
+                          "profit_capture_stage":"tp1","meta":sell_meta}}
+        assert repos.append_us_order_event(event)
+
+    class Provider:
+        status="CANCELLED"
+        def get_original_day_order_snapshot(self, day):
+            buy=day==buy_day
+            row={"order_no":"100" if buy else "200","raw_order_no":buy_no if buy else sell_no,
+                 "canonical_order_no":"100" if buy else "200","symbol":symbol,
+                 "side":"BUY" if buy else "SELL","exchange":"NYSE","trade_date":day,"us_trade_date":day,
+                 "broker_operation":"ORDER","normalization_result":"normalized","requested_qty":5 if buy else 1,
+                 "filled_qty":5 if buy else 0,"broker_open_qty":0,"remaining_qty":0,
+                 "requested_qty_present":True,"filled_qty_present":True,"remaining_qty_present":True,
+                 "status":"FILLED" if buy else self.status,"avg_price":100 if buy else 0}
+            if day==source_day and self.status=="MISSING":
+                rows=[]
+            else:
+                rows=[row]
+            return {"status":"OK","scope":{"verified":True,"source":"kis_authenticated_order_book",
+                "market":"US","env":"practice","account_id":account,"account_product_code":"01","query_trade_date":day},
+                "query":{"complete":True,"us_trade_date":day,"query_id":str(datetime.now(timezone.utc)),
+                    "pages":2,"all_symbols":True,"all_sides":True,"all_statuses":True,"all_exchanges":True},
+                "rows":rows,"rows_sha256":digest(rows),"observed_at":datetime.now(timezone.utc).isoformat()}
+    provider=Provider()
+    inputs={"provider":provider,"source_day":source_day,"symbol":symbol,"stage_name":"tp1","today":today}
+
+    def current_state():
+        with pg_engine.connect() as db:
+            return (
+                db.execute(text("SELECT status FROM us_orders WHERE client_order_key=:key"),{"key":key}).scalar_one(),
+                db.execute(text("SELECT attempt_state FROM us_execution_attempts WHERE attempt_id=:aid"),{"aid":aid}).scalar_one(),
+                db.execute(text("SELECT stage_status FROM us_profit_capture_lifecycle WHERE client_order_key=:key"),{"key":key}).scalar_one(),
+                db.execute(text("SELECT count(*) FROM us_fills WHERE client_order_key=:key"),{"key":key}).scalar_one(),
+                db.execute(text("SELECT count(*) FROM us_order_events WHERE client_order_key=:key AND payload ? 'historical_ack_approval_digest'"),{"key":key}).scalar_one(),
+            )
+
+    baseline=("OPEN","ACKED","PENDING",0,0)
+    assert current_state()==baseline
+    provider.status="MISSING"
+    miss=resolve_historical_ack_zero_fill(**inputs)
+    assert miss["status"]=="FENCED_NO_APPLY" and current_state()==baseline
+    provider.status="CANCELLED"
+    preview=resolve_historical_ack_zero_fill(**inputs)
+    assert preview["status"]=="APPROVAL_REQUIRED",preview
+    approved=preview["approval_digest"]
+    assert current_state()==baseline
+    assert resolve_historical_ack_zero_fill(**inputs,approved_digest="f"*64)["status"]=="FENCED_NO_APPLY"
+    assert current_state()==baseline
+    with monkeypatch.context() as m:
+        # Actual claim, order, stage, intent writes occur before the failed
+        # outbox append, and every row MUST roll back in PostgreSQL.
+        m.setattr(repos,"append_us_order_event",lambda *a,**kw:False)
+        failure=resolve_historical_ack_zero_fill(**inputs,approved_digest=approved)
+        assert failure["status"]=="FENCED_NO_APPLY",failure
+        assert failure["reason"]=="ACK_APPROVED_OUTBOX_FAILED"
+    assert current_state()==baseline
+    # Concurrent workers with identical explicit digest can produce one
+    # terminal state and one proof event; none can send a new order.
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        outcomes=list(workers.map(lambda _:resolve_historical_ack_zero_fill(**inputs,approved_digest=approved),range(2)))
+    assert sum(r["status"]=="APPLIED_ZERO_FILL_TERMINAL" for r in outcomes)==1,outcomes
+    assert current_state()==("CANCELLED","CANCELLED_ZERO_FILL","NOT_TRIGGERED",0,1)
+    again=resolve_historical_ack_zero_fill(**inputs,approved_digest=approved)
+    assert again["status"]=="ALREADY_APPLIED",again
+    assert not again["database_mutated"] and current_state()==("CANCELLED","CANCELLED_ZERO_FILL","NOT_TRIGGERED",0,1)
+    with pg_engine.connect() as db:
+        result=db.execute(text("SELECT action_state,active_attempt_id,remaining_target_qty FROM us_execution_claims WHERE action_key=:a"),{"a":action}).one()
+        assert tuple(result)==("RETRYABLE",None,1)
+        # Risk lifecycle/holding/economic BUY remain identical.
+        assert db.execute(text("SELECT state FROM us_position_risk_state WHERE trading_epoch_id=:e"),{"e":epoch}).scalar_one()==risk
+        assert db.execute(text("SELECT qty FROM us_positions WHERE trading_epoch_id=:e"),{"e":epoch}).scalar_one()==5
+    stage= repos.load_us_profit_capture_state(today,[symbol],{symbol:life})
+    assert stage[symbol]["meta"]["last_evidence_type"]=="KIS_ORDER_STATUS_ACTUAL"
+    # The next strategy evaluation is a separate fresh quote decision;
+    # the approved repair is NOT an order submission or frozen old-price
+    # authorization. Exercise actual frozen-policy TP intent builder.
+    monkeypatch.setattr("trader.us.profit_capture.authoritative_broker_avg",
+        lambda *a,**kw:(Decimal("100"),{"broker_avg_price_source":"kis_pchs_avg_pric"}))
+    now=datetime.now(timezone.utc)
+    position={"symbol":symbol,"qty":5,"current_price":110,"entry_price":100,
+              "position_lifecycle_id":life,"strategy_owner":"US_STANDARD","meta":life_meta}
+    def evaluate(source_age, price):
+        return build_profit_capture_intents([dict(position)],{"profit_capture_enabled":True},
+            now=now,trade_date=today,profit_capture_state=stage,defer_pending_until_claim=True,
+            decision_clock=lambda:now,quote_refresh=lambda p:{**p,"current_price":price,
+                "quote_source_at":(now-timedelta(seconds=source_age)).isoformat()})
+    assert evaluate(60,110)==[]
+    assert evaluate(0,100.5)==[]
+    fresh=evaluate(0,110)
+    assert len(fresh)==1 and fresh[0]["qty"]==1 and fresh[0]["reason"]=="TAKE_PROFIT_TP1",fresh
+    assert fresh[0]["client_order_key"]!=key
+    assert current_state()==("CANCELLED","CANCELLED_ZERO_FILL","NOT_TRIGGERED",0,1)
+
+
 @pytest.mark.parametrize("symbol", ["DHR", "KO", "PG", "TMO"])
 def test_pg_verified_legacy_snapshot_runtime_handoff_without_new_cycle(pg_engine, monkeypatch, symbol):
     from trader.us.db import repos
