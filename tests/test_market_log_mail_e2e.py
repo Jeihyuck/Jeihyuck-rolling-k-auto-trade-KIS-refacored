@@ -587,3 +587,67 @@ def test_us_early_close_actual_archive(tmp_path,day,case,want,combined,close):
     assert marker["daily_execution_status"]==combined
     if case=="close_missing":
         assert evidence["status"]=="DEGRADED" and evidence["close_missing_reason"]=="CLOSE_SESSION_LOG_MISSING"
+
+
+def test_kr_exit137_exact_diagnostic_archive_and_redaction(tmp_path):
+    root = fixture_repo(tmp_path, "kr")
+    path = f"runtime/diagnostics/kr-exit137-{DATE}-am-100-20/evidence.txt"
+    evidence = root / path
+    evidence.parent.mkdir(parents=True)
+    evidence.write_text("memory.events oom_kill=2 APP_SECRET=fixture-secret\n")
+    other = root / f"runtime/diagnostics/kr-exit137-{DATE}-am-101-21/evidence.txt"
+    other.parent.mkdir()
+    other.write_text("unreferenced\n")
+    with (root/f"runtime/logs/kr/{DATE}/am/attempt-1.log").open("a") as log:
+        log.write(f"[KR_AM][KILL_EVIDENCE][CAPTURED] path={evidence.parent.relative_to(root)} child_rc=137\n")
+        log.write(f"[KR_AM][KILL_EVIDENCE][CAPTURED] path=runtime/diagnostics/kr-exit137-2099-01-01-am-100-20 child_rc=137\n")
+        log.write(f"[KR_AM][KILL_EVIDENCE][CAPTURED] path=runtime/diagnostics/kr-exit137-{DATE}-afternoon-100-20 child_rc=137\n")
+    result, archive = run_mail(root,"kr")
+    assert result.returncode == 0, result.stdout + result.stderr
+    with tarfile.open(archive, "r:gz") as tf:
+        names = tf.getnames()
+        manifest = json.load(tf.extractfile("./NULLIM_LOG_ARCHIVE_MANIFEST.json"))
+        assert "./"+path in names
+        assert "./"+str(other.relative_to(root)) not in names
+        assert manifest["required_missing_count"] == 0
+        body = tf.extractfile("./"+path).read()
+        assert b"oom_kill=2" in body and b"fixture-secret" not in body
+
+
+def test_kr_exit137_partial_evidence_is_archived_and_degraded(tmp_path):
+    root = fixture_repo(tmp_path, "kr")
+    path = f"runtime/diagnostics/kr-exit137-{DATE}-am-100-20/evidence.txt"
+    evidence = root / path
+    evidence.parent.mkdir(parents=True)
+    evidence.write_text("kernel log unavailable\n")
+    missing = f"runtime/diagnostics/kr-exit137-{DATE}-afternoon-200-30"
+    with (root/f"runtime/logs/kr/{DATE}/am/attempt-1.log").open("a") as log:
+        log.write(f"[KR_AM][KILL_EVIDENCE][INCOMPLETE] path={evidence.parent.relative_to(root)} child_rc=137\n")
+    with (root/f"runtime/logs/kr/{DATE}/afternoon/attempt-1.log").open("a") as log:
+        log.write(f"[KR_AFTERNOON][KILL_EVIDENCE][CAPTURED] path={missing} child_rc=137\n")
+    result, archive = run_mail(root,"kr")
+    assert result.returncode == 0, result.stdout + result.stderr
+    with tarfile.open(archive, "r:gz") as tf:
+        manifest = json.load(tf.extractfile("./NULLIM_LOG_ARCHIVE_MANIFEST.json"))
+        assert "./"+path in tf.getnames()
+        assert {e["code"] for e in manifest["missing_evidence"]} >= {
+            "KR_EXIT137_CAPTURE_INCOMPLETE_am","KR_EXIT137_EVIDENCE_MISSING_afternoon"}
+        assert manifest["evidence_status"] == "DEGRADED"
+
+
+def test_kr_exit137_referenced_symlink_not_archived(tmp_path):
+    root = fixture_repo(tmp_path, "kr")
+    path = f"runtime/diagnostics/kr-exit137-{DATE}-close-100-20/evidence.txt"
+    evidence = root / path
+    evidence.parent.mkdir(parents=True)
+    outside = tmp_path / "not-approved.txt"
+    outside.write_text("private fixture")
+    evidence.symlink_to(outside)
+    with (root/f"runtime/logs/kr/{DATE}/close/attempt-1.log").open("a") as log:
+        log.write(f"[KR_CLOSE][KILL_EVIDENCE][CAPTURED] path={evidence.parent.relative_to(root)} child_rc=137\n")
+    result, archive = run_mail(root,"kr")
+    assert result.returncode == 0, result.stdout + result.stderr
+    with tarfile.open(archive,"r:gz") as tf:
+        manifest = json.load(tf.extractfile("./NULLIM_LOG_ARCHIVE_MANIFEST.json"))
+        assert "./"+path not in tf.getnames()
+        assert "KR_EXIT137_EVIDENCE_MISSING_close" in {e["code"] for e in manifest["missing_evidence"]}
