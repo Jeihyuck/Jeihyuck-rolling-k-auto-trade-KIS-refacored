@@ -3,7 +3,10 @@ on:
   pull_request:
     paths:
       - trader/pb1_runner.py
+      - trader/kr/balance_deferred_receipts.py
+      - trader/kr/fill_evidence_inbox.py
       - tests/kr/test_balance_unknown_retry_pacing.py
+      - tests/kr/test_balance_deferred_receipts.py
       - .github/workflows/kr-balance-unknown-retry-ci.yml
 permissions:
   contents: read
@@ -18,4 +21,4 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install pytest
-      - run: python -m pytest -q tests/kr/test_balance_unknown_retry_pacing.py
+      - run: python -m pytest -q tests/kr/test_balance_unknown_retry_pacing.py tests/kr/test_balance_deferred_receipts.py

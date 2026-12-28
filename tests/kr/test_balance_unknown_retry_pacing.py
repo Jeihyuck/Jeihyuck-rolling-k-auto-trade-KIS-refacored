@@ -163,4 +163,4 @@ def test_circuit_extension_during_wait_and_no_wake_or_order_callbacks():
     calls={ast.unparse(n.func) for n in ast.walk(helper) if isinstance(n,ast.Call)}
     assert not any("order" in x or "probe" in x or "run_once" in x or "wake" in x for x in calls)
     assert calls <= {"monotonic","max","float","stop_requested","now","(session_end_dt - now()).total_seconds",
-                     "circuit_remaining","sleep","min"}
+                     "circuit_remaining","sleep","min","receipt_step"}
