@@ -100,3 +100,22 @@ def test_extension_requires_full_cap_verified_calendar_worker_and_cleanup():
         {"shutdown_buffer_sec": 399}, {"tick_watchdog_sec": 600},
     ):
         assert not scheduled_extension_permitted(**(args | bad))
+
+
+def test_expected_tail_policy_is_not_false_failure_or_failure_mask():
+    from trader.us.runner.status_contract import (
+        is_policy_entry_block_reason, classify_runtime_integrity,
+    )
+    reason = "SESSION_PROTECTION_ONLY_TAIL"
+    assert is_policy_entry_block_reason(reason)
+    healthy = dict(entry_can_proceed=False, entry_block_reason=reason)
+    assert classify_runtime_integrity(healthy) == "POLICY_ENTRY_BLOCKED"
+    assert classify_runtime_integrity(healthy | {
+        "exit_route_liveness_failure": True}) == "LIVENESS_DEGRADED"
+    assert classify_runtime_integrity(healthy | {
+        "entry_degraded": True}) == "LIVENESS_DEGRADED"
+    assert classify_runtime_integrity(healthy | {
+        "reconcile_entry_block": True}) == "RECONCILE_REQUIRED"
+    assert classify_runtime_integrity(healthy | {
+        "system_invariant_failure": True}) == "INTEGRITY_DEGRADED"
+    assert not is_policy_entry_block_reason("SESSION_PROTECTION_ONLY_TAIL_UNVERIFIED")
