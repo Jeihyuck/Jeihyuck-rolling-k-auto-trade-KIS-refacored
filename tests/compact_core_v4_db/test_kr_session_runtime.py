@@ -301,6 +301,10 @@ class KRRuntimeBuy(unittest.TestCase):
         self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g)
         rt=IsolatedKRSessionRuntime(gateway=self.g,cash_gate=self.buy,protection_window=window(self.scope,"protection_day"),
                                  entry_window=None,workset=rt._workset,clock=lambda:self.now,writer_term=1)
+        recovered=rt.receipts.discover_pending().attempts
+        self.assertEqual(1,len(recovered))
+        self.assertEqual("READY_FOR_REVALIDATION",recovered[0].status)
+        self.assertEqual((("BUY",d),),tuple((r.side,r.digest) for r in recovered[0].receipts))
         self.assertEqual("APPLIED",rt.receipts.drain_buy(d))
         self.assertEqual(d,receive(replace(book(),query_id="later-query")))
         self.assertEqual("APPLIED",rt.receipts.drain_buy(d))

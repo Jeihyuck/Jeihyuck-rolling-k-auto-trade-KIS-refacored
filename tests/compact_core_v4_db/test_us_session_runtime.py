@@ -76,6 +76,30 @@ class MandatoryProtectionRuntime(unittest.TestCase):
         res=dict(identity=ident,attempt_id="hard",client_order_key="hard-key",writer_term=1,
             custody_snapshot_id="snap",verified_fresh_custody=True)
         return claim,args,res
+    def test_restart_discovers_pending_us_partial_final_without_digest_memory(self):
+        self.start(); claim,args,r=self.put_hard()
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.runtime.reserve_hard_stop(claim,**args,**r).status)
+        ident=r["identity"]
+        permit=self.runtime.arm_sell(identity=ident,symbol="A",attempt_id="hard",writer_term=1,custody_snapshot_id="snap",verified_fresh_quote=True)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.runtime.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",ack(self.runtime,ident,"A","hard","hard-key","A-broker","SELL"))
+        digests={}
+        for n in (10,1):
+            obs=receipt(ident,"hard-key","A-broker","SELL",10,n,"93")
+            digests[n]=self.runtime.receipts.receive(identity=ident,symbol="A",attempt_id="hard",observation=obs,authoritative_fill=True)
+        self.engine.dispose(); self.g=IsolatedReservationGateway(self.engine); self.buy=IsolatedBuyCashGate(self.g); self.runtime=self.reopen()
+        page=self.runtime.receipts.discover_pending()
+        self.assertEqual("READY_FOR_REVALIDATION",page.attempts[0].status)
+        self.assertEqual((digests[1],digests[10]),tuple(r.digest for r in page.attempts[0].receipts))
+        for candidate in page.attempts[0].receipts:
+            self.assertEqual("APPLIED",self.runtime.receipts.drain(candidate.digest))
+        self.assertEqual((),self.runtime.receipts.discover_pending().attempts)
+        with self.engine.connect() as c:
+            self.assertEqual(0,c.execute(sa.select(self.g.custody.c.holding).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="A")).scalar_one())
+            self.assertEqual((10,Decimal(930)),tuple(c.execute(sa.select(applications.c.applied_qty,applications.c.applied_notional)).one()))
+        self.assertEqual(["hard"],fake.requests)
+
     def test_two_protective_native_decisions_during_held_entry_and_restart(self):
         self.start(); e=DecisionEvent(self.us,"B",EventKind.MINUTE_COMPLETED,"bars","g",1,self.now,self.now)
         b=CompletedBar(e,self.now-timedelta(minutes=1),Decimal(100),Decimal(101),Decimal(99),Decimal(100),10)
@@ -373,6 +397,10 @@ class MandatoryEntryRuntime(unittest.TestCase):
         for n in (1,2):
             obs=receipt(ident,"a","buy-broker","BUY",2,n,str(self.inputs["limit_price"]))
             d=self.runtime.receipts.receive(identity=ident,symbol=self.symbol,attempt_id="a",observation=obs,authoritative_fill=True)
+            recovered=self.runtime.receipts.discover_pending().attempts
+            self.assertEqual(1,len(recovered))
+            self.assertEqual("READY_FOR_REVALIDATION",recovered[0].status)
+            self.assertEqual((("BUY",d),),tuple((r.side,r.digest) for r in recovered[0].receipts))
             self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
             self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
         with self.engine.connect() as c:

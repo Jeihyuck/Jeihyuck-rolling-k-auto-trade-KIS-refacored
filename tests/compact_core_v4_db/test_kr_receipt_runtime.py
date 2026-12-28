@@ -87,6 +87,65 @@ class KRReceiptRuntimeTest(unittest.TestCase):
         self.assertEqual(1,self.count(self.g.ack_bindings));self.assertEqual(["tp"],self.t.requests)
         self.assertIsNone(self.arm(self.out,self.symbol))
 
+    def test_restart_discovers_pending_receipts_in_quantity_order_without_digest_memory(self):
+        self.pending(); self.bind()
+        final=self.receive(self.book(tot_ccld_qty="2",tot_ccld_amt="217",avg_prvs="109",rmn_qty="0"))
+        partial=self.receive()
+        self.now=at(15,31); self.restart()
+        before=self.economic()
+        page=self.rt.receipts.discover_pending()
+        self.assertEqual(before,self.economic())
+        self.assertEqual(("tp",),tuple(a.attempt_id for a in page.attempts))
+        self.assertEqual("READY_FOR_REVALIDATION",page.attempts[0].status)
+        self.assertEqual((partial,final),tuple(r.digest for r in page.attempts[0].receipts))
+        for candidate in page.attempts[0].receipts:
+            self.assertEqual("SELL",candidate.side)
+            self.assertEqual("APPLIED",self.rt.receipts.drain_sell(candidate.digest))
+        self.restart()
+        self.assertEqual((),self.rt.receipts.discover_pending().attempts)
+        self.assertEqual((8,2,True,True,2,(2,Decimal(217))),self.economic())
+        self.assertEqual(2,self.count(evidence))
+        self.assertEqual(["tp"],self.t.requests)
+
+    def test_pending_discovery_bounds_and_preserves_review_debt(self):
+        from trader.compact_core_v4.settlement_inbox import _digest
+        from trader.compact_core_v4.receipt_recovery import discover_pending_receipts
+        self.pending();self.bind()
+        self.receive();self.receive(self.book(tot_ccld_qty="2",tot_ccld_amt="217",avg_prvs="109",rmn_qty="0"))
+        with self.engine.begin() as c:
+            row=dict(c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.attempt_id=="tp").limit(1)).mappings().one())
+            def clone(attempt,state="PENDING",*,body_changes=None,obs_changes=None,other=None,corrupt=False):
+                body=row["body"]|{"attempt_id":attempt}|(body_changes or {})
+                body=body|{"observation":body["observation"]|(obs_changes or {})}
+                digest=_digest(body) if not corrupt else "f"*64
+                c.execute(self.g.receipts.insert().values(**(row|dict(attempt_id=attempt,body=body,digest=digest,state=state)|(other or {}))))
+            clone("01-conflict","CONFLICT")
+            clone("02-historical",body_changes={"identity":row["body"]["identity"]|{"trade_date":"2026-12-23"}})
+            clone("03-invalid",corrupt=True)
+            clone("04-ambiguous",obs_changes={"evidence_digest":"one"})
+            clone("04-ambiguous",obs_changes={"evidence_digest":"two"})
+            clone("05-other-account",other={"account":"other-account"})
+            clone("06-other-market",other={"market":"US"})
+            clone("07-applied","APPLIED")
+        before=self.economic();count=self.count(self.g.receipts)
+        page=self.rt.receipts.discover_pending(attempt_limit=2,receipt_limit=1)
+        self.assertEqual(["REVIEW_CONFLICT","REVIEW_HISTORICAL_SCOPE"],[a.status for a in page.attempts])
+        with self.assertRaisesRegex(ValueError,"cursor scope"):
+            discover_pending_receipts(self.g,replace(self.scope,epoch="new"),cursor=page.next_cursor)
+        page=self.rt.receipts.discover_pending(cursor=page.next_cursor,attempt_limit=2,receipt_limit=1)
+        self.assertEqual(["REVIEW_INVALID_RECEIPT","REVIEW_RECEIPT_LIMIT"],[a.status for a in page.attempts])
+        self.assertTrue(all(not a.receipts for a in page.attempts))
+        last=self.rt.receipts.discover_pending(cursor=page.next_cursor,attempt_limit=2,receipt_limit=4)
+        self.assertEqual(["tp"],[a.attempt_id for a in last.attempts]);self.assertIsNone(last.next_cursor)
+        all_attempts=self.rt.receipts.discover_pending(attempt_limit=8,receipt_limit=4)
+        self.assertEqual(["REVIEW_CONFLICT","REVIEW_HISTORICAL_SCOPE","REVIEW_INVALID_RECEIPT",
+                          "REVIEW_AMBIGUOUS_CUMULATIVE","READY_FOR_REVALIDATION"],[a.status for a in all_attempts.attempts])
+        self.assertTrue(all(not a.receipts for a in all_attempts.attempts[:-1]))
+        self.assertEqual(count,self.count(self.g.receipts)); self.assertEqual(before,self.economic())
+        self.assertEqual(["tp"],self.t.requests)
+        for limits in ({"attempt_limit":0},{"attempt_limit":33},{"receipt_limit":129},{"receipt_limit":True}):
+            with self.assertRaises(ValueError):self.rt.receipts.discover_pending(**limits)
+
     def test_native_receipt_settles_during_balance_circuit_without_new_send(self):
         from trader.compact_core_v4.balance_poll import BalanceCircuitWitness
         from trader.compact_core_v4.recovery_sources import OriginalBalance,CustodyRow,balance_rows_digest
