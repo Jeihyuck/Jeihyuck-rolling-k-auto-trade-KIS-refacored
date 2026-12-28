@@ -73,6 +73,49 @@ class TQQQRuntime(source.BridgeFixture,unittest.TestCase):
             max_quote_age=timedelta(seconds=5),max_cash_age=timedelta(seconds=20),native_price_field="last",verified_quote_owner=True,
             new_cycle_id=self.newid if self.w.state.cycle_id is None else None)
 
+    def test_protection_day_tqqq_buy_fenced_at_reserve_arm_and_final_send(self):
+        from trader.compact_core_v4.us_session_runtime import IsolatedUSSessionRuntime
+        from trader.compact_core_v4.tqqq_native_buy import propose_tqqq_native_buy
+        from test_us_protection_day import protection_window
+        self.init(slot=True)
+        legacy=self.runtime
+        protection=IsolatedUSSessionRuntime(gateway=self.g,cash_gate=self.buy,
+            window=protection_window(self.us),workset=self.work,clock=lambda:self.now,writer_term=1)
+        c=self.claim()
+        self.runtime=protection
+        self.assertEqual("TQQQ_NATIVE_BUY_RUNTIME_FENCED",self.reserve(c).status)
+        # Verified native proposal cannot bypass the lower durable handoff.
+        proposal=propose_tqqq_native_buy(c.item,scope=self.us,now=self.now,holdings=self.h,
+            witness=self.w,fee_buffer=Decimal(".10"),max_quote_age=timedelta(seconds=5),
+            max_cash_age=timedelta(seconds=20),native_price_field="last",verified_quote_owner=True)
+        p=proposal.proof; self.assertIsNotNone(p)
+        with patch.object(protection._native_quote_fence,"current",return_value=True):
+            got=protection._buy.reserve_then_complete(c,identity=p.identity,attempt_id="blocked",
+                client_order_key="blocked",qty=p.qty,limit_price=Decimal(p.price_micros)/1_000_000,
+                fee_buffer=Decimal(".10"),currency="USD",writer_term=1,
+                cash_snapshot_id=p.cash_snapshot_id,custody_snapshot_id=p.custody_snapshot_id,
+                verified_fresh_cash=True,verified_entry_authorized=True,_native_evidence=p.payload()["digest"],_tqqq_buy=p)
+        self.assertEqual("US_SESSION_ADVISORY_FENCED",got.status)
+        self.assertEqual(0,self.count(self.buy.reserved))
+        self.runtime=legacy
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(c).status)
+        ident=p.identity
+        arm=dict(identity=ident,symbol="TQQQ",attempt_id="tq",writer_term=1,cash_snapshot_id="cash",
+            custody_snapshot_id="snap",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+        self.assertIsNone(protection.arm_buy(**arm))
+        self.assertEqual(0,self.count(self.g.dispatch_journal))
+        permit=legacy.arm_buy(**arm);self.assertIsNotNone(permit)
+        fake=FakeTransport()
+        # Simulate a stale permit presented at a protection-only boundary;
+        # final guard must not rely on the earlier BUY grant.
+        with patch.object(legacy._buy_fence,"_session",protection._gate):
+            status=legacy.dispatch_buy_fake(permit,fake,verified_fresh_quote=True,
+                      verified_entry_authorized=True,verified_fresh_cash=True)
+        self.assertEqual("FINAL_US_SESSION_FENCED",status)
+        self.assertEqual([],fake.requests)
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",legacy.dispatch_buy_fake(permit,fake,
+            verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+
     def test_existing_cycle_fast_dip_shared_cash_daily_unique_and_no_pb1_slot(self):
         self.init(slot=True)
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.claim()).status)

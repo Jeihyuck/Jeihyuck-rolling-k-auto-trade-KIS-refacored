@@ -194,17 +194,24 @@ class IsolatedBuyPreIOFence:
         linked=self._native_quote_fence.linked_item(c,self._native_buy.outcomes,self._native_buy.inbox.events,identity=p.identity,attempt_id=p.attempt_id,symbol=p.symbol)
         return self._native_quote_fence.linked_current(linked,self._session.clock())
 
+    def _allows_buy_session(self,scope,identity):
+        from .us_session_gate import IsolatedUSSessionGate
+        if self._session is None:return True
+        if isinstance(self._session,IsolatedUSSessionGate):
+            return self._session.allows_buy(scope,infinite=identity.strategy_owner=="TQQQ_INFINITE")
+        return self._session.allows(scope,entry=identity.strategy_owner!="TQQQ_INFINITE")
+
     def arm(self, *, scope, identity, symbol, attempt_id, writer_term, custody_snapshot_id,
             cash_snapshot_id, verified_fresh_quote, verified_entry_authorized, verified_fresh_cash, risk_proof=None, risk_now=None, kr_native_intent=None):
         if (verified_fresh_quote is not True or verified_entry_authorized is not True or verified_fresh_cash is not True
                 or not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or type(writer_term) is not int or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,custody_snapshot_id,cash_snapshot_id))):return None
-        if self._session is not None and not self._session.allows(scope,entry=identity.strategy_owner!="TQQQ_INFINITE"):return None
+        if not self._allows_buy_session(scope,identity):return None
         p=_BuyPermit(uuid4().hex,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id,cash_snapshot_id,risk_proof,risk_now,kr_native_intent)
         with self.g.engine.begin() as c:
             t=self._check(c,p,risk_now)
             if t is None or t["attempt_state"]!="CREATED":return None
-            if self._session is not None and not self._session.allows(scope,entry=identity.strategy_owner!="TQQQ_INFINITE"):return None
+            if not self._allows_buy_session(scope,identity):return None
             j=self.g.dispatch_journal
             if c.execute(sa.select(j.c.attempt_id).where(j.c.attempt_id==attempt_id)).first() is not None:return None
             if identity.strategy_owner=="TQQQ_INFINITE":p=replace(p,tqqq_proof_digest=t.get("tqqq_proof_digest"))
@@ -234,7 +241,7 @@ class IsolatedBuyPreIOFence:
             if (row is None or row["status"]!="POSSIBLE_SEND" or row["token_digest"]!=p.token_digest()
                     or row["action_key"]!=p.identity.action_key or row["writer_term"]!=p.writer_term
                     or row["snapshot_id"]!=p.custody_snapshot_id or row["kr_native_intent"]!=p.kr_native_intent):return "FINAL_PREIO_FENCED"
-            if self._session is not None and not self._session.allows(p.scope,entry=p.identity.strategy_owner!="TQQQ_INFINITE"):return session_fence_status(self._session,"FINAL")
+            if not self._allows_buy_session(p.scope,p.identity):return session_fence_status(self._session,"FINAL")
             if not self._native_generation_current(c,p,t):return "FINAL_NATIVE_QUOTE_FENCED"
             result=transport._send(p.attempt_id)
             c.execute(j.update().where(j.c.attempt_id==p.attempt_id).values(status=result))

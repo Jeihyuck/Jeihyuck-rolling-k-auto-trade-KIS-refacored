@@ -361,7 +361,8 @@ class IsolatedUSSessionRuntime:
         from .tqqq_native_buy import propose_tqqq_native_buy
         from decimal import Decimal
         out=lambda reason:HandoffResult(reason,attempt_id)
-        if (not self._valid_claim(claim) or claim.lane is not Lane.INFINITE_PROTECTION or writer_term!=self._writer_term):
+        if (not self._valid_claim(claim) or claim.lane is not Lane.INFINITE_PROTECTION or writer_term!=self._writer_term
+                or not self._gate.allows_buy(self._scope,infinite=True)):
             return out("TQQQ_NATIVE_BUY_RUNTIME_FENCED")
         from trader.us.infinite.models import Status,InfiniteState
         from .tqqq_native_buy import TQQQBuyWitness,TQQQCompletedCycleWitness,witness_digest
