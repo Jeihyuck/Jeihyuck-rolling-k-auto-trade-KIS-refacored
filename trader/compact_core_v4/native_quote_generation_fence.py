@@ -58,7 +58,7 @@ class NativeQuoteGenerationFence:
         try:
             item=decode(row["payload"],row["digest"])
             if item.event.scope!=self.scope or item.event.symbol!=symbol or event_identity(item)!=row["identity"]:return None
-            if self.applies(item.event):
+            if self.applies(item.event) or row["native_quote_deadline"] is not None:
                 expected=self.deadline_digest(row["identity"],row["digest"],identity.action_key,attempt_id,row["native_quote_deadline"])
                 if row["native_quote_deadline_digest"]!=expected:return None
             deadline=datetime.fromisoformat(row["native_quote_deadline"]) if row["native_quote_deadline"] is not None else None
@@ -68,7 +68,7 @@ class NativeQuoteGenerationFence:
     def linked_current(self,proof,now):
         if proof is None:return False
         item,deadline=proof
-        if not self.applies(item.event):return True
+        if not self.applies(item.event) and deadline is None:return True
         return (isinstance(deadline,datetime) and deadline.tzinfo is not None and deadline.utcoffset() is not None
                 and isinstance(now,datetime) and now.tzinfo is not None and now.utcoffset() is not None
                 and item.event.observed_at<=now<=deadline and self.current(item.event))

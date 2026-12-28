@@ -46,7 +46,7 @@ class IsolatedDecisionReservationHandoff:
           sa.Column("native_quote_deadline",sa.String),
           sa.Column("native_quote_deadline_digest",sa.String(64)))
     def reserve_us_hard_stop(self, claim, *, holdings, position, evidence, now,
-                             max_quote_age, native_price_field, **reservation):
+                             max_quote_age, native_price_field, prior_balance_denial_attempt_id=None, **reservation):
         """Re-evaluate a scoped hard stop before the atomic SELL handoff.
 
         The caller cannot supply a different quantity/action. Native order
@@ -70,8 +70,13 @@ class IsolatedDecisionReservationHandoff:
                 or identity.lifecycle_id!=position["position_cycle_id"]
                 or "qty" in reservation):
             return blocked("US_HARD_STOP_ACTION_MISMATCH")
-        return self.reserve_then_complete(claim,qty=decision.sell_qty,
-            _native_quote_deadline=min(claim.item.event.source_at,claim.item.event.observed_at)+max_quote_age,**reservation)
+        deadline=min(claim.item.event.source_at,claim.item.event.observed_at)+max_quote_age
+        rearm=None
+        if prior_balance_denial_attempt_id is not None:
+            from .balance_denial_rearm import NativeHardStopRearm
+            rearm=NativeHardStopRearm(prior_balance_denial_attempt_id,claim,self.inbox,self.outcomes,decision,deadline)
+        return self.reserve_then_complete(claim,qty=decision.sell_qty,_balance_denial_rearm=rearm,
+            _native_quote_deadline=deadline,**reservation)
 
     def reserve_us_soft_stop(self, claim, *, holdings, position, evidence, now,
                              max_quote_age, native_price_field, risk_witness, **reservation):
@@ -99,7 +104,8 @@ class IsolatedDecisionReservationHandoff:
             _native_quote_deadline=min(claim.item.event.source_at,claim.item.event.observed_at)+max_quote_age,**reservation)
 
     def reserve_then_complete(self,claim,*,identity,attempt_id,client_order_key,qty,writer_term,
-                              custody_snapshot_id,verified_fresh_custody,_prior_soft_fill=None,_kr_native_proof=None,_kr_stage_guard=None,_native_quote_deadline=None,_tqqq_exit_proof=None,_us_runner_proof=None):
+                              custody_snapshot_id,verified_fresh_custody,_prior_soft_fill=None,_kr_native_proof=None,_kr_stage_guard=None,_native_quote_deadline=None,_tqqq_exit_proof=None,_us_runner_proof=None,_balance_denial_rearm=None,
+                              _kr_balance_denial_prior=None):
         blocked=lambda reason:HandoffResult(reason,attempt_id)
         if (not isinstance(identity,SemanticActionIdentity) or not isinstance(claim,DurableDecisionClaim) or claim.lane not in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION)
                 or claim.item.quote is None or claim.scope!=claim.item.event.scope
@@ -174,8 +180,24 @@ class IsolatedDecisionReservationHandoff:
                     or _kr_native_proof.stage!="KR_US_"+_kr_stage_guard.next_stage
                     or _kr_stage_guard.outcomes is not self.outcomes or _kr_stage_guard.events is not self.inbox.events):
                 return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
+        if _kr_balance_denial_prior is not None:
+            from .balance_denial_rearm import NativeHardStopRearm
+            if _balance_denial_rearm is not None or type(_kr_native_proof) is not KRProtectionProof:
+                return blocked("BALANCE_REARM_PROOF_UNPROVEN")
+            try:
+                _balance_denial_rearm=NativeHardStopRearm(_kr_balance_denial_prior,claim,self.inbox,self.outcomes,
+                    _kr_native_proof,datetime.fromisoformat(_kr_native_proof.quote_deadline))
+            except (ValueError,TypeError,AttributeError):return blocked("BALANCE_REARM_PROOF_UNPROVEN")
+        if _balance_denial_rearm is not None:
+            from .balance_denial_rearm import NativeHardStopRearm
+            if (type(_balance_denial_rearm) is not NativeHardStopRearm
+                    or _balance_denial_rearm.claim!=claim or _balance_denial_rearm.inbox is not self.inbox
+                    or _balance_denial_rearm.outcomes is not self.outcomes or self._session is None
+                    or claim.scope.market=="KR" and _balance_denial_rearm.native_proof!=_kr_native_proof
+                    or claim.scope.market=="US" and _balance_denial_rearm.quote_deadline!=_native_quote_deadline):
+                return blocked("BALANCE_REARM_PROOF_UNPROVEN")
         native_deadline=None
-        if native_runner or self._native_quote_fence is not None and self._native_quote_fence.applies(claim.item.event):
+        if _balance_denial_rearm is not None or native_runner or self._native_quote_fence is not None and self._native_quote_fence.applies(claim.item.event):
             try:
                 native_deadline=datetime.fromisoformat(_us_runner_proof.quote_deadline) if native_runner else datetime.fromisoformat(_kr_native_proof.quote_deadline) if _kr_native_proof is not None else _native_quote_deadline
                 if not isinstance(native_deadline,datetime) or native_deadline.tzinfo is None or native_deadline.utcoffset() is None or self._session is None:
@@ -225,7 +247,8 @@ class IsolatedDecisionReservationHandoff:
                         and identity.strategy_owner=="KR_INFINITE" else None,
                     _tqqq_exit_proof=_tqqq_exit_proof,_tqqq_stage_tables=(self.outcomes,self.inbox.events) if _tqqq_exit_proof is not None else None,
                     _us_runner_proof=_us_runner_proof,_us_runner_stage_tables=(self.outcomes,self.inbox.events) if native_runner else None,
-                    _account_balance_clock=self._session.clock if self._session is not None else None)
+                    _account_balance_clock=self._session.clock if self._session is not None else None,
+                    _balance_denial_rearm=_balance_denial_rearm)
                 if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":return blocked(result.status)
                 if not native_current():raise NativeGenerationExpired()
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()

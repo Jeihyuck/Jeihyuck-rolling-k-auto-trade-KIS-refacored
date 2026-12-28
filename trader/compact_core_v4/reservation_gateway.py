@@ -144,7 +144,7 @@ class IsolatedReservationGateway:
     def reserve_sell(self, *, scope: Scope, identity: SemanticActionIdentity,
                      symbol: str, attempt_id: str, client_order_key: str, qty: int,
                      writer_term: int, custody_snapshot_id: str,
-                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None,_kr_infinite_proof=None,_kr_infinite_stage_tables=None,_tqqq_exit_proof=None,_tqqq_stage_tables=None,_us_runner_proof=None,_us_runner_stage_tables=None,_account_balance_clock=None) -> ReservationResult:
+                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None,_kr_infinite_proof=None,_kr_infinite_stage_tables=None,_tqqq_exit_proof=None,_tqqq_stage_tables=None,_us_runner_proof=None,_us_runner_stage_tables=None,_account_balance_clock=None,_balance_denial_rearm=None) -> ReservationResult:
         """Reserve an initial native claim; uncertain/prior orders never retried.
 
         All IDs are explicit assertions sourced by the isolated fixture. Native
@@ -299,6 +299,15 @@ class IsolatedReservationGateway:
                         or latest["authoritative"] is not True or latest["client_order_key"]!=proof["client_key"]
                         or latest["requested_qty"]!=proof["requested"] or client_order_key==proof["client_key"]):
                     return blocked("LOCAL_NO_SEND_RETRY_UNPROVEN")
+                fresh_no_send=True
+            if _balance_denial_rearm is not None:
+                from .balance_denial_rearm import verify_balance_denial_rearm
+                if (_conn is None or _prior_no_send is not None or _prior_soft_fill is not None
+                        or _kr_stage_guard is not None or native_runner or native_infinite or _tqqq_exit_proof is not None
+                        or not verify_balance_denial_rearm(conn,self,_balance_denial_rearm,scope=scope,
+                            identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_order_key,
+                            qty=qty,writer_term=writer_term,inventory=inventory,clock=_account_balance_clock)):
+                    return blocked("BALANCE_REARM_PROOF_UNPROVEN")
                 fresh_no_send=True
             active=self._where(self.reservations,physical)
             residual=sa.func.coalesce(sa.func.sum(self.reservations.c.requested-self.reservations.c.filled),0)
