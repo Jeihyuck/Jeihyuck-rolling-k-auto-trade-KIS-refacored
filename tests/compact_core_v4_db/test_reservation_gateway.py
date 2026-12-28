@@ -89,6 +89,66 @@ class ReservationGatewayContract(unittest.TestCase):
         self.assertEqual(0,self.count(self.g.reservations));self.assertEqual(0,self.count(self.g.actions));self.assertEqual(0,self.count(self.g.attempts))
         self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve("a",qty=4))
 
+    def test_pending_receipt_scope_index_avoids_accumulated_history_and_preserves_fences(self):
+        # Synthetic history only. Existing APPLIED receipts stay durable;
+        # account/symbol and cross-market PENDING/CONFLICT checks stay exact.
+        table=self.g.receipts
+        index="ix_cc_v4_iso_receipt_scope_state"
+        def row(i,market,account,symbol,state):
+            return dict(digest=f"{i:064x}",market=market,account=account,symbol=symbol,
+                        attempt_id=f"historic-{i}",body={"isolated_fixture":True},state=state)
+        states=("PENDING","CONFLICT")
+        with self.engine.begin() as c:
+            c.execute(table.insert(),[
+                row(4000,"KR",self.account,"A","PENDING"),
+                row(4001,"US",self.account,"A","CONFLICT"),
+                row(4002,"KR","other-account","B","CONFLICT"),
+                row(4003,"US","other-account","B","PENDING")])
+        for start,end in ((0,30),(30,3900)):
+            with self.engine.begin() as c:
+                c.execute(table.insert(),[row(i,"KR" if i%2==0 else "US",
+                    self.account,"A" if i%4<2 else "B","APPLIED") for i in range(start,end)])
+                c.exec_driver_sql("ANALYZE cc_v4_iso_fill_receipt")
+            with self.engine.connect() as c:
+                for m,expected in (("KR","PENDING"),("US","CONFLICT")):
+                    key=dict(market=m,account=self.account)
+                    account=sa.select(table.c.symbol,table.c.state).where(self.g._where(table,key),table.c.state.in_(states))
+                    guard=sa.select(table.c.digest).where(self.g._where(table,{**key,"symbol":"B"}),table.c.state.in_(states)).limit(1)
+                    self.assertEqual([("A",expected)],c.execute(account).all())
+                    self.assertIsNone(c.execute(guard).scalar_one_or_none())
+                    for name,query in (("account",account),("symbol",guard)):
+                        sql=str(query.compile(dialect=c.dialect,compile_kwargs={"literal_binds":True}))
+                        explain=("EXPLAIN QUERY PLAN " if c.dialect.name=="sqlite" else "EXPLAIN (ANALYZE, BUFFERS) ")
+                        plan=" ".join(str(r) for r in c.exec_driver_sql(explain+sql))
+                        print(f"RECEIPT_SCOPE_PLAN market={m} history={end} query={name} {plan}")
+                        if end==3900:self.assertIn(index,plan)
+        # Compare identical rows and SQL after removing only this index on the
+        # isolated fixture, then restore it before any gateway validation.
+        scope_index=next(i for i in table.indexes if i.name==index)
+        with self.engine.begin() as c:
+            scope_index.drop(c)
+            try:
+                for m in ("KR","US"):
+                    key=dict(market=m,account=self.account)
+                    for name,query in (
+                        ("account",sa.select(table.c.symbol,table.c.state).where(self.g._where(table,key),table.c.state.in_(states))),
+                        ("symbol",sa.select(table.c.digest).where(self.g._where(table,{**key,"symbol":"B"}),table.c.state.in_(states)).limit(1))):
+                        sql=str(query.compile(dialect=c.dialect,compile_kwargs={"literal_binds":True}))
+                        explain=("EXPLAIN QUERY PLAN " if c.dialect.name=="sqlite" else "EXPLAIN (ANALYZE, BUFFERS) ")
+                        # A distinct SQL text avoids sqlite3's cached EXPLAIN
+                        # query plan from before the DDL.
+                        plan=" ".join(str(r) for r in c.exec_driver_sql(explain+sql+" /* isolated baseline */"))
+                        print(f"RECEIPT_SCOPE_BASELINE market={m} history=3900 query={name} {plan}")
+                        self.assertNotIn(index,plan)
+                        self.assertIn("SCAN cc_v4_iso_fill_receipt" if c.dialect.name=="sqlite" else "Seq Scan on cc_v4_iso_fill_receipt",plan)
+            finally:scope_index.create(c)
+        self.assertEqual("FILL_EVIDENCE_PENDING",self.reserve("kr-block"))
+        us=Scope("US",self.scope.account,self.scope.trading_date,self.scope.epoch)
+        self.assertEqual("FILL_EVIDENCE_PENDING",self.reserve("us-block",scope=us,ident=self.identity(scope=us)))
+        self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve("kr-safe",symbol="B",ident=self.identity(life="life3")))
+        self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve("us-safe",scope=us,symbol="B",ident=self.identity(life="life3",scope=us)))
+        self.assertEqual(3904,self.count(table));self.assertEqual(2,self.count(self.g.reservations))
+
     def test_us_native_TQQQ_action_and_kr_market_inventory_isolated(self):
         s=Scope("US",self.scope.account,self.scope.trading_date,self.scope.epoch)
         ident=self.identity("TQQQ_INFINITE","life4","TAKE_PROFIT_TQQQ_INFINITE",scope=s)

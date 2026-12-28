@@ -106,6 +106,12 @@ class IsolatedReservationGateway:
             sa.Column("attempt_id",sa.String,nullable=False),sa.Column("body",sa.JSON,nullable=False),sa.Column("state",sa.String,nullable=False),
             sa.Column("native_kr_book_proof",sa.JSON))
         sa.Index("ix_cc_v4_iso_receipt_attempt",self.receipts.c.attempt_id,self.receipts.c.state)
+        # Protection, balance refresh and Close look for outstanding
+        # receipt debt by physical account/symbol, not by historical attempt.
+        # Keep complete APPLIED history and the attempt index; bound these
+        # hot-path checks to the market/account plus unresolved state ranges.
+        sa.Index("ix_cc_v4_iso_receipt_scope_state",self.receipts.c.market,
+                 self.receipts.c.account,self.receipts.c.state,self.receipts.c.symbol)
 
         self.dispatch_journal = sa.Table("cc_v4_iso_dispatch",self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("token_digest",sa.String(64),nullable=False),
