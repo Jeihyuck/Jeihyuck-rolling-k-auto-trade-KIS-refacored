@@ -47,19 +47,33 @@ class IsolatedCustodyRefresh:
                 # boundary. A queued/active order keeps its old proof and is
                 # never disturbed by an unrelated periodic refresh.
                 clock,observed,owner,lifecycle=_balance_fence
-                bindings=conn.execute(sa.select(self.g.binding.c.owner,self.g.binding.c.lifecycle).where(
-                    self.g._where(self.g.binding,{**physical,"epoch":scope.epoch}))).all()
-                if bindings!=[(owner,lifecycle)] or self._cash_gate is None:
+                if self._cash_gate is None:
                     return "BALANCE_OWNER_UNPROVEN"
-                for table in (self.g.reservations,self._cash_gate.reserved):
-                    if conn.execute(sa.select(table.c.attempt_id).where(
-                            self.g._where(table,physical),table.c.terminal.is_(False)).limit(1)).first():
-                        return "BALANCE_ACTIVE_ATTEMPT"
+                # The existing same-account writer/custody locks fence all
+                # economic writers. Query the exact owner and three debt
+                # predicates together instead of four SQL round trips per
+                # symbol. Keep ownership, active attempt, expiry, then pending
+                # receipt precedence; do not share a proof across symbols.
+                binding=self.g.binding
+                sell,buy,receipt=self.g.reservations,self._cash_gate.reserved,self.g.receipts
+                guard=conn.execute(sa.select(
+                    sa.func.count(),
+                    sa.func.count(sa.case((sa.and_(binding.c.owner==owner,binding.c.lifecycle==lifecycle),1))),
+                    sa.exists(sa.select(sell.c.attempt_id).where(self.g._where(sell,physical),sell.c.terminal.is_(False))),
+                    sa.exists(sa.select(buy.c.attempt_id).where(self.g._where(buy,physical),buy.c.terminal.is_(False))),
+                    sa.exists(sa.select(receipt.c.digest).where(self.g._where(receipt,physical),receipt.c.state.in_(("PENDING","CONFLICT"))))
+                ).select_from(binding).where(self.g._where(binding,{**physical,"epoch":scope.epoch}))).one()
+                owner_count,exact_owner_count,active_sell,active_buy,pending=guard
+                if owner_count!=1 or exact_owner_count!=1:
+                    return "BALANCE_OWNER_UNPROVEN"
+                if active_sell or active_buy:
+                    return "BALANCE_ACTIVE_ATTEMPT"
                 current=clock()
                 if not observed<=current<observed+timedelta(seconds=30):
                     return "BALANCE_REFRESH_EVIDENCE_EXPIRED"
-            pending=conn.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
-            if pending is not None:
+            else:
+                pending=conn.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none() is not None
+            if pending:
                 return "FILL_EVIDENCE_PENDING"
             if row["uncertain"] and row["uncertain_reason"]=="BALANCE_NO_SEND_REQUIRES_ORIGINAL_REFRESH":
                 # The retired balance-denied attempt requires a distinct
