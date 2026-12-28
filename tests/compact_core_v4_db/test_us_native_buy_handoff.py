@@ -40,6 +40,10 @@ class NativeUSBuyHandoff(unittest.TestCase):
         self.assertEqual("ADVISORY_OUTCOME_CONFLICT",self.reserve(policy_witness="changed"))
         self.assertEqual("ADVISORY_OUTCOME_CONFLICT",self.reserve(quote=replace(self.quote,event=replace(self.quote.event,sequence=2))))
         self.assertEqual(1,self.count(self.buy.reserved))
+        from trader.compact_core_v4.order_activity_review import inspect_attempt_activity
+        activity=inspect_attempt_activity(self.g,self.buy,scope=self.us,attempt_ids=("a",))
+        self.assertEqual(("RESERVED_ONLY",1,0,0),(activity.state,activity.buy.reserved,
+            activity.buy.acknowledged,activity.sell.reserved))
     def test_native_policy_quote_and_noncent_limit_fail(self):
         self.make()
         for changes,expected in [

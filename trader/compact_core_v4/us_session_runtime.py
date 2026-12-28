@@ -466,6 +466,12 @@ class IsolatedUSSessionRuntime:
             new_snapshot_id=new_snapshot_id,broker_holding=broker_holding,
             broker_orderable=broker_orderable,verified_fresh_custody=verified_fresh_custody)
 
+    def review_attempt_activity(self, *, attempt_ids):
+        """Independent reporting path; never called from decision or dispatch."""
+        from .order_activity_review import inspect_attempt_activity
+        return inspect_attempt_activity(self._gateway, self._cash_gate,
+            scope=self._scope, attempt_ids=attempt_ids)
+
     def review_close(self, *, expected_holdings, day_exit_symbols, broker_snapshot, original_orders):
         # The official regular/early close is distinct from the AM boundary
         # or an owner cap. No caller-selected shorter deadline or review clock.

@@ -413,6 +413,12 @@ class IsolatedKRSessionRuntime:
         return self._sell_cash_refresh.refresh(scope=self._scope,writer_term=self._writer_term,
             now=self._protection.clock,proof=proof)
 
+    def review_attempt_activity(self, *, attempt_ids):
+        """Independent reporting path; never called from decision or dispatch."""
+        from .order_activity_review import inspect_attempt_activity
+        return inspect_attempt_activity(self._gateway, self._cash_gate,
+            scope=self._scope, attempt_ids=attempt_ids)
+
     def review_close(self,*,expected_holdings,day_exit_symbols,broker_snapshot,original_orders):
         return inspect_final_order_close(self._gateway,scope=self._scope,
             expected_holdings=expected_holdings,day_exit_symbols=day_exit_symbols,buy_gate=self._cash_gate,
