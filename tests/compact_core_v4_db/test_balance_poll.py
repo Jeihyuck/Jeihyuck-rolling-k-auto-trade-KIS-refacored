@@ -263,6 +263,85 @@ class KRAccountBalanceRefresh(unittest.TestCase):
         self.assertEqual(0,self.count(self.g.reservations))
         self.assertEqual(0,self.count(self.g.actions))
 
+    def test_account_guard_single_read_per_symbol_and_no_economic_change(self):
+        # Same runtime entry, 2 ordinary holdings, 1 independent KODEX row.
+        before=self.rows();statements=[];calls=[]
+        def record(c,cursor,stmt,params,ctx,many):
+            statements.append(stmt)
+        def source(scope):
+            calls.append(scope)
+            return witness(scope,self.account,self.now,(CustodyRow("005930",10,9),
+                CustodyRow("086280",10,8),CustodyRow("122630",66,55)))
+        sa.event.listen(self.engine,"before_cursor_execute",record)
+        try:
+            result=self.rt.refresh_pb1_balance_source(read_balance=source)
+        finally:sa.event.remove(self.engine,"before_cursor_execute",record)
+        guarded=("FROM cc_v4_iso_binding","FROM cc_v4_iso_reservation",
+                 "FROM cc_v4_iso_buy_cash_reservation","FROM cc_v4_iso_fill_receipt")
+        reads=sum(stmt.lstrip().upper().startswith("SELECT") and any(t in stmt for t in guarded)
+                  for stmt in statements)
+        print(f"ACCOUNT_GUARD KR: guarded_sql={reads}, total_sql={len(statements)}")
+        self.assertEqual(2,reads)
+        self.assertEqual(1,len(calls))
+        self.assertEqual(2,len(result.snapshots))
+        after=self.rows()
+        self.assertEqual(before["122630"],after["122630"])
+        self.assertEqual((10,10),(after["005930"]["holding"],after["086280"]["holding"]))
+        self.assertEqual((9,8),(after["005930"]["orderable"],after["086280"]["orderable"]))
+        self.assertEqual(0,self.count(self.g.reservations))
+        self.assertEqual(0,self.count(self.g.actions))
+
+    def test_account_guard_30_holdings_one_read_each(self):
+        extra=tuple(f"9{i:05d}" for i in range(28))
+        with self.engine.begin() as db:
+            for symbol in extra:
+                db.execute(self.g.custody.insert().values(market="KR",account=self.account,symbol=symbol,
+                    snapshot_id="snap",holding=10,orderable=10,uncertain=False))
+                db.execute(self.g.binding.insert().values(market="KR",account=self.account,
+                    epoch=self.scope.epoch,owner="PB1",lifecycle="fixture-"+symbol,symbol=symbol))
+        self.work=replace(self.work,pb1_holdings=self.work.pb1_holdings|frozenset(extra))
+        self.rt=self.connect()
+        calls=[];statements=[]
+        def capture(c,cursor,stmt,params,ctx,many):statements.append(stmt)
+        def source(scope):
+            calls.append(scope)
+            rows=tuple(CustodyRow(s,10,9) for s in sorted(self.work.pb1_holdings))
+            return witness(scope,self.account,self.now,rows+(CustodyRow("122630",66,55),))
+        sa.event.listen(self.engine,"before_cursor_execute",capture)
+        try:result=self.rt.refresh_pb1_balance_source(read_balance=source)
+        finally:sa.event.remove(self.engine,"before_cursor_execute",capture)
+        types=("FROM cc_v4_iso_binding","FROM cc_v4_iso_reservation",
+               "FROM cc_v4_iso_buy_cash_reservation","FROM cc_v4_iso_fill_receipt")
+        reads=sum(stmt.lstrip().upper().startswith("SELECT") and any(t in stmt for t in types)
+                  for stmt in statements)
+        print(f"ACCOUNT_GUARD KR30: guarded_sql={reads}, total_sql={len(statements)}")
+        self.assertEqual(30,reads)
+        self.assertEqual(30,len(result.snapshots))
+        self.assertEqual(1,len(calls))
+        final=self.rows()
+        self.assertTrue(all((final[s]["holding"],final[s]["orderable"])==(10,9) for s in self.work.pb1_holdings))
+        self.assertEqual((66,66),(final["122630"]["holding"],final["122630"]["orderable"]))
+        self.assertEqual(0,self.count(self.g.actions))
+
+    def test_pending_receipt_and_active_buy_remain_symbol_isolated(self):
+        # Seed conflicting durable evidence in the isolated DB, not a broker
+        # action. Neither a pending receipt nor an active BUY may be cleared.
+        with self.engine.begin() as db:
+            db.execute(self.buy.reserved.insert().values(attempt_id="fixture-buy",market="KR",
+                account=self.account,symbol="005930",epoch=self.scope.epoch,action_key="a"*64,
+                client_key="fake-buy",writer_term=1,qty=1,price_micros=100,fee_micros=0,
+                reserved_micros=100,currency="KRW",terminal=False))
+            db.execute(self.g.receipts.insert().values(digest="b"*64,market="KR",account=self.account,
+                symbol="086280",attempt_id="fixture-receipt",body={},state="PENDING"))
+        before=self.rows()
+        result=self.rt.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
+            (CustodyRow("005930",10,9),CustodyRow("086280",10,8))))
+        self.assertEqual((("005930","BALANCE_ACTIVE_ATTEMPT"),("086280","FILL_EVIDENCE_PENDING")),result.outcomes)
+        self.assertEqual((),result.snapshots)
+        self.assertEqual(before,self.rows())
+        self.assertEqual(1,self.count(self.buy.reserved))
+        self.assertEqual(1,self.count(self.g.receipts))
+
     def test_concurrent_fill_revision_missing_and_deferred_no_repair(self):
         before=self.rows()
         def source(scope):
@@ -497,6 +576,26 @@ class USAccountBalanceRefresh(unittest.TestCase):
             rows={r["symbol"]:r for r in db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US")).mappings()}
         self.assertEqual(8,rows["A"]["orderable"])
         self.assertEqual((29,"snap"),(rows["TQQQ"]["orderable"],rows["TQQQ"]["snapshot_id"]))
+        self.assertEqual(0,self.count(self.g.actions))
+
+    def test_us_account_guard_single_identity_read(self):
+        self.start()
+        with self.engine.begin() as db:
+            db.execute(self.g.binding.delete().where(self.g.binding.c.market=="US",
+                self.g.binding.c.symbol=="A",self.g.binding.c.lifecycle!="cycle"))
+        statements=[]
+        def capture(c,cursor,stmt,params,ctx,many):statements.append(stmt)
+        sa.event.listen(self.engine,"before_cursor_execute",capture)
+        try:
+            result=self.runtime.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
+                (CustodyRow("A",10,8),CustodyRow("TQQQ",29,20))))
+        finally:sa.event.remove(self.engine,"before_cursor_execute",capture)
+        types=("FROM cc_v4_iso_binding","FROM cc_v4_iso_reservation","FROM cc_v4_iso_buy_cash_reservation","FROM cc_v4_iso_fill_receipt")
+        reads=sum(stmt.lstrip().upper().startswith("SELECT") and any(t in stmt for t in types)
+                  for stmt in statements)
+        print(f"ACCOUNT_GUARD US: guarded_sql={reads}, total_sql={len(statements)}")
+        self.assertEqual(1,reads)
+        self.assertEqual((("A","CUSTODY_REFRESHED_NO_ORDER_AUTHORITY"),),result.outcomes)
         self.assertEqual(0,self.count(self.g.actions))
 
     def test_us_expired_armed_balance_records_exact_no_transport(self):
