@@ -466,6 +466,12 @@ class IsolatedUSSessionRuntime:
             new_snapshot_id=new_snapshot_id,broker_holding=broker_holding,
             broker_orderable=broker_orderable,verified_fresh_custody=verified_fresh_custody)
 
+    def poll_balance_source(self, *, read_balance):
+        """Independent isolated source read; never reserve or dispatch from this result alone."""
+        from .balance_poll import IsolatedBalancePoll
+        return IsolatedBalancePoll(self._gateway,self._gate.clock).poll(
+            scope=self._scope,writer_term=self._writer_term,read_balance=read_balance)
+
     def review_attempt_activity(self, *, attempt_ids):
         """Independent reporting path; never called from decision or dispatch."""
         from .order_activity_review import inspect_attempt_activity

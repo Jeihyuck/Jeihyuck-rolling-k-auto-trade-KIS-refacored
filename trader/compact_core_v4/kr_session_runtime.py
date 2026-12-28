@@ -413,6 +413,12 @@ class IsolatedKRSessionRuntime:
         return self._sell_cash_refresh.refresh(scope=self._scope,writer_term=self._writer_term,
             now=self._protection.clock,proof=proof)
 
+    def poll_balance_source(self, *, read_balance):
+        """Independent isolated source read; never reserve or dispatch from this result alone."""
+        from .balance_poll import IsolatedBalancePoll
+        return IsolatedBalancePoll(self._gateway,self._protection.clock).poll(
+            scope=self._scope,writer_term=self._writer_term,read_balance=read_balance)
+
     def review_attempt_activity(self, *, attempt_ids):
         """Independent reporting path; never called from decision or dispatch."""
         from .order_activity_review import inspect_attempt_activity
