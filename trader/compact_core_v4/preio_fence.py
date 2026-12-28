@@ -3,6 +3,8 @@
 No real transport adapter or order method exists. The fake request records only
 an in-memory observation. An issued attempt is never re-armed after interruption,
 including the ambiguous gap before any transport was actually invoked.
+An exact consumed permit can mark a balance-denied attempt before transport;
+the marker is evidence only, not authority to release or re-arm a claim.
 """
 from dataclasses import dataclass
 from datetime import datetime
@@ -108,9 +110,8 @@ class IsolatedPreIOFence:
             from .tqqq_exit_ledger import linked_stage_current
             if self._native is None or not linked_stage_current(conn,self.g,scope=scope,identity=identity,symbol=symbol,
                     attempt_id=attempt,custody=custody,outcomes=self._native_outcomes,events=self._native_events):return None
-        from .balance_custody_evidence import account_balance_current
-        if not account_balance_current(custody,scope,identity,term,self._session.clock if self._session is not None else None):
-            return None
+        # Freshness is checked under these same locks immediately before arming
+        # or dispatch, after the exact attempt/journal has been identified.
         return t,custody
 
     def arm(self,*,scope:Scope,identity:SemanticActionIdentity,symbol:str,attempt_id:str,
@@ -166,6 +167,29 @@ class IsolatedPreIOFence:
         with self._lock:self._issued[permit.token]=permit
         return permit
 
+    def _record_balance_no_transport(self,conn,permit,t,custody):
+        """Only called inside dispatch with the consumed exact permit and locked
+        matching POSSIBLE_SEND journal, before entering any transport.
+        Keep reservation and unresolved claim conservative for separate recovery.
+        """
+        g=self.g
+        ordinary=(permit.scope.market=="KR" and permit.identity.strategy_owner=="PB1" and permit.symbol!="122630"
+            or permit.scope.market=="US" and permit.identity.strategy_owner=="US_STANDARD" and permit.symbol!="TQQQ")
+        if (not ordinary or not custody["snapshot_id"].startswith("account-balance-")
+                or t["authoritative"] is not False or t["cumulative_filled_qty"] is not None):
+            return "FINAL_PREIO_FENCED"
+        for table in (g.ack_bindings,g.receipts,g.cancel_proofs):
+            if conn.execute(sa.select(table.c.attempt_id).where(table.c.attempt_id==permit.attempt_id).limit(1)).scalar_one_or_none() is not None:
+                return "FINAL_PREIO_FENCED"
+        result=conn.execute(g.dispatch_journal.update().where(
+            g.dispatch_journal.c.attempt_id==permit.attempt_id,
+            g.dispatch_journal.c.status=="POSSIBLE_SEND",
+            g.dispatch_journal.c.token_digest==sha256(permit.token.encode()).hexdigest()
+        ).values(status="PROVEN_NO_TRANSPORT_BALANCE"))
+        if result.rowcount!=1:
+            raise RuntimeError("isolated no-transport evidence journal changed")
+        return "FINAL_BALANCE_NO_TRANSPORT_RECORDED"
+
     def dispatch_fake(self,permit: _Permit,transport: FakeTransport,*,verified_fresh_quote:bool) -> str:
         if not isinstance(permit,_Permit) or type(transport) is not FakeTransport:return "PERMIT_INVALID"
         with self._lock:
@@ -179,6 +203,10 @@ class IsolatedPreIOFence:
             if t["attempt_state"]!="UNRESOLVED":return "FINAL_PREIO_FENCED"
             j=conn.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).with_for_update()).mappings().one_or_none()
             if (j is None or j["status"]!="POSSIBLE_SEND" or j["token_digest"]!=sha256(permit.token.encode()).hexdigest() or j["writer_term"]!=permit.writer_term or j["snapshot_id"]!=permit.snapshot_id or j["action_key"]!=permit.identity.action_key):return "FINAL_PREIO_FENCED"
+            from .balance_custody_evidence import account_balance_current
+            clock=self._session.clock if self._session is not None else None
+            if not account_balance_current(custody,permit.scope,permit.identity,permit.writer_term,clock):
+                return self._record_balance_no_transport(conn,permit,t,custody)
             # The account writer lock is held across the fake request. If this
             # transaction rolls back after transport, POSSIBLE_SEND remains.
             if self._session is not None and not self._session.allows(permit.scope,entry=False):return session_fence_status(self._session,"FINAL")
@@ -186,9 +214,8 @@ class IsolatedPreIOFence:
             if self._native is not None:
                 linked=self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=permit.identity,attempt_id=permit.attempt_id,symbol=permit.symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return "FINAL_NATIVE_QUOTE_FENCED"
-            from .balance_custody_evidence import account_balance_current
-            if not account_balance_current(custody,permit.scope,permit.identity,permit.writer_term,self._session.clock if self._session is not None else None):
-                return "FINAL_PREIO_FENCED"
+            if not account_balance_current(custody,permit.scope,permit.identity,permit.writer_term,clock):
+                return self._record_balance_no_transport(conn,permit,t,custody)
             result=transport._send(permit.attempt_id)
             conn.execute(self.g.dispatch_journal.update().where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).values(status=result))
         return result

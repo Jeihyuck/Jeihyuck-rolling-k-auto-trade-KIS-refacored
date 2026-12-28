@@ -208,7 +208,7 @@ class KRAccountBalanceRefresh(unittest.TestCase):
         out=self.reserve(self.claim("086280",94),"other",custody_snapshot_id=snap)
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
 
-    def test_expiry_after_arming_fences_transport_without_releasing_attempt(self):
+    def test_expiry_after_arming_records_no_transport_without_releasing_attempt(self):
         from trader.compact_core_v4.preio_fence import FakeTransport
         result=self.rt.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
             (CustodyRow("005930",10,10),CustodyRow("086280",10,10))))
@@ -221,13 +221,39 @@ class KRAccountBalanceRefresh(unittest.TestCase):
         self.assertIsNotNone(permit)
         self.now+=timedelta(seconds=1)
         fake=FakeTransport()
-        self.assertEqual("FINAL_PREIO_FENCED",self.rt.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.assertEqual("FINAL_BALANCE_NO_TRANSPORT_RECORDED",self.rt.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
         self.assertEqual([],fake.requests)
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.restart()
+        with self.engine.connect() as db:
+            self.assertEqual("PROVEN_NO_TRANSPORT_BALANCE",db.execute(sa.select(self.g.dispatch_journal.c.status)).scalar_one())
+            self.assertEqual("UNRESOLVED",db.execute(sa.select(self.g.attempts.c.attempt_state)).scalar_one())
+            self.assertFalse(db.execute(sa.select(self.g.reservations.c.terminal)).scalar_one())
         self.assertEqual(1,self.count(self.g.reservations))
         renewed=self.rt.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
             (CustodyRow("005930",10,10),CustodyRow("086280",10,10))))
         self.assertEqual("BALANCE_ACTIVE_ATTEMPT",dict(renewed.outcomes)["005930"])
         self.assertIn("086280",dict(renewed.snapshots))
+
+    def test_crash_in_fake_transport_never_produces_no_transport_evidence(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        result=self.rt.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
+            (CustodyRow("005930",10,10),CustodyRow("086280",10,10))))
+        snap=dict(result.snapshots)["005930"]
+        out=self.reserve(self.claim("005930",94),"ambiguous",custody_snapshot_id=snap)
+        permit=self.rt.arm_sell(identity=out.identity,symbol="005930",attempt_id=out.attempt_id,
+            writer_term=1,custody_snapshot_id=snap,verified_fresh_quote=True)
+        self.assertIsNotNone(permit)
+        fake=FakeTransport("after_send")
+        with self.assertRaises(RuntimeError):
+            self.rt.dispatch_sell_fake(permit,fake,verified_fresh_quote=True)
+        self.assertEqual(["ambiguous"],fake.requests)
+        self.now+=timedelta(seconds=30)
+        self.restart()
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_sell_fake(permit,FakeTransport(),verified_fresh_quote=True))
+        with self.engine.connect() as db:
+            self.assertEqual("POSSIBLE_SEND",db.execute(sa.select(self.g.dispatch_journal.c.status)).scalar_one())
+            self.assertFalse(db.execute(sa.select(self.g.reservations.c.terminal)).scalar_one())
 
     def test_old_account_observation_cannot_refresh_later_symbol(self):
         from unittest.mock import patch
@@ -286,6 +312,30 @@ class USAccountBalanceRefresh(unittest.TestCase):
         self.assertEqual(8,rows["A"]["orderable"])
         self.assertEqual((29,"snap"),(rows["TQQQ"]["orderable"],rows["TQQQ"]["snapshot_id"]))
         self.assertEqual(0,self.count(self.g.actions))
+
+    def test_us_expired_armed_balance_records_exact_no_transport(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        self.start()
+        with self.engine.begin() as db:
+            db.execute(self.g.binding.delete().where(self.g.binding.c.market=="US",
+                self.g.binding.c.symbol=="A",self.g.binding.c.lifecycle!="cycle"))
+        fetched=self.runtime.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
+            (CustodyRow("A",10,10),CustodyRow("TQQQ",29,29))))
+        snapshot=dict(fetched.snapshots)["A"]
+        self.now+=timedelta(seconds=29)
+        claim,args,r=self.put_hard()
+        r["custody_snapshot_id"]=snapshot
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.runtime.reserve_hard_stop(claim,**args,**r).status)
+        p=self.runtime.arm_sell(identity=r["identity"],symbol="A",attempt_id=r["attempt_id"],
+            writer_term=1,custody_snapshot_id=snapshot,verified_fresh_quote=True)
+        self.assertIsNotNone(p)
+        self.now+=timedelta(seconds=1)
+        fake=FakeTransport()
+        self.assertEqual("FINAL_BALANCE_NO_TRANSPORT_RECORDED",self.runtime.dispatch_sell_fake(p,fake,verified_fresh_quote=True))
+        self.assertEqual([],fake.requests)
+        with self.engine.connect() as db:
+            self.assertEqual("PROVEN_NO_TRANSPORT_BALANCE",db.execute(sa.select(self.g.dispatch_journal.c.status)).scalar_one())
+            self.assertFalse(db.execute(sa.select(self.g.reservations.c.terminal)).scalar_one())
 
     def test_verified_account_snapshot_to_us_hard_stop_and_native_receipt(self):
         from trader.compact_core_v4.preio_fence import FakeTransport
