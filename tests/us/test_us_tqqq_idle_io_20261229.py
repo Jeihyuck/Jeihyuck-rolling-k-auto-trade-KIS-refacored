@@ -48,7 +48,11 @@ def repo(monkeypatch):
         "US_TQQQ_SELL_SKIP_BUY_ACCOUNTING":"1",
     }.items():
         monkeypatch.setenv(key,value)
-    # Guard against any unexpected BUY policy transition in this fixture.\n    def no_broker(*args, **kwargs):\n        raise AssertionError("External KIS query not permitted")\n    monkeypatch.setattr("trader.us.infinite.integration.fetch_fresh_tqqq_preorder_position", no_broker)\n    engine=sa.create_engine(url,poolclass=StaticPool)
+    # Guard against any unexpected BUY policy transition in this fixture.
+    def no_broker(*args, **kwargs):
+        raise AssertionError("External KIS query not permitted")
+    monkeypatch.setattr("trader.us.infinite.integration.fetch_fresh_tqqq_preorder_position", no_broker)
+    engine=sa.create_engine(url,poolclass=StaticPool)
     try:
         with engine.begin() as conn:
             conn.exec_driver_sql("""
