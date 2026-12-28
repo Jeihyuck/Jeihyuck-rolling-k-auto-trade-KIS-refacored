@@ -89,6 +89,33 @@ class FairRecoveryContract(unittest.TestCase):
         self.assertEqual("RECOVERY_BATCH_IDENTITY_UNPROVEN",restarted.complete(batch=selected,outcomes=("ORIGINAL_BOOK_UNPROVEN",),budget=self.budget()))
         self.assertEqual(0,self.count(self.g.cancel_proofs))
 
+    def test_existing_cursor_poll_never_reseeds_and_retains_exact_lease(self):
+        self.seed(2);scheduler=IsolatedRecoveryScheduler(self.g)
+        selected=self.select(scheduler,limit=1).batch
+        us=Scope("US",self.scope.account,self.scope.trading_date,self.scope.epoch)
+        self.assertEqual("NO_CANCEL_CANDIDATES",self.select(scheduler,scope=us).status)
+        calls=[]
+        def capture(conn,cursor,statement,params,context,executemany):
+            if "cc_v4_iso_recovery_cursor" in statement:
+                calls.append(statement)
+        sa.event.listen(self.engine,"before_cursor_execute",capture)
+        try:
+            for i in range(100):
+                restarted=IsolatedRecoveryScheduler(self.g)
+                self.assertEqual("RECOVERY_BATCH_ACTIVE",self.select(restarted,owner=str(i)).status)
+                self.assertEqual("NO_CANCEL_CANDIDATES",self.select(restarted,scope=us).status)
+        finally:sa.event.remove(self.engine,"before_cursor_execute",capture)
+        self.assertEqual(selected.lease,scheduler.active_lease(scope=self.scope,budget=self.budget()))
+        self.assertEqual(2,self.count(self.g.recovery_cursor))
+        self.assertEqual(2,self.count(self.g.reservations));self.assertEqual(0,self.count(self.g.cancel_proofs))
+        self.assertEqual(10,self.holding())
+        inserts=sum(x.lstrip().upper().startswith("INSERT") for x in calls)
+        print(f"RECOVERY_CURSOR_REPLAY polls=200 seed_inserts={inserts} cursor_sql={len(calls)}")
+        self.assertEqual(0,inserts)
+        self.assertEqual(200 if self.engine.dialect.name=="postgresql" else 400,len(calls))
+        self.assertEqual("RECOVERY_BATCH_RECORDED",scheduler.complete(batch=selected,outcomes=("ORIGINAL_BOOK_UNPROVEN",),budget=self.budget()))
+        self.assertEqual("b01",self.select(scheduler,limit=1).batch.targets[0].attempt_id)
+
     def test_cursor_claim_rollback_on_late_write(self):
         self.seed(2);worker=IsolatedRecoveryScheduler(self.g)
         def delay(conn,cursor,statement,params,context,executemany):

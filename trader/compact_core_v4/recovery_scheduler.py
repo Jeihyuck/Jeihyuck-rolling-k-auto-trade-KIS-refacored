@@ -117,11 +117,19 @@ class IsolatedRecoveryScheduler:
         try:
             budget.require("rotation_connect",reserve=.25)
             with self.g.engine.begin() as conn:
-                budget.prepare(conn,"rotation_seed",reserve=.25)
-                insert=pg_insert if conn.dialect.name=="postgresql" else sqlite_insert
-                conn.execute(insert(table).values(**key).on_conflict_do_nothing())
+                # Existing cursors need only their normal exclusive lock.
+                # Bootstrap is a separate, conflict-safe path; re-lock after
+                # insert because another worker may have created the row.
                 budget.prepare(conn,"rotation_lock",reserve=.25)
                 row=self.g._locked(conn,table,key,"market")
+                if row is None:
+                    budget.prepare(conn,"rotation_seed",reserve=.25)
+                    insert=pg_insert if conn.dialect.name=="postgresql" else sqlite_insert
+                    conn.execute(insert(table).values(**key).on_conflict_do_nothing())
+                    budget.prepare(conn,"rotation_bootstrap_lock",reserve=.25)
+                    row=self.g._locked(conn,table,key,"market")
+                    if row is None:
+                        raise RuntimeError("RECOVERY_CURSOR_BOOTSTRAP_UNPROVEN")
                 if row["active_token"] is not None:
                     return RecoverySelection("RECOVERY_BATCH_ACTIVE")
                 targets=self._targets(conn,scope,key,row["last_attempt_id"],limit,budget)
