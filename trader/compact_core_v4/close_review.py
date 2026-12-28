@@ -182,9 +182,18 @@ def _review(g,conn,scope,key,expected,day_exits,buy_gate,final,orders):
     receipts=conn.execute(sa.select(g.receipts.c.symbol,g.receipts.c.state).where(g._where(g.receipts,key),g.receipts.c.state.in_(("PENDING","CONFLICT")))).all()
     for symbol,state in receipts:mark(symbol,"FILL_RECEIPT_"+state)
     reservations=g.reservations;actions=g.actions;dispatch=g.dispatch_journal
+    # Review every scoped row in SQL, but return only rows that can produce
+    # a reason below. Do not discard historical debt or infer settlement.
+    # Custody is checked in the same repeatable-read snapshot as by_symbol.
+    def missing_custody(table):
+        return ~sa.exists(sa.select(g.custody.c.symbol).where(
+            g._where(g.custody,key),g.custody.c.symbol==table.c.symbol))
+    missing_claim=sa.or_(actions.c.action_key.is_(None),actions.c.action_key=="")
     joined=sa.select(reservations.c.symbol,reservations.c.attempt_id,reservations.c.terminal,reservations.c.requested,reservations.c.filled,
                      actions.c.action_state,actions.c.active_attempt_id,actions.c.action_key.label("claim_key"),dispatch.c.status.label("dispatch_status"))\
-        .select_from(reservations.outerjoin(actions,reservations.c.action_key==actions.c.action_key).outerjoin(dispatch,reservations.c.attempt_id==dispatch.c.attempt_id)).where(g._where(reservations,key))
+        .select_from(reservations.outerjoin(actions,reservations.c.action_key==actions.c.action_key).outerjoin(dispatch,reservations.c.attempt_id==dispatch.c.attempt_id)).where(g._where(reservations,key),
+            sa.or_(missing_claim,reservations.c.terminal.is_(False),
+                actions.c.active_attempt_id==reservations.c.attempt_id,missing_custody(reservations)))
     for r in conn.execute(joined).mappings():
         symbol=r["symbol"]
         if not r["claim_key"]:mark(symbol,"RESERVATION_CLAIM_MISSING")
@@ -204,7 +213,11 @@ def _review(g,conn,scope,key,expected,day_exits,buy_gate,final,orders):
             refresh.c.market.label("refresh_market"),refresh.c.account.label("refresh_account"))\
             .select_from(buy.outerjoin(actions,buy.c.action_key==actions.c.action_key)
                          .outerjoin(dispatch,buy.c.attempt_id==dispatch.c.attempt_id)
-                         .outerjoin(refresh,buy.c.attempt_id==refresh.c.attempt_id)).where(g._where(buy,key))
+                         .outerjoin(refresh,buy.c.attempt_id==refresh.c.attempt_id)).where(g._where(buy,key),
+                sa.or_(missing_claim,buy.c.terminal.is_(False),
+                    actions.c.active_attempt_id==buy.c.attempt_id,missing_custody(buy),
+                    refresh.c.attempt_id.is_(None),refresh.c.market!=key["market"],
+                    refresh.c.account!=key["account"]))
         for r in conn.execute(buy_joined).mappings():
             symbol=r["symbol"]
             if not r["claim_key"]:mark(symbol,"BUY_RESERVATION_CLAIM_MISSING")
