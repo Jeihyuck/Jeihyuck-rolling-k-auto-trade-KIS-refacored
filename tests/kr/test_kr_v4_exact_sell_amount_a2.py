@@ -155,3 +155,75 @@ def test_actual_close_entry_loads_scoped_native_evidence(isolated):
     result=audit_close_priced_sell_evidence(engine=engine,env="practice",day=DAY)
     assert result["gap_count"]==1
     assert result["gaps"][0]["reason"]=="NATIVE_CUMULATIVE_WATERMARK_CONFLICT"
+
+
+def test_close_audit_exact_legacy_gross_float_projection_only(monkeypatch):
+    """Synthetic quantity/amount: no tolerance or production data."""
+    from hashlib import sha256
+    from trader.kr.native_cumulative_amount import KIND
+    account = "practice:fixture:01"
+    monkeypatch.setattr("trader.account_state.get_account_key", lambda **kw: account)
+    qty, amount = 11, 100002
+    price = float(amount / qty)
+    persisted = price * qty
+    assert persisted != amount
+    odno, code, day = "0000000001", "111111", "20261022"
+    key = f"KR_KIS_CUM:{sha256(account.encode()).hexdigest()}:{day}:{odno}:{code}:SELL"
+    identity = dict(order_id="fixture-sell", env="practice", code=code,
+                    market="KOSPI", side="SELL", kis_odno=odno,
+                    trading_epoch_id="fixture-epoch", portfolio_epoch_id="fixture-portfolio",
+                    position_cycle_id="fixture-cycle")
+    order = dict(identity, scope_account=account, strategy="pb1_pullback_close",
+                 status="FILLED", qty=qty, created_at=datetime(2026,10,22,5,tzinfo=timezone.utc),
+                 response_json=dict(broker_cumulative_evidence_type=KIND,
+                     confirmed_fill_qty=qty, confirmed_fill_notional=amount,
+                     confirmed_fill_price=price, applied_broker_fill_ids=[key]))
+    fill = dict(identity, qty=qty, price=9091.09, fee=0, tax=0,
+                broker_fill_id=key, trade_id=key, evidence_kind=KIND,
+                fill_meta_json=dict(evidence_kind=KIND, fill_source="daily_ccld_order_cumulative"),
+                raw_json={"kis_response": dict(ord_dt=day, odno=odno, pdno=code,
+                    sll_buy_dvsn_cd="01", tot_ccld_qty=str(qty), tot_ccld_amt=str(amount),
+                    avg_prvs="9091")})
+    state = dict(confirmed_cumulative_qty=qty, qty_accounted=qty, pnl_accounted_qty=qty,
+                 fill_price=price, pnl_accounted_notional=persisted,
+                 realized_pnl_status="CONFIRMED", realized_pnl_value_basis="GROSS_EX_FEES_TAX",
+                 realized_pnl_net_status="FEES_TAX_UNVERIFIED",
+                 manual_mts_source="fixture-display", manual_mts_price_provisional=False,
+                 manual_mts_source_superseded_by="KIS_ORIGINAL_ORDER_EXECUTION")
+    position = dict(identity, status="CLOSED", qty=0, closed_reason="FULL_SELL",
+                    position_meta={"sell_execution_reconcile": {"fixture-sell": state}})
+    data = dict(orders=[order], fills=[fill], positions=[position], trade_date=DAY)
+    before = deepcopy(data)
+    for _ in range(2):
+        got = audit_sell_settlement(**data)
+        assert got["gap_count"] == 0, got
+        assert got["native_amount_checks"][0]["notional"] == str(amount)
+        assert got["native_amount_checks"][0]["position_amount_evidence"] == "EXACT_LEGACY_GROSS_FLOAT_PROJECTION"
+        assert got["native_amount_checks"][0]["cost_status"] == "FEES_TAX_UNVERIFIED"
+    assert before == data
+    # A genuine 1-KRW conflict, invented sub-won number, missing replacement
+    # evidence, incorrect native price, or uncertain P&L is never accepted.
+    for delta in (
+        {"pnl_accounted_notional": amount + 1},
+        {"pnl_accounted_notional": "100002.00000000002"},
+        {"manual_mts_price_provisional": True},
+        {"manual_mts_source_superseded_by": None},
+        {"fill_price": price + 0.01},
+        {"realized_pnl_status": "REALIZED_PNL_UNRESOLVED"},
+        {"confirmed_cumulative_qty": qty - 1},
+    ):
+        corrupt = deepcopy(data)
+        corrupt["positions"][0]["position_meta"]["sell_execution_reconcile"]["fixture-sell"].update(delta)
+        report = audit_sell_settlement(**corrupt)
+        assert report["gap_count"] == 1
+        assert report["gaps"][0]["reason"] == "NATIVE_CUMULATIVE_POSITION_AMOUNT_CONFLICT"
+    corrupt = deepcopy(data)
+    corrupt["orders"][0]["response_json"]["confirmed_fill_notional"] = amount + 1
+    assert audit_sell_settlement(**corrupt)["gaps"][0]["reason"] == "NATIVE_CUMULATIVE_WATERMARK_CONFLICT"
+    corrupt = deepcopy(data)
+    corrupt["orders"][0]["response_json"]["applied_broker_fill_ids"] = ["unbound"]
+    assert audit_sell_settlement(**corrupt)["gaps"][0]["reason"] == "NATIVE_CUMULATIVE_POSITION_AMOUNT_CONFLICT"
+    corrupt = deepcopy(data)
+    corrupt["fills"][0]["fee"] = 1
+    assert audit_sell_settlement(**corrupt)["gaps"][0]["reason"] == "NATIVE_CUMULATIVE_COST_UNVERIFIED"
+    assert before == data
