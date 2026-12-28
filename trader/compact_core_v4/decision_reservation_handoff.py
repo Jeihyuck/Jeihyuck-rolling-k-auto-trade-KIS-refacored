@@ -224,7 +224,8 @@ class IsolatedDecisionReservationHandoff:
                     _kr_infinite_stage_tables=(self.outcomes,self.inbox.events) if _kr_native_proof is not None
                         and identity.strategy_owner=="KR_INFINITE" else None,
                     _tqqq_exit_proof=_tqqq_exit_proof,_tqqq_stage_tables=(self.outcomes,self.inbox.events) if _tqqq_exit_proof is not None else None,
-                    _us_runner_proof=_us_runner_proof,_us_runner_stage_tables=(self.outcomes,self.inbox.events) if native_runner else None)
+                    _us_runner_proof=_us_runner_proof,_us_runner_stage_tables=(self.outcomes,self.inbox.events) if native_runner else None,
+                    _account_balance_clock=self._session.clock if self._session is not None else None)
                 if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":return blocked(result.status)
                 if not native_current():raise NativeGenerationExpired()
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()

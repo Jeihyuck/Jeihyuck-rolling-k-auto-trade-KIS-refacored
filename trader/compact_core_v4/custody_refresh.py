@@ -74,5 +74,13 @@ class IsolatedCustodyRefresh:
             # Exact known holdings must match; no position changes or claim
             # release are inferred from a snapshot. Reservation subtraction is
             # still enforced on every subsequent reserve.
-            conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(snapshot_id=new_snapshot_id,orderable=broker_orderable,uncertain=False,uncertain_reason=None,revision=row["revision"]+1))
+            account_proof=None
+            if _balance_fence is not None:
+                account_proof=dict(snapshot=new_snapshot_id,market=scope.market,account=physical["account"],symbol=symbol,
+                    owner=owner,lifecycle=lifecycle,epoch=scope.epoch,date=scope.trading_date.isoformat(),
+                    term=writer_term,revision=row["revision"]+1,holding=broker_holding,orderable=broker_orderable,
+                    observed=observed.isoformat())
+            conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(
+                snapshot_id=new_snapshot_id,orderable=broker_orderable,uncertain=False,uncertain_reason=None,
+                revision=row["revision"]+1,account_source_proof=account_proof))
         return "CUSTODY_REFRESHED_NO_ORDER_AUTHORITY"
