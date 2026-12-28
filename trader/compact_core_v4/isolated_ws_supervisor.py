@@ -11,7 +11,7 @@ from .durable_ws_owner import IsolatedWSLeaseRegistry
 from .loopback_ws_transport import LoopbackKISQuoteTransport
 from .native_ws_ingress import NativeWSIngress, IngressResult
 from .ws_owner import ScopedWSOwner, WSOwner, WSPhase
-from .ws_retry import NativeSubscriptionPump
+from .ws_retry import NativeSubscriptionPump,HoldingSubscriptionPriority
 
 
 class FixtureNativeSocket:
@@ -111,6 +111,18 @@ class IsolatedNativeSocketSupervisor:
         with self._guard:
             return (self._running and phase in (WSPhase.TRADE_AM,WSPhase.TRADE_PM)
                     and self.registry.is_current(self.owner,credential_fingerprint=self.credential_fingerprint) and self.gate.is_current(self.owner))
+
+    def prioritize_holdings(self,owner,proof):
+        """Read-only priority hint under the same durable socket owner."""
+        with self._guard:
+            if not self._running or owner!=self.owner:
+                return HoldingSubscriptionPriority("GENERATION_FENCED")
+            try:current=self.registry.is_current(owner,credential_fingerprint=self.credential_fingerprint)
+            except Exception:
+                return HoldingSubscriptionPriority("OWNER_UNVERIFIED")
+            if not current or not self.gate.is_current(owner):
+                return HoldingSubscriptionPriority("GENERATION_FENCED")
+            return self.pump.prioritize_holdings(owner,proof)
 
     def send_step(self,*,now_mono):
         with self._guard:
