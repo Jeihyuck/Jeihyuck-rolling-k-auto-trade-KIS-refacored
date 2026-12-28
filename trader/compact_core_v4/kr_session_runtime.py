@@ -224,7 +224,7 @@ class IsolatedKRSessionRuntime:
                                    isolated_owner_stopped=isolated_owner_stopped)
 
     def reserve_pb1_protection(self,claim,*,attempt_id,client_order_key,writer_term,
-                               custody_snapshot_id,verified_fresh_custody,**native):
+                               custody_snapshot_id,verified_fresh_custody,prior_balance_denial_attempt_id=None,**native):
         out=lambda status,proof=None:KRProtectionOutcome(status,attempt_id,
             proof.identity if proof is not None else None,proof.qty if proof is not None else 0)
         if (not self._valid_claim(claim) or claim.lane is not Lane.PB1_PROTECTION
@@ -287,9 +287,9 @@ class IsolatedKRSessionRuntime:
         result=self._sell.reserve_then_complete(claim,identity=proof.identity,attempt_id=attempt_id,
             client_order_key=client_order_key,qty=proof.qty,writer_term=writer_term,
             custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody,
-            _kr_native_proof=proof,_kr_stage_guard=guard)
+            _kr_native_proof=proof,_kr_stage_guard=guard,_kr_balance_denial_prior=prior_balance_denial_attempt_id)
         if result.status in ("KR_NATIVE_STAGE_CHANGED","KR_NATIVE_UNRESOLVED_SELL","KR_NATIVE_CUSTODY_CHANGED","CUSTODY_UNPROVEN",
-                            "FILL_EVIDENCE_PENDING","SEMANTIC_CLAIM_BLOCKED","INSUFFICIENT_UNRESERVED_CUSTODY"):
+                            "FILL_EVIDENCE_PENDING","SEMANTIC_CLAIM_BLOCKED","INSUFFICIENT_UNRESERVED_CUSTODY","BALANCE_REARM_PROOF_UNPROVEN"):
             # Only the advisory is retired. The pending broker/order proof
             # still fences this symbol and never blocks other symbols.
             if not self._inbox.finish_kr_protection_no_order(claim,result.status):
