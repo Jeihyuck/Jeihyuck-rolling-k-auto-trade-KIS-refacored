@@ -4335,12 +4335,21 @@ def release_us_profit_capture_pre_http_abort(
         current = load_us_profit_capture_state(
             trade_date, [sym], {sym: lifecycle}, _conn=conn,
         ).get(sym, {})
+        allowable_stage_markers = {"PENDING", "SUBMITTED"}
+        if replay_no_match and not partial_stage:
+            allowable_stage_markers.add("AMBIGUOUS_ACK")
+        # A process may durably release the exact pre-I/O attempt, then persist
+        # the specific PRE_IO failure marker before its stage release commits.
+        # That marker is NOT a certificate by itself: all locked journal,
+        # authoritative abandoned attempt, inactive claim, no order/fill, and
+        # exact intent closure checks still have to pass. Restrict the recovery
+        # to zero-fill stages whose intent is closed in the same transaction.
+        if close_intent and not partial_stage:
+            allowable_stage_markers.add("BROKER_SUBMIT_PRE_IO_FAILED")
         if (str(current.get(f"{stg}_order_key") or "") != order_key
                 or not current.get(f"{stg}_pending")
                 or current.get(f"{stg}_done")
-                or str((current.get("meta") or {}).get("last_status") or "") not in (
-                    {"PENDING", "SUBMITTED", "AMBIGUOUS_ACK"} if replay_no_match and not partial_stage
-                    else {"PENDING", "SUBMITTED"})
+                or str((current.get("meta") or {}).get("last_status") or "") not in allowable_stage_markers
                 or (current.get(f"{stg}_broker_order_no") and not partial_stage)):
             return False
         if close_intent:

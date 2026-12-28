@@ -4881,7 +4881,8 @@ def test_v3_atomic_pre_http_tp_stage_and_intent_under_same_pg_commit(
     })
 
     def seed(suffix, *, broker_possible=False, foreign_owner=False,
-             active=False, bad_intent=False, broker_open=False):
+             active=False, bad_intent=False, broker_open=False,
+             pre_io_failed=False, missing_abort=False, unverified_attempt=False):
         key = f"US_PC_v3_ATOMIC_{suffix}"
         aid = f"v3-atomic-{suffix}-attempt"
         cycle = f"{lifecycle}-{suffix}"
@@ -4901,8 +4902,8 @@ def test_v3_atomic_pre_http_tp_stage_and_intent_under_same_pg_commit(
                 INSERT INTO us_execution_attempts
                     (attempt_id,action_key,attempt_no,requested_qty,client_order_key,
                      attempt_state,authoritative)
-                VALUES (:aid,:key,1,2,:key,'ABANDONED_PRE_SUBMIT',true)
-            """), {"aid": aid, "key": key})
+                VALUES (:aid,:key,1,2,:key,'ABANDONED_PRE_SUBMIT',:authoritative)
+            """), {"aid": aid, "key": key, "authoritative": not unverified_attempt})
             conn.execute(text("""
                 INSERT INTO us_order_intents
                     (trade_date,client_order_key,symbol,exchange,side,qty,
@@ -4916,8 +4917,15 @@ def test_v3_atomic_pre_http_tp_stage_and_intent_under_same_pg_commit(
                        "position_lifecycle_id": cycle,
                        "profit_capture_stage": "tp3",
                    })})
-            for kind in (("BROKER_SUBMIT_ABORTED_PRE_IO", "BROKER_ACK_RECEIVED")
-                         if broker_possible else ("BROKER_SUBMIT_ABORTED_PRE_IO",)):
+            # The historical race persisted the same attempt's prepare/start,
+            # then the durable pre-I/O abort, not an HTTP result. The missing
+            # certificate variant leaves prepare/start only.
+            kinds = ["BROKER_CLAIM_PREPARED", "BROKER_SUBMIT_STARTED"]
+            if not missing_abort:
+                kinds.append("BROKER_SUBMIT_ABORTED_PRE_IO")
+            if broker_possible:
+                kinds.append("BROKER_ACK_RECEIVED")
+            for kind in kinds:
                 conn.execute(text("""
                     INSERT INTO us_order_events
                         (event_id,trade_date,event_type,event_timestamp,
@@ -4940,6 +4948,16 @@ def test_v3_atomic_pre_http_tp_stage_and_intent_under_same_pg_commit(
             day, sym, "tp3", order_key=key, qty=2,
             position_lifecycle_id=cycle, status="PENDING",
         )
+        if pre_io_failed:
+            # Emulate a process interruption between recording the specific
+            # failure marker and the atomic stage+intent release.
+            with pg_engine.begin() as conn:
+                conn.execute(text("""
+                    UPDATE us_profit_capture_lifecycle
+                       SET state=jsonb_set(state,'{meta,last_status}',
+                           to_jsonb(CAST('BROKER_SUBMIT_PRE_IO_FAILED' AS text)))
+                     WHERE client_order_key=:key
+                """), {"key": key})
         return key, cycle
 
     def attempt(key, cycle):
@@ -4964,6 +4982,25 @@ def test_v3_atomic_pre_http_tp_stage_and_intent_under_same_pg_commit(
     assert intent["status"] == "BLOCKED"
     assert intent["meta"]["pre_io_abort_stage"] == "BEFORE_KIS_HTTP"
     assert stage == "NOT_TRIGGERED"
+
+    # A persisted PRE_IO failure marker must not leave an otherwise proven
+    # no-HTTP attempt pending forever. Atomic repair closes the intent, does
+    # not manufacture an order/fill, and is idempotent on replay.
+    failed_key, failed_cycle = seed("pre_io_failed", pre_io_failed=True)
+    assert attempt(failed_key, failed_cycle) is True
+    assert attempt(failed_key, failed_cycle) is False
+    with pg_engine.connect() as conn:
+        stage = conn.execute(text("""
+            SELECT stage_status,state->'meta'->>'last_evidence_type' AS evidence
+              FROM us_profit_capture_lifecycle WHERE client_order_key=:key
+        """), {"key": failed_key}).mappings().one()
+        assert (stage["stage_status"], stage["evidence"]) == (
+            "NOT_TRIGGERED", "BROKER_SUBMIT_ABORTED_PRE_IO")
+        assert conn.execute(text("SELECT status FROM us_order_intents WHERE client_order_key=:key"),
+                            {"key": failed_key}).scalar_one() == "BLOCKED"
+        for table in ("us_orders", "us_fills"):
+            assert conn.execute(text(f"SELECT count(*) FROM {table} WHERE client_order_key=:key"),
+                                {"key": failed_key}).scalar_one() == 0
 
     # Same target on a different trade_date has its own independent stage.
     # Existing stage-scope test covers duplicate concurrent attempts; here
@@ -5023,8 +5060,11 @@ def test_v3_atomic_pre_http_tp_stage_and_intent_under_same_pg_commit(
         ("active_claim", {"active": True}),
         ("tampered_intent", {"bad_intent": True}),
         ("open_broker_order", {"broker_open": True}),
+        ("missing_certificate", {"missing_abort": True}),
+        ("unverified_attempt", {"unverified_attempt": True}),
     ):
-        key, cycle = seed(suffix, **options)
+        # Identical new marker cannot bypass any required proof.
+        key, cycle = seed(suffix, pre_io_failed=True, **options)
         assert attempt(key, cycle) is False, suffix
         with pg_engine.connect() as conn:
             intent_status = conn.execute(text(
