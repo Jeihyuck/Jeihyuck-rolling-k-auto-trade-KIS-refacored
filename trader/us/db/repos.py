@@ -6519,12 +6519,21 @@ def load_today_symbols_sold(trade_date: str | None = None) -> set[str]:
         return set()
 
 
-def load_today_order_keys(trade_date: str | None = None) -> set[str]:
+def load_today_order_keys(
+    trade_date: str | None = None, *, client_order_key: str | None = None,
+) -> set[str]:
+    """Existing daily key snapshot, or a fresh exact candidate projection.
+
+    The date and active-epoch scope are identical in both modes. The optional
+    projection is for membership-only checks; planning/report callers needing
+    the complete daily list must omit it. No order state or claim is changed.
+    """
     td = trade_date or _today()
     engine = _get_engine_or_none()
     if engine is None:
         return {o["client_order_key"] for o in _MEM_ORDERS
-                if o.get("trade_date") == td and o.get("client_order_key")}
+                if o.get("trade_date") == td and o.get("client_order_key")
+                and (client_order_key is None or o["client_order_key"] == client_order_key)}
     try:
         with engine.begin() as conn:
             epoch_id = _active_us_epoch(conn)
@@ -6533,6 +6542,9 @@ def load_today_order_keys(trade_date: str | None = None) -> set[str]:
             if epoch_id:
                 sql += " AND trading_epoch_id=:epoch_id"
                 params["epoch_id"] = epoch_id
+            if client_order_key is not None:
+                sql += " AND client_order_key=:client_order_key"
+                params["client_order_key"] = client_order_key
             rows = conn.execute(text(sql), params)
             return {r[0] for r in rows}
     except Exception as exc:

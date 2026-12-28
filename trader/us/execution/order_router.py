@@ -2076,12 +2076,36 @@ def route_order(
             }
 
     # 1. SELL duplicate precheck before saving intent: never grow blocked duplicate intents.
+    # Canonical preflight has already loaded the daily set. Re-read this exact
+    # candidate from authoritative DB data; unrelated keys cannot affect either
+    # standard or TQQQ's membership-only duplicate check. Do not trust a stale
+    # projected snapshot for the current key. Direct callers without a supplied
+    # projected set retain the complete-list compatibility path.
+    _key_lookup_started = time.monotonic()
+    _key_projection = bool(order_key and projected_order_keys is not None)
     try:
-        db_keys = load_today_order_keys(trade_date=trade_date)
+        if _key_projection:
+            db_keys = load_today_order_keys(
+                trade_date=trade_date, client_order_key=order_key,
+            )
+        else:
+            db_keys = load_today_order_keys(trade_date=trade_date)
     except TypeError:
-        db_keys = load_today_order_keys()
+        # Compatibility for older repository adapters/test doubles.
+        _key_projection = False
+        try:
+            db_keys = load_today_order_keys(trade_date=trade_date)
+        except TypeError:
+            db_keys = load_today_order_keys()
     except Exception:
         db_keys = set()
+    _key_lookup_ms = (time.monotonic() - _key_lookup_started) * 1000.0
+    logger.info(
+        "[US_ORDER][DUPLICATE_KEY_LOOKUP] symbol=%s side=%s projection=%s "
+        "rows=%d elapsed_ms=%.2f",
+        symbol_upper, side, "candidate" if _key_projection else "full",
+        len(db_keys), _key_lookup_ms,
+    )
     existing_keys = _SENT_ORDER_KEYS | db_keys | set(projected_order_keys or set())
     if side == "SELL" and order_key and order_key in existing_keys:
         logger.info(
