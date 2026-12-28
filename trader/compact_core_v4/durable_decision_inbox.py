@@ -98,27 +98,34 @@ class IsolatedDurableDecisionInbox:
         with self.engine.begin() as c:
             row=self._lock(c,k)
             if row is None:return "LANE_UNPROVEN"
-            old=c.execute(sa.select(self.events.c.digest,self.events.c.payload,self.events.c.symbol).where(self.events.c.identity==identity)).one_or_none()
-            if old is not None:return "DUPLICATE" if old.digest==digest and old.payload==p and old.symbol==item.event.symbol else "IDENTITY_CONFLICT"
             pending=sa.select(sa.func.count()).where(self.events.c.lane_key==k,self.events.c.state.in_(("PENDING","CLAIMED")),
                 self.events.c.urgent_hard.is_(False))
             if row["symbol_capacity"] is not None:
-                if item.lane is not Lane.PB1_PROTECTION:raise ValueError("symbol capacity on wrong lane")
-                # All three indexed proofs belong to the same locked lane and
-                # admission attempt: no extra DB round trips, no batching timer.
-                # Keep duplicate/conflict handling above and preserve symbol
-                # membership, per-symbol quota and lane-wide quota precedence.
+                # Only after acquiring the lane lock, combine immutable replay
+                # and indexed quota proofs in one statement. The anchor keeps
+                # a row for new identities; CASE avoids quota scans on replay.
+                old=sa.select(self.events.c.identity,self.events.c.digest,
+                    self.events.c.payload,self.events.c.symbol).where(
+                    self.events.c.identity==identity).subquery()
+                fresh=old.c.identity.is_(None)
+                anchor=sa.select(sa.literal(1).label("one")).subquery()
                 member=sa.exists(sa.select(self.symbols.c.symbol).where(
                     self.symbols.c.lane_key==k,self.symbols.c.symbol==item.event.symbol))
                 proof=c.execute(sa.select(
-                    member.label("member"),
-                    pending.where(self.events.c.symbol==item.event.symbol).scalar_subquery().label("symbol_count"),
-                    pending.scalar_subquery().label("lane_count"),
-                )).one()
+                    old.c.identity,old.c.digest,old.c.payload,old.c.symbol,
+                    sa.case((fresh,member),else_=False).label("member"),
+                    sa.case((fresh,pending.where(self.events.c.symbol==item.event.symbol).scalar_subquery()),else_=0).label("symbol_count"),
+                    sa.case((fresh,pending.scalar_subquery()),else_=0).label("lane_count"),
+                ).select_from(anchor.outerjoin(old,sa.true()))).one()
+                if proof.identity is not None:
+                    return "DUPLICATE" if proof.digest==digest and proof.payload==p and proof.symbol==item.event.symbol else "IDENTITY_CONFLICT"
+                if item.lane is not Lane.PB1_PROTECTION:raise ValueError("symbol capacity on wrong lane")
                 if not proof.member:return "SYMBOL_UNPROVEN"
                 if proof.symbol_count>=row["symbol_capacity"]:return "SYMBOL_BACKPRESSURE"
                 count=proof.lane_count
             else:
+                old=c.execute(sa.select(self.events.c.digest,self.events.c.payload,self.events.c.symbol).where(self.events.c.identity==identity)).one_or_none()
+                if old is not None:return "DUPLICATE" if old.digest==digest and old.payload==p and old.symbol==item.event.symbol else "IDENTITY_CONFLICT"
                 count=c.execute(pending).scalar_one()
             if count>=row["capacity"]:return "BACKPRESSURE"
             c.execute(self.events.insert().values(lane_key=k,identity=identity,symbol=item.event.symbol,payload=p,digest=digest,state="PENDING"))
