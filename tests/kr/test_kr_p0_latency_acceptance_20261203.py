@@ -163,7 +163,8 @@ def test_real_runner_undated_end_uses_exact_same_kind_call_once():
     assert result["call_bound_unique_ticks"] == 1
     assert result["operational_acceptance"] == "NOT_PROVEN"
     for bad in (call.replace("kind=pm", "kind=am"),
-                call.replace("+09:00", "+00:00"), call + "\n" + call, ""):
+                call.replace("+09:00", "+00:00"), call + "\n" + call,
+                call + "\n" + audit.LOG_BOUNDARY, ""):
         result = audit.analyze_log(bad + "\n" + end, sha=SHA)
         assert result["unique_tick_count"] == 1
         assert result["unique_ticks_by_day"] == {}

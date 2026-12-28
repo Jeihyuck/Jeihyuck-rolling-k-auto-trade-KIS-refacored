@@ -40,6 +40,7 @@ def _p(values: list[float], fraction: float) -> float | None:
 
 # The real KR runner emits TICK_END without a date prefix. Bind the
 # date only to exactly one same-kind, KST CALL_RUN_ONCE in that interval.
+LOG_BOUNDARY = "[KR_AUDIT_LOG_BOUNDARY]"
 CALL_RE = re.compile(
     r"\[PB1\]\[TICK\]\[CALL_RUN_ONCE\] kind=(\S+) now=(\S+) session_end=(\S+)"
 )
@@ -148,6 +149,9 @@ def analyze_log(text: str, *, sha: str, min_ticks: int = 60,
     undated_ticks = 0
     inferred_exact_call_days = 0
     for line in text.splitlines():
+        if line == LOG_BOUNDARY:
+            pending_calls = []
+            continue
         call = CALL_RE.search(line)
         if call is not None:
             if len(pending_calls) < 2:
@@ -346,7 +350,7 @@ def main() -> int:
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{40}", args.sha):
         parser.error("--sha must be the exact 40-digit lowercase commit SHA")
-    content = "\n".join(path.read_text(encoding="utf-8", errors="replace")
+    content = ("\n" + LOG_BOUNDARY + "\n").join(path.read_text(encoding="utf-8", errors="replace")
                         for path in args.logs)
     result = analyze_log(content, sha=args.sha,
                          min_ticks=args.min_ticks, min_days=args.min_days)
