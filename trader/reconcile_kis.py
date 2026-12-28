@@ -1799,7 +1799,7 @@ def _defer_native_priced_buy_claim(
     )
 
 
-def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | None = None, require_authoritative: bool = False, strict_sell_targets: dict[str, tuple[str, int]] | None = None, strict_sell_order_ids: dict[str, str] | None = None, strict_sell_epoch_id: str | None = None, target_ack: tuple[str, str, str, str] | None = None, _inbox_evidence: tuple[dict, dict] | None = None) -> dict[str, object]:
+def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | None = None, require_authoritative: bool = False, strict_sell_targets: dict[str, tuple[str, int]] | None = None, strict_sell_order_ids: dict[str, str] | None = None, strict_sell_epoch_id: str | None = None, target_ack: tuple[str, str, str, str] | None = None, _inbox_evidence: tuple[dict, dict] | None = None, _current_only: bool = False) -> dict[str, object]:
     # Target is (symbol, side, native ODNO, durable client key). This is
     # positive-only fast settlement, NOT a complete account truth result.
     if target_ack is not None and (require_authoritative or strict_sell_targets is not None or strict_sell_order_ids is not None):
@@ -1841,11 +1841,16 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             and trade_date is None and env == "practice" and strategy == "pb1_pullback_close"
             and kr_scope is not None and os.getenv("WSL_RUN_MARKET") == "KR"
             and os.getenv("KR_FILL_EVIDENCE_COLLECTOR_ENABLED", "1") == "1"):
+        _inbox_started = time.monotonic()
+        _inbox_committed = None
         try:
             from trader.kr.fill_evidence_inbox import drain
-            drain(engine=engine,kis=kis,ctx=ctx,scope=kr_scope,day=now_kst().date())
+            _inbox_committed = drain(engine=engine,kis=kis,ctx=ctx,scope=kr_scope,day=now_kst().date())
         except Exception as exc:
             logger.warning("[KR_FILL_INBOX][REPLAY_DEFERRED] type=%s action=CANONICAL_FULL_RECONCILE",type(exc).__name__)
+        finally:
+            logger.info("[KR_LATENCY][CCLD_INBOX_DRAIN] elapsed_ms=%.3f committed=%s",
+                        1000.0 * (time.monotonic() - _inbox_started), _inbox_committed)
     degraded_reason: str | None = None
     _ccld_started = time.monotonic()
     try:
@@ -1966,6 +1971,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             _bulk_source_index = None
     order_count = 0
     fill_count = 0
+    terminal_replay_skips = 0
     verified_infinite_owner_orders = 0
     filled_codes: list[str] = []
     execution_claim_observation_failures: list[dict[str, str]] = []
@@ -2250,6 +2256,65 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             broker_row, source_order=source_order, side=side,
             trade_date=order_time.date(), kis_odno=kis_odno, env=env,
         )
+        # Only the current-only canonical pass can use the read-only
+        # terminal projection proof. Full historical/recovery, exact target,
+        # page-gap, new/partial/cancel and uncertain observations are not skipped.
+        if (_current_only and env == "practice" and strategy == "pb1_pullback_close"
+                and kr_scope is not None and target_ack is None and _inbox_evidence is None
+                and trade_date is None and strict_sell_targets is None
+                and not require_authoritative and degraded_reason is None
+                and ccld_status == "ok" and str(resp.get("rt_cd")) == "0"
+                and not resp.get("_diag_stub") and not resp.get("_stub")
+                and not str(resp.get("ctx_area_fk100") or "").strip()
+                and not str(resp.get("ctx_area_nk100") or "").strip()
+                and order_time.date() == now_kst().date()
+                and os.getenv("NULLIM_KR_SETTLEMENT_ACTIVATE", "0").strip() != "1"
+                and os.getenv("KR_CURRENT_TERMINAL_CCLD_REPLAY_ENABLED", "1") == "1"
+                and (cumulative_buy_evidence or cumulative_sell_evidence)):
+            try:
+                from trader.kr.terminal_ccld_replay import can_skip_terminal_replay
+                if side == "BUY":
+                    # Do not hide a broken frozen policy or a contract that the
+                    # normal recovery path would need to restore.
+                    _assert_kr_buy_entry_contract(source_request)
+                    if source_request != _json_dict(source_order.get("request_json")):
+                        raise ValueError("KR_TERMINAL_REPLAY_BUY_CONTRACT_CHANGED")
+                if can_skip_terminal_replay(
+                    engine=engine, scope=kr_scope, day=order_time.date(),
+                    order=source_order, raw=broker_row,
+                    evidence=cumulative_buy_evidence or cumulative_sell_evidence,
+                    expected_raw={
+                        "kis_response": row,
+                        "entry_meta": request_json.get("entry_meta") or {},
+                        "entry_exit_plan": request_json.get("entry_exit_plan") or {},
+                        "entry_exit_plan_source": request_json.get("entry_exit_plan_source"),
+                    },
+                    expected_meta={
+                        "fill_source": "daily_ccld_order_cumulative",
+                        "evidence_kind": "KIS_ORDER_CUMULATIVE_EXECUTION",
+                        "has_broker_individual_trade_id": False,
+                        "ccld_status": ccld_status,
+                        "entry_ts": execution_time.isoformat(),
+                        "filled_at_source": execution_time_source,
+                        "filled_at_confidence": (
+                            "BROKER_EXECUTION" if execution_time_source == "KIS_EXECUTION_TIMESTAMP"
+                            else "ORDER_TIME_PROXY"
+                        ),
+                    },
+                ):
+                    order_count += 1
+                    terminal_replay_skips += 1
+                    logger.info(
+                        "[KR_RECONCILE][COMPLETED_REPLAY] code=%s side=%s "
+                        "durable_proof=1 writes=0 order_authorization=0",
+                        code, side,
+                    )
+                    continue
+            except Exception as _terminal_proof_error:
+                logger.warning(
+                    "[KR_RECONCILE][COMPLETED_REPLAY][FALLBACK] type=%s action=CANONICAL",
+                    type(_terminal_proof_error).__name__,
+                )
         if cumulative_buy_evidence is not None and isinstance(
             getattr(fills_repo, "engine", None), sa.engine.Engine
         ):
@@ -3878,6 +3943,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         "apply_total_ms": round(_ccld_apply_ms, 3),
         "unattributed_apply_ms": round(max(0.0, _ccld_apply_ms - _kr_known_ms), 3),
         "broker_fetch_ms": round(_ccld_fetch_ms, 3),
+        "terminal_replay_skips": terminal_replay_skips,
     }
     logger.info(
         "[KR_LATENCY][CCLD_BREAKDOWN] %s",
@@ -3919,6 +3985,7 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
         "orders": order_count,
         "fills": fill_count,
         "verified_infinite_owner_orders": verified_infinite_owner_orders,
+        "terminal_replay_skips": terminal_replay_skips,
         "degraded": degraded_reason,
         "ccld_status": ccld_status,
         "filled_codes": filled_codes,
@@ -4060,7 +4127,10 @@ def reconcile_kis(
             dry_run=False,
             run_id=reconcile_run_id,
         )
-        reconcile_result = reconcile_today(engine=engine, kis=kis, ctx=ctx)
+        if historical_recovery:
+            reconcile_result = reconcile_today(engine=engine, kis=kis, ctx=ctx)
+        else:
+            reconcile_result = reconcile_today(engine=engine, kis=kis, ctx=ctx, _current_only=True)
     except Exception as exc:
         logger.error("[KIS][HTTP][FAIL_SOFT] step=reconcile_today err=%s", exc, exc_info=True)
         reconcile_result = {"ok": False, "reason": "reconcile_today_failed", "err": str(exc)}
@@ -4500,5 +4570,6 @@ def reconcile_kis(
     reconcile_result["execution_claim_health"] = execution_claim_health
     logger.info("[KR_RECONCILE][TOTAL] elapsed_ms=%.1f mode=%s run_id=%s",
                 1000 * (time.monotonic() - _kr_reconcile_started),
+                "CURRENT_ONLY" if not historical_recovery else
                 "PROVEN_PARITY_FASTPATH" if repair_fastpath else "FULL_RECOVERY", reconcile_run_id)
     return reconcile_result
