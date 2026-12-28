@@ -4036,6 +4036,22 @@ def _sleep_until_next_tick_or_session_end(now: datetime, session_end_dt: datetim
         return 0.0
     return max(1.0, min(float(loop_interval), remaining))
 
+def _kr_balance_retry_delay(*, env: str, session_kind: str, result_status: str,
+                            consecutive: int, remaining_s: float):
+    """Exact practice balance failure only; never wake via BUY/fill hints.
+
+    No cached balance or order authorization. The next serial tick performs
+    all existing fresh prechecks. The independent receipt producer is not
+    stopped, and the next tick can consume its pending evidence.
+    """
+    if (env != "practice" or session_kind not in {"am", "afternoon", "pm"}
+            or result_status != "DEGRADED_BALANCE_UNKNOWN"
+            or os.getenv("KR_BALANCE_UNKNOWN_RETRY_PACING", "1") != "1"):
+        return 0, None
+    count = min(max(0, consecutive) + 1, 4)
+    return count, min(float((5, 10, 20, 30)[count - 1]), max(0.0, remaining_s))
+
+
 def _sleep_until_start_aligned_tick(
     *,
     tick_started_monotonic: float,
@@ -9598,6 +9614,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
         # Do not reference an unqualified engine_runner here (it caused the AM/PM
         # finalizer NameError before pb1_result.json could be written).
         last_tick_metrics: dict[str, Any] = {}
+        balance_unknown_streak = 0
         os.environ.pop("PB1_PENDING_RECONCILE_ONLY", None)
         while True:
             if stop_requested["value"]:
@@ -9896,6 +9913,27 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     )
                     exit_reason = "session_end"
                     break
+                # A degraded balance is not a success lane. In particular a
+                # queued minute/fill hint must not repeatedly restart a tick
+                # whose account balance cannot yet be established.
+                balance_unknown_streak, balance_retry_delay = _kr_balance_retry_delay(
+                    env=ctx.env, session_kind=session_kind, result_status=result_status,
+                    consecutive=balance_unknown_streak,
+                    remaining_s=(session_end_dt - now_after_tick).total_seconds(),
+                )
+                if balance_retry_delay is not None:
+                    logger.warning(
+                        "[KR_BALANCE][TICK_RETRY_PACED] streak=%d delay_sec=%.3f "
+                        "status=%s fresh_precheck_required=1 order_authorization=0",
+                        balance_unknown_streak, balance_retry_delay, result_status,
+                    )
+                    if balance_retry_delay <= 0:
+                        exit_reason = "session_end"
+                        break
+                    # Preserve the existing single canonical writer. Do not
+                    # consume event hints or bypass any broker/position fence.
+                    time_mod.sleep(balance_retry_delay)
+                    continue
                 if result_status == "NONTRADING_SMOKE_DONE":
                     logger.info("[PB1][LOOP] non-trading-day exit status=%s", result_status)
                     exit_reason = "nontrading_smoke_done"
