@@ -197,6 +197,10 @@ class SymbolProtectionInbox(unittest.TestCase):
                     total=2*n
                     print(f"PROTECTION_ADMISSION {market} holdings={n} quotes={total} guard_reads={len(reads)} sql={len(statements)}")
                     self.assertEqual(total,len(reads))
+                    # A fresh quote needs only the lane lock, combined exact
+                    # replay/capacity proof and insert (SQLite adds one lock write).
+                    per_quote=4 if self.engine.dialect.name=="sqlite" else 3
+                    self.assertEqual(total*per_quote,len(statements))
                     # Neither a full symbol nor a duplicate corrupts capacity.
                     self.assertEqual("SYMBOL_BACKPRESSURE",self.inbox.offer(self.q(symbols[0],3)))
                     self.assertEqual("DUPLICATE",self.inbox.offer(self.q(symbols[0])))
@@ -221,3 +225,26 @@ class SymbolProtectionInbox(unittest.TestCase):
         self.assertTrue(self.inbox.finish(claim))
         self.assertEqual("QUEUED",self.inbox.offer(self.q(b)))
         self.assertEqual("BACKPRESSURE",self.inbox.offer(self.q(a,3)))
+
+    def test_combined_projection_concurrent_replay_and_identity_conflict(self):
+        for market in ("KR","US"):
+            a,b=self.configure_quota(market,quota=1)
+            item=self.q(a)
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                results=list(pool.map(self.inbox.offer,[item]*20))
+            self.assertEqual(1,results.count("QUEUED"))
+            self.assertEqual(19,results.count("DUPLICATE"))
+            self.assertEqual(1,self.count(self.inbox.events))
+            bad=bind_quote(QuoteSnapshot(item.event,Decimal(92),Decimal(92),Decimal(93)),self.work)[0]
+            self.assertEqual("IDENTITY_CONFLICT",self.inbox.offer(bad))
+            self.assertEqual("SYMBOL_BACKPRESSURE",self.inbox.offer(self.q(a,2)))
+            self.assertEqual("QUEUED",self.inbox.offer(self.q(b)))
+            first=self.claim()
+            self.assertEqual(item,first.item)
+            self.assertTrue(self.inbox.finish(first))
+            self.engine.dispose()
+            self.inbox=IsolatedDurableDecisionInbox(self.engine)
+            self.assertEqual("DUPLICATE",self.inbox.offer(item))
+            self.assertEqual("IDENTITY_CONFLICT",self.inbox.offer(bad))
+            self.assertEqual("QUEUED",self.inbox.offer(self.q(a,2)))
+            self.assertEqual(3,self.count(self.inbox.events))
