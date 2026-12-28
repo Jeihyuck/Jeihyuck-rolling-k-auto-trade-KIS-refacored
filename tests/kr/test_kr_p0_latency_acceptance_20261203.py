@@ -148,3 +148,76 @@ def test_tick_identity_regex_matches_actual_korean_runner_log_shape():
     assert TICK_ID_RE.search(log("2026-12-03", 42.0)).groups() == (
         "am", "2", "sample",
     )
+
+
+def test_real_runner_undated_end_uses_exact_same_kind_call_once():
+    audit = module()
+    call = (
+        "INFO:trader.pb1_runner:[PB1][TICK][CALL_RUN_ONCE] kind=pm "
+        "now=2026-12-03T13:00:00+09:00 session_end=2026-12-03T15:10:00+09:00"
+    )
+    end = log("2026-12-03", 30.0).split("[KR_LATENCY]", 1)[1]
+    end = "INFO:trader.pb1_runner:[KR_LATENCY]" + end.replace("kind=am", "kind=pm")
+    result = audit.analyze_log(call + "\n" + end, sha=SHA)
+    assert result["unique_ticks_by_day"] == {"2026-12-03": 1}
+    assert result["call_bound_unique_ticks"] == 1
+    assert result["operational_acceptance"] == "NOT_PROVEN"
+    for bad in (call.replace("kind=pm", "kind=am"),
+                call.replace("+09:00", "+00:00"), call + "\n" + call, ""):
+        result = audit.analyze_log(bad + "\n" + end, sha=SHA)
+        assert result["unique_tick_count"] == 1
+        assert result["unique_ticks_by_day"] == {}
+        assert "UNDATED_UNIQUE_TICKS" in result["missing_gates"]
+    result = audit.analyze_log(
+        call + "\n" + end.replace(SHA, OTHER) + "\n" + end, sha=SHA
+    )
+    assert result["call_bound_unique_ticks"] == 0
+    assert "UNDATED_UNIQUE_TICKS" in result["missing_gates"]
+
+
+def test_normal_stage_diagnostics_require_exact_identity_and_use_union():
+    import json
+    audit = module()
+    def end(index, seconds, status="OK_NO_TRADE", sha=SHA):
+        return (
+            "2026-12-03 13:00:00 [KR_LATENCY][TICK_END] kind=pm "
+            f"index={index} total_elapsed_s={seconds} result_status={status} "
+            f"sha={sha} run_id=outer tick_run_id=t-{index}"
+        )
+    def trace(index, seconds, status="OK_NO_TRADE", sha=SHA):
+        return "[KR_CRITICAL_PATH][TICK] " + json.dumps({
+            "scope":"serial_tick_through_run_once","run_id":f"t-{index}",
+            "observed_window_ms":seconds*1000,
+            "context":{"checkout_sha":sha,"tick_index":index,
+                       "session_kind":"pm","result_status":status},
+            "spans":[
+                {"stage":"engine_run","offset_ms":0,"duration_ms":20000,"attributed":False},
+                {"stage":"post_capital.exit_pass","offset_ms":1000,"duration_ms":10000},
+                {"stage":"post_capital.exit_pass","offset_ms":9000,"duration_ms":2000},
+                {"stage":"post_capital.exit_pass.child","offset_ms":2000,"duration_ms":3000},
+            ],
+        })
+    # Three distinct normal tick ends. Only one is paired to an exact,
+    # same-SHA, same-status, nonduplicate trace. A degraded tick isn't normal.
+    lines = [end(1, 30), trace(1, 30),
+             end(2, 50), trace(2, 50, status="TIMEOUT"),
+             end(3, 60), trace(3, 60, sha=OTHER),
+             end(4, 25, status="DEGRADED_BALANCE_UNKNOWN"), trace(4, 25, "DEGRADED_BALANCE_UNKNOWN")]
+    result = audit.analyze_log("\n".join(lines), sha=SHA)
+    cohort = result["normal_tick_diagnostics"]
+    assert cohort["unique_normal_ticks"] == 3
+    assert cohort["matched_normal_traces"] == 1
+    assert cohort["full_tick"]["mean_sec"] == round(140/3, 3)
+    assert cohort["full_tick"]["p50_sec"] == 50
+    assert cohort["full_tick"]["p95_sec"] == 60
+    assert cohort["stages"]["engine_run"]["mean_sec"] == 20
+    assert cohort["stages"]["post_capital.exit_pass"] == {
+        "observed_count":1, "mean_sec":10.0, "p50_sec":10.0,
+        "p95_sec":10.0,"max_sec":10.0, "unobserved_ticks":2,
+    }
+    assert cohort["stages"]["pre_reconcile_call"]["mean_sec"] is None
+    assert cohort["stages"]["pre_reconcile_call"]["unobserved_ticks"] == 3
+    assert result["normal_diagnostics_by_session_kind"]["pm"] == cohort
+    duplicate = audit.analyze_log("\n".join(lines + [trace(1, 30)]), sha=SHA)
+    assert duplicate["normal_tick_diagnostics"]["matched_normal_traces"] == 0
+    assert duplicate["operational_acceptance"] == "NOT_PROVEN"
