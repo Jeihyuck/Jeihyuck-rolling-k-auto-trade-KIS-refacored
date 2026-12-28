@@ -5084,7 +5084,11 @@ def test_historical_ack_zero_fill_approval_atomic_concurrent_and_fresh_tp_pg(pg_
     from trader.us.profit_capture import authoritative_broker_avg
     from trader.us.market_state_overlay import build_profit_capture_intents
 
-    symbol, buy_day, source_day, today = "ABBV", "2026-10-27", "2026-10-30", "2026-12-28"
+    symbol = "ABBV"
+    today_date=datetime.now(ZoneInfo("America/New_York")).date()
+    today=today_date.isoformat()
+    source_day=(today_date-timedelta(days=30)).isoformat()
+    buy_day=(today_date-timedelta(days=33)).isoformat()
     epoch="ack-zero-terminal-fixture"
     raw_account="practice:fixture:ack-zero"
     account=hashlib.sha256(raw_account.encode()).hexdigest()
@@ -5218,6 +5222,7 @@ def test_historical_ack_zero_fill_approval_atomic_concurrent_and_fresh_tp_pg(pg_
     preview=resolve_historical_ack_zero_fill(**inputs)
     assert preview["status"]=="APPROVAL_REQUIRED",preview
     approved=preview["approval_digest"]
+    assert preview["source_evidence"]["buy"]["pages"]==2 and preview["source_evidence"]["sell"]["pages"]==2
     assert current_state()==baseline
     assert resolve_historical_ack_zero_fill(**inputs,approved_digest="f"*64)["status"]=="FENCED_NO_APPLY"
     assert current_state()==baseline

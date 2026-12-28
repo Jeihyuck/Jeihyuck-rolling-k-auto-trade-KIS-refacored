@@ -351,7 +351,14 @@ def _proof(candidate, *, source_day, symbol, stage_name, buy_snapshot, sell_snap
             "buy":buy,"sell":sell,"local_sha256":digest(candidate)}
 
 
-def _apply(conn, candidate, proof, approved_digest, *, now, source_day, symbol, stage_name):
+def _source_evidence(buy_snapshot, sell_snapshot):
+    return {kind:{"rows_sha256":snap["rows_sha256"], "observed_at":snap["observed_at"],
+                 "query_id":str(snap["query"]["query_id"]), "pages":snap["query"]["pages"]}
+            for kind,snap in (("buy",buy_snapshot),("sell",sell_snapshot))}
+
+
+def _apply(conn, candidate, proof, approved_digest, *, now, source_day, symbol, stage_name,
+           source_evidence):
     from trader.us.db import repos
     from trader.us.profit_capture import sync_profit_capture_stage_from_order
     key = candidate["key"]
@@ -359,7 +366,9 @@ def _apply(conn, candidate, proof, approved_digest, *, now, source_day, symbol, 
     requested, attempt_id = candidate["requested"], candidate["attempt_id"]
     raw_order_no = str(candidate["order"]["order_no"])
     patch = {"historical_ack_zero_fill_proof":proof,"historical_ack_approval_digest":approved_digest,
-             "fill_evidence_type":EVIDENCE,"broker_open_qty":0,"filled_quantity_status":"KNOWN",
+             "historical_ack_source_evidence":source_evidence,
+             "fill_evidence_type":EVIDENCE,"broker_status":status,"broker_reported_status":status,
+             "broker_open_qty":0,"filled_quantity_status":"KNOWN","remaining_qty":requested,
              "semantic_action_remaining_qty":requested}
     params = {"key":key,"day":source_day,"epoch":candidate["epoch"],"status":status,
               "meta":json.dumps(patch, separators=(",",":"))}
@@ -389,6 +398,7 @@ def _apply(conn, candidate, proof, approved_digest, *, now, source_day, symbol, 
             and (current.get("meta") or {}).get("last_status") == status
             and (current.get("meta") or {}).get("last_evidence_type") == EVIDENCE,
             "ACK_STAGE_TERMINAL_POSTCONDITION_FAILED")
+    idem = digest({"kind":AUDIT_KIND,"approval":approved_digest})
     require(repos.append_us_order_event({
         "event_id":str(uuid4()),"trade_date":source_day,
         "event_type":"ORDER_CANCELLED" if status=="CANCELLED" else "ORDER_REJECTED",
@@ -397,8 +407,14 @@ def _apply(conn, candidate, proof, approved_digest, *, now, source_day, symbol, 
         "requested_qty":requested,"raw_broker_order_no":raw_order_no,"canonical_broker_order_no":candidate["order_no"],
         "position_lifecycle_id":candidate["cycle"],"profit_capture_stage":stage_name,
         "cumulative_filled_qty":0,"trading_epoch_id":candidate["epoch"],
-        "payload":patch,"idempotency_key":digest({"kind":AUDIT_KIND,"approval":approved_digest}),
+        "payload":patch,"idempotency_key":idem,
     }, _conn=conn), "ACK_APPROVED_OUTBOX_FAILED")
+    audit = _one(conn, "SELECT payload,client_order_key,submit_attempt_id FROM us_order_events WHERE idempotency_key=:idem",
+                 {"idem":idem})
+    require(audit["client_order_key"]==key and audit["submit_attempt_id"]==attempt_id
+            and (audit.get("payload") or {}).get("historical_ack_approval_digest")==approved_digest
+            and digest(audit["payload"]["historical_ack_zero_fill_proof"])==approved_digest,
+            "ACK_APPROVED_OUTBOX_POSTCONDITION_FAILED")
 
 
 def _already_applied(conn, *, source_day, symbol, stage_name, approved_digest):
@@ -450,7 +466,7 @@ def resolve_historical_ack_zero_fill(*, provider, source_day, symbol, stage_name
     apply_started = False
     try:
         require(date.fromisoformat(source_day) < date.fromisoformat(today)
-                and date.fromisoformat(source_day) < datetime.now(ZoneInfo("America/New_York")).date()
+                and date.fromisoformat(today) == datetime.now(ZoneInfo("America/New_York")).date()
                 and stage_name in {"tp1","tp2","tp3"} and str(symbol).isupper(),
                 "HISTORICAL_REPAIR_INPUT_INVALID")
         require(approved_digest is None or bool(re.fullmatch(r"[0-9a-f]{64}", approved_digest)),
@@ -473,8 +489,10 @@ def resolve_historical_ack_zero_fill(*, provider, source_day, symbol, stage_name
         proof = _proof(candidate, source_day=source_day, symbol=symbol, stage_name=stage_name,
                        buy_snapshot=buy_snapshot, sell_snapshot=sell_snapshot, now=now)
         approval = digest(proof)
+        source_evidence = _source_evidence(buy_snapshot,sell_snapshot)
         if approved_digest is None:
             return {"status":"APPROVAL_REQUIRED","approval_digest":approval,"proof":proof,
+                    "source_evidence":source_evidence,
                     "database_mutated":False,"retry_order":False}
         require(hmac.compare_digest(approved_digest,approval), "APPROVAL_DIGEST_CHANGED_REPREVIEW")
         # Do not hold DB locks during KIS GET. SERIALIZABLE+row locks fences
@@ -489,7 +507,8 @@ def resolve_historical_ack_zero_fill(*, provider, source_day, symbol, stage_name
                                buy_snapshot=buy_snapshot, sell_snapshot=sell_snapshot, now=datetime.now(timezone.utc))
                 require(hmac.compare_digest(digest(proof),approved_digest), "APPROVED_LOCAL_STATE_CHANGED")
                 _apply(conn,current,proof,approved_digest,now=datetime.now(timezone.utc),
-                       source_day=source_day,symbol=symbol,stage_name=stage_name)
+                       source_day=source_day,symbol=symbol,stage_name=stage_name,
+                       source_evidence=source_evidence)
         return {"status":"APPLIED_ZERO_FILL_TERMINAL","approval_digest":approval,
                 "database_mutated":True,"retry_order":False}
     except Unverified as exc:
