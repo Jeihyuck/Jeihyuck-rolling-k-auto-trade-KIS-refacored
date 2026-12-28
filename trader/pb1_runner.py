@@ -112,6 +112,7 @@ from trader.db.repos import (
     save_job_checkpoint,
 )
 from trader.execution_state import BrokerBalanceSnapshot, durable_order_metrics
+from trader.kr.run_trade_activity import classify_run_trade_activity
 from trader.diagnostics.nontrading_smoke import (
     nontrading_smoke_flag_path,
     run_nontrading_smoke_once,
@@ -8751,6 +8752,23 @@ def run_once(
                 replay_reason = f"CLOSE_MANUAL_REPLAY_{_resolve_close_manual_mode().upper()}"
                 result.status = "OK_MANUAL_REPLAY"
                 result_reason = replay_reason if result_reason in {"", "none"} else f"{replay_reason}:{result_reason}"
+            entry_result_status = result.status
+            result.status, trade_activity, trade_counts = classify_run_trade_activity(
+                entry_result_status,
+                getattr(engine_runner, "_run_summary_payload", None),
+                getattr(engine_runner, "_exit_summary_payload", None),
+                eligible=bool(trading_day and not dry_run and not compute_only_full_run
+                              and not _is_close_manual_replay_active()),
+            )
+            logger.info(
+                "[RUN_SUMMARY][TRADE_ACTIVITY] entry_status=%s entry_reason=%s "
+                "result_status=%s activity=%s buy_requested=%s buy_ack=%s buy_fills=%s "
+                "sell_requested=%s sell_ack=%s sell_fills=%s",
+                entry_result_status, result_reason, result.status, trade_activity,
+                trade_counts["buy_orders_requested"], trade_counts["buy_orders_ack"],
+                trade_counts["buy_fills_confirmed"], trade_counts["sell_orders_requested"],
+                trade_counts["sell_orders_ack"], trade_counts["sell_fills_confirmed"],
+            )
             logger.info(
                 "[RUN_SUMMARY][RESULT] status=%s reason=%s session=%s event=%s",
                 result.status,

@@ -1,0 +1,20 @@
+name: KR run trade activity
+on:
+  pull_request:
+    paths:
+      - trader/pb1_runner.py
+      - trader/kr/run_trade_activity.py
+      - tests/kr/test_run_trade_activity.py
+      - .github/workflows/kr-run-trade-activity-ci.yml
+permissions:
+  contents: read
+jobs:
+  run-activity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pytest
+      - run: python -m pytest -q tests/kr/test_run_trade_activity.py
