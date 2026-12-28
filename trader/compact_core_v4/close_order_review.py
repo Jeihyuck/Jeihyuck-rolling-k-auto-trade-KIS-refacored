@@ -74,7 +74,7 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
         global_reasons.add("FINAL_ORIGINAL_ORDER_SNAPSHOT_UNPROVEN");return
     originals={(o.exchange,o.broker_order_no):o for o in snapshot.orders}
     a,t,k,c=g.actions,g.attempts,g.ack_bindings,g.cancel_proofs
-    n=g.local_no_send;binding=g.binding
+    n=g.local_no_send;binding=g.binding;j=g.dispatch_journal
     # Two reservation projections, one account-scoped SQL round trip. Keep
     # attempt-level quantities, not action-wide cumulatives across attempts.
     def project(r, side, requested, filled):
@@ -86,12 +86,20 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
             r.c.writer_term.label("reservation_term"),
             (r.c.native_economics_mode if side=="SELL" else sa.null()).label("native_economics_mode"),
             *(col.label("no_send_"+col.name) for col in n.c),
-            sa.exists(sa.select(g.dispatch_journal.c.attempt_id).where(g.dispatch_journal.c.attempt_id==r.c.attempt_id)).label("has_dispatch"),
+            j.c.attempt_id.label("dispatch_attempt"),j.c.status.label("dispatch_status"),
+            j.c.action_key.label("dispatch_action"),j.c.writer_term.label("dispatch_term"),
+            j.c.snapshot_id.label("dispatch_snapshot"),j.c.token_digest.label("dispatch_token"),
+            *(sa.case((n.c.reason=="BALANCE_PRE_TRANSPORT_DENIED",
+                sa.exists(sa.select(table.c.settlement_key).where(
+                    table.c.env==a.c.env,table.c.market==r.c.market,
+                    table.c.account_scope==r.c.account,table.c.client_order_key==r.c.client_key))),
+                else_=False).label("has_"+label) for table,label in
+                ((evidence,"economic_evidence"),(applications,"economic_application"))),
             sa.exists(sa.select(g.receipts.c.attempt_id).where(g.receipts.c.attempt_id==r.c.attempt_id)).label("has_receipt"),
             sa.exists(sa.select(binding.c.symbol).where(binding.c.market==r.c.market,binding.c.account==r.c.account,
                 binding.c.epoch==a.c.trading_epoch_id,binding.c.owner==a.c.strategy_owner,
                 binding.c.lifecycle==a.c.lifecycle_id,binding.c.symbol==r.c.symbol)).label("has_binding"),
-            t.c.action_key.label("attempt_action_key"),t.c.requested_qty,t.c.client_order_key,
+            t.c.action_key.label("attempt_action_key"),t.c.attempt_no,t.c.requested_qty,t.c.client_order_key,
             t.c.cumulative_filled_qty,t.c.attempt_state,t.c.authoritative,
             k.c.market.label("ack_market"),k.c.account.label("ack_account"),k.c.symbol.label("ack_symbol"),
             k.c.side.label("ack_side"),k.c.client_key.label("ack_client"),
@@ -101,7 +109,8 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
             c.c.cancel_order_no,c.c.filled.label("cancel_filled"),c.c.cancelled,c.c.proof_digest.label("cancel_digest"))
             .select_from(r.outerjoin(a,r.c.action_key==a.c.action_key)
                 .outerjoin(t,r.c.attempt_id==t.c.attempt_id).outerjoin(k,r.c.attempt_id==k.c.attempt_id)
-                .outerjoin(c,r.c.attempt_id==c.c.attempt_id).outerjoin(n,r.c.attempt_id==n.c.attempt_id))
+                .outerjoin(c,r.c.attempt_id==c.c.attempt_id).outerjoin(n,r.c.attempt_id==n.c.attempt_id)
+                .outerjoin(j,r.c.attempt_id==j.c.attempt_id))
             .where(g._where(r,key),sa.or_(k.c.trade_date==scope.trading_date,n.c.trade_date==scope.trading_date,
                     sa.and_(k.c.trade_date.is_(None),n.c.trade_date.is_(None),
                         sa.or_(a.c.trade_date==scope.trading_date,a.c.trade_date.is_(None))))))
@@ -133,25 +142,46 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
             # Never infer this from a missing ACK, a terminal flag or an
             # EXPIRED record. All contradictory evidence remains visible.
             client=(r["trading_epoch_id"],r["strategy_owner"],r["lifecycle_id"],r["client_key"],r["side"])
+            balance_denial=r["no_send_reason"]=="BALANCE_PRE_TRANSPORT_DENIED"
+            legacy=r["no_send_reason"]=="KR_PB1_SELL_PRETRADE_DENIED"
+            kr_ordinary=(scope.market=="KR" and r["strategy_owner"]=="PB1"
+                and isinstance(symbol,str) and len(symbol)==6 and symbol.isascii()
+                and symbol.isdecimal() and symbol!="122630")
+            us_ordinary=(scope.market=="US" and r["strategy_owner"]=="US_STANDARD"
+                and isinstance(symbol,str) and bool(symbol) and symbol!="TQQQ")
+            # The balance denial is a different durable proof from an unarmed
+            # CREATED denial: a consumed permit's exact no-transport journal
+            # must survive. Never accept POSSIBLE_SEND or a missing journal.
+            digest=r["dispatch_token"];snapshot_id=r["dispatch_snapshot"]
+            journal_valid=(r["dispatch_attempt"]==r["no_send_attempt_id"]
+                and r["dispatch_status"]=="PROVEN_NO_TRANSPORT_BALANCE"
+                and r["dispatch_action"]==r["action_key"]
+                and r["dispatch_term"]==r["reservation_term"]
+                and isinstance(snapshot_id,str) and snapshot_id.startswith("account-balance-")
+                and len(snapshot_id)==len("account-balance-")+32
+                and all(x in "abcdef0123456789" for x in snapshot_id.removeprefix("account-balance-"))
+                and isinstance(digest,str) and len(digest)==64
+                and all(x in "abcdef0123456789" for x in digest)
+                and r["attempt_no"]==1 and not r["has_economic_evidence"]
+                and not r["has_economic_application"])
+            specific=(legacy and kr_ordinary and r["dispatch_attempt"] is None
+                or balance_denial and (kr_ordinary or us_ordinary) and journal_valid)
             expected=dict(market=scope.market,account=key["account"],symbol=symbol,
                 epoch=scope.epoch,lifecycle=r["lifecycle_id"],action_key=r["action_key"],
                 client_key=r["client_key"],trade_date=scope.trading_date,
-                writer_term=r["reservation_term"],requested=r["requested"],
-                reason="KR_PB1_SELL_PRETRADE_DENIED")
-            valid=(scope.market=="KR" and r["side"]=="SELL" and r["env"]=="practice"
-                and r["claim_market"]=="KR" and r["account_id"]==key["account"]
+                writer_term=r["reservation_term"],requested=r["requested"])
+            valid=(specific and r["side"]=="SELL" and r["env"]=="practice"
+                and r["claim_market"]==scope.market and r["account_id"]==key["account"]
                 and r["trade_date"]==scope.trading_date and r["trading_epoch_id"]==scope.epoch
-                and r["strategy_owner"]=="PB1" and isinstance(r["action"],str)
-                and r["action"].upper().startswith("SELL:")
-                and isinstance(symbol,str) and len(symbol)==6 and symbol.isascii() and symbol.isdecimal()
-                and symbol!="122630" and r["has_binding"] is True
+                and isinstance(r["action"],str) and r["action"].upper().startswith("SELL:")
+                and r["has_binding"] is True
                 and all(r["no_send_"+k]==v for k,v in expected.items())
                 and r["no_send_broker_submit"] is False and r["no_send_order_http_attempted"] is False
                 and r["terminal"] is True and r["filled"]==0 and r["native_economics_mode"] is None
                 and r["attempt_action_key"]==r["action_key"] and r["requested_qty"]==r["requested"]
                 and r["client_order_key"]==r["client_key"] and r["cumulative_filled_qty"] is None
                 and r["attempt_state"]=="ABANDONED_PRE_SUBMIT" and r["authoritative"] is True
-                and r["active_attempt_id"]!=r["attempt_id"] and not r["has_dispatch"] and not r["has_receipt"]
+                and r["active_attempt_id"]!=r["attempt_id"] and not r["has_receipt"]
                 and r["ack_market"] is None and r["cancel_market"] is None and client not in ledger_clients)
             if not valid:mark(symbol,"FINAL_LOCAL_NO_SEND_UNPROVEN")
             # Do not consume any broker original or native ledger entry.
