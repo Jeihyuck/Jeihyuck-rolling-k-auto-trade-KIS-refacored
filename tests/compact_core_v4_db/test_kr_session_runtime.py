@@ -347,6 +347,57 @@ class KRRuntimeBuy(unittest.TestCase):
             expected_revision=h["revision"],previous_snapshot_id=h["snapshot_id"],new_snapshot_id="fresh",
             broker_holding=2,broker_orderable=2,verified_fresh_custody=True))
 
+        # Same complete original after terminal cash/holding refresh, including
+        # restart: measure exact receive+drain DB statements with fast path on/off.
+        from unittest.mock import patch
+        from trader.compact_core_v4.buy_settlement_inbox import IsolatedBuySettlementInbox
+        self.engine.dispose()
+        self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g)
+        rt=IsolatedKRSessionRuntime(gateway=self.g,cash_gate=self.buy,protection_window=window(self.scope,"protection_day"),
+                                 entry_window=None,workset=rt._workset,clock=lambda:self.now,writer_term=1)
+        def replay():
+            for _ in range(10):
+                self.assertEqual(f,receive(replace(final,query_id="fresh-complete-original")))
+                self.assertEqual("APPLIED",rt.receipts.drain_buy(f))
+        def count_replay():
+            statements=[]
+            def record(c,cursor,s,params,context,many):statements.append(s)
+            sa.event.listen(self.engine,"before_cursor_execute",record)
+            try:replay()
+            finally:sa.event.remove(self.engine,"before_cursor_execute",record)
+            writes=sum(q.lstrip().upper().startswith(("INSERT","UPDATE","DELETE")) for q in statements)
+            return len(statements),sum("FOR UPDATE" in q.upper() for q in statements),writes
+        with patch.object(IsolatedBuySettlementInbox,"_exact_closed_pb1_replay",return_value=False):
+            baseline=count_replay()
+        optimized=count_replay()
+        print(f"NATIVE_TERMINAL_PB1_BUY_REPLAY baseline={baseline} optimized={optimized}")
+        self.assertLess(optimized[0],baseline[0])
+        self.assertEqual(0,optimized[1])
+        self.assertEqual(0,optimized[2])
+        self.assertEqual(2,self.count(evidence));self.assertEqual(2,self.count(self.g.receipts))
+        self.assertEqual(["a"],t.requests)
+        # Partial and contradictory/new original economics still take full
+        # path. A corrupted durable proof must not be accepted as a cache hit.
+        self.assertEqual(d,receive(book()))
+        self.assertEqual("APPLIED",rt.receipts.drain_buy(d))
+        with self.engine.begin() as c:
+            saved=c.execute(sa.select(self.g.receipts.c.native_kr_book_proof).where(self.g.receipts.c.digest==f)).scalar_one()
+            c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==f).values(native_kr_book_proof=dict(saved,digest="corrupt")))
+        with self.assertRaises(SettlementConflict):receive(final)
+        with self.assertRaises(SettlementConflict):rt.receipts.drain_buy(f)
+        with self.engine.begin() as c:
+            c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==f).values(native_kr_book_proof=saved))
+        with self.assertRaises(SettlementConflict):receive(replace(final,complete=False))
+        changed=book(tot_ccld_qty="2",tot_ccld_amt="48",avg_prvs="24",rmn_qty="0")
+        conflict=receive(changed)
+        self.assertNotEqual(f,conflict)
+        self.assertEqual("CONFLICT",rt.receipts.drain_buy(conflict))
+        with self.engine.connect() as c:
+            a=c.execute(sa.select(applications)).mappings().one()
+            r=c.execute(sa.select(self.buy.reserved).where(self.buy.reserved.c.attempt_id=="a")).mappings().one()
+        self.assertEqual((2,Decimal(49)),(a["applied_qty"],a["applied_notional"]))
+        self.assertEqual((2,49_000_000,True),(r["filled_qty"],r["filled_cost_micros"],r["terminal"]))
+
     def test_native_ws_bar_to_runtime_buy_and_fake_dispatch(self):
         rt,ident,args,arm=self.setup_native_buy()
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",rt.reserve_verified_entry(self.claim,**args).status)
