@@ -85,3 +85,56 @@ class IsolatedBalancePoll:
             db.execute(tbl.update().where(where).values(active_token=None,lease_until_ms=None,failures=failures,
                                                         next_ms=max(stamp,end_ms)+delay*1000))
         return BalancePollResult("BALANCE_SOURCE_UNVERIFIED",retry_after_seconds=delay)
+
+
+@dataclass(frozen=True)
+class AccountCustodyRefreshResult:
+    source_status: str
+    outcomes: tuple[tuple[str,str],...]=()
+
+
+def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_term,clock,read_balance):
+    """One original account GET, revision-fenced ordinary-position handoff.
+
+    Dedicated Infinite holdings retain their own native receipt/cycle route.
+    A missing symbol is not assumed to be zero. No holdings, economic ledger,
+    or order authority are inferred, and each existing symbol is independent.
+    """
+    scope=workset.scope
+    key=dict(market=scope.market,account=sha256(scope.account.encode()).hexdigest())
+    owner="PB1" if scope.market=="KR" else "US_STANDARD"
+    dedicated="122630" if scope.market=="KR" else "TQQQ"
+    symbols=sorted(workset.pb1_holdings-workset.infinite_holdings-{dedicated})
+    if not symbols:
+        return AccountCustodyRefreshResult("BALANCE_NO_ORDINARY_HOLDINGS")
+    # Take the exact revision BEFORE the network read and release DB locks.
+    # The refresh kernel rechecks revision, binding, writer and pending orders.
+    c,b=gateway.custody,gateway.binding
+    with gateway.engine.connect() as db:
+        rows=db.execute(sa.select(c.c.symbol,c.c.revision,c.c.snapshot_id,b.c.owner,b.c.lifecycle)
+            .select_from(c.join(b,sa.and_(c.c.market==b.c.market,c.c.account==b.c.account,c.c.symbol==b.c.symbol)))
+            .where(gateway._where(c,key),b.c.epoch==scope.epoch,c.c.symbol.in_(symbols),c.c.holding>0)).all()
+    by_symbol={}
+    for row in rows:by_symbol.setdefault(row.symbol,[]).append(row)
+    result=IsolatedBalancePoll(gateway,clock).poll(scope=scope,writer_term=writer_term,read_balance=read_balance)
+    if result.balance is None:
+        return AccountCustodyRefreshResult(result.status)
+    observed=result.balance.observed_at
+    by_native={row.symbol:row for row in result.balance.rows}
+    outcomes=[]
+    for symbol in symbols:
+        before=by_symbol.get(symbol,())
+        native=by_native.get(symbol)
+        if len(before)!=1 or before[0].owner!=owner:
+            status="BALANCE_OWNER_UNPROVEN"
+        elif native is None:
+            status="BALANCE_SYMBOL_MISSING"
+        else:
+            row=before[0]
+            status=custody_refresh.refresh(scope=scope,symbol=symbol,writer_term=writer_term,
+                expected_revision=row.revision,previous_snapshot_id=row.snapshot_id,
+                new_snapshot_id="account-balance-"+uuid4().hex,broker_holding=native.holding,
+                broker_orderable=native.orderable,verified_fresh_custody=True,
+                _balance_fence=(clock,observed,owner,row.lifecycle))
+        outcomes.append((symbol,status))
+    return AccountCustodyRefreshResult(result.status,tuple(outcomes))

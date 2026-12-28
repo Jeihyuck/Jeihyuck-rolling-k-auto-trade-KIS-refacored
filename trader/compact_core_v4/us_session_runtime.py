@@ -472,6 +472,12 @@ class IsolatedUSSessionRuntime:
         return IsolatedBalancePoll(self._gateway,self._gate.clock).poll(
             scope=self._scope,writer_term=self._writer_term,read_balance=read_balance)
 
+    def refresh_pb1_balance_source(self, *, read_balance):
+        """Independent single account read to revision-fenced ordinary custody."""
+        from .balance_poll import refresh_pb1_custody_from_account
+        return refresh_pb1_custody_from_account(gateway=self._gateway,custody_refresh=self._custody_refresh,
+            workset=self._workset,writer_term=self._writer_term,clock=self._gate.clock,read_balance=read_balance)
+
     def review_attempt_activity(self, *, attempt_ids):
         """Independent reporting path; never called from decision or dispatch."""
         from .order_activity_review import inspect_attempt_activity

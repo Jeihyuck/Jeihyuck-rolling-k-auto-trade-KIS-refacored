@@ -5,6 +5,7 @@ broker holdings/orderable quantity. This fixture-level token is not independent
 proof of broker chronology or authority; no real broker access occurs here.
 """
 from hashlib import sha256
+from datetime import timedelta
 
 import sqlalchemy as sa
 from .decision_events import Scope
@@ -20,7 +21,7 @@ class IsolatedCustodyRefresh:
 
     def refresh(self,*,scope: Scope,symbol: str,writer_term: int,expected_revision: int,
                 previous_snapshot_id: str,new_snapshot_id: str,broker_holding: int,
-                broker_orderable: int,verified_fresh_custody: bool,_tqqq_witness=None,_tqqq_stage_tables=None) -> str:
+                broker_orderable: int,verified_fresh_custody: bool,_tqqq_witness=None,_tqqq_stage_tables=None,_balance_fence=None) -> str:
         if (not isinstance(scope,Scope) or not isinstance(symbol,str) or not symbol
                 or not isinstance(previous_snapshot_id,str) or not previous_snapshot_id
                 or not isinstance(new_snapshot_id,str) or not new_snapshot_id or new_snapshot_id==previous_snapshot_id
@@ -41,11 +42,29 @@ class IsolatedCustodyRefresh:
                 return "WRITER_OR_CUSTODY_UNPROVEN"
             if row["revision"]!=expected_revision or row["snapshot_id"]!=previous_snapshot_id:
                 return "STALE_REFRESH_REVISION"
+            if _balance_fence is not None:
+                # Only the independent PB1 account-read handoff uses this
+                # boundary. A queued/active order keeps its old proof and is
+                # never disturbed by an unrelated periodic refresh.
+                clock,observed,owner,lifecycle=_balance_fence
+                bindings=conn.execute(sa.select(self.g.binding.c.owner,self.g.binding.c.lifecycle).where(
+                    self.g._where(self.g.binding,{**physical,"epoch":scope.epoch}))).all()
+                if bindings!=[(owner,lifecycle)] or self._cash_gate is None:
+                    return "BALANCE_OWNER_UNPROVEN"
+                for table in (self.g.reservations,self._cash_gate.reserved):
+                    if conn.execute(sa.select(table.c.attempt_id).where(
+                            self.g._where(table,physical),table.c.terminal.is_(False)).limit(1)).first():
+                        return "BALANCE_ACTIVE_ATTEMPT"
+                current=clock()
+                if not observed<=current<observed+timedelta(seconds=30):
+                    return "BALANCE_REFRESH_EVIDENCE_EXPIRED"
             pending=conn.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
             if pending is not None:
                 return "FILL_EVIDENCE_PENDING"
             if row["uncertain"] and row["uncertain_reason"] not in {"FILL_REQUIRES_FRESH_CUSTODY","TERMINAL_REQUIRES_FRESH_CUSTODY"}:
                 return "UNRESOLVED_CUSTODY_FENCE"
+            if _balance_fence is not None and not observed<=clock()<observed+timedelta(seconds=30):
+                return "BALANCE_REFRESH_EVIDENCE_EXPIRED"
             if broker_holding!=row["holding"]:
                 conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="CUSTODY_MISMATCH"))
                 return "BROKER_LEDGER_HOLDING_MISMATCH"
