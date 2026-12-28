@@ -289,6 +289,53 @@ class KisWebSocketPriceService:
                     out["ws_collector_generation"] = self._connection_generation
             return out
 
+    def get_us_quote_with_status(
+        self, symbol: str, exchange: str, *, max_age_sec: float,
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Read one exact US pair and classify misses from the same locked snapshot.
+
+        No subscription, HTTP request, retry, or cache lifetime change here.
+        A requested/ACKed subscription is not evidence that a trade arrived.
+        """
+        if not self.network_allowed("US"):
+            return None, "SUBSCRIPTION_DISABLED"
+        symbol = self._normalize_symbol("US", symbol)
+        logical_key = ("US", symbol)
+        prefix = self._US_PREFIX.get(str(exchange or "").strip().upper())
+        if not symbol or prefix is None:
+            return None, "EXCHANGE_UNVERIFIED"
+        subscription = (self.US_TR_ID, prefix + symbol)
+        with self._lock:
+            if time.monotonic() < self._appkey_busy_until:
+                return None, "APPKEY_BUSY"
+            if not self._connected.is_set():
+                return None, "COLLECTOR_DISCONNECTED"
+            desired = self._desired.get(logical_key)
+            # A different requested exchange is never a usable quote for
+            # this request, even if it has a fresh timestamp.
+            if desired is None:
+                return None, "NOT_SUBSCRIBED"
+            if desired != subscription:
+                return None, "EXCHANGE_MISMATCH"
+            quote = self._quotes.get(logical_key)
+            if quote is None:
+                reason = (
+                    "NO_FIRST_QUOTE" if subscription in self._broker_subscriptions_acked
+                    else "SUBSCRIBE_PENDING"
+                )
+                return None, reason
+            quote_prefix = self._US_PREFIX.get(str(quote.exchange or "").strip().upper())
+            if quote_prefix is not None and quote_prefix != prefix:
+                return None, "EXCHANGE_MISMATCH"
+            age = time.time() - quote.received_at
+            if age < 0:
+                return None, "QUOTE_CLOCK_INVALID"
+            if age > max(0.05, float(max_age_sec)):
+                return None, "QUOTE_STALE"
+            out = quote.as_dict()
+            out["age_sec"] = age
+            return out, "OK"
+
     def wait_for_fresh_quote(
         self,
         market: str,

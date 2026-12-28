@@ -1007,9 +1007,10 @@ class USDataProvider:
         if collector_enabled:
             try:
                 from trader.marketdata.us_ws_collector import get_quote
+                ws_diagnostics = {}
                 fresh = get_quote(
                     symbol, exchange, env=self._env,
-                    max_age_sec=ws_age_limit,
+                    max_age_sec=ws_age_limit, diagnostics=ws_diagnostics,
                 )
                 if _ws_fresh_enough(fresh):
                     data = {
@@ -1032,9 +1033,17 @@ class USDataProvider:
                         fresh.get("age_sec"),
                     )
                     return data
-                logger.info("[US_KIS][WS_COLLECTOR_FALLBACK] symbol=%s reason=missing_or_stale", symbol)
+                # A collector HIT can expire between IPC response and this
+                # caller's stricter max_age check; report that separately.
+                miss_reason = (
+                    "QUOTE_REVALIDATION_FAILED" if fresh
+                    else ws_diagnostics.get("reason", "COLLECTOR_REPLY_UNVERIFIED")
+                )
+                logger.info("[US_KIS][WS_COLLECTOR_FALLBACK] symbol=%s exchange=%s reason=%s",
+                            symbol, exchange, miss_reason)
             except Exception as exc:
-                logger.warning("[US_KIS][WS_COLLECTOR_FALLBACK] symbol=%s err=%s", symbol, exc)
+                logger.warning("[US_KIS][WS_COLLECTOR_FALLBACK] symbol=%s exchange=%s reason=COLLECTOR_ERROR type=%s",
+                               symbol, exchange, type(exc).__name__)
 
         # Legacy in-process WS remains the default and remains disabled when
         # collector mode is explicitly selected (no duplicate subscriptions).
