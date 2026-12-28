@@ -664,10 +664,25 @@ def build_us_watchlist(
 
     logger.info("[US_WATCHLIST][TOP50] rows=%d", len(top50))
 
+    # Preserve broader/top50 diagnostic observations. Only the Final30
+    # eligibility/repair pool is narrowed, never backfill with known bad
+    # ATR merely to hit a count. When none is valid, keep the old diagnostic
+    # artifact and let strict validation explicitly enforce EXIT_ONLY.
+    from trader.us.final30_quality import has_verified_positive_atr
+    atr_valid_broader=[row for row in sorted_broader if has_verified_positive_atr(row)]
+    atr_valid_top50=[row for row in top50 if has_verified_positive_atr(row)]
+    atr_valid_count=len(atr_valid_broader)
+    selection_top50=top50
+    if env=="practice" and constraints.get("market_regime")!="RISK_OFF" and atr_valid_broader:
+        sorted_broader=atr_valid_broader
+        selection_top50=atr_valid_top50
+    logger.info("[US_WATCHLIST][ATR_ELIGIBILITY] verified_positive=%d broader=%d diagnostic_only_if_zero=1",
+                atr_valid_count,len(broader_scored))
+
     # final30: bucket champion selection.  Do not simply take top score rows;
     # regime quotas and cluster caps prevent AI/tech concentration during rotations.
     if standby_capacity_priority:
-        top50_sorted = prioritize_qualified_buy_candidates(top50)
+        top50_sorted = prioritize_qualified_buy_candidates(selection_top50)
         # Bucket selectors may internally re-rank by score. Exclude standby
         # rows from the primary active selection entirely, then allow the
         # existing cap-safe refill to take standby when capacity remains.
@@ -675,7 +690,7 @@ def build_us_watchlist(
         active_broader = [r for r in sorted_broader if not is_vcp_standby_only(r)]
         bucket_input = active_top50 if len(active_top50) >= finaln else active_broader
     else:
-        top50_sorted = sorted(top50, key=lambda r: -r["score_final"])
+        top50_sorted = sorted(selection_top50, key=lambda r: -r["score_final"])
         bucket_input = top50_sorted if len(top50_sorted) >= finaln else sorted_broader
     final30, bucket_meta = select_bucket_champions(
         bucket_input,
@@ -803,6 +818,7 @@ def build_us_watchlist(
         "env": env,
         "status": "OK" if cluster_contract.get("cluster_contract_ok") else "FAILED_CLUSTER_CAP_CONTRACT",
         "broader_scored_count": len(broader_scored),
+        "atr_valid_candidate_count": atr_valid_count,
         "top50_count": len(top50),
         "final30_count": len(final30),
         "final30_scored_count": len(final30_scored),

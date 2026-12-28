@@ -1168,3 +1168,37 @@ def test_authoritative_legacy_reconcile_restores_original_peak_before_quote(scen
     lifecycle.reconcile_us_position_lifecycles(authoritative=True, **kwargs)
     assert len(writes) == 1
     assert client.order_days_requested == []
+
+def test_single_position_read_per_readonly_legacy_decision(scenario,monkeypatch):
+    from contextlib import contextmanager
+    from trader.us.execution import us_legacy_nine_active_sell as bridge
+    from trader.us.db import repos
+    db,_,intent=scenario
+    calls=[];original=db.execute
+    def record(sql,params):
+        calls.append(str(sql))
+        return original(sql,params)
+    monkeypatch.setattr(db,"execute",record)
+    class Engine:
+        @contextmanager
+        def connect(self):yield db
+    monkeypatch.setattr(repos,"_get_engine_or_none",lambda:Engine())
+    monkeypatch.setattr(repos,"_active_us_epoch",lambda *a,**kw:EPOCH)
+    position={"symbol":SYMBOL,"qty":4,"exchange":"NYSE","strategy_owner":"US_STANDARD","meta":{}}
+    evidence=bridge.enrich_legacy_nine_v2_decision_position(position,trade_date="2026-11-11")
+    assert evidence["legacy_nine_decision_only_provisional"] is True
+    assert evidence["meta"]["tp1_done"] is True
+    assert evidence.get("automated_sell_authorized") is not True
+    assert position["meta"]=={}
+    assert sum("FROM us_positions" in q for q in calls)==1
+    # A changed original must be re-read, never memoized across evaluations.
+    calls.clear()
+    db.position["qty"]=3
+    assert bridge.enrich_legacy_nine_v2_decision_position(position,trade_date="2026-11-11") is position
+    assert sum("FROM us_positions" in q for q in calls)==1
+    # Actual SELL intent always keeps the external frozen-contract binding.
+    bad=deepcopy(intent);bad["meta"]["source_entry_contract_sha256"]="wrong"
+    db.position["qty"]=4
+    proof,why=bridge._evidence_from_db(db,symbol=SYMBOL,trade_date="2026-11-11",
+        active_epoch=EPOCH,raw_account=RAW_ACCOUNT,intent=bad)
+    assert proof is None and why=="SELL_NOT_FROM_FROZEN_V2_SIGNAL"

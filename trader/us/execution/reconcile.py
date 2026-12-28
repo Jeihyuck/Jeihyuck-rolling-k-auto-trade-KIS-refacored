@@ -169,7 +169,7 @@ def _ny_trade_date() -> str:
     return now_ny().strftime("%Y-%m-%d")
 
 
-def reconcile_positions(provider: Any | None = None, *, trade_date: str | None = None) -> dict:
+def reconcile_positions(provider: Any | None = None, *, trade_date: str | None = None,stop_settlement_budget=None) -> dict:
     """잔고 조회 및 reconcile.
 
     Args:
@@ -196,6 +196,7 @@ def reconcile_positions(provider: Any | None = None, *, trade_date: str | None =
         trade_date = _ny_trade_date()
         logger.warning("[US_RECONCILE][TRADE_DATE_FALLBACK] source=ny_clock trade_date=%s", trade_date)
 
+    if stop_settlement_budget is not None:stop_settlement_budget.require("balance_http")
     try:
         balance = _get_balance_force_refresh(provider)
     except Exception as exc:
@@ -211,6 +212,7 @@ def reconcile_positions(provider: Any | None = None, *, trade_date: str | None =
             "block_new_entry": True,
         }
 
+    if stop_settlement_budget is not None:stop_settlement_budget.require("balance_received")
     positions = balance.get("positions", [])
     total_pvs = balance.get("total_pvs", "0")
     total_pvs_source = balance.get("total_pvs_source", "unknown")
@@ -301,6 +303,7 @@ def reconcile_positions(provider: Any | None = None, *, trade_date: str | None =
         len(positions),
         ",".join(position_symbols),
     )
+    if stop_settlement_budget is not None:stop_settlement_budget.require("balance_persist_start",reserve=.25)
     try:
         from trader.us.db.repos import save_position_snapshot
         saved = save_position_snapshot(

@@ -154,7 +154,8 @@ def has_unresolved_kr_sell_orders(*, engine: Any, env: str, code: str,
     import sqlalchemy as sa
     from trader.db.schema import schema_for_engine
 
-    orders = schema_for_engine(engine).orders
+    schema = schema_for_engine(engine)
+    orders = schema.orders
     with engine.connect() as conn:
         rows = conn.execute(sa.select(
             orders.c.status, orders.c.response_json, orders.c.request_json,
@@ -162,6 +163,9 @@ def has_unresolved_kr_sell_orders(*, engine: Any, env: str, code: str,
             orders.c.code, orders.c.qty, orders.c.client_order_key,
             orders.c.kis_odno, orders.c.broker_order_id,
             orders.c.submitted_at, orders.c.acked_at,
+            *(getattr(orders.c, name, sa.literal(None).label(name)) for name in (
+                "order_id", "env", "strategy", "side", "created_at", "portfolio_epoch_id", "trading_epoch_id"
+            )),
         ).where(
             sa.and_(
                 orders.c.env == env,
@@ -176,7 +180,26 @@ def has_unresolved_kr_sell_orders(*, engine: Any, env: str, code: str,
                 ),
             )
         )).mappings().all()
-    return any(_unresolved_sell_row(row, allow_close_no_send=env == "practice") for row in rows)
+        from trader.kr.historical_pretrade_sell_repair import durable_no_send_proof_matches
+        for row in rows:
+            if not _unresolved_sell_row(row, allow_close_no_send=env == "practice"):
+                continue
+            if env == "practice" and durable_no_send_proof_matches(row):
+                # A reviewed historical proof is invalidated by any later
+                # contradictory local fill or execution attempt. No global
+                # cycle/date/status exception; regular rows incur no extra query.
+                fills, claims, attempts = schema.fills, schema.execution_claims, schema.execution_attempts
+                contradiction = conn.execute(sa.select(sa.or_(
+                    sa.exists(sa.select(fills.c.order_id).where(fills.c.order_id == row["order_id"])),
+                    sa.exists(sa.select(attempts.c.attempt_id).select_from(attempts.join(
+                        claims, claims.c.action_key == attempts.c.action_key)).where(
+                        attempts.c.client_order_key == row["client_order_key"],
+                        claims.c.env == env, claims.c.market == "KR")),
+                ))).scalar_one()
+                if not contradiction:
+                    continue
+            return True
+        return False
 
 
 def evaluate_active_kr_tp(
@@ -460,3 +483,4 @@ def evaluate_active_kr_tp(
         }
     except Exception as exc:
         return block("KR_TP_EVIDENCE_UNAVAILABLE:" + type(exc).__name__)
+

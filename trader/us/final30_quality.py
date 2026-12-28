@@ -63,6 +63,19 @@ def _safe_float(val: Any) -> float | None:
         return None
 
 
+def has_verified_positive_atr(row: dict) -> bool:
+    """Data validity, not an ATR strategy threshold.
+
+    Positive finite value remains compatible with legacy positive artifacts;
+    an explicitly non-OK producer status can never become valid by scoring.
+    """
+    import math
+    value=_safe_float(row.get("atr_pct"))
+    status=row.get("atr_status")
+    return (value is not None and math.isfinite(value) and value>0
+            and status in (None,"","OK"))
+
+
 def _row_has_close(row: dict) -> bool:
     """row에서 종가 (close 또는 price) 조회."""
     for key in ("close", "price", "clos"):
@@ -239,9 +252,9 @@ def verify_us_final30_scored_rows(
         errors.append(f"ma50_not_null_count={ma50_count} < {quality_min}")
 
     # ── atr_pct 존재 (>= 25개) ────────────────────────────────────────────────
-    atr_count = sum(1 for r in rows if _safe_float(r.get("atr_pct")) is not None)
-    if atr_count < quality_min:
-        errors.append(f"atr_pct_not_null_count={atr_count} < {quality_min}")
+    atr_count = sum(1 for r in rows if has_verified_positive_atr(r))
+    if atr_count != required_rows:
+        errors.append(f"atr_pct_valid_count={atr_count} != {required_rows}")
 
     # ── entry_style_selected 존재 (== required_rows) ──────────────────────────
     entry_style_count = sum(1 for r in rows if r.get("entry_style_selected") not in (None, ""))

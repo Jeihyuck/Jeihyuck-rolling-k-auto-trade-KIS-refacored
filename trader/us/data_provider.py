@@ -7,6 +7,7 @@ online 모드에서는 KisUSClient를 통해 실제 데이터를 가져온다.
 from __future__ import annotations
 
 import logging
+import math
 import os
 from decimal import Decimal, InvalidOperation
 from datetime import date, datetime, timedelta, timezone
@@ -153,6 +154,24 @@ _VALUE_KEYS = ("value", "amount", "acml_tr_pbmn")
 _DATE_KEYS = ("xymd", "date", "stck_bsop_date", "bas_dt", "trad_dvsn")
 
 
+def _daily_ohlc_price(value: Any) -> float | None:
+    """Positive finite completed-bar price, including PostgreSQL NUMERIC.
+
+    SQLAlchemy/psycopg return NUMERIC as Decimal. The general parser does not
+    accept Decimal, which silently converted DB high/low/open to zero while
+    the string clos/tvol aliases still passed the daily-history check.
+    Never infer a missing OHLC field from close or a fabricated value.
+    Keep this conversion at the daily-bar boundary, not the order router.
+    """
+    if isinstance(value, bool):
+        return None
+    try:
+        price = float(value) if isinstance(value, Decimal) else _safe_float(value)
+    except (ValueError, TypeError, ArithmeticError, OverflowError):
+        return None
+    return price if math.isfinite(price) and price > 0 else None
+
+
 def normalize_daily_row(row: dict) -> dict:
     """KIS raw 일봉 row를 표준 OHLCV dict로 정규화.
 
@@ -167,10 +186,10 @@ def normalize_daily_row(row: dict) -> dict:
     value_raw = _get_first_valid(row, _VALUE_KEYS, positive_numeric=True)
     date_raw = _get_first_valid(row, _DATE_KEYS)
 
-    close_val = _safe_float(close_raw) if close_raw is not None else None
-    open_val = _safe_float(open_raw) if open_raw is not None else None
-    high_val = _safe_float(high_raw) if high_raw is not None else None
-    low_val = _safe_float(low_raw) if low_raw is not None else None
+    close_val = _daily_ohlc_price(close_raw)
+    open_val = _daily_ohlc_price(open_raw)
+    high_val = _daily_ohlc_price(high_raw)
+    low_val = _daily_ohlc_price(low_raw)
     volume_val = _safe_int(volume_raw) if volume_raw is not None else 0
     value_val = _safe_float(value_raw) if value_raw is not None else None
 

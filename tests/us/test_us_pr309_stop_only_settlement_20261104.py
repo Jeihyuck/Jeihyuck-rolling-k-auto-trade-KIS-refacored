@@ -283,8 +283,10 @@ def close_debt_fixture(monkeypatch):
         return dict(status="OK",balance_fetch_status="OK",authoritative_positions=True,
                     preserve_previous_positions=False,positions=[])
     monkeypatch.setattr(reconcile,"reconcile_positions",balance)
-    def satisfy(*,debt,proof):
+    def satisfy(*,debt,proof,budget=None):
         assert stops.validate_terminal_broker_proof(debt,proof)
+        if budget is not None:
+            assert budget.deadline > clock[0]
         receipts.append(debt["symbol"])
         return True
     monkeypatch.setattr(stops,"satisfy_stop_obligation_from_broker_proof",satisfy)

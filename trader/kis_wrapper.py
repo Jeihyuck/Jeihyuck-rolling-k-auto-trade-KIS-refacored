@@ -53,6 +53,9 @@ from trader.marketdata.kis_ws_price import get_kis_ws_price_service
 from trader.eventlog import emit_event
 from trader.kr_price_utils import krx_tick, normalize_kr_order_price, normalize_kr_etf_order_price
 
+from trader.kr.tick_io_trace import (measure_kr_tick_io, kr_tick_io_wait_reason,
+    current_kr_tick_wait_reason)
+
 logger = logging.getLogger(__name__)
 
 
@@ -413,7 +416,8 @@ def _kr_sleep_with_budget(
             remaining,
         )
         return False
-    time.sleep(delay)
+    with measure_kr_tick_io("KIS_WAIT", current_kr_tick_wait_reason()):
+        time.sleep(delay)
     return True
 
 
@@ -757,6 +761,27 @@ def _breaker_check(method: str, url: str) -> tuple[bool, float | None]:
             )
             return True, float(open_until)
     return False, None
+
+
+
+def kr_balance_circuit_remaining_seconds(*, env: str) -> float:
+    """Read-only, process-local retry horizon for the practice KR balance GET.
+
+    No broker call, auth, breaker statistics, or other endpoint state is touched.
+    A zero result is NOT balance evidence: it only permits the serial loop to
+    perform its next normal, fresh precheck.
+    """
+    if (str(env or "").lower() != "practice"
+            or os.getenv("KR_BALANCE_CIRCUIT_FAST_FAIL", "1") != "1"
+            or os.getenv("KR_KIS_DATA_BREAKER_ENABLED", "1").strip() != "1"):
+        return 0.0
+    key = "GET /uapi/domestic-stock/v1/trading/inquire-balance"
+    with _KIS_BREAKER_LOCK:
+        entry = _load_breaker_state().get("endpoints", {}).get(key, {})
+        until = entry.get("open_until")
+        if not isinstance(until, (int, float)) or not math.isfinite(until):
+            return 0.0
+        return max(0.0, float(until) - time.time())
 
 
 def _balance_read_transport_reason(error: BaseException) -> str:
@@ -1539,11 +1564,15 @@ class KisAPI:
         ttl_sec = int(os.getenv("KIS_SAFE_MODE_TTL_SEC", "300") or "300")
         path = self._safe_mode_path()
         if not path.exists():
+            logger.info("[KIS_SAFE_MODE][STATE] active=%d outcome=NO_MARKER broker_readiness=UNVERIFIED",
+                        int(bool(getattr(self, "safe_mode", False))))
             return
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
             ts_raw = payload.get("ts")
             if not ts_raw:
+                logger.info("[KIS_SAFE_MODE][STATE] active=%d outcome=TIMESTAMP_MISSING broker_readiness=UNVERIFIED",
+                            int(bool(getattr(self, "safe_mode", False))))
                 return
             ts = datetime.fromisoformat(ts_raw)
             if ts.tzinfo is None:
@@ -1551,11 +1580,34 @@ class KisAPI:
             age = (now_kst() - ts).total_seconds()
             if age <= ttl_sec:
                 self.safe_mode = True
+            # Record the actual policy result, not broker readiness. In
+            # particular, TTL expiry alone does not attest fresh orderability.
+            # Only known source labels are logged; never echo marker payload.
+            marker_reason = ("PSBL_ORDER_TEMP_ERROR"
+                             if payload.get("reason") == "psbl_order_temp_error"
+                             else "UNVERIFIED_OR_OTHER")
+            logger.info(
+                "[KIS_SAFE_MODE][STATE] active=%d outcome=%s marker_reason=%s "
+                "marker_age_sec=%.3f ttl_sec=%d broker_readiness=UNVERIFIED",
+                int(bool(getattr(self, "safe_mode", False))),
+                "MARKER_RESTORED" if age <= ttl_sec else "MARKER_EXPIRED",
+                marker_reason, age, ttl_sec,
+            )
         except Exception:
+            logger.info("[KIS_SAFE_MODE][STATE] active=%d outcome=LOAD_FAILED broker_readiness=UNVERIFIED",
+                        int(bool(getattr(self, "safe_mode", False))))
             logger.warning("[SAFE_MODE][LOAD_FAIL]", exc_info=True)
 
     def _set_safe_mode(self, *, reason: str, err: Exception | None = None) -> None:
+        was_active = bool(getattr(self, "safe_mode", False))
         self.safe_mode = True
+        logger.info(
+            "[KIS_SAFE_MODE][STATE] active=1 outcome=%s marker_reason=%s "
+            "error_type=%s broker_readiness=UNVERIFIED",
+            "RENEWED" if was_active else "ENTERED",
+            "PSBL_ORDER_TEMP_ERROR" if reason == "psbl_order_temp_error" else "UNVERIFIED_OR_OTHER",
+            type(err).__name__ if err is not None else "NONE",
+        )
         try:
             payload = {
                 "ts": now_kst().isoformat(),
@@ -1650,10 +1702,11 @@ class KisAPI:
                             "[KIS][ENDPOINT_THROTTLE] endpoint=%s sleep=%.3f min_interval=%.3f",
                             endpoint, sleep_sec, min_interval,
                         )
-                        if not _kr_sleep_with_budget(
-                            sleep_sec, stage_deadline=getattr(self, "_kr_stage_deadline", None)
-                        ):
-                            raise KisTemporaryError("KR_TICK_DEADLINE_EXHAUSTED_DURING_ENDPOINT_THROTTLE")
+                        with kr_tick_io_wait_reason("ENDPOINT_THROTTLE"):
+                            if not _kr_sleep_with_budget(
+                                sleep_sec, stage_deadline=getattr(self, "_kr_stage_deadline", None)
+                            ):
+                                raise KisTemporaryError("KR_TICK_DEADLINE_EXHAUSTED_DURING_ENDPOINT_THROTTLE")
                     self._limiter.last_at[endpoint] = time.time()
         
         # ✅ MINERVINI_ONLY: FORCE_HTTP 없으면 전체 차단
@@ -2016,16 +2069,18 @@ class KisAPI:
                         )
 
                 try:
-                    if method.upper() == "POST" and path.endswith("/trading/order-cash"):
-                        from trader._s03_transport_timing_candidate import invoke
-                        resp = invoke("KR", lambda: self.session.request(method, url, timeout=request_timeout, **kwargs), environment=self.env)
-                    else:
-                        resp = self.session.request(
-                            method,
-                            url,
-                            timeout=request_timeout,
-                            **kwargs,
-                        )
+                    with measure_kr_tick_io("KIS_HTTP", endpoint_name) as io_sample:
+                        if method.upper() == "POST" and path.endswith("/trading/order-cash"):
+                            from trader._s03_transport_timing_candidate import invoke
+                            resp = invoke("KR", lambda: self.session.request(method, url, timeout=request_timeout, **kwargs), environment=self.env)
+                        else:
+                            resp = self.session.request(
+                                method,
+                                url,
+                                timeout=request_timeout,
+                                **kwargs,
+                            )
+                        io_sample.http_status(resp.status_code)
                 except Exception as native_exc:
                     if detail_balance_read:
                         detail_attempt_ended = time.monotonic()
@@ -2417,10 +2472,11 @@ class KisAPI:
                 sleep_s,
                 last_err,
             )
-            if not _kr_sleep_with_budget(
-                sleep_s, stage_deadline=getattr(self, "_kr_stage_deadline", None)
-            ):
-                raise KisTemporaryError("KR_TICK_DEADLINE_EXHAUSTED_BEFORE_KIS_RETRY")
+            with kr_tick_io_wait_reason("HTTP_RETRY"):
+                if not _kr_sleep_with_budget(
+                    sleep_s, stage_deadline=getattr(self, "_kr_stage_deadline", None)
+                ):
+                    raise KisTemporaryError("KR_TICK_DEADLINE_EXHAUSTED_BEFORE_KIS_RETRY")
         raise KisTemporaryError(f"request failed after retries: {url} err={last_err}")
 
     @classmethod

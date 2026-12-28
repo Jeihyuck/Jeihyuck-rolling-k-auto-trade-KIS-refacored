@@ -249,6 +249,7 @@ def audit_sell_settlement(
     stored_infinite_proofs = []
     native_amount_checks = []
     explicit_preack_rejections_excluded = 0
+    reviewed_historical_no_send_excluded = 0
     bucket_counts = {"today": 0, "historical": 0, "undated": 0}
     certified_mirror_sell_ids = set()
     for position in positions:
@@ -276,6 +277,12 @@ def audit_sell_settlement(
                 )
     for order in orders:
         if str(order.get("side") or "").upper() != "SELL":
+            continue
+        from trader.kr.historical_pretrade_sell_repair import durable_no_send_proof_matches
+        if (not by_order.get(str(order.get("order_id") or ""))
+                and order.get("historical_no_send_claim_exists") in (False, 0)
+                and durable_no_send_proof_matches(order)):
+            reviewed_historical_no_send_excluded += 1
             continue
         if _explicit_kr_preack_rejection_not_a_broker_order(
             order, by_order.get(str(order.get("order_id") or ""), []),
@@ -390,6 +397,7 @@ def audit_sell_settlement(
         "stored_infinite_owner_sells_verified": len(stored_infinite_proofs),
         "stored_infinite_owner_evidence": stored_infinite_proofs,
         "explicit_preack_rejections_excluded": explicit_preack_rejections_excluded,
+        "reviewed_historical_no_send_excluded": reviewed_historical_no_send_excluded,
         "native_amount_checks": native_amount_checks,
         "native_amount_checked_count": len(native_amount_checks),
         "gap_count": len(gaps),
@@ -429,6 +437,7 @@ def load_snapshot(engine: sa.Engine, *, env: str, epoch: str, day: date) -> dict
                 ))
         if full_native:
             extra_projection = "client_order_key, broker_order_id, acked_at, request_json"
+        stage_projection = ", stage" if engine.dialect.name == "postgresql" or (full_native and "stage" in {c["name"] for c in sa.inspect(conn).get_columns("orders", schema="public")}) else ", NULL AS stage"
         order_native = (""", env, strategy, market, submitted_at, trading_epoch_id, portfolio_epoch_id,
             (SELECT pe.account_id FROM public.portfolio_epochs pe
              JOIN public.trading_epochs te ON te.trading_epoch_id=pe.trading_epoch_id
@@ -436,14 +445,25 @@ def load_snapshot(engine: sa.Engine, *, env: str, epoch: str, day: date) -> dict
                AND pe.trading_epoch_id=orders.trading_epoch_id AND pe.env=orders.env
                AND pe.strategy=orders.strategy AND pe.status='ACTIVE'
                AND te.env=orders.env AND te.account_id=pe.account_id AND te.status='ACTIVE')
-                 AS scope_account""" if full_native else "")
+                 AS scope_account""" + stage_projection if full_native else "")
+        # Audit the same exact local claim contradiction as the active router.
+        # Only the new proof marker needs this lookup; older rows keep the
+        # existing economics path. Narrow fixtures without claim schema cannot
+        # positively certify historical no-send.
+        claim_projection = (""", CASE WHEN status='ERROR' AND CAST(response_json AS TEXT)
+            LIKE '%KR_PB1_HISTORICAL_PRETRADE_NOT_SENT_V1%' THEN EXISTS (
+                SELECT 1 FROM public.execution_attempts ea
+                JOIN public.execution_claims ec ON ec.action_key=ea.action_key
+                WHERE ea.client_order_key=orders.client_order_key AND ec.env=orders.env
+                  AND ec.market='KR') ELSE NULL END AS historical_no_send_claim_exists"""
+            if engine.dialect.name == "postgresql" else ", NULL AS historical_no_send_claim_exists")
         fill_native = (", env, code, market, kis_odno, trading_epoch_id, portfolio_epoch_id, "
                        "position_cycle_id, broker_fill_id, trade_id, fee, tax, raw_json, fill_meta_json"
                        if full_native else "")
         position_native = ", env, trading_epoch_id, portfolio_epoch_id" if full_native else ""
         orders = [dict(x) for x in conn.execute(text(f"""
             SELECT order_id, code, side, status, qty, kis_odno,
-                   position_cycle_id, {extra_projection}, response_json, created_at{order_native}
+                   position_cycle_id, {extra_projection}, response_json, created_at{order_native}{claim_projection}
             FROM public.orders
             WHERE env=:env AND trading_epoch_id=:epoch AND side='SELL'
               AND created_at < :end_utc
@@ -535,3 +555,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

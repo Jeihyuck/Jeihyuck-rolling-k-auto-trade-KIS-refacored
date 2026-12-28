@@ -231,3 +231,27 @@ def test_prep_regime_single_source_of_truth_constraints_flow():
     )
     assert contract["market_regime"] == result["market_regime_constraints"]["market_regime"]
     assert contract["max_ai_tech_ratio"] == result["market_regime_constraints"]["max_ai_tech_ratio"]
+
+
+def test_atr_valid_subset_without_unqualified_refill(monkeypatch):
+    from trader.us.watchlist_builder import build_us_watchlist
+    monkeypatch.setenv("US_FOUR_FAMILY_FAIR_ARBITRATION_ENABLED","0")
+    candidates=_make_candidate_rows(30)
+    for row in candidates[21:]:row["atr_pct"]=0
+    result=build_us_watchlist(trade_date="2024-05-01",env="practice",candidate_pool=candidates,
+        provider=_make_provider(),force_rebuild=True)
+    assert len(result["broader_scored"])==30
+    assert 0<len(result["final30_scored"])<=21
+    assert all(row["atr_pct"]>0 for row in result["final30_scored"])
+
+def test_zero_valid_atr_keeps_observation_artifact_only(monkeypatch):
+    from trader.us.watchlist_builder import build_us_watchlist
+    from trader.us.final30_quality import has_verified_positive_atr
+    monkeypatch.setenv("US_FOUR_FAMILY_FAIR_ARBITRATION_ENABLED","0")
+    candidates=_make_candidate_rows(30)
+    for row in candidates:row["atr_pct"]=0
+    result=build_us_watchlist(trade_date="2024-05-01",env="practice",candidate_pool=candidates,
+                              provider=_make_provider(),force_rebuild=True)
+    assert result["atr_valid_candidate_count"]==0
+    assert result["broader_scored"] and result["final30_scored"]
+    assert not any(has_verified_positive_atr(row) for row in result["final30_scored"])

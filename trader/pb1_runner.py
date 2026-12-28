@@ -112,6 +112,7 @@ from trader.db.repos import (
     save_job_checkpoint,
 )
 from trader.execution_state import BrokerBalanceSnapshot, durable_order_metrics
+from trader.kr.run_trade_activity import classify_run_trade_activity
 from trader.diagnostics.nontrading_smoke import (
     nontrading_smoke_flag_path,
     run_nontrading_smoke_once,
@@ -124,6 +125,7 @@ from trader.kis_wrapper import (
     KisTemporaryError,
     clear_kr_tick_deadline,
     get_breaker_runtime_stats,
+    kr_balance_circuit_remaining_seconds,
     get_price_runtime_stats,
     set_kr_tick_deadline,
     get_kr_tick_deadline,
@@ -4034,6 +4036,45 @@ def _sleep_until_next_tick_or_session_end(now: datetime, session_end_dt: datetim
     if remaining <= 0:
         return 0.0
     return max(1.0, min(float(loop_interval), remaining))
+
+def _kr_balance_retry_delay(*, env: str, session_kind: str, result_status: str,
+                            consecutive: int, remaining_s: float):
+    """Exact practice balance failure only; never wake via BUY/fill hints.
+
+    No cached balance or order authorization. The next serial tick performs
+    all existing fresh prechecks. The independent receipt producer is not
+    stopped, and the next tick can consume its pending evidence.
+    """
+    if (env != "practice" or session_kind not in {"am", "afternoon", "pm"}
+            or result_status != "DEGRADED_BALANCE_UNKNOWN"
+            or os.getenv("KR_BALANCE_UNKNOWN_RETRY_PACING", "1") != "1"):
+        return 0, None
+    count = min(max(0, consecutive) + 1, 4)
+    return count, min(float((5, 10, 20, 30)[count - 1]), max(0.0, remaining_s))
+
+
+
+def _wait_kr_balance_retry(*, delay_sec, session_end_dt, stop_requested,
+                           now, monotonic, sleep, circuit_remaining):
+    """Keep one serial retry pending; never consume entry/fill wake hints here.
+
+    Re-read only the process-local endpoint horizon, so an extension of the
+    balance breaker cannot cause an early tick. Producers are not stopped.
+    Normal precheck and reconciliation still run on the next canonical tick.
+    No balance cache or order permission is issued by this wait.
+    """
+    not_before = monotonic() + max(0.0, float(delay_sec))
+    while True:
+        if stop_requested():
+            return "sigterm"
+        session_remaining = (session_end_dt - now()).total_seconds()
+        if session_remaining <= 0:
+            return "session_end"
+        remaining = max(0.0, not_before - monotonic(), circuit_remaining())
+        if remaining <= 0:
+            return "ready"
+        sleep(min(remaining, session_remaining, 1.0))
+
 
 def _sleep_until_start_aligned_tick(
     *,
@@ -8751,6 +8792,23 @@ def run_once(
                 replay_reason = f"CLOSE_MANUAL_REPLAY_{_resolve_close_manual_mode().upper()}"
                 result.status = "OK_MANUAL_REPLAY"
                 result_reason = replay_reason if result_reason in {"", "none"} else f"{replay_reason}:{result_reason}"
+            entry_result_status = result.status
+            result.status, trade_activity, trade_counts = classify_run_trade_activity(
+                entry_result_status,
+                getattr(engine_runner, "_run_summary_payload", None),
+                getattr(engine_runner, "_exit_summary_payload", None),
+                eligible=bool(trading_day and not dry_run and not compute_only_full_run
+                              and not _is_close_manual_replay_active()),
+            )
+            logger.info(
+                "[RUN_SUMMARY][TRADE_ACTIVITY] entry_status=%s entry_reason=%s "
+                "result_status=%s activity=%s buy_requested=%s buy_ack=%s buy_fills=%s "
+                "sell_requested=%s sell_ack=%s sell_fills=%s",
+                entry_result_status, result_reason, result.status, trade_activity,
+                trade_counts["buy_orders_requested"], trade_counts["buy_orders_ack"],
+                trade_counts["buy_fills_confirmed"], trade_counts["sell_orders_requested"],
+                trade_counts["sell_orders_ack"], trade_counts["sell_fills_confirmed"],
+            )
             logger.info(
                 "[RUN_SUMMARY][RESULT] status=%s reason=%s session=%s event=%s",
                 result.status,
@@ -9580,6 +9638,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
         # Do not reference an unqualified engine_runner here (it caused the AM/PM
         # finalizer NameError before pb1_result.json could be written).
         last_tick_metrics: dict[str, Any] = {}
+        balance_unknown_streak = 0
         os.environ.pop("PB1_PENDING_RECONCILE_ONLY", None)
         while True:
             if stop_requested["value"]:
@@ -9741,21 +9800,34 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     lane="KR_RUNNER",
                 )
                 _tick_result_status_for_latency = "TIMEOUT_OR_FAILURE"
+                from trader.kr.sql_tick_trace import KRTickSQLTrace
+                _kr_sql_timing = KRTickSQLTrace(
+                    engine, origin=tick_started_monotonic,
+                    enabled=(
+                        str(os.getenv("KIS_ENV") or "practice").lower() == "practice"
+                        and str(os.getenv("STRATEGY_ENV") or "practice").lower() == "practice"
+                        and session_kind in {"am", "afternoon", "pm"}
+                        and os.getenv("KR_PB1_SQL_TICK_TRACE_ENABLED", "1") == "1"
+                    ),
+                )
                 try:
-                    _touched, _did_work, metrics, last_phase, result_status = _run_once_with_hard_timeout(
-                        timeout_sec=tick_timeout_sec,
-                        call=lambda: run_once(
-                            args=args,
-                            engine=engine,
-                            ctx=ctx,
-                            loop_mode=True,
-                            window=window,
-                            max_seconds=max(1, int(shared_tick_budget_sec)),
-                            runs_ledger_fail_open=runs_ledger_fail_open,
-                            quote_wake_state=quote_wake_state,
-                            kr_latency_trace=_kr_tick_trace,
-                        ),
-                    )
+                    # Scope only the canonical serial run_once; alarm cleanup
+                    # precedes listener detach, and errors still propagate.
+                    with _kr_sql_timing:
+                        _touched, _did_work, metrics, last_phase, result_status = _run_once_with_hard_timeout(
+                            timeout_sec=tick_timeout_sec,
+                            call=lambda: run_once(
+                                args=args,
+                                engine=engine,
+                                ctx=ctx,
+                                loop_mode=True,
+                                window=window,
+                                max_seconds=max(1, int(shared_tick_budget_sec)),
+                                runs_ledger_fail_open=runs_ledger_fail_open,
+                                quote_wake_state=quote_wake_state,
+                                kr_latency_trace=_kr_tick_trace,
+                            ),
+                        )
                     _tick_result_status_for_latency = str(result_status or "UNKNOWN")
                 finally:
                     # A timeout/error MUST be included in measured tick p95;
@@ -9767,6 +9839,9 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         scope="serial_tick_through_run_once",
                     )
                     _kr_tick_trace.context["result_status"] = _tick_result_status_for_latency
+                    # SQL samples are attached to the same final run/SHA and
+                    # tick origin, but deliberately excluded from stage totals.
+                    _kr_tick_trace.context["sql_timing"] = _kr_sql_timing.snapshot()
                     # No aggregate engine/run_once container is stage-attributed.
                     try:
                         _kr_tick_trace.emit(logger, marker="[KR_CRITICAL_PATH][TICK]")
@@ -9878,6 +9953,42 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     )
                     exit_reason = "session_end"
                     break
+                # A degraded balance is not a success lane. In particular a
+                # queued minute/fill hint must not repeatedly restart a tick
+                # whose account balance cannot yet be established.
+                balance_unknown_streak, balance_retry_delay = _kr_balance_retry_delay(
+                    env=ctx.env, session_kind=session_kind, result_status=result_status,
+                    consecutive=balance_unknown_streak,
+                    remaining_s=(session_end_dt - now_after_tick).total_seconds(),
+                )
+                if balance_retry_delay is not None:
+                    logger.warning(
+                        "[KR_BALANCE][TICK_RETRY_PACED] streak=%d delay_sec=%.3f "
+                        "status=%s fresh_precheck_required=1 order_authorization=0",
+                        balance_unknown_streak, balance_retry_delay, result_status,
+                    )
+                    if balance_retry_delay <= 0:
+                        exit_reason = "session_end"
+                        break
+                    # The local balance breaker can remain open longer than
+                    # the #654 30s pacing cap. Do not start another full tick
+                    # or spend any HTTP admission until both waits expire.
+                    circuit_remaining = kr_balance_circuit_remaining_seconds(env=ctx.env)
+                    logger.info(
+                        "[KR_BALANCE][TICK_CIRCUIT_DEFER] breaker_remaining_sec=%.3f "
+                        "scheduled_minimum_delay_sec=%.3f order_authorization=0",
+                        circuit_remaining, balance_retry_delay,
+                    )
+                    wait_outcome = _wait_kr_balance_retry(
+                        delay_sec=balance_retry_delay, session_end_dt=session_end_dt,
+                        stop_requested=lambda: stop_requested["value"], now=_get_now_kst,
+                        monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                        circuit_remaining=lambda: kr_balance_circuit_remaining_seconds(env=ctx.env),
+                    )
+                    if wait_outcome != "ready":
+                        exit_reason = wait_outcome
+                        break
+                    continue
                 if result_status == "NONTRADING_SMOKE_DONE":
                     logger.info("[PB1][LOOP] non-trading-day exit status=%s", result_status)
                     exit_reason = "nontrading_smoke_done"

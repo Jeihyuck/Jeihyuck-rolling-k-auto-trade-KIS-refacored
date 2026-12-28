@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Iterable, List, Protocol
 
 import pandas as pd
+from sqlalchemy.engine import Engine
 
 from trader.runtime_paths import get_ohlcv_cache_dir
 from trader.time_utils import now_kst, prev_business_day
@@ -70,8 +71,13 @@ class OHLCVProvider(Protocol):
 class KISOHLCVProvider:
     name = "kis"
 
-    def __init__(self, kis: object) -> None:
+    def __init__(self, kis: object, *, db_engine: Engine | None = None) -> None:
+        if db_engine is not None and not isinstance(db_engine, Engine):
+            raise TypeError("OHLCV_DB_ENGINE_TYPE_UNVERIFIED")
         self.kis = kis
+        # This is the caller's Engine, never a long-lived Connection or a new
+        # pool. Existing repo helpers still own every transaction and retry.
+        self._db_engine = db_engine
         self._warned_keys: set[str] = set()
 
     def _warn_once(self, key: str, message: str, *args: object) -> None:
@@ -109,7 +115,7 @@ class KISOHLCVProvider:
         db_ready = False
         db_rows = 0
         try:
-            engine = make_engine()
+            engine = self._db_engine if self._db_engine is not None else make_engine()
             end_date = now_kst().date()
             start_date = end_date - timedelta(days=max(days, 260))
             candles = load_price_daily(engine, symbol, start_date, end_date)

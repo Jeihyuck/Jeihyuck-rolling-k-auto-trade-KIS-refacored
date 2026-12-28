@@ -561,14 +561,17 @@ def report_stop_recovery_at_boundary(*, provider: Any, trade_date: str, phase: s
             # Keep ordinary/AM_START checks and intraday Stage4 budgets as-is.
             budget = (45.0 if phase == "CLOSE"
                       and operation is settle_verified_stop_debts_once else 10.0)
-            bounded = fork(stage_deadline=time.monotonic() + budget) if callable(fork) else provider
             started = time.monotonic()
-            result = operation(provider=bounded, trade_date=trade_date)
+            deadline = started + budget
+            bounded = fork(stage_deadline=deadline) if callable(fork) else provider
+            kwargs={"deadline_monotonic":deadline} if operation is settle_verified_stop_debts_once else {}
+            result = operation(provider=bounded, trade_date=trade_date,**kwargs)
             logger.info("[US_STAGE4][STOP_BOUNDARY_BUDGET] phase=%s operation=%s budget_sec=%.1f elapsed_sec=%.3f",
                         phase, operation.__name__, budget, time.monotonic() - started)
             statuses = set(result.get("statuses") or ())
             unresolved = (
-                bool(statuses - {"CANCEL_TERMINAL_RECONCILED"})
+                result.get("status") == "DEFERRED_BUDGET"
+                or bool(statuses - {"CANCEL_TERMINAL_RECONCILED"})
                 or int(result.get("total_pending") or 0) > int(result.get("settled") or 0)
                 or int(result.get("total") or 0) > int(result.get("checked") or 0)
             )

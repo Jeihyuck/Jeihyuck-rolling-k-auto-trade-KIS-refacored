@@ -108,3 +108,15 @@ def test_am_wsl_default_and_env_template_cover_full_210_minutes():
     template = (root / ".env.example").read_text()
     assert 'US_AM_MAX_MINUTES:-210' in script
     assert "US_AM_MAX_MINUTES=210" in template
+
+
+def test_cutover_cli_emits_actual_newline_before_shell_marker(monkeypatch,capsys):
+    import sys
+    from trader.us.runner.session_restart_window import main
+    from trader.us import market_calendar
+    monkeypatch.setattr(market_calendar,"now_ny",lambda:datetime(2026,12,24,13,0,tzinfo=NY))
+    monkeypatch.setattr(sys,"argv",["guard","--session","afternoon","--trade-date","2026-12-24","--configured-minutes","185"])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code==10
+    assert capsys.readouterr().err=="[US_RESTART_GUARD][CUTOVER] remaining_minutes=0 no_broker_submit=1\n"

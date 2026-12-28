@@ -1,89 +1,102 @@
-"""12/24 actual AM cutoff replay, no KIS/network/orders."""
-from datetime import datetime,timedelta
+"""12/28 AM and PM cutoff regression: existing worker, no broker I/O."""
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
+
 import pytest
 
-from trader.us.runner.trade_session_runner import _session_end_dt,effective_child_tick_budget
-from trader.us.runner.session_restart_window import remaining_session_minutes
-from trader.us.runner.session_protection_window import plan_am_protection_tail
+NY = ZoneInfo("America/New_York")
 
-NY=ZoneInfo("America/New_York")
 
-def at(day,hh,mm,ss=0):
-    return datetime.fromisoformat(day).replace(hour=hh,minute=mm,second=ss,tzinfo=NY)
+@pytest.mark.parametrize(("session", "stamp", "minutes", "hard", "old_entry", "protect"), [
+    # Original 12/28 US log: 12:20 & 15:40 graceful stops. New tails
+    # preserve the prior BUY stop and the full 600-second cleanup reserve.
+    ("am", "2026-12-28T09:30:00", 210, "13:00", "12:20", "12:50"),
+    ("afternoon", "2026-12-28T13:00:00", 185, "16:00", "15:40", "15:50"),
+    ("am", "2026-07-01T09:30:00", 210, "13:00", "12:20", "12:50"),
+    ("afternoon", "2026-07-01T13:00:00", 185, "16:00", "15:40", "15:50"),
+    ("am", "2026-12-24T09:30:00", 210, "13:00", "12:20", "12:50"),
+    ("am", "2026-12-28T10:00:00", 40, "10:40", "10:30", "10:30"),
+    ("am", "2026-12-28T12:31:00", 29, "13:00", "12:20", "12:50"),
+])
+def test_runner_and_launcher_share_hard_end_without_extending_buy(
+    session, stamp, minutes, hard, old_entry, protect,
+):
+    from trader.us.runner.trade_session_runner import _session_end_dt
+    from trader.us.runner.session_restart_window import (
+        original_session_window, scheduled_protection_deadlines,
+    )
+    at = datetime.fromisoformat(stamp).replace(tzinfo=NY)
+    window = original_session_window(
+        session=session, at=at, expected_trade_date=at.date().isoformat())
+    assert window is not None
+    hard_end, protection_stop, entry_stop = scheduled_protection_deadlines(
+        window=window, legacy_end=_session_end_dt(session, at), at=at,
+        configured_minutes=minutes, shutdown_buffer_sec=600)
+    assert (hard_end.strftime("%H:%M"), entry_stop.strftime("%H:%M"),
+            protection_stop.strftime("%H:%M")) == (hard, old_entry, protect)
+    assert (hard_end - protection_stop).total_seconds() == 600
 
-def plan(day="2026-12-24",*,enabled=True,minutes=210,session="am",start=None):
-    start=start or at(day,9,30)
-    original=min(_session_end_dt(session,start),start+timedelta(minutes=minutes))
-    return plan_am_protection_tail(session=session,now=start,existing_hard_end=original,
-        maximum_end=start+timedelta(minutes=minutes),entry_stop=original-timedelta(seconds=600),
-        scheduled_practice=enabled,cleanup_seconds=5,termination_seconds=10)
 
-@pytest.mark.parametrize("day",["2026-12-24","2026-12-23","2026-07-01","2026-11-27"])
-def test_original_am_entry_cutoff_preserved_single_owner_protection_until_handoff(day):
-    p=plan(day);assert p is not None
-    assert p.entry_stop==at(day,12,20)
-    assert p.hard_end==at(day,13,0)
-    # Existing normal slot stops at 12:20; tail now evaluates five-minute
-    # slots through 12:55 and can accept a late protective wakeup.
-    for h,m,s in [(12,20,0),(12,30,0),(12,55,0),(12,59,0)]:
-        clock=at(day,h,m,s);base=dict(session_entry_allowed=True,entry_can_proceed=True,
-               tqqq_policy_override_allowed=True,exit_can_proceed=True,kis_order_allowed=True,hot_focus={"symbol":"A"})
-        result=p.restrict_entry(clock,base)
-        assert not any(result[k] for k in ("session_entry_allowed","entry_can_proceed","tqqq_policy_override_allowed"))
-        assert result["exit_can_proceed"] and result["kis_order_allowed"] and "hot_focus" not in result
-        watchdog=p.watchdog_seconds(clock,355)
-        budget=effective_child_tick_budget(watchdog_sec=watchdog,configured_deadline_sec=350,cleanup_reserve_sec=5)
-        assert budget>0 and clock+timedelta(seconds=watchdog+10)<=p.hard_end
-    assert p.watchdog_seconds(at(day,12,59,59),355)==0
-    assert p.watchdog_seconds(at(day,13,0),355)==0
-    before=dict(entry_can_proceed=False,session_entry_allowed=True,tqqq_policy_override_allowed=False)
-    assert p.restrict_entry(at(day,12,19),before.copy())==before
-    assert remaining_session_minutes(session="am",at=at(day,13,0),configured_minutes=210,expected_trade_date=day)==0
-    if day in ("2026-12-24","2026-11-27"):
-        assert remaining_session_minutes(session="afternoon",at=at(day,13,0),configured_minutes=185,expected_trade_date=day)==0
+@pytest.mark.parametrize(("session", "stamp"), [
+    ("afternoon", "2026-12-28T12:30:00"),  # stale installed PM trigger
+    ("am", "2026-12-28T13:00:00"),         # never restart AM into PM
+    ("afternoon", "2026-12-28T16:00:00"),
+    ("afternoon", "2026-12-24T13:00:00"),  # early close; no PM
+    ("am", "2026-12-25T09:30:00"),        # exchange holiday
+])
+def test_outside_window_runner_never_acquires_lock_or_stage4(monkeypatch, session, stamp):
+    from trader.us.runner import trade_session_runner
+    from trader.us.utils import session_guard
+    at = datetime.fromisoformat(stamp).replace(tzinfo=NY)
+    monkeypatch.setenv("NULLIM_SCHEDULER_OWNER", "WINDOWS_TASK_SCHEDULER")
+    monkeypatch.setenv("US_RUN_SOURCE", "WINDOWS_SCHEDULE")
+    monkeypatch.setenv("NULLIM_TRADE_DATE", at.date().isoformat())
+    monkeypatch.setenv("US_SIGNAL_ONLY", "0")
+    monkeypatch.setattr(trade_session_runner, "_now_ny", lambda *_: at)
+    # No Stage4 process, broker I/O, or account lock should be attempted.
+    def forbidden(*args, **kwargs):
+        raise AssertionError("out-of-window session attempted authority acquisition")
+    monkeypatch.setattr(session_guard, "acquire_us_session_running_lock", forbidden)
+    monkeypatch.setattr(trade_session_runner.signal, "signal", lambda *_: None)
+    result = trade_session_runner.run_trade_session(
+        session=session, env="practice", run_mode="TRADE")
+    assert result["status"] == "SKIP"
+    assert result["tick_count"] == 0
 
-def test_explicit_short_cap_holiday_offline_and_pm_untouched():
-    assert plan(minutes=180) is None
-    assert plan(minutes=200) is None
-    assert plan(enabled=False) is None
-    assert plan(session="afternoon") is None
-    assert plan("2026-12-25") is None
 
-def test_restart_guard_floor_preserved_and_late_restart_no_buy():
-    day="2026-12-24";start=at(day,12,31,5)
-    remain=remaining_session_minutes(session="am",at=start,configured_minutes=210,expected_trade_date=day)
-    p=plan(day,start=start,minutes=remain)
-    assert p is not None and p.hard_end==start+timedelta(minutes=remain)
-    assert p.protection_only(start)
-    assert p.watchdog_seconds(p.hard_end,355)==0
+def test_added_tail_never_authorizes_any_buy_owner_or_disables_protective_sell():
+    from trader.us.runner.session_restart_window import apply_protection_tail_buy_fence
+    gate = dict(entry_can_proceed=True, session_entry_allowed=True,
+                tqqq_policy_override_allowed=True, exit_can_proceed=True,
+                kis_order_allowed=True, entry_block_reason="original")
+    assert apply_protection_tail_buy_fence(gate, active=False) is None
+    assert gate["entry_can_proceed"] is True
+    apply_protection_tail_buy_fence(gate, active=True)
+    assert not any(gate[k] for k in (
+        "entry_can_proceed", "session_entry_allowed", "tqqq_policy_override_allowed"))
+    assert gate["exit_can_proceed"] is True
+    assert gate["kis_order_allowed"] is True
+    assert gate["entry_block_reason"] == "SESSION_PROTECTION_ONLY_TAIL"
 
-def test_deadline_does_not_widen_existing_child_budget_or_sell_authority():
-    p=plan(); now=at("2026-12-24",12,58)
-    result=p.restrict_entry(now,dict(session_entry_allowed=False,entry_can_proceed=False,
-        tqqq_policy_override_allowed=False,exit_can_proceed=False,kis_order_allowed=False))
-    assert not result["exit_can_proceed"] and not result["kis_order_allowed"]
-    assert p.watchdog_seconds(now,30)==30
-    assert p.watchdog_seconds(now,355)==110
 
-def test_actual_runner_forwarding_path_injected_fake_tick():
-    """Inject the verified schedule plan in offline runner; no broker calls."""
-    from unittest.mock import patch
-    from trader.us.runner import trade_session_runner as runner
-    day="2026-12-24";clock=at(day,12,25);p=plan(day)
-    calls=[]
-    def fake_tick(**kwargs):
-        calls.append(kwargs)
-        return {"status":"OK","orders":[]}
-    with (patch.object(runner,"_now_ny",return_value=clock),
-          patch("trader.us.runner.session_protection_window.plan_am_protection_tail",return_value=p),
-          patch("trader.us.runner.trade_tick_runner.run_trade_tick",side_effect=fake_tick),
-          patch("trader.us.budget.resolve_us_order_budget",return_value={"capital_usd_cap":10000.0})):
-        result=runner.run_trade_session(session="am",env="practice",offline=True,
-             force_now=clock.isoformat(),max_ticks=1,max_minutes=60,interval_sec=300)
-    assert result["tick_count"]==1 and len(calls)==1
-    forwarded=calls[0]
-    assert forwarded["entry_can_proceed"] is False
-    assert forwarded["session_entry_allowed"] is False
-    assert forwarded["tqqq_policy_override_allowed"] is False
-    assert forwarded["entry_block_reason"]=="AM_PROTECTION_ONLY_TAIL"
+def test_extension_requires_full_cap_verified_calendar_worker_and_cleanup():
+    from trader.us.runner.session_restart_window import (
+        original_session_window, scheduled_extension_permitted,
+    )
+    at = datetime(2026, 12, 28, 9, 30, tzinfo=NY)
+    window = original_session_window(
+        session="am", at=at, expected_trade_date="2026-12-28")
+    args = dict(window=window, maximum_end=at + timedelta(minutes=210),
+        calendar_verified=True, worker_profile=True, order_allowed=True,
+        isolated_child=True, shutdown_buffer_sec=600,
+        tick_watchdog_sec=360, termination_grace_sec=10)
+    assert scheduled_extension_permitted(**args)
+    assert scheduled_extension_permitted(**(args | {
+        "maximum_end": window[1] - timedelta(seconds=59)}))
+    for bad in (
+        {"maximum_end": at + timedelta(minutes=200)},
+        {"calendar_verified": False}, {"worker_profile": False},
+        {"order_allowed": False}, {"isolated_child": False},
+        {"shutdown_buffer_sec": 399}, {"tick_watchdog_sec": 600},
+    ):
+        assert not scheduled_extension_permitted(**(args | bad))

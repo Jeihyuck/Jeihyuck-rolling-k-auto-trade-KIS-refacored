@@ -406,7 +406,37 @@ PY_KR_AUDIT_MARKER
   fi
 fi
 
-# Read exact same-day Stage4 child paths from each session's own logs.
+# An abnormal KR session can leave a partial evidence capture even when
+# the 15-second diagnostics budget expires. Archive only the exact same-day,
+# same-session file explicitly referenced by that session's own final log.
+# Missing or incomplete evidence remains DEGRADED and does not stop delivery.
+if [[ "$MARKET" == kr ]]; then
+  for diagnostic_purpose in am afternoon close; do
+    while IFS=' ' read -r capture_state diag_dir; do
+      [[ "$diag_dir" =~ ^runtime/diagnostics/kr-exit137-${TRADE_DATE}-${diagnostic_purpose}-[0-9]+-[0-9]+$ ]] || continue
+      evidence_file="$diag_dir/evidence.txt"
+      diagnostic_code="KR_EXIT137_EVIDENCE_MISSING_${diagnostic_purpose}"
+      record_expected "$diagnostic_code" "$evidence_file"
+      # A symlink, directory, or arbitrary diagnostic path must not cause the
+      # archive redactor to read outside the intended evidence file.
+      if [[ -f "$evidence_file" && -s "$evidence_file" && ! -L "$evidence_file" &&
+            ! -L "$diag_dir" && ! -L runtime/diagnostics && ! -L runtime ]]; then
+        record_included "$evidence_file"
+      else
+        record_missing "$diagnostic_code" "$evidence_file"
+      fi
+      if [[ "$capture_state" == INCOMPLETE ]]; then
+        record_missing "KR_EXIT137_CAPTURE_INCOMPLETE_${diagnostic_purpose}" "$evidence_file"
+      fi
+    done < <(
+      grep -hF "[KR_${diagnostic_purpose^^}][KILL_EVIDENCE]" "$LOG_ROOT/$diagnostic_purpose"/*.log 2>/dev/null \
+        | sed -nE 's/^.*\[KILL_EVIDENCE\]\[(CAPTURED|INCOMPLETE)\] path=(runtime\/diagnostics\/kr-exit137-[A-Za-z0-9.-]+) child_rc=137$/\1 \2/p' \
+        | sort -u || true
+    )
+  done
+fi
+
+# Read exact same-day Stage4 child paths from each session\'s own logs.
 # Retain the session-specific missing evidence code for existing mail contracts.
 # Run tokens need not contain the session label; guessed glob paths are unsafe.
 if [[ "$MARKET" == us ]]; then
@@ -564,9 +594,18 @@ if market == 'us':
                       and f'run_id={rid} ' in line and f'trade_date_et={trade} ' in line]
             ends = [i for i, line in enumerate(logs) if line.startswith(
                 f'[NULLIM_RUN][END] run_id={rid} status=SKIP_SESSION_CUTOFF reason=US_ORIGINAL_SESSION_WINDOW_ENDED exit_code=0 ')]
-            cuts = [i for i, line in enumerate(logs) if line ==
-                    '[US_RESTART_GUARD][CUTOFF] session=afternoon no_broker_submit=1']
-            if not (len(starts) == len(cuts) == len(ends) == 1 and starts[0] < cuts[0] < ends[0]):
+            canonical_cut = '[US_RESTART_GUARD][CUTOFF] session=afternoon no_broker_submit=1'
+            # Older runner emitted literal backslash-n followed by the shell
+            # marker on one physical line. Accept ONLY this exact observed
+            # pair, with the same date/path/attempt/start/end checks above.
+            # Never unescape arbitrary archive text; any extra/ambiguous
+            # cutoff marker fails closed.
+            legacy_cut = ('[US_RESTART_GUARD][CUTOVER] remaining_minutes=0 no_broker_submit=1'
+                          + chr(92) + 'n' + canonical_cut)
+            cuts = [i for i, line in enumerate(logs) if line in (canonical_cut, legacy_cut)]
+            cut_mentions = [i for i, line in enumerate(logs) if '[US_RESTART_GUARD][CUTOFF]' in line]
+            if not (len(starts) == len(cuts) == len(cut_mentions) == len(ends) == 1
+                    and starts[0] < cuts[0] < ends[0]):
                 raise ValueError('LOG_PROOF_MISMATCH')
             sessions['afternoon'] = {
                 'final_status': 'SKIP_SESSION_CUTOFF',

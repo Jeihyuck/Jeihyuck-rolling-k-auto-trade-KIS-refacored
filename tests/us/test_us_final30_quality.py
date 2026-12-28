@@ -177,3 +177,21 @@ def test_etf_over_5_fails():
 
     result = verify_us_final30_scored_rows(rows, required_rows=30, source="test")
     assert result["ok"] is False
+
+@pytest.mark.parametrize("n",[20,21,24,25,30])
+@pytest.mark.parametrize("invalid",[0,-1,None,float("nan"),float("inf"),"bad"])
+def test_atr_invalid_row_never_grants_final30_entry_quality(n,invalid):
+    from trader.us.final30_quality import verify_us_final30_scored_rows
+    rows=_make_valid_rows(n);rows[-1]["atr_pct"]=invalid
+    assert not verify_us_final30_scored_rows(rows,required_rows=n,practice_degraded=n<25)["ok"]
+
+
+@pytest.mark.parametrize("n",[20,21,24,25,30])
+def test_existing_valid_atr_contract_preserved(n):
+    from trader.us.final30_quality import verify_us_final30_scored_rows
+    assert verify_us_final30_scored_rows(_make_valid_rows(n),required_rows=n,practice_degraded=n<25)["ok"]
+
+def test_explicit_failed_producer_status_cannot_be_positive_by_score():
+    from trader.us.final30_quality import verify_us_final30_scored_rows
+    rows=_make_valid_rows(30);rows[-1]["atr_status"]="INSUFFICIENT_VALID_TR"
+    assert not verify_us_final30_scored_rows(rows,required_rows=30)["ok"]

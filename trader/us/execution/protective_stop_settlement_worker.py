@@ -44,7 +44,28 @@ def _verified_original_book(snapshot, *, source_day, account_fingerprint):
 
 
 def settle_verified_stop_debts_once(*, provider, trade_date: str,
-                                    limit: int=4, current_orders_only: bool=False) -> dict:
+                                    limit: int=4, current_orders_only: bool=False,
+                                    deadline_monotonic: float | None=None) -> dict:
+    from sqlalchemy.exc import DBAPIError
+    from trader.us.execution.stop_settlement_budget import (
+        StopSettlementBudget, StopSettlementBudgetExpired,
+    )
+    budget=StopSettlementBudget(deadline_monotonic) if deadline_monotonic is not None else None
+    progress={"checked":0,"settled":0,"blocked":0,"total_pending":None}
+    try:
+        return _settle_verified_stop_debts(provider=provider,trade_date=trade_date,
+            limit=limit,current_orders_only=current_orders_only,budget=budget,progress=progress)
+    except (StopSettlementBudgetExpired,DBAPIError) as exc:
+        sqlstate=getattr(getattr(exc,"orig",None),"sqlstate",None) or getattr(getattr(exc,"orig",None),"pgcode",None)
+        if budget is None or (not isinstance(exc,StopSettlementBudgetExpired) and sqlstate not in {"57014","55P03"}):
+            raise
+        result={**progress,"status":"DEFERRED_BUDGET","budget_stage":budget.stage}
+        logger.warning("[US_STAGE4][STOP_SETTLEMENT][DEFERRED_BUDGET] result=%s action=KEEP_UNVERIFIED_FENCES",result)
+        return result
+
+
+def _settle_verified_stop_debts(*, provider, trade_date: str, limit: int,
+                                 current_orders_only: bool,budget,progress) -> dict:
     from trader.account_state import get_account_key, resolve_env_name
     from trader.us.db.repos import _get_engine_or_none
     from trader.us.data_provider import USDataProvider
@@ -59,7 +80,10 @@ def settle_verified_stop_debts_once(*, provider, trade_date: str,
         raise RuntimeError("STAGE4_STOP_SETTLEMENT_PRACTICE_ONLY")
     # Never request an expensive broker balance merely to prove that no
     # protective debts exist. This worker is invoked every Stage4 cycle.
-    debts=load_pending_stop_obligations(env="practice")
+    if budget is not None:budget.require("load_pending")
+    debts=load_pending_stop_obligations(env="practice",**({"budget":budget} if budget else {}))
+    progress["total_pending"]=len(debts)
+    if budget is not None:budget.require("load_pending_done")
     if not debts:
         return {"checked":0,"settled":0,"blocked":0,"total_pending":0}
     global _DEFERRED_SETTLEMENT_CURSOR
@@ -81,6 +105,8 @@ def settle_verified_stop_debts_once(*, provider, trade_date: str,
     eligible=[]
     blocked=0
     for debt in selected:
+        progress["blocked"]=blocked
+        if budget is not None:budget.require("preflight_claim")
         symbol=str(debt.get("symbol") or "").upper()
         life=str(debt.get("lifecycle_id") or "")
         epoch=str(debt.get("trading_epoch_id") or "")
@@ -89,6 +115,7 @@ def settle_verified_stop_debts_once(*, provider, trade_date: str,
             blocked+=1
             continue
         with engine.connect() as conn:
+            if budget is not None:budget.prepare(conn,"preflight_claim")
             active=conn.execute(text("""
                 SELECT COUNT(*)
                 FROM us_execution_claims c
@@ -107,7 +134,9 @@ def settle_verified_stop_debts_once(*, provider, trade_date: str,
         # balance I/O and another position DB write cannot possibly settle it.
         # This cheap SELECT is not a terminality inference: a missing original
         # order leaves the stop obligation and every fence unchanged.
+        if budget is not None:budget.require("preflight_original")
         with engine.connect() as conn:
+            if budget is not None:budget.prepare(conn,"preflight_original")
             candidate_originals = conn.execute(text("""
                 SELECT CASE
                     WHEN :current_orders_only AND bool_or(trade_date <> CAST(:trade_date AS DATE))
@@ -182,7 +211,11 @@ def settle_verified_stop_debts_once(*, provider, trade_date: str,
                     "reason=no_eligible_debt result=%s",result)
         return result
 
-    broker_balance=reconcile_positions(provider=provider,trade_date=trade_date)
+    progress["blocked"]=blocked
+    if budget is not None:budget.require("balance_start")
+    broker_balance=reconcile_positions(provider=provider,trade_date=trade_date,
+        **({"stop_settlement_budget":budget} if budget else {}))
+    if budget is not None:budget.require("balance_done")
     if not (broker_balance.get("status")=="OK"
             and broker_balance.get("balance_fetch_status")=="OK"
             and broker_balance.get("authoritative_positions") is True
@@ -201,6 +234,8 @@ def settle_verified_stop_debts_once(*, provider, trade_date: str,
     original_books = {}
     unavailable_days = set()
     for debt in eligible:
+        progress.update(checked=checked,settled=settled,blocked=blocked)
+        if budget is not None:budget.require("post_balance_claim")
         symbol=str(debt.get("symbol") or "").upper()
         life=str(debt.get("lifecycle_id") or "")
         epoch=str(debt.get("trading_epoch_id") or "")
@@ -213,7 +248,9 @@ def settle_verified_stop_debts_once(*, provider, trade_date: str,
         checked+=1
         # Re-check the claim AFTER balance I/O. A new claim appearing while
         # KIS was slow must still prevent terminal debt settlement.
+        progress["checked"]=checked
         with engine.connect() as conn:
+            if budget is not None:budget.prepare(conn,"post_balance_claim")
             active=conn.execute(text("""
                 SELECT COUNT(*)
                 FROM us_execution_claims c
@@ -227,6 +264,7 @@ def settle_verified_stop_debts_once(*, provider, trade_date: str,
             if int(active or 0)>0:
                 blocked+=1
                 continue
+            if budget is not None:budget.prepare(conn,"post_balance_originals")
             orders=conn.execute(text("""
                 SELECT DISTINCT o.trade_date,o.symbol,o.order_no,
                        o.qty_requested,o.qty_filled,o.env,o.trading_epoch_id,
@@ -288,6 +326,7 @@ def settle_verified_stop_debts_once(*, provider, trade_date: str,
             continue
         originals=[]
         for order_row in orders:
+            if budget is not None:budget.require("original_day_lookup")
             order=dict(order_row)
             source_day = str(order["trade_date"])
             try:
@@ -316,7 +355,9 @@ def settle_verified_stop_debts_once(*, provider, trade_date: str,
                     if deadline is not None and time.monotonic() >= deadline:
                         raise KisUSClientError("original order book stage expired")
                     lookup["order_book_snapshot"] = cached[1]
+                if budget is not None:budget.require("original_fill_lookup")
                 evidence = provider.get_fills_by_order_no(**lookup)
+                if budget is not None:budget.require("original_fill_received")
             except KisUSClientError as exc:
                 # One missing historical source must not discard independent
                 # debt processing. The affected lifecycle keeps every fence;
@@ -374,10 +415,13 @@ def settle_verified_stop_debts_once(*, provider, trade_date: str,
             "broker_evidence_ref":"KIS-original-date:"+receipt,
             "observed_at":now,"terminal_orders":originals,
         }
-        if satisfy_stop_obligation_from_broker_proof(debt=debt,proof=proof):
+        if budget is not None:budget.require("terminal_commit",reserve=.25)
+        if satisfy_stop_obligation_from_broker_proof(debt=debt,proof=proof,
+                **({"budget":budget} if budget else {})):
             settled+=1
         else:
             blocked+=1
+    progress.update(checked=checked,settled=settled,blocked=blocked)
     result={"checked":checked,"settled":settled,"blocked":blocked,
             "total_pending":len(debts)}
     logger.info("[US_STAGE4][STOP_SETTLEMENT] %s",result)

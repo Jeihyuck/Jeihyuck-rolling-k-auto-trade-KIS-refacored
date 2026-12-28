@@ -212,9 +212,14 @@ def _get_broker_safety(client, *, symbol: str, exchange: str,
         return False, "KIS_FRESH_GET_" + type(exc).__name__.upper()
 
 
+# Private identity token for the read-only advisory bridge. It cannot be
+# supplied via JSON/order intent and grants no order or broker authority.
+_READ_ONLY_ORIGINAL_DECISION = object()
+
+
 def _evidence_from_db(conn, *, symbol: str, trade_date: str,
                       active_epoch: str, raw_account: str,
-                      intent: dict, current_holding_qty: int | None = None) -> tuple[dict | None,str]:
+                      intent: dict | object, current_holding_qty: int | None = None) -> tuple[dict | None,str]:
     """Read immutable original facts; no SQL UPDATE or guess from ticker."""
     from trader.us.entry_exit_contract import (
         US_ENTRY_EXIT_CONTRACT_VERSION, extract_us_entry_exit_contract,
@@ -254,12 +259,22 @@ def _evidence_from_db(conn, *, symbol: str, trade_date: str,
             or not verify_us_entry_exit_contract(contract)
             or contract.get("sha256")!=digest):
         return None,"FROZEN_ORIGINAL_V2_CONTRACT_UNVERIFIED"
-    inmeta=_json(intent.get("meta"))
-    if (str(intent.get("source_entry_contract_sha256")
-            or inmeta.get("source_entry_contract_sha256") or "")!=digest
-            or str(inmeta.get("source_entry_contract_version") or "")
-            !=US_ENTRY_EXIT_CONTRACT_VERSION):
-        return None,"SELL_NOT_FROM_FROZEN_V2_SIGNAL"
+    if intent is _READ_ONLY_ORIGINAL_DECISION:
+        # The advisory bridge previously selected POSITION_SQL solely to
+        # construct a synthetic digest/version intent, then selected it
+        # again here. The one verified original row above supplies that
+        # same proof. Every downstream claim/fill/owner check remains.
+        intent = {}
+        inmeta = {}
+    else:
+        if not isinstance(intent, dict):
+            return None,"SELL_NOT_FROM_FROZEN_V2_SIGNAL"
+        inmeta=_json(intent.get("meta"))
+        if (str(intent.get("source_entry_contract_sha256")
+                or inmeta.get("source_entry_contract_sha256") or "")!=digest
+                or str(inmeta.get("source_entry_contract_version") or "")
+                !=US_ENTRY_EXIT_CONTRACT_VERSION):
+            return None,"SELL_NOT_FROM_FROZEN_V2_SIGNAL"
     histories=_rows(conn,HISTORICAL_SQL,params)
     if not histories:
         return None,"ORIGINAL_RUNTIME_LIFECYCLE_MISSING"
@@ -781,7 +796,6 @@ def enrich_legacy_nine_v2_decision_position(
     try:
         from trader.us.db.repos import _get_engine_or_none,_active_us_epoch
         from trader.account_state import get_account_key
-        from trader.us.entry_exit_contract import US_ENTRY_EXIT_CONTRACT_VERSION
         engine=_get_engine_or_none()
         if engine is None:
             return position
@@ -790,27 +804,10 @@ def enrich_legacy_nine_v2_decision_position(
             epoch=str(_active_us_epoch(conn, required=True))
             if not _row_in_active_practice_scope(position, account=raw_account, epoch=epoch):
                 return position
-            rows=_rows(conn,POSITION_SQL,{
-                "symbol":symbol,"today":trade_date,"epoch":epoch,
-            })
-            if len(rows)!=1:
-                return position
-            meta=_json(rows[0].get("meta"))
-            digest=str(meta.get("entry_exit_contract_sha256") or "")
-            if not digest:
-                return position
-            decision_intent={
-                "symbol":symbol,"side":"SELL",
-                "strategy_owner":"US_STANDARD",
-                "meta":{
-                    "source_entry_contract_sha256":digest,
-                    "source_entry_contract_version":US_ENTRY_EXIT_CONTRACT_VERSION,
-                },
-            }
             evidence,_=_evidence_from_db(
                 conn,symbol=symbol,trade_date=trade_date,
                 active_epoch=epoch,raw_account=raw_account,
-                intent=decision_intent,
+                intent=_READ_ONLY_ORIGINAL_DECISION,
             )
         if not evidence or _positive(position.get("qty"))!=evidence["holding"]:
             return position
@@ -822,8 +819,8 @@ def enrich_legacy_nine_v2_decision_position(
         if existing and existing!=old_life:
             return position
         source_contract=evidence["original_v2_contract"]
-        existing_sha=str(meta_out.get("entry_exit_contract_sha256") or "")
-        if existing_sha and existing_sha!=evidence["v2_sha"]:
+        if any(str(obj.get("entry_exit_contract_sha256") or "") not in ("",evidence["v2_sha"])
+               for obj in (position,meta_out)):
             return position
         from trader.us.entry_exit_contract import verify_us_entry_exit_contract
         old_contract=meta_out.get("entry_exit_contract")
