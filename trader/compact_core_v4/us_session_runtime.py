@@ -478,6 +478,12 @@ class IsolatedUSSessionRuntime:
         return refresh_pb1_custody_from_account(gateway=self._gateway,custody_refresh=self._custody_refresh,
             workset=self._workset,writer_term=self._writer_term,clock=self._gate.clock,read_balance=read_balance)
 
+    def retire_balance_no_send(self,*,identity,symbol,attempt_id,client_key):
+        """Exact isolated no-transport recovery, separate from new decisions."""
+        from .local_no_send import IsolatedLocalNoSend
+        return IsolatedLocalNoSend(self._gateway).retire_balance_denial(scope=self._scope,
+            identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,writer_term=self._writer_term)
+
     def review_attempt_activity(self, *, attempt_ids):
         """Independent reporting path; never called from decision or dispatch."""
         from .order_activity_review import inspect_attempt_activity

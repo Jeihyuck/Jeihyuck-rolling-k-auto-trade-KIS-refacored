@@ -234,6 +234,43 @@ class KRAccountBalanceRefresh(unittest.TestCase):
             (CustodyRow("005930",10,10),CustodyRow("086280",10,10))))
         self.assertEqual("BALANCE_ACTIVE_ATTEMPT",dict(renewed.outcomes)["005930"])
         self.assertIn("086280",dict(renewed.snapshots))
+        # An exact retired attempt is not a broker rejection. Keep the record,
+        # invalidate only this symbol's stale balance revision and require a GET.
+        before=self.rows()
+        self.assertEqual("BALANCE_NO_SEND_RETIRED_NEEDS_REFRESH",self.rt.retire_balance_no_send(
+            identity=out.identity,symbol="005930",attempt_id=out.attempt_id,client_key="client-late-send"))
+        after=self.rows()
+        self.assertEqual(before["086280"],after["086280"])
+        self.assertEqual(before["005930"]["holding"],after["005930"]["holding"])
+        self.assertEqual(before["005930"]["revision"]+1,after["005930"]["revision"])
+        self.assertTrue(after["005930"]["uncertain"])
+        self.restart()
+        self.assertEqual("BALANCE_NO_SEND_ALREADY_RETIRED",self.rt.retire_balance_no_send(
+            identity=out.identity,symbol="005930",attempt_id=out.attempt_id,client_key="client-late-send"))
+        self.assertEqual(after,self.rows())
+        self.assertEqual("BALANCE_ORIGINAL_REFRESH_REQUIRED",self.rt._custody_refresh.refresh(
+            scope=self.scope,symbol="005930",writer_term=1,expected_revision=after["005930"]["revision"],
+            previous_snapshot_id=after["005930"]["snapshot_id"],new_snapshot_id="caller-only",
+            broker_holding=10,broker_orderable=10,verified_fresh_custody=True))
+        self.assertEqual(after,self.rows())
+        with self.engine.connect() as db:
+            self.assertTrue(db.execute(sa.select(self.g.reservations.c.terminal)).scalar_one())
+            self.assertEqual("ABANDONED_PRE_SUBMIT",db.execute(sa.select(self.g.attempts.c.attempt_state)).scalar_one())
+            self.assertEqual("OPEN",db.execute(sa.select(self.g.actions.c.action_state)).scalar_one())
+            self.assertIsNone(db.execute(sa.select(self.g.actions.c.active_attempt_id)).scalar_one())
+            self.assertEqual("PROVEN_NO_TRANSPORT_BALANCE",db.execute(sa.select(self.g.dispatch_journal.c.status)).scalar_one())
+        refreshed=self.rt.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
+            (CustodyRow("005930",10,10),CustodyRow("086280",10,10))))
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",dict(refreshed.outcomes)["005930"])
+        self.assertFalse(self.rows()["005930"]["uncertain"])
+        # No implicit retry authority.
+        self.assertEqual(1,self.count(self.g.reservations))
+        self.assertEqual([],fake.requests)
+        fresh_snap=dict(refreshed.snapshots)["005930"]
+        self.now+=timedelta(seconds=1)
+        retry=self.reserve(self.claim("005930",94,seq=2),"new-stop",custody_snapshot_id=fresh_snap,native_tick_id="native-tick-2")
+        self.assertEqual("SEMANTIC_CLAIM_BLOCKED",retry.status)
+        self.assertEqual(1,self.count(self.g.reservations))
 
     def test_crash_in_fake_transport_never_produces_no_transport_evidence(self):
         from trader.compact_core_v4.preio_fence import FakeTransport
@@ -251,8 +288,35 @@ class KRAccountBalanceRefresh(unittest.TestCase):
         self.now+=timedelta(seconds=30)
         self.restart()
         self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_sell_fake(permit,FakeTransport(),verified_fresh_quote=True))
+        self.assertEqual("BALANCE_NO_SEND_JOURNAL_UNPROVEN",self.rt.retire_balance_no_send(
+            identity=out.identity,symbol="005930",attempt_id=out.attempt_id,client_key="client-ambiguous"))
         with self.engine.connect() as db:
             self.assertEqual("POSSIBLE_SEND",db.execute(sa.select(self.g.dispatch_journal.c.status)).scalar_one())
+            self.assertFalse(db.execute(sa.select(self.g.reservations.c.terminal)).scalar_one())
+
+    def test_original_evidence_conflict_prevents_retirement(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        result=self.rt.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
+            (CustodyRow("005930",10,10),CustodyRow("086280",10,10))))
+        snap=dict(result.snapshots)["005930"]
+        self.now+=timedelta(seconds=29)
+        out=self.reserve(self.claim("005930",94),"contradiction",custody_snapshot_id=snap)
+        permit=self.rt.arm_sell(identity=out.identity,symbol="005930",attempt_id=out.attempt_id,
+            writer_term=1,custody_snapshot_id=snap,verified_fresh_quote=True)
+        self.now+=timedelta(seconds=1)
+        self.assertEqual("FINAL_BALANCE_NO_TRANSPORT_RECORDED",self.rt.dispatch_sell_fake(permit,FakeTransport(),verified_fresh_quote=True))
+        # Inject retained original ACK evidence to exercise the recovery
+        # fence, not a fabricated successful broker call or position update.
+        with self.engine.begin() as db:
+            db.execute(self.g.ack_bindings.insert().values(attempt_id=out.attempt_id,market="KR",
+                account=self.account,symbol="005930",side="SELL",trade_date=self.scope.trading_date,
+                exchange="KRX",broker_order_no="contradictory-ack",client_key="client-contradiction",proof_digest="fixture"))
+        before=self.rows()
+        self.assertEqual("BALANCE_NO_SEND_EXTERNAL_EVIDENCE_PRESENT",self.rt.retire_balance_no_send(
+            identity=out.identity,symbol="005930",attempt_id=out.attempt_id,client_key="client-contradiction"))
+        self.assertEqual(before,self.rows())
+        self.assertEqual(0,self.count(self.g.local_no_send))
+        with self.engine.connect() as db:
             self.assertFalse(db.execute(sa.select(self.g.reservations.c.terminal)).scalar_one())
 
     def test_old_account_observation_cannot_refresh_later_symbol(self):
@@ -336,6 +400,26 @@ class USAccountBalanceRefresh(unittest.TestCase):
         with self.engine.connect() as db:
             self.assertEqual("PROVEN_NO_TRANSPORT_BALANCE",db.execute(sa.select(self.g.dispatch_journal.c.status)).scalar_one())
             self.assertFalse(db.execute(sa.select(self.g.reservations.c.terminal)).scalar_one())
+        self.assertEqual("BALANCE_NO_SEND_RETIRED_NEEDS_REFRESH",self.runtime.retire_balance_no_send(
+            identity=r["identity"],symbol="A",attempt_id=r["attempt_id"],client_key=r["client_order_key"]))
+        with self.engine.connect() as db:
+            self.assertTrue(db.execute(sa.select(self.g.reservations.c.terminal)).scalar_one())
+            self.assertEqual("ABANDONED_PRE_SUBMIT",db.execute(sa.select(self.g.attempts.c.attempt_state)).scalar_one())
+            self.assertEqual(10,db.execute(sa.select(self.g.custody.c.holding).where(
+                self.g.custody.c.market=="US",self.g.custody.c.symbol=="A")).scalar_one())
+        renewed=self.runtime.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
+            (CustodyRow("A",10,10),CustodyRow("TQQQ",29,29))))
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",dict(renewed.outcomes)["A"])
+        # A contradictory ACK must fence the symbol, not resurrect/settle it.
+        from trader.compact_core_v4.settlement_inbox import IsolatedSettlementInbox
+        self.assertEqual("LOCAL_NO_SEND_ACK_CONFLICT_FENCED",IsolatedSettlementInbox(self.g).bind_ack(
+            identity=r["identity"],symbol="A",attempt_id=r["attempt_id"],client_key=r["client_order_key"],
+            broker_order_no="late-fictional-ack",exchange="NASD",proof_digest="fixture",authoritative_ack=True))
+        with self.engine.connect() as db:
+            self.assertTrue(db.execute(sa.select(self.g.custody.c.uncertain).where(
+                self.g.custody.c.market=="US",self.g.custody.c.symbol=="A")).scalar_one())
+        self.assertEqual(0,self.count(self.g.ack_bindings))
+        self.assertEqual([],fake.requests)
 
     def test_verified_account_snapshot_to_us_hard_stop_and_native_receipt(self):
         from trader.compact_core_v4.preio_fence import FakeTransport

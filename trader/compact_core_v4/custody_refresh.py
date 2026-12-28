@@ -61,7 +61,11 @@ class IsolatedCustodyRefresh:
             pending=conn.execute(sa.select(self.g.receipts.c.digest).where(self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
             if pending is not None:
                 return "FILL_EVIDENCE_PENDING"
-            if row["uncertain"] and row["uncertain_reason"] not in {"FILL_REQUIRES_FRESH_CUSTODY","TERMINAL_REQUIRES_FRESH_CUSTODY"}:
+            if row["uncertain"] and row["uncertain_reason"]=="BALANCE_NO_SEND_REQUIRES_ORIGINAL_REFRESH":
+                # The retired balance-denied attempt requires a distinct
+                # original-account read, not a generic caller freshness flag.
+                if _balance_fence is None:return "BALANCE_ORIGINAL_REFRESH_REQUIRED"
+            elif row["uncertain"] and row["uncertain_reason"] not in {"FILL_REQUIRES_FRESH_CUSTODY","TERMINAL_REQUIRES_FRESH_CUSTODY"}:
                 return "UNRESOLVED_CUSTODY_FENCE"
             if _balance_fence is not None and not observed<=clock()<observed+timedelta(seconds=30):
                 return "BALANCE_REFRESH_EVIDENCE_EXPIRED"
