@@ -150,6 +150,28 @@ def _rows(conn, sql: str, params: dict) -> list[dict]:
     return [dict(row) for row in conn.execute(text(sql), params).mappings().all()]
 
 
+def _advisory_original_rows(conn, queries: dict[str, str], params: dict) -> dict[str, list[dict]]:
+    """Read the original evidence rows in one PostgreSQL statement.
+
+    SQL fragments are internal constants, not inputs from the broker/caller.
+    Each ARRAY subquery preserves its original ORDER BY and every row (no
+    cross-product, aggregation by symbol, or LIMIT added). This is a fresh
+    statement snapshot, never a cache or an authority to submit an order.
+    """
+    projections = ",\n".join(
+        f"ARRAY(SELECT row_to_json(src) FROM ({query}) AS src) AS {key}"
+        for key, query in queries.items()
+    )
+    row = conn.execute(text("SELECT " + projections), params).mappings().one()
+    result = {}
+    for key in queries:
+        rows = row[key]
+        if not isinstance(rows, list) or any(not isinstance(item, dict) for item in rows):
+            raise ValueError("US_LEGACY_ADVISORY_BATCH_RESULT_INVALID")
+        result[key] = rows
+    return result
+
+
 def _row_in_active_practice_scope(
     row: dict, *, account: str, epoch: str,
 ) -> bool:
@@ -227,7 +249,18 @@ def _evidence_from_db(conn, *, symbol: str, trade_date: str,
     )
 
     params={"symbol": symbol, "today": trade_date, "epoch": active_epoch}
-    poses=_rows(conn,POSITION_SQL,params)
+    # Only read-only decision/HWM proof can use the consolidated projection.
+    # The canonical SELL authorization continues to read its original rows,
+    # including the separate pending-order and fresh broker safety checks.
+    advisory_batch = (
+        intent is _READ_ONLY_ORIGINAL_DECISION
+        and getattr(getattr(conn, "dialect", None), "name", None) == "postgresql"
+    )
+    head_rows = _advisory_original_rows(conn, {
+        "positions": POSITION_SQL, "histories": HISTORICAL_SQL,
+        "buys": ORIGINAL_BUY_SQL, "fills": FILLS_SQL,
+    }, params) if advisory_batch else {}
+    poses = head_rows["positions"] if advisory_batch else _rows(conn,POSITION_SQL,params)
     if len(poses)!=1:
         return None,"ONE_LEGACY_POSITION_NOT_PROVEN"
     pos=poses[0]
@@ -275,7 +308,7 @@ def _evidence_from_db(conn, *, symbol: str, trade_date: str,
                 or str(inmeta.get("source_entry_contract_version") or "")
                 !=US_ENTRY_EXIT_CONTRACT_VERSION):
             return None,"SELL_NOT_FROM_FROZEN_V2_SIGNAL"
-    histories=_rows(conn,HISTORICAL_SQL,params)
+    histories = head_rows["histories"] if advisory_batch else _rows(conn,HISTORICAL_SQL,params)
     if not histories:
         return None,"ORIGINAL_RUNTIME_LIFECYCLE_MISSING"
     history=_json(histories[0].get("lifecycle"))
@@ -293,7 +326,7 @@ def _evidence_from_db(conn, *, symbol: str, trade_date: str,
         return None,"HISTORICAL_RUNTIME_SCOPE_UNVERIFIED"
     if _json(pos.get("meta")).get("position_lifecycle_id") not in (None, "", original_cycle):
         return None,"LEGACY_POSITION_META_SCOPE_CONFLICT"
-    buys=_rows(conn,ORIGINAL_BUY_SQL,params)
+    buys = head_rows["buys"] if advisory_batch else _rows(conn,ORIGINAL_BUY_SQL,params)
     if len(buys)!=1:
         return None,"ORIGINAL_BUY_NOT_UNIQUE"
     buy=buys[0]
@@ -350,7 +383,7 @@ def _evidence_from_db(conn, *, symbol: str, trade_date: str,
             and row.get("client_order_key")
         )
 
-    fills=_rows(conn,FILLS_SQL,params)
+    fills = head_rows["fills"] if advisory_batch else _rows(conn,FILLS_SQL,params)
     if (len([f for f in fills if f.get("side")=="BUY"])!=1 or
             not all(str(f.get("trade_date"))>=opened for f in fills)):
         return None,"LEGACY_FILL_ORIGIN_INCOMPLETE"
@@ -386,7 +419,11 @@ def _evidence_from_db(conn, *, symbol: str, trade_date: str,
             return None,"UNSUPPORTED_FILL_SIDE"
     if net!=holding:
         return None,"ORIGINAL_FILL_NET_NOT_CURRENT_HOLDING"
-    sells=_rows(conn,SELL_ORDERS_SQL,params)
+    tail_rows = _advisory_original_rows(conn, {
+        "sells": SELL_ORDERS_SQL, "stages": STAGES_SQL,
+        "pending": HISTORICAL_PENDING_SQL,
+    }, params) if advisory_batch else {}
+    sells = tail_rows["sells"] if advisory_batch else _rows(conn,SELL_ORDERS_SQL,params)
     sale_proofs=[]
     zero_fill_sell_proofs=[]
     matched_sells=set()
@@ -439,7 +476,7 @@ def _evidence_from_db(conn, *, symbol: str, trade_date: str,
         sale_proofs.append((key[0],str(order["order_no"]),requested,qty))
     if matched_sells!=set(fill_sells):
         return None,"SELL_ORDER_FILL_COUNT_MISMATCH"
-    stages=_rows(conn,STAGES_SQL,params)
+    stages = tail_rows["stages"] if advisory_batch else _rows(conn,STAGES_SQL,params)
     done=set()
     for stage in stages:
         stage_id=str(stage.get("position_lifecycle_id") or "")
@@ -451,7 +488,7 @@ def _evidence_from_db(conn, *, symbol: str, trade_date: str,
                         intent.get("profit_capture_stage") or "").lower()
     if requested_stage and requested_stage in done:
         return None,"TP_STAGE_ALREADY_COMPLETE"
-    pending=_rows(conn,HISTORICAL_PENDING_SQL,params)
+    pending = tail_rows["pending"] if advisory_batch else _rows(conn,HISTORICAL_PENDING_SQL,params)
     if len(pending)>100:
         return None,"HISTORICAL_SELL_PENDING_OVERFLOW"
     unresolved=[]
