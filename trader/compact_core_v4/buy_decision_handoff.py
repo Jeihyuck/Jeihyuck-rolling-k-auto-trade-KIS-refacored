@@ -280,7 +280,9 @@ class IsolatedBuyDecisionHandoff:
             if not self._session.allows_item(claim.item):return False
             if _tqqq_buy is not None:
                 now=self._session.clock()
-                return now<=datetime.fromisoformat(_tqqq_buy.quote_deadline) and now<=datetime.fromisoformat(_tqqq_buy.cash_deadline)
+                return (self._session.allows_buy(claim.scope,infinite=True)
+                        and now<=datetime.fromisoformat(_tqqq_buy.quote_deadline)
+                        and now<=datetime.fromisoformat(_tqqq_buy.cash_deadline))
             if _kr_infinite_add is not None:
                 now=self._session.clock()
                 return (self._session.allows(claim.scope,entry=True)

@@ -35,7 +35,7 @@ class USSessionWindow:
             us_calendar_load_error, us_calendar_supported_years)
         from trader.us.runner.session_restart_window import _AM_START, _AM_END, _PM_START
         if (not isinstance(self.scope, Scope) or self.scope.market != "US"
-                or self.owner not in ("am", "afternoon")
+                or self.owner not in ("am", "afternoon", "protection_day")
                 or not all(_aware(v) for v in (self.entry_stop, self.owner_cap))):
             raise ValueError("unproven US window")
         day = self.scope.trading_date
@@ -43,14 +43,15 @@ class USSessionWindow:
                 or not is_us_trading_day(day)):
             raise ValueError("unverified or closed native US calendar")
         close = regular_close_time_for_date(day)
-        start = datetime.combine(day, _AM_START if self.owner == "am" else _PM_START, NY)
+        start = datetime.combine(day, _PM_START if self.owner == "afternoon" else _AM_START, NY)
         boundary = datetime.combine(day, min(_AM_END, close) if self.owner == "am" else close, NY)
         end = min(self.owner_cap, boundary)
         # On a half-day the afternoon window is empty. Explicit short caps
         # and the old buy cutoff can only restrict, never extend, the window.
         if (start >= end or self.owner_cap.astimezone(NY).date() != day
                 or self.entry_stop.astimezone(NY).date() != day
-                or self.entry_stop < start):
+                or self.entry_stop < start
+                or (self.owner == "protection_day" and self.entry_stop != start)):
             raise ValueError("empty or inconsistent US window")
         object.__setattr__(self, "start", start)
         object.__setattr__(self, "hard_end", end)
@@ -62,7 +63,7 @@ class USSessionWindow:
         if (scope != self.scope or not isinstance(lane, Lane) or not _aware(at)
                 or not self.start <= at < self.last_start):
             return False
-        return lane is not Lane.ENTRY or at < self.entry_stop
+        return lane is not Lane.ENTRY or (self.owner != "protection_day" and at < self.entry_stop)
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,15 @@ class IsolatedUSSessionGate:
 
     def allows(self, scope, *, entry):
         return self.window.allows(scope, Lane.ENTRY if entry else Lane.PB1_PROTECTION, self.clock())
+
+    def allows_buy(self, scope, *, infinite):
+        """The dedicated full-day protective owner never creates BUY authority.
+
+        Legacy AM/PM retains its original PB1 cutoff and dedicated TQQQ
+        timing policy. An INFINITE_PROTECTION quote is not a buy permission.
+        """
+        return (self.window.owner != "protection_day"
+                and self.allows(scope, entry=not infinite))
 
     def allows_item(self, item):
         from .decision_inputs import BoundDecisionInput
