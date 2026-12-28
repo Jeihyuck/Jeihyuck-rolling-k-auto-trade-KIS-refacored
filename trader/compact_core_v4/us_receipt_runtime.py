@@ -25,6 +25,12 @@ class IsolatedUSReceiptRuntime:
             "BUY": (self.buy, buy_outcomes, cash_gate.reserved, cash_gate.reserved.c.qty),
         }
 
+    def discover_pending(self, *, cursor=None, attempt_limit=4, receipt_limit=32):
+        """Discover durable receipt candidates after restart without send authority."""
+        from .receipt_recovery import discover_pending_receipts
+        return discover_pending_receipts(self.g, self.scope, cursor=cursor,
+            attempt_limit=attempt_limit, receipt_limit=receipt_limit)
+
     def _linked(self, *, side, identity, symbol, attempt_id, client_key):
         if (not isinstance(side, str) or side not in self.routes or not isinstance(identity, SemanticActionIdentity)
                 or identity.env != "practice" or identity.market != "US"
