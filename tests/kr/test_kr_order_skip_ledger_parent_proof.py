@@ -167,14 +167,14 @@ def test_transient_statement_failure_retries_same_event_once():
     eng.dispose()
 
 
-def test_postgres_isolated_service_exact_rows_and_statement_counts():
-    import unittest
-    url=os.environ.get("KR_LEDGER_TEST_POSTGRES_URL")
-    expected="postgresql+psycopg2://postgres:postgres@localhost:5432/kr_ledger_ci"
-    # The only network path is the explicitly named CI-local ephemeral DB.
-    if url!=expected or os.environ.get("GITHUB_ACTIONS")!="true":
-        raise unittest.SkipTest("dedicated local PostgreSQL CI service only")
-    before,old=run_batch("0",url)
-    after,new=run_batch("1",url)
-    assert before==(90,60) and after==(30,30)
-    assert old==new
+# The general no-skip KR suites have a different database service. The
+# dedicated workflow selects this exact test node explicitly, so a missing
+# service selector is a failure there rather than a silently skipped test.
+PG_TEST_URL="postgresql+psycopg2://postgres:postgres@localhost:5432/kr_ledger_ci"
+if (os.environ.get("KR_LEDGER_TEST_POSTGRES_URL")==PG_TEST_URL
+        and os.environ.get("GITHUB_ACTIONS")=="true"):
+    def test_postgres_isolated_service_exact_rows_and_statement_counts():
+        before,old=run_batch("0",PG_TEST_URL)
+        after,new=run_batch("1",PG_TEST_URL)
+        assert before==(90,60) and after==(30,30)
+        assert old==new

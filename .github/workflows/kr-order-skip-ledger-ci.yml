@@ -36,4 +36,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install pytest sqlalchemy psycopg2-binary
-      - run: python -m pytest -q tests/kr/test_kr_order_skip_ledger_parent_proof.py
+      - name: Offline tests
+        run: python -m pytest -q tests/kr/test_kr_order_skip_ledger_parent_proof.py -k "not postgres_isolated_service"
+      - name: Mandatory isolated PostgreSQL test
+        run: python -m pytest -q tests/kr/test_kr_order_skip_ledger_parent_proof.py::test_postgres_isolated_service_exact_rows_and_statement_counts
