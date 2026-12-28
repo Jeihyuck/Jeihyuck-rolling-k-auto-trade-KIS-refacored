@@ -15,6 +15,72 @@ def witness(scope, account, now, rows):
         "kis_authenticated_balance", True, True, True, rows, balance_rows_digest(rows))
 
 
+def assert_balance_close(test,runtime,scope,holdings,attempt,client,symbol):
+    """Actual runtime close review after proven denial + original balance refresh."""
+    from decimal import Decimal
+    from trader.compact_core_v4.close_review import FinalBrokerSnapshot, FinalBrokerHolding
+    from trader.compact_core_v4.close_order_review import FinalOrder, FinalOrderSnapshot
+    from trader.settlement.schema import evidence
+    cutoff=(runtime._protection.window.market_close if scope.market=="KR"
+            else runtime._gate.window.market_close)
+    original_now=test.now
+    test.now=cutoff+timedelta(seconds=1)
+    original=FinalOrderSnapshot(scope,cutoff,"a"*64,True,())
+    balance=FinalBrokerSnapshot(scope,cutoff,"b"*64,True,True,
+        "KRW" if scope.market=="KR" else "USD",Decimal(100),
+        tuple(FinalBrokerHolding(s,h,o) for s,h,o in holdings))
+    def check(orders=original):
+        return runtime.review_close(expected_holdings=frozenset(s for s,_,_ in holdings),
+            day_exit_symbols=frozenset(),broker_snapshot=balance,original_orders=orders)
+    def reasons(result):
+        return {r for row in result.symbols for r in row.reasons}
+    try:
+        statements=[]
+        def capture(c,cursor,stmt,p,ctx,m):statements.append(stmt.strip().upper())
+        sa.event.listen(test.engine,"before_cursor_execute",capture)
+        try:
+            result=check()
+            test.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",result.state,result)
+        finally:sa.event.remove(test.engine,"before_cursor_execute",capture)
+        test.assertEqual(9,sum(s.startswith("SELECT") for s in statements))
+        test.assertFalse(any(s.startswith(("UPDATE","INSERT","DELETE")) for s in statements))
+        journal=test.g.dispatch_journal
+        with test.engine.connect() as c:
+            old=c.execute(sa.select(journal).where(journal.c.attempt_id==attempt)).mappings().one()
+        # A journal exists but is not trustworthy if any exact marker link changes.
+        for column,bad in (("status","POSSIBLE_SEND"),("writer_term",99),
+                           ("action_key","bad"),("snapshot_id","unrelated"),("token_digest","x"*64)):
+            with test.engine.begin() as c:
+                c.execute(journal.update().where(journal.c.attempt_id==attempt).values({column:bad}))
+            test.assertIn("FINAL_LOCAL_NO_SEND_UNPROVEN",reasons(check()))
+            with test.engine.begin() as c:
+                c.execute(journal.update().where(journal.c.attempt_id==attempt).values({column:old[column]}))
+        with test.engine.begin() as c:
+            c.execute(journal.delete().where(journal.c.attempt_id==attempt))
+        test.assertIn("FINAL_LOCAL_NO_SEND_UNPROVEN",reasons(check()))
+        with test.engine.begin() as c:
+            c.execute(journal.insert().values(**dict(old)))
+        unexpected=FinalOrder(symbol,"KRX" if scope.market=="KR" else "NASD",
+                             "unexpected","SELL",10,0,0,10,Decimal(0))
+        test.assertIn("FINAL_ORIGINAL_ORDER_NOT_LINKED_LOCALLY",
+            reasons(check(replace(original,orders=(unexpected,)))))
+        # Even standalone original evidence without an application contradicts
+        # no transport; there is no permission to silently ignore it.
+        with test.engine.begin() as c:
+            c.execute(evidence.insert().values(evidence_id="contradiction",settlement_key="unknown",
+                env="practice",market=scope.market,account_scope=test.account,trading_epoch_id=scope.epoch,
+                strategy_owner="PB1" if scope.market=="KR" else "US_STANDARD",
+                position_cycle_id="c1" if scope.market=="KR" else "cycle",client_order_key=client,
+                broker_trade_date=scope.trading_date,exchange=unexpected.exchange,
+                broker_order_no="unexpected",side="SELL",evidence_type="KIS_ORDER_CUMULATIVE_ACTUAL",
+                evidence_digest="fixture",confirmed_cumulative_qty=1,currency=balance.currency))
+        test.assertIn("FINAL_LOCAL_NO_SEND_UNPROVEN",reasons(check()))
+        with test.engine.begin() as c:
+            c.execute(evidence.delete().where(evidence.c.evidence_id=="contradiction"))
+        test.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",check().state)
+    finally:test.now=original_now
+
+
 class KRBalancePoll(unittest.TestCase):
     setUp = kr.KRRuntimeProtection.setUp
     tearDown = kr.KRRuntimeProtection.tearDown
@@ -263,6 +329,9 @@ class KRAccountBalanceRefresh(unittest.TestCase):
             (CustodyRow("005930",10,10),CustodyRow("086280",10,10))))
         self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",dict(refreshed.outcomes)["005930"])
         self.assertFalse(self.rows()["005930"]["uncertain"])
+        assert_balance_close(self,self.rt,self.scope,
+            (("005930",10,10),("086280",10,10),("122630",66,66)),
+            out.attempt_id,"client-late-send","005930")
         # No implicit retry authority.
         self.assertEqual(1,self.count(self.g.reservations))
         self.assertEqual([],fake.requests)
@@ -410,6 +479,8 @@ class USAccountBalanceRefresh(unittest.TestCase):
         renewed=self.runtime.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
             (CustodyRow("A",10,10),CustodyRow("TQQQ",29,29))))
         self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",dict(renewed.outcomes)["A"])
+        assert_balance_close(self,self.runtime,self.us,(("A",10,10),("TQQQ",29,29)),
+            r["attempt_id"],r["client_order_key"],"A")
         # A contradictory ACK must fence the symbol, not resurrect/settle it.
         from trader.compact_core_v4.settlement_inbox import IsolatedSettlementInbox
         self.assertEqual("LOCAL_NO_SEND_ACK_CONFLICT_FENCED",IsolatedSettlementInbox(self.g).bind_ack(
