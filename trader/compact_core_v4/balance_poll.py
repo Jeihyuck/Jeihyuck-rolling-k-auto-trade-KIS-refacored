@@ -7,6 +7,7 @@ complete, validated source read. A delayed GET cannot authorize anything.
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
+from math import ceil
 from uuid import uuid4
 
 import sqlalchemy as sa
@@ -23,6 +24,32 @@ class BalancePollResult:
     status: str
     balance: OriginalBalance | None = None
     retry_after_seconds: float = 0.0
+
+
+@dataclass(frozen=True)
+class BalanceCircuitWitness:
+    """Isolated source adapter's local circuit horizon, never balance proof.
+
+    Only the exact KR account balance GET is supported. Other endpoints and
+    malformed/stale observations retain generic failure pacing.
+    """
+    scope: Scope
+    observed_at: datetime
+    retry_at: datetime
+    endpoint: str
+
+    def verified_retry_ms(self,scope,started,ended):
+        if (self.scope!=scope or scope.market!="KR"
+                or self.endpoint!="GET /uapi/domestic-stock/v1/trading/inquire-balance"):
+            return None
+        try:
+            if (not isinstance(self.observed_at,datetime) or self.observed_at.utcoffset() is None
+                    or not isinstance(self.retry_at,datetime) or self.retry_at.utcoffset() is None
+                    or not started<=self.observed_at<=ended<self.retry_at):
+                return None
+            return ceil(self.retry_at.timestamp()*1000)
+        except (ValueError,TypeError,OverflowError,OSError):
+            return None
 
 
 class IsolatedBalancePoll:
@@ -71,6 +98,8 @@ class IsolatedBalancePoll:
         verified = (stamp <= end_ms < stamp+30_000 and isinstance(candidate, OriginalBalance)
                     and candidate.verified(market=scope.market,account_scope=key["account"],epoch=scope.epoch,
                                            trade_date=scope.trading_date,started=started,ended=ended))
+        circuit_ms=(candidate.verified_retry_ms(scope,started,ended)
+                    if stamp<=end_ms<stamp+30_000 and type(candidate) is BalanceCircuitWitness else None)
         with self.g.engine.begin() as db:
             writer = self.g._locked(db, self.g.writer, key, "term")
             row = self.g._locked(db, tbl, key, "failures")
@@ -82,9 +111,15 @@ class IsolatedBalancePoll:
                 return BalancePollResult("BALANCE_SOURCE_VERIFIED", candidate)
             failures = min(row["failures"]+1,5)
             delay = min(60,5*2**(failures-1))
+            next_ms=max(stamp,end_ms)+delay*1000
+            # One scoped durable delay, no need for another read simply to
+            # rediscover the same still-open local endpoint.
+            if circuit_ms is not None and current:
+                next_ms=max(next_ms,circuit_ms)
             db.execute(tbl.update().where(where).values(active_token=None,lease_until_ms=None,failures=failures,
-                                                        next_ms=max(stamp,end_ms)+delay*1000))
-        return BalancePollResult("BALANCE_SOURCE_UNVERIFIED",retry_after_seconds=delay)
+                                                        next_ms=next_ms))
+        return BalancePollResult("BALANCE_SOURCE_CIRCUIT_OPEN" if circuit_ms is not None and current
+            else "BALANCE_SOURCE_UNVERIFIED",retry_after_seconds=(next_ms-end_ms)/1000)
 
 
 @dataclass(frozen=True)
@@ -92,6 +127,7 @@ class AccountCustodyRefreshResult:
     source_status: str
     outcomes: tuple[tuple[str,str],...]=()
     snapshots: tuple[tuple[str,str],...]=()
+    retry_after_seconds: float=0.0
 
 
 def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_term,clock,read_balance):
@@ -111,15 +147,22 @@ def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_te
     # Take the exact revision BEFORE the network read and release DB locks.
     # The refresh kernel rechecks revision, binding, writer and pending orders.
     c,b=gateway.custody,gateway.binding
-    with gateway.engine.connect() as db:
-        rows=db.execute(sa.select(c.c.symbol,c.c.revision,c.c.snapshot_id,b.c.owner,b.c.lifecycle)
-            .select_from(c.join(b,sa.and_(c.c.market==b.c.market,c.c.account==b.c.account,c.c.symbol==b.c.symbol)))
-            .where(gateway._where(c,key),b.c.epoch==scope.epoch,c.c.symbol.in_(symbols),c.c.holding>0)).all()
     by_symbol={}
-    for row in rows:by_symbol.setdefault(row.symbol,[]).append(row)
-    result=IsolatedBalancePoll(gateway,clock).poll(scope=scope,writer_term=writer_term,read_balance=read_balance)
+    def read_with_revision(read_scope):
+        # A deferred or competing source read need not requery all ordinary
+        # holdings. Capture revision only after the one read lease is owned,
+        # still strictly BEFORE the original account read.
+        with gateway.engine.connect() as db:
+            rows=db.execute(sa.select(c.c.symbol,c.c.revision,c.c.snapshot_id,b.c.owner,b.c.lifecycle)
+                .select_from(c.join(b,sa.and_(c.c.market==b.c.market,c.c.account==b.c.account,c.c.symbol==b.c.symbol)))
+                .where(gateway._where(c,key),b.c.epoch==scope.epoch,c.c.symbol.in_(symbols),c.c.holding>0)).all()
+        for row in rows:by_symbol.setdefault(row.symbol,[]).append(row)
+        return read_balance(read_scope)
+    if not callable(read_balance):
+        raise ValueError("exact isolated account read required")
+    result=IsolatedBalancePoll(gateway,clock).poll(scope=scope,writer_term=writer_term,read_balance=read_with_revision)
     if result.balance is None:
-        return AccountCustodyRefreshResult(result.status)
+        return AccountCustodyRefreshResult(result.status,retry_after_seconds=result.retry_after_seconds)
     observed=result.balance.observed_at
     by_native={row.symbol:row for row in result.balance.rows}
     outcomes=[];snapshots=[]

@@ -122,6 +122,59 @@ class KRBalancePoll(unittest.TestCase):
         stop=self.reserve(self.claim("086280",94),"stop")
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",stop.status)
 
+    def test_verified_56_second_circuit_horizon_survives_restart_and_refresh(self):
+        from trader.compact_core_v4.balance_poll import BalanceCircuitWitness
+        start=self.now; calls=[]
+        def source(scope):
+            calls.append(self.now)
+            if len(calls)==1:
+                return BalanceCircuitWitness(scope,self.now,self.now+timedelta(seconds=56),
+                    "GET /uapi/domestic-stock/v1/trading/inquire-balance")
+            return witness(scope,self.account,self.now,
+                           (CustodyRow("005930",10,10),CustodyRow("086280",10,10)))
+        first=self.rt.refresh_pb1_balance_source(read_balance=source)
+        self.assertEqual(("BALANCE_SOURCE_CIRCUIT_OPEN",56.0),(first.source_status,first.retry_after_seconds))
+        self.assertEqual((),first.snapshots)
+        scans=[]
+        def capture(c,cursor,stmt,p,ctx,m):
+            if "JOIN cc_v4_iso_binding" in stmt:scans.append(stmt)
+        sa.event.listen(self.engine,"before_cursor_execute",capture)
+        try:
+            for n in range(1,56):
+                self.now=start+timedelta(seconds=n)
+                if n in (10,40):self.restart()
+                retry=self.rt.refresh_pb1_balance_source(read_balance=source)
+                self.assertEqual(("BALANCE_RETRY_DEFERRED",56-n),(retry.source_status,retry.retry_after_seconds))
+        finally:sa.event.remove(self.engine,"before_cursor_execute",capture)
+        self.assertEqual([],scans) # 55 deferred wakes, no custody/binding reread
+        self.assertEqual([start],calls)
+        self.assertEqual(0,self.count(self.g.reservations))
+        self.now=start+timedelta(seconds=56)
+        fresh=self.rt.refresh_pb1_balance_source(read_balance=source)
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",fresh.source_status)
+        self.assertEqual(2,len(fresh.snapshots))
+        self.assertEqual([start,self.now],calls)
+
+    def test_invalid_circuit_witness_cannot_extend_other_scope_or_old_read(self):
+        from trader.compact_core_v4.balance_poll import BalanceCircuitWitness
+        for bad in ("other-endpoint","old","other-scope","past"):
+            start=self.now
+            def source(scope):
+                candidate=BalanceCircuitWitness(scope,self.now,self.now+timedelta(seconds=56),
+                    "GET /uapi/domestic-stock/v1/trading/inquire-balance")
+                if bad=="other-endpoint":return replace(candidate,endpoint="GET /uapi/domestic-stock/v1/trading/inquire-psbl-order")
+                if bad=="old":return replace(candidate,observed_at=start-timedelta(seconds=1))
+                if bad=="other-scope":return replace(candidate,scope=replace(scope,account="wrong"))
+                return replace(candidate,retry_at=self.now)
+            result=self.rt.poll_balance_source(read_balance=source)
+            self.assertEqual("BALANCE_SOURCE_UNVERIFIED",result.status)
+            self.assertLessEqual(result.retry_after_seconds,40)
+            self.now+=timedelta(seconds=result.retry_after_seconds)
+            # Success resets the counter, and does not authorize orders.
+            result=self.rt.poll_balance_source(read_balance=lambda scope:witness(scope,self.account,self.now,()))
+            self.assertEqual("BALANCE_SOURCE_VERIFIED",result.status)
+        self.assertEqual(0,self.count(self.g.reservations))
+
     def test_in_flight_competing_reader_and_stale_source_no_authority(self):
         start=self.now
         competing_calls=[]
