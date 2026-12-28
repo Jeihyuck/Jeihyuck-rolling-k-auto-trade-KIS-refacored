@@ -72,7 +72,7 @@ class IsolatedKRSessionRuntime:
         self._inbox=IsolatedDurableDecisionInbox(gateway.engine)
         self._sell=IsolatedDecisionReservationHandoff(self._inbox,gateway,kr_session_gate=self._protection,native_quote_fence=self._native_quote_fence)
         self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,kr_session_gate=self._entry,native_quote_fence=self._native_quote_fence)
-        self._custody_refresh=IsolatedCustodyRefresh(gateway)
+        self._custody_refresh=IsolatedCustodyRefresh(gateway,cash_gate=cash_gate)
         self._buy_cash_refresh=IsolatedBuyCashRefresh(cash_gate)
         self._sell_cash_refresh=IsolatedKRSellCashRefresh(cash_gate)
         self._sell_fence=IsolatedPreIOFence(gateway,kr_session_gate=self._protection,native_quote_fence=self._native_quote_fence,
@@ -418,6 +418,12 @@ class IsolatedKRSessionRuntime:
         from .balance_poll import IsolatedBalancePoll
         return IsolatedBalancePoll(self._gateway,self._protection.clock).poll(
             scope=self._scope,writer_term=self._writer_term,read_balance=read_balance)
+
+    def refresh_pb1_balance_source(self, *, read_balance):
+        """Independent single account read to revision-fenced ordinary custody."""
+        from .balance_poll import refresh_pb1_custody_from_account
+        return refresh_pb1_custody_from_account(gateway=self._gateway,custody_refresh=self._custody_refresh,
+            workset=self._workset,writer_term=self._writer_term,clock=self._protection.clock,read_balance=read_balance)
 
     def review_attempt_activity(self, *, attempt_ids):
         """Independent reporting path; never called from decision or dispatch."""
