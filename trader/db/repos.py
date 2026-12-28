@@ -6357,6 +6357,30 @@ class LedgerEventsRepo:
                 }
                 conn.execute(sa.insert(self._schema.runs).values(**values))
 
+    def _existing_scoped_run_event_insert(
+        self, payload: dict[str, Any], strategy: str,
+    ) -> sa.sql.ClauseElement:
+        """One statement: retain the full event only under an exact existing run.
+
+        The FK remains authoritative. A missing or mismatched scope returns no
+        row and must use the existing parent-creation/check path. Do not infer
+        execution authority from a ledger event.
+        """
+        runs = self._schema.runs
+        ledger = self._schema.ledger_events
+        parent = sa.exists(sa.select(runs.c.run_id).where(
+            runs.c.run_id == payload["run_id"],
+            runs.c.env == payload["env"],
+            runs.c.strategy == strategy,
+        ))
+        projection = sa.select(*(
+            sa.literal(value, type_=ledger.c[key].type)
+            for key, value in payload.items()
+        )).where(parent)
+        return (sa.insert(ledger).from_select(
+            list(payload), projection, include_defaults=False,
+        ).returning(ledger.c.ledger_event_id))
+
     def append_event(
         self,
         *,
@@ -6401,7 +6425,13 @@ class LedgerEventsRepo:
         base_backoff = float(os.getenv("DB_WRITE_BACKOFF_SEC", "0.2"))
         safe_payload_json = json_sanitize(payload_json) if payload_json is not None else {}
         safe_reasons = json_sanitize(reasons or [])
-        if run_id:
+        scoped_skip_fastpath = bool(
+            self.engine.dialect.name == "postgresql"
+            and env == "practice" and strategy == "pb1_pullback_close"
+            and event_type_n == "ORDER_SKIP" and side == "BUY" and ok is False
+            and run_id and os.getenv("KR_PB1_ORDER_SKIP_LEDGER_FASTPATH", "1") == "1"
+        )
+        if run_id and not scoped_skip_fastpath:
             self.ensure_run_exists(run_id)
         payload = {
             "ledger_event_id": _coerce_uuid(None, uses_native_uuid=self._schema.uses_native_uuid, database_url=db_url),
@@ -6429,6 +6459,32 @@ class LedgerEventsRepo:
         for attempt in range(1, max_attempts + 1):
             started = time.perf_counter()
             try:
+                if scoped_skip_fastpath:
+                    # A proven parent lets us avoid separate SELECT/commit and
+                    # ON CONFLICT DO NOTHING parent INSERT transactions. Each
+                    # individual audit event still gets its own original UUID,
+                    # payload, FK check and durable INSERT; no event is skipped.
+                    with self.engine.begin() as conn:
+                        logger.info(
+                            "[DB][LEDGER_EVENT][APPEND] attempt=%s env=%s run_id=%s strategy=%s event_type=%s",
+                            attempt, env, run_id, strategy, event_type,
+                        )
+                        event_id = conn.execute(
+                            self._existing_scoped_run_event_insert(payload, strategy)
+                        ).scalar_one_or_none()
+                    if event_id is not None:
+                        elapsed = time.perf_counter() - started
+                        logger.info(
+                            "[DB][LEDGER_EVENT][APPEND][OK] event_type=%s attempt=%s elapsed=%.2f parent_proof=EXACT_SCOPE",
+                            event_type_n, attempt, elapsed,
+                        )
+                        return str(event_id)
+                    # No INSERT happened. Preserve the original legacy path,
+                    # including missing-parent creation and scoped metadata.
+                    logger.info("[DB][LEDGER_EVENT][PARENT_FALLBACK] event_type=%s action=LEGACY_ENSURE_RUN",
+                                event_type_n)
+                    self.ensure_run_exists(run_id)
+                    scoped_skip_fastpath = False
                 with self.engine.begin() as conn:
                     logger.info(
                         "[DB][LEDGER_EVENT][APPEND] attempt=%s env=%s run_id=%s strategy=%s event_type=%s",
