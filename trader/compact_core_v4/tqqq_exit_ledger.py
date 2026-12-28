@@ -176,17 +176,29 @@ def verified_post_tp1_holding(conn,g,*,scope,cycle,prior,holding):
     if any(x is None for x in (t,r,j)):return None
     account=sha256(scope.account.encode()).hexdigest()
     key=dict(market="US",account=account,epoch=scope.epoch,cycle=cycle)
-    row=conn.execute(sa.select(t).where(g._where(t,key))).mappings().one_or_none()
-    if row is None:return None
+    # All exact linked BUY metadata, including optional cash/cancel proof,
+    # share the same account/attempt snapshot. Each join targets a PK;
+    # never scan historic fills or lock/release cash in this proof reader.
+    a,at,k,c=g.actions,g.attempts,g.ack_bindings,g.cancel_proofs
+    source=(t.outerjoin(r,r.c.attempt_id==t.c.attempt_id)
+        .outerjoin(j,j.c.attempt_id==t.c.attempt_id)
+        .outerjoin(k,k.c.attempt_id==t.c.attempt_id)
+        .outerjoin(a,a.c.action_key==r.c.action_key)
+        .outerjoin(at,at.c.attempt_id==t.c.attempt_id)
+        .outerjoin(c,c.c.attempt_id==t.c.attempt_id))
+    linked=conn.execute(sa.select(t,r,j,k,a,at,c).select_from(source).where(g._where(t,key))).mappings().one_or_none()
+    if linked is None:return None
+    def fields(table,pk):
+        return None if linked[table.c[pk]] is None else {col.name:linked[col] for col in table.c}
+    row=fields(t,"attempt_id")
     try:
         meta=row["state"]["metadata"]
         if (row["state_digest"]!=state_digest(row) or not row["custody_proven"] or row["holding"]!=holding
             or row["state"]["cycle_id"]!=cycle or meta["post_tp1_exit_digest"]!=prior.digest or meta["post_tp1_residual"]!=prior.residual
             or meta["profit_stage"]!=prior.stage+"_FILLED" or meta["tp1_sold_qty"]!=prior.qty
             or meta["broker_qty"]!=holding or date.fromisoformat(row["state"]["last_buy_date"])<prior.day):return None
-        aid=row["attempt_id"];res=conn.execute(sa.select(r).where(r.c.attempt_id==aid)).mappings().one_or_none()
-        paid=conn.execute(sa.select(j).where(j.c.attempt_id==aid)).mappings().one_or_none()
-        ack=conn.execute(sa.select(g.ack_bindings).where(g.ack_bindings.c.attempt_id==aid)).mappings().one_or_none()
+        aid=row["attempt_id"];res=fields(r,"attempt_id")
+        paid=fields(j,"attempt_id");ack=fields(k,"attempt_id")
         if res is None or ack is None:return None
         payload=res["native_tqqq_buy_proof"];p=payload["data"];pmeta=p["cycle_after"]["metadata"];i=p["identity"]
         if (payload["digest"]!=row["reservation_proof_digest"] or payload["digest"]!=sha256(_dump(p).encode()).hexdigest()
@@ -197,8 +209,7 @@ def verified_post_tp1_holding(conn,g,*,scope,cycle,prior,holding):
             or i["strategy_owner"]!="TQQQ_INFINITE" or i["action"]!="TQQQ_INFINITE_BUY"
             or ack["side"]!="BUY" or ack["symbol"]!="TQQQ" or ack["market"]!="US" or ack["account"]!=account
             or ack["client_key"]!=res["client_key"]):return None
-        action=conn.execute(sa.select(g.actions).where(g.actions.c.action_key==res["action_key"])).mappings().one_or_none()
-        attempt=conn.execute(sa.select(g.attempts).where(g.attempts.c.attempt_id==aid)).mappings().one_or_none()
+        action=fields(a,"action_key");attempt=fields(at,"attempt_id")
         if (action is None or attempt is None or action["active_attempt_id"] is not None
             or action["cumulative_filled_qty"]!=row["filled_qty"] or attempt["cumulative_filled_qty"]!=row["filled_qty"]
             or attempt["authoritative"] is not True or attempt["action_key"]!=res["action_key"]):return None
@@ -208,7 +219,7 @@ def verified_post_tp1_holding(conn,g,*,scope,cycle,prior,holding):
             # while the independent BUY cash release is still pending.
             if action["action_state"]!="SATISFIED" or attempt["attempt_state"]!="FILLED" or not row["fill_complete"]:return None
         else:
-            cancel=conn.execute(sa.select(g.cancel_proofs).where(g.cancel_proofs.c.attempt_id==aid)).mappings().one_or_none()
+            cancel=fields(c,"attempt_id")
             if (not res["terminal"] or paid is None or paid["market"]!="US" or paid["account"]!=account
                 or action["action_state"]!="PARTIALLY_SATISFIED" or attempt["attempt_state"]!="CANCELLED_PARTIAL_FILL"
                 or cancel is None or cancel["filled"]!=row["filled_qty"] or cancel["cancelled"]!=res["qty"]-row["filled_qty"]):return None
@@ -216,21 +227,27 @@ def verified_post_tp1_holding(conn,g,*,scope,cycle,prior,holding):
         ns=SimpleNamespace(env="practice",market="US",account_scope=account,trading_epoch_id=scope.epoch,strategy_owner="TQQQ_INFINITE",
             position_cycle_id=cycle,client_order_key=res["client_key"],side="BUY",broker_trade_date=ack["trade_date"],exchange=ack["exchange"])
         sk=canonical_settlement_key(ns)
-        econ=conn.execute(sa.select(applications,evidence).select_from(applications.join(evidence,evidence.c.evidence_id==applications.c.last_evidence_id)).where(applications.c.settlement_key==sk)).mappings().one_or_none()
         qty=row["filled_qty"]
-        if (econ is None or qty<=0 or econ[applications.c.applied_qty]!=qty or econ[applications.c.priced_qty]!=qty
+        rr=g.receipts
+        source=(applications.join(evidence,evidence.c.evidence_id==applications.c.last_evidence_id)
+            .join(rr,sa.and_(rr.c.attempt_id==aid,rr.c.state=="APPLIED",
+                rr.c.body["observation"]["cumulative_qty"].as_integer()==qty,
+                rr.c.body["observation"]["evidence_digest"].as_string()==evidence.c.evidence_digest)))
+        # Canonical settlement PK and attempt-scoped receipt; reject even a
+        # second matching receipt rather than picking an arbitrary one.
+        matches=conn.execute(sa.select(applications,evidence,rr).select_from(source)
+            .where(applications.c.settlement_key==sk).limit(2)).mappings().all()
+        if len(matches)!=1:return None
+        econ=matches[0]
+        if (qty<=0 or econ[applications.c.applied_qty]!=qty or econ[applications.c.priced_qty]!=qty
             or econ[applications.c.applied_notional]*1_000_000!=row["filled_cost_micros"] or econ[applications.c.price_status]!="CONFIRMED"
             or econ[evidence.c.evidence_type]!="KIS_ORDER_CUMULATIVE_ACTUAL" or econ[evidence.c.confirmed_cumulative_qty]!=qty
             or econ[evidence.c.broker_order_no]!=ack["broker_order_no"] or any(econ[applications.c[k]]!=v or econ[evidence.c[k]]!=v for k,v in vars(ns).items())):return None
-        rr=g.receipts;receipts=conn.execute(sa.select(rr).where(rr.c.attempt_id==aid,rr.c.state=="APPLIED",
-            rr.c.body["observation"]["cumulative_qty"].as_integer()==qty,
-            rr.c.body["observation"]["evidence_digest"].as_string()==econ[evidence.c.evidence_digest]).limit(2)).mappings().all()
-        if len(receipts)!=1:return None
-        body=receipts[0]["body"];od=dict(body["observation"]);od["broker_trade_date"]=date.fromisoformat(od["broker_trade_date"]);od["execution_price"]=Decimal(od["execution_price"])
+        body=econ[rr.c.body];od=dict(body["observation"]);od["broker_trade_date"]=date.fromisoformat(od["broker_trade_date"]);od["execution_price"]=Decimal(od["execution_price"])
         obs=SettlementObservation(**od)
-        if (_digest(body)!=receipts[0]["digest"] or body["attempt_id"]!=aid or body["symbol"]!="TQQQ"
+        if (_digest(body)!=econ[rr.c.digest] or body["attempt_id"]!=aid or body["symbol"]!="TQQQ"
             or _evidence_id(obs)!=econ[evidence.c.evidence_id] or canonical_settlement_key(obs)!=sk):return None
-        return sha256(_dump([prior.digest,row["state_digest"],payload["digest"],cancel_digest,receipts[0]["digest"],holding]).encode()).hexdigest()
+        return sha256(_dump([prior.digest,row["state_digest"],payload["digest"],cancel_digest,econ[rr.c.digest],holding]).encode()).hexdigest()
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return None
 
 
