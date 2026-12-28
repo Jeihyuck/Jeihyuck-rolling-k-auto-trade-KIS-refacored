@@ -249,6 +249,41 @@ class KisWebSocketPriceService:
         self._ensure_started()
         return True
 
+    def prioritize_us_holdings(self, pairs: list[tuple[str, str]]) -> bool:
+        """Promote verified holdings ahead of unsent candidate subscriptions.
+
+        Preserve existing subscription identities and broker slots. In
+        particular, no unsubscribe, reconnect or capacity increase is implied
+        by this method; a full socket still uses the existing REST fallback.
+        """
+        if not self.network_allowed("US") or not 1 <= len(pairs) <= 40:
+            return False
+        priority = {}
+        for raw_symbol, raw_exchange in pairs:
+            symbol = self._normalize_symbol("US", raw_symbol)
+            prefix = self._US_PREFIX.get(str(raw_exchange or "").strip().upper())
+            logical_key = ("US", symbol)
+            if (not symbol or len(symbol) > 16 or prefix is None
+                    or logical_key in priority):
+                return False
+            priority[logical_key] = (self.US_TR_ID, prefix + symbol)
+        with self._lock:
+            old = self._desired
+            # Never silently change a live subscription's exchange identity.
+            if any(key in old and old[key] != value for key, value in priority.items()):
+                return False
+            arranged = {**priority, **{key: value for key, value in old.items()
+                                      if key not in priority}}
+            changed = list(old.items()) != list(arranged.items())
+            added = len(arranged) - len(old)
+            if changed:
+                self._desired = arranged
+        if changed:
+            self._ensure_started()
+            logger.info("[US_WS][HOLDING_PRIORITY] holdings=%d new=%d desired=%d action=READ_ONLY_NO_EVICTION",
+                        len(priority), added, len(arranged))
+        return True
+
     def _log_kr_lookup_locked(self, symbol: str, status: str, age: float | None) -> None:
         # Log transitions, not every hot-path lookup. A WS cache MISS does not
         # itself prove REST was attempted or supplied a usable execution quote.

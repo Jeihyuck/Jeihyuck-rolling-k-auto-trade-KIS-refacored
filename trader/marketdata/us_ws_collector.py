@@ -198,6 +198,33 @@ def subscribe_many(pairs: list[tuple[str, str]], *, env: str,
         return False
 
 
+def prioritize_holdings(pairs: list[tuple[str, str]], *, env: str,
+                        timeout_sec: float = 0.12) -> bool:
+    """Best-effort bounded priority request; not broker ACK or price truth."""
+    if env != "practice" or not enabled() or not 1 <= len(pairs) <= 40:
+        return False
+    normalized = []
+    symbols = set()
+    for raw_symbol, raw_exchange in pairs:
+        symbol = str(raw_symbol).strip().upper()
+        exchange = str(raw_exchange).strip().upper()
+        if (not symbol or not exchange or len(symbol) > 16 or len(exchange) > 12
+                or symbol in symbols):
+            return False
+        symbols.add(symbol)
+        normalized.append({"symbol": symbol, "exchange": exchange})
+    try:
+        reply = _send_request(
+            env, {"cmd": "PRIORITIZE_HOLDINGS", "pairs": normalized},
+            timeout_sec=min(0.15, max(0.01, float(timeout_sec))),
+        )
+        return bool(reply and reply.get("status") == "OK"
+                    and reply.get("generation")
+                    and reply.get("prioritized") == len(normalized))
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError, OverflowError):
+        return False
+
+
 def _reply(request: dict, *, env: str, generation: str, service) -> dict:
     if request.get("identity") != _account_identity(env) or request.get("env") != env:
         return {"status": "DENIED"}
@@ -223,6 +250,30 @@ def _reply(request: dict, *, env: str, generation: str, service) -> dict:
                 else "PROCESS_READY_WS_CONNECTING"
             ),
         }
+    if request.get("cmd") == "PRIORITIZE_HOLDINGS":
+        # Only data collection priority in the same account, never an order.
+        if env != "practice":
+            return {"status": "DENIED"}
+        pairs = request.get("pairs")
+        if not isinstance(pairs, list) or not 1 <= len(pairs) <= 40:
+            return {"status": "BAD_REQUEST"}
+        valid = []
+        symbols = set()
+        for item in pairs:
+            if not isinstance(item, dict):
+                return {"status": "BAD_REQUEST"}
+            symbol = str(item.get("symbol") or "").strip().upper()
+            exchange = str(item.get("exchange") or "").strip().upper()
+            if (not symbol or not exchange or len(symbol) > 16 or len(exchange) > 12
+                    or symbol in symbols):
+                return {"status": "BAD_REQUEST"}
+            symbols.add(symbol)
+            valid.append((symbol, exchange))
+        promote = getattr(service, "prioritize_us_holdings", None)
+        accepted = bool(callable(promote) and promote(valid))
+        return {"status": "OK" if accepted else "PRIORITY_UNAVAILABLE",
+                "generation": generation, "prioritized": len(valid) if accepted else 0,
+                "collector": "READ_ONLY"}
     if request.get("cmd") == "SUBSCRIBE_MANY":
         pairs = request.get("pairs")
         if not isinstance(pairs, list) or not 1 <= len(pairs) <= 16:
