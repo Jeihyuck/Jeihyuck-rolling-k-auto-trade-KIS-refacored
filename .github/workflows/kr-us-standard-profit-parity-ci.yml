@@ -7,6 +7,10 @@ on:
       - "trader/kr/us_standard_profit_parity.py"
       - "trader/kr/us_profit_stage_journal.py"
       - "trader/kr/us_profit_execution_router.py"
+      - "trader/kr/historical_pretrade_sell_repair.py"
+      - "scripts/kr_historical_pretrade_sell_repair.py"
+      - "scripts/kr_close_settlement_audit.py"
+      - "tests/kr/test_kr_historical_pretrade_sell_repair.py"
       - "trader/kr/us_profit_existing_amendment.py"
       - "trader/kr/us_v3_runner_active.py"
       - "trader/pb1_engine.py"
@@ -82,7 +86,7 @@ jobs:
         run: python -m pip install -r requirements.txt pytest psycopg2-binary
       - name: Compile policy modules
         run: |
-          python -m py_compile trader/kr/us_standard_profit_parity.py trader/kr/us_profit_stage_journal.py trader/kr/us_profit_execution_router.py trader/kr/us_profit_existing_amendment.py trader/kr/us_v3_runner_active.py trader/us/pb1/swing_runner_exit_v3.py trader/pb1_engine.py trader/reconcile_kis.py trader/kr/runner/trade_session_runner.py trader/kr/close_reporting_20261111.py scripts/wsl/kr_mail_execution_evidence.py
+          python -m py_compile trader/kr/us_standard_profit_parity.py trader/kr/us_profit_stage_journal.py trader/kr/us_profit_execution_router.py trader/kr/us_profit_existing_amendment.py trader/kr/us_v3_runner_active.py trader/us/pb1/swing_runner_exit_v3.py trader/pb1_engine.py trader/reconcile_kis.py trader/kr/runner/trade_session_runner.py trader/kr/close_reporting_20261111.py scripts/wsl/kr_mail_execution_evidence.py trader/kr/historical_pretrade_sell_repair.py scripts/kr_historical_pretrade_sell_repair.py scripts/kr_close_settlement_audit.py
       - name: Practice ACTIVE route, Samsung amendment, US V3 runner and durable Postgres stage tests
         run: |
           python -m pytest -q -rs --junitxml="$RUNNER_TEMP/kr-profit-parity.xml" \
@@ -97,6 +101,7 @@ jobs:
             tests/kr/test_pr359_sell_crash_repro.py::test_kr401_terminal_cancel_releases_real_claim_without_new_fill \
             tests/kr/test_kr_us_profit_active_router_20261111.py \
             tests/kr/test_kr_pb1_sell_pretrade_no_send.py \
+            tests/kr/test_kr_historical_pretrade_sell_repair.py \
             tests/kr/test_kr_samsung_ea_explicit_amendment_20261111.py \
             tests/kr/test_kr_us_v3_native_runner_20261111.py \
             tests/kr/test_kr_close_reporting_20261111.py \
@@ -108,3 +113,4 @@ jobs:
           python scripts/kr_assert_no_skips.py "$RUNNER_TEMP/kr-profit-parity.xml"
       - name: KR operating runner script syntax
         run: bash -n scripts/wsl/run-kr-am.sh scripts/wsl/run-kr-afternoon.sh scripts/wsl/run-kr-close.sh scripts/wsl/diagnose-kr-no-runs-20261111.sh scripts/wsl/send-market-log-mail.sh
+
