@@ -117,8 +117,14 @@ class IsolatedSettlementInbox:
                         or r["requested"]!=verified_native.intent["requested_qty"]):
                     raise SettlementConflict("KR_RETAINED_POSSIBLE_SEND_UNPROVEN")
             table=self.g.ack_bindings
-            prev=conn.execute(sa.select(table).where(table.c.attempt_id==attempt_id)).mappings().one_or_none()
-            peer=conn.execute(sa.select(table).where(self.g._where(table,key))).mappings().one_or_none()
+            # The attempt PK and native order UNIQUE key each match at most
+            # one row. Resolve both identities in one DB round-trip under the
+            # existing account/custody locks. Preserve attempt-first conflict
+            # precedence even if the two keys match different rows.
+            matches=conn.execute(sa.select(table).where(sa.or_(
+                table.c.attempt_id==attempt_id,self.g._where(table,key)))).mappings().all()
+            prev=next((row for row in matches if row["attempt_id"]==attempt_id),None)
+            peer=next((row for row in matches if all(row[k]==v for k,v in key.items())),None)
             if prev is not None:
                 same_receipt=(verified_native is not None
                     and prev["native_receipt_digest"]==verified_native.receipt_digest
