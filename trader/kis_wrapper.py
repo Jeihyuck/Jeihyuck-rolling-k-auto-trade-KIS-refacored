@@ -1539,11 +1539,15 @@ class KisAPI:
         ttl_sec = int(os.getenv("KIS_SAFE_MODE_TTL_SEC", "300") or "300")
         path = self._safe_mode_path()
         if not path.exists():
+            logger.info("[KIS_SAFE_MODE][STATE] active=%d outcome=NO_MARKER broker_readiness=UNVERIFIED",
+                        int(bool(getattr(self, "safe_mode", False))))
             return
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
             ts_raw = payload.get("ts")
             if not ts_raw:
+                logger.info("[KIS_SAFE_MODE][STATE] active=%d outcome=TIMESTAMP_MISSING broker_readiness=UNVERIFIED",
+                            int(bool(getattr(self, "safe_mode", False))))
                 return
             ts = datetime.fromisoformat(ts_raw)
             if ts.tzinfo is None:
@@ -1551,11 +1555,34 @@ class KisAPI:
             age = (now_kst() - ts).total_seconds()
             if age <= ttl_sec:
                 self.safe_mode = True
+            # Record the actual policy result, not broker readiness. In
+            # particular, TTL expiry alone does not attest fresh orderability.
+            # Only known source labels are logged; never echo marker payload.
+            marker_reason = ("PSBL_ORDER_TEMP_ERROR"
+                             if payload.get("reason") == "psbl_order_temp_error"
+                             else "UNVERIFIED_OR_OTHER")
+            logger.info(
+                "[KIS_SAFE_MODE][STATE] active=%d outcome=%s marker_reason=%s "
+                "marker_age_sec=%.3f ttl_sec=%d broker_readiness=UNVERIFIED",
+                int(bool(getattr(self, "safe_mode", False))),
+                "MARKER_RESTORED" if age <= ttl_sec else "MARKER_EXPIRED",
+                marker_reason, age, ttl_sec,
+            )
         except Exception:
+            logger.info("[KIS_SAFE_MODE][STATE] active=%d outcome=LOAD_FAILED broker_readiness=UNVERIFIED",
+                        int(bool(getattr(self, "safe_mode", False))))
             logger.warning("[SAFE_MODE][LOAD_FAIL]", exc_info=True)
 
     def _set_safe_mode(self, *, reason: str, err: Exception | None = None) -> None:
+        was_active = bool(getattr(self, "safe_mode", False))
         self.safe_mode = True
+        logger.info(
+            "[KIS_SAFE_MODE][STATE] active=1 outcome=%s marker_reason=%s "
+            "error_type=%s broker_readiness=UNVERIFIED",
+            "RENEWED" if was_active else "ENTERED",
+            "PSBL_ORDER_TEMP_ERROR" if reason == "psbl_order_temp_error" else "UNVERIFIED_OR_OTHER",
+            type(err).__name__ if err is not None else "NONE",
+        )
         try:
             payload = {
                 "ts": now_kst().isoformat(),
