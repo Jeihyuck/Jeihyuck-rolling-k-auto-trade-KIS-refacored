@@ -1841,11 +1841,16 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
             and trade_date is None and env == "practice" and strategy == "pb1_pullback_close"
             and kr_scope is not None and os.getenv("WSL_RUN_MARKET") == "KR"
             and os.getenv("KR_FILL_EVIDENCE_COLLECTOR_ENABLED", "1") == "1"):
+        _inbox_started = time.monotonic()
+        _inbox_committed = None
         try:
             from trader.kr.fill_evidence_inbox import drain
-            drain(engine=engine,kis=kis,ctx=ctx,scope=kr_scope,day=now_kst().date())
+            _inbox_committed = drain(engine=engine,kis=kis,ctx=ctx,scope=kr_scope,day=now_kst().date())
         except Exception as exc:
             logger.warning("[KR_FILL_INBOX][REPLAY_DEFERRED] type=%s action=CANONICAL_FULL_RECONCILE",type(exc).__name__)
+        finally:
+            logger.info("[KR_LATENCY][CCLD_INBOX_DRAIN] elapsed_ms=%.3f committed=%s",
+                        1000.0 * (time.monotonic() - _inbox_started), _inbox_committed)
     degraded_reason: str | None = None
     _ccld_started = time.monotonic()
     try:

@@ -26,8 +26,9 @@ RAW = {"pdno":"123456", "ord_dt":"20261022", "ord_tmd":"101500",
 EVIDENCE = {"qty":2, "notional":220.0, "evidence_id":"native-fixture"}
 REQ = {"position_lifecycle_id":"C", "semantic_action":"SELL:EXIT_DAY:FULL_EXIT",
        "pre_order_holding_qty":4, "execution_meta_update":{"stop_proven":True}}
+REQ["_reconcile_observation"]={**REQ,"kis_row":RAW}
 RESP = {**RAW, "broker_cumulative_evidence_type":"KIS_ORDER_CUMULATIVE_EXECUTION",
-        "confirmed_fill_qty":2, "confirmed_fill_notional":220,
+        "confirmed_fill_qty":2, "confirmed_fill_notional":220, "confirmed_fill_price":110,
         "applied_broker_fill_ids":[EVIDENCE["evidence_id"]], "source_order_id":"O",
         "source_client_order_key":"K"}
 ORDER = {"order_id":"O", "status":"FILLED", "request_json":REQ,"response_json":RESP,
@@ -53,10 +54,11 @@ def _db():
     c=table("execution_claims","action_key action_state action active_attempt_id remaining_target_qty target_qty cumulative_filled_qty env market strategy_owner account_id trading_epoch_id lifecycle_id trade_date",
             ("remaining_target_qty","target_qty","cumulative_filled_qty"),dates=("trade_date",))
     e=table("portfolio_epochs","portfolio_epoch_id status env strategy account_id trading_epoch_id")
+    j=table("job_checkpoints","job_key payload",jsons=("payload",))
     engine=sa.create_engine("sqlite:///:memory:")
     m.create_all(engine)
     marker={"qty_accounted":2,"pnl_accounted_qty":2,"pnl_accounted_notional":220,
-            "realized_pnl_status":"CONFIRMED"}
+            "realized_pnl_status":"CONFIRMED","cost_basis_at_sell":100}
     attrs={k:ORDER[k] for k in ("position_cycle_id","portfolio_epoch_id","trading_epoch_id","code","env","strategy","sid","mode")}
     with engine.begin() as conn:
         conn.execute(o.insert().values(**{k:ORDER[k] for k in o.c.keys()}))
@@ -71,7 +73,7 @@ def _db():
              env="practice",market="KR",strategy_owner="PB1",account_id=hashlib.sha256(SCOPE.account_key.encode()).hexdigest(),
              trading_epoch_id="E",lifecycle_id="C",trade_date=DAY))
         conn.execute(e.insert().values(portfolio_epoch_id="P",status="ACTIVE",env="practice",strategy="pb1_pullback_close",account_id=SCOPE.account_key,trading_epoch_id="E"))
-    return engine,SimpleNamespace(orders=o,fills=f,positions=p,execution_attempts=a,execution_claims=c,portfolio_epochs=e)
+    return engine,SimpleNamespace(orders=o,fills=f,positions=p,execution_attempts=a,execution_claims=c,portfolio_epochs=e,job_checkpoints=j)
 
 
 class TerminalReplayTests(unittest.TestCase):
@@ -125,6 +127,38 @@ class TerminalReplayTests(unittest.TestCase):
         with engine.begin() as conn:
             conn.execute(schema.fills.insert().from_select(schema.fills.c.keys(),sa.select(schema.fills)))
         self.assertFalse(self._prove(engine,schema))
+
+    def test_tp_full_journal_proof_and_missing_stage_fallback(self):
+        from trader.kr.us_standard_profit_parity import build_new_swing_parity_contract
+        from trader.kr.us_profit_stage_journal import _key, STAGE_VERSION
+        engine,schema=_db()
+        with patch.dict("os.environ",{"KIS_ENV":"practice","KR_SWING_US_PROFIT_MODE":"ACTIVE_PRACTICE"}):
+            contract=build_new_swing_parity_contract(strategy_owner="PB1",exit_policy_family="SWING_STAGED_EXIT",
+                       trade_horizon="SWING",position_action="NEW_POSITION_BUY",account_id=SCOPE.account_key,
+                       trading_epoch_id="E",position_cycle_id="C",runner_version="US_V2",code=RAW["pdno"])
+        request={k:v for k,v in REQ.items() if k!="_reconcile_observation"}
+        request.update(kr_us_tp_contract=contract,kr_us_tp_stage="TP1",
+                       kr_us_tp_trade_date=DAY.isoformat(),profit_capture_stage="tp1")
+        request["_reconcile_observation"]={**request,"kis_row":RAW}
+        order={**ORDER,"request_json":request}
+        stage={"version":STAGE_VERSION,"contract_sha256":contract["sha256"],"stage":"TP1",
+               "client_order_key":"K","trade_date":DAY.isoformat(),"broker_odno":RAW["odno"],
+               "status":"FILLED","broker_fill_proven":True,"target_qty":2,"attempt_target_qty":2,
+               "attempt_filled_qty":2,"cumulative_filled_qty":2,"attempt_base_filled_qty":0}
+        with engine.begin() as conn:
+            conn.execute(schema.orders.update().values(request_json=request))
+            meta=conn.execute(sa.select(schema.positions.c.position_meta)).scalar_one()
+            conn.execute(schema.positions.update().values(position_meta={**meta,"kr_tp1_pending":False}))
+        self.assertFalse(self._prove(engine,schema,order=order))
+        with engine.begin() as conn:
+            conn.execute(schema.job_checkpoints.insert().values(job_key=_key(contract,"TP1"),payload=stage))
+        self.assertTrue(self._prove(engine,schema,order=order))
+        for changes in ({"status":"PARTIAL_FILLED"},{"broker_fill_proven":False},
+                        {"broker_odno":"123"},{"cancelled_attempts":[{"client_order_key":"old"}]},
+                        {"attempt_filled_qty":1},{"contract_sha256":"changed"}):
+            with engine.begin() as conn:
+                conn.execute(schema.job_checkpoints.update().values(payload={**stage,**changes}))
+            self.assertFalse(self._prove(engine,schema,order=order))
 
     def test_canonical_route_retains_get_claim_health_and_fallback(self):
         src=Path("trader/reconcile_kis.py").read_text()

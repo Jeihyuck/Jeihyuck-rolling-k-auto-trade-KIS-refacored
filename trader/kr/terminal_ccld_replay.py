@@ -54,8 +54,16 @@ def terminal_candidate(order, raw, scope, day, evidence):
                 or response.get("source_client_order_key") != identity["client_order_key"]
                 or _decimal(response.get("confirmed_fill_qty")) != economics[0]
                 or _decimal(response.get("confirmed_fill_notional")) != economics[1]
+                or abs(_decimal(response.get("confirmed_fill_price")) * economics[0] - economics[1]) > Decimal("0.01")
                 or response.get("applied_broker_fill_ids") != [evidence["evidence_id"]]
                 or any(response.get(k) != v for k, v in raw.items())):
+            return None
+        # A changed or missing durable observation requires the normal
+        # order writer to record/update it. Never drop evidence enrichment.
+        from trader.kr.reconcile_order_noop import merge_native_reconcile_observation
+        if merge_native_reconcile_observation(
+            persisted=order, request={**request, "kis_row": raw}, response=response,
+        ) != request:
             return None
         # DAY cancellations and pyramid adds have additional ledgers.
         # Full TP stages may pass only after their own exact FILLED journal
@@ -214,7 +222,8 @@ def _exact_projection(row, order, raw, proof, evidence, expected_raw, expected_m
                 and _decimal(marker.get("pnl_accounted_notional")) == amount
                 and marker.get("realized_pnl_status") == "CONFIRMED"
                 and marker.get("manual_mts_price_provisional") is not True
-                and _decimal(row["p_avg_buy_price"]) > 0)
+                and _decimal(row["p_avg_buy_price"]) > 0
+                and _decimal(marker.get("cost_basis_at_sell")) == _decimal(row["p_avg_buy_price"]))
     except (AttributeError, TypeError, ValueError, InvalidOperation, KeyError, OverflowError):
         return False
 
