@@ -2,11 +2,13 @@
 import copy
 import os
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from trader.marketdata import us_ws_collector as collector
 from trader.marketdata.kis_ws_price import KisWebSocketPriceService
 from trader.us.data_provider import USDataProvider
+
+_REAL_SEND_REQUEST = collector._send_request
 
 
 def balance(*pairs):
@@ -134,6 +136,23 @@ class USHoldingPriority(unittest.TestCase):
         self.assertEqual((self.service.US_TR_ID,"DAMSSPY"),self.service._desired[("US","SPY")])
         self.assertEqual([{"symbol":"SPY","exchange":"AMEX"}],self.ipc_calls[0][0]["pairs"])
         self.assertTrue(self.provider._ws_holding_priority[2])
+
+    def test_priority_ipc_total_socket_budget_does_not_refresh_on_partial_reply(self):
+        path = Mock()
+        path.exists.return_value = True
+        wrapper = MagicMock()
+        conn = wrapper.__enter__.return_value
+        conn.recv.side_effect = [b'{', b'']
+        with patch.object(collector, "socket_path", return_value=path), \
+                patch.object(collector.socket, "socket", return_value=wrapper), \
+                patch.object(collector.time, "monotonic", side_effect=[0.0, .01, .05, .09, .13]):
+            with self.assertRaises(TimeoutError):
+                _REAL_SEND_REQUEST("practice", {"cmd":"PRIORITIZE_HOLDINGS",
+                    "pairs":[{"symbol":"REGN","exchange":"NASD"}]}, timeout_sec=.12)
+        conn.recv.assert_called_once()
+        budgets=[call.args[0] for call in conn.settimeout.call_args_list]
+        self.assertEqual(3,len(budgets))
+        self.assertTrue(budgets[0] > budgets[1] > budgets[2] > 0)
 
     def test_missing_collector_and_explicit_account_denial_do_not_break_balance(self):
         good=balance(("REGN","NASD"))

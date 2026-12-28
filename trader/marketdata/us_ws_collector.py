@@ -64,15 +64,33 @@ def _send_request(env: str, payload: dict, *, timeout_sec: float) -> dict | None
     if not path.exists():
         return None
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-        conn.settimeout(max(0.01, min(float(timeout_sec), 1.0)))
+        timeout = max(0.01, min(float(timeout_sec), 1.0))
+        # The optional priority hint must not keep a balance caller waiting
+        # across multiple slow partial reads. Preserve ordinary quote IPC's
+        # existing behavior; only this best-effort command uses a total budget.
+        deadline = (time.monotonic() + timeout
+                    if payload.get("cmd") == "PRIORITIZE_HOLDINGS" else None)
+        def set_timeout():
+            if deadline is None:
+                conn.settimeout(timeout)
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("holding priority IPC deadline")
+            conn.settimeout(remaining)
+        set_timeout()
         conn.connect(str(path))
         payload = {**payload, "identity": _account_identity(env), "env": str(env)}
         data = json.dumps(payload, separators=(",", ":")).encode()
         if len(data) > _MAX_MESSAGE_BYTES:
             return None
+        if deadline is not None:
+            set_timeout()
         conn.sendall(data + b"\n")
         chunks = bytearray()
         while len(chunks) < _MAX_REPLY_BYTES:
+            if deadline is not None:
+                set_timeout()
             part = conn.recv(min(1024, _MAX_REPLY_BYTES - len(chunks)))
             if not part:
                 break
