@@ -11,6 +11,8 @@ import sqlalchemy as sa
 from .decision_events import Scope
 from .reservation_gateway import IsolatedReservationGateway
 from .buy_cash_gate import IsolatedBuyCashGate
+from .close_order_review import valid_local_no_send
+from trader.settlement.schema import applications, evidence
 
 
 @dataclass(frozen=True)
@@ -20,6 +22,7 @@ class SideActivity:
     acknowledged: int = 0
     filled_orders: int = 0
     filled_qty: int = 0
+    locally_proven_no_transport: int = 0
 
 
 @dataclass(frozen=True)
@@ -49,10 +52,34 @@ def inspect_attempt_activity(gateway, buy_gate, *, scope, attempt_ids):
         return AttemptActivity("NO_MANIFEST", SideActivity(), SideActivity(), 0)
     g = gateway
     a, t, k, j = g.actions, g.attempts, g.ack_bindings, g.dispatch_journal
-    b = g.binding
+    b, n, c, h = g.binding, g.local_no_send, g.cancel_proofs, g.custody
     account = sha256(scope.account.encode()).hexdigest()
 
-    def project(r, side, requested, filled):
+    def project(r, side, requested, filled, *, detailed):
+        detail = ()
+        if detailed:
+            # All proof and contradictory evidence are projected from the
+            # same statement snapshot. No authorizations or writes result.
+            detail = (
+                r.c.terminal, r.c.writer_term.label("reservation_term"),
+                (r.c.native_economics_mode if side=="SELL" else sa.null()).label("native_economics_mode"),
+                a.c.lifecycle_id, a.c.active_attempt_id,
+                t.c.attempt_no, t.c.attempt_state,
+                t.c.action_key.label("attempt_action_key"),
+                sa.func.coalesce(k.c.trade_date,n.c.trade_date,a.c.trade_date).label("trade_date"),
+                *(col.label("no_send_"+col.name) for col in n.c if col.name!="attempt_id"),
+                j.c.attempt_id.label("dispatch_attempt"), j.c.status.label("dispatch_status"),
+                j.c.action_key.label("dispatch_action"),j.c.writer_term.label("dispatch_term"),
+                j.c.snapshot_id.label("dispatch_snapshot"),j.c.token_digest.label("dispatch_token"),
+                c.c.market.label("cancel_market"),
+                sa.exists(sa.select(g.receipts.c.attempt_id).where(
+                    g.receipts.c.attempt_id==r.c.attempt_id)).label("has_receipt"),
+                *(sa.exists(sa.select(table.c.settlement_key).where(
+                    table.c.market==r.c.market,table.c.account_scope==r.c.account,
+                    table.c.client_order_key==r.c.client_key)).label("has_"+label)
+                  for table,label in ((evidence,"economic_evidence"),(applications,"economic_application"))),
+                sa.exists(sa.select(h.c.symbol).where(h.c.market==r.c.market,h.c.account==r.c.account,h.c.symbol==r.c.symbol,h.c.uncertain_reason=="LOCAL_NO_SEND_ACK_CONFLICT")).label("late_ack_conflict"))
+
         return (sa.select(r.c.attempt_id, r.c.symbol, r.c.client_key, r.c.action_key,
             requested.label("requested"), filled.label("filled"), sa.literal(side).label("side"),
             a.c.env, a.c.market.label("claim_market"), a.c.account_id, a.c.trading_epoch_id,
@@ -65,24 +92,39 @@ def inspect_attempt_activity(gateway, buy_gate, *, scope, attempt_ids):
             t.c.requested_qty, t.c.client_order_key, t.c.cumulative_filled_qty, t.c.authoritative,
             k.c.market.label("ack_market"), k.c.account.label("ack_account"), k.c.symbol.label("ack_symbol"),
             k.c.side.label("ack_side"), k.c.client_key.label("ack_client"), k.c.trade_date.label("ack_date"),
-            k.c.broker_order_no, k.c.proof_digest, j.c.attempt_id.label("dispatch_id"))
+            k.c.broker_order_no, k.c.proof_digest, j.c.attempt_id.label("dispatch_id"),
+            n.c.attempt_id.label("no_send_attempt_id"), *detail)
             .select_from(r.outerjoin(a, r.c.action_key == a.c.action_key)
                 .outerjoin(t, r.c.attempt_id == t.c.attempt_id)
                 .outerjoin(k, r.c.attempt_id == k.c.attempt_id)
-                .outerjoin(j, r.c.attempt_id == j.c.attempt_id))
+                .outerjoin(j, r.c.attempt_id == j.c.attempt_id)
+                .outerjoin(n, r.c.attempt_id == n.c.attempt_id)
+                .outerjoin(c, r.c.attempt_id == c.c.attempt_id))
             .where(r.c.market == scope.market, r.c.account == account, r.c.attempt_id.in_(attempt_ids)))
 
-    query = sa.union_all(project(g.reservations, "SELL", g.reservations.c.requested, g.reservations.c.filled),
-                         project(buy_gate.reserved, "BUY", buy_gate.reserved.c.qty, buy_gate.reserved.c.filled_qty))
-    # One SELECT yields a consistent snapshot even while other attempts settle.
+    def query(detailed=False):
+        return sa.union_all(project(g.reservations,"SELL",g.reservations.c.requested,g.reservations.c.filled,detailed=detailed),
+            project(buy_gate.reserved,"BUY",buy_gate.reserved.c.qty,buy_gate.reserved.c.filled_qty,detailed=detailed))
+
+    # Preserve the one-SELECT normal report. Local denial proof must include
+    # the economic tables; lightweight test stores without them remain
+    # unverified rather than pretending absence of those tables is evidence.
+    detailed = False
     with g.engine.connect() as conn:
-        rows = conn.execute(query).mappings().all()
+        rows = conn.execute(query()).mappings().all()
+        if any(r["no_send_attempt_id"] is not None for r in rows):
+            inspector=sa.inspect(conn)
+            if all(inspector.has_table(table.name,schema=table.schema) for table in (applications,evidence)):
+                # Discard the initial projection. Re-read the entire manifest
+                # in ONE statement so no fill / denial race mixes snapshots.
+                rows=conn.execute(query(True)).mappings().all()
+                detailed=True
     by_id = {}
     for row in rows:
         by_id.setdefault(row["attempt_id"], []).append(row)
-    counts = {"BUY": [0, 0, 0, 0, 0], "SELL": [0, 0, 0, 0, 0]}
+    counts = {"BUY": [0, 0, 0, 0, 0, 0], "SELL": [0, 0, 0, 0, 0, 0]}
     owners = ("PB1", "KR_INFINITE") if scope.market == "KR" else ("US_STANDARD", "TQQQ_INFINITE")
-    owner_counts = {owner: {"BUY": [0, 0, 0, 0, 0], "SELL": [0, 0, 0, 0, 0]} for owner in owners}
+    owner_counts = {owner: {"BUY": [0, 0, 0, 0, 0, 0], "SELL": [0, 0, 0, 0, 0, 0]} for owner in owners}
     unknown = 0
     for attempt in attempt_ids:
         matches = by_id.get(attempt, ())
@@ -96,7 +138,7 @@ def inspect_attempt_activity(gateway, buy_gate, *, scope, attempt_ids):
                 or not isinstance(r["action"], str) or not r["action"]
                 or r["attempt_action"] != r["action_key"] or r["requested_qty"] != r["requested"]
                 or r["client_order_key"] != r["client_key"]
-                or (r["ack_date"] or r["claim_date"]) != scope.trading_date):
+                or (r["ack_date"] or (r.get("trade_date") if detailed else None) or r["claim_date"]) != scope.trading_date):
             unknown += 1
             continue
         owner = r["strategy_owner"]
@@ -107,6 +149,18 @@ def inspect_attempt_activity(gateway, buy_gate, *, scope, attempt_ids):
             counts[side][i] += n
             owner_counts[owner][side][i] += n
         add(0)
+        if r["no_send_attempt_id"] is not None:
+            # A retired consumed permit is not a dispatched order. A bare
+            # marker, contradictory ACK/fill, or missing evidence stays
+            # REVIEW_REQUIRED (and any consumed permit remains possible).
+            if detailed and not r["late_ack_conflict"] and valid_local_no_send(
+                    dict(r,has_binding=r["owner_bound"]),scope,account,
+                    ledger_conflict=r["has_economic_evidence"] or r["has_economic_application"]):
+                add(5)
+            else:
+                add(1,int(r["dispatch_id"] is not None))
+                unknown += 1
+            continue
         add(1, int(r["dispatch_id"] is not None))
         if r["ack_market"] is None:
             if r["filled"] or r["dispatch_id"] is not None:

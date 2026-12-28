@@ -69,6 +69,56 @@ def _valid(snapshot, scope, cutoff, now):
     return not bool(keys & cancel_keys)
 
 
+def valid_local_no_send(r, scope, account, *, ledger_conflict):
+    """Check the exact local terminal proof, independently of broker pages.
+
+    The caller must also compare original broker orders and retain any
+    conflicting receipts/custody evidence. This is not order authority.
+    """
+    symbol=r["symbol"]
+    balance_denial=r["no_send_reason"]=="BALANCE_PRE_TRANSPORT_DENIED"
+    legacy=r["no_send_reason"]=="KR_PB1_SELL_PRETRADE_DENIED"
+    kr_ordinary=(scope.market=="KR" and r["strategy_owner"]=="PB1"
+        and isinstance(symbol,str) and len(symbol)==6 and symbol.isascii()
+        and symbol.isdecimal() and symbol!="122630")
+    us_ordinary=(scope.market=="US" and r["strategy_owner"]=="US_STANDARD"
+        and isinstance(symbol,str) and bool(symbol) and symbol!="TQQQ")
+    # The balance denial is a different durable proof from an unarmed
+    # CREATED denial: a consumed permit's exact no-transport journal
+    # must survive. Never accept POSSIBLE_SEND or a missing journal.
+    digest=r["dispatch_token"];snapshot_id=r["dispatch_snapshot"]
+    journal_valid=(r["dispatch_attempt"]==r["no_send_attempt_id"]
+        and r["dispatch_status"]=="PROVEN_NO_TRANSPORT_BALANCE"
+        and r["dispatch_action"]==r["action_key"]
+        and r["dispatch_term"]==r["reservation_term"]
+        and isinstance(snapshot_id,str) and snapshot_id.startswith("account-balance-")
+        and len(snapshot_id)==len("account-balance-")+32
+        and all(x in "abcdef0123456789" for x in snapshot_id.removeprefix("account-balance-"))
+        and isinstance(digest,str) and len(digest)==64
+        and all(x in "abcdef0123456789" for x in digest)
+        and r["attempt_no"]==1 and not r["has_economic_evidence"]
+        and not r["has_economic_application"])
+    specific=(legacy and kr_ordinary and r["dispatch_attempt"] is None
+        or balance_denial and (kr_ordinary or us_ordinary) and journal_valid)
+    expected=dict(market=scope.market,account=account,symbol=symbol,
+        epoch=scope.epoch,lifecycle=r["lifecycle_id"],action_key=r["action_key"],
+        client_key=r["client_key"],trade_date=scope.trading_date,
+        writer_term=r["reservation_term"],requested=r["requested"])
+    return (specific and r["side"]=="SELL" and r["env"]=="practice"
+        and r["claim_market"]==scope.market and r["account_id"]==account
+        and r["trade_date"]==scope.trading_date and r["trading_epoch_id"]==scope.epoch
+        and isinstance(r["action"],str) and r["action"].upper().startswith("SELL:")
+        and r["has_binding"] is True
+        and all(r["no_send_"+k]==v for k,v in expected.items())
+        and r["no_send_broker_submit"] is False and r["no_send_order_http_attempted"] is False
+        and r["terminal"] is True and r["filled"]==0 and r["native_economics_mode"] is None
+        and r["attempt_action_key"]==r["action_key"] and r["requested_qty"]==r["requested"]
+        and r["client_order_key"]==r["client_key"] and r["cumulative_filled_qty"] is None
+        and r["attempt_state"]=="ABANDONED_PRE_SUBMIT" and r["authoritative"] is True
+        and r["active_attempt_id"]!=r["attempt_id"] and not r["has_receipt"]
+        and r["ack_market"] is None and r["cancel_market"] is None and not ledger_conflict)
+
+
 def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_reasons, mark):
     if not _valid(snapshot,scope,cutoff,now):
         global_reasons.add("FINAL_ORIGINAL_ORDER_SNAPSHOT_UNPROVEN");return
@@ -142,47 +192,7 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
             # Never infer this from a missing ACK, a terminal flag or an
             # EXPIRED record. All contradictory evidence remains visible.
             client=(r["trading_epoch_id"],r["strategy_owner"],r["lifecycle_id"],r["client_key"],r["side"])
-            balance_denial=r["no_send_reason"]=="BALANCE_PRE_TRANSPORT_DENIED"
-            legacy=r["no_send_reason"]=="KR_PB1_SELL_PRETRADE_DENIED"
-            kr_ordinary=(scope.market=="KR" and r["strategy_owner"]=="PB1"
-                and isinstance(symbol,str) and len(symbol)==6 and symbol.isascii()
-                and symbol.isdecimal() and symbol!="122630")
-            us_ordinary=(scope.market=="US" and r["strategy_owner"]=="US_STANDARD"
-                and isinstance(symbol,str) and bool(symbol) and symbol!="TQQQ")
-            # The balance denial is a different durable proof from an unarmed
-            # CREATED denial: a consumed permit's exact no-transport journal
-            # must survive. Never accept POSSIBLE_SEND or a missing journal.
-            digest=r["dispatch_token"];snapshot_id=r["dispatch_snapshot"]
-            journal_valid=(r["dispatch_attempt"]==r["no_send_attempt_id"]
-                and r["dispatch_status"]=="PROVEN_NO_TRANSPORT_BALANCE"
-                and r["dispatch_action"]==r["action_key"]
-                and r["dispatch_term"]==r["reservation_term"]
-                and isinstance(snapshot_id,str) and snapshot_id.startswith("account-balance-")
-                and len(snapshot_id)==len("account-balance-")+32
-                and all(x in "abcdef0123456789" for x in snapshot_id.removeprefix("account-balance-"))
-                and isinstance(digest,str) and len(digest)==64
-                and all(x in "abcdef0123456789" for x in digest)
-                and r["attempt_no"]==1 and not r["has_economic_evidence"]
-                and not r["has_economic_application"])
-            specific=(legacy and kr_ordinary and r["dispatch_attempt"] is None
-                or balance_denial and (kr_ordinary or us_ordinary) and journal_valid)
-            expected=dict(market=scope.market,account=key["account"],symbol=symbol,
-                epoch=scope.epoch,lifecycle=r["lifecycle_id"],action_key=r["action_key"],
-                client_key=r["client_key"],trade_date=scope.trading_date,
-                writer_term=r["reservation_term"],requested=r["requested"])
-            valid=(specific and r["side"]=="SELL" and r["env"]=="practice"
-                and r["claim_market"]==scope.market and r["account_id"]==key["account"]
-                and r["trade_date"]==scope.trading_date and r["trading_epoch_id"]==scope.epoch
-                and isinstance(r["action"],str) and r["action"].upper().startswith("SELL:")
-                and r["has_binding"] is True
-                and all(r["no_send_"+k]==v for k,v in expected.items())
-                and r["no_send_broker_submit"] is False and r["no_send_order_http_attempted"] is False
-                and r["terminal"] is True and r["filled"]==0 and r["native_economics_mode"] is None
-                and r["attempt_action_key"]==r["action_key"] and r["requested_qty"]==r["requested"]
-                and r["client_order_key"]==r["client_key"] and r["cumulative_filled_qty"] is None
-                and r["attempt_state"]=="ABANDONED_PRE_SUBMIT" and r["authoritative"] is True
-                and r["active_attempt_id"]!=r["attempt_id"] and not r["has_receipt"]
-                and r["ack_market"] is None and r["cancel_market"] is None and client not in ledger_clients)
+            valid=valid_local_no_send(r,scope,key["account"],ledger_conflict=client in ledger_clients)
             if not valid:mark(symbol,"FINAL_LOCAL_NO_SEND_UNPROVEN")
             # Do not consume any broker original or native ledger entry.
             # A later distinct attempt is reviewed normally in its own row.
