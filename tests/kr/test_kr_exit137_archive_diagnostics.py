@@ -62,3 +62,55 @@ esac
     assert "Windows task history unavailable or timed out" in evidence
     assert "Do not declare any one cause" in evidence
     assert "partial=1" in result.stdout
+
+
+def test_kr_exit137_returned_child_keeps_pending_sell_claim_across_restart(tmp_path):
+    """The liveness finalizer must not turn a possibly sent SELL into retry authority."""
+    from datetime import date, datetime, timezone, timedelta
+    import sqlalchemy as sa
+    from trader.db.schema import schema_for_engine
+    from trader.execution_claims import DurableExecutionClaimRepo
+    from trader.execution_state import SemanticActionIdentity
+    from scripts.kr_20261109_am_child_run_finalizer import close_returned_child_runs
+
+    db_url = "sqlite:///" + str(tmp_path/"restart.sqlite")
+    db = sa.create_engine(db_url)
+    schema = schema_for_engine(db)
+    schema.metadata.create_all(db)
+    started = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+    with db.begin() as conn:
+        conn.execute(schema.runs.insert().values(run_id="fixture-run",env="practice",
+            strategy="pb1_pullback_close",run_window="morning",phase="entry",
+            status="STARTED",started_at=started+timedelta(seconds=1),finished_at=None))
+    identity = SemanticActionIdentity(env="practice",account_id="fixture-account",
+        market="KR",trading_epoch_id="fixture-epoch",strategy_owner="PB1",
+        lifecycle_id="fixture-cycle",action="SELL:TP1:KR_US_TP1",trade_date=date(2026,12,1))
+    claims = DurableExecutionClaimRepo(db,schema.execution_claims)
+    assert claims.acquire(identity,attempt_id="before-killed",requested_qty=3).acquired
+    # Model a boundary crash after submitting, before an ACK or fill is known.
+    sends=["before-killed"]
+    claims.record_observation(identity, attempt_id="before-killed",state="UNRESOLVED",
+        cumulative_filled_qty=None,authoritative=False)
+    report = close_returned_child_runs(db,env="practice",
+        start_epoch=int(started.timestamp()),end_epoch=int(started.timestamp())+200,
+        child_rc=137,exclusive_wrapper_lock=True,child_returned=True)
+    assert report["updated_count"]==1 and report["broker_orders_touched"]==0
+    db.dispose()
+
+    # New connection is independent of the dead worker; unresolved claims
+    # survive liveness terminalization and demand original broker proof.
+    db=sa.create_engine(db_url)
+    schema=schema_for_engine(db)
+    claims=DurableExecutionClaimRepo(db,schema.execution_claims)
+    same=claims.acquire(identity,attempt_id="repeat",requested_qty=3,fresh_validation=True)
+    if same.acquired: sends.append("repeat")
+    overlap=SemanticActionIdentity(env=identity.env,account_id=identity.account_id,
+        market=identity.market,trading_epoch_id=identity.trading_epoch_id,
+        strategy_owner=identity.strategy_owner,lifecycle_id=identity.lifecycle_id,
+        action="SELL:HARD_STOP:FULL_EXIT",trade_date=identity.trade_date)
+    emergency=claims.acquire(overlap,attempt_id="overlap",requested_qty=3,fresh_validation=True)
+    if emergency.acquired: sends.append("overlap")
+    assert not same.acquired and not emergency.acquired
+    assert sends==["before-killed"]
+    assert claims.health(market="KR")["unresolved_execution_actions"]==1
+    db.dispose()
