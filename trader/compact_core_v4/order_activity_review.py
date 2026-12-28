@@ -1,7 +1,8 @@
 """Isolated, read-only attempt activity; not a broker or session acceptance proof.
 
 A caller supplies the exact attempts it wants to review. Late receipts update
-the same attempt, not the tick that happens to reconcile them. Missing IDs
+the same attempt, not the tick that happens to reconcile them. PB1 and dedicated
+strategy ownership must be bound, never inferred from a symbol or common mirror. Missing IDs
 are unknown, never zero. No query is added to the decision/dispatch lanes.
 """
 from dataclasses import dataclass
@@ -22,11 +23,19 @@ class SideActivity:
 
 
 @dataclass(frozen=True)
+class OwnerActivity:
+    owner: str
+    buy: SideActivity
+    sell: SideActivity
+
+
+@dataclass(frozen=True)
 class AttemptActivity:
     state: str
     buy: SideActivity
     sell: SideActivity
     unknown: int
+    owners: tuple[OwnerActivity, ...] = ()
 
 
 def inspect_attempt_activity(gateway, buy_gate, *, scope, attempt_ids):
@@ -40,13 +49,19 @@ def inspect_attempt_activity(gateway, buy_gate, *, scope, attempt_ids):
         return AttemptActivity("NO_MANIFEST", SideActivity(), SideActivity(), 0)
     g = gateway
     a, t, k, j = g.actions, g.attempts, g.ack_bindings, g.dispatch_journal
+    b = g.binding
     account = sha256(scope.account.encode()).hexdigest()
 
     def project(r, side, requested, filled):
         return (sa.select(r.c.attempt_id, r.c.symbol, r.c.client_key, r.c.action_key,
             requested.label("requested"), filled.label("filled"), sa.literal(side).label("side"),
             a.c.env, a.c.market.label("claim_market"), a.c.account_id, a.c.trading_epoch_id,
-            a.c.trade_date.label("claim_date"), a.c.action, t.c.action_key.label("attempt_action"),
+            a.c.trade_date.label("claim_date"), a.c.action, a.c.strategy_owner,
+            sa.exists(sa.select(b.c.symbol).where(b.c.market == r.c.market,
+                b.c.account == r.c.account, b.c.epoch == a.c.trading_epoch_id,
+                b.c.owner == a.c.strategy_owner, b.c.lifecycle == a.c.lifecycle_id,
+                b.c.symbol == r.c.symbol)).label("owner_bound"),
+            t.c.action_key.label("attempt_action"),
             t.c.requested_qty, t.c.client_order_key, t.c.cumulative_filled_qty, t.c.authoritative,
             k.c.market.label("ack_market"), k.c.account.label("ack_account"), k.c.symbol.label("ack_symbol"),
             k.c.side.label("ack_side"), k.c.client_key.label("ack_client"), k.c.trade_date.label("ack_date"),
@@ -66,6 +81,8 @@ def inspect_attempt_activity(gateway, buy_gate, *, scope, attempt_ids):
     for row in rows:
         by_id.setdefault(row["attempt_id"], []).append(row)
     counts = {"BUY": [0, 0, 0, 0, 0], "SELL": [0, 0, 0, 0, 0]}
+    owners = ("PB1", "KR_INFINITE") if scope.market == "KR" else ("US_STANDARD", "TQQQ_INFINITE")
+    owner_counts = {owner: {"BUY": [0, 0, 0, 0, 0], "SELL": [0, 0, 0, 0, 0]} for owner in owners}
     unknown = 0
     for attempt in attempt_ids:
         matches = by_id.get(attempt, ())
@@ -82,9 +99,15 @@ def inspect_attempt_activity(gateway, buy_gate, *, scope, attempt_ids):
                 or (r["ack_date"] or r["claim_date"]) != scope.trading_date):
             unknown += 1
             continue
-        c = counts[side]
-        c[0] += 1
-        c[1] += int(r["dispatch_id"] is not None)
+        owner = r["strategy_owner"]
+        if owner not in owner_counts or r["owner_bound"] is not True:
+            unknown += 1
+            continue
+        def add(i, n=1):
+            counts[side][i] += n
+            owner_counts[owner][side][i] += n
+        add(0)
+        add(1, int(r["dispatch_id"] is not None))
         if r["ack_market"] is None:
             if r["filled"] or r["dispatch_id"] is not None:
                 unknown += 1
@@ -94,14 +117,16 @@ def inspect_attempt_activity(gateway, buy_gate, *, scope, attempt_ids):
                 or r["ack_date"] != scope.trading_date or not r["broker_order_no"] or not r["proof_digest"]):
             unknown += 1
             continue
-        c[2] += 1
+        add(2)
         if r["filled"]:
             if r["authoritative"] is not True or r["cumulative_filled_qty"] != r["filled"]:
                 unknown += 1
                 continue
-            c[3] += 1
-            c[4] += r["filled"]
+            add(3)
+            add(4, r["filled"])
     buy, sell = (SideActivity(*counts[x]) for x in ("BUY", "SELL"))
     state = ("REVIEW_REQUIRED" if unknown else "CONFIRMED_ORDER_ACTIVITY"
              if buy.acknowledged or sell.acknowledged else "RESERVED_ONLY")
-    return AttemptActivity(state, buy, sell, unknown)
+    by_owner = tuple(OwnerActivity(owner, SideActivity(*owner_counts[owner]["BUY"]),
+                                   SideActivity(*owner_counts[owner]["SELL"])) for owner in owners)
+    return AttemptActivity(state, buy, sell, unknown, by_owner)
