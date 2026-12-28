@@ -80,6 +80,30 @@ class RetainedKRAckContract(unittest.TestCase):
             row=c.execute(sa.select(applications)).mappings().one()
             self.assertEqual((53,Decimal(1272053)),(row["applied_qty"],row["applied_notional"]))
 
+    def test_terminal_native_ack_replay_one_identity_read(self):
+        self.make()
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",self.recover())
+        receipt=receive_native_kr_sell(self.inbox,identity=self.ident,symbol=self.symbol,attempt_id="a",client_key="key-a",
+                                     broker_order_no=self.odno,requested_qty=53,book=self.book)
+        self.assertEqual("APPLIED",self.inbox.drain(receipt))
+        self.inbox=IsolatedSettlementInbox(self.g)
+        reads=[]
+        def record(conn,cursor,statement,parameters,context,executemany):
+            if "FROM cc_v4_iso_ack" in statement and statement.lstrip().upper().startswith("SELECT"):
+                reads.append(statement)
+        sa.event.listen(self.engine,"before_cursor_execute",record)
+        try:
+            for _ in range(100):
+                self.assertEqual("ACK_ALREADY_BOUND",self.recover())
+        finally:
+            sa.event.remove(self.engine,"before_cursor_execute",record)
+        print(f"KR_NATIVE_TERMINAL_ACK_REPLAY identity_reads={len(reads)}")
+        self.assertEqual(100,len(reads))
+        self.assertEqual(54,self.position())
+        self.assertEqual(1,self.count(applications))
+        self.assertEqual(1,self.count(self.g.ack_bindings))
+        self.assertEqual(["a"],self.transport.requests)
+
     def test_missing_original_ack_cannot_guess_even_matching_book(self):
         self.make()
         with self.assertRaises(SettlementConflict):self.recover(replace(self.bundle,receipt=None))

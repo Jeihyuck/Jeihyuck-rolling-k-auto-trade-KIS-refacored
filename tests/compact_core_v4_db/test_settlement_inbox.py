@@ -112,6 +112,52 @@ class SettlementInboxContract(unittest.TestCase):
             rows=c.execute(sa.select(self.g.custody.c.symbol,self.g.custody.c.uncertain).where(self.g.custody.c.market=="KR")).all()
         self.assertEqual({"A":True,"B":True},dict(rows))
 
+    def test_exact_ack_replay_one_identity_read_across_kr_and_us(self):
+        self.ready()
+        us=Scope("US",self.scope.account,self.scope.trading_date,self.scope.epoch)
+        us_ident=self.identity(scope=us)
+        self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve("u",ident=us_ident,scope=us))
+        for ident,attempt,exchange,order,proof in (
+                (self.ident,"a","KRX","synthetic-order","ack-proof"),
+                (us_ident,"u","NASD","synthetic-us-order","ack-us-proof")):
+            with self.subTest(market=ident.market):
+                args=dict(identity=ident,symbol="A",attempt_id=attempt,client_key="key-"+attempt,
+                    broker_order_no=order,exchange=exchange,proof_digest=proof,authoritative_ack=True)
+                inbox=IsolatedSettlementInbox(self.g)
+                self.assertEqual("ACK_ALREADY_BOUND" if attempt=="a" else "ACK_BOUND_NO_DISPATCH",inbox.bind_ack(**args))
+                statements=[]
+                def record(conn,cursor,statement,parameters,context,executemany):
+                    statements.append(statement)
+                sa.event.listen(self.engine,"before_cursor_execute",record)
+                try:
+                    for _ in range(100):
+                        self.assertEqual("ACK_ALREADY_BOUND",inbox.bind_ack(**args))
+                finally:
+                    sa.event.remove(self.engine,"before_cursor_execute",record)
+                identity_reads=sum("FROM cc_v4_iso_ack" in x and x.lstrip().upper().startswith("SELECT") for x in statements)
+                print(f"ACK_REPLAY {ident.market}: identity_reads={identity_reads}, total_sql={len(statements)}")
+                self.assertEqual(100,identity_reads)
+                self.assertFalse(any(x.lstrip().upper().startswith(("INSERT","DELETE","UPDATE")) and "cc_v4_iso_ack" in x for x in statements))
+        self.assertEqual(2,self.count(self.g.ack_bindings))
+        self.assertEqual(0,self.count(applications))
+        self.assertEqual(0,self.count(evidence))
+
+    def test_attempt_conflict_precedes_peer_conflict(self):
+        # Preserve the existing priority when two separate rows match: an
+        # already-bound attempt must not be rebound to another broker number.
+        self.ready()
+        other=self.identity(life="life3")
+        self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve("b",ident=other,symbol="B"))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",self.inbox.bind_ack(identity=other,symbol="B",attempt_id="b",
+            client_key="key-b",broker_order_no="other-order",exchange="KRX",proof_digest="proof-b",authoritative_ack=True))
+        self.assertEqual("ACK_IDENTITY_CONFLICT_FENCED",self.inbox.bind_ack(identity=self.ident,symbol="A",attempt_id="a",
+            client_key="key-a",broker_order_no="other-order",exchange="KRX",proof_digest="ack-proof",authoritative_ack=True))
+        with self.engine.connect() as c:
+            rows=c.execute(sa.select(self.g.ack_bindings.c.attempt_id,self.g.ack_bindings.c.broker_order_no)).all()
+            custody=c.execute(sa.select(self.g.custody.c.symbol,self.g.custody.c.uncertain).where(self.g.custody.c.market=="KR")).all()
+        self.assertEqual({"a":"synthetic-order","b":"other-order"},dict(rows))
+        self.assertEqual({"A":True,"B":False},dict(custody))
+
     def test_missing_ack_or_wrong_original_order_not_applied(self):
         self.ready()
         for bad in (replace(self.observation(4),broker_order_no="different"),replace(self.observation(4),account_scope="foreign"),replace(self.observation(4),client_order_key="wrong")):
