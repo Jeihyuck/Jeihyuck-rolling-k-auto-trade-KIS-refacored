@@ -104,12 +104,22 @@ class IsolatedDurableDecisionInbox:
                 self.events.c.urgent_hard.is_(False))
             if row["symbol_capacity"] is not None:
                 if item.lane is not Lane.PB1_PROTECTION:raise ValueError("symbol capacity on wrong lane")
-                if c.execute(sa.select(self.symbols.c.symbol).where(
-                    self.symbols.c.lane_key==k,self.symbols.c.symbol==item.event.symbol)).first() is None:
-                    return "SYMBOL_UNPROVEN"
-                count=c.execute(pending.where(self.events.c.symbol==item.event.symbol)).scalar_one()
-                if count>=row["symbol_capacity"]:return "SYMBOL_BACKPRESSURE"
-            count=c.execute(pending).scalar_one()
+                # All three indexed proofs belong to the same locked lane and
+                # admission attempt: no extra DB round trips, no batching timer.
+                # Keep duplicate/conflict handling above and preserve symbol
+                # membership, per-symbol quota and lane-wide quota precedence.
+                member=sa.exists(sa.select(self.symbols.c.symbol).where(
+                    self.symbols.c.lane_key==k,self.symbols.c.symbol==item.event.symbol))
+                proof=c.execute(sa.select(
+                    member.label("member"),
+                    pending.where(self.events.c.symbol==item.event.symbol).scalar_subquery().label("symbol_count"),
+                    pending.scalar_subquery().label("lane_count"),
+                )).one()
+                if not proof.member:return "SYMBOL_UNPROVEN"
+                if proof.symbol_count>=row["symbol_capacity"]:return "SYMBOL_BACKPRESSURE"
+                count=proof.lane_count
+            else:
+                count=c.execute(pending).scalar_one()
             if count>=row["capacity"]:return "BACKPRESSURE"
             c.execute(self.events.insert().values(lane_key=k,identity=identity,symbol=item.event.symbol,payload=p,digest=digest,state="PENDING"))
             return "QUEUED"

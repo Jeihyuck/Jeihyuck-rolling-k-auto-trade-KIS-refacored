@@ -174,3 +174,50 @@ class SymbolProtectionInbox(unittest.TestCase):
         restarted=IsolatedDurableDecisionInbox(self.engine)
         self.assertEqual("SYMBOL_BACKPRESSURE",restarted.offer(self.q(a,2)))
         self.assertEqual("QUEUED",restarted.offer(self.q(b)))
+
+    def test_immediate_protection_admission_guard_roundtrips(self):
+        """No buffering delay; same two quote admissions per each holding."""
+        for market in ("KR","US"):
+            for n in (3,10,20,30):
+                with self.subTest(market=market,holdings=n):
+                    symbols=self.configure_quota(market,n,quota=2)
+                    reads=[];statements=[]
+                    def count(conn,cursor,statement,params,context,executemany):
+                        statements.append(statement)
+                        if statement.lstrip().upper().startswith("SELECT") and (
+                            "cc_v4_iso_decision_symbol" in statement or "count(" in statement.lower()):
+                            reads.append(statement)
+                    sa.event.listen(self.engine,"before_cursor_execute",count)
+                    try:
+                        for seq in (1,2):
+                            for symbol in symbols:
+                                self.assertEqual("QUEUED",self.inbox.offer(self.q(symbol,seq)))
+                    finally:
+                        sa.event.remove(self.engine,"before_cursor_execute",count)
+                    total=2*n
+                    print(f"PROTECTION_ADMISSION {market} holdings={n} quotes={total} guard_reads={len(reads)} sql={len(statements)}")
+                    self.assertEqual(total,len(reads))
+                    # Neither a full symbol nor a duplicate corrupts capacity.
+                    self.assertEqual("SYMBOL_BACKPRESSURE",self.inbox.offer(self.q(symbols[0],3)))
+                    self.assertEqual("DUPLICATE",self.inbox.offer(self.q(symbols[0])))
+                    for seq in (1,2):
+                        for symbol in symbols:
+                            claim=self.claim()
+                            self.assertEqual(self.q(symbol,seq),claim.item)
+                            self.assertTrue(self.inbox.finish(claim))
+                    self.assertIsNone(self.claim())
+
+    def test_combined_admission_preserves_global_quota_and_precedence(self):
+        a,b=self.configure_quota("KR",2,quota=2)
+        # Model a stricter persisted lane quota, still positive.
+        with self.engine.begin() as c:
+            c.execute(self.inbox.lanes.update().values(capacity=2))
+        for seq in (1,2):
+            self.assertEqual("QUEUED",self.inbox.offer(self.q(a,seq)))
+        self.assertEqual("SYMBOL_BACKPRESSURE",self.inbox.offer(self.q(a,3)))
+        self.assertEqual("BACKPRESSURE",self.inbox.offer(self.q(b)))
+        self.assertEqual("DUPLICATE",self.inbox.offer(self.q(a,1)))
+        claim=self.claim()
+        self.assertTrue(self.inbox.finish(claim))
+        self.assertEqual("QUEUED",self.inbox.offer(self.q(b)))
+        self.assertEqual("BACKPRESSURE",self.inbox.offer(self.q(a,3)))
