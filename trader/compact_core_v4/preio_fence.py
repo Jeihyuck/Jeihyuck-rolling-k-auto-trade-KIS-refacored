@@ -108,7 +108,10 @@ class IsolatedPreIOFence:
             from .tqqq_exit_ledger import linked_stage_current
             if self._native is None or not linked_stage_current(conn,self.g,scope=scope,identity=identity,symbol=symbol,
                     attempt_id=attempt,custody=custody,outcomes=self._native_outcomes,events=self._native_events):return None
-        return t
+        from .balance_custody_evidence import account_balance_current
+        if not account_balance_current(custody,scope,identity,term,self._session.clock if self._session is not None else None):
+            return None
+        return t,custody
 
     def arm(self,*,scope:Scope,identity:SemanticActionIdentity,symbol:str,attempt_id:str,
             writer_term:int,custody_snapshot_id:str,verified_fresh_quote:bool,kr_intent:KRSubmitIntent|None=None,
@@ -137,8 +140,10 @@ class IsolatedPreIOFence:
         elif kr_infinite_stage is not None:return None
         permit=_Permit(uuid4().hex,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id,kr_quote_deadline,kr_expected_custody,kr_infinite_stage)
         with self.g.engine.begin() as conn:
-            t=self._check(conn,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id,kr_expected_custody,kr_infinite_stage)
-            if t is None or t["attempt_state"]!="CREATED":return None
+            checked=self._check(conn,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id,kr_expected_custody,kr_infinite_stage)
+            if checked is None:return None
+            t,custody=checked
+            if t["attempt_state"]!="CREATED":return None
             if self._session is not None and not self._session.allows(scope,entry=False):return None
             if kr_quote_deadline is not None and self._session.clock()>kr_quote_deadline:return None
             prior=conn.execute(sa.select(self.g.dispatch_journal.c.attempt_id).where(self.g.dispatch_journal.c.attempt_id==attempt_id)).scalar_one_or_none()
@@ -151,6 +156,9 @@ class IsolatedPreIOFence:
             if self._native is not None:
                 linked=self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=identity,attempt_id=attempt_id,symbol=symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return None
+            from .balance_custody_evidence import account_balance_current
+            if not account_balance_current(custody,scope,identity,writer_term,self._session.clock if self._session is not None else None):
+                return None
             # Durable UNKNOWN before any transport, so crash never releases a
             # potentially sent order as a fresh native CREATED claim.
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="UNRESOLVED",cumulative_filled_qty=None,authoritative=False,_conn=conn)
@@ -165,8 +173,10 @@ class IsolatedPreIOFence:
             del self._issued[permit.token] # consumed before any check or fake request
         if verified_fresh_quote is not True:return "FINAL_QUOTE_UNPROVEN"
         with self.g.engine.begin() as conn:
-            t=self._check(conn,permit.scope,permit.identity,permit.symbol,permit.attempt_id,permit.writer_term,permit.snapshot_id,permit.kr_expected_custody,permit.kr_infinite_stage)
-            if t is None or t["attempt_state"]!="UNRESOLVED":return "FINAL_PREIO_FENCED"
+            checked=self._check(conn,permit.scope,permit.identity,permit.symbol,permit.attempt_id,permit.writer_term,permit.snapshot_id,permit.kr_expected_custody,permit.kr_infinite_stage)
+            if checked is None:return "FINAL_PREIO_FENCED"
+            t,custody=checked
+            if t["attempt_state"]!="UNRESOLVED":return "FINAL_PREIO_FENCED"
             j=conn.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).with_for_update()).mappings().one_or_none()
             if (j is None or j["status"]!="POSSIBLE_SEND" or j["token_digest"]!=sha256(permit.token.encode()).hexdigest() or j["writer_term"]!=permit.writer_term or j["snapshot_id"]!=permit.snapshot_id or j["action_key"]!=permit.identity.action_key):return "FINAL_PREIO_FENCED"
             # The account writer lock is held across the fake request. If this
@@ -176,6 +186,9 @@ class IsolatedPreIOFence:
             if self._native is not None:
                 linked=self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=permit.identity,attempt_id=permit.attempt_id,symbol=permit.symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return "FINAL_NATIVE_QUOTE_FENCED"
+            from .balance_custody_evidence import account_balance_current
+            if not account_balance_current(custody,permit.scope,permit.identity,permit.writer_term,self._session.clock if self._session is not None else None):
+                return "FINAL_PREIO_FENCED"
             result=transport._send(permit.attempt_id)
             conn.execute(self.g.dispatch_journal.update().where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).values(status=result))
         return result

@@ -58,7 +58,8 @@ class IsolatedReservationGateway:
             sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),sa.Column("symbol",sa.String,primary_key=True),
             sa.Column("snapshot_id",sa.String,nullable=False),sa.Column("holding",sa.Integer,nullable=False),sa.Column("orderable",sa.Integer,nullable=False),
             sa.Column("uncertain",sa.Boolean,nullable=False,server_default=sa.false()),sa.Column("uncertain_reason",sa.String),
-            sa.Column("revision",sa.Integer,nullable=False,server_default="0"),sa.CheckConstraint("holding>=0 AND orderable>=0 AND orderable<=holding"))
+            sa.Column("revision",sa.Integer,nullable=False,server_default="0"),sa.Column("account_source_proof",sa.JSON),
+            sa.CheckConstraint("holding>=0 AND orderable>=0 AND orderable<=holding"))
         self.binding = sa.Table("cc_v4_iso_binding", self.metadata,
             sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
             sa.Column("epoch",sa.String,primary_key=True),sa.Column("owner",sa.String,primary_key=True),sa.Column("lifecycle",sa.String,primary_key=True),
@@ -143,7 +144,7 @@ class IsolatedReservationGateway:
     def reserve_sell(self, *, scope: Scope, identity: SemanticActionIdentity,
                      symbol: str, attempt_id: str, client_order_key: str, qty: int,
                      writer_term: int, custody_snapshot_id: str,
-                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None,_kr_infinite_proof=None,_kr_infinite_stage_tables=None,_tqqq_exit_proof=None,_tqqq_stage_tables=None,_us_runner_proof=None,_us_runner_stage_tables=None) -> ReservationResult:
+                     verified_fresh_custody: bool, _conn=None, _prior_soft_fill=None, _prior_no_send=None, _no_send_fresh_decision=False, _kr_expected_custody=None,_kr_stage_guard=None,_kr_infinite_proof=None,_kr_infinite_stage_tables=None,_tqqq_exit_proof=None,_tqqq_stage_tables=None,_us_runner_proof=None,_us_runner_stage_tables=None,_account_balance_clock=None) -> ReservationResult:
         """Reserve an initial native claim; uncertain/prior orders never retried.
 
         All IDs are explicit assertions sourced by the isolated fixture. Native
@@ -218,6 +219,9 @@ class IsolatedReservationGateway:
                 return blocked("WRITER_NOT_CURRENT")
             inventory=self._locked(conn,self.custody,physical,"holding")
             if inventory is None or inventory["uncertain"] or inventory["snapshot_id"] != custody_snapshot_id:
+                return blocked("CUSTODY_UNPROVEN")
+            from .balance_custody_evidence import account_balance_current
+            if not account_balance_current(inventory,scope,identity,writer_term,_account_balance_clock):
                 return blocked("CUSTODY_UNPROVEN")
             if _kr_expected_custody is not None:
                 if (scope.market!="KR" or not ((identity.strategy_owner=="PB1" and symbol!="122630")

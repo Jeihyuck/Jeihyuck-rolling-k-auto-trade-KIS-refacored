@@ -178,6 +178,57 @@ class KRAccountBalanceRefresh(unittest.TestCase):
         self.assertEqual(before["005930"],self.rows()["005930"])
         self.assertEqual(1,self.count(self.g.reservations))
 
+    def test_refreshed_snapshot_to_native_hard_stop_and_fake_send_once(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        result=self.rt.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
+            (CustodyRow("005930",10,10),CustodyRow("086280",10,10))))
+        snap=dict(result.snapshots)["005930"]
+        self.restart()
+        out=self.reserve(self.claim("005930",94),"fresh-stop",custody_snapshot_id=snap)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+        p=self.rt.arm_sell(identity=out.identity,symbol="005930",attempt_id=out.attempt_id,
+            writer_term=1,custody_snapshot_id=snap,verified_fresh_quote=True)
+        self.assertIsNotNone(p)
+        fake=FakeTransport()
+        self.assertEqual("FAKE_ACK_OBSERVED",self.rt.dispatch_sell_fake(p,fake,verified_fresh_quote=True))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_sell_fake(p,fake,verified_fresh_quote=True))
+        self.assertEqual(["fresh-stop"],fake.requests)
+
+    def test_stale_balance_even_with_fresh_quote_and_caller_true(self):
+        result=self.rt.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
+            (CustodyRow("005930",10,10),CustodyRow("086280",10,10))))
+        snapshots=dict(result.snapshots)
+        self.now+=timedelta(seconds=30)
+        out=self.reserve(self.claim("005930",94),"stale",custody_snapshot_id=snapshots["005930"])
+        self.assertEqual("CUSTODY_UNPROVEN",out.status)
+        self.assertEqual(0,self.count(self.g.reservations))
+        renewed=self.rt.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
+            (CustodyRow("005930",10,10),CustodyRow("086280",10,10))))
+        snap=dict(renewed.snapshots)["086280"]
+        out=self.reserve(self.claim("086280",94),"other",custody_snapshot_id=snap)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+
+    def test_expiry_after_arming_fences_transport_without_releasing_attempt(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        result=self.rt.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
+            (CustodyRow("005930",10,10),CustodyRow("086280",10,10))))
+        snap=dict(result.snapshots)["005930"]
+        self.now+=timedelta(seconds=29)
+        out=self.reserve(self.claim("005930",94),"late-send",custody_snapshot_id=snap)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+        permit=self.rt.arm_sell(identity=out.identity,symbol="005930",attempt_id=out.attempt_id,
+            writer_term=1,custody_snapshot_id=snap,verified_fresh_quote=True)
+        self.assertIsNotNone(permit)
+        self.now+=timedelta(seconds=1)
+        fake=FakeTransport()
+        self.assertEqual("FINAL_PREIO_FENCED",self.rt.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.assertEqual([],fake.requests)
+        self.assertEqual(1,self.count(self.g.reservations))
+        renewed=self.rt.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
+            (CustodyRow("005930",10,10),CustodyRow("086280",10,10))))
+        self.assertEqual("BALANCE_ACTIVE_ATTEMPT",dict(renewed.outcomes)["005930"])
+        self.assertIn("086280",dict(renewed.snapshots))
+
     def test_old_account_observation_cannot_refresh_later_symbol(self):
         from unittest.mock import patch
         before=self.rows()
@@ -205,6 +256,7 @@ class KRAccountBalanceRefresh(unittest.TestCase):
 
 
 class USAccountBalanceRefresh(unittest.TestCase):
+    put_hard=us.MandatoryProtectionRuntime.put_hard
     setUp=us.MandatoryProtectionRuntime.setUp
     tearDown=us.MandatoryProtectionRuntime.tearDown
     start=us.MandatoryProtectionRuntime.start
@@ -234,3 +286,35 @@ class USAccountBalanceRefresh(unittest.TestCase):
         self.assertEqual(8,rows["A"]["orderable"])
         self.assertEqual((29,"snap"),(rows["TQQQ"]["orderable"],rows["TQQQ"]["snapshot_id"]))
         self.assertEqual(0,self.count(self.g.actions))
+
+    def test_verified_account_snapshot_to_us_hard_stop_and_native_receipt(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        self.start()
+        with self.engine.begin() as db:
+            db.execute(self.g.binding.delete().where(self.g.binding.c.market=="US",
+                self.g.binding.c.symbol=="A",self.g.binding.c.lifecycle!="cycle"))
+        fetched=self.runtime.refresh_pb1_balance_source(read_balance=lambda s:witness(s,self.account,self.now,
+            (CustodyRow("A",10,10),CustodyRow("TQQQ",29,29))))
+        snapshot=dict(fetched.snapshots)["A"]
+        claim,args,r=self.put_hard()
+        r["custody_snapshot_id"]=snapshot
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.runtime.reserve_hard_stop(claim,**args,**r).status)
+        self.engine.dispose()
+        from trader.compact_core_v4.reservation_gateway import IsolatedReservationGateway
+        from trader.compact_core_v4.buy_cash_gate import IsolatedBuyCashGate
+        self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g);self.runtime=self.reopen()
+        p=self.runtime.arm_sell(identity=r["identity"],symbol="A",attempt_id=r["attempt_id"],
+            writer_term=1,custody_snapshot_id=snapshot,verified_fresh_quote=True)
+        self.assertIsNotNone(p)
+        fake=FakeTransport()
+        self.assertEqual("FAKE_ACK_OBSERVED",self.runtime.dispatch_sell_fake(p,fake,verified_fresh_quote=True))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,r["identity"],"A",r["attempt_id"],r["client_order_key"],"native-h","SELL"))
+        observation=us.receipt(r["identity"],r["client_order_key"],"native-h","SELL",10,10,"93")
+        digest=self.runtime.receipts.receive(identity=r["identity"],symbol="A",attempt_id=r["attempt_id"],
+            observation=observation,authoritative_fill=True)
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(digest))
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(digest))
+        with self.engine.connect() as db:
+            held=db.execute(sa.select(self.g.custody.c.holding).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="A")).scalar_one()
+        self.assertEqual(0,held)
+        self.assertEqual(["hard"],fake.requests)

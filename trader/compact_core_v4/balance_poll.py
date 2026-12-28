@@ -91,6 +91,7 @@ class IsolatedBalancePoll:
 class AccountCustodyRefreshResult:
     source_status: str
     outcomes: tuple[tuple[str,str],...]=()
+    snapshots: tuple[tuple[str,str],...]=()
 
 
 def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_term,clock,read_balance):
@@ -121,7 +122,7 @@ def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_te
         return AccountCustodyRefreshResult(result.status)
     observed=result.balance.observed_at
     by_native={row.symbol:row for row in result.balance.rows}
-    outcomes=[]
+    outcomes=[];snapshots=[]
     for symbol in symbols:
         before=by_symbol.get(symbol,())
         native=by_native.get(symbol)
@@ -131,10 +132,12 @@ def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_te
             status="BALANCE_SYMBOL_MISSING"
         else:
             row=before[0]
+            snapshot="account-balance-"+uuid4().hex
             status=custody_refresh.refresh(scope=scope,symbol=symbol,writer_term=writer_term,
                 expected_revision=row.revision,previous_snapshot_id=row.snapshot_id,
-                new_snapshot_id="account-balance-"+uuid4().hex,broker_holding=native.holding,
+                new_snapshot_id=snapshot,broker_holding=native.holding,
                 broker_orderable=native.orderable,verified_fresh_custody=True,
                 _balance_fence=(clock,observed,owner,row.lifecycle))
+            if status=="CUSTODY_REFRESHED_NO_ORDER_AUTHORITY":snapshots.append((symbol,snapshot))
         outcomes.append((symbol,status))
-    return AccountCustodyRefreshResult(result.status,tuple(outcomes))
+    return AccountCustodyRefreshResult(result.status,tuple(outcomes),tuple(snapshots))
