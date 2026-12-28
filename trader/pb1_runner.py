@@ -9776,21 +9776,34 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     lane="KR_RUNNER",
                 )
                 _tick_result_status_for_latency = "TIMEOUT_OR_FAILURE"
+                from trader.kr.sql_tick_trace import KRTickSQLTrace
+                _kr_sql_timing = KRTickSQLTrace(
+                    engine, origin=tick_started_monotonic,
+                    enabled=(
+                        str(os.getenv("KIS_ENV") or "practice").lower() == "practice"
+                        and str(os.getenv("STRATEGY_ENV") or "practice").lower() == "practice"
+                        and session_kind in {"am", "afternoon", "pm"}
+                        and os.getenv("KR_PB1_SQL_TICK_TRACE_ENABLED", "1") == "1"
+                    ),
+                )
                 try:
-                    _touched, _did_work, metrics, last_phase, result_status = _run_once_with_hard_timeout(
-                        timeout_sec=tick_timeout_sec,
-                        call=lambda: run_once(
-                            args=args,
-                            engine=engine,
-                            ctx=ctx,
-                            loop_mode=True,
-                            window=window,
-                            max_seconds=max(1, int(shared_tick_budget_sec)),
-                            runs_ledger_fail_open=runs_ledger_fail_open,
-                            quote_wake_state=quote_wake_state,
-                            kr_latency_trace=_kr_tick_trace,
-                        ),
-                    )
+                    # Scope only the canonical serial run_once; alarm cleanup
+                    # precedes listener detach, and errors still propagate.
+                    with _kr_sql_timing:
+                        _touched, _did_work, metrics, last_phase, result_status = _run_once_with_hard_timeout(
+                            timeout_sec=tick_timeout_sec,
+                            call=lambda: run_once(
+                                args=args,
+                                engine=engine,
+                                ctx=ctx,
+                                loop_mode=True,
+                                window=window,
+                                max_seconds=max(1, int(shared_tick_budget_sec)),
+                                runs_ledger_fail_open=runs_ledger_fail_open,
+                                quote_wake_state=quote_wake_state,
+                                kr_latency_trace=_kr_tick_trace,
+                            ),
+                        )
                     _tick_result_status_for_latency = str(result_status or "UNKNOWN")
                 finally:
                     # A timeout/error MUST be included in measured tick p95;
@@ -9802,6 +9815,9 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         scope="serial_tick_through_run_once",
                     )
                     _kr_tick_trace.context["result_status"] = _tick_result_status_for_latency
+                    # SQL samples are attached to the same final run/SHA and
+                    # tick origin, but deliberately excluded from stage totals.
+                    _kr_tick_trace.context["sql_timing"] = _kr_sql_timing.snapshot()
                     # No aggregate engine/run_once container is stage-attributed.
                     try:
                         _kr_tick_trace.emit(logger, marker="[KR_CRITICAL_PATH][TICK]")
