@@ -165,10 +165,13 @@ def runner_no_other_orders(conn,g,physical,*,exclude_attempt=None):
     sell=g.reservations
     query=sa.select(sell.c.attempt_id).where(g._where(sell,physical),sell.c.terminal.is_(False))
     if exclude_attempt is not None:query=query.where(sell.c.attempt_id!=exclude_attempt)
-    if conn.execute(query.limit(1)).first():return False
     buy=g.metadata.tables.get("cc_v4_iso_buy_cash_reservation")
-    return buy is not None and not conn.execute(sa.select(buy.c.attempt_id).where(
-        g._where(buy,physical),buy.c.terminal.is_(False)).limit(1)).first()
+    if buy is None:return False
+    # One statement/snapshot under the caller's existing account lock.
+    # Exclude only the current SELL; never ignore an active BUY.
+    active_buy=sa.select(buy.c.attempt_id).where(
+        g._where(buy,physical),buy.c.terminal.is_(False))
+    return bool(conn.execute(sa.select(sa.and_(~query.exists(),~active_buy.exists()))).scalar_one())
 
 
 def validate_runner_reservation(conn,g,proof,*,scope,identity,symbol,qty,custody,outcomes,events):
