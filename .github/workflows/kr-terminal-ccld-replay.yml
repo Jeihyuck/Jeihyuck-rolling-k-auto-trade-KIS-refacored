@@ -1,0 +1,37 @@
+name: KR Current-Only Terminal CCLD Replay
+
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - "trader/reconcile_kis.py"
+      - "trader/kr/terminal_ccld_replay.py"
+      - "tests/kr/test_terminal_ccld_replay.py"
+      - ".github/workflows/kr-terminal-ccld-replay.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  terminal-ccld-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      KIS_ENV: practice
+      STRATEGY_ENV: practice
+      DRY_RUN: "1"
+      LIVE_TRADING_ENABLED: "0"
+      DISABLE_REAL_TRADING: "1"
+      ALLOW_REAL_ORDER: "0"
+      PYTHONPATH: "."
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pytest
+      - name: Isolated native replay, source-path and SQL regression
+        run: python -m pytest -q -s tests/kr/test_terminal_ccld_replay.py tests/kr/test_kr_terminal_reconcile_native_noop.py tests/kr/test_kr_20261202_fill_evidence_inbox.py
