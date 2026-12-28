@@ -123,3 +123,69 @@ def discover_pending_receipts(gateway, scope, *, cursor=None, attempt_limit=4, r
                 results.append(ReceiptRecoveryAttempt(attempt, "RECHECK_CONCURRENT_CHANGE"))
     next_cursor = ReceiptRecoveryCursor(scope, ids[attempt_limit - 1]) if len(ids) > attempt_limit else None
     return ReceiptRecoveryPage(tuple(results), next_cursor)
+
+
+@dataclass(frozen=True)
+class ReceiptDrainAttempt:
+    attempt_id: str
+    status: str
+    results: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class ReceiptDrainPage:
+    attempts: tuple[ReceiptDrainAttempt, ...]
+    next_cursor: ReceiptRecoveryCursor | None
+    limit_reached: bool
+
+
+def drain_pending_receipts(runtime, *, cursor=None, attempt_limit=4,
+                           receipt_limit=32, max_drains=8):
+    """Run one bounded isolated receipt-worker page, independent of order work.
+
+    Only existing market-specific drain methods may apply a candidate. No
+    transport, cancellation or new authority is constructed. A conflict in a
+    cumulative chain stops its later receipts, not unrelated attempts. Database
+    or unexpected failures propagate; the durable inbox remains replayable.
+    The cursor advances across completed/reviewed attempts only. A drain limit
+    resumes at the unfinished attempt, or a fresh scan after restart, without
+    losing remaining debt. This limits work count, not an individual SQL call's
+    wall time. Historical scope remains review-only.
+    """
+    from .kr_receipt_runtime import IsolatedKRReceiptRuntime
+    from .us_receipt_runtime import IsolatedUSReceiptRuntime
+    from trader.settlement.core import SettlementConflict
+    if type(runtime) not in (IsolatedKRReceiptRuntime, IsolatedUSReceiptRuntime):
+        raise ValueError("isolated native receipt runtime required")
+    if type(max_drains) is not int or not 1 <= max_drains <= 32:
+        raise ValueError("bounded drain count required")
+    page = runtime.discover_pending(cursor=cursor, attempt_limit=attempt_limit,
+                                    receipt_limit=receipt_limit)
+    attempts, used, resume = [], 0, cursor
+    for attempt in page.attempts:
+        if attempt.status != "READY_FOR_REVALIDATION":
+            attempts.append(ReceiptDrainAttempt(attempt.attempt_id, attempt.status))
+        else:
+            results, status = [], "APPLIED"
+            for candidate in attempt.receipts:
+                if used >= max_drains:
+                    attempts.append(ReceiptDrainAttempt(attempt.attempt_id,
+                        "DEFERRED_RECEIPT_LIMIT", tuple(results)))
+                    return ReceiptDrainPage(tuple(attempts), resume, True)
+                used += 1
+                try:
+                    if type(runtime) is IsolatedKRReceiptRuntime:
+                        result = (runtime.drain_buy if candidate.side == "BUY"
+                                  else runtime.drain_sell)(candidate.digest)
+                    else:
+                        result = runtime.drain(candidate.digest)
+                except SettlementConflict:
+                    result = "REVIEW_SETTLEMENT_CONFLICT"
+                results.append((candidate.digest, result))
+                if result != "APPLIED":
+                    status = ("REVIEW_SETTLEMENT_CONFLICT" if result == "REVIEW_SETTLEMENT_CONFLICT"
+                              else "REVIEW_RECEIPT_STATE")
+                    break
+            attempts.append(ReceiptDrainAttempt(attempt.attempt_id, status, tuple(results)))
+        resume = ReceiptRecoveryCursor(runtime.scope, attempt.attempt_id)
+    return ReceiptDrainPage(tuple(attempts), page.next_cursor, False)

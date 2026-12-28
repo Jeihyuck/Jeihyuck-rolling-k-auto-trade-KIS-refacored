@@ -92,9 +92,23 @@ class MandatoryProtectionRuntime(unittest.TestCase):
         page=self.runtime.receipts.discover_pending()
         self.assertEqual("READY_FOR_REVALIDATION",page.attempts[0].status)
         self.assertEqual((digests[1],digests[10]),tuple(r.digest for r in page.attempts[0].receipts))
-        for candidate in page.attempts[0].receipts:
-            self.assertEqual("APPLIED",self.runtime.receipts.drain(candidate.digest))
-        self.assertEqual((),self.runtime.receipts.discover_pending().attempts)
+        from trader.compact_core_v4.receipt_recovery import drain_pending_receipts
+        # Historical, corrupt and conflicting attempts are not order authority.
+        from trader.compact_core_v4.settlement_inbox import _digest
+        with self.engine.begin() as c:
+            raw=dict(c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digests[1])).mappings().one())
+            historical=raw["body"]|{"attempt_id":"01-history","identity":raw["body"]["identity"]|{"trade_date":"2026-12-23"}}
+            c.execute(self.g.receipts.insert().values(**(raw|{"attempt_id":"01-history","body":historical,"digest":_digest(historical)})))
+            corrupt=raw["body"]|{"attempt_id":"02-bad"}
+            c.execute(self.g.receipts.insert().values(**(raw|{"attempt_id":"02-bad","body":corrupt,"digest":"f"*64})))
+            # Valid candidate shape but missing linked intent: native drain must fail closed.
+            unlinked=raw["body"]|{"attempt_id":"03-unlinked"}
+            c.execute(self.g.receipts.insert().values(**(raw|{"attempt_id":"03-unlinked","body":unlinked,"digest":_digest(unlinked)})))
+        drained=drain_pending_receipts(self.runtime.receipts)
+        self.assertEqual(["REVIEW_HISTORICAL_SCOPE","REVIEW_INVALID_RECEIPT","REVIEW_SETTLEMENT_CONFLICT","APPLIED"],
+                         [a.status for a in drained.attempts])
+        self.assertEqual(((digests[1],"APPLIED"),(digests[10],"APPLIED")),drained.attempts[3].results)
+        self.assertEqual(3,len(self.runtime.receipts.discover_pending().attempts))
         with self.engine.connect() as c:
             self.assertEqual(0,c.execute(sa.select(self.g.custody.c.holding).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="A")).scalar_one())
             self.assertEqual((10,Decimal(930)),tuple(c.execute(sa.select(applications.c.applied_qty,applications.c.applied_notional)).one()))
@@ -401,7 +415,8 @@ class MandatoryEntryRuntime(unittest.TestCase):
             self.assertEqual(1,len(recovered))
             self.assertEqual("READY_FOR_REVALIDATION",recovered[0].status)
             self.assertEqual((("BUY",d),),tuple((r.side,r.digest) for r in recovered[0].receipts))
-            self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
+            from trader.compact_core_v4.receipt_recovery import drain_pending_receipts
+            self.assertEqual(((d,"APPLIED"),),drain_pending_receipts(self.runtime.receipts).attempts[0].results)
             self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
         with self.engine.connect() as c:
             row=c.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol==self.symbol)).mappings().one()

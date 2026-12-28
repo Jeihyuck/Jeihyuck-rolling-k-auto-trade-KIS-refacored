@@ -305,7 +305,10 @@ class KRRuntimeBuy(unittest.TestCase):
         self.assertEqual(1,len(recovered))
         self.assertEqual("READY_FOR_REVALIDATION",recovered[0].status)
         self.assertEqual((("BUY",d),),tuple((r.side,r.digest) for r in recovered[0].receipts))
-        self.assertEqual("APPLIED",rt.receipts.drain_buy(d))
+        from trader.compact_core_v4.receipt_recovery import drain_pending_receipts
+        recovered=drain_pending_receipts(rt.receipts)
+        self.assertEqual(((d,"APPLIED"),),recovered.attempts[0].results)
+        self.assertFalse(recovered.limit_reached)
         self.assertEqual(d,receive(replace(book(),query_id="later-query")))
         self.assertEqual("APPLIED",rt.receipts.drain_buy(d))
         final=book(tot_ccld_qty="2",tot_ccld_amt="49",avg_prvs="24",rmn_qty="0")
