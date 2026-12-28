@@ -759,6 +759,27 @@ def _breaker_check(method: str, url: str) -> tuple[bool, float | None]:
     return False, None
 
 
+
+def kr_balance_circuit_remaining_seconds(*, env: str) -> float:
+    """Read-only, process-local retry horizon for the practice KR balance GET.
+
+    No broker call, auth, breaker statistics, or other endpoint state is touched.
+    A zero result is NOT balance evidence: it only permits the serial loop to
+    perform its next normal, fresh precheck.
+    """
+    if (str(env or "").lower() != "practice"
+            or os.getenv("KR_BALANCE_CIRCUIT_FAST_FAIL", "1") != "1"
+            or os.getenv("KR_KIS_DATA_BREAKER_ENABLED", "1").strip() != "1"):
+        return 0.0
+    key = "GET /uapi/domestic-stock/v1/trading/inquire-balance"
+    with _KIS_BREAKER_LOCK:
+        entry = _load_breaker_state().get("endpoints", {}).get(key, {})
+        until = entry.get("open_until")
+        if not isinstance(until, (int, float)) or not math.isfinite(until):
+            return 0.0
+        return max(0.0, float(until) - time.time())
+
+
 def _balance_read_transport_reason(error: BaseException) -> str:
     """Bounded typed cause inspection; do not log exception args or URLs."""
     pending = [error]
