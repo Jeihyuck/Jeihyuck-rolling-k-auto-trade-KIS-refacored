@@ -87,6 +87,49 @@ class KRReceiptRuntimeTest(unittest.TestCase):
         self.assertEqual(1,self.count(self.g.ack_bindings));self.assertEqual(["tp"],self.t.requests)
         self.assertIsNone(self.arm(self.out,self.symbol))
 
+    def test_native_receipt_settles_during_balance_circuit_without_new_send(self):
+        from trader.compact_core_v4.balance_poll import BalanceCircuitWitness
+        from trader.compact_core_v4.recovery_sources import OriginalBalance,CustodyRow,balance_rows_digest
+        self.pending(); start=self.now; calls=[]
+        def source(scope):
+            calls.append(self.now)
+            if len(calls)==1:
+                return BalanceCircuitWitness(scope,self.now,self.now+timedelta(seconds=56),
+                    "GET /uapi/domestic-stock/v1/trading/inquire-balance")
+            rows=(CustodyRow("005930",8,8),CustodyRow("086280",10,10))
+            return OriginalBalance("KR",self.account,scope.epoch,scope.trading_date,self.now,
+                "kis_authenticated_balance",True,True,True,rows,balance_rows_digest(rows))
+        self.assertEqual("BALANCE_SOURCE_CIRCUIT_OPEN",self.rt.poll_balance_source(read_balance=source).status)
+        self.now=start+timedelta(seconds=10); self.restart()
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",self.bind())
+        partial=self.receive()
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(partial))
+        self.now=start+timedelta(seconds=20)
+        self.assertEqual("BALANCE_RETRY_DEFERRED",self.rt.poll_balance_source(read_balance=source).status)
+        final=self.receive(self.book(tot_ccld_qty="2",tot_ccld_amt="217",avg_prvs="109",rmn_qty="0"))
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(final))
+        self.restart()
+        for _ in range(3):
+            self.assertEqual("APPLIED",self.rt.receipts.drain_sell(final))
+            self.assertEqual("APPLIED",self.rt.receipts.drain_sell(partial))
+        self.assertEqual((8,2,True,True,2,(2,Decimal(217))),self.economic())
+        self.assertEqual(2,self.count(evidence))
+        self.assertEqual(["tp"],self.t.requests)
+        self.assertEqual([start],calls)
+        self.now=start+timedelta(seconds=56)
+        result=self.rt.refresh_pb1_balance_source(read_balance=source)
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",result.source_status)
+        self.assertEqual([start,self.now],calls)
+        stop=self.reserve(self.claim("086280",94),"fresh-after-circuit",
+            custody_snapshot_id=dict(result.snapshots)["086280"])
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",stop.status)
+        permit=self.arm(stop,"086280",custody_snapshot_id=dict(result.snapshots)["086280"])
+        self.assertIsNotNone(permit)
+        transport=FakeTransport()
+        self.assertEqual("FAKE_ACK_OBSERVED",self.rt.dispatch_sell_fake(permit,transport,verified_fresh_quote=True))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_sell_fake(permit,transport,verified_fresh_quote=True))
+        self.assertEqual(["fresh-after-circuit"],transport.requests)
+
     def test_native_kr_sell_cash_and_official_close_review(self):
         from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
         from trader.compact_core_v4.close_order_review import FinalOrderSnapshot,FinalOrder
