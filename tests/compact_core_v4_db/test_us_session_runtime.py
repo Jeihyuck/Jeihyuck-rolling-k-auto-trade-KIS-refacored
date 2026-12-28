@@ -137,6 +137,10 @@ class MandatoryProtectionRuntime(unittest.TestCase):
                 self.assertEqual("APPLIED",self.runtime.receipts.drain(digest))
                 self.assertEqual("APPLIED",self.runtime.receipts.drain(digest))
                 self.assertEqual(digest,self.runtime.receipts.receive(identity=ident,symbol=sym,attempt_id=attempt,observation=obs,authoritative_fill=True))
+        activity=self.runtime.review_attempt_activity(attempt_ids=("hard","tq"))
+        self.assertEqual(("CONFIRMED_ORDER_ACTIVITY",2,2,30,0),
+            (activity.state,activity.sell.acknowledged,activity.sell.filled_orders,
+             activity.sell.filled_qty,activity.buy.acknowledged))
         with self.engine.connect() as c:
             rows=c.execute(sa.select(self.g.custody.c.symbol,self.g.custody.c.holding).where(
                 self.g.custody.c.market=="US",self.g.custody.c.symbol.in_(("A","TQQQ")))).all()
