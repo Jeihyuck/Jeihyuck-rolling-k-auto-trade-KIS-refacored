@@ -155,6 +155,98 @@ class KRBalancePoll(unittest.TestCase):
         self.assertEqual(2,len(fresh.snapshots))
         self.assertEqual([start,self.now],calls)
 
+    def test_deferred_burst_reads_once_without_writer_lock_or_bootstrap(self):
+        from trader.compact_core_v4.balance_poll import BalanceCircuitWitness
+        start=self.now; calls=[]
+        def source(scope):
+            calls.append(self.now)
+            if len(calls)==1:
+                return BalanceCircuitWitness(scope,self.now,self.now+timedelta(seconds=56),
+                    "GET /uapi/domestic-stock/v1/trading/inquire-balance")
+            return witness(scope,self.account,self.now,(CustodyRow("005930",10,10),CustodyRow("086280",10,10)))
+        first=self.rt.refresh_pb1_balance_source(read_balance=source)
+        self.assertEqual("BALANCE_SOURCE_CIRCUIT_OPEN",first.source_status)
+        statements=[]
+        def capture(c,cursor,stmt,p,ctx,m):statements.append(stmt.strip().upper())
+        sa.event.listen(self.engine,"before_cursor_execute",capture)
+        try:
+            for n in range(1,233):
+                self.now=start+timedelta(milliseconds=n*200)
+                if n in (60,120,180):self.restart()
+                result=self.rt.refresh_pb1_balance_source(read_balance=source)
+                self.assertEqual("BALANCE_RETRY_DEFERRED",result.source_status)
+                self.assertEqual((),result.snapshots)
+        finally:sa.event.remove(self.engine,"before_cursor_execute",capture)
+        reads=sum(s.startswith("SELECT") for s in statements)
+        writes=sum(s.startswith(("UPDATE","INSERT","DELETE")) for s in statements)
+        locks=sum("FOR UPDATE" in s for s in statements)
+        print(f"BALANCE_DEFERRED_BURST wakes=232 sql={len(statements)} reads={reads} writes={writes} row_locks={locks}")
+        self.assertEqual((232,232,0,0),(len(statements),reads,writes,locks))
+        self.assertEqual([start],calls)
+        self.now=start+timedelta(seconds=56)
+        fresh=self.rt.refresh_pb1_balance_source(read_balance=source)
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",fresh.source_status)
+        self.assertEqual(2,len(fresh.snapshots));self.assertEqual([start,self.now],calls)
+        self.assertEqual(0,self.count(self.g.reservations))
+
+    def test_concurrent_eligible_previews_only_one_source_lease(self):
+        from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+        from threading import Barrier, Event
+        from unittest.mock import patch
+        from trader.compact_core_v4.balance_poll import IsolatedBalancePoll
+        gate=Barrier(2); release=Event(); calls=[]
+        original=IsolatedBalancePoll._preview
+        def simultaneous(obj,key):
+            row=original(obj,key)
+            gate.wait(timeout=8)
+            return row
+        def fetch(scope):
+            calls.append(scope)
+            if not release.wait(timeout=8):raise TimeoutError("fixture barrier")
+            return witness(scope,self.account,self.now,())
+        def attempt():
+            return IsolatedBalancePoll(self.g,lambda:self.now).poll(scope=self.scope,writer_term=1,read_balance=fetch)
+        with patch.object(IsolatedBalancePoll,"_preview",simultaneous):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fs=(pool.submit(attempt),pool.submit(attempt))
+                try:
+                    done,_=wait(fs,timeout=8,return_when=FIRST_COMPLETED)
+                    self.assertEqual(1,len(done))
+                    self.assertEqual("BALANCE_READ_ACTIVE",next(iter(done)).result().status)
+                finally:release.set()
+                self.assertCountEqual(["BALANCE_READ_ACTIVE","BALANCE_SOURCE_VERIFIED"],[f.result().status for f in fs])
+        self.assertEqual([self.scope],calls)
+        self.assertEqual(1,self.count(self.g.balance_poll_state))
+
+    def test_preview_crossing_retry_boundary_and_writer_rotation(self):
+        from unittest.mock import patch
+        from trader.compact_core_v4.balance_poll import IsolatedBalancePoll, BalanceCircuitWitness
+        start=self.now; calls=[]
+        def source(scope):
+            calls.append(self.now)
+            if len(calls)==1:
+                return BalanceCircuitWitness(scope,self.now,self.now+timedelta(seconds=56),
+                    "GET /uapi/domestic-stock/v1/trading/inquire-balance")
+            return witness(scope,self.account,self.now,())
+        self.assertEqual("BALANCE_SOURCE_CIRCUIT_OPEN",self.rt.poll_balance_source(read_balance=source).status)
+        self.now=start+timedelta(seconds=55)
+        original=IsolatedBalancePoll._preview
+        def delayed(obj,key):
+            row=original(obj,key)
+            self.now=start+timedelta(seconds=56)
+            return row
+        with patch.object(IsolatedBalancePoll,"_preview",delayed):
+            self.assertEqual("BALANCE_SOURCE_VERIFIED",self.rt.poll_balance_source(read_balance=source).status)
+        self.assertEqual([start,start+timedelta(seconds=56)],calls)
+        def retired(obj,key):
+            row=original(obj,key)
+            with self.engine.begin() as db:
+                db.execute(self.g.writer.update().where(self.g.writer.c.market=="KR",self.g.writer.c.account==self.account).values(term=2))
+            return row
+        with patch.object(IsolatedBalancePoll,"_preview",retired):
+            self.assertEqual("BALANCE_WRITER_FENCED",self.rt.poll_balance_source(read_balance=lambda s:self.fail("stale writer fetched")).status)
+        self.assertEqual(2,len(calls))
+
     def test_invalid_circuit_witness_cannot_extend_other_scope_or_old_read(self):
         from trader.compact_core_v4.balance_poll import BalanceCircuitWitness
         for bad in ("other-endpoint","old","other-scope","past"):
@@ -211,6 +303,24 @@ class USBalancePoll(unittest.TestCase):
     start=us.MandatoryProtectionRuntime.start
     reopen=us.MandatoryProtectionRuntime.reopen
     count=us.MandatoryProtectionRuntime.count
+
+    def test_us_deferred_wakes_are_read_only(self):
+        self.start()
+        start=self.now; calls=[]
+        def failed(scope):
+            calls.append(scope); return None
+        self.assertEqual("BALANCE_SOURCE_UNVERIFIED",self.runtime.poll_balance_source(read_balance=failed).status)
+        statements=[]
+        def capture(c,cursor,stmt,p,ctx,m):statements.append(stmt.strip().upper())
+        sa.event.listen(self.engine,"before_cursor_execute",capture)
+        try:
+            for n in range(1,101):
+                self.now=start+timedelta(milliseconds=40*n)
+                self.assertEqual("BALANCE_RETRY_DEFERRED",self.runtime.poll_balance_source(read_balance=failed).status)
+        finally:sa.event.remove(self.engine,"before_cursor_execute",capture)
+        self.assertEqual(100,len(statements))
+        self.assertTrue(all(s.startswith("SELECT") and "FOR UPDATE" not in s for s in statements))
+        self.assertEqual(1,len(calls))
 
     def test_original_scope_complete_and_current_writer_required(self):
         self.start()

@@ -64,6 +64,29 @@ class IsolatedBalancePoll:
             raise ValueError("aware clock required")
         return int(now.timestamp() * 1000)
 
+    @staticmethod
+    def _deferred(row, stamp):
+        if row["active_token"] and stamp < row["lease_until_ms"]:
+            return BalancePollResult("BALANCE_READ_ACTIVE", retry_after_seconds=(row["lease_until_ms"]-stamp)/1000)
+        if row["next_ms"] is not None and stamp < row["next_ms"]:
+            return BalancePollResult("BALANCE_RETRY_DEFERRED", retry_after_seconds=(row["next_ms"]-stamp)/1000)
+        return None
+
+    def _preview(self, key):
+        """One consistent read-only denial snapshot, never grants a lease.
+
+        A concurrent completion may change the next poll's result, just as it
+        can after a locked read returns. Only an existing active/deferred
+        state may skip the writer lock. Every eligible call revalidates
+        writer and lease state in the existing transaction before source I/O.
+        """
+        w,t=self.g.writer,self.g.balance_poll_state
+        with self.g.engine.connect() as db:
+            return db.execute(sa.select(w.c.epoch,w.c.term,t.c.active_token,
+                t.c.lease_until_ms,t.c.next_ms).select_from(w.outerjoin(t,
+                    sa.and_(w.c.market==t.c.market,w.c.account==t.c.account)))
+                .where(self.g._where(w,key))).mappings().one_or_none()
+
     def poll(self, *, scope, writer_term, read_balance):
         if not isinstance(scope, Scope) or type(writer_term) is not int or writer_term < 1 or not callable(read_balance):
             raise ValueError("exact isolated account read required")
@@ -71,21 +94,34 @@ class IsolatedBalancePoll:
         stamp = self._ms(started)
         key = dict(market=scope.market, account=sha256(scope.account.encode()).hexdigest())
         tbl = self.g.balance_poll_state
+        preview=self._preview(key)
+        if preview is None or preview["epoch"]!=scope.epoch or preview["term"]!=writer_term:
+            return BalancePollResult("BALANCE_WRITER_FENCED")
+        if self._deferred(preview, stamp) is not None:
+            # A delayed DB read must not return a horizon that has already
+            # expired. At the boundary use the locked lease path, not a GET
+            # authorized by the preview.
+            observed=self.clock()
+            current_stamp=self._ms(observed)
+            if current_stamp>=stamp:
+                deferred=self._deferred(preview,current_stamp)
+                if deferred is not None:return deferred
+                started,stamp=observed,current_stamp
         token = uuid4().hex
         where = self.g._where(tbl, key)
         with self.g.engine.begin() as db:
             writer = self.g._locked(db, self.g.writer, key, "term")
             if not writer or writer["epoch"] != scope.epoch or writer["term"] != writer_term:
                 return BalancePollResult("BALANCE_WRITER_FENCED")
-            ins = pg_insert if db.dialect.name == "postgresql" else sqlite_insert
-            db.execute(ins(tbl).values(**key, failures=0, next_ms=0).on_conflict_do_nothing())
             row = self.g._locked(db, tbl, key, "failures")
+            if row is None:
+                ins = pg_insert if db.dialect.name == "postgresql" else sqlite_insert
+                db.execute(ins(tbl).values(**key, failures=0, next_ms=0).on_conflict_do_nothing())
+                row = self.g._locked(db, tbl, key, "failures")
             # One read can be in flight per physical market/account. A crashed
             # read lease expires; old completion is token-fenced.
-            if row["active_token"] and stamp < row["lease_until_ms"]:
-                return BalancePollResult("BALANCE_READ_ACTIVE", retry_after_seconds=(row["lease_until_ms"]-stamp)/1000)
-            if stamp < row["next_ms"]:
-                return BalancePollResult("BALANCE_RETRY_DEFERRED", retry_after_seconds=(row["next_ms"]-stamp)/1000)
+            deferred=self._deferred(row,stamp)
+            if deferred is not None:return deferred
             db.execute(tbl.update().where(where).values(active_token=token,lease_until_ms=stamp+30_000))
         # No DB lock is held across the isolated GET. Source failure must not
         # mutate positions, clear reservations or manufacture valid holdings.
