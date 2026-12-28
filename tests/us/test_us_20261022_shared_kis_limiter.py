@@ -106,29 +106,51 @@ def test_observer_cannot_jump_waiting_foreground_even_when_slot_free(tmp_path):
 
 def test_urgent_sell_waiter_preempts_ordinary_future_reservation(tmp_path):
     import threading
+    from unittest.mock import patch
+    import trader.us.execution.shared_kis_limiter as limiter
+
+    # Real flock and contention, deterministic limiter clock. The old test
+    # could miss its intended wait boundary if runner scheduling/fsync took
+    # longer than .16 seconds after the initial reservation. Thread event
+    # watchdogs still use real time and still fail if a lock/wait deadlocks.
+    class Clock:
+        def __init__(self):
+            self.now = 100.0
+            self.lock = threading.Lock()
+        def monotonic(self):
+            with self.lock:
+                return self.now
+        def sleep_with_budget(self, delay):
+            with self.lock:
+                self.now += delay
+            return True
+
+    clock = Clock()
     scope = "urgent-preemption"
     kw = dict(min_interval_sec=.16, root=str(tmp_path))
-    initial = wait_for_shared_slot(scope, sleep_with_budget=_budget_sleep, **kw)
     waiting = threading.Event()
     urgent_reserved = threading.Event()
     def ordinary_sleep(delay):
         waiting.set()
         # Hold ordinary at a real wait boundary until urgent starts.
         assert urgent_reserved.wait(3)
-        return _budget_sleep(delay)
+        return clock.sleep_with_budget(delay)
     def urgent_request():
         assert waiting.wait(3)
-        slot = wait_for_shared_slot(scope, urgent=True, sleep_with_budget=_budget_sleep, **kw)
+        slot = wait_for_shared_slot(scope, urgent=True, sleep_with_budget=clock.sleep_with_budget, **kw)
         urgent_reserved.set()
         return slot
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        ordinary = executor.submit(wait_for_shared_slot, scope, sleep_with_budget=ordinary_sleep, **kw)
-        urgent = executor.submit(urgent_request)
-        first = urgent.result(timeout=4)
-        second = ordinary.result(timeout=4)
+    # Replace only the limiter module's time dependency; do NOT monkeypatch
+    # global time.monotonic (threading/Future timeout safety stays real).
+    with patch.object(limiter, "time", clock):
+        initial = wait_for_shared_slot(scope, sleep_with_budget=clock.sleep_with_budget, **kw)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            ordinary = executor.submit(wait_for_shared_slot, scope, sleep_with_budget=ordinary_sleep, **kw)
+            urgent = executor.submit(urgent_request)
+            first = urgent.result(timeout=4)
+            second = ordinary.result(timeout=4)
     assert first-initial>=.13
     assert second-first>=.13
-
 
 def test_kis_priority_exact_registry_never_treats_buy_as_sell():
     from trader.us.execution.kis_us_client import _urgent_kis_request
