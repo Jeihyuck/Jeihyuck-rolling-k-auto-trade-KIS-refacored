@@ -166,13 +166,13 @@ class IsolatedSettlementInbox:
 
     def _check_observation(self, conn, identity, physical, attempt_id, obs, *, receiving=False, native_proof=None, body=None):
         r=self._reservation(conn,identity,physical,attempt_id)
-        from .original_ack_identity import original_ack_for_observation
+        from .original_ack_identity import original_ack_for_observation, receipt_ack_matches
         ack=original_ack_for_observation(conn,self.g.ack_bindings,attempt_id,obs)
         if (ack is None or ack["side"]!="SELL" or ack["symbol"]!=physical["symbol"] or obs.env!="practice" or obs.market!=identity.market or obs.account_scope!=identity.account_id
                 or obs.trading_epoch_id!=identity.trading_epoch_id or obs.strategy_owner!=identity.strategy_owner
                 or obs.position_cycle_id!=identity.lifecycle_id or obs.client_order_key!=r["client_key"]
                 or obs.broker_trade_date!=identity.trade_date or obs.exchange!=ack["exchange"]
-                or obs.broker_order_no!=ack["broker_order_no"] or obs.requested_qty!=r["requested"]
+                or not receipt_ack_matches(ack,obs) or obs.requested_qty!=r["requested"]
                 or obs.side!="SELL" or obs.evidence_type!="KIS_ORDER_CUMULATIVE_ACTUAL" or type(obs.requested_qty) is not int
                 or type(obs.cumulative_qty) is not int or not 0<obs.cumulative_qty<=obs.requested_qty
                 or obs.execution_price is None):
@@ -261,6 +261,14 @@ class IsolatedSettlementInbox:
             evidence.c.evidence_type=="KIS_ORDER_CUMULATIVE_ACTUAL",
             *(applications.c[f]==getattr(obs,f) for f in scope_fields),*(evidence.c[f]==getattr(obs,f) for f in scope_fields)]
         if not kr:
+            from .original_ack_identity import original_ack_aliases
+            aliases=original_ack_aliases(obs.market,obs.broker_order_no)
+            if len(aliases)>1:
+                peer=k.alias("peer_ack")
+                where.append(~sa.exists(sa.select(1).select_from(peer).where(
+                    peer.c.attempt_id!=attempt_id,peer.c.market==obs.market,peer.c.account==obs.account_scope,
+                    peer.c.trade_date==obs.broker_trade_date,peer.c.exchange==obs.exchange,
+                    peer.c.broker_order_no.in_(aliases))))
             where.extend([evidence.c.evidence_digest==obs.evidence_digest,
                 evidence.c.execution_price==obs.execution_price,evidence.c.execution_qty.is_(None)])
         with self.engine.connect() as conn:
@@ -335,6 +343,11 @@ class IsolatedSettlementInbox:
             if r["filled"]+decision.qty_delta!=observation.cumulative_qty or custody["holding"]<decision.qty_delta or (r["terminal"] and decision.qty_delta):
                 raise SettlementConflict("ISOLATED_FILL_DELTA_CONFLICT")
             full=observation.cumulative_qty==r["requested"]
+            from .original_ack_identity import standard_us_numeric_receipt
+            if (standard_us_numeric_receipt(observation.market,observation.strategy_owner,observation.broker_order_no)
+                    and decision.qty_delta==0 and decision.notional_delta==0 and r["terminal"]==full):
+                # A new raw witness of identical economics is audit-only.
+                return
             base_qty=0
             if identity.market=="US" and identity.strategy_owner=="TQQQ_INFINITE":
                 from .tqqq_exit_ledger import verified_partial_attempt_base
@@ -375,7 +388,12 @@ class IsolatedSettlementInbox:
                        uncertain_reason=reason,revision=custody["revision"]+1))
         # Native evidence and economic update are atomic. If interrupted before
         # receipt acknowledgement, PENDING remains and exact replay is idempotent.
-        settle_atomic(self.engine,obs,apply)
+        from .original_ack_identity import standard_us_numeric_receipt
+        def validate_replay(conn,observation):
+            self._locked_scope(conn,physical,identity.trading_epoch_id)
+            self._check_observation(conn,identity,physical,attempt,observation,native_proof=receipt["native_kr_book_proof"],body=body)
+        settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if standard_us_numeric_receipt(
+            obs.market,obs.strategy_owner,obs.broker_order_no) else None)
         with self.engine.begin() as conn:
             self._locked_scope(conn,physical,identity.trading_epoch_id)
             conn.execute(self.g.receipts.update().where(self.g.receipts.c.digest==digest,self.g.receipts.c.state=="PENDING").values(state="APPLIED"))

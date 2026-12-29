@@ -147,6 +147,44 @@ class MandatoryProtectionRuntime(unittest.TestCase):
             self.assertEqual((10,Decimal(930)),tuple(c.execute(sa.select(applications.c.applied_qty,applications.c.applied_notional)).one()))
         self.assertEqual(["hard"],fake.requests)
 
+    def test_us_numeric_original_receipts_restart_mixed_aliases(self):
+        self.start();claim,args,r=self.put_hard();ident=r["identity"]
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.runtime.reserve_hard_stop(claim,**args,**r).status)
+        permit=self.runtime.arm_sell(identity=ident,symbol="A",attempt_id="hard",writer_term=1,
+            custody_snapshot_id="snap",verified_fresh_quote=True)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.runtime.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",ack(self.runtime,ident,"A","hard","hard-key","000091","SELL"))
+        def receive(obs, **kw):
+            return self.runtime.receipts.receive(identity=ident,symbol="A",attempt_id="hard",observation=obs,authoritative_fill=True,**kw)
+        partial=receipt(ident,"hard-key","91","SELL",10,1,"93")
+        final=receipt(ident,"hard-key","000091","SELL",10,10,"93")
+        for invalid in (replace(partial,broker_order_no="92"),replace(partial,exchange="NYSE"),
+                        replace(partial,requested_qty=11),replace(partial,account_scope="wrong"),
+                        replace(partial,position_cycle_id="wrong")):
+            with self.assertRaises(SettlementConflict):receive(invalid)
+        p,f=receive(partial),receive(final)
+        self.engine.dispose();self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g);self.runtime=self.reopen()
+        from trader.compact_core_v4.receipt_recovery import drain_pending_receipts
+        page=self.runtime.receipts.discover_pending()
+        self.assertEqual("READY_FOR_REVALIDATION",page.attempts[0].status)
+        self.assertEqual((p,f),tuple(x.digest for x in page.attempts[0].receipts))
+        self.assertEqual("APPLIED",drain_pending_receipts(self.runtime.receipts).attempts[0].status)
+        with self.engine.connect() as c:
+            before=c.execute(sa.select(self.g.custody.c.revision).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="A")).scalar_one()
+        # Same cumulative economics, different raw padding and new evidence.
+        replay=receive(replace(final,broker_order_no="0000000091",evidence_digest="repeat-native-final"))
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(replay))
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(replay))
+        with self.engine.connect() as c:
+            self.assertEqual((0,before),tuple(c.execute(sa.select(self.g.custody.c.holding,self.g.custody.c.revision).where(
+                self.g.custody.c.market=="US",self.g.custody.c.symbol=="A")).one()))
+            self.assertEqual((10,Decimal(930)),tuple(c.execute(sa.select(applications.c.applied_qty,applications.c.applied_notional)).one()))
+            self.assertEqual("000091",c.execute(sa.select(self.g.ack_bindings.c.broker_order_no)).scalar_one())
+            raw={row["digest"]:row["body"]["observation"]["broker_order_no"] for row in c.execute(sa.select(self.g.receipts)).mappings()}
+            self.assertEqual({p:"91",f:"000091",replay:"0000000091"},raw)
+        self.assertEqual(["hard"],fake.requests)
+
     def test_restart_discovers_pending_us_partial_final_without_digest_memory(self):
         self.start(); claim,args,r=self.put_hard()
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.runtime.reserve_hard_stop(claim,**args,**r).status)

@@ -68,8 +68,9 @@ def _review(attempt, rows, scope, account):
                     or side not in ("BUY", "SELL") or type(qty) is not int
                     or type(requested) is not int or not 0 < qty <= requested):
                 raise ValueError("receipt economics mismatch")
+            from .original_ack_identity import receipt_order_identity
             key = (identity, row["symbol"], side, requested, obs["client_order_key"],
-                   obs["broker_order_no"], obs["exchange"])
+                   receipt_order_identity(scope.market,identity["strategy_owner"],obs["broker_order_no"]), obs["exchange"])
             if not all(isinstance(v, str) and v for v in key[4:]):
                 raise ValueError("missing original order identity")
             if order_identity is not None and key != order_identity:
