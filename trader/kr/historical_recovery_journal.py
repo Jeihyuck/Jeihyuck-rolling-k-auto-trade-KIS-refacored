@@ -84,17 +84,22 @@ def choose_historical_lane(
             return RecoveryLane("CURRENT_ONLY_BLOCK", reason="NO_POSTGRES_ADVISORY_PROOF")
         key = _key(scope=scope, strategy=strategy, trading_date=trading_date, lane_name=lane_name)
         table = schema_for_engine(engine).job_checkpoints
-        nonce = str(uuid4())
         with engine.begin() as conn:
-            conn.execute(pg_insert(table).values(
-                job_key=key,
-                updated_ts=datetime.now(timezone.utc),
-                payload={"status": "PENDING", "version": VERSION},
-            ).on_conflict_do_nothing(index_elements=["job_key"]))
-            record = conn.execute(
-                sa.select(table.c.payload).where(table.c.job_key == key).with_for_update()
-            ).scalar_one()
-            data = dict(record or {})
+            lock_query = sa.select(table.c.payload).where(table.c.job_key == key).with_for_update()
+            # Existing checkpoint already has a durable row. Lock it before
+            # considering bootstrap; never issue a redundant INSERT in the
+            # current-only hot path. Missing rows retain the atomic ON
+            # CONFLICT claim race and are locked again after insertion.
+            lock_first = os.getenv("KR_HIST_RECOVERY_LOCK_FIRST_ENABLED", "1") == "1"
+            row = conn.execute(lock_query).first() if lock_first else None
+            if row is None:
+                conn.execute(pg_insert(table).values(
+                    job_key=key,
+                    updated_ts=datetime.now(timezone.utc),
+                    payload={"status": "PENDING", "version": VERSION},
+                ).on_conflict_do_nothing(index_elements=["job_key"]))
+                row = conn.execute(lock_query).one()
+            data = dict(row[0] or {})
             status = str(data.get("status") or "")
             if data.get("version") != VERSION or status not in {
                 "PENDING", "CHECKING", "COMPLETE", "UNRESOLVED",
@@ -111,6 +116,7 @@ def choose_historical_lane(
                 # exact-order duplicate proofs; the old order stays fenced.
                 return RecoveryLane("CURRENT_ONLY", key, reason="HISTORICAL_" + status)
             # A single claimant moves PENDING -> CHECKING atomically.
+            nonce = str(uuid4())
             conn.execute(
                 sa.update(table).where(table.c.job_key == key).values(
                     updated_ts=datetime.now(timezone.utc),
@@ -135,40 +141,54 @@ def choose_historical_lane(
 
 
 
-def current_tick_reconcile_proves_buy_safe(
+def current_tick_reconcile_buy_block_reason(
     *, lane: RecoveryLane, result: dict | None, durable_record_ok: bool,
-) -> bool:
-    """A historical COMPLETE marker is never a current-tick BUY permit.
+) -> str | None:
+    """Expose the first failing proof, preserving existing short-circuit order.
 
-    The per-tick broker order/fill check, account/claim scope and frozen
-    contracts must independently succeed. A raised exception, missing
-    result, stale parity or degraded daily-ccld always blocks new BUYs.
+    This is diagnostic only: no DB/KIS calls and no inferred cause from a
+    generic timeout/status. The old boolean gate is backed by this same
+    function, so diagnostics cannot diverge from authorization.
     """
-    # If the AM historical pass found ONLY dated previous-day debt, the
-    # journal must first DURABLY record UNRESOLVED; then independently proven
-    # today's orders can proceed without re-running that failed historical
-    # recovery. Any journal error, current/unknown claim, stale broker balance,
-    # claim write failure, or broker conflict remains fail-closed.
     historical_debt_recorded = bool(
         lane.mode == "FULL"
         and isinstance(result, dict)
         and result.get("historical_debt_only_recorded") is True
     )
-    return bool(
-        lane.mode in {"FULL", "CURRENT_ONLY"}
-        and (durable_record_ok is True or historical_debt_recorded)
-        and isinstance(result, dict)
-        and result.get("ok") is True
-        and not result.get("degraded")
-        and not broker_reconcile_guard_blocks(result)
-        and not result.get("unresolved_broker_activity")
-        and result.get("frozen_contract_invariant_violations") == 0
-        and result.get("historical_recovery_executed") is lane.historical_recovery
-        and (
-            result.get("current_only_fresh_broker_proven") is True
-            or lane.mode == "FULL" and durable_record_ok is True
-        )
-    )
+    if lane.mode not in {"FULL", "CURRENT_ONLY"}:
+        return "RECOVERY_LANE_NOT_AUTHORIZED"
+    if not (durable_record_ok is True or historical_debt_recorded):
+        return "DURABLE_HISTORICAL_PROOF_MISSING"
+    if not isinstance(result, dict):
+        return "RECONCILE_RESULT_MISSING"
+    if result.get("ok") is not True:
+        return "RECONCILE_NOT_OK"
+    if result.get("degraded"):
+        return "RECONCILE_DEGRADED"
+    if broker_reconcile_guard_blocks(result):
+        return "BROKER_RECONCILE_GUARD"
+    if result.get("unresolved_broker_activity"):
+        return "CURRENT_BROKER_ACTIVITY_UNRESOLVED"
+    if result.get("frozen_contract_invariant_violations") != 0:
+        return "FROZEN_CONTRACT_PROOF_MISSING_OR_VIOLATED"
+    if result.get("historical_recovery_executed") is not lane.historical_recovery:
+        return "HISTORICAL_EXECUTION_MODE_MISMATCH"
+    if not (
+        result.get("current_only_fresh_broker_proven") is True
+        or lane.mode == "FULL" and durable_record_ok is True
+    ):
+        return "FRESH_CURRENT_BROKER_PROOF_MISSING"
+    return None
+
+
+def current_tick_reconcile_proves_buy_safe(
+    *, lane: RecoveryLane, result: dict | None, durable_record_ok: bool,
+) -> bool:
+    """A historical COMPLETE marker is never a current-tick BUY permit."""
+    return current_tick_reconcile_buy_block_reason(
+        lane=lane, result=result, durable_record_ok=durable_record_ok,
+    ) is None
+
 
 def record_historical_result(
     *, engine: Any, lane: RecoveryLane, result: dict | None,
