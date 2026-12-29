@@ -259,6 +259,7 @@ def settle_atomic(
     apply_economic_delta: Callable[[Connection, SettlementObservation, SettlementDecision], None],
     *, validate_replay: Callable[[Connection, SettlementObservation], None] | None = None,
     finalize_receipt: Callable[[Connection, SettlementObservation, bool], None] | None = None,
+    prepare_transaction: Callable[[Connection], None] | None = None,
 ) -> SettlementDecision:
     """Persist broker evidence, position accounting and watermark atomically.
 
@@ -268,12 +269,16 @@ def settle_atomic(
     An optional receipt finalizer runs on the SAME transaction, after the
     economic projection or verified evidence replay. Its boolean identifies
     an existing evidence replay. Failure rolls back the entire new delta.
+    Optional prepare_transaction configures the same transaction before any
+    insert or lock; callers must not commit or release its safety locks.
     """
     if apply_economic_delta is None:
         raise SettlementConflict("ECONOMIC_PROJECTION_CALLBACK_REQUIRED")
     key = canonical_settlement_key(obs)
     evidence_id = _evidence_id(obs)
     with engine.begin() as conn:
+        if prepare_transaction is not None:
+            prepare_transaction(conn)
         _insert_if_absent(conn, applications, {
             "settlement_key": key, "env": obs.env, "market": obs.market,
             "account_scope": obs.account_scope,

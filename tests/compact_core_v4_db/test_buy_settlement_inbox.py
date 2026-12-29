@@ -91,6 +91,24 @@ class BuySettlementInboxTest(unittest.TestCase):
         self.buy=IsolatedBuyCashGate(self.g);self.inbox=IsolatedBuySettlementInbox(self.buy)
         self.assertEqual("APPLIED",self.inbox.drain(d));self.assertEqual(1,self.state()[0]["holding"])
         self.assertEqual(1,self.count(evidence));self.assertEqual(1,self.state()[1]["revision"])
+    def test_us_buy_postgres_receipt_lock_timeout_rolls_back_and_replays(self):
+        if self.engine.dialect.name!="postgresql":self.skipTest("isolated PostgreSQL row lock test")
+        self.setup_order("US");d=self.receive(self.obs(1,"19.50"))
+        with self.engine.begin() as holder:
+            holder.execute(sa.select(self.g.receipts.c.digest).where(self.g.receipts.c.digest==d).with_for_update()).one()
+            with self.assertRaises(sa.exc.DBAPIError) as ex:
+                self.inbox.drain(d,lock_timeout_ms=100)
+            self.assertEqual("55P03",getattr(ex.exception.orig,"sqlstate",None) or getattr(ex.exception.orig,"pgcode",None))
+            h,c,r=self.state()
+            self.assertEqual((0,0,0),(h["holding"],r["filled_qty"],c["revision"]))
+            self.assertEqual(0,self.count(evidence));self.assertEqual(0,self.count(applications))
+            with self.engine.connect() as reader:
+                self.assertEqual("PENDING",reader.execute(sa.select(self.g.receipts.c.state)).scalar_one())
+        self.assertEqual("APPLIED",self.inbox.drain(d,lock_timeout_ms=100))
+        self.assertEqual("APPLIED",self.inbox.drain(d,lock_timeout_ms=100))
+        h,c,r=self.state();self.assertEqual((1,1,1),(h["holding"],r["filled_qty"],c["revision"]))
+        self.assertEqual(1,self.count(evidence))
+
     def test_us_buy_receipt_finalization_failure_is_atomic(self):
         self.setup_order("US");d=self.receive(self.obs(1,"19.50"))
         def fail(c,cursor,statement,params,context,many):

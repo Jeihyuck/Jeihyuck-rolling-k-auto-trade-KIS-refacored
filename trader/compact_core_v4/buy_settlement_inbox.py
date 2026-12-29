@@ -182,7 +182,9 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
                 self._check(c,identity,symbol,attempt_id,observation,receiving=True,native_proof=old["native_kr_book_proof"])
         return digest
 
-    def drain(self,digest):
+    def drain(self,digest,*,lock_timeout_ms=None):
+        from .recovery_budget import receipt_lock_config
+        prepare=receipt_lock_config(lock_timeout_ms)
         with self.engine.connect() as c:r=c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one()
         body=r["body"]
         if _digest(body)!=digest or body["observation"]["side"]!="BUY":raise SettlementConflict("BUY_RECEIPT_IDENTITY_UNPROVEN")
@@ -199,6 +201,7 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
                 return "APPLIED"
             if r["native_kr_book_proof"] is not None:
                 with self.engine.begin() as c:
+                    if prepare is not None:prepare(c)
                     self._check(c,ident,symbol,attempt,obs,native_proof=r["native_kr_book_proof"])
             return r["state"]
         def apply(c,observation,decision):
@@ -236,5 +239,5 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
             self._check(c,ident,symbol,attempt,observation,native_proof=r["native_kr_book_proof"])
             _finalize_receipt(c,self.g.receipts,r,replayed=replayed)
         settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if standard_us_numeric_receipt(
-            obs.market,obs.strategy_owner,obs.broker_order_no) else None,finalize_receipt=finalize)
+            obs.market,obs.strategy_owner,obs.broker_order_no) else None,finalize_receipt=finalize,prepare_transaction=prepare)
         return "APPLIED"

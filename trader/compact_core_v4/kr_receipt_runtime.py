@@ -146,7 +146,7 @@ class IsolatedKRReceiptRuntime:
         return self.buy.receive(identity=identity,symbol=symbol,attempt_id=attempt_id,observation=obs,
             authoritative_fill=True,_native_kr_book_proof=proof)
 
-    def drain_buy(self,digest):
+    def drain_buy(self,digest,*,lock_timeout_ms=None):
         with self.engine.connect() as c:
             row=c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest,
                 self.g.receipts.c.market=="KR",self.g.receipts.c.account==self.account)).mappings().one_or_none()
@@ -160,7 +160,7 @@ class IsolatedKRReceiptRuntime:
         except (KeyError,TypeError,ValueError,AttributeError) as exc:
             raise SettlementConflict("KR_BUY_RECEIPT_DIGEST_SCOPE_UNPROVEN") from exc
         self._linked_buy(identity=identity,symbol=row["symbol"],attempt_id=row["attempt_id"],client_key=obs["client_order_key"])
-        return self.buy.drain(digest)
+        return self.buy.drain(digest,lock_timeout_ms=lock_timeout_ms)
 
     def bind_sell_ack(self,*,identity,symbol,attempt_id,client_key,receipt):
         self._linked(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
@@ -199,7 +199,7 @@ class IsolatedKRReceiptRuntime:
         return receive_native_kr_sell(self.sell,identity=identity,symbol=symbol,attempt_id=attempt_id,
                       client_key=client_key,broker_order_no=broker_order_no,requested_qty=row["qty"],book=book)
 
-    def drain_sell(self,digest):
+    def drain_sell(self,digest,*,lock_timeout_ms=None):
         with self.engine.connect() as c:
             row=c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest,
                 self.g.receipts.c.market=="KR",self.g.receipts.c.account==self.account)).mappings().one_or_none()
@@ -214,4 +214,4 @@ class IsolatedKRReceiptRuntime:
         except (KeyError,TypeError,ValueError,AttributeError) as exc:
             raise SettlementConflict("KR_RECEIPT_DIGEST_SCOPE_UNPROVEN") from exc
         self._linked(identity=identity,symbol=row["symbol"],attempt_id=row["attempt_id"],client_key=obs["client_order_key"])
-        return self.sell.drain(digest)
+        return self.sell.drain(digest,lock_timeout_ms=lock_timeout_ms)

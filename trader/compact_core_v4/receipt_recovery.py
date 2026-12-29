@@ -172,13 +172,18 @@ class ReceiptDrainPage:
 
 
 def drain_pending_receipts(runtime, *, cursor=None, attempt_limit=4,
-                           receipt_limit=32, max_drains=8, current_only=False):
+                           receipt_limit=32, max_drains=8, current_only=False,
+                           lock_timeout_ms=1000):
     """Run one bounded isolated receipt-worker page, independent of order work.
 
     Only existing market-specific drain methods may apply a candidate. No
     transport, cancellation or new authority is constructed. A conflict in a
     cumulative chain stops its later receipts, not unrelated attempts. Database
-    or unexpected failures propagate; the durable inbox remains replayable.
+    or unexpected failures propagate, except exact PostgreSQL lock-unavailable
+    (55P03) with a valid connection: the atomic receipt transaction rolls
+    back, the attempt remains pending and an unrelated attempt can proceed.
+    The worker caps each economic transaction lock wait; no total page wall
+    deadline is claimed. The durable inbox remains replayable.
     The cursor advances across completed/reviewed attempts only. A drain limit
     resumes at the unfinished attempt, or a fresh scan after restart, without
     losing remaining debt. This limits work count, not an individual SQL call's
@@ -189,10 +194,13 @@ def drain_pending_receipts(runtime, *, cursor=None, attempt_limit=4,
     from .kr_receipt_runtime import IsolatedKRReceiptRuntime
     from .us_receipt_runtime import IsolatedUSReceiptRuntime
     from trader.settlement.core import SettlementConflict
+    from .recovery_budget import receipt_lock_config
     if type(runtime) not in (IsolatedKRReceiptRuntime, IsolatedUSReceiptRuntime):
         raise ValueError("isolated native receipt runtime required")
     if type(max_drains) is not int or not 1 <= max_drains <= 32:
         raise ValueError("bounded drain count required")
+    if receipt_lock_config(lock_timeout_ms) is None:
+        raise ValueError("bounded receipt worker lock wait required")
     page = runtime.discover_pending(cursor=cursor, attempt_limit=attempt_limit,
                                     receipt_limit=receipt_limit, current_only=current_only)
     attempts, used, resume = [], 0, cursor
@@ -210,14 +218,19 @@ def drain_pending_receipts(runtime, *, cursor=None, attempt_limit=4,
                 try:
                     if type(runtime) is IsolatedKRReceiptRuntime:
                         result = (runtime.drain_buy if candidate.side == "BUY"
-                                  else runtime.drain_sell)(candidate.digest)
+                                  else runtime.drain_sell)(candidate.digest,lock_timeout_ms=lock_timeout_ms)
                     else:
-                        result = runtime.drain(candidate.digest)
+                        result = runtime.drain(candidate.digest,lock_timeout_ms=lock_timeout_ms)
                 except SettlementConflict:
                     result = "REVIEW_SETTLEMENT_CONFLICT"
+                except sa.exc.DBAPIError as exc:
+                    if (exc.connection_invalidated or
+                            (getattr(exc.orig,"sqlstate",None) or getattr(exc.orig,"pgcode",None)) != "55P03"):
+                        raise
+                    result = "DEFERRED_LOCK_CONTENTION"
                 results.append((candidate.digest, result))
                 if result != "APPLIED":
-                    status = ("REVIEW_SETTLEMENT_CONFLICT" if result == "REVIEW_SETTLEMENT_CONFLICT"
+                    status = (result if result in ("REVIEW_SETTLEMENT_CONFLICT","DEFERRED_LOCK_CONTENTION")
                               else "REVIEW_RECEIPT_STATE")
                     break
             attempts.append(ReceiptDrainAttempt(attempt.attempt_id, status, tuple(results)))
