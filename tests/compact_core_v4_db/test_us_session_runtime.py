@@ -201,6 +201,37 @@ class MandatoryProtectionRuntime(unittest.TestCase):
             self.assertEqual({p:"91",f:"000091",replay:"0000000091"},raw)
         self.assertEqual(["hard"],fake.requests)
 
+    def test_current_us_drain_preserves_separate_historical_and_invalid_debt(self):
+        from trader.compact_core_v4.receipt_recovery import drain_pending_receipts
+        from trader.compact_core_v4.settlement_inbox import _digest
+        self.start();claim,args,r=self.put_hard();ident=r["identity"]
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.runtime.reserve_hard_stop(claim,**args,**r).status)
+        permit=self.runtime.arm_sell(identity=ident,symbol="A",attempt_id="hard",writer_term=1,
+            custody_snapshot_id="snap",verified_fresh_quote=True)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.runtime.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",ack(self.runtime,ident,"A","hard","hard-key","A-broker","SELL"))
+        digest=self.runtime.receipts.receive(identity=ident,symbol="A",attempt_id="hard",
+            observation=receipt(ident,"hard-key","A-broker","SELL",10,10,"93"),authoritative_fill=True)
+        r=self.g.receipts
+        with self.engine.begin() as c:
+            seed=dict(c.execute(sa.select(r).where(r.c.digest==digest)).mappings().one())
+            old=seed["body"]|{"attempt_id":"01-old","identity":seed["body"]["identity"]|{"trading_epoch_id":"old-epoch"}}
+            invalid={"attempt_id":"02-invalid"}
+            for body in (old,invalid):
+                c.execute(r.insert().values(**(seed|{"attempt_id":body["attempt_id"],"body":body,"digest":_digest(body)})))
+        self.engine.dispose();self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g);self.runtime=self.reopen()
+        audit=self.runtime.receipts.discover_pending(attempt_limit=1)
+        self.assertEqual("REVIEW_HISTORICAL_SCOPE",audit.attempts[0].status)
+        page=drain_pending_receipts(self.runtime.receipts,attempt_limit=1,current_only=True)
+        self.assertEqual(((digest,"APPLIED"),),page.attempts[0].results)
+        self.assertEqual((),drain_pending_receipts(self.runtime.receipts,current_only=True).attempts)
+        self.assertEqual(["REVIEW_HISTORICAL_SCOPE","REVIEW_INVALID_RECEIPT"],
+                         [x.status for x in self.runtime.receipts.discover_pending().attempts])
+        with self.engine.connect() as c:
+            self.assertEqual((10,Decimal(930)),tuple(c.execute(sa.select(applications.c.applied_qty,applications.c.applied_notional)).one()))
+        self.assertEqual(["hard"],fake.requests)
+
     def test_restart_discovers_pending_us_partial_final_without_digest_memory(self):
         self.start(); claim,args,r=self.put_hard()
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.runtime.reserve_hard_stop(claim,**args,**r).status)

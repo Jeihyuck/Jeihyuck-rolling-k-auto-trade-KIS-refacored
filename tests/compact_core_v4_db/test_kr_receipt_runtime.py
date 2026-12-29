@@ -156,6 +156,88 @@ class KRReceiptRuntimeTest(unittest.TestCase):
         for limits in ({"attempt_limit":0},{"attempt_limit":33},{"receipt_limit":129},{"receipt_limit":True}):
             with self.assertRaises(ValueError):self.rt.receipts.discover_pending(**limits)
 
+    def test_current_worker_not_starved_by_historical_prefix(self):
+        from trader.compact_core_v4.settlement_inbox import _digest
+        from trader.compact_core_v4.receipt_recovery import drain_pending_receipts
+        self.pending(); self.bind()
+        partial=self.receive()
+        final=self.receive(self.book(tot_ccld_qty="2",tot_ccld_amt="217",avg_prvs="109",rmn_qty="0"))
+        r=self.g.receipts
+        with self.engine.begin() as c:
+            seed=dict(c.execute(sa.select(r).where(r.c.digest==partial)).mappings().one())
+            for i in range(32):
+                attempt=f"historical-{i:02d}"
+                body=seed["body"]|{"attempt_id":attempt}
+                body=body|{"identity":body["identity"]|{"trade_date":"2026-12-23"}}
+                c.execute(r.insert().values(**(seed|{"attempt_id":attempt,"body":body,"digest":_digest(body)})))
+        before=self.economic()
+        self.restart()
+        audit=self.rt.receipts.discover_pending(attempt_limit=4)
+        self.assertEqual(["REVIEW_HISTORICAL_SCOPE"]*4,[a.status for a in audit.attempts])
+        self.assertEqual(before,self.economic())
+        # Measure work pages, not SQL wall latency. The current attempt
+        # previously appeared only after scanning eight historical pages.
+        def pages_until_current(current_only):
+            cursor=None; pages=0; selects=[]
+            def count_queries(conn,cur,stmt,params,context,many):
+                if stmt.lstrip().upper().startswith("SELECT"):selects.append(stmt)
+            sa.event.listen(self.engine,"before_cursor_execute",count_queries)
+            try:
+                while True:
+                    p=self.rt.receipts.discover_pending(cursor=cursor,attempt_limit=4,current_only=current_only)
+                    pages+=1
+                    if any(a.attempt_id=="tp" for a in p.attempts):break
+                    cursor=p.next_cursor
+                    self.assertIsNotNone(cursor)
+            finally:sa.event.remove(self.engine,"before_cursor_execute",count_queries)
+            return pages,len(selects)
+        self.assertEqual((9,18),pages_until_current(False))
+        self.assertEqual((1,2),pages_until_current(True))
+        self.assertEqual(before,self.economic())
+        with self.assertRaisesRegex(ValueError,"cursor"):
+            self.rt.receipts.discover_pending(cursor=audit.next_cursor,current_only=True)
+        page=drain_pending_receipts(self.rt.receipts,attempt_limit=4,max_drains=1,current_only=True)
+        self.assertEqual(("tp","DEFERRED_RECEIPT_LIMIT"),(page.attempts[0].attempt_id,page.attempts[0].status))
+        self.assertEqual(((partial,"APPLIED"),),page.attempts[0].results)
+        self.restart()
+        done=drain_pending_receipts(self.rt.receipts,cursor=page.next_cursor,current_only=True)
+        self.assertEqual(((final,"APPLIED"),),done.attempts[0].results)
+        self.assertEqual((8,2,True,True,2,(2,Decimal(217))),self.economic())
+        self.assertEqual((),drain_pending_receipts(self.rt.receipts,current_only=True).attempts)
+        # Full audit still sees every historical obligation, unchanged.
+        cursor=None; reviewed=[]
+        while True:
+            audit=self.rt.receipts.discover_pending(cursor=cursor,attempt_limit=4)
+            reviewed.extend(audit.attempts)
+            cursor=audit.next_cursor
+            if cursor is None:break
+        self.assertEqual(32,len(reviewed))
+        self.assertTrue(all(a.status=="REVIEW_HISTORICAL_SCOPE" for a in reviewed))
+        self.assertEqual(34,self.count(self.g.receipts))
+        self.assertEqual(2,self.count(evidence));self.assertEqual(["tp"],self.t.requests)
+
+    def test_current_selector_reviews_all_rows_of_mixed_attempt_and_isolates_cursor(self):
+        from trader.compact_core_v4.settlement_inbox import _digest
+        from trader.compact_core_v4.receipt_recovery import drain_pending_receipts
+        self.pending();self.bind();d=self.receive()
+        r=self.g.receipts
+        with self.engine.begin() as c:
+            seed=dict(c.execute(sa.select(r).where(r.c.digest==d)).mappings().one())
+            old=seed["body"]|{"identity":seed["body"]["identity"]|{"trade_date":"2026-12-23"}}
+            c.execute(r.insert().values(**(seed|{"body":old,"digest":_digest(old)})))
+            # A second current attempt is only a candidate, not authority.
+            body=seed["body"]|{"attempt_id":"zz-unlinked"}
+            c.execute(r.insert().values(**(seed|{"attempt_id":"zz-unlinked","body":body,"digest":_digest(body)})))
+        before=self.economic()
+        page=drain_pending_receipts(self.rt.receipts,attempt_limit=1,current_only=True)
+        self.assertEqual("REVIEW_HISTORICAL_SCOPE",page.attempts[0].status)
+        self.assertIsNotNone(page.next_cursor)
+        with self.assertRaisesRegex(ValueError,"cursor"):
+            self.rt.receipts.discover_pending(cursor=page.next_cursor)
+        second=drain_pending_receipts(self.rt.receipts,cursor=page.next_cursor,current_only=True)
+        self.assertEqual("REVIEW_SETTLEMENT_CONFLICT",second.attempts[0].status)
+        self.assertEqual(before,self.economic());self.assertEqual(["tp"],self.t.requests)
+
     def test_pending_page_batch_reads_remain_bounded_at_32_attempts(self):
         from trader.compact_core_v4.settlement_inbox import _digest
         self.pending(); self.bind(); self.receive()

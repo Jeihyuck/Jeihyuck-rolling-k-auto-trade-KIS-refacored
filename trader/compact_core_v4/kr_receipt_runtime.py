@@ -35,11 +35,12 @@ class IsolatedKRReceiptRuntime:
         self.lane_key=decision_inbox.key(scope,Lane.PB1_PROTECTION)
         self.infinite_key=decision_inbox.key(scope,Lane.INFINITE_PROTECTION)
 
-    def discover_pending(self, *, cursor=None, attempt_limit=4, receipt_limit=32):
+    def discover_pending(self, *, cursor=None, attempt_limit=4, receipt_limit=32,
+                         current_only=False):
         """Discover durable receipt candidates after restart without send authority."""
         from .receipt_recovery import discover_pending_receipts
         return discover_pending_receipts(self.g, self.scope, cursor=cursor,
-            attempt_limit=attempt_limit, receipt_limit=receipt_limit)
+            attempt_limit=attempt_limit, receipt_limit=receipt_limit, current_only=current_only)
 
     def _linked(self,*,identity,symbol,attempt_id,client_key,include_native_ack=False,broker_order_no=None):
         infinite=(isinstance(identity,SemanticActionIdentity) and identity.strategy_owner=="KR_INFINITE"
