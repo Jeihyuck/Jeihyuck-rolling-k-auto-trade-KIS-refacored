@@ -202,12 +202,13 @@ class IsolatedSettlementInbox:
         """Read-only exact already-applied original receipt, never a new fill.
 
         Narrow PB1 practice original cumulatives only. The immutable receipt,
-        terminal reservation, ACK, current writer epoch and economic ledger all
-        match in one indexed statement before any account lock or projection.
-        Current holding can belong to a later cycle; it is never changed here.
+        matching current applied reservation watermark, ACK, writer epoch and
+        economic ledger agree in one indexed statement. An older partial with
+        a higher current watermark cannot take this path. No custody changes.
         """
         if (identity.market!="KR" or identity.strategy_owner!="PB1" or identity.env!="practice"
-            or not isinstance(obs,ExactKRCumulativeSellObservation) or obs.cumulative_qty!=obs.requested_qty):
+            or not isinstance(obs,ExactKRCumulativeSellObservation)
+            or not 0<obs.cumulative_qty<=obs.requested_qty):
             return False
         return self._exact_terminal_standard_replay(identity,physical,attempt_id,obs,body,digest,kr=True)
 
@@ -234,8 +235,10 @@ class IsolatedSettlementInbox:
                 or obs.position_cycle_id!=identity.lifecycle_id or obs.broker_trade_date!=identity.trade_date
                 or obs.side!="SELL" or obs.evidence_type!="KIS_ORDER_CUMULATIVE_ACTUAL"
                 or type(obs.requested_qty) is not int or type(obs.cumulative_qty) is not int
-                or not 0<obs.cumulative_qty==obs.requested_qty or obs.execution_price is None):
+                or not 0<obs.cumulative_qty<=obs.requested_qty or obs.execution_price is None
+                or (not kr and obs.cumulative_qty!=obs.requested_qty)):
             return False
+        full=obs.cumulative_qty==obs.requested_qty
         g=self.g;rr,r,k,w,c=g.receipts,g.reservations,g.ack_bindings,g.writer,g.custody
         notional=obs.cumulative_notional if kr else obs.execution_price*Decimal(obs.cumulative_qty)
         mode="KR_EXACT_CUMULATIVE_V1" if kr else None
@@ -249,15 +252,15 @@ class IsolatedSettlementInbox:
             "client_order_key","broker_trade_date","exchange","side","currency")
         where=[rr.c.digest==digest,rr.c.state=="APPLIED",rr.c.attempt_id==attempt_id,g._where(rr,physical),
             g._where(r,physical),r.c.action_key==identity.action_key,r.c.client_key==obs.client_order_key,
-            r.c.requested==obs.requested_qty,r.c.filled==obs.requested_qty,r.c.terminal.is_(True),
+            r.c.requested==obs.requested_qty,r.c.filled==obs.cumulative_qty,r.c.terminal.is_(full),
             r.c.native_economics_mode==mode,g._where(k,physical),k.c.side=="SELL",
             k.c.exchange==obs.exchange,k.c.broker_order_no==obs.broker_order_no,k.c.client_key==obs.client_order_key,
             k.c.trade_date==identity.trade_date,g._where(w,key),w.c.epoch==identity.trading_epoch_id,
-            applications.c.requested_qty==obs.requested_qty,applications.c.applied_qty==obs.requested_qty,
-            applications.c.priced_qty==obs.requested_qty,applications.c.applied_notional==notional,
-            applications.c.price_status=="CONFIRMED",applications.c.settlement_status=="SETTLED",
+            applications.c.requested_qty==obs.requested_qty,applications.c.applied_qty==obs.cumulative_qty,
+            applications.c.priced_qty==obs.cumulative_qty,applications.c.applied_notional==notional,
+            applications.c.price_status=="CONFIRMED",applications.c.settlement_status==("SETTLED" if full else "PARTIALLY_SETTLED"),
             evidence.c.evidence_id==eid,evidence.c.settlement_key==econ_key,
-            evidence.c.broker_order_no==obs.broker_order_no,evidence.c.confirmed_cumulative_qty==obs.requested_qty,
+            evidence.c.broker_order_no==obs.broker_order_no,evidence.c.confirmed_cumulative_qty==obs.cumulative_qty,
             evidence.c.evidence_type=="KIS_ORDER_CUMULATIVE_ACTUAL",
             *(applications.c[f]==getattr(obs,f) for f in scope_fields),*(evidence.c[f]==getattr(obs,f) for f in scope_fields)]
         if not kr:
