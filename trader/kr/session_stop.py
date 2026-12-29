@@ -38,6 +38,9 @@ def session_drain_scope(stop_requested, signal_monotonic):
     finally:
         _session_drain.reset(token)
 
+def session_drain_scope_active():
+    return _session_drain.get() is not None
+
 def session_drain_deadline():
     scope = _session_drain.get()
     if scope is None or not stopped(scope[0]):

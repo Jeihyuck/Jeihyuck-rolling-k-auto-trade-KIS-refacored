@@ -88,6 +88,21 @@ class DrainDeadlineTests(unittest.TestCase):
         self.assertTrue(session_drain_sleep(65, monotonic=clock.now, sleep=sleep))
         self.assertEqual(67, clock.t)
 
+    def test_unscoped_original_sleep_needs_no_monotonic_clock(self):
+        from contextlib import nullcontext
+        import logging
+        seen = []
+        sleep = production_fn(
+            "trader/kis_wrapper.py", "_kr_sleep_with_budget",
+            time=SimpleNamespace(sleep=lambda seconds: seen.append(seconds)),
+            kr_tick_remaining_sec=lambda _deadline: 10.0,
+            logger=logging.getLogger("fixture"),
+            measure_kr_tick_io=lambda *_args: nullcontext(),
+            current_kr_tick_wait_reason=lambda: "HTTP_RETRY",
+        )
+        self.assertTrue(sleep(1.0))
+        self.assertEqual([1.0], seen)
+
     def test_existing_native_ack_is_not_aborted_by_drain(self):
         clock = Clock()
         with session_drain_scope(clock.stop, lambda: clock.signal):

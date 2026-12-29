@@ -431,8 +431,12 @@ def _kr_sleep_with_budget(
             remaining,
         )
         return False
-    from trader.kr.session_stop import session_drain_sleep
+    from trader.kr.session_stop import session_drain_scope_active, session_drain_sleep
     with measure_kr_tick_io("KIS_WAIT", current_kr_tick_wait_reason()):
+        if not session_drain_scope_active():
+            # Retain original unscoped sleep and its existing clock contract.
+            time.sleep(delay)
+            return True
         return session_drain_sleep(delay, monotonic=time.monotonic, sleep=time.sleep)
 
 
