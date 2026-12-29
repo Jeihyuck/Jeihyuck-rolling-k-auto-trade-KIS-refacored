@@ -22,6 +22,128 @@ from trader.us.execution.account_authority import (
 logger = logging.getLogger(__name__)
 
 
+_TERMINAL_CANDIDATES_SQL = """
+                SELECT r.action_key AS attempt_id, a.client_order_key,
+                       o.trade_date AS source_trade_date,
+                       a.attempt_state, r.created_at
+                FROM us_execution_account_reservations AS r
+                JOIN us_execution_attempts AS a
+                  ON a.attempt_id=r.action_key
+                JOIN us_execution_claims AS c
+                  ON c.action_key=a.action_key
+                JOIN us_orders AS o ON o.client_order_key=a.client_order_key
+                  AND o.env=r.env AND o.trading_epoch_id=r.trading_epoch_id
+                  AND o.meta->>'submit_attempt_id'=a.attempt_id
+                WHERE r.env=:env AND r.account_fingerprint=:account
+                  AND r.trading_epoch_id=:epoch
+                  AND c.env=:env AND c.account_id=:account
+                  AND c.trading_epoch_id=:epoch
+                  AND r.state IN ('RESERVED','UNCERTAIN')
+                  AND a.authoritative IS TRUE
+                  AND a.attempt_state IN (
+                      'FILLED','CANCELLED_ZERO_FILL','CANCELLED_PARTIAL_FILL'
+                  )
+                  AND a.client_order_key IS NOT NULL
+                  AND o.trade_date<=CAST(:trade_date AS DATE)
+                ORDER BY r.created_at LIMIT :limit
+"""
+_ABANDONED_CANDIDATES_SQL = """
+                SELECT r.action_key AS attempt_id, a.client_order_key,
+                       NULL::DATE AS source_trade_date,
+                       a.attempt_state, r.created_at
+                FROM us_execution_account_reservations AS r
+                JOIN us_execution_attempts AS a
+                  ON a.attempt_id=r.action_key
+                JOIN us_execution_claims AS c
+                  ON c.action_key=a.action_key
+                WHERE r.env=:env AND r.account_fingerprint=:account
+                  AND r.trading_epoch_id=:epoch
+                  AND c.env=:env AND c.account_id=:account
+                  AND c.trading_epoch_id=:epoch
+                  AND r.state='RESERVED'
+                  AND a.authoritative IS TRUE
+                  AND a.attempt_state='ABANDONED_PRE_SUBMIT'
+                  AND c.active_attempt_id IS DISTINCT FROM a.attempt_id
+                  AND a.client_order_key IS NOT NULL
+                ORDER BY r.created_at LIMIT :limit
+"""
+
+
+def _read_candidate_snapshot(engine: Any, scope: dict, trade_date: str,
+                             limit: int) -> tuple[int, dict[str, list[dict]]]:
+    """One read-only PostgreSQL statement, one MVCC snapshot across all epochs.
+
+    Both candidate predicates, separate LIMIT per epoch/type, and old epoch
+    cap are identical to the legacy reader. An empty or newly changed
+    snapshot is not terminal proof: every candidate still needs the existing
+    live fenced lease and exact terminalization proof before any write.
+    """
+    terminal = _TERMINAL_CANDIDATES_SQL.replace(":epoch", "e.trading_epoch_id")
+    abandoned = _ABANDONED_CANDIDATES_SQL.replace(":epoch", "e.trading_epoch_id")
+    sql = f"""
+        WITH active_epochs AS MATERIALIZED (
+            SELECT DISTINCT trading_epoch_id
+            FROM us_execution_account_reservations
+            WHERE env=:env AND account_fingerprint=:account
+              AND state IN ('RESERVED','UNCERTAIN')
+            ORDER BY trading_epoch_id LIMIT 9
+        ), summary AS (
+            SELECT COUNT(*) AS active_count FROM active_epochs
+        ), epoch_set AS (
+            SELECT trading_epoch_id, 0 AS current_only FROM active_epochs
+            UNION ALL
+            SELECT CAST(:current_epoch AS TEXT), 1
+            WHERE NOT EXISTS (
+                SELECT 1 FROM active_epochs
+                WHERE trading_epoch_id=:current_epoch
+            )
+        ), bounded AS (
+            SELECT e.* FROM epoch_set e CROSS JOIN summary s
+            WHERE s.active_count<=8
+        )
+        SELECT s.active_count, e.trading_epoch_id,
+               q.attempt_id, q.client_order_key, q.source_trade_date,
+               q.attempt_state
+        FROM summary s
+        LEFT JOIN bounded e ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT * FROM (
+                SELECT 0 AS candidate_type, t.* FROM ({terminal}) t
+                UNION ALL
+                SELECT 1 AS candidate_type, a.* FROM ({abandoned}) a
+            ) candidates
+            ORDER BY candidate_type, created_at
+        ) q ON TRUE
+        ORDER BY e.current_only, e.trading_epoch_id, q.candidate_type, q.created_at
+    """
+    params = {"env": "practice", "account": scope["account_id"],
+              "current_epoch": str(scope["trading_epoch_id"]),
+              "trade_date": trade_date, "limit": limit}
+    with engine.connect() as conn:
+        rows = conn.execute(text(sql), params).mappings().all()
+    active_count = int(rows[0]["active_count"])
+    by_epoch: dict[str, list[dict]] = {}
+    for row in rows:
+        epoch = row["trading_epoch_id"]
+        if epoch is None:
+            continue
+        candidates = by_epoch.setdefault(str(epoch), [])
+        if row["attempt_id"] is not None:
+            candidates.append({
+                key: row[key] for key in ("attempt_id", "client_order_key",
+                                          "source_trade_date", "attempt_state")
+            })
+    return active_count, by_epoch
+
+
+def _read_candidate_rows(engine: Any, params: dict) -> tuple[list, list]:
+    """Legacy query path, retained for same-input equivalence and rollback."""
+    with engine.connect() as conn:
+        rows = conn.execute(text(_TERMINAL_CANDIDATES_SQL), params).mappings().all()
+        abandoned = conn.execute(text(_ABANDONED_CANDIDATES_SQL), params).mappings().all()
+    return list(rows), list(abandoned)
+
+
 def reconcile_proven_reservations_once(
     *, env: str, trade_date: str, max_candidates: int = 50,
 ) -> dict[str, Any]:
@@ -54,23 +176,34 @@ def reconcile_proven_reservations_once(
         "write_authority": "FENCED_ACCOUNT_RESERVATIONS_ONLY",
     }
     limit = min(100, max(1, int(max_candidates)))
-    with engine.connect() as conn:
-        all_epochs = conn.execute(text("""
-            SELECT DISTINCT trading_epoch_id
-            FROM us_execution_account_reservations
-            WHERE env=:env AND account_fingerprint=:account
-              AND state IN ('RESERVED','UNCERTAIN')
-            ORDER BY trading_epoch_id
-            LIMIT 9
-        """), {"env": "practice", "account": scope["account_id"]}).scalars().all()
-    # Unbounded stale epochs must not silently become an empty/clean read.
-    if len(all_epochs) > 8:
-        result["unresolved"] += 1
-        result["incomplete_epoch_scan"] = True
-        return result
-    epochs = list(dict.fromkeys(
-        [str(epoch) for epoch in all_epochs] + [str(scope["trading_epoch_id"])]
-    ))
+    snapshot = None
+    if os.getenv("US_STAGE4_RESERVATION_SNAPSHOT_FASTPATH", "1") == "1":
+        active_count, snapshot = _read_candidate_snapshot(
+            engine, scope, trade_date, limit,
+        )
+        if active_count > 8:
+            result["unresolved"] += 1
+            result["incomplete_epoch_scan"] = True
+            return result
+        epochs = list(snapshot)
+    else:
+        with engine.connect() as conn:
+            all_epochs = conn.execute(text("""
+                SELECT DISTINCT trading_epoch_id
+                FROM us_execution_account_reservations
+                WHERE env=:env AND account_fingerprint=:account
+                  AND state IN ('RESERVED','UNCERTAIN')
+                ORDER BY trading_epoch_id
+                LIMIT 9
+            """), {"env": "practice", "account": scope["account_id"]}).scalars().all()
+        # Unbounded stale epochs must not silently become an empty/clean read.
+        if len(all_epochs) > 8:
+            result["unresolved"] += 1
+            result["incomplete_epoch_scan"] = True
+            return result
+        epochs = list(dict.fromkeys(
+            [str(epoch) for epoch in all_epochs] + [str(scope["trading_epoch_id"])]
+        ))
     result["epoch_count"] = len(epochs)
     for epoch in epochs:
         authority = AccountExecutionAuthority(
@@ -81,52 +214,13 @@ def reconcile_proven_reservations_once(
             "env": "practice", "account": scope["account_id"],
             "epoch": epoch, "trade_date": trade_date, "limit": limit,
         }
-        with engine.connect() as conn:
-            rows = conn.execute(text("""
-                SELECT r.action_key AS attempt_id, a.client_order_key,
-                       o.trade_date AS source_trade_date,
-                       a.attempt_state
-                FROM us_execution_account_reservations AS r
-                JOIN us_execution_attempts AS a
-                  ON a.attempt_id=r.action_key
-                JOIN us_execution_claims AS c
-                  ON c.action_key=a.action_key
-                JOIN us_orders AS o ON o.client_order_key=a.client_order_key
-                  AND o.env=r.env AND o.trading_epoch_id=r.trading_epoch_id
-                  AND o.meta->>'submit_attempt_id'=a.attempt_id
-                WHERE r.env=:env AND r.account_fingerprint=:account
-                  AND r.trading_epoch_id=:epoch
-                  AND c.env=:env AND c.account_id=:account
-                  AND c.trading_epoch_id=:epoch
-                  AND r.state IN ('RESERVED','UNCERTAIN')
-                  AND a.authoritative IS TRUE
-                  AND a.attempt_state IN (
-                      'FILLED','CANCELLED_ZERO_FILL','CANCELLED_PARTIAL_FILL'
-                  )
-                  AND a.client_order_key IS NOT NULL
-                  AND o.trade_date<=CAST(:trade_date AS DATE)
-                ORDER BY r.created_at LIMIT :limit
-            """), params).mappings().all()
-            abandoned = conn.execute(text("""
-                SELECT r.action_key AS attempt_id, a.client_order_key,
-                       NULL::DATE AS source_trade_date,
-                       a.attempt_state
-                FROM us_execution_account_reservations AS r
-                JOIN us_execution_attempts AS a
-                  ON a.attempt_id=r.action_key
-                JOIN us_execution_claims AS c
-                  ON c.action_key=a.action_key
-                WHERE r.env=:env AND r.account_fingerprint=:account
-                  AND r.trading_epoch_id=:epoch
-                  AND c.env=:env AND c.account_id=:account
-                  AND c.trading_epoch_id=:epoch
-                  AND r.state='RESERVED'
-                  AND a.authoritative IS TRUE
-                  AND a.attempt_state='ABANDONED_PRE_SUBMIT'
-                  AND c.active_attempt_id IS DISTINCT FROM a.attempt_id
-                  AND a.client_order_key IS NOT NULL
-                ORDER BY r.created_at LIMIT :limit
-            """), params).mappings().all()
+        # Unlike a memo, this snapshot is read afresh on every sweep.
+        # New or changed reservations are fenced by exact terminalization;
+        # a candidate created after the snapshot is revisited next cycle.
+        if snapshot is None:
+            rows, abandoned = _read_candidate_rows(engine, params)
+        else:
+            rows, abandoned = snapshot[epoch], []
         # No terminal/pre-submit proof candidates means there is no account
         # reservation write to perform. Do not contend with a live order
         # submitter for the fenced lease just to execute an empty sweep.

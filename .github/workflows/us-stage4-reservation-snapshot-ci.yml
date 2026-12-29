@@ -1,0 +1,52 @@
+name: US Stage4 Reservation Snapshot Acceptance
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - trader/us/execution/reservation_reconcile_worker.py
+      - tests/us/test_stage4_reservation_snapshot_20261230.py
+      - .github/workflows/us-stage4-reservation-snapshot-ci.yml
+permissions:
+  contents: read
+jobs:
+  real-pg-reservation-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TRADING_REGION: "US"
+      KIS_ENV: "practice"
+      US_PAPER_TRADING_ENABLED: "1"
+      DRY_RUN: "1"
+      ALLOW_REAL_ORDER: "0"
+      PYTHONPATH: "."
+      US_STAGE4_RESERVATION_BENCHMARK: "1"
+      PBCORE_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/us_ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Real broker-observation replay and repeated same-host sweep timing
+        run: |
+          python -m pip install -r requirements.txt psycopg2-binary pytest
+          python -m pytest -q -s --junitxml=/tmp/stage4-reservation.xml tests/us/test_stage4_reservation_snapshot_20261230.py
+          python -c 'import xml.etree.ElementTree as E; c=list(E.parse("/tmp/stage4-reservation.xml").iter("testcase")); assert len(c)==7 and all(x.find("skipped") is None for x in c)'
+      - name: Existing account capacity and submit-state gates
+        run: |
+          python -m pytest -q tests/us/test_us_20261022_account_authority.py tests/us/test_us_20261202_submit_state_postgres.py tests/us/test_us_stage4_native_pre_http_fencing_20261023.py
