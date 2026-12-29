@@ -390,12 +390,19 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
         _mark_trend_stages_from_records,_mark_soft_stop_stages_from_records,
     )
     if fills.get("fills"):
-        _mark_trend_stages_from_records(
-            fills["fills"],trade_date=trade_date,status="FILLED",
-        )
-        _mark_soft_stop_stages_from_records(
-            fills["fills"],trade_date=trade_date,status="FILLED",
-        )
+        from trader.us.db.repos import stage4_current_fill_order_projection
+        # Both native stage consumers resolve the same original order; share
+        # only exact, fully persisted terminal current-fill metadata within
+        # this one phase. ACK, active replay and recovery still read afresh.
+        with stage4_current_fill_order_projection(
+            fills["fills"], trade_date=trade_date, scope=scope,
+        ):
+            _mark_trend_stages_from_records(
+                fills["fills"],trade_date=trade_date,status="FILLED",
+            )
+            _mark_soft_stop_stages_from_records(
+                fills["fills"],trade_date=trade_date,status="FILLED",
+            )
     # Do not attribute native fill-driven TP/stop state DB work to the
     # later active-claim replay phase. The original 17s replay observation
     # may include these independent commits in pre-fix telemetry.

@@ -2818,6 +2818,7 @@ def route_order(
                 intent[field] = value
                 lifecycle_meta[field] = value
         _us_claim_scope = None
+        _defer_new_buy_scope_check = False
         if (
             os.getenv("WSL_RUN_MARKET", "").strip().upper() == "US"
             and str(intent.get("strategy_owner") or "").upper() == "US_STANDARD"
@@ -2837,45 +2838,60 @@ def route_order(
             )
             if not all(_us_claim_scope.as_dict().values()):
                 raise RuntimeError("US_CLAIM_ORIGINAL_SCOPE_UNVERIFIED")
+            from trader.us.execution.account_authority import practice_standard_new_buy_fastpath
+            # New native practice BUY has no prior position source to bind.
+            # Move its exact prior-claim scope check, NOT its identity/claim
+            # authority, into the existing atomic outbox transaction below.
+            # Hold the row lock until claim + reservation + outbox commit.
+            _defer_new_buy_scope_check = (
+                _native_kis and not is_existing_position_buy
+                and os.getenv("US_ATOMIC_CLAIM_OUTBOX_ENABLED", "0") == "1"
+                and practice_standard_new_buy_fastpath(
+                    environment=account_env, side=side,
+                    strategy_owner=str(intent.get("strategy_owner") or "").upper(),
+                    position_action=position_action,
+                )
+            )
             _preclaim_engine = _get_engine_or_none()
             if _preclaim_engine is None:
                 raise RuntimeError("US_CLAIM_SCOPE_DB_UNAVAILABLE")
-            with _preclaim_engine.begin() as _preclaim_conn:
-                if (
-                    (side == "SELL" and _legacy_nine_auto_sell_proof is None)
-                    or (side == "BUY" and is_existing_position_buy)
-                ):
-                    # Same receipt and immutable source immediately before
-                    # the claim boundary, not just a caller-supplied cycle.
-                    from trader.us.execution.recovery_identity import (
-                        bind_existing_standard_order_buy_source,
+            if not _defer_new_buy_scope_check:
+                with _preclaim_engine.begin() as _preclaim_conn:
+                    if (
+                        (side == "SELL" and _legacy_nine_auto_sell_proof is None)
+                        or (side == "BUY" and is_existing_position_buy)
+                    ):
+                        # Same receipt and immutable source immediately before
+                        # the claim boundary, not just a caller-supplied cycle.
+                        from trader.us.execution.recovery_identity import (
+                            bind_existing_standard_order_buy_source,
+                        )
+                        bind_existing_standard_order_buy_source(
+                            intent, conn=_preclaim_conn, scope=_us_claim_scope,
+                            raw_account=_raw_account_key,
+                        )
+                    # A prior unknown one-share legacy stop under a fluctuating
+                    # PnL action key is not a new order entitlement. This checks
+                    # the same native-verified account/epoch/cycle *before* the
+                    # new semantic claim can be created.
+                    _legacy_stop_meta = intent.get("meta") if isinstance(intent.get("meta"), dict) else {}
+                    if (
+                        side == "SELL" and account_env == "practice"
+                        and _legacy_stop_meta.get("us_legacy_forward_management_version")
+                            == "US_LEGACY_NINE_V2_SELL_V1"
+                        and str(intent.get("exit_type") or "") in {
+                            "soft_stop_loss", "persistent_soft_stop_full_exit",
+                            "hard_stop_loss", "hard_stop_full_exit",
+                        }
+                    ):
+                        assert_no_conflicting_us_legacy_stop_claim(
+                            _preclaim_conn, scope=_us_claim_scope,
+                            prospective_action_key=claim_identity.action_key,
+                        )
+                    assert_preexisting_us_claim_scope(
+                        _preclaim_conn, action_key=claim_identity.action_key,
+                        scope=_us_claim_scope,
                     )
-                    bind_existing_standard_order_buy_source(
-                        intent, conn=_preclaim_conn, scope=_us_claim_scope,
-                        raw_account=_raw_account_key,
-                    )
-                # A prior unknown one-share legacy stop under a fluctuating
-                # PnL action key is not a new order entitlement. This checks
-                # the same native-verified account/epoch/cycle *before* the
-                # new semantic claim can be created.
-                _legacy_stop_meta = intent.get("meta") if isinstance(intent.get("meta"), dict) else {}
-                if (
-                    side == "SELL" and account_env == "practice"
-                    and _legacy_stop_meta.get("us_legacy_forward_management_version")
-                        == "US_LEGACY_NINE_V2_SELL_V1"
-                    and str(intent.get("exit_type") or "") in {
-                        "soft_stop_loss", "persistent_soft_stop_full_exit",
-                        "hard_stop_loss", "hard_stop_full_exit",
-                    }
-                ):
-                    assert_no_conflicting_us_legacy_stop_claim(
-                        _preclaim_conn, scope=_us_claim_scope,
-                        prospective_action_key=claim_identity.action_key,
-                    )
-                assert_preexisting_us_claim_scope(
-                    _preclaim_conn, action_key=claim_identity.action_key,
-                    scope=_us_claim_scope,
-                )
         from trader.us.db.repos import claim_execution_action, record_execution_action_observation
         # Stage A: persist the Claim and an immutable PRE-SUBMIT DB outbox
         # marker atomically.  The existing fsync journal below still proves
@@ -2950,6 +2966,16 @@ def route_order(
                 )
             try:
                 with _outbox_engine.begin() as _outbox_conn:
+                    if _defer_new_buy_scope_check:
+                        # Identical scope validator on the same connection,
+                        # before claim acquisition. Failure rolls back before
+                        # any native submit; no cached scope or omitted gate.
+                        if _preclaim_engine is not _outbox_engine:
+                            raise RuntimeError("US_CLAIM_SCOPE_DB_CHANGED")
+                        assert_preexisting_us_claim_scope(
+                            _outbox_conn, action_key=claim_identity.action_key,
+                            scope=_us_claim_scope,
+                        )
                     claim = claim_execution_action(
                         claim_identity,
                         attempt_id=_outbox_attempt,
