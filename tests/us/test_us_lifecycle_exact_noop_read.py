@@ -66,6 +66,12 @@ def fixture_db():
                 c.exec_driver_sql("CREATE UNIQUE INDEX fixture_one_active ON trading_epochs(env,account_id) WHERE status='ACTIVE'")
                 c.execute(sa.text("INSERT INTO trading_epochs VALUES (:ep,'practice',:account,'ACTIVE',NOW(),NOW())"),{"ep":EPOCH,"account":ACCOUNT})
                 repos._ensure_us_position_risk_state_table(c)
+                # Real empty pending-SELL relation; no broker order submitted.
+                c.exec_driver_sql("""
+                    CREATE TABLE us_orders(symbol TEXT, side TEXT, trade_date DATE,
+                       status TEXT, dry_run BOOLEAN, trading_epoch_id TEXT,
+                       updated_at TIMESTAMPTZ, created_at TIMESTAMPTZ)
+                """)
             yield e,other
     finally:
         e.dispose();other.dispose()
