@@ -50,11 +50,12 @@ def _source_epoch(value):
 
 class ProtectionCoverageEvidence:
     """One child Tick's roster and completed safety decisions (pure data)."""
-    def __init__(self, positions: Iterable[dict], *, authoritative: bool, observed_mono: float, env: str, order_state: str = "UNVERIFIED"):
+    def __init__(self, positions: Iterable[dict], *, authoritative: bool, observed_mono: float, env: str, order_state: str = "UNVERIFIED", full_roster: bool = False):
         self.observed_mono = float(observed_mono)
         self.authoritative = bool(authoritative)
         self.env = str(env)
         self.order_state = order_state
+        self.full_roster = full_roster is True
         self.expected = []
         self.unknown_count = 0
         self.decisions = []
@@ -112,7 +113,7 @@ class ProtectionCoverageEvidence:
     def result(self):
         return {"version": 1, "scope": "US_STANDARD_ONLY", "dedicated_protection": "NOT_ASSESSED",
             "env": self.env, "order_state": self.order_state, "roster_observed_mono": self.observed_mono,
-            "roster_authoritative": self.authoritative,
+            "roster_authoritative": self.authoritative, "roster_full_snapshot": self.full_roster,
             "roster": self.expected, "roster_unknown_count": self.unknown_count,
             "evaluations": self.decisions}
 
@@ -155,7 +156,8 @@ class ProtectionCoverageTracker:
         # A blank response never closes a previously held position. Only a
         # nonempty authoritative replacement, with no unknown identities,
         # permits roster succession; even then retain and close old gaps.
-        if usable and roster:
+        full = payload.get("roster_full_snapshot") is True
+        if usable and roster and full:
             for key in self._active - roster:
                 self._measure(key, at, closing=True, reason="AUTHORITATIVE_ROSTER_CHANGED")
             self._active = roster
@@ -163,7 +165,14 @@ class ProtectionCoverageTracker:
                 self._last.setdefault(key, (self.started if not self._had_roster else at, None))
             self._had_roster = True
             self._unverified = False
-        elif usable and not roster and not self._active:
+        elif usable and roster:
+            # Targeted child snapshots can prove their own evaluation, never
+            # absence/closure of the other holdings.
+            self._active.update(roster)
+            for key in roster:
+                self._last.setdefault(key, (at, None))
+            self._unverified = not self._had_roster
+        elif usable and full and not roster and not self._active:
             self._had_roster = True
             self._unverified = False
         else:

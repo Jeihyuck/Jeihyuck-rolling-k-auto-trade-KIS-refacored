@@ -15,10 +15,10 @@ def pos(**overrides):
             "quality":"fresh","asof_epoch":1000}}, **overrides)
 
 
-def tick(at, rows=None, *, outcome="HOLD", authority=True, valid=True, order_state="PRECHECK_UNAVAILABLE"):
+def tick(at, rows=None, *, outcome="HOLD", authority=True, valid=True, order_state="PRECHECK_UNAVAILABLE", full_roster=True):
     rows=[pos()] if rows is None else rows
     proof=ProtectionCoverageEvidence(rows, authoritative=authority, observed_mono=at,
-        env="practice", order_state=order_state)
+        env="practice", order_state=order_state, full_roster=full_roster)
     for row in rows:
         proof.evaluated(row, outcome=outcome, completed_mono=at+1,
             now_epoch=1001 if valid else 1020)
@@ -94,6 +94,18 @@ class Coverage(unittest.TestCase):
         self.assertEqual(result["max_confirmed_gap_sec"],20)
         self.assertEqual(result["max_gap_sec"],69)
         self.assertFalse(result["entry_blocked"])
+
+    def test_partial_event_cannot_retire_other_holdings(self):
+        tracker=ProtectionCoverageTracker(0)
+        positions=[pos(),pos(symbol="XYZ",position_lifecycle_id="other")]
+        tracker.observe_tick(tick(10,rows=positions),11)
+        result=tracker.observe_tick(tick(40,rows=positions[:1],full_roster=False),41)
+        self.assertEqual(result["active_count"],2)
+        result=tracker.snapshot(72)
+        self.assertEqual(result["active_count"],2)
+        self.assertTrue(result["entry_blocked"])
+        self.assertEqual(result["active_violations"][0]["key"][5],"XYZ")
+        self.assertEqual(result["active_violations"][0]["max_gap_sec"],61)
 
     def test_boundary_and_dedicated_unknown(self):
         tracker=ProtectionCoverageTracker(0)

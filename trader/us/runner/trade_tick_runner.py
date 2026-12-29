@@ -3151,6 +3151,7 @@ def run_trade_tick(
     from trader.us.runner.protection_coverage import ProtectionCoverageEvidence
     _coverage_evidence = ProtectionCoverageEvidence(
         current_positions, authoritative=(authoritative_recon and not offline),
+        full_roster=(authoritative_recon and not offline),
         observed_mono=_coverage_balance_observed_mono, env=env,
         order_state=("PRECHECK_AVAILABLE" if real_order_mode and exit_can_proceed
                       and not fills_contract_error and not fills_temp_error
@@ -4212,6 +4213,7 @@ def run_trade_tick(
                 _tqqq_price, _quote_source, _quote_stale = 0.0, "USDataProvider", True
             _tqqq_entry_block_reason = str(entry_block_reason or "").strip()
             _tqqq_hard_system_failure = bool(
+                _tqqq_entry_block_reason == "PROTECTION_COVERAGE_UNVERIFIED" or
                 recon.get("block_new_entry")
                 or not balance_circuit.get("entry_can_proceed", True)
                 or not daily_notional_available
