@@ -100,5 +100,10 @@ class PersistentProtectionCoverage:
         # session boundary. PM restore never inherits execution authority.
         prior=self.check(now,force=True)
         if self.session=="am":return prior
-        return dict(self.tracker.close(now),handoff_status=self.handoff,
-                    persistence_status=prior["persistence_status"])
+        final=dict(self.tracker.close(now),handoff_status=self.handoff,
+                   persistence_status=prior["persistence_status"])
+        # Closing the observational tracker does not cure a failed durable
+        # handoff write. Keep the safety failure visible in PM as in AM.
+        if prior["persistence_status"]=="FAILED":
+            final["entry_blocked"]=True
+        return final

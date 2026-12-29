@@ -28,6 +28,26 @@ class TestPersistentProtectionCoverage(unittest.TestCase):
             self.assertFalse(result["entry_blocked"])
             self.assertIn("NOT_ASSESSED",result["dedicated_protection"])
             self.assertTrue((Path(root)/("a"*64+".afternoon.json")).is_file())
+    def test_pm_final_result_does_not_hide_persistence_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            bad=Path(root)/"not-a-directory"
+            bad.write_text("fixture")
+            for session in ("am","afternoon"):
+                with self.subTest(session=session):
+                    monitor=self.make(bad,session,0)
+                    observed=monitor.observe_tick(tick(1),2)
+                    self.assertEqual("FAILED",observed["persistence_status"])
+                    self.assertTrue(observed["entry_blocked"])
+                    self.assertEqual("OK",observed["status"])
+                    final=monitor.end(3)
+                    self.assertEqual("FAILED",final["persistence_status"])
+                    self.assertTrue(final["entry_blocked"])
+            monitor=self.make(root,"afternoon",0)
+            self.assertFalse(monitor.observe_tick(tick(1),2)["entry_blocked"])
+            final=monitor.end(3)
+            self.assertEqual("OK",final["persistence_status"])
+            self.assertFalse(final["entry_blocked"])
+
     def test_other_account_boot_trade_date_and_corrupt_state_cannot_restore(self):
         with tempfile.TemporaryDirectory() as root:
             am=self.make(root,"am",0);am.observe_tick(tick(1),2);am.end(100)
