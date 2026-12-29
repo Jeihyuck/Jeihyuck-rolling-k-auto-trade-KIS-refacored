@@ -102,6 +102,71 @@ class TestKRPolicyEvidence(unittest.TestCase):
         self.assertEqual(evidence["stages"]["PROFIT_DEFENSE_PARTIAL"]["classification"],
                          "UNVERIFIED_OR_UNSETTLED")
 
+    def test_retry_ack_uses_attempt_qty_not_preexisting_stage_fills(self):
+        c = self.contract()
+        states = self.stages(c, (8,6,3,8))
+        stage = states["PROFIT_DEFENSE_PARTIAL"]
+        # Durable journal shape after a first attempt filled 2 of 8, original
+        # remainder cancelled, then a fresh six-share attempt ACKed.
+        stage.update(status="ACK", cumulative_filled_qty=2,
+                     broker_fill_proven=False, attempt_base_filled_qty=2,
+                     attempt_target_qty=6, attempt_filled_qty=0,
+                     client_order_key="fixture-retry", broker_odno="5",
+                     cancelled_attempts=[{
+                         "client_order_key": "fixture-old", "broker_odno": "4",
+                         "trade_date": "2026-12-01", "requested_qty": 8,
+                         "filled_qty": 2, "cancelled_qty": 6, "open_qty": 0,
+                         "source": "KIS_DAILY_CCLD_CANCEL_VERIFIED",
+                         "native_row_sha256": "a"*64,
+                     }])
+        for status, attempt_filled, aggregate in (
+            ("ACK", 0, 2), ("PARTIAL_FILLED", 3, 5),
+        ):
+            with self.subTest(status=status):
+                stage.update(status=status, attempt_filled_qty=attempt_filled,
+                             cumulative_filled_qty=aggregate)
+                outcome, trace = self.evaluate(c, states, 14-aggregate, 105, 180)
+                self.assertEqual(outcome["action"], "HOLD")
+                self.assertFalse(outcome["order_authorized"])
+                self.assertEqual(trace["proposal_qty"], 0)
+                report = trace["stages"]["PROFIT_DEFENSE_PARTIAL"]
+                self.assertEqual(report["classification"], "BROKER_ACCEPTED_PENDING")
+                self.assertEqual(report["attempt_base_filled_qty"], 2)
+                self.assertEqual(report["attempt_target_qty"], 6)
+                self.assertEqual(report["attempt_filled_qty"], attempt_filled)
+                self.assertTrue(report["attempt_qty_verified"])
+
+        stage.update(status="ACK", attempt_filled_qty=0, cumulative_filled_qty=2)
+        retry = dict(stage)
+        for bad in (
+            {"attempt_base_filled_qty": 3},
+            {"attempt_target_qty": 7},
+            {"attempt_filled_qty": 1},
+            {"attempt_filled_qty": True},
+            {"attempt_filled_qty": None},
+            {"attempt_filled_qty": "0.0"},
+            {"attempt_base_filled_qty": None},
+            {"status": "PARTIAL_FILLED"},
+            {"cumulative_filled_qty": 1},
+            {"contract_sha256": "wrong"},
+            {"broker_odno": ""},
+            {"broker_fill_proven": True},
+        ):
+            with self.subTest(bad=bad):
+                states["PROFIT_DEFENSE_PARTIAL"] = {**retry, **bad}
+                outcome, trace = self.evaluate(c, states, 12, 105, 180)
+                self.assertEqual(outcome["action"], "HOLD")
+                self.assertFalse(outcome["order_authorized"])
+                self.assertEqual(trace["stages"]["PROFIT_DEFENSE_PARTIAL"]["classification"],
+                                 "UNVERIFIED_OR_UNSETTLED")
+        # Missing half of the retry tuple is not a legacy first-attempt record.
+        for field in ("attempt_base_filled_qty", "attempt_target_qty", "attempt_filled_qty"):
+            with self.subTest(missing=field):
+                states["PROFIT_DEFENSE_PARTIAL"] = {k: v for k,v in retry.items() if k != field}
+                _, trace = self.evaluate(c, states, 12, 105, 180)
+                self.assertEqual(trace["stages"]["PROFIT_DEFENSE_PARTIAL"]["classification"],
+                                 "UNVERIFIED_OR_UNSETTLED")
+
     def stop_position(self, qty, stop=94):
         return {"code":"000001", "strategy":OWNER,"exit_policy_family":"SWING_STAGED_EXIT",
                 "position_cycle_id":"fixture-cycle", "portfolio_epoch_id":"fixture-epoch",
@@ -135,6 +200,28 @@ class TestKRPolicyEvidence(unittest.TestCase):
         self.assertEqual(self.stop(hanmi,94,"d").sell_qty,19)
         strict = self.stop_position(34, stop=97.5)
         self.assertEqual(self.stop(strict,97.4,"a").sell_qty,34)
+
+    def test_completed_soft_stop_same_cycle_and_old_cycle_not_inherited(self):
+        # Observed quantity shapes from two independent current-cycle soft exits;
+        # marks and frozen stops below are policy fixtures, not KIS replay.
+        for initial, sold, mark in ((19, 9, 95.01), (9, 4, 96.28)):
+            with self.subTest(initial=initial):
+                pos = self.stop_position(initial)
+                self.stop(pos, 96.5, "a")
+                self.assertEqual(self.stop(pos, 96.5, "b").sell_qty, sold)
+                pos["position_meta"].update(kr_paper_stop36_soft_done=True,
+                                           kr_paper_stop36_soft_done_cycle="fixture-cycle")
+                remaining = initial - sold
+                pos.update(qty=remaining, orderable_qty=remaining)
+                self.assertEqual((self.stop(pos, mark, "c").sell_qty,
+                                  self.stop(pos, mark, "d").sell_qty), (0,0))
+                self.assertEqual(self.stop(pos, 94, "e").sell_qty, remaining)
+                # A stale prior-cycle completion cannot suppress a new
+                # position's independently observed first soft exit.
+                pos.update(position_cycle_id="fixture-new-cycle",
+                           qty=initial, orderable_qty=initial)
+                self.assertEqual(self.stop(pos, 96.5, "new-a").sell_qty, 0)
+                self.assertEqual(self.stop(pos, 96.5, "new-b").sell_qty, sold)
 
     def test_swing_hold_vs_hard_stop_is_policy_not_broker_failure(self):
         pos = {"code":"000001","qty":10,"orderable_qty":10,"avg_buy_price":100,
