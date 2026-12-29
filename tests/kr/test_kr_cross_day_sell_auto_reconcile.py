@@ -715,7 +715,8 @@ def test_hmm_shaped_unknown_ack_reports_exact_missing_native_identity():
         status="UNRESOLVED_ACK", kis_odno=None, broker_order_id=None,
         acked_at=None, response_json={"broker_submit": True, "error": "READ_TIMEOUT"})
     selected, blocked = recovery.classify_pending_historical_sells(
-        [unknown, _order()], today=date(2026, 10, 30), epoch_id="current-epoch")
+        [unknown, _order()], today=date(2026, 10, 30), epoch_id="current-epoch",
+        include_identity_details=True)
     assert selected == [_order()]
     assert blocked == [{
         "order_id": "unknown-ack", "reason": "ORIGINAL_SELL_IDENTITY_OR_QTY_INVALID",
@@ -724,9 +725,15 @@ def test_hmm_shaped_unknown_ack_reports_exact_missing_native_identity():
     # Quantity, holding delta and submitted marker never act as broker identity.
     selected, blocked = recovery.classify_pending_historical_sells(
         [dict(unknown, position_cycle_id=None, qty=0)],
-        today=date(2026, 10, 30), epoch_id="current-epoch")
+        today=date(2026, 10, 30), epoch_id="current-epoch", include_identity_details=True)
     assert not selected
     assert blocked[0]["identity_or_qty_failures"] == [
         "MISSING_NATIVE_BROKER_ORDER_NO", "MISSING_POSITION_CYCLE_ID",
         "INVALID_REQUESTED_QUANTITY",
     ]
+
+    # The original classifier remains exactly compatible for existing callers.
+    selected, blocked = recovery.classify_pending_historical_sells(
+        [unknown], today=date(2026, 10, 30), epoch_id="current-epoch")
+    assert selected == []
+    assert blocked == [{"order_id":"unknown-ack","reason":"ORIGINAL_SELL_IDENTITY_OR_QTY_INVALID"}]

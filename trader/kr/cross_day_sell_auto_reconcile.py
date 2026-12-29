@@ -51,6 +51,7 @@ def _kst_date(raw: Any) -> date | None:
 
 def classify_pending_historical_sells(
     orders: list[dict[str, Any]], *, today: date, epoch_id: str,
+    include_identity_details: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Select *all* old same-epoch SELLs, reporting blocked orders independently.
 
@@ -118,11 +119,10 @@ def classify_pending_historical_sells(
         if qty <= 0:
             failures.append("INVALID_REQUESTED_QUANTITY")
         if failures:
-            blocked.append({
-                "order_id": identity,
-                "reason": "ORIGINAL_SELL_IDENTITY_OR_QTY_INVALID",
-                "identity_or_qty_failures": failures,
-            })
+            detail = {"order_id": identity, "reason": "ORIGINAL_SELL_IDENTITY_OR_QTY_INVALID"}
+            if include_identity_details:
+                detail["identity_or_qty_failures"] = failures
+            blocked.append(detail)
             continue
         candidates.append((day, code, odno, row))
     counts: dict[tuple[date, str, str], int] = {}
@@ -454,6 +454,7 @@ def run_all_historical_sell_recovery(
         candidates, blocked = classify_pending_historical_sells(
             orders,
             today=tick_ts.astimezone(_KST).date(), epoch_id=str(epoch_id),
+            include_identity_details=True,
         )
     except Exception as exc:
         log.exception("[KR_CROSS_DAY_SELL][QUEUE_READ_FAILED] err_type=%s", type(exc).__name__)
