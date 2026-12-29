@@ -107,11 +107,18 @@ def test_decline_ambiguous_duplicate_and_invalid_inputs():
 
 
 def test_real_postgres_exact_repository_path_and_fallback():
-    # Fixed localhost fixture only; intentionally cannot use DB_URL.
-    if os.getenv("KR_OHLCV_BATCH_TEST_PG") != "1":
+    # Two exact disposable localhost CI fixtures only. Never accept DB_URL
+    # or an arbitrary URI. The three broad KR jobs enforce zero skipped tests
+    # and already provision kr_ci using this exact test-only marker.
+    if os.getenv("KR_OHLCV_BATCH_TEST_PG") == "1":
+        url = "postgresql+psycopg://fixture:fixture@127.0.0.1:55434/kr_ohlcv_batch"
+    elif os.getenv("PBCORE_TEST_POSTGRES_URL") == (
+            "postgresql+psycopg2://postgres:postgres@localhost:5432/kr_ci"):
+        url = "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/kr_ci"
+    else:
         import pytest
         pytest.skip("isolated CI PostgreSQL fixture not enabled")
-    e = sa.create_engine("postgresql+psycopg://fixture:fixture@127.0.0.1:55434/kr_ohlcv_batch")
+    e = sa.create_engine(url)
     try:
         t = create_fixture(e)
         a, old = replay(e, t, False, native=True)
