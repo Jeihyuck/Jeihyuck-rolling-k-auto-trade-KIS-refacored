@@ -1,0 +1,53 @@
+name: US Practice BUY Preclaim Same-Host Timing
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - trader/us/execution/account_authority.py
+      - trader/us/execution/order_router.py
+      - tests/us/test_us_buy_preclaim_fastpath_20261230.py
+      - .github/workflows/us-buy-preclaim-fastpath-ci.yml
+permissions:
+  contents: read
+jobs:
+  real-pg-fake-broker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TRADING_REGION: "US"
+      KIS_ENV: "practice"
+      US_PAPER_TRADING_ENABLED: "1"
+      DRY_RUN: "1"
+      ALLOW_REAL_ORDER: "0"
+      PYTHONPATH: "."
+      US_PRECLAIM_PERF_BENCHMARK: "1"
+      PBCORE_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/us_ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Actual route acceptance and repeated timing on one isolated PostgreSQL runner
+        run: |
+          python -m pip install -r requirements.txt psycopg2-binary pytest
+          python -m pytest -q -s --junitxml=/tmp/preclaim.xml tests/us/test_us_buy_preclaim_fastpath_20261230.py
+          python -c 'import xml.etree.ElementTree as E; c=list(E.parse("/tmp/preclaim.xml").iter("testcase")); assert len(c)==2 and all(x.find("skipped") is None for x in c)'
+      - name: Existing account capacity, same-symbol concurrency and submit-state gates
+        run: |
+          python -m pytest -q tests/us/test_us_20261022_account_authority.py tests/us/test_us_20261202_submit_state_postgres.py tests/us/test_us_stage4_native_pre_http_fencing_20261023.py

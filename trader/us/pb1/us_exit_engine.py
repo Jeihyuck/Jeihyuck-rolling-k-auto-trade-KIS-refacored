@@ -1754,6 +1754,7 @@ def _evaluate_exit_intents_from_snapshots(
     now: datetime | None = None,
     include_trend_time: bool = True,
     on_sell_ready=None,
+    on_protection_evaluated=None,
 ) -> list[dict]:
     intents: list[dict] = []
     sell_explanations: list[dict] = []
@@ -1975,6 +1976,22 @@ def _evaluate_exit_intents_from_snapshots(
             log_us_exit_decision(symbol, "HOLD", hold_explanation)
             hold_count += 1
 
+        # Coverage is observed only after the actual safety decision,
+        # including HOLD. A corrupt/missing frozen contract is not proof.
+        # This callback has no execution authority and never changes intents.
+        if on_protection_evaluated is not None and not include_trend_time:
+            try:
+                from trader.us.entry_exit_contract import us_entry_exit_contract_integrity_state
+                _coverage_contract = us_entry_exit_contract_integrity_state(pos, pos.get("meta"))
+                on_protection_evaluated(
+                    pos,
+                    ("SELL" if intent is not None and intent.get("side") == "SELL" else "HOLD")
+                    if _coverage_contract == "VALID" else "UNKNOWN_INPUT",
+                    time.monotonic(),
+                )
+            except Exception:
+                logger.warning("[US_EXIT][COVERAGE_OBSERVATION_FAILED] symbol=%s", symbol)
+
     exit_intents_count = len(intents)
     logger.info(
         "[US_EXIT][SKIP_SUMMARY] "
@@ -2027,6 +2044,7 @@ def generate_exit_intents(
     prepared_snapshots: list[dict] | None = None,
     include_trend_time: bool = True,
     on_sell_ready=None,
+    on_protection_evaluated=None,
 ) -> list[dict]:
     """보유 포지션 전체에 대해 청산 조건 평가."""
     if not positions and not prepared_snapshots:
@@ -2034,16 +2052,15 @@ def generate_exit_intents(
         return []
     logger.info("[US_EXIT][EVAL][START] positions=%d", len(prepared_snapshots or positions or []))
     snapshots = prepared_snapshots if prepared_snapshots is not None else prepare_exit_position_snapshots(positions, provider, now)
-    if on_sell_ready is None:
+    if on_sell_ready is None and on_protection_evaluated is None:
         # Backwards compatible with strategy adapters/tests that provide
         # the pre-telemetry evaluation function contract.
         return _evaluate_exit_intents_from_snapshots(
             snapshots, now=now, include_trend_time=include_trend_time,
         )
     import inspect as _inspect
-    if "on_sell_ready" not in _inspect.signature(
-        _evaluate_exit_intents_from_snapshots
-    ).parameters:
+    _parameters = _inspect.signature(_evaluate_exit_intents_from_snapshots).parameters
+    if "on_sell_ready" not in _parameters:
         # A supplied legacy evaluator cannot be instrumented. Do not turn
         # diagnostic compatibility into a failed trading evaluation.
         logger.info("[US_EXIT][OBSERVATION_UNSUPPORTED] evaluator=legacy")
@@ -2053,4 +2070,6 @@ def generate_exit_intents(
     return _evaluate_exit_intents_from_snapshots(
         snapshots, now=now, include_trend_time=include_trend_time,
         on_sell_ready=on_sell_ready,
+        **({"on_protection_evaluated": on_protection_evaluated}
+           if on_protection_evaluated is not None and "on_protection_evaluated" in _parameters else {}),
     )

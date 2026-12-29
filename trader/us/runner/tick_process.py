@@ -251,7 +251,19 @@ def run_tick_in_process(target: Callable, *, kwargs: dict, timeout_sec: float,
 def fixed_rate_slot(anchor: float, sequence: int, interval_sec: float, now: float) -> tuple[float, int]:
     """Return sleep and skipped slots without ever scheduling catch-up bursts."""
     scheduled = anchor + sequence * interval_sec
-    if interval_sec <= 0 or now <= scheduled:
+    if interval_sec <= 0:
+        return max(0.0, scheduled - now), 0
+    if now <= scheduled:
+        # Focused native-minute decisions can advance the logical evaluation
+        # sequence faster than the real fixed-rate clock. They cannot accrue
+        # future sleep debt: if the sequence is more than one interval ahead,
+        # resume at the next chronological slot on the original anchor.
+        # This also protects the verified exit-only fallback when its idle
+        # event polls are deliberately disabled; no extra concurrent child.
+        if scheduled - now > interval_sec:
+            next_slot = int((now - anchor) // interval_sec) + 1
+            next_scheduled = anchor + next_slot * interval_sec
+            return min(interval_sec, max(0.0, next_scheduled - now)), 0
         return max(0.0, scheduled - now), 0
     skipped = int((now - scheduled) // interval_sec) + 1
     next_scheduled = scheduled + skipped * interval_sec
