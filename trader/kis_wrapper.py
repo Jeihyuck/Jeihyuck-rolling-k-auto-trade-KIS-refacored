@@ -317,6 +317,9 @@ def is_kr_order_submit_outcome_ambiguous(exc: BaseException) -> bool:
     Every other temporary order error is fenced for broker reconciliation so
     the caller never blindly submits the same economic order again.
     """
+    from trader.kr.session_stop import PB1SessionStopOrderOutcomeUnknown
+    if isinstance(exc, PB1SessionStopOrderOutcomeUnknown):
+        return True
     if isinstance(exc, KisOrderPreSubmitBlocked):
         return False
     if not isinstance(exc, KisTemporaryError):
@@ -1755,6 +1758,8 @@ class KisAPI:
 
         endpoint_name = endpoint or _endpoint_name(url)
         path_lower = _endpoint_path(url)
+        from trader.kr.session_stop import check_native_http_stop
+        check_native_http_stop(environment=self.env, method=method, path=path_lower)
         no_retry_inquire_investor = "inquire-investor" in path_lower
         balance_fast_fail = (
             str(self.env or "").lower() == "practice"
@@ -2024,6 +2029,12 @@ class KisAPI:
                         "action=CONTINUE_ORIGINAL_BROKER_REQUEST",
                         type(_latency_exc).__name__,
                     )
+                # Final cooperative PB1 entry-only stop check after every
+                # admission and before the actual native HTTP attempt marker.
+                # On the other side of this boundary, never infer no-send from
+                # TERM; retain normal ACK or uncertain-response handling.
+                check_native_http_stop(environment=self.env, method=method, path=path_lower,
+                                       native_boundary=True)
                 # One source event per *actual* HTTP attempt. The receipt
                 # identifier is created only at the network boundary, never
                 # when an OHLCV response is replayed from memory or disk.

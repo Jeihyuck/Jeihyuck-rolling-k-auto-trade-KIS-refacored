@@ -236,9 +236,12 @@ def _valid_entry_wake(target, result, before, after):
 def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic, sleep,
                         probe=probe_wait_target, protective_targets=(),
                         protective_probe=probe_protective_targets,
-                        minute_probe=None, fill_probe=None):
+                        minute_probe=None, fill_probe=None, stop_requested=None):
+    from trader.kr.session_stop import stopped
     deadline = monotonic() + max(0.0, float(seconds))
     while True:
+        if stopped(stop_requested):
+            return None
         remaining = min(deadline-monotonic(), (session_end-now()).total_seconds())
         if remaining <= 0:
             return None
@@ -247,7 +250,7 @@ def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic,
         if protective_targets:
             try:
                 result = protective_probe(protective_targets, now())
-                if monotonic() >= deadline or now() >= session_end:
+                if stopped(stop_requested) or monotonic() >= deadline or now() >= session_end:
                     return None
                 if (isinstance(result, dict)
                         and result.get("kind") == "PROTECTIVE_HARD_STOP_HINT"
@@ -258,9 +261,13 @@ def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic,
                 pass
         # Native fill evidence wakes the same serial writer, including when
         # BUY is reconciliation-fenced. It does not clear a risk/claim fence.
+        if stopped(stop_requested):
+            return None
         if fill_probe is not None:
             try:
                 hit=fill_probe()
+                if stopped(stop_requested):
+                    return None
                 if (isinstance(hit,dict) and hit.get("kind")=="KR_FILL_EVIDENCE_PENDING"
                         and hit.get("is_order_authorization") is False
                         and monotonic()<deadline and now()<session_end):
@@ -270,12 +277,14 @@ def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic,
         # The locked observer's verified completed-minute bus is non-authorizing.
         # Keep protective checks first; a signal only wakes the SERIAL runner,
         # which must rerun every original broker/owner/risk/order check.
+        if stopped(stop_requested):
+            return None
         if minute_probe is not None:
             try:
                 before = now()
                 wake = minute_probe()
                 after = now()
-                if monotonic() >= deadline or after >= session_end:
+                if stopped(stop_requested) or monotonic() >= deadline or after >= session_end:
                     return None
                 if (isinstance(wake, dict)
                         and wake.get("kind") == "LOCKED_COMPLETED_MINUTE"
@@ -289,7 +298,7 @@ def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic,
                 pass
         # At most three selected symbols, no new subscription or REST I/O.
         for target in state.select_targets(targets, lane="idle"):
-            if monotonic() >= deadline or now() >= session_end:
+            if stopped(stop_requested) or monotonic() >= deadline or now() >= session_end:
                 return None
             try:
                 before = now()
@@ -297,7 +306,7 @@ def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic,
                 # Native proof evaluation can consume the remainder of the idle
                 # interval. Never accept or consume dedupe for a late wake.
                 after = now()
-                if monotonic() >= deadline or after >= session_end:
+                if stopped(stop_requested) or monotonic() >= deadline or after >= session_end:
                     return None
                 if (_valid_entry_wake(target, result, before, after)
                         and state.accept(target, result["latest_bar_ts"])):
@@ -306,6 +315,8 @@ def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic,
                 # Optional wake must never interrupt normal safe schedule.
                 continue
         remaining = min(deadline-monotonic(), (session_end-now()).total_seconds())
+        if stopped(stop_requested):
+            return None
         if remaining > 0:
             sleep(min(1.0, remaining))
 
