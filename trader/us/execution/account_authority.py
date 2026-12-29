@@ -51,6 +51,19 @@ def _positive_decimal(value: Any) -> Decimal:
     return d
 
 
+def practice_standard_new_buy_fastpath(*, environment: str, side: str,
+                                      strategy_owner: str, position_action: str) -> bool:
+    """Equivalent preclaim implementation; switch OFF restores original reads.
+    
+    Never enables an order, changes risk limits or relaxes any claim fence.
+    """
+    return (
+        environment == "practice" and side == "BUY"
+        and strategy_owner == "US_STANDARD" and position_action == "NEW_POSITION_BUY"
+        and os.getenv("US_PRACTICE_STANDARD_BUY_PRECLAIM_FASTPATH", "1") == "1"
+    )
+
+
 @dataclass(frozen=True)
 class Lease:
     holder_id: str
@@ -192,30 +205,51 @@ class AccountExecutionAuthority:
         # RESERVED/UNCERTAIN BUY is awaiting broker evidence. This shares the
         # existing account advisory transaction lock; no new lease, feature
         # flag, TQQQ rule or position-ADD policy is introduced.
-        if (side == "BUY" and strategy_owner == "US_STANDARD"
-                and position_action == "NEW_POSITION_BUY"):
-            concurrent = conn.execute(text("""
-                SELECT 1 FROM us_execution_account_reservations
+        if practice_standard_new_buy_fastpath(
+            environment=self.scope["env"], side=side, strategy_owner=strategy_owner,
+            position_action=position_action,
+        ):
+            # The same account-wide advisory lock above protects both
+            # predicates. Since the original held BUY sum already covers
+            # every RESERVED/UNCERTAIN epoch and symbol, compute the original
+            # exact same-symbol standard-owner conflict in that same scan.
+            # Keep the conflict precedence before the capacity decision.
+            held = conn.execute(text("""
+                SELECT COALESCE(SUM(reserved_cash_usd),0) AS cash,
+                       COALESCE(SUM(reserved_shares),0) AS shares,
+                       COUNT(*) FILTER (WHERE strategy_owner='US_STANDARD'
+                                          AND symbol=:symbol) AS concurrent
+                FROM us_execution_account_reservations
                 WHERE env=:env AND account_fingerprint=:account
-                  AND symbol=:symbol AND side='BUY'
-                  AND strategy_owner='US_STANDARD'
-                  AND state IN ('RESERVED','UNCERTAIN')
-                LIMIT 1
-            """), {**self.scope, "symbol": symbol.upper()}).first()
-            if concurrent is not None:
+                  AND state IN ('RESERVED','UNCERTAIN') AND side='BUY'
+            """), {**self.scope, "symbol": symbol.upper()}).mappings().one()
+            if int(held["concurrent"]):
                 raise ReservationConflict("us_standard_same_symbol_new_buy_reserved")
-        held = conn.execute(text("""
-            SELECT COALESCE(SUM(reserved_cash_usd),0) AS cash,
-                   COALESCE(SUM(reserved_shares),0) AS shares
-            FROM us_execution_account_reservations
-            WHERE env=:env AND account_fingerprint=:account
-              -- An active or UNKNOWN reservation in an earlier epoch still
-              -- consumes the same broker-account capacity until reconciled.
-              AND state IN ('RESERVED','UNCERTAIN')
-              AND side=:side
-              AND (:side='BUY' OR symbol=:symbol)
-        """), {**self.scope, "side": side,
-               "symbol": symbol.upper()}).mappings().one()
+        else:
+            if (side == "BUY" and strategy_owner == "US_STANDARD"
+                    and position_action == "NEW_POSITION_BUY"):
+                concurrent = conn.execute(text("""
+                    SELECT 1 FROM us_execution_account_reservations
+                    WHERE env=:env AND account_fingerprint=:account
+                      AND symbol=:symbol AND side='BUY'
+                      AND strategy_owner='US_STANDARD'
+                      AND state IN ('RESERVED','UNCERTAIN')
+                    LIMIT 1
+                """), {**self.scope, "symbol": symbol.upper()}).first()
+                if concurrent is not None:
+                    raise ReservationConflict("us_standard_same_symbol_new_buy_reserved")
+            held = conn.execute(text("""
+                SELECT COALESCE(SUM(reserved_cash_usd),0) AS cash,
+                       COALESCE(SUM(reserved_shares),0) AS shares
+                FROM us_execution_account_reservations
+                WHERE env=:env AND account_fingerprint=:account
+                  -- An active or UNKNOWN reservation in an earlier epoch still
+                  -- consumes the same broker-account capacity until reconciled.
+                  AND state IN ('RESERVED','UNCERTAIN')
+                  AND side=:side
+                  AND (:side='BUY' OR symbol=:symbol)
+            """), {**self.scope, "side": side,
+                   "symbol": symbol.upper()}).mappings().one()
         needed = cash + Decimal(str(held["cash"])) if side == "BUY" else shares + int(held["shares"])
         if needed > total_capacity:
             raise ReservationConflict("account_capacity_reserved")

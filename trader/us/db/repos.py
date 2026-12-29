@@ -12,6 +12,10 @@ us_* 테이블에 대한 CRUD 함수 모음.
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
+from decimal import Decimal, InvalidOperation
 import json
 import logging
 import math
@@ -6777,6 +6781,177 @@ def _safe_float_meta(meta: dict, keys: list[str]) -> float | None:
 
 
 
+# Used only by the singleton Stage4 current-fill stage updates. No hit is
+# retained across broker observations, ACK replay, writer generations or dates.
+_STAGE4_FILL_ORDER_PROJECTION = ContextVar("stage4_fill_order_projection", default=None)
+
+
+def _stage4_fill_lookup_key(order_no, client_order_key, symbol, trade_date):
+    return (str(trade_date), str(symbol or "").strip().upper(),
+            str(order_no or ""), str(client_order_key or ""))
+
+
+def _stage4_exact_terminal_fill_candidate(rec, trade_date):
+    """Only full native cumulative evidence permits the fast exact lookup."""
+    if not isinstance(rec, dict):
+        return None
+    meta = rec.get("meta") or {}
+    if not isinstance(meta, dict) or (
+            rec.get("fill_evidence_type") != "KIS_ORDER_CUMULATIVE_ACTUAL"
+            or meta.get("source_endpoint") != "KIS_INQUIRE_CCNL"
+            or meta.get("is_synthetic") is not False):
+        return None
+    key = _stage4_fill_lookup_key(
+        rec.get("order_no"), rec.get("client_order_key") or rec.get("order_key")
+        or meta.get("client_order_key"),
+        rec.get("symbol") or meta.get("symbol") or rec.get("pdno"), trade_date,
+    )
+    if (not key[1] or not key[2] or not normalize_us_order_no(key[2])
+            or str(rec.get("side") or "").upper() not in {"BUY", "SELL"}
+            or str(rec.get("status") or "").upper() in {
+                "CANCELLED", "CANCELED", "REJECTED", "FAILED", "EXPIRED",
+            }
+            or (rec.get("order_no_raw") and str(rec["order_no_raw"]) != key[2])):
+        return None
+    try:
+        qty = Decimal(str(rec.get("cumulative_filled_qty")))
+        requested = Decimal(str(rec.get("requested_qty")))
+        remaining = Decimal(str(rec.get("remaining_qty")))
+        price = Decimal(str(rec.get("avg_price_usd")))
+        if (not all(v.is_finite() for v in (qty, requested, remaining, price))
+                or qty <= 0 or qty != qty.to_integral_value() or requested != qty
+                or remaining != 0 or price <= 0):
+            return None
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return key, (str(rec["side"]).upper(), qty, price)
+
+
+def _stage4_project_current_fill_orders(records, *, trade_date, scope):
+    """Read one exact account/epoch projection; never infer a missing match.
+
+    The legacy per-fill lookup remains the authority for every incomplete,
+    partial, normalized-only, ambiguous, cancelled, corrected or mismatched row.
+    A terminal full native fill is the only case where this cycle's read can
+    safely be shared by both independent stage-state consumers.
+    """
+    if (not isinstance(records, list) or not 0 < len(records) <= 64
+            or scope.get("env") != "practice" or scope.get("market") != "US"
+            or not scope.get("account_id") or not scope.get("trading_epoch_id")):
+        return {}
+    candidates = {}
+    conflicts = set()
+    identity_keys = {}
+
+    def identity(key):
+        return key[:2] + (normalize_us_order_no(key[2]),)
+    for rec in records:
+        result = _stage4_exact_terminal_fill_candidate(rec, trade_date)
+        if result is None:
+            # If another observation in this same payload names this exact
+            # key but lacks full proof, never cache the other observation.
+            if isinstance(rec, dict):
+                meta = rec.get("meta") or {}
+                if isinstance(meta, dict):
+                    conflicts.add(identity(_stage4_fill_lookup_key(
+                        rec.get("order_no"), rec.get("client_order_key")
+                        or rec.get("order_key") or meta.get("client_order_key"),
+                        rec.get("symbol") or meta.get("symbol") or rec.get("pdno"), trade_date)))
+            continue
+        key, facts = result
+        native = identity(key)
+        if key in candidates and candidates[key] != facts:
+            conflicts.add(native)
+        if native in identity_keys and identity_keys[native] != key:
+            conflicts.add(native)
+        identity_keys[native] = key
+        candidates[key] = facts
+    candidates = {key: facts for key, facts in candidates.items()
+                  if identity(key) not in conflicts}
+    if not candidates:
+        return {}
+    engine = _get_engine_or_none()
+    if engine is None:
+        return {}
+    try:
+        from trader.account_state import get_account_key, resolve_env_name
+        env = resolve_env_name()
+        account = hashlib.sha256(get_account_key(env=env).encode("utf-8")).hexdigest()
+        if env != "practice" or account != scope["account_id"]:
+            return {}
+        with engine.begin() as conn:
+            epoch = _active_us_epoch(conn, required=True)
+            if not epoch or str(epoch) != str(scope["trading_epoch_id"]):
+                return {}
+            # Include all rows in the exact epoch with a matching key, even
+            # an unexpected env; excluding one could hide an ambiguity the
+            # legacy exact OR lookup would reject. Validate env afterwards.
+            rows = conn.execute(text("""
+                SELECT trade_date, client_order_key, symbol, exchange, side,
+                       qty_requested, qty_filled, avg_price_usd, order_no, status,
+                       trading_epoch_id, meta, env, account_id
+                FROM us_orders
+                WHERE trade_date=:td AND trading_epoch_id=:epoch
+                  AND symbol=ANY(:symbols)
+                  AND (order_no=ANY(:order_nos) OR client_order_key=ANY(:client_keys))
+            """), {
+                "td": str(trade_date), "epoch": str(epoch),
+                "symbols": sorted({k[1] for k in candidates}),
+                "order_nos": sorted({k[2] for k in candidates}),
+                # psycopg resolves the empty array without ambiguity from
+                # the text column, but never use an empty key as an identity.
+                "client_keys": sorted({k[3] for k in candidates if k[3]}),
+            }).mappings().all()
+        projected = {}
+        for key, (side, qty, price) in candidates.items():
+            _, sym, on, cok = key
+            exact = [dict(row) for row in rows if row["symbol"] == sym and
+                     (str(row["order_no"] or "") == on
+                      or (cok and str(row["client_order_key"] or "") == cok))]
+            if len(exact) != 1:
+                continue
+            row = exact[0]
+            if (str(row.get("order_no") or "") != on
+                    or (cok and str(row.get("client_order_key") or "") != cok)
+                    or str(row.get("trade_date")) != str(trade_date)
+                    or row.get("env") != "practice"
+                    or (row.get("account_id") and row["account_id"] != account)
+                    or str(row.get("trading_epoch_id") or "") != str(epoch)
+                    or row.get("side") != side or row.get("status") != "FILLED"):
+                continue
+            order_meta = _parse_json_meta(row.get("meta"))
+            if (order_meta.get("broker_account_hash")
+                    and order_meta["broker_account_hash"] != account):
+                continue
+            try:
+                if (Decimal(str(row["qty_requested"])) != qty
+                        or Decimal(str(row["qty_filled"])) != qty
+                        or Decimal(str(row["avg_price_usd"])) != price):
+                    continue
+            except (InvalidOperation, TypeError, ValueError):
+                continue
+            # Return precisely the legacy projection; env/account served as
+            # additional safety checks and are not part of its result.
+            row.pop("env", None)
+            row.pop("account_id", None)
+            projected[key] = row
+        return projected
+    except Exception as exc:
+        logger.warning("[US_STAGE4][FILL_ORDER_PROJECTION_FALLBACK] type=%s",
+                       type(exc).__name__)
+        return {}
+
+
+@contextmanager
+def stage4_current_fill_order_projection(records, *, trade_date, scope):
+    projected = _stage4_project_current_fill_orders(records, trade_date=trade_date, scope=scope)
+    token = _STAGE4_FILL_ORDER_PROJECTION.set(projected)
+    try:
+        yield
+    finally:
+        _STAGE4_FILL_ORDER_PROJECTION.reset(token)
+
+
 def load_us_order_for_fill(
     *,
     order_no: str | None,
@@ -6790,6 +6965,11 @@ def load_us_order_for_fill(
     on = str(order_no or "")
     on_norm = normalize_us_order_no(on)
     cok = str(client_order_key or "")
+    projected = _STAGE4_FILL_ORDER_PROJECTION.get()
+    if projected:
+        cached = projected.get(_stage4_fill_lookup_key(on, cok, sym, td))
+        if cached is not None:
+            return deepcopy(cached)
     engine = _get_engine_or_none()
     if engine is None:
         matches = []
