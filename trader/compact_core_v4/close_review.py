@@ -188,10 +188,18 @@ def _review(g,conn,scope,key,expected,day_exits,buy_gate,final,orders):
     def missing_custody(table):
         return ~sa.exists(sa.select(g.custody.c.symbol).where(
             g._where(g.custody,key),g.custody.c.symbol==table.c.symbol))
+    # A key match alone cannot establish reservation ownership. Historical
+    # SELL reservations carry no epoch; BUY stores the originating epoch.
+    # Keep prior epochs in review, but never use a foreign or non-practice
+    # claim to clear a local reservation (or vice versa).
+    def claim_matches(table):
+        return sa.and_(table.c.action_key==actions.c.action_key,
+            actions.c.env=="practice", actions.c.market==table.c.market,
+            actions.c.account_id==table.c.account)
     missing_claim=sa.or_(actions.c.action_key.is_(None),actions.c.action_key=="")
     joined=sa.select(reservations.c.symbol,reservations.c.attempt_id,reservations.c.terminal,reservations.c.requested,reservations.c.filled,
                      actions.c.action_state,actions.c.active_attempt_id,actions.c.action_key.label("claim_key"),dispatch.c.status.label("dispatch_status"))\
-        .select_from(reservations.outerjoin(actions,reservations.c.action_key==actions.c.action_key).outerjoin(dispatch,reservations.c.attempt_id==dispatch.c.attempt_id)).where(g._where(reservations,key),
+        .select_from(reservations.outerjoin(actions,claim_matches(reservations)).outerjoin(dispatch,reservations.c.attempt_id==dispatch.c.attempt_id)).where(g._where(reservations,key),
             sa.or_(missing_claim,reservations.c.terminal.is_(False),
                 actions.c.active_attempt_id==reservations.c.attempt_id,missing_custody(reservations)))
     for r in conn.execute(joined).mappings():
@@ -211,7 +219,7 @@ def _review(g,conn,scope,key,expected,day_exits,buy_gate,final,orders):
             actions.c.action_key.label("claim_key"),actions.c.action_state,actions.c.active_attempt_id,
             dispatch.c.status.label("dispatch_status"),refresh.c.attempt_id.label("refresh_attempt"),
             refresh.c.market.label("refresh_market"),refresh.c.account.label("refresh_account"))\
-            .select_from(buy.outerjoin(actions,buy.c.action_key==actions.c.action_key)
+            .select_from(buy.outerjoin(actions,sa.and_(claim_matches(buy),buy.c.epoch==actions.c.trading_epoch_id))
                          .outerjoin(dispatch,buy.c.attempt_id==dispatch.c.attempt_id)
                          .outerjoin(refresh,buy.c.attempt_id==refresh.c.attempt_id)).where(g._where(buy,key),
                 sa.or_(missing_claim,buy.c.terminal.is_(False),
@@ -232,14 +240,14 @@ def _review(g,conn,scope,key,expected,day_exits,buy_gate,final,orders):
     # Catch native claims that escaped the reservation table entirely. No
     # symbol is inferred from arbitrary lifecycle text; only exact binding.
     binding=g.binding
-    unreserved=sa.select(binding.c.symbol).select_from(actions.outerjoin(reservations,sa.and_(reservations.c.action_key==actions.c.action_key,reservations.c.attempt_id==actions.c.active_attempt_id)).outerjoin(binding,sa.and_(binding.c.market==actions.c.market,binding.c.account==actions.c.account_id,binding.c.epoch==actions.c.trading_epoch_id,binding.c.owner==actions.c.strategy_owner,binding.c.lifecycle==actions.c.lifecycle_id))).where(actions.c.env=="practice",actions.c.market==key["market"],actions.c.account_id==key["account"],sa.or_(actions.c.active_attempt_id.is_not(None),actions.c.action_state=="UNCERTAIN"),reservations.c.attempt_id.is_(None))
+    unreserved=sa.select(binding.c.symbol).select_from(actions.outerjoin(reservations,sa.and_(claim_matches(reservations),reservations.c.attempt_id==actions.c.active_attempt_id)).outerjoin(binding,sa.and_(binding.c.market==actions.c.market,binding.c.account==actions.c.account_id,binding.c.epoch==actions.c.trading_epoch_id,binding.c.owner==actions.c.strategy_owner,binding.c.lifecycle==actions.c.lifecycle_id))).where(actions.c.env=="practice",actions.c.market==key["market"],actions.c.account_id==key["account"],sa.or_(actions.c.active_attempt_id.is_not(None),actions.c.action_state=="UNCERTAIN"),reservations.c.attempt_id.is_(None))
     if buy_gate is not None:
         buy=buy_gate.reserved
         # An active claim is not orphaned if the exact BUY reservation owns
         # its attempt. An inactive UNCERTAIN claim is still reported.
         unreserved=unreserved.where(~sa.exists(sa.select(buy.c.attempt_id).where(
-            buy.c.action_key==actions.c.action_key,buy.c.attempt_id==actions.c.active_attempt_id,
-            buy.c.market==key["market"],buy.c.account==key["account"])))
+            claim_matches(buy),buy.c.attempt_id==actions.c.active_attempt_id,
+            buy.c.epoch==actions.c.trading_epoch_id)))
     for symbol, in conn.execute(unreserved):
         if symbol is None:global_reasons.add("UNBOUND_NATIVE_CLAIM_WITHOUT_RESERVATION")
         else:mark(symbol,"NATIVE_CLAIM_WITHOUT_RESERVATION")
