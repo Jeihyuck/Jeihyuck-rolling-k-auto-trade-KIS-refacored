@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from trader.us.runner.protection_coverage_store import PersistentProtectionCoverage
-from test_us_protection_coverage_20261230 import tick
+from tests.us.test_us_protection_coverage_20261230 import tick
 
 
 class TestPersistentProtectionCoverage(unittest.TestCase):
