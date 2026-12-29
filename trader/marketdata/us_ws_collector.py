@@ -85,31 +85,62 @@ def _send_request(env: str, payload: dict, *, timeout_sec: float) -> dict | None
         return row if isinstance(row, dict) else None
 
 
+_MISS_REASONS = frozenset({
+    "SUBSCRIPTION_DISABLED", "NOT_SUBSCRIBED", "SUBSCRIBE_PENDING",
+    "NO_FIRST_QUOTE", "QUOTE_STALE", "QUOTE_CLOCK_INVALID",
+    "COLLECTOR_DISCONNECTED", "WS_NOT_CONNECTED", "APPKEY_BUSY",
+    "EXCHANGE_MISMATCH", "EXCHANGE_UNVERIFIED", "SUBSCRIPTION_LIMIT",
+    "NO_FRESH_QUOTE",
+})
+
+
 def get_quote(symbol: str, exchange: str, *, env: str, max_age_sec: float = 15,
-              timeout_sec: float = 0.18) -> dict | None:
-    """Return a fresh collector quote, never an order or an old generation cache."""
-    if not enabled():
+              timeout_sec: float = 0.18, diagnostics: dict | None = None) -> dict | None:
+    """Return a fresh collector quote; optional per-call miss evidence is not price truth.
+
+    The diagnostic result uses this same bounded IPC reply. No new network
+    call, shared mutable last-error state, or freshness extension is needed.
+    """
+    def miss(reason):
+        if diagnostics is not None:
+            diagnostics["reason"] = reason
         return None
+
+    if not enabled():
+        return miss("COLLECTOR_DISABLED")
     try:
         result = _send_request(env, {
             "cmd": "QUOTE", "symbol": str(symbol).upper(), "exchange": str(exchange).upper(),
             "max_age_sec": min(30.0, max(0.05, float(max_age_sec))),
         }, timeout_sec=timeout_sec)
-        if not result or result.get("status") != "OK":
-            return None
+        if not result:
+            return miss("COLLECTOR_UNAVAILABLE")
+        if result.get("status") != "OK":
+            reason = result.get("reason")
+            return miss(reason if isinstance(reason, str) and reason in _MISS_REASONS
+                        else "COLLECTOR_REPLY_UNVERIFIED")
         quote = result.get("quote")
         if not isinstance(quote, dict):
-            return None
+            return miss("QUOTE_INVALID")
         received = float(quote.get("received_at") or 0)
-        if received <= 0 or time.time() - received > max_age_sec or received > time.time() + 1:
-            return None
-        if not result.get("generation") or float(quote.get("last") or 0) <= 0:
-            return None
+        now = time.time()
+        if received <= 0 or received > now + 1:
+            return miss("QUOTE_CLOCK_INVALID")
+        if now - received > max_age_sec:
+            return miss("QUOTE_STALE")
+        if not result.get("generation"):
+            return miss("GENERATION_UNVERIFIED")
+        import math
+        last = float(quote.get("last") or 0)
+        if not math.isfinite(last) or last <= 0 or quote.get("stale") or quote.get("suspect"):
+            return miss("QUOTE_INVALID")
+        if diagnostics is not None:
+            diagnostics["reason"] = "OK"
         return {**quote, "collector_generation": result["generation"],
                 "source": "KIS_WEBSOCKET_COLLECTOR"}
-    except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
-        logger.debug("[US_WS_COLLECTOR][FALLBACK] symbol=%s err=%s", symbol, exc)
-        return None
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError, OverflowError) as exc:
+        logger.debug("[US_WS_COLLECTOR][FALLBACK] symbol=%s type=%s", symbol, type(exc).__name__)
+        return miss("COLLECTOR_IPC_FAILED")
 
 
 def get_quotes_many(pairs: list[tuple[str, str]], *, env: str, max_age_sec: float = 5,
@@ -261,7 +292,9 @@ def _reply(request: dict, *, env: str, generation: str, service) -> dict:
         for s,e in normalized:
             if service.subscribe_us(s,e) is False:
                 continue
-            quote=service.get_fresh_quote("US",s,max_age_sec=age)
+            read_pair = getattr(service, "get_us_quote_with_status", None)
+            quote = (read_pair(s, e, max_age_sec=age)[0] if callable(read_pair)
+                     else service.get_fresh_quote("US", s, max_age_sec=age))
             if isinstance(quote,dict):
                 # Bound response size; never return arbitrary provider metadata.
                 quotes.append({"symbol":s,"exchange":e,"quote":{
@@ -279,14 +312,22 @@ def _reply(request: dict, *, env: str, generation: str, service) -> dict:
         return {"status": "MISS", "generation": generation, "quote": None,
                 "reason": "SUBSCRIPTION_DISABLED"}
     max_age = max(0.05, min(float(request.get("max_age_sec") or 15), 30))
-    quote = service.get_fresh_quote("US", symbol, max_age_sec=max_age)
-    stats = service.stats() if callable(getattr(service, "stats", None)) else {}
-    reason = ""
-    if not quote:
-        reason = (
-            "WS_NOT_CONNECTED" if stats.get("connected") is False
-            else "NO_FRESH_QUOTE"
-        )
+    read_pair = getattr(service, "get_us_quote_with_status", None)
+    if callable(read_pair):
+        quote, reason = read_pair(symbol, exchange, max_age_sec=max_age)
+        if quote:
+            reason = ""
+    else:
+        # Compatibility for read-only test/older service implementations.
+        # Global stats cannot prove a symbol-specific cause.
+        quote = service.get_fresh_quote("US", symbol, max_age_sec=max_age)
+        stats = service.stats() if callable(getattr(service, "stats", None)) else {}
+        reason = ""
+        if not quote:
+            reason = (
+                "WS_NOT_CONNECTED" if stats.get("connected") is False
+                else "NO_FRESH_QUOTE"
+            )
     return {"status": "OK" if quote else "MISS", "generation": generation,
             "quote": quote, "reason": reason}
 
