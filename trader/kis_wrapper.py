@@ -1193,6 +1193,34 @@ def _is_raw_balance_snapshot(snapshot: Any) -> bool:
     return False
 
 
+def _practice_krx_year_end_order_block(now: datetime, environment: str) -> Optional[str]:
+    """Exact published KRX regular-session exceptions, not scheduler admission.
+
+    KRX notice 2026-12-17 (20261216003059): last session Dec 30,
+    next session Jan 4 at 10:00 KST. Keep the existing regular-session end,
+    all other dates, data collection, reconciliation and real account paths.
+    """
+    if str(environment or "").lower() != "practice":
+        return None
+    kst = pytz.timezone("Asia/Seoul")
+    local = now.astimezone(kst) if now.tzinfo is not None else kst.localize(now)
+    day = local.date().isoformat()
+    if day in {"2026-12-31", "2027-01-01"}:
+        return "KRX_YEAR_END_NO_REGULAR_SESSION"
+    if day == "2027-01-04" and (local.hour, local.minute) < (10, 0):
+        return "KRX_FIRST_SESSION_DELAYED_OPEN"
+    return None
+
+
+def _assert_practice_krx_year_end_order_open(environment: str, method: str, path: str) -> None:
+    if method.upper() != "POST" or path != "/uapi/domestic-stock/v1/trading/order-cash":
+        return
+    reason = _practice_krx_year_end_order_block(now_kst(), environment)
+    if reason is not None:
+        logger.warning("[KRX][REGULAR_SESSION][PRE_IO_DENIED] reason=%s native_request=0", reason)
+        raise OrderBlockedError(reason)
+
+
 def _order_block_reason(now: datetime | None = None) -> Optional[str]:
     now = now or now_kst()
     state_date = _ORDER_BLOCK_STATE.get("date")
@@ -1706,6 +1734,7 @@ class KisAPI:
         - [2026-05-01] endpoint별 proactive throttle (inquire_daily_chart 0.7s, order_cash 0.5s, inquire_price 0.4s)
         - [2026-05-01] EGW002 exponential backoff + circuit breaker
         """
+        _assert_practice_krx_year_end_order_open(getattr(self, "env", None), method, _endpoint_path(url))
         strategy_mode = os.getenv("STRATEGY_MODE", "").upper()
         force_http = os.getenv("FORCE_HTTP", "0").strip() == "1"
         allow_data_http_in_diag_raw = os.getenv("ALLOW_KIS_DATA_HTTP_IN_DIAG", "0").strip()
@@ -2079,6 +2108,7 @@ class KisAPI:
                 # admission and before the actual native HTTP attempt marker.
                 # On the other side of this boundary, never infer no-send from
                 # TERM; retain normal ACK or uncertain-response handling.
+                _assert_practice_krx_year_end_order_open(self.env, method, path_lower)
                 check_native_http_stop(environment=self.env, method=method, path=path_lower,
                                        native_boundary=True)
                 # One source event per *actual* HTTP attempt. The receipt
@@ -5725,7 +5755,7 @@ class KisAPI:
         tr_list = _pick_tr(self.env, "ORDER_SELL" if is_sell else "ORDER_BUY")
 
         now = now_kst()
-        block_reason = _order_block_reason(now)
+        block_reason = _practice_krx_year_end_order_block(now, self.env) or _order_block_reason(now)
         if block_reason:
             logger.warning("[ORDER_BLOCK] %s code=%s qty=%s", block_reason, body.get("PDNO"), body.get("ORD_QTY"))
             return {"rt_cd": "1", "msg_cd": "ORDER_BLOCK", "msg1": block_reason, "output": {}}
@@ -6083,7 +6113,7 @@ class KisAPI:
             return {"blocked": True, "reason": "NO_TRADE", "rt_cd": "1", "msg_cd": "NO_TRADE", "msg1": "NO_TRADE mode - order blocked for testing"}
         
         now = now_kst()
-        block_reason = _order_block_reason(now)
+        block_reason = _practice_krx_year_end_order_block(now, self.env) or _order_block_reason(now)
         if block_reason:
             logger.warning("[ORDER_BLOCK] %s code=%s qty=%s", block_reason, pdno, qty)
             return {"rt_cd": "1", "msg_cd": "ORDER_BLOCK", "msg1": block_reason, "output": {}}
@@ -6173,7 +6203,7 @@ class KisAPI:
             return {"blocked": True, "reason": "NO_TRADE", "rt_cd": "1", "msg_cd": "NO_TRADE", "msg1": "NO_TRADE mode - order blocked for testing"}
         
         now = now_kst()
-        block_reason = _order_block_reason(now)
+        block_reason = _practice_krx_year_end_order_block(now, self.env) or _order_block_reason(now)
         if block_reason:
             logger.warning("[ORDER_BLOCK] %s code=%s qty=%s", block_reason, pdno, qty)
             return {"rt_cd": "1", "msg_cd": "ORDER_BLOCK", "msg1": block_reason, "output": {}}
