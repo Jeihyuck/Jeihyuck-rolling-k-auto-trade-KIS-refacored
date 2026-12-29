@@ -16248,6 +16248,13 @@ class PB1Engine:
             )
 
         pos_list = [holding.to_position_dict() for holding in holdings_exit_scope]
+        _balance_gap_audit = getattr(self, "_kr_balance_recovery_audit", None)
+        if _balance_gap_audit is not None:
+            from trader.kr.balance_recovery_audit import observe_balance_recovery
+            observe_balance_recovery(
+                _balance_gap_audit, "exit_pass_start", run_id=self.run_id,
+                planned=len(pos_list), observed_at=time.monotonic(),
+            )
         # _plan_exit_event is called once per holding, so the trim counter must
         # live at exit-pass (tick) scope rather than inside the helper call.
         self._kr_defense_trim_symbols_this_tick = set()
@@ -16309,6 +16316,15 @@ class PB1Engine:
                 features["close"] = features.get("close") or pos.get("last_price") or pos.get("avg_buy_price") or 0.0
                 marks_fallback[pos["code"]] = features.get("close") or pos.get("avg_buy_price") or 0.0
                 _exit_evaluation_started = time.monotonic()
+                if getattr(self, "_kr_balance_recovery_audit", None) is not None:
+                    # The canonical ACK-batch loop is also executed on its
+                    # own in isolation tests. Optional observation must not
+                    # depend on any setup outside the protected loop.
+                    from trader.kr.balance_recovery_audit import observe_balance_recovery
+                    observe_balance_recovery(
+                        self._kr_balance_recovery_audit, "holding_evaluation_start",
+                        run_id=self.run_id, observed_at=_exit_evaluation_started,
+                    )
                 evaluation = self._plan_exit_event(pos, features, df, "close" if self.window_internal == "close" else "manage")
                 _exit_evaluation_elapsed = time.monotonic() - _exit_evaluation_started
                 _total_since_history = time.monotonic() - _holding_eval_started + _history_wait_sec
@@ -16364,6 +16380,11 @@ class PB1Engine:
                 checked_count,
             )
         self._exit_evaluations = exit_evaluations
+        if _balance_gap_audit is not None:
+            observe_balance_recovery(
+                _balance_gap_audit, "exit_pass_complete",
+                run_id=self.run_id, evaluated=checked_count, observed_at=time.monotonic(),
+            )
         self._exit_summary_payload = {
             "holdings": holdings_count,
             "checked": checked_count,
