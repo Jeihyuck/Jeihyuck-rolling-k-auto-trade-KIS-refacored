@@ -163,7 +163,8 @@ def _fill_event_sort_key(fill: dict) -> tuple:
     else:
         meta = {}
     timestamp = str(
-        fill.get("filled_at")
+        fill.get("allocation_sort_at")
+        or fill.get("filled_at")
         or fill.get("observed_at")
         or meta.get("observed_at")
         or meta.get("order_timestamp")
@@ -414,7 +415,11 @@ def _build_trade_reason_pnl_summary(order_audit: list[dict], position_rows: list
             "qty": qty,
             "price_usd": price,
             "client_order_key": key,
-            "filled_at": audit.get("filled_at") or audit.get("acknowledged_at") or audit.get("submitted_at") or "",
+            # Reporting allocation may use an observed/ACK/order time as an
+            # ordering hint only. No broker execution time was proven here.
+            "filled_at": None,
+            "allocation_sort_at": (audit.get("legacy_fill_ordering_hint_at") or audit.get("filled_at")
+                                   or audit.get("acknowledged_at") or audit.get("submitted_at") or ""),
             "meta": {
                 "is_synthetic": False,
                 "fill_evidence_type": "ORDER_AUDIT_FILL_FALLBACK",
@@ -1449,7 +1454,9 @@ def run_daily_report(
                             "client_order_key": order.get("client_order_key"),
                             "submit_attempt_id": meta.get("submit_attempt_id"),
                             "submitted_at": timeline.get("submitted_at"),
-                            "acknowledged_at": timeline.get("acknowledged_at"), "filled_at": timeline.get("filled_at"),
+                            "acknowledged_at": timeline.get("acknowledged_at"),
+                            "filled_at": None,
+                            "legacy_fill_ordering_hint_at": timeline.get("filled_at"),
                             "session_revision": meta.get("session_revision") or report.get("commit_sha"),
                             "lifecycle": _order_lifecycle_truth(status, timeline),
                         })
@@ -1909,6 +1916,8 @@ def run_daily_report(
         report["order_chain_verification"] = audit_us_order_chains(
             report.get("order_audit") or [], _audit_fills, _audit_events,
         )
+        from trader.us.runner.fill_time_provenance import publish_us_report_fill_clocks
+        publish_us_report_fill_clocks(report)
         if report["order_chain_verification"]["status"] in {
             "AUDIT_INCOMPLETE", "UNAVAILABLE",
         }:
@@ -2176,6 +2185,7 @@ def run_daily_report(
         f"- Pre-HTTP abort reasons (exact verified attempts only): {_chain.get('pre_http_abort_reason_counts', {})}",
         f"- Contradictory pre-HTTP abort certificates: {_chain.get('pre_http_abort_contradictory_attempt_count', 0)}",
         f"- Missing verified 5W1H decisions: {_chain.get('missing_5w1h_count', 0)}",
+        f"- Verified 5W1H, exact owner-policy replay pending: {_chain.get('verified_5w1h_policy_replay_pending_count')}",
         f"- Broker/DB evidence quantity discrepancies: {_chain.get('broker_db_quantity_conflict_count', 0)}",
         f"- Broker ACKs by session: {_chain.get('broker_ack_by_session', {})}",
         f"- Policy verdict counts: {_chain.get('policy_verdict_counts', {})}",
@@ -2188,6 +2198,15 @@ def run_daily_report(
             f"broker={_verified.get('broker_chain_status', 'UNKNOWN')} "
             f"policy={_verified.get('policy_verdict', 'PENDING_EVIDENCE')}"
         )
+        _clocks = _verified.get("fill_time_provenance") or {}
+        if _clocks:
+            md_lines.append(
+                f"  - Broker execution: {_clocks.get('broker_execution_at') or 'UNKNOWN'}; "
+                f"broker order: {_clocks.get('broker_order_at') or 'UNKNOWN'}; "
+                f"earliest retained receipt: {_clocks.get('earliest_retained_fill_receipt_at') or 'UNKNOWN'}; "
+                f"persisted: {_clocks.get('fill_persisted_at') or 'UNKNOWN'}; "
+                f"reconciled: {_clocks.get('reconciled_at') or 'UNKNOWN'}"
+            )
     md_lines.append("")
 
     # Independently report what each evidence source can actually prove.
@@ -2853,3 +2872,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

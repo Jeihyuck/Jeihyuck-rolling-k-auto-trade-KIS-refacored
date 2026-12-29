@@ -947,6 +947,30 @@ def run_trade_session(
     session_run_id = os.getenv("US_RUN_ID") or f"{session}-{trade_date}-{run_id}"
     session_generation = int(os.getenv("US_SESSION_GENERATION", "1") or 1)
     run_source = os.getenv("US_RUN_SOURCE", "OPERATOR_MANUAL")
+    # Canonical Windows practice scheduling must use the same window as
+    # run-us-{am,afternoon}.sh. Reject outside-window launches BEFORE order
+    # and Stage4 authority; manual and smoke tests remain unchanged.
+    _scheduled_window = None
+    if (session in {"am", "afternoon"} and env == "practice"
+            and os.getenv("NULLIM_SCHEDULER_OWNER") == "WINDOWS_TASK_SCHEDULER"
+            and run_source == "WINDOWS_SCHEDULE"
+            and not (offline or force_now or max_ticks or signal_only)
+            and os.getenv("US_SIGNAL_ONLY") != "1"
+            and str(run_mode or os.getenv("US_RUN_MODE") or "TRADE").upper() == "TRADE"):
+        from trader.us.runner.session_restart_window import original_session_window
+        try:
+            _scheduled_window = original_session_window(
+                session=session, at=now_for_date,
+                expected_trade_date=os.getenv("NULLIM_TRADE_DATE", ""),
+            )
+        except ValueError as exc:
+            logger.error("[US_SESSION][SCHEDULE_WINDOW_BLOCK] session=%s reason=%s no_broker_submit=1", session, exc)
+            return {"status": "FAILED", "reason": str(exc), "session": session,
+                    "trade_date": trade_date, "tick_count": 0}
+        if _scheduled_window is None:
+            logger.info("[US_SESSION][SCHEDULE_WINDOW_SKIP] session=%s no_broker_submit=1", session)
+            return {"status": "SKIP", "reason": "US_ORIGINAL_SESSION_WINDOW_ENDED",
+                    "session": session, "trade_date": trade_date, "tick_count": 0}
     session_state_path = Path("runtime/us/session_state") / trade_date / f"{session}.{session_run_id}.json"
     _unreaped_child_seen = False
     _shadow_reconcile_child: subprocess.Popen | None = None
@@ -1335,7 +1359,37 @@ def run_trade_session(
             )
         
         graceful_deadline = deadline - timedelta(seconds=shutdown_buffer_sec)
-        
+        entry_graceful_deadline = graceful_deadline
+        if _scheduled_window is not None:
+            from trader.us.runner.session_restart_window import scheduled_extension_permitted, scheduled_protection_deadlines
+            if not _scheduled_window[0] <= _now_ny(None) < _scheduled_window[1]:
+                logger.info("[US_SESSION][SCHEDULE_WINDOW_ELAPSED] session=%s no_broker_submit=1", session)
+                return {"status": "SKIP", "reason": "US_ORIGINAL_SESSION_WINDOW_ENDED",
+                        "session": session, "trade_date": trade_date, "tick_count": 0}
+            # The appended lane must still have the entire watchdog/teardown
+            # reserve and the existing Stage4 account singleton. Do not
+            # extend a legacy writer or shrink an operator cleanup override.
+            from trader.us.market_calendar import us_calendar_load_error, us_calendar_supported_years
+            if scheduled_extension_permitted(
+                    window=_scheduled_window, maximum_end=max_end,
+                    calendar_verified=(not us_calendar_load_error()
+                                       and simulated_now.year in us_calendar_supported_years()),
+                    worker_profile=os.getenv("US_RECONCILE_WORKER_MODE", "LEGACY").upper() == "WORKER",
+                    order_allowed=kis_order_allowed and os.getenv("KIS_ENV", "practice").lower() == "practice",
+                    isolated_child=os.getenv("US_DISABLE_TICK_PROCESS_ISOLATION") != "1",
+                    shutdown_buffer_sec=shutdown_buffer_sec, tick_watchdog_sec=tick_timeout_sec,
+                    termination_grace_sec=float(os.getenv("US_TICK_TERMINATE_GRACE_SEC", "10")),
+            ):
+                deadline, graceful_deadline, entry_graceful_deadline = scheduled_protection_deadlines(
+                    window=_scheduled_window, legacy_end=session_end, at=simulated_now,
+                    configured_minutes=max_minutes, shutdown_buffer_sec=shutdown_buffer_sec,
+                )
+                logger.info("[US_SESSION][PROTECTION_COVERAGE] entry_stop=%s protection_stop=%s hard_end=%s cleanup_sec=%d",
+                            entry_graceful_deadline.isoformat(), graceful_deadline.isoformat(),
+                            deadline.isoformat(), shutdown_buffer_sec)
+            else:
+                logger.warning("[US_SESSION][PROTECTION_COVERAGE_NOT_EXTENDED] reason=worker_or_cleanup_budget_unverified")
+
         logger.info(
             "[US_SESSION][SHUTDOWN_BUFFER] buffer_sec=%d graceful_deadline=%s hard_deadline=%s",
             shutdown_buffer_sec,
@@ -1607,6 +1661,10 @@ def run_trade_session(
         # execution Claims. Default LEGACY remains unchanged.
         from trader.us.execution.reconcile_shadow_worker import parse_mode
         _reconcile_mode = parse_mode(os.getenv("US_RECONCILE_WORKER_MODE", "LEGACY"))
+        if _scheduled_window is not None and _now_ny(None) >= graceful_deadline:
+            logger.warning("[US_SESSION][SCHEDULE_STARTUP_BUDGET_EXHAUSTED] session=%s no_broker_submit=1", session)
+            return {"status": "FAILED", "reason": "US_SCHEDULE_STARTUP_BUDGET_EXHAUSTED",
+                    "session": session, "trade_date": trade_date, "tick_count": 0}
         if session == "am" and not offline and not resolved_signal_only:
             try:
                 from trader.us.data_provider import USDataProvider
@@ -1652,6 +1710,10 @@ def run_trade_session(
                     "fallback=EXISTING_STAGE4_GET",
                     type(_fill_reader_exc).__name__,
                 )
+        if _scheduled_window is not None and _now_ny(None) >= graceful_deadline:
+            logger.warning("[US_SESSION][SCHEDULE_STARTUP_BUDGET_EXHAUSTED] session=%s no_broker_submit=1", session)
+            return {"status": "FAILED", "reason": "US_SCHEDULE_STARTUP_BUDGET_EXHAUSTED",
+                    "session": session, "trade_date": trade_date, "tick_count": 0}
         if _reconcile_mode in {"SHADOW", "RESERVATION_ONLY", "WORKER"}:
             if str(env).lower() != "practice" or os.getenv("KIS_ENV", "practice").lower() != "practice":
                 raise RuntimeError("US_RECONCILE_CHILD_PRACTICE_ONLY")
@@ -2272,6 +2334,23 @@ def run_trade_session(
                             type(_refresh_exc).__name__,
                         )
 
+                # PREP revalidation can consume the last available slot. The
+                # new tail never starts a child outside the existing reserve.
+                if _scheduled_window is not None and _now_ny(None) >= graceful_deadline:
+                    final_reason = "graceful_shutdown"
+                    break
+                _protection_tail = bool(
+                    _scheduled_window is not None and _now_ny(None) >= entry_graceful_deadline
+                )
+                # A verified legacy exit-only fallback is still valid in the
+                # original session, but it cannot claim the new Worker tail.
+                if _protection_tail and _reconcile_mode != "WORKER":
+                    final_status = "COMPLETED_DEGRADED"
+                    final_reason = "protection_tail_worker_unavailable"
+                    break
+                if _protection_tail:
+                    _hot_focus = None
+                    logger.info("[US_SESSION][PROTECTION_ONLY_TAIL] session=%s buy_allowed=0 tqqq_buy_allowed=0", session)
                 _wakeup_for_tick = _protective_wakeup
                 # A protective SELL preemption must not discard a previously
                 # reserved native-minute BUY evaluation. Keep it for the next
@@ -2399,6 +2478,10 @@ def run_trade_session(
                         tick_kwargs["tqqq_policy_override_allowed"] = False
                         tick_kwargs["session_entry_allowed"] = False
                         tick_kwargs["entry_block_reason"] = "STAGE4_EXIT_ONLY_FALLBACK"
+                    if _scheduled_window is not None and _now_ny(None) >= entry_graceful_deadline:
+                        from trader.us.runner.session_restart_window import apply_protection_tail_buy_fence
+                        apply_protection_tail_buy_fence(tick_kwargs, active=True)
+                        tick_kwargs.pop("hot_focus", None)
                     # Collector runs in its own subprocess, not a thread in
                     # the parent that will fork the trading tick. Each tick
                     # checks collector liveness so a crashed instance can be
@@ -2412,6 +2495,24 @@ def run_trade_session(
                                 "[US_WS_COLLECTOR][SESSION_START_WARN] err=%s action=REST_FALLBACK",
                                 _collector_exc,
                             )
+                    if _scheduled_window is not None:
+                        # Collector startup and repeated DB preflight must
+                        # not spend the settlement/teardown reserve. Keep
+                        # the full existing child watchdog, never shorten it
+                        # to squeeze an order into the handoff.
+                        dispatch_now = _now_ny(None)
+                        if dispatch_now >= graceful_deadline:
+                            final_reason = "graceful_shutdown"
+                            logger.info("[US_SESSION][PROTECTION_COVERAGE][CUTOFF] no_new_child=1")
+                            break
+                        if dispatch_now >= entry_graceful_deadline:
+                            if _reconcile_mode != "WORKER":
+                                final_status = "COMPLETED_DEGRADED"
+                                final_reason = "protection_tail_worker_unavailable"
+                                break
+                            from trader.us.runner.session_restart_window import apply_protection_tail_buy_fence
+                            apply_protection_tail_buy_fence(tick_kwargs, active=True)
+                            tick_kwargs.pop("hot_focus", None)
                     # Legacy marker retained for deploy-diff scanners; hard timeout
                     # no longer uses: pool.shutdown(wait=False, cancel_futures=True)
                     target_is_injected = getattr(run_trade_tick, "__module__", "") != "trader.us.runner.trade_tick_runner"
@@ -2847,6 +2948,11 @@ def run_trade_session(
                         skipped=0
                     else:
                         sleep_sec, skipped = fixed_rate_slot(session_anchor_monotonic, _normal_tick_count, interval_sec, time_mod.monotonic())
+                    if _scheduled_window is not None:
+                        # Preserve the full shutdown reserve; do not sleep a
+                        # whole 300s slot beyond the new protection cutoff.
+                        sleep_sec = min(sleep_sec, max(0.0,
+                            (graceful_deadline - _now_ny(None)).total_seconds()))
                     skipped_slot_count += skipped
                     if skipped:
                         logger.warning("[US_TICK_LOOP][SLOTS_SKIPPED] count=%d total=%d", skipped, skipped_slot_count)
@@ -2896,6 +3002,8 @@ def run_trade_session(
                     # broker uncertainty and protective-SELL priority.
                     _minute_safe_result=True
                     if ((sleep_sec>5 or _locked_minute_mode)
+                            and not (_scheduled_window is not None and
+                                     _now_ny(None) >= entry_graceful_deadline)
                             and (_hot_idle_wait or _locked_minute_mode)
                             and not offline and max_ticks==0
                             and not resolved_signal_only and kis_order_allowed and env=="practice"

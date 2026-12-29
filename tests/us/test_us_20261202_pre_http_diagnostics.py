@@ -52,3 +52,69 @@ def test_unknown_pre_http_transport_never_assumed_broker_filled():
     assert classify_us_pre_http_failure_code(
         RuntimeError("KIS ACK=filled token=secret")
     ) == "pre_http_setup_failed"
+
+
+def test_candidate_key_projection_returns_only_current_date_epoch_and_exact_key(monkeypatch):
+    """Exercise real SQL, not a fake rows implementation; keep full API unchanged."""
+    import sqlalchemy as sa
+    from trader.us.db import repos
+
+    engine = sa.create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "CREATE TABLE us_orders (trade_date TEXT, trading_epoch_id TEXT, "
+            "client_order_key TEXT)"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO us_orders VALUES (?, ?, ?)",
+            [("2026-12-28", "epoch", f"order-{i}") for i in range(1000)]
+            + [("2026-12-28", "epoch", "order-8"),
+               ("2026-12-28", "other-epoch", "old-epoch"),
+               ("2026-12-27", "epoch", "old-day")],
+        )
+    monkeypatch.setattr(repos, "_get_engine_or_none", lambda: engine)
+    monkeypatch.setattr(repos, "_active_us_epoch", lambda _conn: "epoch")
+    captured = []
+
+    def capture(_conn, _cursor, statement, _params, _ctx, _multi):
+        captured.append(statement)
+
+    sa.event.listen(engine, "before_cursor_execute", capture)
+    try:
+        full = repos.load_today_order_keys("2026-12-28")
+        assert len(full) == 1000
+        for key in ("order-8", "unknown", "old-epoch", "old-day"):
+            projected = repos.load_today_order_keys("2026-12-28", client_order_key=key)
+            assert projected == ({key} if key in full else set())
+        assert len(captured) == 5
+        assert all("client_order_key=" in statement for statement in captured[1:])
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", capture)
+        engine.dispose()
+
+
+def test_router_rechecks_exact_candidate_even_when_projected_set_is_empty(monkeypatch):
+    """Actual route path, not a projected snapshot as submission authority."""
+    from trader.us.execution import order_router
+    from trader.us.db import repos
+    from tests.us.test_us_route_order_claim_boundary import _intent, _route_fixture
+
+    engine, _claims, broker = _route_fixture(monkeypatch)
+    try:
+        calls = []
+
+        def exact_lookup(*, trade_date, client_order_key=None):
+            calls.append((trade_date, client_order_key))
+            return {"candidate-existing"}
+
+        monkeypatch.setattr(repos, "load_today_order_keys", exact_lookup)
+        intent = _intent("2026-12-28", side="SELL", client_order_key="candidate-existing")
+        result = order_router.route_order(
+            intent, kis_client=broker,
+            current_position_symbols={"TEST_SYMBOL"}, projected_order_keys=set(),
+        )
+        assert calls == [("2026-12-28", "candidate-existing")]
+        assert result["status"] == "WARN_DUPLICATE_EXIT_BLOCKED"
+        assert broker.calls == 0
+    finally:
+        engine.dispose()

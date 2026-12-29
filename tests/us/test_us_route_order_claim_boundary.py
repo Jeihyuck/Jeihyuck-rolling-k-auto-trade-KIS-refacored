@@ -1464,15 +1464,24 @@ def test_oct19_native_practice_guard_reaches_http_ack_and_duplicate_is_fenced(mo
         http_events.append('HTTP')
         return Response()
     monkeypatch.setattr(requests, 'post', post)
-    monkeypatch.setattr(client, 'get_balance', lambda **kw: {
-        'positions': [{'symbol': 'TEST_SYMBOL', 'qty': 1, 'orderable_qty': 1,
-                       'exchange': 'NASDAQ'}]}, raising=False)
+    balance_calls = []
+    def fresh_balance(**kw):
+        balance_calls.append(kw)
+        return {
+            'positions': [{'symbol': 'TEST_SYMBOL', 'qty': 1, 'orderable_qty': 1,
+                           'exchange': 'NASDAQ'}],
+        }
+    monkeypatch.setattr(client, 'get_balance', fresh_balance, raising=False)
     monkeypatch.setattr(requests, 'get', lambda *a, **k: pytest.fail('unexpected network GET'))
     intent = _intent('2026-10-19', side='SELL', action='HARD_STOP',
                      client_order_key='oct19-native-practice-sell')
     result = route_order(intent, kis_client=client)
     assert result['status'] == 'ACK', result
     assert http_events == ['HTTP']
+    # The native hard guard still reads fresh broker holdings exactly once.
+    # Exchange already supplied by intent; a redundant early balance sweep
+    # used to happen before this independent safety check.
+    assert balance_calls == [{'force_refresh': True}]
 
     second = route_order(intent, kis_client=client)
     assert second['status'] in {'ORDER_FENCED_UNRESOLVED_ACTION', 'WARN_DUPLICATE_EXIT_BLOCKED'}

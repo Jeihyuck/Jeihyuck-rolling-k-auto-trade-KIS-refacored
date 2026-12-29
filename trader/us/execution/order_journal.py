@@ -764,6 +764,8 @@ def replay_order_journal(trade_date: str, session_run_id: str | None = None,
     collision_evidence_events = list(events)
     active_claim_errors = []
     active_attempt_keys: set[tuple[str, str]] = set()
+    active_claim_by_attempt: dict[tuple[str, str], dict | None] = {}
+    historical_ack_observations: list[dict] = []
     if include_active_claims:
         try:
             from trader.us.db.repos import load_active_execution_claim_attempts
@@ -788,6 +790,10 @@ def replay_order_journal(trade_date: str, session_run_id: str | None = None,
                     })
                     continue
                 active_attempt_keys.add((key, attempt_id))
+                claim_key = (key, attempt_id)
+                active_claim_by_attempt[claim_key] = (
+                    None if claim_key in active_claim_by_attempt else claim
+                )
                 if source_date == trade_date and not active_claims_only:
                     continue
                 if source_date not in source_events_by_date:
@@ -919,6 +925,7 @@ def replay_order_journal(trade_date: str, session_run_id: str | None = None,
             "unresolved_symbol_sides": unresolved_symbol_sides,
             "events_scanned": 0,
             "balance_fetched": False,
+            "historical_ack_observations": historical_ack_observations,
         }
     from trader.us.db.repos import save_order_ack, mark_order_filled_by_reconcile, apply_broker_order_observation
     from trader.us.execution.evidence_policy import require_broker_proof_for_balance_estimate
@@ -933,6 +940,7 @@ def replay_order_journal(trade_date: str, session_run_id: str | None = None,
     orders_by_trade_date: dict[str, list[dict] | None] = {}
     source_scope_by_trade_date: dict[str, dict] = {}
     fills_by_trade_date: dict[str, list[dict] | None] = {}
+    original_ack_snapshots_by_day: dict[str, dict] = {}
 
     def orders_for_trade_date(source_trade_date: str) -> list[dict] | None:
         if not budget_available():
@@ -1069,6 +1077,27 @@ def replay_order_journal(trade_date: str, session_run_id: str | None = None,
                     str(submitted.get("symbol") or "").upper(),
                     str(submitted.get("side") or "").upper(),
                 ])
+                # The immutable scope fence is not permission to suppress the
+                # original-day broker GET. A historical ACKed TP with exact
+                # durable claim+submit+ACK may acquire read-only evidence while
+                # remaining fully fenced; never bind today's cycle or replay
+                # the order against incomplete local ownership.
+                if active_claim_date_scope == "historical" and key not in conflicting_client_keys:
+                    from trader.us.execution.historical_ack_preview import preview_historical_ack
+                    try:
+                        claim = active_claim_by_attempt.get((key, active_attempt)) or {}
+                        observation = preview_historical_ack(
+                            claim, submitted, order_events, today=trade_date,
+                            snapshot_reader=getattr(provider, "get_original_day_order_snapshot", None),
+                            cache=original_ack_snapshots_by_day, budget_available=budget_available,
+                        )
+                    except Exception:
+                        observation = {"symbol": str(submitted.get("symbol") or "").upper(),
+                                       "reason": "HISTORICAL_ACK_PREVIEW_UNAVAILABLE",
+                                       "settlement_authorized": False, "retry_authorized": False}
+                    if observation is not None:
+                        historical_ack_observations.append(observation)
+                        logger.info("[US_ORDER_JOURNAL][HISTORICAL_ACK_PREVIEW] evidence=%s", observation)
                 logger.error(
                     "[US_ORDER_JOURNAL][ORIGINAL_SCOPE_UNVERIFIED] symbol=%s "
                     "side=%s type=%s action=KEEP_CLAIM_FENCED_NO_REBIND",
@@ -1486,7 +1515,8 @@ def replay_order_journal(trade_date: str, session_run_id: str | None = None,
             "filled_count":counts["broker_full_fill_count"]+counts["broker_partial_fill_count"],
             "broker_confirmed_count":confirmed,"unresolved_count":unresolved,
             "unresolved_symbol_sides":unresolved_symbol_sides,"events_scanned":len(events),
-            "balance_fetched":balance is not None}
+            "balance_fetched":balance is not None,
+            "historical_ack_observations": historical_ack_observations}
 
 
 def report_historical_order_recovery(*, provider: Any, trade_date: str, phase: str) -> dict:

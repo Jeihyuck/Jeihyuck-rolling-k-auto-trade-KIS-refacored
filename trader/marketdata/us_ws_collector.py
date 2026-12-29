@@ -64,15 +64,33 @@ def _send_request(env: str, payload: dict, *, timeout_sec: float) -> dict | None
     if not path.exists():
         return None
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-        conn.settimeout(max(0.01, min(float(timeout_sec), 1.0)))
+        timeout = max(0.01, min(float(timeout_sec), 1.0))
+        # The optional priority hint must not keep a balance caller waiting
+        # across multiple slow partial reads. Preserve ordinary quote IPC's
+        # existing behavior; only this best-effort command uses a total budget.
+        deadline = (time.monotonic() + timeout
+                    if payload.get("cmd") == "PRIORITIZE_HOLDINGS" else None)
+        def set_timeout():
+            if deadline is None:
+                conn.settimeout(timeout)
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("holding priority IPC deadline")
+            conn.settimeout(remaining)
+        set_timeout()
         conn.connect(str(path))
         payload = {**payload, "identity": _account_identity(env), "env": str(env)}
         data = json.dumps(payload, separators=(",", ":")).encode()
         if len(data) > _MAX_MESSAGE_BYTES:
             return None
+        if deadline is not None:
+            set_timeout()
         conn.sendall(data + b"\n")
         chunks = bytearray()
         while len(chunks) < _MAX_REPLY_BYTES:
+            if deadline is not None:
+                set_timeout()
             part = conn.recv(min(1024, _MAX_REPLY_BYTES - len(chunks)))
             if not part:
                 break
@@ -85,31 +103,62 @@ def _send_request(env: str, payload: dict, *, timeout_sec: float) -> dict | None
         return row if isinstance(row, dict) else None
 
 
+_MISS_REASONS = frozenset({
+    "SUBSCRIPTION_DISABLED", "NOT_SUBSCRIBED", "SUBSCRIBE_PENDING",
+    "NO_FIRST_QUOTE", "QUOTE_STALE", "QUOTE_CLOCK_INVALID",
+    "COLLECTOR_DISCONNECTED", "WS_NOT_CONNECTED", "APPKEY_BUSY",
+    "EXCHANGE_MISMATCH", "EXCHANGE_UNVERIFIED", "SUBSCRIPTION_LIMIT",
+    "NO_FRESH_QUOTE",
+})
+
+
 def get_quote(symbol: str, exchange: str, *, env: str, max_age_sec: float = 15,
-              timeout_sec: float = 0.18) -> dict | None:
-    """Return a fresh collector quote, never an order or an old generation cache."""
-    if not enabled():
+              timeout_sec: float = 0.18, diagnostics: dict | None = None) -> dict | None:
+    """Return a fresh collector quote; optional per-call miss evidence is not price truth.
+
+    The diagnostic result uses this same bounded IPC reply. No new network
+    call, shared mutable last-error state, or freshness extension is needed.
+    """
+    def miss(reason):
+        if diagnostics is not None:
+            diagnostics["reason"] = reason
         return None
+
+    if not enabled():
+        return miss("COLLECTOR_DISABLED")
     try:
         result = _send_request(env, {
             "cmd": "QUOTE", "symbol": str(symbol).upper(), "exchange": str(exchange).upper(),
             "max_age_sec": min(30.0, max(0.05, float(max_age_sec))),
         }, timeout_sec=timeout_sec)
-        if not result or result.get("status") != "OK":
-            return None
+        if not result:
+            return miss("COLLECTOR_UNAVAILABLE")
+        if result.get("status") != "OK":
+            reason = result.get("reason")
+            return miss(reason if isinstance(reason, str) and reason in _MISS_REASONS
+                        else "COLLECTOR_REPLY_UNVERIFIED")
         quote = result.get("quote")
         if not isinstance(quote, dict):
-            return None
+            return miss("QUOTE_INVALID")
         received = float(quote.get("received_at") or 0)
-        if received <= 0 or time.time() - received > max_age_sec or received > time.time() + 1:
-            return None
-        if not result.get("generation") or float(quote.get("last") or 0) <= 0:
-            return None
+        now = time.time()
+        if received <= 0 or received > now + 1:
+            return miss("QUOTE_CLOCK_INVALID")
+        if now - received > max_age_sec:
+            return miss("QUOTE_STALE")
+        if not result.get("generation"):
+            return miss("GENERATION_UNVERIFIED")
+        import math
+        last = float(quote.get("last") or 0)
+        if not math.isfinite(last) or last <= 0 or quote.get("stale") or quote.get("suspect"):
+            return miss("QUOTE_INVALID")
+        if diagnostics is not None:
+            diagnostics["reason"] = "OK"
         return {**quote, "collector_generation": result["generation"],
                 "source": "KIS_WEBSOCKET_COLLECTOR"}
-    except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
-        logger.debug("[US_WS_COLLECTOR][FALLBACK] symbol=%s err=%s", symbol, exc)
-        return None
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError, OverflowError) as exc:
+        logger.debug("[US_WS_COLLECTOR][FALLBACK] symbol=%s type=%s", symbol, type(exc).__name__)
+        return miss("COLLECTOR_IPC_FAILED")
 
 
 def get_quotes_many(pairs: list[tuple[str, str]], *, env: str, max_age_sec: float = 5,
@@ -198,6 +247,33 @@ def subscribe_many(pairs: list[tuple[str, str]], *, env: str,
         return False
 
 
+def prioritize_holdings(pairs: list[tuple[str, str]], *, env: str,
+                        timeout_sec: float = 0.12) -> bool:
+    """Best-effort bounded priority request; not broker ACK or price truth."""
+    if env != "practice" or not enabled() or not 1 <= len(pairs) <= 40:
+        return False
+    normalized = []
+    symbols = set()
+    for raw_symbol, raw_exchange in pairs:
+        symbol = str(raw_symbol).strip().upper()
+        exchange = str(raw_exchange).strip().upper()
+        if (not symbol or not exchange or len(symbol) > 16 or len(exchange) > 12
+                or symbol in symbols):
+            return False
+        symbols.add(symbol)
+        normalized.append({"symbol": symbol, "exchange": exchange})
+    try:
+        reply = _send_request(
+            env, {"cmd": "PRIORITIZE_HOLDINGS", "pairs": normalized},
+            timeout_sec=min(0.15, max(0.01, float(timeout_sec))),
+        )
+        return bool(reply and reply.get("status") == "OK"
+                    and reply.get("generation")
+                    and reply.get("prioritized") == len(normalized))
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError, OverflowError):
+        return False
+
+
 def _reply(request: dict, *, env: str, generation: str, service) -> dict:
     if request.get("identity") != _account_identity(env) or request.get("env") != env:
         return {"status": "DENIED"}
@@ -223,6 +299,30 @@ def _reply(request: dict, *, env: str, generation: str, service) -> dict:
                 else "PROCESS_READY_WS_CONNECTING"
             ),
         }
+    if request.get("cmd") == "PRIORITIZE_HOLDINGS":
+        # Only data collection priority in the same account, never an order.
+        if env != "practice":
+            return {"status": "DENIED"}
+        pairs = request.get("pairs")
+        if not isinstance(pairs, list) or not 1 <= len(pairs) <= 40:
+            return {"status": "BAD_REQUEST"}
+        valid = []
+        symbols = set()
+        for item in pairs:
+            if not isinstance(item, dict):
+                return {"status": "BAD_REQUEST"}
+            symbol = str(item.get("symbol") or "").strip().upper()
+            exchange = str(item.get("exchange") or "").strip().upper()
+            if (not symbol or not exchange or len(symbol) > 16 or len(exchange) > 12
+                    or symbol in symbols):
+                return {"status": "BAD_REQUEST"}
+            symbols.add(symbol)
+            valid.append((symbol, exchange))
+        promote = getattr(service, "prioritize_us_holdings", None)
+        accepted = bool(callable(promote) and promote(valid))
+        return {"status": "OK" if accepted else "PRIORITY_UNAVAILABLE",
+                "generation": generation, "prioritized": len(valid) if accepted else 0,
+                "collector": "READ_ONLY"}
     if request.get("cmd") == "SUBSCRIBE_MANY":
         pairs = request.get("pairs")
         if not isinstance(pairs, list) or not 1 <= len(pairs) <= 16:
@@ -261,7 +361,9 @@ def _reply(request: dict, *, env: str, generation: str, service) -> dict:
         for s,e in normalized:
             if service.subscribe_us(s,e) is False:
                 continue
-            quote=service.get_fresh_quote("US",s,max_age_sec=age)
+            read_pair = getattr(service, "get_us_quote_with_status", None)
+            quote = (read_pair(s, e, max_age_sec=age)[0] if callable(read_pair)
+                     else service.get_fresh_quote("US", s, max_age_sec=age))
             if isinstance(quote,dict):
                 # Bound response size; never return arbitrary provider metadata.
                 quotes.append({"symbol":s,"exchange":e,"quote":{
@@ -279,14 +381,22 @@ def _reply(request: dict, *, env: str, generation: str, service) -> dict:
         return {"status": "MISS", "generation": generation, "quote": None,
                 "reason": "SUBSCRIPTION_DISABLED"}
     max_age = max(0.05, min(float(request.get("max_age_sec") or 15), 30))
-    quote = service.get_fresh_quote("US", symbol, max_age_sec=max_age)
-    stats = service.stats() if callable(getattr(service, "stats", None)) else {}
-    reason = ""
-    if not quote:
-        reason = (
-            "WS_NOT_CONNECTED" if stats.get("connected") is False
-            else "NO_FRESH_QUOTE"
-        )
+    read_pair = getattr(service, "get_us_quote_with_status", None)
+    if callable(read_pair):
+        quote, reason = read_pair(symbol, exchange, max_age_sec=max_age)
+        if quote:
+            reason = ""
+    else:
+        # Compatibility for read-only test/older service implementations.
+        # Global stats cannot prove a symbol-specific cause.
+        quote = service.get_fresh_quote("US", symbol, max_age_sec=max_age)
+        stats = service.stats() if callable(getattr(service, "stats", None)) else {}
+        reason = ""
+        if not quote:
+            reason = (
+                "WS_NOT_CONNECTED" if stats.get("connected") is False
+                else "NO_FRESH_QUOTE"
+            )
     return {"status": "OK" if quote else "MISS", "generation": generation,
             "quote": quote, "reason": reason}
 

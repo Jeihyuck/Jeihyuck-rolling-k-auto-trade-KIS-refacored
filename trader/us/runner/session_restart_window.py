@@ -21,34 +21,92 @@ _AM_END = time(13, 0)
 _PM_START = time(13, 0)
 
 
-def remaining_session_minutes(
-    *, session: str, at: datetime, configured_minutes: int,
-    expected_trade_date: str,
-) -> int:
-    """Return safe remaining integer minutes or zero outside the original window.
+def original_session_window(
+    *, session: str, at: datetime, expected_trade_date: str,
+) -> tuple[datetime, datetime] | None:
+    """One canonical window for the Windows launch guard AND runner.
 
-    Floor, rather than ceil, ensures that --max-minutes cannot extend the
-    initial scheduled session past its immutable US exchange-time boundary.
-    Unexpected identity/calendar inputs are rejected instead of proceeding.
+    No PM window on a 13:00 early-close day. Half-open bounds prevent
+    overlapping AM/PM admission and honor the exchange trading date.
     """
     if session not in {"am", "afternoon"}:
         raise ValueError("UNSUPPORTED_US_SESSION")
     if at.tzinfo is None:
         raise ValueError("UNVERIFIED_NY_TIMEZONE")
-    if configured_minutes < 1:
-        raise ValueError("INVALID_SESSION_DURATION")
     now = at.astimezone(_NY)
     if now.date().isoformat() != expected_trade_date:
         raise ValueError("US_SESSION_TRADE_DATE_MISMATCH")
     if not is_us_trading_day(now.date()):
-        return 0
+        return None
     start = _AM_START if session == "am" else _PM_START
     end = min(_AM_END, regular_close_time_for_date(now.date())) if session == "am" else regular_close_time_for_date(now.date())
     if not start <= now.time() < end:
+        return None
+    return (datetime.combine(now.date(), start, tzinfo=_NY),
+            datetime.combine(now.date(), end, tzinfo=_NY))
+
+
+def remaining_session_minutes(
+    *, session: str, at: datetime, configured_minutes: int,
+    expected_trade_date: str,
+) -> int:
+    """Return safe remaining integer minutes, rounded down, or zero."""
+    if configured_minutes < 1:
+        raise ValueError("INVALID_SESSION_DURATION")
+    window = original_session_window(
+        session=session, at=at, expected_trade_date=expected_trade_date)
+    if window is None:
         return 0
-    deadline = datetime.combine(now.date(), end, tzinfo=_NY)
-    seconds = (deadline - now).total_seconds()
+    seconds = (window[1] - at.astimezone(_NY)).total_seconds()
     return max(0, min(int(configured_minutes), int(seconds // 60)))
+
+
+def scheduled_extension_permitted(
+    *, window: tuple[datetime, datetime], maximum_end: datetime,
+    calendar_verified: bool, worker_profile: bool, order_allowed: bool,
+    isolated_child: bool, shutdown_buffer_sec: int,
+    tick_watchdog_sec: float, termination_grace_sec: float,
+) -> bool:
+    """Retain the original cap unless a full, isolated Worker tail is safe."""
+    return bool(
+        calendar_verified and worker_profile and order_allowed and isolated_child
+        and maximum_end >= window[1] - timedelta(seconds=60)
+        and shutdown_buffer_sec >= tick_watchdog_sec + termination_grace_sec + 30
+    )
+
+
+def scheduled_protection_deadlines(
+    *, window: tuple[datetime, datetime], legacy_end: datetime, at: datetime,
+    configured_minutes: int, shutdown_buffer_sec: int,
+) -> tuple[datetime, datetime, datetime]:
+    """Return hard end, protection stop, and *unchanged* entry stop.
+
+    Extending monitoring must not silently extend BUY evaluation. Keep the
+    existing graceful-shutdown buffer for Stage4 teardown/session handoff.
+    """
+    if configured_minutes < 1 or shutdown_buffer_sec < 0:
+        raise ValueError("INVALID_SESSION_BUDGET")
+    if at.tzinfo is None or legacy_end.tzinfo is None or any(
+        value.tzinfo is None for value in window
+    ):
+        raise ValueError("UNVERIFIED_NY_TIMEZONE")
+    now = at.astimezone(_NY)
+    if not window[0] <= now < window[1]:
+        raise ValueError("US_ORIGINAL_SESSION_WINDOW_ENDED")
+    cap = now + timedelta(minutes=configured_minutes)
+    hard_end = min(window[1], cap)
+    buffer = timedelta(seconds=shutdown_buffer_sec)
+    return hard_end, hard_end - buffer, min(hard_end, legacy_end) - buffer
+
+
+def apply_protection_tail_buy_fence(tick_kwargs: dict, *, active: bool) -> None:
+    """Only remove permission, for all existing BUY owners including TQQQ."""
+    if active:
+        tick_kwargs.update(
+            entry_can_proceed=False, session_entry_allowed=False,
+            tqqq_policy_override_allowed=False,
+            entry_block_reason="SESSION_PROTECTION_ONLY_TAIL",
+        )
 
 
 def main() -> None:

@@ -249,6 +249,41 @@ class KisWebSocketPriceService:
         self._ensure_started()
         return True
 
+    def prioritize_us_holdings(self, pairs: list[tuple[str, str]]) -> bool:
+        """Promote verified holdings ahead of unsent candidate subscriptions.
+
+        Preserve existing subscription identities and broker slots. In
+        particular, no unsubscribe, reconnect or capacity increase is implied
+        by this method; a full socket still uses the existing REST fallback.
+        """
+        if not self.network_allowed("US") or not 1 <= len(pairs) <= 40:
+            return False
+        priority = {}
+        for raw_symbol, raw_exchange in pairs:
+            symbol = self._normalize_symbol("US", raw_symbol)
+            prefix = self._US_PREFIX.get(str(raw_exchange or "").strip().upper())
+            logical_key = ("US", symbol)
+            if (not symbol or len(symbol) > 16 or prefix is None
+                    or logical_key in priority):
+                return False
+            priority[logical_key] = (self.US_TR_ID, prefix + symbol)
+        with self._lock:
+            old = self._desired
+            # Never silently change a live subscription's exchange identity.
+            if any(key in old and old[key] != value for key, value in priority.items()):
+                return False
+            arranged = {**priority, **{key: value for key, value in old.items()
+                                      if key not in priority}}
+            changed = list(old.items()) != list(arranged.items())
+            added = len(arranged) - len(old)
+            if changed:
+                self._desired = arranged
+        if changed:
+            self._ensure_started()
+            logger.info("[US_WS][HOLDING_PRIORITY] holdings=%d new=%d desired=%d action=READ_ONLY_NO_EVICTION",
+                        len(priority), added, len(arranged))
+        return True
+
     def _log_kr_lookup_locked(self, symbol: str, status: str, age: float | None) -> None:
         # Log transitions, not every hot-path lookup. A WS cache MISS does not
         # itself prove REST was attempted or supplied a usable execution quote.
@@ -288,6 +323,53 @@ class KisWebSocketPriceService:
                 if self._connection_generation:
                     out["ws_collector_generation"] = self._connection_generation
             return out
+
+    def get_us_quote_with_status(
+        self, symbol: str, exchange: str, *, max_age_sec: float,
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Read one exact US pair and classify misses from the same locked snapshot.
+
+        No subscription, HTTP request, retry, or cache lifetime change here.
+        A requested/ACKed subscription is not evidence that a trade arrived.
+        """
+        if not self.network_allowed("US"):
+            return None, "SUBSCRIPTION_DISABLED"
+        symbol = self._normalize_symbol("US", symbol)
+        logical_key = ("US", symbol)
+        prefix = self._US_PREFIX.get(str(exchange or "").strip().upper())
+        if not symbol or prefix is None:
+            return None, "EXCHANGE_UNVERIFIED"
+        subscription = (self.US_TR_ID, prefix + symbol)
+        with self._lock:
+            if time.monotonic() < self._appkey_busy_until:
+                return None, "APPKEY_BUSY"
+            if not self._connected.is_set():
+                return None, "COLLECTOR_DISCONNECTED"
+            desired = self._desired.get(logical_key)
+            # A different requested exchange is never a usable quote for
+            # this request, even if it has a fresh timestamp.
+            if desired is None:
+                return None, "NOT_SUBSCRIBED"
+            if desired != subscription:
+                return None, "EXCHANGE_MISMATCH"
+            quote = self._quotes.get(logical_key)
+            if quote is None:
+                reason = (
+                    "NO_FIRST_QUOTE" if subscription in self._broker_subscriptions_acked
+                    else "SUBSCRIBE_PENDING"
+                )
+                return None, reason
+            quote_prefix = self._US_PREFIX.get(str(quote.exchange or "").strip().upper())
+            if quote_prefix is not None and quote_prefix != prefix:
+                return None, "EXCHANGE_MISMATCH"
+            age = time.time() - quote.received_at
+            if age < 0:
+                return None, "QUOTE_CLOCK_INVALID"
+            if age > max(0.05, float(max_age_sec)):
+                return None, "QUOTE_STALE"
+            out = quote.as_dict()
+            out["age_sec"] = age
+            return out, "OK"
 
     def wait_for_fresh_quote(
         self,
