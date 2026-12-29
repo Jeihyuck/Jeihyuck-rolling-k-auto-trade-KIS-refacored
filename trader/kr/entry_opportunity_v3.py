@@ -13,6 +13,7 @@ from trader.kr.entry_opportunity_v2 import (
     MIN_DEPTH, MIN_VOLUME_RATIO, MIN_RR, MAX_RISK, MAX_DEVIATION,
 )
 from trader.kr_price_utils import normalize_kr_order_price
+from trader.kr.regular_opening_clock import opening_clock
 
 
 def candidate_geometry(*, family, opening, post, now, independent=False,
@@ -31,7 +32,7 @@ def candidate_geometry(*, family, opening, post, now, independent=False,
         return result("WAIT", "OWNER_PATH_REQUIRED")
     if not original_setup_ok:
         return result("WAIT", "ORIGINAL_SETUP_FAILED")
-    if now.tzinfo is None or not time(9, 30) <= now.time() <= time(15, 5):
+    if now.tzinfo is None or not opening_clock(now.date(), 30) <= now.time() <= time(15, 5):
         return result("UNKNOWN", "INVALID_SESSION")
     window = post[-8:] if independent else post[-30:]
     if len(window) < (8 if independent else 4):
@@ -44,7 +45,7 @@ def candidate_geometry(*, family, opening, post, now, independent=False,
             return result("UNKNOWN", "NATIVE_WINDOW_GAP")
         if not 0 <= (now-stamps[-1]).total_seconds() <= 180:
             return result("UNKNOWN", "COMPLETED_BAR_STALE")
-        if any((now-t).total_seconds() < 60 or t.time() < time(9, 30)
+        if any((now-t).total_seconds() < 60 or t.time() < opening_clock(now.date(), 30)
                for t in stamps):
             return result("UNKNOWN", "INCOMPLETE_OR_OUT_OF_SESSION_BAR")
         if not independent:
@@ -52,7 +53,7 @@ def candidate_geometry(*, family, opening, post, now, independent=False,
                 return result("UNKNOWN", "OPENING_PROOF_UNAVAILABLE")
             opening_stamps = [datetime.fromisoformat(b["timestamp"]) for b in opening]
             if any(t.tzinfo is None or t.date() != now.date()
-                   or not time(9, 0) <= t.time() < time(9, 30)
+                   or not opening_clock(now.date(), 0) <= t.time() < opening_clock(now.date(), 30)
                    or (now-t).total_seconds() < 60 for t in opening_stamps):
                 return result("UNKNOWN", "OPENING_PROOF_UNAVAILABLE")
         for b in window + ([] if independent else opening):

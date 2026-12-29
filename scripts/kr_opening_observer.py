@@ -18,6 +18,7 @@ from pathlib import Path
 import time
 
 from trader.account_state import get_account_key
+from trader.kr.regular_opening_clock import opening_clock
 from trader.kr.opening_bar_contract import (
     KST, save_opening_proof, load_opening_proof, inspect_completed_bar_coverage,
     diagnose_native_bar_rows, _source_time, clean_completed_bars,
@@ -238,7 +239,7 @@ def _conflict_repair_anchors(code: str, unresolved: list, observed_at: datetime)
         except (ValueError, TypeError, OverflowError):
             continue
         if (stamp.date() != observed_at.date()
-                or not dtime(9, 0) <= stamp.time() < dtime(15, 30)
+                or not opening_clock(observed_at.date()) <= stamp.time() < dtime(15, 30)
                 or stamp >= observed_at.replace(second=0, microsecond=0)):
             continue
         valid.append((stamp + timedelta(minutes=1)).strftime("%H%M%S"))
@@ -273,7 +274,7 @@ def _recent_gap_anchor(coverage: dict, bars: list[dict], observed_at: datetime) 
             stamp = datetime.fromisoformat(bar["timestamp"])
             if stamp.tzinfo is not None:
                 stamp = stamp.astimezone(KST)
-                if stamp.date() == observed_at.date() and dtime(9, 30) <= stamp.time() < dtime(15, 30):
+                if stamp.date() == observed_at.date() and opening_clock(observed_at.date(), 30) <= stamp.time() < dtime(15, 30):
                     stamps.append(stamp)
         except (KeyError, ValueError, TypeError):
             continue
@@ -282,7 +283,7 @@ def _recent_gap_anchor(coverage: dict, bars: list[dict], observed_at: datetime) 
         return None
     expected = [latest[-1] - timedelta(minutes=i)
                 for i in range(window_size - 1, -1, -1)]
-    missing = [stamp for stamp in expected if stamp not in latest and stamp.time() >= dtime(9, 30)]
+    missing = [stamp for stamp in expected if stamp not in latest and stamp.time() >= opening_clock(observed_at.date(), 30)]
     if not missing:
         return None
     return (max(missing) + timedelta(minutes=1)).strftime("%H%M%S")
@@ -351,7 +352,7 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
              discovery_only: bool = False) -> dict:
     """No order methods are called; all I/O is read-only KIS and local proofs."""
     observed_at = observed_at.astimezone(KST)
-    if not dtime(9, 0) <= observed_at.time() <= collection_session_close():
+    if not opening_clock(observed_at.date()) <= observed_at.time() <= collection_session_close():
         return {"state": "OUTSIDE_SESSION", "completed": 0, "unknown": len(codes)}
     scope = get_account_key(env="practice")
     done, unknown, coverage_ok, missing_vwap = 0, 0, 0, 0
@@ -364,7 +365,7 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
         # query every subsequent symbol at the previous batch's clock.
         if refresh_clock is not None:
             observed_at = refresh_clock().astimezone(KST)
-            if observed_at.date() != session_date or not dtime(9, 0) <= observed_at.time() <= collection_session_close():
+            if observed_at.date() != session_date or not opening_clock(observed_at.date()) <= observed_at.time() <= collection_session_close():
                 break
         symbol_started = time.monotonic()
         if str(code).zfill(6) == "122630":
@@ -390,13 +391,13 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
             opening_ready = bool(opening_coverage.get("opening_range_ready"))
             unresolved = list((stored or {}).get("source_conflicts") or [])
             repair_due = (
-                observed_at.time() >= dtime(9, 30)
+                observed_at.time() >= opening_clock(observed_at.date(), 30)
                 and not (opening_ready or opening_coverage.get(
                     "native_post_open_window_ready", False))
                 and _repair_opening_due(code)
             )
             conflict_due = (
-                not discovery_only and observed_at.time() >= dtime(9, 30)
+                not discovery_only and observed_at.time() >= opening_clock(observed_at.date(), 30)
                 and bool(unresolved) and _repair_conflict_due(code)
             )
             # Prioritize current native data before optional historical repair.
@@ -409,7 +410,7 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
                 anchors.append(recent_anchor)
                 logger.info("[KR][OPENING_OBSERVER][RECENT_GAP_REPAIR] code=%s anchor=%s", code, recent_anchor)
             if repair_due:
-                anchors.append("092900")
+                anchors.append(opening_clock(observed_at.date(), 29).strftime("%H%M%S"))
             # An unresolved native-minute conflict can be >30 bars old.
             # Current-window reads no longer contain it: target the exact
             # conflict timestamp in an authenticated KIS historical window.
@@ -554,7 +555,7 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
                 code, len(data), len(persisted["bars"]), result.get("new_bars"),
                 coverage.get("opening_count"), coverage.get("latest_bar_age_sec"),
             )
-            if proof_now.time() >= dtime(9, 30):
+            if proof_now.time() >= opening_clock(proof_now.date(), 30):
                 logger.info(
                     "[KR_COLLECTION_PROGRESS] code=%s expected_opening=30 "
                     "actual_verified_opening=%s unobserved_opening=%s "
@@ -572,15 +573,16 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
                 try:
                     repair_at = (refresh_clock().astimezone(KST) if refresh_clock else observed_at)
                     minute_requests += 1
+                    repair_anchor = opening_clock(proof_now.date(), 15).strftime("%H%M%S")
                     try:
                         repair_rows = kis.get_intraday_candles_today(
-                            code, start_hhmm="091500", attempts=1,
+                            code, start_hhmm=repair_anchor, attempts=1,
                         )
                     except TypeError as exc:
                         if "unexpected keyword argument 'attempts'" not in str(exc):
                             raise
                         repair_rows = kis.get_intraday_candles_today(
-                            code, start_hhmm="091500",
+                            code, start_hhmm=repair_anchor,
                         )
                     if isinstance(repair_rows, list) and repair_rows:
                         result = save_opening_proof(
@@ -602,9 +604,9 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
                 source_conflicts=persisted.get("source_conflicts"),
                         )
                     logger.info(
-                        "[KR][OPENING_OBSERVER][REPAIR] code=%s anchor=091500 "
+                        "[KR][OPENING_OBSERVER][REPAIR] code=%s anchor=%s "
                         "native_rows=%s opening_count=%s reason=%s",
-                        code, len(repair_rows) if isinstance(repair_rows, list) else 0,
+                        code, repair_anchor, len(repair_rows) if isinstance(repair_rows, list) else 0,
                         coverage["opening_count"], coverage["reason"],
                     )
                 except Exception as repair_exc:
@@ -637,7 +639,7 @@ def run_once(*, kis, codes: list[str], observed_at: datetime,
                             "reason": "INDEPENDENT_NATIVE_5_PLUS_3_AVAILABLE"}
             if coverage["state"] == "COVERED":
                 coverage_ok += 1
-            elif observed_at.time() >= dtime(9, 30):
+            elif observed_at.time() >= opening_clock(observed_at.date(), 30):
                 logger.warning(
                     "[KR][OPENING_OBSERVER][COVERAGE_GAP] code=%s "
                     "reason=%s native_rows=%s persisted_bars=%s "
@@ -798,10 +800,12 @@ def locked_preopen_transport_health(*, kis, priority: dict, account_scope: str,
     No subscription, order permit, candle fabrication or portfolio inference.
     A preopen market with no fresh quote is WAIT, not a false transport PASS.
     """
+    from trader.kr.regular_opening_clock import opening_clock
+
     state = {"rest": "UNVERIFIED", "ws": "UNVERIFIED", "state": "DATA_WAIT",
              "order_authorization": False}
     if (observed_at.tzinfo is None
-            or not dtime(8, 55) <= observed_at.astimezone(KST).time() < dtime(9, 0)
+            or not opening_clock(observed_at.astimezone(KST).date(), -5) <= observed_at.astimezone(KST).time() < opening_clock(observed_at.astimezone(KST).date())
             or priority.get("state") != "PREP_COLLECTION_ACTIVE"
             or str(getattr(kis, "env", "")).lower() != "practice"
             or get_account_key(env="practice", kis=kis) != account_scope
@@ -926,8 +930,8 @@ def main() -> None:
         now = now_kst()
         if now.date().isoformat() != today or now.time() > collection_session_close():
             break
-        preopen = now.time() < dtime(9, 0)
-        if preopen and (now.time() < dtime(8, 55)
+        preopen = now.time() < opening_clock(now.date())
+        if preopen and (now.time() < opening_clock(now.date(), -5)
                         or os.getenv("KR_PREOPEN_OBSERVER_READY_ENABLED", "1") != "1"):
             time.sleep(2.0)
             continue
@@ -989,7 +993,7 @@ def main() -> None:
                 )
             last_capacity_warning_key = warning_key
             if (locked_mode() and not opening_reported
-                    and now.time() >= dtime(9, 30)):
+                    and now.time() >= opening_clock(now.date(), 30)):
                 log_locked_opening_report(
                     priority=priority, account_scope=scope, observed_at=now)
                 opening_reported = True
