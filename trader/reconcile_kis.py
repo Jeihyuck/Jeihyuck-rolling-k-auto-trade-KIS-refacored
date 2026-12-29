@@ -2395,6 +2395,28 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                     scope=kr_scope,
                 ):
                     raise RuntimeError("KR_RECONCILE_SOURCE_SCOPE_PREWRITE_REJECTED")
+        # A delayed native cumulative observation cannot overwrite an already
+        # confirmed higher watermark (qty, gross and average are one tuple).
+        # Keep the evidence unresolved for retry; do not acknowledge a stale
+        # inbox observation or change the order, fill, position or claim.
+        if (
+            cumulative_sell_evidence is not None
+            and env == "practice" and kr_scope is not None
+            and source_order.get("strategy") == "pb1_pullback_close"
+            and int(cumulative_sell_evidence["qty"])
+                < max(0, _to_int(source_response.get("confirmed_fill_qty")) or 0)
+        ):
+            logger.warning(
+                "[KR_RECONCILE][NATIVE_SELL_CUMULATIVE_REGRESSION] "
+                "code=%s prior_qty=%s observed_qty=%s action=RETAIN_WATERMARK_NO_ECONOMIC_WRITE",
+                code, source_response.get("confirmed_fill_qty"),
+                cumulative_sell_evidence["qty"],
+            )
+            execution_claim_observation_failures.append({
+                "client_order_key": client_order_key,
+                "error": "KR_NATIVE_SELL_CUMULATIVE_REGRESSION",
+            })
+            continue
         # DAY V2 cancellation uses the same native KIS quantity validator,
         # but never the US-aligned TP strategy journal. The canonical claim
         # and exact-cycle SELL writer remain authoritative.
