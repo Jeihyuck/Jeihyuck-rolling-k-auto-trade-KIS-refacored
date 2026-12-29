@@ -1,0 +1,56 @@
+name: US PB1 Exact Trend Row Save
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'trader/us/position_trend_state.py'
+      - 'trader/us/trend_exact_row_save.py'
+      - 'trader/us/db/repos.py'
+      - 'trader/us/runner/trade_tick_runner.py'
+      - 'tests/us/test_us_trend_exact_row_save.py'
+      - '.github/workflows/us-pb1-exact-trend-row-save.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-trend-row-save:
+    timeout-minutes: 12
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: us_trend_exact
+        ports:
+          - 55436:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d us_trend_exact"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install project test dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Isolated native PostgreSQL runner replay
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_TREND_EXACT_TEST_PG=1 python - <<'PY'
+          import sys
+          def guard(event,args):
+              if event in ("socket.connect","socket.getaddrinfo"):
+                  if not ((event=="socket.getaddrinfo" and args[0]=="127.0.0.1")
+                          or (event=="socket.connect" and args[1]==("127.0.0.1",55436))):
+                      raise RuntimeError("External socket blocked in isolated trend test")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(["-q","-s","tests/us/test_us_trend_exact_row_save.py"]))
+          PY
+      - name: Existing trend policy regressions (offline)
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 python -m pytest -q tests/us/test_us_trend_tick_integration.py tests/us/test_us_trend_metrics_source.py tests/us/test_us_tick_no_daily_http.py

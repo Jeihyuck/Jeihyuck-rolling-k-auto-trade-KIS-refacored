@@ -1600,12 +1600,17 @@ def prepare_exit_position_snapshots(
                     frozen_risk_cfg = contract_exit_config(pos)
                     pnl_pct_for_state = (current_price - entry_price_for_state) / entry_price_for_state
                     _risk_writer = update_us_soft_stop_risk_state
+                    _atomic_hwm_kwargs = {}
                     if (os.getenv("WSL_RUN_MARKET", "").upper() == "US"
                             and os.getenv("KIS_ENV", "").strip().lower() == "practice"
                             and os.getenv("US_ORDER_ARMED", "0").strip().lower() in {"1", "true", "yes", "on"}
                             and os.getenv("US_ATOMIC_SOFT_STOP_ENABLED", "1") == "1"):
                         from trader.us.db.repos import update_us_soft_stop_risk_state_atomic
                         _risk_writer = update_us_soft_stop_risk_state_atomic
+                        from trader.us.atomic_hwm_noop import enabled as _atomic_hwm_enabled
+                        if now is not None and _atomic_hwm_enabled():
+                            _atomic_hwm_kwargs = {"hwm_position": pos,
+                                                  "hwm_entry_price": entry_price_for_state}
                     risk_state = _risk_writer(
                         symbol=symbol,
                         trade_date=_trade_date_from_key(resolve_us_trade_date_key(now)),
@@ -1617,6 +1622,7 @@ def prepare_exit_position_snapshots(
                         ),
                         **({"policy_revision": "PB1_STOP_3_6_V1"}
                            if pos.get("_verified_pb1_stop_revision") else {}),
+                        **_atomic_hwm_kwargs,
                     )
                     from trader.us.db.repos import CommittedUSRiskState
                     if isinstance(risk_state, CommittedUSRiskState):
@@ -1652,6 +1658,12 @@ def prepare_exit_position_snapshots(
                         and not str(soft_exec.get("position_lifecycle_id") or "").strip()
                         and current_lifecycle
                     ):
+                        # An intervening recovery may write a different
+                        # row after the atomic observation; use the old HWM
+                        # proof path, not the one-observation no-op result.
+                        if committed_risk_state is not None:
+                            from trader.us.atomic_hwm_noop import discard_noop
+                            discard_noop(committed_risk_state)
                         soft_exec = _recover_legacy_soft_stop_execution_lifecycle(
                             pos, risk_state, dict(soft_exec), current_lifecycle,
                         )
@@ -1673,13 +1685,26 @@ def prepare_exit_position_snapshots(
                     from trader.us.position_lifecycle_state import update_us_position_high_watermark
                     lifecycle_id = pos.get("position_lifecycle_id") or ((pos.get("risk_state") or {}).get("state") or {}).get("lifecycle", {}).get("lifecycle_id")
                     if lifecycle_id:
-                        high_state = update_us_position_high_watermark(
-                            symbol=symbol, trade_date=_trade_date_from_key(resolve_us_trade_date_key(now)), lifecycle_id=str(lifecycle_id),
-                            current_price=current_price, entry_price=entry_price_for_state, now=now or datetime.now(),
-                            position=pos,
-                            **({"committed_risk_state": committed_risk_state}
-                               if committed_risk_state is not None else {}),
-                        )
+                        high_state = None
+                        if committed_risk_state is not None and now is not None:
+                            from trader.us.atomic_hwm_noop import take_committed_noop
+                            try:
+                                high_state = take_committed_noop(
+                                    committed=committed_risk_state, position=pos, symbol=symbol,
+                                    trade_date=_trade_date_from_key(resolve_us_trade_date_key(now)),
+                                    lifecycle_id=str(lifecycle_id), current_price=current_price,
+                                    entry_price=entry_price_for_state, now=now,
+                                )
+                            except Exception as exc:
+                                logger.warning("[US_POSITION][ATOMIC_HWM_NOOP_DECLINED] reason=%s", type(exc).__name__)
+                        if high_state is None:
+                            high_state = update_us_position_high_watermark(
+                                symbol=symbol, trade_date=_trade_date_from_key(resolve_us_trade_date_key(now)), lifecycle_id=str(lifecycle_id),
+                                current_price=current_price, entry_price=entry_price_for_state, now=now or datetime.now(),
+                                position=pos,
+                                **({"committed_risk_state": committed_risk_state}
+                                   if committed_risk_state is not None else {}),
+                            )
                         pos["high_watermark"] = high_state.get("high_watermark")
                         pos["max_price"] = high_state.get("high_watermark")
                         pos["high_watermark_source"] = "us_position_risk_state"
@@ -1754,6 +1779,7 @@ def _evaluate_exit_intents_from_snapshots(
     now: datetime | None = None,
     include_trend_time: bool = True,
     on_sell_ready=None,
+    on_protection_evaluated=None,
 ) -> list[dict]:
     intents: list[dict] = []
     sell_explanations: list[dict] = []
@@ -1975,6 +2001,22 @@ def _evaluate_exit_intents_from_snapshots(
             log_us_exit_decision(symbol, "HOLD", hold_explanation)
             hold_count += 1
 
+        # Coverage is observed only after the actual safety decision,
+        # including HOLD. A corrupt/missing frozen contract is not proof.
+        # This callback has no execution authority and never changes intents.
+        if on_protection_evaluated is not None and not include_trend_time:
+            try:
+                from trader.us.entry_exit_contract import us_entry_exit_contract_integrity_state
+                _coverage_contract = us_entry_exit_contract_integrity_state(pos, pos.get("meta"))
+                on_protection_evaluated(
+                    pos,
+                    ("SELL" if intent is not None and intent.get("side") == "SELL" else "HOLD")
+                    if _coverage_contract == "VALID" else "UNKNOWN_INPUT",
+                    time.monotonic(),
+                )
+            except Exception:
+                logger.warning("[US_EXIT][COVERAGE_OBSERVATION_FAILED] symbol=%s", symbol)
+
     exit_intents_count = len(intents)
     logger.info(
         "[US_EXIT][SKIP_SUMMARY] "
@@ -2027,6 +2069,7 @@ def generate_exit_intents(
     prepared_snapshots: list[dict] | None = None,
     include_trend_time: bool = True,
     on_sell_ready=None,
+    on_protection_evaluated=None,
 ) -> list[dict]:
     """보유 포지션 전체에 대해 청산 조건 평가."""
     if not positions and not prepared_snapshots:
@@ -2034,16 +2077,15 @@ def generate_exit_intents(
         return []
     logger.info("[US_EXIT][EVAL][START] positions=%d", len(prepared_snapshots or positions or []))
     snapshots = prepared_snapshots if prepared_snapshots is not None else prepare_exit_position_snapshots(positions, provider, now)
-    if on_sell_ready is None:
+    if on_sell_ready is None and on_protection_evaluated is None:
         # Backwards compatible with strategy adapters/tests that provide
         # the pre-telemetry evaluation function contract.
         return _evaluate_exit_intents_from_snapshots(
             snapshots, now=now, include_trend_time=include_trend_time,
         )
     import inspect as _inspect
-    if "on_sell_ready" not in _inspect.signature(
-        _evaluate_exit_intents_from_snapshots
-    ).parameters:
+    _parameters = _inspect.signature(_evaluate_exit_intents_from_snapshots).parameters
+    if "on_sell_ready" not in _parameters:
         # A supplied legacy evaluator cannot be instrumented. Do not turn
         # diagnostic compatibility into a failed trading evaluation.
         logger.info("[US_EXIT][OBSERVATION_UNSUPPORTED] evaluator=legacy")
@@ -2053,4 +2095,6 @@ def generate_exit_intents(
     return _evaluate_exit_intents_from_snapshots(
         snapshots, now=now, include_trend_time=include_trend_time,
         on_sell_ready=on_sell_ready,
+        **({"on_protection_evaluated": on_protection_evaluated}
+           if on_protection_evaluated is not None and "on_protection_evaluated" in _parameters else {}),
     )

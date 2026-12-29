@@ -190,7 +190,20 @@ def update_us_position_trend_state(
     elif once and trend.get("trend_trim_done"): trend["post_trim_nonrecovery_days"] = _i(prev.get("post_trim_nonrecovery_days")) + 1
     for k in ("trend_trim_pending","trend_trim_done","trend_exit_pending","trend_exit_done","time_stop_trim_pending","time_stop_trim_done","time_stop_exit_pending","time_stop_exit_done"):
         trend.setdefault(k, False)
-    save_trend_state(symbol, trade_date, trend, lifecycle_id)
+    if preloaded_latest_risk is not None:
+        from trader.us.trend_exact_row_save import try_save_exact_trend_leaf
+        committed = try_save_exact_trend_leaf(
+            symbol=symbol, trade_date=trade_date, trend=trend,
+            lifecycle_id=lifecycle_id, preloaded_latest_risk=preloaded_latest_risk,
+        )
+    else:
+        committed = None
+    if committed is None:
+        save_trend_state(symbol, trade_date, trend, lifecycle_id)
+    else:
+        # Return the actual committed leaf, including existing stage flags,
+        # without advancing any HWM / soft-stop or copying stale risk scalars.
+        trend = committed
     logger.info("[US_POSITION][TREND_STATE] symbol=%s state=%s final30_absent_streak=%s below_ma20_streak=%s below_ma50_streak=%s holding_trade_days=%s signals=%s action=%s", symbol, state, absent, below20, below50, trend.get("holding_trade_days"), ",".join(signals), "HOLD_BLOCK_ADD" if state in {"UNKNOWN","WARNING"} else state)
     return trend
 
