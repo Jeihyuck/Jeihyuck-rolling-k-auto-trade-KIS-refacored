@@ -3705,9 +3705,8 @@ def run_trade_session(
             # total: 세션 전체 누적 합산 (주문 건수 집계용)
             "entry_intents_total": total_buy_decisions,
             "exit_intents_total": total_sell_decisions,
-            "entry_degraded": int(bool(_coverage_failure or final_tick.get("entry_degraded",0))),
-            "entry_degraded_reason": ("PROTECTION_COVERAGE_UNVERIFIED" if _coverage_failure
-                                      else final_tick.get("entry_degraded_reason", "")),
+            "entry_degraded": int(final_tick.get("entry_degraded", 0) or 0),
+            "entry_degraded_reason": final_tick.get("entry_degraded_reason", ""),
             "watchlist_fallback_used": int(final_tick.get("watchlist_fallback_used", 0) or 0),
             "entry_watchlist_source": final_tick.get("entry_watchlist_source", ""),
             "exit_routed_before_entry": int(final_tick.get("exit_routed_before_entry", 0) or 0),
@@ -3929,6 +3928,10 @@ def run_trade_session(
             },
             "entry_skip_by_symbol": entry_skip_by_symbol,
         }
+        if _coverage_failure:
+            report_payload["entry_degraded"] = 1
+            if not report_payload["entry_degraded_reason"]:
+                report_payload["entry_degraded_reason"] = "PROTECTION_COVERAGE_UNVERIFIED"
         if (
             report_payload["prep_status"] == "OK"
             and report_payload["locked_watchlist_count"] == 0
