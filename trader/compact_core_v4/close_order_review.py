@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import sqlalchemy as sa
 from trader.settlement.schema import applications, evidence
 from .decision_events import Scope
+from .original_ack_identity import original_ack_aliases, receipt_order_identity, standard_us_numeric_receipt
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,12 @@ class FinalOrderSnapshot:
     orders: tuple[FinalOrder, ...]
 
 
+def _original_key(market, exchange, number):
+    # Treat numeric aliases as one identity for collision detection only.
+    # Actual acceptance below is limited to ordinary US receipts.
+    return exchange,original_ack_aliases(market,number)[0]
+
+
 def _valid(snapshot, scope, cutoff, now):
     def clock(v):return isinstance(v,datetime) and v.tzinfo is not None and v.utcoffset() is not None
     if (not isinstance(snapshot,FinalOrderSnapshot) or snapshot.scope!=scope
@@ -59,11 +66,11 @@ def _valid(snapshot, scope, cutoff, now):
                 or (o.cancelled>0 and (not isinstance(o.cancel_order_no,str) or not o.cancel_order_no or o.cancel_order_no==o.broker_order_no))
                 or (o.cancelled==0 and o.cancel_order_no is not None)):
             return False
-        k=(o.exchange,o.broker_order_no)
+        k=_original_key(scope.market,o.exchange,o.broker_order_no)
         if k in keys:return False
         keys.add(k)
         if o.cancel_order_no is not None:
-            ck=(o.exchange,o.cancel_order_no)
+            ck=_original_key(scope.market,o.exchange,o.cancel_order_no)
             if ck in cancel_keys:return False
             cancel_keys.add(ck)
     return not bool(keys & cancel_keys)
@@ -123,7 +130,10 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
     if not _valid(snapshot,scope,cutoff,now):
         global_reasons.add("FINAL_ORIGINAL_ORDER_SNAPSHOT_UNPROVEN");return
     originals={(o.exchange,o.broker_order_no):o for o in snapshot.orders}
+    # _valid has already rejected duplicate canonical keys in the source.
+    alias_originals={_original_key(scope.market,o.exchange,o.broker_order_no):o for o in snapshot.orders}
     a,t,k,c=g.actions,g.attempts,g.ack_bindings,g.cancel_proofs
+    peer=k.alias("close_peer_ack")
     n=g.local_no_send;binding=g.binding;j=g.dispatch_journal
     # Two reservation projections, one account-scoped SQL round trip. Keep
     # attempt-level quantities, not action-wide cumulatives across attempts.
@@ -154,6 +164,12 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
             k.c.market.label("ack_market"),k.c.account.label("ack_account"),k.c.symbol.label("ack_symbol"),
             k.c.side.label("ack_side"),k.c.client_key.label("ack_client"),
             k.c.trade_date.label("ack_date"),k.c.exchange,k.c.broker_order_no,k.c.proof_digest.label("ack_digest"),
+            (sa.exists(sa.select(1).select_from(peer).where(
+                peer.c.attempt_id!=r.c.attempt_id,peer.c.market==k.c.market,peer.c.account==k.c.account,
+                peer.c.trade_date==k.c.trade_date,peer.c.exchange==k.c.exchange,
+                sa.func.length(peer.c.broker_order_no)<=20,
+                sa.func.ltrim(peer.c.broker_order_no,"0")==sa.func.ltrim(k.c.broker_order_no,"0")
+                )).correlate(k,r) if scope.market=="US" else sa.literal(False)).label("numeric_peer_conflict"),
             c.c.market.label("cancel_market"),c.c.account.label("cancel_account"),
             c.c.trade_date.label("cancel_date"),c.c.exchange.label("cancel_exchange"),
             c.c.cancel_order_no,c.c.filled.label("cancel_filled"),c.c.cancelled,c.c.proof_digest.label("cancel_digest"))
@@ -197,6 +213,14 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
             # Do not consume any broker original or native ledger entry.
             # A later distinct attempt is reviewed normally in its own row.
             continue
+        ordinary_alias=standard_us_numeric_receipt(scope.market,r["strategy_owner"],r["broker_order_no"])
+        if ordinary_alias:
+            # A matching row is not proof if another durable ACK claims
+            # the same original numeric identity, even an orphan ACK.
+            if r["numeric_peer_conflict"]:
+                mark(symbol,"FINAL_ORIGINAL_ACK_ALIAS_CONFLICT");continue
+            o=alias_originals.get(_original_key(scope.market,*okey))
+            if o is not None:okey=(o.exchange,o.broker_order_no)
         if (r["env"]!="practice" or r["claim_market"]!=scope.market or r["account_id"]!=key["account"]
                 or r["trading_epoch_id"]!=scope.epoch or r["trade_date"]!=scope.trading_date
                 or r["ack_market"]!=scope.market or r["ack_account"]!=key["account"]
@@ -228,7 +252,8 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
         l=ls[0]
         if (l["requested_qty"]!=o.requested or l["applied_qty"]!=o.filled or l["priced_qty"]!=o.filled
                 or l["applied_notional"]!=o.notional or l["currency"]!=currency
-                or (o.filled>0 and (l["price_status"]!="CONFIRMED" or l["broker_order_no"]!=o.broker_order_no
+                or (o.filled>0 and (l["price_status"]!="CONFIRMED" or receipt_order_identity(scope.market,r["strategy_owner"],l["broker_order_no"])!=receipt_order_identity(
+                        scope.market,r["strategy_owner"],o.broker_order_no)
                     or l["confirmed_cumulative_qty"]!=o.filled or l["evidence_type"]!="KIS_ORDER_CUMULATIVE_ACTUAL"
                     or l["ev_settlement_key"]!=l["settlement_key"] or l["ev_env"]!="practice"
                     or l["ev_market"]!=scope.market or l["ev_account"]!=key["account"]
