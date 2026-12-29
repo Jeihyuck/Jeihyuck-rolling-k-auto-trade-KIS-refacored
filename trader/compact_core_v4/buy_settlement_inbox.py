@@ -14,7 +14,7 @@ from trader.settlement.core import SettlementConflict,SettlementObservation,Exac
 from trader.settlement.schema import applications,evidence
 from .buy_ack_inbox import IsolatedBuyAckInbox
 from .buy_cash_gate import _micros, MAX_MICROS
-from .settlement_inbox import _digest
+from .settlement_inbox import _digest, _finalize_receipt
 
 
 def buy_receipt_body(identity,symbol,attempt_id,observation):
@@ -232,9 +232,9 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
         from .original_ack_identity import standard_us_numeric_receipt
         def validate_replay(c,observation):
             self._check(c,ident,symbol,attempt,observation,native_proof=r["native_kr_book_proof"])
+        def finalize(c,observation,replayed):
+            self._check(c,ident,symbol,attempt,observation,native_proof=r["native_kr_book_proof"])
+            _finalize_receipt(c,self.g.receipts,r,replayed=replayed)
         settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if standard_us_numeric_receipt(
-            obs.market,obs.strategy_owner,obs.broker_order_no) else None)
-        with self.engine.begin() as c:
-            self._check(c,ident,symbol,attempt,obs,native_proof=r["native_kr_book_proof"])
-            c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==digest,self.g.receipts.c.state=="PENDING").values(state="APPLIED"))
+            obs.market,obs.strategy_owner,obs.broker_order_no) else None,finalize_receipt=finalize)
         return "APPLIED"
