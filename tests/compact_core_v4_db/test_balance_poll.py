@@ -122,6 +122,60 @@ class KRBalancePoll(unittest.TestCase):
         stop=self.reserve(self.claim("086280",94),"stop")
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",stop.status)
 
+    def test_local_circuit_only_does_not_increment_failures_or_extend_horizon(self):
+        from trader.compact_core_v4.balance_poll import BalanceCircuitWitness
+        start=self.now;attempts=[]
+        def source(scope):
+            attempts.append(int((self.now-start).total_seconds()))
+            if len(attempts)==3:
+                # This is the native adapter observing an existing local
+                # circuit, not another HTTP failure.
+                return BalanceCircuitWitness(scope,self.now,self.now+timedelta(seconds=3),
+                    "GET /uapi/domestic-stock/v1/trading/inquire-balance")
+            if len(attempts)<=5:raise TimeoutError("synthetic HTTP failure")
+            return witness(scope,self.account,self.now,())
+        def fail_count():
+            with self.engine.connect() as c:return c.execute(sa.select(self.g.balance_poll_state.c.failures)).scalar_one()
+        for seconds,delay in ((0,5),(5,10)):
+            self.now=start+timedelta(seconds=seconds)
+            self.assertEqual(("BALANCE_SOURCE_UNVERIFIED",delay),(lambda r:(r.status,r.retry_after_seconds))(
+                self.rt.poll_balance_source(read_balance=source)))
+        self.assertEqual(2,fail_count())
+        self.now=start+timedelta(seconds=15)
+        circuit=self.rt.poll_balance_source(read_balance=source)
+        self.assertEqual(("BALANCE_SOURCE_CIRCUIT_OPEN",3.0),(circuit.status,circuit.retry_after_seconds))
+        self.assertEqual(2,fail_count())
+        for seconds in (16,17):
+            self.now=start+timedelta(seconds=seconds);self.restart()
+            self.assertEqual("BALANCE_RETRY_DEFERRED",self.rt.poll_balance_source(read_balance=source).status)
+        self.assertEqual([0,5,15],attempts)
+        for seconds,delay,count in ((18,20,3),(38,40,4)):
+            self.now=start+timedelta(seconds=seconds)
+            result=self.rt.poll_balance_source(read_balance=source)
+            self.assertEqual(("BALANCE_SOURCE_UNVERIFIED",delay),(result.status,result.retry_after_seconds))
+            self.assertEqual(count,fail_count())
+        self.now=start+timedelta(seconds=78)
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",self.rt.poll_balance_source(read_balance=source).status)
+        self.assertEqual([0,5,15,18,38,78],attempts)
+        self.assertEqual(0,fail_count())
+        self.assertEqual(0,self.count(self.g.reservations))
+
+    def test_short_local_circuit_at_failure_cap_allows_exact_release(self):
+        from trader.compact_core_v4.balance_poll import BalanceCircuitWitness
+        start=self.now
+        for t,delay in ((0,5),(5,10),(15,20),(35,40),(75,60)):
+            self.now=start+timedelta(seconds=t)
+            result=self.rt.poll_balance_source(read_balance=lambda scope:None)
+            self.assertEqual(delay,result.retry_after_seconds)
+        self.now=start+timedelta(seconds=135)
+        result=self.rt.poll_balance_source(read_balance=lambda scope:BalanceCircuitWitness(
+            scope,self.now,self.now+timedelta(seconds=2),"GET /uapi/domestic-stock/v1/trading/inquire-balance"))
+        self.assertEqual(("BALANCE_SOURCE_CIRCUIT_OPEN",2.0),(result.status,result.retry_after_seconds))
+        self.now=start+timedelta(seconds=137)
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",self.rt.poll_balance_source(
+            read_balance=lambda scope:witness(scope,self.account,self.now,())).status)
+        self.assertEqual(0,self.count(self.g.reservations))
+
     def test_verified_56_second_circuit_horizon_survives_restart_and_refresh(self):
         from trader.compact_core_v4.balance_poll import BalanceCircuitWitness
         start=self.now; calls=[]

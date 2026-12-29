@@ -30,6 +30,9 @@ class BalancePollResult:
 class BalanceCircuitWitness:
     """Isolated source adapter's local circuit horizon, never balance proof.
 
+    This witness describes a pre-existing local refusal, not a new HTTP
+    failure. It must not increase the failure counter or extend retry time.
+
     Only the exact KR account balance GET is supported. Other endpoints and
     malformed/stale observations retain generic failure pacing.
     """
@@ -145,13 +148,17 @@ class IsolatedBalancePoll:
             if verified and current:
                 db.execute(tbl.update().where(where).values(active_token=None,lease_until_ms=None,failures=0,next_ms=0))
                 return BalancePollResult("BALANCE_SOURCE_VERIFIED", candidate)
-            failures = min(row["failures"]+1,5)
-            delay = min(60,5*2**(failures-1))
-            next_ms=max(stamp,end_ms)+delay*1000
-            # One scoped durable delay, no need for another read simply to
-            # rediscover the same still-open local endpoint.
             if circuit_ms is not None and current:
-                next_ms=max(next_ms,circuit_ms)
+                # A valid local denial reports an already-existing horizon.
+                # This lease could only be acquired after earlier pacing
+                # elapsed. Do not count another failed HTTP attempt or add
+                # a new backoff beyond the source's witnessed release.
+                failures=row["failures"]
+                next_ms=circuit_ms
+            else:
+                failures = min(row["failures"]+1,5)
+                delay = min(60,5*2**(failures-1))
+                next_ms=max(stamp,end_ms)+delay*1000
             db.execute(tbl.update().where(where).values(active_token=None,lease_until_ms=None,failures=failures,
                                                         next_ms=next_ms))
         return BalancePollResult("BALANCE_SOURCE_CIRCUIT_OPEN" if circuit_ms is not None and current
