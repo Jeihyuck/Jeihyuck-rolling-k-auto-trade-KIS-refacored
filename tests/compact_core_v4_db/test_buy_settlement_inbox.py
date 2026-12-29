@@ -64,7 +64,7 @@ class BuySettlementInboxTest(unittest.TestCase):
         finally:sa.event.remove(self.engine,"before_cursor_execute",fail)
         h,c,r=self.state();self.assertEqual((0,0,False),(h["holding"],r["filled_qty"],c["uncertain"]));self.assertEqual(0,self.count(applications));self.assertEqual(0,self.count(evidence))
         self.assertEqual("APPLIED",self.inbox.drain(d));self.assertEqual(1,self.state()[0]["holding"])
-    def test_commit_before_receipt_ack_only_applies_once(self):
+    def test_receipt_ack_failure_rolls_back_entire_buy_and_legacy_pending_replays(self):
         self.setup_order();d=self.receive(self.obs(1))
         @sa.event.listens_for(self.engine,"before_cursor_execute")
         def fail(c,cursor,s,parameters,context,executemany):
@@ -72,8 +72,44 @@ class BuySettlementInboxTest(unittest.TestCase):
         try:
             with self.assertRaises(RuntimeError):self.inbox.drain(d)
         finally:sa.event.remove(self.engine,"before_cursor_execute",fail)
-        self.assertEqual(1,self.state()[0]["holding"]);self.assertEqual("APPLIED",self.inbox.drain(d));self.assertEqual(1,self.state()[0]["holding"])
+        h,c,r=self.state()
+        self.assertEqual((0,0,False,0),(h["holding"],r["filled_qty"],c["uncertain"],c["revision"]))
+        self.assertEqual(0,self.count(applications));self.assertEqual(0,self.count(evidence))
+        with self.engine.connect() as c:
+            self.assertEqual("PENDING",c.execute(sa.select(self.g.receipts.c.state)).scalar_one())
+        commits=[]
+        def commit(c):commits.append(1)
+        sa.event.listen(self.engine,"commit",commit)
+        try:self.assertEqual("APPLIED",self.inbox.drain(d))
+        finally:sa.event.remove(self.engine,"commit",commit)
+        print(f"V4_BUY_RECEIPT_SETTLEMENT_COMMITS={len(commits)}")
+        self.assertEqual(1,len(commits))
+        self.assertEqual(1,self.state()[0]["holding"])
+        with self.engine.begin() as c:
+            c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==d).values(state="PENDING"))
+        self.engine.dispose();self.g=IsolatedReservationGateway(self.engine)
+        self.buy=IsolatedBuyCashGate(self.g);self.inbox=IsolatedBuySettlementInbox(self.buy)
+        self.assertEqual("APPLIED",self.inbox.drain(d));self.assertEqual(1,self.state()[0]["holding"])
+        self.assertEqual(1,self.count(evidence));self.assertEqual(1,self.state()[1]["revision"])
+    def test_us_buy_receipt_finalization_failure_is_atomic(self):
+        self.setup_order("US");d=self.receive(self.obs(1,"19.50"))
+        def fail(c,cursor,statement,params,context,many):
+            if statement.startswith("UPDATE cc_v4_iso_fill_receipt"):
+                raise RuntimeError("injected US receipt finalization failure")
+        sa.event.listen(self.engine,"before_cursor_execute",fail)
+        try:
+            with self.assertRaisesRegex(RuntimeError,"injected US"):
+                self.inbox.drain(d)
+        finally:sa.event.remove(self.engine,"before_cursor_execute",fail)
+        h,c,r=self.state()
+        self.assertEqual((0,0,0),(h["holding"],r["filled_qty"],c["revision"]))
+        self.assertEqual(0,self.count(evidence));self.assertEqual(0,self.count(applications))
+        self.assertEqual("APPLIED",self.inbox.drain(d))
+        self.assertEqual("APPLIED",self.inbox.drain(d))
+        h,c,r=self.state()
+        self.assertEqual((1,1,1),(h["holding"],r["filled_qty"],c["revision"]))
         self.assertEqual(1,self.count(evidence))
+
     def test_wrong_side_or_original_or_unverified_price_no_fill(self):
         self.setup_order()
         for obs in (self.obs(1,side="SELL"),self.obs(1,broker_order_no="other"),self.obs(1,"20.01"),self.obs(1,"19.1234567")):

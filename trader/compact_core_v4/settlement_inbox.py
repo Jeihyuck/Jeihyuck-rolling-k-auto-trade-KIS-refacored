@@ -21,6 +21,22 @@ def _digest(body):
     return sha256(json.dumps(body,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
 
+def _finalize_receipt(conn, table, receipt, *, replayed):
+    """Lock and acknowledge only the exact retained witness, in the delta txn."""
+    current=conn.execute(sa.select(table).where(
+        table.c.digest==receipt["digest"]).with_for_update()).mappings().one_or_none()
+    if (current is None or any(current[k]!=receipt[k] for k in (
+            "market","account","symbol","attempt_id","body","native_kr_book_proof"))
+            or current["state"] not in ("PENDING","APPLIED")
+            or current["state"]=="APPLIED" and not replayed):
+        raise SettlementConflict("RECEIPT_FINALIZATION_CONFLICT")
+    if current["state"]=="PENDING":
+        changed=conn.execute(table.update().where(table.c.digest==receipt["digest"],
+            table.c.state=="PENDING").values(state="APPLIED"))
+        if changed.rowcount!=1:
+            raise SettlementConflict("RECEIPT_FINALIZATION_CONFLICT")
+
+
 class IsolatedSettlementInbox:
     def __init__(self, gateway: IsolatedReservationGateway, *, cash_gate=None,tqqq_stage_tables=None):
         if not isinstance(gateway, IsolatedReservationGateway):
@@ -389,15 +405,16 @@ class IsolatedSettlementInbox:
             reason = (custody["uncertain_reason"] or "UNCLASSIFIED_CUSTODY_FENCE") if custody["uncertain"] else "FILL_REQUIRES_FRESH_CUSTODY"
             conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(holding=remaining,orderable=min(custody["orderable"],remaining),uncertain=True,
                        uncertain_reason=reason,revision=custody["revision"]+1))
-        # Native evidence and economic update are atomic. If interrupted before
-        # receipt acknowledgement, PENDING remains and exact replay is idempotent.
+        # Receipt acknowledgement now commits with native evidence, custody,
+        # cash and watermark. Legacy PENDING after a former split commit can
+        # still replay through the same immutable evidence key.
         from .original_ack_identity import standard_us_numeric_receipt
         def validate_replay(conn,observation):
             self._locked_scope(conn,physical,identity.trading_epoch_id)
             self._check_observation(conn,identity,physical,attempt,observation,native_proof=receipt["native_kr_book_proof"],body=body)
-        settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if standard_us_numeric_receipt(
-            obs.market,obs.strategy_owner,obs.broker_order_no) else None)
-        with self.engine.begin() as conn:
+        def finalize(conn,observation,replayed):
             self._locked_scope(conn,physical,identity.trading_epoch_id)
-            conn.execute(self.g.receipts.update().where(self.g.receipts.c.digest==digest,self.g.receipts.c.state=="PENDING").values(state="APPLIED"))
+            _finalize_receipt(conn,self.g.receipts,receipt,replayed=replayed)
+        settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if standard_us_numeric_receipt(
+            obs.market,obs.strategy_owner,obs.broker_order_no) else None,finalize_receipt=finalize)
         return "APPLIED"

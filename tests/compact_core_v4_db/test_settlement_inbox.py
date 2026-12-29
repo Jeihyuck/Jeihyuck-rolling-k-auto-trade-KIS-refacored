@@ -65,7 +65,7 @@ class SettlementInboxContract(unittest.TestCase):
         self.assertEqual("APPLIED",self.inbox.drain(p));self.assertEqual(6,self.holding())
         self.assertEqual("CUSTODY_UNPROVEN",self.reserve("b",ident=self.identity("KR_INFINITE","life2"),qty=1))
 
-    def test_commit_before_receipt_ack_idempotent(self):
+    def test_receipt_ack_failure_rolls_back_entire_sell_and_legacy_pending_replays(self):
         self.ready();p=self.receive(4)
         @sa.event.listens_for(self.engine,"before_cursor_execute")
         def fail_ack(conn,cursor,statement,parameters,context,executemany):
@@ -74,8 +74,38 @@ class SettlementInboxContract(unittest.TestCase):
         try:
             with self.assertRaises(RuntimeError):self.inbox.drain(p)
         finally:sa.event.remove(self.engine,"before_cursor_execute",fail_ack)
+        with self.engine.connect() as c:
+            self.assertEqual("PENDING",c.execute(sa.select(self.g.receipts.c.state)).scalar_one())
+        self.assertEqual(10,self.holding());self.assertEqual(0,self.count(evidence));self.assertEqual(0,self.count(applications))
+        commits=[]
+        def commit(conn):commits.append(1)
+        sa.event.listen(self.engine,"commit",commit)
+        try:self.assertEqual("APPLIED",self.inbox.drain(p))
+        finally:sa.event.remove(self.engine,"commit",commit)
+        print(f"V4_SELL_RECEIPT_SETTLEMENT_COMMITS={len(commits)}")
+        self.assertEqual(1,len(commits))
         self.assertEqual(6,self.holding());self.assertEqual(1,self.count(evidence))
+        # Model a durable PENDING receipt from the former split commit path
+        # after economics already committed. Restart must not apply it twice.
+        with self.engine.begin() as c:
+            c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==p).values(state="PENDING"))
+        self.engine.dispose();self.g=IsolatedReservationGateway(self.engine);self.inbox=IsolatedSettlementInbox(self.g)
         self.assertEqual("APPLIED",self.inbox.drain(p));self.assertEqual(6,self.holding());self.assertEqual(1,self.count(evidence))
+
+    def test_receipt_state_conflict_during_sell_settlement_rolls_back(self):
+        self.ready();p=self.receive(4)
+        def interfere(conn,cursor,statement,parameters,context,executemany):
+            if statement.startswith("UPDATE settlement_applications"):
+                conn.execute(self.g.receipts.update().where(self.g.receipts.c.digest==p).values(state="CONFLICT"))
+        sa.event.listen(self.engine,"after_cursor_execute",interfere)
+        try:
+            with self.assertRaisesRegex(SettlementConflict,"RECEIPT_FINALIZATION_CONFLICT"):
+                self.inbox.drain(p)
+        finally:sa.event.remove(self.engine,"after_cursor_execute",interfere)
+        self.assertEqual(10,self.holding());self.assertEqual(0,self.count(evidence));self.assertEqual(0,self.count(applications))
+        with self.engine.connect() as c:
+            self.assertEqual("PENDING",c.execute(sa.select(self.g.receipts.c.state)).scalar_one())
+        self.assertEqual("APPLIED",self.inbox.drain(p));self.assertEqual(6,self.holding())
 
     def test_restart_uses_durable_receipt(self):
         self.ready();digest=self.receive(4)
@@ -95,6 +125,20 @@ class SettlementInboxContract(unittest.TestCase):
         for total in (4,10):
             obs=SettlementObservation("practice","US",self.account,"epoch","TQQQ_INFINITE","life4","key-u",scope.trading_date,"NASD","synthetic-us-order","SELL",10,total,"KIS_ORDER_CUMULATIVE_ACTUAL",f"fake-us-{total}","USD",Decimal("53.24"))
             digest=inbox.receive(identity=ident,symbol="A",attempt_id="u",observation=obs,authoritative_fill=True)
+            if total==4:
+                def fail(c,cursor,statement,params,context,many):
+                    if statement.startswith("UPDATE cc_v4_iso_fill_receipt"):
+                        raise RuntimeError("injected US receipt finalization failure")
+                sa.event.listen(self.engine,"before_cursor_execute",fail)
+                try:
+                    with self.assertRaisesRegex(RuntimeError,"injected US"):
+                        inbox.drain(digest)
+                finally:sa.event.remove(self.engine,"before_cursor_execute",fail)
+                self.assertEqual(0,self.count(evidence));self.assertEqual(0,self.count(applications))
+                with self.engine.connect() as c:
+                    self.assertEqual(10,c.execute(sa.select(self.g.custody.c.holding).where(
+                        self.g.custody.c.market=="US",self.g.custody.c.symbol=="A")).scalar_one())
+                    self.assertEqual("PENDING",c.execute(sa.select(self.g.receipts.c.state)).scalar_one())
             self.assertEqual("APPLIED",inbox.drain(digest))
         with self.engine.connect() as c:
             holding=c.execute(sa.select(self.g.custody.c.holding).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="A")).scalar_one()

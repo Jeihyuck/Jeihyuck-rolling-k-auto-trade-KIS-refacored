@@ -258,12 +258,16 @@ def settle_atomic(
     obs: SettlementObservation,
     apply_economic_delta: Callable[[Connection, SettlementObservation, SettlementDecision], None],
     *, validate_replay: Callable[[Connection, SettlementObservation], None] | None = None,
+    finalize_receipt: Callable[[Connection, SettlementObservation, bool], None] | None = None,
 ) -> SettlementDecision:
     """Persist broker evidence, position accounting and watermark atomically.
 
     The callback MUST use the given `conn` (not a repository method that opens
     another transaction). It must apply `qty_delta` and `notional_delta` once;
     owner/cycle and price-pending semantics belong to the market adapter.
+    An optional receipt finalizer runs on the SAME transaction, after the
+    economic projection or verified evidence replay. Its boolean identifies
+    an existing evidence replay. Failure rolls back the entire new delta.
     """
     if apply_economic_delta is None:
         raise SettlementConflict("ECONOMIC_PROJECTION_CALLBACK_REQUIRED")
@@ -300,6 +304,8 @@ def settle_atomic(
             # recognizing its prior economic commit. No delta is applied.
             if validate_replay is not None:
                 validate_replay(conn,obs)
+            if finalize_receipt is not None:
+                finalize_receipt(conn,obs,True)
             return SettlementDecision(
                 settlement_key=key, evidence_id=evidence_id,
                 qty_delta=0, notional_delta=Decimal("0"),
@@ -346,4 +352,6 @@ def settle_atomic(
             last_evidence_id=evidence_id,
             updated_at=sa.func.now(),
         ))
+        if finalize_receipt is not None:
+            finalize_receipt(conn,obs,False)
     return decision
