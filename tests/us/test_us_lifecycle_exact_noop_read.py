@@ -184,7 +184,7 @@ def test_actual_lifecycle_noop_scope_and_sell_parity_5_10_15():
                 original=persisted(e);positions=[pos(s) for s in syms]
                 candidates=list(range(8)) # not evaluated in this lifecycle benchmark
                 samples={"0":[],"1":[]}; counts={}
-                for repeat in range(5):
+                for repeat in range(41):
                     pair={}
                     for flag in (("0","1") if repeat%2==0 else ("1","0")):
                         pair[flag]=replay(e,positions,flag,latency_model=model)
@@ -198,11 +198,10 @@ def test_actual_lifecycle_noop_scope_and_sell_parity_5_10_15():
                     assert pair["1"][1]["checkout"]<pair["0"][1]["checkout"]
                     counts={f:pair[f][1] for f in ("0","1")}
                 print("US_LIFECYCLE_EXACT_NOOP_ACTUAL",{"holdings":n,"unchanged_candidates":len(candidates),
-                      "repeats":4,"delay_sql_ms":2 if model else 0,"delay_checkout_ms":1 if model else 0,
+                      "repeats":40,"delay_sql_ms":2 if model else 0,"delay_checkout_ms":1 if model else 0,
                       "counts":counts,"baseline":stats(samples["0"]),"optimized":stats(samples["1"])})
-                if model:
-                    assert stats(samples["1"])["mean_ms"] < stats(samples["0"])["mean_ms"]
-                    assert stats(samples["1"])["p95_ms"] < stats(samples["0"])["p95_ms"]
+                assert stats(samples["1"])["mean_ms"] < stats(samples["0"])["mean_ms"]
+                assert stats(samples["1"])["p95_ms"] < stats(samples["0"])["p95_ms"]
 
 
 def test_qty_change_prior_row_fallback_and_epoch_change_preserve_authority():
