@@ -14,6 +14,7 @@ from trader.settlement.schema import applications,evidence
 from .decision_events import Scope,Lane
 from .decision_payload import decode,event_identity
 from .settlement_inbox import _digest
+from .original_ack_identity import original_ack_aliases
 from .us_runner_native_proposal import (STAGES,USRunnerStageSnapshot,runner_identity,runner_client_key,digest,_sha)
 
 ACTIONS=tuple("SELL:"+stage for stage in STAGES)
@@ -85,39 +86,63 @@ def _exact_terminal(conn,g,row,identity,proof,scope):
     app,ev,rec=applications,evidence,g.receipts
     source=app.join(ev,ev.c.evidence_id==app.c.last_evidence_id).join(rec,sa.and_(rec.c.attempt_id==attempt,
         rec.c.state=="APPLIED",rec.c.body["observation"]["evidence_digest"].as_string()==ev.c.evidence_digest))
-    rows=conn.execute(sa.select(app,ev,rec).select_from(source).where(app.c.settlement_key==key).limit(2)).mappings().all()
-    if len(rows)!=1:return None
-    x=rows[0]
+    aliases=original_ack_aliases("US",row[k.c.broker_order_no])
+    query=sa.select(app,ev,rec).select_from(source).where(app.c.settlement_key==key)
+    if len(aliases)>1:
+        peer=k.alias("runner_peer_ack")
+        # Only the original account/date/exchange matters; the presence of
+        # a second bound attempt is contradictory even after prior fill.
+        query=query.where(~sa.exists(sa.select(1).select_from(peer).where(
+            peer.c.market=="US",peer.c.account==identity.account_id,
+            peer.c.trade_date==day,peer.c.exchange==row[k.c.exchange],
+            peer.c.attempt_id!=attempt,peer.c.broker_order_no.in_(aliases))))
+    rows=conn.execute(query.limit(len(aliases)+1)).mappings().all()
+    if not rows or len(rows)>len(aliases):return None
+    primary=None;normalized=None;seen=set()
     try:
-        body=x[rec.c.body]
-        if _digest(body)!=x[rec.c.digest] or body["attempt_id"]!=attempt or body["symbol"]!=proof["symbol"]:return None
-        ident=dict(body["identity"]);ident["trade_date"]=date.fromisoformat(ident["trade_date"])
-        from trader.execution_state import SemanticActionIdentity
-        if SemanticActionIdentity(**ident)!=identity:return None
-        o=dict(body["observation"]);o["broker_trade_date"]=date.fromisoformat(o["broker_trade_date"])
-        o["execution_price"]=Decimal(o["execution_price"]);obs=SettlementObservation(**o)
-        if (obs.env!="practice" or obs.market!="US" or obs.account_scope!=identity.account_id
-                or obs.trading_epoch_id!=identity.trading_epoch_id or obs.strategy_owner!="US_STANDARD"
-                or obs.position_cycle_id!=identity.lifecycle_id or obs.client_order_key!=client
-                or obs.broker_trade_date!=day or obs.exchange!=row[k.c.exchange] or obs.broker_order_no!=row[k.c.broker_order_no]
-                or obs.side!="SELL" or obs.evidence_type!="KIS_ORDER_CUMULATIVE_ACTUAL"
-                or type(obs.requested_qty) is not int or type(obs.cumulative_qty) is not int
-                or obs.requested_qty!=qty or obs.cumulative_qty!=qty or obs.currency!="USD"
-                or x[rec.c.market]!="US" or x[rec.c.account]!=identity.account_id or x[rec.c.symbol]!=proof["symbol"]
-                or x[app.c.requested_qty]!=qty or x[app.c.applied_qty]!=qty or x[app.c.priced_qty]!=qty
-                or x[app.c.applied_notional]!=obs.execution_price*Decimal(qty)
-                or x[app.c.price_status]!="CONFIRMED" or x[app.c.settlement_status]!="SETTLED"
-                or x[ev.c.evidence_id]!=_evidence_id(obs) or x[ev.c.settlement_key]!=key
-                or x[ev.c.confirmed_cumulative_qty]!=qty or x[ev.c.broker_order_no]!=obs.broker_order_no
-                or x[ev.c.evidence_type]!=obs.evidence_type or x[ev.c.evidence_digest]!=obs.evidence_digest
-                or x[ev.c.execution_price]!=obs.execution_price or x[ev.c.execution_qty] is not None):
-            return None
-        fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
-                "client_order_key","broker_trade_date","exchange","side","currency")
-        if any(x[table.c[field]]!=getattr(obs,field) for table in (app,ev) for field in fields):return None
-        return digest([x[rec.c.digest],key,x[ev.c.evidence_id],str(x[app.c.applied_notional]),qty])
+        for x in rows:
+            body=x[rec.c.body]
+            if _digest(body)!=x[rec.c.digest] or body["attempt_id"]!=attempt or body["symbol"]!=proof["symbol"]:return None
+            ident=dict(body["identity"]);ident["trade_date"]=date.fromisoformat(ident["trade_date"])
+            from trader.execution_state import SemanticActionIdentity
+            if SemanticActionIdentity(**ident)!=identity:return None
+            o=dict(body["observation"]);o["broker_trade_date"]=date.fromisoformat(o["broker_trade_date"])
+            o["execution_price"]=Decimal(o["execution_price"]);obs=SettlementObservation(**o)
+            if (obs.env!="practice" or obs.market!="US" or obs.account_scope!=identity.account_id
+                    or obs.trading_epoch_id!=identity.trading_epoch_id or obs.strategy_owner!="US_STANDARD"
+                    or obs.position_cycle_id!=identity.lifecycle_id or obs.client_order_key!=client
+                    or obs.broker_trade_date!=day or obs.exchange!=row[k.c.exchange] or obs.broker_order_no not in aliases
+                    or obs.side!="SELL" or obs.evidence_type!="KIS_ORDER_CUMULATIVE_ACTUAL"
+                    or type(obs.requested_qty) is not int or type(obs.cumulative_qty) is not int
+                    or obs.requested_qty!=qty or obs.cumulative_qty!=qty or obs.currency!="USD"
+                    or x[rec.c.market]!="US" or x[rec.c.account]!=identity.account_id or x[rec.c.symbol]!=proof["symbol"]
+                    or x[app.c.requested_qty]!=qty or x[app.c.applied_qty]!=qty or x[app.c.priced_qty]!=qty
+                    or x[app.c.applied_notional]!=obs.execution_price*Decimal(qty)
+                    or x[app.c.price_status]!="CONFIRMED" or x[app.c.settlement_status]!="SETTLED"
+                    or x[ev.c.evidence_id]!=_evidence_id(obs) or x[ev.c.settlement_key]!=key
+                    or x[ev.c.confirmed_cumulative_qty]!=qty or x[ev.c.broker_order_no] not in aliases
+                    or x[ev.c.evidence_type]!=obs.evidence_type or x[ev.c.evidence_digest]!=obs.evidence_digest
+                    or x[ev.c.execution_price]!=obs.execution_price or x[ev.c.execution_qty] is not None):
+                return None
+            fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
+                    "client_order_key","broker_trade_date","exchange","side","currency")
+            if any(x[table.c[field]]!=getattr(obs,field) for table in (app,ev) for field in fields):return None
+            raw=obs.broker_order_no
+            if raw in seen:return None
+            seen.add(raw)
+            # The original economic evidence ID excludes presentation
+            # padding. Every additional witness must agree byte-for-byte in
+            # its receipt body except the equivalent numeric representation.
+            normalized_body=body|{"observation":body["observation"]|{"broker_order_no":aliases[0]}}
+            if normalized is not None and normalized_body!=normalized:return None
+            normalized=normalized_body
+            if raw==x[ev.c.broker_order_no]:
+                if primary is not None:return None
+                primary=digest([x[rec.c.digest],key,x[ev.c.evidence_id],str(x[app.c.applied_notional]),qty])
+        # Preserve proof identity from the actual evidence row, not a later
+        # alternate raw receipt. A missing original witness stays blocked.
+        return primary
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return None
-
 
 def read_runner_stages(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha,outcomes,events,
                        exclude_action_key=None):
