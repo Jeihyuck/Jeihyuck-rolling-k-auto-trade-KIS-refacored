@@ -12989,7 +12989,7 @@ class PB1Engine:
                 raise ValueError("KR_DAY_V2_LATE_BUY")
             from trader.kr.session_stop import call_pb1_buy
             resp = call_pb1_buy(getattr(self, "_kr_session_stop_requested", None),
-                                self.kis.buy_stock_limit, code, qty, float(limit_price))
+                                lambda: self.kis.buy_stock_limit(code, qty, float(limit_price)))
             kis_odno = (resp.get("output") or {}).get("ODNO") if isinstance(resp, dict) else None
         except Exception as exc:
             submit_exc = exc
