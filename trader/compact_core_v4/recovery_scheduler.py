@@ -19,6 +19,7 @@ from .boundary_recovery import IsolatedBoundaryRecovery, RecoveryTarget
 from .decision_events import Scope
 from .reservation_gateway import IsolatedReservationGateway
 from .recovery_budget import BoundaryRecoveryBudget, RecoveryBudgetExpired
+from .boundary_budget_errors import is_native_budget_timeout
 
 
 @dataclass(frozen=True)
@@ -64,9 +65,7 @@ class ScheduledRecoveryResult:
 
 
 def _budget_error(exc):
-    return isinstance(exc,RecoveryBudgetExpired) or (
-        isinstance(exc,sa.exc.DBAPIError)
-        and (getattr(exc.orig,"sqlstate",None) or getattr(exc.orig,"pgcode",None)) in {"57014","55P03"})
+    return isinstance(exc,RecoveryBudgetExpired) or is_native_budget_timeout(exc)
 
 
 class IsolatedRecoveryScheduler:

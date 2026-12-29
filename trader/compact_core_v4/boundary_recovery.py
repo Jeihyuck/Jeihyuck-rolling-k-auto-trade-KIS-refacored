@@ -18,6 +18,7 @@ from .reservation_gateway import IsolatedReservationGateway
 from .cancel_recovery import (IsolatedCancelRecovery, TerminalCancellationEvidence,
                               CancellationCustodyWitness)
 from .recovery_budget import BoundaryRecoveryBudget, RecoveryBudgetExpired
+from .boundary_budget_errors import is_native_budget_timeout
 from .recovery_sources import OriginalBook, OriginalBalance, order_rows_digest
 
 
@@ -96,7 +97,7 @@ class IsolatedBoundaryRecovery:
         except RecoveryBudgetExpired:
             return ("DEFERRED_BUDGET",)+("NOT_ATTEMPTED_BUDGET",)*(len(targets)-1)
         except sa.exc.DBAPIError as exc:
-            if (getattr(exc.orig,"sqlstate",None) or getattr(exc.orig,"pgcode",None)) in {"57014","55P03"}:
+            if is_native_budget_timeout(exc):
                 return ("DEFERRED_BUDGET",)+("NOT_ATTEMPTED_BUDGET",)*(len(targets)-1)
             raise
         eligible=[]

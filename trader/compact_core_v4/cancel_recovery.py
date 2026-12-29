@@ -8,6 +8,7 @@ from trader.execution_state import SemanticActionIdentity
 from trader.settlement.schema import applications, evidence
 from .reservation_gateway import IsolatedReservationGateway
 from .recovery_budget import BoundaryRecoveryBudget, RecoveryBudgetExpired
+from .boundary_budget_errors import is_native_budget_timeout
 
 
 @dataclass(frozen=True)
@@ -139,8 +140,7 @@ class IsolatedCancelRecovery:
         except RecoveryBudgetExpired:
             return "DEFERRED_BUDGET"
         except sa.exc.DBAPIError as exc:
-            state=getattr(exc.orig,"sqlstate",None) or getattr(exc.orig,"pgcode",None)
-            if budget is not None and state in {"57014","55P03"}:
+            if budget is not None and is_native_budget_timeout(exc):
                 return "DEFERRED_BUDGET"
             raise
 
