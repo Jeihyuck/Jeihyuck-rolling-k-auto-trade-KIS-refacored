@@ -42,6 +42,41 @@ class AttemptActivityReview(unittest.TestCase):
         self.assertEqual("APPLIED", self.rt.receipts.drain_sell(self.receive(final)))
         self.assertEqual((1, 2), (self.report().sell.filled_orders, self.report().sell.filled_qty))
 
+    def test_report_detects_claim_reservation_quantity_conflicts_including_zero(self):
+        self.pending()
+        self.bind()
+        d=self.receive()
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+        self.assertEqual(1,self.report().sell.filled_qty)
+        r,t=self.g.reservations,self.g.attempts
+        # Simulate inconsistent persisted replicas, without touching either
+        # broker-origin row or the actual applied economic ledger.
+        cases=((0,1,True),(1,0,True),(0,3,True),(2,3,True),
+               (0,None,False),(1,1,False))
+        for reserved,claim,authoritative in cases:
+            with self.subTest(reserved=reserved,claim=claim,authoritative=authoritative):
+                with self.engine.begin() as db:
+                    db.execute(r.update().where(r.c.attempt_id=="tp").values(filled=reserved))
+                    db.execute(t.update().where(t.c.attempt_id=="tp").values(
+                        cumulative_filled_qty=claim,authoritative=authoritative))
+                self.restart()
+                statements=[]
+                def track(c,cu,s,p,ctx,m):statements.append(s)
+                sa.event.listen(self.engine,"before_cursor_execute",track)
+                try: report=self.report()
+                finally:sa.event.remove(self.engine,"before_cursor_execute",track)
+                self.assertEqual(("REVIEW_REQUIRED",1,1,0,0),
+                    (report.state,report.unknown,report.sell.acknowledged,
+                     report.sell.filled_orders,report.sell.filled_qty))
+                self.assertEqual(1,len(statements))
+                self.assertTrue(statements[0].lstrip().upper().startswith("SELECT"))
+        with self.engine.begin() as db:
+            db.execute(r.update().where(r.c.attempt_id=="tp").values(filled=1))
+            db.execute(t.update().where(t.c.attempt_id=="tp").values(
+                cumulative_filled_qty=1,authoritative=True))
+        self.assertEqual(("CONFIRMED_ORDER_ACTIVITY",1),(self.report().state,self.report().sell.filled_qty))
+        self.assertEqual(["tp"],self.t.requests)
+
     def test_no_manifest_missing_other_scope_and_readonly(self):
         self.pending(arm=False)
         self.assertEqual("NO_MANIFEST", self.report(()).state)

@@ -12,6 +12,7 @@ from .decision_events import Scope
 from .reservation_gateway import IsolatedReservationGateway
 from .buy_cash_gate import IsolatedBuyCashGate
 from .close_order_review import valid_local_no_send
+from .original_ack_identity import original_ack_aliases
 from trader.settlement.schema import applications, evidence
 
 
@@ -54,6 +55,17 @@ def inspect_attempt_activity(gateway, buy_gate, *, scope, attempt_ids):
     a, t, k, j = g.actions, g.attempts, g.ack_bindings, g.dispatch_journal
     b, n, c, h = g.binding, g.local_no_send, g.cancel_proofs, g.custody
     account = sha256(scope.account.encode()).hexdigest()
+    peer = k.alias("activity_peer_ack")
+    # The raw ACK unique constraint does not cover zero-padded US aliases.
+    # Detect a conflicting original outside the supplied manifest too, in
+    # the same statement snapshot; do not rewrite either original ID.
+    peer_conflict = (sa.exists(sa.select(1).select_from(peer).where(
+        peer.c.attempt_id != k.c.attempt_id,
+        peer.c.market == k.c.market, peer.c.account == k.c.account,
+        peer.c.trade_date == k.c.trade_date, peer.c.exchange == k.c.exchange,
+        sa.func.length(peer.c.broker_order_no) <= 20,
+        sa.func.ltrim(peer.c.broker_order_no, "0") == sa.func.ltrim(k.c.broker_order_no, "0")
+    )).correlate(k) if scope.market == "US" else sa.literal(False))
 
     def project(r, side, requested, filled, *, detailed):
         detail = ()
@@ -92,7 +104,8 @@ def inspect_attempt_activity(gateway, buy_gate, *, scope, attempt_ids):
             t.c.requested_qty, t.c.client_order_key, t.c.cumulative_filled_qty, t.c.authoritative,
             k.c.market.label("ack_market"), k.c.account.label("ack_account"), k.c.symbol.label("ack_symbol"),
             k.c.side.label("ack_side"), k.c.client_key.label("ack_client"), k.c.trade_date.label("ack_date"),
-            k.c.broker_order_no, k.c.proof_digest, j.c.attempt_id.label("dispatch_id"),
+            k.c.broker_order_no, k.c.proof_digest, peer_conflict.label("numeric_peer_conflict"),
+            j.c.attempt_id.label("dispatch_id"),
             n.c.attempt_id.label("no_send_attempt_id"), *detail)
             .select_from(r.outerjoin(a, r.c.action_key == a.c.action_key)
                 .outerjoin(t, r.c.attempt_id == t.c.attempt_id)
@@ -163,19 +176,27 @@ def inspect_attempt_activity(gateway, buy_gate, *, scope, attempt_ids):
             continue
         add(1, int(r["dispatch_id"] is not None))
         if r["ack_market"] is None:
-            if r["filled"] or r["dispatch_id"] is not None:
+            if r["filled"] or r["cumulative_filled_qty"] not in (None, 0) or r["dispatch_id"] is not None:
                 unknown += 1
             continue
         if (r["ack_market"] != scope.market or r["ack_account"] != account or r["ack_symbol"] != r["symbol"]
                 or r["ack_side"] != side or r["ack_client"] != r["client_key"]
-                or r["ack_date"] != scope.trading_date or not r["broker_order_no"] or not r["proof_digest"]):
+                or r["ack_date"] != scope.trading_date or not r["broker_order_no"] or not r["proof_digest"]
+                or (r["numeric_peer_conflict"] and len(original_ack_aliases(scope.market, r["broker_order_no"])) > 1)):
             unknown += 1
             continue
         add(2)
+        # Zero in the reservation is not proof of zero broker fills. Compare
+        # both persisted attempt-level quantities even on the zero path.
+        # The ACK itself remains verified; uncertain economics is not counted.
+        if (type(r["requested"]) is not int or type(r["filled"]) is not int
+                or not 0 <= r["filled"] <= r["requested"] or r["requested"] <= 0
+                or type(r["cumulative_filled_qty"]) is not int
+                or r["cumulative_filled_qty"] != r["filled"]
+                or (r["filled"] > 0 and r["authoritative"] is not True)):
+            unknown += 1
+            continue
         if r["filled"]:
-            if r["authoritative"] is not True or r["cumulative_filled_qty"] != r["filled"]:
-                unknown += 1
-                continue
             add(3)
             add(4, r["filled"])
     buy, sell = (SideActivity(*counts[x]) for x in ("BUY", "SELL"))
