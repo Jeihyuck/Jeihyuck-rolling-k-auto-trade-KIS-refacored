@@ -82,6 +82,10 @@ def test_isolated_tick_wall(monkeypatch, tmp_path, safe_pg_engine, count, scenar
     # A DB-offline run is expected to block BUY, never fabricate a mock ACK.
     monkeypatch.setattr(repos, "_active_us_epoch", lambda *_a, **_kw: "incident-epoch")
     repos.reset_memory_stores()
+    monkeypatch.setenv("CANO","00000000") # synthetic, not a credential
+    monkeypatch.setenv("ACNT_PRDT_CD","01")
+    from trader.account_state import get_account_key
+    fixture_account=get_account_key(env="practice")
     with pg_engine.begin() as conn:
         conn.execute(text("""CREATE TABLE IF NOT EXISTS us_position_risk_state(
             trade_date DATE NOT NULL, symbol TEXT NOT NULL,
@@ -100,10 +104,18 @@ def test_isolated_tick_wall(monkeypatch, tmp_path, safe_pg_engine, count, scenar
         "entry_price":100.0,"avg_price_usd":100.0,"current_price_usd":100.0,
         "position_lifecycle_id":"fixture-"+symbol,"strategy_owner":"US_STANDARD",
         "trading_epoch_id":"incident-epoch","position_cycle_id":"fixture-"+symbol,
-        "portfolio_epoch_id":"fixture-p","env":"practice","account_id":"practice:fixture",
+        "portfolio_epoch_id":"fixture-p","env":"practice","account_id":fixture_account,
         "entry_price_source":"fixture_entry_price","holding_trade_days":4,
         "opened_trade_date":"2026-10-01","max_price":100.0,
     } for symbol in HOLDINGS[:count]]
+    with pg_engine.begin() as conn:
+        for p in positions:
+            lifecycle={k:p[k] for k in ("env","account_id","trading_epoch_id",
+                   "portfolio_epoch_id","position_cycle_id","strategy_owner","opened_trade_date")}
+            lifecycle.update(lifecycle_id=p["position_lifecycle_id"],is_open=True,
+                             high_watermark=100.0,holding_trade_days=3)
+            conn.execute(text("INSERT INTO us_position_risk_state (trading_epoch_id,trade_date,symbol,last_price,last_pnl_pct,state) VALUES ('incident-epoch','2026-10-06',:symbol,100,0,CAST(:state AS jsonb))"),
+                         {"symbol":p["symbol"],"state":json.dumps({"lifecycle":lifecycle})})
     monkeypatch.setattr("trader.us.pb1.us_exit_position_resolver.enrich_us_positions_for_exit",
         lambda rows,**kw: ([dict(p) for p in rows],{"total":len(rows),"ok":len(rows),"missing":0,
             "sources":{"synthetic_fixture":len(rows)},"missing_symbols":[]}))
@@ -166,7 +178,7 @@ def test_isolated_tick_wall(monkeypatch, tmp_path, safe_pg_engine, count, scenar
         def get_current_price(self, symbol, exchange):
             time.sleep(0.005)
             delay_events.append("quote")
-            return {"last": 100.0, "source": "fixture-native-quote", "quality": "ok"}
+            return {"last": 10.0 if symbol in TICKERS else 100.0, "source": "fixture-native-quote", "quality": "ok"}
         def get_balance(self, force_refresh=False):
             return broker.get_balance(force_refresh)
     monkeypatch.setattr("trader.us.data_provider.USDataProvider", Provider)
@@ -268,7 +280,7 @@ def test_isolated_tick_wall(monkeypatch, tmp_path, safe_pg_engine, count, scenar
         assert symbol in seen_eval, seen_eval
         intent = {
             "symbol":symbol,"exchange":"NASDAQ","trade_date":"2026-10-06",
-            "side":"BUY","qty":qty,"limit_price":100.0,"notional_usd":100.0*qty,
+            "side":"BUY","qty":qty,"limit_price":10.0,"notional_usd":10.0*qty,
             "client_order_key":f"fixture-{run_token}-{symbol}",
             "strategy_owner":"US_STANDARD","strategy_name":"US_STANDARD",
             "position_action":"OPEN_NEW_POSITION","position_state":"NOT_HELD",
@@ -352,7 +364,7 @@ def test_isolated_tick_wall(monkeypatch, tmp_path, safe_pg_engine, count, scenar
                 filled_qty=final_qty,remaining_qty=requested-final_qty,
                 broker_status=broker_status,evidence_type="KIS_ORDER_CUMULATIVE_ACTUAL",
                 raw_row={"requested_qty":requested,"filled_qty":final_qty,
-                         "remaining_qty":requested-final_qty,"avg_price":100.0,
+                         "remaining_qty":requested-final_qty,"avg_price":10.0,
                          "symbol":symbol,"side":"BUY","order_no":row["order_no"]})
         st=time.perf_counter()
         if scenario=="delayed":
@@ -367,7 +379,7 @@ def test_isolated_tick_wall(monkeypatch, tmp_path, safe_pg_engine, count, scenar
     row={"measurement":"isolated_scaled_wall_NOT_operating_tick",
          "holdings":count,"scenario":scenario,"replicate":replicate,
          "warmup":replicate==0,"tick_wall_sec":wall,
-         "latency_metrics":result.get("latency_metrics",{}),
+         "latency_metrics":{k:v for k,v in result.items() if k.endswith("_ms") and isinstance(v,(float,int))},
          "settlement_wall_sec":settlement_wall,"sql":wall_sql,
          "quote_count":delay_events.count("quote"),
          "candidate_symbols":sorted(seen_eval),

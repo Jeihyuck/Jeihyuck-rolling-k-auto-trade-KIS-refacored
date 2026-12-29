@@ -12,8 +12,15 @@ def read(path):
             if key in out: raise ValueError("duplicate sample: "+str(key))
             out[key]=row
     return out
+def metric(row,key):
+    if key.startswith("phase_"):
+        v=row.get("latency_metrics",{}).get(key[len("phase_"):])
+        return float(v)/1000 if v is not None else None
+    if key.startswith("sql_"):
+        return row.get("sql",{}).get(key[4:])
+    return row.get(key)
 def summary(rows, key):
-    vals=sorted(float(r[key]) for r in rows if r.get(key) is not None)
+    vals=sorted(float(metric(r,key)) for r in rows if metric(r,key) is not None)
     if not vals: return None
     return {"n":len(vals),"mean":statistics.mean(vals),"p50":statistics.median(vals),
             "p95":vals[math.ceil(.95*len(vals))-1],"max":vals[-1]}
@@ -29,8 +36,8 @@ print(json.dumps({"source":"isolated_scaled_forced_time_tick_NOT_operating_repla
   "decision_conflicts":[list(k) for k in sorted(conflicts)],
   "groups":[{"holdings":h,"scenario":s,
     "baseline":{k:summary([a[q] for q in a if q[:2]==(h,s) and q[2]>0],k)
-                for k in ("tick_wall_sec","settlement_wall_sec","quote_count")},
+                for k in ("tick_wall_sec","settlement_wall_sec","quote_count","sql_read","sql_write","phase_exit_engine_ms","phase_entry_engine_ms","phase_position_reconcile_ms","phase_order_route_ms","phase_unaccounted_ms")},
     "candidate":{k:summary([b[q] for q in b if q[:2]==(h,s) and q[2]>0],k)
-                for k in ("tick_wall_sec","settlement_wall_sec","quote_count")}}
+                for k in ("tick_wall_sec","settlement_wall_sec","quote_count","sql_read","sql_write","phase_exit_engine_ms","phase_entry_engine_ms","phase_position_reconcile_ms","phase_order_route_ms","phase_unaccounted_ms")}}
     for h in (5,10,15) for s in ("no_trade","new","partial","delayed","restart")]},sort_keys=True))
 sys.exit(0 if a.keys()==expected and b.keys()==expected and not conflicts else 1)
