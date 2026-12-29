@@ -345,6 +345,84 @@ def verified_new_buy_snapshot_identity(
 
 
 
+def stage4_pending_buy_refresh_symbols(
+    *, positions: list[dict], trade_date: str, env: str,
+) -> tuple[str, ...]:
+    """Find committed original BUY evidence during a scheduled balance skip.
+
+    A prior broker position explicitly fenced by the snapshot writer is only
+    a *wake hint*. Its cached quantity is used to ask whether exact immutable
+    original evidence has arrived. Never publish this proof as a holding or
+    assign a lifecycle here. A fresh authoritative balance and the ordinary
+    snapshot/lifecycle writers must revalidate current quantity and scope.
+    No pending rows means no additional DB connection or broker call.
+    """
+    if env != "practice" or not isinstance(positions, list):
+        return ()
+    candidates = []
+    symbol_counts = {}
+    for row in positions:
+        if not isinstance(row, dict):
+            continue
+        symbol = str(row.get("symbol") or "").strip().upper()
+        if symbol:
+            symbol_counts[symbol] = symbol_counts.get(symbol, 0) + 1
+        meta = row.get("meta")
+        if (not isinstance(meta, dict) or not symbol or symbol == "TQQQ"
+                or str(row.get("as_of") or "") != str(trade_date)
+                or meta.get("lineage_identity_status") != "ORIGINAL_BUY_SCOPE_UNVERIFIED"
+                or meta.get("entry_policy_source") != "confirmed_buy_order"
+                or meta.get("balance_source") != "kis_balance_authoritative"
+                or _exact_positive_shares(row.get("qty")) is None
+                or row.get("epoch_visibility_status") == "STALE_EPOCH_VISIBLE_PROTECTIVE"
+                or any(row.get(k) or meta.get(k) for k in (
+                    "position_cycle_id", "position_lifecycle_id", "portfolio_epoch_id",
+                ))):
+            continue
+        candidates.append((symbol, row))
+    candidates = [(sym, row) for sym, row in candidates if symbol_counts[sym] == 1]
+    if not candidates:
+        return ()
+    # Bound one lookup per pending holding; a regular balance reconciliation
+    # still runs on its configured interval even if the hint read fails.
+    if len(candidates) > 30:
+        logger.warning("[US_POSITION][PENDING_BUY_REFRESH_DEFER] reason=UNBOUNDED_PENDING_SET")
+        return ()
+    try:
+        from trader.account_state import resolve_env_name
+        from trader.us.db.repos import _active_us_epoch, _get_engine_or_none
+        if resolve_env_name() != "practice":
+            return ()
+        engine = _get_engine_or_none()
+        if engine is None:
+            return ()
+        ready = []
+        with engine.connect() as conn:
+            epoch = str(_active_us_epoch(conn, required=True) or "")
+            if not epoch:
+                return ()
+            for symbol, row in candidates:
+                if str(row.get("trading_epoch_id") or "") != epoch:
+                    continue
+                # This existing verifier joins the exact original order,
+                # intent, native cumulative fill, immutable signed owner
+                # policy, active epoch and account. No evidence is synthesized
+                # and no cached row is changed. Re-run after fresh KIS balance.
+                proof = verified_new_buy_snapshot_identity(
+                    conn=conn, trade_date=trade_date, position=row,
+                    trading_epoch_id=epoch,
+                )
+                if (proof and proof.get("env") == "practice"
+                        and proof.get("strategy_owner") == "US_STANDARD"
+                        and proof.get("lineage_resolution") == "EXACT_ORIGINAL_KIS_CUMULATIVE_FULL_BUY"):
+                    ready.append(symbol)
+        return tuple(sorted(ready))
+    except Exception as exc:
+        logger.warning("[US_POSITION][PENDING_BUY_REFRESH_DEFER] reason=%s",
+                       type(exc).__name__)
+        return ()
+
+
 def _verified_actual_cycle_fill_delta(
     rows: list[dict], *, share_delta: int, epoch: str,
     broker_hash: str, portfolio: str, cycle: str, contract_sha: str,
