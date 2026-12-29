@@ -7508,6 +7508,9 @@ def run_once(
                 int(bool(order_allowed)),
             )
 
+        _run_row_started = time_mod.monotonic()
+        if kr_latency_trace is not None:
+            kr_latency_trace.context["run_row_started_monotonic"] = _run_row_started
         run_record_id = runs_repo.start_run(
             env=env_effective,
             strategy="pb1_pullback_close",
@@ -7529,6 +7532,9 @@ def run_once(
         )
         # The per-tick runs row is the authoritative FK lineage for this tick.
         ctx.run_id = str(run_record_id)
+        if kr_latency_trace is not None:
+            kr_latency_trace.run_id = str(run_record_id or "UNRESOLVED_TICK_RUN_ID")
+            kr_latency_trace.context["run_row_finished_monotonic"] = time_mod.monotonic()
         db_write_reasons.append("run_start")
         # Count real FULL reconciliation invocations at the runner boundary.
         # The nested reconcile_today() call is NOT another historical recovery.
@@ -7770,6 +7776,7 @@ def run_once(
                 if _pre_lane is not None:
                     from trader.kr.historical_recovery_journal import (
                         record_historical_result, current_tick_reconcile_proves_buy_safe,
+                        current_tick_reconcile_buy_block_reason,
                     )
                     _pre_durable_ok = (
                         record_historical_result(
@@ -7789,7 +7796,7 @@ def run_once(
                             "[KR_HIST_RECOVERY][BUY_BLOCK] mode=%s reason=%s "
                             "reconcile_ok=%s degraded=%s reconcile_reason=%s "
                             "fresh_broker=%s unresolved_activity=%s frozen_violations=%s "
-                            "durable_record_ok=%s",
+                            "durable_record_ok=%s proof_reason=%s run_id=%s",
                             _pre_lane.mode, _pre_lane.reason,
                             (reconcile_result or {}).get("ok"),
                             (reconcile_result or {}).get("degraded"),
@@ -7798,6 +7805,10 @@ def run_once(
                             (reconcile_result or {}).get("unresolved_broker_activity"),
                             (reconcile_result or {}).get("frozen_contract_invariant_violations"),
                             _pre_durable_ok,
+                            current_tick_reconcile_buy_block_reason(
+                                lane=_pre_lane, result=reconcile_result,
+                                durable_record_ok=_pre_durable_ok,
+                            ), str(run_record_id),
                         )
                 logger.info(
                     "[KR_RECONCILE_LANES][PRE_RECONCILE_CALL] full=%s elapsed_ms=%.1f",
@@ -8553,6 +8564,7 @@ def run_once(
                         if _post_lane is not None:
                             from trader.kr.historical_recovery_journal import (
                                 record_historical_result, current_tick_reconcile_proves_buy_safe,
+                                current_tick_reconcile_buy_block_reason,
                             )
                             _post_durable_ok = (
                                 record_historical_result(
@@ -8567,8 +8579,12 @@ def run_once(
                             if not _post_verified:
                                 engine_runner._kr_post_exit_reconcile_ok = False
                                 logger.error(
-                                    "[KR_HIST_RECOVERY][POST_BUY_BLOCK] mode=%s reason=%s",
+                                    "[KR_HIST_RECOVERY][POST_BUY_BLOCK] mode=%s reason=%s proof_reason=%s run_id=%s",
                                     _post_lane.mode, _post_lane.reason,
+                                    current_tick_reconcile_buy_block_reason(
+                                        lane=_post_lane, result=reconcile_result,
+                                        durable_record_ok=_post_durable_ok,
+                                    ), str(run_record_id),
                                 )
                         _post_perf = getattr(engine_runner, "_kr_reconcile_perf", None)
                         if isinstance(_post_perf, dict):
@@ -9732,7 +9748,8 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 exit_reason = "session_end"
                 break
             tick_timeout_sec = max(1, int(shared_tick_budget_sec))
-            tick_deadline_monotonic = time_mod.monotonic() + shared_tick_budget_sec
+            tick_budget_started_monotonic = time_mod.monotonic()
+            tick_deadline_monotonic = tick_budget_started_monotonic + shared_tick_budget_sec
             logger.info(
                 "[KR_TICK][DEADLINE] kind=%s budget_sec=%.3f timeout_sec=%s grace_sec=%s",
                 session_kind, shared_tick_budget_sec, tick_timeout_sec, grace_sec,
@@ -9749,9 +9766,10 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     session_end_dt.isoformat(),
                 )
                 tick_started_monotonic = time_mod.monotonic()
-                from trader.kr.critical_path_trace import KRStageTrace
+                from trader.kr.critical_path_trace import KRStageTrace, tick_deadline_evidence
+                os.environ["PB1_LAST_STAGE"] = "runner.tick_start"
                 _kr_tick_trace = KRStageTrace(
-                    run_id=str(getattr(ctx, "run_id", None) or "UNKNOWN"),
+                    run_id="UNRESOLVED_TICK_RUN_ID",
                     max_spans=512,
                 )
                 _kr_tick_trace.context = {
@@ -9810,10 +9828,13 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         and os.getenv("KR_PB1_SQL_TICK_TRACE_ENABLED", "1") == "1"
                     ),
                 )
+                _watchdog_call_started = None
+                _failure_kind = None
                 try:
                     # Scope only the canonical serial run_once; alarm cleanup
                     # precedes listener detach, and errors still propagate.
                     with _kr_sql_timing:
+                        _watchdog_call_started = time_mod.monotonic()
                         _touched, _did_work, metrics, last_phase, result_status = _run_once_with_hard_timeout(
                             timeout_sec=tick_timeout_sec,
                             call=lambda: run_once(
@@ -9829,13 +9850,27 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                             ),
                         )
                     _tick_result_status_for_latency = str(result_status or "UNKNOWN")
+                except Exception as _tick_exc:
+                    _failure_kind = ("TICK_TIMEOUT" if _exception_chain_has_tick_timeout(_tick_exc)
+                                     else type(_tick_exc).__name__)
+                    raise
                 finally:
                     # A timeout/error MUST be included in measured tick p95;
                     # never count only successful ticks or reuse the previous
                     # iteration's result_status. This also records the Git SHA
                     # and durable run scope required for identical-workload proof.
+                    _tick_observed_end = time_mod.monotonic()
+                    _kr_tick_trace.context["deadline_evidence"] = tick_deadline_evidence(
+                        origin=tick_budget_started_monotonic, deadline=tick_deadline_monotonic,
+                        serial_started=tick_started_monotonic, observed_end=_tick_observed_end,
+                        watchdog_call_started=_watchdog_call_started,
+                        watchdog_timeout_sec=tick_timeout_sec,
+                        run_row_started=_kr_tick_trace.context.pop("run_row_started_monotonic", None),
+                        run_row_finished=_kr_tick_trace.context.pop("run_row_finished_monotonic", None),
+                        last_stage=os.getenv("PB1_LAST_STAGE", "unknown"), failure_kind=_failure_kind,
+                    )
                     _kr_tick_trace.set_window(
-                        tick_started_monotonic, time_mod.monotonic(),
+                        tick_started_monotonic, _tick_observed_end,
                         scope="serial_tick_through_run_once",
                     )
                     _kr_tick_trace.context["result_status"] = _tick_result_status_for_latency
@@ -9858,7 +9893,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         _tick_result_status_for_latency,
                         str(_kr_latency_checkout_sha or "UNVERSIONED"),
                         str(os.getenv("TRADER_RUN_ID") or "NO_RUN_ID"),
-                        str(getattr(ctx, "run_id", None) or "UNRESOLVED_TICK_RUN_ID"),
+                        _kr_tick_trace.run_id,
                     )
                     _emit_s03_report(logger, _take_s03_report("KR"))
                     if elapsed_tick_sec > 180.0:
@@ -10160,7 +10195,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 logger.warning(
                     "[PB1][TICK_TIMEOUT][RECOVERABLE] kind=%s tick=%s last_stage=%s timeout_sec=%s now=%s session_end=%s",
                     session_kind,
-                    ticks_total + 1,
+                    tick_index,
                     _last_stage_on_timeout,
                     tick_timeout_sec,
                     now.isoformat(),
@@ -10204,7 +10239,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     logger.warning(
                         "[PB1][TICK_TIMEOUT][RECOVERABLE_WRAPPED] kind=%s tick=%s last_stage=%s timeout_sec=%s wrapper=%s err=%s",
                         session_kind,
-                        ticks_total + 1,
+                        tick_index,
                         _last_stage_on_timeout,
                         tick_timeout_sec,
                         type(exc).__name__,
