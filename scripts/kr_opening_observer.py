@@ -800,6 +800,8 @@ def locked_preopen_transport_health(*, kis, priority: dict, account_scope: str,
     No subscription, order permit, candle fabrication or portfolio inference.
     A preopen market with no fresh quote is WAIT, not a false transport PASS.
     """
+    from trader.kr.regular_opening_clock import opening_clock
+
     state = {"rest": "UNVERIFIED", "ws": "UNVERIFIED", "state": "DATA_WAIT",
              "order_authorization": False}
     if (observed_at.tzinfo is None
