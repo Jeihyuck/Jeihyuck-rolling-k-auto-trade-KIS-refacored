@@ -2108,6 +2108,13 @@ def run_trade_tick(
         {"status": "OK"|"SKIP"|"ERROR"|"OK_WITH_WARNINGS", ...}
     """
     tick_started_at = time.monotonic()
+    # Immutable for this tick: a market-state override or other local reason
+    # cannot authorize buys while the parent's protection proof is unresolved.
+    _coverage_entry_fenced = str(entry_block_reason or "").strip()=="PROTECTION_COVERAGE_UNVERIFIED"
+    if _coverage_entry_fenced:
+        entry_can_proceed=False
+        session_entry_allowed=False
+        tqqq_policy_override_allowed=False
     _profit_wakeup=protective_wakeup_identity is not None and protective_wakeup_kind=="profit"
     _profit_eval_incomplete=False
     _entry_profit_interrupt=None
@@ -3728,7 +3735,7 @@ def run_trade_tick(
                 float(os.getenv("US_INTRADAY_RISK_MIN_REMAINING_SEC", "30"))
             ),
         )
-        if market_state_overlay.get("market_state") == "DEFENSE_CRASH_REBOUND":
+        if not _coverage_entry_fenced and market_state_overlay.get("market_state") == "DEFENSE_CRASH_REBOUND":
             prep_reason = str((prep_result_for_overlay or {}).get("trade_block_reason") or (prep_result_for_overlay or {}).get("degraded_reason") or "")
             if prep_reason in {"risk_off_entry_block", "force_entry_block", "DEFENSE_CRASH_ENTRY_BLOCKED"} or (prep_result_for_overlay or {}).get("status") == "DEFENSE_CRASH_ENTRY_BLOCKED":
                 entry_can_proceed = True
@@ -3804,6 +3811,12 @@ def run_trade_tick(
         allow_new_symbols = False
         allow_add_to_existing = False
         entry_block_reason = "early_exit_snapshot_stream_incomplete"
+    if _coverage_entry_fenced:
+        entry_can_proceed=False
+        allow_new_symbols=False
+        allow_add_to_existing=False
+        tqqq_policy_override_allowed=False
+        entry_block_reason="PROTECTION_COVERAGE_UNVERIFIED"
     effective_budget_before_overlay = effective_budget
     exposure_multiplier = float(market_state_overlay.get(
         "effective_capital_scale",
@@ -4213,7 +4226,7 @@ def run_trade_tick(
                 _tqqq_price, _quote_source, _quote_stale = 0.0, "USDataProvider", True
             _tqqq_entry_block_reason = str(entry_block_reason or "").strip()
             _tqqq_hard_system_failure = bool(
-                _tqqq_entry_block_reason == "PROTECTION_COVERAGE_UNVERIFIED" or
+                _coverage_entry_fenced or
                 recon.get("block_new_entry")
                 or not balance_circuit.get("entry_can_proceed", True)
                 or not daily_notional_available
@@ -4494,7 +4507,7 @@ def run_trade_tick(
         if isinstance(prep_result, dict):
             prep_result.setdefault("status", prep_status)
         gate = validate_us_regime_contract_for_entry(prep_result, real_order_mode=real_order_mode, kis_order_allowed=kis_order_allowed)
-        if market_state_overlay.get("market_state") == "DEFENSE_CRASH_REBOUND" and gate["reason"] in {"risk_off_entry_block", "force_entry_block", "entry_can_proceed_false"}:
+        if not _coverage_entry_fenced and market_state_overlay.get("market_state") == "DEFENSE_CRASH_REBOUND" and gate["reason"] in {"risk_off_entry_block", "force_entry_block", "entry_can_proceed_false"}:
             gate = {**gate, "ok": True, "reason": "ok_crash_rebound_limited"}
         required_contract_version = gate["required_contract_version"]
         required_regime_version = gate["required_regime_version"]
