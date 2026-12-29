@@ -32,7 +32,8 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
 
     def _check(self,c,identity,symbol,attempt_id,obs,*,receiving=False,native_proof=None):
         physical,r,custody,cash=self._lock(c,identity,symbol,attempt_id)
-        ack=c.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==attempt_id)).mappings().one_or_none()
+        from .original_ack_identity import original_ack_for_observation
+        ack=original_ack_for_observation(c,self.g.ack_bindings,attempt_id,obs)
         if (ack is None or ack["side"]!="BUY" or ack["symbol"]!=symbol or obs.env!="practice"
                 or obs.market!=identity.market or obs.account_scope!=identity.account_id
                 or obs.trading_epoch_id!=identity.trading_epoch_id or obs.strategy_owner!=identity.strategy_owner

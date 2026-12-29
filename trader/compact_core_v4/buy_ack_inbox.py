@@ -74,7 +74,14 @@ class IsolatedBuyAckInbox:
                     if canonical!=verified_native.intent:raise ValueError("native unit mismatch")
                 except (ValueError,TypeError,KeyError,AttributeError):
                     raise SettlementConflict("KR_BUY_RETAINED_POSSIBLE_SEND_UNPROVEN")
-            previous=c.execute(sa.select(table).where(table.c.attempt_id==attempt_id)).mappings().one_or_none()
+            from .original_ack_identity import original_ack_filter,original_ack_matches
+            matches=c.execute(sa.select(table).where(sa.or_(
+                table.c.attempt_id==attempt_id,original_ack_filter(table,key)))).mappings().all()
+            previous=next((row for row in matches if row["attempt_id"]==attempt_id),None)
+            peers=[row for row in matches if row["attempt_id"]!=attempt_id and original_ack_matches(row,key)]
+            if peers and previous is not None and original_ack_matches(previous,key):
+                for affected in [physical]+[{k:peer[k] for k in physical} for peer in peers]:self._fence(c,affected)
+                return "BUY_ACK_ORDER_ALREADY_BOUND_FENCED"
             if previous is not None:
                 if all(previous[k]==v for k,v in key.items()) and previous["client_key"]==client_key and previous["proof_digest"]==proof_digest and previous["side"]=="BUY" and previous["symbol"]==symbol and (verified_native is None or (previous["native_receipt_digest"]==verified_native.receipt_digest and previous["native_received_at"]==verified_native.received_at)):
                     return "BUY_ACK_ALREADY_BOUND"
@@ -87,9 +94,8 @@ class IsolatedBuyAckInbox:
                     or a is None or t is None or a["active_attempt_id"]!=attempt_id or t["action_key"]!=identity.action_key
                     or t["attempt_state"]!="UNRESOLVED" or t["requested_qty"]!=r["qty"] or t["client_order_key"]!=client_key):
                 raise SettlementConflict("BUY_ACK_POSSIBLE_SEND_UNPROVEN")
-            peer=c.execute(sa.select(table).where(self.g._where(table,key))).mappings().one_or_none()
-            if peer is not None:
-                for affected in (physical,{k:peer[k] for k in physical}):self._fence(c,affected)
+            if peers:
+                for affected in [physical]+[{k:peer[k] for k in physical} for peer in peers]:self._fence(c,affected)
                 return "BUY_ACK_ORDER_ALREADY_BOUND_FENCED"
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="ACKED",cumulative_filled_qty=0,authoritative=True,_conn=c)
             c.execute(table.insert().values(**key,attempt_id=attempt_id,symbol=symbol,side="BUY",client_key=client_key,proof_digest=proof_digest,
