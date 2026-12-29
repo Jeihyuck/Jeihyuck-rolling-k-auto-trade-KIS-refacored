@@ -6,14 +6,25 @@ APPKEY/unknown rejection fences the generation and stops all sends; durable
 retirement and cross-generation cooldown are separate supervisor decisions.
 No network, sleeping, credentials, order I/O or timer threads.
 """
+from dataclasses import dataclass
 from math import isfinite
 from threading import RLock
 
 from .native_ws_ingress import NativeWSIngress, NativeSubscription
+from .holding_ownership import HoldingProof, ProvenHolding
 
 
 def _finite(x):
     return type(x) in (float,int) and isfinite(x)
+
+
+@dataclass(frozen=True)
+class HoldingSubscriptionPriority:
+    status: str
+    admitted_holdings: tuple[str,...] = ()
+    capacity_wait: tuple[str,...] = ()
+    unrostered_holdings: tuple[str,...] = ()
+    blocked_holdings: tuple[tuple[str,str],...] = ()
 
 
 class NativeSubscriptionPump:
@@ -31,8 +42,10 @@ class NativeSubscriptionPump:
         if not keys or len(set(keys))!=len(keys) or tuple(keys)!=tuple(ingress._wanted):
             raise ValueError("pump roster must match frozen ingress")
         self.ingress=ingress
+        self._roster=tuple(keys)
         self.keys=tuple(keys[:max_subscriptions])
         self.excess=tuple(keys[max_subscriptions:])
+        self._capacity=len(self.keys)
         self.interval=interval
         self.retry_base=retry_base
         self.retry_cap=retry_cap
@@ -47,6 +60,67 @@ class NativeSubscriptionPump:
         self._attempts={}
         self._retry_after={}
         self._faulted=False
+
+    def prioritize_holdings(self,owner,proof):
+        """Promote verified current holdings within the already authorized roster.
+
+        Reorder only safe unsent capacity. Every claimed, sent, ACKed or
+        retrying key stays admitted for this generation. A new holding not in
+        the frozen roster requires separate roster authority, never a new
+        subscription by implication. Holding evidence grants no price/order
+        authority; native ACK and actual trade are still independently needed.
+        """
+        with self._lock:
+            if (self._faulted or owner!=self.ingress.owner
+                    or not self.ingress.gate.is_current(owner)):
+                return HoldingSubscriptionPriority("GENERATION_FENCED")
+            if (type(proof) is not HoldingProof or proof.scope!=owner.scope
+                    or proof.account_proven is not True or type(proof.proven) is not tuple
+                    or type(proof.blocked) is not tuple):
+                return HoldingSubscriptionPriority("HOLDINGS_UNPROVEN")
+            held=set()
+            for row in proof.proven:
+                if (type(row) is not ProvenHolding or not isinstance(row.symbol,str)
+                        or not row.symbol or row.symbol in held
+                        or not isinstance(row.cycle_id,str) or not row.cycle_id
+                        or type(row.quantity) is not int or row.quantity<=0
+                        or type(row.orderable) is not int or not 0<=row.orderable<=row.quantity):
+                    return HoldingSubscriptionPriority("HOLDINGS_UNPROVEN")
+                expected=("KR_INFINITE" if row.symbol=="122630" else "PB1") if owner.scope.market=="KR" else (
+                    "TQQQ_INFINITE" if row.symbol=="TQQQ" else "US_STANDARD")
+                if row.owner!=expected:
+                    return HoldingSubscriptionPriority("HOLDINGS_UNPROVEN")
+                held.add(row.symbol)
+            for blocked in proof.blocked:
+                if (type(blocked) is not tuple or len(blocked)!=2
+                        or any(not isinstance(v,str) or not v for v in blocked)
+                        or blocked[0] in held or blocked[0]=="*"):
+                    return HoldingSubscriptionPriority("HOLDINGS_UNPROVEN")
+            roster=self.ingress._wanted
+            if tuple(roster)!=self._roster:
+                return HoldingSubscriptionPriority("ROSTER_STATE_CONFLICT")
+            known={sub.symbol for sub in roster.values()}
+            unrostered=tuple(sorted(held-known))
+            # A prior send/retry may still own broker capacity. Never displace
+            # it solely because a newer holdings snapshot arrived.
+            pinned=self._sent|self._acked|set(self._sent_at)|set(self._attempts)|set(self._retry_after)
+            if self._pending is not None:
+                pinned.add(self._pending)
+            if not pinned<=set(self.keys) or len(pinned)>self._capacity:
+                return HoldingSubscriptionPriority("ROSTER_STATE_CONFLICT")
+            ordered=tuple(key for key in self._roster if roster[key].symbol in held)+tuple(
+                key for key in self._roster if roster[key].symbol not in held)
+            spare=self._capacity-len(pinned)
+            selected=pinned|set(tuple(key for key in ordered if key not in pinned)[:spare])
+            admitted=tuple(key for key in ordered if key in selected)
+            changed=admitted!=self.keys
+            self.keys=admitted
+            self.excess=tuple(key for key in self._roster if key not in selected)
+            return HoldingSubscriptionPriority(
+                "PRIORITY_APPLIED" if changed else "PRIORITY_UNCHANGED",
+                tuple(roster[key].symbol for key in admitted if roster[key].symbol in held),
+                tuple(roster[key].symbol for key in self.excess if roster[key].symbol in held),
+                unrostered, proof.blocked)
 
     def _time(self,now_mono):
         if not _finite(now_mono) or now_mono<0 or (self._clock is not None and now_mono<self._clock):
