@@ -121,10 +121,18 @@ class IsolatedSettlementInbox:
             # one row. Resolve both identities in one DB round-trip under the
             # existing account/custody locks. Preserve attempt-first conflict
             # precedence even if the two keys match different rows.
+            from .original_ack_identity import original_ack_filter,original_ack_matches
             matches=conn.execute(sa.select(table).where(sa.or_(
-                table.c.attempt_id==attempt_id,self.g._where(table,key)))).mappings().all()
+                table.c.attempt_id==attempt_id,original_ack_filter(table,key)))).mappings().all()
             prev=next((row for row in matches if row["attempt_id"]==attempt_id),None)
-            peer=next((row for row in matches if all(row[k]==v for k,v in key.items())),None)
+            peers=[row for row in matches if row["attempt_id"]!=attempt_id and original_ack_matches(row,key)]
+            # A retained legacy alias collision must not be hidden by a
+            # same-attempt replay. The writer lock serializes both sides.
+            if peers and prev is not None and original_ack_matches(prev,key):
+                for affected in [physical]+[{k:peer[k] for k in physical} for peer in peers]:
+                    conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,affected)).values(
+                        uncertain=True,uncertain_reason="ACK_IDENTITY_CONFLICT"))
+                return "ACK_ORDER_ALREADY_BOUND_FENCED"
             if prev is not None:
                 same_receipt=(verified_native is not None
                     and prev["native_receipt_digest"]==verified_native.receipt_digest
@@ -145,12 +153,10 @@ class IsolatedSettlementInbox:
                         or t["action_key"]!=identity.action_key or t["attempt_state"]!="UNRESOLVED"
                         or t["requested_qty"]!=r["requested"] or t["client_order_key"]!=client_key):
                     raise SettlementConflict("KR_RETAINED_UNRESOLVED_ATTEMPT_UNPROVEN")
-            if peer is not None:
-                peer_physical={k:peer[k] for k in physical}
-                # Account lock already held. Both affected physical symbols
-                # remain fenced, without linking a conflicting ACK.
-                for affected in (physical,peer_physical):
-                    conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,affected)).values(uncertain=True,uncertain_reason="ACK_IDENTITY_CONFLICT"))
+            if peers:
+                for affected in [physical]+[{k:peer[k] for k in physical} for peer in peers]:
+                    conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,affected)).values(
+                        uncertain=True,uncertain_reason="ACK_IDENTITY_CONFLICT"))
                 return "ACK_ORDER_ALREADY_BOUND_FENCED"
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="ACKED",cumulative_filled_qty=0,authoritative=True,_conn=conn)
             conn.execute(table.insert().values(**key,attempt_id=attempt_id,symbol=symbol,side="SELL",client_key=client_key,proof_digest=proof_digest,
@@ -160,7 +166,8 @@ class IsolatedSettlementInbox:
 
     def _check_observation(self, conn, identity, physical, attempt_id, obs, *, receiving=False, native_proof=None, body=None):
         r=self._reservation(conn,identity,physical,attempt_id)
-        ack=conn.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==attempt_id)).mappings().one_or_none()
+        from .original_ack_identity import original_ack_for_observation
+        ack=original_ack_for_observation(conn,self.g.ack_bindings,attempt_id,obs)
         if (ack is None or ack["side"]!="SELL" or ack["symbol"]!=physical["symbol"] or obs.env!="practice" or obs.market!=identity.market or obs.account_scope!=identity.account_id
                 or obs.trading_epoch_id!=identity.trading_epoch_id or obs.strategy_owner!=identity.strategy_owner
                 or obs.position_cycle_id!=identity.lifecycle_id or obs.client_order_key!=r["client_key"]
