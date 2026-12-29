@@ -86,6 +86,74 @@ def _valid_daily_rows(rows: Any, *, source: str | None,
     return clean
 
 
+def _runner_stage_diagnostic(stage: str, value: Any, contract: Mapping[str, Any]) -> dict:
+    """Report the durable journal evidence; never advance or release a stage."""
+    state = value if isinstance(value, Mapping) else {}
+    status = str(state.get("status") or "UNKNOWN").upper()
+    def exact(value: Any) -> int | None:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int) and value >= 0:
+            return value
+        if isinstance(value, str) and value.isascii() and value.isdecimal():
+            return int(value)
+        return None
+    target = exact(state.get("target_qty"))
+    filled = exact(state.get("cumulative_filled_qty"))
+    scope_ok = (
+        state.get("version") == "kr_pb1_tp_durable_stage_v1"
+        and state.get("stage") == stage
+        and state.get("contract_sha256") == contract.get("sha256")
+    )
+    identity_ok = (
+        bool(str(state.get("client_order_key") or "").strip())
+        and bool(str(state.get("broker_odno") or "").strip())
+        and _day(state.get("trade_date")) is not None
+    )
+    if (status == "FILLED" and scope_ok and identity_ok and target is not None
+            and target > 0 and target == filled and state.get("broker_fill_proven") is True):
+        classification = "COMPLETED_BROKER_PROVEN"
+    elif status == "NOT_TRIGGERED":
+        classification = "NOT_TRIGGERED"
+    elif (status in {"ACK", "PARTIAL_FILLED"} and scope_ok and identity_ok
+          and target is not None and filled is not None and target > filled
+          and ((status == "ACK" and filled == 0)
+               or (status == "PARTIAL_FILLED" and filled > 0))):
+        classification = "BROKER_ACCEPTED_PENDING"
+    elif status == "RETRY_READY" and scope_ok and verified_tp_retry_remainder(state) is not None:
+        classification = "CANCEL_REMAINDER_VERIFIED_RECHECK_REQUIRED"
+    else:
+        classification = "UNVERIFIED_OR_UNSETTLED"
+    return {"status": status, "classification": classification,
+            "target_qty": target, "cumulative_filled_qty": filled,
+            "journal_scope_verified": scope_ok, "order_identity_present": identity_ok,
+            "broker_fill_proven": state.get("broker_fill_proven") is True}
+
+
+def _log_kr_runner_diagnostic(*, contract, stage_states, result, evidence) -> None:
+    """Log the actual KR-only proposal and evidence, without changing authority."""
+    import json
+    import logging
+
+    try:
+        stages = {stage: _runner_stage_diagnostic(stage, stage_states.get(stage), contract)
+                  for stage in (*[item[0] for item in STAGES], "PROFIT_DEFENSE_PARTIAL", "RUNNER_FINAL")}
+        logging.getLogger(__name__).info(
+            "[KR_V3_RUNNER][POLICY_DIAGNOSTIC] code=%s data=%s",
+            contract.get("code"),
+            json.dumps({
+                "stages": stages, "evidence": evidence,
+                "proposal_action": result.get("action"),
+                "proposal_reason": result.get("reason"),
+                "proposal_qty": result.get("qty", 0),
+                "order_authorized": False,
+            }, sort_keys=True, allow_nan=False),
+        )
+    except Exception:
+        # Diagnostics must not interfere with an otherwise valid protective exit.
+        logging.getLogger(__name__).warning("[KR_V3_RUNNER][DIAGNOSTIC_UNAVAILABLE]")
+
+
 def evaluate_kr_v3_runner(
     *, contract: Mapping[str, Any], stage_states: Mapping[str, Mapping[str, Any]],
     position: Mapping[str, Any], verified_entry_price: float,
@@ -97,22 +165,36 @@ def evaluate_kr_v3_runner(
 
     V3 decisions are *proposals*. No broker permission is conferred here.
     """
+    diagnostic_evidence: dict[str, Any] = {
+        "holding_qty": holding_qty, "orderable_qty": orderable_qty,
+        "unresolved_sell": unresolved_sell, "daily_source": completed_daily_source,
+        "final_conditions": {"R1": None, "R2": None, "R3": None, "R4": None},
+    }
+    diagnostic_enabled = False
+
+    def trace(result: dict) -> dict:
+        if diagnostic_enabled:
+            _log_kr_runner_diagnostic(contract=contract, stage_states=stage_states,
+                                      result=result, evidence=diagnostic_evidence)
+        return result
+
     def hold(reason: str) -> dict:
-        return {"action": "HOLD", "reason": reason, "order_authorized": False}
+        return trace({"action": "HOLD", "reason": reason, "order_authorized": False})
 
     if not verified_contract(contract) or contract.get("runner_version") != "US_V3":
         return {"action": "BLOCK", "reason": "V3_FROZEN_CONTRACT_INVALID",
                 "order_authorized": False}
+    diagnostic_enabled = contract.get("activation_mode") == "ACTIVE_PRACTICE"
     if contract.get("activation_mode") != "ACTIVE_PRACTICE":
         return hold("V3_NOT_APPROVED_FOR_NATIVE_ORDER")
     if unresolved_sell:
-        return {"action": "BLOCK", "reason": "V3_UNRESOLVED_SELL",
-                "order_authorized": False}
+        return trace({"action": "BLOCK", "reason": "V3_UNRESOLVED_SELL",
+                      "order_authorized": False})
     for stage, *_ in STAGES:
         saved = dict(stage_states.get(stage) or {})
         if saved.get("status") != "FILLED" or saved.get("broker_fill_proven") is not True:
-            return {"action": "BLOCK", "reason": "V3_PREDECESSOR_KIS_FILL_UNPROVEN",
-                    "stage": stage, "order_authorized": False}
+            return trace({"action": "BLOCK", "reason": "V3_PREDECESSOR_KIS_FILL_UNPROVEN",
+                          "stage": stage, "order_authorized": False})
     rows = _valid_daily_rows(completed_daily, source=completed_daily_source, today=today)
     if not rows:
         return hold("V3_KIS_COMPLETED_DAILY_PROOF_MISSING")
@@ -140,6 +222,33 @@ def evaluate_kr_v3_runner(
     )
     if atr.get("valid") is not True:
         return hold("V3_COMPLETED_CHANDELIER_UNVERIFIED:" + str(atr.get("reason")))
+    # The native KR wrapper intentionally has no verified trend. R1/R2 cannot
+    # trigger; R3/R4 are the exact predicates evaluated by the shared V3 rule.
+    # Record potential signals separately from stage gating/actual proposals.
+    try:
+        frozen = contract["runner_policy"]
+        peak_gain = (verified_high - entry) / entry
+        current_gain = (bid - entry) / entry
+        giveback = (peak_gain - current_gain) / peak_gain if peak_gain > 0 else 0.0
+        diagnostic_evidence.update({
+            "verified_entry": entry, "verified_high": verified_high,
+            "policy_price_input": bid,
+            "peak_gain": peak_gain, "current_gain": current_gain,
+            "giveback": giveback, "high_drawdown": (verified_high - bid) / verified_high,
+            "trend_state": "UNKNOWN", "trend_verified": False,
+            "atr14": atr.get("atr14"), "chandelier_stop": atr.get("stop"),
+            "two_completed_below_stop": atr.get("two_completed_below_stop"),
+            "final_conditions": {
+                "R1": False, "R2": False,
+                "R3": (atr.get("valid") is True
+                       and atr.get("two_completed_below_stop") is True
+                       and bid < float(atr["stop"])),
+                "R4": (peak_gain >= float(frozen["peak_activation"])
+                       and giveback >= float(frozen["max_giveback"])),
+            },
+        })
+    except (KeyError, TypeError, ValueError, OverflowError, ZeroDivisionError):
+        pass
     partial_state = dict(stage_states.get("PROFIT_DEFENSE_PARTIAL") or {})
     partial = str(partial_state.get("status") or "NOT_TRIGGERED").upper()
     if partial == "FILLED":
@@ -205,24 +314,24 @@ def evaluate_kr_v3_runner(
         final_stage_status=final, unresolved_sell=unresolved_sell,
     )
     if result.get("source_policy_action") != "SELL":
-        return {**result, "action": "HOLD",
-                "order_authorized": False}
+        return trace({**result, "action": "HOLD",
+                      "order_authorized": False})
     stage = str(result.get("stage") or "")
     quantity = result.get("qty")
     if stage not in _RUNNER or isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0:
-        return {"action": "BLOCK", "reason": "V3_ORDER_STAGE_OR_QTY_INVALID",
-                "order_authorized": False}
+        return trace({"action": "BLOCK", "reason": "V3_ORDER_STAGE_OR_QTY_INVALID",
+                      "order_authorized": False})
     if retry_stage is not None:
         if stage != retry_stage:
             return hold("V3_CANCEL_RETRY_REQUIRES_SAME_FRESH_SIGNAL")
         # Preserve the original signed stage's remaining quantity, not the
         # new percentage computed on the already reduced holding.
         quantity = retry_qty
-    return {**result, "action": "ACTIVE_RUNNER", "stage": stage,
-            "qty": quantity, "cancel_retry": retry_stage is not None,
-            "native_source": "KIS_COMPLETED_DAILY_VERIFIED",
-            "verified_high": verified_high, "atr_evidence": atr,
-            "order_authorized": False}
+    return trace({**result, "action": "ACTIVE_RUNNER", "stage": stage,
+                  "qty": quantity, "cancel_retry": retry_stage is not None,
+                  "native_source": "KIS_COMPLETED_DAILY_VERIFIED",
+                  "verified_high": verified_high, "atr_evidence": atr,
+                  "order_authorized": False})
 
 
 
