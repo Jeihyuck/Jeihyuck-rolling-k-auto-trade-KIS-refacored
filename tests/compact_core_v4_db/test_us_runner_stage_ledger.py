@@ -49,14 +49,14 @@ class USRunnerStageLedger(unittest.TestCase):
             custody_snapshot_id="snap",verified_fresh_custody=True)
         self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",p.identity,p.qty),(out.status,out.identity,out.qty))
         return p
-    def settle(self,p):
+    def settle(self,p,broker="us-runner-order",native_broker=None):
         permit=self.rt.arm_sell(identity=p.identity,symbol=self.sym,attempt_id="runner-part",writer_term=1,
               custody_snapshot_id="snap",verified_fresh_quote=True)
         self.assertIsNotNone(permit)
         self.assertEqual("FAKE_ACK_OBSERVED",self.rt.dispatch_sell_fake(permit,FakeTransport(),verified_fresh_quote=True))
         self.assertEqual("ACK_BOUND_NO_DISPATCH",receipts.ack(self.rt,p.identity,self.sym,"runner-part",
-            runner_client_key(p.identity),"us-runner-order","SELL"))
-        obs=receipts.receipt(p.identity,runner_client_key(p.identity),"us-runner-order","SELL",5,5,"104.50")
+            runner_client_key(p.identity),broker,"SELL"))
+        obs=receipts.receipt(p.identity,runner_client_key(p.identity),native_broker or broker,"SELL",5,5,"104.50")
         d=self.rt.receipts.receive(identity=p.identity,symbol=self.sym,attempt_id="runner-part",observation=obs,authoritative_fill=True)
         self.assertEqual("APPLIED",self.rt.receipts.drain(d))
         return d
@@ -78,6 +78,46 @@ class USRunnerStageLedger(unittest.TestCase):
             db.execute(self.g.receipts.update().where(self.g.receipts.c.digest==receipt).values(state="PENDING"))
         self.assertEqual("BLOCKED",self.ledger().partial)
 
+    def test_numeric_receipt_alias_and_same_evidence_replay_prove_exact_runner_stage(self):
+        p=self.reserve_fixture()
+        primary=self.settle(p,broker="0000000123",native_broker="123")
+        first=self.ledger()
+        self.assertEqual("DONE",first.partial)
+        # Same original economic evidence represented with another padding.
+        obs=receipts.receipt(p.identity,runner_client_key(p.identity),"000123","SELL",5,5,"104.50")
+        d=self.rt.receipts.receive(identity=p.identity,symbol=self.sym,attempt_id="runner-part",observation=obs,authoritative_fill=True)
+        self.assertEqual("APPLIED",self.rt.receipts.drain(d))
+        self.assertEqual(first,self.ledger())
+        # Alternate raw witness cannot replace the exact persisted evidence.
+        with self.engine.begin() as db:
+            db.execute(self.g.receipts.update().where(self.g.receipts.c.digest==primary).values(state="PENDING"))
+        self.assertEqual("BLOCKED",self.ledger().partial)
+        with self.engine.begin() as db:
+            db.execute(self.g.receipts.update().where(self.g.receipts.c.digest==primary).values(state="APPLIED"))
+        from trader.compact_core_v4.settlement_inbox import _digest
+        with self.engine.begin() as db:
+            saved=dict(db.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==d)).mappings().one())
+            wrong=saved["body"]|{"observation":saved["body"]["observation"]|{"broker_order_no":"999"}}
+            invalid=_digest(wrong)
+            db.execute(self.g.receipts.insert().values(**(saved|{"body":wrong,"digest":invalid})))
+        self.assertEqual("BLOCKED",self.ledger().partial)
+        with self.engine.begin() as db:
+            db.execute(self.g.receipts.delete().where(self.g.receipts.c.digest==invalid))
+        self.assertEqual(first,self.ledger())
+        with self.engine.begin() as db:
+            ack=dict(db.execute(sa.select(self.g.ack_bindings)).mappings().one())
+            db.execute(self.g.ack_bindings.insert().values(**(ack|dict(attempt_id="foreign-exchange",
+                broker_order_no="000123",exchange="NYSE",client_key="other",symbol="OTHER"))))
+        self.assertEqual("DONE",self.ledger().partial)
+        # Imported ambiguous legacy mapping in the same original account/day/
+        # exchange must fence the prior-stage proof even after settlement.
+        with self.engine.begin() as db:
+            db.execute(self.g.ack_bindings.insert().values(**(ack|dict(attempt_id="bad-peer",
+                broker_order_no="000123",client_key="bad",symbol="OTHER"))))
+        self.assertEqual("BLOCKED",self.ledger().partial)
+        with self.engine.connect() as db:
+            self.assertEqual((5,Decimal("522.50")),tuple(db.execute(sa.select(applications.c.applied_qty,applications.c.applied_notional)).one()))
+
     def test_raw_runner_action_without_native_proof_never_becomes_done(self):
         self.reserve_fixture(proof=False)
         self.assertEqual("BLOCKED",self.ledger().partial)
@@ -91,7 +131,7 @@ class USRunnerStageLedger(unittest.TestCase):
         from test_us_session_gate import at,plan
         from copy import deepcopy
         from datetime import timedelta
-        p=self.reserve_fixture();first=self.settle(p)
+        p=self.reserve_fixture();first=self.settle(p,broker="0000000123",native_broker="123")
         # Exactly 5 shares settled, broker re-observation authorizes remaining
         # inventory but never resurrects the already satisfied first stage.
         self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.rt.refresh_custody(symbol=self.sym,
@@ -122,8 +162,8 @@ class USRunnerStageLedger(unittest.TestCase):
         out=self.rt.reserve_native_runner(c,holdings=hp,position=position,evidence=evidence,
             max_quote_age=timedelta(seconds=5),native_price_field="bid",attempt_id="runner-final",
             writer_term=1,custody_snapshot_id="after-partial",verified_fresh_custody=True)
-        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",5,"SELL:RUNNER_FINAL"),
-            (out.status,out.qty,out.identity.action))
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+        self.assertEqual((5,"SELL:RUNNER_FINAL"),(out.qty,out.identity.action))
         permit=self.rt.arm_sell(identity=out.identity,symbol=self.sym,attempt_id="runner-final",writer_term=1,
             custody_snapshot_id="after-partial",verified_fresh_quote=True)
         self.assertIsNotNone(permit)
@@ -132,8 +172,8 @@ class USRunnerStageLedger(unittest.TestCase):
         self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_sell_fake(permit,transport,verified_fresh_quote=True))
         client=runner_client_key(out.identity)
         self.assertEqual("ACK_BOUND_NO_DISPATCH",receipts.ack(self.rt,out.identity,self.sym,"runner-final",client,
-            "us-final-original","SELL"))
-        obs=receipts.receipt(out.identity,client,"us-final-original","SELL",5,5,"105.00")
+            "0000000124","SELL"))
+        obs=receipts.receipt(out.identity,client,"124","SELL",5,5,"105.00")
         d=self.rt.receipts.receive(identity=out.identity,symbol=self.sym,attempt_id="runner-final",
             observation=obs,authoritative_fill=True)
         for _ in range(3):self.assertEqual("APPLIED",self.rt.receipts.drain(d))
