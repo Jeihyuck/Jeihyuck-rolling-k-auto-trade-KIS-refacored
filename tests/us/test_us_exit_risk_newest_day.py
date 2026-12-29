@@ -66,6 +66,13 @@ def fixture_db():
                 c.exec_driver_sql("CREATE UNIQUE INDEX fixture_one_active ON trading_epochs(env,account_id) WHERE status='ACTIVE'")
                 c.execute(sa.text("INSERT INTO trading_epochs VALUES (:ep,'practice',:account,'ACTIVE',NOW(),NOW())"),{"ep":EPOCH,"account":ACCOUNT})
                 repos._ensure_us_position_risk_state_table(c)
+                # Real empty native pending-SELL relation, not a failing query
+                # or a patched guard. No order is ever inserted or submitted.
+                c.exec_driver_sql("""
+                    CREATE TABLE us_orders(symbol TEXT, side TEXT, trade_date DATE,
+                       status TEXT, dry_run BOOLEAN, trading_epoch_id TEXT,
+                       updated_at TIMESTAMPTZ, created_at TIMESTAMPTZ)
+                """)
             yield e,other
     finally:
         e.dispose();other.dispose()
@@ -164,7 +171,7 @@ def test_actual_resolver_full_scope_and_sell_parity_5_10_15():
             positions=[pos(s) for s in syms]
             candidates=list(range(8))  # unchanged, no BUY evaluation in this component
             samples={"0":[],"1":[]};counts={}
-            for repeat in range(8):
+            for repeat in range(41):
                 pair={}
                 for flag in (("0","1") if repeat%2==0 else ("1","0")):
                     pair[flag]=replay(e,positions,flag)
@@ -176,9 +183,10 @@ def test_actual_resolver_full_scope_and_sell_parity_5_10_15():
                 assert pair["0"][2]["cursor"]==pair["1"][2]["cursor"]
                 counts={f:pair[f][2] for f in ("0","1")}
             print("US_EXIT_NEWEST_DAY_ACTUAL_RESOLVER",{"holdings":n,"unchanged_candidates":len(candidates),
-                  "repeated_samples":7,"counts":counts,"no_artificial_delay":True,
+                  "repeated_samples":40,"counts":counts,"no_artificial_delay":True,
                   "baseline":stats(samples["0"]),"optimized":stats(samples["1"])})
             assert stats(samples["1"])["mean_ms"] < stats(samples["0"])["mean_ms"]
+            assert stats(samples["1"])["p95_ms"] < stats(samples["0"])["p95_ms"]
 
 
 def test_foreign_newer_row_prior_scope_malformed_and_fresh_change():
