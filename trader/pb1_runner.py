@@ -5673,6 +5673,7 @@ def run_once(
     runs_ledger_fail_open: bool = False,
     quote_wake_state=None,
     kr_latency_trace=None,
+    kr_session_stop_requested=None,
 ) -> tuple[list[Path], bool, dict[str, int], str, str]:
     _kr_run_once_started = time_mod.monotonic()
     if (os.getenv("MODE") or "").strip().lower() == "trade" and not (os.getenv("PB1_UNIVERSE_STRATEGY") or "").strip():
@@ -8161,6 +8162,14 @@ def run_once(
         # sell-first safety suite. Optional observation must not become a
         # dependency of the canonical protective reconciliation path.
         engine_runner._kr_stage_trace = kr_stage_trace
+        # Explicit, in-memory WSL practice AM/PM scope. No callback is
+        # installed for close, production or a standalone engine invocation.
+        if (loop_mode and env_strategy == env_kis == env_effective == "practice"
+                and os.getenv("WSL_RUN_MARKET") == "KR"
+                and str(getattr(engine_runner, "session_kind", "")).lower() in {"am", "afternoon", "pm"}
+                and getattr(engine_runner, "STRATEGY_NAME", "") == "pb1_pullback_close"
+                and callable(kr_session_stop_requested)):
+            engine_runner._kr_session_stop_requested = kr_session_stop_requested
         # Fresh KST at the actual day-policy / native order boundary; a long
         # serial tick must not open a new DAY position after the cutoff.
         engine_runner._kr_day_v2_clock = now_kst
@@ -8210,6 +8219,10 @@ def run_once(
             nonlocal entry_signals_result, entry_scan_compat_failed
             scan_started = time_mod.monotonic()
             logger.info("[ENTRY_SCAN][AFTER_EXIT][START] phase=%s", getattr(engine_runner, "phase", None))
+            from trader.kr.session_stop import stopped
+            if stopped(getattr(engine_runner, "_kr_session_stop_requested", None)):
+                logger.info("[ENTRY_SCAN][AFTER_EXIT][STOPPED] reason=KR_SESSION_STOP_REQUESTED")
+                return
             if (run_ctx.get("phase_name") or phase_override_arg) == "entry" and not close_cancel_only:
                 try:
                     locked_watchlist_members = []
@@ -8281,6 +8294,8 @@ def run_once(
                             purpose: str | None = None,
                         ):
                             """Entry scan용 OHLCV provider"""
+                            if stopped(getattr(engine_runner, "_kr_session_stop_requested", None)):
+                                return None
                             try:
                                 from trader.data.ohlcv_provider import KISOHLCVProvider
                                 provider = KISOHLCVProvider(kis)
@@ -9368,6 +9383,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 targets=[], state=quote_wake_state, seconds=seconds,
                 session_end=session_end_dt, now=_get_now_kst,
                 monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                stop_requested=_kr_stop_callback,
                 minute_probe=_kr416_minute_probe,
                 fill_probe=_kr_fill_probe,
             )
@@ -9377,6 +9393,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 targets=[], state=quote_wake_state, seconds=seconds,
                 session_end=session_end_dt, now=_get_now_kst,
                 monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                stop_requested=_kr_stop_callback,
                 fill_probe=_kr_fill_probe,
             )
 
@@ -9612,12 +9629,29 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 kis_factory=kis_factory,
             )
         stop_requested = {"value": False}
+        _kr_stop_enabled = (
+            ctx.env == "practice" and os.getenv("STRATEGY_ENV") == "practice"
+            and os.getenv("KIS_ENV") == "practice" and os.getenv("WSL_RUN_MARKET") == "KR"
+            and session_kind in {"am", "afternoon", "pm"}
+        )
+        _kr_stop_callback = (lambda: stop_requested["value"]) if _kr_stop_enabled else None
 
         def _request_stop(reason: str) -> None:
             if stop_requested["value"]:
                 return
             stop_requested["value"] = True
-            logger.warning("[PB1][SIGNAL] %s -> stopping loop", reason)
+            if _kr_stop_enabled:
+                # Record signal receipt in memory; logging/DB/broker handling
+                # stays in normal control flow. Sender identity is unavailable.
+                stop_requested.update(reason=reason, mono=time_mod.monotonic(),
+                                      epoch=time_mod.time(), stage=os.getenv("PB1_LAST_STAGE", "unknown"))
+            else:
+                logger.warning("[PB1][SIGNAL] %s -> stopping loop", reason)
+
+        def _sleep_with_session_stop(seconds: float) -> None:
+            from trader.kr.session_stop import stop_aware_sleep
+            stop_aware_sleep(seconds, stop_requested=_kr_stop_callback,
+                             monotonic=time_mod.monotonic, sleep=time_mod.sleep)
 
         signal.signal(signal.SIGTERM, lambda *_args: _request_stop("SIGTERM"))
         signal.signal(signal.SIGINT, lambda *_args: _request_stop("SIGINT"))
@@ -9713,7 +9747,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     sleep_for,
                     session_end_dt.isoformat(),
                 )
-                time_mod.sleep(sleep_for)
+                _sleep_with_session_stop(sleep_for)
                 continue
 
             remaining_budget_s = max(0, int((session_end_dt - now).total_seconds()))
@@ -9847,6 +9881,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                                 runs_ledger_fail_open=runs_ledger_fail_open,
                                 quote_wake_state=quote_wake_state,
                                 kr_latency_trace=_kr_tick_trace,
+                                kr_session_stop_requested=_kr_stop_callback,
                             ),
                         )
                     _tick_result_status_for_latency = str(result_status or "UNKNOWN")
@@ -9978,6 +10013,9 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 else:
                     ticks_ok += 1
                 now_after_tick = _get_now_kst()
+                if stop_requested["value"] and _kr_stop_enabled:
+                    exit_reason = "sigterm"
+                    break
                 if now_after_tick >= session_end_dt:
                     logger.info(
                         "[PB1][LOOP][SESSION_END_RELEASE] kind=%s now=%s session_end=%s result_status=%s",
@@ -10052,7 +10090,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     if sleep_for <= 0:
                         exit_reason = "session_end"
                         break
-                    time_mod.sleep(sleep_for)
+                    _sleep_with_session_stop(sleep_for)
                     sticky_precheck_reason = None
                     sticky_precheck_count = 0
                     sticky_runtime_signature = None
@@ -10084,7 +10122,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     ):
                         # Previous tick fully settled; do not overlap or reuse
                         # its holdings, BUY authorization or SELL observations.
-                        time_mod.sleep(min(1.0, sleep_for))
+                        _sleep_with_session_stop(min(1.0, sleep_for))
                         logger.info("[KR][PROTECTIVE_YIELD][FRESH_SERIAL_TICK] order_authorization=0")
                         sticky_precheck_reason = None
                         sticky_precheck_count = 0
@@ -10095,7 +10133,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         env=ctx.env, strategy=last_tick_metrics.get("strategy_owner", ""),
                         session_kind=session_kind, status=result_status, metrics=last_tick_metrics,
                     ):
-                        time_mod.sleep(min(1.0, sleep_for))
+                        _sleep_with_session_stop(min(1.0, sleep_for))
                         logger.info("[KR][ACTIVE_QUOTE_WAKE][FRESH_SERIAL_TICK] order_authorization=0")
                         sticky_precheck_reason = None
                         sticky_precheck_count = 0
@@ -10130,6 +10168,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                             state=quote_wake_state, seconds=sleep_for,
                             session_end=session_end_dt, now=_get_now_kst,
                             monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                            stop_requested=_kr_stop_callback,
                             minute_probe=(_kr416_minute_probe if _kr416_minute_enabled
                                       and os.getenv("PB1_PENDING_RECONCILE_ONLY", "0") != "1"
                                       else None),
@@ -10139,7 +10178,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                             logger.info("[KR][QUOTE_WAKE][SERIAL_REEVALUATE] code=%s bar=%s kind=%s order_authorization=0",
                                         wake["code"], wake.get("latest_bar_ts"), wake.get("kind", "ENTRY_WAIT"))
                     else:
-                        time_mod.sleep(sleep_for)
+                        _sleep_with_session_stop(sleep_for)
                     sticky_precheck_reason = None
                     sticky_precheck_count = 0
                     sticky_runtime_signature = None
@@ -10169,6 +10208,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         state=quote_wake_state, seconds=sleep_for,
                         session_end=session_end_dt, now=_get_now_kst,
                         monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                        stop_requested=_kr_stop_callback,
                         fill_probe=_kr_fill_probe,
                     )
                     if wake:
@@ -10183,7 +10223,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 elif _kr_fill_path is not None:
                     _kr416_wait_success(sleep_for, include_minute=False)
                 else:
-                    time_mod.sleep(sleep_for)
+                    _sleep_with_session_stop(sleep_for)
                 continue
             except TickTimeoutError as exc:
                 # RECOVERABLE TIMEOUT - not fatal, just degraded
@@ -10213,7 +10253,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     # recovery sleep
                     _recovery_sleep_sec = max(1, int(os.getenv("PB1_DB_RECOVERY_SLEEP_SEC", "2")))
                     logger.info("[PB1][TICK][RECOVERY_SLEEP] sec=%s reason=db_timeout", _recovery_sleep_sec)
-                    time_mod.sleep(_recovery_sleep_sec)
+                    _sleep_with_session_stop(_recovery_sleep_sec)
                 
                 now_after_timeout = _get_now_kst()
                 if now_after_timeout >= session_end_dt:
@@ -10228,7 +10268,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 if sleep_for <= 0:
                     exit_reason = "session_end"
                     break
-                time_mod.sleep(sleep_for)
+                _sleep_with_session_stop(sleep_for)
                 continue
             except Exception as exc:
                 if _exception_chain_has_tick_timeout(exc):
@@ -10249,7 +10289,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         dispose_engine_safely(engine, reason=f"wrapped_tick_hard_timeout:{_last_stage_on_timeout}")
                         session_warning_counts["db_engine_dispose_count"] = int(session_warning_counts.get("db_engine_dispose_count", 0)) + 1
                     _recovery_sleep_sec = max(1, int(os.getenv("PB1_DB_RECOVERY_SLEEP_SEC", "2")))
-                    time_mod.sleep(_recovery_sleep_sec)
+                    _sleep_with_session_stop(_recovery_sleep_sec)
                     now_after_timeout = _get_now_kst()
                     if now_after_timeout >= session_end_dt:
                         exit_reason = "session_end"
@@ -10262,7 +10302,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     if sleep_for <= 0:
                         exit_reason = "session_end"
                         break
-                    time_mod.sleep(sleep_for)
+                    _sleep_with_session_stop(sleep_for)
                     continue
 
                 message = str(exc)
@@ -10342,7 +10382,14 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 if sleep_for <= 0:
                     exit_reason = "session_end"
                     break
-                time_mod.sleep(sleep_for)
+                _sleep_with_session_stop(sleep_for)
+        if _kr_stop_enabled and stop_requested["value"]:
+            logger.warning("[PB1][SIGNAL] %s -> stopping loop signal_epoch=%.6f signal_mono=%.6f "
+                           "elapsed_since_signal_sec=%.3f sender=UNVERIFIED signal_stage=%s last_stage=%s",
+                           stop_requested.get("reason", "UNKNOWN"), stop_requested.get("epoch", 0.0),
+                           stop_requested.get("mono", 0.0),
+                           max(0.0, time_mod.monotonic() - stop_requested.get("mono", time_mod.monotonic())),
+                           stop_requested.get("stage", "unknown"), os.getenv("PB1_LAST_STAGE", "unknown"))
         elapsed_trade = time_mod.monotonic() - loop_started_ts
         elapsed_total = time_mod.monotonic() - total_start_ts
         if exit_reason == "unknown":

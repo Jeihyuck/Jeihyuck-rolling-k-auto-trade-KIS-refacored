@@ -1673,6 +1673,7 @@ def _submit_finalized_order_candidates(
     pre_submit_gate: Any | None = None,
     protective_checkpoint: Any | None = None,
     entry_event_checkpoint: Any | None = None,
+    stop_requested: Any | None = None,
 ) -> dict[str, Any]:
     """Single production submission seam, injectable with a fake KIS submitter.
 
@@ -1682,7 +1683,13 @@ def _submit_finalized_order_candidates(
               "rejected": 0, "skipped": 0, "failed": 0}
     results = []
     active_entry_deferred = False
+    from trader.kr.session_stop import stopped
     for candidate in candidates:
+        if stopped(stop_requested):
+            counts["skipped"] += 1
+            results.append({"terminal_event": "FINAL_SKIP", "skipped": 1,
+                            "skipped_reason": "KR_SESSION_STOP_REQUESTED", "code": candidate.code})
+            continue
         if protective_checkpoint is not None and protective_checkpoint():
             counts["skipped"] += 1
             results.append({"terminal_event": "FINAL_SKIP", "skipped": 1,
@@ -11349,6 +11356,8 @@ class PB1Engine:
         FORCE_BUY 스모크 모드: 주문 endpoint까지 도달하는지 검증용.
         모의투자 전용. 시장가 또는 최우선 매수호가로 1주 강제 주문.
         """
+        if self._kr_session_stop_pending():
+            return
         ownership_ok, ownership_reason = enforce_kr_order_ownership(code, "KR_STANDARD")
         if not ownership_ok:
             logger.error("[PB1][ORDER_ROUTE][REJECT] symbol=%s reason=%s", code, ownership_reason)
@@ -11375,7 +11384,13 @@ class PB1Engine:
             )
             
             # 주문 제출 (시장가 선호, 없으면 지정가)
-            resp = self.kis_api.buy_market(code, qty) if hasattr(self.kis_api, 'buy_market') else self.kis_api.buy(code, price, qty)
+            from trader.kr.session_stop import call_pb1_buy
+            if hasattr(self.kis_api, 'buy_market'):
+                resp = call_pb1_buy(getattr(self, "_kr_session_stop_requested", None),
+                                    self.kis_api.buy_market, code, qty)
+            else:
+                resp = call_pb1_buy(getattr(self, "_kr_session_stop_requested", None),
+                                    self.kis_api.buy, code, price, qty)
             
             logger.warning(
                 "[FORCE_BUY][RESULT] code=%s resp=%s",
@@ -11485,6 +11500,9 @@ class PB1Engine:
         return None
 
     def _place_entry(self, cf: CandidateFeature) -> dict[str, int | str]:
+        if self._kr_session_stop_pending():
+            return dict(self._empty_order_status(), skipped=1, skipped_reason="KR_SESSION_STOP_REQUESTED",
+                        submit_terminal_status="SKIPPED_BY_POLICY", terminal_event="FINAL_SKIP")
         ownership_ok, ownership_reason = enforce_kr_order_ownership(cf.code, "KR_STANDARD")
         if not ownership_ok:
             logger.error("[PB1][ORDER_ROUTE][REJECT] symbol=%s reason=%s", cf.code, ownership_reason)
@@ -12075,6 +12093,10 @@ class PB1Engine:
                 effective_client_order_key,
                 existing_status,
             )
+        if self._kr_session_stop_pending():
+            status.update(skipped=1, skipped_reason="KR_SESSION_STOP_REQUESTED",
+                          submit_terminal_status="SKIPPED_BY_POLICY", terminal_event="FINAL_SKIP")
+            return status
         os.environ["PB1_LAST_STAGE"] = "buy.intent.persist"
         try:
             order_id, created = self.orders_repo.create_intent_idempotent(
@@ -12253,6 +12275,16 @@ class PB1Engine:
             status["submit_terminal_status"] = "SKIPPED_BY_POLICY"
             status["terminal_event"] = "FINAL_SKIP"
             return status
+        if self._kr_session_stop_pending():
+            closed = _close_pb1_prebroker_buy_intent(
+                self.orders_repo, env=self.env, client_order_key=effective_client_order_key,
+                code=display_code, reason="KR_SESSION_STOP_REQUESTED",
+            )
+            status.update(skipped=1, skipped_reason="KR_SESSION_STOP_REQUESTED",
+                          submit_terminal_status="SKIPPED_RETRYABLE_PRE_BROKER" if closed else "EXECUTION_INTEGRITY_RECONCILE_REQUIRED",
+                          terminal_event="FINAL_SKIP" if closed else "ORDER_SUBMIT_UNRESOLVED",
+                          reconcile_required=int(not closed), failed=int(not closed))
+            return status
         os.environ["PB1_LAST_STAGE"] = "buy.pretrade_quote"
         if not self._pretrade_check(
             code=cf.code,
@@ -12297,6 +12329,16 @@ class PB1Engine:
             status["skipped_reason"] = "PRETRADE_CHECK_FAILED"
             status["submit_terminal_status"] = "SKIPPED_BY_POLICY"
             status["terminal_event"] = "FINAL_SKIP"
+            return status
+        if self._kr_session_stop_pending():
+            closed = _close_pb1_prebroker_buy_intent(
+                self.orders_repo, env=self.env, client_order_key=effective_client_order_key,
+                code=display_code, reason="KR_SESSION_STOP_REQUESTED",
+            )
+            status.update(skipped=1, skipped_reason="KR_SESSION_STOP_REQUESTED",
+                          submit_terminal_status="SKIPPED_RETRYABLE_PRE_BROKER" if closed else "EXECUTION_INTEGRITY_RECONCILE_REQUIRED",
+                          terminal_event="FINAL_SKIP" if closed else "ORDER_SUBMIT_UNRESOLVED",
+                          reconcile_required=int(not closed), failed=int(not closed))
             return status
         os.environ["PB1_LAST_STAGE"] = "buy.execution_claim"
         try:
@@ -12402,9 +12444,13 @@ class PB1Engine:
                         cf.code, int(round(raw_submit_price)), final_price, tick_size,
                     )
                 assert isinstance(final_price, int) and final_price > 0 and final_price % tick_size == 0
-                resp = self.kis.buy_stock_limit(cf.code, qty, final_price)
+                from trader.kr.session_stop import call_pb1_buy
+                resp = call_pb1_buy(getattr(self, "_kr_session_stop_requested", None),
+                                    self.kis.buy_stock_limit, cf.code, qty, final_price)
             else:
-                resp = self.kis.buy_stock_market(cf.code, qty)
+                from trader.kr.session_stop import call_pb1_buy
+                resp = call_pb1_buy(getattr(self, "_kr_session_stop_requested", None),
+                                    self.kis.buy_stock_market, cf.code, qty)
             kis_odno = extract_order_no(resp)
             status["broker_submit_called"] = 1
             status["api_submitted"] = 1
@@ -12467,13 +12513,22 @@ class PB1Engine:
                     "broker_submit": False,
                 },
             )
+            claim_released = False
             try:
                 self.orders_repo.release_execution_claim_before_submit_for_order(
                     effective_client_order_key or "",
                 )
+                claim_released = True
             except Exception:
                 logger.exception("[PB1][ENTRY][EXECUTION_CLAIM_RELEASE_FAIL] key=%s",
                                  effective_client_order_key)
+            from trader.kr.session_stop import PB1SessionStopBeforeBuy
+            if isinstance(submit_exc, PB1SessionStopBeforeBuy):
+                status.update(skipped=1, skipped_reason="KR_SESSION_STOP_REQUESTED",
+                              failed=int(not claim_released), reconcile_required=int(not claim_released),
+                              submit_terminal_status="SKIPPED_RETRYABLE_PRE_BROKER" if claim_released else "EXECUTION_INTEGRITY_RECONCILE_REQUIRED",
+                              terminal_event="FINAL_SKIP" if claim_released else "ORDER_SUBMIT_UNRESOLVED")
+                return status
             status["rejected"] = 1
             status["submit_terminal_status"] = "NO_API_CALL"
             status["terminal_event"] = "API_RESULT"
@@ -12707,6 +12762,8 @@ class PB1Engine:
         return status
 
     def _place_add_on(self, pos: dict, *, qty: int, price: float) -> None:
+        if self._kr_session_stop_pending():
+            return
         # ✅ 최종 방어선: intended_live=True인데 dry_run=True면 Fatal
         if self.intended_live and self.dry_run:
             raise RuntimeError(
@@ -12814,6 +12871,8 @@ class PB1Engine:
             "parent_entry_contract_sha256": str(parent_contract_sha),
             "pyramid_level_requested": pyramid_level + 1,
         }
+        if self._kr_session_stop_pending():
+            return
         try:
             order_id, created = self.orders_repo.create_intent_idempotent(
                 env=self.env,
@@ -12865,6 +12924,11 @@ class PB1Engine:
         if not self.kis:
             logger.warning("[PB1][ADD][SKIP] KIS missing code=%s", display_code)
             return
+        if self._kr_session_stop_pending():
+            _close_pb1_prebroker_buy_intent(
+                self.orders_repo, env=self.env, client_order_key=client_key,
+                code=display_code, reason="KR_SESSION_STOP_REQUESTED")
+            return
         if not self._pretrade_check(
             code=code,
             market=pos.get("market"),
@@ -12875,6 +12939,11 @@ class PB1Engine:
             client_order_key=client_key,
             stage="PB1-ADD",
         ):
+            return
+        if self._kr_session_stop_pending():
+            _close_pb1_prebroker_buy_intent(
+                self.orders_repo, env=self.env, client_order_key=client_key,
+                code=display_code, reason="KR_SESSION_STOP_REQUESTED")
             return
         try:
             _, claim = self._claim_pb1_submit_action(
@@ -12918,7 +12987,9 @@ class PB1Engine:
             # Existing local pre-submit failure handling releases the claim.
             if _day_v2_add and buy_cutoff_reached(getattr(self, "_kr_day_v2_clock", lambda: self._now_kst)()):
                 raise ValueError("KR_DAY_V2_LATE_BUY")
-            resp = self.kis.buy_stock_limit(code, qty, float(limit_price))
+            from trader.kr.session_stop import call_pb1_buy
+            resp = call_pb1_buy(getattr(self, "_kr_session_stop_requested", None),
+                                lambda: self.kis.buy_stock_limit(code, qty, float(limit_price)))
             kis_odno = (resp.get("output") or {}).get("ODNO") if isinstance(resp, dict) else None
         except Exception as exc:
             submit_exc = exc
@@ -13061,6 +13132,9 @@ class PB1Engine:
             )
 
     def _place_entry_close(self, cf: CandidateFeature) -> dict[str, int | str]:
+        if self._kr_session_stop_pending():
+            return dict(self._empty_order_status(), skipped=1, skipped_reason="KR_SESSION_STOP_REQUESTED",
+                        submit_terminal_status="SKIPPED_BY_POLICY", terminal_event="FINAL_SKIP")
         ownership_ok, ownership_reason = enforce_kr_order_ownership(cf.code, "KR_STANDARD")
         if not ownership_ok:
             logger.error("[PB1][ORDER_ROUTE][REJECT] symbol=%s reason=%s", cf.code, ownership_reason)
@@ -13489,7 +13563,9 @@ class PB1Engine:
                     cf.code, int(round(raw_submit_price)), final_price, tick_size,
                 )
             assert isinstance(final_price, int) and final_price > 0 and final_price % tick_size == 0
-            resp = self.kis.buy_stock_limit(cf.code, cf.planned_qty, final_price)
+            from trader.kr.session_stop import call_pb1_buy
+            resp = call_pb1_buy(getattr(self, "_kr_session_stop_requested", None),
+                                self.kis.buy_stock_limit, cf.code, cf.planned_qty, final_price)
             kis_odno = extract_order_no(resp)
             status["broker_submit_called"] = 1
             status["api_submitted"] = 1
@@ -17152,8 +17228,14 @@ class PB1Engine:
         monitor = getattr(self, "_kr_protective_yield_monitor", None)
         return monitor.check(now=now_kst(), monotonic=time.monotonic()) if monitor else None
 
+    def _kr_session_stop_pending(self):
+        from trader.kr.session_stop import stopped
+        return stopped(getattr(self, "_kr_session_stop_requested", None))
+
     def _kr_pre_submit_checkpoint(self):
         """Only used at existing zero-submit entry checkpoints; SELL first."""
+        if self._kr_session_stop_pending():
+            return "KR_SESSION_STOP_REQUESTED", {}
         protection = self._kr_protection_checkpoint()
         if protection:
             return "KR_PROTECTIVE_REEVALUATION_REQUIRED", protection
@@ -17165,6 +17247,8 @@ class PB1Engine:
         return None
 
     def _compute_candidates_from_codes(self, codes: list[str]) -> list[CandidateFeature]:
+        if self._kr_session_stop_pending():
+            return []
         # ── [KR][PB1] scope guard + batch OHLCV preload ─────────────────────
         # 한국장 PB1 trade 모드일 때 final30 코드 전체를 단일 DB 커넥션으로
         # 미리 캐시에 로드해 종목별 반복 커넥션을 방지한다.
@@ -19682,7 +19766,9 @@ class PB1Engine:
             if not pending:
                 return None
             reason, hit = pending
-            if reason == "KR_PROTECTIVE_REEVALUATION_REQUIRED":
+            if reason == "KR_SESSION_STOP_REQUESTED":
+                logger.info("[KR][SESSION_STOP][ENTRY_DEFERRED] action=NO_NEW_ENTRY order_authorization=0")
+            elif reason == "KR_PROTECTIVE_REEVALUATION_REQUIRED":
                 logger.warning(
                     "[KR][PROTECTIVE_YIELD] code=%s action=END_ENTRY_BEFORE_SUBMIT "
                     "order_authorization=0", hit["code"],
@@ -19711,7 +19797,9 @@ class PB1Engine:
 
         _deferred_entry_scan = getattr(self, "_kr_deferred_entry_scan", None)
         if callable(_deferred_entry_scan) and self.phase == "entry":
-            _deferred_entry_scan()
+            from trader.kr.session_stop import scan_stop_scope
+            with scan_stop_scope(getattr(self, "_kr_session_stop_requested", None)):
+                _deferred_entry_scan()
         _yield_result = _yield_to_kr_protection()
         if _yield_result is not None:
             return _yield_result
@@ -20166,7 +20254,9 @@ class PB1Engine:
                         )
                 scan_input_codes = [str(m.get("code") or "").zfill(6) for m in scan_members if m.get("code")]
                 with self._stage_timer("entry.candidate_scoped_compute"):
-                    candidates = self._compute_candidates_from_codes(scan_input_codes)
+                    from trader.kr.session_stop import scan_stop_scope
+                    with scan_stop_scope(getattr(self, "_kr_session_stop_requested", None)):
+                        candidates = self._compute_candidates_from_codes(scan_input_codes)
                 _yield_result = _yield_to_kr_protection()
                 if scan_source == "final30_locked_hot_warm":
                     # Stage evidence only: a computed setup is not a READY
@@ -22871,6 +22961,7 @@ class PB1Engine:
                             pre_submit_gate=_pre_submit_gate,
                             protective_checkpoint=self._kr_protection_checkpoint,
                             entry_event_checkpoint=_entry_event_checkpoint,
+                            stop_requested=getattr(self, "_kr_session_stop_requested", None),
                         )
                         attempted_count = int(submit_result["attempted"])
                         api_submitted_count = int(submit_result["api_submitted"])
@@ -22965,6 +23056,7 @@ class PB1Engine:
                         "MAX_POSITIONS_REACHED",
                         "OPENING_30MIN_BUY_BLOCK",
                         "KR_INF_OWNERSHIP_RESERVED",
+                        "KR_SESSION_STOP_REQUESTED",
                         "OWNERSHIP_RESERVED",
                         "ENTRY_DISABLED",
                         "SAFE_MODE",
@@ -23044,7 +23136,7 @@ class PB1Engine:
                         and not any(r.get("entry_event_deferred") is True for r in submit_result.get("results", []))):
                     remaining_budget = max(0.0, float(tick_budget_krw) - planned_spent)
                     for pos in existing_positions:
-                        if self._kr_protection_checkpoint():
+                        if self._kr_session_stop_pending() or self._kr_protection_checkpoint():
                             break  # only defer new ADD orders, not existing settlement
                         code = pos.get("code")
                         if not code or remaining_budget <= 0:
@@ -23107,7 +23199,7 @@ class PB1Engine:
                             continue
                         if order_value > available_cash_krw:
                             continue
-                        if self._kr_protection_checkpoint():
+                        if self._kr_session_stop_pending() or self._kr_protection_checkpoint():
                             break
                         self._place_add_on(pos, qty=qty_add, price=float(mark))
                         planned_spent += order_value
