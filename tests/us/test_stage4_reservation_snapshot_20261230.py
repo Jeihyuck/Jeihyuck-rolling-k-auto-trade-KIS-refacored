@@ -101,7 +101,7 @@ def test_fresh_snapshot_holds_ack_partial_unknown_and_observes_new_abort(amgn_pg
     unknown=create_reserved(engine,epoch="previous-epoch",index="unknown",state="UNRESOLVED")
     early=create_reserved(engine,epoch="previous-epoch",index="abort",state="ABANDONED_PRE_SUBMIT")
     foreign=create_reserved(engine,epoch="previous-epoch",index="foreign",
-                           state="ABANDONED_PRE_SUBMIT",account="foreign-account")
+                           state="ABANDONED_PRE_SUBMIT",account=hashlib.sha256(b"foreign-account").hexdigest())
     n, rows=_read_candidate_snapshot(engine,scope,DAY,50)
     assert n==2 and set(rows)=={EPOCH,"previous-epoch"}
     assert [r["attempt_id"] for r in rows["previous-epoch"]]==[early]
