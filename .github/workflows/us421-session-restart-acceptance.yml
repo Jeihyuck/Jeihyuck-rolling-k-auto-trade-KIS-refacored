@@ -12,6 +12,7 @@ on:
       - 'scripts/windows/update-nullim-scheduler.ps1'
       - 'scripts/windows/verify-scheduler.ps1'
       - 'tests/us/test_us421_session_*.py'
+      - 'tests/us/test_us_am_protection_tail.py'
 permissions:
   contents: read
 concurrency:
@@ -40,12 +41,13 @@ jobs:
       - run: python -m pip install -r requirements.txt pytest
       - run: |
           bash -n scripts/wsl/run-us-am.sh scripts/wsl/run-us-afternoon.sh
-          python -m compileall -q trader/us/runner/session_restart_window.py trader/us/runner/daily_report_runner.py
+          python -m compileall -q trader/us/runner/session_restart_window.py trader/us/runner/trade_session_runner.py trader/us/runner/daily_report_runner.py
       - run: |
           python -m pytest -q \
             tests/us/test_us421_session_close_liveness.py \
             tests/us/test_us421_session_restart_window.py \
-            tests/us/test_us421_scheduled_session_coverage.py
+            tests/us/test_us421_scheduled_session_coverage.py \
+            tests/us/test_us_am_protection_tail.py
   windows-powershell-parse:
     runs-on: windows-latest
     timeout-minutes: 10
