@@ -4089,6 +4089,8 @@ class OrdersRepo:
         if not all((order_id, client_order_key, code, position_cycle_id)):
             return False
         order = self._schema.orders
+        fills, claims, attempts = self._schema.fills, self._schema.execution_claims, self._schema.execution_attempts
+        other = order.alias("pretrade_duplicate")
         with self.engine.begin() as conn:
             epoch = active_trading_epoch_id(
                 conn, env="practice", account_id=get_account_key(env="practice"),
@@ -4111,6 +4113,19 @@ class OrdersRepo:
                     order.c.broker_order_id.is_(None),
                     order.c.submitted_at.is_(None),
                     order.c.acked_at.is_(None),
+                    order.c.request_json["strategy_owner"].as_string() == "PB1",
+                    or_(order.c.response_json.is_(None),
+                        sa.cast(order.c.response_json, sa.String).in_(["null", "{}"])),
+                    ~sa.exists(sa.select(fills.c.order_id).where(
+                        fills.c.order_id == order.c.order_id)).correlate(order),
+                    ~sa.exists(sa.select(attempts.c.attempt_id).select_from(
+                        attempts.join(claims, attempts.c.action_key == claims.c.action_key)).where(
+                        attempts.c.client_order_key == client_order_key,
+                        claims.c.env == "practice", claims.c.market == "KR")),
+                    ~sa.exists(sa.select(other.c.order_id).where(
+                        other.c.env == "practice", other.c.trading_epoch_id == epoch,
+                        other.c.client_order_key == client_order_key,
+                        other.c.order_id != order_id)),
                 )).values(
                     status="ERROR",
                     response_json={
