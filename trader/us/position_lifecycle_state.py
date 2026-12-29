@@ -603,7 +603,36 @@ def reconcile_us_position_lifecycles(
                 identity.get("strategy_owner") or "NA",
             )
             continue
-        if not _identity_is_current(identity):
+        # For unchanged canonical same-day state, a single fresh statement
+        # proves both the active account epoch and the current risk row.
+        # Any lifecycle mutation or uncertain proof retains the original
+        # scope check, latest-row read and atomic writer.
+        exact_noop_latest = None
+        try:
+            from trader.us.lifecycle_exact_noop_read import read_exact_same_day_lifecycle
+            exact_candidate = read_exact_same_day_lifecycle(symbol, trade_date, identity)
+            if exact_candidate is not None:
+                candidate_leaf = (exact_candidate.get("state") or {}).get("lifecycle") or {}
+                from trader.us.position_contract_provenance import carry_entry_policy
+                if (
+                    isinstance(candidate_leaf, dict)
+                    and candidate_leaf.get("is_open") is True
+                    and _lifecycle_matches_identity(candidate_leaf, identity)
+                    and candidate_leaf.get("account_id") == identity["account_id"]
+                    and str(exact_candidate.get("trade_date")) == str(trade_date)
+                    and str(exact_candidate.get("trading_epoch_id")) == identity["trading_epoch_id"]
+                    and candidate_leaf.get("last_seen_qty") == qty
+                    and candidate_leaf.get("last_seen_trade_date") == trade_date
+                    and candidate_leaf.get("last_holding_day_counted") == trade_date
+                    and candidate_leaf.get("identity_status") == "IDENTIFIED"
+                    and candidate_leaf.get("entry_policy") == carry_entry_policy(
+                        dict(candidate_leaf.get("entry_policy") or {}), _entry_policy(pos),
+                    )
+                ):
+                    exact_noop_latest = exact_candidate
+        except Exception as exc:
+            logger.debug("[US_POSITION][LIFECYCLE][EXACT_NOOP_UNAVAILABLE] symbol=%s type=%s", symbol, type(exc).__name__)
+        if exact_noop_latest is None and not _identity_is_current(identity):
             pos["lifecycle_identity_status"] = "AMBIGUOUS_OR_MISMATCHED"
             logger.error(
                 "[US_POSITION][LIFECYCLE][IDENTITY_MISMATCH] symbol=%s env=%s epoch=%s owner=%s action=PROTECTIVE",
@@ -624,7 +653,8 @@ def reconcile_us_position_lifecycles(
             )
             continue
         # Resolve latest lifecycle after binding authoritative identity.
-        latest = load_latest_us_position_risk_state(symbol, trade_date)
+        latest = (exact_noop_latest if exact_noop_latest is not None
+                  else load_latest_us_position_risk_state(symbol, trade_date))
         lifecycle = dict(((latest.get("state") or {}).get("lifecycle") or {}))
         if (not lifecycle and identity.get("portfolio_epoch_id")
                 and identity.get("position_lifecycle_id")
@@ -801,6 +831,13 @@ def reconcile_us_position_lifecycles(
                 symbol, trade_date, lifecycle.get("lifecycle_id"),
             )
         else:
+            if exact_noop_latest is not None:
+                # Defensive invariant: the narrow read is never authority to
+                # write. A future policy-field change must return to the full
+                # validation path on the next observation.
+                logger.error("[US_POSITION][LIFECYCLE][EXACT_NOOP_DRIFT] symbol=%s action=DEFER_MUTATION",symbol)
+                pos["lifecycle_identity_status"] = "AMBIGUOUS_OR_MISMATCHED"
+                continue
             lifecycle = _save_lifecycle(symbol, trade_date, lifecycle)
         carried_policy = dict(lifecycle.get("entry_policy") or {})
         pos.update({
