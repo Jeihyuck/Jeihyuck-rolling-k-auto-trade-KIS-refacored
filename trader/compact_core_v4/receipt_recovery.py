@@ -112,9 +112,24 @@ def discover_pending_receipts(gateway, scope, *, cursor=None, attempt_limit=4, r
     results = []
     with gateway.engine.connect() as c:
         ids = c.execute(query).scalars().all()
-        for attempt in ids[:attempt_limit]:
-            rows = c.execute(sa.select(r).where(*predicate, r.c.attempt_id == attempt)
-                             .order_by(r.c.digest).limit(receipt_limit + 1)).mappings().all()
+        selected = ids[:attempt_limit]
+        # Keep each attempt's original bounded lookup, but issue the
+        # selected lookups as one SQL statement. A partition/window over
+        # all outstanding receipts would lose the per-attempt row cap.
+        # Selecting from each limited subquery works in both PostgreSQL
+        # and SQLite, and permits the existing attempt/state index.
+        grouped = {attempt: [] for attempt in selected}
+        if selected:
+            parts = [
+                sa.select(sa.select(r).where(*predicate, r.c.attempt_id == attempt)
+                          .order_by(r.c.digest).limit(receipt_limit + 1).subquery())
+                for attempt in selected
+            ]
+            batch = parts[0] if len(parts) == 1 else sa.union_all(*parts)
+            for row in c.execute(batch).mappings():
+                grouped[row["attempt_id"]].append(row)
+        for attempt in selected:
+            rows = sorted(grouped[attempt], key=lambda row: row["digest"])
             if len(rows) > receipt_limit:
                 results.append(ReceiptRecoveryAttempt(attempt, "REVIEW_RECEIPT_LIMIT"))
             elif rows:

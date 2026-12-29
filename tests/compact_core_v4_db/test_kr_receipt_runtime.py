@@ -156,6 +156,51 @@ class KRReceiptRuntimeTest(unittest.TestCase):
         for limits in ({"attempt_limit":0},{"attempt_limit":33},{"receipt_limit":129},{"receipt_limit":True}):
             with self.assertRaises(ValueError):self.rt.receipts.discover_pending(**limits)
 
+    def test_pending_page_batch_reads_remain_bounded_at_32_attempts(self):
+        from trader.compact_core_v4.settlement_inbox import _digest
+        self.pending(); self.bind(); self.receive()
+        r=self.g.receipts
+        with self.engine.begin() as c:
+            seed=dict(c.execute(sa.select(r).where(r.c.attempt_id=="tp")).mappings().one())
+            rows=[]
+            for i in range(32):
+                attempt=f"batch-{i:02d}"
+                for j in range(4 if i==0 else 1):
+                    body=seed["body"]|{"attempt_id":attempt}
+                    body=body|{"observation":body["observation"]|{"evidence_digest":f"proof-{i}-{j}"}}
+                    rows.append(seed|{"attempt_id":attempt,"body":body,"digest":_digest(body)})
+            for market,account,attempt in (("US",self.account,"batch-00"),("KR","other-account","batch-00")):
+                body=seed["body"]|{"attempt_id":attempt}
+                body=body|{"observation":body["observation"]|{"evidence_digest":market+account}}
+                rows.append(seed|{"market":market,"account":account,"attempt_id":attempt,
+                                  "body":body,"digest":_digest(body)})
+            c.execute(r.insert(),rows)
+        before=self.economic()
+        def measured(**kwargs):
+            queries=[]
+            def count_queries(conn,cursor,statement,parameters,context,executemany):
+                if statement.lstrip().upper().startswith("SELECT"):
+                    queries.append(statement)
+            sa.event.listen(self.engine,"before_cursor_execute",count_queries)
+            try:
+                page=self.rt.receipts.discover_pending(**kwargs)
+            finally:
+                sa.event.remove(self.engine,"before_cursor_execute",count_queries)
+            return page,len(queries)
+        page,n=measured(attempt_limit=32,receipt_limit=2)
+        self.assertEqual(32,len(page.attempts))
+        self.assertEqual("REVIEW_RECEIPT_LIMIT",page.attempts[0].status)
+        self.assertEqual((),page.attempts[0].receipts)
+        self.assertTrue(all(a.status=="READY_FOR_REVALIDATION" for a in page.attempts[1:]))
+        self.assertEqual("batch-31",page.next_cursor.after_attempt)
+        self.assertEqual(2,n,"one bounded ID query plus one bounded row batch")
+        tail,n=measured(cursor=page.next_cursor,attempt_limit=32,receipt_limit=2)
+        self.assertEqual(("tp",),tuple(a.attempt_id for a in tail.attempts))
+        self.assertIsNone(tail.next_cursor)
+        self.assertEqual(2,n)
+        self.assertEqual(before,self.economic())
+        self.assertEqual(["tp"],self.t.requests)
+
     def test_native_receipt_settles_during_balance_circuit_without_new_send(self):
         from trader.compact_core_v4.balance_poll import BalanceCircuitWitness
         from trader.compact_core_v4.recovery_sources import OriginalBalance,CustodyRow,balance_rows_digest
