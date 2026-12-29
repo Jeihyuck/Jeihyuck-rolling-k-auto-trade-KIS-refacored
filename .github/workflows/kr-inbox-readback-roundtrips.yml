@@ -1,0 +1,62 @@
+name: KR PB1 Durable Inbox Readback
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'trader/kr/fill_evidence_inbox.py'
+      - 'tests/kr/test_kr_inbox_readback_roundtrips.py'
+      - '.github/workflows/kr-inbox-readback-roundtrips.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-readback:
+    timeout-minutes: 12
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kr_inbox_readback
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d kr_inbox_readback"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      KIS_ENV: practice
+      STRATEGY_ENV: practice
+      DRY_RUN: "1"
+      LIVE_TRADING_ENABLED: "0"
+      DISABLE_REAL_TRADING: "1"
+      ALLOW_REAL_ORDER: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install project test dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Isolated SQLite and explicit loopback PostgreSQL readback
+        run: |
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 KR_INBOX_READBACK_TEST_PG="$pg" python - <<'PY'
+          import os, runpy, sys
+          def guard(event, args):
+              if event in ("socket.connect", "socket.getaddrinfo"):
+                  if not (os.environ["KR_INBOX_READBACK_TEST_PG"] == "1"
+                          and ((event == "socket.getaddrinfo" and args[0] == "127.0.0.1")
+                               or (event == "socket.connect" and args[1] == ("127.0.0.1", 5432)))):
+                      raise RuntimeError("External socket blocked in isolated readback test")
+          sys.addaudithook(guard)
+          runpy.run_path("tests/kr/test_kr_inbox_readback_roundtrips.py", run_name="__main__")
+          PY
+          done
+      - name: Receipt and backlog regression without operating credentials
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 python -m pytest -q tests/kr/test_kr_20261202_fill_evidence_inbox.py tests/kr/test_kr_fill_inbox_backlog_diagnostic.py

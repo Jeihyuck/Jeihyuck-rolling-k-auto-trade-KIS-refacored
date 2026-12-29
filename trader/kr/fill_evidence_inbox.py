@@ -234,6 +234,81 @@ def claim_lifecycle(order):
                or f"PB1_ENTRY:{order['strategy']}:{order.get('market')}:{order['mode']}:{order['code']}").strip()
 
 
+def _readback_scoped_order(conn, schema, scope, order_id):
+    """One original-order read, with the same positive active portfolio proof."""
+    import sqlalchemy as sa
+    from trader.kr.recovery_scope_20261104 import scoped_portfolio_predicates
+    o, e = schema.orders, schema.portfolio_epochs
+    # Match the original order_matches_recovery_scope predicates, not just
+    # epoch status. The Python native_identity check still checks all fields.
+    query = sa.select(o).where(
+        o.c.order_id == order_id,
+        o.c.strategy == "pb1_pullback_close",
+        o.c.env == scope.env,
+        o.c.trading_epoch_id == scope.trading_epoch_id,
+        sa.exists(sa.select(1).where(
+            e.c.portfolio_epoch_id == o.c.portfolio_epoch_id,
+            *scoped_portfolio_predicates(schema, scope),
+            e.c.strategy == "pb1_pullback_close",
+        )),
+    )
+    return conn.execute(query).mappings().one_or_none()
+
+
+def _readback_position_and_attempt(conn, schema, scope, day, identity, lifecycle):
+    """Read independent bounded proof sets in one statement, without a fan-out join.
+
+    Two is enough to retain the original one_or_none ambiguity fence. The
+    NULL projection carries the real column types (not text/JSON coercion of
+    quantities or booleans).  No ownership or economic predicate is dropped.
+    """
+    import sqlalchemy as sa
+    p, a, c = schema.positions, schema.execution_attempts, schema.execution_claims
+    position = sa.select(
+        sa.literal("position").label("proof_kind"),
+        p.c.entry_meta_json.label("entry_meta_json"),
+        p.c.position_meta.label("position_meta"),
+        sa.cast(sa.null(), a.c.authoritative.type).label("authoritative"),
+        sa.cast(sa.null(), a.c.cumulative_filled_qty.type).label("cumulative_filled_qty"),
+        sa.cast(sa.null(), a.c.attempt_state.type).label("attempt_state"),
+    ).where(
+        p.c.env=="practice",p.c.strategy=="pb1_pullback_close",
+        p.c.position_cycle_id==identity["position_cycle_id"],
+        p.c.portfolio_epoch_id==identity["portfolio_epoch_id"],
+        p.c.trading_epoch_id==identity["trading_epoch_id"],
+        p.c.code==identity["code"],p.c.status.in_(("OPEN","CLOSED")),
+    ).limit(2).subquery()
+    attempt = sa.select(
+        sa.literal("attempt").label("proof_kind"),
+        sa.cast(sa.null(), p.c.entry_meta_json.type).label("entry_meta_json"),
+        sa.cast(sa.null(), p.c.position_meta.type).label("position_meta"),
+        a.c.authoritative.label("authoritative"),
+        a.c.cumulative_filled_qty.label("cumulative_filled_qty"),
+        a.c.attempt_state.label("attempt_state"),
+    ).select_from(a.join(c,a.c.action_key==c.c.action_key)).where(
+        a.c.client_order_key==identity["client_order_key"],
+        c.c.env=="practice",c.c.market=="KR",
+        c.c.account_id==hashlib.sha256(scope.account_key.encode()).hexdigest(),
+        c.c.trading_epoch_id==scope.trading_epoch_id,
+        c.c.strategy_owner=="PB1",
+        c.c.lifecycle_id==lifecycle if lifecycle is not None else sa.false(),
+        c.c.trade_date==day,
+        a.c.requested_qty==identity["requested"],
+    ).limit(2).subquery()
+    rows = conn.execute(sa.union_all(sa.select(position), sa.select(attempt))).mappings().all()
+    return ([r for r in rows if r["proof_kind"] == "position"],
+            [r for r in rows if r["proof_kind"] == "attempt"])
+
+
+def _one_readback_proof(rows):
+    # Preserve the sequential reader's distinction: ambiguity raises rather
+    # than being mistaken for a missing proof or selecting an arbitrary row.
+    if len(rows) > 1:
+        from sqlalchemy.exc import MultipleResultsFound
+        raise MultipleResultsFound("Multiple rows were found when one or none was required")
+    return rows[0] if rows else None
+
+
 def durable_applied(engine, scope, day, identity, raw):
     """Read back original order, exact native fills and cumulative economics.
 
@@ -242,14 +317,13 @@ def durable_applied(engine, scope, day, identity, raw):
     """
     import sqlalchemy as sa
     from trader.db.schema import schema_for_engine
-    from trader.kr.recovery_scope_20261104 import order_matches_recovery_scope
     schema = schema_for_engine(engine)
     with engine.connect() as conn:
-        order = conn.execute(sa.select(schema.orders).where(
-            schema.orders.c.order_id == identity["order_id"])).mappings().one_or_none()
-        if (order is None or not order_matches_recovery_scope(conn=conn,schema=schema,
-                order=dict(order),strategy="pb1_pullback_close",scope=scope)
-                or native_identity(order,scope,day) != identity):
+        # Inbox inputs always carry an exact PB1 practice scope; no legacy
+        # unscoped fixture is permitted to authorize consumption.
+        order = _readback_scoped_order(conn, schema, scope, identity["order_id"])
+        if (order is None or not order.get("position_cycle_id") or not order.get("portfolio_epoch_id")
+                or not order.get("order_id") or native_identity(order,scope,day) != identity):
             raise RuntimeError("KR_INBOX_ORIGINAL_ORDER_CHANGED")
         response = order.get("response_json") or {}
         if not isinstance(response,dict):
@@ -296,14 +370,16 @@ def durable_applied(engine, scope, day, identity, raw):
             if total_qty != confirmed or abs(total_amount-notional) > Decimal("1"):
                 return False
             # The fill row alone cannot prove position or claim settlement.
-            p = schema.positions
-            position = conn.execute(sa.select(p).where(
-                p.c.env=="practice",p.c.strategy=="pb1_pullback_close",
-                p.c.position_cycle_id==identity["position_cycle_id"],
-                p.c.portfolio_epoch_id==identity["portfolio_epoch_id"],
-                p.c.trading_epoch_id==identity["trading_epoch_id"],
-                p.c.code==identity["code"],p.c.status.in_(("OPEN","CLOSED")),
-            )).mappings().one_or_none()
+            try:
+                lifecycle = claim_lifecycle(order)
+            except (TypeError,ValueError,KeyError,AttributeError,InvalidOperation,OverflowError):
+                # A malformed lifecycle cannot prove an attempt; still keep
+                # the prior position ambiguity/absence checks in order.
+                lifecycle = None
+            positions, attempts = _readback_position_and_attempt(
+                conn, schema, scope, day, identity, lifecycle,
+            )
+            position = _one_readback_proof(positions)
             if position is None:
                 return False
             if zero_cancel:
@@ -322,17 +398,9 @@ def durable_applied(engine, scope, day, identity, raw):
                         or _qty(marker.get("pnl_accounted_qty") or 0)!=confirmed
                         or abs(Decimal(str(marker.get("pnl_accounted_notional") or 0))-notional)>Decimal("1")):
                     return False
-            a,c=schema.execution_attempts,schema.execution_claims
-            attempt=conn.execute(sa.select(a).join(c,a.c.action_key==c.c.action_key).where(
-                a.c.client_order_key==identity["client_order_key"],
-                c.c.env=="practice",c.c.market=="KR",
-                c.c.account_id==hashlib.sha256(scope.account_key.encode()).hexdigest(),
-                c.c.trading_epoch_id==scope.trading_epoch_id,
-                c.c.strategy_owner=="PB1",
-                c.c.lifecycle_id==claim_lifecycle(order),
-                c.c.trade_date==day,
-                a.c.requested_qty==identity["requested"],
-            )).mappings().one_or_none()
+            if lifecycle is None:
+                return False
+            attempt = _one_readback_proof(attempts)
             return bool(attempt and attempt["authoritative"] is True
                         and _qty(attempt["cumulative_filled_qty"] or 0)==confirmed
                         and attempt["attempt_state"] in ({"CANCELLED"} if zero_cancel else
@@ -444,6 +512,21 @@ def drain(*, engine, kis, ctx, scope, day, limit=4, base=None):
         run_id=str(UUID(str(getattr(ctx,"run_id",""))))
     except (ValueError,TypeError,AttributeError):
         run_id="UNRESOLVED"
+    def timed_readback(phase, ident, raw):
+        # Distinguish the read-only proof cost from the canonical target
+        # reconciliation and SQLite queue commit. No new DB/API request.
+        began = time.monotonic()
+        outcome = "ERROR"
+        try:
+            applied = durable_applied(engine, scope, day, ident, raw)
+            outcome = "PROVEN" if applied else "UNPROVEN"
+            return applied
+        finally:
+            logging.getLogger(__name__).info(
+                "[KR_LATENCY][CCLD_DURABLE_READBACK] run_id=%s phase=%s outcome=%s elapsed_ms=%.3f",
+                run_id, phase, outcome, (time.monotonic() - began) * 1000.0,
+            )
+
     path = inbox_path(scope,day,base)
     if not path.is_file():
         logging.getLogger(__name__).info("[KR_FILL_INBOX][BACKLOG] state=UNVERIFIED reason=LOCAL_INBOX_ABSENT run_id=%s",run_id)
@@ -458,11 +541,11 @@ def drain(*, engine, kis, ctx, scope, day, limit=4, base=None):
             selected=len(receipts)
             for digest, ident, raw, received in receipts:
                 try:
-                    if not durable_applied(engine,scope,day,ident,raw):
+                    if not timed_readback("BEFORE_REPLAY", ident, raw):
                         result = reconcile_today(engine=engine,kis=kis,ctx=ctx,trade_date=day,
                             target_ack=(ident["code"],ident["side"],str(raw["odno"]),ident["client_order_key"]),
                             _inbox_evidence=(ident,raw))
-                        if not result.get("ok") or not durable_applied(engine,scope,day,ident,raw):
+                        if not result.get("ok") or not timed_readback("AFTER_REPLAY", ident, raw):
                             defer_replay(db,digest,ident["scope"])
                             deferred+=1
                             continue
