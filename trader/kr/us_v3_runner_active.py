@@ -100,6 +100,29 @@ def _runner_stage_diagnostic(stage: str, value: Any, contract: Mapping[str, Any]
         return None
     target = exact(state.get("target_qty"))
     filled = exact(state.get("cumulative_filled_qty"))
+    # The journal's cumulative quantity spans all attempts for this stage,
+    # whereas ACK/PARTIAL_FILLED refer to the *current* attempt. A retry may
+    # be ACKed with zero current fills and positive prior cumulative fills.
+    # Legacy first-attempt records may lack the base/target pair; infer a
+    # zero base only if there is no retry evidence or half-present tuple.
+    retry_fields = ("attempt_base_filled_qty", "attempt_target_qty")
+    retry_shape = any(key in state for key in retry_fields) or bool(state.get("cancelled_attempts"))
+    if retry_shape:
+        attempt_base = exact(state.get("attempt_base_filled_qty"))
+        attempt_target = exact(state.get("attempt_target_qty"))
+        attempt_filled = exact(state.get("attempt_filled_qty"))
+    else:
+        attempt_base = 0
+        attempt_target = target
+        attempt_filled = exact(state.get("attempt_filled_qty", filled))
+    attempt_qty_verified = (
+        target is not None and filled is not None
+        and attempt_base is not None and attempt_target is not None
+        and attempt_filled is not None and attempt_target > 0
+        and attempt_base + attempt_target == target
+        and attempt_base + attempt_filled == filled
+        and 0 <= attempt_filled <= attempt_target
+    )
     scope_ok = (
         state.get("version") == "kr_pb1_tp_durable_stage_v1"
         and state.get("stage") == stage
@@ -116,9 +139,10 @@ def _runner_stage_diagnostic(stage: str, value: Any, contract: Mapping[str, Any]
     elif status == "NOT_TRIGGERED":
         classification = "NOT_TRIGGERED"
     elif (status in {"ACK", "PARTIAL_FILLED"} and scope_ok and identity_ok
-          and target is not None and filled is not None and target > filled
-          and ((status == "ACK" and filled == 0)
-               or (status == "PARTIAL_FILLED" and filled > 0))):
+          and attempt_qty_verified and attempt_target > attempt_filled
+          and state.get("broker_fill_proven") is not True
+          and ((status == "ACK" and attempt_filled == 0)
+               or (status == "PARTIAL_FILLED" and attempt_filled > 0))):
         classification = "BROKER_ACCEPTED_PENDING"
     elif status == "RETRY_READY" and scope_ok and verified_tp_retry_remainder(state) is not None:
         classification = "CANCEL_REMAINDER_VERIFIED_RECHECK_REQUIRED"
@@ -126,6 +150,8 @@ def _runner_stage_diagnostic(stage: str, value: Any, contract: Mapping[str, Any]
         classification = "UNVERIFIED_OR_UNSETTLED"
     return {"status": status, "classification": classification,
             "target_qty": target, "cumulative_filled_qty": filled,
+            "attempt_base_filled_qty": attempt_base, "attempt_target_qty": attempt_target,
+            "attempt_filled_qty": attempt_filled, "attempt_qty_verified": attempt_qty_verified,
             "journal_scope_verified": scope_ok, "order_identity_present": identity_ok,
             "broker_fill_proven": state.get("broker_fill_proven") is True}
 
