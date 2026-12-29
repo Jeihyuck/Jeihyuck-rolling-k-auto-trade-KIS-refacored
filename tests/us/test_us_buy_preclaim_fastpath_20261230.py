@@ -58,7 +58,7 @@ def setup_route(engine, monkeypatch):
         "US_PORTFOLIO_GUARD_REENTRY_GUARD_ENABLED":"0",
         # Test portfolio/cash accepts the observed share shapes. This is
         # fixture data, never a production risk limit change.
-        "US_MAX_ORDER_USD":"5000",
+        "US_MAX_ORDER_USD":"5000", "US_MAX_DAILY_NOTIONAL_USD":"20000",
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(repos, "_active_us_epoch", lambda *_a, **_kw:EPOCH)
