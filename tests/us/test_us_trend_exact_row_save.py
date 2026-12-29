@@ -39,9 +39,10 @@ def fixture_url():
     # Only exact disposable GitHub PostgreSQL fixtures; never accept DB_URL.
     if os.getenv("US_TREND_EXACT_TEST_PG") == "1":
         return "postgresql+psycopg://fixture:fixture@127.0.0.1:55436/us_trend_exact"
-    if os.getenv("PBCORE_TEST_POSTGRES_URL") == (
-            "postgresql+psycopg2://postgres:postgres@localhost:5432/kr_ci"):
-        return "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/kr_ci"
+    for db in ("us_ci", "kr_ci"):
+        if os.getenv("PBCORE_TEST_POSTGRES_URL") == (
+                f"postgresql+psycopg2://postgres:postgres@localhost:5432/{db}"):
+            return f"postgresql+psycopg://postgres:postgres@127.0.0.1:5432/{db}"
     pytest.skip("exact isolated PostgreSQL service not enabled")
 
 
