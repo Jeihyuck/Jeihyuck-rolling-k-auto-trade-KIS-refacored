@@ -157,5 +157,10 @@ def take_committed_noop(*, committed, position, symbol, trade_date,
         return None
     if (committed.get("state") or {}).get("lifecycle") != proof.lifecycle:
         return None
+    # Preserve the existing observation vocabulary so the speedup is not
+    # achieved by suppressing diagnostic evidence or changing daily counters.
+    logger.info("[US_POSITION][HIGH_WATERMARK_REUSE_COMMITTED] symbol=%s lifecycle_id=%s", symbol, lifecycle_id)
+    logger.info("[US_POSITION][HIGH_WATERMARK_NOOP] symbol=%s lifecycle_id=%s saved=%.4f reason=same_cycle_same_day_non_increasing",
+                symbol, lifecycle_id, float(proof.lifecycle["high_watermark"]))
     logger.info("[US_POSITION][HIGH_WATERMARK_NOOP_ATOMIC_COMMIT] symbol=%s lifecycle_id=%s", symbol, lifecycle_id)
     return deepcopy(proof.lifecycle)

@@ -191,6 +191,8 @@ def test_native_snapshot_same_read_only_hwm_same_risk_and_exit_decisions_5_10_15
                 assert a[3]["checkout"]==2*n and b[3]["checkout"]==n
                 assert b[3]["cursor"]<a[3]["cursor"]
                 counts={f:pair[f][3] for f in ("0","1")}
+            assert stats(samples["1"])["mean_ms"] < stats(samples["0"])["mean_ms"]
+            assert stats(samples["1"])["p95_ms"] < stats(samples["0"])["p95_ms"]
             print("US_ATOMIC_HWM_ACTUAL_SNAPSHOT_SYNTHETIC",{
                 "holdings":n,"unchanged_candidates":8,"repeats":3,
                 "delay_sql_ms":2,"delay_checkout_ms":1,"counts":counts,
@@ -210,6 +212,8 @@ def test_new_high_and_confirmed_soft_breach_still_same_after_atomic_path():
             else:
                 assert row["state"]["lifecycle"]["high_watermark"]==101
                 assert row["soft_stop_breach_count"]==2
+            if price==93.0:
+                assert any(it and it[1]=="SELL" and it[2]==10 for it in pair["1"][2])
 
 
 def test_epoch_lock_held_through_risk_commit_and_proof_cannot_be_reused():
