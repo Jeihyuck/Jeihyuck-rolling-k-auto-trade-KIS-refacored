@@ -32,14 +32,14 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
 
     def _check(self,c,identity,symbol,attempt_id,obs,*,receiving=False,native_proof=None):
         physical,r,custody,cash=self._lock(c,identity,symbol,attempt_id)
-        from .original_ack_identity import original_ack_for_observation
+        from .original_ack_identity import original_ack_for_observation, receipt_ack_matches
         ack=original_ack_for_observation(c,self.g.ack_bindings,attempt_id,obs)
         if (ack is None or ack["side"]!="BUY" or ack["symbol"]!=symbol or obs.env!="practice"
                 or obs.market!=identity.market or obs.account_scope!=identity.account_id
                 or obs.trading_epoch_id!=identity.trading_epoch_id or obs.strategy_owner!=identity.strategy_owner
                 or obs.position_cycle_id!=identity.lifecycle_id or obs.client_order_key!=r["client_key"]
                 or obs.broker_trade_date!=identity.trade_date or obs.exchange!=ack["exchange"]
-                or obs.broker_order_no!=ack["broker_order_no"] or obs.side!="BUY" or obs.currency!=r["currency"]
+                or not receipt_ack_matches(ack,obs) or obs.side!="BUY" or obs.currency!=r["currency"]
                 or obs.requested_qty!=r["qty"] or type(obs.requested_qty) is not int or type(obs.cumulative_qty) is not int
                 or not 0<obs.cumulative_qty<=obs.requested_qty or obs.evidence_type!="KIS_ORDER_CUMULATIVE_ACTUAL"
                 or obs.execution_price is None):raise SettlementConflict("BUY_FILL_ACK_OR_SCOPE_UNPROVEN")
@@ -229,7 +229,11 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
             # Do not treat a cash reservation or theoretical cost as a broker
             # spendable balance. A subsequent verified refresh can release it.
             c.execute(self.buy.cash.update().where(self.g._where(self.buy.cash,key)).values(uncertain=True,revision=cash["revision"]+1))
-        settle_atomic(self.engine,obs,apply)
+        from .original_ack_identity import standard_us_numeric_receipt
+        def validate_replay(c,observation):
+            self._check(c,ident,symbol,attempt,observation,native_proof=r["native_kr_book_proof"])
+        settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if standard_us_numeric_receipt(
+            obs.market,obs.strategy_owner,obs.broker_order_no) else None)
         with self.engine.begin() as c:
             self._check(c,ident,symbol,attempt,obs,native_proof=r["native_kr_book_proof"])
             c.execute(self.g.receipts.update().where(self.g.receipts.c.digest==digest,self.g.receipts.c.state=="PENDING").values(state="APPLIED"))

@@ -257,6 +257,7 @@ def settle_atomic(
     engine: Engine,
     obs: SettlementObservation,
     apply_economic_delta: Callable[[Connection, SettlementObservation, SettlementDecision], None],
+    *, validate_replay: Callable[[Connection, SettlementObservation], None] | None = None,
 ) -> SettlementDecision:
     """Persist broker evidence, position accounting and watermark atomically.
 
@@ -295,6 +296,10 @@ def settle_atomic(
             sa.select(evidence.c.evidence_id).where(evidence.c.evidence_id == evidence_id)
         ).scalar_one_or_none()
         if existing_evidence is not None:
+            # Optional market adapter revalidates a pending replay before
+            # recognizing its prior economic commit. No delta is applied.
+            if validate_replay is not None:
+                validate_replay(conn,obs)
             return SettlementDecision(
                 settlement_key=key, evidence_id=evidence_id,
                 qty_delta=0, notional_delta=Decimal("0"),
