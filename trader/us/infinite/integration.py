@@ -4,6 +4,7 @@ import logging
 import math
 import os
 import uuid
+from copy import deepcopy
 from dataclasses import replace
 from datetime import date, datetime, timezone
 from typing import Any, Callable
@@ -881,6 +882,7 @@ def run_sleeve(*, positions: list[dict], price: float, trading_date: date, overl
                     overlay.get("tqqq_context_quality"), int(quote_stale), overlay.get("qqq_completed_close"),
                     overlay.get("qqq_ma50"), overlay.get("qqq_ma200"))
         state = repository.load_state(symbol=config.symbol)
+        state_was_loaded = state is not None
         if state is None:
             if broker.qty > 0:
                 cycle_id = repository.find_recovery_cycle_id(config.symbol) if hasattr(repository, "find_recovery_cycle_id") else None
@@ -933,7 +935,22 @@ def run_sleeve(*, positions: list[dict], price: float, trading_date: date, overl
                 repository.save_state(state)
             if needs_attribution_backfill and hasattr(repository, "backfill_tqqq_attribution"):
                 repository.backfill_tqqq_attribution(config.policy_version)
+        defer_unchanged_reconcile = False
         if state is not None:
+            # Keep reconciliation and every live read. Only a previously
+            # persisted, identical ACTIVE state may postpone its version-CAS
+            # until the decision is known. This is not an order authority.
+            prior_persisted = (
+                deepcopy(state)
+                if (state_was_loaded
+                    and isinstance(repository, InfiniteRepository)
+                    and getattr(repository, "engine", None) is not None
+                    and os.getenv("KIS_ENV", "").strip().lower() == "practice"
+                    and os.getenv("US_TQQQ_IDLE_NOOP_IO_ENABLED", "1") == "1"
+                    and broker_authoritative and broker.qty > 0
+                    and state.status == Status.ACTIVE and state.cycle_id)
+                else None
+            )
             state = repository.reconcile_metadata(state, trading_date=trading_date, broker_qty=broker.qty,
                                                   broker_average_price=broker.average_price,
                                                   core_cap=config.core_capital_usd,
@@ -945,7 +962,9 @@ def run_sleeve(*, positions: list[dict], price: float, trading_date: date, overl
             if broker.qty > 0 and state.core_filled_notional + state.reserve_filled_notional > 0 and not state.cycle_id:
                 state = replace(state, cycle_id=str(uuid.uuid4()), cycle_start_date=state.last_buy_date or trading_date,
                                 status=Status.ACTIVE)
-            repository.save_state(state)
+            defer_unchanged_reconcile = prior_persisted is not None and state == prior_persisted
+            if not defer_unchanged_reconcile:
+                repository.save_state(state)
         if state.cycle_id and hasattr(repository, "load_open_orders"):
             if (isinstance(repository, InfiniteRepository)
                     # Adapter/replay repositories may deliberately implement
@@ -1003,8 +1022,9 @@ def run_sleeve(*, positions: list[dict], price: float, trading_date: date, overl
         daily = 0.0
         pending_buy_notional = 0.0
         if decision is None:
-            pending_buy_notional = (repository.pending_buy_notional(trading_date, config.symbol)
-                                    if hasattr(repository, "pending_buy_notional") else 0.0)
+            if not defer_unchanged_reconcile:
+                pending_buy_notional = (repository.pending_buy_notional(trading_date, config.symbol)
+                                        if hasattr(repository, "pending_buy_notional") else 0.0)
             if state is not None:
                 _cycle, daily, _sells, _last, _anchor = repository.fill_accounting(state, trading_date)
             decision = evaluate(**decision_args, entry_allowed=entry_allowed,
@@ -1012,6 +1032,27 @@ def run_sleeve(*, positions: list[dict], price: float, trading_date: date, overl
         # This is the actual owner decision instant, not the earlier session
         # timestamp or a later order/router completion time.
         decision_observed_at = datetime.now(timezone.utc).isoformat()
+        if defer_unchanged_reconcile:
+            stable_no_order = (
+                decision.action in {Action.BLOCK, Action.WAIT}
+                and not decision.metadata
+                and (decision.next_status is None or decision.next_status == state.status)
+            )
+            if stable_no_order:
+                # No write, route, reservation, or state transition follows.
+                # The open-orders and today's filled BUY reads already ran;
+                # pending BUY *notional* was only used in a routed intent.
+                logger.info("[TQQQ_INF][IDLE_IO_NOOP] action=%s reason=%s "
+                            "state_cas_skipped=1 pending_buy_notional_skipped=1",
+                            decision.action.value, decision.reason)
+            else:
+                # Exact optimistic version/cycle write remains mandatory
+                # before any new metadata/transition or BUY/SELL intent.
+                # A concurrent reconciliation change fails closed here.
+                repository.save_state(state)
+                if not sell_buy_accounting_skipped:
+                    pending_buy_notional = (repository.pending_buy_notional(trading_date, config.symbol)
+                                            if hasattr(repository, "pending_buy_notional") else 0.0)
         if decision.metadata and state is not None:
             durable = {key: value for key, value in decision.metadata.items()
                        if key not in {"profit_stage", "desired_profit_stage", "tp1_sold_qty", "remaining_qty"}}
