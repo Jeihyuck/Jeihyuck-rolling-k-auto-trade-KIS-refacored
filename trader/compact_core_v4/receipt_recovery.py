@@ -19,6 +19,7 @@ from .settlement_inbox import _digest
 class ReceiptRecoveryCursor:
     scope: Scope
     after_attempt: str
+    current_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -85,13 +86,18 @@ def _review(attempt, rows, scope, account):
                                   tuple(sorted(candidates, key=lambda r: r.cumulative_qty)))
 
 
-def discover_pending_receipts(gateway, scope, *, cursor=None, attempt_limit=4, receipt_limit=32):
+def discover_pending_receipts(gateway, scope, *, cursor=None, attempt_limit=4, receipt_limit=32,
+                              current_only=False):
     """Bound work by attempts and rows; never split a large ambiguous attempt.
 
     The query is account/market scoped, including historical debts so that
     they cannot be silently lost. A historical scope needs its own review.
     PENDING and CONFLICT remain unchanged; APPLIED receipts never reenter this
-    discovery path. Concurrent arrival can require another scan; a candidate
+    discovery path. The independent current-only lane selects attempts with a
+    current date/epoch witness, then reviews every pending/conflicting row of
+    those attempts. The default full audit must still run independently to
+    expose historical and malformed debt. A selection witness is not proof.
+    Concurrent arrival can require another scan; a candidate
     list is not a transactionally locked or verified settlement snapshot.
     """
     if not isinstance(gateway, IsolatedReservationGateway) or not isinstance(scope, Scope):
@@ -99,14 +105,24 @@ def discover_pending_receipts(gateway, scope, *, cursor=None, attempt_limit=4, r
     if (type(attempt_limit) is not int or not 1 <= attempt_limit <= 32
             or type(receipt_limit) is not int or not 1 <= receipt_limit <= 128):
         raise ValueError("bounded recovery page required")
+    if type(current_only) is not bool:
+        raise ValueError("explicit recovery lane required")
     if cursor is not None and (not isinstance(cursor, ReceiptRecoveryCursor)
-            or cursor.scope != scope or not isinstance(cursor.after_attempt, str)):
+            or cursor.scope != scope or cursor.current_only is not current_only
+            or not isinstance(cursor.after_attempt, str)):
         raise ValueError("recovery cursor scope mismatch")
     account = sha256(scope.account.encode()).hexdigest()
     r = gateway.receipts
     predicate = (r.c.market == scope.market, r.c.account == account,
                  r.c.state.in_(("PENDING", "CONFLICT")))
     query = sa.select(r.c.attempt_id).where(*predicate)
+    if current_only:
+        # Filter attempt IDs only. Do not filter the second query: a mixed
+        # historical/current chain, conflict or malformed sibling must fence
+        # the whole attempt rather than disappear from revalidation.
+        query = query.where(
+            r.c.body["identity"]["trade_date"].as_string() == scope.trading_date.isoformat(),
+            r.c.body["identity"]["trading_epoch_id"].as_string() == scope.epoch)
     if cursor is not None:
         query = query.where(r.c.attempt_id > cursor.after_attempt)
     query = query.distinct().order_by(r.c.attempt_id).limit(attempt_limit + 1)
@@ -137,7 +153,7 @@ def discover_pending_receipts(gateway, scope, *, cursor=None, attempt_limit=4, r
                 results.append(_review(attempt, rows, scope, account))
             else:
                 results.append(ReceiptRecoveryAttempt(attempt, "RECHECK_CONCURRENT_CHANGE"))
-    next_cursor = ReceiptRecoveryCursor(scope, ids[attempt_limit - 1]) if len(ids) > attempt_limit else None
+    next_cursor = ReceiptRecoveryCursor(scope, ids[attempt_limit - 1], current_only) if len(ids) > attempt_limit else None
     return ReceiptRecoveryPage(tuple(results), next_cursor)
 
 
@@ -156,7 +172,7 @@ class ReceiptDrainPage:
 
 
 def drain_pending_receipts(runtime, *, cursor=None, attempt_limit=4,
-                           receipt_limit=32, max_drains=8):
+                           receipt_limit=32, max_drains=8, current_only=False):
     """Run one bounded isolated receipt-worker page, independent of order work.
 
     Only existing market-specific drain methods may apply a candidate. No
@@ -166,7 +182,9 @@ def drain_pending_receipts(runtime, *, cursor=None, attempt_limit=4,
     The cursor advances across completed/reviewed attempts only. A drain limit
     resumes at the unfinished attempt, or a fresh scan after restart, without
     losing remaining debt. This limits work count, not an individual SQL call's
-    wall time. Historical scope remains review-only.
+    wall time. Historical scope remains review-only. Current-only workers
+    do not spend their page on historical debt; schedule the default full
+    audit separately, with its own cursor. Neither lane changes authority.
     """
     from .kr_receipt_runtime import IsolatedKRReceiptRuntime
     from .us_receipt_runtime import IsolatedUSReceiptRuntime
@@ -176,7 +194,7 @@ def drain_pending_receipts(runtime, *, cursor=None, attempt_limit=4,
     if type(max_drains) is not int or not 1 <= max_drains <= 32:
         raise ValueError("bounded drain count required")
     page = runtime.discover_pending(cursor=cursor, attempt_limit=attempt_limit,
-                                    receipt_limit=receipt_limit)
+                                    receipt_limit=receipt_limit, current_only=current_only)
     attempts, used, resume = [], 0, cursor
     for attempt in page.attempts:
         if attempt.status != "READY_FOR_REVALIDATION":
@@ -203,5 +221,5 @@ def drain_pending_receipts(runtime, *, cursor=None, attempt_limit=4,
                               else "REVIEW_RECEIPT_STATE")
                     break
             attempts.append(ReceiptDrainAttempt(attempt.attempt_id, status, tuple(results)))
-        resume = ReceiptRecoveryCursor(runtime.scope, attempt.attempt_id)
+        resume = ReceiptRecoveryCursor(runtime.scope, attempt.attempt_id, current_only)
     return ReceiptDrainPage(tuple(attempts), page.next_cursor, False)
