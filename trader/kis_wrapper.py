@@ -5081,7 +5081,10 @@ class KisAPI:
     def inquire_balance_all(self, *, max_empty_retry: int = 2, max_pages: int = 20) -> dict:
         if str(getattr(self, "env", "") or "").lower() != "practice":
             return self._inquire_balance_all_serial(max_empty_retry=max_empty_retry, max_pages=max_pages)
-        key = ("practice", str(self.CANO or ""), str(self.ACNT_PRDT_CD or ""))
+        # Missing account identity falls into one conservative lease; the
+        # existing per-page native account validation remains authoritative.
+        key = ("practice", str(getattr(self, "CANO", "") or ""),
+               str(getattr(self, "ACNT_PRDT_CD", "") or ""))
         with _KR_BALANCE_PROBE_LOCK:
             if key in _KR_BALANCE_PROBES:
                 logger.warning(

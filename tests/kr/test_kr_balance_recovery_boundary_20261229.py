@@ -153,3 +153,16 @@ def test_order_invalidation_during_probe_cannot_republish_stale_cache(monkeypatc
     snap,source=api.get_balance_cached(force=False,return_source=True)
     assert source=="api" and snap["output1"]==GOOD["output1"]
     assert api.session.request.call_count==2
+
+
+def test_missing_account_fixture_preserves_pagination_failure_guard(monkeypatch):
+    api,key,gate,sleep=make_circuit_api(monkeypatch)
+    # A fixture or partially constructed adapter can lack account metadata.
+    # Lease must not replace the previously precise pagination failure.
+    del api.CANO;del api.ACNT_PRDT_CD
+    api._inquire_balance_page=MagicMock(return_value=dict(
+        GOOD,ctx_area_fk100="next",ctx_area_nk100="next"))
+    with pytest.raises(kw.KisBalanceUnavailable,match="PAGINATION_STALLED"):
+        api.inquire_balance_all(max_pages=5)
+    with pytest.raises(kw.KisBalanceUnavailable,match="PAGINATION_INCOMPLETE"):
+        api.inquire_balance_all(max_pages=1)
