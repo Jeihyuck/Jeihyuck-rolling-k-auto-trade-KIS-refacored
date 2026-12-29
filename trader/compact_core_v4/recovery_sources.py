@@ -8,6 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from hashlib import sha256
 import json
+import re
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,24 @@ class OriginalOrder:
                 and (self.filled==0)==(self.notional==0)
                 and ((self.cancelled>0 and isinstance(self.cancel_order_no,str) and bool(self.cancel_order_no)
                       and self.cancel_order_no!=self.order_no) or (self.cancelled==0 and self.cancel_order_no is None)))
+
+
+def original_book_number(market, value):
+    """Canonical comparison only for positive ASCII US numeric IDs.
+
+    The raw complete-page digest and all stored source strings stay unchanged.
+    Opaque fixture IDs and KR original identifiers retain exact matching.
+    """
+    if market=="US" and isinstance(value,str) and re.fullmatch(r"[0-9]{1,20}",value):
+        return value.lstrip("0") or value
+    return value
+
+
+def original_book_number_aliases(market,value):
+    number=original_book_number(market,value)
+    if market=="US" and isinstance(number,str) and re.fullmatch(r"[1-9][0-9]{0,19}",number):
+        return tuple(number.zfill(n) for n in range(len(number),21))
+    return (value,)
 
 
 def order_rows_digest(rows):
@@ -71,8 +90,8 @@ class OriginalBook:
                 and all(x is True for x in (self.complete,self.all_symbols,self.all_sides,self.all_statuses,self.all_exchanges))
                 and isinstance(self.rows,tuple) and all(isinstance(r,OriginalOrder) and r.valid() for r in self.rows)):
             return False
-        keys=[(r.exchange,r.order_no) for r in self.rows]
-        cancels=[(r.exchange,r.cancel_order_no) for r in self.rows if r.cancel_order_no is not None]
+        keys=[(r.exchange,original_book_number(market,r.order_no)) for r in self.rows]
+        cancels=[(r.exchange,original_book_number(market,r.cancel_order_no)) for r in self.rows if r.cancel_order_no is not None]
         return (len(set(keys))==len(keys) and len(set(cancels))==len(cancels)
                 and not set(keys)&set(cancels) and self.rows_sha256==order_rows_digest(self.rows))
 
