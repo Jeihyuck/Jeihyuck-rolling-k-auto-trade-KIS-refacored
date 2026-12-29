@@ -74,6 +74,60 @@ class FinalOriginalOrderClose(unittest.TestCase):
         with self.engine.begin() as c:c.execute(evidence.update().where(evidence.c.broker_order_no=="buy-broker").values(side="SELL"))
         self.assertIn("FINAL_NATIVE_PRICED_LEDGER_UNPROVEN",self.check(cutoff,balance,orders).symbols[0].reasons)
 
+    def test_close_reports_orphan_evidence_even_when_all_originals_and_holdings_match(self):
+        args=self.build("KR")
+        self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",self.check(*args).state)
+        with self.engine.begin() as c:
+            row=dict(c.execute(sa.select(evidence).where(evidence.c.broker_order_no=="buy-broker").limit(1)).mappings().one())
+            c.execute(evidence.insert().values(**(row|{"evidence_id":"orphan-evidence","settlement_key":"missing-application"})))
+        self.restart()
+        report=self.check(*args)
+        self.assertEqual("REVIEW_REQUIRED",report.state)
+        self.assertIn("FINAL_NATIVE_EVIDENCE_WITHOUT_APPLICATION",report.global_reasons)
+        self.assertEqual((),report.symbols)
+
+    def test_close_rejects_conflicting_nonlast_evidence_but_keeps_valid_partial_history(self):
+        args=self.build("US")
+        self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",self.check(*args).state)
+        with self.engine.begin() as c:
+            prior=c.execute(sa.select(evidence.c.evidence_id,evidence.c.settlement_key)
+                .where(evidence.c.broker_order_no=="sell-broker",evidence.c.confirmed_cumulative_qty==1)).one()
+            last=c.execute(sa.select(applications.c.last_evidence_id).where(applications.c.settlement_key==prior.settlement_key)).scalar_one()
+            self.assertNotEqual(prior.evidence_id,last)
+            c.execute(evidence.update().where(evidence.c.evidence_id==prior.evidence_id)
+                .values(confirmed_cumulative_qty=6))
+        self.restart()
+        report=self.check(*args)
+        self.assertEqual("REVIEW_REQUIRED",report.state)
+        self.assertIn("FINAL_NATIVE_EVIDENCE_APPLICATION_CONFLICT",report.global_reasons)
+        self.assertEqual((),report.symbols)
+        # Other independent identities with the same key are not credited.
+        with self.engine.begin() as c:
+            c.execute(evidence.update().where(evidence.c.evidence_id==prior.evidence_id)
+                .values(confirmed_cumulative_qty=1,account_scope="foreign"))
+        report=self.check(*args)
+        self.assertIn("FINAL_NATIVE_EVIDENCE_APPLICATION_CONFLICT",report.global_reasons)
+
+    def test_close_scoped_evidence_cannot_be_linked_to_foreign_application(self):
+        args=self.build("KR")
+        with self.engine.begin() as c:
+            row=dict(c.execute(sa.select(evidence).where(evidence.c.broker_order_no=="buy-broker").limit(1)).mappings().one())
+            application=dict(c.execute(sa.select(applications).where(applications.c.settlement_key==row["settlement_key"])).mappings().one())
+            c.execute(applications.insert().values(**(application|{"settlement_key":"foreign-application","account_scope":"foreign"})))
+            c.execute(evidence.insert().values(**(row|{"evidence_id":"wrong-account-link","settlement_key":"foreign-application"})))
+        r=self.check(*args)
+        self.assertEqual(("FINAL_NATIVE_EVIDENCE_APPLICATION_CONFLICT",),r.global_reasons)
+        self.assertEqual((),r.symbols)
+
+    def test_close_orphan_check_is_scoped_to_original_account_market_day(self):
+        args=self.build("KR")
+        with self.engine.begin() as c:
+            row=dict(c.execute(sa.select(evidence).where(evidence.c.broker_order_no=="buy-broker").limit(1)).mappings().one())
+            for i,changes in enumerate(({"account_scope":"foreign"},{"market":"US"},
+                    {"broker_trade_date":self.s.trading_date-timedelta(days=1)},{"env":"live"})):
+                c.execute(evidence.insert().values(**(row|{"evidence_id":f"foreign-{i}","settlement_key":f"unrelated-{i}"}|changes)))
+        self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",self.check(*args).state)
+
     def test_native_terminal_without_authoritative_ack_not_clear(self):
         cutoff,balance,orders=self.build("US")
         with self.engine.begin() as c:c.execute(self.g.attempts.update().where(self.g.attempts.c.attempt_id=="final").values(authoritative=False))

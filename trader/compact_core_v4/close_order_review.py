@@ -193,8 +193,38 @@ def compare_orders(g, conn, buy_gate, scope, key, snapshot, cutoff, now, global_
         ).select_from(applications.outerjoin(evidence,applications.c.last_evidence_id==evidence.c.evidence_id)).where(
         applications.c.env=="practice",applications.c.market==scope.market,
         applications.c.account_scope==key["account"],applications.c.broker_trade_date==scope.trading_date)
+    # Last-evidence projection alone misses orphan evidence and conflicting
+    # earlier observations even if all current broker orders/holdings match.
+    # Preserve the single ledger SELECT and return only bounded reason markers,
+    # never transfer entire historical evidence chains to Python. A valid prior
+    # partial may be less than the application watermark, not greater.
+    ev=evidence.alias("close_all_evidence");app=applications.alias("close_evidence_application")
+    def scoped(table):
+        return sa.and_(table.c.env=="practice",table.c.market==scope.market,
+            table.c.account_scope==key["account"],table.c.broker_trade_date==scope.trading_date)
+    orphan=sa.exists(sa.select(1).select_from(ev).where(scoped(ev),
+        ~sa.exists(sa.select(1).select_from(app).where(app.c.settlement_key==ev.c.settlement_key))))
+    fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
+            "client_order_key","broker_trade_date","exchange","side","currency")
+    mismatch=sa.or_(*(ev.c[field]!=app.c[field] for field in fields),
+        ev.c.confirmed_cumulative_qty<0,ev.c.confirmed_cumulative_qty>app.c.applied_qty)
+    # Independently scope both sides of the join. A corrupt foreign evidence
+    # row may use an own-account key, or an own-account observation may point
+    # to foreign application. Neither side may hide that linkage conflict.
+    def linked_conflict(table):
+        return sa.exists(sa.select(1).select_from(ev.join(app,ev.c.settlement_key==app.c.settlement_key))
+            .where(scoped(table),mismatch))
+    conflict=sa.or_(linked_conflict(ev),linked_conflict(app))
+    def marker(reason,condition):
+        return sa.select(*(sa.cast(sa.null(),col.type).label(col.key) for col in q.selected_columns),
+            sa.literal(reason).label("evidence_review_reason")).where(condition)
+    ledger_with_review=sa.union_all(q.add_columns(sa.cast(sa.null(),sa.Text).label("evidence_review_reason")),
+        marker("FINAL_NATIVE_EVIDENCE_WITHOUT_APPLICATION",orphan),
+        marker("FINAL_NATIVE_EVIDENCE_APPLICATION_CONFLICT",conflict))
     by_ledger={};ledger_clients=set()
-    for l in conn.execute(q).mappings():
+    for l in conn.execute(ledger_with_review).mappings():
+        if l["evidence_review_reason"] is not None:
+            global_reasons.add(l["evidence_review_reason"]);continue
         lk=(l["trading_epoch_id"],l["strategy_owner"],l["position_cycle_id"],l["client_order_key"],l["exchange"],l["side"])
         by_ledger.setdefault(lk,[]).append(l)
         ledger_clients.add((*lk[:4],lk[5]))
