@@ -105,6 +105,60 @@ class USAckAlias(unittest.TestCase):
             self.assertEqual("0000000123",c.execute(sa.select(self.g.ack_bindings.c.broker_order_no)).scalar_one())
         self.assertEqual(1,self.count(applications))
 
+    def test_activity_rejects_numeric_peer_even_outside_requested_manifest(self):
+        from trader.compact_core_v4.order_activity_review import inspect_attempt_activity
+        self.prepare()
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",self.ack("US",broker_order_no="0000000123"))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",self.sell("124"))
+        scope=Scope("US",self.scope.account,self.scope.trading_date,self.scope.epoch)
+        def report(ids=("a",)):
+            return inspect_attempt_activity(self.g,self.buy,scope=scope,attempt_ids=ids)
+        self.assertEqual(("CONFIRMED_ORDER_ACTIVITY",1),(report().state,report().buy.acknowledged))
+        with self.engine.begin() as db:
+            db.execute(self.g.ack_bindings.update().where(
+                self.g.ack_bindings.c.attempt_id=="sell").values(broker_order_no="123"))
+        for ids in (("a",),("sell",),("a","sell")):
+            with self.subTest(ids=ids):
+                observed=[]
+                def trace(c,cu,s,p,ctx,m):observed.append(s)
+                sa.event.listen(self.engine,"before_cursor_execute",trace)
+                try:r=report(ids)
+                finally:sa.event.remove(self.engine,"before_cursor_execute",trace)
+                self.assertEqual(("REVIEW_REQUIRED",len(ids),0,0),
+                    (r.state,r.unknown,r.buy.acknowledged,r.sell.acknowledged))
+                self.assertEqual(1,len(observed))
+                self.assertTrue(observed[0].lstrip().upper().startswith("SELECT"))
+        # An equal broker number in another exchange is a distinct order.
+        with self.engine.begin() as db:
+            db.execute(self.g.ack_bindings.update().where(
+                self.g.ack_bindings.c.attempt_id=="sell").values(exchange="NYSE"))
+        r=report(("a","sell"))
+        self.assertEqual(("CONFIRMED_ORDER_ACTIVITY",0,1,1),
+            (r.state,r.unknown,r.buy.acknowledged,r.sell.acknowledged))
+
+    def test_activity_rejects_zero_buy_projection_with_authoritative_partial_claim(self):
+        from trader.compact_core_v4.order_activity_review import inspect_attempt_activity
+        self.prepare();settlement_md.create_all(self.engine)
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",self.ack("US",broker_order_no="0000000123"))
+        buy=IsolatedBuySettlementInbox(self.buy)
+        scope=Scope("US",self.scope.account,self.scope.trading_date,self.scope.epoch)
+        ident=SemanticActionIdentity("practice",self.account,"US",scope.epoch,"US_STANDARD","newA","ENTRY",scope.trading_date)
+        obs=SettlementObservation("practice","US",self.account,scope.epoch,"US_STANDARD","newA","key-a",
+            scope.trading_date,"NASD","123","BUY",3,1,"KIS_ORDER_CUMULATIVE_ACTUAL","proof1","USD",Decimal(19))
+        d=buy.receive(identity=ident,symbol="A",attempt_id="a",observation=obs,authoritative_fill=True)
+        self.assertEqual("APPLIED",buy.drain(d))
+        def report():return inspect_attempt_activity(self.g,self.buy,scope=scope,attempt_ids=("a",))
+        self.assertEqual(1,report().buy.filled_qty)
+        with self.engine.begin() as db:
+            db.execute(self.buy.reserved.update().where(self.buy.reserved.c.attempt_id=="a").values(filled_qty=0))
+        r=report()
+        self.assertEqual(("REVIEW_REQUIRED",1,1,0),(r.state,r.unknown,r.buy.acknowledged,r.buy.filled_qty))
+        with self.engine.begin() as db:
+            db.execute(self.buy.reserved.update().where(self.buy.reserved.c.attempt_id=="a").values(filled_qty=1))
+        self.assertEqual(("CONFIRMED_ORDER_ACTIVITY",1),(report().state,report().buy.filled_qty))
+        self.assertEqual("APPLIED",buy.drain(d))
+        self.assertEqual(1,report().buy.filled_qty)
+
     def test_economic_replay_rechecks_peer_alias_before_receipt_is_applied(self):
         self.prepare();settlement_md.create_all(self.engine)
         self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",self.ack("US",broker_order_no="0000000123"))
