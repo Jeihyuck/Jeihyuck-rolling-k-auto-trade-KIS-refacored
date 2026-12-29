@@ -9,6 +9,7 @@ on:
       - trader/pb1_runner.py
       - trader/kis_wrapper.py
       - tests/kr/test_kr_session_cooperative_stop.py
+      - tests/kr/test_kr_session_drain_deadline.py
       - tests/kr/test_kr_session_stop_native_boundary.py
       - .github/workflows/kr-session-cooperative-stop-ci.yml
 permissions:
@@ -28,7 +29,9 @@ jobs:
         env:
           PYTHONPATH: "."
           PYTHON_DOTENV_DISABLED: "1"
-        run: python tests/kr/test_kr_session_cooperative_stop.py
+        run: |
+          python tests/kr/test_kr_session_cooperative_stop.py
+          python tests/kr/test_kr_session_drain_deadline.py
       - name: Real module boundaries with fake HTTP and no credentials
         env:
           PYTHONPATH: "."

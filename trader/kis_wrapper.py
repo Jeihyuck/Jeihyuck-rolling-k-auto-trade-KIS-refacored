@@ -381,6 +381,10 @@ def kr_tick_remaining_sec(stage_deadline: float | None = None) -> float:
         deadlines.append(float(tick_deadline))
     if stage_deadline is not None:
         deadlines.append(float(stage_deadline))
+    from trader.kr.session_stop import session_drain_deadline
+    drain_deadline = session_drain_deadline()
+    if drain_deadline is not None:
+        deadlines.append(drain_deadline)
     if not deadlines:
         return float("inf")
     return max(0.0, min(deadlines) - time.monotonic())
@@ -427,9 +431,13 @@ def _kr_sleep_with_budget(
             remaining,
         )
         return False
+    from trader.kr.session_stop import session_drain_scope_active, session_drain_sleep
     with measure_kr_tick_io("KIS_WAIT", current_kr_tick_wait_reason()):
-        time.sleep(delay)
-    return True
+        if not session_drain_scope_active():
+            # Retain original unscoped sleep and its existing clock contract.
+            time.sleep(delay)
+            return True
+        return session_drain_sleep(delay, monotonic=time.monotonic, sleep=time.sleep)
 
 
 class DataEmptyError(Exception):
@@ -1749,6 +1757,11 @@ class KisAPI:
             endpoint or _endpoint_name(url),
         )
         
+        # Check the owned drain before optional admission/throttle work.
+        from trader.kr.session_stop import check_native_http_stop, session_drain_deadline
+        if session_drain_deadline() is not None:
+            check_native_http_stop(environment=self.env, method=method, path=_endpoint_path(url),
+                                   monotonic=time.monotonic)
         # ✅ Proactive endpoint-specific throttling
         if endpoint and self._rate_limit_safe_enabled():
             endpoint_intervals = {
@@ -1821,8 +1834,8 @@ class KisAPI:
 
         endpoint_name = endpoint or _endpoint_name(url)
         path_lower = _endpoint_path(url)
-        from trader.kr.session_stop import check_native_http_stop
-        check_native_http_stop(environment=self.env, method=method, path=path_lower)
+        check_native_http_stop(environment=self.env, method=method, path=path_lower,
+                               monotonic=time.monotonic)
         no_retry_inquire_investor = "inquire-investor" in path_lower
         practice_balance_read = (
             str(self.env or "").lower() == "practice"
@@ -2054,6 +2067,9 @@ class KisAPI:
 
             try:
                 stage_deadline = getattr(self, "_kr_stage_deadline", None)
+                if method.upper() == "GET":
+                    check_native_http_stop(environment=self.env, method=method, path=path_lower,
+                                           monotonic=time.monotonic)
                 request_timeout = _kr_bounded_timeout(
                     configured_timeout, stage_deadline=stage_deadline
                 )
@@ -2110,7 +2126,13 @@ class KisAPI:
                 # TERM; retain normal ACK or uncertain-response handling.
                 _assert_practice_krx_year_end_order_open(self.env, method, path_lower)
                 check_native_http_stop(environment=self.env, method=method, path=path_lower,
-                                       native_boundary=True)
+                                       native_boundary=True, monotonic=time.monotonic)
+                if method.upper() == "GET" and session_drain_deadline() is not None:
+                    # TERM may arrive between earlier sizing and admission.
+                    # Bound the allowed receipt read at the final native seam.
+                    request_timeout = _kr_bounded_timeout(
+                        configured_timeout, stage_deadline=stage_deadline
+                    )
                 # One source event per *actual* HTTP attempt. The receipt
                 # identifier is created only at the network boundary, never
                 # when an OHLCV response is replayed from memory or disk.
@@ -2641,7 +2663,9 @@ class KisAPI:
                         "[토큰] rate limit 감지 -> cache reload before retry retry_after=%s",
                         retry_after,
                     )
-                    time.sleep(retry_after)
+                    from trader.kr.session_stop import session_drain_sleep
+                    if not session_drain_sleep(retry_after, monotonic=time.monotonic, sleep=time.sleep):
+                        raise
                     cache_after_wait = self._load_token_cache_file(cache_path, time.time())
                     if cache_after_wait:
                         return cache_after_wait
@@ -2650,7 +2674,9 @@ class KisAPI:
                     msg = str(exc)
                     if "EGW00133" in msg or "1분당 1회" in msg or "1분 1회" in msg or "1 minute" in msg:
                         logger.warning("[토큰] legacy rate-limit text 감지 -> cache reload before retry retry_after=65")
-                        time.sleep(65)
+                        from trader.kr.session_stop import session_drain_sleep
+                        if not session_drain_sleep(65, monotonic=time.monotonic, sleep=time.sleep):
+                            raise KisTokenRateLimitError(str(exc), retry_after=65) from exc
                         cache_after_wait = self._load_token_cache_file(cache_path, time.time())
                         if cache_after_wait:
                             return cache_after_wait
@@ -5035,6 +5061,11 @@ class KisAPI:
     def _inquire_balance_page(self, fk: str, nk: str) -> dict:
         """잔고 1페이지 호출(예외는 상위에서 처리)."""
         url = f"{API_BASE_URL}/uapi/domestic-stock/v1/trading/inquire-balance"
+        from trader.kr.session_stop import session_drain_deadline
+        if self.env == "practice" and session_drain_deadline() is not None:
+            # Stop before token acquisition, quota admission or native read.
+            # No broker failure, no authoritative empty account.
+            raise KisBalancePreRequestDeferred("KR_SESSION_STOP_REQUESTED")
         if _kr_balance_fast_fail_enabled(self.env, "GET", url):
             _require_kr_balance_circuit_ready("GET", url, "before_headers")
         meta = self._account_param_meta()
@@ -5175,12 +5206,17 @@ class KisAPI:
         last_error: Exception | None = None
         page_count = 0
         seen_cursors: set[tuple[str, str]] = set()
+        from trader.kr.session_stop import PB1SessionStopBeforeRead
         while True:
             page_count += 1
             if page_count > max(1, int(max_pages)):
                 raise KisBalanceUnavailable("KR_BALANCE_PAGINATION_INCOMPLETE")
             try:
                 j = self._inquire_balance_page(fk, nk)
+            except PB1SessionStopBeforeRead as stop_exc:
+                # TERM during headers/admission cannot turn a partially read
+                # book into a complete balance or count as a broker failure.
+                raise KisBalancePreRequestDeferred("KR_SESSION_STOP_REQUESTED") from stop_exc
             except (KisBalanceCircuitOpen, KisBalancePreRequestDeferred):
                 # Preserve whole-snapshot uncertainty. Never return any
                 # preceding pages, or spend retries on a known open circuit.

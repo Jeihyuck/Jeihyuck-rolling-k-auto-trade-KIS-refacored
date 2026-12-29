@@ -8683,20 +8683,24 @@ def run_once(
                 # Preserve the original 40-slot WS owner-first prewarm.  The
                 # early owner evaluation must not regress subscription timing.
                 from trader.kr.infinite.runner import prewarm_kr_infinite_price
-                prewarm_kr_infinite_price("122630")
+                from trader.kr.session_stop import session_drain_scope
+                with session_drain_scope(None, None):
+                    prewarm_kr_infinite_price("122630")
             except Exception as prewarm_exc:
                 logger.warning("[KR_INF][PRICE_PREWARM][FAIL_SOFT] err=%s", prewarm_exc)
             try:
                 from trader.kr.infinite.runner import run_kr_infinite_sleeve_tick
-                kr_inf_run_result = run_kr_infinite_sleeve_tick(
-                    kis=kis, balance_snapshot=balance_snapshot_raw or {},
-                    env=env_effective, trade_date=trade_date,
-                    allow_entry=bool(
-                        order_allowed and calc_allowed
-                        and getattr(engine_runner, "_kr_exit_pass_ok", False)
-                        and getattr(engine_runner, "_kr_post_exit_reconcile_ok", True)
-                    ),
-                )
+                from trader.kr.session_stop import session_drain_scope
+                with session_drain_scope(None, None):
+                    kr_inf_run_result = run_kr_infinite_sleeve_tick(
+                        kis=kis, balance_snapshot=balance_snapshot_raw or {},
+                        env=env_effective, trade_date=trade_date,
+                        allow_entry=bool(
+                            order_allowed and calc_allowed
+                            and getattr(engine_runner, "_kr_exit_pass_ok", False)
+                            and getattr(engine_runner, "_kr_post_exit_reconcile_ok", True)
+                        ),
+                    )
                 engine_runner._kr_infinite_submit_attempted = bool(
                     getattr(kr_inf_run_result, "submit_attempted", False)
                     or kr_inf_run_result.submitted
@@ -9900,7 +9904,10 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 try:
                     # Scope only the canonical serial run_once; alarm cleanup
                     # precedes listener detach, and errors still propagate.
-                    with _kr_sql_timing:
+                    from trader.kr.session_stop import session_drain_scope
+                    with _kr_sql_timing, session_drain_scope(
+                        _kr_stop_callback, lambda: stop_requested.get("mono"),
+                    ):
                         _watchdog_call_started = time_mod.monotonic()
                         _touched, _did_work, metrics, last_phase, result_status = _run_once_with_hard_timeout(
                             timeout_sec=tick_timeout_sec,
