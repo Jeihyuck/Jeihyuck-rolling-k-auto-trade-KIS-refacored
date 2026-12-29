@@ -112,3 +112,67 @@ class OriginalAckReviewTest(unittest.TestCase):
         self.assertEqual("DEFERRED_BUDGET",got[0].status)
         self.assertEqual(1,len(self.calls))
         self.assertEqual(0,self.count(self.g.cancel_proofs))
+
+    def use_numeric_ack(self):
+        self.start("US")
+        with self.engine.begin() as c:
+            c.execute(self.g.ack_bindings.update().where(self.g.ack_bindings.c.attempt_id=="a").values(broker_order_no="0000000123"))
+        return OriginalOrder("A",self.exchange,"123","SELL",10,10,0,0,Decimal(1000))
+
+    def test_original_book_unpadded_alias_is_exact_read_only_match(self):
+        row=self.use_numeric_ack()
+        got=self.run_review(self.book((row,)))[0]
+        self.assertEqual("BROKER_FULL_FILL_REVIEW",got.status)
+        self.assertEqual((0,10,Decimal(1000)),(got.local_filled,got.native_filled,got.native_notional))
+        with self.engine.connect() as c:
+            self.assertEqual("0000000123",c.execute(sa.select(self.g.ack_bindings.c.broker_order_no)).scalar_one())
+            self.assertEqual((0,False),tuple(c.execute(sa.select(self.g.reservations.c.filled,self.g.reservations.c.terminal)).one()))
+        self.assertEqual(0,self.count(applications))
+        self.assertEqual(1,len(self.calls))
+
+    def test_duplicate_numeric_alias_in_book_is_not_complete_proof(self):
+        row=self.use_numeric_ack()
+        duplicate=replace(row,order_no="0000000123",symbol="B")
+        self.assertEqual("ORIGINAL_BOOK_UNPROVEN",self.run_review(self.book((row,duplicate)))[0].status)
+
+    def test_cancel_alias_and_original_collision_is_not_complete_proof(self):
+        row=self.use_numeric_ack()
+        cancel=replace(row,order_no="0000000123",filled=0,cancelled=10,notional=Decimal(0),cancel_order_no="123")
+        self.assertEqual("ORIGINAL_BOOK_UNPROVEN",self.run_review(self.book((cancel,)))[0].status)
+
+    def test_legacy_local_alias_collision_blocks_even_single_target(self):
+        row=self.use_numeric_ack()
+        with self.engine.begin() as c:
+            old=dict(c.execute(sa.select(self.g.ack_bindings)).mappings().one())
+            c.execute(self.g.ack_bindings.insert().values(**(old|{"attempt_id":"other","symbol":"B","broker_order_no":"123"})))
+        self.assertEqual("LOCAL_ACK_IDENTITY_CONFLICT",self.run_review(self.book((row,)))[0].status)
+        self.assertEqual(0,len(self.calls))
+
+    def test_other_exchange_alias_is_not_a_match(self):
+        row=self.use_numeric_ack()
+        self.assertEqual("ORIGINAL_BOOK_NO_MATCH",self.run_review(self.book((replace(row,exchange="NYSE"),)))[0].status)
+
+    def test_same_key_other_exchange_is_not_duplicate_book_identity(self):
+        row=self.use_numeric_ack()
+        other=replace(row,order_no="0000000123",exchange="NYSE",symbol="B")
+        self.assertEqual("BROKER_FULL_FILL_REVIEW",self.run_review(self.book((row,other)))[0].status)
+
+    def test_numeric_batch_uses_one_book_and_two_local_selects(self):
+        row=self.use_numeric_ack()
+        original=replace(self.scope,trading_date=self.ident.trade_date)
+        other=self.identity(life="life3",scope=original)
+        self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve("b",scope=original,ident=other,symbol="B"))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",self.inbox.bind_ack(identity=other,symbol="B",attempt_id="b",client_key="key-b",
+            broker_order_no="0000000124",exchange=self.exchange,proof_digest="ack-b",authoritative_ack=True))
+        peer=OriginalOrder("B",self.exchange,"124","SELL",10,0,0,10,Decimal(0))
+        statements=[]
+        def capture(c,cursor,stmt,p,ctx,m):statements.append(stmt.strip().upper())
+        sa.event.listen(self.engine,"before_cursor_execute",capture)
+        try:
+            res=self.run_review(self.book((row,peer)),(self.target,RecoveryTarget(other,"B","b")))
+        finally:
+            sa.event.remove(self.engine,"before_cursor_execute",capture)
+        self.assertEqual(["BROKER_FULL_FILL_REVIEW","BROKER_OPEN_REVIEW"],[x.status for x in res])
+        self.assertEqual(1,len(self.calls))
+        self.assertEqual(2,sum(s.startswith("SELECT") and "CC_V4_ISO_ACK" in s for s in statements))
+        self.assertFalse(any(s.startswith(("INSERT","UPDATE","DELETE")) for s in statements))

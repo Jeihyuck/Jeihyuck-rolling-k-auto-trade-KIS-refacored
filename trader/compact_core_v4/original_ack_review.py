@@ -17,7 +17,7 @@ from .boundary_recovery import RecoveryTarget, RecoverySourceUnavailable
 from .decision_events import Scope
 from .reservation_gateway import IsolatedReservationGateway
 from .recovery_budget import BoundaryRecoveryBudget, RecoveryBudgetExpired
-from .recovery_sources import OriginalBook, order_rows_digest
+from .recovery_sources import OriginalBook, order_rows_digest, original_book_number, original_book_number_aliases
 
 
 @dataclass(frozen=True)
@@ -81,18 +81,39 @@ def review_original_acks(gateway, *, scope, targets, read_original, now, budget)
             budget.prepare(c,"ack_preview_local")
             rows={row["attempt_id"]:row for row in c.execute(q).mappings().all()}
             budget.require("ack_preview_local_done")
+            # A prior raw ACK alias collision anywhere in the exact account,
+            # session and exchange is not valid evidence even for a one-target
+            # preview. One bounded identity query for the entire batch.
+            numeric=[row for row in rows.values() if len(original_book_number_aliases(
+                scope.market,row["broker_order_no"]))>1]
+            conflicts=set()
+            if numeric:
+                budget.prepare(c,"ack_preview_aliases")
+                peers=c.execute(sa.select(k.c.attempt_id,k.c.trade_date,k.c.exchange,k.c.broker_order_no).where(
+                    k.c.market==scope.market,k.c.account==account,sa.or_(*[
+                        sa.and_(k.c.trade_date==row["trade_date"],k.c.exchange==row["exchange"],
+                                k.c.broker_order_no.in_(original_book_number_aliases(scope.market,row["broker_order_no"])))
+                        for row in numeric]))).mappings().all()
+                budget.require("ack_preview_aliases_done")
+                for row in numeric:
+                    if any(peer["attempt_id"]!=row["attempt_id"] and peer["trade_date"]==row["trade_date"]
+                            and peer["exchange"]==row["exchange"] and original_book_number(scope.market,peer["broker_order_no"])
+                            ==original_book_number(scope.market,row["broker_order_no"]) for peer in peers):
+                        conflicts.add(row["attempt_id"])
     except RecoveryBudgetExpired:
         return tuple(status(t,"DEFERRED_BUDGET") for t in targets)
     except sa.exc.DBAPIError as exc:
         if (getattr(exc.orig,"sqlstate",None) or getattr(exc.orig,"pgcode",None)) in ("57014","55P03"):
             return tuple(status(t,"DEFERRED_BUDGET") for t in targets)
         raise
-    results=[];books={}
+    results=[];books={};indexes={}
     for target in targets:
         ident=target.identity;day=ident.trade_date;row=rows.get(target.attempt_id)
         fields=("env","account_id","market","trading_epoch_id","strategy_owner","lifecycle_id","action","trade_date","action_instance")
         if row is None or row["symbol"]!=target.symbol or row["action_key"]!=ident.action_key or any(row[f]!=getattr(ident,f) for f in fields):
             results.append(status(target,"LOCAL_ACK_SCOPE_UNPROVEN"));continue
+        if target.attempt_id in conflicts:
+            results.append(status(target,"LOCAL_ACK_IDENTITY_CONFLICT"));continue
         try:
             budget.require("ack_preview_source")
             if day not in books:
@@ -102,11 +123,13 @@ def review_original_acks(gateway, *, scope, targets, read_original, now, budget)
                 ended=now();budget.require("ack_preview_received")
                 books[day]=book if isinstance(book,OriginalBook) and book.verified(
                     market=scope.market,account_scope=account,query_date=day,started=started,ended=ended) else None
+                if books[day] is not None:
+                    indexes[day]={(o.exchange,original_book_number(scope.market,o.order_no)):o for o in book.rows}
         except RecoveryBudgetExpired:
             results.append(status(target,"DEFERRED_BUDGET"));continue
         book=books[day]
         if book is None:results.append(status(target,"ORIGINAL_BOOK_UNPROVEN"));continue
-        original=next((o for o in book.rows if (o.exchange,o.order_no)==(row["exchange"],row["broker_order_no"])),None)
+        original=indexes[day].get((row["exchange"],original_book_number(scope.market,row["broker_order_no"])))
         if original is None:results.append(status(target,"ORIGINAL_BOOK_NO_MATCH"));continue
         if (original.symbol!=target.symbol or original.side!="SELL" or original.requested!=row["requested"]
                 or original.filled<row["filled"] or (scope.market=="KR" and original.notional!=original.notional.to_integral_value())):

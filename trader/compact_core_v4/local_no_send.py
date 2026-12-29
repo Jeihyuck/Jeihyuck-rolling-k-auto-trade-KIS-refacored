@@ -15,6 +15,35 @@ from .decision_events import Scope
 from .reservation_gateway import IsolatedReservationGateway,ReservationResult
 
 
+def pretrade_no_send_conflict(conn, g, *, identity, attempt_id, client_key):
+    """Run inside the account writer lock, both at retirement and rearm.
+
+    Prior-cycle economic evidence for the same client key is contradictory
+    regardless of its epoch, owner or fill quantity. A missing ledger cannot
+    establish evidence of absence. Do not inspect or mutate foreign accounts.
+    """
+    from trader.settlement.schema import applications, evidence
+    inspector = sa.inspect(conn)
+    if not all(inspector.has_table(table.name, schema=table.schema) for table in (applications, evidence)):
+        return "LOCAL_NO_SEND_ECONOMIC_SCHEMA_UNPROVEN"
+    t, a = g.attempts, g.actions
+    duplicate = sa.exists(sa.select(t.c.attempt_id).select_from(t.join(a,t.c.action_key==a.c.action_key)).where(
+        t.c.attempt_id!=attempt_id,t.c.client_order_key==client_key,
+        a.c.env==identity.env,a.c.market==identity.market,a.c.account_id==identity.account_id))
+    external = [sa.exists(sa.select(table.c.attempt_id).where(table.c.attempt_id==attempt_id))
+                for table in (g.dispatch_journal,g.ack_bindings,g.receipts,g.cancel_proofs)]
+    external += [sa.exists(sa.select(table.c.settlement_key).where(
+        table.c.env==identity.env,table.c.market==identity.market,
+        table.c.account_scope==identity.account_id,table.c.client_order_key==client_key))
+        for table in (applications,evidence)]
+    duplicate_key, has_external = conn.execute(sa.select(duplicate,sa.or_(*external))).one()
+    if duplicate_key:
+        return "LOCAL_NO_SEND_CLIENT_KEY_CONFLICT"
+    if has_external:
+        return "LOCAL_NO_SEND_EXTERNAL_EVIDENCE_PRESENT"
+    return None
+
+
 class IsolatedLocalNoSend:
     def __init__(self,gateway):
         if not isinstance(gateway,IsolatedReservationGateway):raise ValueError("isolated gateway required")
@@ -52,9 +81,8 @@ class IsolatedLocalNoSend:
                 return "LOCAL_NO_SEND_CLAIM_UNPROVEN"
             # Once any send journal exists, even POSSIBLE_SEND before the
             # network call, recovery must remain ambiguous, never release.
-            for table in (g.dispatch_journal,g.ack_bindings,g.receipts,g.cancel_proofs):
-                if conn.execute(sa.select(table.c.attempt_id).where(table.c.attempt_id==attempt_id).limit(1)).scalar_one_or_none() is not None:
-                    return "LOCAL_NO_SEND_EXTERNAL_EVIDENCE_PRESENT"
+            conflict=pretrade_no_send_conflict(conn,g,identity=identity,attempt_id=attempt_id,client_key=client_key)
+            if conflict:return conflict
             proof=dict(**physical,epoch=scope.epoch,lifecycle=identity.lifecycle_id,action_key=identity.action_key,
                     client_key=client_key,trade_date=scope.trading_date,writer_term=writer_term,requested=r["requested"],
                     reason=reason,broker_submit=False,order_http_attempted=False)

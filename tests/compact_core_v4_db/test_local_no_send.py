@@ -6,7 +6,7 @@ import test_settlement_inbox as fixturemod
 from trader.compact_core_v4.local_no_send import IsolatedLocalNoSend
 from trader.compact_core_v4.preio_fence import IsolatedPreIOFence,FakeTransport
 from trader.compact_core_v4.settlement_inbox import IsolatedSettlementInbox
-from trader.settlement.schema import metadata,applications
+from trader.settlement.schema import metadata,applications,evidence
 
 
 class LocalNoSendContract(unittest.TestCase):
@@ -137,3 +137,50 @@ class LocalNoSendContract(unittest.TestCase):
         self.assertEqual("LOCAL_NO_SEND_RECORDED_NO_DISPATCH",self.deny(attempt_id="b",client_key="key-b"))
         self.assertEqual("LOCAL_NO_SEND_RETRY_UNPROVEN",self.retry(attempt_id="c",client_order_key="key-c"))
         self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",self.retry(prior_attempt_id="b",attempt_id="c",client_order_key="key-c"))
+
+    def economic_conflict(self, table, account=None):
+        common=dict(env="practice",market="KR",account_scope=account or self.account,
+            trading_epoch_id="previous-epoch",strategy_owner="PB1",position_cycle_id="previous-cycle",
+            client_order_key="key-a",broker_trade_date=self.scope.trading_date,
+            exchange="KRX",side="SELL",currency="KRW",settlement_key="conflict")
+        if table is evidence:
+            common.update(evidence_id="contradiction",broker_order_no="native-fixture",
+                evidence_type="KIS_ORDER_CUMULATIVE_ACTUAL",evidence_digest="original",
+                confirmed_cumulative_qty=1)
+        else:
+            common.update(requested_qty=9,applied_qty=1)
+        with self.engine.begin() as c:c.execute(table.insert().values(**common))
+
+    def test_standalone_evidence_blocks_retirement(self):
+        self.make();self.economic_conflict(evidence)
+        self.assertEqual("LOCAL_NO_SEND_EXTERNAL_EVIDENCE_PRESENT",self.deny())
+        self.assertFalse(self.rows()[0]["terminal"]);self.assertEqual(0,self.count(self.g.local_no_send))
+
+    def test_economic_application_blocks_retirement(self):
+        self.make();self.economic_conflict(applications)
+        self.assertEqual("LOCAL_NO_SEND_EXTERNAL_EVIDENCE_PRESENT",self.deny())
+        self.assertFalse(self.rows()[0]["terminal"]);self.assertEqual(0,self.count(self.g.local_no_send))
+
+    def test_later_economic_evidence_blocks_fresh_redecision(self):
+        self.make();self.assertEqual("LOCAL_NO_SEND_RECORDED_NO_DISPATCH",self.deny())
+        self.economic_conflict(evidence)
+        self.assertEqual("LOCAL_NO_SEND_RETRY_UNPROVEN",self.retry())
+        self.assertEqual(1,self.count(self.g.reservations))
+
+    def test_foreign_account_evidence_does_not_block(self):
+        self.make();self.economic_conflict(evidence,account="foreign")
+        self.assertEqual("LOCAL_NO_SEND_RECORDED_NO_DISPATCH",self.deny())
+        self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",self.retry())
+
+    def test_missing_economic_schema_does_not_prove_no_send(self):
+        self.make();evidence.drop(self.engine)
+        self.assertEqual("LOCAL_NO_SEND_ECONOMIC_SCHEMA_UNPROVEN",self.deny())
+        self.assertFalse(self.rows()[0]["terminal"])
+
+    def test_duplicate_client_key_same_account_blocks(self):
+        self.make()
+        self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve("other",ident=self.identity(life="life3"),symbol="B"))
+        with self.engine.begin() as c:
+            c.execute(self.g.attempts.update().where(self.g.attempts.c.attempt_id=="other").values(client_order_key="key-a"))
+        self.assertEqual("LOCAL_NO_SEND_CLIENT_KEY_CONFLICT",self.deny())
+        self.assertEqual(0,self.count(self.g.local_no_send))

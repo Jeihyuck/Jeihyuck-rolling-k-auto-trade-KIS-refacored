@@ -313,6 +313,12 @@ class IsolatedReservationGateway:
                         or latest["authoritative"] is not True or latest["client_order_key"]!=proof["client_key"]
                         or latest["requested_qty"]!=proof["requested"] or client_order_key==proof["client_key"]):
                     return blocked("LOCAL_NO_SEND_RETRY_UNPROVEN")
+                # The recorded proof is not permanent authorization: late
+                # original evidence or duplicate identity must still block retry.
+                from .local_no_send import pretrade_no_send_conflict
+                if pretrade_no_send_conflict(conn,self,identity=identity,
+                        attempt_id=_prior_no_send,client_key=proof["client_key"]):
+                    return blocked("LOCAL_NO_SEND_RETRY_UNPROVEN")
                 fresh_no_send=True
             if _balance_denial_rearm is not None:
                 from .balance_denial_rearm import verify_balance_denial_rearm
