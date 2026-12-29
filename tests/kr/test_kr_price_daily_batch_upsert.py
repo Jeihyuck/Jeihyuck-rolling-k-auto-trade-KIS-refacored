@@ -111,7 +111,7 @@ def test_real_postgres_exact_repository_path_and_fallback():
     if os.getenv("KR_OHLCV_BATCH_TEST_PG") != "1":
         import pytest
         pytest.skip("isolated CI PostgreSQL fixture not enabled")
-    e = sa.create_engine("postgresql+psycopg2://fixture:fixture@127.0.0.1:55434/kr_ohlcv_batch")
+    e = sa.create_engine("postgresql+psycopg://fixture:fixture@127.0.0.1:55434/kr_ohlcv_batch")
     try:
         t = create_fixture(e)
         a, old = replay(e, t, False, native=True)
