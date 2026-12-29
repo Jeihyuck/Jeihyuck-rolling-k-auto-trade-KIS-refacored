@@ -6043,7 +6043,14 @@ class PB1Engine:
                     blocking_stage="pre_submit_prep_lock",
                     context={"code": cf.code, "stage": stage},
                 )
-        opening_blocked, buy_start = self._is_kr_opening_buy_blocked(self._now_kst)
+        # Date-specific KRX delayed-open safety fence. Unlike the ordinary
+        # configurable opening throttle, the published Jan 4 session's first
+        # 30 minutes must not be bypassed by stale 09:00 settings or OFF.
+        delayed_opening_blocked = self._kr_20270104_delayed_opening_buy_blocked(cf.code)
+        if delayed_opening_blocked:
+            opening_blocked, buy_start = True, "10:30:00"
+        else:
+            opening_blocked, buy_start = self._is_kr_opening_buy_blocked(self._now_kst)
         if opening_blocked:
             display_code = self._display_code(cf.code)
             logger.info(
@@ -8366,6 +8373,30 @@ class PB1Engine:
             "submitted": 0,
             "terminal_event": "FINAL_SKIP",
         }
+
+    def _kr_20270104_delayed_opening_buy_blocked(self, code: str) -> bool:
+        """Safety-only PB1 practice BUY guard for the published Jan 4 KRX session.
+
+        Keep the existing first-30-minute observation policy after the
+        official 10:00 KST opening. No readiness/proof is created here.
+        Ordinary-day settings, real accounts, exits and dedicated KODEX
+        strategy are unchanged. Source: KRX notice 2026-12-17.
+        """
+        symbol = str(code or "").strip().removeprefix("A")
+        if (str(getattr(self, "env", "")).lower() != "practice"
+                or getattr(self, "STRATEGY_NAME", None) != "pb1_pullback_close"
+                or not _is_kr_stock_code(symbol) or symbol == "122630"):
+            return False
+        kst = ZoneInfo("Asia/Seoul")
+        # The captured evaluation clock can be older than the current wall
+        # clock. Either clock in the exceptional window must keep BUY fenced.
+        for stamp in (getattr(self, "_now_kst", None), now_kst()):
+            if not isinstance(stamp, datetime):
+                continue
+            local = stamp.astimezone(kst) if stamp.tzinfo is not None else stamp.replace(tzinfo=kst)
+            if local.date() == date(2027, 1, 4) and (local.hour, local.minute) < (10, 30):
+                return True
+        return False
 
     @staticmethod
     def _is_kr_opening_buy_blocked(at: datetime) -> tuple[bool, str]:
@@ -12777,6 +12808,15 @@ class PB1Engine:
         ownership_ok, ownership_reason = enforce_kr_order_ownership(code, pos.get("strategy_owner") or pos.get("owner_strategy"))
         if not ownership_ok:
             logger.error("[PB1][ORDER_ROUTE][REJECT] symbol=%s reason=%s", code, ownership_reason)
+            return
+        # Pyramiding has a separate BUY route that does not call
+        # _resolve_entry_pre_submit. Fence before creating its intent.
+        if self._kr_20270104_delayed_opening_buy_blocked(code):
+            logger.info(
+                "[OPENING_BUY_BLOCK][KR] code=%s buy_start=10:30:00 "
+                "action=SKIP_BUY reason=OPENING_30MIN_BUY_BLOCK exit_allowed=1 stage=PB1-ADD",
+                code,
+            )
             return
         display_code = self._display_code(code)
         stock_name = str(self._name_for_code(code) or pos.get("name") or code)
