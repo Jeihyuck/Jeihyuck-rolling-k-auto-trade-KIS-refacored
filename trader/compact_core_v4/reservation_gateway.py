@@ -101,6 +101,14 @@ class IsolatedReservationGateway:
             sa.Column("native_receipt_digest",sa.String(64)),
             sa.Column("native_received_at",sa.String),
             sa.UniqueConstraint("market","account","trade_date","exchange","broker_order_no"))
+        # Audit-only native order clock, separate from fill/observation time.
+        # Created only with this isolated gateway's explicitly seeded schema.
+        self.us_order_clocks = sa.Table("cc_v4_iso_us_order_clock", self.metadata,
+            sa.Column("attempt_id",sa.String,primary_key=True),
+            sa.Column("account",sa.String,nullable=False),
+            sa.Column("receipt_digest",sa.String(64),nullable=False),
+            sa.Column("order_at_utc",sa.String,nullable=False),
+            sa.Column("source_digest",sa.String(64),nullable=False))
         self.receipts = sa.Table("cc_v4_iso_fill_receipt", self.metadata,
             sa.Column("digest",sa.String(64),primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),sa.Column("symbol",sa.String,nullable=False),
             sa.Column("attempt_id",sa.String,nullable=False),sa.Column("body",sa.JSON,nullable=False),sa.Column("state",sa.String,nullable=False),

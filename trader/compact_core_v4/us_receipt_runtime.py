@@ -6,6 +6,7 @@ The original ACK and cumulative fill witnesses are still fixture inputs, not
 a real authenticated broker adapter.
 """
 from datetime import date
+from contextlib import nullcontext
 from hashlib import sha256
 import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
@@ -31,7 +32,7 @@ class IsolatedUSReceiptRuntime:
         return discover_pending_receipts(self.g, self.scope, cursor=cursor,
             attempt_limit=attempt_limit, receipt_limit=receipt_limit)
 
-    def _linked(self, *, side, identity, symbol, attempt_id, client_key):
+    def _linked(self, *, side, identity, symbol, attempt_id, client_key, _connection=None, _expected_qty=None):
         if (not isinstance(side, str) or side not in self.routes or not isinstance(identity, SemanticActionIdentity)
                 or identity.env != "practice" or identity.market != "US"
                 or identity.account_id != self.account or identity.trading_epoch_id != self.scope.epoch
@@ -54,7 +55,9 @@ class IsolatedUSReceiptRuntime:
             journal.c.writer_term == reservation.c.writer_term,
             journal.c.status.in_(("POSSIBLE_SEND", "FAKE_ACK_LOST", "FAKE_ACK_OBSERVED")),
         )
-        with self.engine.connect() as c:
+        if _expected_qty is not None:
+            stmt=stmt.where(qty==_expected_qty)
+        with (self.engine.connect() if _connection is None else nullcontext(_connection)) as c:
             if c.execute(stmt).first() is None:
                 raise SettlementConflict("US_RECEIPT_LINKED_POSSIBLE_SEND_UNPROVEN")
         return inbox
@@ -75,6 +78,12 @@ class IsolatedUSReceiptRuntime:
                              attempt_id=attempt_id, client_key=observation.client_order_key)
         return inbox.receive(identity=identity, symbol=symbol, attempt_id=attempt_id,
                              observation=observation, authoritative_fill=authoritative_fill)
+
+    def retain_original_order_clock(self, *, receipt_digest, source_account_scope, authoritative_source, row):
+        """Record a separately verified native order clock; not execution timing."""
+        from .us_order_clock import retain_us_order_clock
+        return retain_us_order_clock(self,receipt_digest=receipt_digest,
+            source_account_scope=source_account_scope,authoritative_source=authoritative_source,row=row)
 
     def drain(self, digest):
         # Do not dispatch, change clocks, or restrict late receipts by the
