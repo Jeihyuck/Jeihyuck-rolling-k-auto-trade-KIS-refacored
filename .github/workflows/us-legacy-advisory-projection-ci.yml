@@ -1,0 +1,54 @@
+name: US legacy advisory proof projection CI
+
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'trader/us/execution/us_legacy_nine_active_sell.py'
+      - 'tests/us/test_us_legacy_advisory_batch_20261229.py'
+      - '.github/workflows/us-legacy-advisory-projection-ci.yml'
+permissions:
+  contents: read
+jobs:
+  original-evidence-projection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_legacy_advisory_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_legacy_advisory_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PYTHONPATH: .
+      KIS_ENV: practice
+      DRY_RUN: '1'
+      US_KIS_ORDER_ALLOWED: '0'
+      US_ORDER_ARMED: '0'
+      ALLOW_REAL_ORDER: '0'
+      KIS_HTTP_BLOCK: '1'
+      PBCORE_DB_URL: ''
+      DATABASE_URL: ''
+      KIS_APP_KEY: ''
+      KIS_APP_SECRET: ''
+      PBCORE_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/us_legacy_advisory_ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt psycopg2-binary pytest
+      - name: Native PostgreSQL original-proof equivalence and read count
+        run: |
+          python -m pytest -q --junitxml=/tmp/advisory-proof.xml tests/us/test_us_legacy_advisory_batch_20261229.py
+          python -c 'import xml.etree.ElementTree as E; c=list(E.parse("/tmp/advisory-proof.xml").iter("testcase")); assert len(c)==7 and all(x.find("skipped") is None for x in c)'
+      - name: Existing legacy authorization and HWM-focused regressions
+        run: |
+          python -m pytest -q tests/us/test_us_legacy_nine_active_sell_20261111.py tests/us/test_us_high_watermark_noop_20261013.py
