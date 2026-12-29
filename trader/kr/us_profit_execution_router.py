@@ -145,17 +145,34 @@ def _unresolved_sell_row(row: Mapping[str, Any], *, allow_close_no_send: bool = 
 
 
 def has_unresolved_kr_sell_orders(*, engine: Any, env: str, code: str,
-                                  trading_epoch_id: str) -> bool:
-    """Cross-owner SELL/ACK fence on the exact trading epoch and symbol.
+                                  trading_epoch_id: str,
+                                  position_cycle_id: str | None = None,
+                                  diagnostic: dict | None = None) -> bool:
+    """Cross-owner SELL/ACK fence; inspect the same scoped DB result once.
 
-    Only explicitly proven pre-KIS, error-status local claims can be ignored.
-    Any unknown DB/KIS row, ambiguous submit, ACK or partial fill fails closed.
+    Contradictory local fill/attempt invalidates every broker-free proof.
+    Diagnostics identify actual blocking rows, not unrelated historical data.
     """
     import sqlalchemy as sa
     from trader.db.schema import schema_for_engine
+    from trader.kr.historical_pretrade_sell_repair import durable_no_send_proof_matches
 
     schema = schema_for_engine(engine)
-    orders = schema.orders
+    orders, fills = schema.orders, schema.fills
+    claims, attempts = schema.execution_claims, schema.execution_attempts
+    duplicate = orders.alias("unresolved_sell_duplicate")
+    duplicate_exists = sa.exists(sa.select(duplicate.c.order_id).where(
+        duplicate.c.env == orders.c.env,
+        duplicate.c.trading_epoch_id == orders.c.trading_epoch_id,
+        duplicate.c.client_order_key == orders.c.client_order_key,
+        duplicate.c.order_id != orders.c.order_id)).correlate(orders)
+    fill_exists = sa.exists(sa.select(fills.c.order_id).where(
+        fills.c.order_id == orders.c.order_id)).correlate(orders)
+    attempt_exists = sa.exists(sa.select(attempts.c.attempt_id).select_from(
+        attempts.join(claims, claims.c.action_key == attempts.c.action_key)).where(
+        attempts.c.client_order_key == orders.c.client_order_key,
+        claims.c.env == env, claims.c.market == "KR")).correlate(orders)
+
     with engine.connect() as conn:
         rows = conn.execute(sa.select(
             orders.c.status, orders.c.response_json, orders.c.request_json,
@@ -166,6 +183,9 @@ def has_unresolved_kr_sell_orders(*, engine: Any, env: str, code: str,
             *(getattr(orders.c, name, sa.literal(None).label(name)) for name in (
                 "order_id", "env", "strategy", "side", "created_at", "portfolio_epoch_id", "trading_epoch_id"
             )),
+            fill_exists.label("local_fill_exists"),
+            attempt_exists.label("local_execution_attempt_exists"),
+            duplicate_exists.label("local_key_conflict"),
         ).where(
             sa.and_(
                 orders.c.env == env,
@@ -180,26 +200,80 @@ def has_unresolved_kr_sell_orders(*, engine: Any, env: str, code: str,
                 ),
             )
         )).mappings().all()
-        from trader.kr.historical_pretrade_sell_repair import durable_no_send_proof_matches
-        for row in rows:
-            if not _unresolved_sell_row(row, allow_close_no_send=env == "practice"):
-                continue
-            if env == "practice" and durable_no_send_proof_matches(row):
-                # A reviewed historical proof is invalidated by any later
-                # contradictory local fill or execution attempt. No global
-                # cycle/date/status exception; regular rows incur no extra query.
-                fills, claims, attempts = schema.fills, schema.execution_claims, schema.execution_attempts
-                contradiction = conn.execute(sa.select(sa.or_(
-                    sa.exists(sa.select(fills.c.order_id).where(fills.c.order_id == row["order_id"])),
-                    sa.exists(sa.select(attempts.c.attempt_id).select_from(attempts.join(
-                        claims, claims.c.action_key == attempts.c.action_key)).where(
-                        attempts.c.client_order_key == row["client_order_key"],
-                        claims.c.env == env, claims.c.market == "KR")),
-                ))).scalar_one()
-                if not contradiction:
-                    continue
+    pending = []
+    for row in rows:
+        proof = not _unresolved_sell_row(row, allow_close_no_send=env == "practice")
+        historical_proof = env == "practice" and not proof and durable_no_send_proof_matches(row)
+        proof = proof or historical_proof
+        # A certified *pre-claim* denial cannot have even an attempt.
+        # Existing explicit KIS rejects may legitimately have an attempt;
+        # preserve their original native denial policy unless a fill exists.
+        preclaim_proof = (_meta(row.get("response_json")).get("rt_cd")
+                          == "KR_PB1_SELL_PRETRADE_DENIED")
+        local_contradiction = bool(row["local_key_conflict"] or row["local_fill_exists"] or
+                                   (row["local_execution_attempt_exists"] and (historical_proof or preclaim_proof)))
+        if proof and not local_contradiction:
+            continue
+        if diagnostic is None:
             return True
-        return False
+        created = row.get("created_at")
+        pending.append({
+            "order_id": str(row.get("order_id") or ""),
+            "client_order_key": str(row.get("client_order_key") or ""),
+            "strategy": row.get("strategy"), "status": row.get("status"),
+            "created_at": str(created or ""),
+            "position_cycle_id": str(row.get("position_cycle_id") or ""),
+            "same_position": (str(row.get("position_cycle_id") or "") == str(position_cycle_id)
+                              if position_cycle_id and row.get("position_cycle_id") else None),
+            "broker_number_present": bool(row.get("kis_odno") or row.get("broker_order_id")),
+            "submitted": bool(row.get("submitted_at")),
+            "acknowledged": bool(row.get("acked_at")),
+            "local_fill_exists": bool(row["local_fill_exists"]),
+            "local_execution_attempt_exists": bool(row["local_execution_attempt_exists"]),
+            "local_key_conflict": bool(row["local_key_conflict"]),
+            "reason": ("CONTRADICTORY_LOCAL_EXECUTION_EVIDENCE" if local_contradiction
+                       else "NO_VERIFIED_NO_SEND_OR_TERMINAL_PROOF"),
+        })
+    if diagnostic is not None:
+        pending.sort(key=lambda row: (not bool(row["created_at"]), row["created_at"], row["order_id"]))
+        diagnostic.update(blocking_order_count=len(pending),
+                          first_blocking_created_at=pending[0]["created_at"] if pending else None,
+                          blocking_orders=pending[:10],
+                          evidence_status="LOCAL_DB_ONLY_NATIVE_BOOK_NOT_REQUERIED")
+    return bool(pending)
+
+
+def persist_practice_sell_pretrade_denial(*, repo: Any, order_id: str,
+                                          client_order_key: str, code: str,
+                                          position_cycle_id: str) -> dict:
+    """Called only after a newly allocated row's final pretrade DENY and before claim/HTTP.
+
+    If the DB rejects the proof, retain the unresolved row and emit an exact
+    repair identity in the persisted runtime log/exit summary. No retry/send.
+    """
+    import logging
+
+    status = "PERSISTED"
+    try:
+        if not repo.mark_practice_sell_pretrade_not_sent(
+            order_id=order_id, client_order_key=client_order_key, code=code,
+            position_cycle_id=position_cycle_id,
+        ):
+            status = "NOT_PERSISTED"
+    except Exception as exc:
+        status = "WRITE_FAILED:" + type(exc).__name__
+    result = {
+        "status": status,
+        "order_id": str(order_id or ""), "client_order_key": str(client_order_key or ""),
+        "code": str(code), "position_cycle_id": str(position_cycle_id or ""),
+        "reason": "FINAL_PRETRADE_DENIED_BEFORE_EXECUTION_CLAIM",
+        "submit_attempted": False,
+        "next_action": ("NORMAL_REEVALUATION" if status == "PERSISTED"
+                        else "KEEP_SELL_FENCE_VERIFY_EXACT_ORDER_AND_NATIVE_EVIDENCE"),
+    }
+    logging.getLogger(__name__).log(logging.INFO if status == "PERSISTED" else logging.WARNING,
+                                    "[KR_SELL][PRETRADE_NO_SEND_RESULT] %s", result)
+    return result
 
 
 def evaluate_active_kr_tp(
@@ -385,10 +459,18 @@ def evaluate_active_kr_tp(
             engine=engine, contract=contract, account_id=str(account),
             trading_epoch_id=str(epoch), position_cycle_id=cycle, code=str(code).zfill(6),
         )
+        unresolved_diagnostic = {}
         unresolved_sell = has_unresolved_kr_sell_orders(
             engine=engine, env=env, code=code,
-            trading_epoch_id=str(epoch),
+            trading_epoch_id=str(epoch), position_cycle_id=cycle,
+            diagnostic=unresolved_diagnostic,
         )
+        if unresolved_sell:
+            import logging
+            logging.getLogger(__name__).warning(
+                "[KR_PROFIT_PARITY][BLOCKING_SELL_EVIDENCE] code=%s cycle=%s details=%s",
+                code, cycle, unresolved_diagnostic,
+            )
         retry_pending = any(
             state.get("status") == "RETRY_READY"
             for state in states.values() if isinstance(state, Mapping)
@@ -433,7 +515,8 @@ def evaluate_active_kr_tp(
 
         if retry_pending or rate_limit_recheck:
             if unresolved_sell:
-                return block("KR_TP_RETRY_UNRESOLVED_SELL_OR_ACK")
+                return {**block("KR_TP_RETRY_UNRESOLVED_SELL_OR_ACK"),
+                        "unresolved_sell_diagnostic": unresolved_diagnostic}
             price = fresh_retry_bid()
             if price is None:
                 return block("KR_TP_RETRY_EXECUTABLE_BID_UNVERIFIED")
@@ -475,6 +558,7 @@ def evaluate_active_kr_tp(
             }
         return {
             "action": d.action, "reason": d.reason, "stage": d.stage,
+            **({"unresolved_sell_diagnostic": unresolved_diagnostic} if unresolved_sell else {}),
             "qty": d.target_qty, "contract": contract,
             "account_id": str(account), "epoch_id": str(epoch),
             "position_cycle_id": cycle, "code": str(code).zfill(6),

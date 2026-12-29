@@ -14340,6 +14340,7 @@ class PB1Engine:
         regime_str = str(getattr(self, "_regime", None) or "")
         _kr_us_tp_context: dict[str, Any] | None = None
         _kr_us_tp_contract_active = False
+        _kr_sell_block_diagnostic = None
         _day_v2_active = False
 
         # holding_minutes 계산 (당일 보유 시간)
@@ -14638,6 +14639,7 @@ class PB1Engine:
                         ),
                     )
                 if _kr_candidate is not None:
+                    _kr_sell_block_diagnostic = _kr_candidate.get("unresolved_sell_diagnostic")
                     _kr_us_tp_contract_active = True
                     if _safety_exit:
                         logger.info(
@@ -14890,6 +14892,8 @@ class PB1Engine:
             decision_reason=eval_reason,
             secondary_reasons=exit_eval.secondary_reasons,
         )
+        if _kr_sell_block_diagnostic is not None:
+            exit_eval_payload["unresolved_sell_diagnostic"] = _kr_sell_block_diagnostic
         exit_eval_payload.update(
             {
                 "terminal_event": "FINAL_SKIP",
@@ -15649,27 +15653,20 @@ class PB1Engine:
             client_order_key=client_key,
             stage=stage,
         ):
-            if _kr_us_tp_context is not None:
-                # Pretrade may become false between the preliminary and
-                # final check. This exact CREATED row was never sent to KIS.
-                # Persist the positive pre-HTTP negative proof; it must not
-                # block later cross-owner SELLs as an unresolved broker order.
+            if self.env == "practice" and self.STRATEGY_NAME == "pb1_pullback_close":
+                # Both ordinary and parity TP SELLs have the same newly
+                # inserted row and no execution claim / broker call yet.
+                from trader.kr.us_profit_execution_router import persist_practice_sell_pretrade_denial
+                exit_eval_payload["pretrade_no_send_evidence"] = persist_practice_sell_pretrade_denial(
+                    repo=self.orders_repo, order_id=order_id, client_order_key=client_key,
+                    code=code, position_cycle_id=_cycle_id,
+                )
+            elif _kr_us_tp_context is not None:
+                # Existing non-practice policy is unchanged.
                 self.orders_repo.mark_error(
                     self.env, client_key,
                     {"rt_cd": "KR_US_TP_PRETRADE_DENIED", "broker_submit": False},
                 )
-            elif self.env == "practice" and self.STRATEGY_NAME == "pb1_pullback_close":
-                # No execution claim or KIS order call has happened for this new row.
-                # Never turn a failed proof write into permission to send.
-                try:
-                    saved = self.orders_repo.mark_practice_sell_pretrade_not_sent(
-                        order_id=order_id, client_order_key=client_key,
-                        code=code, position_cycle_id=_cycle_id,
-                    )
-                    if not saved:
-                        logger.warning("[KR_SELL][PRETRADE_NO_SEND_NOT_PERSISTED] code=%s", display_code)
-                except Exception:
-                    logger.exception("[KR_SELL][PRETRADE_NO_SEND_WRITE_FAILED] code=%s", display_code)
             if profit_capture_stage:
                 self.positions_repo.update_position_fields(
                     env=self.env, strategy=self.STRATEGY_NAME, sid=sid, mode=mode, code=code,

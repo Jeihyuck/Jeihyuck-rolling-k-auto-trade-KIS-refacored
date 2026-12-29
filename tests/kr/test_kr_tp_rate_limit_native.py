@@ -116,3 +116,71 @@ def test_native_engine_reevaluates_explicit_rejection_once(fresh_pg, monkeypatch
     assert second.get("submitted", 0) == (0 if ambiguous else 1), second
     assert new_tick().get("submitted", 0) == 0
     assert fake.calls == [(code, 4)] * (1 if ambiguous else 2)
+
+@pytest.mark.parametrize("write_failure", ["none", "false", "exception"])
+def test_native_tp_final_pretrade_denial_uses_exact_row_and_reports_failures(fresh_pg, monkeypatch, write_failure):
+    from trader.kr.us_profit_execution_router import has_unresolved_kr_sell_orders
+    db = fresh_pg
+    monkeypatch.setenv("KR_SWING_US_PROFIT_MODE", "ACTIVE_PRACTICE")
+    monkeypatch.setenv("KIS_ENV", "practice")
+    fake = FakeBroker(False)
+    first, pos = _setup(monkeypatch, db, fake, mark=109)
+    account = get_account_key(env="practice")
+    epoch = active_trading_epoch_id(db, env="practice", account_id=account)
+    cycle = str(pos["position_cycle_id"])
+    code = pos["code"]
+    contract = build_new_swing_parity_contract(
+        strategy_owner="PB1", exit_policy_family="SWING_STAGED_EXIT",
+        trade_horizon="SWING", position_action="NEW_POSITION_BUY",
+        account_id=account, trading_epoch_id=epoch, position_cycle_id=cycle,
+        runner_version="US_V3", code=code,
+    )
+    pos["position_meta"]["kr_us_profit_contract"] = contract
+    checks=[]
+    def final_denial(**kwargs):
+        checks.append(kwargs)
+        return len(checks)==1
+    monkeypatch.setattr(first, "_pretrade_check", final_denial)
+    if write_failure != "none":
+        def cannot_save(**kwargs):
+            if write_failure == "exception":
+                raise RuntimeError("synthetic write fail")
+            return False
+        monkeypatch.setattr(first.orders_repo, "mark_practice_sell_pretrade_not_sent", cannot_save)
+    result=_tick(first,pos,mark=109)
+    assert len(checks)==2, result
+    assert result["decision_reason"]=="KR_TAKE_PROFIT_TP1", result
+    assert fake.calls==[]
+    table=schema_for_engine(db).orders
+    with db.connect() as conn:
+        row=conn.execute(sa.select(table).where(table.c.side=="SELL")).mappings().one()
+    evidence=result["pretrade_no_send_evidence"]
+    assert evidence["order_id"]==str(row["order_id"])
+    assert evidence["client_order_key"]==row["client_order_key"]
+    diag={}
+    blocked=has_unresolved_kr_sell_orders(engine=db,env="practice",code=code,
+        trading_epoch_id=epoch,position_cycle_id=cycle,diagnostic=diag)
+    if write_failure != "none":
+        assert blocked and row["status"]=="CREATED"
+        assert diag["blocking_orders"][0]["same_position"]
+        assert diag["blocking_orders"][0]["order_id"]==str(row["order_id"])
+    else:
+        assert not blocked and row["status"]=="ERROR"
+        assert row["response_json"]["rt_cd"]=="KR_PB1_SELL_PRETRADE_DENIED"
+        assert evidence["status"]=="PERSISTED"
+        # Restart evaluation uses the exact same frozen contract, fresh bid,
+        # remaining custody and a *new* normal pre-intent check. Deny that
+        # check so even a simulated broker order is not performed.
+        second, next_pos=_setup(monkeypatch,db,fake,mark=109)
+        next_pos["position_meta"]["kr_us_profit_contract"]=contract
+        second.run_id=str(uuid4())
+        with db.begin() as conn:
+            conn.execute(schema_for_engine(db).runs.insert().values(
+                run_id=second.run_id,env="practice",strategy="pb1_pullback_close"))
+        monkeypatch.setattr(second,"_pretrade_check",lambda **kwargs:False)
+        next_result=_tick(second,next_pos,mark=109)
+        assert next_result["decision_reason"]=="KR_TAKE_PROFIT_TP1", next_result
+        assert fake.calls==[]
+        with db.connect() as conn:
+            assert conn.execute(sa.select(sa.func.count()).select_from(table)
+                .where(table.c.side=="SELL")).scalar_one()==1
