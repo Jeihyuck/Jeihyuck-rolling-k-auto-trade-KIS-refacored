@@ -351,7 +351,7 @@ def test_isolated_tick_wall(monkeypatch, tmp_path, safe_pg_engine, count, scenar
         sql_executions.update(read=0,write=0)
         st=time.perf_counter()
         again=run_trade_tick(session="am",env="practice",offline=False,
-          force_now="2026-10-06T10:21:00-04:00",tick_index=2,kis_order_allowed=True,
+          force_now="2026-10-06T10:21:00-04:00",tick_index=2,balance_reconcile_interval=1,kis_order_allowed=True,
           prep_status_cache=prep,locked_watchlist_cache=rows,prep_cache_source="test",
           watchlist_cache_source="test",entry_can_proceed=True,exit_can_proceed=True)
         steady_wall=time.perf_counter()-st
