@@ -42,6 +42,9 @@ def safe_pg_engine(request):
 @pytest.mark.parametrize("replicate", (0,1,2,3))
 def test_isolated_tick_wall(monkeypatch, tmp_path, safe_pg_engine, count, scenario, replicate):
     pg_engine=safe_pg_engine
+    from trader.us.db import repos
+    from trader.us.execution import order_router
+    from trader.us.runner import trade_tick_runner
     # This acceptance is executed twice in the same PostgreSQL service (full suite
     # and the explicit metrics step), and is parametrized.  Durable order keys
     # must therefore identify this individual scenario run rather than collide
