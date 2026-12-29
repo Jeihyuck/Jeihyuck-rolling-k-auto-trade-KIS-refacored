@@ -5671,6 +5671,7 @@ def run_once(
     runtime_dir: Path | None = None,
     max_seconds: int = 0,
     runs_ledger_fail_open: bool = False,
+    kr_balance_recovery_audit=None,
     quote_wake_state=None,
     kr_latency_trace=None,
     kr_session_stop_requested=None,
@@ -7262,6 +7263,9 @@ def run_once(
             balance_state,
             balance_source,
         )
+        # Observer clock is when the runner sees the verified snapshot,
+        # not the broker's order/response clock. Keep them distinct.
+        _kr_balance_observed_mono = time_mod.monotonic()
         account_sanity = _practice_account_sanity_check(
             env=env_effective,
             kis=kis,
@@ -7537,6 +7541,17 @@ def run_once(
             kr_latency_trace.run_id = str(run_record_id or "UNRESOLVED_TICK_RUN_ID")
             kr_latency_trace.context["run_row_finished_monotonic"] = time_mod.monotonic()
         db_write_reasons.append("run_start")
+        if kr_balance_recovery_audit is not None and env_effective == "practice":
+            from trader.kr.balance_recovery_audit import broker_pb1_holding_count, observe_balance_recovery
+            observe_balance_recovery(
+                kr_balance_recovery_audit, "balance_seen", run_id=run_record_id,
+                observed_at=_kr_balance_observed_mono,
+                verified=bool(balance_state == BALANCE_STATE_OK
+                              and isinstance(balance_snapshot_raw, dict)
+                              and balance_snapshot_raw.get("_kr_verified_fresh_at_kst")),
+                native=balance_source in {"api", "KIS_FORCE_REFRESH_STALE_PRECHECK"},
+                expected=broker_pb1_holding_count(balance_snapshot_raw),
+            )
         # Count real FULL reconciliation invocations at the runner boundary.
         # The nested reconcile_today() call is NOT another historical recovery.
         kr_reconcile_perf = {
@@ -7915,6 +7930,9 @@ def run_once(
             entry_block_reason=entry_block_reason,
         )
         if not continue_after_balance_precheck:
+            if kr_balance_recovery_audit is not None and env_effective == "practice":
+                observe_balance_recovery(kr_balance_recovery_audit, "balance_skip",
+                                         observed_at=time_mod.monotonic())
             logger.error("[TRADE][READY][FAIL] reason=balance_precheck_failed")
             logger.warning("[PB1][DEGRADED] reason=balance_unknown -> skip trading")
             runs_repo.finish_run(run_record_id, status="DEGRADED", notes="balance_unknown")
@@ -8158,6 +8176,10 @@ def run_once(
         kr_stage_trace.record(
             "engine_initialization", _kr_engine_init_started, time_mod.monotonic(),
         )
+        # Observation only. Existing native balance/quote/claim and sell-first
+        # handoff own authorization and remain unchanged.
+        if kr_balance_recovery_audit is not None and env_effective == "practice":
+            engine_runner._kr_balance_recovery_audit = kr_balance_recovery_audit
         # The post-SELL callback is also exercised independently in the
         # sell-first safety suite. Optional observation must not become a
         # dependency of the canonical protective reconciliation path.
@@ -9689,6 +9711,12 @@ def _run_loop(*, args: argparse.Namespace) -> None:
         # finalizer NameError before pb1_result.json could be written).
         last_tick_metrics: dict[str, Any] = {}
         balance_unknown_streak = 0
+        from trader.kr.balance_recovery_audit import KRBalanceRecoveryAudit, observe_balance_recovery
+        _kr_balance_recovery_audit = (
+            KRBalanceRecoveryAudit(session_kind=session_kind)
+            if ctx.env == "practice" and session_kind in {"am", "afternoon", "pm"}
+            else None
+        )
         os.environ.pop("PB1_PENDING_RECONCILE_ONLY", None)
         while True:
             if stop_requested["value"]:
@@ -9791,6 +9819,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
             try:
                 tick_index += 1
                 ticks_total += 1
+                observe_balance_recovery(_kr_balance_recovery_audit, "start_tick", index=tick_index)
                 _count_kr_tick_attempt(session_metrics)
                 os.environ["PB1_LOOP_TICK_INDEX"] = str(tick_index)
                 logger.info(
@@ -9879,6 +9908,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                                 window=window,
                                 max_seconds=max(1, int(shared_tick_budget_sec)),
                                 runs_ledger_fail_open=runs_ledger_fail_open,
+                                kr_balance_recovery_audit=_kr_balance_recovery_audit,
                                 quote_wake_state=quote_wake_state,
                                 kr_latency_trace=_kr_tick_trace,
                                 kr_session_stop_requested=_kr_stop_callback,
@@ -9895,6 +9925,10 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     # iteration's result_status. This also records the Git SHA
                     # and durable run scope required for identical-workload proof.
                     _tick_observed_end = time_mod.monotonic()
+                    observe_balance_recovery(
+                        _kr_balance_recovery_audit, "finish_tick",
+                        result_status=_tick_result_status_for_latency, observed_at=_tick_observed_end,
+                    )
                     _kr_tick_trace.context["deadline_evidence"] = tick_deadline_evidence(
                         origin=tick_budget_started_monotonic, deadline=tick_deadline_monotonic,
                         serial_started=tick_started_monotonic, observed_end=_tick_observed_end,
@@ -10394,6 +10428,8 @@ def _run_loop(*, args: argparse.Namespace) -> None:
         elapsed_total = time_mod.monotonic() - total_start_ts
         if exit_reason == "unknown":
             exit_reason = "shutdown"
+        observe_balance_recovery(_kr_balance_recovery_audit, "finish_session",
+                                 result_status=exit_reason, observed_at=time_mod.monotonic())
         logger.info(
             "[PB1][EXIT] reason=%s elapsed_trade=%.1fs elapsed_total=%.1fs max_seconds=%s deadline=%s phase=%s balance_api_calls=%s balance_cache_hits=%s balance_tick_cache_hits=%s",
             exit_reason,
