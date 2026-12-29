@@ -15,6 +15,7 @@ from time import monotonic
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from trader.kr.tick_io_trace import KRTickIOTrace
+from trader.db.transaction_guards import KR_PB1_LOCAL_GUCS_SQL
 
 _SQL_TYPES = frozenset(("SELECT","INSERT","UPDATE","DELETE","WITH","SET","BEGIN",
     "COMMIT","ROLLBACK","CREATE","ALTER","DROP","TRUNCATE","SHOW","EXPLAIN",
@@ -26,6 +27,10 @@ def _sql_type(statement):
     # Inspect only the first alphabetic token, never retain any SQL/params.
     if not isinstance(statement,str):
         return "OTHER"
+    # One exact guard-only function call is a timeout SET equivalent, not a
+    # business SELECT. Do not inspect or retain any other SQL text/binds.
+    if statement == KR_PB1_LOCAL_GUCS_SQL:
+        return "SET"
     m=re.match(r"\s*([A-Za-z]+)",statement)
     value=m[1].upper() if m else ""
     return value if value in _SQL_TYPES else "OTHER"
