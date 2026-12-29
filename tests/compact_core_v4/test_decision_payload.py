@@ -30,6 +30,67 @@ class DecisionJournalEncoding(unittest.TestCase):
             self.assertEqual("ADDED",w.add(b))
         item=bind_completed_bar(b,w.snapshot(),self.work)[0]
         self.assertEqual(item,decode(*encode(item)))
+    def entry_item(self,n,recent=15):
+        w=IncrementalBarWindow(self.scope,"AMGN","bars","g",session_open=self.at,recent_limit=recent)
+        for i in range(n):
+            at=self.at+timedelta(minutes=i);end=at+timedelta(minutes=1)
+            e=DecisionEvent(self.scope,"AMGN",EventKind.MINUTE_COMPLETED,"bars","g",i,end,end)
+            b=CompletedBar(e,at,Decimal("100.00"),Decimal("101.0"),Decimal("99"),Decimal("100.00"),1,Decimal("1000.00"))
+            self.assertEqual("ADDED",w.add(b))
+        return bind_completed_bar(b,w.snapshot(),self.work)[0]
+
+    def test_exact_overlap_serialization_and_parse_once_per_unique_bar(self):
+        from unittest.mock import patch
+        from trader.compact_core_v4 import decision_payload as codec
+        for n,recent in ((30,15),(38,15),(120,15),(390,390)):
+            with self.subTest(n=n,recent=recent):
+                item=self.entry_item(n,recent);w=item.window
+                old=codec._dump(dict(v=1,lane=item.lane.value,event=codec._event(item.event),quote=None,
+                    bar=codec._bar(item.bar),window=[[codec._bar(b) for b in w.opening_bars],
+                    [codec._bar(b) for b in w.recent_bars],w.count,w.volume,
+                    codec._dec(w.turnover),w.opening_complete,w.coverage_has_gap]))
+                expected=old,hashlib.sha256(old.encode()).hexdigest()
+                unique=len({id(b) for b in (item.bar,*w.opening_bars,*w.recent_bars)})
+                with patch.object(codec,"_bar",wraps=codec._bar) as bar:
+                    got=encode(item)
+                    self.assertEqual(expected,got)
+                    self.assertEqual(unique,bar.call_count)
+                with patch.object(codec,"_load_bar",wraps=codec._load_bar) as parse:
+                    restored=decode(*got)
+                    self.assertEqual(item,restored)
+                    self.assertEqual(unique,parse.call_count)
+                self.assertEqual(expected,encode(restored))
+
+    def test_overlap_conflicts_and_noncanonical_boolean_not_collapsed(self):
+        item=self.entry_item(30);w=item.window
+        # A different value at the same timestamp remains independently
+        # visible to the native evaluator. The codec must not resolve it.
+        first=replace(w.recent_bars[0],volume=2)
+        conflict=replace(item,window=replace(w,recent_bars=(first,*w.recent_bars[1:])))
+        restored=decode(*encode(conflict))
+        self.assertEqual(conflict,restored)
+        self.assertEqual(1,restored.window.opening_bars[15].volume)
+        self.assertEqual(2,restored.window.recent_bars[0].volume)
+        # Two Decimals may compare equal but have different original text;
+        # preserve both wire values and the original digest.
+        scaled=replace(w.recent_bars[0],open=Decimal("100.000"))
+        distinct=replace(item,window=replace(w,recent_bars=(scaled,*w.recent_bars[1:])))
+        payload=encode(distinct)
+        decoded=decode(*payload)
+        self.assertEqual("100.00",str(decoded.window.opening_bars[15].open))
+        self.assertEqual("100.000",str(decoded.window.recent_bars[0].open))
+        self.assertEqual(payload,encode(decoded))
+        # JSON booleans compare equal to integers in Python but are not
+        # valid original native quantity/sequence or canonical journal data.
+        p,d=encode(self.entry_item(16))
+        for target in ("volume","sequence"):
+            raw=json.loads(p)
+            if target=="volume":raw["window"][1][0][6]=True
+            else:
+                raw["window"][1][0][0][5]=True
+            bad=json.dumps(raw,sort_keys=True,separators=(",",":"),ensure_ascii=True)
+            with self.assertRaises(ValueError):decode(bad,hashlib.sha256(bad.encode()).hexdigest())
+
     def test_identity_conflicting_payload_and_scope(self):
         old=self.quote();new=replace(old,quote=replace(old.quote,last=Decimal("101")))
         self.assertEqual(event_identity(old),event_identity(new))

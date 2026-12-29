@@ -42,11 +42,31 @@ def encode(item):
     native=q is not None and (q.native_cumulative_volume is not None or q.native_weighted_average is not None)
     qrow=None if q is None else [_event(q.event),*map(_dec,(q.last,q.bid,q.ask))]
     if native:qrow.extend(map(_dec,(q.native_cumulative_volume,q.native_weighted_average)))
+    barrow=windowrow=None
+    if w is not None:
+        # The opening and rolling views overlap early in the session.
+        # Only allocate a per-call memo in that case. Afternoon disjoint
+        # views avoid a dictionary lookup for every candle.
+        barrow=_bar(item.bar)
+        if len(w.opening_bars)+len(w.recent_bars)>w.count:
+            serialized={id(item.bar):barrow}
+            def project(b):
+                key=id(b)
+                if key not in serialized:serialized[key]=_bar(b)
+                return serialized[key]
+            opening=[project(b) for b in w.opening_bars]
+            recent=[project(b) for b in w.recent_bars]
+        else:
+            opening=[_bar(b) for b in w.opening_bars]
+            recent=[_bar(b) for b in w.recent_bars[:-1]]
+            b=w.recent_bars[-1]
+            # Equal Decimal values can retain different source strings;
+            # identity, not dataclass equality, is safe for reuse.
+            recent.append(barrow if b is item.bar else _bar(b))
+        windowrow=[opening,recent,w.count,w.volume,_dec(w.turnover),
+                   w.opening_complete,w.coverage_has_gap]
     data={"v":2 if native else 1,"lane":item.lane.value,"event":_event(item.event),
-          "quote":qrow,
-          "bar":None if item.bar is None else _bar(item.bar),
-          "window":None if w is None else [[_bar(b) for b in w.opening_bars],[_bar(b) for b in w.recent_bars],
-              w.count,w.volume,_dec(w.turnover),w.opening_complete,w.coverage_has_gap]}
+          "quote":qrow,"bar":barrow,"window":windowrow}
     payload=_dump(data)
     if len(payload)>2_000_000:raise ValueError("journal payload too large")
     return payload,hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -107,7 +127,31 @@ def decode(payload,digest):
                     or type(count) is not int or count<0 or type(volume) is not int or volume<0
                     or type(complete) is not bool or type(gap) is not bool):
                 raise ValueError("invalid journal window")
-            window=BarWindow(tuple(map(_load_bar,opening)),tuple(map(_load_bar,recent)),count,volume,_d(turnover),complete,gap)
+            # The whole raw row must be identical, including exact strings;
+            # bool/float may compare equal to native integer 1 in Python.
+            def exact(row,prior):
+                return (row==prior and isinstance(row,list) and len(row)==8
+                        and type(row[6]) is int and type(row[0][5]) is int)
+            if len(opening)+len(recent)>count:
+                parsed={} if bar is None else {d["bar"][1]:(d["bar"],bar)}
+                def parse(row):
+                    if not isinstance(row,list) or len(row)!=8 or not isinstance(row[1],str):
+                        return _load_bar(row)
+                    key=row[1]
+                    prior=parsed.get(key)
+                    if prior is not None and exact(row,prior[0]):return prior[1]
+                    value=_load_bar(row)
+                    parsed[key]=(row,value)
+                    return value
+                opening_bars=tuple(map(parse,opening))
+                recent_bars=tuple(map(parse,recent))
+            else:
+                opening_bars=tuple(map(_load_bar,opening))
+                if recent:
+                    last=bar if bar is not None and exact(recent[-1],d["bar"]) else _load_bar(recent[-1])
+                    recent_bars=(*map(_load_bar,recent[:-1]),last)
+                else:recent_bars=()
+            window=BarWindow(opening_bars,recent_bars,count,volume,_d(turnover),complete,gap)
         item=BoundDecisionInput(Lane(d["lane"]),event,quote,bar,window)
         # Reject noncanonical, ambiguous, extra-field or transformed inputs.
         if encode(item)!=(payload,digest):raise ValueError("noncanonical journal input")
