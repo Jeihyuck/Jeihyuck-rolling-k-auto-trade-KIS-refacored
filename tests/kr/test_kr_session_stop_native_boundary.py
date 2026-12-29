@@ -11,7 +11,7 @@ from trader.kr.session_stop import PB1SessionStopBeforeBuy, PB1SessionStopOrderO
 URL = "https://openapivts.koreainvestment.com:29443/uapi/domestic-stock/v1/trading/order-cash"
 
 
-def fake_api(monkeypatch, flag, *, stop_in_limiter, request):
+def fake_api(monkeypatch, flag, *, stop_in_limiter, request, method="POST", url=URL, timeout=(.01,.01)):
     monkeypatch.setenv("STRATEGY_MODE", "LIVE")
     monkeypatch.setenv("KIS_HTTP_ENABLED", "1")
     monkeypatch.setenv("DIAG_KIS_CALLS_ENABLED", "1")
@@ -42,7 +42,7 @@ def fake_api(monkeypatch, flag, *, stop_in_limiter, request):
     # Execute the real production method with fake dependencies. Never
     # instantiate a real account client or call token/network functions.
     def submit():
-        return kw.KisAPI._safe_request(api, "POST", URL, headers={}, data=b"{}", timeout=(.01,.01))
+        return kw.KisAPI._safe_request(api, method, url, headers={}, data=b"{}", timeout=timeout)
     return submit, failures
 
 
@@ -83,3 +83,50 @@ def test_actual_pb1_checkpoint_with_retained_stop_callback():
 
 def test_prior_boundary_stop_is_always_ambiguous():
     assert kw.is_kr_order_submit_outcome_ambiguous(PB1SessionStopOrderOutcomeUnknown("KR_SESSION_STOP_REQUESTED"))
+
+# Full production _safe_request seams, no network or account client.
+def test_session_term_blocks_balance_native_request_after_admission(monkeypatch):
+    from trader.kr.session_stop import PB1SessionStopBeforeRead, session_drain_scope
+    flag={"stop":False}
+    seen=[]
+    def request(*a,**k):
+        seen.append(1)
+        raise AssertionError("balance request must not be sent during drain")
+    call,failures=fake_api(monkeypatch,flag,stop_in_limiter=True,request=request,
+        method="GET",url=URL.replace("order-cash","inquire-balance"))
+    monkeypatch.setattr(kw,"_kr_balance_fast_fail_enabled",lambda *a:False)
+    with session_drain_scope(lambda:flag["stop"], lambda:kw.time.monotonic()):
+        with pytest.raises(PB1SessionStopBeforeRead):
+            call()
+    assert seen==[] and failures==[]
+
+def test_session_term_ccld_receipt_request_has_remaining_timeout(monkeypatch):
+    from trader.kr.session_stop import session_drain_scope
+    flag={"stop":True}
+    seen=[]
+    monkeypatch.setattr(kw.time,"monotonic",lambda:23.0)
+    response=SimpleNamespace(status_code=200,text="",json=lambda:{"rt_cd":"0","output1":[]})
+    def request(*a,**k):
+        seen.append(k["timeout"])
+        return response
+    call,failures=fake_api(monkeypatch,flag,stop_in_limiter=False,request=request,
+        method="GET",url=URL.replace("order-cash","inquire-daily-ccld"),timeout=(3,7))
+    with session_drain_scope(lambda:flag["stop"], lambda:0.0):
+        assert call() is response
+    assert len(seen)==1 and sum(seen[0])<=2.0 and failures==[]
+    assert response._nullim_http_request_id
+
+def test_session_term_ack_response_is_preserved_after_native_send(monkeypatch):
+    from trader.kr.session_stop import session_drain_scope
+    flag={"stop":False}
+    response=SimpleNamespace(status_code=200,text="",json=lambda:{"rt_cd":"0","output":{"ODNO":"0000000123"}})
+    seen=[]
+    def request(*a,**k):
+        seen.append(1)
+        flag["stop"]=True
+        return response
+    call,failures=fake_api(monkeypatch,flag,stop_in_limiter=False,request=request)
+    with session_drain_scope(lambda:flag["stop"], lambda:kw.time.monotonic()):
+        assert call_pb1_buy(lambda:flag["stop"],call) is response
+    assert seen==[1] and failures==[]
+    assert response.json()["output"]["ODNO"]=="0000000123"
