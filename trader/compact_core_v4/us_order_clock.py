@@ -13,6 +13,7 @@ from trader.settlement.core import SettlementConflict
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from .settlement_inbox import _digest
+from .original_ack_identity import original_ack_aliases, receipt_order_identity
 
 
 @dataclass(frozen=True)
@@ -80,10 +81,22 @@ def retain_us_order_clock(runtime, *, receipt_digest, source_account_scope, auth
             or not isinstance(receipt_digest,str) or not re.fullmatch(r"[0-9a-f]{64}",receipt_digest)
             or not isinstance(row,dict)):
         return USOrderClockResult("ORIGINAL_CLOCK_UNPROVEN")
+    try:
+        # Derive the bounded alias set from the native row. _clock below
+        # still proves all native and retained identities independently.
+        aliases=original_ack_aliases("US",_number(row["order_no"]))
+    except (KeyError,TypeError,ValueError):
+        return USOrderClockResult("ORIGINAL_CLOCK_UNPROVEN")
     g=runtime.g
     r,k=g.receipts,g.ack_bindings
+    peer=k.alias("clock_peer_ack")
+    peer_exists=sa.exists(sa.select(1).select_from(peer).where(
+        peer.c.attempt_id!=k.c.attempt_id,peer.c.market==k.c.market,
+        peer.c.account==k.c.account,peer.c.trade_date==k.c.trade_date,
+        peer.c.exchange==k.c.exchange,peer.c.broker_order_no.in_(aliases)).correlate(k))
     with runtime.engine.begin() as c:
-        linked=c.execute(sa.select(r.c.body,r.c.symbol.label("receipt_symbol"),r.c.attempt_id.label("receipt_attempt"),k)
+        linked=c.execute(sa.select(r.c.body,r.c.symbol.label("receipt_symbol"),r.c.attempt_id.label("receipt_attempt"),k,
+            peer_exists.label("numeric_peer_conflict"))
             .select_from(r.join(k,r.c.attempt_id==k.c.attempt_id)).where(
                 r.c.digest==receipt_digest,r.c.market=="US",r.c.account==runtime.account,
                 r.c.state.in_(("PENDING","APPLIED")),k.c.market=="US",k.c.account==runtime.account,
@@ -102,7 +115,10 @@ def retain_us_order_clock(runtime, *, receipt_digest, source_account_scope, auth
                     or obs["account_scope"]!=runtime.account or obs["trading_epoch_id"]!=identity.trading_epoch_id
                     or obs["strategy_owner"]!=identity.strategy_owner or obs["position_cycle_id"]!=identity.lifecycle_id
                     or obs["side"]!=linked["side"] or obs["client_order_key"]!=linked["client_key"]
-                    or obs["exchange"]!=linked["exchange"] or obs["broker_order_no"]!=linked["broker_order_no"]
+                    or obs["exchange"]!=linked["exchange"]
+                    or receipt_order_identity("US",identity.strategy_owner,obs["broker_order_no"])!=receipt_order_identity(
+                        "US",identity.strategy_owner,linked["broker_order_no"])
+                    or (identity.strategy_owner=="US_STANDARD" and linked["numeric_peer_conflict"])
                     or obs["broker_trade_date"]!=linked["trade_date"].isoformat()
                     or linked["trade_date"]!=identity.trade_date):
                 raise ValueError("receipt identity conflict")

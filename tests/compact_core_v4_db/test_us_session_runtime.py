@@ -116,6 +116,19 @@ class MandatoryProtectionRuntime(unittest.TestCase):
         with self.engine.begin() as c:
             c.execute(self.g.receipts.delete().where(self.g.receipts.c.digest==bad_digest))
         self.assertEqual(0,self.count(self.g.us_order_clocks))
+        # A legacy second attempt with the same numeric original order ID
+        # must not be silently hidden by an exact raw ACK match.
+        with self.engine.begin() as c:
+            primary=dict(c.execute(sa.select(self.g.ack_bindings)).mappings().one())
+            c.execute(self.g.ack_bindings.insert().values(**(primary|{"attempt_id":"legacy-peer",
+                "broker_order_no":"91","client_key":"peer-key"})))
+        self.assertEqual("ORIGINAL_CLOCK_UNPROVEN",retain(d,row).status)
+        self.assertEqual(0,self.count(self.g.us_order_clocks))
+        with self.engine.begin() as c:
+            c.execute(self.g.ack_bindings.delete().where(self.g.ack_bindings.c.attempt_id=="legacy-peer"))
+            # Same numeric order in a different exchange is independent.
+            c.execute(self.g.ack_bindings.insert().values(**(primary|{"attempt_id":"other-exchange",
+                "broker_order_no":"91","client_key":"peer-key","exchange":"NYSE"})))
         # PostgreSQL conflict handling must also be safe under concurrent
         # audit retries; SQLite tests use the same unique insert sequentially.
         if self.engine.dialect.name=="postgresql":
@@ -125,6 +138,9 @@ class MandatoryProtectionRuntime(unittest.TestCase):
             self.assertEqual(both[0],both[1])
             self.assertEqual(1,self.count(self.g.us_order_clocks))
         proof=retain(d,row)
+        alias=self.runtime.receipts.receive(identity=ident,symbol="A",attempt_id="hard",
+            observation=receipt(ident,"hard-key","91","SELL",10,1,"93"),authoritative_fill=True)
+        self.assertEqual(proof,retain(alias,row))
         self.assertEqual(("ORIGINAL_CLOCK_RETAINED","2026-12-24T17:19:00+00:00"),(proof.status,proof.broker_order_at))
         # A clock does not establish execution time or alter pending custody.
         self.assertEqual(0,self.count(applications))
@@ -518,7 +534,7 @@ class MandatoryEntryRuntime(unittest.TestCase):
         self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",ack(self.runtime,ident,self.symbol,"a","a","000092","BUY"))
         self.assertEqual("BUY_ACK_ALREADY_BOUND",ack(self.runtime,ident,self.symbol,"a","a","000092","BUY"))
         for n in (1,2):
-            obs=receipt(ident,"a","000092","BUY",2,n,str(self.inputs["limit_price"]))
+            obs=receipt(ident,"a","92" if n==1 else "000092","BUY",2,n,str(self.inputs["limit_price"]))
             d=self.runtime.receipts.receive(identity=ident,symbol=self.symbol,attempt_id="a",observation=obs,authoritative_fill=True)
             from zoneinfo import ZoneInfo
             native_clock=self.quote.event.source_at.astimezone(ZoneInfo("Asia/Seoul")).replace(microsecond=0)
