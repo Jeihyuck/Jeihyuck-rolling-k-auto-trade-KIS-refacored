@@ -1526,6 +1526,92 @@ class USDataProvider:
             logger.warning("[US_ACCOUNT_SUMMARY][UNAVAILABLE] type=%s", type(exc).__name__)
             return {"status": "UNAVAILABLE", "reason": type(exc).__name__}
 
+    def _prewarm_verified_us_holdings(self, raw: dict, normalized: dict) -> None:
+        """Promote complete broker-backed holdings without another KIS request.
+
+        This is a best-effort collector hint only. Missing/partial evidence,
+        cancellation, PREP OFF, or a tight tick budget cannot delay protection
+        or confer order/price authority.
+        """
+        if self._offline or self._env != "practice" or self._stage_cancelled():
+            return
+        from trader.marketdata.us_ws_collector import enabled, prioritize_holdings
+        if not enabled():
+            return
+        # The normalizer permits legacy defaults on these flags. Do not use
+        # those defaults to promote an unverified or targeted/partial sweep.
+        if (not isinstance(raw, dict) or raw.get("balance_complete") is not True
+                or raw.get("balance_authoritative") is not True
+                or raw.get("rt_cd") != "0" or raw.get("failed_exchanges") != {}
+                or raw.get("balance_conflicts") != []
+                or normalized.get("balance_parse_status") != "OK"):
+            return
+        venues = raw.get("queried_exchanges")
+        counts = raw.get("exchange_result_counts")
+        originals = raw.get("raw_by_exchange")
+        rows = raw.get("output1")
+        if (not isinstance(venues, list) or not venues
+                or not isinstance(counts, dict) or not isinstance(originals, dict)
+                or not isinstance(rows, list) or set(venues) != set(counts)
+                or set(venues) != set(originals)):
+            return
+        for venue in venues:
+            original = originals[venue]
+            if (not isinstance(original, dict) or original.get("rt_cd") != "0"
+                    or not isinstance(original.get("output1"), list)
+                    or counts[venue] != len(original["output1"])):
+                return
+        from trader.us.symbols import ETF_EXCHANGE_METADATA, normalize_us_exchange
+        pairs = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                return
+            qty = _get_first_valid(row, ("ovrs_cblc_qty", "cblc_qty", "hldg_qty", "qty"))
+            if not _is_valid_nonnegative_integral_qty(qty):
+                return
+            if Decimal(str(qty).replace(",", "").strip()) == 0:
+                continue
+            symbol = str(_get_first_valid(row, ("ovrs_pdno", "pdno", "PDNO", "symbol"), "")).strip().upper()
+            try:
+                exchange = normalize_us_exchange(str(_get_first_valid(
+                    row, ("ovrs_excg_cd", "tr_mket_name", "exchange", "excd"), "")))
+            except ValueError:
+                return
+            if not symbol or len(symbol) > 16 or symbol in pairs:
+                return
+            # A few ETF order/listing venues intentionally differ from their
+            # configured KIS quote venue. Use the existing exact registry
+            # only when the observed venue is compatible, never guess.
+            etf = ETF_EXCHANGE_METADATA.get(symbol)
+            if etf:
+                if exchange not in {etf["canonical_exchange"], etf["order_exchange"], etf["quote_exchange"]}:
+                    return
+                exchange = etf["quote_exchange"]
+            pairs[symbol] = exchange
+        if (len(pairs) != normalized.get("normalized_position_count")
+                or set(pairs) != set(normalized.get("position_symbols") or [])):
+            return
+        # Bounded warmup affects only collector desired priority; no symbol
+        # is dropped from the actual trading engine when the hint is skipped.
+        if not 1 <= len(pairs) <= 40:
+            return
+        ctx = self._tick_context
+        remaining = getattr(ctx, "remaining_sec", None)
+        if callable(remaining) and remaining() < 0.5:
+            return
+        signature = tuple(sorted(pairs.items()))
+        now = __import__("time").monotonic()
+        previous = getattr(self, "_ws_holding_priority", None)
+        if previous and previous[0] == signature:
+            # Retry a missing collector on the next eligible balance; an
+            # already accepted priority hint need not repeat during this tick.
+            if now - previous[1] < (30.0 if previous[2] else 1.0):
+                return
+        ok = prioritize_holdings(list(signature), env=self._env, timeout_sec=0.12)
+        self._ws_holding_priority = (signature, now, ok)
+        logger.info("[US_BALANCE][WS_HOLDING_PRIORITY] holdings=%d accepted=%d order_authority=0",
+                    len(signature), int(ok))
+
     def get_balance(self, force_refresh: bool = False) -> dict:
         """잔고 조회."""
         ctx = self._tick_context
@@ -1566,6 +1652,13 @@ class USDataProvider:
                     and result.get("balance_parse_status") == "OK"):
                 ctx.balance_snapshot = result
                 ctx.balance_snapshot_at = __import__("time").monotonic()
+            try:
+                self._prewarm_verified_us_holdings(raw, result)
+            except Exception as exc:
+                # The read-only collector is not a dependency of balance
+                # reconciliation or protective-order authority.
+                logger.debug("[US_BALANCE][WS_HOLDING_PRIORITY_UNAVAILABLE] type=%s",
+                             type(exc).__name__)
             return result
         except Exception:
             if ctx is not None:
