@@ -281,22 +281,24 @@ def write_heartbeat_file(session: str, run_id: str, tick: int, phase: str, **ext
         logger.warning("[US_SESSION][LIVENESS_CHECK][WARN] heartbeat write failed: %s", exc)
 
 
-def sleep_with_heartbeat(session: str, run_id: str, tick: int, total_sec: int, heartbeat_sec: int = 30, *, protective_poll=None):
+def sleep_with_heartbeat(session: str, run_id: str, tick: int, total_sec: int, heartbeat_sec: int = 30, *, protective_poll=None, coverage_observer=None):
     slept = 0
     # The protective observer shares the normal slot's time budget: IPC and
     # heartbeat overhead must not become extra sleep after the fixed deadline.
     # Keep the ordinary no-observer scheduler unchanged.
-    watch_started = time_mod.monotonic() if protective_poll is not None else None
+    watch_started = time_mod.monotonic() if protective_poll is not None or coverage_observer is not None else None
     def elapsed():
         return max(slept, time_mod.monotonic() - watch_started) if watch_started is not None else slept
     logger.info("[US_TICK_LOOP][SLEEP_START] session=%s tick=%d seconds=%d", session, tick, total_sec)
     write_heartbeat_file(session, run_id, tick, phase="SLEEP_START", slept=slept)
     while elapsed() < total_sec:
-        step = min(5 if protective_poll is not None else heartbeat_sec, total_sec - elapsed())
+        step = min(5 if protective_poll is not None or coverage_observer is not None else heartbeat_sec, total_sec - elapsed())
         if step <= 0:
             break
         time_mod.sleep(step)
         slept += step
+        if coverage_observer is not None:
+            coverage_observer()
         if protective_poll is not None and elapsed() < total_sec:
             try:
                 wakeup=protective_poll()
@@ -516,6 +518,7 @@ def _write_us_schedule_health(payload: dict, session: str) -> None:
             "entry_eval_status": payload.get("entry_eval_status", ""),
             "runtime_integrity_status": payload.get("runtime_integrity_status", "UNKNOWN"),
             "sell_liveness_status": payload.get("sell_liveness_status", "UNKNOWN"),
+            "protection_coverage": payload.get("protection_coverage"),
             "exit_route_liveness_failure": bool(payload.get("exit_route_liveness_failure", False)),
             "entry_watchlist_source": payload.get("entry_watchlist_source", ""),
             "watchlist_fallback_used": payload.get("watchlist_fallback_used", 0),
@@ -1653,6 +1656,26 @@ def run_trade_session(
         # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         session_start_time = time_mod.time()
         session_anchor_monotonic = time_mod.monotonic()
+        from trader.us.runner.session_cadence import (
+            SessionCadence, verified_legacy_exit_only, protection_tail_allowed,
+        )
+        # Only the scheduled US Practice path is changed. Offline/max-tick
+        # fixtures and real or other owner configurations retain old cadence.
+        _cadence = (SessionCadence(session_anchor_monotonic, interval_sec)
+                    if env == "practice" and not offline and not force_now
+                    and max_ticks == 0 and not resolved_signal_only
+                    and _scheduled_window is not None and interval_sec > 0
+                    else None)
+        _coverage_monitor = None
+        if _cadence is not None:
+            from trader.us.runner.protection_coverage_store import PersistentProtectionCoverage
+            _coverage_monitor = PersistentProtectionCoverage(
+                directory=session_state_path.parent/"protection_coverage",
+                trade_date=trade_date,scope=session_account_scope,session=session,
+                now=session_anchor_monotonic)
+        def _check_coverage():
+            return (_coverage_monitor.check(time_mod.monotonic())
+                    if _coverage_monitor is not None else None)
         skipped_slot_count = 0
         timeout_blocked_symbol_sides: set[tuple[str, str]] = set()
         timeout_entry_block = False
@@ -1894,6 +1917,44 @@ def run_trade_session(
             # This is not a writer-health bypass: no uncertain writer may
             # coexist with a second reconciliation executor.
             _stage4_exit_only_fallback = False
+            _paused_protective_poll = None
+            _paused_protective_watch_id = None
+            _paused_advisory_last = {}
+
+            def _observe_paused_protection():
+                # Last verified holdings are wake hints, not new position
+                # proof. Unknown writer: no claim, order or valid coverage.
+                nonlocal _paused_protective_poll, _paused_protective_watch_id
+                if _cadence is None or not _remaining_protective_watch:
+                    return
+                try:
+                    from trader.us.runner.protective_entry_interrupt import (
+                        make_idle_hard_stop_poll, split_wakeup,
+                    )
+                    if _paused_protective_watch_id is not _remaining_protective_watch:
+                        _paused_protective_poll = make_idle_hard_stop_poll(
+                            _remaining_protective_watch,trade_date=trade_date,env=env)
+                        _paused_protective_watch_id = _remaining_protective_watch
+                    hint = _paused_protective_poll() if _paused_protective_poll else None
+                    identity,kind=split_wakeup(hint)
+                    if identity is not None:
+                        key=(identity["symbol"],kind)
+                        now=time_mod.monotonic()
+                        if now-_paused_advisory_last.get(key,float("-inf"))>=60:
+                            _paused_advisory_last[key]=now
+                            logger.warning("[US_EXIT][PAUSED_READ_ONLY_SIGNAL] symbol=%s kind=%s "
+                                "holding_freshness=RECHECK_REQUIRED orders_authorized=0",
+                                identity["symbol"],kind)
+                except Exception:
+                    logger.warning("[US_EXIT][PAUSED_READ_ONLY_UNAVAILABLE] orders_authorized=0",
+                                   exc_info=True)
+
+            def _verified_legacy_protection():
+                return verified_legacy_exit_only(
+                    env=env, reconcile_mode=_reconcile_mode,
+                    fallback=_stage4_exit_only_fallback,
+                    child_unreaped=_unreaped_child_seen,
+                )
 
             def _stage4_verified_exit_only_failover(reason: str) -> bool:
                 nonlocal _shadow_reconcile_child, _reconcile_mode
@@ -2014,6 +2075,7 @@ def run_trade_session(
                             root_cause, "DISABLED_ONE_SHOT" if _stage4_startup_failed else "PAUSE_AND_RECOVER",
                         )
             while not _stage4_startup_failed:
+                _check_coverage()
                 if _reconcile_mode == "WORKER":
                     from trader.us.execution.stage4_lifecycle import (
                         wait_for_stage4_ready, stage4_error_code,
@@ -2111,9 +2173,9 @@ def run_trade_session(
                             final_status = "FAILED"
                             final_reason = "stage4_unavailable_one_shot"
                             break
-                        # Never run a Tick in the paused state, including
-                        # protective SELL. Orders remain fenced; recheck
-                        # broker truth until fresh authoritative READY exists.
+                        # No order-capable Tick while the writer is unknown.
+                        # Keep bounded read-only signal detection awake.
+                        _observe_paused_protection()
                         time_mod.sleep(1)
                         continue
                 if (_shadow_reconcile_child is not None
@@ -2342,9 +2404,12 @@ def run_trade_session(
                 _protection_tail = bool(
                     _scheduled_window is not None and _now_ny(None) >= entry_graceful_deadline
                 )
-                # A verified legacy exit-only fallback is still valid in the
-                # original session, but it cannot claim the new Worker tail.
-                if _protection_tail and _reconcile_mode != "WORKER":
+                # The tail is explicitly SELL-only. A verified stopped-writer
+                # legacy handoff may use the same canonical SELL path; unknown
+                # or ordinary LEGACY mode cannot claim any extra authority.
+                if _protection_tail and not protection_tail_allowed(
+                        reconcile_mode=_reconcile_mode,
+                        verified_exit_only=_verified_legacy_protection()):
                     final_status = "COMPLETED_DEGRADED"
                     final_reason = "protection_tail_worker_unavailable"
                     break
@@ -2506,13 +2571,37 @@ def run_trade_session(
                             logger.info("[US_SESSION][PROTECTION_COVERAGE][CUTOFF] no_new_child=1")
                             break
                         if dispatch_now >= entry_graceful_deadline:
-                            if _reconcile_mode != "WORKER":
+                            if not protection_tail_allowed(
+                                    reconcile_mode=_reconcile_mode,
+                                    verified_exit_only=_verified_legacy_protection()):
                                 final_status = "COMPLETED_DEGRADED"
                                 final_reason = "protection_tail_worker_unavailable"
                                 break
                             from trader.us.runner.session_restart_window import apply_protection_tail_buy_fence
                             apply_protection_tail_buy_fence(tick_kwargs, active=True)
                             tick_kwargs.pop("hot_focus", None)
+                    # Missing or overdue verified protection proof restricts
+                    # new entries, never exits. Existing risk gates stay in
+                    # force. The running child is never cancelled just to
+                    # manufacture a liveness success or duplicate an order.
+                    _coverage_at_submit=_check_coverage()
+                    if _coverage_at_submit and _coverage_at_submit.get("entry_blocked"):
+                        if tick_kwargs.get("entry_can_proceed") or tick_kwargs.get("tqqq_policy_override_allowed"):
+                            tick_kwargs["entry_block_reason"]="PROTECTION_COVERAGE_UNVERIFIED"
+                        tick_kwargs["entry_can_proceed"]=False
+                        tick_kwargs["session_entry_allowed"]=False
+                        tick_kwargs["tqqq_policy_override_allowed"]=False
+                    # Count only genuine elapsed regular slots. Focused native
+                    # minutes may evaluate early; they never borrow future slots.
+                    if _cadence is not None:
+                        _slot = _cadence.begin(time_mod.monotonic(),
+                            focused=_focus_for_tick is not None,
+                            protective=_wakeup_for_tick is not None)
+                        skipped_slot_count += _slot.skipped
+                        logger.info("[US_TICK_LOOP][CADENCE] regular=%d skipped=%d focused=%d protective=%d slot=%s next_index=%d",
+                            int(_slot.consumed), _slot.skipped,
+                            int(_focus_for_tick is not None), int(_wakeup_for_tick is not None),
+                            _slot.slot_index, _cadence.next_index)
                     # Legacy marker retained for deploy-diff scanners; hard timeout
                     # no longer uses: pool.shutdown(wait=False, cancel_futures=True)
                     target_is_injected = getattr(run_trade_tick, "__module__", "") != "trader.us.runner.trade_tick_runner"
@@ -2530,7 +2619,8 @@ def run_trade_session(
                         if (_wakeup_for_tick is None and _prior_protective_watch
                                 and env == "practice" and not force_now and max_ticks == 0
                                 and not resolved_signal_only and kis_order_allowed
-                                and _reconcile_mode == "WORKER" and not _unreaped_child_seen
+                                and (_reconcile_mode == "WORKER" or _verified_legacy_protection())
+                                and not _unreaped_child_seen
                                 and bool(prep_guard_result.get("exit_can_proceed", True))
                                 and os.getenv("US_ENTRY_PROTECTIVE_INTERRUPT_ENABLED", "1") == "1"):
                             from trader.us.runner.protective_entry_interrupt import (
@@ -2541,12 +2631,16 @@ def run_trade_session(
                             )
                             if _active_poll is not None:
                                 _active_watch = ActiveProtectiveWatch(_active_poll)
+                        def _observe_running_child():
+                            _check_coverage()
+                            if _active_watch is not None:_active_watch()
                         try:
                             process_result = run_tick_in_process(
                                 run_trade_tick, kwargs=tick_kwargs, timeout_sec=tick_timeout_sec,
                                 terminate_grace_sec=float(os.getenv("US_TICK_TERMINATE_GRACE_SEC", "10")),
                                 fence_account_scope=session_account_scope,
-                                **({"observe_while_running": _active_watch} if _active_watch is not None else {}),
+                                **({"observe_while_running": _observe_running_child}
+                                   if _active_watch is not None or _coverage_monitor is not None else {}),
                             )
                         except TickChildUnverifiedError as exc:
                             _unreaped_child_seen = True
@@ -2569,6 +2663,8 @@ def run_trade_session(
                             )
                         tick_result.setdefault("child_pid", process_result.child_pid)
                         tick_result.setdefault("total_tick_sec", process_result.duration_sec)
+                    if _coverage_monitor is not None:
+                        _coverage_monitor.observe_tick(tick_result,time_mod.monotonic())
                     _idle_watch = tick_result.pop("_protective_idle_watch", [])
                     _returned_hot_wait=tick_result.pop("_hot_idle_wait",None)
                     _entry_profit_followup=tick_result.pop("_entry_profit_followup",None)
@@ -2941,9 +3037,11 @@ def run_trade_session(
 
                 if not force_now:
                     from trader.us.runner.tick_process import fixed_rate_slot
-                    if _wakeup_for_tick is not None and _protective_slot_deadline is not None:
-                        # An event child does not consume a normal slot. If it
-                        # overran that slot, resume normal work immediately.
+                    if _cadence is not None:
+                        sleep_sec = _cadence.delay(time_mod.monotonic(),
+                            verified_exit_only=_verified_legacy_protection())
+                        skipped = 0  # accounted at actual child start
+                    elif _wakeup_for_tick is not None and _protective_slot_deadline is not None:
                         sleep_sec=max(0.0,_protective_slot_deadline-time_mod.monotonic())
                         skipped=0
                     else:
@@ -2960,10 +3058,17 @@ def run_trade_session(
                         # Detection during a busy tick never starts another
                         # writer. The reaped child has finished and the next
                         # canonical SELL-only tick revalidates all authority.
-                        _protective_wakeup = _active_protective_followup
-                        _protective_slot_deadline = time_mod.monotonic() + sleep_sec
+                        if _verified_legacy_protection():
+                            # Focused protective child is Worker-only. Wake
+                            # canonical legacy SELL-only Tick with fresh checks.
+                            _protective_wakeup = None
+                            _hot_focus = None
+                            logger.info("[US_EXIT][ACTIVE_WATCH_FOLLOWUP] action=VERIFIED_LEGACY_SELL_RECHECK")
+                        else:
+                            _protective_wakeup = _active_protective_followup
+                            _protective_slot_deadline = time_mod.monotonic() + sleep_sec
+                            logger.info("[US_EXIT][ACTIVE_WATCH_FOLLOWUP] action=SERIAL_SELL_ONLY")
                         _hot_idle_wait = None
-                        logger.info("[US_EXIT][ACTIVE_WATCH_FOLLOWUP] action=SERIAL_SELL_ONLY")
                         continue
                     if (_entry_profit_followup is not None and _wakeup_for_tick is None
                             and sleep_sec>5 and not offline and max_ticks==0
@@ -2984,7 +3089,8 @@ def run_trade_session(
                     _idle_poll=None
                     if (sleep_sec>5 and not offline and max_ticks==0
                             and not resolved_signal_only and kis_order_allowed and env=="practice"
-                            and _reconcile_mode=="WORKER" and not _unreaped_child_seen
+                            and (_reconcile_mode=="WORKER" or _verified_legacy_protection())
+                            and not _unreaped_child_seen
                             and bool(prep_guard_result.get("exit_can_proceed",True))
                             and os.getenv("US_DISABLE_TICK_PROCESS_ISOLATION")!="1"
                             and os.getenv("US_ENTRY_PROTECTIVE_INTERRUPT_ENABLED","1")=="1"):
@@ -3053,29 +3159,69 @@ def run_trade_session(
                                             "action=CANONICAL_RECHECK",
                                             _short_wakeup.get("pairs"))
                             else:
-                                _protective_wakeup=_short_wakeup
+                                _protective_wakeup=(None if _verified_legacy_protection() else _short_wakeup)
                                 _hot_idle_wait=None
                             continue
+                    # A Worker state change interrupts the idle interval.
+                    # Bounded parent health probe no more often than 15s;
+                    # this does not publish READY or grant orders.
+                    if (_cadence is not None and _reconcile_mode=="WORKER"
+                            and sleep_sec>5):
+                        _event_poll=_idle_poll
+                        _next_health_probe=time_mod.monotonic()+15.0
+                        def _idle_with_health():
+                            nonlocal _next_health_probe
+                            if (_shadow_reconcile_child is None or
+                                    _shadow_reconcile_child.poll() is not None):
+                                return {"kind":"stage4_recheck"}
+                            if time_mod.monotonic() >= _next_health_probe:
+                                _next_health_probe=time_mod.monotonic()+15.0
+                                try:
+                                    wait_for_stage4_ready(
+                                        _shadow_reconcile_child,env=env,
+                                        timeout_sec=0.1,poll_sec=0.05,
+                                        health_max_age_seconds=float(os.getenv(
+                                            "US_STAGE4_HEALTH_MAX_AGE_SEC","30")))
+                                except Exception:
+                                    return {"kind":"stage4_recheck"}
+                            if _event_poll is not None:
+                                try:return _event_poll()
+                                except Exception:
+                                    logger.warning("[US_EXIT][IDLE_EVENT_POLL_FAILED] action=SUPERVISE")
+                                    return {"kind":"stage4_recheck"}
+                            return None
+                        _idle_poll=_idle_with_health
                     if _idle_poll is not None:
                         if _protective_slot_deadline is None:
                             _protective_slot_deadline=time_mod.monotonic()+sleep_sec
-                        _protective_wakeup=sleep_with_heartbeat(session,run_id,tick_count,int(sleep_sec),protective_poll=_idle_poll)
+                        _protective_wakeup=sleep_with_heartbeat(session,run_id,tick_count,int(sleep_sec),protective_poll=_idle_poll,
+                            **({"coverage_observer":_check_coverage} if _coverage_monitor is not None else {}))
+                        if isinstance(_protective_wakeup,dict) and _protective_wakeup.get("kind")=="stage4_recheck":
+                            _protective_wakeup=None
+                            logger.warning("[US_STAGE4][IDLE_STATE_CHANGED] action=RECHECK_SUPERVISOR")
+                            continue
+                        if _verified_legacy_protection() and _protective_wakeup is not None:
+                            _protective_wakeup=None
+                            _hot_focus=None
+                            logger.info("[US_EXIT][IDLE_WAKEUP] action=VERIFIED_LEGACY_SELL_RECHECK")
+                            continue
                         if isinstance(_protective_wakeup,dict) and _protective_wakeup.get("kind") in {"hot_slot", "minute_slot"}:
-                            # Consume the already scheduled normal slot, not an extra
-                            # BUY tick. No chain advance before its original boundary.
+                            # Focused evaluation consumes a regular slot only
+                            # if that actual monotonic slot has arrived.
                             _hot_not_before=(
                                 time_mod.monotonic()+2.0
                                 if _locked_minute_mode
                                 else _protective_slot_deadline)
                             _hot_focus=_protective_wakeup
-                            logger.info("[US_HOT_EVENT][NORMAL_SLOT_ADVANCED] pairs=%s action=CANONICAL_TICK",_protective_wakeup.get("pairs"))
+                            logger.info("[US_HOT_EVENT][FOCUSED_EVENT_READY] pairs=%s action=CANONICAL_TICK",_protective_wakeup.get("pairs"))
                             _protective_wakeup=None
                             _hot_idle_wait=None
                         if _protective_wakeup is None:
                             _protective_slot_deadline=None
                     else:
                         _protective_slot_deadline=None
-                        sleep_with_heartbeat(session, run_id, tick_count, int(sleep_sec))
+                        sleep_with_heartbeat(session, run_id, tick_count, int(sleep_sec),
+                            **({"coverage_observer":_check_coverage} if _coverage_monitor is not None else {}))
 
         except KeyboardInterrupt:
             final_status = "OPERATOR_CANCELLED_RECONCILE_PENDING" if results else "OPERATOR_CANCELLED"
@@ -3136,14 +3282,34 @@ def run_trade_session(
                     final_reason,
                 )
         
+        _coverage_report = (_coverage_monitor.end(time_mod.monotonic())
+                            if _coverage_monitor is not None else None)
+        _coverage_failure = bool(_coverage_report and (
+            _coverage_report.get("entry_blocked")
+            or _coverage_report.get("active_violations")
+            or float(_coverage_report.get("max_confirmed_gap_sec") or 0)>60
+            or any(item.get("gap_classification")!="RESULT_EVIDENCE_DELAY"
+                   for item in (_coverage_report.get("history") or []))))
+        if _coverage_failure:
+            logger.error("[US_PROTECTION_COVERAGE][SESSION_FAILED] scope=%s "
+                         "status=%s confirmed_gap=%s observed_gap=%s",
+                         _coverage_report.get("scope"),_coverage_report.get("status"),
+                         _coverage_report.get("max_confirmed_gap_sec"),
+                         _coverage_report.get("max_gap_sec"))
+            if not str(final_status).startswith("FAILED"):
+                root_cause = root_cause or final_reason
+                final_status = "FAILED_PROTECTION_COVERAGE"
+                final_reason = "protection_coverage_unverified"
         expected_to_trade = not (force_now or max_ticks > 0 or offline or resolved_signal_only)
+        _observed_regular_ticks = (_cadence.regular_started
+                                   if _cadence is not None else _normal_tick_count)
         if scheduled_session_coverage_breach(
             real_schedule=expected_to_trade,
-            observed_normal_ticks=_normal_tick_count,
+            observed_normal_ticks=_observed_regular_ticks,
             expected_normal_ticks=expected_min_ticks,
             final_reason=str(final_reason),
         ):
-            if final_status == "FAILED":
+            if str(final_status).startswith("FAILED"):
                 surface_reason = "early_termination_min_ticks_not_met"
                 logger.error("[US_SESSION][EARLY_TERMINATION] root_cause=%s surface_reason=%s ticks=%d expected_min_ticks=%d", root_cause or final_reason, surface_reason, tick_count, expected_min_ticks)
             else:
@@ -3161,10 +3327,10 @@ def run_trade_session(
                     "surface_reason=%s actual_normal_ticks=%d expected_min_ticks=%d "
                     "action=SCHEDULER_NONZERO_EXIT_NO_AUTOMATIC_BROKER_RETRY",
                     root_cause or original_end_reason, surface_reason,
-                    _normal_tick_count, expected_min_ticks,
+                    _observed_regular_ticks, expected_min_ticks,
                 )
         else:
-            logger.info("[US_SESSION][LIVENESS_CHECK] expected_min_ticks=%d actual_ticks=%d result=OK reason=%s", expected_min_ticks, tick_count, final_reason)
+            logger.info("[US_SESSION][LIVENESS_CHECK] expected_min_ticks=%d actual_ticks=%d regular_ticks=%d result=OK reason=%s", expected_min_ticks, tick_count, _observed_regular_ticks, final_reason)
 
         from trader.us.runner.trade_tick_runner import evaluate_balance_error_circuit
         balance_circuit = evaluate_balance_error_circuit(
@@ -3189,7 +3355,8 @@ def run_trade_session(
             )
 
         status_detail = ""
-        if final_status not in {"FAILED", "SKIP", "OK_RISK_BLOCKED", "OK_NO_TRADE", "DEGRADED_WITH_ORDER_ACK", "OK_WITH_TIMEOUT_WARNINGS"}:
+        if (not str(final_status).startswith("FAILED") and final_status not in
+                {"SKIP", "OK_RISK_BLOCKED", "OK_NO_TRADE", "DEGRADED_WITH_ORDER_ACK", "OK_WITH_TIMEOUT_WARNINGS"}):
             if resolved_signal_only:
                 status_detail = "OK_SIGNAL_ONLY" if warn_count == 0 else "OK_WITH_WARNINGS_SIGNAL_ONLY"
                 final_status = _CompatStatus("OK" if warn_count == 0 else "OK_WITH_WARNINGS", status_detail)
@@ -3344,7 +3511,8 @@ def run_trade_session(
             and bool(block_reasons_total)
             and set(block_reasons_total.keys()) <= {"max_positions_reached", "max_positions_reached_new_symbol"}
         )
-        if only_max_position_blocked and os.getenv("US_TREAT_MAX_POSITIONS_AS_OK", "1") == "1":
+        if (only_max_position_blocked and not str(final_status).startswith("FAILED")
+                and os.getenv("US_TREAT_MAX_POSITIONS_AS_OK", "1") == "1"):
             final_status = "OK_RISK_BLOCKED"
             final_reason = "max_positions_reached_new_symbol"
             status_detail = "OK_RISK_BLOCKED"
@@ -3469,6 +3637,13 @@ def run_trade_session(
             results, "reconcile_liveness_status",
             {"OK": 0, "PENDING_SETTLEMENT": 1, "RECONCILE_REQUIRED": 2},
         )
+        if _coverage_failure:
+            # Coverage failure is not an economic settlement conclusion.
+            if sell_liveness_status != "RECONCILE_REQUIRED":
+                sell_liveness_status="LIVENESS_DEGRADED"
+            if runtime_integrity_status not in {"RECONCILE_REQUIRED","INTEGRITY_DEGRADED"}:
+                runtime_integrity_status="LIVENESS_DEGRADED"
+            entry_liveness_status="LIVENESS_DEGRADED"
         exit_route_liveness_failure = any(
             bool((tick or {}).get("exit_route_liveness_failure"))
             for tick in results
@@ -3488,6 +3663,7 @@ def run_trade_session(
             "run_source": run_source,
             "tick_latency": tick_latency,
             "runtime_integrity_status": runtime_integrity_status,
+            "protection_coverage": _coverage_report,
             "sell_liveness_status": sell_liveness_status,
             "entry_liveness_status": entry_liveness_status,
             "reconcile_liveness_status": reconcile_liveness_status,
@@ -3529,8 +3705,9 @@ def run_trade_session(
             # total: 세션 전체 누적 합산 (주문 건수 집계용)
             "entry_intents_total": total_buy_decisions,
             "exit_intents_total": total_sell_decisions,
-            "entry_degraded": int(final_tick.get("entry_degraded", 0) or 0),
-            "entry_degraded_reason": final_tick.get("entry_degraded_reason", ""),
+            "entry_degraded": int(bool(_coverage_failure or final_tick.get("entry_degraded",0))),
+            "entry_degraded_reason": ("PROTECTION_COVERAGE_UNVERIFIED" if _coverage_failure
+                                      else final_tick.get("entry_degraded_reason", "")),
             "watchlist_fallback_used": int(final_tick.get("watchlist_fallback_used", 0) or 0),
             "entry_watchlist_source": final_tick.get("entry_watchlist_source", ""),
             "exit_routed_before_entry": int(final_tick.get("exit_routed_before_entry", 0) or 0),
@@ -3718,8 +3895,10 @@ def run_trade_session(
             # 추가 필드
             "expected_min_ticks": expected_min_ticks,
             "normal_tick_count": _normal_tick_count,
+            "regular_slot_count": _observed_regular_ticks,
+            "focused_event_tick_count": _cadence.event_started if _cadence is not None else None,
             "protective_tick_count": _protective_tick_count,
-            "liveness_status": "FAILED" if (session in {"am", "afternoon"} and actual_is_trading_day and tick_count == 0) else ("FAILED_EARLY_TERMINATION" if (expected_min_ticks and _normal_tick_count < expected_min_ticks and str(final_status).startswith("FAILED")) else ("FAILED" if str(final_status).startswith("FAILED") else "OK")),
+            "liveness_status": "FAILED" if (session in {"am", "afternoon"} and actual_is_trading_day and tick_count == 0) else ("FAILED_EARLY_TERMINATION" if (expected_min_ticks and _observed_regular_ticks < expected_min_ticks and str(final_status).startswith("FAILED")) else ("FAILED" if str(final_status).startswith("FAILED") else "OK")),
             "last_liveness_event": _last_liveness_event,
             "has_session_finally": True,
             "probable_liveness_cause": ("FAILED_PREP_GUARD" if str(final_reason).startswith("prep_guard") else "NO_TICK_EXECUTED") if (session in {"am", "afternoon"} and actual_is_trading_day and tick_count == 0) else ((root_cause or final_reason) if str(final_status).startswith("FAILED") else ""),
