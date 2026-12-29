@@ -1,0 +1,29 @@
+name: KR Delayed Opening Geometry
+on:
+  pull_request:
+    paths:
+      - 'scripts/kr_opening_observer.py'
+      - 'trader/kr/regular_opening_clock.py'
+      - 'trader/kr/opening_bar_contract.py'
+      - 'trader/kr/opening_intelligence.py'
+      - 'trader/kr/entry_timing_shadow.py'
+      - 'trader/kr/entry_opportunity_v2.py'
+      - 'trader/kr/entry_opportunity_v3.py'
+      - 'trader/kr/entry_priority_queue.py'
+      - 'trader/kr/locked_minute_events.py'
+      - 'trader/kr/minute_event_monitor.py'
+      - 'trader/kr/quote_wake.py'
+      - 'tests/kr/test_kr_delayed_opening_geometry.py'
+      - '.github/workflows/kr-delayed-opening-geometry-ci.yml'
+permissions:
+  contents: read
+jobs:
+  geometry:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Isolated dated opening geometry and mocked read-only observer
+        run: PYTHONPATH=. python -m unittest discover -s tests/kr -p test_kr_delayed_opening_geometry.py -v

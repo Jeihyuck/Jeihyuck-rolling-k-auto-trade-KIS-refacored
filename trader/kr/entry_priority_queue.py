@@ -5,6 +5,7 @@ risk gates and completed-minute ENFORCE remain in PB1.
 """
 from __future__ import annotations
 
+from trader.kr.regular_opening_clock import opening_clock
 from datetime import datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -437,7 +438,7 @@ def locked_new_entry_scan_codes(*, date: str, account_scope: str,
     if (now.tzinfo is None or now.astimezone(KST).date().isoformat() != date
             or not _collection_scope_ok(account_scope)):
         return {**result, "state": "PREP_LOCK_SCOPE_INVALID"}
-    if now.astimezone(KST).time() < datetime.strptime("09:30", "%H:%M").time():
+    if now.astimezone(KST).time() < opening_clock(now.astimezone(KST).date(), 30):
         return {**result, "state": "PREP_LOCK_OPENING_30MIN"}
     lock = load_prep_collection(date=date, account_scope=account_scope, now=now,
                                 verify_active_epoch=True)
@@ -462,7 +463,7 @@ def locked_new_entry_reason(*, date: str, account_scope: str, code: str,
     """A necessary admission fence for STANDARD PB1 NEW BUY; never authorizes it."""
     if now.tzinfo is None or now.astimezone(KST).date().isoformat() != date:
         return "KR_PREP_LOCK_CLOCK_INVALID"
-    if now.astimezone(KST).time() < datetime.strptime("09:30", "%H:%M").time():
+    if now.astimezone(KST).time() < opening_clock(now.astimezone(KST).date(), 30):
         return "KR_PREP_LOCK_OPENING_30MIN"
     if not _collection_scope_ok(account_scope):
         return "KR_PREP_LOCK_SCOPE_INVALID"

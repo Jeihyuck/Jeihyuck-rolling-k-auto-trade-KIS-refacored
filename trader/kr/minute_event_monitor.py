@@ -7,6 +7,7 @@ Canonical PB1 SELL/risk/broker/DB gates remain the only execution path.
 from __future__ import annotations
 
 from collections import deque
+from trader.kr.regular_opening_clock import opening_clock
 from datetime import datetime, time as dtime, timedelta
 import logging
 import threading
@@ -27,7 +28,7 @@ def coalesce_fresh_notifications(events, *, now: datetime, date: str) -> list[di
     evidence outside the current trading session cannot be attributed to a BUY.
     """
     if (now.tzinfo is None or now.astimezone(KST).date().isoformat() != date
-            or not dtime(9, 30) <= now.astimezone(KST).time() < dtime(15, 5)):
+            or not opening_clock(now.astimezone(KST).date(), 30) <= now.astimezone(KST).time() < dtime(15, 5)):
         return []
     latest = {}
     for event in events:
@@ -105,7 +106,7 @@ class LockedMinuteMonitor:
     def observe_once(self, at: datetime | None = None) -> int:
         now = at or self.clock()
         if (now.tzinfo is None or now.astimezone(KST).date().isoformat() != self.date
-                or not dtime(9, 30) <= now.astimezone(KST).time() < dtime(15, 5)):
+                or not opening_clock(now.astimezone(KST).date(), 30) <= now.astimezone(KST).time() < dtime(15, 5)):
             return 0
         with self._lock:
             seen = {
@@ -203,7 +204,7 @@ class LockedMinuteMonitor:
         """
         now = at or self.clock()
         if (now.tzinfo is None or now.astimezone(KST).date().isoformat() != self.date
-                or not dtime(9, 30) <= now.astimezone(KST).time() < dtime(15, 5)):
+                or not opening_clock(now.astimezone(KST).date(), 30) <= now.astimezone(KST).time() < dtime(15, 5)):
             return []
         result = []
         with self._lock:

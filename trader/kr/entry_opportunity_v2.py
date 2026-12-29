@@ -10,6 +10,7 @@ from datetime import datetime, time
 import math
 
 from trader.kr_price_utils import normalize_kr_order_price
+from trader.kr.regular_opening_clock import opening_clock
 
 POLICY = "US_ALIGNED_V2"
 MAX_DEVIATION = 0.01
@@ -45,7 +46,7 @@ def evaluate_reclaim(*, family, opening, post, now, order_price, independent,
 
     if family not in {"PULLBACK", "MOMENTUM"}:
         return result("UNKNOWN", "UNSUPPORTED_RECLAIM_FAMILY")
-    if not time(9, 30) <= now.time() <= time(15, 5):
+    if not opening_clock(now.date(), 30) <= now.time() <= time(15, 5):
         return result("WAIT", "OUTSIDE_ENTRY_WINDOW")
     if len(post) < (8 if independent else 4):
         return result("WAIT", "POST_OPENING_CONFIRMATION_PENDING")

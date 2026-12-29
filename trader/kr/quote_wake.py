@@ -6,6 +6,7 @@ authorization. The normal next tick recomputes all original gates.
 from __future__ import annotations
 
 from collections import OrderedDict
+from trader.kr.regular_opening_clock import opening_clock
 from datetime import datetime, time
 from math import isfinite
 
@@ -126,7 +127,7 @@ def _local_quote(code):
 
 def probe_wait_target(target, now, *, read_quote=_local_quote):
     if (target.get("is_order_authorization") is not False
-            or now.tzinfo is None or not time(9,30) <= now.astimezone(KST).time() <= time(15,5)):
+            or now.tzinfo is None or not opening_clock(now.astimezone(KST).date(), 30) <= now.astimezone(KST).time() <= time(15,5)):
         return None
     try:
         created = datetime.fromisoformat(target["created_at"])
@@ -222,7 +223,7 @@ def _valid_entry_wake(target, result, before, after):
                 or target.get("is_order_authorization") is not False
                 or result.get("is_order_authorization") is not False
                 or before.tzinfo is None or after.tzinfo is None
-                or not time(9,30) <= after.astimezone(KST).time() < time(15,5)
+                or not opening_clock(after.astimezone(KST).date(), 30) <= after.astimezone(KST).time() < time(15,5)
                 or before.astimezone(KST).date() != after.astimezone(KST).date()):
             return False
         bar = datetime.fromisoformat(result["latest_bar_ts"])
@@ -291,7 +292,7 @@ def wait_for_quote_wake(*, targets, state, seconds, session_end, now, monotonic,
                         and wake.get("is_order_authorization") is False
                         and before.tzinfo is not None and after.tzinfo is not None
                         and before.astimezone(KST).date() == after.astimezone(KST).date()
-                        and time(9, 30) <= after.astimezone(KST).time() < time(15, 5)):
+                        and opening_clock(after.astimezone(KST).date(), 30) <= after.astimezone(KST).time() < time(15, 5)):
                     return wake
             except Exception:
                 # An event bus fault cannot change the canonical BUY/SELL path.
@@ -432,11 +433,11 @@ class ActiveEntryYield:
         for target in self.state.select_targets(targets, lane="active"):
             try:
                 before = now()
-                if before.tzinfo is None or not time(9,30) <= before.astimezone(KST).time() < time(15,5):
+                if before.tzinfo is None or not opening_clock(before.astimezone(KST).date(), 30) <= before.astimezone(KST).time() < time(15,5):
                     return None
                 result = self.probe(target, before)
                 after = now()
-                if monotonic() - started > 1.0 or not time(9,30) <= after.astimezone(KST).time() < time(15,5):
+                if monotonic() - started > 1.0 or not opening_clock(after.astimezone(KST).date(), 30) <= after.astimezone(KST).time() < time(15,5):
                     return None
                 if not _valid_entry_wake(target, result, before, after):
                     continue

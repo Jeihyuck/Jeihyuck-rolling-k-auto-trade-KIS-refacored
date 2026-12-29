@@ -7,6 +7,7 @@ from functools import lru_cache
 from math import isfinite
 import os
 
+from trader.kr.regular_opening_clock import opening_clock
 from trader.kr.opening_bar_contract import KST, clean_completed_bars
 from trader.kr.entry_opportunity_v2 import MIN_RR, MAX_RISK, MIN_DEPTH
 from trader.kr_price_utils import normalize_kr_order_price
@@ -107,7 +108,7 @@ def analyze_opening(*, proof: dict, now: datetime, prep_style: str | None = None
     bars = tuple(Bar(datetime.fromisoformat(b["timestamp"]), b["high"], b["low"],
                      b["close"], b["volume"])
                  for b in clean_completed_bars(proof.get("bars", []), now))
-    opening = tuple(b for b in bars if time(9, 0) <= b.stamp.time() < time(9, 30))
+    opening = tuple(b for b in bars if opening_clock(now.date()) <= b.stamp.time() < opening_clock(now.date(), 30))
     if not opening or not bars:
         return {**result, "reason": "NO_COMPLETED_OPENING_BAR"}
     # The observer provides the account from its verified native read path.
@@ -117,7 +118,7 @@ def analyze_opening(*, proof: dict, now: datetime, prep_style: str | None = None
         opening, account_scope=cache_scope, code=code,
         trade_date=now.date().isoformat(), cache_base=cache_base,
     )
-    expected = max(0, min(30, int((now-now.replace(hour=9, minute=0, second=0, microsecond=0)).total_seconds()//60)))
+    expected = max(0, min(30, int((now-datetime.combine(now.date(), opening_clock(now.date()), KST)).total_seconds()//60)))
     result.update(opening_count=len(opening), opening_expected=expected,
                   opening_missing=max(0, expected-len(opening)),
                   opening_high=peak.high, opening_high_time=peak.stamp.isoformat(),
