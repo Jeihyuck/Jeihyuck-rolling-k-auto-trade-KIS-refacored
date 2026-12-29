@@ -1,73 +1,7 @@
 {
   "base": "ef966dd3ccfd3da30a229c15947ea1487f5a9967",
-  "prior_validation_head": "f7f9a87cbf2cd838f6dc7e16ba6db4adcd24edee",
+  "prior_validation_head": "a4ff94675c0c36b0eac0c384e3d32bcf13e41cce",
   "files": [
-    {
-      "n": "756",
-      "head": "a508e8cff3b41314f2683caef9001058b87e59ba",
-      "path": "tests/us/test_us_fixed_rate_event_debt.py",
-      "sha": "b77d00ff79e284431a2813ad5e5d13efae540165"
-    },
-    {
-      "n": "756",
-      "head": "a508e8cff3b41314f2683caef9001058b87e59ba",
-      "path": "tests/us/test_us_protection_coverage_20261230.py",
-      "sha": "a6d44da7891e8ce445c6a2e646acd9636bde090d"
-    },
-    {
-      "n": "756",
-      "head": "a508e8cff3b41314f2683caef9001058b87e59ba",
-      "path": "tests/us/test_us_protection_coverage_store_20261230.py",
-      "sha": "88297f32a87ce0f6243248c8387658cd6a87fc83"
-    },
-    {
-      "n": "756",
-      "head": "a508e8cff3b41314f2683caef9001058b87e59ba",
-      "path": "tests/us/test_us_session_cadence_20261230.py",
-      "sha": "d045c0348390006e9e1169c70988e42ccffeb96a"
-    },
-    {
-      "n": "756",
-      "head": "a508e8cff3b41314f2683caef9001058b87e59ba",
-      "path": "trader/us/pb1/us_exit_engine.py",
-      "sha": "08f4bfb8880146a7a6f238be8fa151147faa5397"
-    },
-    {
-      "n": "756",
-      "head": "a508e8cff3b41314f2683caef9001058b87e59ba",
-      "path": "trader/us/runner/protection_coverage.py",
-      "sha": "856ee2957aa2cb6194f84b95d700205f7144beb2"
-    },
-    {
-      "n": "756",
-      "head": "a508e8cff3b41314f2683caef9001058b87e59ba",
-      "path": "trader/us/runner/protection_coverage_store.py",
-      "sha": "e119c9471c2d84c75ae40e81ffd90cf394e44579"
-    },
-    {
-      "n": "756",
-      "head": "a508e8cff3b41314f2683caef9001058b87e59ba",
-      "path": "trader/us/runner/session_cadence.py",
-      "sha": "757d304b4fd3e4c13d51b91425d9e44b586db10b"
-    },
-    {
-      "n": "756",
-      "head": "a508e8cff3b41314f2683caef9001058b87e59ba",
-      "path": "trader/us/runner/tick_process.py",
-      "sha": "fe24c7f98fb2455389a5be49b2a79bba2f566b47"
-    },
-    {
-      "n": "756",
-      "head": "a508e8cff3b41314f2683caef9001058b87e59ba",
-      "path": "trader/us/runner/trade_session_runner.py",
-      "sha": "b67bb01b40ebada05274a4345abe7fd46fc8758f"
-    },
-    {
-      "n": "756",
-      "head": "a508e8cff3b41314f2683caef9001058b87e59ba",
-      "path": "trader/us/runner/trade_tick_runner.py",
-      "sha": "9bd76cf9d44b08d4c11a4fb8b84336d36eb5723f"
-    },
     {
       "path": "tests/us/test_us_stage4_receipt_clock_memo_20261230.py",
       "head": "356db6bf036a7b013c954f71a4151d6676cf6395",
@@ -211,12 +145,108 @@
       "head": "71658d655a52296ef53740fced04e661d6e4f6ea",
       "path": "trader/us/execution/v3_stage_truth.py",
       "sha": "3e90c53231a1f549cdc409eada555d1118dfd4aa"
+    },
+    {
+      "n": "756",
+      "head": "c9b5de74d62a98f7a1d270a700fa73235082e278",
+      "path": "tests/us/test_us_coverage_entry_fence_20261230.py",
+      "sha": "15611da6257e5d78d539f94ad11f7b40abe45c59"
+    },
+    {
+      "n": "756",
+      "head": "c9b5de74d62a98f7a1d270a700fa73235082e278",
+      "path": "tests/us/test_us_fixed_rate_event_debt.py",
+      "sha": "b77d00ff79e284431a2813ad5e5d13efae540165"
+    },
+    {
+      "n": "756",
+      "head": "c9b5de74d62a98f7a1d270a700fa73235082e278",
+      "path": "tests/us/test_us_protection_coverage_20261230.py",
+      "sha": "a6d44da7891e8ce445c6a2e646acd9636bde090d"
+    },
+    {
+      "n": "756",
+      "head": "c9b5de74d62a98f7a1d270a700fa73235082e278",
+      "path": "tests/us/test_us_protection_coverage_store_20261230.py",
+      "sha": "569f98e126ffa763bd85ef848d4e12ed3a777b61"
+    },
+    {
+      "n": "756",
+      "head": "c9b5de74d62a98f7a1d270a700fa73235082e278",
+      "path": "tests/us/test_us_session_cadence_20261230.py",
+      "sha": "d045c0348390006e9e1169c70988e42ccffeb96a"
+    },
+    {
+      "n": "756",
+      "head": "c9b5de74d62a98f7a1d270a700fa73235082e278",
+      "path": "trader/us/pb1/us_exit_engine.py",
+      "sha": "08f4bfb8880146a7a6f238be8fa151147faa5397"
+    },
+    {
+      "n": "756",
+      "head": "c9b5de74d62a98f7a1d270a700fa73235082e278",
+      "path": "trader/us/runner/protection_coverage.py",
+      "sha": "856ee2957aa2cb6194f84b95d700205f7144beb2"
+    },
+    {
+      "n": "756",
+      "head": "c9b5de74d62a98f7a1d270a700fa73235082e278",
+      "path": "trader/us/runner/protection_coverage_store.py",
+      "sha": "cb6a087d4b769ebb652aece437af07edd6e103b3"
+    },
+    {
+      "n": "756",
+      "head": "c9b5de74d62a98f7a1d270a700fa73235082e278",
+      "path": "trader/us/runner/session_cadence.py",
+      "sha": "757d304b4fd3e4c13d51b91425d9e44b586db10b"
+    },
+    {
+      "n": "756",
+      "head": "c9b5de74d62a98f7a1d270a700fa73235082e278",
+      "path": "trader/us/runner/tick_process.py",
+      "sha": "fe24c7f98fb2455389a5be49b2a79bba2f566b47"
+    },
+    {
+      "n": "756",
+      "head": "c9b5de74d62a98f7a1d270a700fa73235082e278",
+      "path": "trader/us/runner/trade_session_runner.py",
+      "sha": "b11647af7cda1acf43dd7d2263347dc152ed0da5"
+    },
+    {
+      "n": "756",
+      "head": "c9b5de74d62a98f7a1d270a700fa73235082e278",
+      "path": "trader/us/runner/trade_tick_runner.py",
+      "sha": "71513745592c23ed56c11cb1f3f7efe4f33a9e2b"
+    },
+    {
+      "n": "768",
+      "head": "f0792d74729baff5ab3a5083fa00fdd8a466e182",
+      "path": ".github/workflows/us-stage4-reservation-snapshot-ci.yml",
+      "sha": "9045ace0fe5bd77af7ff36b7b4dadebd61399585"
+    },
+    {
+      "n": "768",
+      "head": "f0792d74729baff5ab3a5083fa00fdd8a466e182",
+      "path": "tests/us/test_stage4_reservation_snapshot_20261230.py",
+      "sha": "2e58033509878b175f22a171e0156f62f35028fe"
+    },
+    {
+      "n": "768",
+      "head": "f0792d74729baff5ab3a5083fa00fdd8a466e182",
+      "path": "tests/us/test_us_stage4_reservation_noop_lease_20261030.py",
+      "sha": "fa0886f26e8cc4b4c9c6fea7170f87d83f860fa6"
+    },
+    {
+      "n": "768",
+      "head": "f0792d74729baff5ab3a5083fa00fdd8a466e182",
+      "path": "trader/us/execution/reservation_reconcile_worker.py",
+      "sha": "fd335b514fe9bcbc8ed5f1ab32ec0eafd1990780"
     }
   ],
   "merged": [
     {
       "path": "trader/us/runner/trade_tick_runner.py",
-      "sha": "9edbd5681248947dd001286a02078f864e178b80",
+      "sha": "f560bab66c0f4a279522ffed2e8430279569415c",
       "merged": true
     },
     {
@@ -229,5 +259,6 @@
       "sha": "c0b9ab7858c13e36a776e865b60c3a5ff211751c",
       "merged": true
     }
-  ]
+  ],
+  "warning": "DO NOT MERGE. Exact component guard tests on this union; previous forced-time Tick does not activate optimizations. Separate scheduled-path activation experiment pending."
 }

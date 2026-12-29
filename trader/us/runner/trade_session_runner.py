@@ -2586,8 +2586,12 @@ def run_trade_session(
                     # manufacture a liveness success or duplicate an order.
                     _coverage_at_submit=_check_coverage()
                     if _coverage_at_submit and _coverage_at_submit.get("entry_blocked"):
-                        if tick_kwargs.get("entry_can_proceed") or tick_kwargs.get("tqqq_policy_override_allowed"):
-                            tick_kwargs["entry_block_reason"]="PROTECTION_COVERAGE_UNVERIFIED"
+                        # PREP may already have blocked BUY for a policy that a
+                        # live rebound can relax. The coverage fence dominates it.
+                        if tick_kwargs.get("entry_block_reason")!="PROTECTION_COVERAGE_UNVERIFIED":
+                            logger.warning("[US_PROTECTION_COVERAGE][ENTRY_FENCE] prior_reason=%s",
+                                           tick_kwargs.get("entry_block_reason"))
+                        tick_kwargs["entry_block_reason"]="PROTECTION_COVERAGE_UNVERIFIED"
                         tick_kwargs["entry_can_proceed"]=False
                         tick_kwargs["session_entry_allowed"]=False
                         tick_kwargs["tqqq_policy_override_allowed"]=False
