@@ -41,7 +41,7 @@ class IsolatedKRReceiptRuntime:
         return discover_pending_receipts(self.g, self.scope, cursor=cursor,
             attempt_limit=attempt_limit, receipt_limit=receipt_limit)
 
-    def _linked(self,*,identity,symbol,attempt_id,client_key):
+    def _linked(self,*,identity,symbol,attempt_id,client_key,include_native_ack=False,broker_order_no=None):
         infinite=(isinstance(identity,SemanticActionIdentity) and identity.strategy_owner=="KR_INFINITE"
                     and symbol=="122630" and identity.action in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT"))
         if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
@@ -52,10 +52,21 @@ class IsolatedKRReceiptRuntime:
                 or any(not isinstance(v,str) or not v for v in (attempt_id,client_key))):
             raise SettlementConflict("KR_RECEIPT_SCOPE_UNPROVEN")
         o,r,j,e=self.outcomes,self.g.reservations,self.g.dispatch_journal,self.events
-        stmt=sa.select(o.c.identity,o.c.digest,o.c.qty,o.c.native_kr_proof,o.c.native_kr_proof_digest,
-            j.c.kr_native_intent,j.c.token_digest).select_from(
-            o.join(r,o.c.attempt_id==r.c.attempt_id).join(j,j.c.attempt_id==r.c.attempt_id)
-              .join(e,e.c.identity==o.c.identity)).where(
+        columns=[o.c.identity,o.c.digest,o.c.qty,o.c.native_kr_proof,o.c.native_kr_proof_digest,
+                 j.c.kr_native_intent,j.c.token_digest]
+        source=(o.join(r,o.c.attempt_id==r.c.attempt_id).join(j,j.c.attempt_id==r.c.attempt_id)
+                  .join(e,e.c.identity==o.c.identity))
+        if include_native_ack:
+            # The ACK is unique per attempt. Project it in the same read as
+            # the durable send linkage, preserving the no-ACK error boundary
+            # with an outer join. The inbox still revalidates under its lock.
+            a=self.g.ack_bindings
+            source=source.outerjoin(a,sa.and_(a.c.attempt_id==r.c.attempt_id,
+                a.c.account==self.account,a.c.market=="KR",a.c.trade_date==identity.trade_date,
+                a.c.symbol==symbol,a.c.side=="SELL",a.c.client_key==client_key,
+                a.c.broker_order_no==broker_order_no))
+            columns.extend((a.c.native_receipt_digest,a.c.native_received_at))
+        stmt=sa.select(*columns).select_from(source).where(
             o.c.attempt_id==attempt_id,o.c.action_key==identity.action_key,o.c.client_key==client_key,
             r.c.action_key==identity.action_key,r.c.client_key==client_key,r.c.market=="KR",r.c.account==self.account,
             r.c.symbol==symbol,o.c.qty==r.c.requested,j.c.action_key==identity.action_key,j.c.writer_term==r.c.writer_term,
@@ -161,17 +172,13 @@ class IsolatedKRReceiptRuntime:
                                                   client_key=client_key,bundle=bundle)
 
     def receive_sell(self,*,identity,symbol,attempt_id,client_key,broker_order_no,book):
-        row=self._linked(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
-        a=self.g.ack_bindings
-        with self.engine.connect() as c:
-            ack=c.execute(sa.select(a).where(a.c.attempt_id==attempt_id,a.c.account==self.account,a.c.market=="KR",
-                a.c.trade_date==identity.trade_date,a.c.symbol==symbol,a.c.side=="SELL",
-                a.c.client_key==client_key,a.c.broker_order_no==broker_order_no)).mappings().one_or_none()
+        row=self._linked(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,
+                         include_native_ack=True,broker_order_no=broker_order_no)
         try:
-            if (ack is None or not isinstance(ack["native_receipt_digest"],str)
-                    or len(ack["native_receipt_digest"])!=64 or not isinstance(book,NativeKRSellBook)):
+            if (not isinstance(row["native_receipt_digest"],str)
+                    or len(row["native_receipt_digest"])!=64 or not isinstance(book,NativeKRSellBook)):
                 raise ValueError("unproven original ACK")
-            received=datetime.fromisoformat(ack["native_received_at"])
+            received=datetime.fromisoformat(row["native_received_at"])
             intent=row["kr_native_intent"];submitted=datetime.fromisoformat(intent["submitted_at"])
             rows=[r for r in book.rows if _order_no(r.get("odno"))==broker_order_no]
             if len(rows)!=1:raise ValueError("original order unique")

@@ -313,6 +313,63 @@ class KRReceiptRuntimeTest(unittest.TestCase):
             with self.assertRaises(SettlementConflict):self.receive(b)
         self.assertEqual(0,self.count(self.g.receipts));self.assertEqual((10,0,False,False,0,None),self.economic())
 
+    def test_native_sell_receipt_one_snapshot_read_before_inbox(self):
+        from unittest.mock import patch
+        from trader.compact_core_v4 import kr_receipt_runtime as native
+        self.pending(); self.bind()
+        reads=[]; boundaries=[]
+        def capture(conn,cursor,statement,params,context,executemany):
+            if statement.lstrip().upper().startswith("SELECT"):
+                reads.append(statement)
+        original=native.receive_native_kr_sell
+        def forward(*args,**kwargs):
+            boundaries.append(len(reads))
+            return original(*args,**kwargs)
+        sa.event.listen(self.engine,"before_cursor_execute",capture)
+        try:
+            with patch.object(native,"receive_native_kr_sell",side_effect=forward):
+                partial=self.receive()
+        finally:sa.event.remove(self.engine,"before_cursor_execute",capture)
+        print(f"KR_NATIVE_SELL_PRE_INBOX_READS={boundaries}")
+        self.assertEqual([1],boundaries)
+        self.assertIn("cc_v4_iso_ack",reads[0])
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(partial))
+        self.restart()
+        final=self.receive(self.book(tot_ccld_qty="2",tot_ccld_amt="217",avg_prvs="109",rmn_qty="0"))
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(final))
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(final))
+        self.assertEqual((8,2,True,True,2,(2,Decimal(217))),self.economic())
+        self.assertEqual(["tp"],self.t.requests)
+
+    def test_native_sell_ack_projection_rejects_each_mismatched_identity(self):
+        self.pending()
+        with self.assertRaisesRegex(SettlementConflict,"KR_RECEIPT_ORIGINAL_BOOK_IDENTITY_UNPROVEN"):
+            self.receive()
+        self.bind()
+        with self.assertRaisesRegex(SettlementConflict,"KR_RECEIPT_ORIGINAL_BOOK_IDENTITY_UNPROVEN"):
+            self.receive(broker_order_no="0000000001")
+        ack=self.g.ack_bindings
+        with self.engine.connect() as c:
+            original=dict(c.execute(sa.select(ack)).mappings().one())
+        for field,value in (("account","other"),("market","US"),("symbol","086280"),
+                ("side","BUY"),("trade_date",self.scope.trading_date-timedelta(days=1)),
+                ("client_key","other"),("broker_order_no","0000000001"),
+                ("native_receipt_digest","bad"),("native_received_at","bad")):
+            with self.subTest(field=field):
+                with self.engine.begin() as c:
+                    c.execute(ack.update().where(ack.c.attempt_id=="tp").values({field:value}))
+                try:
+                    with self.assertRaisesRegex(SettlementConflict,"KR_RECEIPT_ORIGINAL_BOOK_IDENTITY_UNPROVEN"):
+                        self.receive()
+                    self.assertEqual(0,self.count(self.g.receipts))
+                    self.assertEqual((10,0,False,False,0,None),self.economic())
+                finally:
+                    with self.engine.begin() as c:
+                        c.execute(ack.update().where(ack.c.attempt_id=="tp").values({field:original[field]}))
+        self.assertEqual("APPLIED",self.rt.receipts.drain_sell(self.receive()))
+        self.assertEqual((9,1,False,True,1,(1,Decimal(108))),self.economic())
+        self.assertEqual(["tp"],self.t.requests)
+
     def test_receipt_rollback_preserves_original_cash_and_custody(self):
         self.pending();self.bind();digest=self.receive()
         def fail(c,cursor,statement,params,context,many):
