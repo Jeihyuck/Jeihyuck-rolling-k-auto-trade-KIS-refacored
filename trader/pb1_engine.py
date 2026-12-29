@@ -16310,6 +16310,16 @@ class PB1Engine:
             "no_exit_count": no_exit_count,
             "blocked_count": blocked_count,
             "submitted": submitted_count,
+            "pretrade_no_send_evidence": [
+                evaluation["pretrade_no_send_evidence"]
+                for evaluation in exit_evaluations
+                if evaluation.get("pretrade_no_send_evidence")
+            ],
+            "unresolved_sell_blockers": [
+                {"code": evaluation.get("code"), **evaluation["unresolved_sell_diagnostic"]}
+                for evaluation in exit_evaluations
+                if evaluation.get("unresolved_sell_diagnostic")
+            ],
         }
         logger.info(
             "[EXIT][FUNNEL] holdings=%s checked=%s signal_hit=%s orderable=%s submit_attempted=%s submitted=%s accepted_sells=%s fill_confirmed_sells=%s blocked=%s no_exit=%s",
