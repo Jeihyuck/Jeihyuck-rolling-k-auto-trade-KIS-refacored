@@ -56,3 +56,27 @@ class BoundaryRecoveryBudget:
                         CAST(:ms AS int)))::text,true)
             """), {"ms": str(millis)})
             self.require(stage, reserve=reserve)
+
+
+def receipt_lock_config(lock_timeout_ms):
+    """Return a transaction-local PG lock cap, never change pool defaults.
+
+    This bounds an individual economic-transaction lock wait, not the whole
+    worker or connection acquisition. Normal receipt/decision paths pass None.
+    A tighter existing lock timeout is never relaxed. SQLite uses its existing
+    busy policy; no connection-level PRAGMA changes are made.
+    """
+    if lock_timeout_ms is None:
+        return None
+    if type(lock_timeout_ms) is not int or not 1 <= lock_timeout_ms <= 5000:
+        raise ValueError("bounded receipt lock wait required")
+    def prepare(conn):
+        if conn.dialect.name == "postgresql":
+            from sqlalchemy import text
+            conn.execute(text("""
+                SELECT set_config('lock_timeout',
+                    LEAST(CAST(:ms AS int),COALESCE(NULLIF(
+                        (SELECT setting::int FROM pg_settings WHERE name='lock_timeout'),0),
+                        CAST(:ms AS int)))::text,true)
+            """), {"ms": str(lock_timeout_ms)})
+    return prepare

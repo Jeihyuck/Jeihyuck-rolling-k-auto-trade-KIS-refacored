@@ -336,7 +336,9 @@ class IsolatedSettlementInbox:
                                             native_proof=row["native_kr_book_proof"],body=body)
         return digest
 
-    def drain(self, digest: str) -> str:
+    def drain(self, digest: str, *, lock_timeout_ms=None) -> str:
+        from .recovery_budget import receipt_lock_config
+        prepare=receipt_lock_config(lock_timeout_ms)
         with self.engine.connect() as conn:
             receipt=conn.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one()
         body=receipt["body"]
@@ -353,6 +355,7 @@ class IsolatedSettlementInbox:
         if receipt["state"]!="PENDING":
             if identity.strategy_owner=="KR_INFINITE" and identity.action in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT"):
                 with self.engine.begin() as conn:
+                    if prepare is not None:prepare(conn)
                     self._locked_scope(conn,physical,identity.trading_epoch_id)
                     self._check_observation(conn,identity,physical,attempt,obs,native_proof=receipt["native_kr_book_proof"],body=body)
             return receipt["state"]
@@ -416,5 +419,5 @@ class IsolatedSettlementInbox:
             self._locked_scope(conn,physical,identity.trading_epoch_id)
             _finalize_receipt(conn,self.g.receipts,receipt,replayed=replayed)
         settle_atomic(self.engine,obs,apply,validate_replay=validate_replay if standard_us_numeric_receipt(
-            obs.market,obs.strategy_owner,obs.broker_order_no) else None,finalize_receipt=finalize)
+            obs.market,obs.strategy_owner,obs.broker_order_no) else None,finalize_receipt=finalize,prepare_transaction=prepare)
         return "APPLIED"

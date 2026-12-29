@@ -86,7 +86,7 @@ class IsolatedUSReceiptRuntime:
         return retain_us_order_clock(self,receipt_digest=receipt_digest,
             source_account_scope=source_account_scope,authoritative_source=authoritative_source,row=row)
 
-    def drain(self, digest):
+    def drain(self, digest, *, lock_timeout_ms=None):
         # Do not dispatch, change clocks, or restrict late receipts by the
         # current eligible symbol roster: already possible sends must settle.
         with self.engine.connect() as c:
@@ -110,4 +110,4 @@ class IsolatedUSReceiptRuntime:
             raise SettlementConflict("US_RECEIPT_DIGEST_SCOPE_UNPROVEN") from exc
         inbox = self._linked(side=obs["side"], identity=identity, symbol=row["symbol"],
                              attempt_id=row["attempt_id"], client_key=obs["client_order_key"])
-        return inbox.drain(digest)
+        return inbox.drain(digest,lock_timeout_ms=lock_timeout_ms)

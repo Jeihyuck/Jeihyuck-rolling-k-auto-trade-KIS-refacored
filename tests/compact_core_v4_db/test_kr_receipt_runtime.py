@@ -156,6 +156,110 @@ class KRReceiptRuntimeTest(unittest.TestCase):
         for limits in ({"attempt_limit":0},{"attempt_limit":33},{"receipt_limit":129},{"receipt_limit":True}):
             with self.assertRaises(ValueError):self.rt.receipts.discover_pending(**limits)
 
+    def _second_pending_sell(self):
+        symbol="086280";attempt="zz-next";odno="0000000322"
+        c=self.claim(symbol,108);out=self.reserve(c,attempt)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+        token=self.arm(out,symbol);self.assertIsNotNone(token)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_sell_fake(token,fake,verified_fresh_quote=True))
+        with self.engine.connect() as db:
+            j=db.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id==attempt)).mappings().one()
+        ack=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j["kr_native_intent"],j["token_digest"],
+            self.now+timedelta(seconds=1),{"rt_cd":"0","output":{"ODNO":odno}})
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",self.rt.receipts.bind_sell_ack(identity=out.identity,
+            symbol=symbol,attempt_id=attempt,client_key="client-"+attempt,receipt=ack))
+        digest=self.rt.receipts.receive_sell(identity=out.identity,symbol=symbol,attempt_id=attempt,
+            client_key="client-"+attempt,broker_order_no=odno,book=self.book(pdno=symbol,odno=odno,ord_qty=str(out.qty)))
+        return digest,fake
+
+    def _receipt_progress(self):
+        with self.engine.connect() as c:
+            receipts=dict(c.execute(sa.select(self.g.receipts.c.attempt_id,self.g.receipts.c.state)).all())
+            holdings=dict(c.execute(sa.select(self.g.custody.c.symbol,self.g.custody.c.holding)
+                .where(self.g.custody.c.market=="KR",self.g.custody.c.symbol.in_(("005930","086280")))).all())
+            cash=c.execute(sa.select(self.buy.cash.c.revision).where(self.buy.cash.c.market=="KR")).scalar_one()
+            return receipts,holdings,cash,self.count(evidence),self.count(applications)
+
+    def test_worker_defers_only_lock_unavailable_then_continues_and_replays(self):
+        from trader.compact_core_v4.receipt_recovery import drain_pending_receipts
+        self.pending();self.bind();first=self.receive();second,fake=self._second_pending_sell()
+        class LockUnavailable(Exception):
+            pgcode="55P03"
+        def fail(conn,cursor,stmt,params,context,many):
+            # Failure at #745's atomic receipt acknowledgement, after the new
+            # economic delta has been staged but BEFORE it can commit.
+            if stmt.startswith("UPDATE cc_v4_iso_fill_receipt") and first in str(params):
+                raise sa.exc.OperationalError(stmt,params,LockUnavailable(),connection_invalidated=False)
+        sa.event.listen(self.engine,"before_cursor_execute",fail)
+        try:
+            page=drain_pending_receipts(self.rt.receipts,current_only=True)
+        finally:sa.event.remove(self.engine,"before_cursor_execute",fail)
+        self.assertEqual(["DEFERRED_LOCK_CONTENTION","APPLIED"],[a.status for a in page.attempts])
+        self.assertEqual(((first,"DEFERRED_LOCK_CONTENTION"),),page.attempts[0].results)
+        self.assertEqual(((second,"APPLIED"),),page.attempts[1].results)
+        self.assertEqual(({"tp":"PENDING","zz-next":"APPLIED"},{"005930":10,"086280":9},1,1,1),self._receipt_progress())
+        self.restart()
+        done=drain_pending_receipts(self.rt.receipts,current_only=True)
+        self.assertEqual(((first,"APPLIED"),),done.attempts[0].results)
+        self.assertEqual(({"tp":"APPLIED","zz-next":"APPLIED"},{"005930":9,"086280":9},2,2,2),self._receipt_progress())
+        self.assertEqual((),drain_pending_receipts(self.rt.receipts,current_only=True).attempts)
+        self.assertEqual(["tp"],self.t.requests);self.assertEqual(["zz-next"],fake.requests)
+
+    def test_receipt_worker_lock_budget_rejects_invalid_limits(self):
+        from trader.compact_core_v4.receipt_recovery import drain_pending_receipts
+        self.pending();self.bind();self.receive();before=self._receipt_progress()
+        for value in (None,False,0,5001,1.5):
+            with self.assertRaisesRegex(ValueError,"lock wait"):
+                drain_pending_receipts(self.rt.receipts,lock_timeout_ms=value)
+        self.assertEqual(before,self._receipt_progress())
+
+    def test_worker_does_not_swallow_admin_cancel_or_disconnect(self):
+        from trader.compact_core_v4.receipt_recovery import drain_pending_receipts
+        self.pending();self.bind();self.receive();before=self._receipt_progress()
+        for pgcode,invalidated in (("57014",False),("08006",True),("55P03",True)):
+            class Failure(Exception):
+                pass
+            e=Failure();e.pgcode=pgcode
+            def fail(conn,cursor,stmt,params,context,many):
+                if stmt.startswith("UPDATE cc_v4_iso_fill_receipt"):
+                    raise sa.exc.OperationalError(stmt,params,e,connection_invalidated=invalidated)
+            sa.event.listen(self.engine,"before_cursor_execute",fail)
+            try:
+                with self.assertRaises(sa.exc.OperationalError):
+                    drain_pending_receipts(self.rt.receipts,current_only=True)
+            finally:sa.event.remove(self.engine,"before_cursor_execute",fail)
+            self.assertEqual(before,self._receipt_progress())
+
+    def test_real_pg_receipt_lock_rolls_back_without_blocking_other_attempt(self):
+        if self.engine.dialect.name!="postgresql":self.skipTest("isolated PostgreSQL row lock test")
+        from trader.compact_core_v4.receipt_recovery import drain_pending_receipts
+        from time import monotonic
+        from trader.compact_core_v4.recovery_budget import receipt_lock_config
+        # Existing tighter timeout wins, and SET LOCAL never leaks to the pool.
+        with self.engine.connect() as c:
+            original=c.execute(sa.text("SHOW lock_timeout")).scalar_one()
+            c.execute(sa.text("SET LOCAL lock_timeout='40ms'"))
+            receipt_lock_config(100)(c)
+            self.assertEqual("40ms",c.execute(sa.text("SHOW lock_timeout")).scalar_one())
+            c.rollback()
+            self.assertEqual(original,c.execute(sa.text("SHOW lock_timeout")).scalar_one())
+        self.pending();self.bind();first=self.receive();second,fake=self._second_pending_sell()
+        with self.engine.begin() as holder:
+            holder.execute(sa.select(self.g.receipts.c.digest).where(self.g.receipts.c.digest==first).with_for_update()).one()
+            start=monotonic()
+            page=drain_pending_receipts(self.rt.receipts,current_only=True,lock_timeout_ms=100)
+            elapsed=monotonic()-start
+            self.assertLess(elapsed,5)
+            self.assertEqual(["DEFERRED_LOCK_CONTENTION","APPLIED"],[a.status for a in page.attempts])
+            self.assertEqual(({"tp":"PENDING","zz-next":"APPLIED"},{"005930":10,"086280":9},1,1,1),self._receipt_progress())
+        self.restart()
+        done=drain_pending_receipts(self.rt.receipts,current_only=True,lock_timeout_ms=100)
+        self.assertEqual(((first,"APPLIED"),),done.attempts[0].results)
+        self.assertEqual(({"tp":"APPLIED","zz-next":"APPLIED"},{"005930":9,"086280":9},2,2,2),self._receipt_progress())
+        self.assertEqual(["tp"],self.t.requests);self.assertEqual(["zz-next"],fake.requests)
+        print(f"V4_RECEIPT_LOCK_DEFER elapsed_s={elapsed:.3f} duplicate_sends=0")
+
     def test_current_worker_not_starved_by_historical_prefix(self):
         from trader.compact_core_v4.settlement_inbox import _digest
         from trader.compact_core_v4.receipt_recovery import drain_pending_receipts
