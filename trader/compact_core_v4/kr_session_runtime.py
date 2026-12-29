@@ -80,6 +80,8 @@ class IsolatedKRSessionRuntime:
         self._buy_fence=IsolatedBuyPreIOFence(cash_gate,kr_session_gate=self._entry,kr_buy_handoff=self._buy,native_quote_fence=self._native_quote_fence,kr_sell_handoff=self._sell)
         self.receipts=IsolatedKRReceiptRuntime(scope=self._scope,gateway=gateway,cash_gate=cash_gate,
             decision_inbox=self._inbox,sell_outcomes=self._sell.outcomes,buy_outcomes=self._buy.outcomes)
+        from .receipt_recovery_lanes import IsolatedReceiptRecoveryLanes
+        self.receipt_recovery=IsolatedReceiptRecoveryLanes(self.receipts)
 
     @property
     def metadata(self):
