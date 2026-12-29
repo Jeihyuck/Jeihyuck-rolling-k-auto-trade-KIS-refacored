@@ -28,7 +28,16 @@ class CancelRecoveryContract(unittest.TestCase):
 
     def test_partial_fill_and_exact_cancellation_releases_only_after_refresh(self):
         self.ready();self.inbox.drain(self.receive(4));p=self.proof(4)
-        self.assertEqual("CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED",self.cancel(p))
+        reads=[]
+        from trader.settlement.schema import applications,evidence
+        def capture(c,cursor,stmt,params,ctx,many):
+            if stmt.lstrip().upper().startswith("SELECT") and (applications.name in stmt or evidence.name in stmt):
+                reads.append(stmt)
+        sa.event.listen(self.engine,"before_cursor_execute",capture)
+        try:
+            self.assertEqual("CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED",self.cancel(p))
+        finally:sa.event.remove(self.engine,"before_cursor_execute",capture)
+        self.assertEqual(1,len(reads))
         self.assertEqual(6,self.holding());self.assertEqual("CANCEL_ALREADY_APPLIED",self.cancel(p))
         self.assertEqual("CUSTODY_UNPROVEN",self.reserve("b",ident=self.identity("KR_INFINITE","life2"),qty=6))
         self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.refresh(2,6))

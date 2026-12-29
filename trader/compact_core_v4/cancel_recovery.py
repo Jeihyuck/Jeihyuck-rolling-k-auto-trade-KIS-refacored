@@ -106,7 +106,15 @@ class IsolatedCancelRecovery:
                "broker_trade_date":proof.trade_date,"exchange":proof.exchange,"side":"SELL","requested_qty":proof.requested}
         if budget is not None:budget.prepare(conn,"partial_ledger")
         lookup={k:v for k,v in where.items() if k!="requested_qty"} if proof.custody_witness is not None else where
-        rows=conn.execute(sa.select(applications).where(self.g._where(applications,lookup))).mappings().all()
+        # Two rows suffice to disprove uniqueness; do not select only the
+        # desired requested quantity when an original custody witness exists.
+        # Read application + its exact evidence in one statement/snapshot.
+        stmt=sa.select(applications)
+        if proof.filled:
+            stmt=sa.select(applications,evidence).select_from(applications.outerjoin(
+                evidence,evidence.c.evidence_id==applications.c.last_evidence_id))
+        rows=conn.execute(stmt.where(self.g._where(applications,lookup)).limit(2)).mappings().all()
+        if budget is not None:budget.require("partial_ledger_done")
         if proof.custody_witness is not None and any(row["requested_qty"]!=proof.requested for row in rows):return False
         if proof.filled==0:
             return not rows or (len(rows)==1 and rows[0]["applied_qty"]==0 and rows[0]["priced_qty"]==0
@@ -115,12 +123,11 @@ class IsolatedCancelRecovery:
         row=rows[0]
         if row["applied_qty"]!=proof.filled or row["priced_qty"]!=proof.filled or not row["last_evidence_id"]:return False
         if proof.custody_witness is not None and (row["price_status"]!="CONFIRMED" or row["applied_notional"]!=proof.custody_witness.notional):return False
-        if budget is not None:budget.prepare(conn,"partial_original_evidence")
-        e=conn.execute(sa.select(evidence).where(evidence.c.evidence_id==row["last_evidence_id"])).mappings().one_or_none()
-        if proof.custody_witness is not None and (e is None or any(e[k]!=v for k,v in where.items() if k!="requested_qty")
-                or row["currency"]!=("KRW" if identity.market=="KR" else "USD") or e["currency"]!=row["currency"]):return False
-        return (e is not None and e["settlement_key"]==row["settlement_key"] and e["broker_order_no"]==ack["broker_order_no"]
-                and e["confirmed_cumulative_qty"]==proof.filled and e["evidence_type"]=="KIS_ORDER_CUMULATIVE_ACTUAL")
+        if row[evidence.c.evidence_id] is None:return False
+        if proof.custody_witness is not None and (any(row[evidence.c[k]]!=v for k,v in where.items() if k!="requested_qty")
+                or row["currency"]!=("KRW" if identity.market=="KR" else "USD") or row[evidence.c.currency]!=row["currency"]):return False
+        return (row[evidence.c.settlement_key]==row[applications.c.settlement_key] and row[evidence.c.broker_order_no]==ack["broker_order_no"]
+                and row[evidence.c.confirmed_cumulative_qty]==proof.filled and row[evidence.c.evidence_type]=="KIS_ORDER_CUMULATIVE_ACTUAL")
 
     def apply(self,*,identity:SemanticActionIdentity,symbol:str,attempt_id:str,proof:TerminalCancellationEvidence,budget:BoundaryRecoveryBudget|None=None)->str:
         # Only callers in the independent recovery lane supply a shared budget.

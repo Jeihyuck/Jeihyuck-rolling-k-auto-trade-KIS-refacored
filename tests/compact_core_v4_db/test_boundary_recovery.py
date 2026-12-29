@@ -171,3 +171,21 @@ class BoundarySourcesContract(unittest.TestCase):
             return self.book
         self.assertEqual(("CANCEL_STALE_ORIGINAL_ACK_WITNESS",),self.run_batch(original=race))
         self.assertEqual(0,self.count(self.g.cancel_proofs))
+
+    def test_partial_projection_rejects_conflicting_application_and_missing_evidence(self):
+        from trader.settlement.schema import applications,evidence
+        self.make(partial=True)
+        with self.engine.begin() as c:
+            row=dict(c.execute(sa.select(applications)).mappings().one())
+            # Same original scope but conflicting requested quantity must not
+            # disappear through projection or a narrower filter.
+            c.execute(applications.insert().values(**(row|{"settlement_key":"conflict","requested_qty":11})))
+        self.assertEqual(("CANCEL_PARTIAL_SETTLEMENT_UNPROVEN",),self.run_batch())
+        with self.engine.begin() as c:
+            c.execute(applications.delete().where(applications.c.settlement_key=="conflict"))
+            original=dict(c.execute(sa.select(evidence).where(evidence.c.evidence_id==row["last_evidence_id"])).mappings().one())
+            c.execute(evidence.delete().where(evidence.c.evidence_id==row["last_evidence_id"]))
+        self.assertEqual(("CANCEL_PARTIAL_SETTLEMENT_UNPROVEN",),self.run_batch())
+        with self.engine.begin() as c:c.execute(evidence.insert().values(**original))
+        self.assertEqual(("CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED",),self.run_batch())
+        self.assertEqual(6,self.holding())
