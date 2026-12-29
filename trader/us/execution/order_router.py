@@ -1131,23 +1131,34 @@ def enrich_sell_exchange(intent: dict, kis_client: Any = None, context: Any = No
         _lookup_nested_exchange(intent.get("kis_balance_position")),
         _lookup_nested_exchange(intent.get("locked_watchlist_row")),
     ]
-    # A tick context is authoritative and deliberately prevents N balance calls
-    # for N sell intents. Legacy one-off callers retain the broker fallback.
-    if kis_client is not None and context is None:
-        try:
-            candidates.append(_lookup_nested_exchange(_get_broker_position(kis_client, symbol) or {}))
-        except Exception as exc:
-            logger.warning("[US_EXIT_INTENT][EXCHANGE_LOOKUP_WARN] symbol=%s err=%s", symbol, exc)
-    try:
-        from trader.us.symbols import resolve_order_exchange
-        candidates.append(resolve_order_exchange(symbol))
-    except Exception:
-        pass
+    # Earlier candidate wins exactly as before; evaluate expensive fallbacks
+    # only when all supplied/local sources are empty. The router's later,
+    # separately required fresh broker holding/orderable guard is unchanged.
     for ex in candidates:
         ex = _normalize_exchange_code(ex)
         if ex:
             intent["exchange"] = ex
             return ex
+    # A tick context is authoritative and deliberately prevents N balance calls
+    # for N sell intents. Legacy one-off callers retain the broker fallback.
+    if kis_client is not None and context is None:
+        try:
+            ex = _normalize_exchange_code(
+                _lookup_nested_exchange(_get_broker_position(kis_client, symbol) or {})
+            )
+            if ex:
+                intent["exchange"] = ex
+                return ex
+        except Exception as exc:
+            logger.warning("[US_EXIT_INTENT][EXCHANGE_LOOKUP_WARN] symbol=%s err=%s", symbol, exc)
+    try:
+        from trader.us.symbols import resolve_order_exchange
+        ex = _normalize_exchange_code(resolve_order_exchange(symbol))
+        if ex:
+            intent["exchange"] = ex
+            return ex
+    except Exception:
+        pass
     logger.error("[US_EXIT_INTENT][EXCHANGE_MISSING_FATAL] symbol=%s", symbol)
     return ""
 
