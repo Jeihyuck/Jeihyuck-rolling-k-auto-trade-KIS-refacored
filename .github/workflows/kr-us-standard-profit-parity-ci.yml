@@ -15,6 +15,9 @@ on:
       - "trader/kr/us_v3_runner_active.py"
       - "trader/pb1_engine.py"
       - "trader/reconcile_kis.py"
+      - "trader/kr/cross_day_sell_auto_reconcile.py"
+      - "tests/kr/test_kr_stale_native_sell_cumulative_20261229.py"
+      - "tests/kr/test_kr_cross_day_sell_auto_reconcile.py"
       - "trader/db/repos.py"
       - "scripts/wsl/run-kr-am.sh"
       - "scripts/wsl/run-kr-afternoon.sh"
@@ -97,6 +100,8 @@ jobs:
             tests/kr/test_kr_tp_rate_limit_quote.py \
             tests/kr/test_kr_buy_contract_readback_20261126.py \
             tests/kr/test_kr_354_repository_lifecycle.py \
+            tests/kr/test_kr_stale_native_sell_cumulative_20261229.py \
+            tests/kr/test_kr_cross_day_sell_auto_reconcile.py \
             tests/kr/test_pr359_sell_crash_repro.py::test_kr401_native_partial_cancel_preserves_position_and_releases_stage \
             tests/kr/test_pr359_sell_crash_repro.py::test_kr401_terminal_cancel_releases_real_claim_without_new_fill \
             tests/kr/test_kr_us_profit_active_router_20261111.py \

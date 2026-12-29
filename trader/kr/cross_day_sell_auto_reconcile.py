@@ -51,14 +51,15 @@ def _kst_date(raw: Any) -> date | None:
 
 def classify_pending_historical_sells(
     orders: list[dict[str, Any]], *, today: date, epoch_id: str,
-) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    include_identity_details: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Select *all* old same-epoch SELLs, reporting blocked orders independently.
 
     A bad record must not starve other symbols. Duplicate broker identities
     are quarantined together; no age cutoff and no inference from DB holdings.
     """
     candidates: list[tuple[date, str, str, dict[str, Any]]] = []
-    blocked: list[dict[str, str]] = []
+    blocked: list[dict[str, Any]] = []
     for row in orders:
         if str(row.get("side") or "").upper() != "SELL":
             continue
@@ -102,15 +103,26 @@ def classify_pending_historical_sells(
             qty = int(row.get("qty"))
         except (ValueError, TypeError):
             qty = 0
-        if (
-            len(code) != 6 or not code.isdigit()
-            or len(odno) != 10 or not odno.isdigit()
-            or not identity
-            or not row.get("position_cycle_id")
-            or not row.get("portfolio_epoch_id")
-            or qty <= 0
-        ):
-            blocked.append({"order_id": identity, "reason": "ORIGINAL_SELL_IDENTITY_OR_QTY_INVALID"})
+        failures = []
+        if len(code) != 6 or not code.isdigit():
+            failures.append("INVALID_ORIGINAL_SYMBOL")
+        if not odno:
+            failures.append("MISSING_NATIVE_BROKER_ORDER_NO")
+        elif len(odno) != 10 or not odno.isdigit():
+            failures.append("INVALID_NATIVE_BROKER_ORDER_NO")
+        if not identity:
+            failures.append("MISSING_LOCAL_ORDER_ID")
+        if not row.get("position_cycle_id"):
+            failures.append("MISSING_POSITION_CYCLE_ID")
+        if not row.get("portfolio_epoch_id"):
+            failures.append("MISSING_PORTFOLIO_EPOCH_ID")
+        if qty <= 0:
+            failures.append("INVALID_REQUESTED_QUANTITY")
+        if failures:
+            detail = {"order_id": identity, "reason": "ORIGINAL_SELL_IDENTITY_OR_QTY_INVALID"}
+            if include_identity_details:
+                detail["identity_or_qty_failures"] = failures
+            blocked.append(detail)
             continue
         candidates.append((day, code, odno, row))
     counts: dict[tuple[date, str, str], int] = {}
@@ -442,6 +454,7 @@ def run_all_historical_sell_recovery(
         candidates, blocked = classify_pending_historical_sells(
             orders,
             today=tick_ts.astimezone(_KST).date(), epoch_id=str(epoch_id),
+            include_identity_details=True,
         )
     except Exception as exc:
         log.exception("[KR_CROSS_DAY_SELL][QUEUE_READ_FAILED] err_type=%s", type(exc).__name__)
