@@ -190,14 +190,22 @@ PY_KR_AM_DEBT
   if [[ -r "$_kr_am_oom_file" ]]; then
     _kr_am_oom_before=$(awk '$1=="oom_kill"{print $2; exit}' "$_kr_am_oom_file" 2>/dev/null || true)
   fi
-  source "$SCRIPT_DIR/kr-session-child-evidence.sh"
-  kr_record_session_child_start am "$KR_AM_SESSION_TIMEOUT_SEC"
+  _kr_child_evidence_enabled=0
+  # Exact wrapper ownership is defined only for locally locked practice.
+  # Delegated and non-practice wrappers keep their original execution path.
+  if [[ "${KIS_ENV:-}" == "practice" && "${STRATEGY_ENV:-}" == "practice" && "${LOCK_DELEGATED:-0}" != "1" ]]; then
+    source "$SCRIPT_DIR/kr-session-child-evidence.sh"
+    _kr_child_evidence_enabled=1
+    kr_record_session_child_start am "$KR_AM_SESSION_TIMEOUT_SEC"
+  fi
   start_epoch=$(date +%s)
   set +e
   timeout --verbose --kill-after=30s "${KR_AM_SESSION_TIMEOUT_SEC}" python -m trader.kr.runner.trade_session_runner --session am --env "$STRATEGY_ENV"
   rc=$?
   set -e
-  kr_record_session_child_return am "$rc"
+  if [[ "$_kr_child_evidence_enabled" == "1" ]]; then
+    kr_record_session_child_return am "$rc"
+  fi
   child_end_epoch=$(date +%s)
   elapsed_sec=$(( child_end_epoch - start_epoch ))
   if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then
@@ -233,7 +241,9 @@ PY_KR_AM_DEBT
     echo "[KR_AM][ABNORMAL_EXIT] reason=${reason} rc=${rc} elapsed_sec=${elapsed_sec} timeout_sec=${KR_AM_SESSION_TIMEOUT_SEC} last_stage=${LAST_STAGE}"
     echo "[RUN_SUMMARY][RESULT] market=KR session=am status=FAIL reason=${reason} orders_intent=unknown orders_ack=unknown blocked=0"
   fi
-  kr_finalize_session_child_return am "$rc"
+  if [[ "$_kr_child_evidence_enabled" == "1" ]]; then
+    kr_finalize_session_child_return am "$rc"
+  fi
   echo "[KR_AM][EXIT] ts=$(date -Is) exit_code=$rc elapsed_sec=${elapsed_sec}"
   exit $rc
 } >> "$LOG_FILE" 2>&1
