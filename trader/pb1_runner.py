@@ -3897,6 +3897,7 @@ def _acquire_session_guard_or_takeover(
                 "session_guard_run_id": None,
             }
 
+    from trader.kr.session_child_identity import wrapper_owner_fields
     session_guard_run_id = runs_repo.create_session_guard(
         env=guard_env,
         strategy=strategy,
@@ -3909,6 +3910,7 @@ def _acquire_session_guard_or_takeover(
         git_sha=git_sha,
         takeover_from_run_id=takeover_from_run_id,
         config_json={
+            **wrapper_owner_fields(guard_env, session_kind),
             "session_kind": session_kind,
             "run_id": run_id,
             "expected_start_window": spec["expected_start_window"],
@@ -7511,6 +7513,7 @@ def run_once(
         _run_row_started = time_mod.monotonic()
         if kr_latency_trace is not None:
             kr_latency_trace.context["run_row_started_monotonic"] = _run_row_started
+        from trader.kr.session_child_identity import wrapper_owner_fields
         run_record_id = runs_repo.start_run(
             env=env_effective,
             strategy="pb1_pullback_close",
@@ -7523,6 +7526,7 @@ def run_once(
             workflow_run_id=workflow_run_id,
             workflow_attempt=int(os.getenv("GITHUB_RUN_ATTEMPT", "0") or 0),
             config_json={
+                **wrapper_owner_fields(env_effective, _resolve_session_kind(now)),
                 "run_window": window_label,
                 "phase": phase_override_arg,
                 "phase_reason": phase_reason,

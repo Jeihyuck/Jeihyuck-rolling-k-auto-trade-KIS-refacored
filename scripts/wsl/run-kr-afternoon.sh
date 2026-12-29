@@ -148,10 +148,13 @@ ln -sfn "$(realpath --relative-to="$(dirname "$LATEST_LINK")" "$NULLIM_SESSION_L
   kr_pb1_opening_observer_start "$LOG_DIR" "$TODAY_KST"
   KR_AFTERNOON_TIMEOUT_SEC="${KR_AFTERNOON_TIMEOUT_SEC:-7200}"
   echo "[KR_AFTERNOON][EFFECTIVE_ENV] timeout_sec=${KR_AFTERNOON_TIMEOUT_SEC}"
+  source "$SCRIPT_DIR/kr-session-child-evidence.sh"
+  kr_record_session_child_start afternoon "$KR_AFTERNOON_TIMEOUT_SEC"
   set +e
   timeout --verbose --kill-after=30s "${KR_AFTERNOON_TIMEOUT_SEC}" python -m trader.kr.runner.trade_session_runner --session afternoon --env "$STRATEGY_ENV"
   rc=$?
   set -e
+  kr_record_session_child_return afternoon "$rc"
   if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then
     LAST_STAGE_FILE="runtime/state/kr/session_last_stage_afternoon.json"
     LAST_STAGE=""
@@ -172,6 +175,7 @@ ln -sfn "$(realpath --relative-to="$(dirname "$LATEST_LINK")" "$NULLIM_SESSION_L
     fi
     echo "[RUN_SUMMARY][RESULT] market=KR session=afternoon status=FAIL reason=${reason} orders_intent=unknown orders_ack=unknown blocked=0"
   fi
+  kr_finalize_session_child_return afternoon "$rc"
   echo "[KR_AFTERNOON][EXIT] ts=$(date -Is) exit_code=$rc"
   exit $rc
 } >> "$LOG_FILE" 2>&1

@@ -190,25 +190,16 @@ PY_KR_AM_DEBT
   if [[ -r "$_kr_am_oom_file" ]]; then
     _kr_am_oom_before=$(awk '$1=="oom_kill"{print $2; exit}' "$_kr_am_oom_file" 2>/dev/null || true)
   fi
+  source "$SCRIPT_DIR/kr-session-child-evidence.sh"
+  kr_record_session_child_start am "$KR_AM_SESSION_TIMEOUT_SEC"
   start_epoch=$(date +%s)
   set +e
   timeout --verbose --kill-after=30s "${KR_AM_SESSION_TIMEOUT_SEC}" python -m trader.kr.runner.trade_session_runner --session am --env "$STRATEGY_ENV"
   rc=$?
   set -e
+  kr_record_session_child_return am "$rc"
   child_end_epoch=$(date +%s)
   elapsed_sec=$(( child_end_epoch - start_epoch ))
-  # The synchronous AM child has returned and this WSL wrapper still holds
-  # the exclusive lock. Terminalize only this child's unfinished run-ledger
-  # records, never broker orders/fills/positions. A SIGKILL of the wrapper
-  # itself cannot be repaired here: the next start must use stale takeover.
-  if [[ "${KIS_ENV:-}" == "practice" && "${STRATEGY_ENV:-}" == "practice" && "${LOCK_DELEGATED:-0}" != "1" ]]; then
-    python -m scripts.kr_20261109_am_child_run_finalizer \
-      --env practice --start-epoch "$start_epoch" --end-epoch "$child_end_epoch" \
-      --child-rc "$rc" --exclusive-wrapper-lock --child-returned \
-      || echo "[KR_AM][RUN_TERMINALIZE][FAIL] reason=DB_OR_SCOPE_UNAVAILABLE rc=$rc"
-  else
-    echo "[KR_AM][RUN_TERMINALIZE][SKIP] reason=UNPROVEN_EXCLUSIVE_LOCK_OR_NON_PRACTICE"
-  fi
   if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then
     LAST_STAGE_FILE="runtime/state/kr/session_last_stage_am.json"
     LAST_STAGE=""
@@ -242,6 +233,7 @@ PY_KR_AM_DEBT
     echo "[KR_AM][ABNORMAL_EXIT] reason=${reason} rc=${rc} elapsed_sec=${elapsed_sec} timeout_sec=${KR_AM_SESSION_TIMEOUT_SEC} last_stage=${LAST_STAGE}"
     echo "[RUN_SUMMARY][RESULT] market=KR session=am status=FAIL reason=${reason} orders_intent=unknown orders_ack=unknown blocked=0"
   fi
+  kr_finalize_session_child_return am "$rc"
   echo "[KR_AM][EXIT] ts=$(date -Is) exit_code=$rc elapsed_sec=${elapsed_sec}"
   exit $rc
 } >> "$LOG_FILE" 2>&1
