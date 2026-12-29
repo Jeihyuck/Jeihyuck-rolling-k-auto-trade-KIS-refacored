@@ -1124,6 +1124,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.max_wait_seconds is not None:
         os.environ["MAX_WAIT_SECONDS"] = str(args.max_wait_seconds)
+    if args.env == "practice" and args.session in {"am", "afternoon"} and os.getenv("WSL_RUN_MARKET") == "KR":
+        from trader.kr.session_child_identity import bind_child, verified_wrapper_owner, process_identity, clock_sample
+        proof = bind_child(verified_wrapper_owner(args.env, args.session))
+        realtime_ns, monotonic_ns = clock_sample()
+        logger.info("[KR_SESSION_CHILD][START] %s", json.dumps({
+            **proof, "process": process_identity(os.getpid()),
+            "observed_realtime_ns": realtime_ns, "observed_monotonic_ns": monotonic_ns,
+        }, sort_keys=True))
+        if proof["state"] == "PREVIOUS_CHILD_STILL_PRESENT":
+            logger.error("[KR_SESSION_CHILD][HANDOFF_BLOCK] previous_child=%s", proof["previous_child"])
+            return 2
     result = run_session(args.session, args.env)
     return exit_code_for_result(result)
 

@@ -1,0 +1,42 @@
+name: KR Practice Exact Session Child Handoff
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - trader/kr/session_child_identity.py
+      - trader/kr/runner/trade_session_runner.py
+      - trader/pb1_runner.py
+      - scripts/kr_session_child_run_finalizer.py
+      - scripts/wsl/run-kr-am.sh
+      - scripts/wsl/run-kr-afternoon.sh
+      - scripts/wsl/kr-session-child-evidence.sh
+      - tests/kr/test_kr_session_child_handoff.py
+      - .github/workflows/kr-session-child-handoff-ci.yml
+permissions:
+  contents: read
+jobs:
+  exact-child-handoff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Isolated real process-lock and SQLite liveness scope
+        env:
+          PYTHONPATH: "."
+          PYTHON_DOTENV_DISABLED: "1"
+          DATABASE_URL: ""
+          PBCORE_DB_URL: ""
+          KIS_APP_KEY: ""
+          KIS_APP_SECRET: ""
+          NO_TRADE: "1"
+          DISABLE_REAL_TRADING: "1"
+          DRY_RUN: "1"
+        run: |
+          python -m pip install -r requirements.txt pytest
+          python -m pytest -q tests/kr/test_kr_session_child_handoff.py
+          for f in scripts/wsl/run-kr-am.sh scripts/wsl/run-kr-afternoon.sh scripts/wsl/kr-session-child-evidence.sh; do bash -n "$f" || exit; done
