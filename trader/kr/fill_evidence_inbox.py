@@ -217,11 +217,35 @@ def mark_committed(db, digest, key, received):
     return None
 
 
+def _stored_order_object(value):
+    """Legacy practice order JSON may be returned as physical PostgreSQL TEXT."""
+    if value is None:
+        return {}
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str):
+        raise ValueError("KR_INBOX_ORDER_JSON_INVALID")
+
+    def unique_pairs(pairs):
+        obj = {}
+        for key, item in pairs:
+            if key in obj:
+                raise ValueError("KR_INBOX_ORDER_JSON_INVALID")
+            obj[key] = item
+        return obj
+
+    def reject_constant(_):
+        raise ValueError("KR_INBOX_ORDER_JSON_INVALID")
+
+    obj = json.loads(value, object_pairs_hook=unique_pairs, parse_constant=reject_constant)
+    if not isinstance(obj, dict):
+        raise ValueError("KR_INBOX_ORDER_JSON_INVALID")
+    return obj
+
+
 def claim_lifecycle(order):
     """Match the canonical PB1 claim identity, not candidate owner labels."""
-    req=order.get("request_json") or {}
-    if not isinstance(req,dict):
-        raise ValueError("KR_INBOX_REQUEST_IDENTITY")
+    req=_stored_order_object(order.get("request_json"))
     if order["side"]=="SELL":
         return str(req.get("position_lifecycle_id") or order["position_cycle_id"])
     if str(order.get("stage") or "").upper()=="PB1-ADD":
@@ -325,10 +349,14 @@ def durable_applied(engine, scope, day, identity, raw):
         if (order is None or not order.get("position_cycle_id") or not order.get("portfolio_epoch_id")
                 or not order.get("order_id") or native_identity(order,scope,day) != identity):
             raise RuntimeError("KR_INBOX_ORIGINAL_ORDER_CHANGED")
-        response = order.get("response_json") or {}
-        if not isinstance(response,dict):
-            return False
         try:
+            response = _stored_order_object(order.get("response_json"))
+            request = _stored_order_object(order.get("request_json"))
+            # Do not upgrade a legacy receipt to DAY-v2 cancellation proof
+            # merely by decoding its stored request.
+            from trader.kr.day_trade_cancel import is_day_v2_sell
+            if is_day_v2_sell(order, request) != (identity.get("day_v2_cancel") is True):
+                return False
             qty, amount = native_economics(raw, identity)
             confirmed = _qty(response.get("confirmed_fill_qty") or 0)
             notional = Decimal(str(response.get("confirmed_fill_notional") or 0))
@@ -371,7 +399,7 @@ def durable_applied(engine, scope, day, identity, raw):
                 return False
             # The fill row alone cannot prove position or claim settlement.
             try:
-                lifecycle = claim_lifecycle(order)
+                lifecycle = claim_lifecycle({**order, "request_json": request})
             except (TypeError,ValueError,KeyError,AttributeError,InvalidOperation,OverflowError):
                 # A malformed lifecycle cannot prove an attempt; still keep
                 # the prior position ambiguity/absence checks in order.
@@ -536,6 +564,12 @@ def drain(*, engine, kis, ctx, scope, day, limit=4, base=None):
         key=scope_key(scope,day)
         selected=deferred=0
         reason="NONE"
+        def note_defer(cause):
+            nonlocal reason
+            if reason == "NONE":
+                reason = cause
+            elif reason != cause:
+                reason = "MULTIPLE_DEFER_REASONS"
         try:
             receipts=pending(db,key,limit,ready_at=datetime.now(timezone.utc))
             selected=len(receipts)
@@ -548,6 +582,8 @@ def drain(*, engine, kis, ctx, scope, day, limit=4, base=None):
                         if not result.get("ok") or not timed_readback("AFTER_REPLAY", ident, raw):
                             defer_replay(db,digest,ident["scope"])
                             deferred+=1
+                            note_defer("READBACK_UNPROVEN_AFTER_REPLAY" if result.get("ok")
+                                       else "CANONICAL_REPLAY_NOT_OK")
                             continue
                 except RuntimeError as exc:
                     if str(exc) not in {"KR_INBOX_ORIGINAL_ORDER_CHANGED","KR_INBOX_DURABLE_IDENTITY_CHANGED",
@@ -557,6 +593,7 @@ def drain(*, engine, kis, ctx, scope, day, limit=4, base=None):
                     # unrelated verified economic work. Never clear its fence.
                     defer_replay(db,digest,ident["scope"])
                     deferred+=1
+                    note_defer(str(exc))
                     logging.getLogger(__name__).warning(
                         "[KR_FILL_INBOX][ORIGINAL_DEFERRED] digest=%s reason=%s",
                         digest[:12],str(exc))
