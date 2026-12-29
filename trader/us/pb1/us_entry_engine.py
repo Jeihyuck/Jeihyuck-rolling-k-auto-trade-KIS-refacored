@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Any
 
 from trader.us.data_provider import USDataProvider  # test patch surface
+from trader.us.execution.submit_latency_trace import observe_stamp, remember_buy_ready
 
 # US Explanation System
 from trader.us.pb1.us_explain import (
@@ -2088,6 +2089,11 @@ def generate_entry_intents(
                 "us_buy_retry_resolved_key": client_order_key,
             })
 
+        # The policy's evaluation time can be the tick-start reference. Capture
+        # actual candidate readiness separately, out of the signed order data.
+        _candidate_ready_stamp = observe_stamp()
+        _evidence_created_stamp = None
+        _evaluation_reference_at = now.isoformat() if now is not None else None
         # Decision evidence is an audit sidecar, never a broker permission gate.
         # Missing deployment SHA or questionable inputs must not delay BUY/SELL.
         if position_action in {"NEW_POSITION_BUY", "ADD_TO_EXISTING_BUY"}:
@@ -2096,6 +2102,7 @@ def generate_entry_intents(
                 from trader.us.entry_exit_contract import US_ENTRY_EXIT_CONTRACT_VERSION
                 _code_sha = str(os.getenv("US_PINNED_CODE_SHA") or os.getenv("GITHUB_SHA") or "UNKNOWN")
                 _decision_at = (now or datetime.now().astimezone()).isoformat()
+                _evaluation_reference_at = _decision_at
                 # ADD_BUY is a new purchase decision, but retains the parent
                 # position's *existing* frozen exit management contract.
                 _parent_entry = {}
@@ -2140,6 +2147,7 @@ def generate_entry_intents(
                 durable_meta["entry_decision_evidence_5w1h"] = _evidence
                 durable_meta["entry_decision_evidence_sha256"] = _evidence["sha256"]
                 intent["entry_decision_id"] = _evidence["what"]["decision_id"]
+                _evidence_created_stamp = observe_stamp()
             except (TypeError, ValueError, ImportError) as exc:
                 logger.warning(
                     "[US_ENTRY][DECISION_EVIDENCE_UNAVAILABLE] symbol=%s error_type=%s",
@@ -2190,6 +2198,11 @@ def generate_entry_intents(
             position_action,
         )
         intents.append(intent)
+        remember_buy_ready(
+            diagnostics, intent=intent, candidate_ready=_candidate_ready_stamp,
+            evidence_created=_evidence_created_stamp, accepted_ready=observe_stamp(),
+            evaluation_reference_at=_evaluation_reference_at,
+        )
         added_count += 1
         if diagnostics is not None:
             diagnostics.setdefault("accepted_symbols", []).append(symbol)

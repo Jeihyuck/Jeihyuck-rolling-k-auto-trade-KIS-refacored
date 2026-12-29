@@ -4934,6 +4934,12 @@ def run_trade_tick(
                         )
                         _minute_focus_engine_returned = True
                         entry_generation_diagnostics = dict(getattr(engine, "last_entry_diagnostics", {}) or {})
+                        # Only accepted candidates from this successful eval
+                        # can contribute latency; no persisted context clock.
+                        _buy_ready = entry_generation_diagnostics.pop(
+                            "_process_local_buy_ready_by_key", {}
+                        )
+                        setattr(tick_context, "_buy_ready_by_order_key", _buy_ready)
                         contract_integrity_blocks = [
                             item for item in (entry_generation_diagnostics.get("blocked") or [])
                             if str(item.get("reason") or "") == "ENTRY_EXPLAIN_CONTRACT_ERROR"
