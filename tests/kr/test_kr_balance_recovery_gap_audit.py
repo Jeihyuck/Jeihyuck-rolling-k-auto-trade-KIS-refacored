@@ -1,4 +1,5 @@
 """Same synthetic clock with three balance skips and failed recovery lanes."""
+from __future__ import annotations
 import ast
 from pathlib import Path
 from trader.kr.balance_recovery_audit import KRBalanceRecoveryAudit,observe_balance_recovery,broker_pb1_holding_count
@@ -95,3 +96,37 @@ def test_complete_planned_smaller_than_original_is_not_recovery():
     a.holding_evaluation_start(run_id="r2",observed_at=62)
     a.exit_pass_complete(run_id="r2",evaluated=2,observed_at=63)
     assert not a.completed and a.skipped==1
+
+
+def test_standalone_exit_ack_loop_requires_no_optional_observer_local():
+    """Existing isolated ACK fixture executes only the canonical loop AST."""
+    import contextlib
+    import logging
+    import time
+    from types import SimpleNamespace
+    source=Path(__file__).resolve().parents[2].joinpath("trader/pb1_engine.py").read_text()
+    tree=ast.parse(source)
+    method=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_run_exit_always")
+    node=next(n for n in method.body if isinstance(n,ast.With)
+              and isinstance(n.items[0].context_expr,ast.Call)
+              and getattr(n.items[0].context_expr.func,"id",None)=="exit_ack_probe_batch")
+    compiled=compile(ast.Module(body=[node],type_ignores=[]),"native_exit_loop","exec")
+    rows=[{"code":code,"holding_days":0,"qty":1,"market":"J","avg_buy_price":100}
+          for code in ("000001","000002")]
+    class Empty:
+        empty=True
+        def __len__(self):return 0
+    events=[]
+    def place(pos,*args):
+        events.append(pos["code"])
+        return {"submitted":1,"exit_ok":True}
+    e=SimpleNamespace(_display_code=lambda code:code,_plan_exit_event=place,window_internal="manage")
+    ns={"self":e,"pos_list":rows,"marks_fallback":{},"exit_evaluations":[],
+        "exit_ohlcv_iter":iter((row,(Empty(),{})) for row in rows),
+        "timed_ordered_exit_history":lambda it:((0,x) for x in it),
+        "classify_exit_evaluation_latency":lambda x:"OK",
+        "exit_ack_probe_batch":lambda *a,**k:contextlib.nullcontext(),
+        "kr_tick_remaining_sec":lambda:100,"time":time,"logger":logging.getLogger("exit-fixture")}
+    exec(compiled,ns)
+    assert events==["000001","000002"]
+    assert len(ns["exit_evaluations"])==2

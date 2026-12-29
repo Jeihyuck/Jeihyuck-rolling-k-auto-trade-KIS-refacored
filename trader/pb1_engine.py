@@ -16240,9 +16240,13 @@ class PB1Engine:
                 features["close"] = features.get("close") or pos.get("last_price") or pos.get("avg_buy_price") or 0.0
                 marks_fallback[pos["code"]] = features.get("close") or pos.get("avg_buy_price") or 0.0
                 _exit_evaluation_started = time.monotonic()
-                if _balance_gap_audit is not None:
+                if getattr(self, "_kr_balance_recovery_audit", None) is not None:
+                    # The canonical ACK-batch loop is also executed on its
+                    # own in isolation tests. Optional observation must not
+                    # depend on any setup outside the protected loop.
+                    from trader.kr.balance_recovery_audit import observe_balance_recovery
                     observe_balance_recovery(
-                        _balance_gap_audit, "holding_evaluation_start",
+                        self._kr_balance_recovery_audit, "holding_evaluation_start",
                         run_id=self.run_id, observed_at=_exit_evaluation_started,
                     )
                 evaluation = self._plan_exit_event(pos, features, df, "close" if self.window_internal == "close" else "manage")
