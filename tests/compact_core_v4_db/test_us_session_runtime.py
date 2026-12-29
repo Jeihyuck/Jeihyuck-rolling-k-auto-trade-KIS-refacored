@@ -76,6 +76,77 @@ class MandatoryProtectionRuntime(unittest.TestCase):
         res=dict(identity=ident,attempt_id="hard",client_order_key="hard-key",writer_term=1,
             custody_snapshot_id="snap",verified_fresh_custody=True)
         return claim,args,res
+    def test_native_order_clock_audit_replay_and_conflict_not_fill(self):
+        self.start();claim,args,r=self.put_hard();ident=r["identity"]
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.runtime.reserve_hard_stop(claim,**args,**r).status)
+        permit=self.runtime.arm_sell(identity=ident,symbol="A",attempt_id="hard",writer_term=1,custody_snapshot_id="snap",verified_fresh_quote=True)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.runtime.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",ack(self.runtime,ident,"A","hard","hard-key","000091","SELL"))
+        def retain(d,row,**kw):
+            return self.runtime.receipts.retain_original_order_clock(**(dict(receipt_digest=d,source_account_scope=self.account,authoritative_source=True,row=row)|kw))
+        row={"normalization_result":"normalized","broker_operation":"ORDER",
+             "order_timestamp_source":"KIS_INQUIRE_CCNL_ORD_DT_ORD_TMD",
+             "order_timestamp_source_timezone":"Asia/Seoul",
+             "order_timestamp_date_basis":"US_TRADE_SESSION_DATE_KST_CLOCK",
+             "us_trade_date":"2026-12-24","symbol":"A","side":"SELL",
+             "order_no":"91","canonical_order_no":"91","requested_qty":10,"filled_qty":1,
+             "requested_qty_present":True,"filled_qty_present":True,
+             "source_timestamp_date":"20261224","source_timestamp_time":"021900",
+             "submitted_at_utc":"2026-12-24T17:19:00+00:00",
+             "raw":{"pdno":"A","sll_buy_dvsn_cd":"01","ovrs_excg_cd":"NASD","odno":"000091",
+                    "ft_ord_qty":"10","ft_ccld_qty":"1","ord_dt":"20261224","ord_tmd":"021900","dmst_ord_dt":"20261225"}}
+        d=self.runtime.receipts.receive(identity=ident,symbol="A",attempt_id="hard",
+            observation=receipt(ident,"hard-key","000091","SELL",10,1,"93"),authoritative_fill=True)
+        for change in ({"dmst_ord_dt":"20261224"},{"ord_tmd":"021901"},{"ODNO":"92"},{"ovrs_excg_cd":"NYSE"},
+                       {"sll_buy_dvsn_cd":"02"},{"ft_ccld_qty":"2"},{"pdno":"OTHER"}):
+            self.assertEqual("ORIGINAL_CLOCK_UNPROVEN",retain(d,row|{"raw":row["raw"]|change}).status)
+        self.assertEqual("ORIGINAL_CLOCK_UNPROVEN",retain(d,row,authoritative_source=False).status)
+        self.assertEqual("ORIGINAL_CLOCK_UNPROVEN",retain(d,row,source_account_scope="wrong").status)
+        self.assertEqual("ORIGINAL_CLOCK_UNPROVEN",retain("f"*64,row).status)
+        # Even a recomputed receipt digest cannot change the durable requested quantity.
+        from trader.compact_core_v4.settlement_inbox import _digest
+        with self.engine.begin() as c:
+            saved=dict(c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==d)).mappings().one())
+            badbody=saved["body"]|{"observation":saved["body"]["observation"]|{"requested_qty":11}}
+            bad_digest=_digest(badbody)
+            c.execute(self.g.receipts.insert().values(**(saved|{"digest":bad_digest,"body":badbody})))
+        self.assertEqual("ORIGINAL_CLOCK_UNPROVEN",retain(bad_digest,row|{"requested_qty":11,
+            "raw":row["raw"]|{"ft_ord_qty":"11"}}).status)
+        with self.engine.begin() as c:
+            c.execute(self.g.receipts.delete().where(self.g.receipts.c.digest==bad_digest))
+        self.assertEqual(0,self.count(self.g.us_order_clocks))
+        # PostgreSQL conflict handling must also be safe under concurrent
+        # audit retries; SQLite tests use the same unique insert sequentially.
+        if self.engine.dialect.name=="postgresql":
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                both=list(pool.map(lambda _:retain(d,row),range(2)))
+            self.assertEqual(both[0],both[1])
+            self.assertEqual(1,self.count(self.g.us_order_clocks))
+        proof=retain(d,row)
+        self.assertEqual(("ORIGINAL_CLOCK_RETAINED","2026-12-24T17:19:00+00:00"),(proof.status,proof.broker_order_at))
+        # A clock does not establish execution time or alter pending custody.
+        self.assertEqual(0,self.count(applications))
+        self.engine.dispose();self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g);self.runtime=self.reopen()
+        self.assertEqual(proof,retain(d,row))
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
+        final=self.runtime.receipts.receive(identity=ident,symbol="A",attempt_id="hard",
+            observation=receipt(ident,"hard-key","000091","SELL",10,10,"93"),authoritative_fill=True)
+        finalrow=row|{"filled_qty":10,"raw":row["raw"]|{"ft_ccld_qty":"10"}}
+        conflict=retain(final,finalrow|{"source_timestamp_time":"021901","submitted_at_utc":"2026-12-24T17:19:01+00:00",
+            "raw":finalrow["raw"]|{"ord_tmd":"021901"}})
+        self.assertEqual("ORIGINAL_CLOCK_CONFLICT_RETAINED",conflict.status)
+        self.assertEqual(proof.broker_order_at,conflict.broker_order_at)
+        self.assertEqual(proof.source_digest,conflict.source_digest)
+        self.assertEqual(proof,retain(final,finalrow))
+        self.assertEqual(1,self.count(self.g.us_order_clocks))
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(final))
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(final))
+        with self.engine.connect() as c:
+            self.assertEqual((10,Decimal(930)),tuple(c.execute(sa.select(applications.c.applied_qty,applications.c.applied_notional)).one()))
+        self.assertEqual(["hard"],fake.requests)
+
     def test_restart_discovers_pending_us_partial_final_without_digest_memory(self):
         self.start(); claim,args,r=self.put_hard()
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.runtime.reserve_hard_stop(claim,**args,**r).status)
@@ -403,14 +474,33 @@ class MandatoryEntryRuntime(unittest.TestCase):
         self.now=at(13,0)
         ident=self.inputs["identity"]
         with self.assertRaises(SettlementConflict):
-            ack(self.runtime,ident,self.symbol,"a","a","buy-broker","SELL")
+            ack(self.runtime,ident,self.symbol,"a","a","000092","SELL")
         with self.assertRaises(SettlementConflict):
-            ack(self.runtime,replace(ident,trade_date=date(2026,12,23)),self.symbol,"a","a","buy-broker","BUY")
-        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",ack(self.runtime,ident,self.symbol,"a","a","buy-broker","BUY"))
-        self.assertEqual("BUY_ACK_ALREADY_BOUND",ack(self.runtime,ident,self.symbol,"a","a","buy-broker","BUY"))
+            ack(self.runtime,replace(ident,trade_date=date(2026,12,23)),self.symbol,"a","a","000092","BUY")
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",ack(self.runtime,ident,self.symbol,"a","a","000092","BUY"))
+        self.assertEqual("BUY_ACK_ALREADY_BOUND",ack(self.runtime,ident,self.symbol,"a","a","000092","BUY"))
         for n in (1,2):
-            obs=receipt(ident,"a","buy-broker","BUY",2,n,str(self.inputs["limit_price"]))
+            obs=receipt(ident,"a","000092","BUY",2,n,str(self.inputs["limit_price"]))
             d=self.runtime.receipts.receive(identity=ident,symbol=self.symbol,attempt_id="a",observation=obs,authoritative_fill=True)
+            from zoneinfo import ZoneInfo
+            native_clock=self.quote.event.source_at.astimezone(ZoneInfo("Asia/Seoul")).replace(microsecond=0)
+            native_day=ident.trade_date.strftime("%Y%m%d");wall_clock=native_clock.strftime("%H%M%S")
+            row={"normalization_result":"normalized","broker_operation":"ORDER",
+                 "order_timestamp_source":"KIS_INQUIRE_CCNL_ORD_DT_ORD_TMD",
+                 "order_timestamp_source_timezone":"Asia/Seoul",
+                 "order_timestamp_date_basis":"US_TRADE_SESSION_DATE_KST_CLOCK",
+                 "us_trade_date":ident.trade_date.isoformat(),"symbol":self.symbol,"side":"BUY",
+                 "order_no":"92","canonical_order_no":"92","requested_qty":2,"filled_qty":n,
+                 "requested_qty_present":True,"filled_qty_present":True,
+                 "source_timestamp_date":native_day,"source_timestamp_time":wall_clock,
+                 "submitted_at_utc":native_clock.isoformat(),
+                 "raw":{"pdno":self.symbol,"sll_buy_dvsn_cd":"02","ovrs_excg_cd":"NASD","odno":"000092",
+                        "ft_ord_qty":"2","ft_ccld_qty":str(n),"ord_dt":native_day,"ord_tmd":wall_clock,
+                        "dmst_ord_dt":native_clock.strftime("%Y%m%d")}}
+            clock=self.runtime.receipts.retain_original_order_clock(receipt_digest=d,source_account_scope=self.account,
+                authoritative_source=True,row=row)
+            self.assertEqual("ORIGINAL_CLOCK_RETAINED",clock.status)
+            self.assertEqual(1,self.count(self.g.us_order_clocks))
             recovered=self.runtime.receipts.discover_pending().attempts
             self.assertEqual(1,len(recovered))
             self.assertEqual("READY_FOR_REVALIDATION",recovered[0].status)
@@ -426,7 +516,7 @@ class MandatoryEntryRuntime(unittest.TestCase):
         self.assertEqual(["a"],fake.requests)
         # The same facade now runs terminal BUY cash, custody and full close.
         cost=self.inputs["limit_price"]*2
-        cashproof=TerminalBuyCashProof("cash","buy-cash2",2,1,"buy-broker","NASD","USD",
+        cashproof=TerminalBuyCashProof("cash","buy-cash2",2,1,"000092","NASD","USD",
             cost,Decimal("0.25"),Decimal(500)-cost-Decimal("0.25"),"original-cash-proof",True,True)
         refresh=dict(identity=ident,symbol=self.symbol,attempt_id="a",client_key="a")
         self.assertEqual("CASH_REFRESH_FULL_FILL_OR_DEBIT_UNPROVEN",self.runtime.refresh_buy_cash(
@@ -442,7 +532,7 @@ class MandatoryEntryRuntime(unittest.TestCase):
         broker=FinalBrokerSnapshot(self.us,self.now,"c"*64,True,True,"USD",cashproof.spendable,
             (FinalBrokerHolding(self.symbol,2,1),))
         orders=FinalOrderSnapshot(self.us,self.now,"d"*64,True,(
-            FinalOrder(self.symbol,"NASD","buy-broker","BUY",2,2,0,0,cost),))
+            FinalOrder(self.symbol,"NASD","000092","BUY",2,2,0,0,cost),))
         review=dict(expected_holdings=frozenset({self.symbol}),day_exit_symbols=frozenset(),
                     broker_snapshot=broker,original_orders=orders)
         self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",self.runtime.review_close(**review).state)
