@@ -2178,6 +2178,24 @@ def apply_broker_order_observation(*, trade_date: str, client_order_key: str,
             old_status=str(state_row.get("status") or "ACK").upper()
             old_filled=int(state_row.get("qty_filled") or 0)
             old_avg_price=float(state_row.get("avg_price_usd") or 0)
+    # Materialize the exact original broker ORDER clock only when a
+    # fill-bearing normalized KIS row proves it. Observation/reconcile times
+    # and native execution time remain separate. No additional database read.
+    if status in {"FILLED", "PARTIALLY_FILLED"} and filled_qty_value:
+        from trader.us.execution.broker_clock_provenance import (
+            normalized_kis_order_clock_patch, retain_original_broker_order_clock,
+        )
+        clock_patch = normalized_kis_order_clock_patch(
+            raw_row, trade_date=td, raw_order_no=raw_order_no,
+            canonical_order_no=canonical_order_no, symbol=symbol, side=side,
+            requested_qty=requested_qty, filled_qty=filled_qty_value,
+            evidence_type=evidence_type, observed_at=observed_at,
+        )
+        if clock_patch:
+            meta_patch = retain_original_broker_order_clock(
+                order_meta, {**meta_patch, **clock_patch},
+            )
+            order_meta = {**order_meta, **meta_patch}
     terminal={"FILLED","CANCELLED","REJECTED","EXPIRED"}
     cancel_full_fill_correction = bool(
         old_status == "CANCELLED"
@@ -7126,9 +7144,12 @@ def mark_order_filled_by_reconcile(
         remaining = max(0, requested - cumulative)
         status = "ACK" if cumulative <= 0 else "PARTIALLY_FILLED" if remaining else "FILLED"
         from trader.us.position_contract_provenance import merge_original_order_contract_metadata
+        from trader.us.execution.broker_clock_provenance import retain_original_broker_order_clock
+        source_meta = _parse_json_meta(order.get("meta"))
+        incoming_meta = retain_original_broker_order_clock(source_meta, meta or {})
         try:
             preserved_meta = merge_original_order_contract_metadata(
-                _parse_json_meta(order.get("meta")), meta or {},
+                source_meta, incoming_meta,
             )
         except ValueError as exc:
             return {"status": "FILL_ORIGINAL_CONTRACT_CONFLICT", "reason": str(exc),
@@ -7287,7 +7308,8 @@ def mark_order_filled_by_reconcile(
         # In particular, a SELL fill can reference an original BUY contract,
         # but must NOT inherit that BUY's execution_action_key/attempt_id.
         source_meta = _parse_json_meta(order.get("meta"))
-        incoming_meta = meta or {}
+        from trader.us.execution.broker_clock_provenance import retain_original_broker_order_clock
+        incoming_meta = retain_original_broker_order_clock(source_meta, meta or {})
         for immutable_key in ("execution_action_key", "submit_attempt_id"):
             original_value = str(source_meta.get(immutable_key) or "")
             incoming_value = str(incoming_meta.get(immutable_key) or "")
