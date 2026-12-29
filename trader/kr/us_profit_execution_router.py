@@ -105,6 +105,7 @@ def _unresolved_sell_row(row: Mapping[str, Any], *, allow_close_no_send: bool = 
         and response.get("broker_submit") is False
         and response.get("order_http_attempted") is False
         and row.get("position_cycle_id")
+        and row.get("strategy") == "pb1_pullback_close"
         and _meta(row.get("request_json")).get("strategy_owner") == "PB1"
         and not any(row.get(k) for k in (
             "kis_odno", "broker_order_id", "submitted_at", "acked_at"
@@ -150,7 +151,8 @@ def has_unresolved_kr_sell_orders(*, engine: Any, env: str, code: str,
                                   diagnostic: dict | None = None) -> bool:
     """Cross-owner SELL/ACK fence; inspect the same scoped DB result once.
 
-    Contradictory local fill/attempt invalidates every broker-free proof.
+    Contradictory local fills invalidate broker-free proof; execution attempts
+    also invalidate historical/pre-claim no-send proof.
     Diagnostics identify actual blocking rows, not unrelated historical data.
     """
     import sqlalchemy as sa
@@ -209,7 +211,7 @@ def has_unresolved_kr_sell_orders(*, engine: Any, env: str, code: str,
         # Existing explicit KIS rejects may legitimately have an attempt;
         # preserve their original native denial policy unless a fill exists.
         preclaim_proof = (_meta(row.get("response_json")).get("rt_cd")
-                          == "KR_PB1_SELL_PRETRADE_DENIED")
+                          in {"KR_PB1_SELL_PRETRADE_DENIED", "KR_US_TP_PRETRADE_DENIED"})
         local_contradiction = bool(row["local_key_conflict"] or row["local_fill_exists"] or
                                    (row["local_execution_attempt_exists"] and (historical_proof or preclaim_proof)))
         if proof and not local_contradiction:

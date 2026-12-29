@@ -190,3 +190,20 @@ def test_native_pretrade_failed_proof_reports_identity_and_preserves_fence(monke
     assert diag["blocking_orders"][0]["same_position"]
     assert diag["first_blocking_created_at"]
     db.dispose()
+
+@pytest.mark.parametrize("marker", ["KR_PB1_SELL_PRETRADE_DENIED","KR_US_TP_PRETRADE_DENIED"])
+def test_legacy_preclaim_marker_does_not_override_execution_attempt(local_order, marker):
+    repo, order, identity, row = local_order
+    with repo.engine.begin() as conn:
+        conn.execute(order.insert(), {**row, "status":"ERROR","response_json":{
+            "rt_cd":marker, "broker_submit":False,"order_http_attempted":False}})
+        conn.execute(repo._schema.execution_claims.insert(), {"action_key":"a","env":"practice","market":"KR"})
+        conn.execute(repo._schema.execution_attempts.insert(), {"attempt_id":"a","action_key":"a","client_order_key":"local-attempt"})
+    assert has_unresolved_kr_sell_orders(engine=repo.engine,env="practice",code="005930",trading_epoch_id="epoch")
+
+def test_other_owner_cannot_reuse_pb1_preclaim_marker(local_order):
+    repo, order, identity, row = local_order
+    with repo.engine.begin() as conn:
+        conn.execute(order.insert(), {**row, "strategy":"infinite", "status":"ERROR","response_json":{
+            "rt_cd":"KR_PB1_SELL_PRETRADE_DENIED","broker_submit":False,"order_http_attempted":False}})
+    assert has_unresolved_kr_sell_orders(engine=repo.engine,env="practice",code="005930",trading_epoch_id="epoch")

@@ -147,6 +147,10 @@ def test_native_tp_final_pretrade_denial_uses_exact_row_and_reports_failures(fre
                 raise RuntimeError("synthetic write fail")
             return False
         monkeypatch.setattr(first.orders_repo, "mark_practice_sell_pretrade_not_sent", cannot_save)
+    first.run_id=str(uuid4())
+    with db.begin() as conn:
+        conn.execute(schema_for_engine(db).runs.insert().values(
+            run_id=first.run_id,env="practice",strategy="pb1_pullback_close"))
     result=_tick(first,pos,mark=109)
     assert len(checks)==2, result
     assert result["decision_reason"]=="KR_TAKE_PROFIT_TP1", result
