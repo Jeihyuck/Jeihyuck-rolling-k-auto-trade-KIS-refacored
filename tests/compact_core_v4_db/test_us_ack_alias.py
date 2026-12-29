@@ -1,6 +1,7 @@
 """Numeric original KIS order aliases must never bind two attempts."""
 from concurrent.futures import ThreadPoolExecutor
 import unittest
+from dataclasses import replace
 from decimal import Decimal
 from trader.settlement.schema import metadata as settlement_md,applications
 from trader.settlement.core import SettlementObservation
@@ -81,6 +82,64 @@ class USAckAlias(unittest.TestCase):
         with self.engine.connect() as c:
             self.assertEqual({"A":True,"B":True},dict(c.execute(sa.select(self.g.custody.c.symbol,self.g.custody.c.uncertain).where(self.g.custody.c.market=="US")).all()))
         self.assertEqual(2,self.count(self.g.ack_bindings)) # no deletion or rewriting
+
+    def test_buy_receipt_numeric_original_alias(self):
+        self.prepare()
+        settlement_md.create_all(self.engine)
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",self.ack("US",broker_order_no="0000000123"))
+        buy=IsolatedBuySettlementInbox(self.buy)
+        ident=SemanticActionIdentity("practice",self.account,"US",self.scope.epoch,"US_STANDARD","newA","ENTRY",self.scope.trading_date)
+        obs=SettlementObservation("practice","US",self.account,self.scope.epoch,"US_STANDARD","newA","key-a",
+            self.scope.trading_date,"NASD","123","BUY",3,1,"KIS_ORDER_CUMULATIVE_ACTUAL","proof1","USD",Decimal(19))
+        def receive(o):return buy.receive(identity=ident,symbol="A",attempt_id="a",observation=o,authoritative_fill=True)
+        for invalid in (replace(obs,broker_order_no="124"),replace(obs,exchange="NYSE"),replace(obs,requested_qty=4)):
+            with self.assertRaises(SettlementConflict):receive(invalid)
+        d=receive(obs);self.assertEqual("APPLIED",buy.drain(d))
+        f=receive(replace(obs,broker_order_no="0000000123",cumulative_qty=3,evidence_digest="proof3"))
+        self.assertEqual("APPLIED",buy.drain(f));self.assertEqual("APPLIED",buy.drain(f))
+        a=receive(replace(obs,broker_order_no="000123",cumulative_qty=3,evidence_digest="proof3-repeat"))
+        self.assertEqual("APPLIED",buy.drain(a))
+        with self.engine.connect() as c:
+            self.assertEqual((3,Decimal(57)),tuple(c.execute(sa.select(applications.c.applied_qty,applications.c.applied_notional)).one()))
+            self.assertEqual(3,c.execute(sa.select(self.g.custody.c.holding).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="A")).scalar_one())
+            self.assertEqual("0000000123",c.execute(sa.select(self.g.ack_bindings.c.broker_order_no)).scalar_one())
+        self.assertEqual(1,self.count(applications))
+
+    def test_economic_replay_rechecks_peer_alias_before_receipt_is_applied(self):
+        self.prepare();settlement_md.create_all(self.engine)
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",self.ack("US",broker_order_no="0000000123"))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",self.sell("124"))
+        buy=IsolatedBuySettlementInbox(self.buy)
+        ident=SemanticActionIdentity("practice",self.account,"US",self.scope.epoch,"US_STANDARD","newA","ENTRY",self.scope.trading_date)
+        obs=SettlementObservation("practice","US",self.account,self.scope.epoch,"US_STANDARD","newA","key-a",
+            self.scope.trading_date,"NASD","0000000123","BUY",3,1,"KIS_ORDER_CUMULATIVE_ACTUAL","same-native-proof","USD",Decimal(19))
+        def receive(o):return buy.receive(identity=ident,symbol="A",attempt_id="a",observation=o,authoritative_fill=True)
+        d=receive(obs);self.assertEqual("APPLIED",buy.drain(d))
+        pending=receive(replace(obs,broker_order_no="123"))
+        self.assertNotEqual(d,pending)
+        with self.engine.begin() as c:
+            c.execute(self.g.ack_bindings.update().where(self.g.ack_bindings.c.attempt_id=="sell").values(broker_order_no="123"))
+        with self.assertRaisesRegex(SettlementConflict,"US_ORIGINAL_ACK_ALIAS_CONFLICT"):buy.drain(pending)
+        with self.engine.connect() as c:
+            self.assertEqual("PENDING",c.execute(sa.select(self.g.receipts.c.state).where(self.g.receipts.c.digest==pending)).scalar_one())
+            self.assertEqual((1,Decimal(19)),tuple(c.execute(sa.select(applications.c.applied_qty,applications.c.applied_notional)).one()))
+        self.assertEqual(1,self.count(applications))
+
+    def test_terminal_sell_fastpath_does_not_hide_legacy_peer_alias(self):
+        self.prepare();settlement_md.create_all(self.engine)
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",self.ack("US",broker_order_no="0000000123"))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",self.sell("124"))
+        inbox=IsolatedSettlementInbox(self.g)
+        obs=SettlementObservation("practice","US",self.account,self.scope.epoch,"US_STANDARD","sellB","sell-key",
+            self.scope.trading_date,"NASD","124","SELL",1,1,"KIS_ORDER_CUMULATIVE_ACTUAL","sell-proof","USD",Decimal(19))
+        def receive():return inbox.receive(identity=self.sell_ident,symbol="B",attempt_id="sell",observation=obs,authoritative_fill=True)
+        d=receive();self.assertEqual("APPLIED",inbox.drain(d));self.assertEqual(d,receive())
+        with self.engine.begin() as c:
+            c.execute(self.g.ack_bindings.update().where(self.g.ack_bindings.c.attempt_id=="a").values(broker_order_no="000124"))
+        with self.assertRaisesRegex(SettlementConflict,"US_ORIGINAL_ACK_ALIAS_CONFLICT"):receive()
+        with self.engine.connect() as c:
+            self.assertEqual((1,Decimal(19)),tuple(c.execute(sa.select(applications.c.applied_qty,applications.c.applied_notional)).one()))
+        self.assertEqual(1,self.count(applications))
 
     def test_pending_receipt_cannot_apply_after_legacy_alias_collision(self):
         self.prepare()
