@@ -85,6 +85,8 @@ class IsolatedKRSessionRuntime:
             raise ValueError("one isolated KR account, protection window and verified entry window required")
         self._scope,self._workset,self._writer_term=workset.scope,workset,writer_term
         self._gateway,self._cash_gate=gateway,cash_gate
+        from threading import Lock
+        self._new_holding_lock=Lock()
         self._protection=IsolatedKRSessionGate(protection_window,clock)
         self._entry=IsolatedKRSessionGate(entry_window or protection_window,clock)
         self._native_quote_fence=NativeQuoteGenerationFence(self._scope)
@@ -566,6 +568,12 @@ class IsolatedKRSessionRuntime:
                 submitted_at=self._entry.clock())
         except (ValueError,TypeError,KeyError,AttributeError):return None
         return self._buy_fence.arm(scope=self._scope,kr_native_intent=intent,**inputs)
+
+    def admit_committed_pb1_buy(self, *, digest, read_balance, capacity_per_symbol):
+        """Connect terminal native BUY evidence to the independently held lane."""
+        from .kr_new_holding_admission import admit_committed_pb1_buy
+        return admit_committed_pb1_buy(self,digest=digest,read_balance=read_balance,
+            capacity_per_symbol=capacity_per_symbol)
 
     def refresh_buy_cash(self,*,identity,symbol,attempt_id,client_key,proof,source):
         self.receipts._linked_buy(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
