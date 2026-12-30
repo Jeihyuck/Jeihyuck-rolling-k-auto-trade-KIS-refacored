@@ -45,7 +45,7 @@ class LocalNoSendClose(unittest.TestCase):
     def reasons(self):
         return {r for s in self.check().symbols for r in s.reasons}
 
-    def test_exact_local_denial_clear_and_nine_reads(self):
+    def test_exact_local_denial_clear_and_one_prior_aggregate(self):
         self.prepare()
         statements=[]
         def capture(c,cursor,stmt,p,ctx,m):statements.append(stmt.strip().upper())
@@ -53,8 +53,21 @@ class LocalNoSendClose(unittest.TestCase):
         try:
             result=self.check();self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",result.state,result)
         finally:sa.event.remove(self.engine,"before_cursor_execute",capture)
-        self.assertEqual(9,sum(s.startswith("SELECT") for s in statements))
+        self.assertEqual(10,sum(s.startswith("SELECT") for s in statements))
         self.assertFalse(any(s.startswith(("UPDATE","INSERT","DELETE")) for s in statements))
+
+    def test_prior_exact_local_denial_is_not_positive_sell_debt(self):
+        self.prepare()
+        self.scope=replace(self.scope,trading_date=self.scope.trading_date+timedelta(days=4))
+        self.cutoff+=timedelta(days=4)
+        self.balance=replace(self.balance,scope=self.scope,observed_at=self.cutoff)
+        self.order=replace(self.order,scope=self.scope,observed_at=self.cutoff)
+        r=self.check()
+        self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",r.state,r)
+        self.assertTrue(r.current_order_comparison_clear)
+        self.assertEqual((),r.prior_sell_debt)
+        self.assertEqual(1,self.count(self.g.local_no_send))
+        self.assertEqual(0,self.count(self.g.dispatch_journal))
 
     def test_mismatched_proof_not_clear(self):
         self.prepare()
