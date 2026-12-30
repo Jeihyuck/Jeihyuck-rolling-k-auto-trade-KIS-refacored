@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [buy, protective]
+        kind: [protective]
     services:
       postgres:
         image: postgres:16

@@ -163,6 +163,32 @@ def seed(engine, account, count, case_key):
                 (trading_epoch_id,trade_date,symbol,state,updated_at,soft_stop_breach_count,last_price,last_pnl_pct)
                 VALUES(:e,:td,:s,CAST(:state AS jsonb),CAST(:at AS timestamptz),0,100,0)"""),
                 {"e":EPOCH,"td":day,"s":pos["symbol"],"state":json.dumps(state),"at":OLD})
+    # A native broker balance does not carry a signed local lifecycle. First
+    # persist only its quantity/price/exchange, through the ordinary strict
+    # original identity binder. Verify the actual durable scoped position and
+    # original signed contract independently before allowing SELL experiments.
+    unbound=[{k:p[k] for k in ("symbol","exchange","qty","holding_qty","orderable_qty","sellable_qty",
+                "avg_cost","current_px","current_price_usd","balance_source","market_value_usd")}
+             for p in positions]
+    assert repos.save_position_snapshot(unbound,trade_date=TD,balance_fetch_status="OK",
+         balance_parse_status="OK",authoritative_positions=True,preserve_previous_positions=False,
+         close_source="isolated_native_balance_original_binding")==count
+    from trader.us.original_buy_lineage import prove_open_standard_buy_source
+    saved={str(p["symbol"]):p for p in repos.load_positions(TD,include_epoch_mismatches=True)}
+    with engine.connect() as conn:
+        for pos in positions:
+            actual=saved[pos["symbol"]]
+            identity={k:pos[k] for k in ("env","account_id","trading_epoch_id","portfolio_epoch_id",
+               "position_cycle_id","position_lifecycle_id","strategy_owner")}
+            source=prove_open_standard_buy_source(conn=conn,symbol=pos["symbol"],trade_date=TD,identity=identity)
+            assert source["contract"]==pos["meta"]["entry_exit_contract"],source
+            assert actual["position_cycle_id"]==pos["position_cycle_id"],actual
+            # Any subsequent fixture scope comes from the verified durable
+            # position rather than claiming the raw broker supplied it.
+            for key in ("env","account_id","portfolio_epoch_id","trading_epoch_id",
+                        "position_cycle_id","position_lifecycle_id","strategy_owner"):
+                if actual.get(key) is not None:pos[key]=actual[key]
+            pos["meta"].update(actual.get("meta") or {})
     return positions,[raw for _,_,raw in originals]
 
 
@@ -543,7 +569,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 assert first["status"] not in {"FAILED","ERROR"},first
                 if step==0: assert not broker.calls
             assert step>=1,"soft-stop must not send on first unconfirmed observation"
-            assert len(broker.calls)==1 and broker.calls[0][:3]==("SELL","AAPL",3),{"calls":broker.calls,"result":first,"passes":partial_passes}
+            assert len(broker.calls)==1 and broker.calls[0][:3]==("SELL","AAPL",3),{"calls":broker.calls,"orders":first.get("orders"),"status":first.get("status"),"reason":first.get("reason"),"passes":partial_passes}
             assert "AAPL" in sell_observed,{"signals":sell_observed,"passes":partial_passes}
             partial_boundary=broker.sell_boundary-sell_observed["AAPL"];assert partial_boundary>=0
             no1="990002";price1=broker.calls[0][3]
@@ -572,7 +598,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             # stop must liquidate only residual3 shares, with original proof.
             set_holding(3,3,90.)
             full,full_wall,full_sql,full_hits,full_passes=measured_sell_tick(25)
-            assert len(broker.calls)==2 and broker.calls[1][:3]==("SELL","AAPL",3),{"calls":broker.calls,"result":full,"passes":full_passes}
+            assert len(broker.calls)==2 and broker.calls[1][:3]==("SELL","AAPL",3),{"calls":broker.calls,"orders":full.get("orders"),"status":full.get("status"),"reason":full.get("reason"),"passes":full_passes}
             assert "AAPL" in sell_observed,{"signals":sell_observed,"passes":full_passes}
             full_boundary=broker.sell_boundary-sell_observed["AAPL"];assert full_boundary>=0
             no2="990003";price2=broker.calls[1][3]
