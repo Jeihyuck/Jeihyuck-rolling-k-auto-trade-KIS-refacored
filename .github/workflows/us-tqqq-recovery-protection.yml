@@ -5,6 +5,10 @@ on:
       - 'trader/us/infinite/protection_evidence.py'
       - 'trader/us/infinite/protection_runtime.py'
       - 'trader/us/runner/trade_session_runner.py'
+      - 'trader/us/runner/recovery_pb1_hard_stop.py'
+      - 'trader/us/pb1/protective_stop_threshold.py'
+      - 'trader/us/pb1/us_exit_engine.py'
+      - 'tests/us/test_us_pb1_recovery_hard_stop_20261230.py'
       - 'tests/us/test_us_tqqq_protection_evidence_20261230.py'
       - 'tests/us/test_us_tqqq_recovery_watch_20261230.py'
       - '.github/workflows/us-tqqq-recovery-protection.yml'
@@ -39,8 +43,9 @@ jobs:
         run: |
           for pg in 0 1; do
             env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_TQQQ_RECOVERY_TEST_PG="$pg" python tests/us/test_us_tqqq_protection_evidence_20261230.py || exit 1
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_TQQQ_RECOVERY_TEST_PG="$pg" python tests/us/test_us_pb1_recovery_hard_stop_20261230.py || exit 1
           done
       - name: Simulated read-only observer and actual session caller
         run: |
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 python tests/us/test_us_tqqq_recovery_watch_20261230.py
-          python -m py_compile trader/us/infinite/protection_evidence.py trader/us/infinite/protection_runtime.py trader/us/runner/trade_session_runner.py
+          python -m py_compile trader/us/infinite/protection_evidence.py trader/us/infinite/protection_runtime.py trader/us/runner/trade_session_runner.py trader/us/runner/recovery_pb1_hard_stop.py trader/us/pb1/protective_stop_threshold.py trader/us/pb1/us_exit_engine.py

@@ -1938,8 +1938,12 @@ def run_trade_session(
                     if not enabled:
                         _tqqq_recovery_wake_pending=False
                         return None
-                    if result and result.get("decision")=="SELL_SIGNAL" and result.get("wake_requested") is True:
-                        _tqqq_recovery_wake_pending=True
+                    if result:
+                        pb1=result.get("pb1_protection") or {}
+                        if ((result.get("decision")=="SELL_SIGNAL" and result.get("wake_requested") is True)
+                                or (pb1.get("scope")=="PB1_HARD_STOP_ONLY" and pb1.get("order_authorized") is False
+                                    and pb1.get("wake_requested") is True)):
+                            _tqqq_recovery_wake_pending=True
                     if allow_wake and _tqqq_recovery_wake_pending:
                         _tqqq_recovery_wake_pending=False
                         return {"kind":"tqqq_readonly_recheck"}
