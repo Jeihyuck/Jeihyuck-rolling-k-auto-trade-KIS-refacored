@@ -13,7 +13,7 @@ from trader.us.pb1.us_exit_engine import prepare_exit_position_snapshots,generat
 from trader.us.runner.protection_coverage import ProtectionCoverageEvidence
 from trader.us.strategy_ownership import exclude_non_standard
 from tests.us.test_us_atomic_hwm_noop import (
-    fixture_db,seed,pos,persisted,comparable,NOW,SYMS,
+    fixture_db,seed,pos,persisted,comparable,NOW,SYMS,OLD,
 )
 
 
@@ -109,7 +109,7 @@ def replay(e,symbols,prices,*,enabled,prefetch):
              patch("trader.us.protective_stop_obligation.record_confirmed_stop",return_value=True) as obligations:
             # Include a dedicated holding in caller's source roster, but
             # this path must not evaluate or route it as a standard symbol.
-            rows=[pos(s) for s in symbols]+[dict(pos("TQQQ"),strategy_owner="TQQQ_INFINITE")]
+            rows=[dict(pos(s),opened_at=OLD) for s in symbols]+[dict(pos("TQQQ"),strategy_owner="TQQQ_INFINITE",opened_at=OLD)]
             standard=exclude_non_standard(rows)
             assert [p["symbol"] for p in standard]==symbols
             start=time.monotonic()
@@ -153,6 +153,12 @@ def replay(e,symbols,prices,*,enabled,prefetch):
 
 def test_actual_pg_same_input_safety_stream_timing_and_order_parity():
     with fixture_db() as (e,_):
+        # Empty authoritative native order table, not SQL exception fallback.
+        with e.begin() as conn:
+            conn.execute(sa.text("""CREATE TABLE us_orders (
+                id TEXT PRIMARY KEY,symbol TEXT,side TEXT,trade_date DATE,status TEXT,
+                dry_run BOOLEAN,trading_epoch_id TEXT,updated_at TIMESTAMPTZ,created_at TIMESTAMPTZ
+            )"""))
         for prefetch in ("0","1"):
             for n in (5,10,15):
                 symbols=SYMS[:n]
