@@ -208,16 +208,34 @@ def test_external_term_distinct_from_timer(monkeypatch,capsys):
         def wait(self,timeout): return 0
     monkeypatch.setattr(sup.subprocess,"Popen",lambda *a,**k:Process())
     monkeypatch.setattr(sup.os,"killpg",lambda pid,sig:None)
-    def external(_): signal.raise_signal(signal.SIGTERM)
-    assert supervise(["fake"],guard=SessionClockGuard(1000,100,15370,15000),
-        lock_fd=-1,entry_cutoff=15355,wall_clock=lambda:1001,
-        monotonic=lambda:101,sleep=external,boottime=lambda:101)==124
-    out=capsys.readouterr().out
-    assert "EXTERNAL_SIGNAL_RECEIVED_SENDER_UNVERIFIED" in out
-    assert "MONOTONIC_CONFIGURED_CAP" not in out
+    for sig in (signal.SIGTERM,signal.SIGINT):
+        def external(_): signal.raise_signal(sig)
+        assert supervise(["fake"],guard=SessionClockGuard(1000,100,15370,15000),
+            lock_fd=-1,entry_cutoff=15355,wall_clock=lambda:1001,
+            monotonic=lambda:101,sleep=external,boottime=lambda:101)==128+sig
+        out=capsys.readouterr().out
+        assert "EXTERNAL_SIGNAL_RECEIVED_SENDER_UNVERIFIED" in out
+        assert "MONOTONIC_CONFIGURED_CAP" not in out
 
 def test_gnu_timeout_own_expiry_distinct_from_external_termination():
     import subprocess
     p=subprocess.run(["timeout","--verbose","--kill-after=30s","0.1s",sys.executable,"-c","import time; time.sleep(3)"],capture_output=True,text=True)
     assert p.returncode==124
     assert "sending signal TERM" in p.stderr
+
+
+def test_stop_status_keeps_clock_failure_and_scheduled_end_distinct(monkeypatch):
+    from scripts import kr_am_wall_supervisor as sup
+    class Process:
+        pid=123
+        def poll(self): return None
+        def wait(self,timeout): return 0
+    monkeypatch.setattr(sup.os,"killpg",lambda pid,sig:None)
+    for reason in ("CLOCK_EVIDENCE_INVALID_OR_ROLLBACK","CLOCK_EVIDENCE_UNAVAILABLE","SUPERVISOR_FAILURE","START_EVIDENCE_LOG_UNAVAILABLE"):
+        assert sup._stop_child(Process(),reason)==125
+    assert sup._stop_child(Process(),"WALL_SESSION_END")==0
+    assert sup._stop_child(Process(),"MONOTONIC_CAP_BEFORE_WALL_END_CLOCK_DIVERGENCE")==124
+    src=(Path(__file__).resolve().parents[2]/"scripts/wsl/run-kr-am.sh").read_text()
+    assert 'NULLIM_SESSION_FINAL_REASON=SESSION_EXTERNAL_OR_CHILD_SIGNAL_UNVERIFIED' in src
+    assert 'NULLIM_SESSION_FINAL_REASON=SESSION_SUPERVISOR_OR_CHILD_UNVERIFIED' in src
+    assert '"$rc" -eq 143 || "$rc" -eq 130' in src

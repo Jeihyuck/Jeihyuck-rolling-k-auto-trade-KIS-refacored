@@ -201,7 +201,7 @@ PY_KR_AM_DEBT
   start_epoch=$(date +%s)
   set +e
   if [[ "$_kr_child_evidence_enabled" == "1" ]]; then
-    # Only the exact locally owned practice AM child can use the bounded
+    # Only the exact locally owned practice AM child can use the same-budget
     # dual-clock supervisor. Delegated and nonpractice paths are unchanged.
     python -m scripts.kr_am_wall_supervisor --timeout-sec "$KR_AM_SESSION_TIMEOUT_SEC"
   else
@@ -246,6 +246,12 @@ PY_KR_AM_DEBT
     fi
     echo "[KR_AM][ABNORMAL_EXIT] reason=${reason} rc=${rc} elapsed_sec=${elapsed_sec} timeout_sec=${KR_AM_SESSION_TIMEOUT_SEC} last_stage=${LAST_STAGE}"
     echo "[RUN_SUMMARY][RESULT] market=KR session=am status=FAIL reason=${reason} orders_intent=unknown orders_ack=unknown blocked=0"
+  fi
+  if [[ "$_kr_child_evidence_enabled" == "1" && ( "$rc" -eq 143 || "$rc" -eq 130 ) ]]; then
+    # A returned signal code is not a configured deadline expiration.
+    # Exact sender and source remain in the clock supervisor evidence.
+    export NULLIM_SESSION_FINAL_STATUS=FAILED NULLIM_SESSION_FINAL_REASON=SESSION_EXTERNAL_OR_CHILD_SIGNAL_UNVERIFIED
+    echo "[KR_AM][ABNORMAL_EXIT] reason=SESSION_EXTERNAL_OR_CHILD_SIGNAL_UNVERIFIED rc=$rc"
   fi
   if [[ "$_kr_child_evidence_enabled" == "1" && "$rc" -eq 125 ]]; then
     # Supervisor may have refused to launch, or a child may independently

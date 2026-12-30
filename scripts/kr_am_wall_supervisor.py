@@ -110,7 +110,19 @@ def _normalized_rc(rc):
     return 128-rc if rc < 0 else rc
 
 
-def _stop_child(proc, reason):
+def _stop_child(proc, reason, *, external_signal=None):
+    # Classify the actual stop trigger in the wrapper's return contract.
+    # Native child exits/races still preserve their independent return code.
+    timeout_reasons={"WALL_ELAPSED_CAP","MONOTONIC_CONFIGURED_CAP",
+                     "MONOTONIC_CAP_BEFORE_WALL_END_CLOCK_DIVERGENCE"}
+    if reason=="EXTERNAL_SIGNAL_RECEIVED_SENDER_UNVERIFIED":
+        stop_rc=128+external_signal if external_signal in {signal.SIGTERM,signal.SIGINT} else 125
+    elif reason in timeout_reasons:
+        stop_rc=124
+    elif reason=="WALL_SESSION_END":
+        stop_rc=None  # preserve real child's status, including clean return
+    else:
+        stop_rc=125
     # Exactly the separate group created for this one child in the same SID.
     rc=proc.poll()
     if rc is not None:
@@ -127,7 +139,10 @@ def _stop_child(proc, reason):
     try:
         rc=proc.wait(timeout=KILL_GRACE_SECONDS)
         _log("CHILD_RETURN",reason=reason,child_rc=_normalized_rc(rc))
-        return (137 if _normalized_rc(rc) == 137 else 124) if sent else _normalized_rc(rc)
+        native_rc=_normalized_rc(rc)
+        if not sent or native_rc==137 or stop_rc is None:
+            return native_rc
+        return stop_rc
     except subprocess.TimeoutExpired:
         # Never release an economic claim or restart the child. The exact
         # inherited lock and child marker remain the handoff authority.
@@ -205,7 +220,7 @@ def supervise(command, *, guard, lock_fd, entry_cutoff, wall_clock=time.time,
                     _log("STOP",reason=reason,**evidence(wall,mono))
                 except (ValueError,TypeError,OverflowError):
                     _log("STOP",reason=reason,clock_evidence="UNVERIFIED")
-                return _stop_child(proc,reason)
+                return _stop_child(proc,reason,external_signal=requested["signal"])
             sleep(POLL_SECONDS)
     except BaseException:
         # Unexpected supervisor failure must not orphan a live trading child.
