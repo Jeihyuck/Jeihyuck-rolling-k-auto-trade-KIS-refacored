@@ -533,21 +533,41 @@ def verified_legacy_snapshot_context(conn, *, position: dict, trade_date: str,
     account = get_account_key(env="practice")
     if not _row_in_active_practice_scope(position, account=account, epoch=active_epoch):
         return None
-    source = _rows(conn, POSITION_SQL, {"symbol": symbol, "today": trade_date, "epoch": active_epoch})
-    if len(source) != 1:
-        return None
-    digest = _json(source[0].get("meta")).get("entry_exit_contract_sha256")
-    for obj in (position, _json(position.get("meta"))):
-        if obj.get("entry_exit_contract_sha256") not in (None, "", digest):
+    if getattr(getattr(conn, "dialect", None), "name", None) == "postgresql":
+        if _positive(position.get("qty")) is None:
+            return None  # No DB holding fallback for an unknown native quantity.
+        # This is lineage for the fresh broker quantity, not SELL authority.
+        # The private advisory projection re-reads every original native
+        # BUY/fill/stage/pending fact; it never trusts the caller's digest.
+        # One verified source row supplies both the original contract and
+        # its digest instead of selecting the same POSITION twice.
+        evidence, _ = _evidence_from_db(
+            conn, symbol=symbol, trade_date=trade_date, active_epoch=active_epoch,
+            raw_account=account, current_holding_qty=position.get("qty"),
+            intent=_READ_ONLY_ORIGINAL_DECISION,
+        )
+        if evidence is None:
             return None
-    evidence, _ = _evidence_from_db(
-        conn, symbol=symbol, trade_date=trade_date, active_epoch=active_epoch,
-        raw_account=account, current_holding_qty=position.get("qty"),
-        intent={"meta": {"source_entry_contract_sha256": digest,
-                         "source_entry_contract_version": US_ENTRY_EXIT_CONTRACT_VERSION}},
-    )
-    if evidence is None:
-        return None
+        digest=evidence["v2_sha"]
+        for obj in (position, _json(position.get("meta"))):
+            if obj.get("entry_exit_contract_sha256") not in (None, "", digest):
+                return None
+    else:
+        source = _rows(conn, POSITION_SQL, {"symbol": symbol, "today": trade_date, "epoch": active_epoch})
+        if len(source) != 1:
+            return None
+        digest = _json(source[0].get("meta")).get("entry_exit_contract_sha256")
+        for obj in (position, _json(position.get("meta"))):
+            if obj.get("entry_exit_contract_sha256") not in (None, "", digest):
+                return None
+        evidence, _ = _evidence_from_db(
+            conn, symbol=symbol, trade_date=trade_date, active_epoch=active_epoch,
+            raw_account=account, current_holding_qty=position.get("qty"),
+            intent={"meta": {"source_entry_contract_sha256": digest,
+                             "source_entry_contract_version": US_ENTRY_EXIT_CONTRACT_VERSION}},
+        )
+        if evidence is None:
+            return None
     contract = evidence["original_v2_contract"]
     from trader.us.position_contract_provenance import restore_null_elided_policy
     for obj in (position, _json(position.get("meta"))):
