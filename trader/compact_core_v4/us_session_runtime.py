@@ -296,12 +296,20 @@ class IsolatedUSSessionRuntime:
             or any(s in ("*","TQQQ") for s,_ in holdings.blocked)):return out("TQQQ_NATIVE_EXIT_PROOF_UNPROVEN")
         try:
             state=native["state"];position=native["position"];event=claim.item.event;now=self._gate.clock()
-            if (not isinstance(state,InfiniteState) or not state.cycle_id or not isinstance(position,PositionSnapshot)
-                or not timedelta(0)<=now-event.source_at<=max_quote_age or not timedelta(0)<=now-event.observed_at<=max_quote_age):
+            if not isinstance(state,InfiniteState) or not state.cycle_id or not isinstance(position,PositionSnapshot):
                 return out("TQQQ_NATIVE_EXIT_PROOF_UNPROVEN")
             owned=[h for h in holdings.proven if h.symbol=="TQQQ"]
             if len(owned)!=1 or (owned[0].owner,owned[0].cycle_id,owned[0].quantity,owned[0].orderable)!=("TQQQ_INFINITE",state.cycle_id,position.qty,position.orderable_qty):
                 return out("TQQQ_NATIVE_EXIT_CUSTODY_UNPROVEN")
+            if not (timedelta(0)<=now-event.source_at<=max_quote_age and timedelta(0)<=now-event.observed_at<=max_quote_age):
+                # A genuinely expired native observation can block this
+                # dedicated lane after a long pause. It is not a HOLD and
+                # cannot retire any linked or uncertain order.
+                from .tqqq_quote_expiry import retire_expired_tqqq_protection_claim
+                if retire_expired_tqqq_protection_claim(self,claim,native=native,state=state,position=position,
+                        custody_snapshot_id=custody_snapshot_id,max_quote_age=max_quote_age,writer_term=writer_term):
+                    return out("TQQQ_NATIVE_QUOTE_EXPIRED_NOT_EVALUATED")
+                return out("TQQQ_NATIVE_EXIT_PROOF_UNPROVEN")
             expanded=None;retry=None;partial=None;predecision=None
             with self._inbox.engine.connect() as db:
                 prior=first_exit(db,self._gateway,scope=self._scope,cycle=state.cycle_id,outcomes=self._sell.outcomes,events=self._inbox.events)
