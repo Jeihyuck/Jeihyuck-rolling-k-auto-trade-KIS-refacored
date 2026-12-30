@@ -1,0 +1,51 @@
+name: US PB1 Fresh Lifecycle Noop Scope
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'trader/us/lifecycle_exact_noop_read.py'
+      - 'trader/us/position_lifecycle_state.py'
+      - 'tests/us/test_us_lifecycle_exact_noop_read.py'
+      - '.github/workflows/us-pb1-lifecycle-exact-noop-read.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-lifecycle-noop:
+    timeout-minutes: 12
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: us_lifecycle_noop
+        ports:
+          - 55440:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d us_lifecycle_noop"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install project dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Actual lifecycle consumer and native PostgreSQL proof
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_LIFECYCLE_EXACT_NOOP_TEST_PG=1 python - <<'PY'
+          import sys
+          def guard(event,args):
+              if event in ("socket.connect","socket.getaddrinfo"):
+                  if not ((event=="socket.getaddrinfo" and args[0]=="127.0.0.1")
+                          or (event=="socket.connect" and args[1]==("127.0.0.1",55440))):
+                      raise RuntimeError("External socket blocked in isolated lifecycle test")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(["-q","-s","tests/us/test_us_lifecycle_exact_noop_read.py"]))
+          PY
