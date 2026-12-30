@@ -145,7 +145,7 @@ def seed(engine, account, count, case_key):
             high_watermark=101.,high_watermark_at=OLD,high_watermark_source="us_position_risk_state",
             opened_at=OLD,opened_at_source="confirmed_buy_fill",last_seen_trade_date=TD,
             last_holding_day_counted=TD,holding_trade_days=1,identity_status="IDENTIFIED",
-            entry_policy=carry_entry_policy({},_entry_policy(pos)))
+            entry_policy=copy.deepcopy(_entry_policy(pos)))
         trend={"lifecycle_id":life["lifecycle_id"],"updated_at":"2026-12-29T09:35:00-05:00",
             "daily_metrics_trade_date":TD,"daily_metrics_as_of":previous_completed_us_session(TD).isoformat(),
             "daily_history_quality":"OK","trend_data_quality":"ok","trend_state":"HEALTHY",
