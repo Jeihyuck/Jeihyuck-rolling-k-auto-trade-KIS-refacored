@@ -225,6 +225,54 @@ class IsolatedKRSessionRuntime:
         return self._inbox.takeover(self._scope,lane,prior_term=prior_term,new_term=new_term,
                                    isolated_owner_stopped=isolated_owner_stopped)
 
+    def _retire_unproven_pb1_advisory(self,claim,*,attempt_id,client_order_key,writer_term):
+        """Retire a malformed pre-reservation advisory, never a broker/order outcome."""
+        from .decision_payload import encode,event_identity
+        from .native_quote_generation_fence import NativeGenerationExpired
+        if (not self._valid_claim(claim) or claim.lane is not Lane.PB1_PROTECTION
+                or writer_term!=self._writer_term
+                or not all(isinstance(v,str) and v for v in (attempt_id,client_order_key))):return False
+        inbox=self._inbox;g=self._gateway;e=inbox.events;event=claim.item.event
+        def current():return self._valid_claim(claim) and self._native_quote_fence.current(event)
+        if not current():return False
+        try:
+            if event_identity(claim.item)!=claim.identity:return False
+            key=inbox.key(claim.scope,claim.lane);payload,digest=encode(claim.item)
+            account=dict(market="KR",account=sha256(claim.scope.account.encode()).hexdigest())
+            physical={**account,"symbol":event.symbol}
+            with inbox.engine.begin() as db:
+                owner=inbox._lock(db,key)
+                if owner is None or owner["term"]!=claim.term:return False
+                writer=g._locked(db,g.writer,account,"term")
+                if writer is None or writer["epoch"]!=claim.scope.epoch or writer["term"]!=writer_term:return False
+                outcome=self._sell.outcomes;r=g.reservations;buy=self._cash_gate.reserved
+                a,t,b=g.actions,g.attempts,g.binding
+                checks=[sa.exists(sa.select(outcome.c.identity).where(outcome.c.identity==claim.identity)),
+                    sa.exists(sa.select(t.c.attempt_id).where(t.c.attempt_id==attempt_id)),
+                    sa.exists(sa.select(t.c.attempt_id).select_from(t.join(a,t.c.action_key==a.c.action_key)).where(
+                        a.c.env=="practice",a.c.market=="KR",a.c.account_id==account["account"],t.c.client_order_key==client_order_key)),
+                    sa.exists(sa.select(a.c.action_key).select_from(a.join(b,sa.and_(
+                        a.c.market==b.c.market,a.c.account_id==b.c.account,a.c.trading_epoch_id==b.c.epoch,
+                        a.c.strategy_owner==b.c.owner,a.c.lifecycle_id==b.c.lifecycle))).where(
+                        g._where(b,physical),a.c.env=="practice",sa.or_(a.c.active_attempt_id.is_not(None),
+                            a.c.action_state.in_(("IN_FLIGHT","UNCERTAIN"))))),
+                    sa.exists(sa.select(g.receipts.c.digest).where(g._where(g.receipts,physical),
+                        g.receipts.c.state.in_(("PENDING","CONFLICT"))))]
+                for table in (r,buy):
+                    checks.append(sa.exists(sa.select(table.c.attempt_id).where(g._where(table,physical),table.c.terminal.is_(False))))
+                for table in (outcome,r,buy,g.dispatch_journal,g.ack_bindings,g.receipts,g.cancel_proofs):
+                    checks.append(sa.exists(sa.select(table.c.attempt_id).where(table.c.attempt_id==attempt_id)))
+                if db.execute(sa.select(sa.or_(*checks))).scalar_one():return False
+                if not current():return False
+                updated=db.execute(e.update().where(e.c.lane_key==key,e.c.identity==claim.identity,
+                    e.c.symbol==event.symbol,e.c.token==claim.token,e.c.term==claim.term,e.c.state=="CLAIMED",
+                    e.c.digest==digest,e.c.payload==payload).values(state="NO_ORDER",no_order_reason="KR_NATIVE_PROTECTION_UNPROVEN",
+                    token=None,term=None))
+                if not current():raise NativeGenerationExpired()
+                return updated.rowcount==1
+        except (NativeGenerationExpired,sa.exc.SQLAlchemyError,ValueError,TypeError,ArithmeticError,KeyError,AttributeError):
+            return False
+
     def reserve_pb1_protection(self,claim,*,attempt_id,client_order_key,writer_term,
                                custody_snapshot_id,verified_fresh_custody,prior_balance_denial_attempt_id=None,**native):
         out=lambda status,proof=None:KRProtectionOutcome(status,attempt_id,
@@ -232,10 +280,14 @@ class IsolatedKRSessionRuntime:
         if (not self._valid_claim(claim) or claim.lane is not Lane.PB1_PROTECTION
                 or writer_term!=self._writer_term or "now" in native or "identity" in native or "qty" in native):
             return out("KR_RUNTIME_FENCED")
+        def unproven():
+            retired=self._retire_unproven_pb1_advisory(claim,attempt_id=attempt_id,
+                client_order_key=client_order_key,writer_term=writer_term)
+            return out("KR_NATIVE_PROTECTION_UNPROVEN" if retired else "KR_NATIVE_PROTECTION_UNPROVEN_RETAINED")
         guard=None
         try:
             if "stage_ledger_digest" in native or type(native.get("verified_stage_state")) is not bool:
-                return out("KR_NATIVE_PROTECTION_UNPROVEN")
+                return unproven()
             # Existing native first-TP calculation is a cheap threshold
             # screen. Hard/soft stop wins before any TP ledger SQL. Verify
             # only possible TP quotes against the exact bounded stage ledger.
@@ -277,7 +329,7 @@ class IsolatedKRSessionRuntime:
                                 guard=KRStageGuard(self._scope,symbol,cycle,position["position_lifecycle_id"],
                                     position["portfolio_epoch_id"],contract["sha256"],ledger.digest,selected,
                                     self._sell.outcomes,self._inbox.events,runner_mode)
-        except (ValueError,TypeError,ArithmeticError,KeyError,AttributeError):return out("KR_NATIVE_PROTECTION_UNPROVEN")
+        except (ValueError,TypeError,ArithmeticError,KeyError,AttributeError):return unproven()
         if proposal.proof is None:
             # An exact price event produced no order; do not let an absent TP
             # state prevent the next price's hard-stop evaluation. No economic
