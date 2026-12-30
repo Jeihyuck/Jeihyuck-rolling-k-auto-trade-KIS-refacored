@@ -155,6 +155,7 @@ class TqqqRecoveryWatch:
         self.pb1_valid={}
         self.pb1_started={}
         self.pb1_retired=set()
+        self.pb1_previous_roster=None
         self.pb1_history=[]
         self.pb1_open={}
         self.pb1_max_gap=0.0
@@ -178,11 +179,13 @@ class TqqqRecoveryWatch:
         # holdings, DB-only holdings and all unknown native symbols. Absence
         # from this *complete* union proves closure for tracking purposes;
         # absence from a failed/partial observation never does.
-        if (pb1.get("roster_authoritative") is True and isinstance(roster,list)
+        authoritative=(pb1.get("roster_authoritative") is True and isinstance(roster,list)
                 and all(isinstance(symbol,str) and symbol for symbol in roster)
                 and isinstance(unknown,list)
                 and all(isinstance(symbol,str) and symbol in roster for symbol in unknown)
-                and all(isinstance(row,dict) and row.get("symbol") in roster for row in rows)):
+                and all(isinstance(row,dict) and row.get("symbol") in roster for row in rows))
+        previous_roster=self.pb1_previous_roster
+        if authoritative:
             tracked=set(self.pb1_started)
             for symbol in tracked-set(roster):
                 if symbol in self.pb1_open:
@@ -195,9 +198,11 @@ class TqqqRecoveryWatch:
                 self.pb1_retired.add(symbol)
         for symbol in roster or []:
             if isinstance(symbol,str) and symbol:
-                if symbol in self.pb1_retired:
-                    # A later re-entry is a new interval, not a continuation
-                    # of the authoritatively closed lifecycle.
+                if (symbol in self.pb1_retired
+                        or (previous_roster is not None and symbol not in previous_roster)):
+                    # A later entry (including a never-before-seen symbol) is
+                    # a new observation interval after proved absence, not a
+                    # continuation of recovery's original holdings.
                     observed=[row["evaluated_mono"] for row in rows
                               if row.get("symbol")==symbol
                               and isinstance(row.get("evaluated_mono"),(float,int))
@@ -206,6 +211,8 @@ class TqqqRecoveryWatch:
                     self.pb1_retired.discard(symbol)
                 else:
                     self.pb1_started.setdefault(symbol,self.first)
+        if authoritative:
+            self.pb1_previous_roster=set(roster)
         for row in rows:
             symbol=row.get("symbol");life=row.get("lifecycle");at=row.get("evaluated_mono")
             if not symbol or not life:continue
@@ -300,6 +307,7 @@ class TqqqRecoveryWatch:
         if enabled and not self.active:
             self.active=True;self.first=now;self.last_valid=None
             self.pb1_started={};self.pb1_valid={};self.pb1_retired=set()
+            self.pb1_previous_roster=None
             self.next_due=now;self.unknown=True
         elif not enabled and self.active:
             self._measure(now)

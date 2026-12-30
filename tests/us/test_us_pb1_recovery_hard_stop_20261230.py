@@ -295,6 +295,41 @@ class HardRecovery(unittest.TestCase):
         self.assertEqual(watch.pb1_open,{})
         watch.close()
 
+    def test_first_seen_holding_after_authoritative_absence_is_not_backdated(self):
+        from trader.us.infinite.protection_runtime import TqqqRecoveryWatch
+        from tests.us.test_us_tqqq_recovery_watch_20261230 import FakeContext
+        clock=[0.]
+        watch=TqqqRecoveryWatch(trade_date=DAY,admitted_scope={"env":"practice"},
+                                context=FakeContext(),clock=lambda:clock[0])
+        watch.poll()
+        empty={"scope":"PB1_HARD_STOP_ONLY","full_protection":"NOT_ASSESSED",
+               "status":"NO_STANDARD_HOLDING_PROOF","order_authorized":False,
+               "wake_requested":False,"roster_authoritative":True,
+               "roster_symbols":[],"unknown_symbols":[],"rows":[]}
+        watch._observe_pb1(empty,75)
+        self.assertEqual(watch.pb1_previous_roster,set())
+        # Non-authoritative missing evidence must not erase known absence.
+        watch._observe_pb1({**empty,"roster_authoritative":False},77)
+        row={"symbol":"NEW","lifecycle":"new-first","evaluated_mono":80,
+             "decision":"NO_HARD_STOP_SIGNAL","order_authorized":False}
+        watch._observe_pb1({**empty,"roster_symbols":["NEW"],"rows":[row]},81)
+        self.assertEqual(watch.pb1_started["NEW"],80)
+        self.assertEqual(watch.pb1_valid["NEW"],("new-first",80))
+        self.assertEqual(watch.pb1_max_confirmed_gap,0)
+        self.assertEqual(watch.pb1_history,[])
+        self.assertEqual(watch.pb1_open,{})
+        # First appearance without an authoritative prior absence remains
+        # conservative instead of pretending earlier coverage.
+        other=TqqqRecoveryWatch(trade_date=DAY,admitted_scope={"env":"practice"},
+                                context=FakeContext(),clock=lambda:clock[0])
+        other.poll()
+        other._observe_pb1({**empty,"roster_authoritative":False},75)
+        other._observe_pb1({**empty,"roster_symbols":["NEW"],"rows":[row]},81)
+        self.assertEqual(other.pb1_started["NEW"],0)
+        self.assertEqual(other.pb1_max_confirmed_gap,80)
+        clock[0]=81
+        watch.close();other.close()
+
     def test_native_seller_not_assumed(self):
         raw={"rt_cd":"0","balance_complete":True,"balance_authoritative":True,"output1":[
             {"symbol":"ABC","exchange":"NASDAQ","qty":10,"avg_price_usd":100}]}
