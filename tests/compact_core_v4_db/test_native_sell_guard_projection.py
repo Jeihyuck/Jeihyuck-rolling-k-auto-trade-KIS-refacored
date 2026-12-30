@@ -31,11 +31,23 @@ class NativeSellGuardProjection(unittest.TestCase):
         # after each completed sample, outside measured time.
         try:
             counts=[];res_counts=[];res_latency=[];trace=[];statements=[]
-            def count(conn,cursor,sql,params,ctx,many):statements.append(sql)
-            gate=(patch.object(self.g,"_standard_sell_guard_projection",new=lambda *args:None)
+            guard_ticks=[];guard_start={};in_reserve=False
+            def count(conn,cursor,sql,params,ctx,many):
+                statements.append(sql)
+                if in_reserve and ("pending_receipt" in sql and "old_sell_attempt" in sql or
+                        sql.startswith("SELECT cc_v4_iso_fill_receipt.digest") or
+                        sql.startswith("SELECT cc_v4_iso_binding.symbol") or
+                        sql.startswith("SELECT cc_v4_iso_reservation.attempt_id") or
+                        sql.startswith("SELECT coalesce(sum(cc_v4_iso_reservation.requested")):
+                    guard_start[id(ctx)]=perf_counter_ns()
+            def after_cursor(conn,cursor,sql,params,ctx,many):
+                start=guard_start.pop(id(ctx),None)
+                if start is not None:guard_ticks.append((perf_counter_ns()-start)/1e6)
+            gate=(patch.object(self.g,"_standard_sell_guard_projection",new=lambda *args,**kwargs:None)
                 if baseline else nullcontext())
             fake=FakeTransport("lost_ack")
             sa.event.listen(self.engine,"before_cursor_execute",count)
+            sa.event.listen(self.engine,"after_cursor_execute",after_cursor)
             start=perf_counter_ns()
             try:
                 with gate:
@@ -45,7 +57,9 @@ class NativeSellGuardProjection(unittest.TestCase):
                         c=self.rt.claim_next(Lane.PB1_PROTECTION,term=1).claim
                         self.assertEqual(s,c.item.event.symbol)
                         begin=perf_counter_ns();before=len(statements)
-                        out=self.rt.reserve_pb1_protection(c,**self.native(s,94,1))
+                        in_reserve=True
+                        try:out=self.rt.reserve_pb1_protection(c,**self.native(s,94,1))
+                        finally:in_reserve=False
                         res_latency.append((perf_counter_ns()-begin)/1e6)
                         res_counts.append(len(statements)-before)
                         self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",10,"SELL:HARD_STOP:FULL_EXIT"),
@@ -59,6 +73,8 @@ class NativeSellGuardProjection(unittest.TestCase):
             finally:
                 elapsed=(perf_counter_ns()-start)/1e6
                 sa.event.remove(self.engine,"before_cursor_execute",count)
+                sa.event.remove(self.engine,"after_cursor_execute",after_cursor)
+            self.assertEqual((4 if baseline else 1)*n,len(guard_ticks))
             self.assertEqual([f"attempt-{s}-1" for s in self.symbols],fake.requests)
             with self.engine.connect() as db:
                 r=self.g.reservations;a=self.g.actions;t=self.g.attempts
@@ -70,7 +86,7 @@ class NativeSellGuardProjection(unittest.TestCase):
                     .order_by(t.c.attempt_id)).all()
             self.assertEqual(n,len(reserve));self.assertEqual(n,len(claims));self.assertEqual(n,len(attempts))
             counts.append(len(statements))
-            return (trace,reserve,claims,attempts,tuple(fake.requests)),counts[0],sum(res_counts),elapsed,sum(res_latency)
+            return (trace,reserve,claims,attempts,tuple(fake.requests)),counts[0],sum(res_counts),elapsed,sum(res_latency),sum(guard_ticks)
         finally:
             with self.engine.begin() as db:
                 for table in (self.g.dispatch_journal,self.rt._sell.outcomes,self.rt._inbox.events,
@@ -104,11 +120,15 @@ class NativeSellGuardProjection(unittest.TestCase):
             finally:self.cleanup_case()
             b=self.stats([v[3] for v in before]);a=self.stats([v[3] for v in after])
             br=self.stats([v[4] for v in before]);ar=self.stats([v[4] for v in after])
+            bg=self.stats([v[5] for v in before]);ag=self.stats([v[5] for v in after])
+            bn=self.stats([v[4]-v[5] for v in before]);an=self.stats([v[4]-v[5] for v in after])
             fmt=lambda xs:"/".join(f"{x:.3f}" for x in xs)
             print(f"V4_SELL_PROJECTION holdings={n} repeats={repeats} "
                 f"full_sql={before[0][1]}->{after[0][1]} reserve_sql={before[0][2]}->{after[0][2]} "
                 f"full_ms_mean_p50_p95_max={fmt(b)}->{fmt(a)} "
                 f"reserve_ms_mean_p50_p95_max={fmt(br)}->{fmt(ar)} duplicate_sends=0")
+            print(f"V4_SELL_GUARD_CURSOR holdings={n} guard_ms_mean_p50_p95_max={fmt(bg)}->{fmt(ag)} "
+                f"reserve_non_guard_ms_mean_p50_p95_max={fmt(bn)}->{fmt(an)}")
 
     def test_guard_precedence_no_stale_snapshot_and_concurrent_conflict(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -136,7 +156,7 @@ class NativeSellGuardProjection(unittest.TestCase):
                     wrong=SemanticActionIdentity("practice",case.account,market,scope.epoch,owner,"unbound",
                         ident.action,scope.trading_date)
                     opts=dict(scope=scope,ident=ident)|({"_kr_expected_custody":(10,10)} if market=="KR" else {})
-                    gate=(patch.object(g,"_standard_sell_guard_projection",new=lambda *args:None)
+                    gate=(patch.object(g,"_standard_sell_guard_projection",new=lambda *args,**kwargs:None)
                         if baseline else nullcontext())
                     def reserve(attempt,**kw):return case.reserve(attempt,**(opts|kw))
                     with gate:
@@ -196,7 +216,7 @@ class NativeSellGuardProjection(unittest.TestCase):
                     if mode=="reserve" and "cc_v4_iso_writer" in sql:
                         writer_entered.set()
                 sa.event.listen(case.engine,"before_cursor_execute",pause)
-                gate=(patch.object(case.g,"_standard_sell_guard_projection",new=lambda *args:None)
+                gate=(patch.object(case.g,"_standard_sell_guard_projection",new=lambda *args,**kwargs:None)
                     if baseline else nullcontext())
                 def receive():
                     thread.mode="receipt"
@@ -220,3 +240,30 @@ class NativeSellGuardProjection(unittest.TestCase):
                 self.assertEqual(1,case.count(case.g.reservations))
                 self.assertEqual(1,case.count(case.g.receipts))
             finally:case.tearDown()
+
+    def test_native_guard_query_plan_with_terminal_history(self):
+        if os.getenv("CC_V4_ISOLATED_PG")!="1" or os.getenv("CC_V4_SELL_GUARD_REPLAY")!="1":
+            self.skipTest("dedicated native query-plan benchmark only")
+        self.setup_case(5)
+        try:
+            from trader.execution_state import SemanticActionIdentity
+            sym=self.symbols[0]
+            identity=SemanticActionIdentity("practice",self.account,"KR",self.scope.epoch,"PB1",
+                "cycle-"+sym,"SELL:HARD_STOP:FULL_EXIT",self.scope.trading_date)
+            r=self.g.reservations
+            with self.engine.begin() as db:
+                db.execute(r.insert(),[dict(market="KR",account=self.account,symbol=self.symbols[i%5],
+                    attempt_id=f"history-{i}",action_key=f"historic-{i}",writer_term=1,
+                    client_key=f"historic-key-{i}",requested=10,filled=10,terminal=True) for i in range(4000)])
+                db.exec_driver_sql("ANALYZE cc_v4_iso_reservation")
+                query,_=self.g._standard_sell_guards[True]
+                params=dict(guard_market="KR",guard_account=self.account,guard_symbol=sym,
+                    guard_epoch=self.scope.epoch,guard_owner="PB1",guard_lifecycle=identity.lifecycle_id,
+                    guard_attempt="new-attempt")
+                compiled=query.params(**params).compile(dialect=db.dialect,compile_kwargs={"render_postcompile":True})
+                plan=db.exec_driver_sql("EXPLAIN (ANALYZE, BUFFERS) "+str(compiled),compiled.params).scalars().all()
+                for line in plan:print("V4_SELL_GUARD_PLAN "+line)
+                proof=self.g._standard_sell_guard_projection(db,dict(market="KR",account=self.account,symbol=sym),
+                    identity,"new-attempt",kr=True)
+                self.assertEqual((False,sym,None,0,False),proof)
+        finally:self.cleanup_case()

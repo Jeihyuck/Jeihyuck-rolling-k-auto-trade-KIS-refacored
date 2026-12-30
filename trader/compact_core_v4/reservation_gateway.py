@@ -145,7 +145,7 @@ class IsolatedReservationGateway:
             sa.Column("proof_digest",sa.String,nullable=False),sa.Column("filled",sa.Integer,nullable=False),sa.Column("cancelled",sa.Integer,nullable=False),
             sa.UniqueConstraint("market","account","trade_date","exchange","cancel_order_no"))
 
-        self._standard_sell_guard=self._build_standard_sell_guard()
+        self._standard_sell_guards={kr:self._build_standard_sell_guard(kr=kr) for kr in (False,True)}
 
     @staticmethod
     def _where(table, values):
@@ -157,7 +157,7 @@ class IsolatedReservationGateway:
             conn.execute(table.update().where(where).values({no_op_column:table.c[no_op_column]}))
         return conn.execute(sa.select(table).where(where).with_for_update()).mappings().one_or_none()
 
-    def _build_standard_sell_guard(self):
+    def _build_standard_sell_guard(self,*,kr):
         # Reuse only the immutable parameterized SQL shape; every execution
         # gets fresh physical/account/lifecycle parameters and a fresh DB read.
         binding,reservation,receipt=self.binding,self.reservations,self.receipts
@@ -167,9 +167,17 @@ class IsolatedReservationGateway:
             "owner":sa.bindparam("guard_owner"),"lifecycle":sa.bindparam("guard_lifecycle")})).scalar_subquery()
         pending=sa.exists(sa.select(receipt.c.digest).where(self._where(receipt,physical),
             receipt.c.state.in_(("PENDING","CONFLICT"))))
-        totals=sa.select(sa.func.coalesce(sa.func.sum(reservation.c.requested-reservation.c.filled),0).label("residual"),
-            sa.func.count().label("active_count")).where(self._where(reservation,physical),
-            reservation.c.terminal.is_(False)).subquery()
+        active=sa.and_(self._where(reservation,physical),reservation.c.terminal.is_(False))
+        if kr:
+            # Native KR protection rejects ANY prior active sell before using
+            # residual quantity. A positive existence proof is sufficient;
+            # when none exists the residual is exactly zero. No scan/sum of
+            # every active order. US ordinary protects a partial residual.
+            totals=sa.select(sa.literal(0).label("residual"),sa.exists(
+                sa.select(reservation.c.attempt_id).where(active)).label("active_count")).subquery()
+        else:
+            totals=sa.select(sa.func.coalesce(sa.func.sum(reservation.c.requested-reservation.c.filled),0).label("residual"),
+                sa.literal(0).label("active_count")).where(active).subquery()
         # Project only the exact old attempt before the outer join. Never join
         # stage/action history here or scan unrelated reservations.
         old=sa.select(reservation).where(reservation.c.attempt_id==sa.bindparam("guard_attempt")).subquery("old_sell_attempt")
@@ -178,14 +186,14 @@ class IsolatedReservationGateway:
                 totals.outerjoin(old,sa.true()))
         return query,old
 
-    def _standard_sell_guard_projection(self,conn,physical,identity,attempt_id):
+    def _standard_sell_guard_projection(self,conn,physical,identity,attempt_id,*,kr):
         """Fresh ordinary SELL guard under the same writer/custody locks.
 
         No cached holdings or cross-symbol proof. One statement reads the
         pending receipt, exact lifecycle, replay reservation and physical
         residual. Retry, staged and infinite paths retain their old reads.
         """
-        query,old=self._standard_sell_guard
+        query,old=self._standard_sell_guards[kr]
         params={"guard_"+k:v for k,v in physical.items()}|dict(
             guard_epoch=identity.trading_epoch_id,guard_owner=identity.strategy_owner,
             guard_lifecycle=identity.lifecycle_id,guard_attempt=attempt_id)
@@ -298,7 +306,7 @@ class IsolatedReservationGateway:
                     and action.strip()!="SELL:PERSISTENT_SOFT_STOP_FULL_EXIT" and not native_runner
                     and all(proof is None for proof in (_prior_soft_fill,_prior_no_send,_balance_denial_rearm,
                         _kr_stage_guard,_kr_infinite_proof,_tqqq_exit_proof,_us_runner_proof))):
-                standard_projection=self._standard_sell_guard_projection(conn,physical,identity,attempt_id)
+                standard_projection=self._standard_sell_guard_projection(conn,physical,identity,attempt_id,kr=_kr_expected_custody is not None)
             pending=(standard_projection[0] if standard_projection is not None else
                 conn.execute(sa.select(self.receipts.c.digest).where(self._where(self.receipts,physical),self.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none() is not None)
             if pending:
@@ -381,16 +389,18 @@ class IsolatedReservationGateway:
                             qty=qty,writer_term=writer_term,inventory=inventory,clock=_account_balance_clock)):
                     return blocked("BALANCE_REARM_PROOF_UNPROVEN")
                 fresh_no_send=True
-            active=self._where(self.reservations,physical)
-            residual=sa.func.coalesce(sa.func.sum(self.reservations.c.requested-self.reservations.c.filled),0)
-            if _kr_expected_custody is not None:
-                remaining,active_count=(standard_projection[3:] if standard_projection is not None else
-                    conn.execute(sa.select(residual,sa.func.count()).where(
-                        active,self.reservations.c.terminal.is_(False))).one())
-                if active_count:return blocked("KR_NATIVE_UNRESOLVED_SELL")
+            if standard_projection is not None:
+                remaining,active_count=standard_projection[3:]
             else:
-                remaining=(standard_projection[3] if standard_projection is not None else
-                    conn.execute(sa.select(residual).where(active,self.reservations.c.terminal.is_(False))).scalar_one())
+                active=self._where(self.reservations,physical)
+                residual=sa.func.coalesce(sa.func.sum(self.reservations.c.requested-self.reservations.c.filled),0)
+                if _kr_expected_custody is not None:
+                    remaining,active_count=conn.execute(sa.select(residual,sa.func.count()).where(
+                        active,self.reservations.c.terminal.is_(False))).one()
+                else:
+                    remaining=conn.execute(sa.select(residual).where(active,self.reservations.c.terminal.is_(False))).scalar_one()
+                    active_count=0
+            if _kr_expected_custody is not None and active_count:return blocked("KR_NATIVE_UNRESOLVED_SELL")
             if qty>min(inventory["holding"],inventory["orderable"])-remaining:
                 return blocked("INSUFFICIENT_UNRESERVED_CUSTODY")
             if native_runner:
