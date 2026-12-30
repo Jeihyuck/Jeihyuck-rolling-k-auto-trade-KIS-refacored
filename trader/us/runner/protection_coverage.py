@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import hashlib
-from datetime import datetime
+from datetime import datetime, date
 from typing import Any, Iterable
 
 
@@ -22,16 +22,80 @@ def _positive(value):
         return None
 
 
+# Only an observation namespace; never a portfolio ID nor any order scope.
+_LEGACY_OBSERVER_PREFIX = "COVERAGE_LEGACY_ORIGINAL_V2:"
+
+
+def _legacy_observation_namespace(position, values):
+    """Accept only the exact current in-memory original proof from the V2 bridge.
+
+    The historical original genuinely has no portfolio/cycle. Do not invent
+    one or reuse its prospective SELL authority. Loss/conflict of any proof,
+    including changed native holding quantity, leaves coverage unverified.
+    """
+    env, account, epoch, portfolio, owner, symbol, lifecycle = values
+    if (env != "practice" or portfolio or position.get("position_cycle_id")
+            or position.get("legacy_nine_decision_only_provisional") is not True
+            or position.get("lifecycle_identity_status") != "VERIFIED_LEGACY_ORIGINAL"):
+        return None
+    original = position.get("_verified_legacy_runtime_lifecycle")
+    proof = position.get("_legacy_nine_db_original_provenance")
+    meta = position.get("meta")
+    if not all(isinstance(x, dict) for x in (original, proof, meta)):
+        return None
+    contract = meta.get("entry_exit_contract")
+    digest = proof.get("v2_sha")
+    source_day = proof.get("source_buy_day")
+    try:
+        valid_day = date.fromisoformat(source_day).isoformat() == source_day
+    except (ValueError, TypeError):
+        valid_day = False
+    if (not valid_day or not isinstance(digest, str) or len(digest) != 64
+            or any(c not in "0123456789abcdef" for c in digest)
+            or not isinstance(contract, dict) or contract.get("sha256") != digest
+            or meta.get("entry_exit_contract_sha256") != digest
+            or meta.get("position_lifecycle_id") != lifecycle
+            or meta.get("portfolio_epoch_id") or meta.get("position_cycle_id")
+            or position.get("entry_exit_contract_sha256") not in (None, "", digest)
+            or original.get("is_open") is not True
+            or original.get("portfolio_epoch_id") or original.get("position_cycle_id")
+            or any(original.get(k) != v for k,v in (
+                ("env",env),("account_id",account),("trading_epoch_id",epoch),
+                ("strategy_owner",owner),("lifecycle_id",lifecycle),
+                ("opened_trade_date", source_day)))
+            or proof.get("symbol") != symbol or proof.get("epoch") != epoch
+            or proof.get("account_hash") != hashlib.sha256(account.encode()).hexdigest()
+            or proof.get("original_cycle") != lifecycle
+            or _positive(proof.get("verified_holding_qty")) is None
+            or _positive(proof.get("verified_holding_qty")) != _positive(position.get("qty"))):
+        return None
+    # The prefix is reserved in the observer key only. Include immutable
+    # signed contract hash and BUY day so a changed original is not continuity.
+    return _LEGACY_OBSERVER_PREFIX + hashlib.sha256(
+        (digest + "|" + source_day).encode()).hexdigest()
+
+
 def _key(position):
     # Do not infer identity from a ticker, or substitute a cycle for lifecycle.
     fields = ("env", "account_id", "trading_epoch_id", "portfolio_epoch_id",
               "strategy_owner", "symbol", "position_lifecycle_id")
     values = [str(position.get(k) or "").strip() for k in fields]
-    if (not all(values) or values[0] not in {"practice", "real"}
+    if (not all(v for i,v in enumerate(values) if i != 3)
+            or values[0] not in {"practice", "real"}
             or values[4] != "US_STANDARD" or values[5].upper() == "TQQQ"):
         return None
-    values[1] = hashlib.sha256(values[1].encode()).hexdigest()
     values[5] = values[5].upper()
+    if values[3]:
+        # Never allow a real portfolio key to alias the legacy namespace.
+        if (values[3].startswith(_LEGACY_OBSERVER_PREFIX)
+                or position.get("legacy_nine_decision_only_provisional") is True):
+            return None
+    else:
+        namespace = _legacy_observation_namespace(position, values)
+        if namespace is None:
+            return None
+        values[3] = namespace
+    values[1] = hashlib.sha256(values[1].encode()).hexdigest()
     return tuple(values)
 
 
@@ -60,6 +124,7 @@ class ProtectionCoverageEvidence:
         self.unknown_count = 0
         self.decisions = []
         self._quantities = {}
+        seen_symbols = {}
         for position in positions or []:
             # Dedicated TQQQ has separate policy; this tracker covers PB1 and
             # explicitly reports that dedicated protection is NOT assessed.
@@ -70,10 +135,13 @@ class ProtectionCoverageEvidence:
             if qty is None or key is None or key[0] != self.env:
                 self.unknown_count += 1
                 continue
-            if key in self._quantities:
+            if key[5] in seen_symbols:
+                # Even different lifecycle/portfolio IDs for the same native
+                # held symbol are ambiguous; never count either as valid.
                 self.unknown_count += 1
-                self._quantities[key] = None
+                self._quantities[seen_symbols[key[5]]] = None
                 continue
+            seen_symbols[key[5]] = key
             self.expected.append(list(key))
             self._quantities[key] = qty
 
@@ -162,7 +230,10 @@ class ProtectionCoverageTracker:
                 self._measure(key, at, closing=True, reason="AUTHORITATIVE_ROSTER_CHANGED")
             self._active = roster
             for key in roster:
-                self._last.setdefault(key, (self.started if not self._had_roster else at, None))
+                # A newly proven lifecycle was not proven held at session
+                # start. Preserve the prior unknown-input interval separately;
+                # never backdate a confirmed per-symbol coverage gap.
+                self._last.setdefault(key, (at, None))
             self._had_roster = True
             self._unverified = False
         elif usable and roster:

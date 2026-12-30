@@ -397,6 +397,22 @@ def test_pre_nov05_runtime_lifecycle_restored_for_inmemory_v2_exit_and_tp_only(
         "meta"
     ]["entry_exit_contract_sha256"]
     assert enriched["legacy_nine_decision_only_provisional"] is True
+    # Actual DB original proof bridge feeds the same producer called by
+    # trade_tick_runner, with no fake portfolio/cycle and no order authority.
+    from trader.us.runner.protection_coverage import ProtectionCoverageEvidence
+    assert enriched["_legacy_nine_db_original_provenance"]["verified_holding_qty"] == 4
+    enriched.update(resolved_entry_price=100, resolved_current_price=101,
+                    exit_quote_evidence={"price":101,"source":"KIS_LIVE",
+                                         "quality":"FRESH","asof_epoch":1000})
+    coverage=ProtectionCoverageEvidence([enriched],authoritative=True,
+        observed_mono=10,env="practice",full_roster=True)
+    coverage.evaluated(enriched,outcome="HOLD",completed_mono=11,now_epoch=1001)
+    payload=coverage.result()
+    assert payload["roster_unknown_count"]==0
+    assert len(payload["roster"])==1
+    assert payload["evaluations"][0]["status"]=="VALID_EVALUATION"
+    assert not enriched.get("portfolio_epoch_id")
+    assert not enriched.get("position_cycle_id")
     assert enriched.get("automated_sell_authorized") is not True
     assert enriched["meta"].get("automated_sell_authorized") is not True
     assert position["meta"]=={}

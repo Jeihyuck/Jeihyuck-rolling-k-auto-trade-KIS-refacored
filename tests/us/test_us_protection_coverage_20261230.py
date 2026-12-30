@@ -1,5 +1,7 @@
 """Broker-free virtual-clock replay of real 7390.931s liveness gap."""
 import importlib.util
+import copy
+import hashlib
 import unittest
 from pathlib import Path
 
@@ -113,6 +115,122 @@ class Coverage(unittest.TestCase):
         self.assertFalse(tracker.snapshot(71)["entry_blocked"])
         self.assertTrue(tracker.snapshot(71.001)["entry_blocked"])
         self.assertEqual(tracker.snapshot(71.001)["dedicated_protection"],"NOT_ASSESSED")
+
+
+class VerifiedLegacyCoverage(unittest.TestCase):
+    @staticmethod
+    def legacy(symbol="LGRA", qty=1, **overrides):
+        row=pos(symbol=symbol,qty=qty, portfolio_epoch_id=None,
+                position_lifecycle_id="legacy-original-"+symbol)
+        digest="a"*64
+        row.update({
+            "position_cycle_id":None,
+            "legacy_nine_decision_only_provisional":True,
+            "lifecycle_identity_status":"VERIFIED_LEGACY_ORIGINAL",
+            "_verified_legacy_runtime_lifecycle":{
+                "env":"practice","account_id":"fixture-account",
+                "trading_epoch_id":"epoch","strategy_owner":"US_STANDARD",
+                "lifecycle_id":row["position_lifecycle_id"],"is_open":True,
+                "opened_trade_date":"2026-10-27"},
+            "_legacy_nine_db_original_provenance":{
+                "symbol":symbol,"epoch":"epoch",
+                "account_hash":hashlib.sha256(b"fixture-account").hexdigest(),
+                "original_cycle":row["position_lifecycle_id"],
+                "source_buy_day":"2026-10-27","v2_sha":digest,
+                "verified_holding_qty":qty},
+            "meta":{"entry_exit_contract_sha256":digest,
+                    "entry_exit_contract":{"sha256":digest},
+                    "position_lifecycle_id":row["position_lifecycle_id"]},
+        })
+        row.update(overrides)
+        return row
+
+    def roster(self):
+        # Synthetic shape of full native balance: 7 canonical PB1,
+        # 2 exactly verified legacy originals, separate TQQQ.
+        return [pos(symbol=s,position_lifecycle_id="canonical-"+s) for s in
+                ("AAA","BBB","CCC","DDD","EEE","FFF","GGG")]+[
+                    self.legacy("LGRA",2),self.legacy("LGRB",3),
+                    pos(symbol="TQQQ",strategy_owner="TQQQ_INFINITE")]
+
+    def test_archive_shaped_ten_native_rows_nine_standard_observed(self):
+        rows=self.roster()
+        original=copy.deepcopy(rows)
+        result=tick(10,rows)
+        payload=result["protection_coverage"]
+        self.assertEqual(payload["roster_unknown_count"],0)
+        self.assertEqual(len(payload["roster"]),9)
+        self.assertEqual(len(payload["evaluations"]),9)
+        self.assertEqual(rows,original)
+        by_symbol={k[5]:k for k in payload["roster"]}
+        self.assertNotIn("TQQQ",by_symbol)
+        for s in ("LGRA","LGRB"):
+            self.assertTrue(by_symbol[s][3].startswith("COVERAGE_LEGACY_ORIGINAL_V2:"))
+            self.assertNotIn("fixture-account",by_symbol[s])
+            self.assertEqual(by_symbol[s][6],"legacy-original-"+s)
+        tracker=ProtectionCoverageTracker(0)
+        out=tracker.observe_tick(result,11)
+        self.assertEqual((out["active_count"],out["status"]), (9,"OK"))
+        self.assertEqual(out["dedicated_protection"],"NOT_ASSESSED")
+        self.assertTrue(tracker.snapshot(72)["entry_blocked"])
+        self.assertEqual(tracker.snapshot(72)["status"],"VIOLATION")
+
+    def test_missing_conflicting_or_stale_quantity_proof_fails_closed(self):
+        for change in (
+            {"_verified_legacy_runtime_lifecycle":{}},
+            {"_legacy_nine_db_original_provenance":{}},
+            {"legacy_nine_decision_only_provisional":False},
+            {"position_lifecycle_id":"different-cycle"},
+            {"qty":2},
+            {"portfolio_epoch_id":"foreign-portfolio"},
+            {"meta":{"position_lifecycle_id":"foreign-original"}},
+        ):
+            with self.subTest(change=change):
+                row=self.legacy()
+                row.update(change)
+                p=tick(10,[row])
+                self.assertEqual(p["protection_coverage"]["roster_unknown_count"],1)
+                self.assertTrue(ProtectionCoverageTracker(0).observe_tick(p,11)["entry_blocked"])
+        row=self.legacy()
+        row["_verified_legacy_runtime_lifecycle"]["account_id"]="other"
+        self.assertEqual(tick(10,[row])["protection_coverage"]["roster_unknown_count"],1)
+        row=self.legacy()
+        row["_legacy_nine_db_original_provenance"]["verified_holding_qty"]=2
+        self.assertEqual(tick(10,[row])["protection_coverage"]["roster_unknown_count"],1)
+
+    def test_legacy_and_canonical_duplicate_symbol_is_ambiguous(self):
+        rows=[self.legacy(),pos(symbol="LGRA",position_lifecycle_id="other")]
+        payload=tick(10,rows)["protection_coverage"]
+        self.assertEqual(payload["roster_unknown_count"],1)
+        self.assertFalse(payload["evaluations"])
+        self.assertTrue(ProtectionCoverageTracker(0).observe_tick(
+            {"protection_coverage":payload},11)["entry_blocked"])
+
+    def test_old_unknown_gap_preserved_on_proven_recovery_and_handoff(self):
+        rows=self.roster()
+        tracker=ProtectionCoverageTracker(0)
+        tracker.observe_tick(tick(1,rows,authority=False),2)
+        old=tracker.snapshot(90)
+        self.assertEqual(old["status"],"UNKNOWN_INPUT")
+        self.assertTrue(old["entry_blocked"])
+        receiver=ProtectionCoverageTracker.restore(tracker.export_state(),100)
+        self.assertTrue(receiver.snapshot(100)["entry_blocked"])
+        out=receiver.observe_tick(tick(101,rows),102)
+        self.assertEqual(out["active_count"],9)
+        self.assertFalse(out["entry_blocked"])
+        self.assertLessEqual(out["max_confirmed_gap_sec"],1.0)
+        self.assertTrue(any(h["key"] is None and h["reason"]=="INPUT_PROOF_RESUMED"
+                            for h in out["history"]))
+        # Coverage is never retroactive. Unknown historical interval remains
+        # and true per-symbol 60s breach continues to fence even after recovery.
+        self.assertTrue(receiver.close(200)["entry_blocked"])
+        next_receiver=ProtectionCoverageTracker.restore(receiver.export_state(),210)
+        self.assertTrue(next_receiver.snapshot(210)["entry_blocked"])
+        bad=copy.deepcopy(rows)
+        bad[7].pop("_legacy_nine_db_original_provenance")
+        result=next_receiver.observe_tick(tick(211,bad),212)
+        self.assertTrue(result["entry_blocked"])
+        self.assertEqual(result["active_count"],9)
 
 
 if __name__ == "__main__":

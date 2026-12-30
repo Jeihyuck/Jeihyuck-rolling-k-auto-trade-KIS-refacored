@@ -1,0 +1,33 @@
+name: US Protection Coverage Legacy Original Proof
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - trader/us/runner/protection_coverage.py
+      - trader/us/runner/protection_coverage_store.py
+      - trader/us/execution/us_legacy_nine_active_sell.py
+      - tests/us/test_us_protection_coverage_20261230.py
+      - tests/us/test_us_legacy_nine_active_sell_20261111.py
+      - .github/workflows/us-protection-coverage-legacy-proof-ci.yml
+permissions:
+  contents: read
+jobs:
+  isolated-observation-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      KIS_ENV: practice
+      DRY_RUN: "1"
+      ALLOW_REAL_ORDER: "0"
+      PYTHONPATH: "."
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -r requirements.txt pytest
+      - name: Verified original bridge to production coverage producer
+        run: |
+          python -m pytest -q tests/us/test_us_protection_coverage_20261230.py tests/us/test_us_protection_coverage_store_20261230.py tests/us/test_us_legacy_nine_active_sell_20261111.py
