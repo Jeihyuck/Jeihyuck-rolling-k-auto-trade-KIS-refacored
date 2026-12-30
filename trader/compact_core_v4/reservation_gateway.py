@@ -145,6 +145,8 @@ class IsolatedReservationGateway:
             sa.Column("proof_digest",sa.String,nullable=False),sa.Column("filled",sa.Integer,nullable=False),sa.Column("cancelled",sa.Integer,nullable=False),
             sa.UniqueConstraint("market","account","trade_date","exchange","cancel_order_no"))
 
+        self._standard_sell_guard=self._build_standard_sell_guard()
+
     @staticmethod
     def _where(table, values):
         return sa.and_(*(table.c[k] == v for k,v in values.items()))
@@ -154,6 +156,43 @@ class IsolatedReservationGateway:
         if conn.dialect.name == "sqlite":
             conn.execute(table.update().where(where).values({no_op_column:table.c[no_op_column]}))
         return conn.execute(sa.select(table).where(where).with_for_update()).mappings().one_or_none()
+
+    def _build_standard_sell_guard(self):
+        # Reuse only the immutable parameterized SQL shape; every execution
+        # gets fresh physical/account/lifecycle parameters and a fresh DB read.
+        binding,reservation,receipt=self.binding,self.reservations,self.receipts
+        physical={k:sa.bindparam("guard_"+k) for k in ("market","account","symbol")}
+        binding_symbol=sa.select(binding.c.symbol).where(self._where(binding,{
+            "market":physical["market"],"account":physical["account"],"epoch":sa.bindparam("guard_epoch"),
+            "owner":sa.bindparam("guard_owner"),"lifecycle":sa.bindparam("guard_lifecycle")})).scalar_subquery()
+        pending=sa.exists(sa.select(receipt.c.digest).where(self._where(receipt,physical),
+            receipt.c.state.in_(("PENDING","CONFLICT"))))
+        totals=sa.select(sa.func.coalesce(sa.func.sum(reservation.c.requested-reservation.c.filled),0).label("residual"),
+            sa.func.count().label("active_count")).where(self._where(reservation,physical),
+            reservation.c.terminal.is_(False)).subquery()
+        # Project only the exact old attempt before the outer join. Never join
+        # stage/action history here or scan unrelated reservations.
+        old=sa.select(reservation).where(reservation.c.attempt_id==sa.bindparam("guard_attempt")).subquery("old_sell_attempt")
+        query=sa.select(pending.label("pending_receipt"),binding_symbol.label("bound_symbol"),
+            totals.c.residual,totals.c.active_count,old).select_from(
+                totals.outerjoin(old,sa.true()))
+        return query,old
+
+    def _standard_sell_guard_projection(self,conn,physical,identity,attempt_id):
+        """Fresh ordinary SELL guard under the same writer/custody locks.
+
+        No cached holdings or cross-symbol proof. One statement reads the
+        pending receipt, exact lifecycle, replay reservation and physical
+        residual. Retry, staged and infinite paths retain their old reads.
+        """
+        query,old=self._standard_sell_guard
+        params={"guard_"+k:v for k,v in physical.items()}|dict(
+            guard_epoch=identity.trading_epoch_id,guard_owner=identity.strategy_owner,
+            guard_lifecycle=identity.lifecycle_id,guard_attempt=attempt_id)
+        row=conn.execute(query,params).mappings().one()
+        return (row["pending_receipt"],row["bound_symbol"],
+            {col.name:row[col] for col in old.c} if row[old.c.attempt_id] is not None else None,
+            row["residual"],row["active_count"])
 
     def reserve_sell(self, *, scope: Scope, identity: SemanticActionIdentity,
                      symbol: str, attempt_id: str, client_order_key: str, qty: int,
@@ -250,10 +289,22 @@ class IsolatedReservationGateway:
                 if buy is None or conn.execute(sa.select(buy.c.attempt_id).where(
                     self._where(buy,physical),buy.c.terminal.is_(False)).limit(1)).first():
                     return blocked("KR_INF_NATIVE_ORDER_PENDING")
-            pending=conn.execute(sa.select(self.receipts.c.digest).where(self._where(self.receipts,physical),self.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none()
-            if pending is not None:
+            # These ordinary hard/soft protection paths have no intervening
+            # mutations between the original four guard reads. The same
+            # account writer + custody locks already serialize each writer.
+            standard_projection=None
+            if ((_kr_expected_custody is not None and scope.market=="KR" and identity.strategy_owner=="PB1" and symbol!="122630"
+                    or scope.market=="US" and identity.strategy_owner=="US_STANDARD" and symbol!="TQQQ")
+                    and action.strip()!="SELL:PERSISTENT_SOFT_STOP_FULL_EXIT" and not native_runner
+                    and all(proof is None for proof in (_prior_soft_fill,_prior_no_send,_balance_denial_rearm,
+                        _kr_stage_guard,_kr_infinite_proof,_tqqq_exit_proof,_us_runner_proof))):
+                standard_projection=self._standard_sell_guard_projection(conn,physical,identity,attempt_id)
+            pending=(standard_projection[0] if standard_projection is not None else
+                conn.execute(sa.select(self.receipts.c.digest).where(self._where(self.receipts,physical),self.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).scalar_one_or_none() is not None)
+            if pending:
                 return blocked("FILL_EVIDENCE_PENDING")
-            bind=conn.execute(sa.select(self.binding.c.symbol).where(self._where(self.binding,{**key,"epoch":scope.epoch,"owner":identity.strategy_owner,"lifecycle":identity.lifecycle_id}))).scalar_one_or_none()
+            bind=(standard_projection[1] if standard_projection is not None else
+                conn.execute(sa.select(self.binding.c.symbol).where(self._where(self.binding,{**key,"epoch":scope.epoch,"owner":identity.strategy_owner,"lifecycle":identity.lifecycle_id}))).scalar_one_or_none())
             if bind != symbol:
                 return blocked("LIFECYCLE_SYMBOL_UNPROVEN")
             # The persistent soft-stop reservation must be tied to the exact
@@ -287,7 +338,8 @@ class IsolatedReservationGateway:
                 if found is None:return blocked("PRIOR_SOFT_FILL_UNPROVEN")
             elif _prior_soft_fill is not None:
                 return blocked("PRIOR_SOFT_FILL_ACTION_MISMATCH")
-            old=conn.execute(sa.select(self.reservations).where(self.reservations.c.attempt_id==attempt_id)).mappings().one_or_none()
+            old=(standard_projection[2] if standard_projection is not None else
+                conn.execute(sa.select(self.reservations).where(self.reservations.c.attempt_id==attempt_id)).mappings().one_or_none())
             if old is not None:
                 exact=(all(old[k]==v for k,v in physical.items()) and old["action_key"]==identity.action_key and old["client_key"]==client_order_key and old["requested"]==qty)
                 return blocked("ALREADY_RESERVED" if exact else "ATTEMPT_ID_CONFLICT")
@@ -332,11 +384,13 @@ class IsolatedReservationGateway:
             active=self._where(self.reservations,physical)
             residual=sa.func.coalesce(sa.func.sum(self.reservations.c.requested-self.reservations.c.filled),0)
             if _kr_expected_custody is not None:
-                remaining,active_count=conn.execute(sa.select(residual,sa.func.count()).where(
-                    active,self.reservations.c.terminal.is_(False))).one()
+                remaining,active_count=(standard_projection[3:] if standard_projection is not None else
+                    conn.execute(sa.select(residual,sa.func.count()).where(
+                        active,self.reservations.c.terminal.is_(False))).one())
                 if active_count:return blocked("KR_NATIVE_UNRESOLVED_SELL")
             else:
-                remaining=conn.execute(sa.select(residual).where(active,self.reservations.c.terminal.is_(False))).scalar_one()
+                remaining=(standard_projection[3] if standard_projection is not None else
+                    conn.execute(sa.select(residual).where(active,self.reservations.c.terminal.is_(False))).scalar_one())
             if qty>min(inventory["holding"],inventory["orderable"])-remaining:
                 return blocked("INSUFFICIENT_UNRESERVED_CUSTODY")
             if native_runner:

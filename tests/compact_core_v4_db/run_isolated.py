@@ -16,6 +16,9 @@ def guard(event, args):
 
 
 sys.addaudithook(guard)
-suite=unittest.defaultTestLoader.discover("tests/compact_core_v4_db")
+# The dedicated benchmark reuses this exact network/process guard; normal
+# SQLite/PostgreSQL CI always discovers the entire suite.
+pattern="test_native_sell_guard_projection.py" if os.getenv("CC_V4_SELL_GUARD_REPLAY")=="1" else "test*.py"
+suite=unittest.defaultTestLoader.discover("tests/compact_core_v4_db",pattern=pattern)
 result=unittest.TextTestRunner(verbosity=2).run(suite)
 raise SystemExit(0 if result.wasSuccessful() else 1)
