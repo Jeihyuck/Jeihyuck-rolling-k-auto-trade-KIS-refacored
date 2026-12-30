@@ -347,7 +347,16 @@ class IsolatedUSSessionRuntime:
                 state=replace(state,status=Status.ACTIVE,metadata={**state.metadata,"profit_stage":"NONE","pending_profit_stage":None})
             else:return out(prior.status)
             d=predecision if predecision is not None else evaluate_tqqq_protection(claim.item,scope=self._scope,**(native|{"state":state}))
-            if d.advisory_sell_qty<=0:return out("TQQQ_PROTECTION_NOT_TRIGGERED")
+            if d.advisory_sell_qty<=0:
+                # Only a protection-only window can retire a quote evaluated
+                # by the SELL path: during entry hours it may still need BUY
+                # judgment on the same dedicated lane.
+                from .tqqq_hold_completion import complete_protection_only_hold
+                if complete_protection_only_hold(self,claim,native=native,state=state,position=position,
+                        prior=prior,decision=d,custody_snapshot_id=custody_snapshot_id,
+                        max_quote_age=max_quote_age,writer_term=writer_term,retry=retry):
+                    return out("TQQQ_NATIVE_PROTECTION_HOLD_RECORDED")
+                return out("TQQQ_PROTECTION_NOT_TRIGGERED")
             stage=d.native_reason.removeprefix("TAKE_PROFIT_");group="TP1" if stage.startswith("TP1") else stage
             if (stage not in INITIAL_STAGES|{"TP2"} or (group=="TP2")!=(prior.status=="TQQQ_FIRST_EXIT_VERIFIED")):
                 return out("TQQQ_NATIVE_STAGE_MISMATCH")
