@@ -166,6 +166,14 @@ class IsolatedKRSessionRuntime:
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
             proposal=KRProtectionProposal("KR_INF_NATIVE_PROOF_UNPROVEN")
         if proposal.proof is None:
+            # During the dedicated BUY window a canonical no-SELL on an
+            # active initial cycle is not a combined no-order outcome. Keep
+            # this exact claim for the existing native ADD evaluator; the
+            # latter still proves cash, ownership and SELL-before-BUY policy.
+            if (getattr(proposal,"exact_no_sell",False) is True
+                    and prior.status=="KR_INF_INITIAL_EXIT_ABSENT"
+                    and self._entry.allows(self._scope,entry=True)):
+                return KRProtectionOutcome(self._retain_infinite_add_advisory(claim,writer_term,native["max_quote_age"]),attempt_id)
             if not self._inbox.finish_kr_protection_no_order(claim,proposal.status):
                 return KRProtectionOutcome("KR_ADVISORY_CLAIM_STALE",attempt_id)
             return KRProtectionOutcome(proposal.status,attempt_id)
@@ -179,6 +187,40 @@ class IsolatedKRSessionRuntime:
                 return KRProtectionOutcome("KR_ADVISORY_CLAIM_STALE",attempt_id)
             return KRProtectionOutcome(result.status,attempt_id)
         return KRProtectionOutcome(result.status,attempt_id,proof.identity,proof.qty)
+
+    def _retain_infinite_add_advisory(self,claim,writer_term,max_quote_age):
+        """Read the exact current advisory; no order or economic state change."""
+        from datetime import timedelta
+        from .decision_payload import encode,event_identity
+        inbox=self._inbox;g=self._gateway;e=inbox.events;event=claim.item.event
+        def current():
+            now=self._protection.clock()
+            return (self._valid_claim(claim) and self._native_quote_fence.current(event)
+                and isinstance(max_quote_age,timedelta) and timedelta(0)<max_quote_age
+                and timedelta(0)<=now-event.source_at<=max_quote_age
+                and timedelta(0)<=now-event.observed_at<=max_quote_age)
+        try:
+            if not current() or event_identity(claim.item)!=claim.identity:
+                return "KR_ADVISORY_CLAIM_STALE"
+            key=inbox.key(claim.scope,claim.lane);payload,digest=encode(claim.item)
+            account=dict(market="KR",account=sha256(claim.scope.account.encode()).hexdigest())
+            with inbox.engine.begin() as db:
+                owner=inbox._lock(db,key)
+                if owner is None or owner["term"]!=claim.term:return "KR_ADVISORY_CLAIM_STALE"
+                writer=g._locked(db,g.writer,account,"term")
+                if writer is None or writer["term"]!=writer_term or writer["epoch"]!=claim.scope.epoch:
+                    return "KR_RUNTIME_FENCED"
+                row=db.execute(sa.select(e.c.identity).where(e.c.lane_key==key,e.c.identity==claim.identity,
+                    e.c.symbol=="122630",e.c.token==claim.token,e.c.term==claim.term,e.c.state=="CLAIMED",
+                    e.c.digest==digest,e.c.payload==payload)).one_or_none()
+                if row is None or not current():return "KR_ADVISORY_CLAIM_STALE"
+                # A cutoff during the check does not extend BUY authority.
+                # Re-evaluate the protection claim under the closed window.
+                if not self._entry.allows(self._scope,entry=True):
+                    return "KR_INF_ADD_SESSION_FENCED"
+                return "KR_INF_NATIVE_ADD_EVALUATION_REQUIRED"
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
+            return "KR_ADVISORY_CLAIM_STALE"
 
     def reserve_infinite_add(self,claim,*,attempt_id,client_order_key,writer_term,cash_snapshot_id,
                              custody_snapshot_id,fee_buffer,verified_fresh_cash,**native):
