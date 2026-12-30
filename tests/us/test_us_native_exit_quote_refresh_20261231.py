@@ -160,7 +160,12 @@ def test_actual_pg_snapshot_and_protection_policy_replay(tmp_path,monkeypatch):
                             if enabled:counts.append((native_proofs,len(seen)-before))
                     old,new=pair[False],pair[True]
                     assert old[:4]==new[:4]  # unchanged prices: risk/position/strategy decisions identical
-                    assert old[4:6]==(0,0) and new[4:6]==(n,n)
+                    assert old[4:6]==(0,0)
+                    # Shared prefetch cohort is preserved: no refresh while
+                    # any original quote is unresolved. Once resolved, all
+                    # later holding observations may use the eligible IPC.
+                    assert 0<new[4]==new[5]<=n
+                    assert new[5]>0
                 print("US_NATIVE_REFRESH_ACTUAL_IPC_PG",dict(holdings=n,pairs=21,
                      baseline=dist(observed[False]),candidate=dist(observed[True]),
                      paired_added_ms=dist([b-a for a,b in zip(observed[False],observed[True])]),
@@ -187,6 +192,19 @@ def test_changed_native_price_reaches_exact_existing_policy_once(tmp_path,monkey
     for k,v in {"US_SHARED_KIS_LIMITER_ENABLED":"1","US_EXIT_QUOTE_PREFETCH_WORKERS":"2",
                 "US_EXIT_READY_FIRST_ENABLED":"0"}.items():monkeypatch.setenv(k,v)
     monkeypatch.setattr("trader.us.protective_stop_obligation.record_confirmed_stop",lambda *a,**k:True)
+    # Select already-complete Futures deterministically for changed-price
+    # acceptance. The separate real concurrent fixture exercises cohort
+    # and timeout behavior; policy and native IPC here still execute.
+    from concurrent.futures import Future
+    class EagerExecutor:
+        def __init__(self,**kwargs):pass
+        def submit(self,fn,*a,**kw):
+            result=Future()
+            try:result.set_result(fn(*a,**kw))
+            except Exception as exc:result.set_exception(exc)
+            return result
+        def shutdown(self,**kw):pass
+    monkeypatch.setattr("concurrent.futures.ThreadPoolExecutor",EagerExecutor)
     with fixture_db() as (engine,_):
         monkeypatch.setenv("US_EXIT_QUOTE_PREFETCH_ENABLED","1")
         symbols=SYMS[:2]
@@ -207,3 +225,27 @@ def test_changed_native_price_reaches_exact_existing_policy_once(tmp_path,monkey
                 assert all(r["resolved_current_price"]==92.5 for r in snaps)
             assert pair[False]==pair[True]
             assert seen==symbols
+
+
+def test_pending_quote_cohort_never_spends_refresh_budget(tmp_path,monkeypatch):
+    for k,v in {"WSL_RUN_MARKET":"US","KIS_ENV":"practice","US_ORDER_ARMED":"1",
+                "US_SHARED_KIS_LIMITER_ENABLED":"1","US_EXIT_QUOTE_PREFETCH_ENABLED":"1",
+                "US_EXIT_QUOTE_PREFETCH_WORKERS":"2","US_EXIT_QUOTE_PREFETCH_DEADLINE_SEC":".2",
+                "US_EXIT_READY_FIRST_ENABLED":"0","US_EXIT_NATIVE_WS_REFRESH_ENABLED":"1"}.items():
+        monkeypatch.setenv(k,v)
+    monkeypatch.setattr("trader.us.stop_policy_revision.attach_approved_revisions",lambda p:p)
+    p=provider(monkeypatch);release=Event()
+    def reader(symbol,exchange,**kw):
+        if symbol=="SLOW":release.wait(1)
+        return original_quote(symbol,100)
+    monkeypatch.setattr(p,"get_isolated_exit_quote",reader)
+    positions=[dict(symbol=s,exchange="NASDAQ",entry_price=0,strategy_owner="US_STANDARD")
+               for s in ("FAST","SLOW")]
+    with collector(tmp_path,monkeypatch,{"FAST":95,"SLOW":95}) as seen:
+        try:snaps=prepare_exit_position_snapshots(positions,p,NOW)
+        finally:release.set()
+        assert [r["symbol"] for r in snaps]==["FAST"]
+        assert not seen
+        assert snaps[0]["resolved_current_price"]==100
+        assert snaps[0]["exit_quote_evidence"]["native_clock_required"] is True
+        assert snaps[0]["exit_quote_evidence"]["native_clock_proof"] is None

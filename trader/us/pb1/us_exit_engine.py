@@ -1549,6 +1549,13 @@ def prepare_exit_position_snapshots(
                             _native_coverage_required = True
                             _refresh_start = time.monotonic()
                             _budget = min(.05,_native_refresh_remaining)
+                            # Never spend refresh IPC while the original
+                            # shared prefetch cohort is still unresolved.
+                            # That could displace another holding at its
+                            # existing quote deadline. Proof-only read of
+                            # the original quote remains available.
+                            if any(not f.done() for f in _quote_futures.values()):
+                                _budget = 0.0
                             _ctx = getattr(provider,"_tick_context",None)
                             if callable(getattr(_ctx,"remaining_sec",None)):
                                 _budget = min(_budget,max(0.0,float(_ctx.remaining_sec())-.1))
