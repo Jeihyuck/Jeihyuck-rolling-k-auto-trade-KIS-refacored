@@ -35,7 +35,8 @@ def test_native_router_late_cache_refresh_reaches_only_exact_fake_http(
 
     monkeypatch.setattr(repos, "_get_engine_or_none", lambda: None)
     repos.reset_memory_stores()
-    td, cycle, key = "2026-10-29", "fixture-gild-cycle", "US_PC_test_gild_tp1"
+    monkeypatch.setattr(order_router, "_SENT_ORDER_KEYS", set())
+    td, cycle, key = "2026-10-29", "fixture-gild-cycle", f"US_PC_cache_bound_gild_tp1_{fault}"
     current = [100.0]
     calls, http_posts, journal, states, health, stage = [], [], [], [], [], []
     class LocalClock:
@@ -155,7 +156,7 @@ def test_native_router_late_cache_refresh_reaches_only_exact_fake_http(
         assert calls[1][1]=={"max_attempts_override":1}
     if expected_posts:
         assert http_posts[0][:2]==("GILD","5")
-        assert result.get("broker_submit") is True,result
+        assert result["status"]=="ACK" and result["kis_ack"] is True,result
         assert "BROKER_ACK_RECEIVED" in journal
         assert "BROKER_SUBMIT_ABORTED_PRE_IO" not in journal
         if expected_gets==2:
