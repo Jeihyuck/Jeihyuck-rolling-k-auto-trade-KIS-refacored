@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from trader.us.infinite import protection_runtime as runtime
-from test_us_tqqq_protection_evidence_20261230 import fixture, SCOPE
+from tests.us.test_us_tqqq_protection_evidence_20261230 import fixture, SCOPE
 
 
 def raw_balance():
