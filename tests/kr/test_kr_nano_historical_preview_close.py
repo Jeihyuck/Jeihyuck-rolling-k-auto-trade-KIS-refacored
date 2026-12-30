@@ -99,6 +99,12 @@ class NanoPreview(unittest.TestCase):
         self.assertRegex(result["preview_sha256"],r"^[0-9a-f]{64}$")
         self.assertFalse(result["database_modified"]);self.assertFalse(result["actual_order_sent"])
         self.assertEqual([preview.DAY],self.calls);self.assertEqual(before,self.records())
+    def test_close_child_finishing_before_market_close_can_preview_only(self):
+        before=self.records()
+        result=self.run_preview(now=self.now.replace(hour=15,minute=20))
+        self.assertEqual("PREVIEW_READY_NO_DB_CHANGE",result["state"])
+        self.assertFalse(result["database_modified"]);self.assertEqual(before,self.records())
+
     def test_incomplete_or_additional_broker_rows_never_preview(self):
         before=self.records()
         self.book["_sep29_complete"]=False
@@ -113,7 +119,7 @@ class NanoPreview(unittest.TestCase):
         self.assertEqual([],self.calls)
     def test_wrong_mode_preclose_duplicate_case_prevent_broker_get(self):
         with self.assertRaisesRegex(ValueError,"PRACTICE_ONLY"):self.run_preview(kis=SimpleNamespace(env="real"))
-        with self.assertRaisesRegex(ValueError,"POST_CLOSE_ONLY"):self.run_preview(now=self.now.replace(hour=10))
+        with self.assertRaisesRegex(ValueError,"CLOSE_MAINTENANCE_WINDOW_REQUIRED"):self.run_preview(now=self.now.replace(hour=10))
         with self.engine.begin() as db:db.execute(self.o.insert(),self.old|{"order_id":"duplicate"})
         with self.assertRaisesRegex(ValueError,"EXACT_CASE_NOT_UNIQUE"):self.run_preview()
         self.assertEqual([],self.calls)

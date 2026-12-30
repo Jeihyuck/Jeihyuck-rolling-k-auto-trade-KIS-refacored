@@ -91,8 +91,10 @@ def run_preview(*, engine, kis, root, now=None, source_provider=_private_source_
         recover_historical_pretrade_sell)
     stamp=now or datetime.now(KST)
     if (stamp.tzinfo is None or stamp.utcoffset() is None or
-        stamp.astimezone(KST).date()<=DAY or stamp.astimezone(KST).time()<time(15,30)):
-        raise ValueError("POST_CLOSE_ONLY")
+        stamp.astimezone(KST).date()<=DAY or stamp.astimezone(KST).time()<time(15,15)):
+        # The scheduled CLOSE child can finish before 15:30. Preview is
+        # read-only; the existing core's *apply* remains POST_CLOSE_ONLY.
+        raise ValueError("CLOSE_MAINTENANCE_WINDOW_REQUIRED")
     if str(getattr(kis,"env","")).lower()!="practice":raise ValueError("PRACTICE_ONLY")
     schema=schema_for_engine(engine);o=schema.orders
     with engine.connect() as conn:
