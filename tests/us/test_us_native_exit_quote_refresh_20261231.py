@@ -6,12 +6,13 @@ from zoneinfo import ZoneInfo
 from threading import Thread,Event
 import json,socket,time,statistics
 import pytest
+import sqlalchemy as sa
 from copy import deepcopy
 from trader.marketdata.us_native_trade_clock import native_us_trade_clock
 from trader.us.data_provider import USDataProvider
 from trader.us.pb1.us_exit_engine import prepare_exit_position_snapshots,generate_exit_intents
 from trader.us.runner.protection_coverage import ProtectionCoverageEvidence
-from tests.us.test_us_atomic_hwm_noop import fixture_db,seed,pos,persisted,comparable,NOW,SYMS
+from tests.us.test_us_atomic_hwm_noop import fixture_db,seed,pos,persisted,comparable,NOW,SYMS,OLD
 
 
 def native_wire(sym,price,when,*,generation="collector-one",connection="connection-one",
@@ -111,6 +112,16 @@ def test_bounded_refresh_no_relabel_missing_proof_and_new_price(tmp_path,monkeyp
         assert seen==["AAA"]
 
 
+
+def native_orders_fixture(engine):
+    # Empty but present authoritative order table, not an exception-driven
+    # fallback. No order is ever created in this replay.
+    with engine.begin() as conn:
+        conn.execute(sa.text("""CREATE TABLE us_orders (
+            id TEXT PRIMARY KEY,symbol TEXT,side TEXT,trade_date DATE,status TEXT,
+            dry_run BOOLEAN,trading_epoch_id TEXT,updated_at TIMESTAMPTZ,created_at TIMESTAMPTZ
+        )"""))
+
 def dist(values):
     x=sorted(values)
     return dict(mean=statistics.mean(x),p50=statistics.median(x),p95=x[(95*len(x)+99)//100-1],max=max(x))
@@ -123,6 +134,7 @@ def test_actual_pg_snapshot_and_protection_policy_replay(tmp_path,monkeypatch):
         monkeypatch.setenv(k,v)
     monkeypatch.setattr("trader.us.protective_stop_obligation.record_confirmed_stop",lambda *a,**k:True)
     with fixture_db() as (engine,_):
+        native_orders_fixture(engine)
         monkeypatch.setenv("US_EXIT_QUOTE_PREFETCH_ENABLED","1")  # fixture defaults to nonprefetch
         for n in (5,10,15):
             symbols=SYMS[:n];prices={s:(121.5,113,99.5,92.5,96.5)[i%5] for i,s in enumerate(symbols)}
@@ -140,7 +152,7 @@ def test_actual_pg_snapshot_and_protection_policy_replay(tmp_path,monkeypatch):
                         monkeypatch.setenv("US_EXIT_NATIVE_WS_REFRESH_ENABLED","1" if enabled else "0")
                         seed(engine,symbols,high=120.0)
                         start=time.monotonic();before=len(seen)
-                        rows=[dict(pos(s),exchange="NASDAQ") for s in symbols]
+                        rows=[dict(pos(s),exchange="NASDAQ",opened_at=OLD) for s in symbols]
                         ro=ProtectionCoverageEvidence(rows,authoritative=True,observed_mono=start,env="practice",full_roster=True)
                         snaps=prepare_exit_position_snapshots(rows,p,NOW)
                         decisions=[]
@@ -160,6 +172,7 @@ def test_actual_pg_snapshot_and_protection_policy_replay(tmp_path,monkeypatch):
                             if enabled:counts.append((native_proofs,len(seen)-before))
                     old,new=pair[False],pair[True]
                     assert old[:4]==new[:4]  # unchanged prices: risk/position/strategy decisions identical
+                    assert old[3], "actual existing SELL intent must survive both paths"
                     assert old[4:6]==(0,0)
                     # Shared prefetch cohort is preserved: no refresh while
                     # any original quote is unresolved. Once resolved, all
@@ -217,13 +230,13 @@ def test_changed_native_price_reaches_exact_existing_policy_once(tmp_path,monkey
                 seed(engine,symbols,high=120.0)
                 monkeypatch.setattr(p,"get_isolated_exit_quote",
                     lambda symbol,exchange,**kw:original_quote(symbol,100 if enabled else prices[symbol]))
-                rows=[pos(s) for s in symbols]
+                rows=[dict(pos(s),opened_at=OLD) for s in symbols]
                 snaps=prepare_exit_position_snapshots(rows,p,NOW)
                 intents=generate_exit_intents([],provider=None,now=NOW,prepared_snapshots=snaps,include_trend_time=False)
                 pair[enabled]=(persisted(engine),[comparable(r) for r in snaps],
                     [(i["symbol"],i.get("qty"),i.get("exit_type"),i.get("exit_reason")) for i in intents])
                 assert all(r["resolved_current_price"]==92.5 for r in snaps)
-            assert pair[False]==pair[True]
+            assert pair[False]==pair[True] and pair[False][2]
             assert seen==symbols
 
 
