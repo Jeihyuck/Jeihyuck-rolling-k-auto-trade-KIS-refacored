@@ -3897,6 +3897,7 @@ def _acquire_session_guard_or_takeover(
                 "session_guard_run_id": None,
             }
 
+    from trader.kr.session_child_identity import wrapper_owner_fields
     session_guard_run_id = runs_repo.create_session_guard(
         env=guard_env,
         strategy=strategy,
@@ -3909,6 +3910,7 @@ def _acquire_session_guard_or_takeover(
         git_sha=git_sha,
         takeover_from_run_id=takeover_from_run_id,
         config_json={
+            **wrapper_owner_fields(guard_env, session_kind),
             "session_kind": session_kind,
             "run_id": run_id,
             "expected_start_window": spec["expected_start_window"],
@@ -5688,8 +5690,10 @@ def run_once(
     runtime_dir: Path | None = None,
     max_seconds: int = 0,
     runs_ledger_fail_open: bool = False,
+    kr_balance_recovery_audit=None,
     quote_wake_state=None,
     kr_latency_trace=None,
+    kr_session_stop_requested=None,
     balance_retry_receipt_context=None,
 ) -> tuple[list[Path], bool, dict[str, int], str, str]:
     _kr_run_once_started = time_mod.monotonic()
@@ -7279,6 +7283,9 @@ def run_once(
             balance_state,
             balance_source,
         )
+        # Observer clock is when the runner sees the verified snapshot,
+        # not the broker's order/response clock. Keep them distinct.
+        _kr_balance_observed_mono = time_mod.monotonic()
         account_sanity = _practice_account_sanity_check(
             env=env_effective,
             kis=kis,
@@ -7526,6 +7533,10 @@ def run_once(
                 int(bool(order_allowed)),
             )
 
+        _run_row_started = time_mod.monotonic()
+        if kr_latency_trace is not None:
+            kr_latency_trace.context["run_row_started_monotonic"] = _run_row_started
+        from trader.kr.session_child_identity import wrapper_owner_fields
         run_record_id = runs_repo.start_run(
             env=env_effective,
             strategy="pb1_pullback_close",
@@ -7538,6 +7549,7 @@ def run_once(
             workflow_run_id=workflow_run_id,
             workflow_attempt=int(os.getenv("GITHUB_RUN_ATTEMPT", "0") or 0),
             config_json={
+                **wrapper_owner_fields(env_effective, _resolve_session_kind(now)),
                 "run_window": window_label,
                 "phase": phase_override_arg,
                 "phase_reason": phase_reason,
@@ -7547,7 +7559,21 @@ def run_once(
         )
         # The per-tick runs row is the authoritative FK lineage for this tick.
         ctx.run_id = str(run_record_id)
+        if kr_latency_trace is not None:
+            kr_latency_trace.run_id = str(run_record_id or "UNRESOLVED_TICK_RUN_ID")
+            kr_latency_trace.context["run_row_finished_monotonic"] = time_mod.monotonic()
         db_write_reasons.append("run_start")
+        if kr_balance_recovery_audit is not None and env_effective == "practice":
+            from trader.kr.balance_recovery_audit import broker_pb1_holding_count, observe_balance_recovery
+            observe_balance_recovery(
+                kr_balance_recovery_audit, "balance_seen", run_id=run_record_id,
+                observed_at=_kr_balance_observed_mono,
+                verified=bool(balance_state == BALANCE_STATE_OK
+                              and isinstance(balance_snapshot_raw, dict)
+                              and balance_snapshot_raw.get("_kr_verified_fresh_at_kst")),
+                native=balance_source in {"api", "KIS_FORCE_REFRESH_STALE_PRECHECK"},
+                expected=broker_pb1_holding_count(balance_snapshot_raw),
+            )
         # Count real FULL reconciliation invocations at the runner boundary.
         # The nested reconcile_today() call is NOT another historical recovery.
         kr_reconcile_perf = {
@@ -7788,6 +7814,7 @@ def run_once(
                 if _pre_lane is not None:
                     from trader.kr.historical_recovery_journal import (
                         record_historical_result, current_tick_reconcile_proves_buy_safe,
+                        current_tick_reconcile_buy_block_reason,
                     )
                     _pre_durable_ok = (
                         record_historical_result(
@@ -7807,7 +7834,7 @@ def run_once(
                             "[KR_HIST_RECOVERY][BUY_BLOCK] mode=%s reason=%s "
                             "reconcile_ok=%s degraded=%s reconcile_reason=%s "
                             "fresh_broker=%s unresolved_activity=%s frozen_violations=%s "
-                            "durable_record_ok=%s",
+                            "durable_record_ok=%s proof_reason=%s run_id=%s",
                             _pre_lane.mode, _pre_lane.reason,
                             (reconcile_result or {}).get("ok"),
                             (reconcile_result or {}).get("degraded"),
@@ -7816,6 +7843,10 @@ def run_once(
                             (reconcile_result or {}).get("unresolved_broker_activity"),
                             (reconcile_result or {}).get("frozen_contract_invariant_violations"),
                             _pre_durable_ok,
+                            current_tick_reconcile_buy_block_reason(
+                                lane=_pre_lane, result=reconcile_result,
+                                durable_record_ok=_pre_durable_ok,
+                            ), str(run_record_id),
                         )
                 logger.info(
                     "[KR_RECONCILE_LANES][PRE_RECONCILE_CALL] full=%s elapsed_ms=%.1f",
@@ -7921,6 +7952,9 @@ def run_once(
             entry_block_reason=entry_block_reason,
         )
         if not continue_after_balance_precheck:
+            if kr_balance_recovery_audit is not None and env_effective == "practice":
+                observe_balance_recovery(kr_balance_recovery_audit, "balance_skip",
+                                         observed_at=time_mod.monotonic())
             logger.error("[TRADE][READY][FAIL] reason=balance_precheck_failed")
             logger.warning("[PB1][DEGRADED] reason=balance_unknown -> skip trading")
             runs_repo.finish_run(run_record_id, status="DEGRADED", notes="balance_unknown")
@@ -8177,10 +8211,22 @@ def run_once(
         kr_stage_trace.record(
             "engine_initialization", _kr_engine_init_started, time_mod.monotonic(),
         )
+        # Observation only. Existing native balance/quote/claim and sell-first
+        # handoff own authorization and remain unchanged.
+        if kr_balance_recovery_audit is not None and env_effective == "practice":
+            engine_runner._kr_balance_recovery_audit = kr_balance_recovery_audit
         # The post-SELL callback is also exercised independently in the
         # sell-first safety suite. Optional observation must not become a
         # dependency of the canonical protective reconciliation path.
         engine_runner._kr_stage_trace = kr_stage_trace
+        # Explicit, in-memory WSL practice AM/PM scope. No callback is
+        # installed for close, production or a standalone engine invocation.
+        if (loop_mode and env_strategy == env_kis == env_effective == "practice"
+                and os.getenv("WSL_RUN_MARKET") == "KR"
+                and str(getattr(engine_runner, "session_kind", "")).lower() in {"am", "afternoon", "pm"}
+                and getattr(engine_runner, "STRATEGY_NAME", "") == "pb1_pullback_close"
+                and callable(kr_session_stop_requested)):
+            engine_runner._kr_session_stop_requested = kr_session_stop_requested
         # Fresh KST at the actual day-policy / native order boundary; a long
         # serial tick must not open a new DAY position after the cutoff.
         engine_runner._kr_day_v2_clock = now_kst
@@ -8230,6 +8276,10 @@ def run_once(
             nonlocal entry_signals_result, entry_scan_compat_failed
             scan_started = time_mod.monotonic()
             logger.info("[ENTRY_SCAN][AFTER_EXIT][START] phase=%s", getattr(engine_runner, "phase", None))
+            from trader.kr.session_stop import stopped
+            if stopped(getattr(engine_runner, "_kr_session_stop_requested", None)):
+                logger.info("[ENTRY_SCAN][AFTER_EXIT][STOPPED] reason=KR_SESSION_STOP_REQUESTED")
+                return
             if (run_ctx.get("phase_name") or phase_override_arg) == "entry" and not close_cancel_only:
                 try:
                     locked_watchlist_members = []
@@ -8301,6 +8351,8 @@ def run_once(
                             purpose: str | None = None,
                         ):
                             """Entry scan용 OHLCV provider"""
+                            if stopped(getattr(engine_runner, "_kr_session_stop_requested", None)):
+                                return None
                             try:
                                 from trader.data.ohlcv_provider import KISOHLCVProvider
                                 provider = KISOHLCVProvider(kis)
@@ -8584,6 +8636,7 @@ def run_once(
                         if _post_lane is not None:
                             from trader.kr.historical_recovery_journal import (
                                 record_historical_result, current_tick_reconcile_proves_buy_safe,
+                                current_tick_reconcile_buy_block_reason,
                             )
                             _post_durable_ok = (
                                 record_historical_result(
@@ -8598,8 +8651,12 @@ def run_once(
                             if not _post_verified:
                                 engine_runner._kr_post_exit_reconcile_ok = False
                                 logger.error(
-                                    "[KR_HIST_RECOVERY][POST_BUY_BLOCK] mode=%s reason=%s",
+                                    "[KR_HIST_RECOVERY][POST_BUY_BLOCK] mode=%s reason=%s proof_reason=%s run_id=%s",
                                     _post_lane.mode, _post_lane.reason,
+                                    current_tick_reconcile_buy_block_reason(
+                                        lane=_post_lane, result=reconcile_result,
+                                        durable_record_ok=_post_durable_ok,
+                                    ), str(run_record_id),
                                 )
                         _post_perf = getattr(engine_runner, "_kr_reconcile_perf", None)
                         if isinstance(_post_perf, dict):
@@ -8657,20 +8714,24 @@ def run_once(
                 # Preserve the original 40-slot WS owner-first prewarm.  The
                 # early owner evaluation must not regress subscription timing.
                 from trader.kr.infinite.runner import prewarm_kr_infinite_price
-                prewarm_kr_infinite_price("122630")
+                from trader.kr.session_stop import session_drain_scope
+                with session_drain_scope(None, None):
+                    prewarm_kr_infinite_price("122630")
             except Exception as prewarm_exc:
                 logger.warning("[KR_INF][PRICE_PREWARM][FAIL_SOFT] err=%s", prewarm_exc)
             try:
                 from trader.kr.infinite.runner import run_kr_infinite_sleeve_tick
-                kr_inf_run_result = run_kr_infinite_sleeve_tick(
-                    kis=kis, balance_snapshot=balance_snapshot_raw or {},
-                    env=env_effective, trade_date=trade_date,
-                    allow_entry=bool(
-                        order_allowed and calc_allowed
-                        and getattr(engine_runner, "_kr_exit_pass_ok", False)
-                        and getattr(engine_runner, "_kr_post_exit_reconcile_ok", True)
-                    ),
-                )
+                from trader.kr.session_stop import session_drain_scope
+                with session_drain_scope(None, None):
+                    kr_inf_run_result = run_kr_infinite_sleeve_tick(
+                        kis=kis, balance_snapshot=balance_snapshot_raw or {},
+                        env=env_effective, trade_date=trade_date,
+                        allow_entry=bool(
+                            order_allowed and calc_allowed
+                            and getattr(engine_runner, "_kr_exit_pass_ok", False)
+                            and getattr(engine_runner, "_kr_post_exit_reconcile_ok", True)
+                        ),
+                    )
                 engine_runner._kr_infinite_submit_attempted = bool(
                     getattr(kr_inf_run_result, "submit_attempted", False)
                     or kr_inf_run_result.submitted
@@ -9384,6 +9445,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 targets=[], state=quote_wake_state, seconds=seconds,
                 session_end=session_end_dt, now=_get_now_kst,
                 monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                stop_requested=_kr_stop_callback,
                 minute_probe=_kr416_minute_probe,
                 fill_probe=_kr_fill_probe,
             )
@@ -9393,6 +9455,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 targets=[], state=quote_wake_state, seconds=seconds,
                 session_end=session_end_dt, now=_get_now_kst,
                 monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                stop_requested=_kr_stop_callback,
                 fill_probe=_kr_fill_probe,
             )
 
@@ -9628,12 +9691,29 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 kis_factory=kis_factory,
             )
         stop_requested = {"value": False}
+        _kr_stop_enabled = (
+            ctx.env == "practice" and os.getenv("STRATEGY_ENV") == "practice"
+            and os.getenv("KIS_ENV") == "practice" and os.getenv("WSL_RUN_MARKET") == "KR"
+            and session_kind in {"am", "afternoon", "pm"}
+        )
+        _kr_stop_callback = (lambda: stop_requested["value"]) if _kr_stop_enabled else None
 
         def _request_stop(reason: str) -> None:
             if stop_requested["value"]:
                 return
             stop_requested["value"] = True
-            logger.warning("[PB1][SIGNAL] %s -> stopping loop", reason)
+            if _kr_stop_enabled:
+                # Record signal receipt in memory; logging/DB/broker handling
+                # stays in normal control flow. Sender identity is unavailable.
+                stop_requested.update(reason=reason, mono=time_mod.monotonic(),
+                                      epoch=time_mod.time(), stage=os.getenv("PB1_LAST_STAGE", "unknown"))
+            else:
+                logger.warning("[PB1][SIGNAL] %s -> stopping loop", reason)
+
+        def _sleep_with_session_stop(seconds: float) -> None:
+            from trader.kr.session_stop import stop_aware_sleep
+            stop_aware_sleep(seconds, stop_requested=_kr_stop_callback,
+                             monotonic=time_mod.monotonic, sleep=time_mod.sleep)
 
         signal.signal(signal.SIGTERM, lambda *_args: _request_stop("SIGTERM"))
         signal.signal(signal.SIGINT, lambda *_args: _request_stop("SIGINT"))
@@ -9671,6 +9751,12 @@ def _run_loop(*, args: argparse.Namespace) -> None:
         # finalizer NameError before pb1_result.json could be written).
         last_tick_metrics: dict[str, Any] = {}
         balance_unknown_streak = 0
+        from trader.kr.balance_recovery_audit import KRBalanceRecoveryAudit, observe_balance_recovery
+        _kr_balance_recovery_audit = (
+            KRBalanceRecoveryAudit(session_kind=session_kind)
+            if ctx.env == "practice" and session_kind in {"am", "afternoon", "pm"}
+            else None
+        )
         os.environ.pop("PB1_PENDING_RECONCILE_ONLY", None)
         while True:
             if stop_requested["value"]:
@@ -9729,7 +9815,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     sleep_for,
                     session_end_dt.isoformat(),
                 )
-                time_mod.sleep(sleep_for)
+                _sleep_with_session_stop(sleep_for)
                 continue
 
             remaining_budget_s = max(0, int((session_end_dt - now).total_seconds()))
@@ -9764,7 +9850,8 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 exit_reason = "session_end"
                 break
             tick_timeout_sec = max(1, int(shared_tick_budget_sec))
-            tick_deadline_monotonic = time_mod.monotonic() + shared_tick_budget_sec
+            tick_budget_started_monotonic = time_mod.monotonic()
+            tick_deadline_monotonic = tick_budget_started_monotonic + shared_tick_budget_sec
             logger.info(
                 "[KR_TICK][DEADLINE] kind=%s budget_sec=%.3f timeout_sec=%s grace_sec=%s",
                 session_kind, shared_tick_budget_sec, tick_timeout_sec, grace_sec,
@@ -9772,6 +9859,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
             try:
                 tick_index += 1
                 ticks_total += 1
+                observe_balance_recovery(_kr_balance_recovery_audit, "start_tick", index=tick_index)
                 _count_kr_tick_attempt(session_metrics)
                 os.environ["PB1_LOOP_TICK_INDEX"] = str(tick_index)
                 logger.info(
@@ -9781,9 +9869,10 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     session_end_dt.isoformat(),
                 )
                 tick_started_monotonic = time_mod.monotonic()
-                from trader.kr.critical_path_trace import KRStageTrace
+                from trader.kr.critical_path_trace import KRStageTrace, tick_deadline_evidence
+                os.environ["PB1_LAST_STAGE"] = "runner.tick_start"
                 _kr_tick_trace = KRStageTrace(
-                    run_id=str(getattr(ctx, "run_id", None) or "UNKNOWN"),
+                    run_id="UNRESOLVED_TICK_RUN_ID",
                     max_spans=512,
                 )
                 _kr_tick_trace.context = {
@@ -9833,33 +9922,75 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 )
                 _tick_result_status_for_latency = "TIMEOUT_OR_FAILURE"
                 _balance_retry_receipt_context = {}
+                from trader.kr.sql_tick_trace import KRTickSQLTrace
+                _kr_sql_timing = KRTickSQLTrace(
+                    engine, origin=tick_started_monotonic,
+                    enabled=(
+                        str(os.getenv("KIS_ENV") or "practice").lower() == "practice"
+                        and str(os.getenv("STRATEGY_ENV") or "practice").lower() == "practice"
+                        and session_kind in {"am", "afternoon", "pm"}
+                        and os.getenv("KR_PB1_SQL_TICK_TRACE_ENABLED", "1") == "1"
+                    ),
+                )
+                _watchdog_call_started = None
+                _failure_kind = None
                 try:
-                    _touched, _did_work, metrics, last_phase, result_status = _run_once_with_hard_timeout(
-                        timeout_sec=tick_timeout_sec,
-                        call=lambda: run_once(
-                            args=args,
-                            engine=engine,
-                            ctx=ctx,
-                            loop_mode=True,
-                            window=window,
-                            max_seconds=max(1, int(shared_tick_budget_sec)),
-                            runs_ledger_fail_open=runs_ledger_fail_open,
-                            quote_wake_state=quote_wake_state,
-                            kr_latency_trace=_kr_tick_trace,
-                            balance_retry_receipt_context=_balance_retry_receipt_context,
-                        ),
-                    )
+                    # Scope only the canonical serial run_once; alarm cleanup
+                    # precedes listener detach, and errors still propagate.
+                    from trader.kr.session_stop import session_drain_scope
+                    with _kr_sql_timing, session_drain_scope(
+                        _kr_stop_callback, lambda: stop_requested.get("mono"),
+                    ):
+                        _watchdog_call_started = time_mod.monotonic()
+                        _touched, _did_work, metrics, last_phase, result_status = _run_once_with_hard_timeout(
+                            timeout_sec=tick_timeout_sec,
+                            call=lambda: run_once(
+                                args=args,
+                                engine=engine,
+                                ctx=ctx,
+                                loop_mode=True,
+                                window=window,
+                                max_seconds=max(1, int(shared_tick_budget_sec)),
+                                runs_ledger_fail_open=runs_ledger_fail_open,
+                                kr_balance_recovery_audit=_kr_balance_recovery_audit,
+                                quote_wake_state=quote_wake_state,
+                                kr_latency_trace=_kr_tick_trace,
+                                kr_session_stop_requested=_kr_stop_callback,
+                                balance_retry_receipt_context=_balance_retry_receipt_context,
+                            ),
+                        )
                     _tick_result_status_for_latency = str(result_status or "UNKNOWN")
+                except Exception as _tick_exc:
+                    _failure_kind = ("TICK_TIMEOUT" if _exception_chain_has_tick_timeout(_tick_exc)
+                                     else type(_tick_exc).__name__)
+                    raise
                 finally:
                     # A timeout/error MUST be included in measured tick p95;
                     # never count only successful ticks or reuse the previous
                     # iteration's result_status. This also records the Git SHA
                     # and durable run scope required for identical-workload proof.
+                    _tick_observed_end = time_mod.monotonic()
+                    observe_balance_recovery(
+                        _kr_balance_recovery_audit, "finish_tick",
+                        result_status=_tick_result_status_for_latency, observed_at=_tick_observed_end,
+                    )
+                    _kr_tick_trace.context["deadline_evidence"] = tick_deadline_evidence(
+                        origin=tick_budget_started_monotonic, deadline=tick_deadline_monotonic,
+                        serial_started=tick_started_monotonic, observed_end=_tick_observed_end,
+                        watchdog_call_started=_watchdog_call_started,
+                        watchdog_timeout_sec=tick_timeout_sec,
+                        run_row_started=_kr_tick_trace.context.pop("run_row_started_monotonic", None),
+                        run_row_finished=_kr_tick_trace.context.pop("run_row_finished_monotonic", None),
+                        last_stage=os.getenv("PB1_LAST_STAGE", "unknown"), failure_kind=_failure_kind,
+                    )
                     _kr_tick_trace.set_window(
-                        tick_started_monotonic, time_mod.monotonic(),
+                        tick_started_monotonic, _tick_observed_end,
                         scope="serial_tick_through_run_once",
                     )
                     _kr_tick_trace.context["result_status"] = _tick_result_status_for_latency
+                    # SQL samples are attached to the same final run/SHA and
+                    # tick origin, but deliberately excluded from stage totals.
+                    _kr_tick_trace.context["sql_timing"] = _kr_sql_timing.snapshot()
                     # No aggregate engine/run_once container is stage-attributed.
                     try:
                         _kr_tick_trace.emit(logger, marker="[KR_CRITICAL_PATH][TICK]")
@@ -9876,7 +10007,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         _tick_result_status_for_latency,
                         str(_kr_latency_checkout_sha or "UNVERSIONED"),
                         str(os.getenv("TRADER_RUN_ID") or "NO_RUN_ID"),
-                        str(getattr(ctx, "run_id", None) or "UNRESOLVED_TICK_RUN_ID"),
+                        _kr_tick_trace.run_id,
                     )
                     _emit_s03_report(logger, _take_s03_report("KR"))
                     if elapsed_tick_sec > 180.0:
@@ -9961,6 +10092,9 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 else:
                     ticks_ok += 1
                 now_after_tick = _get_now_kst()
+                if stop_requested["value"] and _kr_stop_enabled:
+                    exit_reason = "sigterm"
+                    break
                 if now_after_tick >= session_end_dt:
                     logger.info(
                         "[PB1][LOOP][SESSION_END_RELEASE] kind=%s now=%s session_end=%s result_status=%s",
@@ -10072,7 +10206,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     if sleep_for <= 0:
                         exit_reason = "session_end"
                         break
-                    time_mod.sleep(sleep_for)
+                    _sleep_with_session_stop(sleep_for)
                     sticky_precheck_reason = None
                     sticky_precheck_count = 0
                     sticky_runtime_signature = None
@@ -10104,7 +10238,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     ):
                         # Previous tick fully settled; do not overlap or reuse
                         # its holdings, BUY authorization or SELL observations.
-                        time_mod.sleep(min(1.0, sleep_for))
+                        _sleep_with_session_stop(min(1.0, sleep_for))
                         logger.info("[KR][PROTECTIVE_YIELD][FRESH_SERIAL_TICK] order_authorization=0")
                         sticky_precheck_reason = None
                         sticky_precheck_count = 0
@@ -10115,7 +10249,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         env=ctx.env, strategy=last_tick_metrics.get("strategy_owner", ""),
                         session_kind=session_kind, status=result_status, metrics=last_tick_metrics,
                     ):
-                        time_mod.sleep(min(1.0, sleep_for))
+                        _sleep_with_session_stop(min(1.0, sleep_for))
                         logger.info("[KR][ACTIVE_QUOTE_WAKE][FRESH_SERIAL_TICK] order_authorization=0")
                         sticky_precheck_reason = None
                         sticky_precheck_count = 0
@@ -10150,6 +10284,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                             state=quote_wake_state, seconds=sleep_for,
                             session_end=session_end_dt, now=_get_now_kst,
                             monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                            stop_requested=_kr_stop_callback,
                             minute_probe=(_kr416_minute_probe if _kr416_minute_enabled
                                       and os.getenv("PB1_PENDING_RECONCILE_ONLY", "0") != "1"
                                       else None),
@@ -10159,7 +10294,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                             logger.info("[KR][QUOTE_WAKE][SERIAL_REEVALUATE] code=%s bar=%s kind=%s order_authorization=0",
                                         wake["code"], wake.get("latest_bar_ts"), wake.get("kind", "ENTRY_WAIT"))
                     else:
-                        time_mod.sleep(sleep_for)
+                        _sleep_with_session_stop(sleep_for)
                     sticky_precheck_reason = None
                     sticky_precheck_count = 0
                     sticky_runtime_signature = None
@@ -10189,6 +10324,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         state=quote_wake_state, seconds=sleep_for,
                         session_end=session_end_dt, now=_get_now_kst,
                         monotonic=time_mod.monotonic, sleep=time_mod.sleep,
+                        stop_requested=_kr_stop_callback,
                         fill_probe=_kr_fill_probe,
                     )
                     if wake:
@@ -10203,7 +10339,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 elif _kr_fill_path is not None:
                     _kr416_wait_success(sleep_for, include_minute=False)
                 else:
-                    time_mod.sleep(sleep_for)
+                    _sleep_with_session_stop(sleep_for)
                 continue
             except TickTimeoutError as exc:
                 # RECOVERABLE TIMEOUT - not fatal, just degraded
@@ -10215,7 +10351,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 logger.warning(
                     "[PB1][TICK_TIMEOUT][RECOVERABLE] kind=%s tick=%s last_stage=%s timeout_sec=%s now=%s session_end=%s",
                     session_kind,
-                    ticks_total + 1,
+                    tick_index,
                     _last_stage_on_timeout,
                     tick_timeout_sec,
                     now.isoformat(),
@@ -10233,7 +10369,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     # recovery sleep
                     _recovery_sleep_sec = max(1, int(os.getenv("PB1_DB_RECOVERY_SLEEP_SEC", "2")))
                     logger.info("[PB1][TICK][RECOVERY_SLEEP] sec=%s reason=db_timeout", _recovery_sleep_sec)
-                    time_mod.sleep(_recovery_sleep_sec)
+                    _sleep_with_session_stop(_recovery_sleep_sec)
                 
                 now_after_timeout = _get_now_kst()
                 if now_after_timeout >= session_end_dt:
@@ -10248,7 +10384,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 if sleep_for <= 0:
                     exit_reason = "session_end"
                     break
-                time_mod.sleep(sleep_for)
+                _sleep_with_session_stop(sleep_for)
                 continue
             except Exception as exc:
                 if _exception_chain_has_tick_timeout(exc):
@@ -10259,7 +10395,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     logger.warning(
                         "[PB1][TICK_TIMEOUT][RECOVERABLE_WRAPPED] kind=%s tick=%s last_stage=%s timeout_sec=%s wrapper=%s err=%s",
                         session_kind,
-                        ticks_total + 1,
+                        tick_index,
                         _last_stage_on_timeout,
                         tick_timeout_sec,
                         type(exc).__name__,
@@ -10269,7 +10405,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         dispose_engine_safely(engine, reason=f"wrapped_tick_hard_timeout:{_last_stage_on_timeout}")
                         session_warning_counts["db_engine_dispose_count"] = int(session_warning_counts.get("db_engine_dispose_count", 0)) + 1
                     _recovery_sleep_sec = max(1, int(os.getenv("PB1_DB_RECOVERY_SLEEP_SEC", "2")))
-                    time_mod.sleep(_recovery_sleep_sec)
+                    _sleep_with_session_stop(_recovery_sleep_sec)
                     now_after_timeout = _get_now_kst()
                     if now_after_timeout >= session_end_dt:
                         exit_reason = "session_end"
@@ -10282,7 +10418,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     if sleep_for <= 0:
                         exit_reason = "session_end"
                         break
-                    time_mod.sleep(sleep_for)
+                    _sleep_with_session_stop(sleep_for)
                     continue
 
                 message = str(exc)
@@ -10362,11 +10498,20 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                 if sleep_for <= 0:
                     exit_reason = "session_end"
                     break
-                time_mod.sleep(sleep_for)
+                _sleep_with_session_stop(sleep_for)
+        if _kr_stop_enabled and stop_requested["value"]:
+            logger.warning("[PB1][SIGNAL] %s -> stopping loop signal_epoch=%.6f signal_mono=%.6f "
+                           "elapsed_since_signal_sec=%.3f sender=UNVERIFIED signal_stage=%s last_stage=%s",
+                           stop_requested.get("reason", "UNKNOWN"), stop_requested.get("epoch", 0.0),
+                           stop_requested.get("mono", 0.0),
+                           max(0.0, time_mod.monotonic() - stop_requested.get("mono", time_mod.monotonic())),
+                           stop_requested.get("stage", "unknown"), os.getenv("PB1_LAST_STAGE", "unknown"))
         elapsed_trade = time_mod.monotonic() - loop_started_ts
         elapsed_total = time_mod.monotonic() - total_start_ts
         if exit_reason == "unknown":
             exit_reason = "shutdown"
+        observe_balance_recovery(_kr_balance_recovery_audit, "finish_session",
+                                 result_status=exit_reason, observed_at=time_mod.monotonic())
         logger.info(
             "[PB1][EXIT] reason=%s elapsed_trade=%.1fs elapsed_total=%.1fs max_seconds=%s deadline=%s phase=%s balance_api_calls=%s balance_cache_hits=%s balance_tick_cache_hits=%s",
             exit_reason,

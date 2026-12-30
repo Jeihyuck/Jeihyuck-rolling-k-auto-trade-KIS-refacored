@@ -189,3 +189,40 @@ def test_retired_september_account_orders_are_not_october_account_blockers():
     assert [x["order_id"] for x in filtered] == ["new-ack", "unowned-ack"]
     # Only known old account/epoch evidence can be safely filtered;
     # an unscoped historical order is NOT proof of another account.
+
+
+def test_diagnostic_first_failing_gate_and_deadline_boundaries():
+    from trader.kr.historical_recovery_journal import current_tick_reconcile_buy_block_reason
+    from trader.kr.critical_path_trace import tick_deadline_evidence
+    lane = RecoveryLane("CURRENT_ONLY")
+    proof = dict(ok=True, historical_recovery_executed=False,
+                 frozen_contract_invariant_violations=0,
+                 current_only_fresh_broker_proven=True)
+    assert current_tick_reconcile_buy_block_reason(lane=lane, result=proof, durable_record_ok=True) is None
+    assert current_tick_reconcile_buy_block_reason(lane=lane, result=proof, durable_record_ok=False) == "DURABLE_HISTORICAL_PROOF_MISSING"
+    assert current_tick_reconcile_buy_block_reason(lane=lane, result=None, durable_record_ok=True) == "RECONCILE_RESULT_MISSING"
+    for change, reason in [
+        ({"ok": False}, "RECONCILE_NOT_OK"),
+        ({"degraded": "READ_TIMEOUT"}, "RECONCILE_DEGRADED"),
+        ({"frozen_contract_invariant_violations": None}, "FROZEN_CONTRACT_PROOF_MISSING_OR_VIOLATED"),
+        ({"historical_recovery_executed": True}, "HISTORICAL_EXECUTION_MODE_MISMATCH"),
+        ({"current_only_fresh_broker_proven": False}, "FRESH_CURRENT_BROKER_PROOF_MISSING"),
+    ]:
+        assert current_tick_reconcile_buy_block_reason(lane=lane, result={**proof, **change}, durable_record_ok=True) == reason
+    evidence = tick_deadline_evidence(origin=100.0, deadline=700.0,
+        serial_started=101.0, observed_end=701.0, watchdog_call_started=102.0,
+        watchdog_timeout_sec=600, run_row_started=152.0, run_row_finished=154.0,
+        last_stage="entry.candidate_scoped_compute", failure_kind="TICK_TIMEOUT")
+    assert evidence["shared_budget_ms"] == 600000
+    assert evidence["serial_elapsed_ms"] == 600000
+    assert evidence["watchdog_call_elapsed_ms"] == 599000
+    assert evidence["run_row_finish_offset_ms"] == 54000
+    assert evidence["run_row_write_ms"] == 2000
+    assert evidence["shared_deadline_remaining_ms"] == -1000
+    assert evidence["last_stage_cause_proven"] is False
+    incomplete = tick_deadline_evidence(origin=100.0, deadline=700.0,
+        serial_started=101.0, observed_end=700.0, watchdog_call_started=102.0,
+        watchdog_timeout_sec=600, run_row_started=152.0, run_row_finished=None,
+        last_stage="runner.tick_start", failure_kind="TICK_TIMEOUT")
+    assert incomplete["run_row_write_ms"] is None
+    assert incomplete["run_row_finish_offset_ms"] is None

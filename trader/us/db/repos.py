@@ -12,6 +12,10 @@ us_* 테이블에 대한 CRUD 함수 모음.
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
+from decimal import Decimal, InvalidOperation
 import json
 import logging
 import math
@@ -2178,6 +2182,24 @@ def apply_broker_order_observation(*, trade_date: str, client_order_key: str,
             old_status=str(state_row.get("status") or "ACK").upper()
             old_filled=int(state_row.get("qty_filled") or 0)
             old_avg_price=float(state_row.get("avg_price_usd") or 0)
+    # Materialize the exact original broker ORDER clock only when a
+    # fill-bearing normalized KIS row proves it. Observation/reconcile times
+    # and native execution time remain separate. No additional database read.
+    if status in {"FILLED", "PARTIALLY_FILLED"} and filled_qty_value:
+        from trader.us.execution.broker_clock_provenance import (
+            normalized_kis_order_clock_patch, retain_original_broker_order_clock,
+        )
+        clock_patch = normalized_kis_order_clock_patch(
+            raw_row, trade_date=td, raw_order_no=raw_order_no,
+            canonical_order_no=canonical_order_no, symbol=symbol, side=side,
+            requested_qty=requested_qty, filled_qty=filled_qty_value,
+            evidence_type=evidence_type, observed_at=observed_at,
+        )
+        if clock_patch:
+            meta_patch = retain_original_broker_order_clock(
+                order_meta, {**meta_patch, **clock_patch},
+            )
+            order_meta = {**order_meta, **meta_patch}
     terminal={"FILLED","CANCELLED","REJECTED","EXPIRED"}
     cancel_full_fill_correction = bool(
         old_status == "CANCELLED"
@@ -4335,12 +4357,21 @@ def release_us_profit_capture_pre_http_abort(
         current = load_us_profit_capture_state(
             trade_date, [sym], {sym: lifecycle}, _conn=conn,
         ).get(sym, {})
+        allowable_stage_markers = {"PENDING", "SUBMITTED"}
+        if replay_no_match and not partial_stage:
+            allowable_stage_markers.add("AMBIGUOUS_ACK")
+        # A process may durably release the exact pre-I/O attempt, then persist
+        # the specific PRE_IO failure marker before its stage release commits.
+        # That marker is NOT a certificate by itself: all locked journal,
+        # authoritative abandoned attempt, inactive claim, no order/fill, and
+        # exact intent closure checks still have to pass. Restrict the recovery
+        # to zero-fill stages whose intent is closed in the same transaction.
+        if close_intent and not partial_stage:
+            allowable_stage_markers.add("BROKER_SUBMIT_PRE_IO_FAILED")
         if (str(current.get(f"{stg}_order_key") or "") != order_key
                 or not current.get(f"{stg}_pending")
                 or current.get(f"{stg}_done")
-                or str((current.get("meta") or {}).get("last_status") or "") not in (
-                    {"PENDING", "SUBMITTED", "AMBIGUOUS_ACK"} if replay_no_match and not partial_stage
-                    else {"PENDING", "SUBMITTED"})
+                or str((current.get("meta") or {}).get("last_status") or "") not in allowable_stage_markers
                 or (current.get(f"{stg}_broker_order_no") and not partial_stage)):
             return False
         if close_intent:
@@ -4509,6 +4540,7 @@ class CommittedUSRiskState(dict):
 def update_us_soft_stop_risk_state_atomic(
     *, symbol: str, trade_date: str, pnl_pct: float, current_price: float,
     now: datetime, soft_stop_pct: float, policy_revision: str | None = None,
+    hwm_position: dict | None = None, hwm_entry_price: float | None = None,
 ) -> dict:
     """One durable UPSERT: preserve unrelated JSON leaves and concurrent counts.
 
@@ -4530,9 +4562,15 @@ def update_us_soft_stop_risk_state_atomic(
     observed = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
     breached = float(pnl_pct) <= -float(soft_stop_pct)
     revision = str(policy_revision or "")
+    hwm_noop = None
     with engine.begin() as conn:
         _ensure_us_position_risk_state_table(conn)
-        epoch = _active_us_epoch(conn, required=True)
+        locked_scope = None
+        if hwm_position is not None and hwm_entry_price is not None:
+            from trader.us.atomic_hwm_noop import lock_current_epoch_for_noop
+            locked_scope = lock_current_epoch_for_noop(conn, hwm_position)
+        epoch = (locked_scope[0] if locked_scope is not None
+                 else _active_us_epoch(conn, required=True))
         if not epoch:
             raise RuntimeError("US_SOFT_STOP_DURABLE_EPOCH_UNVERIFIED")
         result = conn.execute(text("""
@@ -4568,12 +4606,29 @@ def update_us_soft_stop_risk_state_atomic(
                  "breached": breached, "at": observed, "price": float(current_price),
                  "pnl": float(pnl_pct), "revision": revision}).mappings().one()
         saved = dict(result)
+        committed = CommittedUSRiskState({
+            **_normalize_risk_state(sym, trade_date, saved),
+            "trading_epoch_id": str(epoch),
+        })
+        if locked_scope is not None and locked_scope[1] is not None:
+            from trader.us.atomic_hwm_noop import build_locked_noop
+            try:
+                hwm_noop = build_locked_noop(
+                    committed=committed, position=hwm_position, identity=locked_scope[1],
+                    symbol=sym, trade_date=trade_date, current_price=current_price,
+                    entry_price=hwm_entry_price, now=now,
+                )
+            except Exception as exc:
+                # Pure advisory proof failure cannot cancel the existing risk
+                # transaction; the canonical HWM path remains responsible.
+                logger.warning("[US_POSITION][ATOMIC_HWM_NOOP_DECLINED] reason=%s", type(exc).__name__)
+    # This private proof must never escape an uncommitted transaction.
+    # It is available only to the exact immediate snapshot caller.
+    if hwm_noop is not None:
+        committed._one_observation_hwm_noop = hwm_noop
     logger.info("[US_RISK_STATE][ATOMIC_SOFT_STOP] symbol=%s trade_date=%s count=%s action=%s",
                 sym, trade_date, saved.get("soft_stop_breach_count"), "increment" if breached else "reset")
-    return CommittedUSRiskState({
-        **_normalize_risk_state(sym, trade_date, saved),
-        "trading_epoch_id": str(epoch),
-    })
+    return committed
 
 
 def update_us_soft_stop_risk_state(
@@ -6519,12 +6574,21 @@ def load_today_symbols_sold(trade_date: str | None = None) -> set[str]:
         return set()
 
 
-def load_today_order_keys(trade_date: str | None = None) -> set[str]:
+def load_today_order_keys(
+    trade_date: str | None = None, *, client_order_key: str | None = None,
+) -> set[str]:
+    """Existing daily key snapshot, or a fresh exact candidate projection.
+
+    The date and active-epoch scope are identical in both modes. The optional
+    projection is for membership-only checks; planning/report callers needing
+    the complete daily list must omit it. No order state or claim is changed.
+    """
     td = trade_date or _today()
     engine = _get_engine_or_none()
     if engine is None:
         return {o["client_order_key"] for o in _MEM_ORDERS
-                if o.get("trade_date") == td and o.get("client_order_key")}
+                if o.get("trade_date") == td and o.get("client_order_key")
+                and (client_order_key is None or o["client_order_key"] == client_order_key)}
     try:
         with engine.begin() as conn:
             epoch_id = _active_us_epoch(conn)
@@ -6533,6 +6597,9 @@ def load_today_order_keys(trade_date: str | None = None) -> set[str]:
             if epoch_id:
                 sql += " AND trading_epoch_id=:epoch_id"
                 params["epoch_id"] = epoch_id
+            if client_order_key is not None:
+                sql += " AND client_order_key=:client_order_key"
+                params["client_order_key"] = client_order_key
             rows = conn.execute(text(sql), params)
             return {r[0] for r in rows}
     except Exception as exc:
@@ -6738,6 +6805,177 @@ def _safe_float_meta(meta: dict, keys: list[str]) -> float | None:
 
 
 
+# Used only by the singleton Stage4 current-fill stage updates. No hit is
+# retained across broker observations, ACK replay, writer generations or dates.
+_STAGE4_FILL_ORDER_PROJECTION = ContextVar("stage4_fill_order_projection", default=None)
+
+
+def _stage4_fill_lookup_key(order_no, client_order_key, symbol, trade_date):
+    return (str(trade_date), str(symbol or "").strip().upper(),
+            str(order_no or ""), str(client_order_key or ""))
+
+
+def _stage4_exact_terminal_fill_candidate(rec, trade_date):
+    """Only full native cumulative evidence permits the fast exact lookup."""
+    if not isinstance(rec, dict):
+        return None
+    meta = rec.get("meta") or {}
+    if not isinstance(meta, dict) or (
+            rec.get("fill_evidence_type") != "KIS_ORDER_CUMULATIVE_ACTUAL"
+            or meta.get("source_endpoint") != "KIS_INQUIRE_CCNL"
+            or meta.get("is_synthetic") is not False):
+        return None
+    key = _stage4_fill_lookup_key(
+        rec.get("order_no"), rec.get("client_order_key") or rec.get("order_key")
+        or meta.get("client_order_key"),
+        rec.get("symbol") or meta.get("symbol") or rec.get("pdno"), trade_date,
+    )
+    if (not key[1] or not key[2] or not normalize_us_order_no(key[2])
+            or str(rec.get("side") or "").upper() not in {"BUY", "SELL"}
+            or str(rec.get("status") or "").upper() in {
+                "CANCELLED", "CANCELED", "REJECTED", "FAILED", "EXPIRED",
+            }
+            or (rec.get("order_no_raw") and str(rec["order_no_raw"]) != key[2])):
+        return None
+    try:
+        qty = Decimal(str(rec.get("cumulative_filled_qty")))
+        requested = Decimal(str(rec.get("requested_qty")))
+        remaining = Decimal(str(rec.get("remaining_qty")))
+        price = Decimal(str(rec.get("avg_price_usd")))
+        if (not all(v.is_finite() for v in (qty, requested, remaining, price))
+                or qty <= 0 or qty != qty.to_integral_value() or requested != qty
+                or remaining != 0 or price <= 0):
+            return None
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return key, (str(rec["side"]).upper(), qty, price)
+
+
+def _stage4_project_current_fill_orders(records, *, trade_date, scope):
+    """Read one exact account/epoch projection; never infer a missing match.
+
+    The legacy per-fill lookup remains the authority for every incomplete,
+    partial, normalized-only, ambiguous, cancelled, corrected or mismatched row.
+    A terminal full native fill is the only case where this cycle's read can
+    safely be shared by both independent stage-state consumers.
+    """
+    if (not isinstance(records, list) or not 0 < len(records) <= 64
+            or scope.get("env") != "practice" or scope.get("market") != "US"
+            or not scope.get("account_id") or not scope.get("trading_epoch_id")):
+        return {}
+    candidates = {}
+    conflicts = set()
+    identity_keys = {}
+
+    def identity(key):
+        return key[:2] + (normalize_us_order_no(key[2]),)
+    for rec in records:
+        result = _stage4_exact_terminal_fill_candidate(rec, trade_date)
+        if result is None:
+            # If another observation in this same payload names this exact
+            # key but lacks full proof, never cache the other observation.
+            if isinstance(rec, dict):
+                meta = rec.get("meta") or {}
+                if isinstance(meta, dict):
+                    conflicts.add(identity(_stage4_fill_lookup_key(
+                        rec.get("order_no"), rec.get("client_order_key")
+                        or rec.get("order_key") or meta.get("client_order_key"),
+                        rec.get("symbol") or meta.get("symbol") or rec.get("pdno"), trade_date)))
+            continue
+        key, facts = result
+        native = identity(key)
+        if key in candidates and candidates[key] != facts:
+            conflicts.add(native)
+        if native in identity_keys and identity_keys[native] != key:
+            conflicts.add(native)
+        identity_keys[native] = key
+        candidates[key] = facts
+    candidates = {key: facts for key, facts in candidates.items()
+                  if identity(key) not in conflicts}
+    if not candidates:
+        return {}
+    engine = _get_engine_or_none()
+    if engine is None:
+        return {}
+    try:
+        from trader.account_state import get_account_key, resolve_env_name
+        env = resolve_env_name()
+        account = hashlib.sha256(get_account_key(env=env).encode("utf-8")).hexdigest()
+        if env != "practice" or account != scope["account_id"]:
+            return {}
+        with engine.begin() as conn:
+            epoch = _active_us_epoch(conn, required=True)
+            if not epoch or str(epoch) != str(scope["trading_epoch_id"]):
+                return {}
+            # Include all rows in the exact epoch with a matching key, even
+            # an unexpected env; excluding one could hide an ambiguity the
+            # legacy exact OR lookup would reject. Validate env afterwards.
+            rows = conn.execute(text("""
+                SELECT trade_date, client_order_key, symbol, exchange, side,
+                       qty_requested, qty_filled, avg_price_usd, order_no, status,
+                       trading_epoch_id, meta, env, account_id
+                FROM us_orders
+                WHERE trade_date=:td AND trading_epoch_id=:epoch
+                  AND symbol=ANY(:symbols)
+                  AND (order_no=ANY(:order_nos) OR client_order_key=ANY(:client_keys))
+            """), {
+                "td": str(trade_date), "epoch": str(epoch),
+                "symbols": sorted({k[1] for k in candidates}),
+                "order_nos": sorted({k[2] for k in candidates}),
+                # psycopg resolves the empty array without ambiguity from
+                # the text column, but never use an empty key as an identity.
+                "client_keys": sorted({k[3] for k in candidates if k[3]}),
+            }).mappings().all()
+        projected = {}
+        for key, (side, qty, price) in candidates.items():
+            _, sym, on, cok = key
+            exact = [dict(row) for row in rows if row["symbol"] == sym and
+                     (str(row["order_no"] or "") == on
+                      or (cok and str(row["client_order_key"] or "") == cok))]
+            if len(exact) != 1:
+                continue
+            row = exact[0]
+            if (str(row.get("order_no") or "") != on
+                    or (cok and str(row.get("client_order_key") or "") != cok)
+                    or str(row.get("trade_date")) != str(trade_date)
+                    or row.get("env") != "practice"
+                    or (row.get("account_id") and row["account_id"] != account)
+                    or str(row.get("trading_epoch_id") or "") != str(epoch)
+                    or row.get("side") != side or row.get("status") != "FILLED"):
+                continue
+            order_meta = _parse_json_meta(row.get("meta"))
+            if (order_meta.get("broker_account_hash")
+                    and order_meta["broker_account_hash"] != account):
+                continue
+            try:
+                if (Decimal(str(row["qty_requested"])) != qty
+                        or Decimal(str(row["qty_filled"])) != qty
+                        or Decimal(str(row["avg_price_usd"])) != price):
+                    continue
+            except (InvalidOperation, TypeError, ValueError):
+                continue
+            # Return precisely the legacy projection; env/account served as
+            # additional safety checks and are not part of its result.
+            row.pop("env", None)
+            row.pop("account_id", None)
+            projected[key] = row
+        return projected
+    except Exception as exc:
+        logger.warning("[US_STAGE4][FILL_ORDER_PROJECTION_FALLBACK] type=%s",
+                       type(exc).__name__)
+        return {}
+
+
+@contextmanager
+def stage4_current_fill_order_projection(records, *, trade_date, scope):
+    projected = _stage4_project_current_fill_orders(records, trade_date=trade_date, scope=scope)
+    token = _STAGE4_FILL_ORDER_PROJECTION.set(projected)
+    try:
+        yield
+    finally:
+        _STAGE4_FILL_ORDER_PROJECTION.reset(token)
+
+
 def load_us_order_for_fill(
     *,
     order_no: str | None,
@@ -6751,6 +6989,11 @@ def load_us_order_for_fill(
     on = str(order_no or "")
     on_norm = normalize_us_order_no(on)
     cok = str(client_order_key or "")
+    projected = _STAGE4_FILL_ORDER_PROJECTION.get()
+    if projected:
+        cached = projected.get(_stage4_fill_lookup_key(on, cok, sym, td))
+        if cached is not None:
+            return deepcopy(cached)
     engine = _get_engine_or_none()
     if engine is None:
         matches = []
@@ -7105,9 +7348,12 @@ def mark_order_filled_by_reconcile(
         remaining = max(0, requested - cumulative)
         status = "ACK" if cumulative <= 0 else "PARTIALLY_FILLED" if remaining else "FILLED"
         from trader.us.position_contract_provenance import merge_original_order_contract_metadata
+        from trader.us.execution.broker_clock_provenance import retain_original_broker_order_clock
+        source_meta = _parse_json_meta(order.get("meta"))
+        incoming_meta = retain_original_broker_order_clock(source_meta, meta or {})
         try:
             preserved_meta = merge_original_order_contract_metadata(
-                _parse_json_meta(order.get("meta")), meta or {},
+                source_meta, incoming_meta,
             )
         except ValueError as exc:
             return {"status": "FILL_ORIGINAL_CONTRACT_CONFLICT", "reason": str(exc),
@@ -7266,7 +7512,8 @@ def mark_order_filled_by_reconcile(
         # In particular, a SELL fill can reference an original BUY contract,
         # but must NOT inherit that BUY's execution_action_key/attempt_id.
         source_meta = _parse_json_meta(order.get("meta"))
-        incoming_meta = meta or {}
+        from trader.us.execution.broker_clock_provenance import retain_original_broker_order_clock
+        incoming_meta = retain_original_broker_order_clock(source_meta, meta or {})
         for immutable_key in ("execution_action_key", "submit_attempt_id"):
             original_value = str(source_meta.get(immutable_key) or "")
             incoming_value = str(incoming_meta.get(immutable_key) or "")

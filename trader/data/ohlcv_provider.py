@@ -346,7 +346,20 @@ class KISOHLCVProvider:
             if candles:
                 market = MARKET_MAP.get(symbol, "KOSPI")
                 try:
-                    upsert_price_daily(engine, candles, market, symbol)
+                    # The shared Engine is supplied only by the scoped KR PB1
+                    # practice path. All other providers retain the existing writer.
+                    from trader.db.price_daily_batch import (
+                        kr_practice_pb1_daily_batch_enabled, upsert_kr_practice_pb1_daily,
+                    )
+                    if kr_practice_pb1_daily_batch_enabled(
+                            engine, injected_engine=self._db_engine,
+                            kis_env=getattr(self.kis, "env", None), code=symbol):
+                        upsert_kr_practice_pb1_daily(
+                            engine, candles, market, symbol, injected_engine=self._db_engine,
+                            kis_env=getattr(self.kis, "env", None),
+                        )
+                    else:
+                        upsert_price_daily(engine, candles, market, symbol)
                     logger.debug("[OHLCV][DB][UPSERT] symbol=%s rows=%d", symbol, len(candles))
                 except Exception as exc:
                     logger.debug("[OHLCV][DB][UPSERT_FAIL] symbol=%s err=%s", symbol, exc)

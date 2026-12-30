@@ -24,3 +24,34 @@ def test_kis_raw_nas_and_nasd_normalize_to_nasdaq():
         intent = {"symbol": "AAPL", "side": "SELL", "exchange": "", "kis_balance_position": {"ovrs_excg_cd": raw}}
         assert enrich_sell_exchange(intent) == "NASDAQ"
         assert intent["exchange"] == "NASDAQ"
+
+
+def test_known_exchange_never_runs_unused_broker_or_registry_fallback(monkeypatch):
+    from trader.us.execution import order_router
+    from trader.us import symbols
+
+    calls = []
+    monkeypatch.setattr(order_router, "_get_broker_position",
+                        lambda *a, **kw: calls.append("balance") or {"exchange": "NYSE"})
+    monkeypatch.setattr(symbols, "resolve_order_exchange",
+                        lambda *_: calls.append("registry") or "NYSE")
+    assert enrich_sell_exchange({"symbol": "AAPL", "exchange": "NASD"}, kis_client=object()) == "NASDAQ"
+    assert calls == []
+
+
+def test_missing_exchange_falls_back_to_broker_then_registry_in_original_order(monkeypatch):
+    from trader.us.execution import order_router
+    from trader.us import symbols
+
+    calls = []
+    position = {"exchange": "NYS"}
+    monkeypatch.setattr(order_router, "_get_broker_position",
+                        lambda *a, **kw: calls.append("balance") or position)
+    monkeypatch.setattr(symbols, "resolve_order_exchange",
+                        lambda *_: calls.append("registry") or "AMEX")
+    assert enrich_sell_exchange({"symbol": "ABC"}, kis_client=object()) == "NYSE"
+    assert calls == ["balance"]
+    calls.clear()
+    position.clear()
+    assert enrich_sell_exchange({"symbol": "ABC"}, kis_client=object()) == "AMEX"
+    assert calls == ["balance", "registry"]

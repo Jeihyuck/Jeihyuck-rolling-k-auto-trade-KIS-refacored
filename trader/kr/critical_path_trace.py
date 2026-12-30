@@ -142,3 +142,31 @@ class KRStageTrace:
             marker + " %s",
             json.dumps(self.snapshot(), ensure_ascii=False, separators=(",", ":")),
         )
+
+
+def tick_deadline_evidence(*, origin: float, deadline: float, serial_started: float,
+                           observed_end: float, watchdog_call_started: float | None,
+                           watchdog_timeout_sec: int, run_row_started: float | None,
+                           run_row_finished: float | None, last_stage: str,
+                           failure_kind: str | None) -> dict[str, Any]:
+    """Separate observed boundaries from configured budgets; last stage is not cause."""
+    def delta_ms(start, end):
+        if start is None or end is None or not isfinite(start) or not isfinite(end):
+            return None
+        return round((end - start) * 1000.0, 3)
+
+    return {
+        "shared_budget_ms": delta_ms(origin, deadline),
+        "serial_start_offset_ms": delta_ms(origin, serial_started),
+        "serial_elapsed_ms": delta_ms(serial_started, observed_end),
+        "watchdog_call_offset_ms": delta_ms(origin, watchdog_call_started),
+        "watchdog_configured_ms": watchdog_timeout_sec * 1000,
+        "watchdog_call_elapsed_ms": delta_ms(watchdog_call_started, observed_end),
+        "shared_deadline_remaining_ms": delta_ms(observed_end, deadline),
+        "run_row_start_offset_ms": delta_ms(origin, run_row_started),
+        "run_row_write_ms": delta_ms(run_row_started, run_row_finished),
+        "run_row_finish_offset_ms": delta_ms(origin, run_row_finished),
+        "last_stage": str(last_stage)[:96],
+        "failure_kind": failure_kind,
+        "last_stage_cause_proven": False,
+    }

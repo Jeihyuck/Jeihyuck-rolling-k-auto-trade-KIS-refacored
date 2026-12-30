@@ -176,12 +176,26 @@ def make_engine() -> sa.Engine:
         if _is_postgres_url(url):
             @sa.event.listens_for(engine, "begin")
             def _set_local_timeouts(conn):
+                from trader.db.transaction_guards import (
+                    KR_PB1_LOCAL_GUCS_SQL, kr_practice_tick_guard_batch_enabled,
+                )
+                batch = kr_practice_tick_guard_batch_enabled(conn.dialect)
                 try:
-                    conn.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
-                    conn.exec_driver_sql("SET LOCAL statement_timeout = '15s'")
-                    conn.exec_driver_sql("SET LOCAL idle_in_transaction_session_timeout = '15s'")
+                    if batch:
+                        # One statement, same transaction-local values. The
+                        # read-specific later SET LOCAL overrides stay unchanged.
+                        conn.exec_driver_sql(KR_PB1_LOCAL_GUCS_SQL).close()
+                    else:
+                        conn.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
+                        conn.exec_driver_sql("SET LOCAL statement_timeout = '15s'")
+                        conn.exec_driver_sql("SET LOCAL idle_in_transaction_session_timeout = '15s'")
                 except Exception as exc:
                     logger.warning("[DB][TIMEOUTS][SET_LOCAL_FAIL] err=%s", exc)
+                    if batch:
+                        # Do not proceed unguarded or retry inside an aborted
+                        # PostgreSQL transaction. The existing caller may retry
+                        # the whole transaction on a clean connection.
+                        raise
         return engine
     except ModuleNotFoundError as exc:
         raise RuntimeError(

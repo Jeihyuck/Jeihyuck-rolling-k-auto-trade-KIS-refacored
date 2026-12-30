@@ -13,6 +13,7 @@ import os
 from datetime import datetime, time
 from pathlib import Path
 from typing import Any
+from trader.kr.regular_opening_clock import opening_clock
 from zoneinfo import ZoneInfo
 
 from trader.runtime_paths import runtime_path
@@ -70,7 +71,7 @@ def evaluate_kr_timing_shadow(
     if not setup_ok:
         return {**base, "reason": "SETUP_NOT_ELIGIBLE"}
     now_clock = observed_at.time()
-    if now_clock < time(9, 30):
+    if now_clock < opening_clock(observed_at.date(), 30):
         return {**base, "reason": "OPENING_COLLECTION_WINDOW"}
     today = observed_at.date()
     filtered: list[tuple[datetime, float, dict[str, Any]]] = []
@@ -83,12 +84,12 @@ def evaluate_kr_timing_shadow(
             continue
         ts = ts.astimezone(KST)
         px = _number(row.get("price"))
-        if ts.date() == today and time(9, 0) <= ts.time() <= now_clock and px is not None:
+        if ts.date() == today and opening_clock(observed_at.date(), 0) <= ts.time() <= now_clock and px is not None:
             filtered.append((ts, px, row))
     # Same exchange second is one observation, regardless of repeated scheduler ticks.
     dedup: dict[datetime, tuple[datetime, float, dict[str, Any]]] = {r[0]: r for r in filtered}
     ordered = sorted(dedup.values(), key=lambda r: r[0])
-    opening = [r for r in ordered if time(9, 0) <= r[0].time() < time(9, 30)
+    opening = [r for r in ordered if opening_clock(observed_at.date(), 0) <= r[0].time() < opening_clock(observed_at.date(), 30)
                and bool(r[2].get("quote_fresh"))]
     base["opening_samples"] = len(opening)
     if opening:
@@ -96,15 +97,15 @@ def evaluate_kr_timing_shadow(
         base["opening_observed_low"] = min(r[1] for r in opening)
     # Need evidence from both ends of the opening period, not merely N ticks.
     if (len(opening) < 6
-            or opening[0][0].time() > time(9, 5)
-            or opening[-1][0].time() < time(9, 25)):
+            or opening[0][0].time() > opening_clock(observed_at.date(), 5)
+            or opening[-1][0].time() < opening_clock(observed_at.date(), 25)):
         return {**base, "reason": "INSUFFICIENT_OPENING_COVERAGE"}
     if not ordered or (observed_at - ordered[-1][0]).total_seconds() > 120:
         return {**base, "state": "UNKNOWN", "reason": "QUOTE_STALE_OR_MISSING"}
     current = ordered[-1]
     if not bool(current[2].get("quote_fresh")):
         return {**base, "state": "UNKNOWN", "reason": "QUOTE_UNVERIFIED"}
-    if current[0].time() < time(9, 30):
+    if current[0].time() < opening_clock(observed_at.date(), 30):
         return {**base, "reason": "AWAIT_POST_OPENING_QUOTE"}
     if len(ordered) < 3:
         return {**base, "reason": "NOT_ENOUGH_PRICE_OBSERVATIONS"}
@@ -156,7 +157,7 @@ def observe_kr_timing_shadow(
     normalized = str(code).zfill(6)
     if len(normalized) != 6 or not normalized.isdecimal():
         raise ValueError("invalid KR symbol")
-    if not (time(9, 0) <= now.time() <= time(15, 30)):
+    if not (opening_clock(now.date()) <= now.time() <= time(15, 30)):
         return {"version": PROOF_VERSION, "state": "NOT_APPLICABLE", "reason": "OUTSIDE_KR_SESSION",
                 "not_order_authorization": True}
     quote = quote if isinstance(quote, dict) else {}

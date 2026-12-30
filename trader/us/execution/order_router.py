@@ -29,6 +29,7 @@ from trader.us import config as us_cfg
 from trader.us.execution.kis_us_client import KisUSClient as NativeKisUSClient
 from trader.us.execution.risk_gate import RiskGateBlocked, assert_order_allowed, assert_tqqq_infinite_order_allowed
 from trader.us.runner.status_contract import is_no_balance_sell_reject
+from trader.us.execution.submit_latency_trace import OrderRouteLatency
 from trader.us.market_state_overlay import FORBIDDEN_HEDGE_SYMBOLS
 from trader.us.db.repos import (  # test patch surface
     load_today_order_keys,
@@ -1130,23 +1131,34 @@ def enrich_sell_exchange(intent: dict, kis_client: Any = None, context: Any = No
         _lookup_nested_exchange(intent.get("kis_balance_position")),
         _lookup_nested_exchange(intent.get("locked_watchlist_row")),
     ]
-    # A tick context is authoritative and deliberately prevents N balance calls
-    # for N sell intents. Legacy one-off callers retain the broker fallback.
-    if kis_client is not None and context is None:
-        try:
-            candidates.append(_lookup_nested_exchange(_get_broker_position(kis_client, symbol) or {}))
-        except Exception as exc:
-            logger.warning("[US_EXIT_INTENT][EXCHANGE_LOOKUP_WARN] symbol=%s err=%s", symbol, exc)
-    try:
-        from trader.us.symbols import resolve_order_exchange
-        candidates.append(resolve_order_exchange(symbol))
-    except Exception:
-        pass
+    # Earlier candidate wins exactly as before; evaluate expensive fallbacks
+    # only when all supplied/local sources are empty. The router's later,
+    # separately required fresh broker holding/orderable guard is unchanged.
     for ex in candidates:
         ex = _normalize_exchange_code(ex)
         if ex:
             intent["exchange"] = ex
             return ex
+    # A tick context is authoritative and deliberately prevents N balance calls
+    # for N sell intents. Legacy one-off callers retain the broker fallback.
+    if kis_client is not None and context is None:
+        try:
+            ex = _normalize_exchange_code(
+                _lookup_nested_exchange(_get_broker_position(kis_client, symbol) or {})
+            )
+            if ex:
+                intent["exchange"] = ex
+                return ex
+        except Exception as exc:
+            logger.warning("[US_EXIT_INTENT][EXCHANGE_LOOKUP_WARN] symbol=%s err=%s", symbol, exc)
+    try:
+        from trader.us.symbols import resolve_order_exchange
+        ex = _normalize_exchange_code(resolve_order_exchange(symbol))
+        if ex:
+            intent["exchange"] = ex
+            return ex
+    except Exception:
+        pass
     logger.error("[US_EXIT_INTENT][EXCHANGE_MISSING_FATAL] symbol=%s", symbol)
     return ""
 
@@ -1606,6 +1618,7 @@ def route_order(
     Returns:
         {"status": "DRY_RUN"|"ACK"|"BLOCKED"|"REJECT"|"SIGNAL_ONLY"|"ORDER_DISABLED", ...}
     """
+    _route_latency = OrderRouteLatency()
     # This check deliberately precedes identity normalization, persistence and
     # every KIS call: malformed legacy intents cannot bypass symbol ownership.
     from trader.us.strategy_ownership import is_valid_tqqq_intent, owner_for_symbol, TQQQ_OWNER, TQQQ_SYMBOL
@@ -1873,6 +1886,8 @@ def route_order(
         return {"status": "ORDER_FENCED_BEFORE_BROKER_SUBMIT", "reason": "unresolved_prior_order",
                 "broker_submit": False, "retry_order": False, "requires_reconcile": True, "intent": intent}
     order_key = intent.get("client_order_key") or intent.get("order_key", "")
+    if side == "BUY":
+        _route_latency.bind_buy(context, order_key=order_key, symbol=symbol_upper)
     trade_date = intent.get("trade_date")
     if not str(trade_date or "").strip():
         return {"status": "INVALID_ORDER_IDENTITY", "reason": "trade_date_required_before_broker_submit",
@@ -2076,12 +2091,36 @@ def route_order(
             }
 
     # 1. SELL duplicate precheck before saving intent: never grow blocked duplicate intents.
+    # Canonical preflight has already loaded the daily set. Re-read this exact
+    # candidate from authoritative DB data; unrelated keys cannot affect either
+    # standard or TQQQ's membership-only duplicate check. Do not trust a stale
+    # projected snapshot for the current key. Direct callers without a supplied
+    # projected set retain the complete-list compatibility path.
+    _key_lookup_started = time.monotonic()
+    _key_projection = bool(order_key and projected_order_keys is not None)
     try:
-        db_keys = load_today_order_keys(trade_date=trade_date)
+        if _key_projection:
+            db_keys = load_today_order_keys(
+                trade_date=trade_date, client_order_key=order_key,
+            )
+        else:
+            db_keys = load_today_order_keys(trade_date=trade_date)
     except TypeError:
-        db_keys = load_today_order_keys()
+        # Compatibility for older repository adapters/test doubles.
+        _key_projection = False
+        try:
+            db_keys = load_today_order_keys(trade_date=trade_date)
+        except TypeError:
+            db_keys = load_today_order_keys()
     except Exception:
         db_keys = set()
+    _key_lookup_ms = (time.monotonic() - _key_lookup_started) * 1000.0
+    logger.info(
+        "[US_ORDER][DUPLICATE_KEY_LOOKUP] symbol=%s side=%s projection=%s "
+        "rows=%d elapsed_ms=%.2f",
+        symbol_upper, side, "candidate" if _key_projection else "full",
+        len(db_keys), _key_lookup_ms,
+    )
     existing_keys = _SENT_ORDER_KEYS | db_keys | set(projected_order_keys or set())
     if side == "SELL" and order_key and order_key in existing_keys:
         logger.info(
@@ -2101,8 +2140,10 @@ def route_order(
     # The initial qty is durable now, but risk/orderable-cash checks below may
     # safely reduce the eventual executable qty before any broker boundary.
     originally_persisted_buy_qty = qty if side == "BUY" else None
+    _route_latency.mark("intent_persist_started")
     if not _persist_with_trade_date(save_order_intent, intent):
         return {"status": "INVALID_ORDER_IDENTITY", "reason": "intent_persistence_rejected", "broker_submit": False, "intent": intent}
+    _route_latency.mark("intent_persist_completed")
 
     # 3. 중복 key: DB + in-memory 합산
 
@@ -2130,6 +2171,7 @@ def route_order(
         allowed_symbols=allowed_symbols,
         current_position_symbols=current_position_symbols,
     )
+    _route_latency.mark("risk_gate_started")
     try:
         if is_tqqq_infinite:
             assert_tqqq_infinite_order_allowed(
@@ -2260,6 +2302,7 @@ def route_order(
             blocked_status = "WARN_DUPLICATE_EXIT_BLOCKED" if (side == "SELL" and duplicate_blocked) else "BLOCKED"
             return {"status": blocked_status, "reason": reason_text, "duplicate_blocked": duplicate_blocked, "intent": intent, "canonical_risk_state": gate_snapshot}
 
+    _route_latency.mark("risk_gate_passed")
     # This point is reachable only after the actual risk gate (including a
     # successful resize retry). Capture its result before all durable events.
     intent.setdefault("meta", {}).update({
@@ -2775,6 +2818,7 @@ def route_order(
                 intent[field] = value
                 lifecycle_meta[field] = value
         _us_claim_scope = None
+        _defer_new_buy_scope_check = False
         if (
             os.getenv("WSL_RUN_MARKET", "").strip().upper() == "US"
             and str(intent.get("strategy_owner") or "").upper() == "US_STANDARD"
@@ -2794,45 +2838,60 @@ def route_order(
             )
             if not all(_us_claim_scope.as_dict().values()):
                 raise RuntimeError("US_CLAIM_ORIGINAL_SCOPE_UNVERIFIED")
+            from trader.us.execution.account_authority import practice_standard_new_buy_fastpath
+            # New native practice BUY has no prior position source to bind.
+            # Move its exact prior-claim scope check, NOT its identity/claim
+            # authority, into the existing atomic outbox transaction below.
+            # Hold the row lock until claim + reservation + outbox commit.
+            _defer_new_buy_scope_check = (
+                _native_kis and not is_existing_position_buy
+                and os.getenv("US_ATOMIC_CLAIM_OUTBOX_ENABLED", "0") == "1"
+                and practice_standard_new_buy_fastpath(
+                    environment=account_env, side=side,
+                    strategy_owner=str(intent.get("strategy_owner") or "").upper(),
+                    position_action=position_action,
+                )
+            )
             _preclaim_engine = _get_engine_or_none()
             if _preclaim_engine is None:
                 raise RuntimeError("US_CLAIM_SCOPE_DB_UNAVAILABLE")
-            with _preclaim_engine.begin() as _preclaim_conn:
-                if (
-                    (side == "SELL" and _legacy_nine_auto_sell_proof is None)
-                    or (side == "BUY" and is_existing_position_buy)
-                ):
-                    # Same receipt and immutable source immediately before
-                    # the claim boundary, not just a caller-supplied cycle.
-                    from trader.us.execution.recovery_identity import (
-                        bind_existing_standard_order_buy_source,
+            if not _defer_new_buy_scope_check:
+                with _preclaim_engine.begin() as _preclaim_conn:
+                    if (
+                        (side == "SELL" and _legacy_nine_auto_sell_proof is None)
+                        or (side == "BUY" and is_existing_position_buy)
+                    ):
+                        # Same receipt and immutable source immediately before
+                        # the claim boundary, not just a caller-supplied cycle.
+                        from trader.us.execution.recovery_identity import (
+                            bind_existing_standard_order_buy_source,
+                        )
+                        bind_existing_standard_order_buy_source(
+                            intent, conn=_preclaim_conn, scope=_us_claim_scope,
+                            raw_account=_raw_account_key,
+                        )
+                    # A prior unknown one-share legacy stop under a fluctuating
+                    # PnL action key is not a new order entitlement. This checks
+                    # the same native-verified account/epoch/cycle *before* the
+                    # new semantic claim can be created.
+                    _legacy_stop_meta = intent.get("meta") if isinstance(intent.get("meta"), dict) else {}
+                    if (
+                        side == "SELL" and account_env == "practice"
+                        and _legacy_stop_meta.get("us_legacy_forward_management_version")
+                            == "US_LEGACY_NINE_V2_SELL_V1"
+                        and str(intent.get("exit_type") or "") in {
+                            "soft_stop_loss", "persistent_soft_stop_full_exit",
+                            "hard_stop_loss", "hard_stop_full_exit",
+                        }
+                    ):
+                        assert_no_conflicting_us_legacy_stop_claim(
+                            _preclaim_conn, scope=_us_claim_scope,
+                            prospective_action_key=claim_identity.action_key,
+                        )
+                    assert_preexisting_us_claim_scope(
+                        _preclaim_conn, action_key=claim_identity.action_key,
+                        scope=_us_claim_scope,
                     )
-                    bind_existing_standard_order_buy_source(
-                        intent, conn=_preclaim_conn, scope=_us_claim_scope,
-                        raw_account=_raw_account_key,
-                    )
-                # A prior unknown one-share legacy stop under a fluctuating
-                # PnL action key is not a new order entitlement. This checks
-                # the same native-verified account/epoch/cycle *before* the
-                # new semantic claim can be created.
-                _legacy_stop_meta = intent.get("meta") if isinstance(intent.get("meta"), dict) else {}
-                if (
-                    side == "SELL" and account_env == "practice"
-                    and _legacy_stop_meta.get("us_legacy_forward_management_version")
-                        == "US_LEGACY_NINE_V2_SELL_V1"
-                    and str(intent.get("exit_type") or "") in {
-                        "soft_stop_loss", "persistent_soft_stop_full_exit",
-                        "hard_stop_loss", "hard_stop_full_exit",
-                    }
-                ):
-                    assert_no_conflicting_us_legacy_stop_claim(
-                        _preclaim_conn, scope=_us_claim_scope,
-                        prospective_action_key=claim_identity.action_key,
-                    )
-                assert_preexisting_us_claim_scope(
-                    _preclaim_conn, action_key=claim_identity.action_key,
-                    scope=_us_claim_scope,
-                )
         from trader.us.db.repos import claim_execution_action, record_execution_action_observation
         # Stage A: persist the Claim and an immutable PRE-SUBMIT DB outbox
         # marker atomically.  The existing fsync journal below still proves
@@ -2907,6 +2966,16 @@ def route_order(
                 )
             try:
                 with _outbox_engine.begin() as _outbox_conn:
+                    if _defer_new_buy_scope_check:
+                        # Identical scope validator on the same connection,
+                        # before claim acquisition. Failure rolls back before
+                        # any native submit; no cached scope or omitted gate.
+                        if _preclaim_engine is not _outbox_engine:
+                            raise RuntimeError("US_CLAIM_SCOPE_DB_CHANGED")
+                        assert_preexisting_us_claim_scope(
+                            _outbox_conn, action_key=claim_identity.action_key,
+                            scope=_us_claim_scope,
+                        )
                     claim = claim_execution_action(
                         claim_identity,
                         attempt_id=_outbox_attempt,
@@ -3037,6 +3106,7 @@ def route_order(
                 "requires_reconcile": True,
                 "intent": intent,
             }
+        _route_latency.mark("claim_prepared")
         intent.setdefault("meta", {})["execution_action_key"] = claim.action_key
         if (
             side == "SELL"
@@ -3299,6 +3369,7 @@ def route_order(
             "tp_stage_released_pre_io": _tp_boundary_released,
             "intent": intent,
         }
+    _route_latency.mark("submit_ready")
     logger.info("[US_ORDER][SUBMIT] symbol=%s side=%s qty=%s price=%.4f", symbol, side, qty, price)
     logger.info(
         "[US_ORDER_SUBMIT_ATTEMPT] symbol=%s side=%s qty=%s limit_price=%.4f notional=%.4f",
@@ -3319,6 +3390,7 @@ def route_order(
 
     def _mark_broker_submit_boundary() -> None:
         nonlocal _http_boundary_mono
+        _route_latency.mark("pre_http_callback_started")
         # The first Stage4 check occurs before claim reservation. It is not
         # sufficient: rate limiting, journal I/O and account leases may take
         # time before the *actual* KIS POST boundary. Recheck broker evidence
@@ -3629,6 +3701,7 @@ def route_order(
             raise KisUSPreSubmitError(
                 f"CLAIM_OBSERVATION_FAILED_BEFORE_HTTP: {observation_error}"
             )
+        _route_latency.mark("claim_submitted")
         # A durable state transition itself may be slow. Do not call a
         # CREATED-only guard after this point, and never generally accept both
         # states. Verify strictly SUBMITTED and the same reserved Attempt.
@@ -3800,7 +3873,37 @@ def route_order(
                 )
         if context is not None and not context.broker_submit_allowed():
             raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
-        _http_boundary_mono = time.monotonic()
+        # Final read-only gate as close to the native request callback exit
+        # as possible. Metrics/logging must not silently age a refreshed
+        # quote beyond its source-specific freshness budget.
+        if _tp_quote is not None:
+            _last_decision_ok, _last_decision_reason = (
+                _tp_decision_fresh_for_native_http(
+                    intent, max_age_sec=_tp_max_age,
+                )
+            )
+            if not _last_decision_ok:
+                raise KisUSPreSubmitError(_last_decision_reason)
+            _last_quote_ok, _last_quote_reason = _tp_live_quote_threshold_proven(
+                intent, _tp_quote, now_epoch=time.time(), diagnostic_phase="WIRE",
+                practice_live_grace=_tp_practice_live_grace,
+                practice_quote_evidence=_tp_practice_quote_evidence,
+            )
+            if not _last_quote_ok:
+                raise KisUSPreSubmitError(_last_quote_reason)
+        # This is the successful *callback* boundary, not a broker ACK/fill.
+        # The previous label was emitted before the final TP wire check and
+        # could be reported for a provably unsent order. Keep telemetry off
+        # the critical price-age path, and publish only after the call.
+        if context is not None and not context.broker_submit_allowed():
+            raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
+        _route_latency.boundary_source = (
+            "NATIVE_KIS_PRE_HTTP_CALLBACK" if _native_kis and callable(set_submit_boundary)
+            else "ADAPTER_CALLBACK_ONLY"
+        )
+        _http_boundary_mono = _route_latency.mark("broker_boundary")
+
+    def _publish_existing_boundary_metrics():
         # Monotonic readiness is deliberately process-local (not persisted).
         _selected_ready = getattr(context, "_sell_selected_ready_by_symbol", None)
         _sell_ready = (
@@ -3901,24 +4004,6 @@ def route_order(
                     _metrics["sell_signal_to_broker_boundary_dropped_count"] = (
                         int(_metrics.get("sell_signal_to_broker_boundary_dropped_count", 0)) + 1
                     )
-        # Final read-only gate as close to the native request callback exit
-        # as possible. Metrics/logging must not silently age a refreshed
-        # quote beyond its source-specific freshness budget.
-        if _tp_quote is not None:
-            _last_decision_ok, _last_decision_reason = (
-                _tp_decision_fresh_for_native_http(
-                    intent, max_age_sec=_tp_max_age,
-                )
-            )
-            if not _last_decision_ok:
-                raise KisUSPreSubmitError(_last_decision_reason)
-            _last_quote_ok, _last_quote_reason = _tp_live_quote_threshold_proven(
-                intent, _tp_quote, now_epoch=time.time(), diagnostic_phase="WIRE",
-                practice_live_grace=_tp_practice_live_grace,
-                practice_quote_evidence=_tp_practice_quote_evidence,
-            )
-            if not _last_quote_ok:
-                raise KisUSPreSubmitError(_last_quote_reason)
 
     set_submit_boundary = getattr(kis_client, "set_before_order_http", None)
     clear_submit_boundary = getattr(kis_client, "clear_before_order_http", None)
@@ -3931,9 +4016,14 @@ def route_order(
             resp = kis_client.place_us_buy_order(symbol, exchange, qty, price)
         else:
             resp = kis_client.place_us_sell_order(symbol, exchange, qty, price)
+        _broker_returned_mono = _route_latency.mark("broker_call_returned")
         if _http_boundary_mono is not None:
             # Native KIS call duration, NOT ACK/fill proof; process-local only.
-            _elapsed_http_ms = (time.monotonic() - _http_boundary_mono) * 1000.0
+            _elapsed_http_ms = (_broker_returned_mono - _http_boundary_mono) * 1000.0
+            try:
+                _publish_existing_boundary_metrics()
+            except Exception:
+                logger.warning("[US_ORDER][BOUNDARY_TELEMETRY_UNAVAILABLE]")
             _timing_metrics = getattr(context, "metrics", None)
             if isinstance(_timing_metrics, dict):
                 _timing_calls = _timing_metrics.setdefault("broker_http_by_attempt_ms", {})
@@ -3948,16 +4038,25 @@ def route_order(
             logger.info(
                 "[US_ORDER][BROKER_CALL_RETURNED] symbol=%s side=%s attempt=%s elapsed_ms=%.2f",
                 symbol_upper, side, intent["submit_attempt_id"],
-                (time.monotonic() - _http_boundary_mono) * 1000.0,
+                _elapsed_http_ms,
             )
+        _route_latency.emit(symbol=symbol_upper, side=side, attempt_id=intent["submit_attempt_id"],
+                            outcome="CALL_RETURNED")
     except Exception as exc:
+        _broker_exception_mono = _route_latency.mark("broker_call_exception")
         if _http_boundary_mono is not None:
+            try:
+                _publish_existing_boundary_metrics()
+            except Exception:
+                logger.warning("[US_ORDER][BOUNDARY_TELEMETRY_UNAVAILABLE]")
             logger.warning(
                 "[US_ORDER][BROKER_CALL_EXCEPTION] symbol=%s side=%s attempt=%s elapsed_ms=%.2f type=%s",
                 symbol_upper, side, intent["submit_attempt_id"],
-                (time.monotonic() - _http_boundary_mono) * 1000.0,
+                (_broker_exception_mono - _http_boundary_mono) * 1000.0,
                 type(exc).__name__,
             )
+        _route_latency.emit(symbol=symbol_upper, side=side, attempt_id=intent["submit_attempt_id"],
+                            outcome="CALL_EXCEPTION" if _http_boundary_mono is not None else "NO_BOUNDARY_OBSERVED")
         if isinstance(exc, KisUSPreSubmitError):
             # Exception text may contain credentials/URLs: log only allowlisted
             # guard codes and exception classes, while preserving journal detail.
@@ -4217,6 +4316,7 @@ def route_order(
         return {"status": "BROKER_SUBMIT_RESULT_UNKNOWN", "kis_ack": True, "broker_submit": True,
                 "retry_order": False, "requires_reconcile": True, "raw_response": resp,
                 "execution_integrity_error": observation_error, "intent": intent}
+    _route_latency.mark("broker_ack_observed")
     try:
         append_order_event("BROKER_ACK_RECEIVED", intent, context=context, broker_order_no=order_no,
                            broker_status="ACK", raw_response=resp,
@@ -4272,6 +4372,10 @@ def route_order(
     ack_db_saved = False
     try:
         ack_db_saved = bool(_persist_with_trade_date(save_order_ack, ack_result))
+        if ack_db_saved:
+            _route_latency.mark("ack_db_saved")
+        _route_latency.emit(symbol=symbol_upper, side=side, attempt_id=intent["submit_attempt_id"],
+                            outcome="ACK_DB_SAVED" if ack_db_saved else "ACK_DB_NOT_SAVED")
         if ack_db_saved and observation_error:
             return {
                 "status": "ACK_CLAIM_OBSERVATION_FAILED_RECONCILE_REQUIRED",
@@ -4300,6 +4404,9 @@ def route_order(
     if ack_db_saved:
         try:
             append_order_event("DB_ACK_PERSISTED", intent, context=context, broker_order_no=order_no or "", broker_status="ACK")
+            _route_latency.mark("ack_journal_saved")
+            _route_latency.emit(symbol=symbol_upper, side=side, attempt_id=intent["submit_attempt_id"],
+                                outcome="ACK_JOURNAL_SAVED")
         except Exception as exc:
             logger.critical("[US_ORDER][DB_ACK_JOURNAL_FAILED] order_no=%s err=%s", order_no, exc)
             return {"status": "DB_ACK_JOURNAL_FAILED_RECONCILE_REQUIRED", "symbol": symbol,

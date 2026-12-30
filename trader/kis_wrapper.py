@@ -53,6 +53,9 @@ from trader.marketdata.kis_ws_price import get_kis_ws_price_service
 from trader.eventlog import emit_event
 from trader.kr_price_utils import krx_tick, normalize_kr_order_price, normalize_kr_etf_order_price
 
+from trader.kr.tick_io_trace import (measure_kr_tick_io, kr_tick_io_wait_reason,
+    current_kr_tick_wait_reason)
+
 logger = logging.getLogger(__name__)
 
 
@@ -250,6 +253,10 @@ _ORDER_BLOCK_STATE: Dict[str, Any] = {"date": None, "reason": None}
 _DAILY_CAP_WARNED = False
 _BALANCE_CACHE_INVALID_LOGGED = False
 _KIS_BREAKER_LOCK = threading.Lock()
+# Process-local lease; concurrent callers of the same practice account may
+# not launch a second paginated balance probe. No snapshot is shared.
+_KR_BALANCE_PROBE_LOCK = threading.Lock()
+_KR_BALANCE_PROBES: set[tuple[str, str, str]] = set()
 _KIS_BREAKER_STATE: dict | None = None
 _KIS_BREAKER_WINDOW_SEC = int(os.getenv("KIS_BREAKER_WINDOW_SEC", "300") or "300")
 _KIS_BREAKER_THRESHOLD_ORDER = int(os.getenv("KIS_BREAKER_THRESHOLD_ORDER", "2") or "2")
@@ -295,6 +302,10 @@ class KisBalanceCircuitOpen(KisBalanceUnavailable):
     """Known open balance circuit, not a recoverable page error this cycle."""
 
 
+class KisBalancePreRequestDeferred(KisBalanceUnavailable):
+    """A local admission/deadline/lease prevented any balance request."""
+
+
 class KisPsblOrderCircuitOpen(KisTemporaryError):
     """Known open orderable-cash circuit; no additional request this cycle."""
 
@@ -314,6 +325,9 @@ def is_kr_order_submit_outcome_ambiguous(exc: BaseException) -> bool:
     Every other temporary order error is fenced for broker reconciliation so
     the caller never blindly submits the same economic order again.
     """
+    from trader.kr.session_stop import PB1SessionStopOrderOutcomeUnknown
+    if isinstance(exc, PB1SessionStopOrderOutcomeUnknown):
+        return True
     if isinstance(exc, KisOrderPreSubmitBlocked):
         return False
     if not isinstance(exc, KisTemporaryError):
@@ -367,6 +381,10 @@ def kr_tick_remaining_sec(stage_deadline: float | None = None) -> float:
         deadlines.append(float(tick_deadline))
     if stage_deadline is not None:
         deadlines.append(float(stage_deadline))
+    from trader.kr.session_stop import session_drain_deadline
+    drain_deadline = session_drain_deadline()
+    if drain_deadline is not None:
+        deadlines.append(drain_deadline)
     if not deadlines:
         return float("inf")
     return max(0.0, min(deadlines) - time.monotonic())
@@ -413,8 +431,13 @@ def _kr_sleep_with_budget(
             remaining,
         )
         return False
-    time.sleep(delay)
-    return True
+    from trader.kr.session_stop import session_drain_scope_active, session_drain_sleep
+    with measure_kr_tick_io("KIS_WAIT", current_kr_tick_wait_reason()):
+        if not session_drain_scope_active():
+            # Retain original unscoped sleep and its existing clock contract.
+            time.sleep(delay)
+            return True
+        return session_drain_sleep(delay, monotonic=time.monotonic, sleep=time.sleep)
 
 
 class DataEmptyError(Exception):
@@ -818,6 +841,28 @@ def _psbl_order_circuit_fast_fail_enabled(env: str, method: str, url: str) -> bo
     )
 
 
+def _kr_balance_fast_fail_enabled(env: str, method: str, url: str) -> bool:
+    return (
+        str(env or "").lower() == "practice"
+        and method.upper() == "GET"
+        and _endpoint_path(url) == "/uapi/domestic-stock/v1/trading/inquire-balance"
+        and os.getenv("KR_BALANCE_CIRCUIT_FAST_FAIL", "1") == "1"
+    )
+
+
+def _require_kr_balance_circuit_ready(method: str, url: str, stage: str) -> None:
+    is_open, until = _breaker_check(method, url)
+    if is_open:
+        logger.warning(
+            "[KR_BALANCE][CIRCUIT_OPEN] stage=%s scope=process_endpoint "
+            "remaining_sec=%.3f run_id=%s tick_index=%s action=FAIL_CLOSED native_request=0",
+            stage, max(0.0, float(until or 0) - time.time()),
+            os.getenv("TRADER_RUN_ID") or "NO_RUN_ID",
+            os.getenv("PB1_LOOP_TICK_INDEX") or "NO_LOOP",
+        )
+        raise KisBalanceCircuitOpen("KR_BALANCE_CIRCUIT_OPEN")
+
+
 def _require_psbl_order_circuit_ready(method: str, url: str, stage: str) -> None:
     is_open, until = _breaker_check(method, url)
     if is_open:
@@ -1156,6 +1201,34 @@ def _is_raw_balance_snapshot(snapshot: Any) -> bool:
     return False
 
 
+def _practice_krx_year_end_order_block(now: datetime, environment: str) -> Optional[str]:
+    """Exact published KRX regular-session exceptions, not scheduler admission.
+
+    KRX notice 2026-12-17 (20261216003059): last session Dec 30,
+    next session Jan 4 at 10:00 KST. Keep the existing regular-session end,
+    all other dates, data collection, reconciliation and real account paths.
+    """
+    if str(environment or "").lower() != "practice":
+        return None
+    kst = pytz.timezone("Asia/Seoul")
+    local = now.astimezone(kst) if now.tzinfo is not None else kst.localize(now)
+    day = local.date().isoformat()
+    if day in {"2026-12-31", "2027-01-01"}:
+        return "KRX_YEAR_END_NO_REGULAR_SESSION"
+    if day == "2027-01-04" and (local.hour, local.minute) < (10, 0):
+        return "KRX_FIRST_SESSION_DELAYED_OPEN"
+    return None
+
+
+def _assert_practice_krx_year_end_order_open(environment: str, method: str, path: str) -> None:
+    if method.upper() != "POST" or path != "/uapi/domestic-stock/v1/trading/order-cash":
+        return
+    reason = _practice_krx_year_end_order_block(now_kst(), environment)
+    if reason is not None:
+        logger.warning("[KRX][REGULAR_SESSION][PRE_IO_DENIED] reason=%s native_request=0", reason)
+        raise OrderBlockedError(reason)
+
+
 def _order_block_reason(now: datetime | None = None) -> Optional[str]:
     now = now or now_kst()
     state_date = _ORDER_BLOCK_STATE.get("date")
@@ -1473,8 +1546,12 @@ class KisAPI:
         self._last_http_request_at = time.time()
 
     def invalidate_balance_cache(self, *, reason: str, codes: list[str] | None = None) -> None:
-        self._balance_cache = None
-        self._balance_cache_at = None
+        with _KR_BALANCE_PROBE_LOCK:
+            # A concurrently running probe cannot republish a cache built
+            # before this order/receipt invalidation.
+            self._balance_invalidation_version = getattr(self, "_balance_invalidation_version", 0) + 1
+            self._balance_cache = None
+            self._balance_cache_at = None
         logger.info(
             "[BALANCE][CACHE][INVALIDATE] reason=%s codes=%s",
             reason,
@@ -1665,6 +1742,7 @@ class KisAPI:
         - [2026-05-01] endpoint별 proactive throttle (inquire_daily_chart 0.7s, order_cash 0.5s, inquire_price 0.4s)
         - [2026-05-01] EGW002 exponential backoff + circuit breaker
         """
+        _assert_practice_krx_year_end_order_open(getattr(self, "env", None), method, _endpoint_path(url))
         strategy_mode = os.getenv("STRATEGY_MODE", "").upper()
         force_http = os.getenv("FORCE_HTTP", "0").strip() == "1"
         allow_data_http_in_diag_raw = os.getenv("ALLOW_KIS_DATA_HTTP_IN_DIAG", "0").strip()
@@ -1679,6 +1757,11 @@ class KisAPI:
             endpoint or _endpoint_name(url),
         )
         
+        # Check the owned drain before optional admission/throttle work.
+        from trader.kr.session_stop import check_native_http_stop, session_drain_deadline
+        if session_drain_deadline() is not None:
+            check_native_http_stop(environment=self.env, method=method, path=_endpoint_path(url),
+                                   monotonic=time.monotonic)
         # ✅ Proactive endpoint-specific throttling
         if endpoint and self._rate_limit_safe_enabled():
             endpoint_intervals = {
@@ -1698,10 +1781,11 @@ class KisAPI:
                             "[KIS][ENDPOINT_THROTTLE] endpoint=%s sleep=%.3f min_interval=%.3f",
                             endpoint, sleep_sec, min_interval,
                         )
-                        if not _kr_sleep_with_budget(
-                            sleep_sec, stage_deadline=getattr(self, "_kr_stage_deadline", None)
-                        ):
-                            raise KisTemporaryError("KR_TICK_DEADLINE_EXHAUSTED_DURING_ENDPOINT_THROTTLE")
+                        with kr_tick_io_wait_reason("ENDPOINT_THROTTLE"):
+                            if not _kr_sleep_with_budget(
+                                sleep_sec, stage_deadline=getattr(self, "_kr_stage_deadline", None)
+                            ):
+                                raise KisTemporaryError("KR_TICK_DEADLINE_EXHAUSTED_DURING_ENDPOINT_THROTTLE")
                     self._limiter.last_at[endpoint] = time.time()
         
         # ✅ MINERVINI_ONLY: FORCE_HTTP 없으면 전체 차단
@@ -1750,13 +1834,15 @@ class KisAPI:
 
         endpoint_name = endpoint or _endpoint_name(url)
         path_lower = _endpoint_path(url)
+        check_native_http_stop(environment=self.env, method=method, path=path_lower,
+                               monotonic=time.monotonic)
         no_retry_inquire_investor = "inquire-investor" in path_lower
-        balance_fast_fail = (
+        practice_balance_read = (
             str(self.env or "").lower() == "practice"
             and method.upper() == "GET"
             and path_lower == "/uapi/domestic-stock/v1/trading/inquire-balance"
-            and os.getenv("KR_BALANCE_CIRCUIT_FAST_FAIL", "1") == "1"
         )
+        balance_fast_fail = _kr_balance_fast_fail_enabled(self.env, method, url)
 
         psbl_fast_fail = _psbl_order_circuit_fast_fail_enabled(self.env, method, url)
         protected_read_fast_fail = balance_fast_fail or psbl_fast_fail
@@ -1765,18 +1851,8 @@ class KisAPI:
             if psbl_fast_fail:
                 _require_psbl_order_circuit_ready(method, url, stage)
                 return
-            if not balance_fast_fail:
-                return
-            is_open, until = _breaker_check(method, url)
-            if is_open:
-                logger.warning(
-                    "[KR_BALANCE][CIRCUIT_OPEN] stage=%s scope=process_endpoint "
-                    "remaining_sec=%.3f run_id=%s tick_index=%s action=FAIL_CLOSED",
-                    stage, max(0.0, float(until or 0) - time.time()),
-                    os.getenv("TRADER_RUN_ID") or "NO_RUN_ID",
-                    os.getenv("PB1_LOOP_TICK_INDEX") or "NO_LOOP",
-                )
-                raise KisBalanceCircuitOpen("KR_BALANCE_CIRCUIT_OPEN")
+            if balance_fast_fail:
+                _require_kr_balance_circuit_ready(method, url, stage)
 
         # A known-open circuit must not consume the local/observer/shared
         # admission budget, or make the outer pager sleep and retry.
@@ -1967,8 +2043,33 @@ class KisAPI:
                         raise KisTemporaryError("KR_SHARED_HTTP_PRE_REQUEST_" + admission_reason)
             if shared_http_enabled:
                 _require_protected_read_circuit_ready("before_http")
+            # One native attempt may reach an explicit body rejection and
+            # then the generic temporary-error handler. Record it once.
+            # A local deadline before the request is not a broker failure.
+            balance_native_started = False
+            balance_failure_recorded = False
+            balance_failure_reason = "HTTP_TEMPORARY"
+
+            def _record_attempt_failure(reason: str) -> None:
+                nonlocal balance_failure_recorded
+                if practice_balance_read:
+                    if not balance_native_started or balance_failure_recorded:
+                        return
+                    balance_failure_recorded = True
+                    logger.warning(
+                        "[KR_BALANCE][BREAKER_NATIVE_FAILURE] rid=%s attempt=%s "
+                        "reason=%s native_request=1 run_id=%s tick_index=%s",
+                        native_request_id, i, reason,
+                        os.getenv("TRADER_RUN_ID") or "NO_RUN_ID",
+                        os.getenv("PB1_LOOP_TICK_INDEX") or "NO_LOOP",
+                    )
+                _breaker_record_temp_failure(method, url)
+
             try:
                 stage_deadline = getattr(self, "_kr_stage_deadline", None)
+                if method.upper() == "GET":
+                    check_native_http_stop(environment=self.env, method=method, path=path_lower,
+                                           monotonic=time.monotonic)
                 request_timeout = _kr_bounded_timeout(
                     configured_timeout, stage_deadline=stage_deadline
                 )
@@ -2019,6 +2120,19 @@ class KisAPI:
                         "action=CONTINUE_ORIGINAL_BROKER_REQUEST",
                         type(_latency_exc).__name__,
                     )
+                # Final cooperative PB1 entry-only stop check after every
+                # admission and before the actual native HTTP attempt marker.
+                # On the other side of this boundary, never infer no-send from
+                # TERM; retain normal ACK or uncertain-response handling.
+                _assert_practice_krx_year_end_order_open(self.env, method, path_lower)
+                check_native_http_stop(environment=self.env, method=method, path=path_lower,
+                                       native_boundary=True, monotonic=time.monotonic)
+                if method.upper() == "GET" and session_drain_deadline() is not None:
+                    # TERM may arrive between earlier sizing and admission.
+                    # Bound the allowed receipt read at the final native seam.
+                    request_timeout = _kr_bounded_timeout(
+                        configured_timeout, stage_deadline=stage_deadline
+                    )
                 # One source event per *actual* HTTP attempt. The receipt
                 # identifier is created only at the network boundary, never
                 # when an OHLCV response is replayed from memory or disk.
@@ -2064,16 +2178,19 @@ class KisAPI:
                         )
 
                 try:
-                    if method.upper() == "POST" and path.endswith("/trading/order-cash"):
-                        from trader._s03_transport_timing_candidate import invoke
-                        resp = invoke("KR", lambda: self.session.request(method, url, timeout=request_timeout, **kwargs), environment=self.env)
-                    else:
-                        resp = self.session.request(
-                            method,
-                            url,
-                            timeout=request_timeout,
-                            **kwargs,
-                        )
+                    with measure_kr_tick_io("KIS_HTTP", endpoint_name) as io_sample:
+                        if method.upper() == "POST" and path.endswith("/trading/order-cash"):
+                            from trader._s03_transport_timing_candidate import invoke
+                            resp = invoke("KR", lambda: self.session.request(method, url, timeout=request_timeout, **kwargs), environment=self.env)
+                        else:
+                            balance_native_started = practice_balance_read
+                            resp = self.session.request(
+                                method,
+                                url,
+                                timeout=request_timeout,
+                                **kwargs,
+                            )
+                        io_sample.http_status(resp.status_code)
                 except Exception as native_exc:
                     if detail_balance_read:
                         detail_attempt_ended = time.monotonic()
@@ -2097,7 +2214,7 @@ class KisAPI:
                 except (AttributeError, TypeError):
                     pass
                 status = resp.status_code
-                if detail_balance_read and status != 500:
+                if detail_balance_read and status != 500 and not (practice_balance_read and 200 <= status < 300):
                     _log_balance_read_detail("HTTP_RESPONSE", status, quota_reject=status == 429)
                 if native_audit:
                     logger.info(
@@ -2172,6 +2289,8 @@ class KisAPI:
                             pass
                     if detail_balance_read and status == 500:
                         _log_balance_read_detail("HTTP_RESPONSE", status, quota_reject=rate_limited_500)
+                    if practice_balance_read:
+                        balance_failure_reason = "HTTP_QUOTA_REJECT" if status == 429 or rate_limited_500 else f"HTTP_{status}"
                     if status == 429 or rate_limited_500:
                         _publish_shared_cooldown()
                     if rate_limited_500:
@@ -2240,6 +2359,11 @@ class KisAPI:
                             f"KR_ORDER_RESPONSE_JSON_UNPARSEABLE status={status} endpoint={_endpoint_name(url)} err={type(json_err).__name__}"
                         ) from json_err
                     body = None
+                if detail_balance_read and practice_balance_read and 200 <= status < 300:
+                    _log_balance_read_detail(
+                        "HTTP_RESPONSE" if isinstance(body, dict) else "HTTP_JSON_UNPROVEN",
+                        status, quota_reject=isinstance(body, dict) and _is_egw002_error(body, str(body.get("msg_cd") or "")),
+                    )
                 if isinstance(body, dict):
                     msg_cd = str(body.get("msg_cd") or "").strip()
                     msg_text = str(body.get("msg1") or "").lower()
@@ -2281,7 +2405,7 @@ class KisAPI:
                                 msg_cd,
                             )
                             return resp
-                        _breaker_record_temp_failure(method, url)
+                        _record_attempt_failure("BODY_EGW002")
                         gate.set_global_cooldown(
                             str(self.env or "practice"),
                             account_key,
@@ -2414,12 +2538,17 @@ class KisAPI:
                     logger.warning("[KIS][HTTP_FAIL] method=%s url=%s params=%s json=%s headers=%s status=%s elapsed_ms=%.0f resp_text=%s",
                                    method, url, params_masked, json_masked, headers_masked, status, elapsed_ms, resp.text[:500])
                     raise KisPermanentError(f"HTTP {status} for {url}")
-                _breaker_record_success(method, url)
+                # An HTTP success is not a verified practice balance: a
+                # malformed/later page can still invalidate the whole book.
+                # Reset only once the complete snapshot passes its shape and
+                # terminal-page proof in inquire_balance_all.
+                if not practice_balance_read:
+                    _breaker_record_success(method, url)
                 consecutive_temp_failures = 0  # Reset on success
                 return resp
             except requests.exceptions.SSLError as e:
                 logger.warning("[NET:SSL_ERROR] attempt=%s url=%s err=%s", i, url, e)
-                _breaker_record_temp_failure(method, url)
+                _record_attempt_failure("TLS_ERROR" if practice_balance_read else "HTTP_TEMPORARY")
                 last_err = e
                 consecutive_temp_failures += 1
                 if reset_on_error and not reset_done and consecutive_temp_failures >= 2:
@@ -2427,7 +2556,7 @@ class KisAPI:
                     reset_done = True
             except requests.exceptions.RequestException as e:
                 logger.warning("[NET:REQ_ERROR] attempt=%s url=%s err=%s", i, url, e)
-                _breaker_record_temp_failure(method, url)
+                _record_attempt_failure(_balance_read_transport_reason(e) if practice_balance_read else "HTTP_TEMPORARY")
                 last_err = e
                 consecutive_temp_failures += 1
                 if reset_on_error and not reset_done and consecutive_temp_failures >= 2:
@@ -2437,7 +2566,15 @@ class KisAPI:
                 raise
             except KisTemporaryError as e:
                 logger.warning("[NET:TEMP_ERROR] attempt=%s url=%s err=%s", i, url, e)
-                _breaker_record_temp_failure(method, url)
+                if practice_balance_read and not balance_native_started:
+                    logger.warning(
+                        "[KR_BALANCE][PRE_REQUEST_DEFER] reason=LOCAL_DEADLINE_OR_ADMISSION "
+                        "native_request=0 run_id=%s tick_index=%s",
+                        os.getenv("TRADER_RUN_ID") or "NO_RUN_ID",
+                        os.getenv("PB1_LOOP_TICK_INDEX") or "NO_LOOP",
+                    )
+                    raise KisBalancePreRequestDeferred("KR_BALANCE_LOCAL_DEFER_BEFORE_HTTP") from e
+                _record_attempt_failure(balance_failure_reason)
                 last_err = e
                 consecutive_temp_failures += 1
                 if reset_on_error and not reset_done and consecutive_temp_failures >= 2:
@@ -2465,10 +2602,11 @@ class KisAPI:
                 sleep_s,
                 last_err,
             )
-            if not _kr_sleep_with_budget(
-                sleep_s, stage_deadline=getattr(self, "_kr_stage_deadline", None)
-            ):
-                raise KisTemporaryError("KR_TICK_DEADLINE_EXHAUSTED_BEFORE_KIS_RETRY")
+            with kr_tick_io_wait_reason("HTTP_RETRY"):
+                if not _kr_sleep_with_budget(
+                    sleep_s, stage_deadline=getattr(self, "_kr_stage_deadline", None)
+                ):
+                    raise KisTemporaryError("KR_TICK_DEADLINE_EXHAUSTED_BEFORE_KIS_RETRY")
         raise KisTemporaryError(f"request failed after retries: {url} err={last_err}")
 
     @classmethod
@@ -2525,7 +2663,9 @@ class KisAPI:
                         "[토큰] rate limit 감지 -> cache reload before retry retry_after=%s",
                         retry_after,
                     )
-                    time.sleep(retry_after)
+                    from trader.kr.session_stop import session_drain_sleep
+                    if not session_drain_sleep(retry_after, monotonic=time.monotonic, sleep=time.sleep):
+                        raise
                     cache_after_wait = self._load_token_cache_file(cache_path, time.time())
                     if cache_after_wait:
                         return cache_after_wait
@@ -2534,7 +2674,9 @@ class KisAPI:
                     msg = str(exc)
                     if "EGW00133" in msg or "1분당 1회" in msg or "1분 1회" in msg or "1 minute" in msg:
                         logger.warning("[토큰] legacy rate-limit text 감지 -> cache reload before retry retry_after=65")
-                        time.sleep(65)
+                        from trader.kr.session_stop import session_drain_sleep
+                        if not session_drain_sleep(65, monotonic=time.monotonic, sleep=time.sleep):
+                            raise KisTokenRateLimitError(str(exc), retry_after=65) from exc
                         cache_after_wait = self._load_token_cache_file(cache_path, time.time())
                         if cache_after_wait:
                             return cache_after_wait
@@ -4919,6 +5061,13 @@ class KisAPI:
     def _inquire_balance_page(self, fk: str, nk: str) -> dict:
         """잔고 1페이지 호출(예외는 상위에서 처리)."""
         url = f"{API_BASE_URL}/uapi/domestic-stock/v1/trading/inquire-balance"
+        from trader.kr.session_stop import session_drain_deadline
+        if self.env == "practice" and session_drain_deadline() is not None:
+            # Stop before token acquisition, quota admission or native read.
+            # No broker failure, no authoritative empty account.
+            raise KisBalancePreRequestDeferred("KR_SESSION_STOP_REQUESTED")
+        if _kr_balance_fast_fail_enabled(self.env, "GET", url):
+            _require_kr_balance_circuit_ready("GET", url, "before_headers")
         meta = self._account_param_meta()
         tr_list = _pick_tr(self.env, "BALANCE")
         if not tr_list:
@@ -5002,6 +5151,29 @@ class KisAPI:
         return payload
 
     def inquire_balance_all(self, *, max_empty_retry: int = 2, max_pages: int = 20) -> dict:
+        if str(getattr(self, "env", "") or "").lower() != "practice":
+            return self._inquire_balance_all_serial(max_empty_retry=max_empty_retry, max_pages=max_pages)
+        # Missing account identity falls into one conservative lease; the
+        # existing per-page native account validation remains authoritative.
+        key = ("practice", str(getattr(self, "CANO", "") or ""),
+               str(getattr(self, "ACNT_PRDT_CD", "") or ""))
+        with _KR_BALANCE_PROBE_LOCK:
+            if key in _KR_BALANCE_PROBES:
+                logger.warning(
+                    "[KR_BALANCE][PROBE_INFLIGHT] scope=process_account native_request=0 "
+                    "run_id=%s tick_index=%s action=FAIL_CLOSED_NO_CACHE_SHARE",
+                    os.getenv("TRADER_RUN_ID") or "NO_RUN_ID",
+                    os.getenv("PB1_LOOP_TICK_INDEX") or "NO_LOOP",
+                )
+                raise KisBalancePreRequestDeferred("KR_BALANCE_PROBE_INFLIGHT")
+            _KR_BALANCE_PROBES.add(key)
+        try:
+            return self._inquire_balance_all_serial(max_empty_retry=max_empty_retry, max_pages=max_pages)
+        finally:
+            with _KR_BALANCE_PROBE_LOCK:
+                _KR_BALANCE_PROBES.discard(key)
+
+    def _inquire_balance_all_serial(self, *, max_empty_retry: int = 2, max_pages: int = 20) -> dict:
         """
         ✅ 페이징/디바운스 적용 잔고 전체 조회
         반환: {'output1': [...], 'output2': {...}, 'ctx_area_fk100': '...', 'ctx_area_nk100': '...'}
@@ -5026,6 +5198,7 @@ class KisAPI:
                 "_source": "http_disabled_stub",
             }
         
+        native_practice = str(getattr(self, "env", "") or "").lower() == "practice"
         fk = nk = ""
         all_rows: List[dict] = []
         out2_last = None  # 🔸 요약 블록(예수금 등) → '첫 페이지' 것만 유지
@@ -5033,13 +5206,18 @@ class KisAPI:
         last_error: Exception | None = None
         page_count = 0
         seen_cursors: set[tuple[str, str]] = set()
+        from trader.kr.session_stop import PB1SessionStopBeforeRead
         while True:
             page_count += 1
             if page_count > max(1, int(max_pages)):
                 raise KisBalanceUnavailable("KR_BALANCE_PAGINATION_INCOMPLETE")
             try:
                 j = self._inquire_balance_page(fk, nk)
-            except KisBalanceCircuitOpen:
+            except PB1SessionStopBeforeRead as stop_exc:
+                # TERM during headers/admission cannot turn a partially read
+                # book into a complete balance or count as a broker failure.
+                raise KisBalancePreRequestDeferred("KR_SESSION_STOP_REQUESTED") from stop_exc
+            except (KisBalanceCircuitOpen, KisBalancePreRequestDeferred):
                 # Preserve whole-snapshot uncertainty. Never return any
                 # preceding pages, or spend retries on a known open circuit.
                 raise
@@ -5076,6 +5254,16 @@ class KisAPI:
                     continue
                 raise KisBalanceUnavailable(str(e)) from e
 
+            if native_practice and (
+                not isinstance(j, dict) or str(j.get("rt_cd")) != "0"
+                or not isinstance(j.get("output1"), list)
+                or any(not isinstance(row, dict) for row in j["output1"])
+                or any(j.get(k) for k in ("_stub", "_diag_stub", "_kis_disabled"))
+            ):
+                # Native page success and holdings shape must be explicit.
+                # A missing output1 is never a verified empty account.
+                logger.warning("[KR_BALANCE][PAGE_INVALID] reason=UNPROVEN_NATIVE_PAGE native_request=1")
+                raise KisBalanceUnavailable("KR_BALANCE_NATIVE_PAGE_UNPROVEN")
             logger.info(
                 "[BALANCE][PAGE_RECV] rt_cd=%s msg_cd=%s rows=%s has_output2=%s",
                 j.get("rt_cd"),
@@ -5134,6 +5322,19 @@ class KisAPI:
             seen_cursors.add(cursor)
             fk, nk = cursor
 
+        if native_practice:
+            summary_row = out2_last[0] if isinstance(out2_last, list) and out2_last else out2_last
+            if not isinstance(summary_row, dict) or not summary_row:
+                logger.warning("[KR_BALANCE][PAGE_INVALID] reason=MISSING_SUMMARY native_request=1")
+                raise KisBalanceUnavailable("KR_BALANCE_COMPLETE_SUMMARY_UNPROVEN")
+            # The terminal cursor and all page shapes are now proved.
+            _breaker_record_success("GET", f"{API_BASE_URL}/uapi/domestic-stock/v1/trading/inquire-balance")
+            logger.info(
+                "[KR_BALANCE][ORIGINAL_BOOK_COMPLETE] pages=%d holdings=%d "
+                "run_id=%s tick_index=%s",
+                page_count, len(all_rows), os.getenv("TRADER_RUN_ID") or "NO_RUN_ID",
+                os.getenv("PB1_LOOP_TICK_INDEX") or "NO_LOOP",
+            )
         out2_summary = _summarize_balance_output2(out2_last or {})
         logger.info(
             "[BALANCE][RESP_SUMMARY] rows=%s has_output2=%s cash=%s order_possible_cash=%s market_value=%s total_asset=%s parser=%s",
@@ -5184,32 +5385,34 @@ class KisAPI:
         return_raw: bool = False,
     ) -> Dict[str, object] | tuple[Dict[str, object], str] | tuple[Dict[str, object], str, Dict[str, object]]:
         source = "api"
+        native_practice = str(getattr(self, "env", "") or "").lower() == "practice"
         raw_snapshot: Dict[str, object] | None = None
         if os.getenv("KIS_FORCE_500_BALANCE", "0") == "1":
             logger.warning("[BALANCE][FORCE_500] env=KIS_FORCE_500_BALANCE=1 -> skip cache and raise")
             raise KisTemporaryError("forced_500_balance")
-        if not force and self._balance_cache is not None:
-            age_s = (now_kst() - self._balance_cache_at).total_seconds() if self._balance_cache_at else 0.0
-            cached = _deepcopy_json(self._balance_cache)
-            normalized = _normalize_balance_snapshot(cached)
-            if normalized:
-                logger.info("[KIS][BALANCE_CACHE] hit=True age_s=%.1f", age_s)
-                self._balance_cache = _deepcopy_json(normalized)
-                source = "wrapper_cache"
-                if return_source and return_raw:
-                    return normalized, source, _deepcopy_json(normalized)
-                if return_source:
-                    return normalized, source
-                return normalized
-            global _BALANCE_CACHE_INVALID_LOGGED
-            if not _BALANCE_CACHE_INVALID_LOGGED:
-                if isinstance(cached, dict) and cached.get("rt_cd") not in (None, "0"):
-                    reason = f"rt_cd_{cached.get('rt_cd')}"
-                else:
-                    reason = "normalize_failed"
-                logger.warning("[KIS][BALANCE_CACHE][INVALID] reason=%s -> refetching raw", reason)
-                _BALANCE_CACHE_INVALID_LOGGED = True
-            force = True
+        with _KR_BALANCE_PROBE_LOCK:
+            if not force and self._balance_cache is not None:
+                age_s = (now_kst() - self._balance_cache_at).total_seconds() if self._balance_cache_at else 0.0
+                cached = _deepcopy_json(self._balance_cache)
+                normalized = _normalize_balance_snapshot(cached)
+                if normalized:
+                    logger.info("[KIS][BALANCE_CACHE] hit=True age_s=%.1f", age_s)
+                    self._balance_cache = _deepcopy_json(normalized)
+                    source = "wrapper_cache"
+                    if return_source and return_raw:
+                        return normalized, source, _deepcopy_json(normalized)
+                    if return_source:
+                        return normalized, source
+                    return normalized
+                global _BALANCE_CACHE_INVALID_LOGGED
+                if not _BALANCE_CACHE_INVALID_LOGGED:
+                    if isinstance(cached, dict) and cached.get("rt_cd") not in (None, "0"):
+                        reason = f"rt_cd_{cached.get('rt_cd')}"
+                    else:
+                        reason = "normalize_failed"
+                    logger.warning("[KIS][BALANCE_CACHE][INVALID] reason=%s -> refetching raw", reason)
+                    _BALANCE_CACHE_INVALID_LOGGED = True
+                force = True
         logger.info("[KIS][BALANCE_CACHE] hit=False force=%s", force)
         snap: dict = {}
         prior_stage_deadline = getattr(self, "_kr_stage_deadline", None)
@@ -5227,6 +5430,10 @@ class KisAPI:
                 configured_balance_budget, max(0.0, tick_remaining - routing_reserve)
             )
         if balance_budget <= 0.05:
+            if native_practice:
+                with _KR_BALANCE_PROBE_LOCK:
+                    self._balance_cache = None
+                    self._balance_cache_at = None
             logger.warning(
                 "[KR_KIS_IO][BUDGET_FAILURE] stage=balance_pre_fetch "
                 "tick_remaining_sec=%.3f reserve_sec=%.3f configured_sec=%.3f "
@@ -5234,6 +5441,8 @@ class KisAPI:
                 tick_remaining, routing_reserve, configured_balance_budget, balance_budget,
             )
             raise KisBalanceUnavailable("KR_BALANCE_BUDGET_EXHAUSTED_BEFORE_FETCH")
+        with _KR_BALANCE_PROBE_LOCK:
+            invalidation_version = getattr(self, "_balance_invalidation_version", 0)
         balance_started_mono = time.monotonic()
         balance_fetch_outcome = "INVALID_OR_EMPTY"
         self._kr_stage_deadline = time.monotonic() + balance_budget
@@ -5253,8 +5462,11 @@ class KisAPI:
                 logger.warning("[KIS][BALANCE_CACHE][INVALID] reason=%s source=api", reason)
             else:
                 cache_value = _deepcopy_json(normalized)
-                self._balance_cache = cache_value
-                self._balance_cache_at = now_kst()
+                with _KR_BALANCE_PROBE_LOCK:
+                    if native_practice and invalidation_version != getattr(self, "_balance_invalidation_version", 0):
+                        raise KisBalanceUnavailable("KR_BALANCE_INVALIDATED_DURING_PROBE")
+                    self._balance_cache = cache_value
+                    self._balance_cache_at = now_kst()
                 snap = normalized
                 balance_fetch_outcome = "FRESH_OK"
         except KisBalanceUnavailable as e:
@@ -5276,6 +5488,12 @@ class KisAPI:
             logger.error("[GET_BALANCE_FAIL] %s", e)
             raise KisBalanceUnavailable(str(e)) from e
         finally:
+            if native_practice and balance_fetch_outcome != "FRESH_OK":
+                # Do not let an unsuccessful forced refresh turn the next
+                # ordinary read into a successful stale cache read.
+                with _KR_BALANCE_PROBE_LOCK:
+                    self._balance_cache = None
+                    self._balance_cache_at = None
             self._kr_stage_deadline = prior_stage_deadline
             logger.info(
                 "[KR_KIS_IO][BALANCE_FETCH_DONE] outcome=%s elapsed_sec=%.3f "
@@ -5573,7 +5791,7 @@ class KisAPI:
         tr_list = _pick_tr(self.env, "ORDER_SELL" if is_sell else "ORDER_BUY")
 
         now = now_kst()
-        block_reason = _order_block_reason(now)
+        block_reason = _practice_krx_year_end_order_block(now, self.env) or _order_block_reason(now)
         if block_reason:
             logger.warning("[ORDER_BLOCK] %s code=%s qty=%s", block_reason, body.get("PDNO"), body.get("ORD_QTY"))
             return {"rt_cd": "1", "msg_cd": "ORDER_BLOCK", "msg1": block_reason, "output": {}}
@@ -5931,7 +6149,7 @@ class KisAPI:
             return {"blocked": True, "reason": "NO_TRADE", "rt_cd": "1", "msg_cd": "NO_TRADE", "msg1": "NO_TRADE mode - order blocked for testing"}
         
         now = now_kst()
-        block_reason = _order_block_reason(now)
+        block_reason = _practice_krx_year_end_order_block(now, self.env) or _order_block_reason(now)
         if block_reason:
             logger.warning("[ORDER_BLOCK] %s code=%s qty=%s", block_reason, pdno, qty)
             return {"rt_cd": "1", "msg_cd": "ORDER_BLOCK", "msg1": block_reason, "output": {}}
@@ -6021,7 +6239,7 @@ class KisAPI:
             return {"blocked": True, "reason": "NO_TRADE", "rt_cd": "1", "msg_cd": "NO_TRADE", "msg1": "NO_TRADE mode - order blocked for testing"}
         
         now = now_kst()
-        block_reason = _order_block_reason(now)
+        block_reason = _practice_krx_year_end_order_block(now, self.env) or _order_block_reason(now)
         if block_reason:
             logger.warning("[ORDER_BLOCK] %s code=%s qty=%s", block_reason, pdno, qty)
             return {"rt_cd": "1", "msg_cd": "ORDER_BLOCK", "msg1": block_reason, "output": {}}

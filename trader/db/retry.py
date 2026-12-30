@@ -8,6 +8,8 @@ from typing import Callable, TypeVar
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError as SAOperationalError
 
+from trader.kr.tick_io_trace import measure_kr_tick_io
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -82,7 +84,8 @@ def run_with_db_retry(
                 engine.dispose()
             except Exception as dispose_exc:  # pragma: no cover
                 logger.debug("[DB][RETRY][DISPOSE_FAIL] op=%s err=%s", operation, dispose_exc)
-            time.sleep(sleep_sec)
+            with measure_kr_tick_io("DB_RETRY_WAIT", operation):
+                time.sleep(sleep_sec)
 
     if last_exc:
         raise last_exc

@@ -9,12 +9,17 @@ on:
       - "trader/kr/us_profit_execution_router.py"
       - "trader/kr/historical_pretrade_sell_repair.py"
       - "scripts/kr_historical_pretrade_sell_repair.py"
+      - "scripts/kr_nano_historical_preview_close.py"
+      - "tests/kr/test_kr_nano_historical_preview_close.py"
       - "scripts/kr_close_settlement_audit.py"
       - "tests/kr/test_kr_historical_pretrade_sell_repair.py"
       - "trader/kr/us_profit_existing_amendment.py"
       - "trader/kr/us_v3_runner_active.py"
       - "trader/pb1_engine.py"
       - "trader/reconcile_kis.py"
+      - "trader/kr/cross_day_sell_auto_reconcile.py"
+      - "tests/kr/test_kr_stale_native_sell_cumulative_20261229.py"
+      - "tests/kr/test_kr_cross_day_sell_auto_reconcile.py"
       - "trader/db/repos.py"
       - "scripts/wsl/run-kr-am.sh"
       - "scripts/wsl/run-kr-afternoon.sh"
@@ -86,7 +91,7 @@ jobs:
         run: python -m pip install -r requirements.txt pytest psycopg2-binary
       - name: Compile policy modules
         run: |
-          python -m py_compile trader/kr/us_standard_profit_parity.py trader/kr/us_profit_stage_journal.py trader/kr/us_profit_execution_router.py trader/kr/us_profit_existing_amendment.py trader/kr/us_v3_runner_active.py trader/us/pb1/swing_runner_exit_v3.py trader/pb1_engine.py trader/reconcile_kis.py trader/kr/runner/trade_session_runner.py trader/kr/close_reporting_20261111.py scripts/wsl/kr_mail_execution_evidence.py trader/kr/historical_pretrade_sell_repair.py scripts/kr_historical_pretrade_sell_repair.py scripts/kr_close_settlement_audit.py
+          python -m py_compile trader/kr/us_standard_profit_parity.py trader/kr/us_profit_stage_journal.py trader/kr/us_profit_execution_router.py trader/kr/us_profit_existing_amendment.py trader/kr/us_v3_runner_active.py trader/us/pb1/swing_runner_exit_v3.py trader/pb1_engine.py trader/reconcile_kis.py trader/kr/runner/trade_session_runner.py trader/kr/close_reporting_20261111.py scripts/wsl/kr_mail_execution_evidence.py trader/kr/historical_pretrade_sell_repair.py scripts/kr_historical_pretrade_sell_repair.py scripts/kr_nano_historical_preview_close.py scripts/kr_close_settlement_audit.py
       - name: Practice ACTIVE route, Samsung amendment, US V3 runner and durable Postgres stage tests
         run: |
           python -m pytest -q -rs --junitxml="$RUNNER_TEMP/kr-profit-parity.xml" \
@@ -97,11 +102,14 @@ jobs:
             tests/kr/test_kr_tp_rate_limit_quote.py \
             tests/kr/test_kr_buy_contract_readback_20261126.py \
             tests/kr/test_kr_354_repository_lifecycle.py \
+            tests/kr/test_kr_stale_native_sell_cumulative_20261229.py \
+            tests/kr/test_kr_cross_day_sell_auto_reconcile.py \
             tests/kr/test_pr359_sell_crash_repro.py::test_kr401_native_partial_cancel_preserves_position_and_releases_stage \
             tests/kr/test_pr359_sell_crash_repro.py::test_kr401_terminal_cancel_releases_real_claim_without_new_fill \
             tests/kr/test_kr_us_profit_active_router_20261111.py \
             tests/kr/test_kr_pb1_sell_pretrade_no_send.py \
             tests/kr/test_kr_historical_pretrade_sell_repair.py \
+            tests/kr/test_kr_nano_historical_preview_close.py \
             tests/kr/test_kr_samsung_ea_explicit_amendment_20261111.py \
             tests/kr/test_kr_us_v3_native_runner_20261111.py \
             tests/kr/test_kr_close_reporting_20261111.py \

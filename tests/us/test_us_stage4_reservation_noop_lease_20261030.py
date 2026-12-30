@@ -39,6 +39,15 @@ class _ReadOnlyConnection:
 
     def execute(self, statement, params):
         sql = str(statement)
+        if "WITH active_epochs AS MATERIALIZED" in sql:
+            # Exact columns returned by the fresh all-epoch snapshot. Both
+            # legacy and snapshot paths still exercise every lease assertion.
+            rows = list(self.terminal_candidates) + list(self.abandoned_candidates)
+            if not rows:
+                return _Rows([{"active_count": 1, "trading_epoch_id": "epoch-current",
+                               "attempt_id": None}])
+            return _Rows([{"active_count": 1, "trading_epoch_id": "epoch-current", **row}
+                          for row in rows])
         if "SELECT DISTINCT trading_epoch_id" in sql:
             return _Rows(["epoch-current"])
         if "NULL::DATE AS source_trade_date" in sql:
@@ -56,6 +65,11 @@ class _Engine:
 
     def connect(self):
         return self.conn
+
+
+@pytest.fixture(autouse=True, params=["0", "1"])
+def exercise_both_candidate_readers(monkeypatch, request):
+    monkeypatch.setenv("US_STAGE4_RESERVATION_SNAPSHOT_FASTPATH", request.param)
 
 
 def _run(monkeypatch, *, terminal=(), abandoned=(), lease_blocked=False):

@@ -91,6 +91,8 @@ def audit_us_order_chains(
         if event.get("event_type") == "BROKER_SUBMIT_ABORTED_PRE_IO":
             blocked.add((key, attempt))
 
+    from trader.us.runner.fill_time_provenance import describe_us_fill_clocks
+
     reports = []
     sessions: Counter[str] = Counter()
     statuses: Counter[str] = Counter()
@@ -171,6 +173,8 @@ def audit_us_order_chains(
                 order.get("strategy_reason") or order.get("reason") or ""
             ),
             "decision_evidence_status": evidence_status or "MISSING",
+            "fill_time_provenance": describe_us_fill_clocks(
+                matched if key and attempt and order_no and symbol and side else []),
             "risk_gate_recorded": order.get("risk_gate_result") is not None,
             "execution_claim_event_present": "BROKER_CLAIM_PREPARED" in event_types,
             "submit_event_present": "BROKER_SUBMIT_STARTED" in event_types,
@@ -195,12 +199,15 @@ def audit_us_order_chains(
     # Exact attempt-level immutable evidence: an ACK/FILL/UNKNOWN of the
     # same attempt makes the pre-HTTP certificate contradictory, not success.
     # A STARTED marker alone is NOT HTTP proof.
-    from trader.us.execution.order_journal import proven_unsent_attempts
-    confirmed_pre_io = proven_unsent_attempts(
-        [event for events in grouped_events.values() for event in events]
-    )
-    from trader.us.execution.order_router import _US_PRE_HTTP_CODES
-    allowed_reasons = set(_US_PRE_HTTP_CODES)
+    confirmed_pre_io = set()
+    allowed_reasons = set()
+    if blocked:
+        from trader.us.execution.order_journal import proven_unsent_attempts
+        confirmed_pre_io = proven_unsent_attempts(
+            [event for events in grouped_events.values() for event in events]
+        )
+        from trader.us.execution.order_router import _US_PRE_HTTP_CODES
+        allowed_reasons = set(_US_PRE_HTTP_CODES)
     abort_reasons: Counter[str] = Counter()
     pre_io_ambiguous = 0
     for identity in blocked:
@@ -229,6 +236,10 @@ def audit_us_order_chains(
         "order_count": total,
         "kis_broker_chain_verified_count": broker_verified,
         "missing_5w1h_count": missing_5w1h,
+        "verified_5w1h_policy_replay_pending_count": sum(
+            o["decision_evidence_status"] == "VERIFIED"
+            and o["policy_verdict"] == "PENDING_EVIDENCE" for o in reports
+        ),
         "broker_db_quantity_conflict_count": integrity_conflicts,
         "safe_pre_http_abort_attempt_count": pre_http_only,
         "pre_http_abort_reason_counts": dict(abort_reasons),

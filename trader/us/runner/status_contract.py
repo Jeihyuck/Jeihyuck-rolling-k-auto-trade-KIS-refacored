@@ -47,6 +47,7 @@ _POLICY_ENTRY_BLOCK_REASONS = {
     "final30_underfilled_regime_block", "score_contract_failed", "validation_failed",
     "volume_missing_provider_entry_block",
     "opening_30min_buy_block",
+    "session_protection_only_tail",  # explicitly time-bounded, BUY-only
 }
 
 

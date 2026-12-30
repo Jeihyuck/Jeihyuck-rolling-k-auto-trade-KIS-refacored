@@ -1,0 +1,51 @@
+name: KR Practice Session Cooperative Stop
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - trader/kr/session_stop.py
+      - trader/kr/quote_wake.py
+      - trader/pb1_engine.py
+      - trader/pb1_runner.py
+      - trader/kis_wrapper.py
+      - tests/kr/test_kr_session_cooperative_stop.py
+      - tests/kr/test_kr_session_drain_deadline.py
+      - tests/kr/test_kr_session_stop_native_boundary.py
+      - .github/workflows/kr-session-cooperative-stop-ci.yml
+permissions:
+  contents: read
+jobs:
+  fake-session-stop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Pure cooperative stop and existing idle/balance contracts
+        env:
+          PYTHONPATH: "."
+          PYTHON_DOTENV_DISABLED: "1"
+        run: |
+          python tests/kr/test_kr_session_cooperative_stop.py
+          python tests/kr/test_kr_session_drain_deadline.py
+      - name: Real module boundaries with fake HTTP and no credentials
+        env:
+          PYTHONPATH: "."
+          PYTHON_DOTENV_DISABLED: "1"
+          KIS_ENV: practice
+          STRATEGY_ENV: practice
+          NO_TRADE: "1"
+          DISABLE_REAL_TRADING: "1"
+          DISABLE_LIVE_TRADING: "1"
+          DRY_RUN: "1"
+          KIS_APP_KEY: ""
+          KIS_APP_SECRET: ""
+          PBCORE_DB_URL: ""
+          DATABASE_URL: ""
+        run: |
+          python -m pip install -r requirements.txt pytest
+          python -m pytest -q tests/kr/test_kr_session_stop_native_boundary.py

@@ -43,7 +43,8 @@ class FixtureClock(datetime):
 
     @classmethod
     def now(cls, tz=None):
-        return cls.at.astimezone(tz) if tz is not None else cls.at.replace(tzinfo=None)
+        wall = cls.at.astimezone(tz) if tz is not None else cls.at.replace(tzinfo=None)
+        return cls.fromisoformat(wall.isoformat())
 
 
 class NoNetworkBroker:
@@ -204,6 +205,22 @@ class DeferredReceiptTest(unittest.TestCase):
         self.assertEqual([],self.pending())
         self.assertEqual(56,len(arrived))
 
+    def test_no_receipt_lane_baseline_preserves_pending_economics(self):
+        # Production baseline #660 has no receipt_step argument and waits to
+        # the same release; disabled lane is equivalent without re-entering
+        # trading. This must not lose the received evidence.
+        def sleep(seconds):
+            self.set_time(self.t+seconds)
+            if self.t in (2,20):
+                self.assertEqual(1,self.enqueue(2 if self.t==2 else 3))
+        result=wait(delay_sec=5,session_end_dt=self.session_end,stop_requested=lambda:self.stop,
+            now=lambda:FixtureClock.at,monotonic=lambda:self.t,sleep=sleep,
+            circuit_remaining=self.circuit)
+        self.assertEqual(("ready",56.0),(result,self.t))
+        self.assertEqual([],self.calls)
+        self.assertEqual((0,0,0),self.get_totals())
+        self.assertEqual(2,len(self.pending()))
+
     def test_commit_then_exception_keeps_pending_restart_reads_back_once(self):
         self.assertEqual(1,self.enqueue(2))
         self.fail_after_commit=True
@@ -243,6 +260,27 @@ class DeferredReceiptTest(unittest.TestCase):
         self.assertEqual([],self.calls)
         self.assertEqual((0,0,0),self.get_totals())
         self.assertEqual(1,len(self.pending()))
+
+    def test_current_inbox_due_retry_and_canonical_observation(self):
+        # Latest inbox now re-arms read-only wake hints at durable retry
+        # deadlines, with independent seen maps. One already collected
+        # receipt must not start a full tick or bypass the current owner.
+        self.assertEqual(1,self.enqueue(2))
+        with closing(inbox.connect(self.path)) as db:
+            pending=inbox.pending(db,self.key)
+            self.assertEqual(1,len(pending))
+            inbox.defer_replay(db,pending[0][0],self.key,now=FixtureClock.now(timezone.utc))
+            stats=inbox.pending_backlog_summary(db,self.key,FixtureClock.now(timezone.utc))
+            self.assertEqual((1,1),(stats["pending"],stats["retry_wait"]))
+            self.assertEqual(0,stats["retry_clock_invalid"])
+        self.assertEqual("noop",self.pump())
+        self.assertEqual([],self.calls)
+        self.set_time(16)
+        self.assertEqual("attempted",self.pump())
+        self.assertEqual((1,2,2000),self.get_totals())
+        self.assertEqual([],self.pending())
+        self.assertEqual("noop",self.pump())
+        self.assertEqual([16.0],self.calls)
 
     def test_capture_has_no_fallback_account_or_token(self):
         for invalid in (SimpleNamespace(env="practice", CANO="", ACNT_PRDT_CD="01",token="fixture"),

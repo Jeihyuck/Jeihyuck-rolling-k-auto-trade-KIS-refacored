@@ -6,6 +6,7 @@ This module never sends a KIS order or converts a price hint to an order permit.
 """
 from __future__ import annotations
 
+from trader.kr.regular_opening_clock import opening_clock
 from datetime import datetime, time as dtime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -68,7 +69,7 @@ def publish_completed_minute(*, date: str, account_scope: str, code: str,
     symbol = _code(code)
     if (observed_at.tzinfo is None
             or now.date().isoformat() != date
-            or not dtime(9, 30) <= now.time() < dtime(15, 31)
+            or not opening_clock(now.date(), 30) <= now.time() < dtime(15, 31)
             or not _collection_scope_ok(account_scope)
             or not symbol or symbol == "122630"):
         return {"state": "OUT_OF_SCOPE"}
@@ -90,7 +91,7 @@ def publish_completed_minute(*, date: str, account_scope: str, code: str,
         return {"state": "DATA_WAIT"}
     latest = datetime.fromisoformat(bars[-1]["timestamp"])
     if (latest.tzinfo is None or latest.date().isoformat() != date
-            or latest.time() < dtime(9, 0)
+            or latest.time() < opening_clock(now.date())
             or latest + timedelta(minutes=1) > now
             or (now - latest).total_seconds() > 180):
         return {"state": "STALE_OR_UNFINISHED"}
@@ -192,7 +193,7 @@ def read_new_verified_events(*, date: str, account_scope: str,
     risk, capital, ownership, quote freshness or order authorization verdict.
     """
     if (now.tzinfo is None or now.astimezone(KST).date().isoformat() != date
-            or not dtime(9, 30) <= now.astimezone(KST).time() < dtime(15, 5)
+            or not opening_clock(now.astimezone(KST).date(), 30) <= now.astimezone(KST).time() < dtime(15, 5)
             or not _collection_scope_ok(account_scope)):
         return []
     lock = load_prep_collection(date=date, account_scope=account_scope, now=now)

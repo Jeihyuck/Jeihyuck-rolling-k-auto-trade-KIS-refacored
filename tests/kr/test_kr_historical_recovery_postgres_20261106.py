@@ -161,3 +161,43 @@ def test_undated_claim_does_not_license_buy_after_failed_historical_recovery(pg_
     assert not current_tick_reconcile_proves_buy_safe(
         lane=lane, result=proof, durable_record_ok=False,
     )
+
+
+def test_same_input_82_current_only_claims_skip_conflict_insert(pg_lane, monkeypatch, capsys):
+    from statistics import median
+    from time import perf_counter
+    engine, _ = pg_lane
+    first = _select(engine)
+    assert journal.record_historical_result(engine=engine, lane=first, result=_success())
+    table = schema_for_engine(engine).job_checkpoints
+    def checkpoint():
+        with engine.connect() as conn:
+            return tuple(conn.execute(sa.select(table.c.payload, table.c.updated_ts).where(table.c.job_key == first.job_key)).one())
+    original = checkpoint()
+    counts = {}
+    times = {}
+    for flag in ("0", "1"):
+        monkeypatch.setenv("KR_HIST_RECOVERY_LOCK_FIRST_ENABLED", flag)
+        statements = []
+        elapsed = []
+        def observe(conn, cursor, statement, *args):
+            if "job_checkpoints" in statement.lower():
+                statements.append(statement.strip().split()[0].upper())
+        sa.event.listen(engine, "before_cursor_execute", observe)
+        try:
+            for _ in range(82):
+                start = perf_counter()
+                lane = _select(engine)
+                elapsed.append((perf_counter() - start) * 1000)
+                assert lane.mode == "CURRENT_ONLY" and lane.job_key == first.job_key
+                assert lane.reason == "FULL_RECOVERY_DURABLY_PROVEN"
+                assert lane.fencing_token is None
+        finally:
+            sa.event.remove(engine, "before_cursor_execute", observe)
+        counts[flag] = (statements.count("INSERT"), statements.count("SELECT"), statements.count("UPDATE"))
+        times[flag] = (round(sum(elapsed)/len(elapsed),3), round(median(elapsed),3), round(sorted(elapsed)[77],3),round(max(elapsed),3))
+        assert checkpoint() == original
+    assert counts["0"] == (82, 82, 0)
+    assert counts["1"] == (0, 82, 0)
+    with capsys.disabled():
+        print("KR_HIST_RECOVERY_82_CLAIMS scoped_sql_insert_select_update=", counts, "mean_p50_p95_max_ms=", times)
