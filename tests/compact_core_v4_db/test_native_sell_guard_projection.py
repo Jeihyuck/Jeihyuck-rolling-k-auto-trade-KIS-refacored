@@ -26,11 +26,10 @@ class NativeSellGuardProjection(unittest.TestCase):
     native=fixture.KRFullProtectionScaling.native
 
     def sample(self,n,*,baseline):
-        self.setup_case(n)
+        # Reuse the same gateway, engine, compiled SQL and prepared data for
+        # both modes. Only isolated fixture journal/claim rows are removed
+        # after each completed sample, outside measured time.
         try:
-            # Warm connection/pool and metadata equally, without pre-reading
-            # a guard or performing any economic work before the timed path.
-            with self.engine.connect() as db:db.execute(sa.select(sa.literal(1)))
             counts=[];res_counts=[];res_latency=[];trace=[];statements=[]
             def count(conn,cursor,sql,params,ctx,many):statements.append(sql)
             gate=(patch.object(self.g,"_standard_sell_guard_projection",new=lambda *args:None)
@@ -72,27 +71,37 @@ class NativeSellGuardProjection(unittest.TestCase):
             self.assertEqual(n,len(reserve));self.assertEqual(n,len(claims));self.assertEqual(n,len(attempts))
             counts.append(len(statements))
             return (trace,reserve,claims,attempts,tuple(fake.requests)),counts[0],sum(res_counts),elapsed,sum(res_latency)
-        finally:self.cleanup_case()
+        finally:
+            with self.engine.begin() as db:
+                for table in (self.g.dispatch_journal,self.rt._sell.outcomes,self.rt._inbox.events,
+                        self.g.reservations,self.g.attempts,self.g.actions):
+                    db.execute(table.delete())
 
     @staticmethod
     def stats(xs):
         return [mean(xs),median(xs),sorted(xs)[ceil(.95*len(xs))-1],max(xs)]
 
     def test_same_input_native_protection_elapsed_and_sql(self):
-        # Normal full regression runs one pair; the native isolated benchmark
-        # workflow repeats 12 interleaved pairs on real PostgreSQL, no mocked delays.
-        repeats=12 if os.getenv("CC_V4_SELL_GUARD_REPLAY")=="1" else 1
+        # Normal full regression runs one pair. The dedicated native
+        # benchmark runs 40 interleaved pairs (plus one excluded warm-up
+        # pair) with a persistent engine and no injected network delays.
+        repeats=40 if os.getenv("CC_V4_SELL_GUARD_REPLAY")=="1" else 1
         for n in (5,10,15):
-            before=[];after=[]
-            for k in range(repeats):
-                if k%2==0:
-                    old=self.sample(n,baseline=True);new=self.sample(n,baseline=False)
-                else:
-                    new=self.sample(n,baseline=False);old=self.sample(n,baseline=True)
-                self.assertEqual(old[0],new[0])
-                self.assertEqual(3*n,old[1]-new[1])
-                self.assertEqual(3*n,old[2]-new[2])
-                before.append(old);after.append(new)
+            before=[];after=[];self.setup_case(n)
+            try:
+                if repeats>1:
+                    warm_old=self.sample(n,baseline=True);warm_new=self.sample(n,baseline=False)
+                    self.assertEqual(warm_old[0],warm_new[0])
+                for k in range(repeats):
+                    if k%2==0:
+                        old=self.sample(n,baseline=True);new=self.sample(n,baseline=False)
+                    else:
+                        new=self.sample(n,baseline=False);old=self.sample(n,baseline=True)
+                    self.assertEqual(old[0],new[0])
+                    self.assertEqual(3*n,old[1]-new[1])
+                    self.assertEqual(3*n,old[2]-new[2])
+                    before.append(old);after.append(new)
+            finally:self.cleanup_case()
             b=self.stats([v[3] for v in before]);a=self.stats([v[3] for v in after])
             br=self.stats([v[4] for v in before]);ar=self.stats([v[4] for v in after])
             fmt=lambda xs:"/".join(f"{x:.3f}" for x in xs)
