@@ -170,7 +170,12 @@ class IsolatedKRSessionGate:
     def bar(self,completed,window,workset):
         if not isinstance(completed,CompletedBar) or not isinstance(window,BarWindow):
             raise ValueError("completed bar and window required")
-        return tuple(i for i in bind_completed_bar(completed,window,workset) if self.allows_item(i))
+        from .kr_opening_admission import native_opening_observation_reason
+        # Collection keeps all native observations. Only a structurally
+        # non-actionable immutable packet is excluded from the durable BUY
+        # queue; UNKNOWN/partial proof remains visible to its normal policy.
+        return tuple(i for i in bind_completed_bar(completed,window,workset)
+                     if self.allows_item(i) and native_opening_observation_reason(i) is None)
 
 
 def select_isolated_session_gate(us_session_gate,kr_session_gate):
