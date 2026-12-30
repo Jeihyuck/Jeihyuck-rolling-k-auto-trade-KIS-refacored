@@ -43,6 +43,10 @@ class HoldingProof:
     account_proven: bool
     proven: tuple[ProvenHolding,...]
     blocked: tuple[tuple[str,str],...]
+    # Only lack of a current executable lifecycle, not an owner conflict.
+    # These symbols remain blocked for all economic paths; an independent
+    # original V2 witness may supply read-only protective observation.
+    legacy_unbound_symbols: frozenset[str]=frozenset()
 
     @property
     def pb1_symbols(self):
@@ -83,7 +87,7 @@ def verify_holdings(*,scope:Scope,broker_rows:tuple[BrokerHolding,...],ledger_ro
     broker={};ledger={}
     for r in broker_rows:broker.setdefault(r.symbol,[]).append(r)
     for r in ledger_rows:ledger.setdefault(r.symbol,[]).append(r)
-    proven=[];blocked=[]
+    proven=[];blocked=[];legacy_unbound=set()
     for symbol in sorted(set(broker)|set(ledger)):
         if not _valid_symbol(scope.market,symbol):
             blocked.append((symbol,"INVALID_SYMBOL_IDENTITY"));continue
@@ -102,6 +106,12 @@ def verify_holdings(*,scope:Scope,broker_rows:tuple[BrokerHolding,...],ledger_ro
         owner=_owner(scope.market,symbol)
         direct=[r for r in l if r.mirror_of_cycle is None]
         if len(direct)!=1 or direct[0].owner!=owner or not isinstance(direct[0].cycle_id,str) or not direct[0].cycle_id or direct[0].mirror_proven:
+            if (scope.market=="US" and owner=="US_STANDARD"
+                    and (not l or (len(l)==1 and l[0].owner==owner
+                        and l[0].cycle_id in (None,"") and l[0].mirror_of_cycle is None
+                        and l[0].mirror_proven is False and _qty(l[0].quantity)
+                        and l[0].quantity==q.quantity))):
+                legacy_unbound.add(symbol)
             blocked.append((symbol,"OWNER_OR_LIFECYCLE_UNPROVEN"));continue
         owned=direct[0]
         if not _qty(owned.quantity) or owned.quantity!=q.quantity:
@@ -116,7 +126,7 @@ def verify_holdings(*,scope:Scope,broker_rows:tuple[BrokerHolding,...],ledger_ro
                 and mirrors[0].quantity==q.quantity):
             blocked.append((symbol,"UNPROVEN_OWNERSHIP_MIRROR"));continue
         proven.append(ProvenHolding(symbol,owner,owned.cycle_id,q.quantity,q.orderable))
-    return HoldingProof(scope,True,tuple(proven),tuple(blocked))
+    return HoldingProof(scope,True,tuple(proven),tuple(blocked),frozenset(legacy_unbound))
 
 
 @dataclass(frozen=True)

@@ -226,6 +226,7 @@ def observe_legacy_hard_stop(runtime,*,symbol,history,books,balance,gate,owner,
                 or symbol!=history.symbol or symbol=="TQQQ"
                 or "*" in dict(h.blocked)
                 or symbol in h.pb1_symbols or symbol in h.infinite_symbols
+                or symbol not in h.legacy_unbound_symbols
                 or tuple(reason for s,reason in h.blocked if s==symbol)!=("OWNER_OR_LIFECYCLE_UNPROVEN",)
                 or type(gate) is not ScopedWSOwner or type(owner) is not WSOwner or owner.scope!=scope
                 or not gate.is_current(owner)

@@ -30,8 +30,10 @@ class LegacyPreparedObservation(unittest.TestCase):
         broker=[BrokerHolding(self.scope,self.held,10,10),BrokerHolding(self.scope,"DHR",4,4),
             BrokerHolding(self.scope,"TMO",6,6),BrokerHolding(self.scope,"TQQQ",2,2)]
         witness=[OwnershipWitness(self.scope,self.held,"US_STANDARD","cycle-"+self.held,10),
-            OwnershipWitness(self.scope,"TQQQ","TQQQ_INFINITE","dedicated",2)]
-        self.holdings=verify_holdings(scope=self.scope,broker_rows=tuple(broker),ledger_rows=tuple(witness),
+            OwnershipWitness(self.scope,"TQQQ","TQQQ_INFINITE","dedicated",2),
+            OwnershipWitness(self.scope,"TMO","US_STANDARD",None,6)]
+        self.broker=tuple(broker);self.witness=tuple(witness)
+        self.holdings=verify_holdings(scope=self.scope,broker_rows=self.broker,ledger_rows=self.witness,
             broker_snapshot_complete=True,ledger_scope_verified=True)
         self.rt=f.open(self.holdings,f.expected)
         self.src_day=self.scope.trading_date-timedelta(days=3)
@@ -88,6 +90,7 @@ class LegacyPreparedObservation(unittest.TestCase):
         self.assertEqual(frozenset({self.held}),self.rt._workset.pb1_holdings)
         self.assertEqual((( "DHR","OWNER_OR_LIFECYCLE_UNPROVEN"),("TMO","OWNER_OR_LIFECYCLE_UNPROVEN")),
                          self.holdings.blocked)
+        self.assertEqual(frozenset({"DHR","TMO"}),self.holdings.legacy_unbound_symbols)
         self.assertEqual((),self.rt.offer_quote(self.gate.read(self.scope,"DHR",now=self.f.now,
             max_source_age=timedelta(seconds=5),max_observed_age=timedelta(seconds=5),require_two_sided=False)))
         before=self.f.count(self.rt._inbox.events)
@@ -133,6 +136,27 @@ class LegacyPreparedObservation(unittest.TestCase):
         repeat=self.observe()
         self.assertEqual(d.observation_key,repeat.observation_key)
         self.assertEqual(1,self.f.count(self.f.g.actions))
+        self.assertEqual(0,self.f.count(self.f.buy.reserved))
+
+    def test_missing_only_lineage_distinct_from_ambiguous_current_owner(self):
+        variants=(
+            (OwnershipWitness(self.scope,"DHR","TQQQ_INFINITE",None,4),),
+            (OwnershipWitness(self.scope,"DHR","US_STANDARD",None,4),
+             OwnershipWitness(self.scope,"DHR","US_STANDARD",None,4)),
+            (OwnershipWitness(self.scope,"DHR","US_STANDARD",None,3),),
+            (OwnershipWitness(self.scope,"DHR","US_STANDARD","other-cycle",4,
+                mirror_of_cycle="other",mirror_proven=True),),
+        )
+        for extra in variants:
+            proof=verify_holdings(scope=self.scope,broker_rows=self.broker,ledger_rows=self.witness+extra,
+                    broker_snapshot_complete=True,ledger_scope_verified=True)
+            self.assertNotIn("DHR",proof.legacy_unbound_symbols)
+            self.assertIn("TMO",proof.legacy_unbound_symbols)
+            self.rt=self.f.open(proof,self.f.expected);self.feed()
+            self.assertEqual("UNKNOWN_INPUT",self.observe().status)
+            self.assertEqual("HARD_STOP_OBSERVED",self.observe("TMO").status)
+            self.assertEqual(frozenset({self.held}),self.rt._workset.pb1_holdings)
+        self.assertEqual(0,self.f.count(self.f.g.actions))
         self.assertEqual(0,self.f.count(self.f.buy.reserved))
 
     def test_bad_proof_stays_unknown_and_other_legacy_observation_available(self):
