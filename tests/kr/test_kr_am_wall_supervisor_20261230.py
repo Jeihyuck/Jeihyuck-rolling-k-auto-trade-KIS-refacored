@@ -54,6 +54,13 @@ def test_missing_owner_no_native_child(monkeypatch):
     assert main(["--timeout-sec","15000"])==125
 
 
+def test_old_python_fails_closed_without_starting_detached_child(monkeypatch):
+    monkeypatch.setattr("scripts.kr_am_wall_supervisor.sys.version_info",(3,10,0))
+    monkeypatch.setattr("scripts.kr_am_wall_supervisor.subprocess.Popen",
+                        lambda *a,**k:pytest.fail("unsupported interpreter may not start"))
+    assert main(["--timeout-sec","15000"])==125
+
+
 def test_no_new_child_after_original_cap_or_wall_entry_cutoff(monkeypatch):
     monkeypatch.setattr("scripts.kr_am_wall_supervisor.subprocess.Popen",
                         lambda *a,**k:pytest.fail("late supervisor may not create new child"))

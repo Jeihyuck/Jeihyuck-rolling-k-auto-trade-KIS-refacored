@@ -214,6 +214,12 @@ def main(argv=None):
     parser=argparse.ArgumentParser()
     parser.add_argument("--timeout-sec",required=True,type=int)
     args=parser.parse_args(argv)
+    # process_group is supported by CPython 3.11+ (the WSL operational
+    # interpreter and CI baseline). Never silently detach SID or drop group
+    # ownership on an older interpreter.
+    if sys.version_info < (3,11):
+        _log("NO_CHILD",reason="SUPERVISOR_PYTHON_VERSION_UNVERIFIED")
+        return 125
     # No fallback to a less protected path if the locally-owned practice
     # wrapper cannot establish the exact inherited lock and session/date.
     from trader.kr.session_child_identity import verified_wrapper_owner
