@@ -81,7 +81,8 @@ def _resolve_reconcile_run_id(engine, *candidates: str | None) -> str | None:
     return None
 
 
-def _has_unresolved_broker_activity(*, engine, orders_repo: OrdersRepo, env: str, trade_date) -> bool:
+def _has_unresolved_broker_activity(*, engine, orders_repo: OrdersRepo, env: str, trade_date,
+                                    diagnostic: dict | None = None) -> bool:
     """Fail closed when a recent broker submit has not reached terminal truth."""
     open_states = {"SUBMITTED", "ACKED", "ACCEPTED", "PARTIAL_FILLED", "UNRESOLVED_ACK"}
     try:
@@ -92,16 +93,31 @@ def _has_unresolved_broker_activity(*, engine, orders_repo: OrdersRepo, env: str
             env, trade_date=trade_date, fail_open=False,
         )
         if not isinstance(rows, list):
+            if diagnostic is not None:
+                diagnostic["open_orders_state"] = "UNAVAILABLE"
             return True  # Unknown evidence never means zero pending orders.
         if rows:
             from trader.kr.recovery_scope_20261104 import current_scope_open_order_blockers
             rows = current_scope_open_order_blockers(
                 engine=engine, env=env, kis=None, orders_repo=orders_repo,
                 preloaded_open_orders=rows,
+                **({"diagnostic": diagnostic} if diagnostic is not None else {}),
             )
+        elif diagnostic is not None:
+            diagnostic.update(unproven_owner_count=0, ownership_conflict_count=0)
+        if diagnostic is not None:
+            diagnostic.update(open_orders_state="COMPLETE",
+                unresolved_ack_count=sum(str(row.get("status") or "").upper() == "UNRESOLVED_ACK" for row in rows))
         if any(str(row.get("status") or "").upper() in open_states for row in rows):
             return True
     except Exception as exc:
+        if diagnostic is not None:
+            diagnostic["open_orders_state"] = (
+                "SCOPE_UNVERIFIED" if str(exc) in {
+                    "KR_RECOVERY_ACCOUNT_UNPROVEN", "KR_RECOVERY_BROKER_ACCOUNT_MISMATCH",
+                    "KR_RECOVERY_TRADING_EPOCH_UNPROVEN",
+                } else "UNAVAILABLE"
+            )
         logger.warning(
             "[RECONCILE][UNRESOLVED_ACTIVITY][ORDERS_LOOKUP_FAIL] err=%s action=FAIL_CLOSED",
             exc,
@@ -4385,12 +4401,16 @@ def reconcile_kis(
     guard_result = None
     guard_reason = None
     allow_purge = None
+    broker_activity_evidence = {}
     unresolved_broker_activity = _has_unresolved_broker_activity(
         engine=engine,
         orders_repo=orders_repo,
         env=env,
         trade_date=tick_ts.date(),
+        **({"diagnostic": broker_activity_evidence} if historical_recovery else {}),
     )
+    if historical_recovery:
+        reconcile_result["broker_activity_evidence"] = broker_activity_evidence
     runtime_dir = Path(runtime_dir) if runtime_dir else runtime_root()
     allow_purge, guard_reason, guard_result = evaluate_stale_db_guard(
         runtime_dir=runtime_dir,

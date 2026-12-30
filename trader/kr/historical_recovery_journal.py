@@ -190,50 +190,161 @@ def current_tick_reconcile_proves_buy_safe(
     ) is None
 
 
+_DATE_COUNT_FIELDS = (
+    "unresolved_execution_actions",
+    "unresolved_source_date_current",
+    "unresolved_source_date_prior",
+    "unresolved_source_date_other_or_unknown",
+)
+
+
+def _exact_count(value):
+    # JSON boolean, fractional float, numeric-string and absent evidence
+    # are not an exact count. Never coerce unknown into a proven zero.
+    return value if type(value) is int and value >= 0 else None
+
+
+def _date_partition(health):
+    values = [_exact_count(health.get(key)) for key in _DATE_COUNT_FIELDS]
+    if health.get("available") is not True:
+        state = "UNAVAILABLE"
+    elif any(value is None for value in values):
+        state = "MALFORMED_OR_MISSING"
+    elif values[0] != sum(values[1:]):
+        state = "COUNT_MISMATCH"
+    else:
+        state = "VERIFIED"
+    valid = state == "VERIFIED"
+    return state, dict(zip(("total", "current", "prior", "other_or_unknown"),
+                           values if valid else (None,) * 4))
+
+
+def _proof_state(value):
+    return "PROVEN" if value is True else "UNPROVEN" if value is False else "UNKNOWN"
+
+
+def _recovery_reason_partition(result, *, close_checks=None):
+    """Only fixed codes and exact aggregate counts cross the journal boundary.
+
+    Current claim/open-order evidence, historical debt and subsequent priced
+    SELL audit are distinct. No raw exception, account, symbol or broker ID.
+    """
+    health = result.get("execution_claim_health")
+    health = health if isinstance(health, dict) else {}
+    state, counts = _date_partition(health)
+    broker = result.get("broker_activity_evidence")
+    broker = broker if isinstance(broker, dict) else {}
+    read_state = broker.get("open_orders_state")
+    if not isinstance(read_state, str) or read_state not in {"COMPLETE", "UNAVAILABLE", "SCOPE_UNVERIFIED"}:
+        read_state = "UNKNOWN"
+    ack = _exact_count(broker.get("unresolved_ack_count")) if read_state == "COMPLETE" else None
+    unproven_owner = _exact_count(broker.get("unproven_owner_count")) if read_state == "COMPLETE" else None
+    owner_conflict = _exact_count(broker.get("ownership_conflict_count")) if read_state == "COMPLETE" else None
+    conflict_count = _exact_count(health.get("execution_claim_conflicts")) if health.get("available") is True else None
+    contract_count = _exact_count(result.get("frozen_contract_invariant_violations"))
+    fresh_balance = ("UNPROVEN" if result.get("holdings_error")
+                     else _proof_state(result.get("current_only_fresh_broker_proven")))
+    activity_state = _proof_state(result.get("unresolved_broker_activity"))
+    reasons = []
+    if state != "VERIFIED":
+        reasons.append("CLAIM_DATE_PARTITION_" + state)
+    else:
+        for field, code in (
+            ("current", "CURRENT_CLAIMS_UNRESOLVED"),
+            ("prior", "HISTORICAL_DEBT_UNRESOLVED"),
+            ("other_or_unknown", "CLAIM_ORIGIN_UNKNOWN"),
+        ):
+            if counts[field]:
+                reasons.append(code)
+    if result.get("ok") is not True:
+        reasons.append("RECONCILE_CALL_NOT_PROVEN")
+    if result.get("degraded"):
+        reasons.append("RECONCILE_DEGRADED")
+    if result.get("historical_recovery_executed") is not True:
+        reasons.append("HISTORICAL_EXECUTION_UNPROVEN")
+    if fresh_balance != "PROVEN" or result.get("holdings_error"):
+        reasons.append("FRESH_BALANCE_UNPROVEN")
+    if activity_state == "PROVEN":
+        reasons.append("CURRENT_BROKER_ACTIVITY_BLOCKS")
+    elif activity_state == "UNKNOWN":
+        reasons.append("CURRENT_BROKER_ACTIVITY_UNVERIFIED")
+    if ack:
+        reasons.append("CURRENT_UNRESOLVED_ACK_RECORDED")
+    if read_state != "COMPLETE":
+        reasons.append("CURRENT_OPEN_ORDER_PROOF_" + read_state)
+    if read_state == "COMPLETE" and (unproven_owner is None or owner_conflict is None):
+        reasons.append("OWNERSHIP_PROOF_UNAVAILABLE")
+    if owner_conflict:
+        reasons.append("OWNERSHIP_CONFLICT_RECORDED")
+    if unproven_owner:
+        reasons.append("OWNERSHIP_UNPROVEN")
+    if health.get("error") == "execution_claim_scope_unavailable":
+        reasons.append("CLAIM_SCOPE_UNAVAILABLE")
+    if conflict_count:
+        # A claim conflict is not necessarily an ownership mismatch.
+        reasons.append("CLAIM_CONFLICT_RECORDED")
+    if contract_count is None:
+        reasons.append("FROZEN_CONTRACT_PROOF_UNAVAILABLE")
+    elif contract_count:
+        reasons.append("FROZEN_CONTRACT_INVARIANT_VIOLATED")
+    if broker_reconcile_guard_blocks(result):
+        reasons.append("BROKER_RECONCILE_GUARD")
+    checks = {}
+    if isinstance(close_checks, dict):
+        for field in ("reconcile_ok", "close_stale_ok"):
+            checks[field] = _proof_state(close_checks.get(field))
+            if checks[field] != "PROVEN":
+                reasons.append("CLOSE_" + field.upper() + "_UNPROVEN")
+    return {
+        "version": "kr_historical_recovery_reason_partition_v1",
+        "claim_date_partition_state": state, "unresolved_claims": counts,
+        "fresh_current_balance": fresh_balance,
+        "current_broker_activity": (
+            "BLOCKING_OR_UNVERIFIED" if activity_state == "PROVEN"
+            else "NO_BLOCK_REPORTED" if activity_state == "UNPROVEN" else "UNKNOWN"
+        ),
+        "open_orders_state": read_state, "unresolved_ack_count": ack,
+        "unproven_owner_count": unproven_owner,
+        "ownership_conflict_count": owner_conflict,
+        "execution_claim_conflicts": conflict_count,
+        "frozen_contract_invariant_violations": contract_count,
+        "close_checks": checks, "reason_codes": reasons,
+    }
+
+
 def record_historical_result(
-    *, engine: Any, lane: RecoveryLane, result: dict | None,
+    *, engine: Any, lane: RecoveryLane, result: dict | None, close_checks: dict | None = None,
 ) -> bool:
-    """Persist terminal state only for the exact claiming fencing token."""
+    """Persist terminal state and reason evidence only for the exact token."""
     if lane.mode != "FULL":
         return lane.mode == "CURRENT_ONLY"
     if not lane.job_key or not lane.fencing_token:
+        logger.error("[KR_HIST_RECOVERY][FENCE_MISSING] reason=TOKEN_OR_KEY_MISSING action=BLOCK_BUY")
         return False
-    health = (
-        result.get("execution_claim_health")
-        if isinstance(result, dict) and isinstance(result.get("execution_claim_health"), dict)
-        else {}
-    )
-    required_dates = (
-        "unresolved_source_date_current", "unresolved_source_date_prior",
-        "unresolved_source_date_other_or_unknown",
-    )
-    dated = bool(
-        health.get("available") is True
-        and all(k in health for k in required_dates)
-        and int(health.get("unresolved_execution_actions") or 0)
-        == sum(int(health[k] or 0) for k in required_dates)
-        and all(int(health[k] or 0) >= 0 for k in required_dates)
-    )
+    safe_result = result if isinstance(result, dict) else {}
+    diagnostics = _recovery_reason_partition(safe_result, close_checks=close_checks)
+    counts = diagnostics["unresolved_claims"]
+    dated = diagnostics["claim_date_partition_state"] == "VERIFIED"
     history_debt_only = bool(
-        dated and int(health["unresolved_source_date_prior"] or 0) > 0
-        and int(health["unresolved_source_date_current"] or 0) == 0
-        and int(health["unresolved_source_date_other_or_unknown"] or 0) == 0
+        dated and counts["prior"] > 0
+        and counts["current"] == 0
+        and counts["other_or_unknown"] == 0
         and isinstance(result, dict)
         and result.get("ok") is True and not result.get("degraded")
         and result.get("historical_recovery_executed") is True
         and result.get("current_only_fresh_broker_proven") is True
-        and result.get("frozen_contract_invariant_violations", 0) == 0
+        and diagnostics["frozen_contract_invariant_violations"] == 0
         and not result.get("unresolved_broker_activity")
         and not result.get("holdings_error")
         and not broker_reconcile_guard_blocks(result)
     )
     success = bool(
-        dated and int(health["unresolved_source_date_prior"] or 0) == 0
-        and int(health["unresolved_source_date_current"] or 0) == 0
-        and int(health["unresolved_source_date_other_or_unknown"] or 0) == 0
+        dated and counts["prior"] == 0
+        and counts["current"] == 0
+        and counts["other_or_unknown"] == 0
         and isinstance(result, dict) and result.get("ok") is True
         and not result.get("degraded")
-        and result.get("frozen_contract_invariant_violations", 0) == 0
+        and diagnostics["frozen_contract_invariant_violations"] == 0
         # A successfully repaired historical position is still a successful
         # FULL recovery. The parity fastpath is an optimization, not the
         # completion criterion: it can be false precisely when work was done.
@@ -242,6 +353,9 @@ def record_historical_result(
         and not result.get("holdings_error")
         and not broker_reconcile_guard_blocks(result)
     )
+    # Diagnostics are observational except malformed numeric/date evidence
+    # remains unproven (never a synthetic zero). Valid existing completion
+    # and prior-only BUY fencing decisions are unchanged.
     try:
         table = schema_for_engine(engine).job_checkpoints
         with engine.begin() as conn:
@@ -252,17 +366,17 @@ def record_historical_result(
             current = dict(original or {})
             if (current.get("status") != "CHECKING"
                     or current.get("fencing_token") != lane.fencing_token):
-                logger.error("[KR_HIST_RECOVERY][FENCE_MISMATCH] action=BLOCK_BUY")
+                logger.error("[KR_HIST_RECOVERY][FENCE_MISMATCH] reason=TOKEN_OR_STATUS_MISMATCH action=BLOCK_BUY")
                 return False
             current.update({
                 "status": "COMPLETE" if success else "UNRESOLVED",
                 "verified": bool(success), "broker_reconcile_ok": bool(success),
                 "finished_at": datetime.now(timezone.utc).isoformat(),
                 "failed_reason": (
-                    "" if success else str((result or {}).get("degraded")
-                                           or (result or {}).get("reason")
-                                           or "FULL_RECOVERY_UNVERIFIED")
+                    "" if success else (diagnostics["reason_codes"][0]
+                                        if diagnostics["reason_codes"] else "FULL_RECOVERY_UNVERIFIED")
                 ),
+                "recovery_reason_partition": {**diagnostics, "token_guard": "MATCHED"},
             })
             conn.execute(sa.update(table).where(table.c.job_key == lane.job_key).values(
                 updated_ts=datetime.now(timezone.utc), payload=current,
@@ -274,7 +388,8 @@ def record_historical_result(
             result["historical_debt_only_recorded"] = bool(
                 history_debt_only and not success
             )
-        logger.info("[KR_HIST_RECOVERY][RESULT] state=%s key=%s", current["status"], lane.job_key)
+        logger.info("[KR_HIST_RECOVERY][RESULT] state=%s evidence=%s",
+                    current["status"], json.dumps(current["recovery_reason_partition"], sort_keys=True))
         return success
     except Exception as exc:
         logger.error(
