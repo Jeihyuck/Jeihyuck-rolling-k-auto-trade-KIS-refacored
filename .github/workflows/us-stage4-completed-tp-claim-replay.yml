@@ -1,0 +1,53 @@
+name: US Stage4 Completed TP Claim Replay
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'trader/execution_claims.py'
+      - 'trader/us/db/repos.py'
+      - 'trader/us/execution/completed_claim_replay.py'
+      - 'tests/us/test_us_stage4_completed_claim_replay_20261231.py'
+      - '.github/workflows/us-stage4-completed-tp-claim-replay.yml'
+permissions:
+  contents: read
+jobs:
+  native-claim-replay:
+    timeout-minutes: 18
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: us_claim_replay
+        ports:
+          - 55441:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d us_claim_replay"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install test dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Exact Stage4 current receipt replay with isolated PostgreSQL
+        run: |
+          python -m py_compile trader/execution_claims.py trader/us/db/repos.py trader/us/execution/completed_claim_replay.py tests/us/test_us_stage4_completed_claim_replay_20261231.py
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_COMPLETED_CLAIM_TEST_PG=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:55441/us_claim_replay python - <<'PY'
+          import sys
+          def guard(event,args):
+              if event in ("socket.connect","socket.getaddrinfo"):
+                  if not ((event=="socket.getaddrinfo" and args[0]=="127.0.0.1")
+                          or (event=="socket.connect" and args[1]==("127.0.0.1",55441))):
+                      raise RuntimeError("External socket blocked in isolated Stage4 claim tests")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(["-q","-s","tests/us/test_us_stage4_completed_claim_replay_20261231.py"]))
+          PY

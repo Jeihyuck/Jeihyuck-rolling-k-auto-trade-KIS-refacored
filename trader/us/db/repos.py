@@ -404,21 +404,27 @@ def claim_execution_action(identity: Any, *, attempt_id: str, requested_qty: int
 
 def record_execution_action_observation(identity: Any, *, attempt_id: str, state: str,
                                         cumulative_filled_qty: int | None,
-                                        authoritative: bool, _conn: Any = None):
+                                        authoritative: bool, _conn: Any = None,
+                                        _verified_us_terminal_sell_scope: Any = None):
+    optional_scope = ({"_verified_us_terminal_sell_scope":_verified_us_terminal_sell_scope}
+                      if _verified_us_terminal_sell_scope is not None else {})
     return _execution_claim_repo().record_observation(
         identity, attempt_id=attempt_id, state=state,
         cumulative_filled_qty=cumulative_filled_qty,
-        authoritative=authoritative, _conn=_conn,
+        authoritative=authoritative, _conn=_conn, **optional_scope,
     )
 
 
 def record_execution_action_observation_by_key(action_key: str, *, attempt_id: str, state: str,
                                               cumulative_filled_qty: int | None,
-                                              authoritative: bool, _conn: Any = None):
+                                              authoritative: bool, _conn: Any = None,
+                                              _verified_us_terminal_sell_scope: Any = None):
+    optional_scope = ({"_verified_us_terminal_sell_scope":_verified_us_terminal_sell_scope}
+                      if _verified_us_terminal_sell_scope is not None else {})
     return record_execution_action_observation(
         action_key, attempt_id=attempt_id, state=state,
         cumulative_filled_qty=cumulative_filled_qty,
-        authoritative=authoritative, _conn=_conn,
+        authoritative=authoritative, _conn=_conn, **optional_scope,
     )
 
 
@@ -7183,6 +7189,7 @@ def _active_fill_cumulatives_for_order(
 def _record_actual_fill_execution_claim(
     order_meta: dict, *, cumulative_qty: int, requested_qty: int, evidence: str,
     _conn: Any = None,
+    _verified_us_terminal_sell_scope: Any = None,
 ) -> str | None:
     if not _is_kis_order_cumulative_evidence(evidence):
         return None
@@ -7191,13 +7198,15 @@ def _record_actual_fill_execution_claim(
     if not action_key or not attempt_id:
         return None
     try:
+        optional_scope = ({"_verified_us_terminal_sell_scope":_verified_us_terminal_sell_scope}
+                          if _verified_us_terminal_sell_scope is not None else {})
         record_execution_action_observation_by_key(
             action_key,
             attempt_id=attempt_id,
             state="FILLED" if cumulative_qty >= requested_qty else "PARTIALLY_FILLED",
             cumulative_filled_qty=cumulative_qty,
             authoritative=True,
-            _conn=_conn,
+            _conn=_conn, **optional_scope,
         )
         return None
     except Exception as exc:
@@ -7838,9 +7847,34 @@ def mark_order_filled_by_reconcile(
             )
         claim_error = None
         if not _skip_claim_update:
+            # This optional witness is built ONLY after the native fill,
+            # accounting invariant and exact TP synchronization in this
+            # transaction. It permits no new authority and leaves all fee,
+            # price, quantity corrections and outbox persistence untouched.
+            completed_scope = None
+            stage = str(merged.get("profit_capture_stage") or "").lower()
+            if (original_scope and side_u=="SELL" and evidence=="KIS_ORDER_CUMULATIVE_ACTUAL"
+                    and os.getenv("WSL_RUN_MARKET","").upper()=="US"
+                    and os.getenv("KIS_ENV")=="practice"
+                    and os.getenv("US_RECONCILE_COMPLETED_CLAIM_NOOP","1")=="1"
+                    and source=="save_fills_kis_actual" and merged.get("source_endpoint")=="KIS_INQUIRE_CCNL"
+                    and merged.get("is_synthetic") is False
+                    and status=="FILLED" and observed_cumulative==cumulative==requested==int(order.get("qty_requested") or 0)
+                    and stage in {"tp1","tp2","tp3"}
+                    and merged.get("forward_management_not_original_buy") is not True
+                    and str(merged.get("position_lifecycle_id") or "")==original_scope["position_cycle_id"]
+                    and resolved_client_order_key and merged.get("submit_attempt_id") and on):
+                from trader.us.execution.completed_claim_replay import USCompletedFillScope
+                completed_scope = USCompletedFillScope(
+                    **original_scope,client_order_key=resolved_client_order_key,
+                    attempt_id=str(merged["submit_attempt_id"]),trade_date=td,
+                    symbol=sym,stage=stage,broker_order_no=on,quantity=cumulative,
+                )
+            optional_scope = ({"_verified_us_terminal_sell_scope":completed_scope}
+                              if completed_scope is not None else {})
             claim_error = _record_actual_fill_execution_claim(
                 merged, cumulative_qty=cumulative, requested_qty=requested,
-                evidence=evidence, _conn=conn,
+                evidence=evidence, _conn=conn, **optional_scope,
             )
         if claim_error:
             # Never return an error from inside engine.begin(): the context
