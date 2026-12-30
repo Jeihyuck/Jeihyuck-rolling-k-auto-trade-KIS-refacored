@@ -25,6 +25,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import text
 from tests.us.test_us_postgres_integration_real import amgn_pg_engine, _enable_mock_practice_router_permissions
+from trader.us.data_provider import USDataProvider as NativeProvider
 
 TD = "2026-12-29"
 NOW = datetime(2026, 12, 29, 15, 20, tzinfo=timezone.utc)
@@ -35,16 +36,17 @@ HOLD = "AAPL MSFT NVDA AMZN GOOGL META TSLA AMD MRVL QCOM AVGO ORCL CRM IBM INTC
 CAND = "GD APP ZS LSCC PANW RTX CME REGN".split()
 
 
-def signed_position(symbol, account, index):
+def signed_position(symbol, account, index, case_key):
     from trader.us.decision_evidence_5w1h import build_decision_evidence
     from trader.us.entry_exit_contract import build_us_entry_exit_contract, verify_us_entry_exit_contract
-    cycle = hashlib.sha256(("synthetic-cycle/"+symbol).encode()).hexdigest()[:32]
+    cycle = hashlib.sha256(("synthetic-cycle/"+case_key+"/"+symbol).encode()).hexdigest()[:32]
+    quantity = 6 if symbol=="AAPL" else 3
     evidence = build_decision_evidence(
         decision_id="validate-native-buy-"+symbol, side="BUY", strategy_owner="US_STANDARD",
         symbol=symbol, decision_at=OLD, policy_version="v3",
         code_sha="isolated-fixture", position_lifecycle_id="ENTRY:US_STANDARD:"+symbol,
         decision_reason="CI_BUY", facts={"pullback_pct":0.06,"reversal":None},
-        thresholds={}, market_context={"regime":"NORMAL"}, sizing={"qty":3},
+        thresholds={}, market_context={"regime":"NORMAL"}, sizing={"qty":quantity},
     )
     contract = build_us_entry_exit_contract({
         "symbol":symbol, "strategy_owner":"US_STANDARD", "sleeve_id":"US_STANDARD",
@@ -66,20 +68,20 @@ def signed_position(symbol, account, index):
           "entry_exit_contract":contract,"entry_exit_contract_sha256":contract["sha256"],
           "entry_exit_contract_version":contract["version"],"pre_order_holding_qty":0,
           "book":"SWING_BOOK","horizon":"SWING_CARRY","exit_policy":"US_SWING_DEFAULT"}
-    position={**scope,"account_id":account,"symbol":symbol,"exchange":"NASDAQ","qty":3,
-              "holding_qty":3,"orderable_qty":3,"sellable_qty":3,"avg_cost":100.0,
+    position={**scope,"account_id":account,"symbol":symbol,"exchange":"NASDAQ","qty":quantity,
+              "holding_qty":quantity,"orderable_qty":quantity,"sellable_qty":quantity,"avg_cost":100.0,
               "entry_price":100.0,"avg_price_usd":100.0,"current_px":100.0,
-              "current_price_usd":100.0,"market_value_usd":300.0,
+              "current_price_usd":100.0,"market_value_usd":quantity*100.,
               "entry_price_source":"kis_balance_authoritative","balance_source":"kis_balance_authoritative",
               "holding_trade_days":1,"opened_trade_date":TD,"meta":meta}
     raw={"pdno":symbol,"ovrs_excg_cd":"NASD","sll_buy_dvsn_cd":"02",
          "odno":str(100001+index),"ord_dt":TD.replace("-",""),"ord_tmd":"093500",
-         "ft_ord_qty":"3","ft_ccld_qty":"3","nccs_qty":"0","ft_ccld_unpr3":"100",
+         "ft_ord_qty":str(quantity),"ft_ccld_qty":str(quantity),"nccs_qty":"0","ft_ccld_unpr3":"100",
          "status":"FILLED"}
     return position,meta,raw
 
 
-def seed(engine, account, count):
+def seed(engine, account, count, case_key):
     from trader.db.schema import schema_for_engine
     from trader.us.db import repos
     from trader.us.position_lifecycle_state import _entry_policy
@@ -104,32 +106,33 @@ def seed(engine, account, count):
         conn.execute(text("""INSERT INTO portfolio_epochs(portfolio_epoch_id,trading_epoch_id,env,account_id,sid,mode,strategy,status,reason)
         VALUES (:p,:e,'practice',:a,0,0,'US_STANDARD','ACTIVE','ISOLATED_VALIDATION')"""),{"p":PORTFOLIO,"e":EPOCH,"a":account})
         for index,sym in enumerate(HOLD[:count]):
-            pos,meta,raw=signed_position(sym,account,index)
-            key="original-synthetic-"+sym
+            pos,meta,raw=signed_position(sym,account,index,case_key)
+            quantity=pos["qty"]
+            key="original-synthetic-"+case_key+"-"+sym
             identity=SemanticActionIdentity(env="practice",account_id=digest,market="US",
                 trading_epoch_id=EPOCH,strategy_owner="US_STANDARD",lifecycle_id=pos["position_cycle_id"],
                 action="BUY",trade_date=date.fromisoformat(TD))
             attempt=str(uuid.uuid5(uuid.NAMESPACE_URL,key))
-            assert repos.claim_execution_action(identity,attempt_id=attempt,requested_qty=3,client_order_key=key,_conn=conn).acquired
+            assert repos.claim_execution_action(identity,attempt_id=attempt,requested_qty=quantity,client_order_key=key,_conn=conn).acquired
             meta.update(execution_action_key=identity.action_key,submit_attempt_id=attempt,
-                        requested_price_usd=100.,requested_notional_usd=300.)
+                        requested_price_usd=100.,requested_notional_usd=quantity*100.)
             pos["meta"].update(meta)
-            args={"sym":sym,"e":EPOCH,"a":digest,"p":PORTFOLIO,"cycle":pos["position_cycle_id"],"key":key,"day":TD,"meta":json.dumps(meta),"no":raw["odno"]}
+            args={"sym":sym,"e":EPOCH,"a":digest,"p":PORTFOLIO,"cycle":pos["position_cycle_id"],"key":key,"day":TD,"meta":json.dumps(meta),"no":raw["odno"],"quantity":quantity,"notional":quantity*100.}
             conn.execute(text("""INSERT INTO us_order_intents
             (trade_date,client_order_key,symbol,exchange,side,qty,limit_price_usd,notional_usd,strategy,status,trading_epoch_id,account_id,portfolio_epoch_id,position_cycle_id,meta)
-            VALUES (:day,:key,:sym,'NASDAQ','BUY',3,100,300,'us_pb1','SENT',:e,:a,:p,:cycle,CAST(:meta AS jsonb))"""),args)
+            VALUES (:day,:key,:sym,'NASDAQ','BUY',:quantity,100,:notional,'us_pb1','SENT',:e,:a,:p,:cycle,CAST(:meta AS jsonb))"""),args)
             conn.execute(text("""INSERT INTO us_orders(trade_date,client_order_key,symbol,exchange,side,qty_requested,qty_filled,order_no,status,trading_epoch_id,account_id,portfolio_epoch_id,position_cycle_id,meta,dry_run,env)
-            VALUES (:day,:key,:sym,'NASDAQ','BUY',3,0,:no,'ACK',:e,:a,:p,:cycle,CAST(:meta AS jsonb),FALSE,'practice')"""),args)
+            VALUES (:day,:key,:sym,'NASDAQ','BUY',:quantity,0,:no,'ACK',:e,:a,:p,:cycle,CAST(:meta AS jsonb),FALSE,'practice')"""),args)
             positions.append(pos); originals.append((key,meta,raw))
     assert str(repos._active_us_epoch(required=True))==EPOCH
     for pos,(key,meta,raw) in zip(positions,originals):
         filled=repos.mark_order_filled_by_reconcile(order_no=raw["odno"],client_order_key=key,
-            symbol=pos["symbol"],side="BUY",filled_qty=3,requested_qty=3,cumulative_filled_qty=3,
+            symbol=pos["symbol"],side="BUY",filled_qty=pos["qty"],requested_qty=pos["qty"],cumulative_filled_qty=pos["qty"],
             avg_price_usd=100.,trade_date=TD,evidence_type="KIS_ORDER_CUMULATIVE_ACTUAL",
-            source="fills_by_order_no",meta={**meta,"fill_evidence_type":"KIS_ORDER_CUMULATIVE_ACTUAL","cumulative_filled_qty":3})
+            source="fills_by_order_no",meta={**meta,"fill_evidence_type":"KIS_ORDER_CUMULATIVE_ACTUAL","cumulative_filled_qty":pos["qty"]})
         assert filled["status"]=="OK",filled
         identity={"env":"practice","account_id":account,"trading_epoch_id":EPOCH,"strategy_owner":"US_STANDARD"}
-        original=load_verified_us_original_buy_scope(symbol=pos["symbol"],trade_date=TD,qty=3,identity=identity)
+        original=load_verified_us_original_buy_scope(symbol=pos["symbol"],trade_date=TD,qty=pos["qty"],identity=identity)
         assert original and original["position_cycle_id"]==pos["position_cycle_id"],original
         with engine.connect() as conn:
             state=conn.execute(text("SELECT action_state FROM us_execution_claims WHERE action_key=:k"),{"k":meta["execution_action_key"]}).scalar_one()
@@ -138,7 +141,7 @@ def seed(engine, account, count):
         # Set exact same-day risk row to model repeated stable intraday decisions.
         pos["meta"]["lineage_identity_status"]="VERIFIED_ORIGINAL_KIS_BUY"
         life={k:pos[k] for k in ("env","account_id","trading_epoch_id","portfolio_epoch_id","position_cycle_id","strategy_owner","opened_trade_date")}
-        life.update(lifecycle_id=pos["position_lifecycle_id"],is_open=True,last_seen_qty=3,
+        life.update(lifecycle_id=pos["position_lifecycle_id"],is_open=True,last_seen_qty=pos["qty"],
             high_watermark=101.,high_watermark_at=OLD,high_watermark_source="us_position_risk_state",
             opened_at=OLD,opened_at_source="confirmed_buy_fill",last_seen_trade_date=TD,
             last_holding_day_counted=TD,holding_trade_days=1,identity_status="IDENTIFIED",
@@ -165,7 +168,8 @@ def seed(engine, account, count):
 
 class Broker:
     def __init__(self,positions,raw):
-        self.positions=positions;self.raw=raw;self.calls=[];self.callback=None;self.boundary=None
+        self.positions=positions;self.raw=raw;self.calls=[];self.callback=None;self.boundary=None;self.sell_boundary=None;self.sell_posts=0
+        self._cano="00000000";self._acnt_prdt_cd="01";self._env="practice"
     def get_us_fills_today(self, **kw):
         return copy.deepcopy(self.raw)
     def get_orderable_cash(self, **kwargs): return 100000.
@@ -182,13 +186,17 @@ class Broker:
         return {"ok":True,"order_no":"990001"}
     def place_us_sell_order(self,sym,exchange,qty,price):
         assert callable(self.callback),"native fake callback was missing"
-        self.callback();self.calls.append(("SELL",sym,int(qty),float(price)))
-        return {"ok":True,"order_no":"990002"}
+        self.callback();self.sell_boundary=time.monotonic();self.calls.append(("SELL",sym,int(qty),float(price)))
+        self.sell_posts+=1
+        return {"ok":True,"order_no":str(990001+self.sell_posts)}
 
 
 class Provider:
+    get_today_orders=NativeProvider.get_today_orders
+    get_fills_by_order_no=NativeProvider.get_fills_by_order_no
+    get_order_lookup_provenance=NativeProvider.get_order_lookup_provenance
     def __init__(self,broker,offline=False):
-        self._offline=offline;self.broker=broker;self.balance_calls=0;self.quote_override={}
+        self._offline=offline;self._env="practice";self._tick_context=None;self.broker=broker;self.balance_calls=0;self.quote_override={};self.decision_now=NOW
     def _get_client(self): return self.broker
     def get_balance(self,force_refresh=False,**kwargs):
         self.balance_calls+=1;time.sleep(.005)
@@ -203,7 +211,7 @@ class Provider:
     def get_current_price(self,symbol,exchange,**kwargs):
         time.sleep(.005)
         last=self.quote_override.get(symbol,100.0 if symbol in HOLD else 10.)
-        return {"last":last,"bid":last-.01,"ask":last+.01,"asof":NOW.isoformat(),
+        return {"last":last,"bid":last-.01,"ask":last+.01,"asof":self.decision_now.isoformat(),
                 "quality":"OK","source":"WS_FIXTURE"}
     def get_daily_prices(self,*args,**kw):
         raise AssertionError("frozen synthetic daily history not supplied through broker")
@@ -250,7 +258,9 @@ def row_hits(statement):
 
 
 @pytest.mark.parametrize("count",(5,10,15))
-def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog):
+@pytest.mark.parametrize("case_rep",(0,1,2,3))
+@pytest.mark.parametrize("case_kind",("buy","protective"))
+def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_rep,case_kind,caplog):
     from trader.us.db import repos
     from trader.us.runner import trade_tick_runner
     from trader.us.execution import authoritative_reconcile_worker as worker,order_router
@@ -288,12 +298,13 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
     assert us_config.is_paper_order_allowed()
     account=get_account_key(env="practice")
     engine=amgn_pg_engine
-    positions,raw=seed(engine,account,count)
+    case_key=f"{case_kind}-{count}-{case_rep}"
+    positions,raw=seed(engine,account,count,case_key)
     broker=Broker(positions,raw);provider=Provider(broker)
     # Native class replacement is only the I/O boundary, not the route guard.
     monkeypatch.setattr(order_router,"NativeKisUSClient",Broker)
     monkeypatch.setattr("trader.us.data_provider.USDataProvider",lambda offline=False:provider)
-    monkeypatch.setattr("trader.us.market_calendar.now_ny",lambda:NOW.astimezone(ZoneInfo("America/New_York")))
+    monkeypatch.setattr("trader.us.market_calendar.now_ny",lambda:provider.decision_now.astimezone(ZoneInfo("America/New_York")))
     monkeypatch.setattr("trader.us.market_calendar.is_us_trading_day",lambda _day:True)
     monkeypatch.setattr("trader.us.market_calendar.market_phase",lambda _now:"REGULAR_MID")
     monkeypatch.setattr("trader.us.budget.resolve_us_order_budget",lambda _cash:{"effective_order_budget_usd":100000.,"capital_usd_cap":100000.})
@@ -327,7 +338,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
               "portfolio_epoch_id":PORTFOLIO,"position_cycle_id":cycle,
               "position_lifecycle_id":cycle,"entry_style_selected":"ENTRY_PULLBACK",
               "theme_cluster":"OTHER","classification_source":"CI_FINAL30_OFFLINE","position_state":"NEW"}
-        intent={"trade_date":TD,"client_order_key":f"scheduled-native-GD-{count}","symbol":symbol,"exchange":"NYSE",
+        intent={"trade_date":TD,"client_order_key":f"scheduled-native-GD-{case_key}","symbol":symbol,"exchange":"NYSE",
                 "side":"BUY","qty":qty,"limit_price":price,"notional_usd":qty*price,
                 "strategy_owner":"US_STANDARD","sleeve_id":"US_STANDARD","strategy":"us_pb1",
                 "strategy_name":"us_pb1","strategy_version":"isolated-scheduled-v1",
@@ -388,11 +399,17 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         try: module=importlib.import_module(mod);getattr(module,name)
         except (ModuleNotFoundError,AttributeError):continue
         instrument(module,name,key,success)
-    passes=[]
+    passes=[];sell_observed={}
     orig_generate=us_exit_engine.generate_exit_intents
     from functools import wraps
     @wraps(orig_generate)
     def observe_generate(*a,**kw):
+        callback=kw.get("on_sell_ready")
+        if callback:
+            def observed(intent,mono):
+                if intent.get("side")=="SELL":sell_observed.setdefault(str(intent.get("symbol")),float(mono))
+                return callback(intent,mono)
+            kw["on_sell_ready"]=observed
         result=orig_generate(*a,**kw)
         passes.append({"trend":bool(kw.get("include_trend_time",True)),
              "symbols":sorted(x["symbol"] for x in kw.get("prepared_snapshots",[])),
@@ -405,13 +422,14 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         captured[verb]=captured.get(verb,0)+1
         for key,value in row_hits(stmt).items():
             if value: captured[key]=captured.get(key,0)+1
-    def ready(command="cycle"):
+    def ready(command="cycle",allow_pending=False):
         parent.send(command);assert parent.poll(45),"real Stage4 child did not return READY"
         status,result=parent.recv();assert status=="OK",result
         health=worker.read_worker_health();assert health["worker_state"]=="READY"
-        assert int(health["unresolved_count"])==0,health
+        if not allow_pending: assert int(health["unresolved_count"])==0,health
         return result
     def tick(i,interval=1):
+        provider.decision_now=NOW+timedelta(seconds=65*i)
         return trade_tick_runner.run_trade_tick(session="am",env="practice",offline=False,tick_index=i,
            balance_reconcile_interval=interval,kis_order_allowed=True,prep_status_cache=prep,
            locked_watchlist_cache=rows,prep_cache_source="test",watchlist_cache_source="test",
@@ -432,7 +450,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
             assert not broker.calls,broker.calls
             assert all(not a["intents"] for a in passes),passes
             assert not any("DEBT_REPLAY_UNAVAILABLE" in x.getMessage() or "STOP_REVISION][LOAD_UNAVAILABLE" in x.getMessage() for x in caplog.records), [x.getMessage() for x in caplog.records if x.levelname=="ERROR"]
-            row={"count":count,"replicate":rep,"warmup":rep==0,"elapsed":elapsed,
+            row={"count":count,"case_rep":case_rep,"case_kind":case_kind,"replicate":rep,"warmup":rep==0 or case_rep==0,"elapsed":elapsed,
                  "sql":dict(captured),"optimization_hits":dict(hits),"decisions":copy.deepcopy(passes),
                  "candidate_symbols":sorted(set(seen)),"broker_calls":copy.deepcopy(broker.calls),
                  "stage4_latency":stage["latency"],"stage4_actual_child":True,
@@ -444,16 +462,133 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         # repeated stable cohort and still below the profit threshold.
         first=HOLD[0]; provider.quote_override[first]=101.25
         positions[0]["current_px"]=101.25;positions[0]["current_price_usd"]=101.25
-        positions[0]["market_value_usd"]=303.75
+        positions[0]["market_value_usd"]=positions[0]["qty"]*101.25
         ready();hits.clear();passes.clear();seen.clear()
         changed=tick(5);assert changed["status"] not in {"FAILED","ERROR"},changed
         assert not broker.calls,broker.calls
         with engine.connect() as c:
             leaf=c.execute(text("SELECT state->'lifecycle' FROM us_position_risk_state WHERE trading_epoch_id=:e AND trade_date=:d AND symbol=:s"),{"e":EPOCH,"d":TD,"s":first}).scalar_one()
         assert float(leaf["high_watermark"])==101.25,leaf
-        print("US_P0_SCHEDULED_CHANGED="+json.dumps({"count":count,"symbol":first,
+        print("US_P0_SCHEDULED_CHANGED="+json.dumps({"count":count,"case_rep":case_rep,"case_kind":case_kind,"symbol":first,
               "native_qty":positions[0]["qty"],"hwm":float(leaf["high_watermark"]),"hits":dict(hits),
               "broker_calls":broker.calls},sort_keys=True))
+        if case_kind=="protective":
+            # Stage4 outage/recovery on the EXACT initial holdings count,
+            # independent of the new-BUY case's extra holding.
+            ready()
+            with engine.begin() as c:c.execute(text("UPDATE us_stage4_reconcile_health SET evidence_at=NOW()-INTERVAL '73 seconds' WHERE trading_epoch_id=:e"),{"e":EPOCH})
+            with pytest.raises(RuntimeError,match="STALE"):worker.read_worker_health()
+            outage_start=time.perf_counter();stale_result=tick(6);stale_wall=time.perf_counter()-outage_start
+            assert stale_result.get("reason")=="stage4_worker_evidence_unavailable",stale_result
+            assert not broker.calls
+            ready()
+            process.terminate();process.join(10);assert not process.is_alive()
+            with pytest.raises(RuntimeError,match="PROCESS_DEAD"):worker.read_worker_health()
+            dead_start=time.perf_counter();dead_result=tick(7);dead_wall=time.perf_counter()-dead_start
+            assert dead_result.get("reason")=="stage4_worker_evidence_unavailable",dead_result
+            assert not broker.calls
+            recovery_start=time.perf_counter()
+            parent.close()
+            generation=str(uuid.uuid4());monkeypatch.setenv("US_STAGE4_EXPECTED_GENERATION",generation)
+            parent,child=context.Pipe()
+            process=context.Process(target=worker_child,args=(engine,provider,scope,generation,child),daemon=True)
+            process.start();child.close()
+            monkeypatch.setenv("US_STAGE4_WORKER_PID",str(process.pid))
+            monkeypatch.setenv("US_STAGE4_WORKER_START_TICKS",worker.stage4_process_start_ticks(process.pid))
+            with pytest.raises(RuntimeError,match="GENERATION_MISMATCH"):worker.read_worker_health()
+            ready()
+            recovered=tick(8);recovery_wall=time.perf_counter()-recovery_start
+            assert recovered.get("reason")!="stage4_worker_evidence_unavailable" and recovered["status"] not in {"FAILED","ERROR"},recovered
+            assert not broker.calls
+            print("US_P0_MATRIX_OUTAGE="+json.dumps({"count":count,"case_rep":case_rep,"warmup":case_rep==0,
+                 "stale_fence_wall_s":stale_wall,"dead_fence_wall_s":dead_wall,"restart_and_recovery_tick_s":recovery_wall,
+                 "new_generation_verified":True,"extra_orders":0,"candidate_symbols":sorted(set(CAND))},sort_keys=True))
+
+            # Real soft-stop confirmation, not an injected SELL intent. AAPL
+            # began at 6 shares and original contract soft=3%, hard=6%.
+            # A 4% decline needs the configured distinct confirmations.
+            def set_holding(qty,sellable,mark):
+                row=positions[0];assert row["symbol"]=="AAPL"
+                row.update(qty=qty,holding_qty=qty,orderable_qty=sellable,sellable_qty=sellable,
+                           current_px=mark,current_price_usd=mark,market_value_usd=qty*mark)
+                provider.quote_override["AAPL"]=mark
+            def sell_row(no,requested,filled,price,minute):
+                return {"pdno":"AAPL","ovrs_excg_cd":"NASD","sll_buy_dvsn_cd":"01",
+                    "odno":no,"ord_dt":TD.replace("-",""),"ord_tmd":minute,
+                    "ft_ord_qty":str(requested),"ft_ccld_qty":str(filled),
+                    "nccs_qty":str(requested-filled),"ft_ccld_unpr3":str(price),
+                    "status":"FILLED" if requested==filled else "PARTIALLY_FILLED"}
+            def financial_proof(order_no,requested,filled,status):
+                with engine.connect() as c:
+                    row=c.execute(text("""SELECT o.status,o.qty_requested,o.qty_filled,f.qty AS fill_qty
+                    FROM us_orders o JOIN us_fills f ON f.client_order_key=o.client_order_key
+                    WHERE o.symbol='AAPL' AND o.side='SELL' AND o.trade_date=:d AND o.order_no=:no"""),
+                    {"d":TD,"no":order_no}).mappings().one()
+                assert row["status"]==status and int(row["qty_requested"])==requested,dict(row)
+                assert int(row["qty_filled"])==int(row["fill_qty"])==filled,dict(row)
+                return dict(row)
+            def measured_sell_tick(i):
+                captured.clear();hits.clear();sell_observed.clear();passes.clear();seen.clear()
+                sa.event.listen(engine,"before_cursor_execute",sql_counter)
+                try:
+                    start=time.perf_counter();result=tick(i);elapsed=time.perf_counter()-start
+                finally:sa.event.remove(engine,"before_cursor_execute",sql_counter)
+                return result,elapsed,dict(captured),dict(hits),list(passes)
+            set_holding(6,6,96.)
+            ready(("cycle",raw,positions))
+            first=recovered
+            for step in range(3):
+                first,partial_wall,partial_sql,partial_hits,partial_passes=measured_sell_tick(20+step)
+                if broker.calls:break
+                assert first["status"] not in {"FAILED","ERROR"},first
+                if step==0: assert not broker.calls
+            assert step>=1,"soft-stop must not send on first unconfirmed observation"
+            assert len(broker.calls)==1 and broker.calls[0][:3]==("SELL","AAPL",3),{"calls":broker.calls,"result":first,"passes":partial_passes}
+            assert "AAPL" in sell_observed,{"signals":sell_observed,"passes":partial_passes}
+            partial_boundary=broker.sell_boundary-sell_observed["AAPL"];assert partial_boundary>=0
+            no1="990002";price1=broker.calls[0][3]
+            # A genuine partial broker fill for the requested 3-share
+            # protective SELL: native cumulative1, remaining order2.
+            set_holding(5,3,96.)
+            partial_native=raw+[sell_row(no1,3,1,price1,"104200")]
+            broker.raw=partial_native
+            ready(("cycle",partial_native,positions),allow_pending=True)
+            financial_proof(no1,3,1,"PARTIALLY_FILLED")
+            repeated=tick(24)
+            assert len(broker.calls)==1,(repeated,broker.calls)
+            # Same cumulative order progresses 1→3, not two independent fills.
+            set_holding(3,3,96.)
+            complete_native=raw+[sell_row(no1,3,3,price1,"104500")]
+            broker.raw=complete_native
+            settle_start=time.perf_counter();ready(("cycle",complete_native,positions));partial_settle=time.perf_counter()-settle_start
+            financial_proof(no1,3,3,"FILLED")
+            print("US_P0_MATRIX_PARTIAL="+json.dumps({"count":count,"case_rep":case_rep,"warmup":case_rep==0,
+                "tick_wall_s":partial_wall,"signal_to_fake_prehttp_s":partial_boundary,
+                "confirmation_ticks":step+1,"requested":3,"partial_cumulative":1,"terminal_cumulative":3,
+                "remaining_position_qty":3,"settle_wall_s":partial_settle,"broker_calls":list(broker.calls),
+                "duplicate_orders":0,"sql":partial_sql,"hits":partial_hits},sort_keys=True))
+
+            # Same original lifecycle, now native partial SELL complete. Hard
+            # stop must liquidate only residual3 shares, with original proof.
+            set_holding(3,3,90.)
+            full,full_wall,full_sql,full_hits,full_passes=measured_sell_tick(25)
+            assert len(broker.calls)==2 and broker.calls[1][:3]==("SELL","AAPL",3),{"calls":broker.calls,"result":full,"passes":full_passes}
+            assert "AAPL" in sell_observed,{"signals":sell_observed,"passes":full_passes}
+            full_boundary=broker.sell_boundary-sell_observed["AAPL"];assert full_boundary>=0
+            no2="990003";price2=broker.calls[1][3]
+            positions.pop(0)
+            final_native=complete_native+[sell_row(no2,3,3,price2,"104800")]
+            broker.raw=final_native
+            settle_start=time.perf_counter();ready(("cycle",final_native,positions));full_settle=time.perf_counter()-settle_start
+            financial_proof(no2,3,3,"FILLED")
+            after=tick(26);assert len(broker.calls)==2,(after,broker.calls)
+            holdings=repos.load_positions(TD,include_epoch_mismatches=True)
+            assert all(row["symbol"]!="AAPL" or int(row.get("qty") or 0)==0 for row in holdings),holdings
+            print("US_P0_MATRIX_FULL="+json.dumps({"count":count,"case_rep":case_rep,"warmup":case_rep==0,
+                "tick_wall_s":full_wall,"signal_to_fake_prehttp_s":full_boundary,"requested":3,
+                "terminal_cumulative":3,"remaining_position_qty":0,"settle_wall_s":full_settle,
+                "broker_calls":list(broker.calls),"duplicate_orders":0,"sql":full_sql,"hits":full_hits},sort_keys=True))
+            return
         # Separate positive actual scheduled BUY + native fake callback.
         # The fixture's candidate signal is deterministic, but all route /
         # claim / reservation gates are real and must pass without overrides.
@@ -511,7 +646,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
             assert signed=="VERIFIED_ORIGINAL_KIS_BUY",gd
         else:
             assert signed=="ORIGINAL_BUY_SCOPE_UNVERIFIED" and balance_reads==0,{"row":gd,"reads":balance_reads}
-        print("US_P0_SCHEDULED_PENDING_REFRESH="+json.dumps({"count":count,"pending_before":True,
+        print("US_P0_SCHEDULED_PENDING_REFRESH="+json.dumps({"count":count,"case_rep":case_rep,"pending_before":True,
             "native_filled_qty":8,"fresh_balance_reads":balance_reads,"lineage_after":signed,
             "hit":hits.get("pending_hit",0),"extra_orders":0},sort_keys=True))
         # Same deterministic entry intent cannot send a second time after
@@ -521,7 +656,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         again=tick(9)
         assert broker.calls==ack_call,(again,broker.calls)
         positive["enabled"]=False
-        print("US_P0_SCHEDULED_POSITIVE="+json.dumps({"count":count,"buy_wall_sec":buy_wall,
+        print("US_P0_SCHEDULED_POSITIVE="+json.dumps({"count":count,"case_rep":case_rep,"warmup":case_rep==0,"buy_wall_sec":buy_wall,
           "broker_calls":broker.calls,"filled_qty":int(proof["fill_qty"]),"duplicate_orders":0,
           "sql":positive_sql,"hits":positive_hits,"accepted_ready_to_fake_native_boundary_s":boundary_time},sort_keys=True))
         # A real stale health row and dead worker are separate faults. Never
@@ -554,7 +689,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
                 FROM us_orders o JOIN us_fills f ON f.client_order_key=o.client_order_key
                 WHERE o.symbol='GD' AND o.side='BUY' AND o.trade_date=:d"""),{"d":TD}).mappings().one()
         assert int(proof_after["qty_filled"])==int(proof_after["fill_qty"])==8,proof_after
-        print("US_P0_SCHEDULED_FAULTS="+json.dumps({"count":count,"stale_fenced":True,"recovered":True,"dead_pid_fenced":True,"new_generation_fenced_then_recovered":True,"post_restart_qty":8,"extra_orders":0}))
+        print("US_P0_SCHEDULED_FAULTS="+json.dumps({"count":count,"case_rep":case_rep,"case_kind":case_kind,"stale_fenced":True,"recovered":True,"dead_pid_fenced":True,"new_generation_fenced_then_recovered":True,"post_restart_qty":8,"extra_orders":0}))
     finally:
         if process.is_alive():
             parent.send("stop");process.join(10)
