@@ -580,4 +580,4 @@ class IsolatedUSSessionRuntime:
 
     def refresh_sell_cash(self, proof):
         return self._sell_cash_refresh.refresh(scope=self._scope,writer_term=self._writer_term,
-            now=self._gate.clock(),proof=proof)
+            now=self._gate.clock,proof=proof)

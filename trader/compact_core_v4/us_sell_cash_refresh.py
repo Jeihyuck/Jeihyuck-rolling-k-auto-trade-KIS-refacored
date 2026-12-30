@@ -41,6 +41,10 @@ def _json(value):
     return value
 
 
+class _SellCashEvidenceExpired(RuntimeError):
+    """Rollback both the native cash journal and snapshot on expiry."""
+
+
 class IsolatedUSSellCashRefresh:
     market="US"
     currency="USD"
@@ -70,74 +74,90 @@ class IsolatedUSSellCashRefresh:
                 or not _proof_valid(broker,orders.observed_at,now,scope)
                 or not any(o.side=="SELL" and o.filled>0 for o in orders.orders)):
             return "SELL_CASH_ORIGINAL_EVIDENCE_UNPROVEN"
+        checked_at=now
+        def evidence_current():
+            nonlocal checked_at
+            if clock is None:return True
+            current=clock()
+            if (not _valid(orders,scope,orders.observed_at,current)
+                    or not _proof_valid(broker,orders.observed_at,current,scope)
+                    or current<checked_at):return False
+            checked_at=current
+            return True
         digest=_digest(_json(asdict(proof)))
         key=dict(market=self.market,account=sha256(scope.account.encode()).hexdigest())
         g,b=self.g,self.buy
         journal=b.sell_cash_refreshes
-        with g.engine.begin() as c:
-            writer=g._locked(c,g.writer,key,"term")
-            cash=g._locked(c,b.cash,key,"spendable_micros")
-            if (writer is None or writer["epoch"]!=scope.epoch or writer["term"]!=writer_term
-                    or cash is None or cash["epoch"]!=scope.epoch or cash["currency"]!=self.currency):
-                return "SELL_CASH_WRITER_OR_SCOPE_UNPROVEN"
-            if clock is not None:
-                now=clock()
-                if not _valid(orders,scope,orders.observed_at,now) or not _proof_valid(broker,orders.observed_at,now,scope):
+        try:
+            with g.engine.begin() as c:
+                writer=g._locked(c,g.writer,key,"term")
+                cash=g._locked(c,b.cash,key,"spendable_micros")
+                if (writer is None or writer["epoch"]!=scope.epoch or writer["term"]!=writer_term
+                        or cash is None or cash["epoch"]!=scope.epoch or cash["currency"]!=self.currency):
+                    return "SELL_CASH_WRITER_OR_SCOPE_UNPROVEN"
+                if not evidence_current():
                     return "SELL_CASH_ORIGINAL_EVIDENCE_UNPROVEN"
-            old=c.execute(sa.select(journal).where(g._where(journal,key),journal.c.snapshot_id==proof.snapshot_id)).mappings().one_or_none()
-            if old is not None:
-                return ("SELL_CASH_ALREADY_APPLIED" if old["proof_digest"]==digest
-                        and not cash["uncertain"] and cash["snapshot_id"]==proof.snapshot_id
-                        and cash["revision"]==proof.revision+1 else "SELL_CASH_SNAPSHOT_REUSED_OR_STALE")
-            if (not cash["uncertain"] or cash["revision"]!=proof.revision
-                    or cash["snapshot_id"]!=proof.previous_snapshot_id):
-                return "SELL_CASH_REVISION_STALE"
-            if c.execute(sa.select(journal.c.snapshot_id).where(g._where(journal,key),sa.or_(
-                    journal.c.previous_snapshot_id==proof.snapshot_id,
-                    journal.c.source_digest==broker.source_digest))).first():
-                return "SELL_CASH_SNAPSHOT_REUSED_OR_STALE"
-            bj=b.cash_refreshes
-            if c.execute(sa.select(bj.c.attempt_id).where(g._where(bj,key),sa.or_(
-                    bj.c.snapshot_id==proof.snapshot_id,bj.c.previous_snapshot_id==proof.snapshot_id))).first():
-                return "SELL_CASH_SNAPSHOT_REUSED_OR_STALE"
-            # Never release BUY cash reservations or infer order terminality
-            # from balance. A prior-day outstanding order also blocks cash.
-            for table in (g.reservations,b.reserved):
-                if c.execute(sa.select(table.c.attempt_id).where(g._where(table,key),
-                        table.c.terminal.is_(False)).limit(1)).first():
-                    return "SELL_CASH_UNRESOLVED_RESERVATION"
-            br=b.reserved
-            if c.execute(sa.select(br.c.attempt_id).select_from(br.outerjoin(bj,br.c.attempt_id==bj.c.attempt_id)).where(
-                    g._where(br,key),br.c.terminal.is_(True),
-                    sa.or_(bj.c.attempt_id.is_(None),bj.c.market!=self.market,bj.c.account!=key["account"])).limit(1)).first():
-                return "SELL_CASH_TERMINAL_BUY_PROOF_MISSING"
-            if c.execute(sa.select(g.receipts.c.digest).where(g._where(g.receipts,key),
-                    g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():
-                return "SELL_CASH_PENDING_ACCOUNT_RECEIPT"
-            a=g.actions
-            if c.execute(sa.select(a.c.action_key).where(a.c.market==self.market,a.c.account_id==key["account"],
-                    a.c.env=="practice",sa.or_(a.c.active_attempt_id.is_not(None),a.c.action_state=="UNCERTAIN")).limit(1)).first():
-                return "SELL_CASH_UNRESOLVED_NATIVE_CLAIM"
-            actual={r["symbol"]:r for r in c.execute(sa.select(g.custody).where(g._where(g.custody,key))).mappings()}
-            original={r.symbol:r for r in broker.holdings}
-            for symbol in set(actual)|set(original):
-                local,remote=actual.get(symbol),original.get(symbol)
-                if local is not None and local["uncertain"]:
-                    return "SELL_CASH_CUSTODY_UNVERIFIED"
-                if ((local["holding"] if local else 0)!=(remote.holding if remote else 0)
-                        or (local["orderable"] if local else 0)!=(remote.orderable if remote else 0)):
-                    return "SELL_CASH_CUSTODY_MISMATCH"
-            # Exact complete original orders against priced native ledger in
-            # two batched queries, not N per-symbol broker lookups.
-            global_reasons=set();problems=set()
-            compare_orders(g,c,b,scope,key,orders,orders.observed_at,now,global_reasons,
-                           lambda symbol,reason:problems.add((symbol,reason)))
-            if global_reasons or problems:
-                return "SELL_CASH_ORIGINAL_ORDER_MISMATCH"
-            c.execute(journal.insert().values(**key,snapshot_id=proof.snapshot_id,
-                previous_snapshot_id=proof.previous_snapshot_id,proof_digest=digest,source_digest=broker.source_digest))
-            c.execute(b.cash.update().where(g._where(b.cash,key)).values(snapshot_id=proof.snapshot_id,
-                spendable_micros=_micros(broker.spendable,self.currency),uncertain=False,revision=proof.revision+1))
+                now=checked_at
+                old=c.execute(sa.select(journal).where(g._where(journal,key),journal.c.snapshot_id==proof.snapshot_id)).mappings().one_or_none()
+                if old is not None:
+                    return ("SELL_CASH_ALREADY_APPLIED" if old["proof_digest"]==digest
+                            and not cash["uncertain"] and cash["snapshot_id"]==proof.snapshot_id
+                            and cash["revision"]==proof.revision+1 else "SELL_CASH_SNAPSHOT_REUSED_OR_STALE")
+                if (not cash["uncertain"] or cash["revision"]!=proof.revision
+                        or cash["snapshot_id"]!=proof.previous_snapshot_id):
+                    return "SELL_CASH_REVISION_STALE"
+                if c.execute(sa.select(journal.c.snapshot_id).where(g._where(journal,key),sa.or_(
+                        journal.c.previous_snapshot_id==proof.snapshot_id,
+                        journal.c.source_digest==broker.source_digest))).first():
+                    return "SELL_CASH_SNAPSHOT_REUSED_OR_STALE"
+                bj=b.cash_refreshes
+                if c.execute(sa.select(bj.c.attempt_id).where(g._where(bj,key),sa.or_(
+                        bj.c.snapshot_id==proof.snapshot_id,bj.c.previous_snapshot_id==proof.snapshot_id))).first():
+                    return "SELL_CASH_SNAPSHOT_REUSED_OR_STALE"
+                # Never release BUY cash reservations or infer order terminality
+                # from balance. A prior-day outstanding order also blocks cash.
+                for table in (g.reservations,b.reserved):
+                    if c.execute(sa.select(table.c.attempt_id).where(g._where(table,key),
+                            table.c.terminal.is_(False)).limit(1)).first():
+                        return "SELL_CASH_UNRESOLVED_RESERVATION"
+                br=b.reserved
+                if c.execute(sa.select(br.c.attempt_id).select_from(br.outerjoin(bj,br.c.attempt_id==bj.c.attempt_id)).where(
+                        g._where(br,key),br.c.terminal.is_(True),
+                        sa.or_(bj.c.attempt_id.is_(None),bj.c.market!=self.market,bj.c.account!=key["account"])).limit(1)).first():
+                    return "SELL_CASH_TERMINAL_BUY_PROOF_MISSING"
+                if c.execute(sa.select(g.receipts.c.digest).where(g._where(g.receipts,key),
+                        g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():
+                    return "SELL_CASH_PENDING_ACCOUNT_RECEIPT"
+                a=g.actions
+                if c.execute(sa.select(a.c.action_key).where(a.c.market==self.market,a.c.account_id==key["account"],
+                        a.c.env=="practice",sa.or_(a.c.active_attempt_id.is_not(None),a.c.action_state=="UNCERTAIN")).limit(1)).first():
+                    return "SELL_CASH_UNRESOLVED_NATIVE_CLAIM"
+                actual={r["symbol"]:r for r in c.execute(sa.select(g.custody).where(g._where(g.custody,key))).mappings()}
+                original={r.symbol:r for r in broker.holdings}
+                for symbol in set(actual)|set(original):
+                    local,remote=actual.get(symbol),original.get(symbol)
+                    if local is not None and local["uncertain"]:
+                        return "SELL_CASH_CUSTODY_UNVERIFIED"
+                    if ((local["holding"] if local else 0)!=(remote.holding if remote else 0)
+                            or (local["orderable"] if local else 0)!=(remote.orderable if remote else 0)):
+                        return "SELL_CASH_CUSTODY_MISMATCH"
+                # Exact complete original orders against priced native ledger in
+                # two batched queries, not N per-symbol broker lookups.
+                global_reasons=set();problems=set()
+                compare_orders(g,c,b,scope,key,orders,orders.observed_at,now,global_reasons,
+                               lambda symbol,reason:problems.add((symbol,reason)))
+                if global_reasons or problems:
+                    return "SELL_CASH_ORIGINAL_ORDER_MISMATCH"
+                # Full account comparison may itself span the native evidence
+                # TTL. Never make old broker spendable current after that wait.
+                if not evidence_current():return "SELL_CASH_ORIGINAL_EVIDENCE_UNPROVEN"
+                c.execute(journal.insert().values(**key,snapshot_id=proof.snapshot_id,
+                    previous_snapshot_id=proof.previous_snapshot_id,proof_digest=digest,source_digest=broker.source_digest))
+                c.execute(b.cash.update().where(g._where(b.cash,key)).values(snapshot_id=proof.snapshot_id,
+                    spendable_micros=_micros(broker.spendable,self.currency),uncertain=False,revision=proof.revision+1))
+                if not evidence_current():raise _SellCashEvidenceExpired()
+        except _SellCashEvidenceExpired:
+            return "SELL_CASH_ORIGINAL_EVIDENCE_UNPROVEN"
         return "SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY"
 
 
