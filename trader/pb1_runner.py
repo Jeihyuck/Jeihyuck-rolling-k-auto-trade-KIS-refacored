@@ -113,6 +113,7 @@ from trader.db.repos import (
 )
 from trader.execution_state import BrokerBalanceSnapshot, durable_order_metrics
 from trader.kr.run_trade_activity import classify_run_trade_activity
+from trader.kr.nontrading_eval_scope import scoped_nontrading_eval_mode
 from trader.diagnostics.nontrading_smoke import (
     nontrading_smoke_flag_path,
     run_nontrading_smoke_once,
@@ -5680,6 +5681,7 @@ def _register_kr_run_row(*, engine, ctx: RunContext) -> tuple[RunsRepo, str]:
     return runs_repo, run_id
 
 
+@scoped_nontrading_eval_mode
 def run_once(
     *,
     args: argparse.Namespace,
@@ -7524,7 +7526,10 @@ def run_once(
             order_allowed=order_allowed,
         )
         if nontrading_eval_mode:
-            os.environ["NONTRADING_EVAL_MODE"] = "1"
+            # Derived read-only mode belongs to this tick, not the next one.
+            # Keep explicit inherited truth unchanged.
+            if not _env_bool_any(("NONTRADING_EVAL_MODE",), default=False):
+                os.environ["NONTRADING_EVAL_MODE"] = "1"
             logger.info(
                 "[NONTRADING_EVAL][MODE] enabled=1 trading_day=%s strategy_mode=%s force_block_live=%s order_allowed=%s",
                 int(bool(trading_day)),
