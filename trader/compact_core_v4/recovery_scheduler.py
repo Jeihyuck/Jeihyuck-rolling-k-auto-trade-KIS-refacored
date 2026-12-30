@@ -212,11 +212,33 @@ class IsolatedRecoveryScheduler:
         metadata, never extend the original source/recovery deadline.
         """
         if (not isinstance(worker,IsolatedBoundaryRecovery) or worker.g is not self.g
-                or not isinstance(completion_budget,BoundaryRecoveryBudget)):
+                or not (isinstance(completion_budget,BoundaryRecoveryBudget) or callable(completion_budget))):
             raise ValueError("same isolated gateway and bookkeeping budget required")
+        def finish_budget():
+            value=completion_budget() if callable(completion_budget) else completion_budget
+            if not isinstance(value,BoundaryRecoveryBudget):raise ValueError("bounded bookkeeping budget required")
+            return value
         selected=self.select(scope=scope,owner_generation=owner_generation,budget=budget,limit=limit)
         if selected.batch is None:return ScheduledRecoveryResult(selected.status,None)
         batch=selected.batch
-        outcomes=worker.recover(scope=scope,targets=batch.targets,budget=budget)
-        finish=self.complete(batch=batch,outcomes=outcomes,budget=completion_budget)
+        try:
+            outcomes=worker.recover(scope=scope,targets=batch.targets,budget=budget)
+        except Exception as original:
+            # Only the exact synchronous implementation can prove unwind.
+            # A custom worker may delegate asynchronous work: retain its lease.
+            if type(worker) is not IsolatedBoundaryRecovery or getattr(worker.recover,"__func__",None) is not IsolatedBoundaryRecovery.recover:
+                raise
+            # This call is synchronous. Only after recover has unwound can
+            # this exact lease be retired. No timeout-based takeover, no
+            # BaseException interception, and no inference about economics.
+            try:
+                cleanup=self._finish(lease=batch.lease,last=batch.targets[0].attempt_id,
+                    budget=finish_budget(),abandon=True)
+            except Exception:
+                # Preserve the original exception and retained durable lease.
+                original.add_note("RECOVERY_FAILED_LEASE_CLEANUP_UNPROVEN")
+            else:
+                original.add_note(cleanup)
+            raise
+        finish=self.complete(batch=batch,outcomes=outcomes,budget=finish_budget())
         return ScheduledRecoveryResult(selected.status,batch,outcomes,finish)
