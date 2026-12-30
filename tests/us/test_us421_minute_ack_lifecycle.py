@@ -238,3 +238,121 @@ def test_symbol_short_circuit_tail_is_not_reported_as_evaluated():
         "EVALUATED_WAIT", "EVALUATED_WAIT",
     ]
     assert [x["status"] for x in rows[5:]] == ["NOT_EVALUATED"] * 3
+
+
+def _guard_kwargs():
+    return dict(env="practice", scope="account:epoch", trade_date="2026-12-01",
+                session_run_id="fixture-run", tick_id="fixture-tick", session_generation=7)
+
+
+def _guard_child(focus, **overrides):
+    kw = _guard_kwargs()
+    proof = hot.minute_guard_skip_proof(
+        focus, trade_date=kw["trade_date"], session_run_id=kw["session_run_id"],
+        tick_id=kw["tick_id"], session_generation=kw["session_generation"],
+        reason="PROTECTION_COVERAGE_UNVERIFIED", entry_guard_taken=True,
+        entry_engine_called=False, ordinary_route_count=0)
+    return {"minute_focus_guard_skip_proof": proof,
+            "minute_focus_symbol_results": [
+                dict(symbol=p[0], exchange=p[1], minute=p[2], status="SKIPPED_GUARD")
+                for p in focus["pairs"]],
+            "entry_intents": 0, "orders": [{"status": "ACK", "intent": {"side": "SELL"}}],
+            **overrides}
+
+
+def test_guard_skip_actual_trade_tick_with_independent_sell(tmp_path, monkeypatch):
+    from tests.us.test_us_exit_first_routing import _patch_tick_basics
+    from trader.us.db import repos
+    from trader.us.runner.trade_tick_runner import run_trade_tick
+    clock, db, state, poll = _poll_case(tmp_path, monkeypatch)
+    try:
+        focus = poll()
+        calls = []
+        repos.reset_memory_stores()
+        _patch_tick_basics(monkeypatch, calls)
+        monkeypatch.setenv("US_TQQQ_INFINITE_ENABLED", "0")
+        monkeypatch.setenv("US_EARLY_HARD_STOP_PILOT_ENABLED", "0")
+        def fake_route(intent, **kwargs):
+            calls.append(("route_order", intent, kwargs))
+            assert intent["side"] == "SELL"
+            return {"status": "ACK", "side": "SELL", "symbol": intent["symbol"], "intent": intent}
+        monkeypatch.setattr("trader.us.execution.order_router.route_order", fake_route)
+        result = run_trade_tick(
+            session="am", env="practice", offline=False,
+            force_now="2026-12-01T10:07:20-05:00", kis_order_allowed=False,
+            hot_focus=focus, entry_can_proceed=False,
+            entry_block_reason="PROTECTION_COVERAGE_UNVERIFIED",
+            session_run_id="fixture-run", tick_id="fixture-tick", session_generation=7,
+        )
+        assert result["orders_ack"] == 1 and result["entry_intents"] == 0, result
+        assert result["minute_focus_guard_skip_proof"] == _guard_child(focus)["minute_focus_guard_skip_proof"]
+        assert result["minute_focus_decision_completed"] is False
+        assert result["minute_focus_safe_retry"] is False
+        assert len([c for c in calls if c[0] == "route_order"]) == 1
+        assert hot.acknowledge_locked_minute_slot(focus, state, result,
+                    base=tmp_path, **_guard_kwargs()) == "SKIPPED_GUARD"
+        assert db.execute("SELECT state FROM minute_analysis_ledger").fetchone() == ("SKIPPED_GUARD",)
+        assert db.execute("""
+            SELECT session_run_id,tick_id,session_generation,reason
+            FROM minute_analysis_guard_skips
+        """).fetchone() == ("fixture-run","fixture-tick",7,"PROTECTION_COVERAGE_UNVERIFIED")
+        assert poll() is None
+        restarted = hot.make_locked_minute_slot_poll(
+            env="practice", scope="account:epoch", trade_date="2026-12-01",
+            base=tmp_path, clock=lambda: clock[0].timestamp(),
+            monotonic=lambda:10.0, consumed={})
+        assert restarted() is None
+        clock[0] = datetime(2026,12,1,10,8,20,tzinfo=ZoneInfo("America/New_York"))
+        assert observer.persist_bars(db, trade_date="2026-12-01", symbol="AAA",
+               owner="US_STANDARD", native_rows=[{"xymd":"20261201","xhms":"100700",
+               "open":"100","high":"101","low":"99","last":"100.5","evol":"100","eamt":"10000"}],
+               now_et=clock[0]) == 1
+        newer = restarted()
+        assert newer and newer["pairs"] != focus["pairs"]
+        # Old proof cannot be applied to a new minute despite same run/tick.
+        assert hot.acknowledge_locked_minute_slot(newer, {("AAA","NYSE"):
+                {"minute":newer["pairs"][0][2],"state":"IN_FLIGHT"}}, result,
+                base=tmp_path, **_guard_kwargs()) == "UNCERTAIN"
+    finally:
+        db.close()
+
+
+def test_guard_skip_mixed_sell_no_ack_or_invalid_proof_fails_closed(tmp_path, monkeypatch):
+    # One disposable SQLite store per independent child-result scenario.
+    for n, mode in enumerate(("missing", "stale_tick", "generation", "wrong_session_generation",
+                              "missing_member", "unknown_side", "buy", "entry_intent", "child_lost")):
+        path = tmp_path / str(n)
+        path.mkdir()
+        clock, db, state, poll = _poll_case(path, monkeypatch)
+        try:
+            focus = poll()
+            result = _guard_child(focus)
+            proof = result["minute_focus_guard_skip_proof"]
+            if mode == "missing": result.pop("minute_focus_guard_skip_proof")
+            elif mode == "stale_tick": proof["tick_id"] = "previous"
+            elif mode == "generation": proof["generation"] = "old"
+            elif mode == "wrong_session_generation": proof["session_generation"] = 6
+            elif mode == "missing_member": result["minute_focus_symbol_results"] = []
+            elif mode == "unknown_side": result["orders"] = [{"status": "ACK"}]
+            elif mode == "buy": result["orders"] = [{"side": "BUY", "status": "ACK"}]
+            elif mode == "entry_intent": result["entry_intents"] = 1
+            elif mode == "child_lost": result = None
+            assert hot.acknowledge_locked_minute_slot(focus,state,result,
+                         base=path, **_guard_kwargs()) == "UNCERTAIN", mode
+            assert db.execute("SELECT state FROM minute_analysis_ledger").fetchone() == ("UNCERTAIN",)
+            assert db.execute("SELECT count(*) FROM minute_analysis_guard_skips").fetchone() == (0,)
+            assert poll() is None
+        finally:
+            db.close()
+
+
+def test_producer_cannot_attest_entry_engine_or_router_called():
+    focus={"kind":"minute_slot","generation":"locked","pairs":[["AAA","NYSE","m"]]}
+    common=dict(trade_date="2026-12-01",session_run_id="r",tick_id="t",
+                session_generation=1,reason="PROTECTION_COVERAGE_UNVERIFIED",
+                entry_guard_taken=True, entry_engine_called=False,ordinary_route_count=0)
+    assert hot.minute_guard_skip_proof(focus, **common)
+    for bad in ({"entry_guard_taken":False},{"entry_engine_called":True},
+                {"ordinary_route_count":1},{"reason":"TEMP_FILLS_UNAVAILABLE"},
+                {"session_run_id":""},{"tick_id":""}):
+        assert hot.minute_guard_skip_proof(focus, **{**common, **bad}) is None

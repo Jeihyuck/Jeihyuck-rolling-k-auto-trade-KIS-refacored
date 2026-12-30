@@ -106,6 +106,14 @@ def open_store(path: Path) -> sqlite3.Connection:
     );
     CREATE INDEX IF NOT EXISTS ix_us_minute_analysis_latest
       ON minute_analysis_ledger(trade_date,generation,symbol,exchange,minute_et);
+    -- Analysis-only negative entry evidence, never an order/claim receipt.
+    CREATE TABLE IF NOT EXISTS minute_analysis_guard_skips (
+        trade_date TEXT NOT NULL, generation TEXT NOT NULL,
+        symbol TEXT NOT NULL, exchange TEXT NOT NULL, minute_et TEXT NOT NULL,
+        session_run_id TEXT NOT NULL, tick_id TEXT NOT NULL,
+        session_generation INTEGER NOT NULL, reason TEXT NOT NULL,
+        PRIMARY KEY(trade_date,generation,symbol,exchange,minute_et)
+    );
     CREATE TABLE IF NOT EXISTS hot_retry_events (
         trade_date TEXT NOT NULL, symbol TEXT NOT NULL, exchange TEXT NOT NULL,
         manifest_generation TEXT NOT NULL, event_id TEXT NOT NULL,

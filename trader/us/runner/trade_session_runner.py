@@ -2759,6 +2759,8 @@ def run_trade_session(
                             env=env, scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
                                 or _verified_minute_scope,
                             trade_date=trade_date,
+                            session_run_id=session_run_id, tick_id=tick_id,
+                            session_generation=session_generation,
                         )
                     results.append(tick_result)
                     final_tick = tick_result

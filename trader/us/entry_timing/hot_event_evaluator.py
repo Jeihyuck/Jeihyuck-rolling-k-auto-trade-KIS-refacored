@@ -564,9 +564,60 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
 
 
 
+def minute_guard_skip_proof(focus, *, trade_date, session_run_id, tick_id,
+                            session_generation, reason, entry_guard_taken,
+                            entry_engine_called, ordinary_route_count):
+    """Attest an actual ordinary-BUY pre-evaluation branch, not order safety.
+
+    This proof can close only an analysis reservation; it grants no route,
+    replay, or broker claim authority. A protective SELL is independent.
+    """
+    if (entry_guard_taken is not True or entry_engine_called is not False
+            or ordinary_route_count != 0
+            or reason != "PROTECTION_COVERAGE_UNVERIFIED"
+            or not isinstance(focus, dict) or focus.get("kind") != "minute_slot"
+            or not all(isinstance(x, str) and x for x in
+                       (trade_date, session_run_id, tick_id, focus.get("generation")))
+            or type(session_generation) is not int or session_generation < 1):
+        return None
+    pairs = focus.get("pairs")
+    if (not isinstance(pairs, list) or not pairs
+            or any(not isinstance(p, list) or len(p) != 3
+                   or not all(isinstance(x, str) and x for x in p) for p in pairs)
+            or len({tuple(p) for p in pairs}) != len(pairs)):
+        return None
+    return {"schema": "US_MINUTE_ENTRY_GUARD_SKIP_V1",
+            "trade_date": trade_date, "generation": focus["generation"],
+            "session_run_id": session_run_id, "tick_id": tick_id,
+            "session_generation": session_generation, "reason": reason,
+            "pairs": [list(p) for p in pairs]}
+
+
+def _verified_guard_skip(focus, child_result, *, trade_date, session_run_id,
+                         tick_id, session_generation):
+    if not isinstance(child_result, dict):
+        return None
+    proof = child_result.get("minute_focus_guard_skip_proof")
+    expected = minute_guard_skip_proof(
+        focus, trade_date=trade_date, session_run_id=session_run_id, tick_id=tick_id,
+        session_generation=session_generation, reason="PROTECTION_COVERAGE_UNVERIFIED",
+        entry_guard_taken=True, entry_engine_called=False, ordinary_route_count=0)
+    # Explicit producer evidence is mandatory. Empty order summaries alone
+    # cannot prove a skip. Unexpected BUY or unknown-side result stays fenced.
+    orders = child_result.get("orders")
+    if (not expected or proof != expected or type(child_result.get("entry_intents")) is not int
+            or child_result["entry_intents"] != 0 or not isinstance(orders, list)
+            or any(not isinstance(o, dict) or
+                   str((o.get("intent") if isinstance(o.get("intent"), dict) else {}).get("side")
+                       or o.get("side") or "").upper() != "SELL" for o in orders)):
+        return None
+    return expected
+
+
 def acknowledge_locked_minute_slot(
     focus, consumed, child_result=None, *, env=None, scope=None,
-    trade_date=None, base="runtime/private",
+    trade_date=None, base="runtime/private", session_run_id=None,
+    tick_id=None, session_generation=None,
 ):
     """Per-symbol canonical decision ACK; never infer evaluation from event type.
 
@@ -595,6 +646,14 @@ def acknowledge_locked_minute_slot(
                 if key in mapped:
                     return "INVALID_CHILD_OUTCOMES"
                 mapped[key] = row["status"]
+    guard_skip = (_verified_guard_skip(
+        focus, child_result, trade_date=trade_date, session_run_id=session_run_id,
+        tick_id=tick_id, session_generation=session_generation)
+        if env == "practice" and scope and trade_date else None)
+    # A full guard-attested bundle must have every exact member, no extras or
+    # mixed evaluation claims. Never promote a partial/malformed proof.
+    if guard_skip and (mapped != {tuple(p): "SKIPPED_GUARD" for p in pairs}):
+        guard_skip = None
     updates = []
     for pair in pairs:
         if (not isinstance(pair, list) or len(pair) != 3
@@ -608,6 +667,8 @@ def acknowledge_locked_minute_slot(
             return "IDENTITY_MISMATCH"
         status = mapped.get(tuple(pair), "SUBMIT_UNCERTAIN")
         outcome = "DONE" if status in valid else "UNCERTAIN"
+        if status == "SKIPPED_GUARD" and guard_skip:
+            outcome = "SKIPPED_GUARD"
         if status == "SAFE_RETRY":
             proof = child_result.get("minute_focus_pre_router_proof")
             # Explicit child-generated pre-routing attestation, not simply
@@ -652,6 +713,15 @@ def acknowledge_locked_minute_slot(
                                   AND exchange=? AND minute_et=? AND state='IN_FLIGHT'
                             """, args)
                         else:
+                            if outcome == "SKIPPED_GUARD":
+                                db.execute("""
+                                    INSERT INTO minute_analysis_guard_skips
+                                    (trade_date,generation,symbol,exchange,minute_et,
+                                     session_run_id,tick_id,session_generation,reason)
+                                    VALUES (?,?,?,?,?,?,?,?,?)
+                                """, (*args, guard_skip["session_run_id"],
+                                      guard_skip["tick_id"], guard_skip["session_generation"],
+                                      guard_skip["reason"]))
                             db.execute("""
                                 UPDATE minute_analysis_ledger
                                    SET state=?, acknowledged_at_utc=?
@@ -668,12 +738,14 @@ def acknowledge_locked_minute_slot(
         else:
             consumed[(symbol, exchange)] = {"minute": minute, "state": outcome}
     counts = {k: sum(outcome == k for _, _, _, outcome in updates)
-              for k in ("DONE", "SAFE_RETRY", "UNCERTAIN")}
+              for k in ("DONE", "SAFE_RETRY", "UNCERTAIN", "SKIPPED_GUARD")}
     LOG.info("[US_1M][MINUTE_ACK] outcomes=%s", counts)
     if counts["DONE"] == len(updates):
         return "COMPLETED"
     if counts["SAFE_RETRY"] == len(updates):
         return "SAFE_RETRY"
+    if counts["SKIPPED_GUARD"] == len(updates):
+        return "SKIPPED_GUARD"
     if counts["UNCERTAIN"] == len(updates):
         return "UNCERTAIN"
     return "PARTIAL"
