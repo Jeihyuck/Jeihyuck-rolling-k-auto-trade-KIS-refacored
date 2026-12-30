@@ -202,3 +202,93 @@ class USRunnerStageLedger(unittest.TestCase):
         self.assertEqual([],fake.requests)
         self.assertEqual("ACTIVE_ORDER",self.ledger().partial)
         self.assertIsNone(self.rt.arm_sell(**a))
+
+
+    def test_native_postpartial_hold_releases_quote_and_next_final_while_entry_claimed(self):
+        from trader.compact_core_v4.us_session_runtime import IsolatedUSSessionRuntime
+        from trader.compact_core_v4.reservation_gateway import IsolatedReservationGateway
+        from trader.compact_core_v4.buy_cash_gate import IsolatedBuyCashGate
+        from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
+        from trader.compact_core_v4.decision_events import DecisionWorkset,DecisionEvent,EventKind
+        from trader.compact_core_v4.completed_bars import CompletedBar,IncrementalBarWindow
+        from test_us_session_gate import plan
+        from datetime import timedelta
+        p=self.reserve_fixture();d=self.settle(p)
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.rt.refresh_custody(symbol=self.sym,
+            expected_revision=1,previous_snapshot_id="snap",new_snapshot_id="after-partial",
+            broker_holding=5,broker_orderable=5,verified_fresh_custody=True))
+        self.assertEqual("APPLIED",self.rt.receipts.drain(d))
+        self.engine.dispose();self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g)
+        work=DecisionWorkset(self.s,frozenset({self.sym}),frozenset(),frozenset({"ENTRY"}),frozenset({"ENTRY"}))
+        self.rt=IsolatedUSSessionRuntime(gateway=self.g,cash_gate=self.buy,window=plan(self.s),
+            workset=work,clock=lambda:self.now,writer_term=1)
+        self.now+=timedelta(seconds=1)
+        # An unrelated BUY evaluation holds the common account's entry advisory.
+        e=DecisionEvent(self.s,"ENTRY",EventKind.MINUTE_COMPLETED,"bars","g",1,self.now,self.now)
+        bar=CompletedBar(e,self.now.replace(second=0,microsecond=0)-timedelta(minutes=1),Decimal(100),Decimal(101),Decimal(99),Decimal(100),100)
+        w=IncrementalBarWindow(self.s,"ENTRY","bars","g",session_open=bar.start);w.add(bar)
+        self.assertEqual(("QUEUED",),self.rt.offer_bars(((bar,w.snapshot()),)))
+        entry=self.rt.claim_next(Lane.ENTRY,term=1).claim
+        self.assertIsNotNone(entry)
+        item,a=runner_inputs(self.s,mark=110,high=110,partial="DONE",qty=5,orderable=5,
+            symbol=self.sym,cycle=p.identity.lifecycle_id)
+        event=replace(item.event,source_at=self.now,observed_at=self.now,sequence=2)
+        quote=replace(item.quote,event=event)
+        self.assertEqual(("QUEUED",),self.rt.offer_quote(quote))
+        c=self.rt.claim_next(Lane.PB1_PROTECTION,term=1).claim
+        self.assertIsNotNone(c)
+        a.pop("stage");a.pop("now")
+        a["position"]["risk_state"]["state"]["lifecycle"]["high_watermark_at"]=(self.now-timedelta(seconds=1)).isoformat()
+        risk=dict(scope=self.s,symbol=self.sym,contract_sha=a["evidence"]["contract_sha"],
+            verified_native_risk_row=True,pilot_enabled=False)
+        runner=a["evidence"]|dict(verified_high=110.0,high_verified=True,trend_state="HEALTHY",
+            trend_verified=True,partial_stage_status="DONE",final_stage_status="NOT_TRIGGERED",
+            atr_evidence={"valid":True,"atr14":1.0,"two_completed_below_stop":False,"stop":90.0})
+        def hold(snapshot='after-partial',**changes):
+            return self.rt.complete_pb1_hold(c,**a,risk_witness=risk,runner_evidence=runner|changes,
+                custody_snapshot_id=snapshot)
+        # A corrupt original receipt and contradictory witness must never finish the claim.
+        with self.engine.begin() as db:db.execute(applications.update().values(applied_notional=Decimal("522.49")))
+        self.assertNotEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",hold())
+        with self.engine.begin() as db:db.execute(applications.update().values(applied_notional=Decimal("522.50")))
+        self.assertNotEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",hold(trend_state="EXIT"))
+        self.assertNotEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",hold(snapshot="snap"))
+        self.assertEqual("US_RUNNER_EVIDENCE_UNPROVEN",hold(partial_stage_status="NOT_TRIGGERED"))
+        with self.engine.begin() as db:
+            db.execute(self.g.custody.update().where(self.g.custody.c.market=="US",self.g.custody.c.symbol==self.sym).values(uncertain=True))
+        self.assertNotEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",hold())
+        with self.engine.begin() as db:
+            db.execute(self.g.custody.update().where(self.g.custody.c.market=="US",self.g.custody.c.symbol==self.sym).values(uncertain=False))
+        self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",hold())
+        self.assertNotEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",hold())
+        self.assertEqual(("DUPLICATE",),self.rt.offer_quote(quote))
+        self.now+=timedelta(seconds=1)
+        next_event=replace(event,sequence=3,source_at=self.now,observed_at=self.now)
+        self.assertEqual(("QUEUED",),self.rt.offer_quote(replace(quote,event=next_event)))
+        final=self.rt.claim_next(Lane.PB1_PROTECTION,term=1).claim
+        a["position"]["risk_state"]["state"]["trend"]["trend_state"]="EXIT"
+        a["position"]["risk_state"]["state"]["lifecycle"]["high_watermark_at"]=(self.now-timedelta(seconds=1)).isoformat()
+        out=self.rt.reserve_native_runner(final,**a,attempt_id="runner-final",writer_term=1,
+            custody_snapshot_id="after-partial",verified_fresh_custody=True)
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",5,"SELL:RUNNER_FINAL"),
+            (out.status,out.qty,out.identity.action))
+        permit=self.rt.arm_sell(identity=out.identity,symbol=self.sym,attempt_id="runner-final",writer_term=1,
+            custody_snapshot_id="after-partial",verified_fresh_quote=True)
+        transport=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_sell_fake(permit,transport,verified_fresh_quote=True))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_sell_fake(permit,transport,verified_fresh_quote=True))
+        self.assertEqual(["runner-final"],transport.requests)
+        client=runner_client_key(out.identity)
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",receipts.ack(self.rt,out.identity,self.sym,"runner-final",client,"999","SELL"))
+        obs=receipts.receipt(out.identity,client,"999","SELL",5,5,"110.00")
+        digest=self.rt.receipts.receive(identity=out.identity,symbol=self.sym,attempt_id="runner-final",observation=obs,authoritative_fill=True)
+        for _ in range(3):self.assertEqual("APPLIED",self.rt.receipts.drain(digest))
+        with self.engine.connect() as db:
+            self.assertEqual("CLAIMED",db.execute(sa.select(self.rt._inbox.events.c.state).where(
+                self.rt._inbox.events.c.identity==entry.identity)).scalar_one())
+            self.assertEqual("NO_ORDER",db.execute(sa.select(self.rt._inbox.events.c.state).where(
+                self.rt._inbox.events.c.identity==c.identity)).scalar_one())
+            self.assertEqual(0,db.execute(sa.select(self.g.custody.c.holding).where(
+                self.g.custody.c.market=="US",self.g.custody.c.symbol==self.sym)).scalar_one())
+            self.assertCountEqual([(5,Decimal("522.50")),(5,Decimal("550.00"))],
+                db.execute(sa.select(applications.c.applied_qty,applications.c.applied_notional)).all())
