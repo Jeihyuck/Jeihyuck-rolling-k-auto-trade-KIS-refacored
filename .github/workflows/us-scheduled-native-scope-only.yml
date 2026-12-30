@@ -91,6 +91,7 @@ jobs:
           changed={side:read(side,"US_P0_SCHEDULED_CHANGED=") for side in rows}
           positive={side:read(side,"US_P0_SCHEDULED_POSITIVE=") for side in rows}
           assert all(len(v)==3 for v in positive.values())
+          assert all(x["hits"].get("buy_preclaim_hit",0)>0 and x["sql"].get("buy_reservation_aggregate_sql",0)>0 for x in positive["candidate"]),positive["candidate"]
           for a,b in zip(positive["baseline"],positive["candidate"]):
               for f in ("count","broker_calls","filled_qty","duplicate_orders"):
                   assert a[f]==b[f],(a,b)

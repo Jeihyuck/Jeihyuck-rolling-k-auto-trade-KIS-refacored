@@ -165,7 +165,7 @@ def seed(engine, account, count):
 
 class Broker:
     def __init__(self,positions,raw):
-        self.positions=positions;self.raw=raw;self.calls=[];self.callback=None
+        self.positions=positions;self.raw=raw;self.calls=[];self.callback=None;self.boundary=None
     def get_us_fills_today(self, **kw):
         return copy.deepcopy(self.raw)
     def get_orderable_cash(self, **kwargs): return 100000.
@@ -178,7 +178,7 @@ class Broker:
     def clear_before_order_http(self): self.callback=None
     def place_us_buy_order(self,sym,exchange,qty,price):
         assert callable(self.callback),"native fake callback was missing"
-        self.callback();self.calls.append(("BUY",sym,int(qty),float(price)))
+        self.callback();self.boundary=time.perf_counter();self.calls.append(("BUY",sym,int(qty),float(price)))
         return {"ok":True,"order_no":"990001"}
     def place_us_sell_order(self,sym,exchange,qty,price):
         assert callable(self.callback),"native fake callback was missing"
@@ -245,6 +245,7 @@ def row_hits(statement):
         "v3_fresh_or_lifecycle_sql":"WITH active_scope AS" in s,
         "risk_projection_sql":"ROW_NUMBER() OVER" in s and "MAX(trade_date)" in s,
         "reservation_projection_sql":"WITH active_epochs AS MATERIALIZED" in s,
+        "buy_reservation_aggregate_sql":"COUNT(*) FILTER (WHERE strategy_owner=" in s,
     }
 
 
@@ -326,7 +327,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
               "portfolio_epoch_id":PORTFOLIO,"position_cycle_id":cycle,
               "position_lifecycle_id":cycle,"entry_style_selected":"ENTRY_PULLBACK",
               "theme_cluster":"OTHER","classification_source":"CI_FINAL30_OFFLINE","position_state":"NEW"}
-        intent={"trade_date":TD,"client_order_key":"scheduled-native-GD","symbol":symbol,"exchange":"NYSE",
+        intent={"trade_date":TD,"client_order_key":f"scheduled-native-GD-{count}","symbol":symbol,"exchange":"NYSE",
                 "side":"BUY","qty":qty,"limit_price":price,"notional_usd":qty*price,
                 "strategy_owner":"US_STANDARD","sleeve_id":"US_STANDARD","strategy":"us_pb1",
                 "strategy_name":"us_pb1","strategy_version":"isolated-scheduled-v1",
@@ -340,6 +341,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         self.last_entry_diagnostics["accepted"]=int(accepted.allowed)
         if accepted.allowed:
             positive["accepted"].append(copy.deepcopy(intent))
+            if "ready_at" not in positive: positive["ready_at"]=time.perf_counter()
             return [intent]
         self.last_entry_diagnostics["blocked"]=[{"symbol":symbol,"reason":str(getattr(accepted,"reason","UNKNOWN"))}]
         return []
@@ -381,6 +383,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
        ("trader.us.lifecycle_exact_noop_read","read_exact_same_day_lifecycle","lifecycle",lambda out:out is not None),
        ("trader.us.execution.v3_stage_truth","_read_stage_states_with_current_scope","v3",lambda out:out is not None),
        ("trader.us.original_buy_lineage","stage4_pending_buy_refresh_symbols","pending",lambda out:bool(out)),
+       ("trader.us.execution.account_authority","practice_standard_new_buy_fastpath","buy_preclaim",lambda out:out is True),
     ):
         try: module=importlib.import_module(mod);getattr(module,name)
         except (ModuleNotFoundError,AttributeError):continue
@@ -463,6 +466,8 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         finally:sa.event.remove(engine,"before_cursor_execute",sql_counter)
         assert positive["accepted"],{"status":bought.get("status"),"reason":bought.get("reason"),"diagnostics":bought.get("entry_diagnostics"),"orders":bought.get("orders")}
         assert broker.calls==[("BUY","GD",8,382.69)],{"calls":broker.calls,"result":bought}
+        positive_hits=dict(hits);positive_sql=dict(captured)
+        boundary_time=broker.boundary-positive["ready_at"];assert boundary_time>=0
         # This is an explicitly synthetic native fill for the exact fake ACK.
         # Reconcile using the genuine Stage4 writer and actual durable ledgers.
         ack_call=copy.deepcopy(broker.calls)
@@ -487,7 +492,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         positive["enabled"]=False
         print("US_P0_SCHEDULED_POSITIVE="+json.dumps({"count":count,"buy_wall_sec":buy_wall,
           "broker_calls":broker.calls,"filled_qty":int(proof["fill_qty"]),"duplicate_orders":0,
-          "sql":dict(captured),"hits":dict(hits)},sort_keys=True))
+          "sql":positive_sql,"hits":positive_hits,"accepted_ready_to_fake_native_boundary_s":boundary_time},sort_keys=True))
         # A real stale health row and dead worker are separate faults. Never
         # turn a read failure into authorization. No fake POST may occur.
         with engine.begin() as c:c.execute(text("UPDATE us_stage4_reconcile_health SET evidence_at=NOW()-INTERVAL '73 seconds' WHERE trading_epoch_id=:e"),{"e":EPOCH})
