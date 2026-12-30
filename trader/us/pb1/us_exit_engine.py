@@ -855,7 +855,8 @@ def evaluate_exit(
     )
 
     # ── hard stop ─────────────────────────────────────────────────────────────
-    if pnl_pct <= -cfg["hard_stop"]:
+    from trader.us.pb1.protective_stop_threshold import hard_stop_reached
+    if hard_stop_reached(pnl_pct, cfg["hard_stop"]):
         return _emit_exit(
             symbol=symbol, exchange=exchange, qty=qty,
             current_price=current_price, entry_price=entry_price,
