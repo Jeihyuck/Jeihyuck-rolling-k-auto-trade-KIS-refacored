@@ -81,13 +81,25 @@ class SymbolProtectionInbox(unittest.TestCase):
             with self.engine.connect() as conn:
                 return conn.execute(sa.select(lane.c.last_claimed_symbol)).scalar_one()
         self.assertEqual(a,cursor());self.assertIsNone(self.claim(2));self.assertEqual(a,cursor())
-        def fail_after_claim(conn,db_cursor,statement,params,context,executemany):
-            if statement.lstrip().upper().startswith("UPDATE CC_V4_ISO_DECISION_LANE SET LAST_CLAIMED_SYMBOL"):
-                raise RuntimeError("fixture cursor update failure")
-        sa.event.listen(self.engine,"before_cursor_execute",fail_after_claim)
-        try:
-            with self.assertRaises(RuntimeError):self.claim()
-        finally:sa.event.remove(self.engine,"before_cursor_execute",fail_after_claim)
+        if self.engine.dialect.name=="postgresql":
+            # Force an actual database constraint violation in the modifying
+            # CTE after the candidate event is selected. Both writes roll back.
+            self.assertEqual("S1",b)
+            with self.engine.begin() as db:
+                db.execute(sa.text("ALTER TABLE cc_v4_iso_decision_lane ADD CONSTRAINT fixture_cursor_failure CHECK (last_claimed_symbol <> 'S1')"))
+            try:
+                with self.assertRaises(sa.exc.IntegrityError):self.claim()
+            finally:
+                with self.engine.begin() as db:
+                    db.execute(sa.text("ALTER TABLE cc_v4_iso_decision_lane DROP CONSTRAINT fixture_cursor_failure"))
+        else:
+            def fail_after_claim(conn,db_cursor,statement,params,context,executemany):
+                if "UPDATE CC_V4_ISO_DECISION_LANE SET LAST_CLAIMED_SYMBOL" in statement.upper():
+                    raise RuntimeError("fixture cursor update failure")
+            sa.event.listen(self.engine,"before_cursor_execute",fail_after_claim)
+            try:
+                with self.assertRaises(RuntimeError):self.claim()
+            finally:sa.event.remove(self.engine,"before_cursor_execute",fail_after_claim)
         self.assertEqual(a,cursor())
         self.engine.dispose();self.inbox=IsolatedDurableDecisionInbox(self.engine)
         self.assertEqual(b,self.claim().item.event.symbol)
@@ -96,6 +108,25 @@ class SymbolProtectionInbox(unittest.TestCase):
         self.assertEqual(b,cursor())
         self.assertIsNone(self.claim(1))
         self.assertEqual(c,self.claim(2).item.event.symbol)
+
+    def test_claim_cursor_uses_one_postgres_mutating_roundtrip(self):
+        a,b=self.configure_quota("US",2)
+        for sym in (a,b):self.assertEqual("QUEUED",self.inbox.offer(self.q(sym)))
+        statements=[]
+        def counted(conn,cursor,stmt,params,context,executemany):statements.append(stmt.upper())
+        sa.event.listen(self.engine,"before_cursor_execute",counted)
+        try:self.assertEqual(a,self.claim().item.event.symbol)
+        finally:sa.event.remove(self.engine,"before_cursor_execute",counted)
+        changing=[s for s in statements if "UPDATE CC_V4_ISO_DECISION_EVENT" in s
+            or "UPDATE CC_V4_ISO_DECISION_LANE SET LAST_CLAIMED_SYMBOL" in s]
+        if self.engine.dialect.name=="postgresql":
+            self.assertEqual(1,len(changing));self.assertIn("WITH CLAIMED_ADVISORY",changing[0])
+            self.assertIn("UPDATE CC_V4_ISO_DECISION_EVENT",changing[0])
+            self.assertIn("UPDATE CC_V4_ISO_DECISION_LANE SET LAST_CLAIMED_SYMBOL",changing[0])
+        else:self.assertEqual(2,len(changing))
+        with self.engine.connect() as db:
+            self.assertEqual(a,db.execute(sa.select(self.inbox.lanes.c.last_claimed_symbol)).scalar_one())
+        self.assertEqual(b,self.claim().item.event.symbol)
 
     def test_symbol_a_block_does_not_prevent_b_reservation(self):
         a,b=self.initialize("KR")
