@@ -236,26 +236,45 @@ def _build_holdings_pnl(
     db_positions: list[dict],
     today_fills: list[dict],
     trade_date: date,
+    *,
+    kodex_native_custody: dict | None = None,
 ) -> tuple[list[dict], list[str]]:
     """Holdings별 PNL 계산. (holdings_list, data_quality_warnings)"""
     warnings: list[str] = []
     holdings: list[dict] = []
-    db_pos_by_code = {str(p.get("code") or "").zfill(6): p for p in db_positions}
-    balance_by_code = {str(r.get("pdno") or "").zfill(6): r for r in balance_rows}
+    def report_code(value):
+        code = str(value or "").zfill(6)
+        return "122630" if kodex_native_custody is not None and code == "A122630" else code
+    db_pos_by_code = {report_code(p.get("code")): p for p in db_positions}
+    balance_by_code = {report_code(r.get("pdno")): r for r in balance_rows}
 
     all_codes = sorted(set(list(db_pos_by_code.keys()) + list(balance_by_code.keys())))
 
     for code in all_codes:
         bal = balance_by_code.get(code, {})
         pos = db_pos_by_code.get(code, {})
+        reserved_kodex = code == "122630" and kodex_native_custody is not None
+        if reserved_kodex:
+            # 122630 is owned by the independent sleeve. The historical PB1
+            # imported row is never proof of today's physical holding or plan.
+            custody_qty = kodex_native_custody.get("qty")
+            if custody_qty is None:
+                warnings.append("KODEX_CUSTODY_UNKNOWN:" + str(kodex_native_custody.get("reason") or "UNKNOWN"))
+                continue
+            if custody_qty == 0:
+                continue
+            bal = kodex_native_custody.get("native_row") or {}
+            pos = {}
 
         # 수량
-        qty = _safe_int(bal.get("hldg_qty") or pos.get("qty"))
+        qty = custody_qty if reserved_kodex else _safe_int(bal.get("hldg_qty") or pos.get("qty"))
         if qty <= 0:
             continue
 
         # 매수 평균가
         avg_buy = _safe_float(bal.get("pchs_avg_pric") or pos.get("avg_buy_price"))
+        if reserved_kodex and avg_buy <= 0:
+            warnings.append("KODEX_NATIVE_AVERAGE_COST_UNKNOWN")
 
         # 현재가 (balance prpr 우선)
         current_price = _safe_float(bal.get("prpr") or bal.get("stck_prpr"))
@@ -275,11 +294,20 @@ def _build_holdings_pnl(
         market_value = current_price * qty
         unrealized_pnl = (current_price - avg_buy) * qty if avg_buy > 0 else 0.0
         pnl_pct = ((current_price - avg_buy) / avg_buy * 100) if avg_buy > 0 else 0.0
+        if reserved_kodex:
+            native_cost = kodex_native_custody.get("broker_aggregate_cost_krw")
+            if native_cost is not None:
+                cost_basis = _safe_float(native_cost)
+                if cost_basis > 0 and current_price > 0:
+                    unrealized_pnl = market_value - cost_basis
+                    pnl_pct = unrealized_pnl / cost_basis * 100
+            elif avg_buy <= 0:
+                warnings.append("KODEX_NATIVE_AGGREGATE_COST_UNKNOWN")
 
         # 오늘 실현손익 (fill에서 계산)
         today_sell_fills = [
             f for f in today_fills
-            if str(f.get("code") or "").zfill(6) == code
+            if not reserved_kodex and str(f.get("code") or "").zfill(6) == code
             and str(f.get("side") or "").upper() == "SELL"
         ]
         realized_pnl_today = sum(
@@ -312,7 +340,10 @@ def _build_holdings_pnl(
             plan = {}
         close_action, close_reason = classify_close_action_from_plan(plan)
         entry_exit_plan_status = "OK" if plan else "POLICY_MISSING"
-        if entry_exit_plan_status == "POLICY_MISSING":
+        if reserved_kodex:
+            entry_exit_plan_status = "DEDICATED_SLEEVE_NOT_PB1"
+            close_action, close_reason = "DEDICATED_SLEEVE_NOT_PB1", "KODEX independent sleeve; no PB1 plan attribution"
+        elif entry_exit_plan_status == "POLICY_MISSING":
             warnings.append(f"POLICY_MISSING:{code}:this position will not be force-sold in close phase because no EntryExitPlan was found")
 
         holdings.append({
@@ -344,7 +375,7 @@ def _build_holdings_pnl(
             "initial_stop_price": _safe_float(pos.get("initial_stop_price") or (plan.get("risk_plan") or {}).get("initial_stop")),
             "initial_risk_r": _safe_float(pos.get("initial_risk_r") or (plan.get("risk_plan") or {}).get("risk_R")),
             "max_trading_days": _safe_int(pos.get("max_trading_days") or (plan.get("time_plan") or {}).get("max_trading_days")),
-            "policy_source": str(pos.get("policy_source") or plan.get("policy_source") or ""),
+            "policy_source": ("KR_INFINITE_AGGREGATE_PROVEN" if kodex_native_custody.get("dedicated_verified") else "KIS_PHYSICAL_ONLY") if reserved_kodex else str(pos.get("policy_source") or plan.get("policy_source") or ""),
             "policy_version": str(pos.get("policy_version") or plan.get("policy_version") or ""),
             "close_action": close_action,
             "close_reason": close_reason,
@@ -776,6 +807,19 @@ def _build_markdown(
     lines.append(f"| forbidden_product_block_count | {kr.get('forbidden_product_block_count', 'N/A')} |")
     lines.append("")
 
+    dedicated = summary.get("kr_infinite_physical_custody")
+    if isinstance(dedicated,dict):
+        audit = (summary.get("kr_infinite_dedicated_audit") or {}).get("common_readonly_holding") or {}
+        lines.append("## KODEX 레버리지 독립 보유 증거")
+        qty = dedicated.get("qty")
+        lines.append(f"- 실제 보유량(KIS): {qty if qty is not None else 'UNKNOWN'} / {dedicated.get('status','UNKNOWN')}")
+        if audit:
+            lines.append(f"- 독립원장 일치 수량: {audit.get('qty','UNKNOWN')}, 과거 PB1 보유표시: {audit.get('mirror_qty','UNKNOWN')} (합산 금지)")
+            lines.append("- 개별 원본 체결단가는 인증되지 않았으며 PB1 원장은 수정하지 않았습니다.")
+        else:
+            lines.append("- 독립 원장과의 원본 대조 미확정; 과거 PB1 수량을 실제 보유량으로 대체하지 않습니다.")
+        lines.append("")
+
     # Holdings PNL Table
     lines.append("## Holdings PNL Table\n")
     lines.append("| Rank | Code | Name | Qty | Entry Date | Days Held | Avg Buy | Final Price | Cost | Market Value | Unrealized PNL | PNL % | Entry Thesis | Entry Style | Entry Reason | Horizon | Exit Policy | EOD Action | Force EOD | Initial Stop | Initial R | Max Days | Policy Source | Policy Version | Close Action | Close Reason | Plan Status | Last Fill |")
@@ -787,10 +831,10 @@ def _build_markdown(
             f"| {int(h['avg_buy']):,} | {int(h['current_price']):,} "
             f"| {int(h['cost_basis']):,} | {int(h['market_value']):,} "
             f"| {_fmt_krw(h['unrealized_pnl'])} | {_fmt_pct(h['pnl_pct'])} "
-            f"| {h['entry_thesis']} | {h['entry_style_selected']} | {h['entry_reason']} "
-            f"| {h['trade_horizon']} | {h['exit_policy_family']} | {h['eod_action']} | {int(bool(h['force_eod_close']))} "
-            f"| {int(h['initial_stop_price']):,} | {int(h['initial_risk_r']):,} | {h['max_trading_days']} "
-            f"| {h['policy_source']} | {h['policy_version']} | {h['close_action']} | {h['close_reason']} | {h['entry_exit_plan_status']} | {h['last_fill']} |"
+            f"| {h.get('entry_thesis','')} | {h.get('entry_style_selected',h.get('entry_style',''))} | {h.get('entry_reason','')} "
+            f"| {h.get('trade_horizon','')} | {h.get('exit_policy_family',h.get('exit_policy',''))} | {h.get('eod_action','')} | {int(bool(h['force_eod_close'])) if 'force_eod_close' in h else 'N/A'} "
+            f"| {format(int(h['initial_stop_price']),',') if 'initial_stop_price' in h else 'N/A'} | {format(int(h['initial_risk_r']),',') if 'initial_risk_r' in h else 'N/A'} | {h.get('max_trading_days','N/A')} "
+            f"| {h.get('policy_source','')} | {h.get('policy_version','')} | {h.get('close_action','')} | {h.get('close_reason','')} | {h.get('entry_exit_plan_status','UNKNOWN')} | {h['last_fill']} |"
         )
     if any(str(h.get("entry_exit_plan_status")) == "POLICY_MISSING" for h in holdings):
         lines.append("\n> POLICY_MISSING: this position will not be force-sold in close phase because no EntryExitPlan was found.")
@@ -946,8 +990,47 @@ def main() -> int:
         engine = _load_engine()
         kis = _load_kis_api()
 
-        # KIS 잔고 조회
-        balance = _get_balance_from_kis(kis)
+        # KIS 잔고 조회. A practice KODEX report must use an original
+        # complete broker response, not an old imported PB1 quantity.
+        kodex_custody = None
+        kodex_projection = None
+        if env == "practice":
+            from zoneinfo import ZoneInfo
+            from trader.account_state import get_account_key
+            from trader.db.trading_epoch import active_trading_epoch_id
+            from trader.kr.infinite.readonly_custody_projection import (
+                observe_native_kodex_custody, read_common_dedicated_holding, native_practice_account_key,
+            )
+            balance = {}
+            try:
+                balance, broker_source, raw_balance = kis.get_balance_cached(
+                    force=True,return_source=True,return_raw=True,
+                )
+                original_at = getattr(kis,"_balance_cache_at",None)
+                observed_at = datetime.now(ZoneInfo("Asia/Seoul"))
+                broker_account = native_practice_account_key(kis)
+                configured_account = get_account_key(env="practice")
+                kodex_custody = observe_native_kodex_custody(
+                    broker_snapshot=raw_balance,source=broker_source,broker_account=broker_account,
+                    configured_account=configured_account,original_at=original_at,observed_now=observed_at,
+                )
+                if kodex_custody["status"] == "BROKER_PHYSICAL_ONLY":
+                    try:
+                        with engine.connect() as conn:
+                            epoch = active_trading_epoch_id(conn,env="practice",account_id=configured_account,required=True)
+                        kodex_projection = read_common_dedicated_holding(
+                            engine=engine,broker_snapshot=raw_balance,source=broker_source,
+                            broker_account=broker_account,configured_account=configured_account,
+                            audited_epoch=epoch,original_at=original_at,observed_now=datetime.now(ZoneInfo("Asia/Seoul")),
+                        )
+                        kodex_custody["dedicated_verified"] = "common_readonly_holding" in kodex_projection
+                    except Exception:
+                        kodex_projection = {"status":"BLOCKED","reason":"DEDICATED_SCOPE_UNVERIFIED"}
+            except Exception as exc:
+                logger.warning("[PNL_REPORT][KIS_BALANCE_FAIL] err_type=%s",type(exc).__name__)
+                kodex_custody={"status":"UNKNOWN","qty":None,"reason":"ORIGINAL_KIS_BALANCE_UNAVAILABLE"}
+        else:
+            balance = _get_balance_from_kis(kis)
         balance_output1 = list(balance.get("output1") or [])
         balance_output2 = balance.get("output2") or {}
         if isinstance(balance_output2, list):
@@ -993,7 +1076,8 @@ def main() -> int:
 
         # Holdings PNL
         holdings, quality_warnings = _build_holdings_pnl(
-            balance_output1, db_positions, today_fills, trade_date
+            balance_output1, db_positions, today_fills, trade_date,
+            kodex_native_custody=kodex_custody,
         )
 
         # Summary
@@ -1007,6 +1091,14 @@ def main() -> int:
             balance_rows=balance_output1,
         )
         summary["cash_source"] = cash_source
+        if kodex_custody is not None:
+            summary["kr_infinite_physical_custody"] = {
+                key:value for key,value in kodex_custody.items() if key!="native_row"
+            }
+            if kodex_projection is not None:
+                summary["kr_infinite_dedicated_audit"] = kodex_projection
+            if kodex_custody.get("qty") is None:
+                quality_warnings.insert(0,"KODEX_CUSTODY_UNKNOWN:do not use stale PB1 quantity or ledger as current physical holding")
         try:
             overlay_path = Path("artifacts/kr_market_state_overlay.json")
             if overlay_path.exists():
@@ -1025,7 +1117,8 @@ def main() -> int:
         db_position_count = sum(1 for row in db_positions if _safe_int((row or {}).get("qty")) > 0)
         kis_position_count = _holdings_count(balance_output1)
         data_quality = {
-            "degraded": degraded_count > 0 or bool(summary.get("realized_warnings")),
+            "degraded": degraded_count > 0 or bool(summary.get("realized_warnings"))
+                        or (kodex_custody is not None and kodex_custody.get("qty") is None),
             "warnings": (quality_warnings + list(summary.get("realized_warnings") or []))[:20],
         }
         if degraded_count > 0:

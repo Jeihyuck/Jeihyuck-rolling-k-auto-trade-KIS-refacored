@@ -1,0 +1,54 @@
+name: KR Infinite Readonly Custody Projection
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'trader/kis_wrapper.py'
+      - 'trader/kr/infinite/active_custody_audit.py'
+      - 'trader/kr/infinite/readonly_custody_projection.py'
+      - 'scripts/kr_broker_db_position_audit.py'
+      - 'scripts/generate_portfolio_pnl_report.py'
+      - 'tests/kr/test_kr_infinite_readonly_projection.py'
+      - '.github/workflows/kr-infinite-custody-projection.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-native-readonly:
+    timeout-minutes: 12
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: kr_custody_projection
+        ports:
+          - 55441:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d kr_custody_projection"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install test dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Native isolated projection and report parity
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 NO_TRADE=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 KR_CUSTODY_PROJECTION_TEST_PG=1 python - <<'PY'
+          import sys
+          def guard(event,args):
+              if event in ("socket.connect","socket.getaddrinfo"):
+                  if not ((event=="socket.getaddrinfo" and args[0]=="127.0.0.1")
+                          or (event=="socket.connect" and args[1]==("127.0.0.1",55441))):
+                      raise RuntimeError("External socket blocked in isolated custody test")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(["-q","-s","tests/kr/test_kr_infinite_readonly_projection.py","tests/kr/test_kr_infinite_active_custody_audit_20261224.py","tests/test_portfolio_pnl_report.py"]))
+          PY
