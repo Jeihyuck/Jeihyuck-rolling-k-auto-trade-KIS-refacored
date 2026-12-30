@@ -6,6 +6,7 @@ from datetime import date
 import json
 import os
 from statistics import mean, median
+from math import ceil
 from time import perf_counter, sleep
 from uuid import uuid4
 
@@ -49,7 +50,7 @@ def _database():
 def _measure(samples):
     ordered = sorted(samples)
     return dict(n=len(ordered), mean=mean(ordered), p50=median(ordered),
-                p95=ordered[-1], max=ordered[-1])
+                p95=ordered[ceil(.95 * len(ordered)) - 1], max=ordered[-1])
 
 
 @pytest.mark.parametrize("controlled_sql_delay_ms", [0, 5])
@@ -59,8 +60,8 @@ def test_native_full_reconcile_equal_economics_and_roundtrips(monkeypatch, contr
     monkeypatch.setenv("KR_RECONCILE_COMPLETED_CLAIM_NOOP", "1")
     native_reconcile = native.reconcile_today
     outputs = {"0": [], "1": []}
-    # Three paired repeated fixtures, alternate order on the same job host.
-    for trial in range(3):
+    # Five paired repeated fixtures, alternate order on the same job host.
+    for trial in range(5):
         pair = {}
         for flag in (("0", "1") if trial % 2 == 0 else ("1", "0")):
             monkeypatch.setenv(FLAG, flag)
@@ -116,6 +117,7 @@ def test_native_full_reconcile_equal_economics_and_roundtrips(monkeypatch, contr
         "controlled_sql_delay_ms":controlled_sql_delay_ms,
         "arms": {
             f: {"wall_ms": _measure([v[0] for v in x]),
+                "wall_samples_ms": [v[0] for v in x],
                 "per_repeat": [v[1] for v in x]}
             for f, x in outputs.items()}}, sort_keys=True))
 
