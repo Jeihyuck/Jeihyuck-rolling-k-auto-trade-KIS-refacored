@@ -85,6 +85,7 @@ def seed(engine, account, count):
     from trader.us.position_lifecycle_state import _entry_policy
     from trader.us.position_contract_provenance import carry_entry_policy
     from trader.us.original_buy_lineage import load_verified_us_original_buy_scope
+    from trader.execution_state import SemanticActionIdentity
     from trader.us.market_calendar import previous_completed_us_session
     schema=schema_for_engine(engine)
     schema.trading_epochs.create(engine,checkfirst=True)
@@ -93,6 +94,8 @@ def seed(engine, account, count):
     digest=hashlib.sha256(account.encode()).hexdigest()
     with engine.begin() as conn:
         conn.exec_driver_sql(Path("migrations/0056_us_execution_authority_reservations.sql").read_text())
+        conn.exec_driver_sql(Path("migrations/0057_us_stop_policy_revisions.sql").read_text())
+        conn.exec_driver_sql(Path("migrations/0058_us_protective_stop_obligations.sql").read_text())
         conn.exec_driver_sql(Path("migrations/0059_us_stage4_reconcile_health.sql").read_text())
         conn.execute(text("ALTER TABLE us_orders ADD COLUMN IF NOT EXISTS env TEXT"))
         repos._ensure_us_position_risk_state_table(conn)
@@ -102,10 +105,18 @@ def seed(engine, account, count):
         for index,sym in enumerate(HOLD[:count]):
             pos,meta,raw=signed_position(sym,account,index)
             key="original-synthetic-"+sym
+            identity=SemanticActionIdentity(env="practice",account_id=digest,market="US",
+                trading_epoch_id=EPOCH,strategy_owner="US_STANDARD",lifecycle_id=pos["position_cycle_id"],
+                action="BUY",trade_date=date.fromisoformat(TD))
+            attempt=str(uuid.uuid5(uuid.NAMESPACE_URL,key))
+            assert repos.claim_execution_action(identity,attempt_id=attempt,requested_qty=3,client_order_key=key,_conn=conn).acquired
+            meta.update(execution_action_key=identity.action_key,submit_attempt_id=attempt,
+                        requested_price_usd=100.,requested_notional_usd=300.)
+            pos["meta"].update(meta)
             args={"sym":sym,"e":EPOCH,"a":digest,"p":PORTFOLIO,"cycle":pos["position_cycle_id"],"key":key,"day":TD,"meta":json.dumps(meta),"no":raw["odno"]}
             conn.execute(text("""INSERT INTO us_order_intents
-            (trade_date,client_order_key,symbol,exchange,side,qty,strategy,status,trading_epoch_id,account_id,portfolio_epoch_id,position_cycle_id,meta)
-            VALUES (:day,:key,:sym,'NASDAQ','BUY',3,'us_pb1','SENT',:e,:a,:p,:cycle,CAST(:meta AS jsonb))"""),args)
+            (trade_date,client_order_key,symbol,exchange,side,qty,limit_price_usd,notional_usd,strategy,status,trading_epoch_id,account_id,portfolio_epoch_id,position_cycle_id,meta)
+            VALUES (:day,:key,:sym,'NASDAQ','BUY',3,100,300,'us_pb1','SENT',:e,:a,:p,:cycle,CAST(:meta AS jsonb))"""),args)
             conn.execute(text("""INSERT INTO us_orders(trade_date,client_order_key,symbol,exchange,side,qty_requested,qty_filled,order_no,status,trading_epoch_id,account_id,portfolio_epoch_id,position_cycle_id,meta,dry_run,env)
             VALUES (:day,:key,:sym,'NASDAQ','BUY',3,0,:no,'ACK',:e,:a,:p,:cycle,CAST(:meta AS jsonb),FALSE,'practice')"""),args)
             positions.append(pos); originals.append((key,meta,raw))
@@ -119,6 +130,9 @@ def seed(engine, account, count):
         identity={"env":"practice","account_id":account,"trading_epoch_id":EPOCH,"strategy_owner":"US_STANDARD"}
         original=load_verified_us_original_buy_scope(symbol=pos["symbol"],trade_date=TD,qty=3,identity=identity)
         assert original and original["position_cycle_id"]==pos["position_cycle_id"],original
+        with engine.connect() as conn:
+            state=conn.execute(text("SELECT action_state FROM us_execution_claims WHERE action_key=:k"),{"k":meta["execution_action_key"]}).scalar_one()
+        assert state=="SATISFIED",state
         # Explicit original scope exists in durable native-shaped records above.
         # Set exact same-day risk row to model repeated stable intraday decisions.
         pos["meta"]["lineage_identity_status"]="VERIFIED_ORIGINAL_KIS_BUY"
@@ -128,7 +142,7 @@ def seed(engine, account, count):
             opened_at=OLD,opened_at_source="confirmed_buy_fill",last_seen_trade_date=TD,
             last_holding_day_counted=TD,holding_trade_days=1,identity_status="IDENTIFIED",
             entry_policy=carry_entry_policy({},_entry_policy(pos)))
-        trend={"lifecycle_id":life["lifecycle_id"],"updated_at":OLD,
+        trend={"lifecycle_id":life["lifecycle_id"],"updated_at":"2026-12-29T09:35:00-05:00",
             "daily_metrics_trade_date":TD,"daily_metrics_as_of":previous_completed_us_session(TD).isoformat(),
             "daily_history_quality":"OK","trend_data_quality":"ok","trend_state":"HEALTHY",
             "ma20":100.,"ma50":98.,"ma150":95.,"ma200":90.,"rs_20d":0.02,"rs_60d":0.04,
