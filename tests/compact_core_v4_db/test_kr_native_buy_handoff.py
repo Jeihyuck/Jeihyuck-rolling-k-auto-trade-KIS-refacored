@@ -1,6 +1,6 @@
 """Native KR timing evidence reaches scratch BUY reservation, not dispatch."""
 from dataclasses import replace
-from datetime import datetime,timedelta,timezone
+from datetime import date,datetime,timedelta,timezone
 from decimal import Decimal
 import unittest
 from trader.execution_state import SemanticActionIdentity
@@ -21,19 +21,25 @@ class NativeKRBuyHandoff(unittest.TestCase):
     def tearDown(self):
         if hasattr(self,"inbox"): self.inbox.metadata.drop_all(self.engine)
         fixture.BuyCashGateTest.tearDown(self)
-    def make(self,n=38,symbol="A"):
+    def make(self,n=38,symbol="A",*,late=False):
         self.inbox=IsolatedDurableDecisionInbox(self.engine)
-        self.handoff=IsolatedBuyDecisionHandoff(self.inbox,self.buy)
+        gate=None
+        if late:
+            from test_kr_session_gate import window
+            from trader.compact_core_v4.kr_session_gate import IsolatedKRSessionGate
+            self.scope=replace(self.scope,trading_date=date(2027,1,4))
+            gate=IsolatedKRSessionGate(window(self.scope),lambda:self.now)
+        self.handoff=IsolatedBuyDecisionHandoff(self.inbox,self.buy,kr_session_gate=gate)
         self.inbox.metadata.create_all(self.engine)
         self.inbox.initialize(self.scope,Lane.ENTRY,capacity=4,term=1)
-        at=datetime(2026,12,24,0,tzinfo=timezone.utc)
+        at=datetime(2027,1,4,1,tzinfo=timezone.utc) if late else datetime(2026,12,24,0,tzinfo=timezone.utc)
         source="KIS_FHKST03010200"
         w=IncrementalBarWindow(self.scope,symbol,source,"g",session_open=at)
         for i in range(n):
             start=at+timedelta(minutes=i);end=start+timedelta(minutes=1)
             px=Decimal(40 if i<30 else 20+i%8)
             row=dict(timestamp=start.isoformat(),open=str(px),high=str(px+Decimal(".1")),low=str(px-1),close=str(px),volume=100 if i<30 else 180)
-            bar=adapt_verified_bar(row,scope=self.scope,symbol=symbol,source=source,generation="g",local_sequence=i,observed_at=end,session_open=at,session_close=at+timedelta(minutes=390),verified_native_scope=True)
+            bar=adapt_verified_bar(row,scope=self.scope,symbol=symbol,source=source,generation="g",local_sequence=i,observed_at=end,session_open=at,session_close=at+timedelta(minutes=330 if late else 390),verified_native_scope=True)
             self.assertEqual("ADDED",w.add(bar))
         self.now=end
         e=DecisionEvent(self.scope,symbol,EventKind.QUOTE,"fake-ws","q",1,end,end)
@@ -66,6 +72,19 @@ class NativeKRBuyHandoff(unittest.TestCase):
         self.make(20)
         self.assertEqual("KR_NATIVE_ENTRY_NOT_READY",self.reserve())
         self.assertEqual(0,self.count(self.buy.reserved))
+    def test_official_late_open_reservation_waits_for_opening_window(self):
+        self.make(20,late=True)
+        self.assertEqual("KR_NATIVE_ENTRY_NOT_READY",self.reserve())
+        self.assertEqual(0,self.count(self.buy.reserved))
+        self.assertEqual(0,self.count(self.g.actions))
+
+    def test_official_late_open_ready_uses_true_opening_proof(self):
+        self.make(38,late=True)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve())
+        self.assertEqual("ALREADY_LINKED_NO_DISPATCH",self.reserve())
+        self.assertEqual(1,self.count(self.buy.reserved))
+        self.assertEqual(0,self.count(self.g.dispatch_journal))
+
     def test_bad_quote_scope_price_freshness_and_authority(self):
         self.make()
         for changes in (dict(quote=replace(self.quote,event=replace(self.quote.event,symbol="B"))),dict(quote=replace(self.quote,bid=None)),dict(now=self.now+timedelta(seconds=4)),dict(verified_quote_owner=False),dict(limit_price=self.quote.ask+1),dict(policy_witness="")):

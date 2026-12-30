@@ -11,9 +11,11 @@ from trader.compact_core_v4.kr_entry_advisory import evaluate_kr_entry_advisory,
 from trader.kr.opening_bar_contract import evaluate_price_aware_entry
 
 class KRBoundedEntryParity(unittest.TestCase):
-    def make(self,n,skip=(),recent=15):
-        scope=Scope("KR","fake",date(2026,12,24),"epoch");kst=ZoneInfo("Asia/Seoul")
-        opening=datetime(2026,12,24,9,tzinfo=kst);close=opening+timedelta(minutes=390)
+    def make(self,n,skip=(),recent=15,*,late=False):
+        day=date(2027,1,4) if late else date(2026,12,24)
+        scope=Scope("KR","fake",day,"epoch");kst=ZoneInfo("Asia/Seoul")
+        opening=datetime(day.year,day.month,day.day,10 if late else 9,tzinfo=kst)
+        close=opening.replace(hour=15,minute=30)
         source="KIS_FHKST03010200"
         window=IncrementalBarWindow(scope,"005930",source,"g",session_open=opening,recent_limit=recent)
         rows=[]
@@ -53,6 +55,49 @@ class KRBoundedEntryParity(unittest.TestCase):
         self.compare(120,style="ENTRY_MOMENTUM",vwap_verified=False)
         self.compare(120,setup_ok=False)
         self.assertEqual("READY_SHADOW",self.compare(120)["state"])
+    def test_late_open_wait_and_complete_range_preserve_normal_native_geometry(self):
+        def advisory(n,style,late):
+            item,q,now,rows,mark=self.make(n,late=late)
+            args=dict(now=now,style=style,vwap=99.,vwap_verified=True,pivot=110.,
+                      trigger_ok=True,setup_ok=True,order_price=mark)
+            result=evaluate_kr_entry_advisory(item,quote=q,native_price_field="ask",**args)
+            self.assertEqual(evaluate_price_aware_entry(rows=rows,**args),result)
+            self.assertLessEqual(len(native_rows(item)),38)
+            return result
+        for style in ("ENTRY_PULLBACK","ENTRY_MOMENTUM","ENTRY_BREAKOUT"):
+            with self.subTest(style=style):
+                delay=advisory(20,style,True)
+                self.assertEqual(("WAIT","OPENING_OBSERVATION"),(delay["state"],delay["reason"]))
+                early=advisory(30,style,True)
+                self.assertEqual(("WAIT","POST_OPENING_CONFIRMATION_PENDING"),(early["state"],early["reason"]))
+            for n in (38,120,300):
+                with self.subTest(n=n,style=style):
+                    normal=advisory(n,style,False);late=advisory(n,style,True)
+                    # Clock fields preserve their genuine native timestamps.
+                    # All decisions and numeric features are unchanged.
+                    for field in ("latest_bar_ts",):
+                        if field in normal:
+                            self.assertEqual(timedelta(hours=1),
+                                datetime.fromisoformat(late[field]).replace(year=2026,month=12,day=24)
+                                -datetime.fromisoformat(normal[field]))
+                            normal.pop(field);late.pop(field)
+                    self.assertEqual(normal,late)
+        self.assertEqual("READY_SHADOW",advisory(38,"ENTRY_PULLBACK",True)["state"])
+
+    def test_late_open_missing_minutes_and_preopen_do_not_contaminate_proof(self):
+        from trader.kr.opening_bar_contract import inspect_completed_bar_coverage,diagnose_native_bar_rows,clean_completed_bars
+        item,q,now,rows,mark=self.make(38,skip=(5,),late=True)
+        preopen=dict(rows[0],time="095900",open="900",high="901",low="899",close="900")
+        mixed=[preopen,*rows]
+        clean=clean_completed_bars(mixed,now)
+        self.assertEqual(37,len(clean))
+        self.assertEqual("10:00",datetime.fromisoformat(clean[0]["timestamp"]).strftime("%H:%M"))
+        info=inspect_completed_bar_coverage(rows=mixed,now=now)
+        self.assertEqual(29,info["opening_count"])
+        self.assertEqual(["10:05"],info["opening_unobserved_minutes"])
+        self.assertEqual(1,diagnose_native_bar_rows(mixed,now)["excluded_by_reason"]["OUTSIDE_KRX_SESSION"])
+        self.assertEqual("COVERED",info["state"])
+
     def test_insufficient_window_and_wrong_quote_fail(self):
         item,q,now,rows,mark=self.make(120,recent=3)
         with self.assertRaises(ValueError):native_rows(item)

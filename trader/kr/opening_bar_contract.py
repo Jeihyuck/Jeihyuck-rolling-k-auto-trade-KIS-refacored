@@ -16,6 +16,7 @@ import math
 import os
 
 from trader.runtime_paths import runtime_path
+from trader.kr.regular_opening_clock import opening_clock
 
 KST = ZoneInfo("Asia/Seoul")
 VERSION = "kr_opening_bar_opportunity_v1"
@@ -88,7 +89,7 @@ def diagnose_native_bar_rows(rows: list[dict], now: datetime) -> dict:
         if stamp is None:
             counts["SOURCE_CLOCK_INVALID"] += 1
             continue
-        if not dtime(9, 0) <= stamp.time() < dtime(15, 30):
+        if not opening_clock(now.date()) <= stamp.time() < dtime(15, 30):
             counts["OUTSIDE_KRX_SESSION"] += 1
             continue
         if stamp + timedelta(minutes=1) > now_minute:
@@ -130,7 +131,7 @@ def clean_completed_bars(rows: list[dict], now: datetime) -> list[dict]:
         if not isinstance(raw, dict):
             continue
         stamp = _source_time(raw, now.date().isoformat())
-        if stamp is None or not dtime(9, 0) <= stamp.time() < dtime(15, 30):
+        if stamp is None or not opening_clock(now.date()) <= stamp.time() < dtime(15, 30):
             continue
         # KIS minute time is the minute's opening timestamp. Exclude that
         # whole minute until closed; never use unfinished candle or future.
@@ -150,9 +151,13 @@ def clean_completed_bars(rows: list[dict], now: datetime) -> list[dict]:
 
 def opening_range_ready(opening: list[dict]) -> bool:
     """Legacy opening-reference quality criterion, not a universal BUY gate."""
-    return bool(len(opening) >= 25
-                and datetime.fromisoformat(opening[0]["timestamp"]).time() <= dtime(9, 3)
-                and datetime.fromisoformat(opening[-1]["timestamp"]).time() >= dtime(9, 26))
+    if len(opening) < 25:
+        return False
+    first = datetime.fromisoformat(opening[0]["timestamp"])
+    last = datetime.fromisoformat(opening[-1]["timestamp"])
+    return bool(first.date() == last.date()
+                and first.time() <= opening_clock(first.date(), 3)
+                and last.time() >= opening_clock(first.date(), 26))
 
 
 def _completed_bar_structure(bars: list[dict], now: datetime) -> tuple[str, str, list[dict], list[dict]]:
@@ -161,11 +166,11 @@ def _completed_bar_structure(bars: list[dict], now: datetime) -> tuple[str, str,
     No volume/momentum/pullback/breakout thresholds are modified here.
     """
     now = now.astimezone(KST)
-    opening = [bar for bar in bars if dtime(9, 0) <=
-               datetime.fromisoformat(bar["timestamp"]).time() < dtime(9, 30)]
+    opening = [bar for bar in bars if opening_clock(now.date()) <=
+               datetime.fromisoformat(bar["timestamp"]).time() < opening_clock(now.astimezone(KST).date(), 30)]
     after_open = [bar for bar in bars if
-                  datetime.fromisoformat(bar["timestamp"]).time() >= dtime(9, 30)]
-    if now.time() < dtime(9, 30):
+                  datetime.fromisoformat(bar["timestamp"]).time() >= opening_clock(now.astimezone(KST).date(), 30)]
+    if now.time() < opening_clock(now.astimezone(KST).date(), 30):
         return "WAIT", "OPENING_OBSERVATION", opening, after_open
     if not opening_range_ready(opening):
         return "UNKNOWN", "OPENING_BARS_MISSING_OR_INCOMPLETE", opening, after_open
@@ -206,7 +211,8 @@ def inspect_completed_bar_coverage(*, rows: list[dict], now: datetime,
     })
     observed = set(opening_minutes)
     unobserved = [
-        f"09:{i:02d}" for i in range(30) if f"09:{i:02d}" not in observed
+        opening_clock(now.date(), i).strftime("%H:%M")
+        for i in range(30) if opening_clock(now.date(), i).strftime("%H:%M") not in observed
     ]
     native_window_state, native_window_reason = _native_window_structure(after_open, now)
     recent_native_window_ready = native_window_state == "COVERED"
@@ -271,7 +277,7 @@ def _evaluate_verified_intraday_window(
     The previous five and latest three *consecutive completed minutes* are
     precisely the lookbacks needed by the existing rebound / risk checks.
     Their high and mean volume are local verified references, NEVER represented
-    as the full 09:00-09:29 opening high or 30-minute volume.
+    as the full first 30-minute opening high or 30-minute volume.
     An incomplete native opening interval remains visible in every verdict.
     """
     proof = {
@@ -331,7 +337,7 @@ def _evaluate_verified_intraday_window(
             return _result("WAIT", "NO_CONFIRMED_MOMENTUM_RECLAIM", **proof)
         if close >= high and trigger_ok:
             # The five recent post-open bars are NOT a substitute for a
-            # verified 09:00-09:29 opening-range high. Retain owner-approved
+            # verified first 30-minute opening-range high. Retain owner-approved
             # breakout uncertainty instead of authorizing an easier entry.
             return _result("UNKNOWN",
                            "OPENING_RANGE_HIGH_UNVERIFIED_FOR_MOMENTUM_BREAKOUT",
@@ -343,7 +349,7 @@ def _evaluate_verified_intraday_window(
 
     # Original BREAKOUT owner approval and a verified pivot are mandatory.
     # A verified daily pivot cannot by itself replace the *opening high* in
-    # the existing max(opening_high,pivot) contract. Incomplete native 09:00
+    # the existing max(opening_high,pivot) contract. Incomplete native opening
     # coverage means that operand is unknown; continue read-only observation.
     pivot_val = _positive(pivot)
     if pivot_val is None or not trigger_ok:
@@ -363,7 +369,7 @@ def evaluate_price_aware_entry(
     if family is None:
         return _result("NOT_APPLICABLE", "OTHER_OWNER_OR_STYLE")
     now = now.astimezone(KST)
-    if now.time() < dtime(9, 30):
+    if now.time() < opening_clock(now.astimezone(KST).date(), 30):
         return _result("WAIT", "OPENING_OBSERVATION")
     if now.time() > dtime(15, 5):
         return _result("INVALID", "ENTRY_WINDOW_EXPIRED")
@@ -712,8 +718,8 @@ def _conflict_scope(*, bars: list[dict], conflicts: list, now: datetime, family:
     the last eight post-open bars; momentum/breakout use the last three.
     An independent 5+3 path may not consume ANY quarantined window minute.
     """
-    opening = [b for b in bars if datetime.fromisoformat(b["timestamp"]).time() < dtime(9, 30)]
-    post = [b for b in bars if datetime.fromisoformat(b["timestamp"]).time() >= dtime(9, 30)]
+    opening = [b for b in bars if datetime.fromisoformat(b["timestamp"]).time() < opening_clock(now.astimezone(KST).date(), 30)]
+    post = [b for b in bars if datetime.fromisoformat(b["timestamp"]).time() >= opening_clock(now.astimezone(KST).date(), 30)]
     keys = {b["timestamp"] for b in bars}
     invalid = False
     normalized = set()
@@ -756,7 +762,7 @@ def _evaluate_us_aligned_reclaim(*, payload, now, family, setup_ok, trigger_ok, 
     if not setup_ok:
         return _result("INVALID", "ORIGINAL_SETUP_FAILED")
     now = now.astimezone(KST)
-    if not dtime(9, 30) <= now.time() <= dtime(15, 5):
+    if not opening_clock(now.astimezone(KST).date(), 30) <= now.time() <= dtime(15, 5):
         return _result("WAIT", "OUTSIDE_ENTRY_WINDOW")
     bars = clean_completed_bars(payload["bars"], now)
     conflicts = payload.get("source_conflicts") or []
@@ -848,7 +854,7 @@ def evaluate_proof_for_candidate(*, env: str, account_scope: str, code: str,
             )
             return {**verdict, **diagnostic, "conflict_scope": "OUTSIDE_FULL_DEPENDENCIES"}
         if (family in {"PULLBACK", "MOMENTUM"} and scope["independent_window_ready"]
-                and setup_ok and dtime(9, 30) <= now.astimezone(KST).time() <= dtime(15, 5)):
+                and setup_ok and opening_clock(now.astimezone(KST).date(), 30) <= now.astimezone(KST).time() <= dtime(15, 5)):
             # Do not use an opening high/volume contaminated by a conflict.
             # The existing independent evaluator consumes only the clean
             # latest eight bars, never an invented opening range.
