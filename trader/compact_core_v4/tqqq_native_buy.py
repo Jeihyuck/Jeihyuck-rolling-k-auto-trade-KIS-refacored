@@ -150,11 +150,12 @@ class TQQQBuyProposal:
     proof:TQQQBuyProof|None=None
     native_action:str|None=None
     native_reason:str|None=None
+    native_qty:int|None=None
 
 
 def propose_tqqq_native_buy(item,*,scope,now,holdings,witness,fee_buffer,max_quote_age,max_cash_age,
                             native_price_field,verified_quote_owner,new_cycle_id=None,completed_cycle=None):
-    out=lambda status,d=None:TQQQBuyProposal(status,None,d.action.value if d else None,d.reason if d else None)
+    out=lambda status,d=None:TQQQBuyProposal(status,None,d.action.value if d else None,d.reason if d else None,d.qty if d else None)
     if (not isinstance(scope,Scope) or scope.market!="US" or not isinstance(item,BoundDecisionInput)
         or item.lane is not Lane.INFINITE_PROTECTION or item.event.scope!=scope or item.event.symbol!="TQQQ"
         or item.quote is None or not item.quote.has_two_sided_quote or verified_quote_owner is not True
@@ -250,6 +251,6 @@ def propose_tqqq_native_buy(item,*,scope,now,holdings,witness,fee_buffer,max_quo
             regime,deepcopy(d.metadata),next_state,str(Decimal(str(p.average_price))),completed_cycle=completed_cycle,broker_cash_buffer=str(witness.broker_cash_buffer))
         payload=proof.payload() # canonical exact integrity; no authority
         if not defensive_micro_budget_valid(payload["data"]):return out("TQQQ_DEFENSIVE_MICRO_BUDGET_EXCEEDED",d)
-        return TQQQBuyProposal("TQQQ_NATIVE_BUY_PROPOSED_NOT_AUTHORIZED",proof,d.action.value,d.reason)
+        return TQQQBuyProposal("TQQQ_NATIVE_BUY_PROPOSED_NOT_AUTHORIZED",proof,d.action.value,d.reason,d.qty)
     except (TypeError,ValueError,AttributeError,ArithmeticError,KeyError):
         return out("TQQQ_NATIVE_BUY_EVIDENCE_UNPROVEN")

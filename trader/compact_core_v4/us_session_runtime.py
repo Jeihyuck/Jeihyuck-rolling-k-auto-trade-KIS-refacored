@@ -279,7 +279,7 @@ class IsolatedUSSessionRuntime:
             _native_quote_deadline=min(event.source_at,event.observed_at)+max_quote_age,**reservation)
 
     def reserve_tqqq_native_tp(self,claim,*,native,holdings,verified_quote_owner,max_quote_age,attempt_id,writer_term,
-                               custody_snapshot_id,verified_fresh_custody):
+                               custody_snapshot_id,verified_fresh_custody,buy_witness=None,max_cash_age=None):
         from trader.execution_state import SemanticActionIdentity
         from trader.us.infinite.models import InfiniteState,PositionSnapshot,Status
         from .tqqq_protection import evaluate_tqqq_protection
@@ -348,14 +348,15 @@ class IsolatedUSSessionRuntime:
             else:return out(prior.status)
             d=predecision if predecision is not None else evaluate_tqqq_protection(claim.item,scope=self._scope,**(native|{"state":state}))
             if d.advisory_sell_qty<=0:
-                # Only a protection-only window can retire a quote evaluated
-                # by the SELL path: during entry hours it may still need BUY
-                # judgment on the same dedicated lane.
+                # Protection-only retains the existing #774 proof. During
+                # dedicated BUY hours a separate exact native BUY witness is
+                # mandatory to retire a no-action quote on the shared lane.
                 from .tqqq_hold_completion import complete_protection_only_hold
                 if complete_protection_only_hold(self,claim,native=native,state=state,position=position,
                         prior=prior,decision=d,custody_snapshot_id=custody_snapshot_id,
-                        max_quote_age=max_quote_age,writer_term=writer_term,retry=retry):
-                    return out("TQQQ_NATIVE_PROTECTION_HOLD_RECORDED")
+                        max_quote_age=max_quote_age,writer_term=writer_term,retry=retry,
+                        buy_witness=buy_witness,max_cash_age=max_cash_age,holdings=holdings):
+                    return out("TQQQ_NATIVE_JOINT_HOLD_RECORDED" if buy_witness is not None else "TQQQ_NATIVE_PROTECTION_HOLD_RECORDED")
                 return out("TQQQ_PROTECTION_NOT_TRIGGERED")
             stage=d.native_reason.removeprefix("TAKE_PROFIT_");group="TP1" if stage.startswith("TP1") else stage
             if (stage not in INITIAL_STAGES|{"TP2"} or (group=="TP2")!=(prior.status=="TQQQ_FIRST_EXIT_VERIFIED")):
