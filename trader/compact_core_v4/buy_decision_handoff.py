@@ -138,6 +138,13 @@ class IsolatedBuyDecisionHandoff:
                         order_price=float(quote.ask), native_price_field="ask")
             decision = evaluate_kr_entry_advisory(claim.item, quote=quote, **args)
             if decision.get("state") != "READY_SHADOW" or decision.get("not_order_authorization") is not True:
+                # Compatibility with pre-admission queued native observations.
+                # This is a deterministic structural WAIT only, not arbitrary
+                # strategy WAIT, UNKNOWN or a stale/economic order release.
+                if _ws_proof is not None and isinstance(kr_order_witness,KRBuyOrderWitness):
+                    from .kr_opening_admission import retire_exact_opening_wait
+                    if retire_exact_opening_wait(self,claim,reservation=reservation,decision=decision,now=now):
+                        return out("KR_NATIVE_OPENING_OBSERVATION_RETIRED")
                 return out("KR_NATIVE_ENTRY_NOT_READY")
             _, digest = encode(claim.item)
             proof_data=["KR_NATIVE_TIMING_V1", digest, _event(quote.event),
