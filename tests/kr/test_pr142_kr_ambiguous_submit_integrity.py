@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 import requests
@@ -16,6 +17,15 @@ from trader.kis_wrapper import (
 from trader.reconcile_kis import _has_unresolved_broker_activity
 
 
+REGULAR_ORDER_TIME = datetime(2026, 7, 7, 10, 0, tzinfo=ZoneInfo("Asia/Seoul"))
+
+
+def _pin_regular_order_clock(monkeypatch):
+    # Mocked POST ambiguity/retry tests must reach their intended boundary.
+    # The real published holiday guard remains active on its own fixtures.
+    monkeypatch.setattr("trader.kis_wrapper.now_kst", lambda: REGULAR_ORDER_TIME)
+
+
 def test_kr_order_submit_ambiguity_classification():
     assert is_kr_order_submit_outcome_ambiguous(
         KisTemporaryError("KR_TICK_DEADLINE_EXHAUSTED_BEFORE_KIS_RETRY")
@@ -29,6 +39,7 @@ def test_kr_order_submit_ambiguity_classification():
 
 
 def test_domestic_order_post_is_never_blind_retried(monkeypatch):
+    _pin_regular_order_clock(monkeypatch)
     monkeypatch.setenv("STRATEGY_MODE", "LIVE")
     monkeypatch.setenv("KIS_HTTP_ENABLED", "1")
     monkeypatch.setenv("PB1_KIS_RATE_LIMIT_SAFE", "0")
@@ -164,6 +175,7 @@ def test_sell_timeout_is_not_blindly_retried():
 
 
 def _configure_direct_order_http_test(monkeypatch):
+    _pin_regular_order_clock(monkeypatch)
     monkeypatch.setenv("STRATEGY_MODE", "LIVE")
     monkeypatch.setenv("KIS_HTTP_ENABLED", "1")
     monkeypatch.setenv("PB1_KIS_RATE_LIMIT_SAFE", "0")
@@ -252,6 +264,8 @@ def test_order_401_is_explicit_auth_reject_not_unresolved(monkeypatch):
 def _bare_order_cash_api(monkeypatch):
     from types import SimpleNamespace
 
+    _pin_regular_order_clock(monkeypatch)
+
     monkeypatch.setenv("NO_TRADE", "0")
     monkeypatch.setenv("DRY_RUN", "0")
     monkeypatch.setenv("LIVE_TRADING_ENABLED", "1")
@@ -264,7 +278,7 @@ def _bare_order_cash_api(monkeypatch):
             force_block_live=False,
             reason="ok",
             window="day",
-            now_kst=__import__("datetime").datetime.now(),
+            now_kst=REGULAR_ORDER_TIME,
         ),
     )
     monkeypatch.setattr("trader.kis_wrapper._assert_orders_allowed", lambda *_args, **_kwargs: None)
