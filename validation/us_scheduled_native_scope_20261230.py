@@ -185,10 +185,12 @@ def seed(engine, account, count, case_key):
             assert actual["position_cycle_id"]==pos["position_cycle_id"],actual
             # Any subsequent fixture scope comes from the verified durable
             # position rather than claiming the raw broker supplied it.
-            for key in ("env","account_id","portfolio_epoch_id","trading_epoch_id",
+            for key in ("env","portfolio_epoch_id","trading_epoch_id",
                         "position_cycle_id","position_lifecycle_id","strategy_owner"):
                 if actual.get(key) is not None:pos[key]=actual[key]
             pos["meta"].update(actual.get("meta") or {})
+            assert actual["account_id"]==digest and pos["meta"]["account_id"]==account
+            pos["account_id"]=account  # verified native raw account, not the SQL hash
     return positions,[raw for _,_,raw in originals]
 
 
