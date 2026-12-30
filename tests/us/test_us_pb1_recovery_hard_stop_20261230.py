@@ -245,6 +245,56 @@ class HardRecovery(unittest.TestCase):
         self.assertTrue(any(x["symbol"]=="XYZ" for x in watch.report()["pb1_hard_stop_recovery"]["active_violations"]))
         watch.close()
 
+    def test_authoritative_closed_roster_retires_old_gap_and_reentry_starts_fresh(self):
+        from trader.us.infinite.protection_runtime import TqqqRecoveryWatch
+        from tests.us.test_us_tqqq_recovery_watch_20261230 import FakeContext
+        clock=[0.]
+        watch=TqqqRecoveryWatch(trade_date=DAY,admitted_scope={"env":"practice"},
+                                context=FakeContext(),clock=lambda:clock[0])
+        watch.poll()
+        def sample(roster,rows=(),unknown=(),authoritative=True):
+            return {"scope":"PB1_HARD_STOP_ONLY","full_protection":"NOT_ASSESSED",
+                    "status":"HARD_STOP_ONLY_EVALUATED","order_authorized":False,
+                    "wake_requested":False,"roster_authoritative":authoritative,
+                    "roster_symbols":list(roster),"rows":list(rows),
+                    "unknown_symbols":list(unknown)}
+        def evaluated(symbol,life,at):
+            return {"symbol":symbol,"lifecycle":life,"evaluated_mono":at,
+                    "decision":"NO_HARD_STOP_SIGNAL","order_authorized":False}
+        watch._observe_pb1(sample(["ABC","XYZ"],[evaluated("ABC","c1",10)],
+                                 ["XYZ"]),10)
+        clock[0]=80
+        watch._measure_pb1(80)
+        self.assertEqual(set(watch.pb1_open),{"ABC","XYZ"})
+        # An unavailable/non-authoritative result proves no closure.
+        watch._observe_pb1(sample([],authoritative=False),81)
+        self.assertEqual(set(watch.pb1_started),{"ABC","XYZ"})
+        # Fresh complete balance/DB union proves ABC closed; DB-only XYZ
+        # remains unknown and must keep its timer.
+        watch._observe_pb1(sample(["XYZ"],unknown=["XYZ"]),82)
+        self.assertNotIn("ABC",watch.pb1_started)
+        self.assertNotIn("ABC",watch.pb1_valid)
+        self.assertEqual(set(watch.pb1_open),{"XYZ"})
+        self.assertEqual(watch.pb1_history[-1]["classification"],
+                         "HOLDING_CLOSED_CONFIRMED_PRIOR_GAP_UNVERIFIED")
+        clock[0]=160
+        watch._measure_pb1(160)
+        self.assertNotIn("ABC",watch.pb1_open)
+        # Re-entry of the same symbol gets its own interval.
+        watch._observe_pb1(sample(["ABC","XYZ"],[evaluated("ABC","c2",161)],
+                                 ["XYZ"]),162)
+        self.assertEqual(watch.pb1_started["ABC"],161)
+        self.assertEqual(watch.pb1_valid["ABC"],("c2",161))
+        self.assertNotIn("ABC",watch.pb1_open)
+        # Authoritative empty roster retires all, with no new gap on time passage.
+        watch._observe_pb1(sample([]),163)
+        clock[0]=250
+        watch._measure_pb1(250)
+        self.assertEqual(watch.pb1_started,{})
+        self.assertEqual(watch.pb1_valid,{})
+        self.assertEqual(watch.pb1_open,{})
+        watch.close()
+
     def test_native_seller_not_assumed(self):
         raw={"rt_cd":"0","balance_complete":True,"balance_authoritative":True,"output1":[
             {"symbol":"ABC","exchange":"NASDAQ","qty":10,"avg_price_usd":100}]}
