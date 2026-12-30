@@ -4540,6 +4540,7 @@ class CommittedUSRiskState(dict):
 def update_us_soft_stop_risk_state_atomic(
     *, symbol: str, trade_date: str, pnl_pct: float, current_price: float,
     now: datetime, soft_stop_pct: float, policy_revision: str | None = None,
+    hwm_position: dict | None = None, hwm_entry_price: float | None = None,
 ) -> dict:
     """One durable UPSERT: preserve unrelated JSON leaves and concurrent counts.
 
@@ -4561,9 +4562,15 @@ def update_us_soft_stop_risk_state_atomic(
     observed = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
     breached = float(pnl_pct) <= -float(soft_stop_pct)
     revision = str(policy_revision or "")
+    hwm_noop = None
     with engine.begin() as conn:
         _ensure_us_position_risk_state_table(conn)
-        epoch = _active_us_epoch(conn, required=True)
+        locked_scope = None
+        if hwm_position is not None and hwm_entry_price is not None:
+            from trader.us.atomic_hwm_noop import lock_current_epoch_for_noop
+            locked_scope = lock_current_epoch_for_noop(conn, hwm_position)
+        epoch = (locked_scope[0] if locked_scope is not None
+                 else _active_us_epoch(conn, required=True))
         if not epoch:
             raise RuntimeError("US_SOFT_STOP_DURABLE_EPOCH_UNVERIFIED")
         result = conn.execute(text("""
@@ -4599,12 +4606,29 @@ def update_us_soft_stop_risk_state_atomic(
                  "breached": breached, "at": observed, "price": float(current_price),
                  "pnl": float(pnl_pct), "revision": revision}).mappings().one()
         saved = dict(result)
+        committed = CommittedUSRiskState({
+            **_normalize_risk_state(sym, trade_date, saved),
+            "trading_epoch_id": str(epoch),
+        })
+        if locked_scope is not None and locked_scope[1] is not None:
+            from trader.us.atomic_hwm_noop import build_locked_noop
+            try:
+                hwm_noop = build_locked_noop(
+                    committed=committed, position=hwm_position, identity=locked_scope[1],
+                    symbol=sym, trade_date=trade_date, current_price=current_price,
+                    entry_price=hwm_entry_price, now=now,
+                )
+            except Exception as exc:
+                # Pure advisory proof failure cannot cancel the existing risk
+                # transaction; the canonical HWM path remains responsible.
+                logger.warning("[US_POSITION][ATOMIC_HWM_NOOP_DECLINED] reason=%s", type(exc).__name__)
+    # This private proof must never escape an uncommitted transaction.
+    # It is available only to the exact immediate snapshot caller.
+    if hwm_noop is not None:
+        committed._one_observation_hwm_noop = hwm_noop
     logger.info("[US_RISK_STATE][ATOMIC_SOFT_STOP] symbol=%s trade_date=%s count=%s action=%s",
                 sym, trade_date, saved.get("soft_stop_breach_count"), "increment" if breached else "reset")
-    return CommittedUSRiskState({
-        **_normalize_risk_state(sym, trade_date, saved),
-        "trading_epoch_id": str(epoch),
-    })
+    return committed
 
 
 def update_us_soft_stop_risk_state(
