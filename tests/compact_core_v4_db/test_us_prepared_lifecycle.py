@@ -108,6 +108,19 @@ class PreparedLifecycle(unittest.TestCase):
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(rt,claim,alt))
         # Existing raw fixture route is not claimed to be removed; the bound
         # adapter may not arm its divergent reservation.
+        _,_,admission=evaluate_us_frozen_entry_policy(scope=self.us,symbol=self.symbol,
+            style=self.inputs["style"],now=self.now,final_qty=2,**alt)
+        with self.engine.connect() as db:
+            rows=db.execute(sa.select(self.g.custody.c.symbol,self.g.custody.c.snapshot_id,self.g.custody.c.revision,
+                self.g.custody.c.holding,self.g.custody.c.orderable).where(self.g.custody.c.market=="US",self.g.custody.c.account==self.account)).all()
+            rev=db.execute(sa.select(self.buy.cash.c.revision).where(self.buy.cash.c.market=="US")).scalar_one()
+        proof=BuyRiskPreIOProof(admission,rev,self.holdings(),tuple(sorted(tuple(r) for r in rows)),2,
+            _micros(self.inputs["limit_price"],"USD"),True,"fixture-final-risk",timedelta(seconds=15))
+        arm=dict(identity=self.inputs["identity"],symbol=self.symbol,attempt_id="a",writer_term=1,
+            custody_snapshot_id="snap",cash_snapshot_id="cash",verified_fresh_quote=True,
+            verified_entry_authorized=True,verified_fresh_cash=True,risk_proof=proof,entry_style=self.inputs["style"])
+        self.assertIsNone(self.runtime.arm_buy(**arm,prep_policy=alt))
+        self.assertIsNone(self.runtime.arm_buy(**arm,prep_policy=self.policy))
 
     def test_missing_corrupt_stale_and_observe_only_prep_preserves_protection(self):
         self.prepare(observe=True)

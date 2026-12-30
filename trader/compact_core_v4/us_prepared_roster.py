@@ -69,14 +69,18 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
             a,t=g.actions,g.attempts
             action=db.execute(sa.select(a).where(a.c.action_key==identity.action_key)).mappings().one()
             attempt=db.execute(sa.select(t).where(t.c.attempt_id==attempt_id)).mappings().one()
-            if (action["action_state"]!="SATISFIED" or action["active_attempt_id"] is not None
+            if ((action["env"],action["account_id"],action["market"],action["trading_epoch_id"],
+                    action["strategy_owner"],action["lifecycle_id"],action["action"],action["trade_date"])!= (
+                    "practice",account["account"],"US",scope.epoch,"US_STANDARD",identity.lifecycle_id,"ENTRY",scope.trading_date)
+                    or action["action_state"]!="SATISFIED" or action["active_attempt_id"] is not None
                     or action["target_qty"]!=p.quantity or action["cumulative_filled_qty"]!=p.quantity
                     or attempt["action_key"]!=identity.action_key or attempt["attempt_state"]!="FILLED"
+                    or attempt["requested_qty"]!=p.quantity or attempt["client_order_key"]!=client_key
                     or attempt["authoritative"] is not True or attempt["cumulative_filled_qty"]!=p.quantity):raise _RosterUnproven()
             k=g.ack_bindings
             ack=db.execute(sa.select(k).where(k.c.attempt_id==attempt_id)).mappings().one()
             if (ack["market"],ack["account"],ack["symbol"],ack["side"],ack["trade_date"],ack["client_key"])!=(
-                    "US",account["account"],symbol,"BUY",scope.trading_date,client_key):raise _RosterUnproven()
+                    "US",account["account"],symbol,"BUY",scope.trading_date,client_key) or not ack["proof_digest"]:raise _RosterUnproven()
             aliases=original_ack_aliases("US",ack["broker_order_no"])
             if not aliases or db.execute(sa.select(k.c.attempt_id).where(k.c.market=="US",
                     k.c.account==account["account"],k.c.trade_date==scope.trading_date,k.c.exchange==ack["exchange"],
@@ -99,20 +103,28 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
             sk=canonical_settlement_key(obs)
             app=db.execute(sa.select(applications).where(applications.c.settlement_key==sk)).mappings().one()
             ev=db.execute(sa.select(evidence).where(evidence.c.evidence_id==app["last_evidence_id"])).mappings().one()
+            scope_fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
+                "client_order_key","broker_trade_date","exchange","side","currency")
+            expected=("practice","US",account["account"],scope.epoch,"US_STANDARD",identity.lifecycle_id,
+                client_key,scope.trading_date,ack["exchange"],"BUY","USD")
+            if tuple(app[f] for f in scope_fields)!=expected or tuple(ev[f] for f in scope_fields)!=expected:
+                raise _RosterUnproven()
             if (app["requested_qty"],app["applied_qty"],app["priced_qty"],app["price_status"],app["settlement_status"])!=(
                     p.quantity,p.quantity,p.quantity,"CONFIRMED","SETTLED") or (
                     _micros(app["applied_notional"],"USD")!=reserve["filled_cost_micros"]
                     or app["applied_notional"]!=obs.execution_price*Decimal(p.quantity)
                     or ev["evidence_id"]!=_evidence_id(obs) or ev["settlement_key"]!=sk
-                    or ev["evidence_type"]!=obs.evidence_type or ev["confirmed_cumulative_qty"]!=p.quantity):raise _RosterUnproven()
+                    or ev["evidence_type"]!=obs.evidence_type or ev["evidence_digest"]!=obs.evidence_digest
+                    or ev["broker_order_no"] not in aliases or ev["execution_price"]!=obs.execution_price
+                    or ev["confirmed_cumulative_qty"]!=p.quantity):raise _RosterUnproven()
             if db.execute(sa.select(rec.c.digest).where(g._where(rec,physical),
                     rec.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():raise _RosterUnproven()
             symbols=inbox.symbols
             old=db.execute(sa.select(symbols.c.symbol).where(symbols.c.lane_key==key)).scalars().all()
+            if owner["capacity"]!=capacity_per_symbol*max(1,len(old)):raise _RosterUnproven()
             if symbol in old:return "US_PB1_ROSTER_ALREADY_ACTIVE"
             capacity=capacity_per_symbol*(len(old)+1)
-            if capacity>2_147_483_647 or (old and owner["capacity"]!=capacity_per_symbol*len(old)):
-                raise _RosterUnproven()
+            if capacity>2_147_483_647:raise _RosterUnproven()
             db.execute(symbols.insert().values(lane_key=key,symbol=symbol))
             db.execute(inbox.lanes.update().where(inbox.lanes.c.key==key).values(capacity=capacity))
             return "US_PB1_ROSTER_ACTIVATED_NO_ORDER_AUTHORITY"
