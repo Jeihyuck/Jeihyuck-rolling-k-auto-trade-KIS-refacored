@@ -6737,10 +6737,15 @@ class PB1Engine:
                 ambiguous.add(code_key)
             else:
                 db_by_code[code_key] = candidate
+        from trader.kr.infinite.pb1_write_boundary import reserved_pb1_symbol
         corrected_count = 0
         for row in holdings_rows or []:
             code = str(row.get("pdno") or row.get("code") or "").zfill(6)
             if not code:
+                continue
+            if reserved_pb1_symbol(env=self.env, strategy=self.STRATEGY_NAME, code=code):
+                logger.warning("[KR_OWNER][PB1_LEGACY_BALANCE_WRITE_BLOCK] code=%s "
+                               "reason=DEDICATED_OWNERSHIP_RESERVED action=NO_PB1_ECONOMIC_WRITE", code)
                 continue
             if code in ambiguous:
                 logger.error(
@@ -14457,6 +14462,7 @@ class PB1Engine:
         _kr_us_tp_context: dict[str, Any] | None = None
         _kr_us_tp_contract_active = False
         _kr_sell_block_diagnostic = None
+        _kr_tp_evaluation_block_reason = None
         _day_v2_active = False
 
         # holding_minutes 계산 (당일 보유 시간)
@@ -14794,6 +14800,10 @@ class PB1Engine:
                             _kr_candidate.get("reason") or _kr_candidate["action"]
                         )
                         horizon_result = {"exit_ok": False, "reason": _tp_hold_reason, "qty": 0}
+                        if _kr_candidate["action"] == "BLOCK":
+                            # Audit only: BLOCK may precede the threshold test.
+                            # It is neither a verified executable TP nor HOLD.
+                            _kr_tp_evaluation_block_reason = _tp_hold_reason
                         final_reason = _tp_hold_reason
                         ordered_reasons = [final_reason]
                         exit_policy = {**exit_policy, "exit_ok": False, "final_reason": final_reason}
@@ -15134,7 +15144,27 @@ class PB1Engine:
                 exit_policy_family=exit_policy_family,
             )
             if forced_simulation is None:
-                logger.info("[EXIT][SKIP] code=%s reason=%s", display_code, exit_eval.primary_reason)
+                # Final no-order diagnostics only. Do not alter exit_ok,
+                # signal_hit, strategy quantities, guards or forced simulation.
+                # Safety/close liquidation and any real overlay signal already
+                # took precedence; an explicit CLOSE SKIP remains its own lane.
+                if (_kr_tp_evaluation_block_reason and not signal_hit
+                        and (str(window_tag).lower() != "close" or close_action == "CARRY")):
+                    exit_eval_payload.update({
+                        "eval_reason": _kr_tp_evaluation_block_reason,
+                        "decision_reason": _kr_tp_evaluation_block_reason,
+                        "primary_reason": _kr_tp_evaluation_block_reason,
+                        "router_reason": _kr_tp_evaluation_block_reason,
+                        "reasons": [_kr_tp_evaluation_block_reason] + list(exit_eval.secondary_reasons),
+                        "order_result": "ORDER_SKIPPED_TP_EVALUATION_BLOCKED",
+                        "order_skip_reasons": [_kr_tp_evaluation_block_reason],
+                        "tp_evaluation_status": "BLOCKED",
+                        "tp_trigger_assessment": "NOT_PROVEN_EXECUTABLE",
+                    })
+                logger.info("[EXIT][SKIP] code=%s reason=%s", display_code,
+                            exit_eval_payload.get("eval_reason") if _kr_tp_evaluation_block_reason
+                            and exit_eval_payload.get("tp_evaluation_status") == "BLOCKED"
+                            else exit_eval.primary_reason)
                 if str(close_action) == "SKIP":
                     self._append_ledger_event(
                         event_type="EXIT_SKIP", code=code, market=market, mode=mode, side="SELL", qty=qty,
@@ -16406,8 +16436,13 @@ class PB1Engine:
         accepted_sell_count = submitted_count
         fill_confirmed_sell_count = len([evaluation for evaluation in exit_evaluations if int(evaluation.get("filled") or 0) > 0])
         balance_confirmed_sell_count = len([evaluation for evaluation in exit_evaluations if int(evaluation.get("balance_confirmed") or 0) > 0])
-        no_exit_count = len([evaluation for evaluation in exit_evaluations if not bool(evaluation.get("exit_ok"))])
-        blocked_count = len([
+        tp_evaluation_blocks = [
+            evaluation for evaluation in exit_evaluations
+            if evaluation.get("order_result") == "ORDER_SKIPPED_TP_EVALUATION_BLOCKED"
+        ]
+        tp_evaluation_blocked_count = len(tp_evaluation_blocks)
+        no_exit_count = len([evaluation for evaluation in exit_evaluations if not bool(evaluation.get("exit_ok"))]) - tp_evaluation_blocked_count
+        blocked_count = tp_evaluation_blocked_count + len([
             evaluation
             for evaluation in exit_evaluations
             if bool(evaluation.get("exit_ok")) and not int(evaluation.get("submitted") or 0)
@@ -16446,6 +16481,7 @@ class PB1Engine:
             "sell_orders_filled": fill_confirmed_sell_count,
             "no_exit_count": no_exit_count,
             "blocked_count": blocked_count,
+            "tp_evaluation_blocked_count": tp_evaluation_blocked_count,
             "submitted": submitted_count,
             "pretrade_no_send_evidence": [
                 evaluation["pretrade_no_send_evidence"]
@@ -16471,8 +16507,12 @@ class PB1Engine:
             blocked_count,
             no_exit_count,
         )
-        if checked_count > signal_hit_count:
-            logger.info("[EXIT][FUNNEL][DROP] stage=signal count=%s reasons=%s", checked_count - signal_hit_count, ["NO_EXIT_SIGNAL"])
+        if no_exit_count > 0:
+            logger.info("[EXIT][FUNNEL][DROP] stage=signal count=%s reasons=%s", no_exit_count, ["NO_EXIT_SIGNAL"])
+        if tp_evaluation_blocked_count:
+            logger.info("[EXIT][FUNNEL][DROP] stage=tp_evaluation count=%s reasons=%s",
+                        tp_evaluation_blocked_count,
+                        sorted({str(row["eval_reason"]) for row in tp_evaluation_blocks}))
         submit_drop_reasons = sorted(
             {
                 reason

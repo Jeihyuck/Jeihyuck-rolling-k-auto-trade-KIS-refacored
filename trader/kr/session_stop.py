@@ -6,6 +6,8 @@ handling still owns the result. Other strategies have no bound callback.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
+import math
+import os
 import time
 
 STOP_REASON = "KR_SESSION_STOP_REQUESTED"
@@ -23,7 +25,7 @@ _buy_stop = ContextVar("kr_pb1_buy_stop", default=None)
 _scan_stop = ContextVar("kr_pb1_scan_stop", default=None)
 _session_drain = ContextVar("kr_pb1_session_drain", default=None)
 
-# GNU timeout grants 30s after TERM. Reserve 5s for existing ledger/lock
+# The AM supervisor / legacy GNU timeout grants 30s after TERM. Reserve 5s for existing ledger/lock
 # cleanup; do not arm a second asynchronous alarm or interrupt an admitted POST.
 SESSION_DRAIN_IO_BUDGET_SEC = 25.0
 _DRAIN_CCLD_PATH = "/uapi/domestic-stock/v1/trading/inquire-daily-ccld"
@@ -74,10 +76,30 @@ def scan_stop_scope(callback):
     finally:
         _scan_stop.reset(token)
 
+def supervised_am_entry_cutoff_reached(*, realtime=time.time, monotonic=time.monotonic):
+    """Fail closed at the owning supervisor's absolute KST entry cutoff.
+
+    This extra BUY-only fence is inactive for every existing unsupervised
+    strategy/session. It does not cancel an admitted native POST or mark an
+    unknown broker result as not sent.
+    """
+    if os.getenv("KR_AM_WALL_GUARD_ACTIVE") != "1":
+        return False
+    try:
+        cutoff = float(os.environ["KR_AM_WALL_ENTRY_CUTOFF_EPOCH"])
+        mono_cutoff = float(os.environ["KR_AM_BUY_MONOTONIC_CUTOFF"])
+        now = float(realtime())
+        mono = float(monotonic())
+        return not (all(math.isfinite(x) for x in (cutoff,mono_cutoff,now,mono))
+                    and 0 < now < cutoff and 0 <= mono < mono_cutoff)
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return True
+
+
 def call_pb1_buy(callback, call, *args, **kwargs):
     # Before calling the adapter, and again after its rate/quote/hash gates
     # at the actual HTTP boundary. Never abort an already-started transport.
-    if stopped(callback):
+    if stopped(callback) or supervised_am_entry_cutoff_reached():
         raise PB1SessionStopBeforeBuy(STOP_REASON)
     token = _buy_stop.set({"callback": callback, "native_possible": False})
     try:
@@ -91,7 +113,7 @@ def check_native_http_stop(*, environment, method, path, native_boundary=False, 
     if method.upper() == "POST" and path == "/uapi/domestic-stock/v1/trading/order-cash":
         scope = _buy_stop.get()
         if scope is not None:
-            if stopped(scope["callback"]):
+            if stopped(scope["callback"]) or supervised_am_entry_cutoff_reached():
                 if scope["native_possible"]:
                     raise PB1SessionStopOrderOutcomeUnknown(STOP_REASON)
                 raise PB1SessionStopBeforeBuy(STOP_REASON)

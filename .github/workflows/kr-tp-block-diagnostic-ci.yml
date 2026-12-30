@@ -1,0 +1,43 @@
+name: KR TP Evaluation Block Diagnostic
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - trader/pb1_engine.py
+      - tests/kr/test_kr_tp_block_diagnostic_20261230.py
+      - .github/workflows/kr-tp-block-diagnostic-ci.yml
+permissions:
+  contents: read
+jobs:
+  pb1-real-route-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TRADING_REGION: KR
+      KIS_ENV: practice
+      DRY_RUN: "1"
+      ALLOW_REAL_ORDER: "0"
+      PYTHONPATH: "."
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -r requirements.txt pytest
+      - name: Exact pre-fix real-route failure (isolated checkout only)
+        run: |
+          cp trader/pb1_engine.py /tmp/kr-pb1-candidate.py
+          trap 'cp /tmp/kr-pb1-candidate.py trader/pb1_engine.py' EXIT
+          git show 1f4fce50425b393a699a51ffe6679cec91d31dff:trader/pb1_engine.py > trader/pb1_engine.py
+          set +e
+          python -m pytest -q tests/kr/test_kr_tp_block_diagnostic_20261230.py -k actual_unresolved --junitxml=/tmp/kr-baseline.xml
+          rc=$?
+          set -e
+          test "$rc" -eq 1
+          python -c 'import xml.etree.ElementTree as E; c=list(E.parse("/tmp/kr-baseline.xml").iter("testcase")); assert len(c)==2 and all(x.find("failure") is not None and "NO_EXIT_SIGNAL" in (x.find("failure").text or "") for x in c)'
+      - name: Real route and durable diagnostic plus existing protective stop
+        run: |
+          python -m pytest -q tests/kr/test_kr_tp_block_diagnostic_20261230.py tests/kr/test_kr257_paper_stop36_e2e.py tests/kr/test_kr_us_profit_active_router_20261111.py

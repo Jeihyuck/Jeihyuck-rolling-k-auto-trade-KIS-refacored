@@ -260,5 +260,35 @@
       "merged": true
     }
   ],
-  "warning": "DO NOT MERGE. Exact component guard tests on this union; previous forced-time Tick does not activate optimizations. Separate scheduled-path activation experiment pending."
+  "warning": "DO NOT MERGE. This branch contains validation-only files over exact latest merged dual-agent; prior component manifests are immutable historical evidence; latest source comparison pinned separately.",
+  "prior_completed_schedule_comparison": {
+    "production": "47dacffea73a95479b443ffa17afac8ff6c8595f",
+    "validation": "7589371d5d69c07016d21116ecc6b4fb63f044be",
+    "paired_buy_outage": "966558eca3f7499ef31ddc8b69e692e1bd175f5a",
+    "result_runs": [
+      52654215608,
+      52654664406
+    ]
+  },
+  "latest_scheduled_comparison": {
+    "baseline": "ef966dd3ccfd3da30a229c15947ea1487f5a9967",
+    "production": "4b21e46253ae6ef0b6160c1f997172de3c5c6120",
+    "prior_fixture_blob": "bdb0837a54136394e3167c8eb6281d82b419cbeb",
+    "scope": "actual normally scheduled Tick, 5/10/15 holdings, HOT4 WARM4, fake broker and isolated PostgreSQL, same fixture bytes, warmup+3 paired repetitions, never merge validation branch",
+    "additional_merged": [
+      {
+        "pr": 766,
+        "merge": "43b6efe4ba541e959105b8b628f1ae5ac56ce1a6"
+      },
+      {
+        "pr": 770,
+        "merge": "1f4fce50425b393a699a51ffe6679cec91d31dff"
+      },
+      {
+        "pr": 785,
+        "merge": "4b21e46253ae6ef0b6160c1f997172de3c5c6120"
+      }
+    ],
+    "observer_scope": "candidate-only actual read-only component guards (not paired timing or proof zero market gap)"
+  }
 }

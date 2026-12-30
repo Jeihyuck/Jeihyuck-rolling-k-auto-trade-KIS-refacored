@@ -359,6 +359,9 @@ def _close_stale_positions_guarded_with_fill_fence(*args: Any, **kwargs: Any):
             type(exc).__name__,
             exc,
         )
+        audit = kwargs.get("custody_audit")
+        if isinstance(audit, dict):
+            audit["preflight_failed"] = True
         return 0
     return _ORIGINAL_CLOSE_STALE_GUARDED(*args, **kwargs)
 

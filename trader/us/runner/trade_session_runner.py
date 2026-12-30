@@ -1667,6 +1667,8 @@ def run_trade_session(
                     and _scheduled_window is not None and interval_sec > 0
                     else None)
         _coverage_monitor = None
+        _tqqq_recovery_watch = None
+        _tqqq_recovery_wake_pending = False
         if _cadence is not None:
             from trader.us.runner.protection_coverage_store import PersistentProtectionCoverage
             _coverage_monitor = PersistentProtectionCoverage(
@@ -1921,7 +1923,36 @@ def run_trade_session(
             _paused_protective_watch_id = None
             _paused_advisory_last = {}
 
+            def _poll_tqqq_recovery(*, enabled, allow_wake=False):
+                nonlocal _tqqq_recovery_watch, _tqqq_recovery_wake_pending
+                if _cadence is None:
+                    return None
+                try:
+                    if _tqqq_recovery_watch is None and enabled:
+                        from trader.us.infinite.protection_runtime import TqqqRecoveryWatch
+                        _tqqq_recovery_watch = TqqqRecoveryWatch(
+                            trade_date=trade_date,admitted_scope=session_account_scope)
+                    if _tqqq_recovery_watch is None:
+                        return None
+                    result=_tqqq_recovery_watch.poll(enabled=enabled)
+                    if not enabled:
+                        _tqqq_recovery_wake_pending=False
+                        return None
+                    if result:
+                        pb1=result.get("pb1_protection") or {}
+                        if ((result.get("decision")=="SELL_SIGNAL" and result.get("wake_requested") is True)
+                                or (pb1.get("scope")=="PB1_HARD_STOP_ONLY" and pb1.get("order_authorized") is False
+                                    and pb1.get("wake_requested") is True)):
+                            _tqqq_recovery_wake_pending=True
+                    if allow_wake and _tqqq_recovery_wake_pending:
+                        _tqqq_recovery_wake_pending=False
+                        return {"kind":"tqqq_readonly_recheck"}
+                except Exception:
+                    logger.warning("[TQQQ_PROTECTION][RECOVERY_OBSERVER_UNAVAILABLE] order_authorized=0")
+                return None
+
             def _observe_paused_protection():
+                _poll_tqqq_recovery(enabled=True,allow_wake=False)
                 # Last verified holdings are wake hints, not new position
                 # proof. Unknown writer: no claim, order or valid coverage.
                 nonlocal _paused_protective_poll, _paused_protective_watch_id
@@ -2178,6 +2209,10 @@ def run_trade_session(
                         _observe_paused_protection()
                         time_mod.sleep(1)
                         continue
+                # Only a verified SELL-only legacy fallback may act on an
+                # independent TQQQ wake. Healthy ordinary ticks incur no
+                # extra recovery-reader calls.
+                _poll_tqqq_recovery(enabled=_verified_legacy_protection(),allow_wake=False)
                 if (_shadow_reconcile_child is not None
                         and _shadow_reconcile_child.poll() is not None):
                     logger.error(
@@ -2637,6 +2672,8 @@ def run_trade_session(
                                 _active_watch = ActiveProtectiveWatch(_active_poll)
                         def _observe_running_child():
                             _check_coverage()
+                            if _verified_legacy_protection():
+                                _poll_tqqq_recovery(enabled=True,allow_wake=False)
                             if _active_watch is not None:_active_watch()
                         try:
                             process_result = run_tick_in_process(
@@ -3195,6 +3232,13 @@ def run_trade_session(
                                     return {"kind":"stage4_recheck"}
                             return None
                         _idle_poll=_idle_with_health
+                    if _cadence is not None and _verified_legacy_protection():
+                        _existing_idle_poll = _idle_poll
+                        def _idle_with_tqqq_recovery():
+                            wake=_poll_tqqq_recovery(enabled=True,allow_wake=True)
+                            if wake is not None:return wake
+                            return _existing_idle_poll() if _existing_idle_poll is not None else None
+                        _idle_poll=_idle_with_tqqq_recovery
                     if _idle_poll is not None:
                         if _protective_slot_deadline is None:
                             _protective_slot_deadline=time_mod.monotonic()+sleep_sec
@@ -3286,6 +3330,10 @@ def run_trade_session(
                     final_reason,
                 )
         
+        _tqqq_recovery_report = (
+            _tqqq_recovery_watch.close() if _tqqq_recovery_watch is not None
+            else {"scope":"TQQQ_RECOVERY_ONLY","status":"NOT_ASSESSED","order_authorized":False}
+        )
         _coverage_report = (_coverage_monitor.end(time_mod.monotonic())
                             if _coverage_monitor is not None else None)
         _coverage_failure = bool(_coverage_report and (
@@ -3668,6 +3716,7 @@ def run_trade_session(
             "tick_latency": tick_latency,
             "runtime_integrity_status": runtime_integrity_status,
             "protection_coverage": _coverage_report,
+            "tqqq_recovery_protection": _tqqq_recovery_report,
             "sell_liveness_status": sell_liveness_status,
             "entry_liveness_status": entry_liveness_status,
             "reconcile_liveness_status": reconcile_liveness_status,

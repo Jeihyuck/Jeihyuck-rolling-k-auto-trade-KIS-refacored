@@ -5346,7 +5346,16 @@ class KisAPI:
             out2_summary.get("total_asset") or 0,
             out2_summary.get("parser") or "unknown",
         )
-        return {"output1": all_rows, "output2": out2_last, "ctx_area_fk100": fk, "ctx_area_nk100": nk}
+        merged = {"output1": all_rows, "output2": out2_last, "ctx_area_fk100": fk, "ctx_area_nk100": nk}
+        if native_practice:
+            # Every native page's explicit rt_cd, holdings shape, terminal
+            # cursor and summary were verified above. Preserve that original
+            # complete-book evidence through get_balance_cached(return_raw).
+            # No marker is issued for HTTP-disabled stubs or unknown real
+            # account response shapes.
+            merged["rt_cd"] = "0"
+            merged["_kr_native_book_complete"] = True
+        return merged
 
     def get_cash_balance(self) -> int:
         """

@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [partial, full]
+        kind: [buy, partial, full, outage]
     services:
       postgres:
         image: postgres:16
@@ -41,7 +41,7 @@ jobs:
       PYTHONPATH: "."
       MATRIX_KIND: ${{ matrix.kind }}
       BASELINE: ef966dd3ccfd3da30a229c15947ea1487f5a9967
-      MERGED_TARGET: 47dacffea73a95479b443ffa17afac8ff6c8595f
+      MERGED_TARGET: 4b21e46253ae6ef0b6160c1f997172de3c5c6120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -170,3 +170,43 @@ jobs:
         with:
           name: us-scheduled-scope-experiment-${{ matrix.kind }}
           path: ${{ runner.temp }}/scheduled-results
+
+  detached-readonly-protection-observers:
+    name: Current #766 #770 detached TQQQ and PB1 protection guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: tqqq_recovery
+        ports: [5432:5432]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      MERGED_TARGET: 4b21e46253ae6ef0b6160c1f997172de3c5c6120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unchanged latest merged production sources
+        run: git diff --exit-code "$MERGED_TARGET" HEAD -- trader migrations
+      - run: python -m pip install 'SQLAlchemy>=2,<3' 'psycopg[binary]>=3,<4'
+      - name: Actual current component guards with isolated PostgreSQL and synthetic broker
+        run: |
+          # These read-only observer components do not exist in the old
+          # baseline. This is candidate-only guard coverage, NOT paired Tick
+          # elapsed or proof of real-market zero protection gap.
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_TQQQ_RECOVERY_TEST_PG="$pg" python tests/us/test_us_tqqq_protection_evidence_20261230.py || exit 1
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_TQQQ_RECOVERY_TEST_PG="$pg" python tests/us/test_us_pb1_recovery_hard_stop_20261230.py || exit 1
+          done
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 python tests/us/test_us_tqqq_recovery_watch_20261230.py

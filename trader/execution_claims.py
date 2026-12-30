@@ -361,21 +361,68 @@ class DurableExecutionClaimRepo:
         action_row = conn.execute(
             sa.select(actions).where(actions.c.action_key == key).with_for_update()
         ).mappings().one_or_none()
-        attempt_row = conn.execute(
-            sa.select(attempts).where(
-                attempts.c.action_key == key,
-                attempts.c.attempt_id == str(attempt_id),
-            ).with_for_update()
-        ).mappings().one_or_none()
+        # The action row is already locked. For exact completed KR practice
+        # PB1 SELL replay, obtain the previously separate latest-attempt and
+        # other-attempt history reads from the same PostgreSQL statement that
+        # locks the target attempt. The immutable history is not cached and
+        # all existing validation and no-op gates below still run.
+        compact_history = bool(
+            action_row is not None
+            and conn.dialect.name == "postgresql"
+            and os.getenv("KR_RECONCILE_COMPLETED_CLAIM_HISTORY_SELECT", "1") == "1"
+            and os.getenv("KR_RECONCILE_COMPLETED_CLAIM_NOOP", "1") == "1"
+            and actions.name == "execution_claims"
+            and str(action_row["env"]) == "practice"
+            and str(action_row["market"]) == "KR"
+            and str(action_row["strategy_owner"]) == "PB1"
+            and str(action_row["action"]).startswith("SELL:")
+            and str(action_row["action_state"]) == "SATISFIED"
+            and action_row["active_attempt_id"] is None
+            and state == "FILLED" and authoritative
+            and observed_qty is not None
+        )
+        statement = sa.select(attempts)
+        if compact_history:
+            from sqlalchemy.dialects.postgresql import array, ARRAY
+            history = attempts.alias("claim_history")
+            other = history.c.attempt_id != str(attempt_id)
+            # One index-scoped aggregate, no materialized history or repeated
+            # scans. attempt_no is unique per action; max is equivalent to
+            # the canonical latest-id ordering. COUNT includes null fills,
+            # and exact numeric SUM retains the original integer arithmetic.
+            history_projection = sa.select(sa.cast(array([
+                sa.func.max(history.c.attempt_no),
+                sa.func.count().filter(other),
+                sa.func.coalesce(sa.func.sum(
+                    sa.cast(history.c.cumulative_filled_qty, sa.Numeric)
+                ).filter(other), 0),
+            ]), ARRAY(sa.Numeric))).select_from(history).where(
+                history.c.action_key == key
+            ).scalar_subquery()
+            statement = statement.add_columns(
+                history_projection.label("_kr_attempt_history"),
+            )
+        attempt_row = conn.execute(statement.where(
+            attempts.c.action_key == key,
+            attempts.c.attempt_id == str(attempt_id),
+        ).with_for_update()).mappings().one_or_none()
         if action_row is None or attempt_row is None:
             raise RuntimeError("execution action or submit attempt not found")
-        latest_id = conn.execute(
-            sa.select(attempts.c.attempt_id)
-            .where(attempts.c.action_key == key)
-            .order_by(attempts.c.attempt_no.desc())
-            .limit(1)
-        ).scalar_one()
-        superseded = str(latest_id) != str(attempt_id)
+        if compact_history:
+            history_projection = attempt_row["_kr_attempt_history"]
+            if (not isinstance(history_projection, (list, tuple))
+                    or len(history_projection) != 3
+                    or history_projection[0] is None):
+                raise RuntimeError("completed execution claim history not proven")
+            superseded = int(history_projection[0]) != int(attempt_row["attempt_no"])
+        else:
+            latest_id = conn.execute(
+                sa.select(attempts.c.attempt_id)
+                .where(attempts.c.action_key == key)
+                .order_by(attempts.c.attempt_no.desc())
+                .limit(1)
+            ).scalar_one()
+            superseded = str(latest_id) != str(attempt_id)
         requested = int(attempt_row["requested_qty"])
         previous = attempt_row["cumulative_filled_qty"]
         if observed_qty is not None and observed_qty > requested:
@@ -433,14 +480,19 @@ class DurableExecutionClaimRepo:
         # Every attempt is a separate broker order.  The historic
         # filled_qty_before_attempt is a snapshot, NOT a live rollup; using
         # it after a late old fill loses economic quantity.
-        previous_attempts = conn.execute(
-            sa.select(attempts.c.cumulative_filled_qty)
-            .where(
-                attempts.c.action_key == key,
-                attempts.c.attempt_id != str(attempt_id),
-            )
-        ).scalars().all()
-        known_other = sum(int(qty) for qty in previous_attempts if qty is not None)
+        if compact_history:
+            has_other_attempts = int(history_projection[1]) != 0
+            known_other = int(history_projection[2])
+        else:
+            previous_attempts = conn.execute(
+                sa.select(attempts.c.cumulative_filled_qty)
+                .where(
+                    attempts.c.action_key == key,
+                    attempts.c.attempt_id != str(attempt_id),
+                )
+            ).scalars().all()
+            has_other_attempts = bool(previous_attempts)
+            known_other = sum(int(qty) for qty in previous_attempts if qty is not None)
         total = None if observed_qty is None else known_other + observed_qty
         target = int(action_row["target_qty"])
         overfilled = total is not None and total > target
@@ -505,7 +557,7 @@ class DurableExecutionClaimRepo:
             and str(action_row["market"]) == "KR"
             and str(action_row["strategy_owner"]) == "PB1"
             and str(action_row["action"]).startswith("SELL:")
-            and not superseded and not previous_attempts and not overfilled
+            and not superseded and not has_other_attempts and not overfilled
             and state == attempt_state == str(attempt_row["attempt_state"]) == "FILLED"
             and authoritative and bool(attempt_row["authoritative"])
             and cumulative_filled_qty is not None
