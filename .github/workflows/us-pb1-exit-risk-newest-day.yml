@@ -1,0 +1,51 @@
+name: US PB1 Fresh Exit Risk Projection
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'trader/us/pb1/exit_risk_newest_day.py'
+      - 'trader/us/pb1/us_exit_position_resolver.py'
+      - 'tests/us/test_us_exit_risk_newest_day.py'
+      - '.github/workflows/us-pb1-exit-risk-newest-day.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-exit-risk:
+    timeout-minutes: 12
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: us_exit_newest_day
+        ports:
+          - 55439:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d us_exit_newest_day"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install project dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Actual exit resolver and native PostgreSQL proof
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_EXIT_NEWEST_DAY_TEST_PG=1 python - <<'PY'
+          import sys
+          def guard(event,args):
+              if event in ("socket.connect","socket.getaddrinfo"):
+                  if not ((event=="socket.getaddrinfo" and args[0]=="127.0.0.1")
+                          or (event=="socket.connect" and args[1]==("127.0.0.1",55439))):
+                      raise RuntimeError("External socket blocked in isolated exit risk test")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(["-q","-s","tests/us/test_us_exit_risk_newest_day.py"]))
+          PY

@@ -1,0 +1,117 @@
+name: US scheduled native scope activation validation only
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - "validation/us_scheduled_native_scope_20261230.py"
+      - ".github/workflows/us-scheduled-native-scope-only.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scheduled-scope-experiment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_ci
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PBCORE_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/us_ci
+      DRY_RUN: "1"
+      KIS_ENV: practice
+      DISABLE_REAL_TRADING: "1"
+      LIVE_TRADING_ENABLED: "0"
+      ALLOW_REAL_ORDER: "0"
+      KIS_APP_KEY: ""
+      KIS_APP_SECRET: ""
+      CANO: ""
+      ACNT_PRDT_CD: ""
+      PYTHONPATH: "."
+      BASELINE: ef966dd3ccfd3da30a229c15947ea1487f5a9967
+      MERGED_TARGET: 47dacffea73a95479b443ffa17afac8ff6c8595f
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pytest psycopg[binary] psycopg2-binary
+      - name: Same benchmark bytes in candidate and baseline worktrees
+        run: |
+          git diff --exit-code "$MERGED_TARGET" HEAD -- trader migrations
+          git worktree add --detach "$RUNNER_TEMP/us-baseline" "$BASELINE"
+          mkdir -p "$RUNNER_TEMP/us-baseline/validation"
+          cp validation/us_scheduled_native_scope_20261230.py "$RUNNER_TEMP/us-baseline/validation/"
+          sha256sum validation/us_scheduled_native_scope_20261230.py "$RUNNER_TEMP/us-baseline/validation/us_scheduled_native_scope_20261230.py"
+          git rev-parse HEAD
+          git -C "$RUNNER_TEMP/us-baseline" rev-parse HEAD
+      - name: Real scheduled path, actual loopback PG, no external sockets
+        run: |
+          mkdir -p "$RUNNER_TEMP/scheduled-results"
+          cat > "$RUNNER_TEMP/isolated_run.py" <<'PY'
+          import sys
+          def guard(event,args):
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost","::1"}:
+                  raise RuntimeError("External name resolution prohibited")
+              if event=="socket.connect" and isinstance(args[1],tuple) and args[1][0] not in {"127.0.0.1","localhost","::1"}:
+                  raise RuntimeError("External socket prohibited")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(["-q","-s","--maxfail=1","validation/us_scheduled_native_scope_20261230.py"]))
+          PY
+          set +e
+          python "$RUNNER_TEMP/isolated_run.py" 2>&1 | tee "$RUNNER_TEMP/scheduled-results/candidate.log"
+          CANDIDATE_RC=${PIPESTATUS[0]}
+          (cd "$RUNNER_TEMP/us-baseline" && python "$RUNNER_TEMP/isolated_run.py") 2>&1 | tee "$RUNNER_TEMP/scheduled-results/baseline.log"
+          BASELINE_RC=${PIPESTATUS[0]}
+          echo "candidate_rc=$CANDIDATE_RC baseline_rc=$BASELINE_RC"
+          test "$CANDIDATE_RC" = 0 && test "$BASELINE_RC" = 0
+      - name: Same-input economics and complete measured activation report
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import json,os,statistics,math
+          root=Path(os.environ["RUNNER_TEMP"])/"scheduled-results"
+          def read(side,marker):
+              return [json.loads(line.split(marker,1)[1]) for line in (root/(side+".log")).read_text().splitlines() if marker in line]
+          rows={side:read(side,"US_P0_SCHEDULED_NATIVE=") for side in ("baseline","candidate")}
+          faults={side:read(side,"US_P0_SCHEDULED_FAULTS=") for side in rows}
+          expected={(n,r) for n in (5,10,15) for r in range(4)}
+          byside={side:{(x["count"],x["replicate"]):x for x in v} for side,v in rows.items()}
+          assert all(set(v)==expected for v in byside.values())
+          assert all(len(v)==3 for v in faults.values())
+          for key in expected:
+              a,b=byside["baseline"][key],byside["candidate"][key]
+              for f in ("decisions","candidate_symbols","broker_calls"):
+                  assert a[f]==b[f],(key,f,a[f],b[f])
+          def stats(v):
+              v=sorted(v)
+              return {"n":len(v),"mean":statistics.mean(v),"p50":statistics.median(v),
+                      "p95":v[math.ceil(len(v)*.95)-1],"max":max(v)}
+          output={"label":"synthetic scheduled no-trade only, not operating, not positive BUY activation",
+                  "samples":{},"faults":faults}
+          for side,v in rows.items():
+              output["samples"][side]={str(n):{"wall":stats([x["elapsed"] for x in v if x["count"]==n and not x["warmup"]]),
+                  "sql":[x["sql"] for x in v if x["count"]==n and not x["warmup"]],
+                  "hits":[x["optimization_hits"] for x in v if x["count"]==n and not x["warmup"]]}
+                  for n in (5,10,15)}
+          print("US_SCHEDULED_SAME_INPUT_REPORT="+json.dumps(output,sort_keys=True))
+          (root/"report.json").write_text(json.dumps(output,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: us-scheduled-scope-experiment
+          path: ${{ runner.temp }}/scheduled-results
