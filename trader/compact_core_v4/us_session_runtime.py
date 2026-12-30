@@ -50,19 +50,31 @@ class USRunnerOutcome:
 
 
 class IsolatedUSSessionRuntime:
-    def __init__(self, *, gateway, cash_gate, window, workset, clock, writer_term):
+    def __init__(self, *, gateway, cash_gate, window, workset, clock, writer_term,
+                 protection_window=None):
         if (not isinstance(gateway, IsolatedReservationGateway)
                 or not isinstance(cash_gate, IsolatedBuyCashGate) or cash_gate.g is not gateway
                 or not isinstance(window, USSessionWindow) or not isinstance(workset, DecisionWorkset)
-                or window.scope != workset.scope or type(writer_term) is not int or writer_term<1):
+                or window.scope != workset.scope or type(writer_term) is not int or writer_term<1
+                or protection_window is not None and (
+                    not isinstance(protection_window, USSessionWindow)
+                    or protection_window.owner != "protection_day"
+                    or protection_window.scope != window.scope
+                    or protection_window.market_close != window.market_close
+                    or window.owner not in ("am", "afternoon"))):
             raise ValueError("one isolated US account/session and writer term required")
         self._scope, self._workset, self._writer_term = window.scope, workset, writer_term
+        # Entry keeps its validated AM/PM owner and existing dedicated TQQQ
+        # BUY fence. An explicitly supplied protection-day owner is independent
+        # of entry sleep, caps and handoffs; both share the same account writer.
+        # Omitting it preserves the previous isolated single-window fixtures.
         self._gate=IsolatedUSSessionGate(window,clock)
+        self._protection_gate=IsolatedUSSessionGate(protection_window or window,clock)
         self._native_quote_fence=NativeQuoteGenerationFence(self._scope)
         self._inbox=IsolatedDurableDecisionInbox(gateway.engine)
-        self._sell=IsolatedDecisionReservationHandoff(self._inbox,gateway,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence)
+        self._sell=IsolatedDecisionReservationHandoff(self._inbox,gateway,us_session_gate=self._protection_gate,native_quote_fence=self._native_quote_fence)
         self._buy=IsolatedBuyDecisionHandoff(self._inbox,cash_gate,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence)
-        self._sell_fence=IsolatedPreIOFence(gateway,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence,
+        self._sell_fence=IsolatedPreIOFence(gateway,us_session_gate=self._protection_gate,native_quote_fence=self._native_quote_fence,
             native_outcomes=self._sell.outcomes,native_events=self._inbox.events)
         self._buy_fence=IsolatedBuyPreIOFence(cash_gate,us_session_gate=self._gate,native_quote_fence=self._native_quote_fence,us_buy_handoff=self._buy,tqqq_sell_handoff=self._sell)
         self._gateway,self._cash_gate=gateway,cash_gate
@@ -80,7 +92,7 @@ class IsolatedUSSessionRuntime:
         return self._inbox.metadata
 
     def offer_quote(self, quote):
-        return tuple(self._inbox.offer(i) for i in self._gate.quote(quote,self._workset))
+        return tuple(self._inbox.offer(i) for i in self._protection_gate.quote(quote,self._workset))
 
     def offer_bars(self, bars):
         # Already available concurrent minute results, never wait for a batch.
@@ -89,14 +101,18 @@ class IsolatedUSSessionRuntime:
         items=tuple(i for b,w in bars for i in self._gate.bar(b,w,self._workset))
         return self._inbox.offer_completed_entries(items)
 
+    def _lane_gate(self,lane):
+        return self._gate if lane is Lane.ENTRY else self._protection_gate
+
     def claim_next(self,lane,*,term):
-        if not self._gate.window.allows(self._scope,lane,self._gate.clock()):
+        gate=self._lane_gate(lane)
+        if not gate.window.allows(self._scope,lane,gate.clock()):
             return ClaimOutcome("SESSION_FENCED")
         claim=(self._inbox.claim_next_pb1_symbol(self._scope,term=term)
                if lane is Lane.PB1_PROTECTION else self._inbox.claim_next(self._scope,lane,term=term))
         if claim is None:return ClaimOutcome("EMPTY_OR_BUSY")
-        if self._gate.prior_session_item(claim.item):
-            retired=self._inbox.expire_prior_us_session(claim,self._gate)
+        if gate.prior_session_item(claim.item):
+            retired=self._inbox.expire_prior_us_session(claim,gate)
             return ClaimOutcome("PRIOR_SESSION_EXPIRED" if retired else "STALE_CLAIM")
         if not self._valid_claim(claim):
             # Do not silently mark uncertain work as handled.
@@ -113,7 +129,7 @@ class IsolatedUSSessionRuntime:
                 return ClaimOutcome("US_URGENT_SCOPE_FENCED")
             claim=self._inbox.claim_us_urgent_hard_stop(items[0],term=term,holdings=holdings,position=position,
                 evidence=evidence,max_quote_age=max_quote_age,native_price_field=native_price_field,
-                gate=self._gate,native_fence=self._native_quote_fence,outcomes=self._sell.outcomes)
+                gate=self._protection_gate,native_fence=self._native_quote_fence,outcomes=self._sell.outcomes)
             if claim is None:return ClaimOutcome("US_URGENT_NOT_PROVEN_OR_BUSY")
             return ClaimOutcome("CLAIMED_URGENT_HARD_STOP",claim)
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
@@ -122,14 +138,15 @@ class IsolatedUSSessionRuntime:
     def takeover_lane(self,lane,*,prior_term,new_term,isolated_owner_stopped):
         # Only the durable advisory owner rotates. The account order writer
         # remains independently fenced; no implicit clock-based takeover.
-        if not self._gate.window.allows(self._scope,lane,self._gate.clock()):
+        gate=self._lane_gate(lane)
+        if not gate.window.allows(self._scope,lane,gate.clock()):
             return False
         return self._inbox.takeover(self._scope,lane,prior_term=prior_term,new_term=new_term,
             isolated_owner_stopped=isolated_owner_stopped)
 
     def _valid_claim(self,claim):
         return (isinstance(claim,DurableDecisionClaim) and claim.scope==self._scope
-                and self._gate.allows_item(claim.item)
+                and self._lane_gate(claim.lane).allows_item(claim.item)
                 and any(w.lane is claim.lane for w in route_event(claim.item.event,self._workset)))
 
     def _valid_reservation(self,claim,reservation):
@@ -499,7 +516,7 @@ class IsolatedUSSessionRuntime:
         return inspect_final_order_close(self._gateway,scope=self._scope,
             expected_holdings=expected_holdings,day_exit_symbols=day_exit_symbols,
             buy_gate=self._cash_gate,broker_snapshot=broker_snapshot,original_orders=original_orders,
-            close_cutoff=self._gate.window.market_close,reviewed_at=self._gate.clock())
+            close_cutoff=self._protection_gate.window.market_close,reviewed_at=self._gate.clock())
 
     def recover_tqqq_sell_cancel(self,*,identity,attempt_id,client_key,proof):
         # Original cancellation is terminal only after exact existing SELL
