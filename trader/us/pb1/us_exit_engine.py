@@ -1361,6 +1361,7 @@ def prepare_exit_position_snapshots(
     *,
     on_snapshot_ready=None,
     advance_soft_confirmation: bool = True,
+    evaluation_only_callback: bool = False,
 ) -> list[dict]:
     from trader.us.symbols import normalize_us_exchange
     from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
@@ -1437,6 +1438,7 @@ def prepare_exit_position_snapshots(
     # caller callback may route; all risk writes stay on this same thread.
     _stream_ready = (
         _pool is not None and on_snapshot_ready is not None
+        and not evaluation_only_callback
         and os.getenv("WSL_RUN_MARKET", "").upper() == "US"
         and os.getenv("US_ORDER_ARMED", "0").lower() in {"1", "true", "yes", "on"}
         and os.getenv("US_EXIT_READY_FIRST_ENABLED", "1") == "1"
@@ -1461,6 +1463,12 @@ def prepare_exit_position_snapshots(
                 remaining.remove(i)
                 yield i, positions[i]
     _completed_snapshots = []
+    deferred_evaluations = []
+    def _flush_evaluation_only():
+        if on_snapshot_ready is not None:
+            for item in deferred_evaluations:
+                on_snapshot_ready(item)
+            deferred_evaluations.clear()
     try:
         for _position_index, original_pos in _position_order():
             _snapshot_start_mono = time.monotonic()
@@ -1759,7 +1767,15 @@ def prepare_exit_position_snapshots(
                 # Callback exceptions propagate to the caller, which must fail
                 # closed: it can no longer assume every snapshot was evaluated.
                 # Risk state has already been persisted once for this position.
-                on_snapshot_ready(pos)
+                if evaluation_only_callback:
+                    # Keep original portfolio ordering and quote deadline.
+                    # Do not spend evaluator time while another native quote
+                    # future is pending: that could change the quote cohort.
+                    deferred_evaluations.append(pos)
+                    if _pool is None or all(f.done() for f in _quote_futures.values()):
+                        _flush_evaluation_only()
+                else:
+                    on_snapshot_ready(pos)
     finally:
         if _pool is not None:
             # Never block exits on an already timed-out read-only quote.
@@ -1770,6 +1786,10 @@ def prepare_exit_position_snapshots(
                 if not _future.done():
                     _future.cancel()
             _pool.shutdown(wait=False, cancel_futures=True)
+    # A pending/timeout quote is already handled by the identical original
+    # read/cleanup path. Finish evaluation of only actually prepared rows.
+    if evaluation_only_callback:
+        _flush_evaluation_only()
     # Return historical portfolio order for downstream non-stream arbitration.
     return [pos for _, pos in sorted(_completed_snapshots)]
 
