@@ -203,6 +203,19 @@ ln -sfn "$(realpath --relative-to="$(dirname "$LATEST_LINK")" "$NULLIM_SESSION_L
       echo "[KR_CLOSE][SETTLEMENT_REPORT][DEGRADED] postclose_rc=$cross_date_rc action=PRESERVE_TRADE_RC_NO_SELL_RETRY"
     fi
   fi
+  # One exact incident preview on the operating PC, not an order or repair.
+  # Keep today's session pinned; this runs only when the new code is loaded.
+  if [[ "$rc" -ne 124 && "$rc" -ne 137 && "$STRATEGY_ENV" == "practice" && "$KIS_ENV" == "practice" ]]; then
+    echo "[KR_NANO_HISTORICAL_PREVIEW][POST_CLOSE_START] timeout_sec=180"
+    set +e
+    timeout --kill-after=10s 180s env KIS_ENV=practice STRATEGY_ENV=practice \
+      PB1_SESSION=close WSL_RUN_SESSION=close WSL_RUN_MARKET=KR \
+      NO_TRADE=1 DRY_RUN=1 DISABLE_REAL_TRADING=1 \
+      python -m scripts.kr_nano_historical_preview_close
+    nano_preview_rc=$?
+    set -e
+    echo "[KR_NANO_HISTORICAL_PREVIEW][POST_CLOSE_DONE] rc=$nano_preview_rc action=REPORT_ONLY_NO_ORDER_OR_DB_CHANGE"
+  fi
   # One bounded read-only contract audit after CLOSE; never retries or repairs
   # a historical KIS order and never changes the trading child's result.
   if [[ "${KR_CONTRACT_AUDIT_AFTER_CLOSE:-1}" == "1" && "$rc" -ne 124 && "$rc" -ne 137 ]]; then
