@@ -11,13 +11,27 @@ on:
       - scripts/wsl/run-kr-afternoon.sh
       - scripts/wsl/kr-session-child-evidence.sh
       - tests/kr/test_kr_session_child_handoff.py
+      - tests/kr/test_kr_session_child_finalizer_schema.py
       - .github/workflows/kr-session-child-handoff-ci.yml
 permissions:
   contents: read
 jobs:
   exact-child-handoff:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kr_child_finalizer_isolated
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,9 +39,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Isolated real process-lock and SQLite liveness scope
+      - name: Isolated real process-lock and SQLite/PostgreSQL liveness scope
         env:
           PYTHONPATH: "."
+          KR_CHILD_FINALIZER_ISOLATED_PG: "1"
           PYTHON_DOTENV_DISABLED: "1"
           DATABASE_URL: ""
           PBCORE_DB_URL: ""
@@ -38,5 +53,5 @@ jobs:
           DRY_RUN: "1"
         run: |
           python -m pip install -r requirements.txt pytest
-          python -m pytest -q tests/kr/test_kr_session_child_handoff.py
+          python -m pytest -v tests/kr/test_kr_session_child_handoff.py tests/kr/test_kr_session_child_finalizer_schema.py
           for f in scripts/wsl/run-kr-am.sh scripts/wsl/run-kr-afternoon.sh scripts/wsl/kr-session-child-evidence.sh; do bash -n "$f" || exit; done
