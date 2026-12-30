@@ -90,6 +90,10 @@ jobs:
           faults={side:read(side,"US_P0_SCHEDULED_FAULTS=") for side in rows}
           changed={side:read(side,"US_P0_SCHEDULED_CHANGED=") for side in rows}
           positive={side:read(side,"US_P0_SCHEDULED_POSITIVE=") for side in rows}
+          pending={side:read(side,"US_P0_SCHEDULED_PENDING_REFRESH=") for side in rows}
+          assert all(len(v)==3 for v in pending.values())
+          assert all(x["fresh_balance_reads"]==0 and x["lineage_after"]=="ORIGINAL_BUY_SCOPE_UNVERIFIED" for x in pending["baseline"])
+          assert all(x["fresh_balance_reads"]>=1 and x["lineage_after"]=="VERIFIED_ORIGINAL_KIS_BUY" and x["hit"]==1 for x in pending["candidate"])
           assert all(len(v)==3 for v in positive.values())
           assert all(x["hits"].get("buy_preclaim_hit",0)>0 and x["sql"].get("buy_reservation_aggregate_sql",0)>0 for x in positive["candidate"]),positive["candidate"]
           for a,b in zip(positive["baseline"],positive["candidate"]):
@@ -112,7 +116,7 @@ jobs:
               return {"n":len(v),"mean":statistics.mean(v),"p50":statistics.median(v),
                       "p95":v[math.ceil(len(v)*.95)-1],"max":max(v)}
           output={"label":"synthetic scheduled no-trade paired cohort plus positive BUY smoke, not operating",
-                  "samples":{},"faults":faults,"changed":changed,"positive":positive}
+                  "samples":{},"faults":faults,"changed":changed,"positive":positive,"pending_refresh":pending}
           for side,v in rows.items():
               output["samples"][side]={str(n):{"wall":stats([x["elapsed"] for x in v if x["count"]==n and not x["warmup"]]),
                   "sql":[x["sql"] for x in v if x["count"]==n and not x["warmup"]],

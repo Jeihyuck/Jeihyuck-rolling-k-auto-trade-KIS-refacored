@@ -411,9 +411,9 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         health=worker.read_worker_health();assert health["worker_state"]=="READY"
         assert int(health["unresolved_count"])==0,health
         return result
-    def tick(i):
+    def tick(i,interval=1):
         return trade_tick_runner.run_trade_tick(session="am",env="practice",offline=False,tick_index=i,
-           balance_reconcile_interval=1,kis_order_allowed=True,prep_status_cache=prep,
+           balance_reconcile_interval=interval,kis_order_allowed=True,prep_status_cache=prep,
            locked_watchlist_cache=rows,prep_cache_source="test",watchlist_cache_source="test",
            entry_can_proceed=True,exit_can_proceed=True)
     try:
@@ -477,17 +477,48 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         p={"symbol":"GD","exchange":"NYSE","qty":8,"holding_qty":8,"orderable_qty":8,"sellable_qty":8,
            "avg_cost":382.69,"current_px":382.69,"avg_price_usd":382.69,"current_price_usd":382.69,
            "market_value_usd":8*382.69,"entry_price":382.69,"balance_source":"kis_balance_authoritative","meta":{}}
-        broker.positions.append(p);broker.raw=raw_plus
+        broker.positions.append(p)
+        # The broker balance may report the newly held 8 shares BEFORE
+        # the authoritative Stage4 native fill commit is visible. Keep
+        # original-order evidence unverified; no order permission from the
+        # initial snapshot. This is the #764 scheduled skip wake scenario.
+        positive["enabled"]=False
+        pending_tick=tick(7)
+        assert broker.calls==ack_call,(pending_tick,broker.calls)
+        pending_rows=repos.load_positions(TD,include_epoch_mismatches=True)
+        pending=next(x for x in pending_rows if x["symbol"]=="GD")
+        pending_meta=pending.get("meta") or {}
+        assert pending_meta.get("lineage_identity_status")=="ORIGINAL_BUY_SCOPE_UNVERIFIED",pending
+        assert not any(pending.get(k) or pending_meta.get(k) for k in ("position_cycle_id","position_lifecycle_id","portfolio_epoch_id")),pending
+        broker.raw=raw_plus
         ready(("cycle",raw_plus,broker.positions))
         with engine.connect() as c:
             proof=c.execute(text("""SELECT o.status,o.qty_filled, f.qty AS fill_qty
                 FROM us_orders o JOIN us_fills f ON f.client_order_key=o.client_order_key
                 WHERE o.symbol='GD' AND o.side='BUY' AND o.trade_date=:d"""),{"d":TD}).mappings().one()
         assert proof["status"]=="FILLED" and int(proof["qty_filled"])==int(proof["fill_qty"])==8,proof
+        balance_before=provider.balance_calls;hits.clear()
+        wake=tick(8,interval=100)
+        assert broker.calls==ack_call,(wake,broker.calls)
+        balance_reads=provider.balance_calls-balance_before
+        gd=next(x for x in repos.load_positions(TD,include_epoch_mismatches=True) if x["symbol"]=="GD")
+        signed=(gd.get("meta") or {}).get("lineage_identity_status")
+        # Candidate may freshly recover; baseline is allowed to retain the
+        # pending fence until the next ordinary reconciliation. It must
+        # not assign a scope from a stale quantity without a fresh balance.
+        if "pending_called" in hits:
+            assert hits.get("pending_hit",0)==1 and balance_reads>=1,{"hits":hits,"reads":balance_reads,"status":wake.get("status")}
+            assert signed=="VERIFIED_ORIGINAL_KIS_BUY",gd
+        else:
+            assert signed=="ORIGINAL_BUY_SCOPE_UNVERIFIED" and balance_reads==0,{"row":gd,"reads":balance_reads}
+        print("US_P0_SCHEDULED_PENDING_REFRESH="+json.dumps({"count":count,"pending_before":True,
+            "native_filled_qty":8,"fresh_balance_reads":balance_reads,"lineage_after":signed,
+            "hit":hits.get("pending_hit",0),"extra_orders":0},sort_keys=True))
         # Same deterministic entry intent cannot send a second time after
         # native settlement. Reuse the normal next tick, not an artificial
         # same-order helper.
-        again=tick(7)
+        positive["enabled"]=True
+        again=tick(9)
         assert broker.calls==ack_call,(again,broker.calls)
         positive["enabled"]=False
         print("US_P0_SCHEDULED_POSITIVE="+json.dumps({"count":count,"buy_wall_sec":buy_wall,
@@ -497,15 +528,33 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         # turn a read failure into authorization. No fake POST may occur.
         with engine.begin() as c:c.execute(text("UPDATE us_stage4_reconcile_health SET evidence_at=NOW()-INTERVAL '73 seconds' WHERE trading_epoch_id=:e"),{"e":EPOCH})
         with pytest.raises(RuntimeError,match="STALE"):worker.read_worker_health()
-        failed=tick(8);assert failed.get("reason")=="stage4_worker_evidence_unavailable",failed
+        failed=tick(10);assert failed.get("reason")=="stage4_worker_evidence_unavailable",failed
         assert broker.calls==ack_call
         ready(("cycle",raw_plus,broker.positions));assert worker.read_worker_health()["worker_state"]=="READY"
         process.terminate();process.join(10)
         assert not process.is_alive()
         with pytest.raises(RuntimeError,match="PROCESS_DEAD"):worker.read_worker_health()
-        dead=tick(9);assert dead.get("reason")=="stage4_worker_evidence_unavailable",dead
+        dead=tick(11);assert dead.get("reason")=="stage4_worker_evidence_unavailable",dead
         assert broker.calls==ack_call
-        print("US_P0_SCHEDULED_FAULTS="+json.dumps({"count":count,"stale_fenced":True,"recovered":True,"dead_pid_fenced":True,"extra_orders":0}))
+        # Genuine new process/generation, not a fake alive flag. Old READY
+        # row cannot authorize this PID before new native reconciliation.
+        parent.close()
+        generation=str(uuid.uuid4());monkeypatch.setenv("US_STAGE4_EXPECTED_GENERATION",generation)
+        parent,child=context.Pipe()
+        process=context.Process(target=worker_child,args=(engine,provider,scope,generation,child),daemon=True)
+        process.start();child.close()
+        monkeypatch.setenv("US_STAGE4_WORKER_PID",str(process.pid))
+        monkeypatch.setenv("US_STAGE4_WORKER_START_TICKS",worker.stage4_process_start_ticks(process.pid))
+        with pytest.raises(RuntimeError,match="GENERATION_MISMATCH"):worker.read_worker_health()
+        ready(("cycle",raw_plus,broker.positions))
+        final=tick(12);assert final.get("reason")!="stage4_worker_evidence_unavailable",final
+        assert broker.calls==ack_call
+        with engine.connect() as c:
+            proof_after=c.execute(text("""SELECT o.qty_filled, f.qty AS fill_qty
+                FROM us_orders o JOIN us_fills f ON f.client_order_key=o.client_order_key
+                WHERE o.symbol='GD' AND o.side='BUY' AND o.trade_date=:d"""),{"d":TD}).mappings().one()
+        assert int(proof_after["qty_filled"])==int(proof_after["fill_qty"])==8,proof_after
+        print("US_P0_SCHEDULED_FAULTS="+json.dumps({"count":count,"stale_fenced":True,"recovered":True,"dead_pid_fenced":True,"new_generation_fenced_then_recovered":True,"post_restart_qty":8,"extra_orders":0}))
     finally:
         if process.is_alive():
             parent.send("stop");process.join(10)
