@@ -34,6 +34,7 @@ class IsolatedKRReceiptRuntime:
         self.events=decision_inbox.events
         self.lane_key=decision_inbox.key(scope,Lane.PB1_PROTECTION)
         self.infinite_key=decision_inbox.key(scope,Lane.INFINITE_PROTECTION)
+        self._sell_receipt_projection=self._build_sell_receipt_projection()
 
     def discover_pending(self, *, cursor=None, attempt_limit=4, receipt_limit=32,
                          current_only=False):
@@ -42,7 +43,7 @@ class IsolatedKRReceiptRuntime:
         return discover_pending_receipts(self.g, self.scope, cursor=cursor,
             attempt_limit=attempt_limit, receipt_limit=receipt_limit, current_only=current_only)
 
-    def _linked(self,*,identity,symbol,attempt_id,client_key,include_native_ack=False,broker_order_no=None):
+    def _sell_scope(self,*,identity,symbol,attempt_id,client_key):
         infinite=(isinstance(identity,SemanticActionIdentity) and identity.strategy_owner=="KR_INFINITE"
                     and symbol=="122630" and identity.action in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT"))
         if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
@@ -52,6 +53,10 @@ class IsolatedKRReceiptRuntime:
                 or not isinstance(symbol,str) or len(symbol)!=6 or not symbol.isascii() or not symbol.isdecimal()
                 or any(not isinstance(v,str) or not v for v in (attempt_id,client_key))):
             raise SettlementConflict("KR_RECEIPT_SCOPE_UNPROVEN")
+        return infinite
+
+    def _linked(self,*,identity,symbol,attempt_id,client_key,include_native_ack=False,broker_order_no=None):
+        infinite=self._sell_scope(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
         o,r,j,e=self.outcomes,self.g.reservations,self.g.dispatch_journal,self.events
         columns=[o.c.identity,o.c.digest,o.c.qty,o.c.native_kr_proof,o.c.native_kr_proof_digest,
                  j.c.kr_native_intent,j.c.token_digest]
@@ -74,6 +79,11 @@ class IsolatedKRReceiptRuntime:
             j.c.status.in_(("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")),
             e.c.state=="DONE",e.c.digest==o.c.digest,e.c.lane_key==(self.infinite_key if infinite else self.lane_key),e.c.symbol==symbol)
         with self.engine.connect() as c:row=c.execute(stmt).mappings().one_or_none()
+        return self._validate_sell_link(row,identity=identity,symbol=symbol,attempt_id=attempt_id,
+            client_key=client_key,infinite=infinite)
+
+    @staticmethod
+    def _validate_sell_link(row,*,identity,symbol,attempt_id,client_key,infinite):
         if row is None:raise SettlementConflict("KR_RECEIPT_LINKED_POSSIBLE_SEND_UNPROVEN")
         try:
             proof=row["native_kr_proof"];intent=row["kr_native_intent"]
@@ -199,10 +209,41 @@ class IsolatedKRReceiptRuntime:
         return receive_native_kr_sell(self.sell,identity=identity,symbol=symbol,attempt_id=attempt_id,
                       client_key=client_key,broker_order_no=broker_order_no,requested_qty=row["qty"],book=book)
 
-    def drain_sell(self,digest,*,lock_timeout_ms=None):
+    def _build_sell_receipt_projection(self):
+        """Fresh exact receipt and linked proof in a single DB statement.
+
+        Outer joins retain the precise missing-receipt vs missing-link error
+        boundary. Each mapped column is taken from its own original table.
+        No proof is reused across reads or allowed to authorize settlement.
+        """
+        f,o,r,j,e=self.g.receipts,self.outcomes,self.g.reservations,self.g.dispatch_journal,self.events
+        src=(f.outerjoin(o,o.c.attempt_id==f.c.attempt_id)
+            .outerjoin(r,sa.and_(r.c.attempt_id==o.c.attempt_id,r.c.action_key==o.c.action_key,
+                r.c.client_key==o.c.client_key,r.c.market==f.c.market,r.c.account==f.c.account,
+                r.c.symbol==f.c.symbol,o.c.qty==r.c.requested))
+            .outerjoin(j,sa.and_(j.c.attempt_id==r.c.attempt_id,j.c.action_key==r.c.action_key,
+                j.c.writer_term==r.c.writer_term,j.c.status.in_(("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED"))))
+            .outerjoin(e,sa.and_(e.c.identity==o.c.identity,e.c.state=="DONE",e.c.digest==o.c.digest,
+                e.c.symbol==f.c.symbol)))
+        return sa.select(f,o.c.identity,o.c.digest,o.c.qty,o.c.native_kr_proof,o.c.native_kr_proof_digest,
+            o.c.action_key,o.c.client_key,r.c.attempt_id,j.c.attempt_id,j.c.kr_native_intent,j.c.token_digest,
+            e.c.identity,e.c.lane_key).select_from(src).where(
+                f.c.digest==sa.bindparam("receipt_digest"),f.c.market=="KR",f.c.account==self.account)
+
+    def _read_sell_receipt_projection(self,digest):
+        f,o,r,j,e=self.g.receipts,self.outcomes,self.g.reservations,self.g.dispatch_journal,self.events
         with self.engine.connect() as c:
-            row=c.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest,
-                self.g.receipts.c.market=="KR",self.g.receipts.c.account==self.account)).mappings().one_or_none()
+            row=c.execute(self._sell_receipt_projection,{"receipt_digest":digest}).mappings().one_or_none()
+        if row is None:return None,None
+        receipt={col.name:row[col] for col in f.c}
+        if any(row[col] is None for col in (o.c.identity,r.c.attempt_id,j.c.attempt_id,e.c.identity)):
+            return receipt,None
+        link={col.name:row[col] for col in (o.c.identity,o.c.digest,o.c.qty,o.c.native_kr_proof,
+            o.c.native_kr_proof_digest,o.c.action_key,o.c.client_key,j.c.kr_native_intent,j.c.token_digest,e.c.lane_key)}
+        return receipt,link
+
+    def drain_sell(self,digest,*,lock_timeout_ms=None):
+        row,link=self._read_sell_receipt_projection(digest)
         if row is None:raise SettlementConflict("KR_RECEIPT_DIGEST_SCOPE_UNPROVEN")
         try:
             body=row["body"];d=dict(body["identity"]);d["trade_date"]=date.fromisoformat(d["trade_date"])
@@ -213,5 +254,21 @@ class IsolatedKRReceiptRuntime:
                 raise ValueError("native exact receipt unproven")
         except (KeyError,TypeError,ValueError,AttributeError) as exc:
             raise SettlementConflict("KR_RECEIPT_DIGEST_SCOPE_UNPROVEN") from exc
-        self._linked(identity=identity,symbol=row["symbol"],attempt_id=row["attempt_id"],client_key=obs["client_order_key"])
+        infinite=self._sell_scope(identity=identity,symbol=row["symbol"],attempt_id=row["attempt_id"],client_key=obs["client_order_key"])
+        if (link is None or link["action_key"]!=identity.action_key or link["client_key"]!=obs["client_order_key"]
+                or link["lane_key"]!=(self.infinite_key if infinite else self.lane_key)):
+            raise SettlementConflict("KR_RECEIPT_LINKED_POSSIBLE_SEND_UNPROVEN")
+        self._validate_sell_link(link,identity=identity,symbol=row["symbol"],attempt_id=row["attempt_id"],
+            client_key=obs["client_order_key"],infinite=infinite)
+        # APPLIED is immutable in this inbox. For ordinary KR PB1 SELL the
+        # lower drain already returns it after the same exact body decoder,
+        # without economic mutation. Reuse this one fresh projected row,
+        # never a prior observation or cached balance. All pending, conflict
+        # and dedicated KODEX receipts retain the locked original drain.
+        if not infinite and row["state"]=="APPLIED":
+            from .recovery_budget import receipt_lock_config
+            from .settlement_inbox import _decode_sell_receipt
+            receipt_lock_config(lock_timeout_ms)
+            _decode_sell_receipt(row,digest)
+            return "APPLIED"
         return self.sell.drain(digest,lock_timeout_ms=lock_timeout_ms)

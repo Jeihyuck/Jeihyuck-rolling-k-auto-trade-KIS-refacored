@@ -37,6 +37,22 @@ def _finalize_receipt(conn, table, receipt, *, replayed):
             raise SettlementConflict("RECEIPT_FINALIZATION_CONFLICT")
 
 
+def _decode_sell_receipt(receipt,digest):
+    """Decode and verify the exact durable receipt scope; no apply authority."""
+    body=receipt["body"]
+    if body["observation"]["side"]!="SELL":raise SettlementConflict("ISOLATED_SELL_RECEIPT_SIDE_CONFLICT")
+    if _digest(body)!=digest:raise SettlementConflict("ISOLATED_RECEIPT_DIGEST_INVALID")
+    i=dict(body["identity"]);i["trade_date"]=date.fromisoformat(i["trade_date"]);identity=SemanticActionIdentity(**i)
+    o=dict(body["observation"]);o["broker_trade_date"]=date.fromisoformat(o["broker_trade_date"]);o["execution_price"]=Decimal(o["execution_price"])
+    if "cumulative_notional" in o:
+        o["cumulative_notional"]=Decimal(o["cumulative_notional"]);obs=ExactKRCumulativeSellObservation(**o)
+    else:obs=SettlementObservation(**o)
+    attempt=body["attempt_id"];physical=dict(market=identity.market,account=identity.account_id,symbol=body["symbol"])
+    if any(receipt[k]!=v for k,v in physical.items()) or receipt["attempt_id"]!=attempt:
+        raise SettlementConflict("ISOLATED_RECEIPT_SCOPE_CONFLICT")
+    return body,identity,obs,attempt,physical
+
+
 class IsolatedSettlementInbox:
     def __init__(self, gateway: IsolatedReservationGateway, *, cash_gate=None,tqqq_stage_tables=None):
         if not isinstance(gateway, IsolatedReservationGateway):
@@ -341,17 +357,7 @@ class IsolatedSettlementInbox:
         prepare=receipt_lock_config(lock_timeout_ms)
         with self.engine.connect() as conn:
             receipt=conn.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one()
-        body=receipt["body"]
-        if body["observation"]["side"]!="SELL":raise SettlementConflict("ISOLATED_SELL_RECEIPT_SIDE_CONFLICT")
-        if _digest(body)!=digest:raise SettlementConflict("ISOLATED_RECEIPT_DIGEST_INVALID")
-        i=dict(body["identity"]);i["trade_date"]=date.fromisoformat(i["trade_date"]);identity=SemanticActionIdentity(**i)
-        o=dict(body["observation"]);o["broker_trade_date"]=date.fromisoformat(o["broker_trade_date"]);o["execution_price"]=Decimal(o["execution_price"])
-        if "cumulative_notional" in o:
-            o["cumulative_notional"]=Decimal(o["cumulative_notional"]);obs=ExactKRCumulativeSellObservation(**o)
-        else:obs=SettlementObservation(**o)
-        attempt=body["attempt_id"];physical=self._physical(identity,body["symbol"])
-        if any(receipt[k]!=v for k,v in physical.items()) or receipt["attempt_id"]!=attempt:
-            raise SettlementConflict("ISOLATED_RECEIPT_SCOPE_CONFLICT")
+        body,identity,obs,attempt,physical=_decode_sell_receipt(receipt,digest)
         if receipt["state"]!="PENDING":
             if identity.strategy_owner=="KR_INFINITE" and identity.action in ("SELL:KR_INFINITE:INITIAL_EXIT","SELL:KR_INFINITE:FINAL_EXIT"):
                 with self.engine.begin() as conn:

@@ -18,7 +18,11 @@ def guard(event, args):
 sys.addaudithook(guard)
 # The dedicated benchmark reuses this exact network/process guard; normal
 # SQLite/PostgreSQL CI always discovers the entire suite.
-pattern="test_native_sell_guard_projection.py" if os.getenv("CC_V4_SELL_GUARD_REPLAY")=="1" else "test*.py"
+benchmarks=[pattern for flag,pattern in (
+    ("CC_V4_SELL_GUARD_REPLAY","test_native_sell_guard_projection.py"),
+    ("CC_V4_KR_RECEIPT_REPLAY","test_kr_receipt_projection.py")) if os.getenv(flag)=="1"]
+if len(benchmarks)>1:raise ValueError("single isolated benchmark required")
+pattern=benchmarks[0] if benchmarks else "test*.py"
 suite=unittest.defaultTestLoader.discover("tests/compact_core_v4_db",pattern=pattern)
 result=unittest.TextTestRunner(verbosity=2).run(suite)
 raise SystemExit(0 if result.wasSuccessful() else 1)
