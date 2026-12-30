@@ -3,6 +3,7 @@ on:
   pull_request:
     branches: [dual-agent]
     paths:
+      - 'trader/kis_wrapper.py'
       - 'trader/kr/infinite/active_custody_audit.py'
       - 'trader/kr/infinite/readonly_custody_projection.py'
       - 'scripts/kr_broker_db_position_audit.py'

@@ -87,7 +87,7 @@ def seed(e,n):
 
 
 def snapshot(n):
-    return {"rt_cd":"0","output1":[{"pdno":"122630","hldg_qty":str(sum(Q[:n])),
+    return {"rt_cd":"0","_kr_native_book_complete":True,"output1":[{"pdno":"122630","hldg_qty":str(sum(Q[:n])),
                                          "ord_psbl_qty":str(sum(Q[:n])),
                                          "pchs_amt":str(sum(COST[:n]))}],
             "output2":[{"nass_amt":"100000000"}],"ctx_area_fk100":"","ctx_area_nk100":""}
@@ -197,3 +197,37 @@ def test_broker_client_scope_has_no_env_fallback():
     assert native_practice_account_key(SimpleNamespace(env="practice",CANO="12345678",ACNT_PRDT_CD="01"))=="practice:12345678:01"
     assert native_practice_account_key(SimpleNamespace(env="real",CANO="12345678",ACNT_PRDT_CD="01")) is None
     assert native_practice_account_key(SimpleNamespace(env="practice",CANO="",ACNT_PRDT_CD="01")) is None
+
+
+def test_actual_wrapper_merged_native_balance_keeps_complete_book_proof():
+    from trader.kis_wrapper import KisAPI, KisBalanceUnavailable
+    from trader.kr.infinite.readonly_custody_projection import observe_native_kodex_custody
+    kis=KisAPI.__new__(KisAPI)
+    kis.env="practice";kis.CANO="12345678";kis.ACNT_PRDT_CD="01"
+    kis._balance_cache=None;kis._balance_cache_at=None
+    kis._kr_stage_deadline=None;kis._balance_invalidation_version=0
+    page1={"rt_cd":"0","output1":[{"pdno":"005930","hldg_qty":"3"}],
+           "output2":[{"nass_amt":"100000000"}],"ctx_area_fk100":"continue","ctx_area_nk100":"next"}
+    target=snapshot(7)["output1"][0]
+    page2={"rt_cd":"0","output1":[target],"ctx_area_fk100":"","ctx_area_nk100":""}
+    with patch("trader.kis_wrapper.kis_http_enabled",return_value=True), \
+         patch("trader.kis_wrapper._breaker_record_success"), \
+         patch.object(kis,"_inquire_balance_page",side_effect=[page1,page2]) as native:
+        normalized,source,raw=kis.get_balance_cached(force=True,return_source=True,return_raw=True)
+        assert native.call_count==2 and source=="api"
+        assert raw["rt_cd"]=="0" and raw["_kr_native_book_complete"] is True
+        assert normalized["_kr_native_book_complete"] is True
+        proof=observe_native_kodex_custody(broker_snapshot=raw,source=source,
+              broker_account=ACCOUNT,configured_account=ACCOUNT,original_at=kis._balance_cache_at,
+              observed_now=kis._balance_cache_at)
+        assert proof["qty"]==92
+        incomplete=deepcopy(raw);incomplete.pop("_kr_native_book_complete")
+        assert observe_native_kodex_custody(broker_snapshot=incomplete,source=source,
+              broker_account=ACCOUNT,configured_account=ACCOUNT,original_at=kis._balance_cache_at,
+              observed_now=kis._balance_cache_at)["qty"] is None
+    with patch("trader.kis_wrapper.kis_http_enabled",return_value=True), \
+         patch("trader.kis_wrapper._breaker_record_success"), \
+         patch.object(kis,"_inquire_balance_page",side_effect=[page1,{"rt_cd":"1","output1":[]}]):
+        with pytest.raises(KisBalanceUnavailable):
+            kis.get_balance_cached(force=True,return_source=True,return_raw=True)
+        assert kis._balance_cache is None and kis._balance_cache_at is None

@@ -57,7 +57,8 @@ def observe_native_kodex_custody(*, broker_snapshot, source, broker_account,
         return {**unknown,"reason":"FRESH_SCOPED_BROKER_PROOF_REQUIRED"}
     raw=broker_snapshot
     if (
-        str(raw.get("rt_cd")) != "0" or not raw.get("output2")
+        str(raw.get("rt_cd")) != "0" or raw.get("_kr_native_book_complete") is not True
+        or not raw.get("output2")
         or any(raw.get(k) for k in ("_diag_stub","_stub","_kis_disabled"))
         or any(str(raw.get(k) or "").strip() for k in
                ("ctx_area_fk100","ctx_area_nk100","CTX_AREA_FK100","CTX_AREA_NK100"))

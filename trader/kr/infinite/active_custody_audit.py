@@ -76,7 +76,8 @@ def audit_active_buy_only_custody(*, broker_evidence, broker_scope, ledger_scope
             or any(not isinstance(row, dict) for row in raw["output1"])):
         return block("BROKER_SNAPSHOT_INVALID")
     if allow_mirror_lag_projection and (
-        str(raw.get("rt_cd")) != "0" or not raw.get("output2")
+        str(raw.get("rt_cd")) != "0" or raw.get("_kr_native_book_complete") is not True
+        or not raw.get("output2")
         or raw.get("_stub") or any(str(raw.get(k) or "").strip() for k in ("ctx_area_fk100", "ctx_area_nk100", "CTX_AREA_FK100", "CTX_AREA_NK100"))
     ):
         return block("BROKER_FULL_NATIVE_SNAPSHOT_REQUIRED")
