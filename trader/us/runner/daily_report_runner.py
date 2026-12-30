@@ -41,10 +41,121 @@ def _scheduled_session_ended_failed(row: dict | None) -> bool:
     """
     if not isinstance(row, dict):
         return False
-    return any(
-        str(row.get(field) or "").upper().startswith("FAILED")
-        for field in ("liveness_status", "final_status", "status")
-    )
+    from trader.us.runner.session_termination_evidence import classify_schedule_end
+    return classify_schedule_end(row) in {"CONFIRMED_EARLY","REPORTED_EARLY","UNVERIFIED","SLOT_COVERAGE_BREACH_AT_BOUNDARY"}
+
+
+def _apply_runtime_liveness_failures(report, sessions_payload, *, session):
+    """Preserve all failing dimensions while distinguishing schedule evidence."""
+    runtime_liveness_failures = []
+    runtime_liveness_failure_reasons = []
+    runtime_liveness_causal_breakdown = []
+    for _name in ("am", "afternoon"):
+        _row = sessions_payload.get(_name) if isinstance(sessions_payload, dict) else None
+        if not isinstance(_row, dict):
+            continue
+        _runtime_status = str(_row.get("runtime_integrity_status") or "").upper()
+        _sell_status = str(_row.get("sell_liveness_status") or "").upper()
+        _entry_status = str(_row.get("entry_liveness_status") or "").upper()
+        _reconcile_status = str(_row.get("reconcile_liveness_status") or "").upper()
+        # P09: a scheduled session that ended early must be recorded as a
+        # Close integrity failure even if the final Tick itself was healthy.
+        # A clean Tick cannot prove the unattended hours were covered.
+        _session_liveness = str(_row.get("liveness_status") or "").upper()
+        _session_final = str(_row.get("final_status") or _row.get("status") or "").upper()
+        from trader.us.runner.session_termination_evidence import classify_schedule_end
+        _schedule_end = classify_schedule_end(_row)
+        _early_termination_bad = _schedule_end in {"CONFIRMED_EARLY","REPORTED_EARLY"}
+        _schedule_end_unverified = _schedule_end == "UNVERIFIED"
+        _schedule_slots_bad = _schedule_end == "SLOT_COVERAGE_BREACH_AT_BOUNDARY"
+        # A boundary-reached failed session is still a failure: termination
+        # proof does not prove healthy protection/entry/reconciliation.
+        _reported_session_failed = any(
+            str(_row.get(field) or "").upper().startswith("FAILED")
+            for field in ("liveness_status", "final_status", "status")
+        )
+        _sell_bad = _sell_status in {"LIVENESS_DEGRADED", "RECONCILE_REQUIRED"} or bool(_row.get("exit_route_liveness_failure"))
+        _reconcile_bad = _reconcile_status == "RECONCILE_REQUIRED" or _runtime_status == "RECONCILE_REQUIRED"
+        _entry_bad = _entry_status == "LIVENESS_DEGRADED" or bool(_row.get("entry_degraded"))
+        if (
+            _runtime_status in {"LIVENESS_DEGRADED", "RECONCILE_REQUIRED", "INTEGRITY_DEGRADED"}
+            or _sell_bad or _reconcile_bad or _entry_bad or _early_termination_bad
+            or _schedule_end_unverified or _schedule_slots_bad or _reported_session_failed
+        ):
+            _failure_reason = (
+                "protective_sell_liveness_failure" if _sell_bad
+                else "reconcile_liveness_failure" if _reconcile_bad
+                else "entry_liveness_degraded" if _entry_bad
+                else "scheduled_session_early_termination" if _early_termination_bad
+                else "scheduled_session_termination_unverified" if _schedule_end_unverified
+                else "scheduled_session_slot_coverage_breach" if _schedule_slots_bad
+                else "runtime_integrity_degraded"
+            )
+            # Keep the legacy public list shape: existing dashboards compare
+            # these keys exactly. Report the separate causal status alongside.
+            runtime_liveness_failures.append({
+                "session": _name,
+                "runtime_integrity_status": _runtime_status or "UNKNOWN",
+                "sell_liveness_status": _sell_status or "UNKNOWN",
+            })
+            runtime_liveness_failure_reasons.append({
+                "session": _name,
+                "reason": _failure_reason,
+                "entry_liveness_status": _entry_status or "UNKNOWN",
+                "reconcile_liveness_status": _reconcile_status or "UNKNOWN",
+            })
+            # Report *every* failing dimension, not just the highest-priority
+            # legacy error. This is observation only; never downgrade fatal
+            # current-day reconcile/account-integrity outcomes.
+            _all_reasons = []
+            if _early_termination_bad:
+                _all_reasons.append("scheduled_session_early_termination")
+            if _schedule_end_unverified:
+                _all_reasons.append("scheduled_session_termination_unverified")
+            if _schedule_slots_bad:
+                _all_reasons.append("scheduled_session_slot_coverage_breach")
+            if _reported_session_failed and _schedule_end == "BOUNDARY_REACHED":
+                _all_reasons.append("session_failure_at_scheduled_boundary")
+            if _sell_bad:
+                _all_reasons.append("protective_sell_liveness_failure")
+            if _reconcile_bad:
+                _all_reasons.append("reconcile_liveness_failure")
+            if _entry_bad:
+                _all_reasons.append("entry_liveness_degraded")
+            if _runtime_status in {"LIVENESS_DEGRADED", "RECONCILE_REQUIRED", "INTEGRITY_DEGRADED"}:
+                _all_reasons.append("runtime_integrity_degraded")
+            runtime_liveness_causal_breakdown.append({
+                "session": _name,
+                "all_failed_dimensions": _all_reasons,
+                "runtime_integrity_status": _runtime_status or "UNKNOWN",
+                "sell_liveness_status": _sell_status or "UNKNOWN",
+                "entry_liveness_status": _entry_status or "UNKNOWN",
+                "reconcile_liveness_status": _reconcile_status or "UNKNOWN",
+                "exit_route_liveness_failure": bool(_row.get("exit_route_liveness_failure")),
+                "entry_degraded": bool(_row.get("entry_degraded")),
+                "session_liveness_status": _session_liveness or "UNKNOWN",
+                "session_final_status": _session_final or "UNKNOWN",
+                "schedule_end_classification": _schedule_end,
+                "reconciliation_scope": "UNVERIFIED",
+                "scope_reason": "schedule_health_does_not_prove_current_vs_historical_lineage",
+            })
+    report["runtime_liveness_failures"] = runtime_liveness_failures
+    report["runtime_liveness_failure_reasons"] = runtime_liveness_failure_reasons
+    report["runtime_liveness_causal_breakdown"] = runtime_liveness_causal_breakdown
+    if session == "close" and runtime_liveness_failures:
+        for _reason in sorted({row["reason"] for row in runtime_liveness_failure_reasons}):
+            report["errors"].append(f"CLOSE_INTEGRITY_FAILED: {_reason}")
+        report["report_consistency"] = worsen_consistency(report.get("report_consistency", "OK"), "FAILED")
+        report["close_integrity_status"] = (
+            "RECONCILE_REQUIRED"
+            if any(
+                row["runtime_integrity_status"] == "RECONCILE_REQUIRED"
+                or row["sell_liveness_status"] == "RECONCILE_REQUIRED"
+                for row in runtime_liveness_failures
+            )
+            else "INTEGRITY_DEGRADED"
+        )
+    return runtime_liveness_causal_breakdown
 
 
 def _broker_recovery_health_errors(health: dict | None) -> list[str]:
@@ -1972,94 +2083,7 @@ def run_daily_report(
 
     schedule_health_payload = _load_json_if_exists(os.path.join("reports", "us_schedule_health", f"{trade_date}.json"))
     sessions_payload = schedule_health_payload.get("sessions") if isinstance(schedule_health_payload.get("sessions"), dict) else {}
-    runtime_liveness_failures = []
-    runtime_liveness_failure_reasons = []
-    runtime_liveness_causal_breakdown = []
-    for _name in ("am", "afternoon"):
-        _row = sessions_payload.get(_name) if isinstance(sessions_payload, dict) else None
-        if not isinstance(_row, dict):
-            continue
-        _runtime_status = str(_row.get("runtime_integrity_status") or "").upper()
-        _sell_status = str(_row.get("sell_liveness_status") or "").upper()
-        _entry_status = str(_row.get("entry_liveness_status") or "").upper()
-        _reconcile_status = str(_row.get("reconcile_liveness_status") or "").upper()
-        # P09: a scheduled session that ended early must be recorded as a
-        # Close integrity failure even if the final Tick itself was healthy.
-        # A clean Tick cannot prove the unattended hours were covered.
-        _session_liveness = str(_row.get("liveness_status") or "").upper()
-        _session_final = str(_row.get("final_status") or _row.get("status") or "").upper()
-        _early_termination_bad = _scheduled_session_ended_failed(_row)
-        _sell_bad = _sell_status in {"LIVENESS_DEGRADED", "RECONCILE_REQUIRED"} or bool(_row.get("exit_route_liveness_failure"))
-        _reconcile_bad = _reconcile_status == "RECONCILE_REQUIRED" or _runtime_status == "RECONCILE_REQUIRED"
-        _entry_bad = _entry_status == "LIVENESS_DEGRADED" or bool(_row.get("entry_degraded"))
-        if (
-            _runtime_status in {"LIVENESS_DEGRADED", "RECONCILE_REQUIRED", "INTEGRITY_DEGRADED"}
-            or _sell_bad or _reconcile_bad or _entry_bad or _early_termination_bad
-        ):
-            _failure_reason = (
-                "protective_sell_liveness_failure" if _sell_bad
-                else "reconcile_liveness_failure" if _reconcile_bad
-                else "entry_liveness_degraded" if _entry_bad
-                else "scheduled_session_early_termination" if _early_termination_bad
-                else "runtime_integrity_degraded"
-            )
-            # Keep the legacy public list shape: existing dashboards compare
-            # these keys exactly. Report the separate causal status alongside.
-            runtime_liveness_failures.append({
-                "session": _name,
-                "runtime_integrity_status": _runtime_status or "UNKNOWN",
-                "sell_liveness_status": _sell_status or "UNKNOWN",
-            })
-            runtime_liveness_failure_reasons.append({
-                "session": _name,
-                "reason": _failure_reason,
-                "entry_liveness_status": _entry_status or "UNKNOWN",
-                "reconcile_liveness_status": _reconcile_status or "UNKNOWN",
-            })
-            # Report *every* failing dimension, not just the highest-priority
-            # legacy error. This is observation only; never downgrade fatal
-            # current-day reconcile/account-integrity outcomes.
-            _all_reasons = []
-            if _early_termination_bad:
-                _all_reasons.append("scheduled_session_early_termination")
-            if _sell_bad:
-                _all_reasons.append("protective_sell_liveness_failure")
-            if _reconcile_bad:
-                _all_reasons.append("reconcile_liveness_failure")
-            if _entry_bad:
-                _all_reasons.append("entry_liveness_degraded")
-            if _runtime_status in {"LIVENESS_DEGRADED", "RECONCILE_REQUIRED", "INTEGRITY_DEGRADED"}:
-                _all_reasons.append("runtime_integrity_degraded")
-            runtime_liveness_causal_breakdown.append({
-                "session": _name,
-                "all_failed_dimensions": _all_reasons,
-                "runtime_integrity_status": _runtime_status or "UNKNOWN",
-                "sell_liveness_status": _sell_status or "UNKNOWN",
-                "entry_liveness_status": _entry_status or "UNKNOWN",
-                "reconcile_liveness_status": _reconcile_status or "UNKNOWN",
-                "exit_route_liveness_failure": bool(_row.get("exit_route_liveness_failure")),
-                "entry_degraded": bool(_row.get("entry_degraded")),
-                "session_liveness_status": _session_liveness or "UNKNOWN",
-                "session_final_status": _session_final or "UNKNOWN",
-                "reconciliation_scope": "UNVERIFIED",
-                "scope_reason": "schedule_health_does_not_prove_current_vs_historical_lineage",
-            })
-    report["runtime_liveness_failures"] = runtime_liveness_failures
-    report["runtime_liveness_failure_reasons"] = runtime_liveness_failure_reasons
-    report["runtime_liveness_causal_breakdown"] = runtime_liveness_causal_breakdown
-    if session == "close" and runtime_liveness_failures:
-        for _reason in sorted({row["reason"] for row in runtime_liveness_failure_reasons}):
-            report["errors"].append(f"CLOSE_INTEGRITY_FAILED: {_reason}")
-        report["report_consistency"] = worsen_consistency(report.get("report_consistency", "OK"), "FAILED")
-        report["close_integrity_status"] = (
-            "RECONCILE_REQUIRED"
-            if any(
-                row["runtime_integrity_status"] == "RECONCILE_REQUIRED"
-                or row["sell_liveness_status"] == "RECONCILE_REQUIRED"
-                for row in runtime_liveness_failures
-            )
-            else "INTEGRITY_DEGRADED"
-        )
+    runtime_liveness_causal_breakdown = _apply_runtime_liveness_failures(report, sessions_payload, session=session)
     failed_dirty_code = ""
     for _name in ("am", "afternoon", "close"):
         row = sessions_payload.get(_name) if isinstance(sessions_payload, dict) else None
