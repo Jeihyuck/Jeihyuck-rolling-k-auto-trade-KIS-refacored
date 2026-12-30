@@ -50,6 +50,16 @@ def adapt_verified_bar(row:Mapping,*,scope:Scope,symbol:str,source:str,generatio
     try:
         start=datetime.fromisoformat(raw_time)
         if not _aware(start) or start.astimezone(local).date()!=scope.trading_date:return None
+        if scope.market=="KR" and ("date" in row or "time" in row):
+            # The native opening proof retains both KIS exchange fields and
+            # the derived ISO timestamp; the legacy cleaner reads date/time.
+            # Neither a partial pair nor a contradictory original clock may
+            # be replaced by the derived field. Canonical cleaned rows which
+            # carry only timestamp keep their already-verified scope path.
+            from trader.kr.opening_bar_contract import _source_time
+            if ("date" not in row or "time" not in row
+                    or _source_time(row,scope.trading_date.isoformat())!=start):
+                return None
         end=start+timedelta(minutes=1)
         if not session_open<=start<end<=session_close or end>observed_at:return None
         o,h,l,c,v=(_number(row.get(k)) for k in ("open","high","low","close","volume"))

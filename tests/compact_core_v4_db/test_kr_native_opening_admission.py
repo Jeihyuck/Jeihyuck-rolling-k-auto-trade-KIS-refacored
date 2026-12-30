@@ -62,15 +62,20 @@ class NativeOpeningAdmission(unittest.TestCase):
           protection_window=window(self.scope,"protection_day"),entry_window=window(self.scope),
           workset=self.work,clock=lambda:self.now,writer_term=1)
 
-    def minute(self,i,*,warm=False,offer=True):
+    def minute(self,i,*,warm=False,offer=True,aliases=None,lag=0,invalid=False):
         sym=self.warm if warm else self.symbol;w=self.warm_window if warm else self.window
-        start=self.opening+timedelta(minutes=i);self.now=start+timedelta(minutes=1)
+        start=self.opening+timedelta(minutes=i);self.now=start+timedelta(minutes=1,seconds=lag)
         px=Decimal(40 if i<35 else 20+i%8)
         row=dict(timestamp=start.isoformat(),open=str(px),high=str(px+Decimal(".1")),low=str(px-1),close=str(px),
                  volume=100 if i<30 else 180)
+        if aliases is not None:row.update(date=start.date().isoformat(),time=start.strftime("%H%M%S"));row.update(aliases)
         bar=adapt_verified_bar(row,scope=self.scope,symbol=sym,source="KIS_FHKST03010200",generation="minutes",
             local_sequence=i,observed_at=self.now,session_open=self.opening,session_close=at(15,30,day=self.scope.trading_date),
             verified_native_scope=True)
+        if invalid:
+            self.assertIsNone(bar)
+            return None
+        self.assertIsNotNone(bar)
         self.assertEqual("ADDED",w.add(bar))
         if offer:return self.rt.offer_bars(((bar,w.snapshot()),))
         return bar,w.snapshot()
@@ -179,6 +184,48 @@ class NativeOpeningAdmission(unittest.TestCase):
         # Last three include a missing minute, so UNKNOWN—not an exact
         # observation WAIT. It must remain available to original evaluator.
         self.assertEqual(("QUEUED",),self.minute(33))
+
+    def test_contradictory_native_clock_does_not_complete_delayed_window(self):
+        self.init()
+        # Actual Jan4 open, incomplete opening takes the original 5+3 path.
+        for i in range(6,29):
+            self.assertEqual((),self.minute(i,aliases={}))
+            self.assertEqual((),self.minute(i,warm=True,aliases={}))
+        self.assertEqual(at(10,29,day=self.scope.trading_date),self.now)
+        self.assertEqual("EMPTY_OR_BUSY",self.rt.claim_next(Lane.ENTRY,term=1).status)
+        for i in range(30,37):
+            self.assertEqual((),self.minute(i,aliases={}))
+            self.assertEqual((),self.minute(i,warm=True,aliases={}))
+        # Prior native date or contradictory open clock cannot be repaired
+        # by the same-day ISO field, even at the eligible 10:38 boundary.
+        self.assertIsNone(self.minute(37,warm=True,aliases={"time":"093700"},invalid=True))
+        self.assertIsNone(self.minute(37,aliases={"date":"2026-12-30"},invalid=True))
+        self.assertEqual("EMPTY_OR_BUSY",self.rt.claim_next(Lane.ENTRY,term=1).status)
+        self.assertEqual(0,self.count(self.buy.reserved))
+        self.assertEqual(0,self.count(self.rt._inbox.events))
+        # Existing held protection and dedicated KODEX lane remain independent.
+        self.assertEqual(("QUEUED",),self.rt.offer_quote(quote(self.scope,"086280",self.now)))
+        self.assertEqual("CLAIMED",self.rt.claim_next(Lane.PB1_PROTECTION,term=1).status)
+        self.assertEqual(("QUEUED",),self.rt.offer_quote(quote(self.scope,"122630",self.now)))
+        # Late receipt of the actual minute is admitted without changing its
+        # native completion timestamp. No fabricated missing previous minute.
+        bar,w=self.minute(37,aliases={},lag=10,offer=False)
+        self.assertEqual(at(10,38,day=self.scope.trading_date),bar.event.source_at)
+        self.assertEqual(at(10,38,10,day=self.scope.trading_date),bar.event.observed_at)
+        self.assertEqual(("QUEUED",),self.rt.offer_bars(((bar,w),)))
+        self.assertEqual(("DUPLICATE",),self.rt.offer_bars(((bar,w),)))
+        claim=self.rt.claim_next(Lane.ENTRY,term=1).claim
+        ident,args=self.args()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.rt.reserve_verified_entry(claim,**args).status)
+        self.engine.dispose()
+        from trader.compact_core_v4.reservation_gateway import IsolatedReservationGateway
+        from trader.compact_core_v4.buy_cash_gate import IsolatedBuyCashGate
+        self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g);self.rt=self.reopen()
+        self.assertEqual(("DUPLICATE",),self.rt.offer_bars(((bar,w),)))
+        self.assertEqual(1,self.count(self.buy.reserved))
+        self.assertEqual("EMPTY_OR_BUSY",self.rt.claim_next(Lane.ENTRY,term=1).status)
+        self.assertEqual(("QUEUED",),self.minute(37,warm=True,aliases={},lag=11))
+        self.assertEqual("CLAIMED",self.rt.claim_next(Lane.ENTRY,term=1).status)
 
     def test_retire_legacy_observation_wait_only_exact_and_no_linked_receipt(self):
         from trader.compact_core_v4.decision_inputs import bind_completed_bar
