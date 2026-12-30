@@ -51,12 +51,8 @@ def _live_local_account(identity):
         return False
 
 
-def lock_current_epoch_for_noop(conn, position):
-    """Replace ordinary epoch lookup only for a fully canonical position.
-
-    Return (active_epoch, exact_identity_or_none). None means keep the
-    original epoch lookup. A verified native lookup failure must propagate.
-    """
+def canonical_hwm_identity(position):
+    """Pure eligibility/identity; no durability or order authority implied."""
     if not enabled() or not isinstance(position, dict):
         return None
     from trader.us.position_lifecycle_state import _position_identity
@@ -72,6 +68,14 @@ def lock_current_epoch_for_noop(conn, position):
         or _position_qty(position) is None
         or not _live_local_account(identity)
     ):
+        return None
+    return identity
+
+
+def lock_current_epoch_for_noop(conn, position):
+    """Original separate epoch lookup, retained for the exact baseline path."""
+    identity = canonical_hwm_identity(position)
+    if identity is None:
         return None
     if not inspect(conn).has_table("trading_epochs"):
         raise RuntimeError("US_ATOMIC_HWM_ACTIVE_EPOCH_TABLE_MISSING")

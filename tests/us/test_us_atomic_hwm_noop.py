@@ -249,3 +249,115 @@ def test_epoch_lock_held_through_risk_commit_and_proof_cannot_be_reused():
                 now=NOW,soft_stop_pct=.03,hwm_position=p,hwm_entry_price=100.0)
         p["risk_state"]=committed;p["qty"]=7
         assert take_committed_noop(**{**args,"committed":committed,"position":p}) is None
+
+
+def _baseline_atomic_risk_writer():
+    """Exact 12/30 operating source, not an approximation of the old query."""
+    import ast
+    import subprocess
+    base = "4b21e46253ae6ef0b6160c1f997172de3c5c6120"
+    source = subprocess.check_output(
+        ["git", "show", base + ":trader/us/db/repos.py"], text=True)
+    node = next(n for n in ast.parse(source).body
+                if isinstance(n, ast.FunctionDef)
+                and n.name == "update_us_soft_stop_risk_state_atomic")
+    namespace = dict(vars(repos))
+    exec(compile(ast.Module(body=[node], type_ignores=[]), "<operating-risk-writer>", "exec"),
+         namespace)
+    return namespace[node.name]
+
+
+def _epoch_fused_snapshot(e, symbols, writer, price, *, delay_sql_ms=0):
+    counts={"cursor":0,"checkout":0}; callbacks=[]
+    def count(*_):
+        counts["cursor"]+=1
+        if delay_sql_ms: time.sleep(delay_sql_ms/1000)
+    def checkout(*_): counts["checkout"]+=1
+    sa.event.listen(e,"before_cursor_execute",count)
+    sa.event.listen(e,"checkout",checkout)
+    try:
+        with patch.object(repos,"update_us_soft_stop_risk_state_atomic",writer):
+            start=time.perf_counter()
+            snapshots=prepare_exit_position_snapshots(
+                [pos(s) for s in symbols],Provider(price),NOW,
+                on_snapshot_ready=lambda p:callbacks.append(p["symbol"]))
+            actions=decisions(snapshots)
+            elapsed=(time.perf_counter()-start)*1000
+    finally:
+        sa.event.remove(e,"before_cursor_execute",count)
+        sa.event.remove(e,"checkout",checkout)
+    assert callbacks==symbols and len(snapshots)==len(symbols)
+    return [comparable(p) for p in snapshots], persisted(e), actions, counts, elapsed
+
+
+def test_epoch_fused_actual_native_snapshot_and_two_exit_passes():
+    with fixture_db() as (e,_):
+        baseline=_baseline_atomic_risk_writer()
+        candidate=repos.update_us_soft_stop_risk_state_atomic
+        writers={"baseline":baseline,"candidate":candidate}
+        for n in (5,10,15):
+            symbols=SYMS[:n]
+            # Both normal and hard-stop inputs use identical frozen prices.
+            # No external KIS connection or actual broker order is permitted.
+            prices={s:(93.0 if i==0 else 99.5) for i,s in enumerate(symbols)}
+            for delay in (0, 2):
+                samples={k:[] for k in writers}; counts={}
+                for repeat in range(11):
+                    pair={}
+                    order=list(writers) if repeat%2==0 else list(reversed(writers))
+                    for name in order:
+                        seed(e,symbols)
+                        pair[name]=_epoch_fused_snapshot(
+                            e,symbols,writers[name],prices,delay_sql_ms=delay)
+                        if repeat: samples[name].append(pair[name][-1])
+                    a,b=pair["baseline"],pair["candidate"]
+                    assert a[:3]==b[:3]  # snapshot, durable risk, every protective/trend policy action
+                    assert any(x and x[0]==symbols[0] and x[1]=="SELL" for x in b[2])
+                    assert a[3]["checkout"]==b[3]["checkout"]
+                    assert a[3]["cursor"]-b[3]["cursor"]==n
+                    counts={k:pair[k][3] for k in writers}
+                print("US_ATOMIC_EPOCH_FUSED_ACTUAL_SNAPSHOT",{
+                    "holdings":n,"repeats":10,"delay_sql_ms":delay,
+                    "counts":counts,"baseline":stats(samples["baseline"]),
+                    "candidate":stats(samples["candidate"])})
+
+
+def test_epoch_fused_rejects_missing_and_ambiguous_active_without_writing():
+    with fixture_db() as (e,_):
+        seed(e,["PG"])
+        before=persisted(e)
+        args=dict(symbol="PG",trade_date=TD,pnl_pct=-.04,current_price=96,
+                  now=NOW,soft_stop_pct=.03,hwm_position=pos("PG"),hwm_entry_price=100)
+        with e.begin() as c:
+            c.execute(sa.text("UPDATE trading_epochs SET status='ENDED'"))
+        with pytest.raises(RuntimeError,match="US_ATOMIC_HWM_ACTIVE_EPOCH_UNVERIFIED"):
+            repos.update_us_soft_stop_risk_state_atomic(**args)
+        assert persisted(e)==before
+        with e.begin() as c:
+            c.exec_driver_sql("DROP INDEX fixture_one_active")
+            c.execute(sa.text("UPDATE trading_epochs SET status='ACTIVE'"))
+            c.execute(sa.text("INSERT INTO trading_epochs VALUES ('duplicate','practice',:a,'ACTIVE',NOW(),NOW())"),{"a":ACCOUNT})
+        with pytest.raises(RuntimeError,match="US_ATOMIC_HWM_ACTIVE_EPOCH_UNVERIFIED"):
+            repos.update_us_soft_stop_risk_state_atomic(**args)
+        assert persisted(e)==before
+        with e.begin() as c:c.exec_driver_sql("DROP TABLE trading_epochs")
+        with pytest.raises(RuntimeError,match="US_ATOMIC_HWM_ACTIVE_EPOCH_TABLE_MISSING"):
+            repos.update_us_soft_stop_risk_state_atomic(**args)
+        assert persisted(e)==before
+
+
+def test_epoch_fused_new_generation_never_reuses_old_hwm_identity():
+    with fixture_db() as (e,_):
+        seed(e,["PG"])
+        stale=pos("PG")
+        with e.begin() as c:
+            c.execute(sa.text("UPDATE trading_epochs SET status='ENDED'"))
+            c.execute(sa.text("INSERT INTO trading_epochs VALUES ('next','practice',:a,'ACTIVE',NOW(),NOW())"),{"a":ACCOUNT})
+        committed=repos.update_us_soft_stop_risk_state_atomic(
+            symbol="PG",trade_date=TD,pnl_pct=-.005,current_price=99.5,
+            now=NOW,soft_stop_pct=.03,hwm_position=stale,hwm_entry_price=100)
+        assert committed["trading_epoch_id"]=="next"
+        assert getattr(committed,"_one_observation_hwm_noop",None) is None
+        with e.connect() as c:
+            rows=c.execute(sa.text("SELECT trading_epoch_id, soft_stop_breach_count FROM us_position_risk_state ORDER BY trading_epoch_id")).all()
+        assert rows==[(EPOCH,1),("next",0)]
