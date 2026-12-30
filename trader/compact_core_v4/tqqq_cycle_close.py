@@ -11,10 +11,10 @@ from .decision_events import Scope
 from .tqqq_exit_ledger import terminal_exit
 
 
-def complete_cycle(buy,*,scope,writer_term,now,cycle,proof,outcomes,events):
+def complete_cycle(buy,*,scope,writer_term,now,cycle,proof,outcomes,events,revalidation=None):
     from .infinite_cycle_close import complete_native_cycle
     return complete_native_cycle(buy,scope=scope,writer_term=writer_term,now=now,cycle=cycle,proof=proof,
-        outcomes=outcomes,events=events,market="US")
+        outcomes=outcomes,events=events,market="US",revalidation=revalidation)
 
 
 def verified_close_history(db,buy,*,scope,cycle,exit_day,outcomes,events):

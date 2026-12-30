@@ -115,6 +115,14 @@ class IsolatedBuyCashGate:
           sa.Column("cash_snapshot_id",sa.String,nullable=False),sa.Column("cash_proof_digest",sa.String(64),nullable=False),
           sa.Column("custody_snapshot_id",sa.String,nullable=False),sa.Column("custody_revision",sa.Integer,nullable=False),
           sa.Column("close_digest",sa.String(64),nullable=False))
+        self.infinite_cycle_close_revalidation=sa.Table("cc_v4_iso_infinite_cycle_close_revalidation",md,
+          sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
+          sa.Column("epoch",sa.String,primary_key=True),sa.Column("cycle",sa.String,primary_key=True),
+          sa.Column("close_digest",sa.String(64),nullable=False),sa.Column("cash_proof_digest",sa.String(64),nullable=False),
+          sa.Column("evidence_digest",sa.String(64),nullable=False),sa.Column("cash_snapshot_id",sa.String,nullable=False),
+          sa.Column("cash_revision",sa.Integer,nullable=False),sa.Column("original_order_source",sa.String(64),nullable=False),
+          sa.Column("broker_source",sa.String(64),nullable=False),sa.Column("order_observed_at",sa.String,nullable=False),
+          sa.Column("broker_observed_at",sa.String,nullable=False))
         self.tqqq_cycle_successor=sa.Table("cc_v4_iso_tqqq_cycle_successor",md,
           sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
           sa.Column("epoch",sa.String,primary_key=True),sa.Column("previous_cycle",sa.String,primary_key=True),
