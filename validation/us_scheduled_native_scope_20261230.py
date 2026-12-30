@@ -279,6 +279,12 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         "US_MAX_POSITIONS":"35","US_BLOCK_NEW_ENTRY_AFTER_ET":"15:45","US_STRATEGY_ENGINE":"pb1",
         "US_ENTRY_ENABLED":"1","US_EXIT_ENABLED":"1","US_OPEN_VOL_GUARD_ENABLED":"0",
     }.items(): monkeypatch.setenv(k,v)
+    # Config is import-time in production. Re-read the isolated fixture env
+    # with the real module, not by replacing permission functions.
+    import importlib
+    from trader.us import config as us_config
+    importlib.reload(us_config)
+    assert us_config.is_paper_order_allowed()
     account=get_account_key(env="practice")
     engine=amgn_pg_engine
     positions,raw=seed(engine,account,count)
