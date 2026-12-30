@@ -173,7 +173,7 @@ class IsolatedDurableDecisionInbox:
             return tuple(results)
     def claim_next(self,scope,lane,*,term):
         return self._claim(scope,lane,term=term,per_symbol=False)
-    def claim_next_pb1_symbol(self,scope,*,term):
+    def claim_next_pb1_symbol(self,scope,*,term,allowed_symbols=None):
         """Allow different PB1 symbols to progress while one needs recovery.
 
         Exactly one active claim per symbol. No earlier same-symbol event is
@@ -181,7 +181,10 @@ class IsolatedDurableDecisionInbox:
         releases advisory work, never the account order writer or custody gate.
         Existing isolated DBs need a freshly created test schema; no deployment.
         """
-        return self._claim(scope,Lane.PB1_PROTECTION,term=term,per_symbol=True)
+        if allowed_symbols is not None and (scope.market!="US" or not isinstance(allowed_symbols,frozenset)
+                or any(not isinstance(x,str) or not x for x in allowed_symbols)):
+            raise ValueError("exact current US advisory roster required")
+        return self._claim(scope,Lane.PB1_PROTECTION,term=term,per_symbol=True,allowed_symbols=allowed_symbols)
     def claim_us_urgent_hard_stop(self,item,*,term,holdings,position,evidence,max_quote_age,native_price_field,
                                   gate,native_fence,outcomes):
         """Priority claim of a newer, verified hard-stop quote, not an order.
@@ -278,13 +281,15 @@ class IsolatedDurableDecisionInbox:
             if not eligible():raise ValueError("urgent native quote no longer current")
             return DurableDecisionClaim(scope,item.lane,term,ident,token,item)
 
-    def _claim(self,scope,lane,*,term,per_symbol):
+    def _claim(self,scope,lane,*,term,per_symbol,allowed_symbols=None):
         k=self.key(scope,lane)
         if type(term) is not int:return None
         with self.engine.begin() as c:
             owner=self._lock(c,k)
             if owner is None or owner["term"]!=term:return None
             q=sa.select(self.events).where(self.events.c.lane_key==k,self.events.c.state=="PENDING")
+            if allowed_symbols is not None:
+                q=q.where(self.events.c.symbol.in_(allowed_symbols))
             if per_symbol:
                 # Validate the claimed projection before using it as a fence.
                 # The active set is bounded by lane capacity, never DONE history.
