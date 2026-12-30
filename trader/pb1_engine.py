@@ -6737,10 +6737,15 @@ class PB1Engine:
                 ambiguous.add(code_key)
             else:
                 db_by_code[code_key] = candidate
+        from trader.kr.infinite.pb1_write_boundary import reserved_pb1_symbol
         corrected_count = 0
         for row in holdings_rows or []:
             code = str(row.get("pdno") or row.get("code") or "").zfill(6)
             if not code:
+                continue
+            if reserved_pb1_symbol(env=self.env, strategy=self.STRATEGY_NAME, code=code):
+                logger.warning("[KR_OWNER][PB1_LEGACY_BALANCE_WRITE_BLOCK] code=%s "
+                               "reason=DEDICATED_OWNERSHIP_RESERVED action=NO_PB1_ECONOMIC_WRITE", code)
                 continue
             if code in ambiguous:
                 logger.error(

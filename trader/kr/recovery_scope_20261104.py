@@ -102,7 +102,7 @@ def unowned_fill_matches_recovery_scope(
 
 def relevant_open_orders_for_scope(
     *, orders: list[dict[str, Any]], portfolios: dict[str, dict[str, Any]],
-    scope: KRRecoveryScope,
+    scope: KRRecoveryScope, diagnostic: dict | None = None,
 ) -> list[dict[str, Any]]:
     """Ignore only *proven* other-account/epoch orders; unknown still blocks.
 
@@ -111,6 +111,7 @@ def relevant_open_orders_for_scope(
     unresolved order. This is a proof filter, not a broker/order mutation.
     """
     relevant = []
+    unproven = conflicts = 0
     for order in orders:
         portfolio_id = str(order.get("portfolio_epoch_id") or "")
         portfolio = portfolios.get(portfolio_id)
@@ -127,6 +128,15 @@ def relevant_open_orders_for_scope(
             and str(portfolio.get("account_id") or "").strip()
         )
         if not proven:
+            unproven += 1
+            # Missing lineage is not an ownership conflict. Count only an
+            # explicit contradiction between available owner fields.
+            if portfolio and any(
+                order.get(field) and portfolio.get(field)
+                and str(order[field]) != str(portfolio[field])
+                for field in ("env", "strategy", "trading_epoch_id")
+            ):
+                conflicts += 1
             relevant.append(order)  # Unknown ownership is NOT safe to ignore.
             continue
         if (
@@ -135,12 +145,15 @@ def relevant_open_orders_for_scope(
         ):
             continue  # Foreign account or superseded epoch, with positive proof.
         relevant.append(order)
+    if diagnostic is not None:
+        diagnostic.update(unproven_owner_count=unproven, ownership_conflict_count=conflicts)
     return relevant
 
 
 def current_scope_open_order_blockers(
     *, engine: Any, env: str, kis: Any, orders_repo: Any,
     preloaded_open_orders: list[dict[str, Any]] | None = None,
+    diagnostic: dict | None = None,
 ) -> list[dict[str, Any]]:
     """One fail-closed open-order read + one portfolio-owner batch lookup.
 
@@ -155,7 +168,14 @@ def current_scope_open_order_blockers(
     )
     if not isinstance(opened, list):
         raise RuntimeError("KR_OPEN_ORDER_EVIDENCE_INVALID_FAIL_CLOSED")
-    if not opened or scope is None:
+    if not opened:
+        if diagnostic is not None:
+            diagnostic.update(unproven_owner_count=0, ownership_conflict_count=0)
+        return opened
+    if scope is None:
+        # Legacy non-enforced scope cannot establish owner proof.
+        if diagnostic is not None:
+            diagnostic.update(unproven_owner_count=None, ownership_conflict_count=None)
         return opened
     schema = schema_for_engine(engine)
     ids = {str(row.get("portfolio_epoch_id") or "") for row in opened}
@@ -167,4 +187,5 @@ def current_scope_open_order_blockers(
     portfolios = {str(item["portfolio_epoch_id"]): dict(item) for item in portfolio_rows}
     return relevant_open_orders_for_scope(
         orders=opened, portfolios=portfolios, scope=scope,
+        **({"diagnostic": diagnostic} if diagnostic is not None else {}),
     )

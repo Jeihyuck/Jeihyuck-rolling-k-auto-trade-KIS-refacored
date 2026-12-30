@@ -201,3 +201,34 @@ def test_same_input_82_current_only_claims_skip_conflict_insert(pg_lane, monkeyp
     assert counts["1"] == (0, 82, 0)
     with capsys.disabled():
         print("KR_HIST_RECOVERY_82_CLAIMS scoped_sql_insert_select_update=", counts, "mean_p50_p95_max_ms=", times)
+
+def test_close_reason_partition_exact_token_and_mixed_debt(pg_lane):
+    engine, _ = pg_lane
+    day = date(2026,12,30)
+    close = journal.choose_historical_lane(engine=engine,kis=object(),env="practice",
+        strategy="pb1_pullback_close",trading_date=day,lane_name="CLOSE")
+    other = _select(engine,day=day)
+    table = schema_for_engine(engine).job_checkpoints
+    def snapshot(lane):
+        with engine.connect() as conn:
+            return tuple(conn.execute(sa.select(table.c.payload,table.c.updated_ts)
+                .where(table.c.job_key==lane.job_key)).one())
+    original_other=snapshot(other)
+    first=snapshot(close)
+    result=_success()
+    result["execution_claim_health"].update(unresolved_execution_actions=4,
+        unresolved_source_date_current=1,unresolved_source_date_prior=3,execution_claim_conflicts=6)
+    result["broker_activity_evidence"]=dict(open_orders_state="COMPLETE",unresolved_ack_count=1,
+        unproven_owner_count=1,ownership_conflict_count=0)
+    assert not journal.record_historical_result(engine=engine,
+        lane=journal.RecoveryLane("FULL",close.job_key,"wrong"),result=result)
+    assert snapshot(close)==first
+    assert not journal.record_historical_result(engine=engine,lane=close,result=result)
+    final=snapshot(close)
+    assert final[0]["status"]=="UNRESOLVED"
+    assert final[0]["recovery_reason_partition"]["unresolved_claims"]==dict(total=4,current=1,prior=3,other_or_unknown=0)
+    assert final[0]["recovery_reason_partition"]["token_guard"]=="MATCHED"
+    assert not result["historical_debt_only_recorded"]
+    assert not journal.record_historical_result(engine=engine,lane=close,result=_success())
+    assert snapshot(close)==final
+    assert snapshot(other)==original_other

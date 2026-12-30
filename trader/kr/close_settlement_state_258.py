@@ -9,6 +9,27 @@ from datetime import date
 from typing import Any
 
 
+def native_priced_sell_gap_partition(report):
+    """Separate all-epoch price evidence from current claims/order counts.
+
+    No change to the economic-settlement gate. Unknown/malformed audit
+    evidence never becomes a zero today or historical gap.
+    """
+    labels = ("gap_count", "today_gap_count", "historical_gap_count", "undated_gap_count")
+    values = [report.get(k) if isinstance(report, dict) else None for k in labels]
+    if not isinstance(report, dict) or not report:
+        state = "UNAVAILABLE"
+    elif not all(type(value) is int and value >= 0 for value in values):
+        state = "MALFORMED_OR_MISSING"
+    elif values[0] != sum(values[1:]):
+        state = "COUNT_MISMATCH"
+    else:
+        state = "VERIFIED"
+    return dict(state=state, **dict(zip(
+        ("total", "today", "historical", "undated"),
+        values if state == "VERIFIED" else (None,) * 4)))
+
+
 def assess_close_economic_settlement(
     *, accepted_policy_sells: int,
     postsubmit_reconcile_ok: bool,
@@ -64,8 +85,13 @@ def assess_close_economic_settlement(
         today_state = "TODAY_ECONOMIC_SETTLED"
     else:
         today_state = "TODAY_ECONOMIC_SETTLEMENT_PENDING"
+    partition = native_priced_sell_gap_partition(report)
     return {
         "economic_settlement_state": state,
+        "native_priced_sell_gap_partition_state": partition["state"],
+        "native_priced_sell_gap_today": partition["today"],
+        "native_priced_sell_gap_historical": partition["historical"],
+        "native_priced_sell_gap_undated": partition["undated"],
         "today_economic_settlement_state": today_state,
         "historical_economic_settlement_state": report.get(
             "historical_settlement_status", "HISTORICAL_UNVERIFIED"
