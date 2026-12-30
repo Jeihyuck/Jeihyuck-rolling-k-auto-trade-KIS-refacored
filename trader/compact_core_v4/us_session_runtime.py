@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 import sqlalchemy as sa
 from .native_quote_generation_fence import NativeQuoteGenerationFence
+from .us_pb1_quote_expiry import retire_expired_pb1_quote, REASON as PB1_EXPIRED_QUOTE
 
 from .decision_events import Lane, DecisionWorkset, route_event
 from .durable_decision_inbox import IsolatedDurableDecisionInbox, DurableDecisionClaim
@@ -152,14 +153,24 @@ class IsolatedUSSessionRuntime:
     def _valid_reservation(self,claim,reservation):
         return self._valid_claim(claim) and reservation.get("writer_term")==self._writer_term
 
+    def _expire_pb1_quote(self,claim,inputs):
+        return retire_expired_pb1_quote(self,claim,holdings=inputs.get("holdings"),
+            position=inputs.get("position"),evidence=inputs.get("evidence"),
+            max_quote_age=inputs.get("max_quote_age"),native_price_field=inputs.get("native_price_field"),
+            writer_term=inputs.get("writer_term"))
+
     def reserve_hard_stop(self,claim,**inputs):
         if not self._valid_reservation(claim,inputs) or "now" in inputs:
             return HandoffResult("US_RUNTIME_FENCED",inputs.get("attempt_id"))
+        if self._expire_pb1_quote(claim,inputs):
+            return HandoffResult(PB1_EXPIRED_QUOTE,inputs.get("attempt_id"))
         return self._sell.reserve_us_hard_stop(claim,now=self._gate.clock(),**inputs)
 
     def reserve_soft_stop(self,claim,**inputs):
         if not self._valid_reservation(claim,inputs) or "now" in inputs:
             return HandoffResult("US_RUNTIME_FENCED",inputs.get("attempt_id"))
+        if self._expire_pb1_quote(claim,inputs):
+            return HandoffResult(PB1_EXPIRED_QUOTE,inputs.get("attempt_id"))
         return self._sell.reserve_us_soft_stop(claim,now=self._gate.clock(),**inputs)
 
     def complete_pb1_hold(self,claim,*,holdings,position,evidence,risk_witness,runner_evidence,
@@ -179,6 +190,9 @@ class IsolatedUSSessionRuntime:
                 or not self._native_quote_fence.current(claim.item.event)):
             return "US_RUNTIME_FENCED"
         now=self._gate.clock()
+        if retire_expired_pb1_quote(self,claim,holdings=holdings,position=position,evidence=evidence,
+                max_quote_age=max_quote_age,native_price_field=native_price_field,writer_term=self._writer_term):
+            return PB1_EXPIRED_QUOTE
         try:
             native=dict(holdings=holdings,position=position,evidence=evidence,now=now,
                         max_quote_age=max_quote_age,native_price_field=native_price_field)
@@ -225,6 +239,9 @@ class IsolatedUSSessionRuntime:
         if (not self._valid_claim(claim) or claim.lane is not Lane.PB1_PROTECTION
                 or writer_term!=self._writer_term or not self._native_quote_fence.current(claim.item.event)):
             return out("US_RUNTIME_FENCED")
+        if retire_expired_pb1_quote(self,claim,holdings=holdings,position=position,evidence=evidence,
+                max_quote_age=max_quote_age,native_price_field=native_price_field,writer_term=writer_term):
+            return out(PB1_EXPIRED_QUOTE)
         try:
             now=self._gate.clock()
             hard=evaluate_us_hard_stop(claim.item,holdings=holdings,position=position,evidence=evidence,
