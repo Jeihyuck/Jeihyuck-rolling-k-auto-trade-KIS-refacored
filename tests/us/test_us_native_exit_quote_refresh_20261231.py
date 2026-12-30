@@ -219,6 +219,7 @@ def test_changed_native_price_reaches_exact_existing_policy_once(tmp_path,monkey
         def shutdown(self,**kw):pass
     monkeypatch.setattr("concurrent.futures.ThreadPoolExecutor",EagerExecutor)
     with fixture_db() as (engine,_):
+        native_orders_fixture(engine)
         monkeypatch.setenv("US_EXIT_QUOTE_PREFETCH_ENABLED","1")
         symbols=SYMS[:2]
         prices={s:92.5 for s in symbols}
