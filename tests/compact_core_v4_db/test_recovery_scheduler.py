@@ -179,3 +179,50 @@ class FairRecoveryContract(unittest.TestCase):
         self.assertEqual(selected.lease,restarted.active_lease(scope=tomorrow,budget=self.budget()))
         self.assertEqual("RECOVERY_BATCH_RECORDED",restarted.complete(batch=selected,outcomes=("ORIGINAL_BOOK_UNPROVEN",),budget=self.budget()))
         self.assertEqual("b01",self.select(restarted,scope=tomorrow,limit=1).batch.targets[0].attempt_id)
+
+    def test_synchronous_source_exception_releases_only_own_scheduling_lease(self):
+        self.make();scheduler=IsolatedRecoveryScheduler(self.g)
+        def broken(**kw):
+            raise RuntimeError("synthetic source failure")
+        worker=IsolatedBoundaryRecovery(self.g,read_balance=broken,read_original=lambda **kw:self.fail("unreached"),
+            now=lambda:self.fixed)
+        # Without the fix, the original economic fences are intact but the
+        # abandoned scheduling token blocks this still-living generation.
+        with self.assertRaisesRegex(RuntimeError,"synthetic source failure"):
+            scheduler.run(scope=self.scope,owner_generation="same-process",worker=worker,budget=self.budget(),
+                completion_budget=BoundaryRecoveryBudget(20,lambda:self.clock[0]))
+        self.assertIsNone(scheduler.active_lease(scope=self.scope,budget=self.budget()))
+        self.assertEqual("SELECTED",self.select(scheduler,limit=1,owner="same-process").status)
+        self.assertEqual(1,self.count(self.g.reservations))
+        self.assertEqual(0,self.count(self.g.cancel_proofs))
+        self.assertEqual(10,self.holding())
+
+    def test_cleanup_budget_failure_retains_exact_lease_and_original_error(self):
+        self.make();scheduler=IsolatedRecoveryScheduler(self.g)
+        def broken(**kw):raise RuntimeError("original source error")
+        worker=IsolatedBoundaryRecovery(self.g,read_balance=broken,read_original=lambda **kw:None,now=lambda:self.fixed)
+        with self.assertRaisesRegex(RuntimeError,"original source error") as raised:
+            scheduler.run(scope=self.scope,owner_generation="same-process",worker=worker,budget=self.budget(),
+                completion_budget=lambda:BoundaryRecoveryBudget(0,lambda:0))
+        self.assertIn("DEFERRED_BUDGET",raised.exception.__notes__)
+        lease=scheduler.active_lease(scope=self.scope,budget=self.budget())
+        self.assertEqual("same-process",lease.owner_generation)
+        self.assertEqual("RECOVERY_BATCH_ACTIVE",self.select(scheduler,owner="other").status)
+        self.assertEqual("RECOVERY_OWNER_STOP_UNPROVEN",scheduler.abandon_stopped(lease=lease,
+            verified_owner_stopped=False,budget=self.budget()))
+        self.assertEqual(0,self.count(self.g.cancel_proofs))
+        self.assertEqual(10,self.holding())
+
+    def test_legacy_preallocated_completion_budget_expires_during_long_source(self):
+        self.make();scheduler=IsolatedRecoveryScheduler(self.g)
+        def blocked(**kw):
+            self.clock[0]+=123*60
+            return self.balance
+        worker=IsolatedBoundaryRecovery(self.g,read_balance=blocked,read_original=lambda **kw:self.fail("late source"),
+            now=lambda:self.fixed)
+        result=scheduler.run(scope=self.scope,owner_generation="legacy",worker=worker,budget=self.budget(),
+            completion_budget=BoundaryRecoveryBudget(20,lambda:self.clock[0]))
+        self.assertEqual(("DEFERRED_BUDGET",),result.outcomes)
+        self.assertEqual("DEFERRED_BUDGET",result.finalization)
+        self.assertEqual("RECOVERY_BATCH_ACTIVE",self.select(scheduler,owner="legacy").status)
+        self.assertEqual(0,self.count(self.g.cancel_proofs))
