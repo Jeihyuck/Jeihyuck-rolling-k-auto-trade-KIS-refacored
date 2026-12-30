@@ -35,7 +35,7 @@ class KRBuyProtectionBridge(unittest.TestCase):
     ws_trade=fixture.KRRuntimeBuy.ws_trade
     setup_native_buy=fixture.KRRuntimeBuy.setup_native_buy
 
-    def init(self):
+    def init(self,*,both_eligible=False):
         self.rt,self.ident,args,arm=self.setup_native_buy()
         settlement_metadata.drop_all(self.engine);settlement_metadata.create_all(self.engine)
         self._settlement_created=True
@@ -47,7 +47,7 @@ class KRBuyProtectionBridge(unittest.TestCase):
                     holding=qty,orderable=qty,uncertain=False))
                 c.execute(self.g.binding.insert().values(market="KR",account=self.account,epoch=self.scope.epoch,
                     owner=owner,lifecycle=life,symbol=sym))
-        prep=PrepLockEvidence(self.scope,("005930",),("000660",),frozenset({"005930"}),"a"*64,True)
+        prep=PrepLockEvidence(self.scope,("005930",),("000660",),frozenset({"005930","000660"} if both_eligible else {"005930"}),"a"*64,True)
         self.prep=build_workset(scope=self.scope,pb1_holdings=frozenset({"086280"}),infinite_holdings=frozenset({"122630"}),
             verified_position_ownership=True,prep=prep).workset
         self.rt=self.connect()
@@ -121,6 +121,10 @@ class KRBuyProtectionBridge(unittest.TestCase):
         self.assertEqual(frozenset({"122630"}),self.rt._workset.infinite_holdings)
         self.engine.dispose();self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g);self.rt=self.connect()
         self.assertEqual("KR_NEW_HOLDING_PROTECTION_ADMITTED",self.admit(final))
+        self.exercise_admitted_sell_close()
+        self.assertEqual("KR_NEW_HOLDING_SESSION_FENCED",self.admit(final))
+
+    def exercise_admitted_sell_close(self):
         # Durable membership is restored exactly once, no extra capacity.
         with self.engine.connect() as db:
             k=self.rt._inbox.key(self.scope,Lane.PB1_PROTECTION)
@@ -199,7 +203,6 @@ class KRBuyProtectionBridge(unittest.TestCase):
         reviewed=self.rt.review_close(expected_holdings=frozenset({"086280","122630"}),day_exit_symbols=frozenset(),
             broker_snapshot=broker,original_orders=orders)
         self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",reviewed.state,reviewed)
-        self.assertEqual("KR_NEW_HOLDING_SESSION_FENCED",self.admit(final))
 
     def test_incomplete_missing_quantity_and_owner_are_not_admission(self):
         self.init();self.receipt();digest,book=self.receipt(True);self.cash_refresh(book)
