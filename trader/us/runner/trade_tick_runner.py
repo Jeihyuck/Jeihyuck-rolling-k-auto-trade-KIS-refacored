@@ -2363,16 +2363,42 @@ def run_trade_tick(
             _positions = _load_positions_for_reconcile_skip(
                 trade_date, include_epoch_mismatches=True,
             )
-            recon = {
-                "status": "SKIPPED_BALANCE_RECONCILE",
-                "reason": "reconcile_interval_skip",
-                "positions": _positions,
-                "position_count": len(_positions),
-                "position_symbols": [str(p.get("symbol") or "").upper() for p in _positions if p.get("symbol")],
-                "block_new_entry": False,
-                "authoritative_positions": False,
-                "preserve_previous_positions": True,
-            }
+            _pending_buy_refresh = ()
+            if (
+                env == "practice" and not offline
+                and os.getenv("WSL_RUN_MARKET", "").upper() == "US"
+                and os.getenv("US_RECONCILE_WORKER_MODE", "").upper() == "WORKER"
+            ):
+                from trader.us.original_buy_lineage import stage4_pending_buy_refresh_symbols
+                _pending_buy_refresh = stage4_pending_buy_refresh_symbols(
+                    positions=_positions, trade_date=trade_date, env=env,
+                )
+            if _pending_buy_refresh:
+                # Stage4 may finish the immutable BUY commit just after a
+                # previously authoritative balance snapshot fenced its
+                # lifecycle. The next skipped tick must not wait for another
+                # configured interval. Reuse the ordinary *fresh* balance
+                # reconciliation and its original-proof writes; the cached
+                # position is only a wake hint and cannot authorize a SELL.
+                should_reconcile_balance = True
+                logger.info(
+                    "[US_RECONCILE][PENDING_ORIGINAL_BUY_REFRESH] symbols=%s "
+                    "action=ONE_FRESH_BALANCE_BEFORE_PROTECTION authority_from_hint=0",
+                    ",".join(_pending_buy_refresh),
+                )
+                from trader.us.execution.reconcile import reconcile_positions
+                recon = reconcile_positions(provider=provider, trade_date=trade_date)
+            else:
+                recon = {
+                    "status": "SKIPPED_BALANCE_RECONCILE",
+                    "reason": "reconcile_interval_skip",
+                    "positions": _positions,
+                    "position_count": len(_positions),
+                    "position_symbols": [str(p.get("symbol") or "").upper() for p in _positions if p.get("symbol")],
+                    "block_new_entry": False,
+                    "authoritative_positions": False,
+                    "preserve_previous_positions": True,
+                }
         logger.info(
             "[US_RECONCILE][DONE] status=%s positions=%s",
             recon.get("status"),
