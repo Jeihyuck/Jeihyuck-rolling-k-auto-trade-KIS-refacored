@@ -72,7 +72,7 @@ jobs:
               if ((rep % 2 == 0)); then arms="baseline candidate";else arms="candidate baseline";fi
               for arm in $arms; do
                 if [ "$arm" = baseline ]; then work="$RUNNER_TEMP/cc-baseline"; else work="$PWD"; fi
-                (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$work" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$PG" V4_REP="$rep" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python validation/cc_v4_six_pending_benchmark_20261231.py "$case") 2>&1 | tee -a "$RUNNER_TEMP/cc-results/$arm.log"
+                (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$work" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$PG" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true V4_REP="$rep" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python validation/cc_v4_six_pending_benchmark_20261231.py "$case") 2>&1 | tee -a "$RUNNER_TEMP/cc-results/$arm.log"
                 rc=${PIPESTATUS[0]}
                 if [ "$rc" != 0 ]; then
                   if [ "$arm" = baseline ]; then BASELINE_RC=1; else CANDIDATE_RC=1; fi

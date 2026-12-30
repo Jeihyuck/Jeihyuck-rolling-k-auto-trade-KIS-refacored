@@ -48,7 +48,25 @@ def snapshot(t):
             "custody":query(sa.select(t.g.custody.c.market,t.g.custody.c.symbol,t.g.custody.c.holding,t.g.custody.c.orderable,t.g.custody.c.uncertain)),
             "receipt_count":t.count(t.g.receipts),"sell_journal_count":t.count(t.buy.sell_cash_refreshes)}
 
+def reset_independent_pg_fixture():
+    # ReservationGatewayContract binds its isolated localhost postgres fixture
+    # to a fixed DB name. Its individual tearDown does not drop every runtime
+    # metadata table, so a separate arm could inherit a prior synthetic key.
+    # Only the CI service is reset between independent fixtures, NEVER within
+    # a lifecycle / replay / restart, and never a user-configured database.
+    if os.getenv("CC_V4_ISOLATED_PG") != "1":return
+    assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("V4_DISPOSABLE_CI_SCHEMA")=="1"
+    engine=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+    try:
+        with engine.begin() as c:
+            assert c.exec_driver_sql("SELECT current_database()").scalar_one()=="cc_v4_isolated"
+            c.exec_driver_sql("DROP SCHEMA public CASCADE")
+            c.exec_driver_sql("CREATE SCHEMA public")
+    finally:engine.dispose()
+
+
 def run(case):
+    reset_independent_pg_fixture()
     if case=="kr_full":
         test=KRBuyProtectionBridge("test_actual_filled_candidate_protection_reopen_and_single_sell")
         action=test.test_actual_filled_candidate_protection_reopen_and_single_sell
