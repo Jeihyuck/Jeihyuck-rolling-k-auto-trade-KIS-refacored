@@ -2,10 +2,8 @@
 
 Replaces the GNU timeout only for the exact wrapper-owned AM child. The wall
 schedule is immutable 12:55 KST; the normal configured monotonic budget is
-unchanged. A single, bounded continuation (<=600s monotonic) may cover a
-measured elapsed-clock discrepancy only shortly before the wall session end.
-This is not a clock-source diagnosis, nor a restart, order permission, or
-extension of a PB1 tick/quote/order deadline.
+unchanged. Elapsed-clock discrepancies are reported, not used to increase
+any budget. This is not a physical clock-source diagnosis.
 """
 from __future__ import annotations
 
@@ -21,7 +19,6 @@ import sys
 import time
 from zoneinfo import ZoneInfo
 
-EXTRA_CAP_SECONDS = 600.0
 DIVERGENCE_MIN_SECONDS = 60.0
 WALL_ROLLBACK_TOLERANCE = 0.5
 POLL_SECONDS = 0.25
@@ -36,7 +33,6 @@ class SessionClockGuard:
     base_timeout: float
     previous_wall: float | None = None
     previous_mono: float | None = None
-    continuation: bool = False
 
     def __post_init__(self):
         if not all(math.isfinite(x) for x in (
@@ -47,7 +43,7 @@ class SessionClockGuard:
         self.previous_mono = self.started_mono
 
     def observe(self, wall, mono):
-        """Return (stop reason or None, measured continuation transition)."""
+        """Return (stop reason or None, no extension)."""
         if (not math.isfinite(wall) or not math.isfinite(mono)
                 or wall <= 0 or mono < self.previous_mono
                 or wall < self.previous_wall - WALL_ROLLBACK_TOLERANCE
@@ -62,22 +58,13 @@ class SessionClockGuard:
             return "WALL_SESSION_END", False
         if elapsed_wall >= self.base_timeout:
             return "WALL_ELAPSED_CAP", False
-        if elapsed_mono >= self.base_timeout+EXTRA_CAP_SECONDS:
-            return "MONOTONIC_HARD_CAP", False
-        if elapsed_mono < self.base_timeout and not self.continuation:
-            return None, False
-        discrepancy = elapsed_mono-elapsed_wall
-        # No long or uncertain wall rollback can buy extra time. Check this
-        # restriction on every observation, not just once when admitted.
-        if not (0 < remain <= EXTRA_CAP_SECONDS
-                and discrepancy >= DIVERGENCE_MIN_SECONDS):
-            return "MONOTONIC_BASE_CAP_NO_CONTINUATION", False
-        if not self.continuation:
-            self.continuation = True
-            return None, True
+        if elapsed_mono >= self.base_timeout:
+            if elapsed_mono-elapsed_wall >= DIVERGENCE_MIN_SECONDS:
+                return "MONOTONIC_CAP_BEFORE_WALL_END_CLOCK_DIVERGENCE", False
+            return "MONOTONIC_CONFIGURED_CAP", False
         return None, False
 
-    def evidence(self, wall, mono):
+    def evidence(self, wall, mono, boot=None, boot_start=None):
         def rounded(v):
             return round(v, 3) if math.isfinite(v) else None
         return {
@@ -87,19 +74,35 @@ class SessionClockGuard:
                 (mono-self.started_mono)-(wall-self.started_wall)),
             "wall_remaining_sec": rounded(self.end_wall-wall),
             "base_monotonic_cap_sec": self.base_timeout,
-            "absolute_monotonic_cap_sec": self.base_timeout+EXTRA_CAP_SECONDS,
-            "continuation_admitted": self.continuation,
+            "absolute_monotonic_cap_sec": self.base_timeout,
+            "elapsed_boottime_sec": rounded(boot-boot_start) if boot is not None and boot_start is not None else None,
+            "boottime_minus_monotonic_sec": rounded((boot-boot_start)-(mono-self.started_mono)) if boot is not None and boot_start is not None else None,
+            "observed_utc": datetime.fromtimestamp(wall,ZoneInfo("UTC")).isoformat() if math.isfinite(wall) and 0<wall<253402300799 else None,
+            "planned_end_utc": datetime.fromtimestamp(self.end_wall,ZoneInfo("UTC")).isoformat(),
+            "clock_run_key": _clock_run_key(),
             "physical_clock_cause": "UNVERIFIED",
         }
 
 
+def _clock_run_key():
+    key=os.getenv("KR_CHILD_CLOCK_RUN_KEY","")
+    return key if len(key)==16 and key.isascii() and key.isalpha() else "UNVERIFIED"
+
+
+def _boot_clock():
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError,OSError,ValueError):
+        return None
+
+
 def _log(event, **fields):
+    fields.setdefault("clock_run_key",_clock_run_key())
     try:
         print("[KR_AM][WALL_SUPERVISOR]["+event+"] "+json.dumps(fields,sort_keys=True),flush=True)
         return True
     except OSError:
-        # Diagnostics cannot orphan the child. No continuation is authorized
-        # if its exact evidence cannot be emitted.
+        # Diagnostics cannot orphan the child.
         return False
 
 
@@ -143,7 +146,7 @@ def _stop_child(proc, reason):
 
 
 def supervise(command, *, guard, lock_fd, entry_cutoff, wall_clock=time.time,
-              monotonic=time.monotonic, sleep=time.sleep):
+              monotonic=time.monotonic, sleep=time.sleep, boottime=_boot_clock):
     # SIGTERM from outside is not permission to continue or start a new child.
     requested={"signal":None}
     def received(signum,_frame):
@@ -152,16 +155,19 @@ def supervise(command, *, guard, lock_fd, entry_cutoff, wall_clock=time.time,
     proc=None
     try:
         wall,mono=wall_clock(),monotonic()
-        reason,extended=guard.observe(wall,mono)
-        if (reason or extended or guard.continuation
+        boot_start=boottime()
+        def evidence(wall,mono):
+            return guard.evidence(wall,mono,boottime(),boot_start)
+        last_sample=mono
+        reason,_=guard.observe(wall,mono)
+        if (reason
                 or not math.isfinite(entry_cutoff)
                 or not guard.started_wall < entry_cutoff <= guard.end_wall
                 or wall>=entry_cutoff or requested["signal"] is not None):
             _log("NO_CHILD",reason=reason or "ENTRY_CUTOFF_OR_EXTERNAL_STOP",
-                 **guard.evidence(wall,mono))
+                 **evidence(wall,mono))
             return 125
-        # Extra continuation is for protection/settlement only. New BUY
-        # authority closes at the earlier original cap or monotonic projection
+        # New BUY authority closes at the earlier original cap or monotonic projection
         # of the wall entry cutoff, plus the live wall cutoff itself.
         buy_mono_cutoff=min(guard.started_mono+guard.base_timeout,
                             guard.started_mono+(entry_cutoff-guard.started_wall))
@@ -173,29 +179,30 @@ def supervise(command, *, guard, lock_fd, entry_cutoff, wall_clock=time.time,
         # without creating a detached login/session, and retains the exact FD.
         proc=subprocess.Popen(command,env=child_env,pass_fds=(lock_fd,),
                               process_group=0)
-        if not _log("START",**guard.evidence(wall,mono)):
+        if not _log("START",**evidence(wall,mono)):
             return _stop_child(proc,"START_EVIDENCE_LOG_UNAVAILABLE")
         while True:
             rc=proc.poll()
             if rc is not None:
                 try:
-                    fields=guard.evidence(wall_clock(),monotonic())
+                    fields=evidence(wall_clock(),monotonic())
                 except (ValueError,TypeError,OverflowError,OSError):
                     fields={"clock_evidence":"UNVERIFIED"}
                 _log("CHILD_RETURN",reason="NATIVE_CHILD_EXIT",child_rc=_normalized_rc(rc),**fields)
                 return _normalized_rc(rc)
             try:
                 wall,mono=wall_clock(),monotonic()
-                reason,extended=guard.observe(wall,mono)
-                if extended and not _log("BOUNDED_CONTINUATION",**guard.evidence(wall,mono)):
-                    reason="CONTINUATION_EVIDENCE_LOG_UNAVAILABLE"
+                reason,_=guard.observe(wall,mono)
+                if mono-last_sample>=60:
+                    _log("CLOCK_SAMPLE",**evidence(wall,mono))
+                    last_sample=mono
             except (ValueError,TypeError,OverflowError):
                 reason="CLOCK_EVIDENCE_UNAVAILABLE"
             if requested["signal"] is not None:
                 reason="EXTERNAL_SIGNAL_RECEIVED_SENDER_UNVERIFIED"
             if reason:
                 try:
-                    _log("STOP",reason=reason,**guard.evidence(wall,mono))
+                    _log("STOP",reason=reason,**evidence(wall,mono))
                 except (ValueError,TypeError,OverflowError):
                     _log("STOP",reason=reason,clock_evidence="UNVERIFIED")
                 return _stop_child(proc,reason)

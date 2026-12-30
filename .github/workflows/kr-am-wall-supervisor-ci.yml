@@ -4,6 +4,7 @@ on:
     branches: [dual-agent]
     paths:
       - scripts/wsl/run-kr-am.sh
+      - scripts/wsl/kr-session-child-evidence.sh
       - scripts/kr_am_wall_supervisor.py
       - trader/kr/session_stop.py
       - tests/kr/test_kr_am_wall_supervisor_20261230.py
@@ -31,4 +32,5 @@ jobs:
       - name: Isolated fake clock and real inherited-lock child safety
         run: |
           bash -n scripts/wsl/run-kr-am.sh
+          bash -n scripts/wsl/kr-session-child-evidence.sh
           python -m pytest -q tests/kr/test_kr_am_wall_supervisor_20261230.py tests/kr/test_kr_session_child_handoff.py tests/kr/test_kr_session_cooperative_stop.py tests/kr/test_kr_session_drain_deadline.py tests/kr/test_kr_session_stop_native_boundary.py

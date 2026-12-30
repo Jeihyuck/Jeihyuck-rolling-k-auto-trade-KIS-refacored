@@ -14,15 +14,25 @@ from trader.kr import session_stop
 from tests.kr.test_kr_session_child_handoff import make_lock, run_child
 
 
-def test_exact_archive_shaped_divergence_continuation_bounded():
-    # Wall launch to planned close = 14,370s; outer timer at 15,000s
-    # monotonic but elapsed wall only 13,850s. Original GNU timeout stops.
+def test_exact_archive_shaped_divergence_never_increases_cap():
+    # Archive shape: monotonic 15000, wall 13850, schedule not yet closed.
     g=SessionClockGuard(1000,100,15370,15000)
-    assert g.observe(14850,15100)==(None,True)
-    assert g.continuation
-    assert g.observe(15000,15300)==(None,False)
-    assert g.observe(15300,15700)==("MONOTONIC_HARD_CAP",False)
-    assert g.evidence(14850,15100)["elapsed_clock_difference_sec"]==1150
+    assert g.observe(14850,15100)==("MONOTONIC_CAP_BEFORE_WALL_END_CLOCK_DIVERGENCE",False)
+    ev=g.evidence(14850,15100,15150,100)
+    assert ev["elapsed_clock_difference_sec"]==1150
+    assert ev["elapsed_monotonic_sec"]==15000
+    assert ev["elapsed_boottime_sec"]==15050
+    assert ev["boottime_minus_monotonic_sec"]==50
+    assert ev["base_monotonic_cap_sec"]==ev["absolute_monotonic_cap_sec"]==15000
+    assert ev["physical_clock_cause"]=="UNVERIFIED"
+
+
+def test_normal_clock_schedule_and_suspend_like_boottime_divergence():
+    g=SessionClockGuard(1000,100,15370,15000)
+    assert g.observe(15369,14469)==(None,False)
+    assert g.observe(15370,14470)==("WALL_SESSION_END",False)
+    assert g.evidence(15370,14470,15470,100)["boottime_minus_monotonic_sec"]==1000
+    assert g.evidence(15370,14470)["elapsed_boottime_sec"] is None
 
 
 def test_wall_forward_close_backward_jump_and_unknown_fail_closed():
@@ -38,11 +48,11 @@ def test_wall_forward_close_backward_jump_and_unknown_fail_closed():
     # No extension granted for a long remaining wall interval, a normal
     # clock, or loss of continuation evidence on a later observation.
     assert SessionClockGuard(1000,100,15370,15000).observe(14000,15100)==(
-        "MONOTONIC_BASE_CAP_NO_CONTINUATION",False)
+        "MONOTONIC_CAP_BEFORE_WALL_END_CLOCK_DIVERGENCE",False)
     g=SessionClockGuard(1000,100,17000,15000)
     assert g.observe(16000,15100)==("WALL_ELAPSED_CAP",False)
     g=SessionClockGuard(1000,100,15370,15000)
-    assert g.observe(14850,15100)==(None,True)
+    assert g.observe(14850,15100)==("MONOTONIC_CAP_BEFORE_WALL_END_CLOCK_DIVERGENCE",False)
     assert g.observe(14840,15101)==("CLOCK_EVIDENCE_INVALID_OR_ROLLBACK",False)
 
 
@@ -114,7 +124,7 @@ def test_real_supervisor_preserves_exact_inherited_owner_and_child_handoff(tmp_p
         os.close(fd)
 
 
-def test_new_buy_fenced_even_during_bounded_continuation_and_uncertain_post_preserved(monkeypatch):
+def test_new_buy_fenced_at_deadline_and_uncertain_post_preserved(monkeypatch):
     monkeypatch.setenv("KR_AM_WALL_GUARD_ACTIVE","1")
     monkeypatch.setenv("KR_AM_WALL_ENTRY_CUTOFF_EPOCH",str(time.time()+60))
     monkeypatch.setenv("KR_AM_BUY_MONOTONIC_CUTOFF",str(time.monotonic()+60))
@@ -162,3 +172,52 @@ def test_only_locally_locked_practice_am_wrapper_changes():
     assert 'python -m scripts.kr_am_wall_supervisor --timeout-sec "$KR_AM_SESSION_TIMEOUT_SEC"' in src
     assert 'timeout --verbose --kill-after=30s "${KR_AM_SESSION_TIMEOUT_SEC}" python -m trader.kr.runner.trade_session_runner' in src
     assert 'PB1_AM_SESSION_END="12:55"' in src
+
+
+def test_archive_redaction_keeps_allowlisted_durations_and_run_key(tmp_path,monkeypatch):
+    import json,runpy
+    monkeypatch.setenv("KR_CHILD_CLOCK_RUN_KEY","abcdefghijklmnop")
+    g=SessionClockGuard(1000,100,15370,15000)
+    evidence=g.evidence(14850.987,15100.456,15100.789,100)
+    path=tmp_path/"test.log"
+    path.write_text(json.dumps(evidence)+"\naccount=1234567890123\nraw_ns=15020456118907\n")
+    redactor=runpy.run_path(str(Path(__file__).resolve().parents[2]/"scripts/wsl/redact-log-archive.py"))
+    redactor["redact_tree"](tmp_path)
+    lines=path.read_text().splitlines()
+    assert json.loads(lines[0])==evidence
+    assert "1234567890123" not in lines[1]
+    assert "15020456118907" not in lines[2]
+
+
+def test_wrapper_clock_return_correlation_and_native_ns_preservation(tmp_path):
+    import subprocess,re
+    helper=Path(__file__).resolve().parents[2]/"scripts/wsl/kr-session-child-evidence.sh"
+    p=subprocess.run(["bash","-c",f'source "{helper}"; kr_record_session_child_start am 15000; sleep 0.05; kr_record_session_child_return am 124; echo EXACT_NS:$KR_CHILD_START_REAL_NS:$KR_CHILD_END_REAL_NS'],capture_output=True,text=True,check=True)
+    key=re.search(r"CLOCK_START.*clock_run_key=([a-z]{16})",p.stdout).group(1)
+    assert f"CLOCK_RETURN] session=am clock_run_key={key}" in p.stdout
+    assert re.search(r"CLOCK_RETURN.*elapsed_monotonic_sec=[0-9]+\.[0-9]{3}",p.stdout)
+    assert re.search(r"EXACT_NS:[0-9]{19}:[0-9]{19}",p.stdout)
+
+
+def test_external_term_distinct_from_timer(monkeypatch,capsys):
+    import signal
+    from scripts import kr_am_wall_supervisor as sup
+    class Process:
+        pid=123
+        def poll(self): return None
+        def wait(self,timeout): return 0
+    monkeypatch.setattr(sup.subprocess,"Popen",lambda *a,**k:Process())
+    monkeypatch.setattr(sup.os,"killpg",lambda pid,sig:None)
+    def external(_): signal.raise_signal(signal.SIGTERM)
+    assert supervise(["fake"],guard=SessionClockGuard(1000,100,15370,15000),
+        lock_fd=-1,entry_cutoff=15355,wall_clock=lambda:1001,
+        monotonic=lambda:101,sleep=external,boottime=lambda:101)==124
+    out=capsys.readouterr().out
+    assert "EXTERNAL_SIGNAL_RECEIVED_SENDER_UNVERIFIED" in out
+    assert "MONOTONIC_CONFIGURED_CAP" not in out
+
+def test_gnu_timeout_own_expiry_distinct_from_external_termination():
+    import subprocess
+    p=subprocess.run(["timeout","--verbose","--kill-after=30s","0.1s",sys.executable,"-c","import time; time.sleep(3)"],capture_output=True,text=True)
+    assert p.returncode==124
+    assert "sending signal TERM" in p.stderr
