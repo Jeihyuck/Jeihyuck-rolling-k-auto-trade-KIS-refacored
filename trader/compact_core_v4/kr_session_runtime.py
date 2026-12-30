@@ -50,6 +50,25 @@ class KRProtectionOutcome:
     qty: int = 0
 
 
+@dataclass(frozen=True)
+class KRInfiniteAddOutcome(HandoffResult):
+    """Exact linked native BUY reservation, still without transport authority."""
+    identity: SemanticActionIdentity|None = None
+    qty: int = 0
+
+
+@dataclass(frozen=True)
+class KRInfiniteJointOutcome:
+    """One native decision route; linked reservation is not order authority."""
+    status: str
+    attempt_id: str
+    side: str|None = None
+    protection: KRProtectionOutcome|None = None
+    add: HandoffResult|None = None
+    identity: SemanticActionIdentity|None = None
+    qty: int = 0
+
+
 class IsolatedKRSessionRuntime:
     def __init__(self, *, gateway,cash_gate,protection_window,entry_window,workset,clock,writer_term):
         if (not isinstance(gateway,IsolatedReservationGateway)
@@ -145,6 +164,59 @@ class IsolatedKRSessionRuntime:
             self._inbox.finish(claim,retry=True)
             return KRClaimOutcome("SESSION_OR_WORKSET_FENCED")
         return KRClaimOutcome("CLAIMED",claim)
+
+    def reserve_infinite_joint(self,claim,*,attempt_id,client_order_key,writer_term,
+            holdings,witness,config,market_state,max_quote_age,verified_quote_owner,
+            custody_snapshot_id,verified_fresh_custody,verified_entry_authorized,
+            cash_witness=None,cash_snapshot_id=None,fee_buffer=None,max_cash_age=None,
+            verified_fresh_cash=False):
+        """Execute the existing native sell-first and then exact ADD handoff.
+
+        A single last-price witness is used for both evaluators. SELL needs
+        neither fresh cash nor entry authorization. The caller still uses
+        the existing typed arm/dispatch boundary for any linked reservation.
+        No incomplete generic WAIT is retired here.
+        """
+        from copy import deepcopy
+        def out(status,side=None,protection=None,add=None):
+            linked=protection if side=="SELL" else add if side=="BUY" else None
+            return KRInfiniteJointOutcome(status,attempt_id,side,protection,add,
+                linked.identity if linked is not None else None,linked.qty if linked is not None else 0)
+        if (not self._valid_claim(claim) or claim.lane is not Lane.INFINITE_PROTECTION
+                or claim.item.event.symbol!="122630" or writer_term!=self._writer_term
+                or verified_quote_owner is not True or not self._native_quote_fence.current(claim.item.event)):
+            return out("KR_INF_JOINT_SCOPE_OR_GENERATION_FENCED")
+        try:
+            common=deepcopy(dict(holdings=holdings,witness=witness,config=config,market_state=market_state,
+                native_price_field="last",max_quote_age=max_quote_age,verified_quote_owner=True))
+        except (TypeError,ValueError,AttributeError,ArithmeticError):
+            return out("KR_INF_JOINT_NATIVE_PROOF_UNPROVEN")
+        protection=self.reserve_infinite_protection(claim,attempt_id=attempt_id,client_order_key=client_order_key,
+            writer_term=writer_term,custody_snapshot_id=custody_snapshot_id,
+            verified_fresh_custody=verified_fresh_custody,**common)
+        if protection.status!="KR_INF_NATIVE_ADD_EVALUATION_REQUIRED":
+            side="SELL" if (protection.identity is not None and protection.status in
+                ("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED","ALREADY_LINKED_NO_DISPATCH")) else None
+            return out(protection.status,side,protection)
+        if (verified_entry_authorized is not True or verified_fresh_custody is not True
+                or verified_fresh_cash is not True or cash_witness is None):
+            return out("KR_INF_JOINT_ADD_EVIDENCE_UNPROVEN",protection=protection)
+        if not self._entry.allows(self._scope,entry=True) or not self._native_quote_fence.current(claim.item.event):
+            return out("KR_INF_JOINT_ADD_FENCED",protection=protection)
+        try:
+            cash=deepcopy(cash_witness)
+        except (TypeError,ValueError,AttributeError,ArithmeticError):
+            return out("KR_INF_JOINT_ADD_EVIDENCE_UNPROVEN",protection=protection)
+        # The exact current proposal and the common writer still fence the
+        # ADD. A generation/cutoff change or a concurrent linked order cannot
+        # manufacture a reservation. #792 handles its exact joint price WAIT.
+        add=self.reserve_infinite_add(claim,attempt_id=attempt_id,client_order_key=client_order_key,
+            writer_term=writer_term,custody_snapshot_id=custody_snapshot_id,cash_snapshot_id=cash_snapshot_id,
+            fee_buffer=fee_buffer,verified_fresh_cash=verified_fresh_cash,cash_witness=cash,
+            max_cash_age=max_cash_age,**common)
+        side="BUY" if (isinstance(add,KRInfiniteAddOutcome) and add.identity is not None and add.status in
+            ("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED","ALREADY_LINKED_NO_DISPATCH")) else None
+        return out(add.status,side,protection,add)
 
     def reserve_infinite_protection(self,claim,*,attempt_id,client_order_key,writer_term,
                                     custody_snapshot_id,verified_fresh_custody,**native):
@@ -261,11 +333,14 @@ class IsolatedKRSessionRuntime:
                 if prior is None:return blocked("KR_INF_ADD_PRIOR_UNIT_PROOF_REQUIRED")
                 p=replace(p,prior_unit_digest=prior["proof_digest"])
         from decimal import Decimal
-        return self._buy.reserve_then_complete(claim,identity=p.identity,attempt_id=attempt_id,client_order_key=client_order_key,
+        result=self._buy.reserve_then_complete(claim,identity=p.identity,attempt_id=attempt_id,client_order_key=client_order_key,
             qty=p.qty,limit_price=Decimal(p.price_micros)/1_000_000,fee_buffer=fee_buffer,currency="KRW",
             writer_term=writer_term,cash_snapshot_id=cash_snapshot_id,custody_snapshot_id=custody_snapshot_id,
             verified_fresh_cash=True,verified_entry_authorized=True,_native_evidence=p.payload()["digest"],_kr_infinite_add=p,
             _kr_close_tables=(self._sell.outcomes,self._inbox.events))
+        if result.status in ("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED","ALREADY_LINKED_NO_DISPATCH"):
+            return KRInfiniteAddOutcome(result.status,result.attempt_id,p.identity,p.qty)
+        return result
 
     def takeover_lane(self,lane,*,prior_term,new_term,isolated_owner_stopped):
         gate=self._gate(lane)

@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from threading import RLock
 from .decision_events import Lane,route_event
 from .isolated_ws_supervisor import IsolatedNativeSocketSupervisor
-from .kr_session_runtime import IsolatedKRSessionRuntime
+from .kr_session_runtime import IsolatedKRSessionRuntime,KRInfiniteJointOutcome
+from .durable_decision_inbox import DurableDecisionClaim
+from .decision_inputs import BoundDecisionInput
 from .us_session_runtime import IsolatedUSSessionRuntime
 
 
@@ -163,6 +165,26 @@ class IsolatedNativeQuoteRuntimeBridge:
             with self._lock:self._fenced[symbol]=self._fenced.get(symbol,0)+1
             return BridgeClaim("STALE_NATIVE_CLAIM_RETIRED" if retired else "STALE_NATIVE_CLAIM_UNCERTAIN")
         return BridgeClaim(result.status,result.claim)
+
+    def reserve_kr_infinite_joint(self,claim,*,attempt_id,client_order_key,writer_term,
+            holdings,witness,config,market_state,max_quote_age,
+            custody_snapshot_id,verified_fresh_custody,verified_entry_authorized,
+            cash_witness=None,cash_snapshot_id=None,fee_buffer=None,max_cash_age=None,
+            verified_fresh_cash=False):
+        """Native claimed KODEX event → one sell-first runtime reservation route."""
+        rt=self._runtime
+        if (type(rt) is not IsolatedKRSessionRuntime or not isinstance(claim,DurableDecisionClaim)
+                or claim.lane is not Lane.INFINITE_PROTECTION or claim.scope!=rt._scope
+                or not isinstance(claim.item,BoundDecisionInput) or claim.item.event.symbol!="122630"
+                or claim.item.event.source_id!=self._supervisor.owner.source_id
+                or not self._current(claim.item.event)):
+            return KRInfiniteJointOutcome("KR_INF_JOINT_NATIVE_CLAIM_FENCED",attempt_id)
+        return rt.reserve_infinite_joint(claim,attempt_id=attempt_id,client_order_key=client_order_key,
+            writer_term=writer_term,holdings=holdings,witness=witness,config=config,market_state=market_state,
+            max_quote_age=max_quote_age,verified_quote_owner=True,custody_snapshot_id=custody_snapshot_id,
+            verified_fresh_custody=verified_fresh_custody,verified_entry_authorized=verified_entry_authorized,
+            cash_witness=cash_witness,cash_snapshot_id=cash_snapshot_id,fee_buffer=fee_buffer,
+            max_cash_age=max_cash_age,verified_fresh_cash=verified_fresh_cash)
 
     def health(self):
         with self._lock:
