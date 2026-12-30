@@ -300,11 +300,15 @@ def test_epoch_fused_actual_native_snapshot_and_two_exit_passes():
             # Both normal and hard-stop inputs use identical frozen prices.
             # No external KIS connection or actual broker order is permitted.
             prices={s:(93.0 if i==0 else 99.5) for i,s in enumerate(symbols)}
-            for delay in (0, 2):
+            for delay, repeats in ((0,30),(2,20),(20,10)):
+                import random
+                rng=random.Random(744+n+delay)
+                orders=[list(writers),list(reversed(writers))]*(repeats//2)
+                rng.shuffle(orders)
                 samples={k:[] for k in writers}; counts={}
-                for repeat in range(11):
+                pair_deltas=[]
+                for repeat, order in enumerate([list(writers)]+orders):
                     pair={}
-                    order=list(writers) if repeat%2==0 else list(reversed(writers))
                     for name in order:
                         seed(e,symbols)
                         pair[name]=_epoch_fused_snapshot(
@@ -316,8 +320,11 @@ def test_epoch_fused_actual_native_snapshot_and_two_exit_passes():
                     assert a[3]["checkout"]==b[3]["checkout"]
                     assert a[3]["cursor"]-b[3]["cursor"]==n
                     counts={k:pair[k][3] for k in writers}
+                    if repeat: pair_deltas.append(b[-1]-a[-1])
                 print("US_ATOMIC_EPOCH_FUSED_ACTUAL_SNAPSHOT",{
-                    "holdings":n,"repeats":10,"delay_sql_ms":delay,
+                    "holdings":n,"repeats":repeats,"delay_sql_ms":delay,
+                    "paired_candidate_minus_base_median_ms":statistics.median(pair_deltas),
+                    "paired_candidate_wins":sum(x<0 for x in pair_deltas),
                     "counts":counts,"baseline":stats(samples["baseline"]),
                     "candidate":stats(samples["candidate"])})
 
