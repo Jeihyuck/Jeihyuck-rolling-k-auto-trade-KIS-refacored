@@ -356,3 +356,55 @@ def test_producer_cannot_attest_entry_engine_or_router_called():
                 {"ordinary_route_count":1},{"reason":"TEMP_FILLS_UNAVAILABLE"},
                 {"session_run_id":""},{"tick_id":""}):
         assert hot.minute_guard_skip_proof(focus, **{**common, **bad}) is None
+
+
+def test_count_matched_synthetic_249_bundles_1913_members_never_reclassifies_without_proof(tmp_path):
+    """Synthetic cardinality replay only; original native identities/attestations absent."""
+    from datetime import timedelta
+    import contextlib
+    td = "2026-12-01"
+    at = datetime(2026,12,1,9,30,tzinfo=ZoneInfo("America/New_York"))
+    total = 0
+    for mode in ("legacy_unproven", "new_attested"):
+        scope = "fixture-" + mode
+        with contextlib.closing(observer.open_store(observer.store_path(
+                env="practice", account_scope=scope, trade_date=td, base=tmp_path))) as db:
+            for i in range(249):
+                minute = (at + timedelta(minutes=i)).isoformat()
+                pairs = [[f"S{j}","NYSE",minute] for j in range(8 if i<170 else 7)]
+                focus = {"kind":"minute_slot","generation":"fixture-roster","pairs":pairs}
+                state = {(p[0],p[1]):{"minute":p[2],"state":"IN_FLIGHT"} for p in pairs}
+                with db:
+                    db.executemany("""
+                        INSERT INTO minute_analysis_ledger
+                        (trade_date,generation,symbol,exchange,minute_et,state,dispatched_at_utc)
+                        VALUES (?,?,?,?,?,'IN_FLIGHT',?)
+                    """, [(td,"fixture-roster",*p,minute) for p in pairs])
+                kw = dict(env="practice",scope=scope,trade_date=td,base=tmp_path,
+                          session_run_id="fixture-run",tick_id=f"tick-{i}",session_generation=1)
+                if mode == "legacy_unproven":
+                    # Exact old classifier branch: no engine call, no eligible
+                    # rows, no real strategy evaluation. No retroactive proof.
+                    rows = hot.classify_locked_minute_symbol_results(focus)
+                    assert {x["status"] for x in rows} == {"DATA_UNVERIFIED"}
+                    result = {"minute_focus_symbol_results":rows,
+                              "entry_intents":0,"orders":[{"side":"SELL","status":"ACK"}]}
+                    expected = "UNCERTAIN"
+                else:
+                    proof = hot.minute_guard_skip_proof(
+                        focus,trade_date=td,session_run_id=kw["session_run_id"],
+                        tick_id=kw["tick_id"],session_generation=1,
+                        reason="PROTECTION_COVERAGE_UNVERIFIED",entry_guard_taken=True,
+                        entry_engine_called=False,ordinary_route_count=0)
+                    result = {"minute_focus_guard_skip_proof":proof,
+                              "minute_focus_symbol_results":[dict(symbol=p[0],exchange=p[1],
+                                  minute=p[2],status="SKIPPED_GUARD") for p in pairs],
+                              "entry_intents":0,"orders":[{"side":"SELL","status":"ACK"}]}
+                    expected = "SKIPPED_GUARD"
+                assert hot.acknowledge_locked_minute_slot(focus,state,result,**kw) == expected
+                assert all(r["state"] == expected for r in state.values())
+            assert db.execute("SELECT state,count(*) FROM minute_analysis_ledger GROUP BY state").fetchall() == [(expected,1913)]
+            count = db.execute("SELECT count(*) FROM minute_analysis_guard_skips").fetchone()[0]
+            assert count == (1913 if mode=="new_attested" else 0)
+            total += count
+    assert total == 1913
