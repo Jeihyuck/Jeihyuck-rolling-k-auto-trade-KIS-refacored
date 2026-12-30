@@ -6,7 +6,7 @@ from datetime import date
 import json
 import os
 from statistics import mean, median
-from time import perf_counter
+from time import perf_counter, sleep
 from uuid import uuid4
 
 import pytest
@@ -50,54 +50,72 @@ def _measure(samples):
                 p95=ordered[-1], max=ordered[-1])
 
 
-def test_native_full_reconcile_equal_economics_and_roundtrips(monkeypatch):
+@pytest.mark.parametrize("controlled_sql_delay_ms", [0, 5])
+def test_native_full_reconcile_equal_economics_and_roundtrips(monkeypatch, controlled_sql_delay_ms):
     # Same four native orders as existing actual reconcile_today regression.
     # Independent DB per arm prevents old fixtures modifying later runs.
     monkeypatch.setenv("KR_RECONCILE_COMPLETED_CLAIM_NOOP", "1")
-    outputs = {}
     native_reconcile = native.reconcile_today
-    for flag in ("0", "1"):
-        monkeypatch.setenv(FLAG, flag)
-        with _database() as engine:
-            create_schema_with_active_test_epoch(engine)
-            monkeypatch.setattr(native, "_db", lambda: engine)
-            events = Counter()
-            samples = []
-            def track(conn, cursor, statement, parameters, context, many):
-                sql = statement.lower().lstrip()
-                if sql.startswith("select") and "execution_attempts" in sql:
-                    events["attempt_select"] += 1
-                if sql.startswith("select") and ("execution_claims" in sql or "execution_attempts" in sql):
-                    events["claim_or_attempt_select"] += 1
-                if sql.startswith("select") and "_kr_latest_attempt_id" in sql:
-                    events["compacted"] += 1
-                if sql.startswith("update") and ("execution_claims" in sql or "execution_attempts" in sql):
-                    events["claim_write"] += 1
-            sa.event.listen(engine, "before_cursor_execute", track)
-            def wrapper(**kwargs):
-                events.clear()
-                t0 = perf_counter()
-                result = native_reconcile(**kwargs)
-                samples.append((1000*(perf_counter()-t0), dict(events), result["fills"]))
-                return result
-            monkeypatch.setattr(native, "reconcile_today", wrapper)
-            result = native._scenario(monkeypatch, 4, True)
-            # first write, then five repeat no-fills, then enriched evidence.
-            assert len(samples) == 7
-            assert all(row[2] == 0 for row in samples[1:6])
-            outputs[flag] = (result, samples)
-    old, new = outputs["0"], outputs["1"]
-    assert old[0][3:] == new[0][3:]
-    assert old[0][1][2] == new[0][1][2] == [(True, 0)]*5
-    for a, b in zip(old[1][1:6], new[1][1:6]):
-        assert a[1]["claim_or_attempt_select"] - b[1]["claim_or_attempt_select"] == 8
-        assert a[1]["attempt_select"] - b[1]["attempt_select"] == 8
-        assert b[1]["compacted"] == 4
-        assert a[1].get("claim_write", 0) == b[1].get("claim_write", 0) == 0
+    outputs = {"0": [], "1": []}
+    # Three paired repeated fixtures, alternate order on the same job host.
+    for trial in range(3):
+        pair = {}
+        for flag in (("0", "1") if trial % 2 == 0 else ("1", "0")):
+            monkeypatch.setenv(FLAG, flag)
+            with _database() as engine:
+                create_schema_with_active_test_epoch(engine)
+                monkeypatch.setattr(native, "_db", lambda: engine)
+                events = Counter()
+                samples = []
+                active = False
+                def track(conn, cursor, statement, parameters, context, many):
+                    if not active:
+                        return
+                    events["sql"] += 1
+                    if controlled_sql_delay_ms:
+                        sleep(controlled_sql_delay_ms/1000)
+                    sql = statement.lower().lstrip()
+                    if sql.startswith("select") and "execution_attempts" in sql:
+                        events["attempt_select"] += 1
+                    if sql.startswith("select") and ("execution_claims" in sql or "execution_attempts" in sql):
+                        events["claim_or_attempt_select"] += 1
+                    if sql.startswith("select") and "_kr_attempt_history" in sql:
+                        events["compacted"] += 1
+                    if sql.startswith("update") and ("execution_claims" in sql or "execution_attempts" in sql):
+                        events["claim_write"] += 1
+                sa.event.listen(engine, "before_cursor_execute", track)
+                def wrapper(**kwargs):
+                    nonlocal active
+                    events.clear()
+                    t0 = perf_counter()
+                    active = True
+                    try:
+                        result = native_reconcile(**kwargs)
+                    finally:
+                        active = False
+                    samples.append((1000*(perf_counter()-t0), dict(events), result["fills"]))
+                    return result
+                monkeypatch.setattr(native, "reconcile_today", wrapper)
+                result = native._scenario(monkeypatch, 4, True)
+                assert len(samples) == 7  # first write/warmup, five repeat, changed evidence
+                assert all(row[2] == 0 for row in samples[1:6])
+                pair[flag] = (result, samples)
+                outputs[flag].extend(samples[1:6])
+        old, new = pair["0"], pair["1"]
+        assert old[0][3:] == new[0][3:]
+        assert old[0][1][2] == new[0][1][2] == [(True, 0)]*5
+        for a, b in zip(old[1][1:6], new[1][1:6]):
+            assert a[1]["sql"] - b[1]["sql"] == 8
+            assert a[1]["claim_or_attempt_select"] - b[1]["claim_or_attempt_select"] == 8
+            assert a[1]["attempt_select"] - b[1]["attempt_select"] == 8
+            assert b[1]["compacted"] == 4
+            assert a[1].get("claim_write", 0) == b[1].get("claim_write", 0) == 0
     print("KR_NATIVE_CCLD_CLAIM_REPLAY=" + json.dumps({
-        f: {"wall_ms": _measure([v[0] for v in x[1][1:6]]),
-            "per_repeat": [v[1] for v in x[1][1:6]]}
-        for f, x in outputs.items()}, sort_keys=True))
+        "controlled_sql_delay_ms":controlled_sql_delay_ms,
+        "arms": {
+            f: {"wall_ms": _measure([v[0] for v in x]),
+                "per_repeat": [v[1] for v in x]}
+            for f, x in outputs.items()}}, sort_keys=True))
 
 
 def _identity(label):

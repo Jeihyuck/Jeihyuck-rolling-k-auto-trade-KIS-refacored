@@ -383,29 +383,17 @@ class DurableExecutionClaimRepo:
         )
         statement = sa.select(attempts)
         if compact_history:
+            from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
             history = attempts.alias("claim_history")
-            latest = (
-                sa.select(history.c.attempt_id)
-                .where(history.c.action_key == key)
-                .order_by(history.c.attempt_no.desc())
-                .limit(1).scalar_subquery()
-            )
-            other_filter = sa.and_(
-                history.c.action_key == key,
-                history.c.attempt_id != str(attempt_id),
-            )
-            other_count = (
-                sa.select(sa.func.count()).select_from(history)
-                .where(other_filter).scalar_subquery()
-            )
-            other_sum = (
-                sa.select(sa.func.coalesce(sa.func.sum(history.c.cumulative_filled_qty), 0))
-                .where(other_filter).scalar_subquery()
-            )
+            # A single index-scoped history scan, ordered by the same unique
+            # attempt_no used by the canonical latest-attempt query.
+            history_payload = sa.select(sa.cast(sa.func.jsonb_agg(
+                aggregate_order_by(sa.func.jsonb_build_array(
+                    history.c.attempt_id, history.c.cumulative_filled_qty,
+                ), history.c.attempt_no.desc())
+            ), JSONB)).where(history.c.action_key == key).scalar_subquery()
             statement = statement.add_columns(
-                latest.label("_kr_latest_attempt_id"),
-                other_count.label("_kr_other_attempt_count"),
-                other_sum.label("_kr_other_filled_qty"),
+                history_payload.label("_kr_attempt_history"),
             )
         attempt_row = conn.execute(statement.where(
             attempts.c.action_key == key,
@@ -414,7 +402,10 @@ class DurableExecutionClaimRepo:
         if action_row is None or attempt_row is None:
             raise RuntimeError("execution action or submit attempt not found")
         if compact_history:
-            latest_id = attempt_row["_kr_latest_attempt_id"]
+            history_rows = attempt_row["_kr_attempt_history"]
+            if not isinstance(history_rows, list) or not history_rows:
+                raise RuntimeError("completed execution claim history not proven")
+            latest_id = history_rows[0][0]
         else:
             latest_id = conn.execute(
                 sa.select(attempts.c.attempt_id)
@@ -481,8 +472,10 @@ class DurableExecutionClaimRepo:
         # filled_qty_before_attempt is a snapshot, NOT a live rollup; using
         # it after a late old fill loses economic quantity.
         if compact_history:
-            has_other_attempts = int(attempt_row["_kr_other_attempt_count"]) != 0
-            known_other = int(attempt_row["_kr_other_filled_qty"])
+            previous_attempts = [qty for other_id, qty in history_rows
+                                 if str(other_id) != str(attempt_id)]
+            has_other_attempts = bool(previous_attempts)
+            known_other = sum(int(qty) for qty in previous_attempts if qty is not None)
         else:
             previous_attempts = conn.execute(
                 sa.select(attempts.c.cumulative_filled_qty)
