@@ -12,6 +12,7 @@ from trader.runtime_paths import runtime_path
 from trader.db.schema import schema_for_engine
 from trader.db.trading_epoch import active_trading_epoch_id, trading_epoch_enforced
 from trader.account_state import get_account_key
+from trader.kr.infinite.pb1_write_boundary import reserved_pb1_symbol, classify_close_custody
 
 logger = logging.getLogger(__name__)
 RECONCILE_GUARD_FILE = runtime_path("runtime", "reconcile_guard.json")
@@ -94,6 +95,8 @@ def close_stale_positions(
     kis_balance: dict[str, Any] | None = None,
     sell_fill_codes: Iterable[str] | None = None,
     runtime_dir: Path | None = None,
+    native_custody_evidence: dict[str, Any] | None = None,
+    custody_audit: dict[str, Any] | None = None,
 ) -> int:
     return close_stale_positions_guarded(
         engine=engine,
@@ -104,6 +107,8 @@ def close_stale_positions(
         kis_balance=kis_balance,
         sell_fill_codes=sell_fill_codes,
         runtime_dir=runtime_dir,
+        native_custody_evidence=native_custody_evidence,
+        custody_audit=custody_audit,
     )
 
 
@@ -146,6 +151,8 @@ def close_stale_positions_guarded(
     kis_balance: dict[str, Any] | None = None,
     sell_fill_codes: Iterable[str] | None = None,
     runtime_dir: Path | None = None,
+    native_custody_evidence: dict[str, Any] | None = None,
+    custody_audit: dict[str, Any] | None = None,
 ) -> int:
     inspector = sa.inspect(engine)
     columns = {col["name"] for col in inspector.get_columns("positions")}
@@ -171,10 +178,11 @@ def close_stale_positions_guarded(
         # the same symbol exists.
         open_conditions.append(schema.positions.c.status == "OPEN")
 
+    account_key = get_account_key(env=env)
     with engine.connect() as conn:
         # Only the current trading epoch may be reconciled against this account.
         active_epoch = active_trading_epoch_id(
-            conn, env=env, account_id=get_account_key(env=env),
+            conn, env=env, account_id=account_key,
             required=trading_epoch_enforced(),
         )
         if active_epoch is not None:
@@ -231,6 +239,24 @@ def close_stale_positions_guarded(
     for row in order_rows:
         open_order_codes.add(str((row or {}).get("code") or "").zfill(6))
 
+    # Classification is based on the independent raw native book, never
+    # the potentially pending-fill-fenced generic balance or replica quantity.
+    # One diagnostic per symbol, no claims/orders/positions are mutated by it.
+    dedicated = any(reserved_pb1_symbol(env=env, strategy=strategy, code=row.get("code"))
+                    for row in open_rows) or any(
+        reserved_pb1_symbol(env=env, strategy=strategy, code=code) for code in holdings_by_code
+    )
+    if dedicated:
+        evidence = classify_close_custody(engine=engine, configured_account=account_key,
+                                          epoch=active_epoch, native_evidence=native_custody_evidence)
+        if custody_audit is not None:
+            custody_audit["kodex"] = evidence
+        logger.warning(
+            "[KR_OWNER][PB1_CLOSE_WRITE_BLOCK] code=122630 owner_status=%s reason=%s "
+            "physical_qty=%s physical_count=%s source=%s action=NO_PB1_ECONOMIC_WRITE",
+            evidence["status"], evidence["reason"], evidence.get("qty"),
+            evidence.get("physical_custody_count"), evidence.get("source", "UNVERIFIED"),
+        )
     if not open_rows:
         logger.info("[STALE_DB][SOFT_CLOSE][SKIP] reason=no_open_positions rows_kept=0")
         return 0
@@ -245,6 +271,13 @@ def close_stale_positions_guarded(
         code = str((row or {}).get("code") or "").zfill(6)
         db_qty = int((row or {}).get("qty") or 0)
         db_avg = float((row or {}).get("avg_buy_price") or 0.0)
+
+        # The dedicated ownership boundary applies even on zero/missing,
+        # conflicting, already-matched, prior-cycle and incomplete balances.
+        # This is not a trade or data-repair authorization.
+        if reserved_pb1_symbol(env=env, strategy=strategy, code=code):
+            rows_kept += 1
+            continue
 
         if code in ambiguous_open_codes:
             rows_kept += 1

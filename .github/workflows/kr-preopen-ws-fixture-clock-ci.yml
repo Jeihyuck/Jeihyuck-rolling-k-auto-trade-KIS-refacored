@@ -1,0 +1,68 @@
+name: KR preopen websocket fixture clock isolation
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - "tests/kr/test_kr_20261013_ws_preopen_readonly.py"
+      - ".github/workflows/kr-preopen-ws-fixture-clock-ci.yml"
+permissions:
+  contents: read
+jobs:
+  reproduce-baseline-and-deterministic-clock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: "."
+      STRATEGY_ENV: practice
+      KIS_ENV: practice
+      DRY_RUN: "1"
+      LIVE_TRADING_ENABLED: "0"
+      ALLOW_REAL_ORDER: "0"
+      KIS_APP_KEY: ""
+      KIS_APP_SECRET: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -r requirements.txt pytest
+      - name: Reproduce both outcomes on exact untouched original fixture
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/ws-original" e41721b80f8ca2e8680dc793a1ddd3bee3d2b63f
+          cd "$RUNNER_TEMP/ws-original"
+          python - <<'PY'
+          import runpy, time
+          from types import SimpleNamespace
+          from pathlib import Path
+          launch = runpy.run_path(str(Path("tests/kr/test_kr_20261013_ws_preopen_readonly.py")))["launch_probe"]
+          original_fixture = launch.__globals__["fixture"]
+          outcomes = []
+          # Only client module time reference is controlled; unmodified fixture
+          # function, observer, actual client and server code remain exact base.
+          # Mock scheduling that consumes 121ms correctly reaches unavailable,
+          # contradicting the original semantic test's unconditional WAIT.
+          for seconds in (0.0, .121, 0.0, .121, 0.0, .121):
+              calls = []
+              clock_values = iter([100.0, 100.0, 100.0, 100.0+seconds])
+              def fixture():
+                  module = original_fixture()
+                  calls.append(module)
+                  if len(calls) == 1:
+                      module.time = SimpleNamespace(monotonic=lambda: next(clock_values, 100.0+seconds), time=time.time)
+                  return module
+              launch.__globals__["fixture"] = fixture
+              state, subscriptions, wire, rest = launch(missing=True)
+              expected = "OWNER_REACHABLE_BOOK_WAIT" if not seconds else "OWNER_UNAVAILABLE"
+              assert (state["ws"], subscriptions, wire, rest) == (expected, 0, ["PEEK"], 1)
+              assert state["order_authorization"] is False
+              outcomes.append((seconds, state["ws"]))
+          print("UNMODIFIED_BASELINE_CONTROLLED_CLOCK=" + repr(outcomes))
+          PY
+      - name: Verify production clock and policy are byte-identical
+        run: git diff --exit-code e41721b80f8ca2e8680dc793a1ddd3bee3d2b63f HEAD -- trader scripts
+      - name: Semantic fixture and explicit client expiry, no broker
+        run: python -m pytest -q -s -rs tests/kr/test_kr_20261013_ws_preopen_readonly.py tests/kr/test_kr_ws_shared_20261126.py tests/kr/test_kr_ws_shared_two_process_20261128.py
