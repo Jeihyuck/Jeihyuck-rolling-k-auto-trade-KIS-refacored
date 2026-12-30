@@ -102,6 +102,11 @@ class IsolatedPreparedUSSessionRuntime(IsolatedUSSessionRuntime):
                 return None
         return super().arm_buy(**inputs)
 
+    def observe_legacy_pb1_hard_stop(self,**inputs):
+        """Read-only V2 carry input, separate from executable PB1 roster."""
+        from .us_legacy_v2_observation import observe_legacy_hard_stop
+        return observe_legacy_hard_stop(self,**inputs)
+
     def activate_settled_pb1_holding(self,**inputs):
         from .us_prepared_roster import activate_settled_pb1_holding
         return activate_settled_pb1_holding(self,**inputs)
