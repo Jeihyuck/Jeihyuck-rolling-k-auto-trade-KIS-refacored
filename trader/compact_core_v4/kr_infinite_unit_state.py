@@ -130,7 +130,26 @@ def verified_terminal_unit(conn,buy,identity,res,kr_stage_tables=None):
 
 
 def read_ready_prior_unit(conn,buy,*,scope,cycle,kr_stage_tables=None):
-    """Bounded current unit + exact original receipt/cash/custody, no history scan."""
+    """Exact completed predecessor for BUY: strictly before the new trade date."""
+    return _read_proven_terminal_unit(conn,buy,scope=scope,cycle=cycle,
+        kr_stage_tables=kr_stage_tables,same_day=False)
+
+
+def read_same_day_terminal_unit_for_wait(conn,buy,*,scope,cycle,cash_snapshot_id,kr_stage_tables=None):
+    """Current-date terminal BUY evidence solely for no-action retirement.
+
+    Do not expose the predecessor digest or next-unit authority. The existing
+    new-BUY wrapper retains its strictly-earlier trading-date contract.
+    """
+    result=_read_proven_terminal_unit(conn,buy,scope=scope,cycle=cycle,
+        kr_stage_tables=kr_stage_tables,same_day=True)
+    if (result is None or result["state"].last_buy_date!=scope.trading_date
+            or result["cash_snapshot_id"]!=cash_snapshot_id):return None
+    return {k:result[k] for k in ("state","portfolio_epoch","holding","orderable")}
+
+
+def _read_proven_terminal_unit(conn,buy,*,scope,cycle,kr_stage_tables,same_day):
+    """Bounded exact original receipt/cash/custody proof, no history scan."""
     from hashlib import sha256
     from trader.execution_state import SemanticActionIdentity
     from trader.settlement.core import ExactKRCumulativeBuyObservation,canonical_settlement_key,_evidence_id
@@ -150,7 +169,7 @@ def read_ready_prior_unit(conn,buy,*,scope,cycle,kr_stage_tables=None):
         if not r["terminal"] or r["filled_qty"]!=r["qty"] or data["scope"]["account"]!=scope.account:
             return None
         ident=SemanticActionIdentity(**(data["identity"]|{"trade_date":date.fromisoformat(data["identity"]["trade_date"])}))
-        if (ident.lifecycle_id!=cycle or ident.trading_epoch_id!=scope.epoch or ident.trade_date>=scope.trading_date
+        if (ident.lifecycle_id!=cycle or ident.trading_epoch_id!=scope.epoch or (ident.trade_date!=scope.trading_date if same_day else ident.trade_date>=scope.trading_date)
                 or r["action_key"]!=ident.action_key or r["market"]!="KR" or r["account"]!=account
                 or r["symbol"]!="122630" or r["epoch"]!=scope.epoch
                 or not verified_terminal_unit(conn,buy,ident,r,kr_stage_tables)):
@@ -164,6 +183,27 @@ def read_ready_prior_unit(conn,buy,*,scope,cycle,kr_stage_tables=None):
                 or custody is None or custody["uncertain"] or custody["holding"]!=data["holding"]+r["filled_qty"]):
             return None
         g=buy.g
+        if same_day:
+            # The new no-action boundary additionally proves the current
+            # native full terminal economic action, not merely a closed row.
+            action=conn.execute(sa.select(g.actions).where(g.actions.c.action_key==ident.action_key)).mappings().one_or_none()
+            attempt=conn.execute(sa.select(g.attempts).where(g.attempts.c.attempt_id==r["attempt_id"])).mappings().one_or_none()
+            if (r["native_kr_order_required"] is not True or r["native_economics_mode"]!="KR_EXACT_CUMULATIVE_V1"
+                    or r["infinite_trade_date"]!=scope.trading_date or r["currency"]!="KRW"
+                    or r["terminal"] is not True or r["filled_qty"]!=r["qty"] or r["qty"]<=0
+                    or cash["previous_snapshot_id"]==cash["snapshot_id"] or
+                    any(ch not in "0123456789abcdef" for ch in cash["proof_digest"])
+                    or action is None or attempt is None
+                    or any(action[k]!=v for k,v in dict(env="practice",market="KR",account_id=account,
+                        trading_epoch_id=scope.epoch,strategy_owner="KR_INFINITE",lifecycle_id=cycle,
+                        action=ident.action,trade_date=scope.trading_date).items())
+                    or ident.action_instance is not None or action["action_instance"] is not None
+                    or action["action_state"]!="SATISFIED" or action["active_attempt_id"] is not None
+                    or action["target_qty"]!=r["qty"] or action["cumulative_filled_qty"]!=r["qty"]
+                    or action["remaining_target_qty"]!=0 or attempt["attempt_state"]!="FILLED"
+                    or attempt["authoritative"] is not True or attempt["action_key"]!=ident.action_key
+                    or attempt["client_order_key"]!=r["client_key"] or attempt["requested_qty"]!=r["qty"]
+                    or attempt["cumulative_filled_qty"]!=r["qty"]):return None
         ack=conn.execute(sa.select(g.ack_bindings).where(g.ack_bindings.c.attempt_id==r["attempt_id"])).mappings().one_or_none()
         j=conn.execute(sa.select(g.dispatch_journal).where(g.dispatch_journal.c.attempt_id==r["attempt_id"])).mappings().one_or_none()
         if (ack is None or j is None or j["action_key"]!=ident.action_key or j["writer_term"]!=r["writer_term"]
@@ -183,6 +223,7 @@ def read_ready_prior_unit(conn,buy,*,scope,cycle,kr_stage_tables=None):
             .where(a.c.settlement_key==lk)).mappings().one_or_none()
         amount=Decimal(r["filled_cost_micros"])/1_000_000
         if (z is None or z[a.c.applied_qty]!=r["qty"] or z[a.c.priced_qty]!=r["qty"] or z[a.c.applied_notional]!=amount
+                or (same_day and z[a.c.requested_qty]!=r["qty"])
                 or z[a.c.price_status]!="CONFIRMED" or z[a.c.settlement_status]!="SETTLED" or z[a.c.currency]!="KRW"
                 or any(z[a.c[col]]!=value for col,value in vars(ns).items())
                 or any(z[b.c[col]]!=value for col,value in vars(ns).items())
@@ -201,9 +242,11 @@ def read_ready_prior_unit(conn,buy,*,scope,cycle,kr_stage_tables=None):
             return None
         state=_decode_state(unit["state"]);meta=dict(state.metadata)
         meta.pop("fill_balance_pending",None);meta.pop("fill_balance_pending_attempts",None)
-        return dict(state=replace(state,metadata=meta),prior_attempt=r["attempt_id"],prior_unit=unit["unit_no"],
+        result=dict(state=replace(state,metadata=meta),prior_attempt=r["attempt_id"],prior_unit=unit["unit_no"],
             portfolio_epoch=unit["portfolio_epoch"],holding=custody["holding"],orderable=custody["orderable"],
             proof_digest=kr_proof_digest([unit["state_digest"],digest,cash["proof_digest"],custody["snapshot_id"],custody["revision"]]))
+        if same_day:result["cash_snapshot_id"]=cash["snapshot_id"]
+        return result
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,SettlementConflict):return None
 
 
