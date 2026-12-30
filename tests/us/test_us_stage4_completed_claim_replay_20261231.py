@@ -157,7 +157,7 @@ def snapshot(e):
         """)).all()
         fills=c.execute(sa.text("""
             SELECT symbol,client_order_key,qty,price_usd,meta->>'fill_evidence_type',
-                   meta->>'realized_pnl_usd',account_id,portfolio_epoch_id,position_cycle_id
+                   CAST(meta->>'realized_pnl_usd' AS numeric),account_id,portfolio_epoch_id,position_cycle_id
             FROM us_fills ORDER BY client_order_key
         """)).all()
         stages=c.execute(sa.text("""
