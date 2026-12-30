@@ -53,5 +53,5 @@ jobs:
                       raise RuntimeError("External socket blocked in isolated custody test")
           sys.addaudithook(guard)
           import pytest
-          raise SystemExit(pytest.main(["-q","-s","tests/kr/test_kr_infinite_readonly_projection.py","tests/kr/test_kr_kodex_close_write_boundary.py","tests/kr/test_kr_infinite_active_custody_audit_20261224.py","tests/test_portfolio_pnl_report.py"]))
+          raise SystemExit(pytest.main(["-q","-s","tests/kr/test_kr_infinite_readonly_projection.py","tests/kr/test_kr_kodex_close_write_boundary.py","tests/kr/test_kr_20261123_cross_owner_reconcile_integration.py","tests/kr/infinite/test_execution_claim_reconciliation.py","tests/kr/test_kr_infinite_active_custody_audit_20261224.py","tests/test_portfolio_pnl_report.py"]))
           PY

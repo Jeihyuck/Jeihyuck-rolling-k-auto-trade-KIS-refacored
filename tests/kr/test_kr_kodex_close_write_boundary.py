@@ -79,6 +79,18 @@ def test_repo_legacy_balance_and_auto_close_never_write_reserved_mirror(monkeypa
             for row,code in zip((before["mirror"],before["alias"],before["normal"]),("122630","A122630","005930"))])
     repo.update_position_fields(env="practice",strategy=STRATEGY,sid=1,mode=1,code="122630",
         fields={"qty":92,"avg_buy_price":110,"total_cost":10120,"realized_pnl":1000,"status":"CLOSED"})
+    assert repo.bootstrap_from_kis_holdings("practice",STRATEGY,1,1,
+        [{"pdno":"122630","hldg_qty":"92"}])==0
+    with pytest.raises(RuntimeError,match="KR_PB1_KODEX_IMPORT_OWNER_CONFLICT"):
+        repo.get_or_create_imported_cycle_for_kis_holding(env="practice",strategy=STRATEGY,
+            account_id="fixture",sid=1,mode=1,code="122630",market="KOSPI",qty=92,avg_price=110)
+    with pytest.raises(RuntimeError,match="KR_PB1_KODEX_FILL_WRITE_OWNER_CONFLICT"):
+        repo.apply_fill(env="practice",strategy=STRATEGY,sid=1,mode=1,code="A122630",market="KOSPI",
+            side="BUY",qty=13,price=110,fee=0,tax=0,filled_at=NOW)
+    with pytest.raises(RuntimeError,match="KR_PB1_KODEX_SELL_WRITE_OWNER_CONFLICT"):
+        repo.reconcile_sell_execution(env="practice",strategy=STRATEGY,sid=1,mode=1,code="122630",
+            market="KOSPI",confirmed_cumulative_qty=13,fill_price=110,filled_at=NOW,
+            position_cycle_id="fixture",portfolio_epoch_id="prior",order_id="fixture")
     assert repo.close_positions(env="practice",strategy=STRATEGY,codes=["122630","A122630","005930"])==1
     result=economics(e,schema)
     assert result["mirror"]==before["mirror"] and result["alias"]==before["alias"]
@@ -91,8 +103,14 @@ def test_existing_pb1_kodex_native_ccld_source_kept_unresolved(monkeypatch):
     import trader.reconcile_kis as rk
     from trader.run_context import RunContext
     e=_db();schema=schema_for_engine(e)
-    _,order_id=_accepted_sell(e,code="122630",ordered_qty=13,pre_qty=79,avg_price=50000,
+    # Seed historical PB1 data using ordinary fixture setup, then set the
+    # legacy reserved symbol directly in the *isolated test DB*; the new
+    # import guard must not create that row via the production entry point.
+    pos,order_id=_accepted_sell(e,code="005930",ordered_qty=13,pre_qty=79,avg_price=50000,
                               odno="0000040999",order_key="fixture-old-pb1-kodex")
+    with e.begin() as c:
+        c.execute(schema.positions.update().where(schema.positions.c.position_cycle_id==pos["position_cycle_id"]).values(code="122630"))
+        c.execute(schema.orders.update().where(schema.orders.c.order_id==order_id).values(code="122630"))
     with e.connect() as c:
         before=c.execute(sa.select(schema.positions).where(schema.positions.c.code=="122630")).mappings().all()
     kis=KISDailyReplay({"pdno":"122630","sll_buy_dvsn_cd":"01","ord_qty":"13","tot_ccld_qty":"13",
