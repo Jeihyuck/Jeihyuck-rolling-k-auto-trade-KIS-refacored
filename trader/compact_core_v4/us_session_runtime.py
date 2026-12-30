@@ -269,6 +269,11 @@ class IsolatedUSSessionRuntime:
             _us_runner_proof=p)
         return USRunnerOutcome(result.status,attempt_id,p.identity,p.qty)
 
+    def refresh_unarmed_runner(self,claim,**inputs):
+        """Re-evaluate an expired *unarmed* Runner from a new native claim."""
+        from .us_runner_quote_refresh import refresh_unarmed_runner
+        return refresh_unarmed_runner(self,claim,**inputs)
+
     def reserve_tqqq_tp(self,claim,*,native,verified_quote_owner,max_quote_age,**reservation):
         from trader.execution_state import SemanticActionIdentity
         from .tqqq_protection import evaluate_tqqq_protection
