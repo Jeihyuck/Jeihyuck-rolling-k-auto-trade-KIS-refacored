@@ -605,11 +605,21 @@ def _verified_guard_skip(focus, child_result, *, trade_date, session_run_id,
     # Explicit producer evidence is mandatory. Empty order summaries alone
     # cannot prove a skip. Unexpected BUY or unknown-side result stays fenced.
     orders = child_result.get("orders")
-    if (not expected or proof != expected or type(child_result.get("entry_intents")) is not int
+    def known_sell(order):
+        if not isinstance(order, dict):
+            return False
+        intent = order.get("intent")
+        if intent is not None and not isinstance(intent, dict):
+            return False
+        sides = [value for value in
+                 (order.get("side"), (intent or {}).get("side")) if value is not None]
+        return bool(sides) and all(isinstance(value, str) and value.upper() == "SELL"
+                                   for value in sides)
+    if (not expected or not isinstance(proof, dict)
+            or type(proof.get("session_generation")) is not int or proof != expected
+            or type(child_result.get("entry_intents")) is not int
             or child_result["entry_intents"] != 0 or not isinstance(orders, list)
-            or any(not isinstance(o, dict) or
-                   str((o.get("intent") if isinstance(o.get("intent"), dict) else {}).get("side")
-                       or o.get("side") or "").upper() != "SELL" for o in orders)):
+            or any(not known_sell(o) for o in orders)):
         return None
     return expected
 

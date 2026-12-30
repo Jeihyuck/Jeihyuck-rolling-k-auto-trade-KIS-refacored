@@ -320,7 +320,8 @@ def test_guard_skip_actual_trade_tick_with_independent_sell(tmp_path, monkeypatc
 def test_guard_skip_mixed_sell_no_ack_or_invalid_proof_fails_closed(tmp_path, monkeypatch):
     # One disposable SQLite store per independent child-result scenario.
     for n, mode in enumerate(("missing", "stale_tick", "generation", "wrong_session_generation",
-                              "missing_member", "unknown_side", "buy", "entry_intent", "child_lost")):
+                              "missing_member", "unknown_side", "buy", "contradictory_side",
+                              "entry_intent", "child_lost")):
         path = tmp_path / str(n)
         path.mkdir()
         clock, db, state, poll = _poll_case(path, monkeypatch)
@@ -335,6 +336,7 @@ def test_guard_skip_mixed_sell_no_ack_or_invalid_proof_fails_closed(tmp_path, mo
             elif mode == "missing_member": result["minute_focus_symbol_results"] = []
             elif mode == "unknown_side": result["orders"] = [{"status": "ACK"}]
             elif mode == "buy": result["orders"] = [{"side": "BUY", "status": "ACK"}]
+            elif mode == "contradictory_side": result["orders"] = [{"side": "BUY", "intent":{"side":"SELL"}, "status":"ACK"}]
             elif mode == "entry_intent": result["entry_intents"] = 1
             elif mode == "child_lost": result = None
             assert hot.acknowledge_locked_minute_slot(focus,state,result,
