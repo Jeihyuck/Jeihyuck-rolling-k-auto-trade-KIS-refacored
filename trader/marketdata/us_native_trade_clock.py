@@ -15,7 +15,7 @@ def native_us_trade_clock(*, exchange, local_day, local_time, kst_day, kst_time)
     the local clock is America/New_York; the explicit KST clock chooses the
     correct fall-back fold and rejects nonexistent local times.
     """
-    if exchange not in _US_EXCHANGES:
+    if not isinstance(exchange,str) or exchange not in _US_EXCHANGES:
         return None
     if not all(isinstance(s,str) and s.isascii() and s.isdecimal() and len(s)==n
                for s,n in ((local_day,8),(local_time,6),(kst_day,8),(kst_time,6))):
@@ -54,7 +54,7 @@ def proven_native_us_collector_quote(quote, *, symbol, exchange,
             return None
     if (not isinstance(quote,dict)
             or not isinstance(symbol,str) or not symbol.strip()
-            or exchange not in _US_EXCHANGES
+            or not isinstance(exchange,str) or exchange not in _US_EXCHANGES
             or quote.get("market")!="US"
             or quote.get("symbol")!=symbol.strip().upper()
             or quote.get("exchange")!=exchange

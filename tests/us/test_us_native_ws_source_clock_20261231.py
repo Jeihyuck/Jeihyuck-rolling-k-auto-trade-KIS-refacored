@@ -41,7 +41,8 @@ def test_exchange_dst_crosscheck_never_guesses():
     assert c("20260308","023000","20260308","163000") is None
     assert c("20260230","093000","20260302","233000") is None
     assert c("20260105","bad","20260105","233000") is None
-    assert native_us_trade_clock(exchange=None,local_day="20260105",local_time="093000",kst_day="20260105",kst_time="233000") is None
+    for exchange in (None,[],{},17):
+        assert native_us_trade_clock(exchange=exchange,local_day="20260105",local_time="093000",kst_day="20260105",kst_time="233000") is None
 
 
 def test_same_locked_generation_read_and_delayed_feed_are_distinct(monkeypatch):
