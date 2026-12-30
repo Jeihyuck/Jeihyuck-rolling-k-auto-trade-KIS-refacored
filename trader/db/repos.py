@@ -8761,7 +8761,7 @@ class PositionsRepo:
                 code=row.get("pdno") or row.get("code")))]
         if len(permitted) != len(holdings):
             logger.warning("[KR_OWNER][PB1_BOOTSTRAP_WRITE_BLOCK] code=122630 action=NO_PB1_ECONOMIC_WRITE")
-        if not permitted:
+        if holdings and not permitted:
             return 0
         holdings = permitted
         count = 0
