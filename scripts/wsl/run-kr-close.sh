@@ -211,6 +211,8 @@ ln -sfn "$(realpath --relative-to="$(dirname "$LATEST_LINK")" "$NULLIM_SESSION_L
     timeout --kill-after=10s 180s env KIS_ENV=practice STRATEGY_ENV=practice \
       PB1_SESSION=close WSL_RUN_SESSION=close WSL_RUN_MARKET=KR \
       NO_TRADE=1 DRY_RUN=1 DISABLE_REAL_TRADING=1 \
+      KIS_CCLD_EXCG_ID_DVSN_CD=ALL KIS_CCLD_FAIL_OPEN=0 \
+      DISABLE_LIVE_TRADING=1 LIVE_TRADING_ENABLED=0 KR_LIVE_TRADING_ENABLED=0 KR_ORDER_ARMED=0 ALLOW_REAL_ORDER=0 \
       python -m scripts.kr_nano_historical_preview_close
     nano_preview_rc=$?
     set -e

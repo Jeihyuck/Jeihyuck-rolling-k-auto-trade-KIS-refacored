@@ -1,5 +1,5 @@
 """Isolated post-close preview of exact no-send; no real KIS or DB writes."""
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout, redirect_stderr
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
@@ -7,6 +7,8 @@ from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 import sys
+import io
+import logging
 import os
 import subprocess
 import unittest
@@ -155,6 +157,27 @@ class NanoPreview(unittest.TestCase):
             with engine.execution_options(postgresql_readonly=True).connect() as db:
                 self.assertEqual("on",db.execute(sa.text("SHOW transaction_read_only")).scalar_one())
         finally:engine.dispose()
+
+    def test_mailed_child_outputs_only_sanitized_whitelist(self):
+        out=io.StringIO();err=io.StringIO()
+        def dependency():
+            print("PRIVATE_RAW_ACCOUNT_TEST")
+            print("PRIVATE_RAW_URL_TEST",file=sys.stderr)
+            logging.getLogger("fixture").critical("PRIVATE_RAW_LOG_TEST")
+            return preview._result("BLOCKED_NO_UNPROVEN_RELEASE",reason="SOURCE_UNAVAILABLE"),2
+        with patch.object(preview,"_run_worker",side_effect=dependency),redirect_stdout(out),redirect_stderr(err):
+            self.assertEqual(2,preview.main())
+        self.assertNotIn("PRIVATE_RAW",out.getvalue()+err.getvalue())
+        self.assertEqual(1,len(out.getvalue().splitlines()))
+        self.assertIn("BLOCKED_NO_UNPROVEN_RELEASE",out.getvalue())
+
+    def test_partial_exchange_or_fail_open_environment_rejected(self):
+        for key,value in (("KIS_CCLD_EXCG_ID_DVSN_CD","KRX"),("KIS_CCLD_FAIL_OPEN","1")):
+            with patch.dict(os.environ,{**preview.REQUIRED,key:value},clear=True):
+                res,rc=preview._run_worker()
+                self.assertEqual(2,rc)
+                self.assertEqual("PRACTICE_CLOSE_NO_TRADE_CONTRACT_REQUIRED",res["reason"])
+        self.assertEqual([],self.calls)
 
     def test_caller_cannot_pass_approval_digest(self):
         with self.assertRaises(TypeError):self.run_preview(approved_preview_sha256="a"*64)

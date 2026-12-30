@@ -6,11 +6,12 @@ Its only public output is a narrowly scoped status and the approval digest.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout, redirect_stderr
 from datetime import date, datetime, time
 from hashlib import sha256
 import io
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -31,7 +32,9 @@ SKIP_SHA = "cb261bf4253aa42e8f8370848edc4f1e799f88513c4441240a0ceb944eb31517"
 KST = ZoneInfo("Asia/Seoul")
 REQUIRED = {"KIS_ENV":"practice","STRATEGY_ENV":"practice","PB1_SESSION":"close",
             "WSL_RUN_SESSION":"close","WSL_RUN_MARKET":"KR","NO_TRADE":"1",
-            "DISABLE_REAL_TRADING":"1","DRY_RUN":"1"}
+            "DISABLE_REAL_TRADING":"1","DRY_RUN":"1","DISABLE_LIVE_TRADING":"1",
+            "LIVE_TRADING_ENABLED":"0","KR_LIVE_TRADING_ENABLED":"0","KR_ORDER_ARMED":"0","ALLOW_REAL_ORDER":"0",
+            "KIS_CCLD_EXCG_ID_DVSN_CD":"ALL","KIS_CCLD_FAIL_OPEN":"0"}
 
 
 def _regular_bytes(path, maximum):
@@ -121,7 +124,7 @@ def run_preview(*, engine, kis, root, now=None, source_provider=_private_source_
     return _result(result["state"],preview_sha256=digest)
 
 
-def main():
+def _run_worker():
     result=None;engine=None;rc=0
     try:
         if any(os.getenv(k)!=v for k,v in REQUIRED.items()):
@@ -143,7 +146,25 @@ def main():
         reason=str(exc) if isinstance(exc,ValueError) and re.fullmatch(r"[A-Z0-9_]{1,100}",str(exc)) else "SOURCE_UNAVAILABLE"
         result=_result("BLOCKED_NO_UNPROVEN_RELEASE",reason=reason);rc=2
     finally:
-        if engine is not None:engine.dispose()
+        if engine is not None:
+            try:engine.dispose()
+            except Exception:
+                result=_result("BLOCKED_NO_UNPROVEN_RELEASE",reason="SOURCE_UNAVAILABLE");rc=2
+    return result,rc
+
+
+def main():
+    # The existing KIS/HTTP library can log request URLs/account identifiers
+    # on transport failure. This child is included in automatic log mail.
+    # Suppress all dependency logging and prints before importing it, then
+    # emit only the scoped whitelisted result. Never mail a raw exception.
+    previous=logging.root.manager.disable
+    try:
+        logging.disable(logging.CRITICAL)
+        with open(os.devnull,"w",encoding="utf-8") as sink,redirect_stdout(sink),redirect_stderr(sink):
+            result,rc=_run_worker()
+    finally:
+        logging.disable(previous)
     print("[KR_NANO_HISTORICAL_PREVIEW] "+json.dumps(result,ensure_ascii=True,sort_keys=True),flush=True)
     return rc
 
