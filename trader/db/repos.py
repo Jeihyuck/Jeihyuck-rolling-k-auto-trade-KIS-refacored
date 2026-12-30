@@ -7586,6 +7586,13 @@ class PositionsRepo:
     def close_positions(self, *, env: str, strategy: str, codes: list[str]) -> int:
         if not codes:
             return 0
+        from trader.kr.infinite.pb1_write_boundary import reserved_pb1_symbol
+        permitted = [code for code in codes if not reserved_pb1_symbol(env=env, strategy=strategy, code=code)]
+        if len(permitted) != len(codes):
+            logger.warning("[KR_OWNER][PB1_AUTO_CLOSE_WRITE_BLOCK] code=122630 action=NO_PB1_ECONOMIC_WRITE")
+        codes = permitted
+        if not codes:
+            return 0
         with self.engine.begin() as conn:
             trading_epoch_id = active_trading_epoch_id(
                 conn,
@@ -7633,6 +7640,10 @@ class PositionsRepo:
         _conn: Any = None,
     ) -> None:
         if not fields:
+            return
+        from trader.kr.infinite.pb1_write_boundary import reserved_pb1_symbol
+        if reserved_pb1_symbol(env=env, strategy=strategy, code=code):
+            logger.warning("[KR_OWNER][PB1_POSITION_ECONOMIC_WRITE_BLOCK] code=122630 action=NO_PB1_ECONOMIC_WRITE")
             return
         values = dict(fields)
         fail_soft = set(values).isdisjoint({"qty", "avg_buy_price", "total_cost", "realized_pnl"})

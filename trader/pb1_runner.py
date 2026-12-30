@@ -6505,8 +6505,25 @@ def run_once(
                 reconcile_ok_local = bool(reconcile_result.get("ok"))
             except Exception:
                 logger.exception("[PB1][%s] reconcile_today failed", reason_label.upper())
+        native_custody_evidence = None
         try:
-            balance_snapshot = kis_obj.get_balance() if kis_obj else {}
+            if kis_obj is not None and env_effective == "practice" and getattr(kis_obj, "env", None) == "practice":
+                # Reuse this one native CLOSE balance for PB1 reconciliation
+                # and independent read-only ownership classification. Never
+                # relabel a wrapper cache or modified balance as fresh proof.
+                response = kis_obj.get_balance(force=True, return_source=True, return_raw=True)
+                if isinstance(response, tuple) and len(response) == 3:
+                    balance_snapshot, source, raw_snapshot = response
+                    from trader.kr.infinite.readonly_custody_projection import native_practice_account_key
+                    native_custody_evidence = {
+                        "raw_snapshot": raw_snapshot, "source": source,
+                        "broker_account": native_practice_account_key(kis_obj),
+                        "original_at": getattr(kis_obj, "_balance_cache_at", None),
+                    }
+                else:
+                    balance_snapshot = response
+            else:
+                balance_snapshot = kis_obj.get_balance() if kis_obj else {}
         except Exception as exc:
             logger.warning("[PB1][CLOSE][BALANCE][FAIL] reason=%s err=%s", reason_label, exc)
             balance_snapshot = {}
@@ -6515,6 +6532,7 @@ def run_once(
                 str((row or {}).get("code") or "").zfill(6)
                 for row in FillsRepo(engine).list_today_sell_fills((os.getenv("KIS_ENV") or "practice").lower())
             }
+            custody_audit = {}
             close_stale_positions(
                 engine=engine,
                 env=(os.getenv("KIS_ENV") or "practice").lower(),
@@ -6524,8 +6542,10 @@ def run_once(
                 kis_balance=balance_snapshot,
                 sell_fill_codes=sell_fill_codes,
                 runtime_dir=runtime_root_dir,
+                native_custody_evidence=native_custody_evidence,
+                custody_audit=custody_audit,
             )
-            close_stale_ok_local = True
+            close_stale_ok_local = custody_audit.get("kodex", {}).get("status") != "OWNERSHIP_CONFLICT"
         except Exception:
             logger.exception("[PB1][%s] close_stale_positions failed", reason_label.upper())
         if _close_lane is not None and _close_lane.mode == "FULL":
