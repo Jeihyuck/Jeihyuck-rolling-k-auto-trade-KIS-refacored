@@ -1,0 +1,54 @@
+name: US PB1 V3 Fresh Stage Scope
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'trader/us/execution/v3_stage_truth.py'
+      - 'trader/us/pb1/swing_runner_exit_v3.py'
+      - 'tests/us/test_us_v3_fresh_stage_scope.py'
+      - '.github/workflows/us-pb1-v3-fresh-stage-scope.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-stage-scope:
+    timeout-minutes: 12
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: us_stage_scope
+        ports:
+          - 55438:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d us_stage_scope"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install project dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Real V3 evaluation with exact isolated PostgreSQL stage scope
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_V3_STAGE_SCOPE_TEST_PG=1 python - <<'PY'
+          import sys
+          def guard(event,args):
+              if event in ("socket.connect","socket.getaddrinfo"):
+                  if not ((event=="socket.getaddrinfo" and args[0]=="127.0.0.1")
+                          or (event=="socket.connect" and args[1]==("127.0.0.1",55438))):
+                      raise RuntimeError("External socket blocked in isolated V3 test")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(["-q","-s","tests/us/test_us_v3_fresh_stage_scope.py"]))
+          PY
+      - name: Existing V3 strategy and exit router contracts
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 python -m pytest -q tests/us/test_us_v3_exit_router_boundary_20261105.py tests/us/test_us_v3_frozen_contract_20261105.py
