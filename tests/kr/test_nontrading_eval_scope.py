@@ -1,7 +1,7 @@
 """Exact source-gate replay: not a simulated order authorization."""
 import ast
 import logging
-import importlib.util
+import runpy
 import os
 from pathlib import Path
 import unittest
@@ -11,10 +11,8 @@ from trader.kr.nontrading_eval_scope import scoped_nontrading_eval_mode
 FLAG="NONTRADING_EVAL_MODE"
 ROOT=Path(__file__).resolve().parents[2]
 # Load the pure production env helpers without unrelated trader.utils package dependencies.
-_spec=importlib.util.spec_from_file_location("pb1_scope_env", ROOT/"trader/utils/env.py")
-_env=importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_env)
-parse_bool_any, env_bool = _env.parse_bool_any, _env.env_bool
+_env=runpy.run_path(str(ROOT/"trader/utils/env.py"))
+parse_bool_any, env_bool = _env["parse_bool_any"], _env["env_bool"]
 
 
 def source_replay(preflight=lambda:True):
