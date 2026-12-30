@@ -467,6 +467,7 @@ def _enrich_single_position(
     env: str,
     preloaded_risk_candidates: list[dict] | None = None,
     scoped_identity_cache: dict[tuple[str, str, str], bool] | None = None,
+    projected_identity: dict[str, str] | None = None,
 ) -> dict:
     """단일 position의 entry_price를 표준 contract로 채운다.
 
@@ -641,6 +642,10 @@ def _enrich_single_position(
              else load_us_position_risk_state_candidates(symbol, trade_date))
             if trade_date and identity_is_current else []
         )
+        # Account/config identity is recomputed by the original resolver.
+        # A changed identity must not consume another identity's projection.
+        if projected_identity is not None and projected_identity != identity and identity_is_current:
+            candidates = load_us_position_risk_state_candidates(symbol, trade_date)
         latest = _latest_exact_history_candidate(candidates, identity, "trade_date")
         lifecycle = ((latest.get("state") or {}).get("lifecycle") or {}) if isinstance(latest.get("state"), dict) else {}
         if lifecycle and _lifecycle_matches_identity(latest, lifecycle, identity):
@@ -783,12 +788,42 @@ def enrich_us_positions_for_exit(
         _normalize_symbol(pos.get("symbol")) for pos in positions
         if _normalize_symbol(pos.get("symbol")) and _safe_int(pos.get("qty")) > 0
     })
+    projected_identities: dict[str, dict[str, str]] = {}
     if trade_date and len(active_symbols) > 1:
         try:
             from trader.us.db.repos import load_us_position_risk_state_candidates_batch
-            risk_candidates_by_symbol = load_us_position_risk_state_candidates_batch(
-                active_symbols, trade_date
-            )
+            from trader.us.pb1.exit_risk_newest_day import load_exit_risk_candidates, newest_day_requested
+            # A duplicate broker symbol may carry a conflicting lifecycle.
+            # Do not narrow such symbols, even if their first row is exact.
+            projection = None
+            if newest_day_requested():
+                counts = {}
+                identities = {}
+                for pos in positions:
+                    sym = _normalize_symbol(pos.get("symbol"))
+                    if sym not in active_symbols:
+                        continue
+                    counts[sym] = counts.get(sym, 0) + 1
+                    # Only explicit canonical scope can attempt projection.
+                    # Do not resolve credentials or normalize legacy aliases
+                    # early; the original identity resolver still runs once.
+                    identity = {k: pos.get(k) for k in (
+                        "env", "account_id", "trading_epoch_id", "strategy_owner", "position_lifecycle_id",
+                    )}
+                    if (
+                        all(isinstance(v, str) and v and v == v.strip() for v in identity.values())
+                        and identity["env"] == "practice" and identity["strategy_owner"] == "US_STANDARD"
+                        and isinstance(pos.get("portfolio_epoch_id"), str) and pos["portfolio_epoch_id"]
+                        and pos.get("position_cycle_id") == identity["position_lifecycle_id"]
+                    ):
+                        identities[sym] = identity
+                identities = {sym: identity for sym, identity in identities.items() if counts[sym] == 1}
+                projection = load_exit_risk_candidates(active_symbols, trade_date, identities)
+            if projection is None:
+                risk_candidates_by_symbol = load_us_position_risk_state_candidates_batch(active_symbols, trade_date)
+            else:
+                risk_candidates_by_symbol, narrowed = projection
+                projected_identities = {sym: identities[sym] for sym in narrowed}
         except Exception as exc:
             logger.warning(
                 "[US_EXIT_RESOLVER][BATCH_CANDIDATES_WARN] symbols=%d err=%s action=per_symbol_fallback",
@@ -809,6 +844,8 @@ def enrich_us_positions_for_exit(
             ep = _enrich_single_position(
                 pos, trade_date=trade_date, env=env,
                 scoped_identity_cache=scoped_identity_cache,
+                **({"projected_identity": projected_identities[_normalize_symbol(pos.get("symbol"))]}
+                   if _normalize_symbol(pos.get("symbol")) in projected_identities else {}),
                 preloaded_risk_candidates=(
                     risk_candidates_by_symbol.get(_normalize_symbol(pos.get("symbol")))
                     if risk_candidates_by_symbol is not None else None
