@@ -3866,7 +3866,13 @@ def route_order(
             else:
                 _tp_quote = _refresh_expired_submitted_tp_quote_once(
                     intent, _tp_quote, symbol=symbol_upper, exchange=exchange,
-                    quote_reader=kis_client.get_us_price,
+                    # The ordinary client cache may retain KIS prices for
+                    # 20s, while TP permits KIS_CACHE only up to 5s. A late
+                    # refresh must use the same bounded native read as the
+                    # CREATED refresh or it simply returns the expired quote.
+                    quote_reader=lambda sym, venue: _read_tp_created_refresh_quote(
+                        kis_client, sym, venue,
+                    ),
                     verify_current_authority=_recheck_all_after_late_tp_get,
                     practice_live_grace=_tp_practice_live_grace,
                     practice_quote_evidence=_tp_practice_quote_evidence,
