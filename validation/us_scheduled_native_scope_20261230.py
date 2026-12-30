@@ -170,7 +170,9 @@ class Broker:
         return copy.deepcopy(self.raw)
     def get_orderable_cash(self, **kwargs): return 100000.
     def get_us_balance(self, **kwargs):
-        return {"rt_cd":"0","output1":[],
+        return {"rt_cd":"0","output1":[{"ovrs_pdno":p["symbol"],"ovrs_excg_cd":"NASD",
+                "ovrs_cblc_qty":str(p["qty"]),"ord_psbl_qty":str(p["orderable_qty"]),
+                "pchs_avg_pric":str(p["avg_cost"]),"ovrs_now_pric":str(p["current_px"])} for p in self.positions],
                 "output2":{},"balance_complete":True,"balance_authoritative":True}
     def set_before_order_http(self,callback): self.callback=callback
     def clear_before_order_http(self): self.callback=None
@@ -211,6 +213,8 @@ def worker_child(engine, provider, scope, generation, channel):
     from trader.us.execution import authoritative_reconcile_worker as worker
     try:
         engine.dispose(close=False)
+        os.environ["US_STAGE4_WORKER_PID"]=str(os.getpid())
+        os.environ["US_STAGE4_WORKER_START_TICKS"]=worker.stage4_process_start_ticks(os.getpid())
         with engine.connect() as writer:
             key=worker.advisory_key(scope)
             assert writer.execute(text("SELECT pg_try_advisory_lock(:k)"),{"k":key}).scalar_one()
@@ -219,7 +223,10 @@ def worker_child(engine, provider, scope, generation, channel):
                 while True:
                     command=channel.recv()
                     if command=="stop": return
-                    assert command=="cycle"
+                    if isinstance(command,tuple):
+                        assert command[0]=="cycle"
+                        provider.broker.raw=command[1];provider.broker.positions=command[2]
+                    else: assert command=="cycle"
                     result=worker.run_reconcile_once(provider=provider,trade_date=TD,
                          session_run_id="scheduled-fixture",writer_generation=generation,
                          conn=writer,scope=scope)
@@ -298,10 +305,37 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
     monkeypatch.setattr("trader.us.portfolio_cluster_guard.evaluate_portfolio_cluster_guard",lambda *a,**kw:{
        "portfolio_cluster_guard_status":"OK","portfolio_ai_tech_weight":0.,
        "portfolio_cluster_cap_violations":[],"cluster_guard_trim_intents":[],"cluster_guard_trim_notional":0.})
-    seen=[]
+    seen=[]; positive={"enabled":False,"accepted":[]}
     def entries(self,*args,**kwargs):
         viewed=args[6];seen.extend(str(row["symbol"]) for row in viewed)
         self.last_entry_diagnostics={"blocked":[],"accepted":0}
+        if not positive["enabled"]: return []
+        # Synthetic positive candidate; exact production acceptor, risk,
+        # claim/reservation and native fake boundary remain intact.
+        symbol="GD";qty=8;price=382.69
+        digest=hashlib.sha256(account.encode()).hexdigest()
+        cycle=hashlib.sha256("|".join((digest,EPOCH,PORTFOLIO,"US_STANDARD",symbol,TD,"NEW_POSITION_BUY")).encode()).hexdigest()[:32]
+        meta={"strategy_owner":"US_STANDARD","position_action":"NEW_POSITION_BUY",
+              "broker_account_hash":digest,"trading_epoch_id":EPOCH,
+              "portfolio_epoch_id":PORTFOLIO,"position_cycle_id":cycle,
+              "position_lifecycle_id":cycle,"entry_style_selected":"ENTRY_PULLBACK",
+              "theme_cluster":"OTHER","classification_source":"CI_FINAL30_OFFLINE","position_state":"NEW"}
+        intent={"trade_date":TD,"client_order_key":"scheduled-native-GD","symbol":symbol,"exchange":"NYSE",
+                "side":"BUY","qty":qty,"limit_price":price,"notional_usd":qty*price,
+                "strategy_owner":"US_STANDARD","sleeve_id":"US_STANDARD","strategy":"us_pb1",
+                "strategy_name":"us_pb1","strategy_version":"isolated-scheduled-v1",
+                "entry_style_selected":"ENTRY_PULLBACK","position_action":"NEW_POSITION_BUY",
+                "entry_reason":"ENTRY_PULLBACK","book":"SWING_BOOK","horizon":"SWING_CARRY",
+                "theme_cluster":"OTHER","classification_source":"CI_FINAL30_OFFLINE",
+                "position_state":"NEW","position_lifecycle_id":cycle,"position_cycle_id":cycle,
+                "portfolio_epoch_id":PORTFOLIO,"trading_epoch_id":EPOCH,"broker_account_hash":digest,"meta":meta,
+                "score_final":.95,"trend_score":.9,"rank_final30":1}
+        accepted=kwargs["intent_acceptor"](intent)
+        self.last_entry_diagnostics["accepted"]=int(accepted.allowed)
+        if accepted.allowed:
+            positive["accepted"].append(copy.deepcopy(intent))
+            return [intent]
+        self.last_entry_diagnostics["blocked"]=[str(getattr(accepted,"reason","UNKNOWN"))]
         return []
     monkeypatch.setattr(USPb1Engine,"evaluate_entries",entries)
     monkeypatch.setattr(trade_tick_runner,"_get_strategy_engine",lambda **kw:USPb1Engine(**kw))
@@ -362,8 +396,8 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         captured[verb]=captured.get(verb,0)+1
         for key,value in row_hits(stmt).items():
             if value: captured[key]=captured.get(key,0)+1
-    def ready():
-        parent.send("cycle");assert parent.poll(45),"real Stage4 child did not return READY"
+    def ready(command="cycle"):
+        parent.send(command);assert parent.poll(45),"real Stage4 child did not return READY"
         status,result=parent.recv();assert status=="OK",result
         health=worker.read_worker_health();assert health["worker_state"]=="READY"
         assert int(health["unresolved_count"])==0,health
@@ -411,19 +445,56 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         print("US_P0_SCHEDULED_CHANGED="+json.dumps({"count":count,"symbol":first,
               "native_qty":positions[0]["qty"],"hwm":float(leaf["high_watermark"]),"hits":dict(hits),
               "broker_calls":broker.calls},sort_keys=True))
+        # Separate positive actual scheduled BUY + native fake callback.
+        # The fixture's candidate signal is deterministic, but all route /
+        # claim / reservation gates are real and must pass without overrides.
+        provider.quote_override["GD"]=382.69
+        positive["enabled"]=True
+        ready();captured.clear();hits.clear();passes.clear();seen.clear()
+        sa.event.listen(engine,"before_cursor_execute",sql_counter)
+        try:
+            start=time.perf_counter();bought=tick(6);buy_wall=time.perf_counter()-start
+        finally:sa.event.remove(engine,"before_cursor_execute",sql_counter)
+        assert positive["accepted"],{"status":bought.get("status"),"reason":bought.get("reason"),"diagnostics":bought.get("entry_diagnostics"),"orders":bought.get("orders")}
+        assert broker.calls==[("BUY","GD",8,382.69)],{"calls":broker.calls,"result":bought}
+        # This is an explicitly synthetic native fill for the exact fake ACK.
+        # Reconcile using the genuine Stage4 writer and actual durable ledgers.
+        ack_call=copy.deepcopy(broker.calls)
+        raw_plus=raw+[{"pdno":"GD","ovrs_excg_cd":"NYSE","sll_buy_dvsn_cd":"02",
+                 "odno":"990001","ord_dt":TD.replace("-",""),"ord_tmd":"102000",
+                 "ft_ord_qty":"8","ft_ccld_qty":"8","nccs_qty":"0","ft_ccld_unpr3":"382.69","status":"FILLED"}]
+        p={"symbol":"GD","exchange":"NYSE","qty":8,"holding_qty":8,"orderable_qty":8,"sellable_qty":8,
+           "avg_cost":382.69,"current_px":382.69,"avg_price_usd":382.69,"current_price_usd":382.69,
+           "market_value_usd":8*382.69,"entry_price":382.69,"balance_source":"kis_balance_authoritative","meta":{}}
+        broker.positions.append(p);broker.raw=raw_plus
+        ready(("cycle",raw_plus,broker.positions))
+        with engine.connect() as c:
+            proof=c.execute(text("""SELECT o.status,o.qty_filled, f.qty AS fill_qty
+                FROM us_orders o JOIN us_fills f ON f.client_order_key=o.client_order_key
+                WHERE o.symbol='GD' AND o.side='BUY' AND o.trade_date=:d"""),{"d":TD}).mappings().one()
+        assert proof["status"]=="FILLED" and int(proof["qty_filled"])==int(proof["fill_qty"])==8,proof
+        # Same deterministic entry intent cannot send a second time after
+        # native settlement. Reuse the normal next tick, not an artificial
+        # same-order helper.
+        again=tick(7)
+        assert broker.calls==ack_call,(again,broker.calls)
+        positive["enabled"]=False
+        print("US_P0_SCHEDULED_POSITIVE="+json.dumps({"count":count,"buy_wall_sec":buy_wall,
+          "broker_calls":broker.calls,"filled_qty":int(proof["fill_qty"]),"duplicate_orders":0,
+          "sql":dict(captured),"hits":dict(hits)},sort_keys=True))
         # A real stale health row and dead worker are separate faults. Never
         # turn a read failure into authorization. No fake POST may occur.
         with engine.begin() as c:c.execute(text("UPDATE us_stage4_reconcile_health SET evidence_at=NOW()-INTERVAL '73 seconds' WHERE trading_epoch_id=:e"),{"e":EPOCH})
         with pytest.raises(RuntimeError,match="STALE"):worker.read_worker_health()
-        failed=tick(6);assert failed.get("reason")=="stage4_worker_evidence_unavailable",failed
-        assert not broker.calls
-        ready();assert worker.read_worker_health()["worker_state"]=="READY"
+        failed=tick(8);assert failed.get("reason")=="stage4_worker_evidence_unavailable",failed
+        assert broker.calls==ack_call
+        ready(("cycle",raw_plus,broker.positions));assert worker.read_worker_health()["worker_state"]=="READY"
         process.terminate();process.join(10)
         assert not process.is_alive()
         with pytest.raises(RuntimeError,match="PROCESS_DEAD"):worker.read_worker_health()
-        dead=tick(7);assert dead.get("reason")=="stage4_worker_evidence_unavailable",dead
-        assert not broker.calls
-        print("US_P0_SCHEDULED_FAULTS="+json.dumps({"count":count,"stale_fenced":True,"recovered":True,"dead_pid_fenced":True,"fake_orders":0}))
+        dead=tick(9);assert dead.get("reason")=="stage4_worker_evidence_unavailable",dead
+        assert broker.calls==ack_call
+        print("US_P0_SCHEDULED_FAULTS="+json.dumps({"count":count,"stale_fenced":True,"recovered":True,"dead_pid_fenced":True,"extra_orders":0}))
     finally:
         if process.is_alive():
             parent.send("stop");process.join(10)
