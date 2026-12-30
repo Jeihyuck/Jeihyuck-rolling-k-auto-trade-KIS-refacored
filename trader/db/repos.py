@@ -7436,6 +7436,9 @@ class PositionsRepo:
         Legacy/unproven rows are retained as audit history but closed before a
         clean current-epoch cycle is inserted.  No lifecycle metadata is copied.
         """
+        from trader.kr.infinite.pb1_write_boundary import reserved_pb1_symbol
+        if reserved_pb1_symbol(env=env, strategy=strategy, code=code):
+            raise RuntimeError("KR_PB1_KODEX_IMPORT_OWNER_CONFLICT")
         env_n, code_n = _norm_env(env), str(code).zfill(6)
         db_url = str(self.engine.url)
         with self.engine.begin() as conn:
@@ -7586,6 +7589,13 @@ class PositionsRepo:
     def close_positions(self, *, env: str, strategy: str, codes: list[str]) -> int:
         if not codes:
             return 0
+        from trader.kr.infinite.pb1_write_boundary import reserved_pb1_symbol
+        permitted = [code for code in codes if not reserved_pb1_symbol(env=env, strategy=strategy, code=code)]
+        if len(permitted) != len(codes):
+            logger.warning("[KR_OWNER][PB1_AUTO_CLOSE_WRITE_BLOCK] code=122630 action=NO_PB1_ECONOMIC_WRITE")
+        codes = permitted
+        if not codes:
+            return 0
         with self.engine.begin() as conn:
             trading_epoch_id = active_trading_epoch_id(
                 conn,
@@ -7633,6 +7643,10 @@ class PositionsRepo:
         _conn: Any = None,
     ) -> None:
         if not fields:
+            return
+        from trader.kr.infinite.pb1_write_boundary import reserved_pb1_symbol
+        if reserved_pb1_symbol(env=env, strategy=strategy, code=code):
+            logger.warning("[KR_OWNER][PB1_POSITION_ECONOMIC_WRITE_BLOCK] code=122630 action=NO_PB1_ECONOMIC_WRITE")
             return
         values = dict(fields)
         fail_soft = set(values).isdisjoint({"qty", "avg_buy_price", "total_cost", "realized_pnl"})
@@ -7967,6 +7981,9 @@ class PositionsRepo:
         realized PnL remains unresolved until a broker execution price arrives.
         Per-order cumulative markers make both phases idempotent.
         """
+        from trader.kr.infinite.pb1_write_boundary import reserved_pb1_symbol
+        if reserved_pb1_symbol(env=env, strategy=strategy, code=code):
+            raise RuntimeError("KR_PB1_KODEX_SELL_WRITE_OWNER_CONFLICT")
         confirmed_qty = max(0, int(confirmed_cumulative_qty or 0))
         if confirmed_qty <= 0:
             return {"qty_applied": 0, "pnl_qty_applied": 0}
@@ -8316,6 +8333,9 @@ class PositionsRepo:
         buy_cost_delta_override: float | None = None,
         _conn: Any = None,
     ) -> None:
+        from trader.kr.infinite.pb1_write_boundary import reserved_pb1_symbol
+        if reserved_pb1_symbol(env=env, strategy=strategy, code=code):
+            raise RuntimeError("KR_PB1_KODEX_FILL_WRITE_OWNER_CONFLICT")
         if entry_meta and not entry_meta_json:
             entry_meta_json = entry_meta
         entry_exit_plan = json_sanitize(entry_exit_plan or {})
@@ -8734,6 +8754,16 @@ class PositionsRepo:
     def bootstrap_from_kis_holdings(
         self, env: str, strategy: str, sid: int, mode: int, holdings: Iterable[dict], *, account_id: str | None = None
     ) -> int:
+        from trader.kr.infinite.pb1_write_boundary import reserved_pb1_symbol
+        holdings = list(holdings or [])
+        permitted = [row for row in holdings if not (
+            isinstance(row, dict) and reserved_pb1_symbol(env=env, strategy=strategy,
+                code=row.get("pdno") or row.get("code")))]
+        if len(permitted) != len(holdings):
+            logger.warning("[KR_OWNER][PB1_BOOTSTRAP_WRITE_BLOCK] code=122630 action=NO_PB1_ECONOMIC_WRITE")
+        if holdings and not permitted:
+            return 0
+        holdings = permitted
         count = 0
         account_key = account_id or get_account_key(env=env)
         with self.engine.begin() as conn:

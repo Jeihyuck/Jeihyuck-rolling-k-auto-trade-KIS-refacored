@@ -2139,6 +2139,16 @@ def reconcile_today(*, engine, kis: KisAPI, ctx: RunContext, trade_date: date | 
                     verified_infinite["filled_qty"],
                 )
                 continue
+        # Exact dedicated proof above is the only route that can classify a
+        # KODEX native execution for the common caller. A lingering PB1 source
+        # row is a conflict, not a grant to apply economic fills to a replica.
+        from trader.kr.infinite.pb1_write_boundary import reserved_pb1_symbol
+        if ((source_order is not None or kr_scope is None or strict_sell_targets is not None)
+                and (reserved_pb1_symbol(env=env, strategy=strategy, code=code)
+                     or reserved_pb1_symbol(env=env, strategy=(source_order or {}).get("strategy"), code=code))):
+            logger.error("[KR_OWNER][PB1_NATIVE_CCLD_WRITE_BLOCK] code=122630 "
+                         "reason=DEDICATED_OWNER_UNPROVEN_OR_CONFLICT action=KEEP_UNRESOLVED")
+            raise RuntimeError("KR_RECONCILE_KODEX_DEDICATED_OWNER_UNPROVEN")
         if strict_sell_targets is not None and not source_order:
             # A KIS ACK may have succeeded while orders.kis_odno failed to
             # persist (2026-10-30 NeoSem). The strict original-day all-pages

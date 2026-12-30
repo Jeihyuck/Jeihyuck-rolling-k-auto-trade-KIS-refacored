@@ -32,7 +32,11 @@ def ledger(monkeypatch):
     eng=_db();s=schema_for_engine(eng)
     pos=_open_position(eng,code="111111",qty=5,avg=1000)
     _open_position(eng,code="222222",qty=2,avg=2000)
-    _open_position(eng,code="122630",qty=66,avg=1000)
+    # Seed the historical imported PB1 mirror in the isolated audit fixture,
+    # not through a now-forbidden live PB1 import of the dedicated symbol.
+    old_mirror=_open_position(eng,code="999999",qty=66,avg=1000)
+    with eng.begin() as c:
+        c.execute(s.positions.update().where(s.positions.c.position_id==old_mirror["position_id"]).values(code="122630"))
     oid=str(uuid4());odno="0000000042"
     account=get_account_key(env="practice");key=f"KR_KIS_CUM:{sha256(account.encode()).hexdigest()}:20261218:{odno}:111111:SELL"
     raw={"odno":odno,"ord_dt":"20261218","pdno":"111111","sll_buy_dvsn_cd":"01","tot_ccld_qty":"5","tot_ccld_amt":"5050"}
