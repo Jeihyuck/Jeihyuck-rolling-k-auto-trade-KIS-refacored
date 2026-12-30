@@ -15,10 +15,12 @@ from trader.kr.session_child_identity import (
 def _datetime_ns(ns):
     return datetime(1970,1,1,tzinfo=timezone.utc)+timedelta(microseconds=ns//1000)
 
-def _owned_config_text(raw, owner):
+def _config_owner_status(raw, owner):
     """Accept only an exact, unambiguous owner object from TEXT/JSON/JSONB."""
+    if raw is None:
+        return "CONFIG_NULL"
     if not isinstance(raw,str) or len(raw)>1_000_000:
-        return False
+        return "CONFIG_INVALID_TEXT"
     def unique(pairs):
         result={}
         for key,value in pairs:
@@ -31,9 +33,14 @@ def _owned_config_text(raw, owner):
     try:
         config=json.loads(raw,object_pairs_hook=unique,parse_constant=invalid_constant)
     except (ValueError,TypeError,RecursionError):
-        return False
-    return isinstance(config,dict) and all(type(config.get(key)) is str and config[key]==value
-        for key,value in owner.fields().items())
+        return "CONFIG_MALFORMED"
+    if not isinstance(config,dict):
+        return "CONFIG_NOT_OBJECT"
+    if any(type(config.get(key)) is not str for key in owner.fields()):
+        return "CONFIG_OWNER_FIELDS_UNPROVEN"
+    if any(config[key]!=value for key,value in owner.fields().items()):
+        return "CONFIG_FOREIGN_OWNER_SCOPE"
+    return "MATCH"
 
 def close_returned_child_runs(engine, *, owner, start_ns, end_ns, child_rc, marker):
     if (not isinstance(owner,WrapperOwner) or owner.session not in {"am","afternoon"}
@@ -55,6 +62,9 @@ def close_returned_child_runs(engine, *, owner, start_ns, end_ns, child_rc, mark
     status="SESSION_CHILD_EXIT_UNVERIFIED" if child_rc else "SESSION_CHILD_RETURNED_OPEN_RUN"
     reason=f"WRAPPER_CHILD_RC_{child_rc}_RUN_NOT_TERMINAL"
     rows=[]
+    skipped={}
+    def skip(reason):
+        skipped[reason]=skipped.get(reason,0)+1
     with engine.begin() as conn:
         # Physical deployments can store this old column as TEXT even though
         # the SQLAlchemy model says JSON. CAST to TEXT works for both schemas,
@@ -72,7 +82,9 @@ def close_returned_child_runs(engine, *, owner, start_ns, end_ns, child_rc, mark
             raise RuntimeError("KR_CHILD_RETURN_CANDIDATE_BOUND_EXCEEDED")
         for candidate in pending:
             raw=candidate["config_text"]
-            if not _owned_config_text(raw,owner):
+            ownership=_config_owner_status(raw,owner)
+            if ownership!="MATCH":
+                skip(ownership)
                 continue
             # Lock only the exact matching candidate, not foreign rows from
             # the bounded discovery query; reprove the original snapshot
@@ -86,7 +98,8 @@ def close_returned_child_runs(engine, *, owner, start_ns, end_ns, child_rc, mark
             if engine.dialect.name=="postgresql":
                 fresh=fresh.with_for_update()
             locked=conn.execute(fresh).scalar_one_or_none()
-            if locked!=raw or not _owned_config_text(locked,owner):
+            if locked!=raw or _config_owner_status(locked,owner)!="MATCH":
+                skip("CANDIDATE_CHANGED_BEFORE_LOCK")
                 continue
             result=conn.execute(sa.update(table).where(*exact).values(
                 status=status,aborted_reason=reason,finished_at=sa.func.now(),
@@ -96,7 +109,7 @@ def close_returned_child_runs(engine, *, owner, start_ns, end_ns, child_rc, mark
             rows.append({"run_id":str(candidate["run_id"]),"strategy":candidate["strategy"],
                          "previous_status":candidate["status"],"new_status":status})
     return {"status":"RUN_LEDGER_TERMINALIZED_AFTER_CHILD_RETURN","session":owner.session,
-            "child_rc":child_rc,"updated_count":len(rows),"updated_runs":rows,
+            "child_rc":child_rc,"updated_count":len(rows),"updated_runs":rows,"skipped_reasons":skipped,
             "execution_truth":"UNVERIFIED","broker_orders_touched":0}
 
 def main(argv=None):
