@@ -595,10 +595,10 @@ class IsolatedKRSessionRuntime:
             new_snapshot_id=new_snapshot_id,broker_holding=broker_holding,broker_orderable=broker_orderable,
             verified_fresh_custody=verified_fresh_custody)
 
-    def complete_infinite_cycle(self,*,cycle,proof):
+    def complete_infinite_cycle(self,*,cycle,proof,revalidation=None):
         from .infinite_cycle_close import complete_native_cycle
-        return complete_native_cycle(self._cash_gate,scope=self._scope,writer_term=self._writer_term,now=self._protection.clock(),
-            cycle=cycle,proof=proof,outcomes=self._sell.outcomes,events=self._inbox.events,market="KR")
+        return complete_native_cycle(self._cash_gate,scope=self._scope,writer_term=self._writer_term,now=self._protection.clock,
+            cycle=cycle,proof=proof,outcomes=self._sell.outcomes,events=self._inbox.events,market="KR",revalidation=revalidation)
 
     def refresh_sell_cash(self,proof):
         return self._sell_cash_refresh.refresh(scope=self._scope,writer_term=self._writer_term,
@@ -610,11 +610,11 @@ class IsolatedKRSessionRuntime:
         return IsolatedBalancePoll(self._gateway,self._protection.clock).poll(
             scope=self._scope,writer_term=self._writer_term,read_balance=read_balance)
 
-    def refresh_pb1_balance_source(self, *, read_balance):
-        """Independent single account read to revision-fenced ordinary custody."""
-        from .balance_poll import refresh_pb1_custody_from_account
-        return refresh_pb1_custody_from_account(gateway=self._gateway,custody_refresh=self._custody_refresh,
-            workset=self._workset,writer_term=self._writer_term,clock=self._protection.clock,read_balance=read_balance)
+    def refresh_pb1_balance_source(self, *, read_balance, new_holding_capacity_per_symbol=None):
+        """Single original account read and exact automatic new PB1 holding admission."""
+        from .kr_new_holding_admission import refresh_pb1_balance_and_admit
+        return refresh_pb1_balance_and_admit(self,read_balance=read_balance,
+            capacity_per_symbol=new_holding_capacity_per_symbol)
 
     def retire_balance_no_send(self,*,identity,symbol,attempt_id,client_key):
         """Exact isolated no-transport recovery, separate from new decisions."""

@@ -46,11 +46,11 @@ class SymbolProtectionInbox(unittest.TestCase):
                 blocked=self.claim()
                 self.assertEqual(symbols[0],blocked.item.event.symbol)
                 self.assertIsNone(self.inbox.claim_next(self.s,Lane.PB1_PROTECTION,term=1))
-                for sym in symbols[1:]:
-                    first=self.claim();self.assertEqual(self.q(sym),first.item)
-                    self.assertTrue(self.inbox.finish(first))
-                    second=self.claim();self.assertEqual(self.q(sym,2),second.item)
-                    self.assertTrue(self.inbox.finish(second))
+                # Each available symbol gets one turn, retaining its own FIFO.
+                for seq in (1,2):
+                    for sym in sorted(symbols[1:]):
+                        claim=self.claim();self.assertEqual(self.q(sym,seq),claim.item)
+                        self.assertTrue(self.inbox.finish(claim))
                 self.assertIsNone(self.claim())
                 self.assertTrue(self.inbox.finish(blocked,retry=True))
                 first=self.claim();self.assertEqual(blocked.item,first.item)
@@ -71,6 +71,63 @@ class SymbolProtectionInbox(unittest.TestCase):
         recovered=[self.claim(2) for _ in symbols]
         self.assertCountEqual(symbols,[c.item.event.symbol for c in recovered])
         self.assertIsNone(self.claim(2))
+    def test_failed_claim_does_not_advance_durable_cursor_or_takeover_fence(self):
+        a,b,c=self.configure_quota("US",3)
+        for sym in (a,b,c):self.assertEqual("QUEUED",self.inbox.offer(self.q(sym)))
+        first=self.claim()
+        self.assertEqual(a,first.item.event.symbol);self.assertTrue(self.inbox.finish(first,retry=True))
+        lane=self.inbox.lanes
+        def cursor():
+            with self.engine.connect() as conn:
+                return conn.execute(sa.select(lane.c.last_claimed_symbol)).scalar_one()
+        self.assertEqual(a,cursor());self.assertIsNone(self.claim(2));self.assertEqual(a,cursor())
+        if self.engine.dialect.name=="postgresql":
+            # Force an actual database constraint violation in the modifying
+            # CTE after the candidate event is selected. Both writes roll back.
+            self.assertEqual("S1",b)
+            with self.engine.begin() as db:
+                db.execute(sa.text("ALTER TABLE cc_v4_iso_decision_lane ADD CONSTRAINT fixture_cursor_failure CHECK (last_claimed_symbol <> 'S1')"))
+            try:
+                with self.assertRaises(sa.exc.IntegrityError):self.claim()
+            finally:
+                with self.engine.begin() as db:
+                    db.execute(sa.text("ALTER TABLE cc_v4_iso_decision_lane DROP CONSTRAINT fixture_cursor_failure"))
+        else:
+            def fail_after_claim(conn,db_cursor,statement,params,context,executemany):
+                if "UPDATE CC_V4_ISO_DECISION_LANE SET LAST_CLAIMED_SYMBOL" in statement.upper():
+                    raise RuntimeError("fixture cursor update failure")
+            sa.event.listen(self.engine,"before_cursor_execute",fail_after_claim)
+            try:
+                with self.assertRaises(RuntimeError):self.claim()
+            finally:sa.event.remove(self.engine,"before_cursor_execute",fail_after_claim)
+        self.assertEqual(a,cursor())
+        self.engine.dispose();self.inbox=IsolatedDurableDecisionInbox(self.engine)
+        self.assertEqual(b,self.claim().item.event.symbol)
+        self.assertEqual(b,cursor())
+        self.assertTrue(self.inbox.takeover(self.s,Lane.PB1_PROTECTION,prior_term=1,new_term=2,isolated_owner_stopped=True))
+        self.assertEqual(b,cursor())
+        self.assertIsNone(self.claim(1))
+        self.assertEqual(c,self.claim(2).item.event.symbol)
+
+    def test_claim_cursor_uses_one_postgres_mutating_roundtrip(self):
+        a,b=self.configure_quota("US",2)
+        for sym in (a,b):self.assertEqual("QUEUED",self.inbox.offer(self.q(sym)))
+        statements=[]
+        def counted(conn,cursor,stmt,params,context,executemany):statements.append(stmt.upper())
+        sa.event.listen(self.engine,"before_cursor_execute",counted)
+        try:self.assertEqual(a,self.claim().item.event.symbol)
+        finally:sa.event.remove(self.engine,"before_cursor_execute",counted)
+        changing=[s for s in statements if "UPDATE CC_V4_ISO_DECISION_EVENT" in s
+            or "UPDATE CC_V4_ISO_DECISION_LANE SET LAST_CLAIMED_SYMBOL" in s]
+        if self.engine.dialect.name=="postgresql":
+            self.assertEqual(1,len(changing));self.assertIn("WITH CLAIMED_ADVISORY",changing[0])
+            self.assertIn("UPDATE CC_V4_ISO_DECISION_EVENT",changing[0])
+            self.assertIn("UPDATE CC_V4_ISO_DECISION_LANE SET LAST_CLAIMED_SYMBOL",changing[0])
+        else:self.assertEqual(2,len(changing))
+        with self.engine.connect() as db:
+            self.assertEqual(a,db.execute(sa.select(self.inbox.lanes.c.last_claimed_symbol)).scalar_one())
+        self.assertEqual(b,self.claim().item.event.symbol)
+
     def test_symbol_a_block_does_not_prevent_b_reservation(self):
         a,b=self.initialize("KR")
         with self.engine.begin() as c:
@@ -124,8 +181,8 @@ class SymbolProtectionInbox(unittest.TestCase):
                     for seq in (1,2):
                         self.assertEqual("QUEUED",self.inbox.offer(self.q(sym,seq)))
                 self.assertEqual(2*n,self.count(self.inbox.events))
-                for sym in symbols[1:]:
-                    for seq in (1,2):
+                for seq in (1,2):
+                    for sym in sorted(symbols[1:]):
                         claim=self.claim()
                         self.assertEqual(self.q(sym,seq),claim.item)
                         self.assertTrue(self.inbox.finish(claim))
@@ -205,7 +262,7 @@ class SymbolProtectionInbox(unittest.TestCase):
                     self.assertEqual("SYMBOL_BACKPRESSURE",self.inbox.offer(self.q(symbols[0],3)))
                     self.assertEqual("DUPLICATE",self.inbox.offer(self.q(symbols[0])))
                     for seq in (1,2):
-                        for symbol in symbols:
+                        for symbol in sorted(symbols):
                             claim=self.claim()
                             self.assertEqual(self.q(symbol,seq),claim.item)
                             self.assertTrue(self.inbox.finish(claim))

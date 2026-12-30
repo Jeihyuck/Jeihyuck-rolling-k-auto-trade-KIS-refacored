@@ -109,7 +109,12 @@ def freeze_daily_source(source, ranked_symbols, daily_by_symbol):
                     or raw.get("symbol", raw.get("code")) != symbol
                     or ("code" in raw and raw["code"] != symbol)
                     or raw.get("market", "US") != "US"
-                    or raw.get("source") != source.native_source):
+                    or raw.get("source") != source.native_source
+                    # Exact prior exchange dates attest canonical legacy rows
+                    # without a completion field. An explicitly supplied flag
+                    # can contradict that attestation; never treat false,
+                    # null or truthy non-boolean input as a completed bar.
+                    or ("complete" in raw and raw["complete"] is not True)):
                 status = "INVALID_DAILY_SOURCE"
                 break
             # Same positive finite conversion as the native Decimal fix.

@@ -37,6 +37,9 @@ class IsolatedDurableDecisionInbox:
           sa.Column("key",sa.String(64),primary_key=True),
           sa.Column("term",sa.Integer,nullable=False),sa.Column("capacity",sa.Integer,nullable=False),
           sa.Column("symbol_capacity",sa.Integer),
+          # Advisory fairness only. Preserved over retry/restart/takeover,
+          # never part of the economic writer or position ownership proof.
+          sa.Column("last_claimed_symbol",sa.String),
           sa.CheckConstraint("term>=1 AND capacity>=1"),
           sa.CheckConstraint("symbol_capacity IS NULL OR symbol_capacity>=1"))
         self.symbols=sa.Table("cc_v4_iso_decision_symbol",self.metadata,
@@ -176,8 +179,10 @@ class IsolatedDurableDecisionInbox:
     def claim_next_pb1_symbol(self,scope,*,term,allowed_symbols=None):
         """Allow different PB1 symbols to progress while one needs recovery.
 
-        Exactly one active claim per symbol. No earlier same-symbol event is
-        skipped, and a lane takeover fences every earlier claim. This only
+        Exactly one active claim per symbol. Rotate among available symbols
+        after each successful ordinary claim (including returned retries);
+        preserve same-symbol FIFO and existing verified urgent priority.
+        A lane takeover fences every earlier claim. This only
         releases advisory work, never the account order writer or custody gate.
         Existing isolated DBs need a freshly created test schema; no deployment.
         """
@@ -303,11 +308,39 @@ class IsolatedDurableDecisionInbox:
                     active.add(prior.event.symbol)
                 if active:q=q.where(self.events.c.symbol.not_in(active))
             elif c.execute(sa.select(self.events.c.id).where(self.events.c.lane_key==k,self.events.c.state=="CLAIMED").limit(1)).first() is not None:return None
-            row=c.execute(q.order_by(self.events.c.urgent_hard.desc(),self.events.c.id).limit(1)).mappings().one_or_none()
+            order=[self.events.c.urgent_hard.desc()]
+            cursor=owner["last_claimed_symbol"]
+            if per_symbol and cursor is not None:
+                # One bounded round across symbols, even if a prior worker
+                # returns its claim to PENDING continuously. Within a symbol,
+                # retain the existing urgent/FIFO order. No rows dropped.
+                order.extend((sa.case((self.events.c.symbol>cursor,0),else_=1),self.events.c.symbol))
+            order.append(self.events.c.id)
+            row=c.execute(q.order_by(*order).limit(1)).mappings().one_or_none()
             if row is None:return None
             item=self._verified_row(row,scope,lane)
             token=uuid4().hex
-            c.execute(self.events.update().where(self.events.c.id==row["id"]).values(state="CLAIMED",token=token,term=term))
+            claim=self.events.update().where(self.events.c.id==row["id"],
+                self.events.c.state=="PENDING").values(state="CLAIMED",token=token,term=term)
+            cursor_changed=per_symbol and cursor!=item.event.symbol
+            if cursor_changed and c.dialect.name=="postgresql":
+                # Same account-independent lane lock and transaction; the
+                # PostgreSQL modifying CTE returns the exact claimed row. No
+                # second network round trip for an ordinary changed cursor.
+                # Failure of either write rolls both back.
+                claimed=claim.returning(self.events.c.id).cte("claimed_advisory")
+                advanced=c.execute(self.lanes.update().where(self.lanes.c.key==k,self.lanes.c.term==term,
+                    sa.exists(sa.select(claimed.c.id))).values(last_claimed_symbol=item.event.symbol)
+                    .returning(self.lanes.c.key)).scalar_one_or_none()
+                if advanced!=k:raise RuntimeError("advisory claim/cursor changed under lane lock")
+            else:
+                if c.execute(claim).rowcount!=1:
+                    raise RuntimeError("advisory claim changed under lane lock")
+                if cursor_changed:
+                    # SQLite has no modifying CTE. Same atomic transaction.
+                    advanced=c.execute(self.lanes.update().where(self.lanes.c.key==k,self.lanes.c.term==term)
+                        .values(last_claimed_symbol=item.event.symbol))
+                    if advanced.rowcount!=1:raise RuntimeError("advisory cursor changed under lane lock")
             return DurableDecisionClaim(scope,lane,term,row["identity"],token,item)
     @staticmethod
     def _verified_row(row,scope,lane):

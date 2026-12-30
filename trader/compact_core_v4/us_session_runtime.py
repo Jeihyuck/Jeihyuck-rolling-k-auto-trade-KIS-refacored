@@ -269,6 +269,11 @@ class IsolatedUSSessionRuntime:
             _us_runner_proof=p)
         return USRunnerOutcome(result.status,attempt_id,p.identity,p.qty)
 
+    def refresh_unarmed_runner(self,claim,**inputs):
+        """Re-evaluate an expired *unarmed* Runner from a new native claim."""
+        from .us_runner_quote_refresh import refresh_unarmed_runner
+        return refresh_unarmed_runner(self,claim,**inputs)
+
     def reserve_tqqq_tp(self,claim,*,native,verified_quote_owner,max_quote_age,**reservation):
         from trader.execution_state import SemanticActionIdentity
         from .tqqq_protection import evaluate_tqqq_protection
@@ -568,11 +573,11 @@ class IsolatedUSSessionRuntime:
         except SettlementConflict:return "TQQQ_NATIVE_CANCEL_PROOF_UNVERIFIED"
         return IsolatedCancelRecovery(self._gateway,tqqq_stage_tables=(self._sell.outcomes,self._inbox.events)).apply(identity=identity,symbol="TQQQ",attempt_id=attempt_id,proof=proof)
 
-    def complete_tqqq_cycle(self,*,cycle,proof):
+    def complete_tqqq_cycle(self,*,cycle,proof,revalidation=None):
         from .tqqq_cycle_close import complete_cycle
         return complete_cycle(self._cash_gate,scope=self._scope,writer_term=self._writer_term,
-            now=self._gate.clock(),cycle=cycle,proof=proof,outcomes=self._sell.outcomes,events=self._inbox.events)
+            now=self._gate.clock,cycle=cycle,proof=proof,outcomes=self._sell.outcomes,events=self._inbox.events,revalidation=revalidation)
 
     def refresh_sell_cash(self, proof):
         return self._sell_cash_refresh.refresh(scope=self._scope,writer_term=self._writer_term,
-            now=self._gate.clock(),proof=proof)
+            now=self._gate.clock,proof=proof)

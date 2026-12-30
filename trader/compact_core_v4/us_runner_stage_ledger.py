@@ -215,7 +215,7 @@ def validate_runner_reservation(conn,g,proof,*,scope,identity,symbol,qty,custody
     return prior.digest==proof.stage_digest and stage_eligible(prior,proof.stage)
 
 
-def linked_runner_current(conn,g,*,scope,identity,symbol,attempt_id,custody,outcomes,events,now):
+def linked_runner_current(conn,g,*,scope,identity,symbol,attempt_id,custody,outcomes,events,now,return_quote=False):
     """Recheck exact durable quote/lifecycle/stage under final account lock.
 
     Exclude only the current linked reservation from prior-stage truth. A
@@ -226,7 +226,9 @@ def linked_runner_current(conn,g,*,scope,identity,symbol,attempt_id,custody,outc
     if not is_runner_action(identity):return False
     source=a.join(r,r.c.action_key==a.c.action_key).join(t,t.c.attempt_id==r.c.attempt_id).join(
         p,p.c.attempt_id==r.c.attempt_id).join(o,o.c.attempt_id==r.c.attempt_id).join(e,e.c.identity==o.c.identity)
-    rows=conn.execute(sa.select(a,r,t,p,o,e).select_from(source).where(a.c.action_key==identity.action_key).limit(2)).mappings().all()
+    f=g.us_runner_quote_refresh
+    source=source.outerjoin(f,f.c.attempt_id==r.c.attempt_id)
+    rows=conn.execute(sa.select(a,r,t,p,o,e,f).select_from(source).where(a.c.action_key==identity.action_key).limit(2)).mappings().all()
     if len(rows)!=1 or rows[0][r.c.attempt_id]!=attempt_id:return False
     row=rows[0];raw=row[p.c.payload]
     try:
@@ -240,11 +242,20 @@ def linked_runner_current(conn,g,*,scope,identity,symbol,attempt_id,custody,outc
                 or row[o.c.native_quote_deadline]!=proof["quote_deadline"]):
             return False
         deadline=datetime.fromisoformat(proof["quote_deadline"])
-        if not matched[2].event.observed_at<=now<=deadline:return False
+        from .native_quote_generation_fence import NativeQuoteGenerationFence
+        expected=NativeQuoteGenerationFence.deadline_digest(row[o.c.identity],row[o.c.digest],identity.action_key,
+            attempt_id,row[o.c.native_quote_deadline])
+        if row[o.c.native_quote_deadline_digest]!=expected:return False
+        from .us_runner_quote_refresh import effective_quote
+        refreshed={c.name:row[c] for c in f.c} if row[f.c.attempt_id] is not None else None
+        effective=effective_quote(conn,identity=identity,original=(matched[2],deadline),
+            events=events,original_data=proof,row=refreshed)
+        if effective is None or not effective[0].event.observed_at<=now<=effective[1]:return False
         physical=dict(market="US",account=identity.account_id,symbol=symbol)
         if not runner_no_other_orders(conn,g,physical,exclude_attempt=attempt_id):return False
         prior=read_runner_stages(conn,g,scope=scope,symbol=symbol,cycle=identity.lifecycle_id,
             native_lifecycle=proof["native_lifecycle"],portfolio_epoch=proof["portfolio_epoch"],
             contract_sha=identity.action_instance,outcomes=o,events=e,exclude_action_key=identity.action_key)
-        return prior.digest==proof["stage_digest"] and stage_eligible(prior,proof["stage"])
+        if not (prior.digest==proof["stage_digest"] and stage_eligible(prior,proof["stage"])):return False
+        return effective if return_quote else True
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False

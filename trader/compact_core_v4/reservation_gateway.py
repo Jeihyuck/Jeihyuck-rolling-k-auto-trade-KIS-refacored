@@ -51,6 +51,11 @@ class IsolatedReservationGateway:
             sa.Column("cycle",sa.String,nullable=False),sa.Column("stage",sa.String,nullable=False),
             sa.Column("payload",sa.JSON,nullable=False),sa.Column("proof_digest",sa.String(64),nullable=False),
             sa.Index("ix_cc_v4_iso_us_runner_proof_cycle","account","cycle","stage"))
+        self.us_runner_quote_refresh=sa.Table("cc_v4_iso_us_runner_quote_refresh",self.metadata,
+            sa.Column("attempt_id",sa.String,primary_key=True),
+            sa.Column("event_id",sa.String(64),unique=True,nullable=False),
+            sa.Column("proof",sa.JSON,nullable=False),
+            sa.Column("original_digest",sa.String(64),nullable=False))
         self.writer = sa.Table("cc_v4_iso_writer", self.metadata,
             sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
             sa.Column("epoch",sa.String,nullable=False),sa.Column("term",sa.Integer,nullable=False))

@@ -1,0 +1,112 @@
+name: Compact Core V4 six pending validation only
+on:
+  pull_request:
+    branches: [compact-core]
+    paths:
+      - "validation/cc_v4_six_pending_benchmark_20261231.py"
+      - ".github/workflows/cc-v4-six-pending-validation-only.yml"
+permissions:
+  contents: read
+jobs:
+  source-and-native-paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ["0", "1"]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      BASELINE: 5f96baaf71277047caf0836338613e4fb64105d7
+      HEADS: 'e82438c8f7e159a513f2346344c3c3f427e61c2b 95d9f2c05fe6f3bcaac1ecb61fa9c403b636c5e5 71f2a824561cf6a9c5622a6c65841217e040cfe4 858349dead8230a2e6478711774c80348462cf0a bb771cacfd84ec5ce97cbed883130c1514e3d535 d2e2ae7d02521450db8d70f45433741708756f2b'
+      PG: ${{ matrix.pg }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Independent sequential native git merge reproduces exact candidate tree
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/cc-merge-check" "$BASELINE"
+          for sha in $HEADS; do
+            git -C "$RUNNER_TEMP/cc-merge-check" -c user.name=validation -c user.email=validation@example.invalid merge --no-ff --no-edit "$sha"
+          done
+          CHECKED=$(git -C "$RUNNER_TEMP/cc-merge-check" rev-parse HEAD)
+          git diff --exit-code "$CHECKED" HEAD -- trader tests migrations
+          echo "V4_SIX_EXACT_TREE_VERIFIED $BASELINE $HEADS"
+      - name: Same exact fixture in the unmodified baseline and full candidate
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/cc-baseline" "$BASELINE"
+          mkdir -p "$RUNNER_TEMP/cc-baseline/validation"
+          cp validation/cc_v4_six_pending_benchmark_20261231.py "$RUNNER_TEMP/cc-baseline/validation/"
+          for name in test_kr_new_holding_admission.py test_us_prepared_lifecycle.py test_infinite_cycle_close_live_revalidation.py; do
+            cp "tests/compact_core_v4_db/$name" "$RUNNER_TEMP/cc-baseline/tests/compact_core_v4_db/$name"
+            sha256sum "tests/compact_core_v4_db/$name" "$RUNNER_TEMP/cc-baseline/tests/compact_core_v4_db/$name"
+          done
+          git -C "$RUNNER_TEMP/cc-baseline" diff --exit-code HEAD -- trader migrations
+          sha256sum validation/cc_v4_six_pending_benchmark_20261231.py "$RUNNER_TEMP/cc-baseline/validation/cc_v4_six_pending_benchmark_20261231.py"
+      - name: Matched normal native full paths, no external I/O, isolated runtime
+        run: |
+          mkdir -p "$RUNNER_TEMP/cc-results"
+          set +e
+          CANDIDATE_RC=0
+          BASELINE_RC=0
+          for rep in 0 1 2 3; do
+            for case in kr_full us_full5 us_full10 us_full15 kr_cycle us_cycle; do
+              if ((rep % 2 == 0)); then arms="baseline candidate";else arms="candidate baseline";fi
+              for arm in $arms; do
+                if [ "$arm" = baseline ]; then work="$RUNNER_TEMP/cc-baseline"; else work="$PWD"; fi
+                (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$work" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$PG" V4_REP="$rep" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python validation/cc_v4_six_pending_benchmark_20261231.py "$case") 2>&1 | tee -a "$RUNNER_TEMP/cc-results/$arm.log"
+                rc=${PIPESTATUS[0]}
+                if [ "$rc" != 0 ]; then
+                  if [ "$arm" = baseline ]; then BASELINE_RC=1; else CANDIDATE_RC=1; fi
+                fi
+              done
+            done
+          done
+          echo "baseline_rc=$BASELINE_RC candidate_rc=$CANDIDATE_RC"
+          test "$BASELINE_RC" = 0 && test "$CANDIDATE_RC" = 0
+      - name: Full lifecycle evidence parity, separate whole-fixture elapsed and SQL
+        run: |
+          python - <<'PY'
+          import json,math,os,statistics
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])/"cc-results"
+          marker="V4_SIX_NATIVE_BENCH="
+          rows={a:[json.loads(l.split(marker,1)[1]) for l in (root/(a+".log")).read_text().splitlines() if l.startswith(marker)] for a in ("baseline","candidate")}
+          cases=("kr_full","us_full5","us_full10","us_full15","kr_cycle","us_cycle")
+          expected={(c,r) for c in cases for r in range(4)}
+          idx={arm:{(x["case"],x["rep"]):x for x in v} for arm,v in rows.items()}
+          assert all(set(v)==expected for v in idx.values()),[(k,len(v)) for k,v in idx.items()]
+          for key in expected:
+              assert idx["baseline"][key]["evidence"]==idx["candidate"][key]["evidence"],(key,idx["baseline"][key]["evidence"],idx["candidate"][key]["evidence"])
+          def stats(s):
+              a=sorted(s)
+              return {"n":len(a),"mean":statistics.mean(a),"p50":statistics.median(a),"p95":a[math.ceil(.95*len(a))-1],"max":a[-1]}
+          result={"label":"native product-path fixture wall including test-specific DDL/assertions, not operating market", "pg":os.environ["PG"],"parity":True,"cases":{}}
+          for case in cases:
+              result["cases"][case]={arm:{"elapsed_s":stats([x["elapsed_s"] for x in v if x["case"]==case and x["rep"]>0]),"sql_total":[x["sql_total"] for x in v if x["case"]==case and x["rep"]>0],"sql_counts":[x["sql"] for x in v if x["case"]==case and x["rep"]>0],"economics_example":idx[arm][(case,1)]["evidence"]} for arm,v in rows.items()}
+          print("V4_SIX_NATIVE_REPORT="+json.dumps(result,sort_keys=True))
+          (root/"report.json").write_text(json.dumps(result,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cc-v4-six-validation-${{ matrix.pg }}
+          path: ${{ runner.temp }}/cc-results
