@@ -8,7 +8,13 @@ from decimal import Decimal
 from time import perf_counter_ns
 from zoneinfo import ZoneInfo
 import unittest
+from unittest.mock import patch
+from uuid import uuid4
+import math
+import os
+import statistics
 import sqlalchemy as sa
+from trader.compact_core_v4.durable_decision_inbox import IsolatedDurableDecisionInbox,DurableDecisionClaim
 
 from trader.compact_core_v4.decision_events import DecisionWorkset,DecisionEvent,EventKind,Lane
 from trader.compact_core_v4.completed_bars import CompletedBar,IncrementalBarWindow
@@ -20,6 +26,39 @@ import test_native_quote_runtime_bridge as bridge
 import test_us_pb1_hold_runtime as fixture
 import test_isolated_ws_supervisor as wire
 from test_us_session_gate import at,plan
+
+
+def legacy_global_claim(self,scope,lane,*,term,per_symbol,allowed_symbols=None):
+    """Exact pre-change 5f96baaf _claim selector, replay benchmark only.
+
+    Keep the real ingress, runtime, durable DB, authority and fake pre-I/O
+    unchanged; the only baseline substitution is the prior claim method.
+    """
+    k=self.key(scope,lane)
+    if type(term) is not int:return None
+    with self.engine.begin() as c:
+        owner=self._lock(c,k)
+        if owner is None or owner["term"]!=term:return None
+        q=sa.select(self.events).where(self.events.c.lane_key==k,self.events.c.state=="PENDING")
+        if allowed_symbols is not None:
+            q=q.where(self.events.c.symbol.in_(allowed_symbols))
+        if per_symbol:
+            claimed=c.execute(sa.select(self.events).where(self.events.c.lane_key==k,
+                self.events.c.state=="CLAIMED")).mappings().all()
+            active=set()
+            for r in claimed:
+                prior=self._verified_row(r,scope,lane)
+                if prior.event.symbol in active or r["term"]!=term:
+                    raise ValueError("claimed symbol/term conflict")
+                active.add(prior.event.symbol)
+            if active:q=q.where(self.events.c.symbol.not_in(active))
+        elif c.execute(sa.select(self.events.c.id).where(self.events.c.lane_key==k,self.events.c.state=="CLAIMED").limit(1)).first() is not None:return None
+        row=c.execute(q.order_by(self.events.c.urgent_hard.desc(),self.events.c.id).limit(1)).mappings().one_or_none()
+        if row is None:return None
+        item=self._verified_row(row,scope,lane)
+        token=uuid4().hex
+        c.execute(self.events.update().where(self.events.c.id==row["id"]).values(state="CLAIMED",token=token,term=term))
+        return DurableDecisionClaim(scope,lane,term,row["identity"],token,item)
 
 
 class FairDispatch(bridge.BridgeFixture,unittest.TestCase):
@@ -213,3 +252,37 @@ class FairDispatch(bridge.BridgeFixture,unittest.TestCase):
             self.assertLessEqual(r["first"],2)
             self.assertLessEqual(r["last_claim"],n)
             self.assertEqual(1,r["retired"]);self.assertEqual(31,r["debt"])
+
+
+    @unittest.skipUnless(os.getenv("CC_V4_ISOLATED_PG")=="1","dedicated loopback PostgreSQL benchmark")
+    def test_native_pg_paired_selector_benchmark(self):
+        # Measure the same real entrypoint with only the original selector
+        # substituted, alternating order to reduce hosted-runner noise.
+        for depth in (0,32):
+            for n in (5,10,15):
+                old=[];new=[]
+                def baseline():
+                    with patch.object(IsolatedDurableDecisionInbox,"_claim",legacy_global_claim):
+                        old.append(self.backlog(n,depth=depth))
+                for rep in range(5):
+                    if rep%2:
+                        new.append(self.backlog(n,depth=depth));baseline()
+                    else:
+                        baseline();new.append(self.backlog(n,depth=depth))
+                for batch in (old,new):
+                    self.assertEqual([n-1]*5,[r["completed"] for r in batch])
+                self.assertEqual([depth+1]*5,[r["first"] for r in old])
+                self.assertEqual([2 if depth else 1]*5,[r["first"] for r in new])
+                # One PG modifying CTE replaces the original event mutation,
+                # not two separate SQL round trips. All debt is eventually
+                # serviced; total counts match despite earlier protection.
+                self.assertEqual([r["sql_total"] for r in old],[r["sql_total"] for r in new])
+                def stats(data,key):
+                    v=sorted(r[key] for r in data)
+                    return tuple(round(x,3) for x in (statistics.mean(v),statistics.median(v),
+                        v[math.ceil(.95*len(v))-1],v[-1]))
+                print(f"FAIR_PG_PAIRED n={n} depth={depth} samples=5 sql_protect={old[0]['sql_protect']}->{new[0]['sql_protect']} "
+                      f"sql_total={old[0]['sql_total']}->{new[0]['sql_total']} "
+                      f"first_ms={stats(old,'first_ms')}->{stats(new,'first_ms')} "
+                      f"all_protection_ms={stats(old,'elapsed_ms')}->{stats(new,'elapsed_ms')} "
+                      f"total_ms={stats(old,'total_ms')}->{stats(new,'total_ms')}")
