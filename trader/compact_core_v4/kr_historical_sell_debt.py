@@ -65,7 +65,7 @@ def prior_sell_debt(g,conn,*,scope,key):
     def txt(v):return sa.cast(v.as_string(),sa.Text)
     def number(col):return sa.cast(col,sa.Text)
     amount=number(sa.cast(app.c.applied_notional,sa.BigInteger))
-    receipt_link=sa.exists(sa.select(1).select_from(rr).where(
+    receipt_conditions=(
         rr.c.market=="KR",rr.c.account==account,rr.c.symbol==r.c.symbol,rr.c.attempt_id==r.c.attempt_id,
         rr.c.state=="APPLIED",sa.func.length(rr.c.digest)==64,
         txt(body["attempt_id"])==r.c.attempt_id,txt(body["symbol"])==r.c.symbol,
@@ -86,12 +86,13 @@ def prior_sell_debt(g,conn,*,scope,key):
         txt(stable["requested"])==number(app.c.requested_qty),txt(stable["filled"])==number(app.c.applied_qty),
         txt(stable["cumulative_notional"])==amount,
         sa.func.length(txt(native["data"]["book_rows_sha256"]))==64,
-        txt(native["data"]["query_id"])!="")).correlate(r,app,last)
+        txt(native["data"]["query_id"])!="")
+    receipt_link=sa.exists(sa.select(1).select_from(rr).where(*receipt_conditions)).correlate(r,app,last)
     source=r.join(a,r.c.action_key==a.c.action_key).join(t,r.c.attempt_id==t.c.attempt_id).join(
         k,r.c.attempt_id==k.c.attempt_id).outerjoin(c,r.c.attempt_id==c.c.attempt_id)
     # Original order number is never inferred from a local fill or a
     # current-day book. A valid earlier local proof is only a known linkage.
-    link_count=sa.select(sa.func.count()).select_from(source).where(
+    link_conditions=(
         r.c.market=="KR",r.c.account==account,r.c.client_key==app.c.client_order_key,
         r.c.requested==app.c.requested_qty,r.c.filled==app.c.applied_qty,r.c.terminal.is_(True),owner_symbol,
         a.c.env=="practice",a.c.market=="KR",a.c.account_id==account,
@@ -103,12 +104,14 @@ def prior_sell_debt(g,conn,*,scope,key):
         k.c.market=="KR",k.c.account==account,k.c.symbol==r.c.symbol,k.c.side=="SELL",
         k.c.trade_date==app.c.broker_trade_date,k.c.exchange==app.c.exchange,k.c.client_key==r.c.client_key,
         k.c.broker_order_no==last.c.broker_order_no,k.c.proof_digest!="",k.c.native_receipt_digest.is_not(None),
-        sa.func.length(k.c.native_receipt_digest)==64,k.c.native_received_at.is_not(None),receipt_link).correlate(app,last).scalar_subquery()
+        sa.func.length(k.c.native_receipt_digest)==64,k.c.native_received_at.is_not(None))
+    link_count=sa.select(sa.func.count()).select_from(source).where(*link_conditions,receipt_link).correlate(app,last).scalar_subquery()
     reason=sa.case((~valid_owner,"PRIOR_SELL_OWNER_OR_SCOPE_UNPROVEN"),
         (~price_ok,"PRIOR_SELL_PRICE_UNPROVEN"),(~last_valid,"PRIOR_SELL_ORIGINAL_EVIDENCE_UNPROVEN"),
         (conflicting,"PRIOR_SELL_EVIDENCE_CONFLICT"),(link_count!=1,"PRIOR_SELL_ACK_OR_TERMINAL_LINK_UNPROVEN"),
         else_=None)
-    classified=sa.select(reason.label("reason")).select_from(app.outerjoin(last,app.c.last_evidence_id==last.c.evidence_id)).where(prior)
+    classified=sa.select(app.c.settlement_key,reason.label("reason")).select_from(
+        app.outerjoin(last,app.c.last_evidence_id==last.c.evidence_id)).where(prior).cte("prior_sell_classified")
     # Evidence from a proven prior account must not disappear because the
     # referenced application is missing or belongs to another scope/date.
     # When its own scoped prior application already exists, that single
@@ -133,7 +136,60 @@ def prior_sell_debt(g,conn,*,scope,key):
         r.join(a,r.c.action_key==a.c.action_key).outerjoin(k,r.c.attempt_id==k.c.attempt_id)).where(
         r.c.market=="KR",r.c.account==account,r.c.terminal.is_(True),r.c.filled>0,
         a.c.env=="practice",a.c.market=="KR",a.c.account_id==account,day<scope.trading_date,~has_app)
-    rows=sa.union_all(classified,orphan,no_app).subquery()
-    counts=conn.execute(sa.select(rows.c.reason,sa.func.count().label("records")).where(
-        rows.c.reason.is_not(None)).group_by(rows.c.reason).order_by(rows.c.reason)).all()
-    return tuple((name,int(count)) for name,count in counts)
+    # Classify SQL-provable debt in the grouped result. Only otherwise
+    # consistent candidates expose their compact retained receipt witness to
+    # the existing Python verifier. SQL predicates alone cannot recreate the
+    # canonical JSON digest/shape and page proof. Keep this a single statement
+    # (including the expected-candidate count), stream by application key, and
+    # transfer no entire order-book history or per-attempt query.
+    rows=sa.union_all(sa.select(classified.c.reason),orphan,no_app).subquery()
+    null_text=sa.cast(sa.null(),sa.Text)
+    null_json=sa.cast(sa.null(),rr.c.body.type)
+    aggregate=sa.select(sa.literal("reason").label("kind"),rows.c.reason,
+        sa.func.count().label("records"),null_text.label("application_key"),null_text.label("receipt_digest"),
+        null_json.label("receipt_body"),null_json.label("native_proof")).where(
+        rows.c.reason.is_not(None)).group_by(rows.c.reason)
+    expected=sa.select(sa.literal("expected"),null_text,sa.func.count(),null_text,null_text,null_json,null_json).where(
+        classified.c.reason.is_(None)).select_from(classified)
+    witnesses=sa.select(sa.literal("witness"),null_text,sa.literal(0),app.c.settlement_key,rr.c.digest,
+        rr.c.body,rr.c.native_kr_book_proof).select_from(
+        app.join(classified,app.c.settlement_key==classified.c.settlement_key)
+        .join(last,app.c.last_evidence_id==last.c.evidence_id)
+        .join(source,r.c.client_key==app.c.client_order_key)
+        .join(rr,rr.c.attempt_id==r.c.attempt_id)).where(
+            classified.c.reason.is_(None),*link_conditions,*receipt_conditions)
+    combined=sa.union_all(aggregate,expected,witnesses).subquery()
+    query=sa.select(combined).order_by(combined.c.kind,combined.c.application_key)
+    from .kr_sell_native_amount import verify_native_kr_book_proof
+    from .settlement_inbox import _digest
+    counts={};expected_count=seen=0
+    previous=None;witness_count=0;valid_count=0
+    proof_reason="PRIOR_SELL_NATIVE_RECEIPT_PROOF_UNPROVEN"
+    def complete_group():
+        nonlocal seen
+        if previous is not None:
+            seen+=1
+            if witness_count!=1 or valid_count!=1:
+                counts[proof_reason]=counts.get(proof_reason,0)+1
+    for row in conn.execute(query).mappings().yield_per(128):
+        if row["kind"]=="expected":
+            expected_count=int(row["records"]);continue
+        if row["kind"]=="reason":
+            counts[row["reason"]]=int(row["records"]);continue
+        app_key=row["application_key"]
+        if app_key!=previous:
+            complete_group()
+            previous=app_key;witness_count=valid_count=0
+        witness_count+=1
+        body=row["receipt_body"]
+        try:
+            valid=(_digest(body)==row["receipt_digest"]
+                and verify_native_kr_book_proof(row["native_proof"],body=body))
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+            valid=False
+        valid_count+=int(valid)
+    complete_group()
+    if expected_count!=seen:
+        # Unexpected missing/duplicate projected application is not proof.
+        counts[proof_reason]=counts.get(proof_reason,0)+abs(expected_count-seen)
+    return tuple(sorted(counts.items()))

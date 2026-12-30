@@ -42,7 +42,7 @@ def assert_balance_close(test,runtime,scope,holdings,attempt,client,symbol):
             result=check()
             test.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",result.state,result)
         finally:sa.event.remove(test.engine,"before_cursor_execute",capture)
-        test.assertEqual(10 if scope.market=="KR" else 9,sum(s.startswith("SELECT") for s in statements))
+        test.assertEqual(10 if scope.market=="KR" else 9,sum(s.startswith(("SELECT","WITH")) for s in statements))
         test.assertFalse(any(s.startswith(("UPDATE","INSERT","DELETE")) for s in statements))
         journal=test.g.dispatch_journal
         with test.engine.connect() as c:

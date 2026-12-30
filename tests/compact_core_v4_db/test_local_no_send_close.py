@@ -53,7 +53,7 @@ class LocalNoSendClose(unittest.TestCase):
         try:
             result=self.check();self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",result.state,result)
         finally:sa.event.remove(self.engine,"before_cursor_execute",capture)
-        self.assertEqual(10,sum(s.startswith("SELECT") for s in statements))
+        self.assertEqual(10,sum(s.startswith(("SELECT","WITH")) for s in statements))
         self.assertFalse(any(s.startswith(("UPDATE","INSERT","DELETE")) for s in statements))
 
     def test_prior_exact_local_denial_is_not_positive_sell_debt(self):

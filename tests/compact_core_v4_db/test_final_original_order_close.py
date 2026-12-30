@@ -51,7 +51,7 @@ class FinalOriginalOrderClose(unittest.TestCase):
         sa.event.listen(self.engine,"before_cursor_execute",capture)
         try:self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",self.check(*args).state)
         finally:sa.event.remove(self.engine,"before_cursor_execute",capture)
-        self.assertEqual(10,sum(s.startswith("SELECT") for s in statements))
+        self.assertEqual(10,sum(s.startswith(("SELECT","WITH")) for s in statements))
         self.assertFalse(any(s.startswith(("UPDATE","INSERT","DELETE")) for s in statements))
 
     def test_us_complete_and_scope_or_missing_page_fails_closed(self):

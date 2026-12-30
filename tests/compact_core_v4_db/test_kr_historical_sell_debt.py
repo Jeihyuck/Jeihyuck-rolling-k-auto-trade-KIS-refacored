@@ -126,7 +126,7 @@ class KRHistoricalDebt(unittest.TestCase):
         self.assertEqual((("PRIOR_SELL_PRICE_UNPROVEN",1),),report.prior_sell_debt)
         self.assertIn("PRIOR_SELL_SETTLEMENT_DEBT_UNRESOLVED",report.global_reasons)
         self.assertFalse(any(x.startswith(("UPDATE","INSERT","DELETE")) for x in sql))
-        self.assertEqual(10,sum(x.startswith("SELECT") for x in sql))
+        self.assertEqual(10,sum(x.startswith(("SELECT","WITH")) for x in sql))
         # Restoring the test-only original state, not repair by review.
         with self.engine.begin() as db:db.execute(applications.update().where(
             applications.c.settlement_key==orig["settlement_key"]).values(**orig))
@@ -164,6 +164,37 @@ class KRHistoricalDebt(unittest.TestCase):
         report=self.check()
         self.assertIn(("PRIOR_SELL_RESERVATION_WITHOUT_ECONOMIC_APPLICATION",1),report.prior_sell_debt)
         self.assertIn(("PRIOR_SELL_ORPHAN_OR_FOREIGN_APPLICATION_EVIDENCE",2),report.prior_sell_debt)
+
+    def test_prior_retained_native_proof_full_shape_digest_and_duplicate(self):
+        from trader.compact_core_v4.kr_sell_native_amount import raw_rows_digest,verify_native_kr_book_proof
+        self.setup_two_days()
+        rr=self.g.receipts
+        with self.engine.begin() as db:
+            row=dict(db.execute(sa.select(rr).where(rr.c.attempt_id=="tp",
+                rr.c.body["observation"]["cumulative_qty"].as_integer()==2)).mappings().one())
+        saved=row["native_kr_book_proof"];body=row["body"]
+        self.assertTrue(verify_native_kr_book_proof(saved,body=body))
+        zero_pages=dict(saved["data"],pages=0)
+        for bad in (dict(saved,data=zero_pages),
+                    dict(data=zero_pages,digest=raw_rows_digest(zero_pages)),
+                    dict(saved,digest="e"*64)):
+            self.assertFalse(verify_native_kr_book_proof(bad,body=body))
+            with self.engine.begin() as db:
+                db.execute(rr.update().where(rr.c.digest==row["digest"]).values(native_kr_book_proof=bad))
+            report=self.check()
+            self.assertEqual("REVIEW_REQUIRED",report.state)
+            self.assertTrue(report.current_order_comparison_clear)
+            self.assertEqual((("PRIOR_SELL_NATIVE_RECEIPT_PROOF_UNPROVEN",1),),report.prior_sell_debt)
+        with self.engine.begin() as db:
+            db.execute(rr.update().where(rr.c.digest==row["digest"]).values(native_kr_book_proof=saved,
+                body=dict(body,identity=dict(body["identity"],action="SELL:WRONG"))))
+        self.assertEqual((("PRIOR_SELL_NATIVE_RECEIPT_PROOF_UNPROVEN",1),),self.check().prior_sell_debt)
+        with self.engine.begin() as db:
+            db.execute(rr.update().where(rr.c.digest==row["digest"]).values(body=body))
+            db.execute(rr.insert().values(**(row|dict(digest="f"*64))))
+        self.assertEqual((("PRIOR_SELL_NATIVE_RECEIPT_PROOF_UNPROVEN",1),),self.check().prior_sell_debt)
+        with self.engine.begin() as db:db.execute(rr.delete().where(rr.c.digest=="f"*64))
+        self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",self.check().state)
 
     def test_prior_scope_and_owner_partition_not_today_order_count(self):
         self.setup_two_days()
