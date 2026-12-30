@@ -59,24 +59,25 @@ def socket_path(env: str) -> Path:
     return path
 
 
-def _send_request(env: str, payload: dict, *, timeout_sec: float) -> dict | None:
+def _send_request(env: str, payload: dict, *, timeout_sec: float,
+                  total_budget: bool = False) -> dict | None:
     path = socket_path(env)
     if not path.exists():
         return None
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         timeout = max(0.01, min(float(timeout_sec), 1.0))
-        # The optional priority hint must not keep a balance caller waiting
-        # across multiple slow partial reads. Preserve ordinary quote IPC's
-        # existing behavior; only this best-effort command uses a total budget.
+        # Optional best-effort reads must not keep a caller waiting across
+        # multiple slow partial reads. Preserve ordinary quote IPC's
+        # existing behavior unless the caller explicitly requests a total budget.
         deadline = (time.monotonic() + timeout
-                    if payload.get("cmd") == "PRIORITIZE_HOLDINGS" else None)
+                    if total_budget or payload.get("cmd") == "PRIORITIZE_HOLDINGS" else None)
         def set_timeout():
             if deadline is None:
                 conn.settimeout(timeout)
                 return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError("holding priority IPC deadline")
+                raise TimeoutError("bounded collector IPC deadline")
             conn.settimeout(remaining)
         set_timeout()
         conn.connect(str(path))
@@ -113,7 +114,8 @@ _MISS_REASONS = frozenset({
 
 
 def get_quote(symbol: str, exchange: str, *, env: str, max_age_sec: float = 15,
-              timeout_sec: float = 0.18, diagnostics: dict | None = None) -> dict | None:
+              timeout_sec: float = 0.18, diagnostics: dict | None = None,
+              total_budget: bool = False) -> dict | None:
     """Return a fresh collector quote; optional per-call miss evidence is not price truth.
 
     The diagnostic result uses this same bounded IPC reply. No new network
@@ -130,7 +132,7 @@ def get_quote(symbol: str, exchange: str, *, env: str, max_age_sec: float = 15,
         result = _send_request(env, {
             "cmd": "QUOTE", "symbol": str(symbol).upper(), "exchange": str(exchange).upper(),
             "max_age_sec": min(30.0, max(0.05, float(max_age_sec))),
-        }, timeout_sec=timeout_sec)
+        }, timeout_sec=timeout_sec, **({"total_budget": True} if total_budget else {}))
         if not result:
             return miss("COLLECTOR_UNAVAILABLE")
         if result.get("status") != "OK":
