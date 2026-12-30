@@ -42,6 +42,45 @@ class ReceiptRecoveryPage:
     next_cursor: ReceiptRecoveryCursor | None
 
 
+def _exact_duplicate_us_cumulatives(rows,scope):
+    """Admission only: retain both native witnesses for ordinary US drain.
+
+    A repeated cumulative watermark is not a repeated execution. Preserve
+    original raw receipts and let the canonical locked drain revalidate ACK,
+    order linkage and economics for every witness independently.
+    """
+    from datetime import date
+    from dataclasses import replace
+    from decimal import Decimal
+    from trader.settlement.core import SettlementObservation,SettlementConflict
+    from .original_ack_identity import standard_us_numeric_receipt,receipt_order_identity
+    reference=None;digests=set()
+    try:
+        for row in rows:
+            body=row["body"];raw=dict(body["observation"])
+            if (scope.market!="US" or body["identity"]["strategy_owner"]!="US_STANDARD"
+                    or raw["strategy_owner"]!="US_STANDARD"
+                    or raw["evidence_type"]!="KIS_ORDER_CUMULATIVE_ACTUAL"
+                    or not standard_us_numeric_receipt(scope.market,raw["strategy_owner"],raw["broker_order_no"])
+                    or not isinstance(raw["evidence_digest"],str) or not raw["evidence_digest"].strip()
+                    or raw["evidence_digest"] in digests
+                    or not isinstance(raw["execution_price"],str)
+                    or raw["execution_qty"] is not None or raw["pre_holding_qty"] is not None
+                    or raw["post_holding_qty"] is not None or raw["exclusive_order_proof"] is not False):
+                return False
+            raw["broker_trade_date"]=date.fromisoformat(raw["broker_trade_date"])
+            raw["execution_price"]=Decimal(raw["execution_price"])
+            obs=SettlementObservation(**raw)
+            digests.add(obs.evidence_digest)
+            canonical=replace(obs,evidence_digest="same-cumulative",
+                broker_order_no=receipt_order_identity(scope.market,obs.strategy_owner,obs.broker_order_no))
+            if reference is not None and reference!=canonical:return False
+            reference=canonical
+        return len(digests)>1
+    except (SettlementConflict,ValueError,TypeError,ArithmeticError,AttributeError,KeyError):
+        return False
+
+
 def _review(attempt, rows, scope, account):
     if any(r["state"] == "CONFLICT" for r in rows):
         return ReceiptRecoveryAttempt(attempt, "REVIEW_CONFLICT")
@@ -79,11 +118,22 @@ def _review(attempt, rows, scope, account):
             order_identity = key
             candidates.append(ReceiptCandidate(row["digest"], side, qty))
         if len({r.cumulative_qty for r in candidates}) != len(candidates):
-            return ReceiptRecoveryAttempt(attempt, "REVIEW_AMBIGUOUS_CUMULATIVE")
+            groups={}
+            for row in rows:
+                groups.setdefault(row["body"]["observation"]["cumulative_qty"],[]).append(row)
+            if any(len(group)>1 and not _exact_duplicate_us_cumulatives(group,scope)
+                   for group in groups.values()):
+                return ReceiptRecoveryAttempt(attempt, "REVIEW_AMBIGUOUS_CUMULATIVE")
+            # The newly admitted chain must also preserve distinct source
+            # witnesses across cumulative watermarks, not just within a group.
+            sources=[row["body"]["observation"]["evidence_digest"] for row in rows]
+            if (not all(isinstance(d,str) and d.strip() for d in sources)
+                    or len(set(sources))!=len(sources)):
+                return ReceiptRecoveryAttempt(attempt, "REVIEW_AMBIGUOUS_CUMULATIVE")
     except (KeyError, TypeError, ValueError, AttributeError):
         return ReceiptRecoveryAttempt(attempt, "REVIEW_INVALID_RECEIPT")
     return ReceiptRecoveryAttempt(attempt, "READY_FOR_REVALIDATION",
-                                  tuple(sorted(candidates, key=lambda r: r.cumulative_qty)))
+                                  tuple(sorted(candidates, key=lambda r: (r.cumulative_qty,r.digest))))
 
 
 def discover_pending_receipts(gateway, scope, *, cursor=None, attempt_limit=4, receipt_limit=32,
