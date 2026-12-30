@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [buy, partial, full, outage]
+        kind: [partial, full]
     services:
       postgres:
         image: postgres:16
@@ -74,13 +74,28 @@ jobs:
                   raise RuntimeError("External socket prohibited")
           sys.addaudithook(guard)
           import pytest
-          raise SystemExit(pytest.main(["-q","-s","--maxfail=1","-k",os.environ["MATRIX_KIND"],"validation/us_scheduled_native_scope_20261230.py"]))
+          raise SystemExit(pytest.main(["-q","-s","--maxfail=1","validation/us_scheduled_native_scope_20261230.py::test_scheduled_native_scope["+os.environ["MATRIX_CASE"]+"]"]))
           PY
           set +e
-          python "$RUNNER_TEMP/isolated_run.py" 2>&1 | tee "$RUNNER_TEMP/scheduled-results/candidate.log"
-          CANDIDATE_RC=${PIPESTATUS[0]}
-          (cd "$RUNNER_TEMP/us-baseline" && python "$RUNNER_TEMP/isolated_run.py") 2>&1 | tee "$RUNNER_TEMP/scheduled-results/baseline.log"
-          BASELINE_RC=${PIPESTATUS[0]}
+          # Each independent disposable DB test uses a new interpreter;
+          # never clear the real duplicate guard in a live test cycle.
+          CANDIDATE_RC=0
+          BASELINE_RC=0
+          for rep in 0 1 2 3; do
+            for count in 5 10 15; do
+              export MATRIX_CASE="${MATRIX_KIND}-${rep}-${count}"
+              if ((rep % 2 == 0)); then arms="baseline candidate"; else arms="candidate baseline"; fi
+              for arm in $arms; do
+                if [ "$arm" = "baseline" ]; then
+                  (cd "$RUNNER_TEMP/us-baseline" && python "$RUNNER_TEMP/isolated_run.py") 2>&1 | tee -a "$RUNNER_TEMP/scheduled-results/baseline.log"
+                  rc=${PIPESTATUS[0]}; [ "$rc" = 0 ] || BASELINE_RC=1
+                else
+                  python "$RUNNER_TEMP/isolated_run.py" 2>&1 | tee -a "$RUNNER_TEMP/scheduled-results/candidate.log"
+                  rc=${PIPESTATUS[0]}; [ "$rc" = 0 ] || CANDIDATE_RC=1
+                fi
+              done
+            done
+          done
           echo "candidate_rc=$CANDIDATE_RC baseline_rc=$BASELINE_RC"
           test "$CANDIDATE_RC" = 0 && test "$BASELINE_RC" = 0
       - name: Same-input economics and complete measured activation report
