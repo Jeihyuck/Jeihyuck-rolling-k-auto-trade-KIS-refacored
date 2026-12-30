@@ -66,6 +66,13 @@ class KRInfiniteProtectionProof(KRProtectionProof):
         return data
 
 
+@dataclass(frozen=True)
+class KRInfiniteProtectionProposal(KRProtectionProposal):
+    # Only canonical WAIT caused by allow_entry=False proves no sell; a
+    # generic BLOCK or unrecognized no-action status cannot defer BUY.
+    exact_no_sell:bool=False
+
+
 def propose_kr_infinite_first_exit(item,*,holdings,witness,config,market_state,
         native_price_field,now,max_quote_age,verified_quote_owner,prior_exit=None):
     blocked=lambda reason:KRProtectionProposal(reason)
@@ -123,7 +130,10 @@ def propose_kr_infinite_first_exit(item,*,holdings,witness,config,market_state,
             return blocked("KR_INF_INITIAL_EXIT_EVIDENCE_UNPROVEN")
         result=evaluate(config=config,state=s,position=p,trade_date=scope.trading_date,
             market_state=market_state,pending_buy=witness.pending_buy,pending_sell=witness.pending_sell,allow_entry=False)
-        if result.action not in (Action.SELL_ALL,Action.SELL_PARTIAL):return blocked("KR_INF_NATIVE_PROTECTION_NOT_TRIGGERED")
+        if result.action not in (Action.SELL_ALL,Action.SELL_PARTIAL):
+            if result.action is Action.WAIT and result.reason=="KR_INF_ENTRY_DISABLED_BY_SESSION" and result.qty==0:
+                return KRInfiniteProtectionProposal("KR_INF_NATIVE_PROTECTION_NOT_TRIGGERED",exact_no_sell=True)
+            return blocked("KR_INF_NATIVE_PROTECTION_NOT_TRIGGERED")
         if (result.reason not in allowed or type(result.qty) is not int or not 0<result.qty<=p.orderable_qty
                 or not isinstance(result.idempotency_key,str) or not result.idempotency_key
                 or prior_digest is not None and (result.action is not Action.SELL_ALL or result.qty!=p.qty)):
