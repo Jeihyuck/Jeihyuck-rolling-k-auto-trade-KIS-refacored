@@ -28,6 +28,10 @@ class CloseReview:
     state: str
     global_reasons: tuple[str,...]
     symbols: tuple[SymbolReview,...]
+    # KR final comparison only. Counts are prior local evidence records,
+    # not today's orders/fills or verified complete historical broker books.
+    current_order_comparison_clear: bool | None = None
+    prior_sell_debt: tuple[tuple[str,int],...] | None = None
 
 
 @dataclass(frozen=True)
@@ -253,7 +257,23 @@ def _review(g,conn,scope,key,expected,day_exits,buy_gate,final,orders):
         else:mark(symbol,"NATIVE_CLAIM_WITHOUT_RESERVATION")
     if final is not None:
         _compare_final(*final,scope,by_symbol,cash,global_reasons,mark)
+    current_order_comparison_clear=None;prior_debt=None
     if orders is not None:
-        compare_orders(g,conn,buy_gate,scope,key,*orders,global_reasons,mark)
+        if scope.market=="KR":
+            # The current original-order comparison and the prior local
+            # economic debt inventory answer different questions. Do not
+            # let a successful current book imply historical completeness.
+            current_reasons=set();current_symbols={}
+            def current_mark(symbol,reason):current_symbols.setdefault(symbol,set()).add(reason)
+            compare_orders(g,conn,buy_gate,scope,key,*orders,current_reasons,current_mark)
+            current_order_comparison_clear=not (current_reasons or current_symbols)
+            global_reasons.update(current_reasons)
+            for symbol,items in current_symbols.items():
+                for reason in items:mark(symbol,reason)
+            from .kr_historical_sell_debt import prior_sell_debt
+            prior_debt=prior_sell_debt(g,conn,scope=scope,key=key)
+            if prior_debt:global_reasons.add("PRIOR_SELL_SETTLEMENT_DEBT_UNRESOLVED")
+        else:
+            compare_orders(g,conn,buy_gate,scope,key,*orders,global_reasons,mark)
     result=tuple(SymbolReview(s,tuple(sorted(r))) for s,r in sorted(reasons.items()))
-    return CloseReview("REVIEW_REQUIRED" if global_reasons or result else ("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR" if orders is not None else "ISOLATED_BROKER_COMPARISON_CLEAR" if final is not None else "ISOLATED_REVIEW_CLEAR"),tuple(sorted(global_reasons)),result)
+    return CloseReview("REVIEW_REQUIRED" if global_reasons or result else ("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR" if orders is not None else "ISOLATED_BROKER_COMPARISON_CLEAR" if final is not None else "ISOLATED_REVIEW_CLEAR"),tuple(sorted(global_reasons)),result,current_order_comparison_clear,prior_debt)

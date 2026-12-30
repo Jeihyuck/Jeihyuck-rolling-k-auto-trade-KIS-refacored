@@ -44,14 +44,14 @@ class FinalOriginalOrderClose(unittest.TestCase):
             day_exit_symbols=frozenset({self.symbol}),buy_gate=self.buy,broker_snapshot=balance,
             original_orders=orders,close_cutoff=cutoff,reviewed_at=cutoff+timedelta(seconds=20))
 
-    def test_kr_complete_original_buy_and_sells_nine_reads(self):
+    def test_kr_complete_original_buy_and_sells_one_prior_aggregate(self):
         args=self.build("KR")
         statements=[]
         def capture(c,cursor,stmt,p,ctx,m):statements.append(stmt.strip().upper())
         sa.event.listen(self.engine,"before_cursor_execute",capture)
         try:self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",self.check(*args).state)
         finally:sa.event.remove(self.engine,"before_cursor_execute",capture)
-        self.assertEqual(9,sum(s.startswith("SELECT") for s in statements))
+        self.assertEqual(10,sum(s.startswith("SELECT") for s in statements))
         self.assertFalse(any(s.startswith(("UPDATE","INSERT","DELETE")) for s in statements))
 
     def test_us_complete_and_scope_or_missing_page_fails_closed(self):
