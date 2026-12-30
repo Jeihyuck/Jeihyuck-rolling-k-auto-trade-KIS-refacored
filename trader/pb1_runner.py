@@ -6545,7 +6545,8 @@ def run_once(
                 native_custody_evidence=native_custody_evidence,
                 custody_audit=custody_audit,
             )
-            close_stale_ok_local = custody_audit.get("kodex", {}).get("status") != "OWNERSHIP_CONFLICT"
+            close_stale_ok_local = (not custody_audit.get("preflight_failed")
+                                    and custody_audit.get("kodex", {}).get("status") != "OWNERSHIP_CONFLICT")
         except Exception:
             logger.exception("[PB1][%s] close_stale_positions failed", reason_label.upper())
         if _close_lane is not None and _close_lane.mode == "FULL":

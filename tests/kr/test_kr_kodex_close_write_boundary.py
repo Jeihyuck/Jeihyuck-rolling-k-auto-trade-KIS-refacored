@@ -140,6 +140,16 @@ def prepare_native_pg(e,epoch):
             "ALTER TABLE positions ADD COLUMN closed_ts TIMESTAMPTZ",
             "ALTER TABLE orders ADD COLUMN strategy TEXT DEFAULT 'pb1_pullback_close'",
             "ALTER TABLE orders ADD COLUMN status TEXT DEFAULT 'FILLED'",
+            # The broad runner imports the actual pending-fill wrapper.
+            # Its empty exact joins must still compile on native PostgreSQL.
+            "ALTER TABLE fills ADD COLUMN side TEXT",
+            "ALTER TABLE fills ADD COLUMN order_id TEXT",
+            "ALTER TABLE fills ADD COLUMN kis_odno TEXT",
+            "ALTER TABLE fills ADD COLUMN qty INTEGER",
+            "ALTER TABLE orders ADD COLUMN side TEXT",
+            "ALTER TABLE orders ADD COLUMN position_cycle_id TEXT",
+            "ALTER TABLE orders ADD COLUMN portfolio_epoch_id TEXT",
+            "ALTER TABLE positions ADD COLUMN portfolio_epoch_id TEXT",
         ):c.exec_driver_sql(ddl)
         c.execute(sa.text("UPDATE positions SET position_id=position_cycle_id,avg_buy_price=total_cost/qty"))
         c.execute(sa.text("""INSERT INTO positions
@@ -216,3 +226,17 @@ def test_native_pg_close_with_79_to_92_dedicated_projection_and_conflicts(tmp_pa
             with pytest.raises(RuntimeError,match="MULTIPLE_ACTIVE"):
                 run_close(e,raw,tmp_path=tmp_path,native_custody_evidence=proof,custody_audit={})
             assert economics(e,schema)["old-mirror"]==already
+
+
+
+def test_actual_pending_fill_preflight_failure_is_not_close_success():
+    from trader.kr.broker_truth_pending_fill_fence import _close_stale_positions_guarded_with_fill_fence
+    e,schema=make_sqlite()
+    before=economics(e,schema);audit={}
+    with patch("trader.kr.broker_truth_pending_fill_fence._pending_fill_application_codes",
+               side_effect=RuntimeError("fixture unavailable")):
+        assert _close_stale_positions_guarded_with_fill_fence(engine=e,env="practice",strategy=STRATEGY,
+            reason="exit_phase",ts=NOW,kis_balance={"output1":[]},custody_audit=audit)==0
+    assert audit["preflight_failed"] is True
+    assert economics(e,schema)==before
+    e.dispose()

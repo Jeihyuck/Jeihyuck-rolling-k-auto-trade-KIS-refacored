@@ -47,11 +47,13 @@ def ledger(monkeypatch):
     schema = schema_for_engine(engine)
 
     def add(code, *, day=True, **updates):
-        pos = _open_position(engine, code=code, qty=7, avg=100.0)
+        # A pre-existing KODEX PB1 mirror is historical test data, not
+        # permission for the live generic importer to create a dedicated row.
+        pos = _open_position(engine, code="999999" if code=="122630" else code, qty=7, avg=100.0)
         with engine.begin() as conn:
             conn.execute(sa.update(schema.positions).where(
                 schema.positions.c.position_id == pos["position_id"]
-            ).values(entry_exit_plan_json=PLAN if day else {"trade_horizon": "SWING"}, **updates))
+            ).values(code=code,entry_exit_plan_json=PLAN if day else {"trade_horizon": "SWING"}, **updates))
     yield engine, schema, add
     engine.dispose()
 
