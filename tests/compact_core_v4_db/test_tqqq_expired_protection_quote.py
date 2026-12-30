@@ -26,14 +26,19 @@ class ExpiredProtectionQuote(source.BridgeFixture,unittest.TestCase):
     fill=fixtures.TQQQProtectionHold.fill
     _first_tp_filled=fixtures.TQQQProtectionHold._first_tp_filled
 
-    def expired(self,gap=True):
+    def expired(self,gap=True,pause=timedelta(seconds=6)):
         self.init(gap=gap)
         old=self.quote("50.70")
-        self.now+=timedelta(seconds=6)
+        self.now+=pause
         return old
 
     def test_same_generation_expired_quote_releases_lane_after_evaluator_restart(self):
-        old=self.expired()
+        # 12:40 → 14:43 stays in the independent full-day protection
+        # window, beyond the capped AM BUY owner, same live feed generation.
+        old=self.expired(pause=timedelta(minutes=123))
+        self.assertEqual(123*60,(self.now-old.item.event.observed_at).total_seconds())
+        self.assertFalse(self.runtime._gate.allows_buy(old.scope,infinite=True))
+        self.assertTrue(self.runtime._protection_gate.allows_item(old.item))
         self.quote("53.245",claim_it=False)
         self.assertEqual("EMPTY_OR_BUSY",self.bridge.claim_protection(Lane.INFINITE_PROTECTION,term=1).status)
         self.assertEqual("TQQQ_NATIVE_QUOTE_EXPIRED_NOT_EVALUATED",self.reserve(old,"50.70").status)
