@@ -249,6 +249,8 @@ def worker_child(engine, provider, scope, generation, channel):
     from trader.us.execution import authoritative_reconcile_worker as worker
     try:
         engine.dispose(close=False)
+        import logging
+        logging.basicConfig(level=logging.INFO,force=True,format="%(levelname)s %(name)s %(message)s")
         os.environ["US_STAGE4_WORKER_PID"]=str(os.getpid())
         os.environ["US_STAGE4_WORKER_START_TICKS"]=worker.stage4_process_start_ticks(os.getpid())
         with engine.connect() as writer:
@@ -588,7 +590,19 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             set_holding(3,3,96.)
             complete_native=raw+[sell_row(no1,3,3,price1,"104500")]
             broker.raw=complete_native
-            settle_start=time.perf_counter();ready(("cycle",complete_native,positions));partial_settle=time.perf_counter()-settle_start
+            settle_start=time.perf_counter();terminal=ready(("cycle",complete_native,positions),allow_pending=True);partial_settle=time.perf_counter()-settle_start
+            financial_proof(no1,3,3,"FILLED")
+            if terminal["unresolved_count"]:
+                with engine.connect() as c:
+                    state_rows=c.execute(text("""SELECT action,action_state,cumulative_filled_qty,target_qty
+                           FROM us_execution_claims WHERE lifecycle_id=:life ORDER BY action"""),
+                           {"life":positions[0]["position_cycle_id"]}).mappings().all()
+                print("US_P0_TERMINAL_PENDING_DIAGNOSTIC="+json.dumps({"terminal":terminal,
+                      "claim_states":[dict(x) for x in state_rows]},default=str,sort_keys=True))
+                # One independent native observation, not a claim repair or
+                # relaxation. A persistent unresolved claim blocks the test.
+                terminal=ready(("cycle",complete_native,positions),allow_pending=True)
+                assert terminal["unresolved_count"]==0,terminal
             financial_proof(no1,3,3,"FILLED")
             print("US_P0_MATRIX_PARTIAL="+json.dumps({"count":count,"case_rep":case_rep,"warmup":case_rep==0,
                 "tick_wall_s":partial_wall,"signal_to_fake_prehttp_s":partial_boundary,
