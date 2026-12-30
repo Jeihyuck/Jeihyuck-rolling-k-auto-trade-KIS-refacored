@@ -2108,6 +2108,13 @@ def run_trade_tick(
         {"status": "OK"|"SKIP"|"ERROR"|"OK_WITH_WARNINGS", ...}
     """
     tick_started_at = time.monotonic()
+    # Immutable for this tick: a market-state override or other local reason
+    # cannot authorize buys while the parent's protection proof is unresolved.
+    _coverage_entry_fenced = str(entry_block_reason or "").strip()=="PROTECTION_COVERAGE_UNVERIFIED"
+    if _coverage_entry_fenced:
+        entry_can_proceed=False
+        session_entry_allowed=False
+        tqqq_policy_override_allowed=False
     _profit_wakeup=protective_wakeup_identity is not None and protective_wakeup_kind=="profit"
     _profit_eval_incomplete=False
     _entry_profit_interrupt=None
@@ -2396,7 +2403,8 @@ def run_trade_tick(
             "position_count": 0,
         }
     finally:
-        tick_context.metrics["position_reconcile_ms"] = (time.monotonic() - _position_reconcile_started) * 1000.0
+        _coverage_balance_observed_mono = time.monotonic()
+        tick_context.metrics["position_reconcile_ms"] = (_coverage_balance_observed_mono - _position_reconcile_started) * 1000.0
     
     # A malformed reconcile result cannot safely identify holdings.  A normal
     # balance degradation, however, only fences entries: persisted holdings
@@ -3147,6 +3155,22 @@ def run_trade_tick(
         logger.info("[US_EXIT][RESOLVER_LATENCY] positions=%d elapsed_ms=%.2f",
                     len(current_positions or []), _exit_resolver_ms)
 
+    from trader.us.runner.protection_coverage import ProtectionCoverageEvidence
+    _coverage_evidence = ProtectionCoverageEvidence(
+        current_positions, authoritative=(authoritative_recon and not offline),
+        full_roster=(authoritative_recon and not offline),
+        observed_mono=_coverage_balance_observed_mono, env=env,
+        order_state=("PRECHECK_AVAILABLE" if real_order_mode and exit_can_proceed
+                      and not fills_contract_error and not fills_temp_error
+                      and tick_context.broker_submit_allowed() else "PRECHECK_UNAVAILABLE"),
+    )
+    def _observe_protection(pos, outcome, completed_mono):
+        # Evaluation evidence is deliberately separate from order rights.
+        _coverage_evidence.evaluated(
+            pos, outcome=outcome, completed_mono=completed_mono,
+            now_epoch=time.time()
+        )
+
     # Process-local earliest readiness; observation only, never persisted.
     _sell_signal_ready_by_symbol: dict[str, float] = {}
     if tick_context is not None:
@@ -3221,7 +3245,8 @@ def run_trade_tick(
                   "protective_wakeup":True,"orders":[],"orders_sent":0,"orders_ack":0,
                   "entry_intents":0,"exit_intents":0,"buy_orders":0,"entry_can_proceed":False,
                   "exit_can_proceed":bool(exit_can_proceed),"session":session,
-                  "trade_date":trade_date,"positions":position_count}
+                  "trade_date":trade_date,"positions":position_count,
+                  "protection_coverage":_coverage_evidence.result()}
         if (not real_order_mode or not authoritative_recon or not _stage4_mode
                 or not exit_can_proceed or fills_contract_error or fills_temp_error
                 or str(_stage4_health.get("worker_state") or "")!="READY"
@@ -3263,7 +3288,8 @@ def run_trade_tick(
             _snapshot,trade_date=trade_date,context=tick_context,
             evaluate=lambda snap,clock:generate_exit_intents(
                 [],provider=None,now=clock,prepared_snapshots=[snap],include_trend_time=False,
-                on_sell_ready=lambda intent,observed:_observe_pb1_sell(intent,observed,"idle_wakeup")),
+                on_sell_ready=lambda intent,observed:_observe_pb1_sell(intent,observed,"idle_wakeup"),
+                on_protection_evaluated=_observe_protection),
             classify_family=_exit_family,
             suppress=_idle_suppress,
             route=lambda intents:route_idle_hard_stop_once(
@@ -3334,6 +3360,8 @@ def run_trade_tick(
                     )
                 else:
                     logger.info("[US_EXIT][OBSERVATION_UNSUPPORTED] phase=%s", phase)
+                if "on_protection_evaluated" in _exit_inspect.signature(_gen_exit_from_snapshots).parameters:
+                    kwargs["on_protection_evaluated"] = _observe_protection
                 return _gen_exit_from_snapshots([], provider=None, now=evaluation_now or now, **kwargs)
 
             _pb1_positions = exclude_non_standard(current_positions)
@@ -3707,7 +3735,7 @@ def run_trade_tick(
                 float(os.getenv("US_INTRADAY_RISK_MIN_REMAINING_SEC", "30"))
             ),
         )
-        if market_state_overlay.get("market_state") == "DEFENSE_CRASH_REBOUND":
+        if not _coverage_entry_fenced and market_state_overlay.get("market_state") == "DEFENSE_CRASH_REBOUND":
             prep_reason = str((prep_result_for_overlay or {}).get("trade_block_reason") or (prep_result_for_overlay or {}).get("degraded_reason") or "")
             if prep_reason in {"risk_off_entry_block", "force_entry_block", "DEFENSE_CRASH_ENTRY_BLOCKED"} or (prep_result_for_overlay or {}).get("status") == "DEFENSE_CRASH_ENTRY_BLOCKED":
                 entry_can_proceed = True
@@ -3783,6 +3811,12 @@ def run_trade_tick(
         allow_new_symbols = False
         allow_add_to_existing = False
         entry_block_reason = "early_exit_snapshot_stream_incomplete"
+    if _coverage_entry_fenced:
+        entry_can_proceed=False
+        allow_new_symbols=False
+        allow_add_to_existing=False
+        tqqq_policy_override_allowed=False
+        entry_block_reason="PROTECTION_COVERAGE_UNVERIFIED"
     effective_budget_before_overlay = effective_budget
     exposure_multiplier = float(market_state_overlay.get(
         "effective_capital_scale",
@@ -4133,7 +4167,7 @@ def run_trade_tick(
 
     if _profit_wakeup:
         from trader.us.runner.protective_entry_interrupt import profit_wakeup_result
-        return profit_wakeup_result(
+        _profit_result = profit_wakeup_result(
             list(exit_route_result.get("orders",[])),
             list(exit_intents)+list(locals().get("_guard_intents",[]) or []),
             trade_date=trade_date,session=session,position_count=position_count,
@@ -4144,6 +4178,8 @@ def run_trade_tick(
                         or market_state_overlay.get("intraday_market_overlay")=="INTRADAY_DATA_UNKNOWN"
                         or not tick_context.broker_submit_allowed()),
         )
+        _profit_result["protection_coverage"] = _coverage_evidence.result()
+        return _profit_result
 
     # BUY-specific committed notional is loaded only after protective sells
     # have passed the existing router, durability fences and broker boundary.
@@ -4190,6 +4226,7 @@ def run_trade_tick(
                 _tqqq_price, _quote_source, _quote_stale = 0.0, "USDataProvider", True
             _tqqq_entry_block_reason = str(entry_block_reason or "").strip()
             _tqqq_hard_system_failure = bool(
+                _coverage_entry_fenced or
                 recon.get("block_new_entry")
                 or not balance_circuit.get("entry_can_proceed", True)
                 or not daily_notional_available
@@ -4296,6 +4333,7 @@ def run_trade_tick(
         )
         return {
             "status": "DEGRADED_FILLS_UNAVAILABLE",
+            "protection_coverage": _coverage_evidence.result(),
             "reason": "TEMP_FILLS_UNAVAILABLE",
             "session": session,
             "orders": list(orders),
@@ -4332,6 +4370,7 @@ def run_trade_tick(
         logger.warning("[US_TICK][DONE] session=%s status=DEGRADED_FILLS_UNAVAILABLE reason=TEMP_FILLS_UNAVAILABLE", session)
         return {
             "status": "DEGRADED_FILLS_UNAVAILABLE",
+            "protection_coverage": _coverage_evidence.result(),
             "reason": "TEMP_FILLS_UNAVAILABLE",
             "session": session,
             "orders": list(orders),
@@ -4468,7 +4507,7 @@ def run_trade_tick(
         if isinstance(prep_result, dict):
             prep_result.setdefault("status", prep_status)
         gate = validate_us_regime_contract_for_entry(prep_result, real_order_mode=real_order_mode, kis_order_allowed=kis_order_allowed)
-        if market_state_overlay.get("market_state") == "DEFENSE_CRASH_REBOUND" and gate["reason"] in {"risk_off_entry_block", "force_entry_block", "entry_can_proceed_false"}:
+        if not _coverage_entry_fenced and market_state_overlay.get("market_state") == "DEFENSE_CRASH_REBOUND" and gate["reason"] in {"risk_off_entry_block", "force_entry_block", "entry_can_proceed_false"}:
             gate = {**gate, "ok": True, "reason": "ok_crash_rebound_limited"}
         required_contract_version = gate["required_contract_version"]
         required_regime_version = gate["required_regime_version"]
@@ -6059,7 +6098,13 @@ def run_trade_tick(
         else "PENDING_SETTLEMENT" if _expected_settlement else "OK"
     )
     _protective_idle_watch=[]
-    if (_early_pilot_enabled and not _early_pilot_stream_incomplete and _stage4_mode
+    # Verified Stage4 exit-only handoff uses the canonical legacy SELL path.
+    # Export only read-only wake hints after authoritative position checks.
+    _verified_fallback_watch = (env=="practice"
+        and os.getenv("US_STAGE4_EXIT_ONLY_ACTIVE","0")=="1"
+        and os.getenv("US_RECONCILE_WORKER_MODE","").upper()=="LEGACY")
+    if (_early_pilot_enabled and not _early_pilot_stream_incomplete
+            and (_stage4_mode or _verified_fallback_watch)
             and not force_now and os.getenv("WSL_RUN_MARKET","").upper()=="US"
             and os.getenv("US_WS_COLLECTOR_ENABLED","0")=="1"
             and os.getenv("US_ENTRY_PROTECTIVE_INTERRUPT_ENABLED","1")=="1"
@@ -6148,6 +6193,7 @@ def run_trade_tick(
     )
     return {
         **latency_metrics,
+        "protection_coverage": _coverage_evidence.result(),
         "minute_focus_decision_completed": _minute_focus_completed,
         "minute_focus_safe_retry": _minute_focus_safe_retry,
         "minute_focus_symbol_results": _minute_symbol_outcomes,
