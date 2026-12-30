@@ -240,7 +240,10 @@ def linked_runner_current(conn,g,*,scope,identity,symbol,attempt_id,custody,outc
                 or row[o.c.native_quote_deadline]!=proof["quote_deadline"]):
             return False
         deadline=datetime.fromisoformat(proof["quote_deadline"])
-        if not matched[2].event.observed_at<=now<=deadline:return False
+        from .us_runner_quote_refresh import effective_quote
+        effective=effective_quote(conn,g,identity=identity,attempt_id=attempt_id,original=(matched[2],deadline),
+            events=events,original_data=proof)
+        if effective is None or not effective[0].event.observed_at<=now<=effective[1]:return False
         physical=dict(market="US",account=identity.account_id,symbol=symbol)
         if not runner_no_other_orders(conn,g,physical,exclude_attempt=attempt_id):return False
         prior=read_runner_stages(conn,g,scope=scope,symbol=symbol,cycle=identity.lifecycle_id,

@@ -123,6 +123,19 @@ class IsolatedPreIOFence:
         # or dispatch, after the exact attempt/journal has been identified.
         return t,custody
 
+    def _linked_quote(self,conn,identity,attempt_id,symbol):
+        proof=self._native.linked_item(conn,self._native_outcomes,self._native_events,
+            identity=identity,attempt_id=attempt_id,symbol=symbol)
+        from .us_runner_stage_ledger import is_runner_action
+        if is_runner_action(identity) and proof is not None:
+            from .us_runner_quote_refresh import effective_quote
+            p=self.g.us_runner_proofs
+            raw=conn.execute(sa.select(p.c.payload).where(p.c.attempt_id==attempt_id)).scalar_one_or_none()
+            if not isinstance(raw,dict) or not isinstance(raw.get("data"),dict):return None
+            return effective_quote(conn,self.g,identity=identity,attempt_id=attempt_id,original=proof,
+                events=self._native_events,original_data=raw["data"])
+        return proof
+
     def arm(self,*,scope:Scope,identity:SemanticActionIdentity,symbol:str,attempt_id:str,
             writer_term:int,custody_snapshot_id:str,verified_fresh_quote:bool,kr_intent:KRSubmitIntent|None=None,
             kr_quote_deadline:datetime|None=None,kr_expected_custody:tuple[int,int]|None=None,kr_infinite_stage=None) -> _Permit|None:
@@ -164,7 +177,7 @@ class IsolatedPreIOFence:
                 try:native_intent=kr_intent.freeze(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=t["client_order_key"],requested_qty=t["requested_qty"])
                 except (ValueError,TypeError,AttributeError):return None
             if self._native is not None:
-                linked=self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=identity,attempt_id=attempt_id,symbol=symbol)
+                linked=self._linked_quote(conn,identity,attempt_id,symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return None
             from .balance_custody_evidence import account_balance_current
             if not account_balance_current(custody,scope,identity,writer_term,self._session.clock if self._session is not None else None):
@@ -221,7 +234,7 @@ class IsolatedPreIOFence:
             if self._session is not None and not self._session.allows(permit.scope,entry=False):return session_fence_status(self._session,"FINAL")
             if permit.kr_quote_deadline is not None and self._session.clock()>permit.kr_quote_deadline:return "FINAL_KR_QUOTE_FENCED"
             if self._native is not None:
-                linked=self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=permit.identity,attempt_id=permit.attempt_id,symbol=permit.symbol)
+                linked=self._linked_quote(conn,permit.identity,permit.attempt_id,permit.symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return "FINAL_NATIVE_QUOTE_FENCED"
             if not account_balance_current(custody,permit.scope,permit.identity,permit.writer_term,clock):
                 return self._record_balance_no_transport(conn,permit,t,custody)
