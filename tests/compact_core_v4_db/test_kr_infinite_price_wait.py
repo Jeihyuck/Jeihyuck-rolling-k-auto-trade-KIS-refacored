@@ -80,6 +80,25 @@ class KRInfinitePriceWait(unittest.TestCase):
         self.assertEqual(("CLAIMED",None),self.state(nxt))
         self.assertEqual(1,self.count(self.buy.reserved));self.assertEqual(0,self.count(self.g.dispatch_journal))
 
+    def test_prior_native_buy_with_unresolved_ack_never_retired_as_wait(self):
+        from trader.execution_state import SemanticActionIdentity
+        self.now=at(10);self.fund();w,c=self.witnesses(52000)
+        a=self.quote_claim(52000,1)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(a,w,c,"buy").status)
+        ident=SemanticActionIdentity("practice",self.account,"KR",self.scope.epoch,"KR_INFINITE","c3",
+                                     "BUY:KR_INFINITE:UNIT:6",self.scope.trading_date)
+        arm=dict(identity=ident,symbol="122630",attempt_id="buy",writer_term=1,custody_snapshot_id="snap",
+            cash_snapshot_id="cash",verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_buy_fake(self.rt.arm_infinite_add(**arm),fake,
+            verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        self.now+=timedelta(seconds=1)
+        w,c=self.witnesses(55000);b=self.quote_claim(55000,2)
+        self.assertEqual("KR_INF_ADD_NATIVE_WAIT",self.reserve(b,w,c,"hold").status)
+        self.assertEqual(("CLAIMED",None),self.state(b))
+        self.assertEqual(1,self.count(self.g.dispatch_journal));self.assertEqual(["buy"],fake.requests)
+        self.assertIsNone(self.rt.arm_infinite_add(**arm))
+
     def test_competing_callbacks_retire_exact_claim_once(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
