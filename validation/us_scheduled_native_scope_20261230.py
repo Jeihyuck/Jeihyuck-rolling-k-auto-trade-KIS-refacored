@@ -99,6 +99,7 @@ def seed(engine, account, count):
         conn.exec_driver_sql(Path("migrations/0059_us_stage4_reconcile_health.sql").read_text())
         conn.execute(text("ALTER TABLE us_orders ADD COLUMN IF NOT EXISTS env TEXT"))
         repos._ensure_us_position_risk_state_table(conn)
+        conn.exec_driver_sql(Path("migrations/0062_us_portfolio_position_cycle_recovery_scope.sql").read_text())
         conn.execute(text("INSERT INTO trading_epochs(trading_epoch_id,env,account_id,status,reason) VALUES (:e,'practice',:a,'ACTIVE','ISOLATED_VALIDATION')"),{"e":EPOCH,"a":account})
         conn.execute(text("""INSERT INTO portfolio_epochs(portfolio_epoch_id,trading_epoch_id,env,account_id,sid,mode,strategy,status,reason)
         VALUES (:p,:e,'practice',:a,0,0,'US_STANDARD','ACTIVE','ISOLATED_VALIDATION')"""),{"p":PORTFOLIO,"e":EPOCH,"a":account})
@@ -185,7 +186,7 @@ class Broker:
 
 class Provider:
     def __init__(self,broker,offline=False):
-        self._offline=offline;self.broker=broker;self.balance_calls=0
+        self._offline=offline;self.broker=broker;self.balance_calls=0;self.quote_override={}
     def _get_client(self): return self.broker
     def get_balance(self,force_refresh=False,**kwargs):
         self.balance_calls+=1;time.sleep(.005)
@@ -199,7 +200,7 @@ class Provider:
     def get_orderable_cash(self,**kwargs): time.sleep(.005);return 100000.
     def get_current_price(self,symbol,exchange,**kwargs):
         time.sleep(.005)
-        last=100.0 if symbol in HOLD else 10.
+        last=self.quote_override.get(symbol,100.0 if symbol in HOLD else 10.)
         return {"last":last,"bid":last-.01,"ask":last+.01,"asof":NOW.isoformat(),
                 "quality":"OK","source":"WS_FIXTURE"}
     def get_daily_prices(self,*args,**kw):
@@ -241,7 +242,7 @@ def row_hits(statement):
 
 
 @pytest.mark.parametrize("count",(5,10,15))
-def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count):
+def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog):
     from trader.us.db import repos
     from trader.us.runner import trade_tick_runner
     from trader.us.execution import authoritative_reconcile_worker as worker,order_router
@@ -387,6 +388,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count):
             assert all(set(a["symbols"])==set(HOLD[:count]) for a in passes),passes
             assert not broker.calls,broker.calls
             assert all(not a["intents"] for a in passes),passes
+            assert not any("DEBT_REPLAY_UNAVAILABLE" in x.getMessage() or "STOP_REVISION][LOAD_UNAVAILABLE" in x.getMessage() for x in caplog.records), [x.getMessage() for x in caplog.records if x.levelname=="ERROR"]
             row={"count":count,"replicate":rep,"warmup":rep==0,"elapsed":elapsed,
                  "sql":dict(captured),"optimization_hits":dict(hits),"decisions":copy.deepcopy(passes),
                  "candidate_symbols":sorted(set(seen)),"broker_calls":copy.deepcopy(broker.calls),
@@ -394,17 +396,32 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count):
                  "balance_authority":True,"entry_fixture":True}
             print("US_P0_SCHEDULED_NATIVE="+json.dumps(row,sort_keys=True))
             results.append(row)
+        # A changed valid price must take the actual HWM mutation path,
+        # not the stable exact no-op. This is distinct from the measured
+        # repeated stable cohort and still below the profit threshold.
+        first=HOLD[0]; provider.quote_override[first]=101.25
+        positions[0]["current_px"]=101.25;positions[0]["current_price_usd"]=101.25
+        positions[0]["market_value_usd"]=303.75
+        ready();hits.clear();passes.clear();seen.clear()
+        changed=tick(5);assert changed["status"] not in {"FAILED","ERROR"},changed
+        assert not broker.calls,broker.calls
+        with engine.connect() as c:
+            leaf=c.execute(text("SELECT state->'lifecycle' FROM us_position_risk_state WHERE trading_epoch_id=:e AND trade_date=:d AND symbol=:s"),{"e":EPOCH,"d":TD,"s":first}).scalar_one()
+        assert float(leaf["high_watermark"])==101.25,leaf
+        print("US_P0_SCHEDULED_CHANGED="+json.dumps({"count":count,"symbol":first,
+              "native_qty":positions[0]["qty"],"hwm":float(leaf["high_watermark"]),"hits":dict(hits),
+              "broker_calls":broker.calls},sort_keys=True))
         # A real stale health row and dead worker are separate faults. Never
         # turn a read failure into authorization. No fake POST may occur.
         with engine.begin() as c:c.execute(text("UPDATE us_stage4_reconcile_health SET evidence_at=NOW()-INTERVAL '73 seconds' WHERE trading_epoch_id=:e"),{"e":EPOCH})
         with pytest.raises(RuntimeError,match="STALE"):worker.read_worker_health()
-        failed=tick(5);assert failed.get("reason")=="stage4_worker_evidence_unavailable",failed
+        failed=tick(6);assert failed.get("reason")=="stage4_worker_evidence_unavailable",failed
         assert not broker.calls
         ready();assert worker.read_worker_health()["worker_state"]=="READY"
         process.terminate();process.join(10)
         assert not process.is_alive()
         with pytest.raises(RuntimeError,match="PROCESS_DEAD"):worker.read_worker_health()
-        dead=tick(6);assert dead.get("reason")=="stage4_worker_evidence_unavailable",dead
+        dead=tick(7);assert dead.get("reason")=="stage4_worker_evidence_unavailable",dead
         assert not broker.calls
         print("US_P0_SCHEDULED_FAULTS="+json.dumps({"count":count,"stale_fenced":True,"recovered":True,"dead_pid_fenced":True,"fake_orders":0}))
     finally:
