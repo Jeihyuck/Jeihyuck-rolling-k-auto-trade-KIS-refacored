@@ -272,7 +272,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         "US_SWING_EXIT_MODE":"V3_ACTIVE_PRACTICE","US_SWING_V3_DEPLOY_APPROVED":"1",
         "US_TQQQ_INFINITE_ENABLED":"0","US_ORDER_JOURNAL_DIR":str(tmp_path/"journal"),
         "US_FILL_EVIDENCE_INBOX_DIR":str(tmp_path/"inbox"),"US_RISK_STATE_FORCE_SCHEMA_DDL":"0",
-        "US_MAX_DAILY_NOTIONAL_USD":"100000","US_MAX_TOTAL_NOTIONAL_USD":"100000",
+        "US_MAX_ORDER_USD":"5000","US_MAX_DAILY_NOTIONAL_USD":"100000","US_MAX_TOTAL_NOTIONAL_USD":"100000",
         "US_ENTRY_EVAL_TIMEOUT_SEC":"60","US_TICK_DEADLINE_SEC":"360","US_TICK_TIMEOUT_SEC":"360",
         "US_ALLOW_LEGACY_PREP_FOR_TEST":"1","US_MIN_ENTRY_EVAL_BUDGET_SEC":"5",
         "US_TICK_NONCRITICAL_MIN_REMAINING_SEC":"5","US_EXIT_QUOTE_PREFETCH_ENABLED":"0",
@@ -335,7 +335,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,caplog
         if accepted.allowed:
             positive["accepted"].append(copy.deepcopy(intent))
             return [intent]
-        self.last_entry_diagnostics["blocked"]=[str(getattr(accepted,"reason","UNKNOWN"))]
+        self.last_entry_diagnostics["blocked"]=[{"symbol":symbol,"reason":str(getattr(accepted,"reason","UNKNOWN"))}]
         return []
     monkeypatch.setattr(USPb1Engine,"evaluate_entries",entries)
     monkeypatch.setattr(trade_tick_runner,"_get_strategy_engine",lambda **kw:USPb1Engine(**kw))
