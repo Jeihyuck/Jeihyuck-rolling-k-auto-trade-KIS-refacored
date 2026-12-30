@@ -25,6 +25,25 @@ class NativeBarAdapter(unittest.TestCase):
         self.assertIsNone(self.k(observed_at=self.kopen+timedelta(seconds=59)))
         self.assertIsNone(self.k(verified_native_scope=False));self.assertIsNone(self.u(source="WS"))
         self.assertIsNone(self.k(row=self.row|dict(timestamp="2026-12-24T09:00:00")))
+    def test_kr_canonical_source_aliases_must_match_exact_exchange_minute(self):
+        row=self.row|dict(timestamp="2026-12-24T09:00:00+09:00",date="2026-12-24",time="090000")
+        valid=self.k(row=row)
+        self.assertIsNotNone(valid)
+        self.assertEqual(valid,self.k())  # canonical timestamp-only cleaned row
+        for change in (dict(date="2026-12-23"),dict(time="100000"),
+                       dict(date=None),dict(time=None),dict(time="090015"),dict(time="0900")):
+            with self.subTest(change=change):
+                self.assertIsNone(self.k(row=row|change))
+        for key in ("date","time"):
+            partial=dict(row);del partial[key]
+            self.assertIsNone(self.k(row=partial))
+        observed=self.kopen+timedelta(minutes=1,seconds=35)
+        late=self.k(row=row,observed_at=observed)
+        self.assertEqual(valid.event.source_at,late.event.source_at)
+        self.assertEqual(observed,late.event.observed_at)
+        self.assertIsNone(self.k(row=row,observed_at=self.kopen+timedelta(seconds=59)))
+        self.assertIsNone(self.k(row=row,verified_native_scope=False))
+
     def test_early_close_not_normal_390_minutes(self):
         row=self.row|dict(time_et="2026-12-24T13:00:00-05:00",turnover=1001)
         self.assertIsNone(self.u(row=row,observed_at=self.uopen+timedelta(minutes=211)))
