@@ -131,7 +131,7 @@ class HardRecovery(unittest.TestCase):
 
     def test_actual_runtime_shares_one_balance_and_quote_batch(self):
         from trader.us.infinite import protection_runtime as rt
-        from test_us_tqqq_protection_evidence_20261230 import fixture as tqqq_fixture
+        from tests.us.test_us_tqqq_protection_evidence_20261230 import fixture as tqqq_fixture
         args=fixture();account={"env":"practice","account_digest":ACCOUNT}
         tqqq=tqqq_fixture()["proof"]
         tqqq["scope"]=SCOPE
@@ -212,7 +212,7 @@ class HardRecovery(unittest.TestCase):
 
     def test_hard_only_gap_does_not_become_full_protection(self):
         from trader.us.infinite.protection_runtime import TqqqRecoveryWatch
-        from test_us_tqqq_recovery_watch_20261230 import FakeContext
+        from tests.us.test_us_tqqq_recovery_watch_20261230 import FakeContext
         clock=[0.];watch=TqqqRecoveryWatch(trade_date=DAY,admitted_scope={"env":"practice"},context=FakeContext(),clock=lambda:clock[0])
         watch.poll()
         def evidence(at):
@@ -232,7 +232,7 @@ class HardRecovery(unittest.TestCase):
 
     def test_db_only_position_remains_unknown_and_tracked(self):
         from trader.us.infinite.protection_runtime import TqqqRecoveryWatch
-        from test_us_tqqq_recovery_watch_20261230 import FakeContext
+        from tests.us.test_us_tqqq_recovery_watch_20261230 import FakeContext
         args=fixture()
         args["proof"]["positions"].append({**args["proof"]["positions"][0],"symbol":"XYZ"})
         r=observe_pb1_hard_stop(**args)
