@@ -1,0 +1,49 @@
+name: KR completed claim history roundtrip CI
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - "trader/execution_claims.py"
+      - "tests/kr/test_kr_completed_claim_history_select_pg.py"
+      - ".github/workflows/kr-completed-claim-history-ci.yml"
+permissions:
+  contents: read
+jobs:
+  native-claim-roundtrip-pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kr_claim_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d kr_claim_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PYTHONPATH: "."
+      STRATEGY_ENV: practice
+      KIS_ENV: practice
+      DRY_RUN: "1"
+      LIVE_TRADING_ENABLED: "0"
+      ALLOW_REAL_ORDER: "0"
+      KIS_APP_KEY: ""
+      KIS_APP_SECRET: ""
+      PBCORE_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/kr_claim_ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -r requirements.txt pytest psycopg2-binary
+      - run: |
+          python -m pytest -q -s -rs --junitxml="$RUNNER_TEMP/kr-claim-history.xml" tests/kr/test_kr_completed_claim_history_select_pg.py tests/kr/test_kr_v4_completed_claim_replay.py tests/test_execution_claim_contract.py
+          python scripts/kr_assert_no_skips.py "$RUNNER_TEMP/kr-claim-history.xml"
