@@ -6534,8 +6534,9 @@ def run_once(
                 engine=engine, lane=_close_lane,
                 result=(
                     reconcile_result if reconcile_ok_local and close_stale_ok_local
-                    else {"ok": False, "reason": "CLOSE_SETTLEMENT_INCOMPLETE"}
+                    else {**reconcile_result, "ok": False, "reason": "CLOSE_SETTLEMENT_INCOMPLETE"}
                 ),
+                close_checks={"reconcile_ok": reconcile_ok_local, "close_stale_ok": close_stale_ok_local},
             )
             reconcile_ok_local = reconcile_ok_local and _close_completed
             if not _close_completed:
@@ -6777,10 +6778,16 @@ def run_once(
         logger.warning(
             "[KR_CLOSE][ECONOMIC_SETTLEMENT][TERMINAL] state=%s "
             "accepted_ack=%s postsubmit_ok=%s native_gap=%s "
+            "native_gap_scope=ALL_EPOCH partition_state=%s today_native_gap=%s "
+            "historical_native_gap=%s undated_native_gap=%s "
             "action=KEEP_ORDER_IDEMPOTENCY_NO_SELL_RETRY",
             settlement_metrics["economic_settlement_state"],
             accepted_policy_sells, int(postsubmit_reconcile_ok),
             settlement_metrics["native_priced_sell_gap_count"],
+            settlement_metrics.get("native_priced_sell_gap_partition_state", "UNKNOWN"),
+            settlement_metrics.get("native_priced_sell_gap_today"),
+            settlement_metrics.get("native_priced_sell_gap_historical"),
+            settlement_metrics.get("native_priced_sell_gap_undated"),
         )
         if close_audit_attempted and env_effective=="practice" and os.getenv("WSL_RUN_MARKET")=="KR":
             try:
