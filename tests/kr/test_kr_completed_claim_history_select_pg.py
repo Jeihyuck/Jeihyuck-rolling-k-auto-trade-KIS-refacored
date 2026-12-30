@@ -29,7 +29,9 @@ def _database():
     assert url.get_backend_name() == "postgresql"
     # Never create/drop a remote or operating database.
     assert url.host in {"localhost", "127.0.0.1", "::1"}
-    assert url.database == "kr_claim_ci"
+    assert url.database == "kr_claim_ci" or (
+        os.getenv("GITHUB_ACTIONS") == "true" and url.database == "kr_ci"
+    )
     admin = sa.create_engine(url, isolation_level="AUTOCOMMIT")
     name = "kr_claim_replay_" + uuid4().hex
     with admin.connect() as conn:
