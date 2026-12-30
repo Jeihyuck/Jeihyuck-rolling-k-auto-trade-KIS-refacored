@@ -999,7 +999,7 @@ def main() -> int:
             from trader.account_state import get_account_key
             from trader.db.trading_epoch import active_trading_epoch_id
             from trader.kr.infinite.readonly_custody_projection import (
-                observe_native_kodex_custody, read_common_dedicated_holding,
+                observe_native_kodex_custody, read_common_dedicated_holding, native_practice_account_key,
             )
             balance = {}
             try:
@@ -1008,7 +1008,7 @@ def main() -> int:
                 )
                 original_at = getattr(kis,"_balance_cache_at",None)
                 observed_at = datetime.now(ZoneInfo("Asia/Seoul"))
-                broker_account = get_account_key(env="practice",kis=kis)
+                broker_account = native_practice_account_key(kis)
                 configured_account = get_account_key(env="practice")
                 kodex_custody = observe_native_kodex_custody(
                     broker_snapshot=raw_balance,source=broker_source,broker_account=broker_account,

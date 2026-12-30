@@ -120,10 +120,10 @@ def main() -> int:
             positions=db_rows, broker_snapshot=snapshot, source=source,
             require_economics=True,
         )
-        from trader.kr.infinite.readonly_custody_projection import read_common_dedicated_holding
+        from trader.kr.infinite.readonly_custody_projection import read_common_dedicated_holding, native_practice_account_key
         result["dedicated_common_holding_audit"] = read_common_dedicated_holding(
             engine=engine, broker_snapshot=raw_snapshot, source=source,
-            broker_account=get_account_key(env="practice", kis=kis),
+            broker_account=native_practice_account_key(kis),
             configured_account=get_account_key(env="practice"), audited_epoch=epoch,
             original_at=original_at, observed_now=datetime.now(ZoneInfo("Asia/Seoul")),
         )

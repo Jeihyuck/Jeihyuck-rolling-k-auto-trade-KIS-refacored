@@ -188,3 +188,12 @@ def test_common_pnl_reporting_native_zero_unknown_duplicate_and_other_symbol_par
         assert obs["qty"] is None and "122630" not in got
         assert any(w.startswith("KODEX_CUSTODY_UNKNOWN:") for w in warnings)
         assert got["005930"]==baseline["005930"]
+
+
+def test_broker_client_scope_has_no_env_fallback():
+    from types import SimpleNamespace
+    from trader.kr.infinite.readonly_custody_projection import native_practice_account_key
+    # Invented fixture account only; no real credentials or endpoint.
+    assert native_practice_account_key(SimpleNamespace(env="practice",CANO="12345678",ACNT_PRDT_CD="01"))=="practice:12345678:01"
+    assert native_practice_account_key(SimpleNamespace(env="real",CANO="12345678",ACNT_PRDT_CD="01")) is None
+    assert native_practice_account_key(SimpleNamespace(env="practice",CANO="",ACNT_PRDT_CD="01")) is None

@@ -30,12 +30,25 @@ def _current_or_unknown(row, start):
         return True
 
 
+def native_practice_account_key(kis):
+    """Account identity must come from the actual broker client, not env fallback."""
+    cano = str(getattr(kis,"CANO","") or "")
+    product = str(getattr(kis,"ACNT_PRDT_CD","") or "")
+    if (str(getattr(kis,"env","") or "").lower() != "practice"
+            or len(cano) != 8 or not cano.isascii() or not cano.isdigit()
+            or len(product) != 2 or not product.isascii() or not product.isdigit()):
+        return None
+    from trader.account_state import get_account_key
+    return get_account_key(env="practice",cano=cano,product_code=product)
+
+
 def observe_native_kodex_custody(*, broker_snapshot, source, broker_account,
                                  configured_account, original_at, observed_now):
     """One fresh physical balance observation, never a PB1-row fallback."""
     unknown = {"status":"UNKNOWN", "qty":None}
     if (
         source != "api" or not broker_account or broker_account != configured_account
+        or "unknown" in str(configured_account).lower()
         or not isinstance(original_at, datetime) or original_at.utcoffset() is None
         or not isinstance(observed_now, datetime) or observed_now.utcoffset() is None
         or not 0 <= (observed_now - original_at).total_seconds() <= 20
@@ -84,6 +97,7 @@ def read_common_dedicated_holding(*, engine, broker_snapshot, source,
     """
     if (
         source != "api" or not broker_account or broker_account != configured_account
+        or "unknown" in str(configured_account).lower()
         or not audited_epoch or not isinstance(original_at, datetime)
         or original_at.utcoffset() is None
         or not isinstance(observed_now, datetime) or observed_now.utcoffset() is None
