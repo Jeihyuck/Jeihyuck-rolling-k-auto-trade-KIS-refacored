@@ -573,10 +573,10 @@ class IsolatedUSSessionRuntime:
         except SettlementConflict:return "TQQQ_NATIVE_CANCEL_PROOF_UNVERIFIED"
         return IsolatedCancelRecovery(self._gateway,tqqq_stage_tables=(self._sell.outcomes,self._inbox.events)).apply(identity=identity,symbol="TQQQ",attempt_id=attempt_id,proof=proof)
 
-    def complete_tqqq_cycle(self,*,cycle,proof):
+    def complete_tqqq_cycle(self,*,cycle,proof,revalidation=None):
         from .tqqq_cycle_close import complete_cycle
         return complete_cycle(self._cash_gate,scope=self._scope,writer_term=self._writer_term,
-            now=self._gate.clock(),cycle=cycle,proof=proof,outcomes=self._sell.outcomes,events=self._inbox.events)
+            now=self._gate.clock,cycle=cycle,proof=proof,outcomes=self._sell.outcomes,events=self._inbox.events,revalidation=revalidation)
 
     def refresh_sell_cash(self, proof):
         return self._sell_cash_refresh.refresh(scope=self._scope,writer_term=self._writer_term,
