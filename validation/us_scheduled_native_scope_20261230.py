@@ -289,7 +289,7 @@ def row_hits(statement):
 
 @pytest.mark.parametrize("count",(5,10,15))
 @pytest.mark.parametrize("case_rep",(0,1,2,3))
-@pytest.mark.parametrize("case_kind",("buy","protective"))
+@pytest.mark.parametrize("case_kind",("buy","partial","full","outage"))
 def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_rep,case_kind,caplog):
     from trader.us.db import repos
     from trader.us.runner import trade_tick_runner
@@ -502,7 +502,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
         print("US_P0_SCHEDULED_CHANGED="+json.dumps({"count":count,"case_rep":case_rep,"case_kind":case_kind,"symbol":first,
               "native_qty":positions[0]["qty"],"hwm":float(leaf["high_watermark"]),"hits":dict(hits),
               "broker_calls":broker.calls},sort_keys=True))
-        if case_kind=="protective":
+        if case_kind=="outage":
             # Stage4 outage/recovery on the EXACT initial holdings count,
             # independent of the new-BUY case's extra holding.
             ready()
@@ -533,7 +533,9 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             print("US_P0_MATRIX_OUTAGE="+json.dumps({"count":count,"case_rep":case_rep,"warmup":case_rep==0,
                  "stale_fence_wall_s":stale_wall,"dead_fence_wall_s":dead_wall,"restart_and_recovery_tick_s":recovery_wall,
                  "new_generation_verified":True,"extra_orders":0,"candidate_symbols":sorted(set(CAND))},sort_keys=True))
+            return
 
+        if case_kind in {"partial","full"}:
             # Real soft-stop confirmation, not an injected SELL intent. AAPL
             # began at 6 shares and original contract soft=3%, hard=6%.
             # A 4% decline needs the configured distinct confirmations.
@@ -556,6 +558,11 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                     {"d":TD,"no":order_no}).mappings().one()
                 assert row["status"]==status and int(row["qty_requested"])==requested,dict(row)
                 assert int(row["qty_filled"])==int(row["fill_qty"])==filled,dict(row)
+                if status=="FILLED":
+                    with engine.connect() as c:
+                        order=c.execute(text("SELECT meta FROM us_orders WHERE order_no=:no AND symbol='AAPL' AND side='SELL'"),{"no":order_no}).scalar_one()
+                        claim=c.execute(text("SELECT action_state,target_qty,cumulative_filled_qty FROM us_execution_claims WHERE action_key=:k"),{"k":order["execution_action_key"]}).mappings().one()
+                    assert claim["action_state"]=="SATISFIED" and int(claim["target_qty"])==int(claim["cumulative_filled_qty"])==requested,dict(claim)
                 return dict(row)
             def measured_sell_tick(i):
                 captured.clear();hits.clear();sell_observed.clear();passes.clear();seen.clear()
@@ -564,9 +571,37 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                     start=time.perf_counter();result=tick(i);elapsed=time.perf_counter()-start
                 finally:sa.event.remove(engine,"before_cursor_execute",sql_counter)
                 return result,elapsed,dict(captured),dict(hits),list(passes)
+            if case_kind=="full":
+                # Separate full protective scenario on the same initial N
+                # holdings. It must not depend on a successful partial case.
+                set_holding(6,6,90.)
+                ready(("cycle",raw,positions))
+                full,full_wall,full_sql,full_hits,full_passes=measured_sell_tick(25)
+                assert len(broker.calls)==1 and broker.calls[0][:3]==("SELL","AAPL",6),{"calls":broker.calls,"orders":full.get("orders"),"status":full.get("status"),"reason":full.get("reason"),"passes":full_passes}
+                assert "AAPL" in sell_observed,{"signals":sell_observed,"passes":full_passes}
+                full_boundary=broker.sell_boundary-sell_observed["AAPL"];assert full_boundary>=0
+                no2="990002";price2=broker.calls[0][3]
+                positions.pop(0)
+                final_native=raw+[sell_row(no2,6,6,price2,"104800")]
+                broker.raw=final_native
+                settle_start=time.perf_counter();terminal=ready(("cycle",final_native,positions),allow_pending=True);full_cycles=1
+                financial_proof(no2,6,6,"FILLED")
+                if terminal["unresolved_count"]:
+                    terminal=ready(("cycle",final_native,positions),allow_pending=True);full_cycles+=1
+                    assert terminal["unresolved_count"]==0,terminal
+                full_settle=time.perf_counter()-settle_start
+                financial_proof(no2,6,6,"FILLED")
+                after=tick(26);assert len(broker.calls)==1,(after,broker.calls)
+                holdings=repos.load_positions(TD,include_epoch_mismatches=True)
+                assert all(row["symbol"]!="AAPL" or int(row.get("qty") or 0)==0 for row in holdings),holdings
+                print("US_P0_MATRIX_FULL="+json.dumps({"count":count,"case_rep":case_rep,"warmup":case_rep==0,
+                    "tick_wall_s":full_wall,"signal_to_fake_prehttp_s":full_boundary,"requested":6,
+                    "terminal_cumulative":6,"remaining_position_qty":0,"settle_wall_s":full_settle,"terminal_worker_cycles":full_cycles,
+                    "broker_calls":list(broker.calls),"duplicate_orders":0,"sql":full_sql,"hits":full_hits},sort_keys=True))
+                return
             set_holding(6,6,96.)
             ready(("cycle",raw,positions))
-            first=recovered
+            first=None
             for step in range(3):
                 first,partial_wall,partial_sql,partial_hits,partial_passes=measured_sell_tick(20+step)
                 if broker.calls:break
@@ -590,7 +625,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             set_holding(3,3,96.)
             complete_native=raw+[sell_row(no1,3,3,price1,"104500")]
             broker.raw=complete_native
-            settle_start=time.perf_counter();terminal=ready(("cycle",complete_native,positions),allow_pending=True);partial_settle=time.perf_counter()-settle_start
+            settle_start=time.perf_counter();terminal=ready(("cycle",complete_native,positions),allow_pending=True);partial_cycles=1
             financial_proof(no1,3,3,"FILLED")
             if terminal["unresolved_count"]:
                 with engine.connect() as c:
@@ -601,35 +636,16 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                       "claim_states":[dict(x) for x in state_rows]},default=str,sort_keys=True))
                 # One independent native observation, not a claim repair or
                 # relaxation. A persistent unresolved claim blocks the test.
-                terminal=ready(("cycle",complete_native,positions),allow_pending=True)
+                terminal=ready(("cycle",complete_native,positions),allow_pending=True);partial_cycles+=1
                 assert terminal["unresolved_count"]==0,terminal
+            partial_settle=time.perf_counter()-settle_start
             financial_proof(no1,3,3,"FILLED")
             print("US_P0_MATRIX_PARTIAL="+json.dumps({"count":count,"case_rep":case_rep,"warmup":case_rep==0,
                 "tick_wall_s":partial_wall,"signal_to_fake_prehttp_s":partial_boundary,
                 "confirmation_ticks":step+1,"requested":3,"partial_cumulative":1,"terminal_cumulative":3,
-                "remaining_position_qty":3,"settle_wall_s":partial_settle,"broker_calls":list(broker.calls),
+                "remaining_position_qty":3,"settle_wall_s":partial_settle,"terminal_worker_cycles":partial_cycles,"broker_calls":list(broker.calls),
                 "duplicate_orders":0,"sql":partial_sql,"hits":partial_hits},sort_keys=True))
 
-            # Same original lifecycle, now native partial SELL complete. Hard
-            # stop must liquidate only residual3 shares, with original proof.
-            set_holding(3,3,90.)
-            full,full_wall,full_sql,full_hits,full_passes=measured_sell_tick(25)
-            assert len(broker.calls)==2 and broker.calls[1][:3]==("SELL","AAPL",3),{"calls":broker.calls,"orders":full.get("orders"),"status":full.get("status"),"reason":full.get("reason"),"passes":full_passes}
-            assert "AAPL" in sell_observed,{"signals":sell_observed,"passes":full_passes}
-            full_boundary=broker.sell_boundary-sell_observed["AAPL"];assert full_boundary>=0
-            no2="990003";price2=broker.calls[1][3]
-            positions.pop(0)
-            final_native=complete_native+[sell_row(no2,3,3,price2,"104800")]
-            broker.raw=final_native
-            settle_start=time.perf_counter();ready(("cycle",final_native,positions));full_settle=time.perf_counter()-settle_start
-            financial_proof(no2,3,3,"FILLED")
-            after=tick(26);assert len(broker.calls)==2,(after,broker.calls)
-            holdings=repos.load_positions(TD,include_epoch_mismatches=True)
-            assert all(row["symbol"]!="AAPL" or int(row.get("qty") or 0)==0 for row in holdings),holdings
-            print("US_P0_MATRIX_FULL="+json.dumps({"count":count,"case_rep":case_rep,"warmup":case_rep==0,
-                "tick_wall_s":full_wall,"signal_to_fake_prehttp_s":full_boundary,"requested":3,
-                "terminal_cumulative":3,"remaining_position_qty":0,"settle_wall_s":full_settle,
-                "broker_calls":list(broker.calls),"duplicate_orders":0,"sql":full_sql,"hits":full_hits},sort_keys=True))
             return
         # Separate positive actual scheduled BUY + native fake callback.
         # The fixture's candidate signal is deterministic, but all route /

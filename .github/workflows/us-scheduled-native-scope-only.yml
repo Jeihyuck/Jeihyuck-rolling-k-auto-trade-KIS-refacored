@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [protective]
+        kind: [buy, partial, full, outage]
     services:
       postgres:
         image: postgres:16
@@ -138,14 +138,15 @@ jobs:
               assert all(len(v)==12 for v in faults.values())
               output.update(positive=summarize(positive,["buy_wall_sec","accepted_ready_to_fake_native_boundary_s"]),
                             positive_raw=positive,pending_refresh=pending,faults=faults)
-          else:
+          elif kind=="partial":
               part=paired("US_P0_MATRIX_PARTIAL=",["requested","partial_cumulative","terminal_cumulative","remaining_position_qty","broker_calls","duplicate_orders"])
+              output.update(partial=summarize(part,["tick_wall_s","signal_to_fake_prehttp_s","settle_wall_s"]),partial_raw=part)
+          elif kind=="full":
               full=paired("US_P0_MATRIX_FULL=",["requested","terminal_cumulative","remaining_position_qty","broker_calls","duplicate_orders"])
+              output.update(full=summarize(full,["tick_wall_s","signal_to_fake_prehttp_s","settle_wall_s"]),full_raw=full)
+          elif kind=="outage":
               outage=paired("US_P0_MATRIX_OUTAGE=",["new_generation_verified","extra_orders","candidate_symbols"])
-              output.update(partial=summarize(part,["tick_wall_s","signal_to_fake_prehttp_s","settle_wall_s"]),
-                            full=summarize(full,["tick_wall_s","signal_to_fake_prehttp_s","settle_wall_s"]),
-                            outage=summarize(outage,["stale_fence_wall_s","dead_fence_wall_s","restart_and_recovery_tick_s"]),
-                            partial_raw=part,full_raw=full,outage_raw=outage)
+              output.update(outage=summarize(outage,["stale_fence_wall_s","dead_fence_wall_s","restart_and_recovery_tick_s"]),outage_raw=outage)
           print("US_SCHEDULED_SAME_INPUT_REPORT="+json.dumps(output,sort_keys=True))
           (root/"report.json").write_text(json.dumps(output,indent=2))
           PY
