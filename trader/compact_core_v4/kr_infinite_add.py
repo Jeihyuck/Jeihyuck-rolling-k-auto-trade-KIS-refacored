@@ -170,6 +170,7 @@ class KRInfiniteAddProof:
 class KRInfiniteAddProposal:
     status:str
     proof:KRInfiniteAddProof|None=None
+    native_reason:str|None=None
 
 
 def propose_kr_infinite_add(item,*,holdings,witness,cash_witness,config,market_state,
@@ -248,7 +249,8 @@ def propose_kr_infinite_add(item,*,holdings,witness,cash_witness,config,market_s
             market_state=market_state,trading_days_since_last_buy=gap,orderable_cash=float(cash_witness.orderable_cash),
             pending_buy=False,pending_sell=False,allow_entry=True,best_ask=float(item.quote.ask),quote_stale=False,
             minutes_since_open=(now-session_open).total_seconds()/60 if new else None)
-        if result.action not in (Action.BUY,Action.RECOVERY):return block("KR_INF_ADD_NATIVE_"+result.action.value)
+        if result.action not in (Action.BUY,Action.RECOVERY):
+            return KRInfiniteAddProposal("KR_INF_ADD_NATIVE_"+result.action.value,native_reason=result.reason if result.qty==0 else None)
         if (result.reason not in (("NEW_CYCLE_BUY","RECOVERY_PROBE") if new else ("ADAPTIVE_ADD_BUY","RECOVERY_PROBE")) or type(result.qty) is not int or result.qty<=0
                 or not isinstance(result.idempotency_key,str) or not result.idempotency_key):
             return block("KR_INF_ADD_NATIVE_INTENT_UNPROVEN")

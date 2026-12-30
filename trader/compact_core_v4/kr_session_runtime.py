@@ -194,7 +194,13 @@ class IsolatedKRSessionRuntime:
         except (TypeError,ValueError,KeyError,AttributeError,ArithmeticError):
             return blocked("KR_INF_ADD_NATIVE_PROOF_UNPROVEN")
         p=proposal.proof
-        if p is None:return blocked(proposal.status)
+        if p is None:
+            if (proposal.status,proposal.native_reason)==("KR_INF_ADD_NATIVE_WAIT","PRICE_ABOVE_NORMAL_AVG"):
+                from .kr_infinite_wait_completion import complete_price_wait
+                if complete_price_wait(self,claim,native=native,attempt_id=attempt_id,client_order_key=client_order_key,
+                        writer_term=writer_term,cash_snapshot_id=cash_snapshot_id,custody_snapshot_id=custody_snapshot_id,
+                        fee_buffer=fee_buffer):return blocked("KR_INF_NATIVE_PRICE_WAIT_BOTH")
+            return blocked(proposal.status)
         # For a subsequent native unit bind the exact completed predecessor,
         # only when an actual ADD decision exists. Recheck under the order
         # writer at reservation, pre-I/O and first economic fill.
