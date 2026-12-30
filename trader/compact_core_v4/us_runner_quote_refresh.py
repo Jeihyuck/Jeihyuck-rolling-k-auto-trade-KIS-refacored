@@ -14,10 +14,8 @@ from .us_runner_native_proposal import propose_us_runner,digest,_sha
 from .us_runner_stage_ledger import read_runner_stages,linked_runner_current,is_runner_action
 
 
-def effective_quote(conn,g,*,identity,attempt_id,original,events,original_data):
+def effective_quote(conn,*,identity,original,events,original_data,row):
     """Read the one immutable refresh witness, or the original exact quote."""
-    table=g.us_runner_quote_refresh
-    row=conn.execute(sa.select(table).where(table.c.attempt_id==attempt_id)).mappings().one_or_none()
     if row is None:return original
     try:
         item,deadline=original

@@ -110,31 +110,20 @@ class IsolatedPreIOFence:
                     or r["requested"]!=custody["holding"]):
                 return None
         from .us_runner_stage_ledger import is_runner_action,linked_runner_current
+        runner_link=None
         if is_runner_action(identity):
-            if self._native is None or self._session is None or not linked_runner_current(conn,self.g,
-                scope=scope,identity=identity,symbol=symbol,attempt_id=attempt,custody=custody,
-                outcomes=self._native_outcomes,events=self._native_events,now=self._session.clock()):
-                return None
+            if self._native is None or self._session is None:return None
+            runner_link=linked_runner_current(conn,self.g,scope=scope,identity=identity,symbol=symbol,
+                attempt_id=attempt,custody=custody,outcomes=self._native_outcomes,
+                events=self._native_events,now=self._session.clock(),return_quote=True)
+            if not runner_link:return None
         if identity.strategy_owner=="TQQQ_INFINITE" and identity.action_instance is not None:
             from .tqqq_exit_ledger import linked_stage_current
             if self._native is None or not linked_stage_current(conn,self.g,scope=scope,identity=identity,symbol=symbol,
                     attempt_id=attempt,custody=custody,outcomes=self._native_outcomes,events=self._native_events):return None
         # Freshness is checked under these same locks immediately before arming
         # or dispatch, after the exact attempt/journal has been identified.
-        return t,custody
-
-    def _linked_quote(self,conn,identity,attempt_id,symbol):
-        proof=self._native.linked_item(conn,self._native_outcomes,self._native_events,
-            identity=identity,attempt_id=attempt_id,symbol=symbol)
-        from .us_runner_stage_ledger import is_runner_action
-        if is_runner_action(identity) and proof is not None:
-            from .us_runner_quote_refresh import effective_quote
-            p=self.g.us_runner_proofs
-            raw=conn.execute(sa.select(p.c.payload).where(p.c.attempt_id==attempt_id)).scalar_one_or_none()
-            if not isinstance(raw,dict) or not isinstance(raw.get("data"),dict):return None
-            return effective_quote(conn,self.g,identity=identity,attempt_id=attempt_id,original=proof,
-                events=self._native_events,original_data=raw["data"])
-        return proof
+        return t,custody,runner_link
 
     def arm(self,*,scope:Scope,identity:SemanticActionIdentity,symbol:str,attempt_id:str,
             writer_term:int,custody_snapshot_id:str,verified_fresh_quote:bool,kr_intent:KRSubmitIntent|None=None,
@@ -165,7 +154,7 @@ class IsolatedPreIOFence:
         with self.g.engine.begin() as conn:
             checked=self._check(conn,scope,identity,symbol,attempt_id,writer_term,custody_snapshot_id,kr_expected_custody,kr_infinite_stage)
             if checked is None:return None
-            t,custody=checked
+            t,custody,runner_link=checked
             if t["attempt_state"]!="CREATED":return None
             if self._session is not None and not self._session.allows(scope,entry=False):return None
             if kr_quote_deadline is not None and self._session.clock()>kr_quote_deadline:return None
@@ -177,7 +166,7 @@ class IsolatedPreIOFence:
                 try:native_intent=kr_intent.freeze(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=t["client_order_key"],requested_qty=t["requested_qty"])
                 except (ValueError,TypeError,AttributeError):return None
             if self._native is not None:
-                linked=self._linked_quote(conn,identity,attempt_id,symbol)
+                linked=runner_link if runner_link is not None else self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=identity,attempt_id=attempt_id,symbol=symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return None
             from .balance_custody_evidence import account_balance_current
             if not account_balance_current(custody,scope,identity,writer_term,self._session.clock if self._session is not None else None):
@@ -221,7 +210,7 @@ class IsolatedPreIOFence:
         with self.g.engine.begin() as conn:
             checked=self._check(conn,permit.scope,permit.identity,permit.symbol,permit.attempt_id,permit.writer_term,permit.snapshot_id,permit.kr_expected_custody,permit.kr_infinite_stage)
             if checked is None:return "FINAL_PREIO_FENCED"
-            t,custody=checked
+            t,custody,runner_link=checked
             if t["attempt_state"]!="UNRESOLVED":return "FINAL_PREIO_FENCED"
             j=conn.execute(sa.select(self.g.dispatch_journal).where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).with_for_update()).mappings().one_or_none()
             if (j is None or j["status"]!="POSSIBLE_SEND" or j["token_digest"]!=sha256(permit.token.encode()).hexdigest() or j["writer_term"]!=permit.writer_term or j["snapshot_id"]!=permit.snapshot_id or j["action_key"]!=permit.identity.action_key):return "FINAL_PREIO_FENCED"
@@ -234,7 +223,7 @@ class IsolatedPreIOFence:
             if self._session is not None and not self._session.allows(permit.scope,entry=False):return session_fence_status(self._session,"FINAL")
             if permit.kr_quote_deadline is not None and self._session.clock()>permit.kr_quote_deadline:return "FINAL_KR_QUOTE_FENCED"
             if self._native is not None:
-                linked=self._linked_quote(conn,permit.identity,permit.attempt_id,permit.symbol)
+                linked=runner_link if runner_link is not None else self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=permit.identity,attempt_id=permit.attempt_id,symbol=permit.symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return "FINAL_NATIVE_QUOTE_FENCED"
             if not account_balance_current(custody,permit.scope,permit.identity,permit.writer_term,clock):
                 return self._record_balance_no_transport(conn,permit,t,custody)

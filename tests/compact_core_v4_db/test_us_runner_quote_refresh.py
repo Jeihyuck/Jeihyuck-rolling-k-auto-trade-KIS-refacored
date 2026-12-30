@@ -140,6 +140,22 @@ class RunnerRefresh(bridge.BridgeFixture,unittest.TestCase):
                     self.assertEqual("POSSIBLE_SEND",db.execute(sa.select(self.g.dispatch_journal.c.status)).scalar_one())
             finally:self.end()
 
+    def test_tampered_original_deadline_or_refresh_event_fails_closed(self):
+        self.start(5)
+        try:
+            self.reserve();self.now+=timedelta(seconds=15);c=self.claim("104.5")
+            outcomes=self.rt._sell.outcomes
+            with self.engine.begin() as db:
+                original=db.execute(sa.select(outcomes.c.native_quote_deadline_digest)).scalar_one()
+                db.execute(outcomes.update().values(native_quote_deadline_digest="f"*64))
+            self.assertEqual("US_RUNNER_REFRESH_UNPROVEN",self.refresh(c))
+            with self.engine.begin() as db:db.execute(outcomes.update().values(native_quote_deadline_digest=original))
+            self.assertEqual("US_RUNNER_REFRESH_LINKED_NOT_DISPATCH_AUTHORIZED",self.refresh(c))
+            e=self.rt._inbox.events
+            with self.engine.begin() as db:db.execute(e.update().where(e.c.identity==c.identity).values(no_order_reason="OTHER"))
+            self.assertIsNone(self.arm())
+        finally:self.end()
+
     def test_already_armed_possible_send_never_refreshed(self):
         self.start(5)
         try:
