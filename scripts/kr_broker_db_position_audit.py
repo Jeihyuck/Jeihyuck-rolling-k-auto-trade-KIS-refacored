@@ -11,6 +11,8 @@ import json
 import hashlib
 import os
 import sys
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 
 def main() -> int:
@@ -110,10 +112,20 @@ def main() -> int:
         if str(kis.env).lower() != "practice":
             print(json.dumps({"status": "BLOCKED_NONPRACTICE_ACCOUNT"}))
             return 3
-        snapshot, source = kis.get_balance_cached(force=True, return_source=True)
+        snapshot, source, raw_snapshot = kis.get_balance_cached(force=True, return_source=True, return_raw=True)
+        # One original broker read supplies both the legacy PB1 comparison and
+        # the dedicated physical-custody view. No new order/database writer.
+        original_at = getattr(kis, "_balance_cache_at", None)
         result = compare_pb1_db_to_kis(
             positions=db_rows, broker_snapshot=snapshot, source=source,
             require_economics=True,
+        )
+        from trader.kr.infinite.readonly_custody_projection import read_common_dedicated_holding
+        result["dedicated_common_holding_audit"] = read_common_dedicated_holding(
+            engine=engine, broker_snapshot=raw_snapshot, source=source,
+            broker_account=get_account_key(env="practice", kis=kis),
+            configured_account=get_account_key(env="practice"), audited_epoch=epoch,
+            original_at=original_at, observed_now=datetime.now(ZoneInfo("Asia/Seoul")),
         )
         result["unresolved_sell_orders"] = unresolved
         claim_backlog = summarize_pb1_execution_claim_backlog(claims)
