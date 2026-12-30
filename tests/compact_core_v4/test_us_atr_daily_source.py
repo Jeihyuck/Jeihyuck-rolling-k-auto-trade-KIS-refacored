@@ -83,6 +83,22 @@ class DailyATRSourceTest(unittest.TestCase):
         with self.assertRaises(ValueError):replace(self.source,max_atr_pct=float("inf"))
         with self.assertRaises(ValueError):build_pool_from_daily(self.source,["S0"],{"OTHER":valid})
 
+    def test_explicit_native_incomplete_candle_is_not_a_completed_session(self):
+        # Legacy canonical KIS/price_daily rows are attested by the exact
+        # 15-session source envelope and need not carry the optional marker.
+        for marker in (False,None,0,1,"true","false",{},[]):
+            with self.subTest(marker=marker):
+                partial=self.batch("S0")
+                partial[-1]["complete"]=marker
+                sibling=self.batch("S1")
+                pool=build_pool_from_daily(self.source,["S0","S1"],{"S0":partial,"S1":sibling})
+                self.assertEqual(("S1",),pool.valid_symbols)
+                self.assertEqual("INVALID_DAILY_SOURCE",pool.rows[0].status)
+        complete=self.batch("S0")
+        for row in complete:row["complete"]=True
+        self.assertEqual(build_pool_from_daily(self.source,["S0"],{"S0":self.batch("S0")}),
+                         build_pool_from_daily(self.source,["S0"],{"S0":complete}))
+
     def test_shared_native_sanity_limits_and_freeze(self):
         rows=self.batch("S0")
         pool=build_pool_from_daily(self.source,["S0"],{"S0":rows})
