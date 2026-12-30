@@ -80,7 +80,8 @@ def _prior_no_send(history, events, scope):
                 return False
             if (str(e.get("submit_attempt_id") or "")!=attempt_id
                     or e.get("raw_broker_order_no") or e.get("canonical_broker_order_no")
-                    or e.get("cumulative_filled_qty") not in (None,0)):
+                    or e.get("cumulative_filled_qty") not in (None,0)
+                    or e.get("requested_qty") not in (None,0,attempt.get("requested_qty"))):
                 return False
             kind=e.get("event_type")
             # Typed columns are authoritative; contradictory broker evidence
@@ -103,6 +104,7 @@ def _prior_no_send(history, events, scope):
                 return False
             if kind in {"BROKER_SUBMIT_ABORTED_PRE_IO","BROKER_SUBMIT_ABORTED_BEFORE_BOUNDARY"}:
                 if (any(e.get(k)!=v for k,v in scoped.items())
+                        or e.get("requested_qty")!=attempt.get("requested_qty")
                         or payload.get("strategy_owner")!="US_STANDARD"):
                     return False
                 aborts+=1
@@ -157,7 +159,7 @@ def fresh_history(conn, *, action_key: str, scope: USCompletedFillScope):
               (SELECT * FROM history ORDER BY attempt_no) h) AS attempts,
           ARRAY(SELECT row_to_json(e) FROM (
               SELECT client_order_key,submit_attempt_id,event_type,raw_broker_order_no,
-                     canonical_broker_order_no,cumulative_filled_qty,account_id,
+                     canonical_broker_order_no,cumulative_filled_qty,requested_qty,account_id,
                      trading_epoch_id,portfolio_epoch_id,position_cycle_id,
                      symbol,side,trade_date,payload
                 FROM us_order_events WHERE client_order_key IN (SELECT client_order_key FROM prior)
@@ -185,7 +187,8 @@ def fresh_history(conn, *, action_key: str, scope: USCompletedFillScope):
                     if a["cumulative_filled_qty"] is not None)
     try:
         exact=(latest==scope.attempt_id
-               and len({a["attempt_no"] for a in attempts})==len(attempts)
+               and [a["attempt_no"] for a in attempts]==list(range(1,len(attempts)+1))
+               and all(type(a.get("requested_qty")) is int and a["requested_qty"]>0 for a in attempts)
                and len(others)==len(attempts)-1
                and not row["has_orders"] and not row["has_fills"]
                and _prior_no_send(others,row["events"],scope)

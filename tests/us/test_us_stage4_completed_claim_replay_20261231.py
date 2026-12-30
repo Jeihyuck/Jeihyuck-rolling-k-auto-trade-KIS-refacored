@@ -308,6 +308,22 @@ def test_real_worker_repeated_terminal_claim_receipts(pg_engine,monkeypatch,tmp_
     with patch.dict(os.environ,{"US_RECONCILE_COMPLETED_CLAIM_NOOP":"1"}):
         counters,_,_=full_cycle(pg_engine,corrected,clock)
     assert counters["claim_writes"]==counters["attempt_writes"]==3
+    # A missing prior attempt row cannot disappear from proof even if the
+    # remaining attempts are non-economic. The original path is required.
+    with pg_engine.begin() as c:
+        c.execute(sa.text("DELETE FROM us_execution_attempts WHERE attempt_id='PANW-tp2-attempt-1'"))
+    with patch.dict(os.environ,{"US_RECONCILE_COMPLETED_CLAIM_NOOP":"1"}):
+        counters,_,_=full_cycle(pg_engine,corrected,clock)
+    assert counters["claim_writes"]==counters["attempt_writes"]==4
+    # The exact no-send event must belong to the original attempted qty.
+    with pg_engine.begin() as c:
+        c.execute(sa.text("""
+            UPDATE us_order_events SET requested_qty=requested_qty+1
+            WHERE client_order_key='US_PC_LSCC_tp1_1' AND event_type='BROKER_SUBMIT_ABORTED_PRE_IO'
+        """))
+    with patch.dict(os.environ,{"US_RECONCILE_COMPLETED_CLAIM_NOOP":"1"}):
+        counters,_,_=full_cycle(pg_engine,corrected,clock)
+    assert counters["claim_writes"]==counters["attempt_writes"]==5
     # A cumulative regression cannot be hidden by the completed claim fast
     # path. The original native economic validation rejects it before claim.
     partial=deepcopy(corrected)
