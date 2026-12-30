@@ -179,6 +179,24 @@ class NanoPreview(unittest.TestCase):
                 self.assertEqual("PRACTICE_CLOSE_NO_TRADE_CONTRACT_REQUIRED",res["reason"])
         self.assertEqual([],self.calls)
 
+    def test_unknown_uppercase_and_numeric_worker_exception_never_mailed(self):
+        fake_settings=ModuleType("settings")
+        fake_settings.API_BASE_URL="https://openapivts.koreainvestment.com:29443"
+        fake_settings.KIS_ENV="practice"
+        fake_db=ModuleType("trader.db.engine")
+        fake_kis=ModuleType("trader.kis_wrapper")
+        fake_kis.KisAPI=lambda **kwargs:None
+        for message,expected in (("PRIVATE_RAW_TOKEN","SOURCE_UNAVAILABLE"),
+                                 ("1234567890","SOURCE_UNAVAILABLE"),
+                                 ("ORIGINAL_KIS_BOOK_INCOMPLETE","ORIGINAL_KIS_BOOK_INCOMPLETE"),
+                                 ("CLOSE_MAINTENANCE_WINDOW_REQUIRED","CLOSE_MAINTENANCE_WINDOW_REQUIRED")):
+            fake_db.get_engine=lambda:(_ for _ in ()).throw(ValueError(message))
+            with patch.dict(os.environ,preview.REQUIRED,clear=True),patch.dict(sys.modules,{
+                "settings":fake_settings,"trader.db.engine":fake_db,"trader.kis_wrapper":fake_kis}):
+                result,rc=preview._run_worker()
+            self.assertEqual(2,rc)
+            self.assertEqual(expected,result["reason"])
+
     def test_caller_cannot_pass_approval_digest(self):
         with self.assertRaises(TypeError):self.run_preview(approved_preview_sha256="a"*64)
         self.assertEqual([],self.calls)

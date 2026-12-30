@@ -53,6 +53,70 @@ def _regular_bytes(path, maximum):
     return body
 
 
+# Public report codes are explicit literals from this wrapper and the exact
+# historical repair implementation. A syntactically valid uppercase string
+# may still be a private broker token/account/order identifier.
+PUBLIC_ERROR_CODES = frozenset({
+    "ACTIVE_EPOCH_CHANGED",
+    "ACTIVE_EPOCH_UNPROVEN",
+    "APPROVED_PREVIEW_CHANGED",
+    "CLOSE_MAINTENANCE_WINDOW_REQUIRED",
+    "DURABLE_PROOF_READBACK_FAILED",
+    "EFFECTIVE_KIS_PRACTICE_ENDPOINT_REQUIRED",
+    "EXACT_CASE_NOT_UNIQUE",
+    "EXACT_CASE_STATUS_UNPROVEN",
+    "EXACT_REPAIR_ROW_CHANGED",
+    "EXPECTED_POSTGRESQL_READONLY_ENGINE",
+    "HISTORICAL_DAY_REQUIRED",
+    "LOCAL_EVIDENCE_CHANGED",
+    "LOCAL_RETRY_IDENTITY_OR_ACK_UNPROVEN",
+    "LOCAL_ROW_NOT_UNIQUE",
+    "NEW_CYCLE_BUY_NATIVE_ECONOMICS_UNPROVEN",
+    "NEW_CYCLE_BUY_UNPROVEN",
+    "NEW_CYCLE_UNPROVEN",
+    "OLD_CYCLE_NOT_EXACTLY_SETTLED",
+    "OLD_EXPIRED_SCOPE_UNPROVEN",
+    "ORIGINAL_ARCHIVE_HASH_MISMATCH",
+    "ORIGINAL_ARCHIVE_MEMBER_INCOMPLETE",
+    "ORIGINAL_ARCHIVE_MEMBER_SCOPE",
+    "ORIGINAL_ARCHIVE_MEMBER_UNPROVEN",
+    "ORIGINAL_ARCHIVE_MEMBER_UNREADABLE",
+    "ORIGINAL_BASELINE_UNPROVEN",
+    "ORIGINAL_BROKER_SUBMIT_CONTRADICTION",
+    "ORIGINAL_EXECUTION_CLAIM_CONTRADICTION",
+    "ORIGINAL_KIS_ADDITIONAL_OR_MISSING_SELL",
+    "ORIGINAL_KIS_BOOK_DATE_MISMATCH",
+    "ORIGINAL_KIS_BOOK_INCOMPLETE",
+    "ORIGINAL_KIS_BOOK_ROW_INVALID",
+    "ORIGINAL_KIS_BOOK_SIDE_UNVERIFIED",
+    "ORIGINAL_KIS_BOOK_SYMBOL_UNVERIFIED",
+    "ORIGINAL_KIS_RETRY_NOTIONAL_MISMATCH",
+    "ORIGINAL_KIS_RETRY_NOT_EXACT_TERMINAL",
+    "ORIGINAL_LOCAL_FILL_CONTRADICTION",
+    "ORIGINAL_LOG_PARENT_SCOPE_UNPROVEN",
+    "ORIGINAL_NO_SEND_CANDIDATE_UNPROVEN",
+    "ORIGINAL_NO_SEND_COMPLETION_MISSING",
+    "ORIGINAL_POSITIVE_SKIP_HASH_MISMATCH",
+    "ORIGINAL_PRETRADE_SEQUENCE_ORDER",
+    "ORIGINAL_PRETRADE_SEQUENCE_UNPROVEN",
+    "ORIGINAL_RETRY_IDENTITY_UNPROVEN",
+    "ORIGINAL_RETRY_KEY_INVALID",
+    "ORIGINAL_RETRY_ORDER_ID_MISSING",
+    "ORIGINAL_RETRY_SUBMIT_UNPROVEN",
+    "ORIGINAL_SOURCE_CHANGED",
+    "ORIGINAL_SOURCE_NOT_BOUNDED_REGULAR_FILE",
+    "POST_CLOSE_ONLY",
+    "PRACTICE_CLOSE_NO_TRADE_CONTRACT_REQUIRED",
+    "PRACTICE_ONLY",
+    "PREVIEW_RESULT_UNPROVEN",
+    "RETRY_ECONOMICS_UNPROVEN",
+    "RETRY_FILL_NOT_EXACT_NATIVE",
+    "RETRY_FILL_NOT_UNIQUE",
+    "REVIEWED_PROOF_CHANGED",
+    "REVIEWED_PROOF_DISAPPEARED",
+})
+
+
 @contextmanager
 def _private_source_archive(root, old, mail_archive=ARCHIVE):
     from trader.kr.historical_pretrade_sell_repair import (MAX_LOG_BYTES, read_am_archive, archive_pretrade_proof)
@@ -143,7 +207,7 @@ def _run_worker():
         result=run_preview(engine=read_engine,kis=KisAPI(kis_env="practice"),root=Path.cwd())
     except Exception as exc:
         # Do not echo broker response, account, original order ID or paths.
-        reason=str(exc) if isinstance(exc,ValueError) and re.fullmatch(r"[A-Z0-9_]{1,100}",str(exc)) else "SOURCE_UNAVAILABLE"
+        reason=str(exc) if isinstance(exc,ValueError) and str(exc) in PUBLIC_ERROR_CODES else "SOURCE_UNAVAILABLE"
         result=_result("BLOCKED_NO_UNPROVEN_RELEASE",reason=reason);rc=2
     finally:
         if engine is not None:
