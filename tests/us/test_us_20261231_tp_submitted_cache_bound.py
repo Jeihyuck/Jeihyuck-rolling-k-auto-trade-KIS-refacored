@@ -21,6 +21,8 @@ from trader.us.execution.tick_context import TickExecutionContext
     ("stale_cache", 10.369, 2, 1, None),
     ("below_threshold", 10.369, 2, 0, "US_TP_LIVE_THRESHOLD_LOST"),
     ("timeout", 10.369, 2, 0, "US_TP_LIVE_QUOTE_UNVERIFIED"),
+    ("stale_fallback", 10.369, 2, 0, "US_TP_LIVE_QUOTE_UNVERIFIED"),
+    ("created_refresh_consumed", 10.369, 2, 0, "US_TP_LIVE_QUOTE_EXPIRED"),
     ("negative_clock", 10.369, 2, 0, "US_TP_LIVE_QUOTE_EXPIRED"),
     ("worker_fenced", 10.369, 2, 0, "US_STAGE4_WRITER_FENCED_BEFORE_HTTP"),
     ("late_authority_delay", 10.369, 2, 0, "US_TP_LIVE_QUOTE_EXPIRED"),
@@ -47,7 +49,7 @@ def test_native_router_late_cache_refresh_reaches_only_exact_fake_http(
     client._env = "practice"
     client._base_url = "https://broker.invalid"
     client._cano, client._acnt_prdt_cd = "00000000", "00"
-    client._response_cache, client._temporary_error_streak, client.stats = {}, {}, {}
+    client._response_cache, client._temporary_error_streak, client.stats = {}, {}, {"stale_price_fallback_count":0}
     client._tick_context = None
     client._before_order_http = None
     client._assert_not_offline = lambda *_: None
@@ -60,7 +62,7 @@ def test_native_router_late_cache_refresh_reaches_only_exact_fake_http(
         if len(calls)==2:
             # Wall clock fixtures are deliberately modeled, never presented
             # as measured real KIS response timings.
-            if fault=="timeout":
+            if fault in ("timeout","stale_fallback"):
                 raise native.KisUSTemporaryError("isolated quote timeout")
             if fault=="negative_clock":
                 current[0]-=1.4
@@ -109,13 +111,19 @@ def test_native_router_late_cache_refresh_reaches_only_exact_fake_http(
     monkeypatch.setattr(repos,"verify_us_tp_claim_stage_at_http_boundary",verify_stage)
     def observe(*_a,**kw):
         states.append(kw.get("state"))
-        if kw.get("state")=="SUBMITTED":current[0]+=delay
+        if kw.get("state")=="SUBMITTED":
+            current[0]+=delay
+            if fault=="stale_fallback":
+                for price_key in client._response_cache:
+                    client._temporary_error_streak[price_key]=1
     monkeypatch.setattr(repos,"record_execution_action_observation",observe)
     monkeypatch.setattr(repos,"release_execution_action_before_submit",lambda *_a,**_kw:True)
     monkeypatch.setattr(order_journal,"append_order_event",
         lambda kind,*_a,**_kw:journal.append(kind))
     def worker_health(**_kw):
         health.append(len(calls))
+        if len(calls)==1 and fault=="created_refresh_consumed" and health.count(1)==1:
+            current[0]+=9
         if len(calls)==2 and fault=="worker_fenced":
             raise RuntimeError("US_STAGE4_WRITER_NOT_READY")
         if len(calls)==2 and fault=="late_authority_delay":
@@ -157,6 +165,7 @@ def test_native_router_late_cache_refresh_reaches_only_exact_fake_http(
         assert expected_reason in result.get("execution_integrity_error",""),result
         assert "BROKER_SUBMIT_ABORTED_PRE_IO" in journal
         assert "BROKER_ACK_RECEIVED" not in journal
+    if fault=="stale_fallback":assert client.stats["stale_price_fallback_count"]==1
     assert client._before_order_http is None
     print(f"TP_SUBMITTED_CACHE_FIXTURE fault={fault} gets={len(calls)} posts={len(http_posts)} "
           f"stage_checks={len(stage)} health_checks={len(health)} elapsed_ms={elapsed_ms:.3f}")
