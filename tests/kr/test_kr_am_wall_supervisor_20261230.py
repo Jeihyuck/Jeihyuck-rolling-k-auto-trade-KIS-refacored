@@ -91,7 +91,11 @@ def test_real_supervisor_preserves_exact_inherited_owner_and_child_handoff(tmp_p
     try:
         first=run_child(env,fd,tmp_path,parent_code)
         assert first.stdout.count("EXACT_OWNER_AND_LOCK:")==1
-        assert '"reason": "MONOTONIC_BASE_CAP_NO_CONTINUATION"' in first.stdout
+        # With both real clocks progressing normally, either simultaneous
+        # 2s cap can win the poll. Neither may grant continuation.
+        assert any(f'"reason": "{reason}"' in first.stdout for reason in
+                   ("MONOTONIC_BASE_CAP_NO_CONTINUATION", "WALL_ELAPSED_CAP"))
+        assert "[BOUNDED_CONTINUATION]" not in first.stdout
         assert "SUPERVISOR_RETURN_124" in first.stdout
         # A later explicit owner-scoped launch sees the same lock inode but
         # the exact earlier child has exited. No automatic resubmit/restart.
