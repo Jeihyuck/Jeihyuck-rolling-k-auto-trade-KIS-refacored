@@ -4057,13 +4057,14 @@ def _kr_balance_retry_delay(*, env: str, session_kind: str, result_status: str,
 
 
 def _wait_kr_balance_retry(*, delay_sec, session_end_dt, stop_requested,
-                           now, monotonic, sleep, circuit_remaining):
-    """Keep one serial retry pending; never consume entry/fill wake hints here.
+                           now, monotonic, sleep, circuit_remaining,
+                           receipt_step=None):
+    """Keep one serial retry pending; never use a receipt to wake a full tick.
 
-    Re-read only the process-local endpoint horizon, so an extension of the
-    balance breaker cannot cause an early tick. Producers are not stopped.
-    Normal precheck and reconciliation still run on the next canonical tick.
-    No balance cache or order permission is issued by this wait.
+    The optional canonical receipt-only step consumes already collected exact
+    native evidence while the balance endpoint is open. The same serial
+    writer stays in control. Normal account precheck/reconciliation still
+    run once on the next canonical tick. No order permission is issued.
     """
     not_before = monotonic() + max(0.0, float(delay_sec))
     while True:
@@ -4072,9 +4073,25 @@ def _wait_kr_balance_retry(*, delay_sec, session_end_dt, stop_requested,
         session_remaining = (session_end_dt - now()).total_seconds()
         if session_remaining <= 0:
             return "session_end"
-        remaining = max(0.0, not_before - monotonic(), circuit_remaining())
+        circuit_wait = max(0.0, circuit_remaining())
+        remaining = max(0.0, not_before - monotonic(), circuit_wait)
         if remaining <= 0:
             return "ready"
+        if receipt_step is not None and circuit_wait > 0:
+            receipt_outcome = receipt_step()
+            if receipt_outcome == "writer_lost":
+                return "receipt_writer_lost"
+            # A DB call may consume the wait; do not sleep past release.
+            if receipt_outcome == "attempted":
+                continue
+            if stop_requested():
+                return "sigterm"
+            session_remaining = (session_end_dt - now()).total_seconds()
+            remaining = max(0.0, not_before - monotonic(), circuit_remaining())
+            if session_remaining <= 0:
+                return "session_end"
+            if remaining <= 0:
+                return "ready"
         sleep(min(remaining, session_remaining, 1.0))
 
 
@@ -5677,6 +5694,7 @@ def run_once(
     quote_wake_state=None,
     kr_latency_trace=None,
     kr_session_stop_requested=None,
+    balance_retry_receipt_context=None,
 ) -> tuple[list[Path], bool, dict[str, int], str, str]:
     _kr_run_once_started = time_mod.monotonic()
     if (os.getenv("MODE") or "").strip().lower() == "trade" and not (os.getenv("PB1_UNIVERSE_STRATEGY") or "").strip():
@@ -7942,6 +7960,19 @@ def run_once(
             runs_repo.finish_run(run_record_id, status="DEGRADED", notes="balance_unknown")
             db_write_reasons.append("balance_degraded")
             _write_last_db_write(runtime_root_dir, run_id=str(run_record_id), reason="balance_degraded", now=now)
+            if (balance_retry_receipt_context is not None and loop_mode
+                    and not runs_ledger_fail_open and trading_day and mode == "LIVE"
+                    and intended_live and not dry_run and not simulation_mode
+                    and not compute_only_full_run and not minervini_only and not manual_test_route
+                    and env_effective == ctx.env == "practice"
+                    and balance_precheck_return_reason == "DEGRADED_BALANCE_UNKNOWN"
+                    and trade_date == now.date()
+                    and str(ctx.run_id) == str(run_record_id)):
+                from trader.kr.balance_deferred_receipts import DeferredReceiptWitness
+                witness = DeferredReceiptWitness.capture(
+                    kis=kis, env=env_effective, failed_run_id=str(run_record_id), day=trade_date)
+                if witness is not None:
+                    balance_retry_receipt_context["witness"] = witness
             return [], False, {}, phase_for_log, balance_precheck_return_reason or "DEGRADED_BALANCE_UNKNOWN"
 
         # ✅ dry_run은 이미 LIVE_ENV_LOCK에서 파싱 완료 (재파싱 금지)
@@ -9354,6 +9385,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
     _kr_fill_path = None
     _kr_fill_key = None
     _kr_fill_seen = {}
+    _kr_deferred_receipt_seen = {}  # never consumes canonical success wake hints
 
     def _kr_fill_probe():
         if _kr_fill_path is None:
@@ -9889,6 +9921,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                     lane="KR_RUNNER",
                 )
                 _tick_result_status_for_latency = "TIMEOUT_OR_FAILURE"
+                _balance_retry_receipt_context = {}
                 from trader.kr.sql_tick_trace import KRTickSQLTrace
                 _kr_sql_timing = KRTickSQLTrace(
                     engine, origin=tick_started_monotonic,
@@ -9923,6 +9956,7 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                                 quote_wake_state=quote_wake_state,
                                 kr_latency_trace=_kr_tick_trace,
                                 kr_session_stop_requested=_kr_stop_callback,
+                                balance_retry_receipt_context=_balance_retry_receipt_context,
                             ),
                         )
                     _tick_result_status_for_latency = str(result_status or "UNKNOWN")
@@ -10097,11 +10131,48 @@ def _run_loop(*, args: argparse.Namespace) -> None:
                         "scheduled_minimum_delay_sec=%.3f order_authorization=0",
                         circuit_remaining, balance_retry_delay,
                     )
+                    _receipt_step = None
+                    if (_kr_fill_path is not None and _balance_retry_receipt_context.get("witness")
+                            and session_guard_run_id and not runs_ledger_fail_open):
+                        from trader.kr.balance_deferred_receipts import (
+                            canonical_writer_current, pump_one_deferred_receipt,
+                        )
+                        from trader.kr.fill_evidence_inbox import (
+                            drain, pending_wake, inbox_path, scope_key,
+                        )
+                        from trader.kr.recovery_scope_20261104 import resolve_kr_recovery_scope
+
+                        def _receipt_step():
+                            return pump_one_deferred_receipt(
+                                witness=_balance_retry_receipt_context["witness"],
+                                current_failed_run_id=ctx.run_id, guard_id=session_guard_run_id,
+                                scope=_fill_scope, day=_fill_day, path=_kr_fill_path,
+                                key=_kr_fill_key, seen=_kr_deferred_receipt_seen, engine=engine,
+                                stopped=lambda: stop_requested["value"], now=_get_now_kst,
+                                monotonic=time_mod.monotonic,
+                                circuit_remaining=lambda: kr_balance_circuit_remaining_seconds(env=ctx.env),
+                                session_end=session_end_dt, exit_grace_sec=grace_sec,
+                                tick_budget_sec=base_tick_timeout,
+                                run_with_timeout=_run_once_with_hard_timeout,
+                                owner_check=lambda: canonical_writer_current(
+                                    lock_conn=lock_conn, runs_repo=runs_repo,
+                                    guard_id=session_guard_run_id,
+                                    guard_spec=_session_guard_spec(session_kind)),
+                                resolve_scope=resolve_kr_recovery_scope,
+                                context_factory=lambda guard_id: RunContext(
+                                    account_env="practice", exec_mode=ctx.exec_mode,
+                                    strategy="pb1_pullback_close", started_at=_get_now_kst(),
+                                    gh_run_number=ctx.gh_run_number, git_sha=ctx.git_sha,
+                                    phase="receipt_reconcile", run_id=guard_id),
+                                probe=pending_wake, drain=drain,
+                                expected_path=inbox_path, expected_key=scope_key,
+                            )
                     wait_outcome = _wait_kr_balance_retry(
                         delay_sec=balance_retry_delay, session_end_dt=session_end_dt,
                         stop_requested=lambda: stop_requested["value"], now=_get_now_kst,
                         monotonic=time_mod.monotonic, sleep=time_mod.sleep,
                         circuit_remaining=lambda: kr_balance_circuit_remaining_seconds(env=ctx.env),
+                        receipt_step=_receipt_step,
                     )
                     if wait_outcome != "ready":
                         exit_reason = wait_outcome
