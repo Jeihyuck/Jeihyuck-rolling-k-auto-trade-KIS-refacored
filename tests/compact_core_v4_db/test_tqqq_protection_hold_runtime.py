@@ -25,6 +25,7 @@ class TQQQProtectionHold(source.BridgeFixture,unittest.TestCase):
     count=original.NativeTQQQExit.count
     start=original.NativeTQQQExit.start
     dispatch=original.NativeTQQQExit.dispatch
+    fill=original.NativeTQQQExit.fill
 
     def reopen(self,owner="am"):
         day=self.us.trading_date
@@ -57,17 +58,17 @@ class TQQQProtectionHold(source.BridgeFixture,unittest.TestCase):
             self.assertEqual("CLAIMED",c.status)
             return c.claim
 
-    def reserve(self,claim,price,attempt="hold",**changes):
-        native=dict(config=InfiniteConfig(),state=self.state,position=PositionSnapshot(29,29,50.691,float(price)),
+    def reserve(self,claim,price,attempt="hold",qty=29,snapshot="snap",**changes):
+        native=dict(config=InfiniteConfig(),state=self.state,position=PositionSnapshot(qty,qty,50.691,float(price)),
             authoritative_position=True,pending_buy=False,pending_sell=False,daily_filled_buy_notional=0.0,
             overlay={"market_state":"RISK_OFF","tqqq_context_quality":"ok"},trading_sessions=frozenset({self.us.trading_date}),
             entry_allowed=False,buy_multiplier=1.,regime_reserve_permission=False,effective_regime_name="RISK_OFF",native_price_field="last")
         native.update(changes)
-        holdings=verify_holdings(scope=self.us,broker_rows=(BrokerHolding(self.us,"TQQQ",29,29),),
-            ledger_rows=(OwnershipWitness(self.us,"TQQQ","TQQQ_INFINITE","tqqq-life",29),),
+        holdings=verify_holdings(scope=self.us,broker_rows=(BrokerHolding(self.us,"TQQQ",qty,qty),),
+            ledger_rows=(OwnershipWitness(self.us,"TQQQ","TQQQ_INFINITE","tqqq-life",qty),),
             broker_snapshot_complete=True,ledger_scope_verified=True)
         return self.runtime.reserve_tqqq_native_tp(claim,native=native,holdings=holdings,verified_quote_owner=True,max_quote_age=timedelta(seconds=5),
-            attempt_id=attempt,writer_term=1,custody_snapshot_id="snap",verified_fresh_custody=True)
+            attempt_id=attempt,writer_term=1,custody_snapshot_id=snapshot,verified_fresh_custody=True)
 
     def event(self,claim):
         e=self.runtime._inbox.events
@@ -134,5 +135,43 @@ class TQQQProtectionHold(source.BridgeFixture,unittest.TestCase):
         self.assertEqual("CLAIMED",self.event(held)["state"])
         self.assertEqual(1,self.count(self.buy.reserved))
         self.assertEqual(0,self.count(self.g.reservations))
+
+    def _first_tp_filled(self):
+        self.init()
+        first=self.reserve(self.quote("53.245"),"53.245",attempt="tp1")
+        self.assertEqual(20,first.qty);self.dispatch(first)
+        client="TQQQ_INF_V3:tqqq-life:2026-12-23:TP1_DEFENSE";broker="000555"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,first.identity,"TQQQ","tp1",client,broker,"SELL"))
+        self.fill(first,client,broker,20,"53.24")
+        with self.engine.connect() as db:
+            row=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+        self.assertEqual(9,row["holding"])
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_custody(symbol="TQQQ",
+            expected_revision=row["revision"],previous_snapshot_id="snap",new_snapshot_id="snap2",broker_holding=9,broker_orderable=9,verified_fresh_custody=True))
+        self.now+=timedelta(seconds=1)
+        return self.quote("52.89")
+
+    def test_verified_first_tp_does_not_clear_original_pending_marker(self):
+        held=self._first_tp_filled()
+        self.state=replace(self.state,metadata={**self.state.metadata,"profit_stage":"TP1_DEFENSE_FILLED","pending_profit_stage":"TP2_SUBMITTED"})
+        self.assertNotEqual("TQQQ_NATIVE_PROTECTION_HOLD_RECORDED",self.reserve(held,"52.89",qty=9,snapshot="snap2").status)
+        self.assertEqual("CLAIMED",self.event(held)["state"])
+
+    def test_orphan_active_tqqq_claim_is_not_proof_of_no_pending_order(self):
+        self.init();held=self.quote("50.70")
+        from trader.execution_state import SemanticActionIdentity
+        ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"TQQQ_INFINITE",
+            "tqqq-life","BUY:TQQQ_UNIT",self.us.trading_date)
+        self.assertTrue(self.g.claims.acquire(ident,attempt_id="orphan",requested_qty=1,
+            client_order_key="orphan",fresh_validation=True).acquired)
+        self.assertEqual(0,self.count(self.buy.reserved))
+        self.assertNotEqual("TQQQ_NATIVE_PROTECTION_HOLD_RECORDED",self.reserve(held,"50.70").status)
+        self.assertEqual("CLAIMED",self.event(held)["state"])
+
+    def test_verified_first_tp_no_pending_still_retires_hold(self):
+        held=self._first_tp_filled()
+        self.state=replace(self.state,metadata={**self.state.metadata,"profit_stage":"TP1_DEFENSE_FILLED"})
+        self.assertEqual("TQQQ_NATIVE_PROTECTION_HOLD_RECORDED",self.reserve(held,"52.89",qty=9,snapshot="snap2").status)
+        self.assertEqual("NO_ORDER",self.event(held)["state"])
 
 if __name__=="__main__":unittest.main()

@@ -36,8 +36,16 @@ def complete_protection_only_hold(runtime,claim,*,native,state,position,prior,de
             or prior.status not in ("TQQQ_FIRST_EXIT_ABSENT","TQQQ_FIRST_EXIT_VERIFIED")
             or prior.status=="TQQQ_FIRST_EXIT_VERIFIED" and prior.residual!=position.qty):
         return False
-    if (prior.status=="TQQQ_FIRST_EXIT_ABSENT"
-            and str(state.metadata.get("profit_stage") or "NONE").upper()!="NONE"):
+    # A verified earlier TP1 is not proof that a newer order is absent.
+    # The native adapter normalizes the stage for evaluation; keep original
+    # caller recovery markers as independent no-order fences.
+    original_metadata=native["state"].metadata
+    if (not isinstance(original_metadata,dict)
+            or original_metadata.get("pending_profit_stage")
+            or str(original_metadata.get("profit_stage") or "NONE").upper()
+               not in ("NONE","TP1_FILLED","TP1_DEFENSE_FILLED","TP1_REBOUND_FILLED")
+            or (prior.status=="TQQQ_FIRST_EXIT_ABSENT"
+                and str(state.metadata.get("profit_stage") or "NONE").upper()!="NONE")):
         return False
 
     def current():
@@ -73,6 +81,14 @@ def complete_protection_only_hold(runtime,claim,*,native,state,position,prior,de
                 if db.execute(sa.select(reservations.c.attempt_id).where(
                         g._where(reservations,custody_key),reservations.c.terminal.is_(False)).limit(1)).first():
                     return False
+            # A damaged/recovering claim can outlive its reservation. Do not
+            # infer no pending broker state merely from empty reservation rows.
+            a=g.actions
+            if db.execute(sa.select(a.c.action_key).where(
+                    a.c.env=="practice",a.c.market=="US",a.c.account_id==account["account"],
+                    a.c.strategy_owner=="TQQQ_INFINITE",sa.or_(a.c.active_attempt_id.is_not(None),
+                    a.c.action_state.in_(("IN_FLIGHT","UNCERTAIN")))).limit(1)).first():
+                return False
             if first_exit(db,g,scope=claim.scope,cycle=state.cycle_id,
                           outcomes=runtime._sell.outcomes,events=inbox.events)!=prior:return False
             e=inbox.events
