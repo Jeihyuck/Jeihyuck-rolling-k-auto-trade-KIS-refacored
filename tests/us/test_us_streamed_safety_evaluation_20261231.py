@@ -159,7 +159,7 @@ def test_actual_pg_same_input_safety_stream_timing_and_order_parity():
                 vals=(121.5,113.0,99.5,92.5,96.5)
                 prices={symbol:vals[i%len(vals)] for i,symbol in enumerate(symbols)}
                 results={False:[],True:[]}
-                for rep in range(4):
+                for rep in range(22):
                     pair={}
                     # Counterbalance host/DB warmup order.
                     for enabled in ((False,True) if rep%2==0 else (True,False)):
@@ -170,6 +170,8 @@ def test_actual_pg_same_input_safety_stream_timing_and_order_parity():
                     for k in ("snapshot","state","decisions","route","fake_ack","obligations","counts"):
                         assert a[k]==b[k],k
                     assert len(a["route"])>=1
+                deltas=[b['elapsed_ms']-a['elapsed_ms'] for a,b in zip(results[False],results[True])]
+                print('US_STREAM_SAFETY_PAIRED_WHOLE_DELTA_MS',{'holdings':n,'prefetch':prefetch,'pairs':len(deltas),'candidate_faster':sum(x<0 for x in deltas),'delta':distribution(deltas)})
                 for mode,recs in results.items():
                     print("US_STREAM_SAFETY_SAME_INPUT",{"holdings":n,"prefetch":prefetch,
                          "stream":mode,"samples":len(recs),"sql_ms_delay":2,"checkout_ms_delay":1,
