@@ -218,6 +218,20 @@ ln -sfn "$(realpath --relative-to="$(dirname "$LATEST_LINK")" "$NULLIM_SESSION_L
     set -e
     echo "[KR_NANO_HISTORICAL_PREVIEW][POST_CLOSE_DONE] rc=$nano_preview_rc action=REPORT_ONLY_NO_ORDER_OR_DB_CHANGE"
   fi
+  # HMM possible-submit evidence only; never authorizes recovery or retry.
+  if [[ "$rc" -ne 124 && "$rc" -ne 137 && "$STRATEGY_ENV" == "practice" && "$KIS_ENV" == "practice" ]]; then
+    echo "[KR_HMM_HISTORICAL_PREVIEW][POST_CLOSE_START] timeout_sec=180"
+    set +e
+    timeout --kill-after=10s 180s env KIS_ENV=practice STRATEGY_ENV=practice \
+      PB1_SESSION=close WSL_RUN_SESSION=close WSL_RUN_MARKET=KR \
+      NO_TRADE=1 DRY_RUN=1 DISABLE_REAL_TRADING=1 \
+      KIS_CCLD_EXCG_ID_DVSN_CD=ALL KIS_CCLD_FAIL_OPEN=0 \
+      DISABLE_LIVE_TRADING=1 LIVE_TRADING_ENABLED=0 KR_LIVE_TRADING_ENABLED=0 KR_ORDER_ARMED=0 ALLOW_REAL_ORDER=0 \
+      python -m scripts.kr_hmm_historical_preview_close
+    hmm_preview_rc=$?
+    set -e
+    echo "[KR_HMM_HISTORICAL_PREVIEW][POST_CLOSE_DONE] rc=$hmm_preview_rc action=REPORT_ONLY_NO_ORDER_OR_DB_CHANGE"
+  fi
   # One bounded read-only contract audit after CLOSE; never retries or repairs
   # a historical KIS order and never changes the trading child's result.
   if [[ "${KR_CONTRACT_AUDIT_AFTER_CLOSE:-1}" == "1" && "$rc" -ne 124 && "$rc" -ne 137 ]]; then
