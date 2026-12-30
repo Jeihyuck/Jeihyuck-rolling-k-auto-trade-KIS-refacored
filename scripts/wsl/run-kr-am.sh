@@ -200,7 +200,13 @@ PY_KR_AM_DEBT
   fi
   start_epoch=$(date +%s)
   set +e
-  timeout --verbose --kill-after=30s "${KR_AM_SESSION_TIMEOUT_SEC}" python -m trader.kr.runner.trade_session_runner --session am --env "$STRATEGY_ENV"
+  if [[ "$_kr_child_evidence_enabled" == "1" ]]; then
+    # Only the exact locally owned practice AM child can use the bounded
+    # dual-clock supervisor. Delegated and nonpractice paths are unchanged.
+    python -m scripts.kr_am_wall_supervisor --timeout-sec "$KR_AM_SESSION_TIMEOUT_SEC"
+  else
+    timeout --verbose --kill-after=30s "${KR_AM_SESSION_TIMEOUT_SEC}" python -m trader.kr.runner.trade_session_runner --session am --env "$STRATEGY_ENV"
+  fi
   rc=$?
   set -e
   if [[ "$_kr_child_evidence_enabled" == "1" ]]; then
@@ -240,6 +246,12 @@ PY_KR_AM_DEBT
     fi
     echo "[KR_AM][ABNORMAL_EXIT] reason=${reason} rc=${rc} elapsed_sec=${elapsed_sec} timeout_sec=${KR_AM_SESSION_TIMEOUT_SEC} last_stage=${LAST_STAGE}"
     echo "[RUN_SUMMARY][RESULT] market=KR session=am status=FAIL reason=${reason} orders_intent=unknown orders_ack=unknown blocked=0"
+  fi
+  if [[ "$_kr_child_evidence_enabled" == "1" && "$rc" -eq 125 ]]; then
+    # Supervisor may have refused to launch, or a child may independently
+    # return 125. Do not infer an order, signal source or session success.
+    export NULLIM_SESSION_FINAL_STATUS=FAILED NULLIM_SESSION_FINAL_REASON=SESSION_SUPERVISOR_OR_CHILD_UNVERIFIED
+    echo "[KR_AM][ABNORMAL_EXIT] reason=SESSION_SUPERVISOR_OR_CHILD_UNVERIFIED rc=$rc"
   fi
   if [[ "$_kr_child_evidence_enabled" == "1" ]]; then
     kr_finalize_session_child_return am "$rc"
