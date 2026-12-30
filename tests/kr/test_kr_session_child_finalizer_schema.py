@@ -1,5 +1,6 @@
 """Real legacy TEXT and JSONB run-ledger fixtures; no KIS or operating DB."""
 from datetime import datetime,timezone
+from contextlib import contextmanager
 import json
 import os
 from uuid import uuid4
@@ -12,11 +13,8 @@ from scripts.kr_session_child_run_finalizer import close_returned_child_runs
 PG_ENABLED=os.getenv("KR_CHILD_FINALIZER_ISOLATED_PG")=="1"
 PG_URL="postgresql+psycopg://postgres:postgres@127.0.0.1:5432/kr_child_finalizer_isolated"
 
-@pytest.fixture(params=("sqlite","TEXT","JSONB"))
-def ledger(request):
-    kind=request.param
-    if kind!="sqlite" and not PG_ENABLED:
-        pytest.skip("explicit dedicated loopback PostgreSQL fixture required")
+@contextmanager
+def _ledger(kind):
     engine=sa.create_engine("sqlite:///:memory:" if kind=="sqlite" else PG_URL)
     # The test never reads DATABASE_URL or PBCORE_DB_URL.
     table=schema_for_engine(engine).runs
@@ -33,6 +31,14 @@ def ledger(request):
             db.exec_driver_sql("DROP TABLE IF EXISTS orders")
         table.drop(engine)
         engine.dispose()
+
+# Broad no-skip KR regression collects SQLite only. The dedicated hosted
+# service explicitly enables physical PostgreSQL cases; never substitute
+# ordinary DATABASE_URL or skip a collected actual-PG test.
+@pytest.fixture(params=("sqlite","TEXT","JSONB") if PG_ENABLED else ("sqlite",))
+def ledger(request):
+    with _ledger(request.param) as instance:
+        yield instance
 
 def scope():
     start=datetime(2026,12,30,1,tzinfo=timezone.utc)
@@ -104,33 +110,39 @@ def test_legacy_schema_exact_owner_and_idempotency(ledger):
     assert rows(ledger)==after
     assert_order_untouched(ledger)
 
-@pytest.mark.parametrize("change",("config","status","phase"))
-def test_concurrent_candidate_change_before_exact_lock_is_preserved(ledger,change):
-    engine,table,kind=ledger
-    if kind=="sqlite":pytest.skip("actual concurrent lock test requires PostgreSQL")
-    started,owner,kw=scope();run_id=insert(ledger,started,json.dumps(owner.fields()))
-    changed=False
-    def mutate_at_lock(conn,cursor,statement,params,context,many):
-        nonlocal changed
-        if changed or not statement.lstrip().upper().startswith("SELECT") or "FOR UPDATE" not in statement.upper():
-            return
-        changed=True
-        with engine.begin() as peer:
-            if change=="config":
-                raw=json.dumps(owner.fields()|{"kr_wrapper_owner_sha":"other"})
-                value="CAST(:raw AS JSONB)" if kind=="JSONB" else ":raw"
-                peer.execute(sa.text(f"UPDATE runs SET config_json={value} WHERE run_id=:id"),dict(raw=raw,id=run_id))
-            else:
-                peer.execute(table.update().where(table.c.run_id==run_id).values(
-                    **({"status":"OK"} if change=="status" else {"phase":"changed"})))
-    sa.event.listen(engine,"before_cursor_execute",mutate_at_lock)
-    try:
-        assert close_returned_child_runs(engine,**kw)["updated_count"]==0
-    finally:
-        sa.event.remove(engine,"before_cursor_execute",mutate_at_lock)
-    assert changed
-    assert rows(ledger)[run_id]==("OK" if change=="status" else "STARTED",None,None)
-    assert_order_untouched(ledger)
+if PG_ENABLED:
+    @pytest.fixture(params=("TEXT","JSONB"))
+    def pg_ledger(request):
+        with _ledger(request.param) as instance:
+            yield instance
+
+    @pytest.mark.parametrize("change",("config","status","phase"))
+    def test_concurrent_candidate_change_before_exact_lock_is_preserved(pg_ledger,change):
+        ledger=pg_ledger
+        engine,table,kind=ledger
+        started,owner,kw=scope();run_id=insert(ledger,started,json.dumps(owner.fields()))
+        changed=False
+        def mutate_at_lock(conn,cursor,statement,params,context,many):
+            nonlocal changed
+            if changed or not statement.lstrip().upper().startswith("SELECT") or "FOR UPDATE" not in statement.upper():
+                return
+            changed=True
+            with engine.begin() as peer:
+                if change=="config":
+                    raw=json.dumps(owner.fields()|{"kr_wrapper_owner_sha":"other"})
+                    value="CAST(:raw AS JSONB)" if kind=="JSONB" else ":raw"
+                    peer.execute(sa.text(f"UPDATE runs SET config_json={value} WHERE run_id=:id"),dict(raw=raw,id=run_id))
+                else:
+                    peer.execute(table.update().where(table.c.run_id==run_id).values(
+                        **({"status":"OK"} if change=="status" else {"phase":"changed"})))
+        sa.event.listen(engine,"before_cursor_execute",mutate_at_lock)
+        try:
+            assert close_returned_child_runs(engine,**kw)["updated_count"]==0
+        finally:
+            sa.event.remove(engine,"before_cursor_execute",mutate_at_lock)
+        assert changed
+        assert rows(ledger)[run_id]==("OK" if change=="status" else "STARTED",None,None)
+        assert_order_untouched(ledger)
 
 def test_batch_failure_rolls_back_all_exact_rows(ledger):
     engine,table,kind=ledger;started,owner,kw=scope()
