@@ -610,11 +610,11 @@ class IsolatedKRSessionRuntime:
         return IsolatedBalancePoll(self._gateway,self._protection.clock).poll(
             scope=self._scope,writer_term=self._writer_term,read_balance=read_balance)
 
-    def refresh_pb1_balance_source(self, *, read_balance):
-        """Independent single account read to revision-fenced ordinary custody."""
-        from .balance_poll import refresh_pb1_custody_from_account
-        return refresh_pb1_custody_from_account(gateway=self._gateway,custody_refresh=self._custody_refresh,
-            workset=self._workset,writer_term=self._writer_term,clock=self._protection.clock,read_balance=read_balance)
+    def refresh_pb1_balance_source(self, *, read_balance, new_holding_capacity_per_symbol=None):
+        """Single original account read and exact automatic new PB1 holding admission."""
+        from .kr_new_holding_admission import refresh_pb1_balance_and_admit
+        return refresh_pb1_balance_and_admit(self,read_balance=read_balance,
+            capacity_per_symbol=new_holding_capacity_per_symbol)
 
     def retire_balance_no_send(self,*,identity,symbol,attempt_id,client_key):
         """Exact isolated no-transport recovery, separate from new decisions."""

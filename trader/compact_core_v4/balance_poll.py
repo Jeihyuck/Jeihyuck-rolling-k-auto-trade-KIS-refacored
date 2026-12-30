@@ -90,26 +90,30 @@ class IsolatedBalancePoll:
                     sa.and_(w.c.market==t.c.market,w.c.account==t.c.account)))
                 .where(self.g._where(w,key))).mappings().one_or_none()
 
-    def poll(self, *, scope, writer_term, read_balance):
-        if not isinstance(scope, Scope) or type(writer_term) is not int or writer_term < 1 or not callable(read_balance):
-            raise ValueError("exact isolated account read required")
-        started = self.clock()
-        stamp = self._ms(started)
-        key = dict(market=scope.market, account=sha256(scope.account.encode()).hexdigest())
-        tbl = self.g.balance_poll_state
+    def _preview_read(self,scope,writer_term):
+        """Canonical read-only deferral, including an initially empty roster."""
+        started=self.clock()
+        stamp=self._ms(started)
+        key=dict(market=scope.market,account=sha256(scope.account.encode()).hexdigest())
         preview=self._preview(key)
         if preview is None or preview["epoch"]!=scope.epoch or preview["term"]!=writer_term:
-            return BalancePollResult("BALANCE_WRITER_FENCED")
-        if self._deferred(preview, stamp) is not None:
-            # A delayed DB read must not return a horizon that has already
-            # expired. At the boundary use the locked lease path, not a GET
-            # authorized by the preview.
+            return key,started,stamp,BalancePollResult("BALANCE_WRITER_FENCED")
+        if self._deferred(preview,stamp) is not None:
+            # A delayed DB read must not report an expired horizon.
             observed=self.clock()
             current_stamp=self._ms(observed)
             if current_stamp>=stamp:
                 deferred=self._deferred(preview,current_stamp)
-                if deferred is not None:return deferred
+                if deferred is not None:return key,started,stamp,deferred
                 started,stamp=observed,current_stamp
+        return key,started,stamp,None
+
+    def poll(self, *, scope, writer_term, read_balance):
+        if not isinstance(scope, Scope) or type(writer_term) is not int or writer_term < 1 or not callable(read_balance):
+            raise ValueError("exact isolated account read required")
+        key,started,stamp,deferred=self._preview_read(scope,writer_term)
+        if deferred is not None:return deferred
+        tbl=self.g.balance_poll_state
         token = uuid4().hex
         where = self.g._where(tbl, key)
         with self.g.engine.begin() as db:
@@ -171,9 +175,10 @@ class AccountCustodyRefreshResult:
     outcomes: tuple[tuple[str,str],...]=()
     snapshots: tuple[tuple[str,str],...]=()
     retry_after_seconds: float=0.0
+    new_holding_admissions: tuple[tuple[str,str],...]=()
 
 
-def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_term,clock,read_balance):
+def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_term,clock,read_balance,_additional_symbols=None):
     """One original account GET, revision-fenced ordinary-position handoff.
 
     Dedicated Infinite holdings retain their own native receipt/cycle route.
@@ -192,6 +197,14 @@ def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_te
     c,b=gateway.custody,gateway.binding
     by_symbol={}
     def read_with_revision(read_scope):
+        nonlocal symbols
+        # The KR runtime may prove newly settled ordinary holdings while
+        # this existing account lease is held. Keep all original symbols;
+        # dedicated strategies remain excluded. Deferred wakes never call it.
+        if _additional_symbols is not None:
+            additional=_additional_symbols()
+            if isinstance(additional,frozenset):
+                symbols=sorted(set(symbols)|(additional-workset.infinite_holdings-{dedicated}))
         # A deferred or competing source read need not requery all ordinary
         # holdings. Capture revision only after the one read lease is owned,
         # still strictly BEFORE the original account read.
