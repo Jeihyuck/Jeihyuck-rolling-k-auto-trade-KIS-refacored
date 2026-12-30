@@ -108,7 +108,7 @@ def _normalized_rc(rc):
 
 
 def _stop_child(proc, reason):
-    # Exactly the new session/process group created for this one child.
+    # Exactly the separate group created for this one child in the same SID.
     rc=proc.poll()
     if rc is not None:
         _log("CHILD_RETURN",reason="NATIVE_CHILD_EXIT_BEFORE_SIGNAL",child_rc=_normalized_rc(rc))
@@ -168,10 +168,11 @@ def supervise(command, *, guard, lock_fd, entry_cutoff, wall_clock=time.time,
         child_env={**os.environ,"KR_AM_WALL_GUARD_ACTIVE":"1",
                    "KR_AM_WALL_ENTRY_CUTOFF_EPOCH":str(entry_cutoff),
                    "KR_AM_BUY_MONOTONIC_CUTOFF":str(buy_mono_cutoff)}
-        # Same exact wrapper->supervisor->child parent depth as GNU timeout;
-        # keep the authoritative wrapper lock FD inherited unchanged.
+        # Same wrapper->supervisor->child parent depth and original WSL SID
+        # as GNU timeout. The child gets its own group for precise signals,
+        # without creating a detached login/session, and retains the exact FD.
         proc=subprocess.Popen(command,env=child_env,pass_fds=(lock_fd,),
-                              start_new_session=True)
+                              process_group=0)
         if not _log("START",**guard.evidence(wall,mono)):
             return _stop_child(proc,"START_EVIDENCE_LOG_UNAVAILABLE")
         while True:

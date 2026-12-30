@@ -72,6 +72,7 @@ def test_real_supervisor_preserves_exact_inherited_owner_and_child_handoff(tmp_p
         "from trader.kr.session_child_identity import verified_wrapper_owner,bind_child; "
         "o=verified_wrapper_owner('practice','am'); assert o is not None; "
         "m=bind_child(o); assert m['state']=='STARTED'; "
+        "assert m['child_sid']==os.getsid(o.pid) and m['child_pgid']==m['child_pid']; "
         "assert os.environ['KR_AM_WALL_GUARD_ACTIVE']=='1'; "
         "assert float(os.environ['KR_AM_BUY_MONOTONIC_CUTOFF'])>0; "
         "print('EXACT_OWNER_AND_LOCK:'+str(m['child_pid']),flush=True); "
