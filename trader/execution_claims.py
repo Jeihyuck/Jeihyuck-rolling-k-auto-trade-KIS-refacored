@@ -361,20 +361,67 @@ class DurableExecutionClaimRepo:
         action_row = conn.execute(
             sa.select(actions).where(actions.c.action_key == key).with_for_update()
         ).mappings().one_or_none()
-        attempt_row = conn.execute(
-            sa.select(attempts).where(
-                attempts.c.action_key == key,
-                attempts.c.attempt_id == str(attempt_id),
-            ).with_for_update()
-        ).mappings().one_or_none()
+        # The action row is already locked. For exact completed KR practice
+        # PB1 SELL replay, obtain the previously separate latest-attempt and
+        # other-attempt history reads from the same PostgreSQL statement that
+        # locks the target attempt. The immutable history is not cached and
+        # all existing validation and no-op gates below still run.
+        compact_history = bool(
+            action_row is not None
+            and conn.dialect.name == "postgresql"
+            and os.getenv("KR_RECONCILE_COMPLETED_CLAIM_HISTORY_SELECT", "1") == "1"
+            and os.getenv("KR_RECONCILE_COMPLETED_CLAIM_NOOP", "1") == "1"
+            and actions.name == "execution_claims"
+            and str(action_row["env"]) == "practice"
+            and str(action_row["market"]) == "KR"
+            and str(action_row["strategy_owner"]) == "PB1"
+            and str(action_row["action"]).startswith("SELL:")
+            and str(action_row["action_state"]) == "SATISFIED"
+            and action_row["active_attempt_id"] is None
+            and state == "FILLED" and authoritative
+            and observed_qty is not None
+        )
+        statement = sa.select(attempts)
+        if compact_history:
+            history = attempts.alias("claim_history")
+            latest = (
+                sa.select(history.c.attempt_id)
+                .where(history.c.action_key == key)
+                .order_by(history.c.attempt_no.desc())
+                .limit(1).scalar_subquery()
+            )
+            other_filter = sa.and_(
+                history.c.action_key == key,
+                history.c.attempt_id != str(attempt_id),
+            )
+            other_count = (
+                sa.select(sa.func.count()).select_from(history)
+                .where(other_filter).scalar_subquery()
+            )
+            other_sum = (
+                sa.select(sa.func.coalesce(sa.func.sum(history.c.cumulative_filled_qty), 0))
+                .where(other_filter).scalar_subquery()
+            )
+            statement = statement.add_columns(
+                latest.label("_kr_latest_attempt_id"),
+                other_count.label("_kr_other_attempt_count"),
+                other_sum.label("_kr_other_filled_qty"),
+            )
+        attempt_row = conn.execute(statement.where(
+            attempts.c.action_key == key,
+            attempts.c.attempt_id == str(attempt_id),
+        ).with_for_update()).mappings().one_or_none()
         if action_row is None or attempt_row is None:
             raise RuntimeError("execution action or submit attempt not found")
-        latest_id = conn.execute(
-            sa.select(attempts.c.attempt_id)
-            .where(attempts.c.action_key == key)
-            .order_by(attempts.c.attempt_no.desc())
-            .limit(1)
-        ).scalar_one()
+        if compact_history:
+            latest_id = attempt_row["_kr_latest_attempt_id"]
+        else:
+            latest_id = conn.execute(
+                sa.select(attempts.c.attempt_id)
+                .where(attempts.c.action_key == key)
+                .order_by(attempts.c.attempt_no.desc())
+                .limit(1)
+            ).scalar_one()
         superseded = str(latest_id) != str(attempt_id)
         requested = int(attempt_row["requested_qty"])
         previous = attempt_row["cumulative_filled_qty"]
@@ -433,14 +480,19 @@ class DurableExecutionClaimRepo:
         # Every attempt is a separate broker order.  The historic
         # filled_qty_before_attempt is a snapshot, NOT a live rollup; using
         # it after a late old fill loses economic quantity.
-        previous_attempts = conn.execute(
-            sa.select(attempts.c.cumulative_filled_qty)
-            .where(
-                attempts.c.action_key == key,
-                attempts.c.attempt_id != str(attempt_id),
-            )
-        ).scalars().all()
-        known_other = sum(int(qty) for qty in previous_attempts if qty is not None)
+        if compact_history:
+            has_other_attempts = int(attempt_row["_kr_other_attempt_count"]) != 0
+            known_other = int(attempt_row["_kr_other_filled_qty"])
+        else:
+            previous_attempts = conn.execute(
+                sa.select(attempts.c.cumulative_filled_qty)
+                .where(
+                    attempts.c.action_key == key,
+                    attempts.c.attempt_id != str(attempt_id),
+                )
+            ).scalars().all()
+            has_other_attempts = bool(previous_attempts)
+            known_other = sum(int(qty) for qty in previous_attempts if qty is not None)
         total = None if observed_qty is None else known_other + observed_qty
         target = int(action_row["target_qty"])
         overfilled = total is not None and total > target
@@ -505,7 +557,7 @@ class DurableExecutionClaimRepo:
             and str(action_row["market"]) == "KR"
             and str(action_row["strategy_owner"]) == "PB1"
             and str(action_row["action"]).startswith("SELL:")
-            and not superseded and not previous_attempts and not overfilled
+            and not superseded and not has_other_attempts and not overfilled
             and state == attempt_state == str(attempt_row["attempt_state"]) == "FILLED"
             and authoritative and bool(attempt_row["authoritative"])
             and cumulative_filled_qty is not None
