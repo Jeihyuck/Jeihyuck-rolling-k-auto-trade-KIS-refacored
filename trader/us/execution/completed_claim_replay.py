@@ -83,6 +83,17 @@ def _prior_no_send(history, events, scope):
                     or e.get("cumulative_filled_qty") not in (None,0)):
                 return False
             kind=e.get("event_type")
+            # Typed columns are authoritative; contradictory broker evidence
+            # inside the event payload can only make this optimization decline.
+            if (any(payload.get(k) not in (None,"") for k in
+                    ("broker_order_no","raw_broker_order_no","canonical_broker_order_no","order_no"))
+                    or any(payload.get(k) not in (None,"",0,"0") for k in
+                           ("cumulative_filled_qty","filled_qty","qty_filled"))
+                    or str(payload.get("broker_status") or "").upper() in {
+                        "ACK","ACKED","OPEN","FILLED","PARTIALLY_FILLED","CANCELLED",
+                        "REJECTED","UNKNOWN","UNRESOLVED",
+                    }):
+                return False
             scoped={
                 "account_id":scope.account_id,"trading_epoch_id":scope.trading_epoch_id,
                 "portfolio_epoch_id":scope.portfolio_epoch_id,"position_cycle_id":scope.position_cycle_id,

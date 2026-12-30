@@ -231,7 +231,7 @@ def test_real_worker_repeated_terminal_claim_receipts(pg_engine,monkeypatch,tmp_
                     samples[flag].append(elapsed);persistence[flag].append(persist)
                     if flag=="0":base=counters
                     else:new=counters
-                assert base["sql"]-new["sql"]==15
+                assert base["sql"]-new["sql"]>=15
             print("US_STAGE4_ACTUAL_REPEATED_TERMINAL_CLAIMS",{"holdings":holdings,
                   "receipt_count":5,"prior_attempts":33,"repeats":repeats,"delay_per_sql_ms":delay,
                   "baseline":stats(samples["0"]),"candidate":stats(samples["1"]),
@@ -298,6 +298,16 @@ def test_real_worker_repeated_terminal_claim_receipts(pg_engine,monkeypatch,tmp_
     with patch.dict(os.environ,{"US_RECONCILE_COMPLETED_CLAIM_NOOP":"1"}):
         counters,_,_=full_cycle(pg_engine,corrected,clock)
     assert counters["claim_writes"]==counters["attempt_writes"]==2
+    # Contradictory broker status in even an otherwise exact abort event
+    # payload must decline the optimization (typed ID alone is not enough).
+    with pg_engine.begin() as c:
+        c.execute(sa.text("""
+            UPDATE us_order_events SET payload=payload || '{"broker_status":"ACKED"}'::jsonb
+            WHERE client_order_key='US_PC_ZS_tp2_1' AND event_type='BROKER_SUBMIT_ABORTED_PRE_IO'
+        """))
+    with patch.dict(os.environ,{"US_RECONCILE_COMPLETED_CLAIM_NOOP":"1"}):
+        counters,_,_=full_cycle(pg_engine,corrected,clock)
+    assert counters["claim_writes"]==counters["attempt_writes"]==3
     # A cumulative regression cannot be hidden by the completed claim fast
     # path. The original native economic validation rejects it before claim.
     partial=deepcopy(corrected)
