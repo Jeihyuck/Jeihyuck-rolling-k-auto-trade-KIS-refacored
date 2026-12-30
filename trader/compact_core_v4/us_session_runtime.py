@@ -174,7 +174,7 @@ class IsolatedUSSessionRuntime:
         return self._sell.reserve_us_soft_stop(claim,now=self._gate.clock(),**inputs)
 
     def complete_pb1_hold(self,claim,*,holdings,position,evidence,risk_witness,runner_evidence,
-                          max_quote_age,native_price_field):
+                          max_quote_age,native_price_field,custody_snapshot_id=None):
         """Release a no-signal quote only after all native PB1 paths agree.
 
         Evaluating only hard stop is NOT enough: soft stop or the native
@@ -208,19 +208,22 @@ class IsolatedUSSessionRuntime:
             if (not isinstance(runner_evidence,Mapping) or runner_evidence.get("high_verified") is not True
                     or runner_evidence.get("trend_verified") is not True
                     or runner_evidence.get("trend_state") not in ("HEALTHY","WARNING","TRIM","EXIT")
-                    or runner_evidence.get("partial_stage_status")!="NOT_TRIGGERED"
+                    or runner_evidence.get("partial_stage_status") not in ("NOT_TRIGGERED","DONE")
                     or runner_evidence.get("final_stage_status")!="NOT_TRIGGERED"):
                 return "US_RUNNER_EVIDENCE_UNPROVEN"
             mark=getattr(claim.item.quote,native_price_field)
             runner=evaluate_us_runner_protection(claim.item,holdings=holdings,position=position,
                 evidence=runner_evidence,native_mark=float(mark),native_price_field=native_price_field)
             if runner.get("action")=="SELL":return "US_RUNNER_REQUIRES_ORDER"
-            if runner.get("action")!="HOLD" or runner.get("reason") not in ("V3_RUNNER_HOLD","ONE_SHARE_RUNNER"):
+            allowed_reason=("PARTIAL_STAGE_ALREADY_ACTIVE_OR_UNVERIFIED",) if runner_evidence["partial_stage_status"]=="DONE" else ("V3_RUNNER_HOLD","ONE_SHARE_RUNNER")
+            if runner.get("action")!="HOLD" or runner.get("reason") not in allowed_reason:
                 return "US_RUNNER_HOLD_UNPROVEN"
             reason="US_NATIVE_PROTECTION_ONE_SHARE" if runner["reason"]=="ONE_SHARE_RUNNER" else "US_NATIVE_PROTECTION_HOLD"
             if not self._native_quote_fence.current(claim.item.event):return "US_RUNTIME_FENCED"
-            if not self._inbox.finish_us_pb1_hold(claim,reason):return "US_ADVISORY_CLAIM_STALE"
-            return "US_NATIVE_PROTECTION_HOLD_RECORDED"
+            from .us_pb1_hold_completion import complete_verified_hold
+            return complete_verified_hold(self,claim,holdings=holdings,position=position,
+                runner_evidence=runner_evidence,max_quote_age=max_quote_age,reason=reason,
+                custody_snapshot_id=custody_snapshot_id)
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
             return "US_PROTECTION_HOLD_UNPROVEN"
 
