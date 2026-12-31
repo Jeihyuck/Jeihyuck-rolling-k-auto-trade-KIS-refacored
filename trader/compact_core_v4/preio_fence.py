@@ -169,7 +169,7 @@ class IsolatedPreIOFence:
                 linked=runner_link if runner_link is not None else self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=identity,attempt_id=attempt_id,symbol=symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return None
             from .balance_custody_evidence import account_balance_current
-            if not account_balance_current(custody,scope,identity,writer_term,self._session.clock if self._session is not None else None):
+            if not account_balance_current(custody,scope,identity,writer_term,self._session.clock if self._session is not None else None,conn=conn,gateway=self.g):
                 return None
             # Durable UNKNOWN before any transport, so crash never releases a
             # potentially sent order as a fresh native CREATED claim.
@@ -216,7 +216,7 @@ class IsolatedPreIOFence:
             if (j is None or j["status"]!="POSSIBLE_SEND" or j["token_digest"]!=sha256(permit.token.encode()).hexdigest() or j["writer_term"]!=permit.writer_term or j["snapshot_id"]!=permit.snapshot_id or j["action_key"]!=permit.identity.action_key):return "FINAL_PREIO_FENCED"
             from .balance_custody_evidence import account_balance_current
             clock=self._session.clock if self._session is not None else None
-            if not account_balance_current(custody,permit.scope,permit.identity,permit.writer_term,clock):
+            if not account_balance_current(custody,permit.scope,permit.identity,permit.writer_term,clock,conn=conn,gateway=self.g):
                 return self._record_balance_no_transport(conn,permit,t,custody)
             # The account writer lock is held across the fake request. If this
             # transaction rolls back after transport, POSSIBLE_SEND remains.
@@ -225,7 +225,7 @@ class IsolatedPreIOFence:
             if self._native is not None:
                 linked=runner_link if runner_link is not None else self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=permit.identity,attempt_id=permit.attempt_id,symbol=permit.symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return "FINAL_NATIVE_QUOTE_FENCED"
-            if not account_balance_current(custody,permit.scope,permit.identity,permit.writer_term,clock):
+            if not account_balance_current(custody,permit.scope,permit.identity,permit.writer_term,clock,conn=conn,gateway=self.g):
                 return self._record_balance_no_transport(conn,permit,t,custody)
             result=transport._send(permit.attempt_id)
             conn.execute(self.g.dispatch_journal.update().where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).values(status=result))
