@@ -297,7 +297,8 @@ class IsolatedSettlementInbox:
             *(applications.c[f]==getattr(obs,f) for f in scope_fields),*(evidence.c[f]==getattr(obs,f) for f in scope_fields)]
         if not kr:
             from .us_exact_receive_proof import eligible,claim_for_observation
-            if eligible(identity,obs,True):where.append(claim_for_observation(g,identity,attempt_id,obs))
+            if not eligible(identity,obs,True):return False
+            where.append(claim_for_observation(g,identity,attempt_id,obs))
             from .original_ack_identity import original_ack_aliases
             aliases=original_ack_aliases(obs.market,obs.broker_order_no)
             if len(aliases)>1:
@@ -339,9 +340,9 @@ class IsolatedSettlementInbox:
             self._check_observation(conn,identity,physical,attempt_id,observation,receiving=True,native_proof=_native_kr_book_proof,body=body)
             row=conn.execute(sa.select(self.g.receipts).where(self.g.receipts.c.digest==digest)).mappings().one_or_none()
             if row is not None and row["state"]=="APPLIED" and row["body"]==body:
-                from .us_exact_receive_proof import eligible,claim_for_observation
-                if eligible(identity,observation,authoritative_fill) and conn.execute(
-                    sa.select(claim_for_observation(self.g,identity,attempt_id,observation))).scalar_one() is not True:
+                from .us_exact_receive_proof import eligible,current_terminal_kind,claim_for_observation
+                if current_terminal_kind(identity,observation) and (not eligible(identity,observation,authoritative_fill)
+                    or conn.execute(sa.select(claim_for_observation(self.g,identity,attempt_id,observation))).scalar_one() is not True):
                     raise SettlementConflict("US_TERMINAL_RECEIVE_CLAIM_UNPROVEN")
             if row is None:
                 conn.execute(self.g.receipts.insert().values(**physical,attempt_id=attempt_id,digest=digest,body=body,state="PENDING",

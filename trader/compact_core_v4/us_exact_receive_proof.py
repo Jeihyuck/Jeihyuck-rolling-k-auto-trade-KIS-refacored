@@ -27,6 +27,17 @@ def eligible(identity,observation,authoritative):
             and all(isinstance(x,str) and x for x in (observation.client_order_key,observation.broker_order_no,observation.exchange,observation.evidence_digest)))
 
 
+def current_terminal_kind(identity,obs):
+    # Recognize legacy raw aliases that normalize to the same semantic key.
+    # Do not let malformed identity spelling skip the APPLIED-only guard.
+    return (str(identity.market).strip().upper()=="US"
+        and str(identity.strategy_owner).strip().upper()=="US_STANDARD"
+        and type(obs) is SettlementObservation and obs.side=="SELL" and obs.currency=="USD"
+        and obs.evidence_type=="KIS_ORDER_CUMULATIVE_ACTUAL" and obs.execution_qty is None
+        and type(obs.cumulative_qty) is int and type(obs.requested_qty) is int
+        and 0<obs.cumulative_qty==obs.requested_qty)
+
+
 def terminal_claim_exists(g,*,account,epoch,cycle,trade_date,action,instance,action_key,attempt,client,qty):
     """Exact current native ordinary terminal claim; no new economic authority.
 
@@ -36,14 +47,24 @@ def terminal_claim_exists(g,*,account,epoch,cycle,trade_date,action,instance,act
     """
     a,t=g.actions,g.attempts
     later=t.alias("terminal_later_attempt")
+    prior=t.alias("terminal_prior_attempt")
+    preceding=(prior.c.action_key==a.c.action_key,prior.c.attempt_no<t.c.attempt_no)
+    count=sa.select(sa.func.count()).select_from(prior).where(*preceding).scalar_subquery()
+    zero_state=sa.or_(
+        sa.and_(prior.c.attempt_state=="ABANDONED_PRE_SUBMIT",prior.c.cumulative_filled_qty.is_(None)),
+        sa.and_(prior.c.attempt_state.in_(("REJECTED_EXPLICIT","CANCELLED_ZERO_FILL")),prior.c.cumulative_filled_qty==0))
+    invalid=sa.or_(prior.c.attempt_no<=0,prior.c.authoritative.is_not(True),prior.c.requested_qty<=0,
+        prior.c.client_order_key.is_(None),prior.c.client_order_key=="",prior.c.client_order_key==t.c.client_order_key,
+        ~sa.func.coalesce(zero_state,False))
     return sa.exists(sa.select(1).select_from(a.join(t,t.c.action_key==a.c.action_key)).where(
         a.c.action_key==action_key,a.c.env=="practice",a.c.market=="US",a.c.account_id==account,
         a.c.trading_epoch_id==epoch,a.c.strategy_owner=="US_STANDARD",a.c.lifecycle_id==cycle,
         a.c.action==action,a.c.action_instance.is_not_distinct_from(instance),a.c.trade_date==trade_date,
         a.c.action_state=="SATISFIED",a.c.active_attempt_id.is_(None),a.c.target_qty==qty,
-        a.c.cumulative_filled_qty==qty,a.c.remaining_target_qty==0,
+        a.c.cumulative_filled_qty==qty,a.c.remaining_target_qty==0,a.c.filled_qty_before_attempt==0,
         t.c.attempt_id==attempt,t.c.attempt_no>0,t.c.client_order_key==client,t.c.requested_qty==qty,
         t.c.cumulative_filled_qty==qty,t.c.authoritative.is_(True),t.c.attempt_state=="FILLED",
+        count==t.c.attempt_no-1,~sa.exists(sa.select(1).select_from(prior).where(*preceding,invalid)),
         ~sa.exists(sa.select(1).select_from(later).where(later.c.action_key==a.c.action_key,
                   later.c.attempt_no>t.c.attempt_no))))
 

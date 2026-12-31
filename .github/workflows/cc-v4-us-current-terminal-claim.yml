@@ -53,6 +53,24 @@ jobs:
           assert r.wasSuccessful() and r.testsRun==len(names) and not r.skipped
           PY
           done
+      - name: Actual predecessor retry lineage and normalized raw scope gap
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/terminal-prior" 22a378c868ede5bdeccc58ea3d3fd4f5fd22d69e
+          cp tests/compact_core_v4_db/test_us_current_terminal_orphan.py "$RUNNER_TEMP/terminal-prior/tests/compact_core_v4_db/"
+          for arm in old new; do
+            if [ "$arm" = old ];then work="$RUNNER_TEMP/terminal-prior";baseline=1;else work="$PWD";baseline=0;fi
+            git -C "$work" diff --exit-code HEAD -- trader migrations
+            (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_US_PRIOR_BASELINE="$baseline" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -) <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          names=("test_us_current_terminal_orphan.CurrentUSTerminalOrphan.test_legacy_raw_env_current_full_applied_not_certified",
+                 "test_us_current_terminal_orphan.CurrentUSTerminalRetry.test_actual_no_transport_retired_then_native_retry_lineage")
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
+          assert r.wasSuccessful() and r.testsRun==2 and not r.skipped
+          PY
+          done
       - name: Exact repeated native receive before and after (all samples)
         run: |
           set -euo pipefail
