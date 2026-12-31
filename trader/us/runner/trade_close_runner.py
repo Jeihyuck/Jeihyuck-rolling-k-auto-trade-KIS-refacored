@@ -353,7 +353,19 @@ def run_trade_close(env: str = "practice", offline: bool = False, force_now: str
             daily_report_result = run_daily_report(
                 env=env, session="close", trade_date=trade_date, offline=offline,
                 final_balance=direct_balance, final_positions=direct_positions, kis_fills=fills,
-                close_order_classification=close_order_classification, close_run_id=run_id,
+                close_order_classification={
+                    **close_order_classification,
+                    "native_close_phase_evidence": {
+                        "fills_status": str(fills_status or "UNKNOWN").upper(),
+                        "reconcile_status": str(reconcile_result.get("status") or "UNKNOWN").upper(),
+                        "ack_reconcile_status": str(ack_reconcile_result.get("status") or "UNKNOWN").upper(),
+                        "ack_failed_count": ack_reconcile_result.get("failed_count"),
+                        "ack_unresolved_count": ack_reconcile_result.get("unresolved_error_count",
+                                                       ack_reconcile_result.get("unresolved_count")),
+                        "position_snapshot_error": bool(position_snapshot_error),
+                        "offline": bool(offline),
+                    },
+                }, close_run_id=run_id,
                 broker_recovery_health=broker_recovery_health,
             )
         except Exception as exc:
@@ -529,6 +541,8 @@ def run_trade_close(env: str = "practice", offline: bool = False, force_now: str
             "daily_report_status": daily_report_result.get("status"),
             "report_consistency": report_consistency,
             "close_integrity_status": (daily_report_result.get("report") or {}).get("close_integrity_status", "UNKNOWN"),
+            "native_close_phase_diagnostics": (daily_report_result.get("report") or {}).get("native_close_phase_diagnostics", {"status": "NOT_RECORDED"}),
+            "session_phase_diagnostics": (daily_report_result.get("report") or {}).get("session_phase_diagnostics", {}),
             "position_snapshot_error": position_snapshot_error,
             "broker_recovery_health": broker_recovery_health,
             "portfolio_guard_close": portfolio_guard_close,

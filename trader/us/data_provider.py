@@ -1023,6 +1023,19 @@ class USDataProvider:
                         "collector_generation": fresh.get("collector_generation"),
                         "bid": fresh.get("bid"), "ask": fresh.get("ask"),
                     }
+                    # Preserve native source-clock proof independently of
+                    # receipt age. Existing asof_epoch/fallback contract and
+                    # decision price semantics are intentionally unchanged.
+                    for field in ("native_exchange_epoch","native_exchange_time_source",
+                                  "native_local_date","native_local_time",
+                                  "native_kst_date","native_kst_time",
+                                  "ws_connection_generation"):
+                        if fresh.get(field) is not None:
+                            data[field]=fresh[field]
+                    if fresh.get("native_exchange_epoch") is not None:
+                        data["native_quote_symbol"]=fresh.get("symbol")
+                        data["native_quote_exchange"]=fresh.get("exchange")
+                        data["native_quote_source_identity"]=fresh.get("source_identity")
                     if ctx is not None:
                         ctx.price_cache[cache_key] = data
                         ctx.count("quote_ws_hits")
@@ -1786,6 +1799,39 @@ class USDataProvider:
             return {"status": "UNAVAILABLE", "reason": "ORIGINAL_DAY_QUERY_NOT_COMPLETE"}
         return {"status": "OK", "scope": scope, "query": query, "rows": deepcopy(rows),
                 "rows_sha256": digest(rows), "observed_at": datetime.now(timezone.utc).isoformat()}
+
+    def get_historical_ack_current_custody_snapshot(self, trade_date: str) -> dict:
+        """Fresh GET-only complete account custody evidence for a boundary audit.
+
+        Never consult the tick balance cache, prewarm WS, or claim that
+        today's balance proves whether an older broker order is still live.
+        """
+        from copy import deepcopy
+        from trader.us.execution.historical_tp_resolution import digest
+        if self._offline or self._env != "practice" or self._tick_context is not None:
+            return {"status": "UNAVAILABLE"}
+        client = self._get_client()
+        before = self.get_order_lookup_provenance(trade_date)
+        if (before.get("verified") is not True or not before.get("account_id")
+                or before.get("source") != "kis_authenticated_order_book"
+                or not before.get("account_product_code")
+                or before.get("env") != "practice" or before.get("market") != "US"
+                or before.get("query_trade_date") != trade_date):
+            return {"status": "UNAVAILABLE"}
+        started = datetime.now(timezone.utc)
+        raw = client.get_us_balance(force_refresh=True)
+        observed = datetime.now(timezone.utc)
+        after = self.get_order_lookup_provenance(trade_date)
+        if self._get_client() is not client or before != after or not (
+                isinstance(raw, dict) and raw.get("balance_complete") is True
+                and raw.get("balance_authoritative") is True):
+            return {"status": "UNAVAILABLE"}
+        raw = deepcopy(raw)
+        return {"status": "OK", "scope": {
+                    "verified": True, "source": "kis_authenticated_balance", "env": "practice",
+                    "market": "US", "account_id": before["account_id"], "query_trade_date": trade_date,
+                }, "raw": raw, "raw_sha256": digest(raw),
+                "started_at": started.isoformat(), "observed_at": observed.isoformat()}
 
     def get_today_orders(self, trade_date: str) -> list[dict]:
         """Return normalized same-day US broker order status rows."""
