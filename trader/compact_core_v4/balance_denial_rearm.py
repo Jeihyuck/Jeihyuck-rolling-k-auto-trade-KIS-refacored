@@ -62,7 +62,7 @@ def verify_balance_denial_rearm(conn,g,request,*,scope,identity,symbol,attempt_i
         from .balance_custody_evidence import account_balance_current
         proof=inventory["account_source_proof"]
         if (not isinstance(proof,dict) or not inventory["snapshot_id"].startswith("account-balance-")
-                or not account_balance_current(inventory,scope,identity,writer_term,clock)):
+                or not account_balance_current(inventory,scope,identity,writer_term,clock,conn=conn,gateway=g)):
             return False
         fresh_at=datetime.fromisoformat(proof["observed"])
         if not fresh_at<=event.source_at<=event.observed_at<=clock()<=deadline:

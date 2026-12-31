@@ -151,10 +151,10 @@ class IsolatedBalancePoll:
                 return BalancePollResult("BALANCE_READ_SUPERSEDED")
             current = writer and writer["epoch"] == scope.epoch and writer["term"] == writer_term
             if verified and current:
-                # A complete new GET supersedes older US symbol evidence,
+                # A complete new GET supersedes older KR/US symbol evidence,
                 # including an omitted symbol and a read at the same clock.
                 # No new token on intentional skip or failed/partial GET.
-                source_token=token if scope.market=="US" else None
+                source_token=token
                 source_digest=None
                 if source_token is not None:
                     from .balance_custody_evidence import account_source_digest
@@ -174,8 +174,13 @@ class IsolatedBalancePoll:
                 failures = min(row["failures"]+1,5)
                 delay = min(60,5*2**(failures-1))
                 next_ms=max(stamp,end_ms)+delay*1000
+            # A newly attempted KR read, failed/partial or exact circuit
+            # refusal, invalidates old account-derived authority. Deferral
+            # returns above without changing the source generation.
+            invalidated=(dict(verified_token=None,verified_source_digest=None)
+                         if scope.market=="KR" else {})
             db.execute(tbl.update().where(where).values(active_token=None,lease_until_ms=None,failures=failures,
-                                                        next_ms=next_ms))
+                                                        next_ms=next_ms,**invalidated))
         return BalancePollResult("BALANCE_SOURCE_CIRCUIT_OPEN" if circuit_ms is not None and current
             else "BALANCE_SOURCE_UNVERIFIED",retry_after_seconds=(next_ms-end_ms)/1000)
 
