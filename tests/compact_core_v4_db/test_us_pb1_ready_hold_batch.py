@@ -212,6 +212,57 @@ class ReadyHoldBatchTests(unittest.TestCase):
         with t.engine.begin() as db:db.execute(t.g.actions.delete().where(t.g.actions.c.action_key=="f"*64))
         self.assertEqual((RECORDED,)*4,t.runtime.complete_pb1_ready_holds(ready))
 
+    def _scope_diagnostic(self,ready,label):
+        """Report exact refusal boundary without relaxing any product budget."""
+        t=self.t;sites=[];times=[];native_denials=[];statements=[];sql_errors=[]
+        require=batchmod._require;clock=batchmod.monotonic;native=batchmod._ready_current
+        def check(ok):
+            if not ok:
+                f=sys._getframe(1);sites.append(dict(fn=f.f_code.co_name,line=f.f_lineno))
+            return require(ok)
+        def sample():
+            value=clock();times.append(value);return value
+        def native_check(runtime,claim,args):
+            actual=native(runtime,claim,args)
+            if not actual:
+                e=claim.item.event
+                native_denials.append(dict(symbol=e.symbol,source=e.source_at.isoformat(),observed=e.observed_at.isoformat(),
+                    clock=runtime._protection_gate.clock().isoformat(),claimed_term=claim.term))
+            return actual
+        def before(conn,cursor,stmt,params,ctx,many):
+            ctx._scope_replay_diag=perf_counter()
+        def after(conn,cursor,stmt,params,ctx,many):
+            began=getattr(ctx,"_scope_replay_diag",None)
+            if began is None:return
+            tables=[name for name in ("cc_v4_iso_writer","cc_v4_iso_custody","cc_v4_iso_decision_event","cc_v4_iso_decision_lane")
+                if name in stmt]
+            statements.append(dict(operation=stmt.split(None,1)[0],tables=tables,
+                elapsed_ms=(perf_counter()-began)*1000))
+        def error(ctx):
+            orig=ctx.original_exception
+            code=getattr(orig,"sqlstate",None) or getattr(orig,"pgcode",None)
+            started=getattr(ctx.execution_context,"_scope_replay_diag",None)
+            sql_errors.append(dict(sqlstate=code,elapsed_ms=None if started is None else (perf_counter()-started)*1000))
+        sa.event.listen(t.engine,"before_cursor_execute",before)
+        sa.event.listen(t.engine,"after_cursor_execute",after)
+        sa.event.listen(t.engine,"handle_error",error)
+        started=perf_counter()
+        try:
+            with patch.object(batchmod,"_require",check),patch.object(batchmod,"monotonic",sample),patch.object(batchmod,"_ready_current",native_check):
+                result=t.runtime.complete_pb1_ready_holds(ready)
+        finally:
+            sa.event.remove(t.engine,"before_cursor_execute",before)
+            sa.event.remove(t.engine,"after_cursor_execute",after)
+            sa.event.remove(t.engine,"handle_error",error)
+        elapsed=(perf_counter()-started)*1000
+        trace=dict(label=label,statuses=result,require_sites=sites,native_denials=native_denials,
+            writer_clock_samples_ms=[(v-times[0])*1000 for v in times] if times else [],
+            sql_statements=statements,sql_errors=sql_errors,total_ms=elapsed,
+            durable_states=[r.state for r in self.state(ready)],
+            critical_budget_ms=batchmod.CRITICAL_BUDGET*1000)
+        print("US_READY_HOLD_SCOPE_REPLAY_DIAGNOSTIC="+json.dumps(trace,sort_keys=True),flush=True)
+        return result,trace
+
     def test_nonstring_exact_stage_scope_matches_independent_rejection(self):
         t=self.t;ready=self.ready()
         c,a=ready[-1]
@@ -230,7 +281,35 @@ class ReadyHoldBatchTests(unittest.TestCase):
         self.assertEqual((RETRY,)*3,result[:3])
         self.assertNotEqual(RECORDED,result[3])
         self.assertNotEqual(RECORDED,t.runtime.complete_pb1_hold(c,**changed))
-        self.assertEqual((RECORDED,)*4,t.runtime.complete_pb1_ready_holds(ready))
+        result,trace=self._scope_diagnostic(ready,"after_malformed_scope_valid_exact")
+        if result==(RETRY,)*4:
+            # Even on any budget/SQL refusal, prove no partial mutation before
+            # retaining the original strict valid-group acceptance assertion.
+            self.assertEqual(["CLAIMED"]*4,trace["durable_states"])
+        self.assertEqual((RECORDED,)*4,result)
+
+    def test_actual_statement_timeout_retains_valid_group_then_exact_replay(self):
+        t=self.t;ready=self.ready();injected=[]
+        def delay(conn,cursor,statement,params,ctx,many):
+            if not injected and "FROM cc_v4_iso_writer" in statement and "NOWAIT" in statement:
+                injected.append(1)
+                # Same transaction has the existing 50ms statement timeout.
+                # Real PostgreSQL 57014, not mocked product status/clock.
+                conn.exec_driver_sql("SELECT pg_sleep(0.08)")
+        sa.event.listen(t.engine,"after_cursor_execute",delay)
+        try:
+            result,trace=self._scope_diagnostic(ready,"forced_real_pg_statement_timeout")
+            self.assertEqual((RETRY,)*4,result)
+        finally:sa.event.remove(t.engine,"after_cursor_execute",delay)
+        self.assertEqual([1],injected)
+        self.assertTrue(any(x["sqlstate"]=="57014" for x in trace["sql_errors"]))
+        self.assertEqual(["CLAIMED"]*4,trace["durable_states"])
+        # Explicit exact valid group after rollback, never automatic retry.
+        result,trace=self._scope_diagnostic(ready,"after_real_pg_statement_timeout_valid_exact")
+        self.assertEqual((RECORDED,)*4,result)
+        self.assertTrue(all(r.state=="NO_ORDER" for r in self.state(ready)))
+        self.assertEqual(0,t.count(t.g.reservations));self.assertEqual(0,t.count(t.buy.reserved))
+        self.assertEqual(0,t.count(t.g.dispatch_journal))
 
     def test_writer_contention_no_wait_and_claim_preserved(self):
         t=self.t;ready=self.ready()
@@ -329,9 +408,11 @@ class ReadyHoldBatchTests(unittest.TestCase):
         sa.event.listen(t.engine,"after_cursor_execute",after)
         try:
             with patch.object(t.runtime._native_quote_fence,"current",side_effect=check):
-                self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(ready))
+                result,trace=self._scope_diagnostic(ready,"forced_post_update_native_clock_delay")
+                self.assertEqual((RETRY,)*4,result)
         finally:sa.event.remove(t.engine,"after_cursor_execute",after)
         self.assertTrue(slept)
+        self.assertTrue(trace["writer_clock_samples_ms"] and max(trace["writer_clock_samples_ms"])>=100)
         self.assertTrue(all(r.state=="CLAIMED" for r in self.state(ready)))
 
     def test_budget_exceeded_no_extra_work_or_mutation(self):
@@ -340,8 +421,11 @@ class ReadyHoldBatchTests(unittest.TestCase):
             if "FROM cc_v4_iso_writer" in statement and "NOWAIT" in statement:
                 sleep(.125)
         sa.event.listen(t.engine,"after_cursor_execute",slow)
-        try:self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(ready))
+        try:
+            result,trace=self._scope_diagnostic(ready,"forced_writer_critical_delay")
+            self.assertEqual((RETRY,)*4,result)
         finally:sa.event.remove(t.engine,"after_cursor_execute",slow)
+        self.assertTrue(trace["writer_clock_samples_ms"] and max(trace["writer_clock_samples_ms"])>=100)
         self.assertTrue(all(r.state=="CLAIMED" for r in self.state(ready)))
 
 
