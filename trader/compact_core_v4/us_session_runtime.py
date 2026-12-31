@@ -13,7 +13,7 @@ from .native_quote_generation_fence import NativeQuoteGenerationFence
 from .us_pb1_quote_expiry import retire_expired_pb1_quote, REASON as PB1_EXPIRED_QUOTE
 
 from .decision_events import Lane, DecisionWorkset, route_event
-from .durable_decision_inbox import IsolatedDurableDecisionInbox, DurableDecisionClaim
+from .durable_decision_inbox import IsolatedDurableDecisionInbox, DurableDecisionClaim, DurableUnstartedExpiry
 from .reservation_gateway import IsolatedReservationGateway
 from .buy_cash_gate import IsolatedBuyCashGate
 from .decision_reservation_handoff import IsolatedDecisionReservationHandoff, HandoffResult
@@ -32,6 +32,7 @@ from .us_sell_cash_refresh import IsolatedUSSellCashRefresh
 class ClaimOutcome:
     status: str
     claim: DurableDecisionClaim | None = None
+    retired_symbol: str | None = None
 
 
 @dataclass(frozen=True)
@@ -105,12 +106,17 @@ class IsolatedUSSessionRuntime:
     def _lane_gate(self,lane):
         return self._gate if lane is Lane.ENTRY else self._protection_gate
 
-    def claim_next(self,lane,*,term):
+    def claim_next(self,lane,*,term,_native_preclaim=None):
         gate=self._lane_gate(lane)
         if not gate.window.allows(self._scope,lane,gate.clock()):
             return ClaimOutcome("SESSION_FENCED")
-        claim=(self._inbox.claim_next_pb1_symbol(self._scope,term=term)
-               if lane is Lane.PB1_PROTECTION else self._inbox.claim_next(self._scope,lane,term=term))
+        if _native_preclaim is not None:
+            if lane is not Lane.PB1_PROTECTION:return ClaimOutcome("PROTECTION_ONLY")
+            claim=self._inbox.claim_next_pb1_symbol(self._scope,term=term,_preclaim=_native_preclaim)
+        else:
+            claim=(self._inbox.claim_next_pb1_symbol(self._scope,term=term)
+                   if lane is Lane.PB1_PROTECTION else self._inbox.claim_next(self._scope,lane,term=term))
+        if isinstance(claim,DurableUnstartedExpiry):return ClaimOutcome("STALE_NATIVE_UNSTARTED_EXPIRED",retired_symbol=claim.symbol)
         if claim is None:return ClaimOutcome("EMPTY_OR_BUSY")
         if gate.prior_session_item(claim.item):
             retired=self._inbox.expire_prior_us_session(claim,gate)

@@ -176,7 +176,14 @@ class IsolatedNativeQuoteRuntimeBridge:
         if not self._supervisor.gate.is_current(self._supervisor.owner):
             return BridgeClaim("GENERATION_FENCED")
         rt=self._runtime
-        result=rt.claim_next_infinite(term=term) if type(rt) is IsolatedKRSessionRuntime and lane is Lane.INFINITE_PROTECTION else rt.claim_next(lane,term=term)
+        if rt._scope.market=="US" and lane is Lane.PB1_PROTECTION:
+            from .us_stale_generation_advisory import IsolatedUSNativePreclaim
+            result=rt.claim_next(lane,term=term,_native_preclaim=IsolatedUSNativePreclaim(self))
+        else:
+            result=rt.claim_next_infinite(term=term) if type(rt) is IsolatedKRSessionRuntime and lane is Lane.INFINITE_PROTECTION else rt.claim_next(lane,term=term)
+        if result.status=="STALE_NATIVE_UNSTARTED_EXPIRED":
+            with self._lock:self._fenced[result.retired_symbol]=self._fenced.get(result.retired_symbol,0)+1
+            return BridgeClaim("STALE_NATIVE_CLAIM_RETIRED")
         if result.claim is None:return BridgeClaim(result.status)
         if result.claim.item.event.source_id!=self._supervisor.owner.source_id:
             try:returned=rt._inbox.finish(result.claim,retry=True)

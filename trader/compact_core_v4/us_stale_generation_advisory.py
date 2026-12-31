@@ -269,7 +269,7 @@ def _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,ac
     return seen==set(by_evidence)
 
 
-def _no_economic_link(db,rt,symbol,account,life,qty,ids):
+def _no_economic_link(db,rt,symbol,account,life,qty,ids,*,allow_settled_history=True):
     """Exact absent event link; all physical history must be absent or proven."""
     g=rt._gateway;physical={**account,"symbol":symbol}
     for t in (applications,evidence):
@@ -316,7 +316,95 @@ def _no_economic_link(db,rt,symbol,account,life,qty,ids):
         events.c.lane_key==protect,events.c.symbol==symbol).limit(1)).scalars().all()
     _require(not current_sell and current_buy==[row["attempt_id"] for row in reserves])
     if not (actions or apps or evs or reserves or acks or receipts or markers):return True
-    return _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,acks,receipts,actions,apps,evs,markers)
+    return allow_settled_history and _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,acks,receipts,actions,apps,evs,markers)
+
+
+class IsolatedUSNativePreclaim:
+    """Classify exact untouched retired-generation advisory before claim.
+
+    This never evaluates a price nor grants positive HOLD, custody or order
+    evidence. A current same-symbol quote is deliberately not required for
+    an untouched invalid old physical generation with no economic lineage.
+    Started, urgent, malformed, linked or unproved rows remain claims.
+    """
+
+    def __init__(self,bridge):
+        self.bridge=bridge
+
+    def retire_locked(self,db,owner,row,item,*,advance_cursor=False):
+        b=self.bridge;rt=b._runtime;g=rt._gateway;scope=rt._scope;s=b._supervisor
+        old=item.event;symbol=old.symbol
+        if (type(advance_cursor) is not bool or scope.market!="US" or symbol=="TQQQ" or symbol not in rt._workset.pb1_holdings
+                or rt._inbox.engine is not g.engine or s.registry.engine is not g.engine
+                or db.dialect.name not in ("postgresql","sqlite")
+                or old.scope!=scope or old.kind is not EventKind.QUOTE or old.source_id!="US_WS_COLLECTOR"
+                or old.clock_source is not ClockSource.NATIVE_EXCHANGE or old.generation==s.owner.generation
+                or row["state"]!="PENDING" or row["token"] is not None or row["term"] is not None
+                or row["urgent_hard"] is not False or row["us_protection_started"] is not False
+                or row["no_order_reason"] is not None or row["coverage_proof"] is not None or row["coverage_digest"] is not None
+                or item.quote is None or not item.quote.has_two_sided_quote):
+            return False
+        started=monotonic();inbox=rt._inbox;e=inbox.events;key=inbox.key(scope,Lane.PB1_PROTECTION)
+        account=dict(market="US",account=sha256(scope.account.encode()).hexdigest())
+        def local_current():
+            start=monotonic();now=rt._protection_gate.clock()
+            if not isinstance(now,datetime) or now.tzinfo is None or now.utcoffset() is None:return False
+            exact=(s.gate.is_current(s.owner) and not b._current(old) and not rt._native_quote_fence.current(old)
+                and old.generation!=s.owner.generation and symbol in rt._workset.pb1_holdings)
+            effective=now+timedelta(seconds=max(0.,monotonic()-start))
+            return exact and rt._protection_gate.window.allows(scope,Lane.PB1_PROTECTION,effective)
+        try:
+            # Failed/busy proof rolls back only the optional nested work.
+            # Original lane claim can then proceed; no stale retirement is
+            # inferred from a failed lock or partial transaction.
+            with db.begin_nested():
+                if db.dialect.name=="postgresql":
+                    db.execute(sa.select(sa.func.set_config("lock_timeout","10ms",True),
+                                         sa.func.set_config("statement_timeout","50ms",True)))
+                    writer=db.execute(sa.select(g.writer).where(g._where(g.writer,account)).with_for_update(nowait=True)).mappings().one_or_none()
+                else:writer=g._locked(db,g.writer,account,"term")
+                _require(owner["key"]==key and type(owner["term"]) is int and owner["term"]>0
+                    and writer is not None and writer["term"]==rt._writer_term and writer["epoch"]==scope.epoch
+                    and row["lane_key"]==key and event_identity(item)==row["identity"] and local_current())
+                _require(_locked_owner(db,b))
+                reg=s.registry
+                _require(db.execute(sa.select(reg.generations.c.generation_key).where(
+                    reg.generations.c.key==reg.key(scope),
+                    reg.generations.c.generation_key==sha256(old.generation.encode()).hexdigest())).scalar_one_or_none() is not None)
+                binding=db.execute(sa.select(g.binding.c.owner,g.binding.c.lifecycle).where(
+                    g._where(g.binding,{**account,"symbol":symbol,"epoch":scope.epoch}))).all()
+                _require(len(binding)==1 and binding[0].owner=="US_STANDARD"
+                    and isinstance(binding[0].lifecycle,str) and binding[0].lifecycle)
+                physical=db.execute(sa.select(g.balance_poll_state).where(g._where(g.balance_poll_state,account))).mappings().one_or_none()
+                _require(physical is None or all(physical.get(k) is None for k in (
+                    "active_token","lease_until_ms","physical_token","physical_epoch","physical_term","physical_kind","physical_process_owner")))
+                _require(_no_economic_link(db,rt,symbol,account,binding[0].lifecycle,-1,(row["identity"],),
+                    allow_settled_history=False))
+                _require(local_current() and monotonic()-started<=CRITICAL_BUDGET)
+                update=e.update().where(e.c.id==row["id"],e.c.lane_key==key,e.c.symbol==symbol,
+                    e.c.identity==row["identity"],e.c.payload==row["payload"],e.c.digest==row["digest"],
+                    e.c.state=="PENDING",e.c.token.is_(None),e.c.term.is_(None),
+                    e.c.urgent_hard.is_(False),e.c.us_protection_started.is_(False),e.c.no_order_reason.is_(None),
+                    e.c.coverage_proof.is_(None),e.c.coverage_digest.is_(None)).values(
+                    state="QUOTE_EXPIRED",no_order_reason=REASON)
+                lane=inbox.lanes
+                if advance_cursor and db.dialect.name=="postgresql":
+                    # Same one-statement cursor+event atomicity as the
+                    # ordinary rotating PG claim; no extra round trip.
+                    retired=update.returning(e.c.id).cte("expired_untouched_advisory")
+                    advanced=db.execute(lane.update().where(lane.c.key==key,lane.c.term==owner["term"],
+                        sa.exists(sa.select(retired.c.id))).values(last_claimed_symbol=symbol)
+                        .returning(lane.c.key)).scalar_one_or_none()
+                    _require(advanced==key)
+                else:
+                    _require(db.execute(update).rowcount==1)
+                    if advance_cursor:
+                        _require(db.execute(lane.update().where(lane.c.key==key,lane.c.term==owner["term"])
+                            .values(last_claimed_symbol=symbol)).rowcount==1)
+                _require(local_current() and monotonic()-started<=CRITICAL_BUDGET)
+            return True
+        except (_RetirementUnproven,_RosterUnproven,SettlementConflict,ValueError,TypeError,AttributeError,KeyError,ArithmeticError,sa.exc.SQLAlchemyError):
+            return False
 
 
 def retire_old_us_native(bridge,symbol,claim=None):

@@ -26,6 +26,12 @@ class DurableDecisionClaim:
     item: BoundDecisionInput
 
 
+@dataclass(frozen=True)
+class DurableUnstartedExpiry:
+    symbol: str
+    identity: str
+
+
 class IsolatedDurableDecisionInbox:
     def __init__(self,engine):
         u=engine.url
@@ -183,7 +189,7 @@ class IsolatedDurableDecisionInbox:
             return tuple(results)
     def claim_next(self,scope,lane,*,term):
         return self._claim(scope,lane,term=term,per_symbol=False)
-    def claim_next_pb1_symbol(self,scope,*,term,allowed_symbols=None):
+    def claim_next_pb1_symbol(self,scope,*,term,allowed_symbols=None,_preclaim=None):
         """Allow different PB1 symbols to progress while one needs recovery.
 
         Exactly one active claim per symbol. Rotate among available symbols
@@ -196,7 +202,8 @@ class IsolatedDurableDecisionInbox:
         if allowed_symbols is not None and (scope.market!="US" or not isinstance(allowed_symbols,frozenset)
                 or any(not isinstance(x,str) or not x for x in allowed_symbols)):
             raise ValueError("exact current US advisory roster required")
-        return self._claim(scope,Lane.PB1_PROTECTION,term=term,per_symbol=True,allowed_symbols=allowed_symbols)
+        if _preclaim is None:return self._claim(scope,Lane.PB1_PROTECTION,term=term,per_symbol=True,allowed_symbols=allowed_symbols)
+        return self._claim(scope,Lane.PB1_PROTECTION,term=term,per_symbol=True,allowed_symbols=allowed_symbols,_preclaim=_preclaim)
     def claim_us_urgent_hard_stop(self,item,*,term,holdings,position,evidence,max_quote_age,native_price_field,
                                   gate,native_fence,outcomes):
         """Priority claim of a newer, verified hard-stop quote, not an order.
@@ -294,7 +301,13 @@ class IsolatedDurableDecisionInbox:
             if not eligible():raise ValueError("urgent native quote no longer current")
             return DurableDecisionClaim(scope,item.lane,term,ident,token,item)
 
-    def _claim(self,scope,lane,*,term,per_symbol,allowed_symbols=None):
+    def _claim(self,scope,lane,*,term,per_symbol,allowed_symbols=None,_preclaim=None):
+        if _preclaim is not None:
+            from .us_stale_generation_advisory import IsolatedUSNativePreclaim
+            if (type(_preclaim) is not IsolatedUSNativePreclaim or scope.market!="US"
+                    or lane is not Lane.PB1_PROTECTION or not per_symbol
+                    or _preclaim.bridge._runtime._inbox is not self or _preclaim.bridge._runtime._scope!=scope):
+                raise ValueError("exact own native preclaim required")
         k=self.key(scope,lane)
         if type(term) is not int:return None
         with self.engine.begin() as c:
@@ -327,6 +340,12 @@ class IsolatedDurableDecisionInbox:
             row=c.execute(q.order_by(*order).limit(1)).mappings().one_or_none()
             if row is None:return None
             item=self._verified_row(row,scope,lane)
+            if _preclaim is not None and _preclaim.retire_locked(c,owner,row,item,
+                    advance_cursor=per_symbol and cursor!=item.event.symbol):
+                # One exact untouched stale advisory consumes the same
+                # fairness turn as an ordinary claim. No token or started
+                # marker was ever issued. Cursor failure rolls back both.
+                return DurableUnstartedExpiry(item.event.symbol,row["identity"])
             token=uuid4().hex
             values=dict(state="CLAIMED",token=token,term=term)
             if scope.market=="US" and lane is Lane.PB1_PROTECTION:

@@ -14,7 +14,7 @@ import math
 import os
 import statistics
 import sqlalchemy as sa
-from trader.compact_core_v4.durable_decision_inbox import IsolatedDurableDecisionInbox,DurableDecisionClaim
+from trader.compact_core_v4.durable_decision_inbox import IsolatedDurableDecisionInbox,DurableDecisionClaim,DurableUnstartedExpiry
 
 from trader.compact_core_v4.decision_events import DecisionWorkset,DecisionEvent,EventKind,Lane
 from trader.compact_core_v4.completed_bars import CompletedBar,IncrementalBarWindow
@@ -28,7 +28,7 @@ import test_isolated_ws_supervisor as wire
 from test_us_session_gate import at,plan
 
 
-def legacy_global_claim(self,scope,lane,*,term,per_symbol,allowed_symbols=None):
+def legacy_global_claim(self,scope,lane,*,term,per_symbol,allowed_symbols=None,_preclaim=None):
     """Exact pre-change 5f96baaf _claim selector, replay benchmark only.
 
     Keep the real ingress, runtime, durable DB, authority and fake pre-I/O
@@ -56,6 +56,10 @@ def legacy_global_claim(self,scope,lane,*,term,per_symbol,allowed_symbols=None):
         row=c.execute(q.order_by(self.events.c.urgent_hard.desc(),self.events.c.id).limit(1)).mappings().one_or_none()
         if row is None:return None
         item=self._verified_row(row,scope,lane)
+        # Same exact new safety classifier in both compared selectors;
+        # only old global vs rotating selection order differs.
+        if _preclaim is not None and _preclaim.retire_locked(c,owner,row,item):
+            return DurableUnstartedExpiry(item.event.symbol,row["identity"])
         token=uuid4().hex
         c.execute(self.events.update().where(self.events.c.id==row["id"]).values(state="CLAIMED",token=token,term=term))
         return DurableDecisionClaim(scope,lane,term,row["identity"],token,item)
@@ -237,8 +241,13 @@ class FairDispatch(bridge.BridgeFixture,unittest.TestCase):
             self.assertEqual("EMPTY_OR_BUSY",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
             self.finish_entries()
             with self.engine.connect() as db:
+                # Explicit stale retirement, never generic DONE or HOLD.
                 self.assertEqual(depth,db.execute(sa.select(sa.func.count()).select_from(e).where(
-                    e.c.symbol==self.symbols[0],e.c.state=="DONE")).scalar_one())
+                    e.c.symbol==self.symbols[0],e.c.state=="QUOTE_EXPIRED",
+                    e.c.no_order_reason=="US_PB1_NATIVE_GENERATION_RETIRED_NOT_EVALUATED",
+                    e.c.us_protection_started.is_(False),e.c.urgent_hard.is_(False),
+                    e.c.coverage_proof.is_(None),e.c.coverage_digest.is_(None),
+                    e.c.token.is_(None),e.c.term.is_(None))).scalar_one())
                 self.assertEqual(n-1,db.execute(sa.select(sa.func.count()).select_from(self.g.reservations)).scalar_one())
             return dict(holdings=n,depth=depth,first=first,retired=retired,debt=debt,
                 completed=len(times),last_claim=counts[-1],sql_protect=sql_protect,sql_total=len(statements),elapsed_ms=times[-1],

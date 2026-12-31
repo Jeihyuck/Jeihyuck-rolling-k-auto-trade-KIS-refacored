@@ -121,14 +121,19 @@ class IsolatedPreparedUSSessionRuntime(IsolatedUSSessionRuntime):
         from .us_prepared_roster import activate_settled_pb1_holding
         return activate_settled_pb1_holding(self,**inputs)
 
-    def claim_next(self,lane,*,term):
+    def claim_next(self,lane,*,term,_native_preclaim=None):
         if lane is not Lane.PB1_PROTECTION:
-            return super().claim_next(lane,term=term)
+            return super().claim_next(lane,term=term,_native_preclaim=_native_preclaim)
         gate=self._protection_gate
         if not gate.window.allows(self._scope,lane,gate.clock()):
             return ClaimOutcome("SESSION_FENCED")
-        claim=self._inbox.claim_next_pb1_symbol(self._scope,term=term,
-            allowed_symbols=self._workset.pb1_holdings)
+        if _native_preclaim is None:
+            claim=self._inbox.claim_next_pb1_symbol(self._scope,term=term,allowed_symbols=self._workset.pb1_holdings)
+        else:
+            claim=self._inbox.claim_next_pb1_symbol(self._scope,term=term,allowed_symbols=self._workset.pb1_holdings,
+                _preclaim=_native_preclaim)
+        from .durable_decision_inbox import DurableUnstartedExpiry
+        if isinstance(claim,DurableUnstartedExpiry):return ClaimOutcome("STALE_NATIVE_UNSTARTED_EXPIRED",retired_symbol=claim.symbol)
         if claim is None:return ClaimOutcome("EMPTY_OR_BUSY")
         if gate.prior_session_item(claim.item):
             retired=self._inbox.expire_prior_us_session(claim,gate)
