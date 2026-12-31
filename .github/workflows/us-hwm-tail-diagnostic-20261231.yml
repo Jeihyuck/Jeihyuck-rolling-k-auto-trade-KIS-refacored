@@ -1,0 +1,82 @@
+name: US HWM strict tail phase diagnostic only
+on:
+  push:
+    branches: [validation-us-hwm-tail-diagnostic-20261231]
+permissions:
+  contents: read
+concurrency:
+  group: us-hwm-tail-diagnostic-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  exact-hwm-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_ci
+        ports: [5432/tcp]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DRY_RUN: "1"
+      KIS_ENV: practice
+      STRATEGY_ENV: practice
+      DISABLE_REAL_TRADING: "1"
+      LIVE_TRADING_ENABLED: "0"
+      ALLOW_REAL_ORDER: "0"
+      US_KIS_ORDER_ALLOWED: "0"
+      KIS_APP_KEY: ""
+      KIS_APP_SECRET: ""
+      CANO: ""
+      ACNT_PRDT_CD: ""
+      PYTHONPATH: "."
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Bind local PG service port only
+        env:
+          ALLOCATED_PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          [[ "$ALLOCATED_PG_PORT" =~ ^[0-9]+$ ]]
+          echo "PGPORT=$ALLOCATED_PG_PORT" >> "$GITHUB_ENV"
+      - name: Rebuild previous exact union source
+        run: |
+          python validation/us_20261231_prepare_union.py
+          test "$(git -C "$RUNNER_TEMP/u1231-candidate" rev-parse HEAD^{tree})" = 970572670c05c15ce6ddb6466cb1f7163f0e2aa1
+          test "$(git -C "$RUNNER_TEMP/u1231-candidate" rev-parse HEAD:tests/us/test_us_atomic_hwm_noop.py)" = "$(git rev-parse 6acd42c8420e9def940996c5f26ee489a13b7ebf:tests/us/test_us_atomic_hwm_noop.py)"
+      - run: python -m pip install -r "$RUNNER_TEMP/u1231-base/requirements.txt" pytest psycopg[binary] psycopg2-binary
+      - name: Isolated PG fixture only
+        run: |
+          export PGPASSWORD=postgres
+          psql -h 127.0.0.1 -p "$PGPORT" -U postgres -d us_ci -v ON_ERROR_STOP=1 -c "CREATE ROLE fixture WITH LOGIN SUPERUSER PASSWORD 'fixture'"
+          psql -h 127.0.0.1 -p "$PGPORT" -U postgres -d us_ci -v ON_ERROR_STOP=1 -c "CREATE DATABASE us_atomic_hwm OWNER fixture"
+          python validation/us_20261231_test_port_overlay.py "$RUNNER_TEMP/u1231-candidate"
+          git -C "$RUNNER_TEMP/u1231-candidate" diff --exit-code -- trader
+          mkdir -p "$RUNNER_TEMP/hwm-tail"
+      - name: Single untouched strict HWM gate with paired telemetry
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          (cd "$RUNNER_TEMP/u1231-candidate" && US_ATOMIC_HWM_TEST_PG=1 python "$GITHUB_WORKSPACE/validation/hwm_tail_20261231.py") 2>&1 | tee "$RUNNER_TEMP/hwm-tail/exact_gate.log"
+          code=${PIPESTATUS[0]}
+          echo "US_HWM_STRICT_DIAGNOSTIC_EXIT=$code"
+          exit "$code"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: HWM-20261231-exact-tail-diagnostic-only
+          path: |
+            ${{ runner.temp }}/union.json
+            ${{ runner.temp }}/hwm-tail
