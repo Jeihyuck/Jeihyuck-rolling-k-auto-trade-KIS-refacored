@@ -123,12 +123,13 @@ class OwnedNativeMinuteCandidate(unittest.TestCase):
         self.Record=NativeMinuteRecord;self.Batch=NativeMinuteBatch;self.Source=IsolatedOwnedNativeMinuteEntry
         self.entered=Event();self.release=Event();self.addCleanup(self.release.set)
         self.clock=[0.];self.calls=[];self.callback_calls=[];self.override=None;self.block=True
+        self.load=int(os.getenv("CC_V4_MINUTE_LOAD","5"));self.callback_time=None
 
     def setup_market(self,market):
         from trader.compact_core_v4.isolated_kr_session_driver import IsolatedKRSessionDriver
         if market=="KR":
             h=kr.OwnedKRDriver("test_owned_kr_native_protection_parallel_buy_and_blocked_recovery")
-            h.setUp();self.addCleanup(h.doCleanups);h.prepare(5)
+            h.setUp();self.addCleanup(h.doCleanups);h.prepare(self.load)
             # Remove only the reused synthetic no-economics fixture advisory
             # (not a native source event) before starting this independent case.
             with h.engine.begin() as db:
@@ -141,7 +142,7 @@ class OwnedNativeMinuteCandidate(unittest.TestCase):
             self.driver_cls=IsolatedKRSessionDriver;self.clock_source=lambda:h.t.now
         else:
             h=us.OwnedDriverTest("test_owned_native_workers_with_blocked_stage4")
-            self.addCleanup(h.doCleanups);h.prepare(5,include_candidate=True,preserve_now=True);c=h.c
+            self.addCleanup(h.doCleanups);h.prepare(self.load,include_candidate=True,preserve_now=True);c=h.c
             self.rt=c.runtime;self.item=c.item;self.scope=c.us;self.symbol=c.symbol
             self.recovery=h.make_recovery(blocked=False);self.urgent=h.urgent_inputs
             self.coordinator=h.coordinator;self.bridge=h.bridge;self.driver_cls=IsolatedUSSessionDriver
@@ -178,7 +179,7 @@ class OwnedNativeMinuteCandidate(unittest.TestCase):
     def until(self,condition,seconds=15):self.h.until(condition,seconds=seconds)
 
     def evaluate_entry(self,claim):
-        self.callback_calls.append(claim)
+        self.callback_calls.append(claim);self.callback_time=kr.monotonic()
         h=self.h
         self.assertEqual(self.source_id,claim.item.event.source_id)
         self.assertEqual(ClockSource.NATIVE_EXCHANGE,claim.item.event.clock_source)
@@ -254,6 +255,7 @@ class OwnedNativeMinuteCandidate(unittest.TestCase):
         expected="CANONICAL_KR_PB1_THRESHOLD_HOLD_RECORDED" if market=="KR" else "CANONICAL_HOLD_RECORDED"
         self.until(lambda:all(self.driver.health()["protection"].get(s,{}).get("last_status")==expected for s in h.symbols))
         self.assertEqual([],self.callback_calls)
+        healthy_max=max((self.driver.health()["protection"][s]["last"]-h.starts[s])*1000 for s in h.symbols)
         if market=="KR":
             h.push(self.symbol,25,bid=24,ask=25,vwap=19)
             self.until(lambda:h.w.gate.read(self.scope,self.symbol,now=h.t.now,max_source_age=timedelta(seconds=3),
@@ -263,8 +265,11 @@ class OwnedNativeMinuteCandidate(unittest.TestCase):
             q=lambda:h.gate.read(c.us,self.symbol,now=c.now,max_source_age=timedelta(seconds=5),
                 max_observed_age=timedelta(seconds=5),require_two_sided=True)
             self.until(lambda:q() is not None);c.inputs["quote"]=q()
-        self.release.set()
+        released=kr.monotonic();self.release.set()
         self.until(lambda:hasattr(self,"transport") and self.transport.requests==["a"])
+        fake_ms=(kr.monotonic()-released)*1000
+        callback_ms=(self.callback_time-released)*1000
+        self.assertTrue(0<=callback_ms<=fake_ms and 0<healthy_max<15000)
         self.until(lambda:self.driver.health()["lanes"]["entry"]["last_status"]=="ENTRY_NO_PENDING")
         self.assertEqual(1,len(self.callback_calls));self.assertEqual(1,self.health_state()["offered"])
         self.assertEqual(len(self.original),self.health_state()["completed_count"])
@@ -282,9 +287,10 @@ class OwnedNativeMinuteCandidate(unittest.TestCase):
         self.assertEqual(0,self.health_state()["offered"]);self.assertEqual(1,len(self.callback_calls))
         self.assertEqual(["a"],self.transport.requests)
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
-        print("OWNED_NATIVE_MINUTE_ENTRY",dict(market=market,completed=len(self.original),historical_orders=0,
+        print("OWNED_NATIVE_MINUTE_ENTRY",dict(market=market,load=self.load,completed=len(self.original),historical_orders=0,
             callback_count=len(self.callback_calls),fake_buys=1,duplicates=0,protection_while_source_blocked=len(h.symbols),
-            after_stop_source_calls=0,restart_exact_replay=True),flush=True)
+            after_stop_source_calls=0,restart_exact_replay=True,source_release_to_callback_ms=callback_ms,
+            source_release_to_fake_ms=fake_ms,protected_callback_max_ms=healthy_max),flush=True)
 
     def test_kr_original_source_owned_entry_and_protection(self):self.actual_positive("KR")
     def test_us_original_source_owned_entry_and_protection(self):self.actual_positive("US")
@@ -387,7 +393,7 @@ class OwnedNativeMinuteCandidate(unittest.TestCase):
         self.assertEqual(8,len(received));self.assertEqual(8,len(set(received)))
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("OWNED_NATIVE_MINUTE_EIGHT_SCOPE",dict(candidates=8,source_blocked=1,other_sources_progress=7,
-            protection=5,unverified_fifo_preserved=unverified_old,fake_buys=0 if unverified_old else 1,duplicates=0),flush=True)
+            protection=len(h.symbols),unverified_fifo_preserved=unverified_old,fake_buys=0 if unverified_old else 1,duplicates=0),flush=True)
 
     def test_eight_sources_one_blocked_native_protection_and_valid_buy(self):self.eight_source_driver()
     def test_eight_sources_unproved_older_head_remains_visible_and_fenced(self):self.eight_source_driver(unverified_old=True)
