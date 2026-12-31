@@ -62,7 +62,7 @@ def verify_balance_denial_rearm(conn,g,request,*,scope,identity,symbol,attempt_i
         from .balance_custody_evidence import account_balance_current
         proof=inventory["account_source_proof"]
         if (not isinstance(proof,dict) or not inventory["snapshot_id"].startswith("account-balance-")
-                or not account_balance_current(inventory,scope,identity,writer_term,clock)):
+                or not account_balance_current(inventory,scope,identity,writer_term,clock,conn=conn,gateway=g)):
             return False
         fresh_at=datetime.fromisoformat(proof["observed"])
         if not fresh_at<=event.source_at<=event.observed_at<=clock()<=deadline:
@@ -95,12 +95,17 @@ def verify_balance_denial_rearm(conn,g,request,*,scope,identity,symbol,attempt_i
         return (isinstance(value,str) and value.startswith(prefix)
                 and len(value)==len(prefix)+32 and all(c in "abcdef0123456789" for c in value[len(prefix):]))
     physical=dict(market=scope.market,account=identity.account_id,symbol=symbol)
-    if (any(x is None for x in (p,r,t,j,a,old))
+    # KR can also prove a local CREATED attempt never armed.  That primitive
+    # records no-send only under account lock with no dispatch journal or
+    # external evidence. Do not treat mere journal absence as proof.
+    unarmed=(scope.market=="KR" and p is not None and j is None
+        and p["reason"]=="KR_PB1_SELL_PRETRADE_DENIED")
+    if (any(x is None for x in (p,r,t,a,old)) or (j is None and not unarmed)
             or any(p[k]!=v for k,v in physical.items())
             or any(r[k]!=v for k,v in physical.items())
             or p["epoch"]!=scope.epoch or p["lifecycle"]!=identity.lifecycle_id
             or p["trade_date"]!=scope.trading_date or p["action_key"]!=identity.action_key
-            or p["reason"]!="BALANCE_PRE_TRANSPORT_DENIED" or p["broker_submit"] is not False
+            or (not unarmed and p["reason"]!="BALANCE_PRE_TRANSPORT_DENIED") or p["broker_submit"] is not False
             or p["order_http_attempted"] is not False or p["requested"]!=qty
             or p["writer_term"]!=writer_term or p["client_key"]==client_key
             or any(r[k]!=p[k] for k in ("action_key","requested","writer_term","client_key"))
@@ -109,10 +114,11 @@ def verify_balance_denial_rearm(conn,g,request,*,scope,identity,symbol,attempt_i
             or t["attempt_state"]!="ABANDONED_PRE_SUBMIT" or t["authoritative"] is not True
             or t["requested_qty"]!=qty or t["client_order_key"]!=p["client_key"]
             or t["cumulative_filled_qty"] is not None
-            or j["status"]!="PROVEN_NO_TRANSPORT_BALANCE" or j["writer_term"]!=writer_term
-            or j["action_key"]!=identity.action_key or j["snapshot_id"]==inventory["snapshot_id"]
-            or not valid_snapshot(j["snapshot_id"]) or not valid_snapshot(inventory["snapshot_id"])
-            or len(j["token_digest"])!=64 or any(c not in "abcdef0123456789" for c in j["token_digest"])
+            or not valid_snapshot(inventory["snapshot_id"])
+            or (not unarmed and (j["status"]!="PROVEN_NO_TRANSPORT_BALANCE" or j["writer_term"]!=writer_term
+                or j["action_key"]!=identity.action_key or j["snapshot_id"]==inventory["snapshot_id"]
+                or not valid_snapshot(j["snapshot_id"])
+                or len(j["token_digest"])!=64 or any(c not in "abcdef0123456789" for c in j["token_digest"])))
             or any(a[k]!=v for k,v in dict(env=identity.env,market=scope.market,
                     account_id=identity.account_id,trading_epoch_id=scope.epoch,trade_date=scope.trading_date,
                     strategy_owner=identity.strategy_owner,lifecycle_id=identity.lifecycle_id,
@@ -159,14 +165,19 @@ def verify_balance_denial_rearm(conn,g,request,*,scope,identity,symbol,attempt_i
                     or old_proof.get("event_id")!=old["identity"] or old_proof.get("event_digest")!=old["digest"]
                     or old_proof.get("contract_sha") is not None or old_proof.get("stage_ledger_digest") is not None):
                 return False
-            from .kr_ack_evidence import KRSubmitIntent
-            intent=j["kr_native_intent"]
-            if (not isinstance(intent,dict) or not
-                    old_e.observed_at<=datetime.fromisoformat(intent["submitted_at"])<fresh_at
-                    or KRSubmitIntent(native.portfolio_epoch_id,old_proof["order_type"],
-                        datetime.fromisoformat(intent["submitted_at"])).freeze(identity=identity,
-                        symbol=symbol,attempt_id=prior,client_key=p["client_key"],requested_qty=qty)!=intent):
-                return False
+            if unarmed:
+                from .local_no_send import pretrade_no_send_conflict
+                if pretrade_no_send_conflict(conn,g,identity=identity,attempt_id=prior,client_key=p["client_key"]):
+                    return False
+            else:
+                from .kr_ack_evidence import KRSubmitIntent
+                intent=j["kr_native_intent"]
+                if (not isinstance(intent,dict) or not
+                        old_e.observed_at<=datetime.fromisoformat(intent["submitted_at"])<fresh_at
+                        or KRSubmitIntent(native.portfolio_epoch_id,old_proof["order_type"],
+                            datetime.fromisoformat(intent["submitted_at"])).freeze(identity=identity,
+                            symbol=symbol,attempt_id=prior,client_key=p["client_key"],requested_qty=qty)!=intent):
+                    return False
         elif j["kr_native_intent"] is not None:
             return False
     except (ValueError,TypeError,AttributeError,KeyError,OverflowError):

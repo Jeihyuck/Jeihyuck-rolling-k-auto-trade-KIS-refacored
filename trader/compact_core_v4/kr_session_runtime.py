@@ -616,6 +616,28 @@ class IsolatedKRSessionRuntime:
         return refresh_pb1_balance_and_admit(self,read_balance=read_balance,
             capacity_per_symbol=new_holding_capacity_per_symbol)
 
+    def retire_unarmed_pretrade_no_send(self,*,identity,symbol,attempt_id,client_key):
+        # Verify the native linked outcome before invoking the existing strict
+        # CREATED/no-journal primitive. The primitive rechecks all durable
+        # claim, reservation, identity and external evidence under writer lock.
+        row=self._linked(self._sell.outcomes,identity,attempt_id,self._writer_term)
+        if (row is None or row["client_key"]!=client_key or symbol not in self._workset.pb1_holdings
+                or identity.strategy_owner!="PB1" or symbol=="122630"):
+            return "LOCAL_NO_SEND_SCOPE_UNPROVEN"
+        proof=row["native_kr_proof"]
+        try:
+            if (not isinstance(proof,dict) or proof["kind"]!="KR_PB1_NATIVE_PROTECTION_V2"
+                    or proof["symbol"]!=symbol or proof["action_key"]!=identity.action_key
+                    or proof["cycle"]!=identity.lifecycle_id or proof["event_id"]!=row["identity"]
+                    or proof["event_digest"]!=row["digest"] or proof["qty"]!=row["qty"]
+                    or kr_proof_digest(proof)!=row["native_kr_proof_digest"]):
+                return "LOCAL_NO_SEND_SCOPE_UNPROVEN"
+        except (KeyError,ValueError,TypeError,AttributeError):
+            return "LOCAL_NO_SEND_SCOPE_UNPROVEN"
+        from .local_no_send import IsolatedLocalNoSend
+        return IsolatedLocalNoSend(self._gateway).deny_pretrade(scope=self._scope,
+            identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,writer_term=self._writer_term)
+
     def retire_balance_no_send(self,*,identity,symbol,attempt_id,client_key):
         """Exact isolated no-transport recovery, separate from new decisions."""
         from .local_no_send import IsolatedLocalNoSend
