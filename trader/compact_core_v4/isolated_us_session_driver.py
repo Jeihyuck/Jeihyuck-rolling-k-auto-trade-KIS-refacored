@@ -71,7 +71,7 @@ class _IsolatedOwnedProtectionDriver:
         self._bridge=bridge;self._rt=rt;self._recovery=recovery;self._balance_cadence=balance_cadence
         if balance_cadence is not None and not balance_cadence._bind(self):
             raise ValueError("one balance cadence per owned driver")
-        self._minute_entry=minute_entry
+        self._minute_entry=minute_entry;self._entry_wait_status="ENTRY_WAIT_NATIVE_SOURCE"
         if minute_entry is not None and not minute_entry._bind(self):raise ValueError("one minute producer per owned driver")
         self._evaluate=evaluate;self._urgent_inputs=urgent_inputs;self._term=term
         self._interval=interval;self._symbols=names;self._workers=protection_workers
@@ -160,11 +160,12 @@ class _IsolatedOwnedProtectionDriver:
         if self._minute_entry is None or not self._owned_balance_active():return "ENTRY_OWNER_FENCED"
         with self._guard:
             version=self._versions[Lane.ENTRY]
-            if not self._wake[Lane.ENTRY].is_set():return "ENTRY_WAIT_NATIVE_SOURCE"
+            if not self._wake[Lane.ENTRY].is_set():return self._entry_wait_status
         head=self._minute_entry.pending_head(self)
         if head not in ("ENTRY_NATIVE_HEAD_VERIFIED","ENTRY_EXACT_EXPIRED_HEAD_REVIEW","ENTRY_EXACT_PRIOR_SESSION_REVIEW"):
             with self._guard:
-                if self._versions[Lane.ENTRY]==version:self._wake[Lane.ENTRY].clear()
+                if self._versions[Lane.ENTRY]==version:
+                    self._entry_wait_status=head;self._wake[Lane.ENTRY].clear()
             return head
         claim=self._rt.claim_next(Lane.ENTRY,term=self._term)
         if claim.claim is None:
@@ -173,7 +174,8 @@ class _IsolatedOwnedProtectionDriver:
                 self._wake_lane(Lane.ENTRY)
             else:
                 with self._guard:
-                    if self._versions[Lane.ENTRY]==version:self._wake[Lane.ENTRY].clear()
+                    if self._versions[Lane.ENTRY]==version:
+                        self._entry_wait_status=claim.status;self._wake[Lane.ENTRY].clear()
             return claim.status
         try:return self._minute_entry.evaluate(self,claim.claim)
         finally:self._wake_lane(Lane.ENTRY)
