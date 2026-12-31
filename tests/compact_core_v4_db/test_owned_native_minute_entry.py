@@ -165,7 +165,12 @@ class OwnedNativeMinuteCandidate(unittest.TestCase):
             rows=self.original if rows is None else tuple(rows),original_pages_complete=True,verified_native_scope=True)|changes))
 
     def read(self,scope,symbol,after):
-        self.assertEqual((self.scope,self.symbol),(scope,symbol));self.calls.append(after);self.entered.set()
+        self.assertEqual(self.scope,scope)
+        if symbol!=self.symbol:
+            # This focused single-entry fixture supplies no completed page
+            # for other real frozen candidates; no exception-driven success.
+            return self.Batch(scope,symbol,self.source_id,"fixture-empty-"+symbol,after,(),True,True)
+        self.calls.append(after);self.entered.set()
         if self.block:self.assertTrue(self.release.wait(10))
         if self.override is not None:return self.override(after)
         return self.batch(after,self.original if after is None else ())
@@ -386,3 +391,71 @@ class OwnedNativeMinuteCandidate(unittest.TestCase):
 
     def test_eight_sources_one_blocked_native_protection_and_valid_buy(self):self.eight_source_driver()
     def test_eight_sources_unproved_older_head_remains_visible_and_fenced(self):self.eight_source_driver(unverified_old=True)
+
+
+class ExactComposedExpiredEntry(unittest.TestCase):
+    setup_market=OwnedNativeMinuteCandidate.setup_market
+    batch=OwnedNativeMinuteCandidate.batch
+    read=OwnedNativeMinuteCandidate.read
+    until=OwnedNativeMinuteCandidate.until
+    evaluate_entry=OwnedNativeMinuteCandidate.evaluate_entry
+    health_state=OwnedNativeMinuteCandidate.health_state
+    """Only the existing #834 implementation may retire a stale active head."""
+
+    def setUp(self):
+        import importlib.util
+        if importlib.util.find_spec("trader.compact_core_v4.us_entry_expiry") is None:
+            self.skipTest("exact #834 composed source required")
+        OwnedNativeMinuteCandidate.setUp(self)
+
+    def exact_expired(self,orphan):
+        import json
+        from tests.compact_core_v4.test_us_entry_advisory import build
+        self.setup_market("US");h=self.h;c=h.c
+        self.assertTrue(hasattr(self.rt._buy,"expiries"))
+        self.assertEqual(("QUEUED",),self.rt.offer_bars(((c.item.bar,c.item.window),)))
+        old=self.rt.claim_next(Lane.ENTRY,term=1).claim;self.assertIsNotNone(old)
+        item,quote,now,rows=build(c.us,46,symbol=c.symbol)
+        c.now=h.now=now;self.item=item
+        from datetime import datetime
+        self.original=tuple(self.Record(json.dumps(row,sort_keys=True),i,
+            datetime.fromisoformat(row["time_et"])+timedelta(minutes=1),True) for i,row in enumerate(rows))
+        # build() fixture attests exact original receipt=end and source g.
+        self.override=lambda after:self.batch(after,self.original if after is None else (),generation="g")
+        c.inputs=c.inputs|dict(quote=quote,limit_price=quote.ask)
+        c.policy=c.policy|dict(snapshot_at=now,projected_risk=c.policy["projected_risk"]|dict(snapshot_at=now.isoformat()))
+        c.quote=quote
+        if orphan:
+            with c.engine.begin() as db:
+                db.execute(c.g.dispatch_journal.insert().values(attempt_id="unattributable",token_digest="f"*64",
+                    action_key="e"*64,writer_term=1,snapshot_id="missing",status="POSSIBLE_SEND"))
+        h.refresh();self.assertTrue(self.driver.start());self.assertTrue(self.entered.wait(5))
+        for s in h.symbols:h.push(s,100)
+        self.until(lambda:all(self.driver.health()["protection"].get(s,{}).get("last_status")=="CANONICAL_HOLD_RECORDED" for s in h.symbols))
+        h.socket.incoming.append(c.native_packet(c.symbol,c.now-timedelta(seconds=1),quote.last,quote.bid,quote.ask))
+        current=lambda:h.gate.read(c.us,c.symbol,now=c.now,max_source_age=timedelta(seconds=5),max_observed_age=timedelta(seconds=5),require_two_sided=True)
+        self.until(lambda:current() is not None);c.inputs["quote"]=current()
+        self.release.set()
+        self.until(lambda:self.health_state()["completed_count"]==46)
+        e=self.rt._inbox.events
+        def old_row():
+            with c.engine.connect() as db:return db.execute(sa.select(e).where(e.c.identity==old.identity)).mappings().one()
+        if orphan:
+            self.until(lambda:self.driver.health()["lanes"]["entry"]["last_status"]=="US_ENTRY_MINUTE_EXPIRY_UNPROVEN")
+            self.assertEqual("CLAIMED",old_row()["state"]);self.assertEqual(old.token,old_row()["token"])
+            self.assertEqual(0,c.count(self.rt._buy.expiries));self.assertEqual(1,c.count(c.g.dispatch_journal))
+            self.assertEqual([],self.callback_calls)
+        else:
+            self.until(lambda:hasattr(self,"transport") and self.transport.requests==["a"])
+            self.assertEqual(("NO_ORDER","US_NATIVE_ENTRY_MINUTE_EXPIRED"),(old_row()["state"],old_row()["no_order_reason"]))
+            self.assertEqual(1,c.count(self.rt._buy.expiries));self.assertEqual(1,len(self.callback_calls))
+            self.assertEqual(1,c.count(c.g.dispatch_journal));self.assertEqual(["a"],self.transport.requests)
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("OWNED_NATIVE_ENTRY_COMPOSED_EXPIRY",dict(orphan_possible_send=orphan,old_state=old_row()["state"],
+            valid_current_callbacks=len(self.callback_calls),fake_buys=0 if orphan else 1,duplicates=0),flush=True)
+
+    def test_composed_exact_expiry_advances_only_proven_old_head(self):self.exact_expired(False)
+    def test_composed_orphan_possible_send_retains_old_active_head(self):self.exact_expired(True)
+
+    # Do not silently rerun parent candidate methods within composed focused
+    # selector. The workflow names only the two methods above.

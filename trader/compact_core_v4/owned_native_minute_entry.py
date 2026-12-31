@@ -158,7 +158,7 @@ class IsolatedOwnedNativeMinuteEntry:
         if not bars:return "MINUTE_NO_NEW_COMPLETION"
         opening=st.window is None
         win=st.window if not opening else IncrementalBarWindow(self._scope,symbol,self._source,batch.generation,
-            session_open=self._open,recent_limit=30)
+            session_open=self._open,recent_limit=8 if self._scope.market=="KR" else 15)
         prior=self._old_entries(symbol) if opening else {}
         if prior is None:return "MINUTE_REBUILD_REQUIRED"
         reconstructed={};packets=[]
