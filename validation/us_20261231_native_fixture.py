@@ -761,7 +761,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                         assert actual_entry_observations and set(actual_entry_observations[0]["phase2_symbols"])==set(CAND),obs
                         if rep!=3:
                             assert not broker.calls and not actual_entry_observations[0]["intents"],obs
-                            assert set(r[1] for r in actual_entry_observations[0]["blocked"])=={"ENTRY_TIMING_WAIT"},obs
+                            assert set(r[1] for r in actual_entry_observations[0]["blocked"])=={"reversal_not_confirmed"},obs
                             assert len(actual_entry_observations[0]["opportunities"])==8 and all(r[1:3]==("WAIT","reversal_not_confirmed") for r in actual_entry_observations[0]["opportunities"]),obs
                         else:
                             assert len(broker.calls)==1 and broker.calls[0][:2]==("BUY","GD"),obs
