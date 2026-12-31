@@ -30,7 +30,8 @@ class TickProcessTimeout(TimeoutError):
         self.result = result
 
 
-def _child_entry(result_connection, cancellation, target: Callable, kwargs: dict) -> None:
+def _child_entry(result_connection, cancellation, target: Callable, kwargs: dict,
+                 protection_progress_enabled: bool = False) -> None:
     """Send a single structured result through a one-way Pipe.
 
     Unlike multiprocessing.Queue, the reader consumes bytes while the worker
@@ -43,6 +44,18 @@ def _child_entry(result_connection, cancellation, target: Callable, kwargs: dict
         os.environ["US_TICK_CANCELLATION_ACTIVE"] = "1"
         take_report("US")  # Ignore samples inherited from a forking parent.
         reset_child_rows()
+        if protection_progress_enabled:
+            sequence = 0
+            def publish_coverage(evidence):
+                nonlocal sequence
+                sequence += 1
+                result_connection.send(("COVERAGE_PROGRESS", {
+                    "sequence": sequence, "tick_id": str(kwargs.get("tick_id") or ""),
+                    "session_run_id": str(kwargs.get("session_run_id") or ""),
+                    "session_generation": kwargs.get("session_generation"),
+                    "protection_coverage": evidence,
+                }))
+            kwargs["protection_progress"] = publish_coverage
         value = target(**kwargs)
         result_connection.send(("OK", value, take_report("US"), _take_late()))
     except BaseException as exc:
@@ -67,7 +80,8 @@ class TickProcessResult:
 def run_tick_in_process(target: Callable, *, kwargs: dict, timeout_sec: float,
                         terminate_grace_sec: float = 10.0, mp_context=None,
                         fence_account_scope: dict | None = None,
-                        observe_while_running: Callable[[], None] | None = None) -> TickProcessResult:
+                        observe_while_running: Callable[[], None] | None = None,
+                        observe_protection_progress: Callable[[dict], None] | None = None) -> TickProcessResult:
     """Run an isolated tick; never infer broker non-submission from worker death."""
     ctx = mp_context or mp.get_context("fork" if "fork" in mp.get_all_start_methods() else "spawn")
     receiver, sender = ctx.Pipe(duplex=False)
@@ -75,7 +89,8 @@ def run_tick_in_process(target: Callable, *, kwargs: dict, timeout_sec: float,
     child_kwargs = dict(kwargs)
     child_kwargs["tick_cancellation_event"] = cancellation
     process = ctx.Process(
-        target=_child_entry, args=(sender, cancellation, target, child_kwargs),
+        target=_child_entry, args=(sender, cancellation, target, child_kwargs,
+                                   observe_protection_progress is not None),
         daemon=False,
     )
     started = time.monotonic()
@@ -89,30 +104,45 @@ def run_tick_in_process(target: Callable, *, kwargs: dict, timeout_sec: float,
     pid = int(process.pid or 0)
     deadline = started + max(0.001, timeout_sec)
     payload = None
+    last_sequence = 0
+    def receive():
+        nonlocal last_sequence
+        try:
+            message = receiver.recv()
+        except (EOFError, OSError, ValueError) as exc:
+            return ("ERROR", {"status": "ERROR", "reason": "tick_result_ipc_failed",
+                              "detail": type(exc).__name__, "broker_submission_truth": "UNVERIFIED"})
+        if not isinstance(message, tuple) or len(message) < 2 or message[0] != "COVERAGE_PROGRESS":
+            return message
+        event = message[1]
+        if (observe_protection_progress is not None and isinstance(event, dict)
+                and type(event.get("sequence")) is int and event["sequence"] > last_sequence
+                and event.get("tick_id") == str(child_kwargs.get("tick_id") or "")
+                and event.get("session_run_id") == str(child_kwargs.get("session_run_id") or "")
+                and event.get("session_generation") == child_kwargs.get("session_generation")
+                and isinstance(event.get("protection_coverage"), dict)):
+            last_sequence = event["sequence"]
+            try:
+                observe_protection_progress({"protection_coverage": event["protection_coverage"]})
+            except Exception as exc:
+                logger.warning("[US_TICK_PROCESS][PROTECTION_PROGRESS_UNAVAILABLE] type=%s",
+                               type(exc).__name__)
+        return None  # progress is never a terminal child result
     try:
         # Consume the complete result BEFORE joining, including large results.
         while time.monotonic() < deadline:
             remaining = deadline - time.monotonic()
             if receiver.poll(min(0.1, max(0, remaining))):
-                try:
-                    payload = receiver.recv()
-                except (EOFError, OSError, ValueError) as exc:
-                    payload = ("ERROR", {
-                        "status": "ERROR", "reason": "tick_result_ipc_failed",
-                        "detail": type(exc).__name__,
-                        "broker_submission_truth": "UNVERIFIED",
-                    })
-                break
+                payload = receive()
+                if payload is not None:
+                    break
+                continue
             if not process.is_alive():
                 # The child may have just sent its last bytes before exit.
                 if receiver.poll(0.02):
-                    try:
-                        payload = receiver.recv()
-                    except (EOFError, OSError, ValueError):
-                        payload = ("ERROR", {
-                            "status": "ERROR", "reason": "tick_result_ipc_failed",
-                            "broker_submission_truth": "UNVERIFIED",
-                        })
+                    payload = receive()
+                    if payload is None:
+                        continue
                 break
             # The parent can read bounded collector IPC while the sole
             # order-capable child is busy. Keep the watchdog's cleanup

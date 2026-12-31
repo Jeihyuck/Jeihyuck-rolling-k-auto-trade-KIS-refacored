@@ -1,0 +1,67 @@
+name: US Protection Coverage Legacy Original Proof
+on:
+  pull_request:
+    branches: [dual-agent, fix-us-native-protective-quote-refresh-1231]
+    paths:
+      - trader/us/infinite/protection_runtime.py
+      - trader/us/runner/recovery_pb1_hard_stop.py
+      - trader/us/runner/trade_session_runner.py
+      - tests/us/test_us_pb1_recovery_hard_stop_20261230.py
+      - tests/us/test_us_tqqq_recovery_watch_20261230.py
+      - trader/us/runner/protection_coverage.py
+      - trader/us/runner/protection_coverage_store.py
+      - trader/us/execution/us_legacy_nine_active_sell.py
+      - tests/us/test_us_protection_coverage_20261230.py
+      - tests/us/test_us_legacy_nine_active_sell_20261111.py
+      - tests/us/test_us_legacy_coverage_postgres_20261231.py
+      - .github/workflows/us-protection-coverage-legacy-proof-ci.yml
+permissions:
+  contents: read
+jobs:
+  isolated-observation-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: coverage_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d coverage_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      US_COVERAGE_TEST_POSTGRES_URL: postgresql+psycopg://fixture:fixture@127.0.0.1:5432/coverage_fixture
+      KIS_ENV: practice
+      DRY_RUN: "1"
+      ALLOW_REAL_ORDER: "0"
+      PYTHONPATH: "."
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -r requirements.txt pytest
+      - name: Verify exact development stack intermediate raw tree
+        run: |
+          raw="$(git merge-tree --write-tree c3cda641f05463d4722510a16b3ed140ef2f0962 4edea8c161820f41a4ab40d693ae6357b0cafe6b)"
+          test "$raw" = "$(git rev-parse 9e266182a7ed50aaafd06ccfcec1331011fb19f7^{tree})"
+          sync="$(git merge-tree --write-tree 451cf013bca1c5676bfa16f9c02fde030e4e5146 3f36212458aa2399ac03244a32df28e57f55017f)"
+          test "$sync" = "$(git rev-parse 8dccdb15de554e2d742198802f86bd49b4556824^{tree})"
+      - name: Verified original bridge to production coverage producer
+        run: |
+          python -m pytest -q tests/us/test_us_protection_coverage_20261230.py tests/us/test_us_protection_coverage_store_20261230.py tests/us/test_us_legacy_nine_active_sell_20261111.py tests/us/test_us_legacy_coverage_postgres_20261231.py
+      - name: Independent hard-only recovery runtime and watcher
+        run: |
+          python -m pytest -q tests/us/test_us_pb1_recovery_hard_stop_20261230.py tests/us/test_us_tqqq_recovery_watch_20261230.py
+          PGPASSWORD=fixture psql -h localhost -U fixture -d coverage_fixture -v ON_ERROR_STOP=1 -c "CREATE ROLE postgres LOGIN SUPERUSER PASSWORD 'postgres'"
+          PGPASSWORD=fixture psql -h localhost -U fixture -d coverage_fixture -v ON_ERROR_STOP=1 -c "CREATE DATABASE tqqq_recovery OWNER postgres"
+          US_TQQQ_RECOVERY_TEST_PG=1 python -m pytest -q tests/us/test_us_pb1_recovery_hard_stop_20261230.py tests/us/test_us_tqqq_recovery_watch_20261230.py
