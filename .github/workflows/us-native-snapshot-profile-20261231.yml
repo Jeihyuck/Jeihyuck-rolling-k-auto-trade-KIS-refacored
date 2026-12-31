@@ -1,4 +1,4 @@
-name: US authoritative native snapshot baseline profile only
+name: US authoritative native snapshot same-input locked epoch prototype validation only
 on:
   push:
     branches: [validation-us-native-snapshot-profile-20261231]
@@ -8,9 +8,9 @@ concurrency:
   group: us-native-snapshot-profile-${{ github.sha }}
   cancel-in-progress: false
 jobs:
-  baseline:
+  same-input:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -63,17 +63,32 @@ jobs:
           cp validation/us_snapshot_profile_20261231.py "$RUNNER_TEMP/u1231-candidate/validation/"
           git show f98789aefdb1b98bf5d183268b576889b2b59828:tests/us/test_us_legacy_snapshot_lineage_batch_20261231.py > "$RUNNER_TEMP/u1231-candidate/validation/snapshot_legacy_819_seed.py"
           git -C "$RUNNER_TEMP/u1231-candidate" diff --exit-code -- trader
+          git worktree add --detach "$RUNNER_TEMP/u1231-snapshot-proposed" "$(git -C "$RUNNER_TEMP/u1231-candidate" rev-parse HEAD)"
+          cp -a "$RUNNER_TEMP/u1231-candidate/validation/." "$RUNNER_TEMP/u1231-snapshot-proposed/validation/"
+          python validation/us_snapshot_epoch_proof_patch_20261231.py "$RUNNER_TEMP/u1231-snapshot-proposed"
+          test "$(git -C "$RUNNER_TEMP/u1231-snapshot-proposed" diff --name-only -- trader | wc -l)" = 2
+          git -C "$RUNNER_TEMP/u1231-candidate" diff --exit-code -- trader
       - run: python -m pip install -r "$RUNNER_TEMP/u1231-base/requirements.txt" pytest psycopg[binary] psycopg2-binary
-      - name: Exact mixed current/legacy native custody repeated rows baseline
+      - name: Same native mixed current legacy unbound repeated rows and lock falsifiers
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/snapshot-profile"
           set +e
           set -o pipefail
-          (cd "$RUNNER_TEMP/u1231-candidate" && SNAPSHOT_PROFILE_MODE=mixed python validation/us_snapshot_profile_20261231.py) 2>&1 | tee "$RUNNER_TEMP/snapshot-profile/mixed.log"
-          code=${PIPESTATUS[0]}
-          exit "$code"
-      - name: Genuine guarded positive and negative normal strategy baseline
+          rc=0
+          for arm in baseline proposed; do
+            wd="$RUNNER_TEMP/u1231-candidate"; flag=0
+            if [[ "$arm" = proposed ]]; then wd="$RUNNER_TEMP/u1231-snapshot-proposed"; flag=1; fi
+            (cd "$wd" && US_SNAPSHOT_LOCKED_ACTIVE_EPOCH_REUSE_ENABLED=$flag SNAPSHOT_PROFILE_MODE=mixed python validation/us_snapshot_profile_20261231.py) 2>&1 | tee "$RUNNER_TEMP/snapshot-profile/$arm-mixed.log"
+            [[ "${PIPESTATUS[0]}" = 0 ]] || rc=1
+          done
+          if [[ "$SNAPSHOT_PROFILE_COUNT" = 10 ]]; then
+            (cd "$RUNNER_TEMP/u1231-snapshot-proposed" && US_SNAPSHOT_LOCKED_ACTIVE_EPOCH_REUSE_ENABLED=1 SNAPSHOT_PROFILE_MODE=lock python validation/us_snapshot_profile_20261231.py) 2>&1 | tee "$RUNNER_TEMP/snapshot-profile/proposed-lock.log"
+            [[ "${PIPESTATUS[0]}" = 0 ]] || rc=1
+          fi
+          echo "$rc" > "$RUNNER_TEMP/snapshot-profile/mixed.rc"
+          exit "$rc"
+      - name: Genuine guarded identical positive and negative strategy paired normal clock and SQL fixture
         if: always()
         shell: bash
         run: |
@@ -83,15 +98,31 @@ jobs:
           RC=0
           for delay in 0 20; do
             for rep in 0 1 2 3; do
-              (cd "$RUNNER_TEMP/u1231-candidate" && SNAPSHOT_PROFILE_MODE=normal SNAPSHOT_PROFILE_DELAY_MS=$delay SNAPSHOT_PROFILE_REP=$rep python validation/us_snapshot_profile_20261231.py) 2>&1 | tee -a "$RUNNER_TEMP/snapshot-profile/normal-$delay.log"
-              [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+              order="baseline proposed"
+              if (( rep % 2 )); then order="proposed baseline"; fi
+              for arm in $order; do
+                wd="$RUNNER_TEMP/u1231-candidate"; flag=0
+                if [[ "$arm" = proposed ]]; then wd="$RUNNER_TEMP/u1231-snapshot-proposed"; flag=1; fi
+                (cd "$wd" && US_SNAPSHOT_LOCKED_ACTIVE_EPOCH_REUSE_ENABLED=$flag SNAPSHOT_PROFILE_MODE=normal SNAPSHOT_PROFILE_DELAY_MS=$delay SNAPSHOT_PROFILE_REP=$rep python validation/us_snapshot_profile_20261231.py) 2>&1 | tee -a "$RUNNER_TEMP/snapshot-profile/$arm-normal-$delay.log"
+                [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+              done
             done
           done
+          echo "$RC" > "$RUNNER_TEMP/snapshot-profile/normal.rc"
           exit "$RC"
+      - name: Same input normal and mixed source acceptance and timing comparison
+        if: always()
+        shell: bash
+        run: |
+          rc=0
+          for f in mixed normal; do
+            if [[ ! -f "$RUNNER_TEMP/snapshot-profile/$f.rc" ]] || [[ "$(cat "$RUNNER_TEMP/snapshot-profile/$f.rc")" != 0 ]]; then rc=1; fi
+          done
+          python validation/us_snapshot_paired_compare_20261231.py "$RUNNER_TEMP/snapshot-profile" "$SNAPSHOT_PROFILE_COUNT" "$rc"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: US-snapshot-baseline-only-${{ matrix.count }}
+          name: US-snapshot-locked-epoch-validation-${{ matrix.count }}
           path: |
             ${{ runner.temp }}/union.json
             ${{ runner.temp }}/snapshot-profile

@@ -110,6 +110,18 @@ def _run_legacy_seed_loop(helper,fn_name,engine):
     scope={**vars(helper),"pg_engine":engine,"e":engine}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[fragment],type_ignores=[])),"<exact-819-original-fixture-loop>","exec"),scope)
 
+
+def economic_digest(e,helper):
+    rows,orders,fills,stages=helper.durable(e)
+    positions=[{**{k:str(x.get(k)) for k in ("as_of","symbol","exchange","qty","avg_cost","current_px",
+                  "unrealized_pnl_usd","account_id","portfolio_epoch_id","position_cycle_id")},
+                "contract_sha":(x.get("meta") or {}).get("entry_exit_contract_sha256"),
+                "owner":(x.get("meta") or {}).get("strategy_owner"),
+                "lifecycle":(x.get("meta") or {}).get("position_lifecycle_id"),
+                "lineage_status":(x.get("meta") or {}).get("lineage_identity_status")} for x in rows]
+    immutable=[[(str(v) if not isinstance(v,dict) else {k:v.get(k) for k in ("entry_exit_contract_sha256","fill_evidence_type","is_synthetic","strategy_owner","position_lifecycle_id","position_cycle_id","cumulative_filled_qty")}) for v in row] for group in (orders,fills,stages) for row in group]
+    return hashlib.sha256(json.dumps({"positions":positions,"immutable":immutable},sort_keys=True,default=str).encode()).hexdigest()
+
 def test_direct_mixed_same_native_rows(amgn_pg_engine,monkeypatch):
     from validation import us_20261231_native_fixture as fx
     from trader.us.execution.reconcile import reconcile_positions
@@ -118,6 +130,9 @@ def test_direct_mixed_same_native_rows(amgn_pg_engine,monkeypatch):
     assert e.url.host in {"127.0.0.1","localhost"} and e.url.database=="us_ci_amgn_original_buy_proof"
     for k,v in {"KIS_ENV":"practice","STRATEGY_ENV":"practice","CANO":"00000000","ACNT_PRDT_CD":"01",
         "WSL_RUN_MARKET":"US","TRADING_REGION":"US","US_ORDER_ARMED":"0","US_KIS_ORDER_ALLOWED":"0",
+        "US_SWING_EXIT_MODE":"V3_ACTIVE_PRACTICE","US_SWING_V3_DEPLOY_APPROVED":"1",
+        "US_ATOMIC_CLAIM_OUTBOX_ENABLED":"1","US_RECONCILE_WORKER_MODE":"WORKER",
+        "US_RISK_STATE_FORCE_SCHEMA_DDL":"0","US_ACCOUNT_RESERVATION_MODE":"ENFORCE",
         "PBCORE_DB_URL":e.url.render_as_string(hide_password=False),"DATABASE_URL":e.url.render_as_string(hide_password=False)}.items():
         monkeypatch.setenv(k,v)
     from trader.us import config as us_config
@@ -126,7 +141,10 @@ def test_direct_mixed_same_native_rows(amgn_pg_engine,monkeypatch):
     n=int(os.environ["SNAPSHOT_PROFILE_COUNT"]);assert n in (5,10,15)
     positions,raw=fx.seed(e,account,n-3,"snapshot-mixed-profile-"+str(n))
     helper=_legacy_helper();helper.ACCOUNT=account;helper.EPOCH=fx.EPOCH;helper.TD=fx.TD
-    _run_legacy_seed_loop(helper,"setup",e);_run_legacy_seed_loop(helper,"seed_balance",e)
+    with monkeypatch.context() as legacy_v2:
+        # Existing historical contract is V2, current source remains V3.
+        legacy_v2.setenv("US_SWING_EXIT_MODE","LEGACY_V2");legacy_v2.setenv("US_SWING_V3_DEPLOY_APPROVED","0")
+        _run_legacy_seed_loop(helper,"setup",e);_run_legacy_seed_loop(helper,"seed_balance",e)
     for s in helper.LEGACY:
         positions.append(dict(symbol=s,exchange="NYSE",qty=4,avg_cost=100.,current_px=104.,orderable_qty=4,market_value_usd=416.))
     positions.append(dict(symbol="TQQQ",exchange="NASDAQ",qty=3,avg_cost=100.,current_px=104.,orderable_qty=3,market_value_usd=312.))
@@ -135,6 +153,8 @@ def test_direct_mixed_same_native_rows(amgn_pg_engine,monkeypatch):
     initial_immutable=helper.durable(e)[1:]
     result0=reconcile_positions(provider=provider,trade_date=fx.TD)
     assert result0["status"]=="OK" and result0["position_count"]==n
+    proof_status=[(x.get("meta") or {}).get("lineage_identity_status") or x.get("lineage_identity_status") for x in result0["positions"]]
+    assert proof_status.count("VERIFIED_ORIGINAL_KIS_BUY")==n-3 and proof_status.count("VERIFIED_LEGACY_ORIGINAL")==2,proof_status
     before=helper.durable(e)[0]
     for delay in (0,20):
         with patch.object(repos,"save_position_snapshot",SnapshotProfiler(delay).wrapper):
@@ -145,7 +165,7 @@ def test_direct_mixed_same_native_rows(amgn_pg_engine,monkeypatch):
                 assert durable[0]==before,"same native raw row must keep exact economic/scope snapshot"
                 assert durable[1:]==initial_immutable
                 print("US_MIXED_REPEAT_NATIVE_SNAPSHOT="+json.dumps(dict(count=n,delay=delay,repeat=repeat,
-                   whole_reconcile_ms=elapsed,exact_durable_same=True,current_verified=n-3,legacy_verified=2,unproved_special=1)),flush=True)
+                   whole_reconcile_ms=elapsed,exact_durable_same=True,current_verified=n-3,legacy_verified=2,unproved_special=1,economic_digest=economic_digest(e,helper))),flush=True)
     # One real native price change must update economic record without
     # changing original immutable orders/fills/stages or other holdings.
     first=positions[0]["symbol"];positions[0]["current_px"]=106.
@@ -156,7 +176,7 @@ def test_direct_mixed_same_native_rows(amgn_pg_engine,monkeypatch):
     cur=[x for x in rows[0] if str(x["as_of"])==fx.TD and x["symbol"]==first]
     assert len(cur)==1 and float(cur[0]["current_px"])==106.
     assert rows[1:]==initial_immutable
-    print("US_MIXED_PRICE_CHANGE_PROVEN="+json.dumps(dict(count=n,whole_reconcile_ms=elapsed,immutable_orders_fills_stages=True)),flush=True)
+    print("US_MIXED_PRICE_CHANGE_PROVEN="+json.dumps(dict(count=n,whole_reconcile_ms=elapsed,immutable_orders_fills_stages=True,economic_digest=economic_digest(e,helper))),flush=True)
     # Qty mismatch on legacy native custody updates custody only, without
     # fabricating original-proof adoption or new order/fill authority.
     leg=next(x for x in positions if x["symbol"]=="DHR")
@@ -168,15 +188,86 @@ def test_direct_mixed_same_native_rows(amgn_pg_engine,monkeypatch):
     runtime=[x for x in r["positions"] if x["symbol"]=="DHR"]
     assert runtime and runtime[0].get("lineage_identity_status")!="VERIFIED_LEGACY_ORIGINAL"
     assert rows[1:]==initial_immutable
-    print("US_MIXED_QTY_CHANGE_FENCED="+json.dumps(dict(count=n,whole_reconcile_ms=elapsed,unproven_legacy_not_adopted=True,immutable_orders_fills_stages=True)),flush=True)
+    print("US_MIXED_QTY_CHANGE_FENCED="+json.dumps(dict(count=n,whole_reconcile_ms=elapsed,unproven_legacy_not_adopted=True,immutable_orders_fills_stages=True,economic_digest=economic_digest(e,helper))),flush=True)
+
+
+
+@pytest.mark.skipif(os.getenv("US_SNAPSHOT_LOCKED_ACTIVE_EPOCH_REUSE_ENABLED")!="1",reason="validation-only proposed locked proof")
+def test_transaction_bound_epoch_proof_and_concurrent_close(amgn_pg_engine,monkeypatch):
+    from trader.us.original_buy_lineage import (_lock_snapshot_active_epoch,_locked_snapshot_epoch_account,
+        load_verified_us_original_buy_scope)
+    from trader.db.schema import schema_for_engine
+    from trader.account_state import get_account_key
+    import trader.account_state as account_state
+    e=amgn_pg_engine;epoch="e3d79991-73aa-425d-971b-cbb80c7e9c10"
+    assert e.url.host in {"127.0.0.1","localhost"} and e.url.database=="us_ci_amgn_original_buy_proof"
+    for k,v in {"KIS_ENV":"practice","STRATEGY_ENV":"practice","CANO":"00000000","ACNT_PRDT_CD":"01","WSL_RUN_MARKET":"US"}.items():
+        monkeypatch.setenv(k,v)
+    account=get_account_key(env="practice")
+    schema_for_engine(e).trading_epochs.create(e,checkfirst=True)
+    with e.begin() as c:
+        c.execute(text("INSERT INTO trading_epochs(trading_epoch_id,env,account_id,status,reason) VALUES (:e,'practice',:a,'ACTIVE','ISOLATED_LOCK_PROOF')"),{"e":epoch,"a":account})
+    with e.begin() as c:
+        with c.begin_nested():
+            proof=_lock_snapshot_active_epoch(c,epoch)
+        assert _locked_snapshot_epoch_account(proof,c,epoch)==account
+        assert _locked_snapshot_epoch_account(proof,c,"foreign") is None
+        assert _locked_snapshot_epoch_account(proof,c,epoch,expected_account="foreign") is None
+        assert _locked_snapshot_epoch_account(object(),c,epoch) is None
+        with pytest.raises(RuntimeError,match="US_SNAPSHOT_ACTIVE_EPOCH_UNVERIFIED"):
+            _lock_snapshot_active_epoch(c,"")
+        with e.begin() as other:
+            assert _locked_snapshot_epoch_account(proof,other,epoch) is None
+            identity={"env":"practice","account_id":account,"trading_epoch_id":epoch,"strategy_owner":"US_STANDARD"}
+            assert load_verified_us_original_buy_scope(symbol="PG",trade_date="2026-12-29",qty=3,identity=identity,conn=other,_snapshot_epoch_proof=proof) is None
+            # PostgreSQL SHARE lock must survive the acquisition SAVEPOINT.
+            with pytest.raises(sa.exc.DBAPIError) as blocked:
+                with other.begin_nested():
+                    other.execute(text("SET LOCAL lock_timeout='100ms'"))
+                    other.execute(text("UPDATE trading_epochs SET status='ENDED' WHERE trading_epoch_id=:e"),{"e":epoch})
+            assert getattr(blocked.value.orig,"pgcode",None)=="55P03" or getattr(blocked.value.orig,"sqlstate",None)=="55P03"
+        with monkeypatch.context() as drift:
+            drift.setattr(account_state,"get_account_key",lambda **kw:"practice:foreign-account")
+            assert _locked_snapshot_epoch_account(proof,c,epoch) is None
+        assert _locked_snapshot_epoch_account(proof,c,epoch)==account
+    assert _locked_snapshot_epoch_account(proof,c,epoch) is None
+    # Existing canonical epoch close, before new proof, must reject the actual
+    # authoritative persistence path promptly rather than fall back to a
+    # stale epoch. All DML here only disposable PostgreSQL.
+    with e.connect() as other:
+        tx=other.begin()
+        try:
+            other.execute(text("UPDATE trading_epochs SET status='ENDED' WHERE trading_epoch_id=:e"),{"e":epoch})
+            before=ms()
+            with pytest.raises(sa.exc.DBAPIError) as blocked:
+                repos.save_position_snapshot([{"symbol":"PG","exchange":"NYSE","qty":3,"avg_cost":100.,"current_px":101.}],
+                    trade_date="2026-12-29",balance_fetch_status="OK",balance_parse_status="OK",
+                    authoritative_positions=True,preserve_previous_positions=False)
+            assert getattr(blocked.value.orig,"pgcode",None)=="55P03" or getattr(blocked.value.orig,"sqlstate",None)=="55P03"
+            assert ms()-before<2000.,"NOWAIT must not block on epoch rollover"
+        finally:tx.rollback()
+    with e.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM us_positions WHERE symbol='PG'")).scalar_one()==0
+    # Once actual epoch has ended, lock cannot be minted and persisted qty
+    # cannot be given a surviving practice transaction's authority.
+    with e.begin() as c:
+        c.execute(text("UPDATE trading_epochs SET status='ENDED' WHERE trading_epoch_id=:e"),{"e":epoch})
+    with e.begin() as c:
+        with pytest.raises(RuntimeError,match="US_SNAPSHOT_ACTIVE_EPOCH_CHANGED"):
+            _lock_snapshot_active_epoch(c,epoch)
+    print("US_SNAPSHOT_LOCK_SCOPE_CONCURRENCY="+json.dumps(dict(lock_survived_savepoint=True,wrong_conn_denied=True,
+          wrong_epoch_account_denied=True,account_switch_denied=True,proof_after_commit_denied=True,
+          existing_epoch_close_nowait_rejected=True,ended_epoch_denied=True,no_snapshot_mutation=True)),flush=True)
+
 
 if __name__=="__main__":
-    assert Path.cwd().name=="u1231-candidate"
+    assert Path.cwd().name in ("u1231-candidate","u1231-snapshot-proposed")
     n=int(os.environ["SNAPSHOT_PROFILE_COUNT"]);delay=int(os.environ.get("SNAPSHOT_PROFILE_DELAY_MS","0"))
     mode=os.environ.get("SNAPSHOT_PROFILE_MODE","mixed")
     if mode=="normal":
         profiler=SnapshotProfiler(delay);repos.save_position_snapshot=profiler.wrapper
         rep=int(os.environ.get("SNAPSHOT_PROFILE_REP","0"))
         target=f"validation/us_20261231_native_fixture.py::test_scheduled_native_scope[strategy_ws_guarded-{rep}-{n}]"
+    elif mode=="lock":target="validation/us_snapshot_profile_20261231.py::test_transaction_bound_epoch_proof_and_concurrent_close"
     else:target="validation/us_snapshot_profile_20261231.py::test_direct_mixed_same_native_rows"
     raise SystemExit(pytest.main(["-q","-s",target]))
