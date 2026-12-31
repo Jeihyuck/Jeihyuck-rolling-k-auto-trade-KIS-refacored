@@ -332,51 +332,58 @@ class IsolatedUSSessionDriver:
             return DriverStop(self._state)
 
     def _feed_health(self):
-        """Memory-only diagnostics; does not hold the receiver/DB worker lock."""
+        """Memory-only diagnostics; no caller clock under the publisher lock."""
         rt=self._rt;s=self._bridge._supervisor;gate=s.gate
         expected={x.symbol:x.exchange for x in s.ingress._wanted.values()}
-        runtime_required=set(rt._workset.pb1_holdings)|set(rt._workset.infinite_holdings)
-        with self._guard:
-            durable=set(self._durable_held);checked=self._roster_checked
-        durable_current=checked is not None and monotonic()-checked<=2.
-        required=runtime_required|durable
-        runtime_missing=tuple(sorted(durable-runtime_required))
-        workers=set(self._symbols);missing=tuple(sorted(required-(workers&set(expected))))
-        unchanged=set(expected)==workers
+        workers=set(self._symbols)
         # Gather local immutable quotes, then take one final cheap gate
-        # snapshot for ACK/event-current and post-read clock freshness. A
-        # subscription revoked or an early quote expired during a later
-        # symbol read cannot be reported as current. This is observational
-        # health only, not atomic DB/network or order authority.
+        # snapshot for ACK/event-current. The caller clock may stall: invoke
+        # it OUTSIDE the publisher lock and conservatively include the wall
+        # delay before the final snapshot in the diagnostic age.
         sampled={}
         for symbol in sorted(set(expected)&workers):
             sampled[symbol]=gate.read(rt._scope,symbol,now=rt._gate.clock(),max_source_age=timedelta(seconds=5),
                 max_observed_age=timedelta(seconds=5),require_two_sided=True)
+        clock_started=monotonic()
+        post=rt._gate.clock()
         with gate._lock:
             owner_current=gate._active.get(s.owner.scope)==s.owner
             acks=dict(gate._acks.get(s.owner.scope,{})) if owner_current else {}
             current={symbol: q is not None and gate.is_event_current(s.owner,q.event) for symbol,q in sampled.items()}
-            post=rt._gate.clock()
-        ack_ready=owner_current and unchanged and all(acks.get(k)==v and k in acks for k,v in expected.items())
+            gate_snapshot=monotonic()
+        clock_delay=timedelta(seconds=max(0.,gate_snapshot-clock_started))
+        # Re-read the current runtime and latest independently observed
+        # positive durable holdings after the potentially slow local reads.
+        final_expected={x.symbol:x.exchange for x in s.ingress._wanted.values()}
+        runtime_required=set(rt._workset.pb1_holdings)|set(rt._workset.infinite_holdings)
+        with self._guard:
+            durable=set(self._durable_held);checked=self._roster_checked
+        required=runtime_required|durable
+        runtime_missing=tuple(sorted(durable-runtime_required))
+        missing=tuple(sorted(required-(workers&set(final_expected))))
+        unchanged=expected==final_expected and set(final_expected)==workers
+        ack_ready=owner_current and unchanged and all(acks.get(k)==v and k in acks for k,v in final_expected.items())
         feed={}
-        for symbol in sorted(set(expected)|required):
-            if symbol not in workers or symbol not in expected:feed[symbol]="MISSING_SUBSCRIPTION_WORKER";continue
-            if symbol not in acks or acks[symbol]!=expected[symbol]:feed[symbol]="ACK_PENDING";continue
+        for symbol in sorted(set(final_expected)|required):
+            if symbol not in workers or symbol not in final_expected:feed[symbol]="MISSING_SUBSCRIPTION_WORKER";continue
+            if symbol not in acks or acks[symbol]!=final_expected[symbol]:feed[symbol]="ACK_PENDING";continue
             q=sampled.get(symbol)
             fresh=(q is not None and current.get(symbol,False) and q.event.clock_source is ClockSource.NATIVE_EXCHANGE
                 and q.event.source_at<=q.event.observed_at<=post
-                and post-q.event.source_at<=timedelta(seconds=5)
-                and post-q.event.observed_at<=timedelta(seconds=5))
+                and post-q.event.source_at+clock_delay<=timedelta(seconds=5)
+                and post-q.event.observed_at+clock_delay<=timedelta(seconds=5))
             feed[symbol]="FRESH_NATIVE_TWO_SIDED" if fresh else "FRESH_NATIVE_UNPROVEN"
         owner_current=owner_current and gate.is_current(s.owner)
         ack_ready=ack_ready and owner_current
-        durable_current=durable_current and monotonic()-checked<=2.
-        roster_current=durable_current and unchanged and not missing and not runtime_missing and required<=set(expected)
-        ready=owner_current and self._native_active() and ack_ready and roster_current and all(v=="FRESH_NATIVE_TWO_SIDED" for v in feed.values())
+        end=monotonic();durable_current=checked is not None and end-checked<=2.
+        snapshot_recent=end-gate_snapshot<=1.
+        roster_current=durable_current and unchanged and not missing and not runtime_missing and required<=set(final_expected)
+        ready=owner_current and self._native_active() and ack_ready and roster_current and snapshot_recent and all(v=="FRESH_NATIVE_TWO_SIDED" for v in feed.values())
         return dict(owner_current=owner_current,subscription_ready=ack_ready,roster_current=roster_current,
             roster_unchanged=unchanged,missing_required=missing,required_symbols=tuple(sorted(required)),
             durable_roster_current=durable_current,durable_held=tuple(sorted(durable)),runtime_missing=runtime_missing,
-            roster_checked_age_ms=(monotonic()-checked)*1000 if checked is not None else None,
+            roster_checked_age_ms=(end-checked)*1000 if checked is not None else None,
+            feed_snapshot_age_ms=(end-gate_snapshot)*1000,
             native_current=ready,feed=feed)
 
     def health(self):
@@ -385,7 +392,7 @@ class IsolatedUSSessionDriver:
         except Exception:
             feed=dict(owner_current=False,subscription_ready=False,roster_current=False,roster_unchanged=False,
                 missing_required=(),required_symbols=(),durable_roster_current=False,durable_held=(),runtime_missing=(),
-                roster_checked_age_ms=None,native_current=False,feed={})
+                roster_checked_age_ms=None,feed_snapshot_age_ms=None,native_current=False,feed={})
         with self._guard:
             now=monotonic();state=self._state
             if state=="ACTIVE_THREADS":

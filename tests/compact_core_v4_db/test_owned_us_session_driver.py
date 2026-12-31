@@ -4,6 +4,7 @@ No live scheduler/order transport. Baseline lacks autonomous composition;
 candidate is evaluated with the same existing native policy and gateway.
 """
 from datetime import timedelta
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from threading import Event,Lock,current_thread
 from time import monotonic,sleep
@@ -321,6 +322,29 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
             release.set()
         self.until(lambda:driver.health()["durable_roster_current"])
         self.assertTrue(driver.health()["native_current"])
+        # A deliberately blocked caller clock in health cannot hold the
+        # local publisher lock or stall another genuine native decision.
+        from unittest.mock import patch
+        clock_entered=Event();clock_release=Event();clock_calls=[]
+        original_clock=self.c.runtime._gate.clock
+        def slow_health_clock():
+            if current_thread().name.startswith("health-clock"):
+                clock_calls.append(1)
+                if len(clock_calls)==len(self.symbols)+1:
+                    clock_entered.set();self.assertTrue(clock_release.wait(10))
+            return original_clock()
+        prior=driver.health()["protection"][self.symbols[0]]["count"]
+        with patch.object(self.c.runtime._gate,"clock",side_effect=slow_health_clock),ThreadPoolExecutor(max_workers=1,
+                thread_name_prefix="health-clock") as pool:
+            future=pool.submit(driver.health)
+            try:
+                self.assertTrue(clock_entered.wait(5))
+                self.c.now=self.now=self.c.now+timedelta(seconds=1)
+                self.push(self.symbols[0],100)
+                self.until(lambda:driver.health()["protection"].get(self.symbols[0],{}).get("count",0)>prior)
+                self.assertFalse(future.done())
+            finally:clock_release.set()
+            future.result(timeout=5)
         # Clock crosses freshness during the last symbol read: early quotes
         # cannot survive the final post-read whole-snapshot health fence.
         from unittest.mock import patch
