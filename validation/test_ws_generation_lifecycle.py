@@ -182,10 +182,23 @@ class WSGenerationLifecycle(SupervisorTest):
 
     def test_legacy_no_backfill_and_injected_envelope_not_credited(self):
         from trader.compact_core_v4.ws_owner import NativeRetirementEnvelope
-        s=self.make();self.assertTrue(s.start(**self.flags));self.native(s)
-        t=self.registry.generation_lifecycle
-        # Simulates old generation acquired before the append-only table.
-        with self.engine.begin() as db:db.execute(t.delete().where(t.c.event_kind=="ACQUIRED"))
+        # Genuine predecessor acquire implementation (immutable a18 blob),
+        # no simulated deletion of a known new acquisition.
+        from pathlib import Path
+        from importlib.util import spec_from_file_location,module_from_spec
+        from types import MethodType
+        p=Path(__file__).with_name("ws_legacy_registry_fixture.py")
+        spec=spec_from_file_location("trader.compact_core_v4._ws_legacy_registry_fixture",p)
+        legacy=module_from_spec(spec);spec.loader.exec_module(legacy)
+        prior=legacy.IsolatedWSLeaseRegistry
+        def old_fresh(owner,**kw):
+            kw.pop("_runtime");kw.pop("_native_supervisor")
+            return prior.acquire_fresh(self.registry,owner,**kw)
+        s=self.make()
+        with patch.object(self.registry,"acquire",MethodType(prior.acquire,self.registry)),patch.object(self.registry,"acquire_fresh",side_effect=old_fresh):
+            self.assertTrue(s.start(**self.flags))
+        self.assertIsNone(s._acquired_provenance_digest);self.native(s)
+        self.assertEqual([],self.rows())
         self.assertIsNone(self.registry.read_generation_lifecycle(self.scope,self.owner.generation))
         self.assertTrue(s.stop());self.assertEqual([],self.rows())
         self.assertIsNone(self.registry.read_generation_lifecycle(self.scope,self.owner.generation))
@@ -199,6 +212,44 @@ class WSGenerationLifecycle(SupervisorTest):
         self.assertEqual(2,len(self.rows()))
         print("V4_WS_LIFECYCLE_LEGACY",dict(backend=self.engine.dialect.name,old_generation_no_backfill=True,
             legacy_physical_retire_preserved=True,caller_constructed_envelope_denied=True,new_generic_unqualified=True),flush=True)
+
+    def test_known_new_missing_and_lost_envelope_cannot_bypass_acquisition(self):
+        from trader.compact_core_v4.ws_generation_provenance import digest
+        s=self.make();self.assertTrue(s.start(**self.flags));self.native(s)
+        t=self.registry.generation_lifecycle
+        with self.engine.begin() as db:
+            saved=dict(db.execute(sa.select(t).where(t.c.event_kind=="ACQUIRED")).mappings().one())
+            db.execute(t.delete().where(t.c.event_kind=="ACQUIRED"))
+        self.assertIsNotNone(s._acquired_provenance_digest)
+        with patch.object(s.transport,"close",wraps=s.transport.close) as closer:
+            self.assertFalse(s.stop());self.assertTrue(s._claimed and s._verified_physical_stop);self.assertEqual(1,closer.call_count)
+            self.assertTrue(self.registry.is_current(self.owner,credential_fingerprint=self.fingerprint))
+            self.assertEqual([],self.rows());self.assertIsNotNone(s._retirement_envelope)
+            contender=self.successor();self.assertFalse(contender.start(**self.flags));self.assertEqual(0,contender.transport.open_calls)
+            with self.engine.begin() as db:
+                db.execute(t.insert().values(**saved))
+            # Lose pending gate copy after actual captured stop, then alter
+            # saved acquisition coherently. Exact supervisor integrity is
+            # mandatory even when historical native envelope is unavailable.
+            self.gate.clear_native_retirement_envelope(self.owner)
+            self.assertIsNone(self.gate.native_retirement_envelope(self.owner))
+            wrong=deepcopy(saved["body"]);wrong["phase"]="TRADE_PM"
+            with self.engine.begin() as db:
+                db.execute(t.update().where(t.c.event_kind=="ACQUIRED").values(body=wrong,digest=digest(wrong)))
+            self.assertFalse(s.stop());self.assertEqual(1,closer.call_count)
+            self.assertTrue(self.registry.is_current(self.owner,credential_fingerprint=self.fingerprint))
+            self.assertEqual(1,len(self.rows()));self.assertFalse(contender.start(**self.flags))
+            with self.engine.begin() as db:
+                db.execute(t.update().where(t.c.event_kind=="ACQUIRED").values(body=saved["body"],digest=saved["digest"]))
+            self.assertTrue(s.stop());self.assertEqual(1,closer.call_count)
+        r=self.registry.read_generation_lifecycle(self.scope,self.owner.generation)["retired"]
+        self.assertTrue(r["acquired_digest_matches_supervisor"]);self.assertIsNone(r["native_envelope"])
+        self.assertTrue(r["verified_disconnect"]);self.assertEqual(saved["digest"],r["acquired_digest"])
+        self.assertTrue(contender.start(**self.flags));self.assertTrue(contender.stop())
+        print("V4_WS_LIFECYCLE_MISSING_AND_LOST",dict(backend=self.engine.dialect.name,
+            known_new_missing_acquisition_stop_pending=True,actual_physical_close_once=True,competitor_get0=True,
+            lost_envelope_does_not_bypass_digest=True,exact_restored_retry=True,retire_envelope_unavailable=True,
+            no_historical_credit=True),flush=True)
 
     def test_fixture_clock_domain_reopen_unqualified(self):
         from trader.compact_core_v4.durable_ws_owner import IsolatedWSLeaseRegistry

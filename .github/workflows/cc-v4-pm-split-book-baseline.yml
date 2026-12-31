@@ -76,7 +76,9 @@ jobs:
             test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 6
             test "$(sha256sum trader/compact_core_v4/us_prepared_quantity_rebind.py | cut -d' ' -f1)" = 27b997ee9a5133ffaa114bc2bdceabbfbdceb625a558d5bad43e3c26e18b0ef6
             cp "$GITHUB_WORKSPACE/validation/test_ws_generation_lifecycle.py" tests/compact_core_v4_db/
-            test "$(git hash-object tests/compact_core_v4_db/test_ws_generation_lifecycle.py)" = 6444e985ff7f49f2007688e8add7ae07eef76224
+            test "$(git hash-object tests/compact_core_v4_db/test_ws_generation_lifecycle.py)" = aa8e6b68638180adc23e8547af5319526129d250
+            git show "$SHARED":trader/compact_core_v4/durable_ws_owner.py > tests/compact_core_v4_db/ws_legacy_registry_fixture.py
+            test "$(git hash-object tests/compact_core_v4_db/ws_legacy_registry_fixture.py)" = c2acf7056997ea2e6f8a234368d0ca42b311b9ba
           done
           python "$GITHUB_WORKSPACE/validation/cc_v4_ws_generation_provenance_patch.py" "$RUNNER_TEMP/pm-new"
           cd "$RUNNER_TEMP/pm-new"
@@ -100,13 +102,14 @@ jobs:
           generic=["test_ws_generation_lifecycle.WSGenerationLifecycle."+n for n in (
               "test_actual_acquire_and_retire_atomic_failure_retry","test_corrupt_acquisition_stop_pending_and_exact_repair_retry",
               "test_unverified_stop_overflow_and_invalid_registry_clock","test_legacy_no_backfill_and_injected_envelope_not_credited",
-              "test_competing_acquisition_append_only_and_bad_clock","test_fixture_clock_domain_reopen_unqualified")]
+              "test_competing_acquisition_append_only_and_bad_clock","test_fixture_clock_domain_reopen_unqualified",
+              "test_known_new_missing_and_lost_envelope_cannot_bypass_acquisition")]
           names=["test_pm_prior_am_cash_recovery.PMCashLateSource.test_actual_pm_prior_am_cash",
               "test_ws_generation_lifecycle.WSGenerationNativeCost.test_same_native_ingress_cost"]
           if sys.argv[1]=="new":names+=generic
           elif sys.argv[1]=="sqlite":names=generic
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
-          assert r.wasSuccessful() and r.testsRun==(8 if sys.argv[1]=='new' else 6 if sys.argv[1]=='sqlite' else 2) and not r.skipped
+          assert r.wasSuccessful() and r.testsRun==(9 if sys.argv[1]=='new' else 7 if sys.argv[1]=='sqlite' else 2) and not r.skipped
           PY
           for arm in old new; do
             cd "$RUNNER_TEMP/pm-$arm"
