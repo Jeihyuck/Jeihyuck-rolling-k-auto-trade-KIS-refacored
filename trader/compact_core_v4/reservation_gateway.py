@@ -90,6 +90,9 @@ class IsolatedReservationGateway:
         self.recovery_cursor = sa.Table("cc_v4_iso_recovery_cursor",self.metadata,
             sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
             sa.Column("last_attempt_id",sa.String),sa.Column("active_token",sa.String),
+            # Original cursor before this selected lease. A physical-source
+            # deferral with no original lookup restores this exact value.
+            sa.Column("prior_attempt_id",sa.String),
             sa.Column("owner_generation",sa.String),sa.Column("batch_epoch",sa.String),
             sa.Column("batch_date",sa.Date),sa.Column("active_ids",sa.JSON))
 

@@ -58,6 +58,30 @@ class NativeBalancePhysicalGuard(unittest.TestCase):
         print("OWNED_BALANCE_PHYSICAL_TERM_FENCE",dict(old_active_after_expiry=True,new_GET_before_return=0,
             fresh_after_return=1,old_result_unverified=True),flush=True)
 
+    def test_known_returned_callback_clock_fault_clears_only_its_exact_token(self):
+        h=balance.KRBalancePoll("test_expired_read_cannot_overtake_newer_success")
+        h.setUp();self.addCleanup(h.tearDown);calls=[];fail=[False]
+        def clock():
+            if fail[0]:
+                fail[0]=False;raise ValueError("fixture post-return clock unavailable")
+            return h.now
+        poll=IsolatedBalancePoll(h.g,clock)
+        def read(scope):
+            calls.append("returned");value=balance.witness(scope,h.account,h.now,());fail[0]=True
+            return value
+        result=poll.poll(scope=h.scope,writer_term=1,read_balance=read)
+        self.assertEqual("BALANCE_SOURCE_COMPLETION_UNPROVEN",result.status)
+        self.assertIsNone(result.balance)
+        row=self.row(h.g,h.account,"KR")
+        self.assertIsNone(row["physical_token"]);self.assertIsNone(row["active_token"])
+        self.assertIsNone(row["verified_token"]);self.assertEqual(1,row["failures"])
+        self.assertEqual("BALANCE_RETRY_DEFERRED",poll.poll(scope=h.scope,writer_term=1,read_balance=read).status)
+        self.assertEqual(["returned"],calls)
+        h.now+=timedelta(seconds=5)
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",poll.poll(scope=h.scope,writer_term=1,
+            read_balance=lambda scope:balance.witness(scope,h.account,h.now,())).status)
+        print("OWNED_BALANCE_RETURNED_CLEANUP",dict(source_published=False,physical_released=True,backoff_GETs=0),flush=True)
+
     def market_fixture(self,market):
         n=int(os.getenv("CC_V4_BALANCE_CADENCE_LOAD","5"))
         if market=="KR":

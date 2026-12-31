@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
-      - name: Exact prior source overlap and autonomous custody gap
+      - name: Exact prior physical overlap (autonomous gap already reproduced independently)
         if: matrix.n == 5
         run: |
           git worktree add --detach "$RUNNER_TEMP/balance-old" 0432d3fda382da9778e396a36b0f94f0dda9fe95
@@ -42,7 +42,7 @@ jobs:
           import pathlib,unittest,sys
           src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
           exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
-          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_balance_cadence_baseline")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_balance_cadence_baseline.NativeBalanceCadenceBaseline.test_existing_poll_lease_expiry_allows_second_actual_callback")
           sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
           PY
       - name: Actual shared native balance guard and term/expiry race
