@@ -100,6 +100,30 @@ class VerifiedFillPersistenceMemo:
         self.clock = clock
         self._digest: str | None = None
         self._saved_at: float | None = None
+        self._owner: tuple | None = None
+        self.terminal_witnesses: tuple = ()
+
+    def bind_owner(self, owner: tuple) -> bool:
+        """No memo or prior transaction proof crosses an account/generation."""
+        changed = self._owner is not None and self._owner != owner
+        if changed:
+            self.invalidate()
+        self._owner = owner
+        return changed
+
+    def matches_digest(self, digest: str) -> bool:
+        return self._digest is not None and self._digest == digest
+
+    def persist_reason(self, fills: list[dict], digest: str) -> str:
+        if not fills:
+            return "EMPTY_SOURCE"
+        if self._digest is None or self._saved_at is None:
+            return "START_OR_INVALIDATED"
+        if self._digest != digest:
+            return "BROKER_EVIDENCE_CHANGED"
+        if self.clock() - self._saved_at >= self.refresh_sec:
+            return "TTL_REVALIDATION"
+        return "BOUNDED_MEMO_HIT"
 
     def should_persist(self, fills: list[dict]) -> bool:
         # Empty evidence is never memoized: reconciliation must still inspect it.
@@ -123,6 +147,7 @@ class VerifiedFillPersistenceMemo:
             raise ValueError("US_STAGE4_PRE_SAVE_DIGEST_INVALID")
         self._digest = digest
         self._saved_at = self.clock()
+        self.terminal_witnesses = ()
 
     def mark_persisted(self, fills: list[dict], *, status: str) -> None:
         # Compatibility for clients whose fills are not mutated by persistence.
@@ -131,3 +156,4 @@ class VerifiedFillPersistenceMemo:
     def invalidate(self) -> None:
         self._digest = None
         self._saved_at = None
+        self.terminal_witnesses = ()

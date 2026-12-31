@@ -128,24 +128,103 @@ import contextvars
 _stage4_cycle_id = contextvars.ContextVar("us_stage4_cycle_id", default="unassigned")
 
 
-def read_worker_health(*, env: str="practice", max_age_seconds: float=30.) -> dict:
+def _read_current_practice_worker_health(engine, *, account_key: str) -> dict | None:
+    """One fresh account/active-generation/health read, never a cached proof."""
+    from sqlalchemy import inspect
+    from trader.db.trading_epoch import TradingEpochError
+    from trader.db.engine import (
+        _is_connection_poison_error, _is_runner_tick_timeout, dispose_engine_safely,
+    )
+    fingerprint=hashlib.sha256(account_key.encode("utf-8")).hexdigest()
+    try:
+        with engine.connect() as conn:
+            # Keep the existing strict epoch schema error. The actual epoch
+            # lookup and health row now share the same PostgreSQL snapshot.
+            if not inspect(conn).has_table("trading_epochs"):
+                raise TradingEpochError(
+                    "ACTIVE_TRADING_EPOCH_TABLE_MISSING"
+                )
+            row=conn.execute(text("""
+                WITH active AS MATERIALIZED (
+                    SELECT trading_epoch_id FROM trading_epochs
+                    WHERE env='practice' AND account_id=:raw_account AND status='ACTIVE'
+                    ORDER BY started_at DESC, created_at DESC LIMIT 2
+                ), current_epoch AS (
+                    SELECT COUNT(*) AS active_count, MIN(trading_epoch_id) AS epoch
+                    FROM active
+                )
+                SELECT current_epoch.active_count, current_epoch.epoch AS proof_epoch,
+                       h.evidence_at,h.worker_state,
+                       h.reconcile_status,h.replay_status,h.pending_count,
+                       h.unresolved_count,h.filled_rows,h.writer_generation
+                FROM current_epoch
+                LEFT JOIN us_stage4_reconcile_health AS h
+                  ON current_epoch.active_count=1 AND h.env='practice'
+                 AND h.account_fingerprint=:fingerprint
+                 AND h.trading_epoch_id=current_epoch.epoch
+            """),{"raw_account":account_key,"fingerprint":fingerprint}).mappings().one()
+    except Exception as exc:
+        # Same poisoned-connection handling as the standalone strict epoch
+        # lookup. A database failure is never a reason to reuse old health.
+        if _is_connection_poison_error(exc) or _is_runner_tick_timeout(exc):
+            dispose_engine_safely(engine, reason=f"stage4_health:{type(exc).__name__}")
+        raise
+    result=dict(row)
+    count=result.pop("active_count")
+    if count!=1:
+        raise TradingEpochError(
+            "ACTIVE_TRADING_EPOCH_MISSING" if count==0
+            else "ACTIVE_TRADING_EPOCH_MULTIPLE_ACTIVE"
+        )
+    if result.get("worker_state") is None:
+        return None
+    result["proof_account_fingerprint"] = fingerprint
+    return result
+
+
+def read_worker_health(*, env: str="practice", max_age_seconds: float=30.,
+                       include_scope: bool=False) -> dict:
     """Fail closed on stale, wrong-account, wrong-epoch or unready writer."""
     from trader.us.db.repos import _get_engine_or_none, _us_execution_claim_scope
-    scope=_us_execution_claim_scope()
-    assert_stage4_worker_process_alive()
-    if env!="practice" or scope.get("env")!="practice":
-        raise RuntimeError("US_STAGE4_WRITER_PRACTICE_ONLY")
-    engine=_get_engine_or_none()
-    if engine is None:
-        raise RuntimeError("US_STAGE4_WRITER_DATABASE_UNAVAILABLE")
-    with engine.connect() as conn:
-        row=conn.execute(text("""
-            SELECT evidence_at,worker_state,reconcile_status,replay_status,
-                   pending_count,unresolved_count,filled_rows,writer_generation
-            FROM us_stage4_reconcile_health
-            WHERE env=:env AND account_fingerprint=:account AND trading_epoch_id=:epoch
-        """),{"env":scope["env"],"account":scope["account_id"],
-              "epoch":scope["trading_epoch_id"]}).mappings().first()
+    # Only the native, process-proven US practice worker has strict account
+    # generation enforcement. Keep standalone/legacy/offline adapters intact.
+    exact_native = (
+        str(os.getenv("WSL_RUN_MARKET") or "").upper()=="US"
+        and os.getenv("KIS_ENV")=="practice"
+        and os.getenv("US_RECONCILE_WORKER_MODE")=="WORKER"
+        and os.getenv("US_STAGE4_PROCESS_PROOF_REQUIRED")=="1"
+        and env=="practice"
+    )
+    if exact_native:
+        from trader.account_state import get_account_key, resolve_env_name
+        account_env=resolve_env_name()
+        if account_env!="practice":
+            raise RuntimeError("US_STAGE4_WRITER_PRACTICE_ONLY")
+        engine=_get_engine_or_none()
+        if engine is None:
+            raise RuntimeError("US_STAGE4_WRITER_DATABASE_UNAVAILABLE")
+        if getattr(getattr(engine,"dialect",None),"name",None)=="postgresql":
+            assert_stage4_worker_process_alive()
+            row=_read_current_practice_worker_health(
+                engine,account_key=get_account_key(env=account_env))
+        else:
+            exact_native=False
+    if not exact_native:
+        scope=_us_execution_claim_scope()
+        assert_stage4_worker_process_alive()
+        if env!="practice" or scope.get("env")!="practice":
+            raise RuntimeError("US_STAGE4_WRITER_PRACTICE_ONLY")
+        engine=_get_engine_or_none()
+        if engine is None:
+            raise RuntimeError("US_STAGE4_WRITER_DATABASE_UNAVAILABLE")
+        with engine.connect() as conn:
+            row=conn.execute(text("""
+                SELECT evidence_at,worker_state,reconcile_status,replay_status,
+                       pending_count,unresolved_count,filled_rows,writer_generation
+                FROM us_stage4_reconcile_health
+                WHERE env=:env AND account_fingerprint=:account AND trading_epoch_id=:epoch
+            """),{"env":scope["env"],"account":scope["account_id"],
+                  "epoch":scope["trading_epoch_id"]}).mappings().first()
     if os.getenv("US_STAGE4_WORKER_ALIVE") == "0":
         raise RuntimeError("US_STAGE4_WORKER_PROCESS_DEAD")
     if not row or str(row["worker_state"])!="READY":
@@ -176,7 +255,21 @@ def read_worker_health(*, env: str="practice", max_age_seconds: float=30.) -> di
         raise RuntimeError("US_STAGE4_WRITER_STALE")
     # The worker may die during the DB query; check the real PID again.
     assert_stage4_worker_process_alive()
-    return dict(row)
+    result = dict(row)
+    proof_epoch = result.pop("proof_epoch", None)
+    proof_account = result.pop("proof_account_fingerprint", None)
+    if include_scope:
+        # Only the exact process-proven native PostgreSQL path has the
+        # current unique epoch and writer evidence in one snapshot. The
+        # returned scope is for immediate preclaim reservation construction,
+        # NOT reusable authority at the later native HTTP boundaries.
+        if not exact_native or not proof_epoch or not proof_account:
+            raise RuntimeError("US_STAGE4_WRITER_SCOPED_PROOF_UNAVAILABLE")
+        result["reservation_scope"] = {
+            "env": "practice", "account_id": proof_account,
+            "trading_epoch_id": str(proof_epoch), "market": "US",
+        }
+    return result
 
 
 
@@ -351,29 +444,78 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
     # Every cycle still fetches current authoritative KIS evidence. Skip only
     # identical, *previously persisted* cumulative fills for a bounded period.
     # This removes the repeated 18-22s DB write observed on 2026-10-27.
-    # A changed quantity/price, failed save, worker restart or TTL expiry
-    # always forces the original full persistence/reconciliation path.
+    # Changed quantity/price, failed save or worker restart always requires
+    # original persistence. TTL triggers either a fresh exact DB witness
+    # verification or the original full persistence path.
     from trader.us.execution.stage4_fill_memo import (
         VerifiedFillPersistenceMemo, fills_digest,
     )
     memo = _STAGE4_FILL_MEMOS.setdefault(trade_date, VerifiedFillPersistenceMemo())
+    owner_changed = memo.bind_owner((scope.get("env"), scope.get("account_id"),
+                                     scope.get("trading_epoch_id"), writer_generation))
     broker_fills = fills.get("fills") or []
-    if memo.should_persist(broker_fills):
-        # DB persistence mutates these dictionaries to attach local-order
-        # attribution. Capture original KIS proof before the save; otherwise
-        # every subsequent fetch appears changed and repeats an expensive write.
-        broker_digest = fills_digest(broker_fills)
-        save = save_fills_with_result(broker_fills, trade_date=trade_date)
+    # Always read native KIS evidence above. The scoped terminal witness only
+    # replaces an identical full receipt write after a fresh database read of
+    # the SAME exact committed economics, claim history, stage and outbox.
+    # There is no extension of the age of the previous actual DB commit.
+    from trader.us.execution.stage4_terminal_fill_witness import (
+        capture_terminal_receipts, match_capture, native_identity, verify_current_receipts,
+    )
+    witness_enabled = (scope.get("env") == "practice" and scope.get("market") == "US"
+                       and os.getenv("US_STAGE4_TERMINAL_RECEIPT_WITNESS", "1") == "1")
+    broker_digest = fills_digest(broker_fills)
+    reason = ("GENERATION_CHANGED" if owner_changed else
+              memo.persist_reason(broker_fills, broker_digest))
+    prior_witness = memo.terminal_witnesses if witness_enabled else ()
+    prior_proved = verify_current_receipts(
+        prior_witness, broker_fills, trade_date=trade_date, scope=scope,
+    ) if prior_witness else {}
+    stage_rows = [row for index,row in enumerate(broker_fills) if index not in prior_proved]
+    if prior_proved:
+        # This is current fresh verification, not a newly committed fill.
+        logger.info("[US_STAGE4][FILL_REVALIDATED_NO_WRITE] cycle_id=%s count=%d reason=%s generation=%s actual_changed_rows=0",
+                    _stage4_cycle_id.get(), len(prior_proved), reason, writer_generation)
+    lost_proof = bool(prior_witness and len(prior_proved) != len(prior_witness))
+    if (stage_rows or not broker_fills) and (lost_proof or reason != "BOUNDED_MEMO_HIT"):
+        # Only changed, unverified or uncleared receipts use the original
+        # atomic writer. Every other current receipt has fresh exact proof.
+        # On a changed/lost proof, all uncovered rows are written so the
+        # old bounded memo age for non-witness rows can never be extended.
+        receipt_copy = []
+        if witness_enabled and len(broker_fills) <= 64:
+            from copy import deepcopy
+            if any(native_identity(row, trade_date) is not None for row in stage_rows):
+                receipt_copy = deepcopy(stage_rows)
+        persist_started = time.monotonic()
+        try:
+            with capture_terminal_receipts(bool(receipt_copy)) as captured:
+                save = save_fills_with_result(stage_rows, trade_date=trade_date)
+        except Exception:
+            memo.invalidate()
+            logger.warning("[US_STAGE4][FILL_PERSIST_FAILED] cycle_id=%s generation=%s reason=%s",
+                           _stage4_cycle_id.get(), writer_generation, reason)
+            raise
         memo.mark_persisted_digest(broker_digest, status=save.get("status", ""))
         if save.get("status") != "OK":
+            logger.warning("[US_STAGE4][FILL_PERSIST_FAILED] cycle_id=%s generation=%s reason=%s",
+                           _stage4_cycle_id.get(), writer_generation, reason)
             raise RuntimeError("US_STAGE4_FILLS_PERSIST_UNVERIFIED")
+        # Retain only complete captures after the current successful save.
+        # Source rows outside this subset retain legacy bounded memo behavior.
+        new_witness = match_capture(captured, receipt_copy, trade_date) if receipt_copy else ()
+        memo.terminal_witnesses = tuple(prior_proved.values()) + new_witness
+        logger.info("[US_STAGE4][FILL_PERSIST_REASON] cycle_id=%s generation=%s reason=%s source_count=%d requested=%d confirmed=%d witness_count=%d elapsed_ms=%.1f",
+                    _stage4_cycle_id.get(), writer_generation,
+                    "TERMINAL_DB_WITNESS_CHANGED" if lost_proof else reason,
+                    len(broker_fills), len(stage_rows), int(save.get("inserted_count") or 0),
+                    len(memo.terminal_witnesses), (time.monotonic()-persist_started)*1000)
         # This timestamp is AFTER save_fills_with_result's transaction has
         # returned, not a surrogate for broker execution time.
         from trader.us.execution.stage4_phase_latency import (
             verified_fill_receive_to_commit,
         )
         fill_receipt_commit_metrics = verified_fill_receive_to_commit(
-            broker_fills,
+            stage_rows,
             committed_utc=datetime.now(timezone.utc).isoformat(),
         )
         logger.info(
@@ -381,27 +523,33 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
             "broker_execution_to_commit=UNKNOWN_IF_NO_EXECUTION_PROOF",
             fill_receipt_commit_metrics,
         )
-    else:
-        logger.info("[US_STAGE4][FILL_SAVE_MEMO_HIT] count=%d verified_prior_save=1", len(broker_fills))
+    elif stage_rows:
+        logger.info("[US_STAGE4][FILL_SAVE_MEMO_HIT] count=%d verified_prior_save=1", len(stage_rows))
     phase.mark("db_fill_persist_or_memo")
     # Partial SOFT stops and trend stage acknowledgments are strategy-state
     # transitions owned by this writer when the Tick no longer writes fills.
     from trader.us.runner.trade_tick_runner import (
         _mark_trend_stages_from_records,_mark_soft_stop_stages_from_records,
     )
-    if fills.get("fills"):
+    if prior_proved:
+        # The exact witness includes the current completed TP and original
+        # metadata without trend/soft-stop tokens. These two consumers are
+        # proven non-applicable to those receipts, not lazily marked DONE.
+        logger.info("[US_STAGE4][CURRENT_FILL_STAGE_REVALIDATED] cycle_id=%s count=%d action=NO_SECONDARY_STAGE",
+                    _stage4_cycle_id.get(), len(prior_proved))
+    if stage_rows:
         from trader.us.db.repos import stage4_current_fill_order_projection
         # Both native stage consumers resolve the same original order; share
         # only exact, fully persisted terminal current-fill metadata within
         # this one phase. ACK, active replay and recovery still read afresh.
         with stage4_current_fill_order_projection(
-            fills["fills"], trade_date=trade_date, scope=scope,
+            stage_rows, trade_date=trade_date, scope=scope,
         ):
             _mark_trend_stages_from_records(
-                fills["fills"],trade_date=trade_date,status="FILLED",
+                stage_rows,trade_date=trade_date,status="FILLED",
             )
             _mark_soft_stop_stages_from_records(
-                fills["fills"],trade_date=trade_date,status="FILLED",
+                stage_rows,trade_date=trade_date,status="FILLED",
             )
     # Do not attribute native fill-driven TP/stop state DB work to the
     # later active-claim replay phase. The original 17s replay observation
@@ -469,6 +617,7 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
         ),
         "filled_rows":len(fills.get("fills") or []),
         "fill_receipt_commit":fill_receipt_commit_metrics,
+        "fill_current_db_witness_count":len(prior_proved),
         "latency":metrics,
     }
 
