@@ -396,9 +396,10 @@ class IsolatedReservationGateway:
                     return blocked("LOCAL_NO_SEND_RETRY_UNPROVEN")
                 fresh_no_send=True
             if _balance_denial_rearm is not None:
-                from .balance_denial_rearm import verify_balance_denial_rearm
+                from .balance_denial_rearm import verify_balance_denial_rearm,NativeKRTpRearm
                 if (_conn is None or _prior_no_send is not None or _prior_soft_fill is not None
-                        or _kr_stage_guard is not None or native_runner or native_infinite or _tqqq_exit_proof is not None
+                        or ((type(_balance_denial_rearm) is NativeKRTpRearm) != (_kr_stage_guard is not None))
+                        or native_runner or native_infinite or _tqqq_exit_proof is not None
                         or not verify_balance_denial_rearm(conn,self,_balance_denial_rearm,scope=scope,
                             identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_order_key,
                             qty=qty,writer_term=writer_term,inventory=inventory,clock=_account_balance_clock)):
