@@ -68,6 +68,8 @@ class IsolatedOwnedNativeBalanceCadence:
 
     def step(self,owner):
         if owner is not self._owner or not owner._owned_balance_active():return "BALANCE_SESSION_FENCED"
+        if self._rt._scope.market=="US" and owner._threads.get("native_balance") is not current_thread():
+            return "BALANCE_SESSION_FENCED"
         if not self._active.acquire(blocking=False):return "BALANCE_CADENCE_BUSY"
         try:
             start=self._clock()

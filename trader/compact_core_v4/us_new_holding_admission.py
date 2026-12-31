@@ -30,6 +30,7 @@ class NativeAdmissionContext:
                 and type(self.owner) is IsolatedUSSessionDriver and self.owner._rt is self.rt
                 and self.owner._balance_cadence is self.cadence and self.cadence._rt is self.rt
                 and self.cadence._owner is self.owner and self.cadence._admission_thread is current_thread()
+                and self.owner._threads.get("native_balance") is current_thread()
                 and self.cadence._active.locked() and self.owner._owned_balance_active())
         except Exception:return False
 

@@ -26,9 +26,25 @@ class OwnedSettledUSHolding(native.NativeBalanceCadence):
         from trader.compact_core_v4.us_entry_policy import evaluate_us_frozen_entry_policy
         from trader.compact_core_v4.buy_risk_preio import BuyRiskPreIOProof
         from trader.compact_core_v4.buy_cash_gate import _micros
-        self.prepare("US",block_balance=False,seed_debt=False)
+        if self.n==0:
+            # The native PREP coverage fixture independently proves an
+            # original empty account before its first genuine BUY.
+            from trader.compact_core_v4.balance_poll import IsolatedBalancePoll
+            def empty_original(h):
+                c=h.c
+                result=IsolatedBalancePoll(c.g,lambda:c.now).poll(scope=c.us,writer_term=1,
+                    read_balance=lambda scope:witness(scope,c.account,c.now,()))
+                self.assertEqual("BALANCE_SOURCE_VERIFIED",result.status)
+                h.snaps={}
+            with patch.object(us.OwnedDriverTest,"refresh",empty_original):
+                self.prepare("US",block_balance=False,seed_debt=False)
+        else:self.prepare("US",block_balance=False,seed_debt=False)
         h=self.h;c=h.c;candidate=c.symbol
-        self.advance(1);self.verified(1);self.hold_wave(self.healthy)
+        self.advance(1)
+        if self.n==0:
+            self.until(lambda:self.source_status()=="BALANCE_NO_ORDINARY_HOLDINGS")
+            self.assertEqual([],self.calls)
+        else:self.verified(1);self.hold_wave(self.healthy)
         h.socket.incoming.append(c.native_packet(candidate,c.now-timedelta(seconds=1),c.quote.last,c.quote.bid,c.quote.ask))
         quote=lambda:h.gate.read(c.us,candidate,now=c.now,max_source_age=timedelta(seconds=5),
             max_observed_age=timedelta(seconds=5),require_two_sided=True)
@@ -61,7 +77,11 @@ class OwnedSettledUSHolding(native.NativeBalanceCadence):
                     .where(c.buy.reserved.c.attempt_id=="a")).scalar_one()==qty
             self.until(settled);self.until(lambda:self.cadence.health()["receipt_notice"]>before)
             with self.lock:self.provider_rows[candidate]=(qty,qty)
-            self.advance(5);self.verified(index)
+            if self.n==0:
+                self.advance(10)
+                self.until(lambda:self.cadence.health()["next_due_monotonic"]>self.clock[0])
+                self.assertEqual([],self.calls)
+            else:self.advance(5);self.verified(index)
             # US requires separate exact terminal cash/custody/roster activation.
             # The account source cannot silently admit a partial or full BUY.
             self.assertNotIn(candidate,self.rt._workset.pb1_holdings)
@@ -109,7 +129,7 @@ class OwnedSettledUSHolding(native.NativeBalanceCadence):
             atr_evidence={"valid":True,"atr14":1.,"two_completed_below_stop":False,"stop":90.})
         h.witnesses[c.symbol]=(a,risk,runner);h.hp=hp
 
-    def restart_owned(self):
+    def restart_owned(self,capacity=None):
         h=self.h;c=h.c;old=self.driver;old_cadence=self.cadence
         self.assertEqual("STOPPED",old.stop(timeout=10).status)
         self.assertEqual("BALANCE_SESSION_FENCED",old_cadence.step(old))
@@ -122,7 +142,7 @@ class OwnedSettledUSHolding(native.NativeBalanceCadence):
         def get(scope):
             with self.lock:self.calls.append(self.source_clock());rows=tuple(CustodyRow(s,*q) for s,q in self.provider_rows.items())
             return witness(scope,self.account,self.source_clock(),rows)
-        self.cadence=IsolatedOwnedNativeBalanceCadence(runtime=self.rt,read_balance=get,interval=10,initial_delay=1,clock=lambda:self.clock[0])
+        self.cadence=IsolatedOwnedNativeBalanceCadence(runtime=self.rt,read_balance=get,interval=10,initial_delay=1,clock=lambda:self.clock[0],initial_pb1_capacity_per_symbol=capacity)
         recovery=IsolatedRecoveryCadence(receipt_runtime=self.rt.receipts,
             boundary_worker=IsolatedBoundaryRecovery(self.g,read_balance=lambda **kw:None,read_original=lambda **kw:None,now=self.source_clock),
             owner_generation="owned-us-admission-restart",phase="AM_START",current_interval=.05,audit_interval=.2,boundary_interval=60)
@@ -214,6 +234,7 @@ class OwnedSettledUSHolding(native.NativeBalanceCadence):
         for forged in ((lambda:True,lambda:True),(self.cadence,self.driver)):
             denied=self.rt.refresh_pb1_balance_source(read_balance=lambda scope:self.fail("unowned source read"),_owned_admission=forged)
             self.assertEqual("BALANCE_SESSION_FENCED",denied.source_status)
+        self.assertEqual("BALANCE_SESSION_FENCED",self.cadence.step(self.driver))
         self.assertEqual(before_gets,len(self.calls));self.assertEqual(before,self.members())
         with self.engine.connect() as db:
             receipts=db.execute(sa.select(self.g.receipts.c.digest).where(self.g.receipts.c.attempt_id=="a",
@@ -302,6 +323,21 @@ class OwnedSettledUSHolding(native.NativeBalanceCadence):
         self.assertEqual(1,c.count(self.g.dispatch_journal))
         print("US_OWNED_HOLDING_BUSY_WRITER",dict(load=self.n,sqlstate55P03=True,lane_available=True,
             elapsed_ms=timings[0]*1000,healthy_sibling=True,retry_admitted=True,duplicates=0),flush=True)
+
+    def test_first_owned_holding_needs_explicit_lane_quota(self):
+        if BASELINE:self.skipTest("candidate only")
+        self.n=0;self.native_buy();c=self.h.c;s=c.symbol;self.terminal();self.witness_new()
+        inbox=self.rt._inbox;key=inbox.key(self.scope,Lane.PB1_PROTECTION)
+        self.advance(10)
+        self.until(lambda:dict(self.cadence.health()["new_holding_admissions"]).get(s)=="US_NEW_HOLDING_LANE_CAPACITY_UNPROVEN")
+        self.assertEqual([],self.calls);self.assertNotIn(s,self.rt._workset.pb1_holdings)
+        with self.engine.connect() as db:self.assertIsNone(db.execute(sa.select(inbox.lanes.c.key).where(inbox.lanes.c.key==key)).scalar_one_or_none())
+        self.restart_owned(capacity=4);self.step_balance()
+        self.until(lambda:s in self.rt._workset.pb1_holdings and self.cadence.snapshot_hint(s) is not None)
+        self.assertEqual(({s},(4,4)),self.members());self.assertEqual(1,len(self.calls))
+        self.hold_wave((s,));self.assertEqual(1,c.count(self.g.dispatch_journal))
+        print("US_OWNED_HOLDING_FIRST",dict(load=0,without_config_gets=0,no_lane=True,
+            explicit_quota=4,new_member=1,owned_gets=1,native_hold=True,duplicates=0),flush=True)
 
 # Avoid repeating inherited cadence tests in this dedicated suite.
 for _name in dir(native.NativeBalanceCadence):
