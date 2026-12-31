@@ -3,7 +3,8 @@
 No implicit time-based reset. A complete independently verified new portfolio
 projection and exact local cash/custody/terminal evidence are required. This
 first slice does not roll the budget with outstanding BUY or SELL reservations,
-nor across trading epochs. Old slot claims stay immutable for audit.
+nor across trading epochs. Real terminal-order slots stay immutable for audit;
+only the separate exact local never-armed BUY proof can release an unused slot.
 """
 from dataclasses import dataclass
 from datetime import datetime,timezone

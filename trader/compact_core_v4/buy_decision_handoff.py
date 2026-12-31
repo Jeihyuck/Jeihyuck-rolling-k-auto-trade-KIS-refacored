@@ -184,7 +184,7 @@ class IsolatedBuyDecisionHandoff:
         if (not isinstance(claim,DurableDecisionClaim) or claim.scope.market!="US"
                 or not isinstance(policy,dict)
                 or any(k in policy for k in ("scope","symbol","style","now","final_qty"))
-                or any(k in reservation for k in ("verified_entry_authorized","policy_witness","_native_evidence","_slot_admission","_protection_holdings","_us_buy_proof"))):
+                or any(k in reservation for k in ("verified_entry_authorized","policy_witness","_native_evidence","_slot_admission","_protection_holdings","_us_buy_proof","_prepared_us_policy_deadline"))):
             return result("US_POLICY_EVIDENCE_UNPROVEN")
         try:
             reason,digest,admission=evaluate_us_frozen_entry_policy(scope=claim.scope,
@@ -193,8 +193,13 @@ class IsolatedBuyDecisionHandoff:
         except (KeyError,TypeError,ValueError,ArithmeticError):
             return result("US_POLICY_EVIDENCE_UNPROVEN")
         if digest is None:return result(reason)
+        policy_deadline=None
+        if getattr(self,"_prepared_buy_quote",None) is not None:
+            try:policy_deadline=policy["snapshot_at"]+policy["max_snapshot_age"]
+            except (ValueError,TypeError,KeyError,ArithmeticError):return result("US_POLICY_EVIDENCE_UNPROVEN")
         return self.reserve_us_native_advisory(claim,policy_witness=digest,
-            verified_entry_authorized=True,_slot_admission=admission,_protection_holdings=policy.get("holdings"),**reservation)
+            verified_entry_authorized=True,_slot_admission=admission,_protection_holdings=policy.get("holdings"),
+            _prepared_us_policy_deadline=policy_deadline,**reservation)
 
     def reserve_us_native_advisory(self, claim, *, quote, now, style, prep,
                                    thresholds, verified_quote_owner, max_quote_age,
@@ -239,7 +244,7 @@ class IsolatedBuyDecisionHandoff:
     def reserve_then_complete(self, claim, *, identity, attempt_id, client_order_key,
                               qty, limit_price, fee_buffer, currency, writer_term,
                               cash_snapshot_id, custody_snapshot_id,
-                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None, _kr_buy_proof=None,_kr_infinite_add=None,_tqqq_buy=None,_tqqq_close_tables=None,_kr_close_tables=None,_protection_holdings=None,_us_buy_proof=None):
+                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None, _kr_buy_proof=None,_kr_infinite_add=None,_tqqq_buy=None,_tqqq_close_tables=None,_kr_close_tables=None,_protection_holdings=None,_us_buy_proof=None,_prepared_us_policy_deadline=None):
         result = lambda status: HandoffResult(status, attempt_id)
         if (not isinstance(claim, DurableDecisionClaim) or claim.scope != claim.item.event.scope
                 or event_identity(claim.item) != claim.identity or not isinstance(identity, SemanticActionIdentity)):
@@ -328,11 +333,29 @@ class IsolatedBuyDecisionHandoff:
                     return result("ADVISORY_CLAIM_STALE")
                 if not allowed_now():return result(advisory_fence_status(self._session))
                 if not native_current():return result("NATIVE_QUOTE_GENERATION_FENCED")
-                reserve = self.cash_gate.reserve_initial_buy(scope=claim.scope, identity=identity,
-                    symbol=claim.item.event.symbol, attempt_id=attempt_id, client_order_key=client_order_key,
-                    qty=qty, limit_price=limit_price, fee_buffer=fee_buffer, currency=currency,
-                    writer_term=writer_term, cash_snapshot_id=cash_snapshot_id, custody_snapshot_id=custody_snapshot_id,
-                    verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c, _slot_admission=_slot_admission,_kr_infinite_add=_kr_infinite_add,_tqqq_buy=_tqqq_buy,_tqqq_close_tables=_tqqq_close_tables,_kr_close_tables=_kr_close_tables)
+                def reserve_cash(**retry):
+                    return self.cash_gate.reserve_initial_buy(scope=claim.scope, identity=identity,
+                        symbol=claim.item.event.symbol, attempt_id=attempt_id, client_order_key=client_order_key,
+                        qty=qty, limit_price=limit_price, fee_buffer=fee_buffer, currency=currency,
+                        writer_term=writer_term, cash_snapshot_id=cash_snapshot_id, custody_snapshot_id=custody_snapshot_id,
+                        verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized,
+                        _conn=c,_slot_admission=_slot_admission,_kr_infinite_add=_kr_infinite_add,_tqqq_buy=_tqqq_buy,
+                        _tqqq_close_tables=_tqqq_close_tables,_kr_close_tables=_kr_close_tables,**retry)
+                reserve=reserve_cash()
+                prepared_retry=False
+                quote_guard=getattr(self,"_prepared_buy_quote",None) if identity.strategy_owner=="US_STANDARD" else None
+                if (quote_guard is not None and _us_buy_proof is not None and _slot_admission is not None
+                        and reserve.status in ("SLOT_SNAPSHOT_REFRESH_REQUIRED","US_PROJECTED_EXPOSURE_REFRESH_REQUIRED",
+                            "SYMBOL_BUY_PENDING","SEMANTIC_CLAIM_BLOCKED")):
+                    from .us_prepared_buy_retirement import recover_prepared_buy,PreparedUSBuyRetry,RETIRED
+                    recovery=recover_prepared_buy(c,quote_guard,claim,_us_buy_proof,_slot_admission,_protection_holdings,
+                        _prepared_us_policy_deadline,identity=identity,attempt_id=attempt_id,client_key=client_order_key,qty=qty,price_micros=price,
+                        fee_micros=fee,currency=currency,writer_term=writer_term,cash_snapshot_id=cash_snapshot_id,
+                        custody_snapshot_id=custody_snapshot_id,native_evidence=_native_evidence,event_digest=digest)
+                    if recovery==RETIRED:return result(RETIRED)
+                    if type(recovery) is PreparedUSBuyRetry and reserve.status=="SEMANTIC_CLAIM_BLOCKED":
+                        reserve=reserve_cash(_prepared_us_retry=recovery)
+                        prepared_retry=reserve.status=="CASH_RESERVED_NOT_DISPATCH_AUTHORIZED"
                 if reserve.status != "CASH_RESERVED_NOT_DISPATCH_AUTHORIZED":
                     return result(reserve.status)
                 coverage=None
@@ -371,6 +394,7 @@ class IsolatedBuyDecisionHandoff:
                     if not check:raise PreparedUSBuyQuoteUnproven()
                     if coverage is not None and not coverage.deadlines_current(check.checked_at):raise PreparedProtectionUnproven()
                     if not self._session.window.allows(claim.scope,Lane.ENTRY,check.checked_at):raise SessionReservationExpired()
+                    if prepared_retry and check.checked_at>_prepared_us_policy_deadline:raise PreparedUSBuyQuoteUnproven()
                 return result("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED")
         except PreparedProtectionUnproven:
             return result("US_PROTECTION_COVERAGE_UNPROVEN")
