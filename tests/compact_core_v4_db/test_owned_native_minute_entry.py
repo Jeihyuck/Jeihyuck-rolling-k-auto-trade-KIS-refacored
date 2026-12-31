@@ -215,6 +215,31 @@ class OwnedNativeMinuteCandidate(unittest.TestCase):
     def health_state(self):
         return self.source.health()[self.symbol]
 
+    def restart_driver(self):
+        from trader.compact_core_v4.native_ws_ingress import NativeSubscription
+        h=self.h
+        if self.market=="KR":
+            from trader.compact_core_v4.kr_session_runtime import IsolatedKRSessionRuntime
+            old=self.rt
+            self.rt=IsolatedKRSessionRuntime(gateway=h.g,cash_gate=h.buy,protection_window=old._protection.window,
+                entry_window=old._entry.window,workset=old._workset,clock=lambda:h.t.now,writer_term=1)
+            h.rt=self.rt
+            h.w.wire_start(self.rt,[NativeSubscription(s) for s in h.symbols+(self.symbol,)],term=2)
+            template=h.create_driver(h.evaluate,blocked=False)
+            self.coordinator=h.w.coordinator;self.bridge=h.w.bridge;self.recovery=template._recovery;self.urgent=template._urgent_inputs
+        else:
+            c=h.c;c.restart(h.hp,c.expected);self.rt=c.runtime
+            h.wire_start(self.rt,[NativeSubscription(s,"NASDAQ") for s in h.symbols+(self.symbol,)],term=2)
+            self.coordinator=h.coordinator;self.bridge=h.bridge;self.recovery=h.make_recovery(blocked=False,owner="minute-restarted")
+            self.urgent=h.urgent_inputs
+        self.source=self.Source(runtime=self.rt,read_minutes=self.read,evaluate_entry=self.evaluate_entry,
+            clock=lambda:self.clock[0],interval=5)
+        self.driver=self.driver_cls(coordinator=self.coordinator,bridge=self.bridge,recovery=self.recovery,
+            evaluate=h.evaluate,urgent_inputs=self.urgent,term=1,interval=.05,minute_entry=self.source)
+        self.addCleanup(lambda:self.driver.stop(timeout=10));h.driver=self.driver
+        if self.market=="KR":h.w.driver=self.driver
+        self.assertTrue(self.driver.start())
+
     def actual_positive(self,market):
         self.setup_market(market);h=self.h
         self.assertTrue(self.driver.start());self.assertTrue(self.entered.wait(5))
@@ -239,22 +264,30 @@ class OwnedNativeMinuteCandidate(unittest.TestCase):
         self.assertEqual(1,len(self.callback_calls));self.assertEqual(1,self.health_state()["offered"])
         self.assertEqual(len(self.original),self.health_state()["completed_count"])
         self.assertEqual(len(self.original)-1,self.health_state()["history_only"])
+        self.override=lambda after:self.batch(after,(self.original[-1],))
         self.clock[0]+=5;self.until(lambda:len(self.calls)==2 and not self.health_state()["active"])
         self.assertEqual(1,len(self.callback_calls));self.assertEqual(["a"],self.transport.requests)
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         self.clock[0]+=10
         self.assertEqual("MINUTE_OWNER_FENCED",self.source.step(self.driver));self.assertEqual(2,len(self.calls))
+        self.override=None
+        self.restart_driver()
+        self.until(lambda:len(self.calls)==3 and self.health_state()["status"]=="MINUTE_ALL_ADMITTED_OR_OBSERVATION"
+            and not self.health_state()["active"])
+        self.assertEqual(0,self.health_state()["offered"]);self.assertEqual(1,len(self.callback_calls))
+        self.assertEqual(["a"],self.transport.requests)
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("OWNED_NATIVE_MINUTE_ENTRY",dict(market=market,completed=len(self.original),historical_orders=0,
             callback_count=len(self.callback_calls),fake_buys=1,duplicates=0,protection_while_source_blocked=len(h.symbols),
-            after_stop_source_calls=0),flush=True)
+            after_stop_source_calls=0,restart_exact_replay=True),flush=True)
 
     def test_kr_original_source_owned_entry_and_protection(self):self.actual_positive("KR")
     def test_us_original_source_owned_entry_and_protection(self):self.actual_positive("US")
 
-    def test_kr_missing_partial_future_correction_remain_unverified(self):
+    def actual_negative(self,market):
         from dataclasses import replace
         import json
-        self.setup_market("KR");self.block=False
+        self.setup_market(market);self.block=False
         self.override=lambda after:self.batch(after,original_pages_complete=False)
         self.assertTrue(self.driver.start())
         def reached(count,status):
@@ -267,17 +300,89 @@ class OwnedNativeMinuteCandidate(unittest.TestCase):
             original_observed_at=self.clock_source()+timedelta(seconds=1)),))
         self.clock[0]+=5;reached(3,"MINUTE_SOURCE_UNVERIFIED")
         self.assertEqual([],self.callback_calls)
+        # Duplicate native fields cannot be canonicalized last-wins.
+        duplicated=replace(self.original[0],raw_json=self.original[0].raw_json[:-1]+',"volume":999}')
+        self.override=lambda after:self.batch(after,(duplicated,)+self.original[1:])
+        self.clock[0]+=5;reached(4,"MINUTE_SOURCE_UNVERIFIED")
         self.override=lambda after:self.batch(after)
-        self.clock[0]+=5;reached(4,"MINUTE_ALL_ADMITTED_OR_OBSERVATION")
+        self.clock[0]+=5;reached(5,"MINUTE_ALL_ADMITTED_OR_OBSERVATION")
         self.until(lambda:len(self.callback_calls)==1)
         # Coherent changed native price with same minute/sequence is not
         # silently accepted, even if the source offers a full verified page.
         raw=json.loads(self.original[-1].raw_json);raw["volume"]=int(raw["volume"])+1
         changed=replace(self.original[-1],raw_json=json.dumps(raw,sort_keys=True))
-        self.override=lambda after:self.batch(after,(changed,))
-        self.clock[0]+=5;reached(5,"MINUTE_REBUILD_REQUIRED")
+        self.override=lambda after:self.batch(after,(changed,)) if market=="KR" else self.batch(after,(self.original[-1],),generation="new-unproven-generation")
+        self.clock[0]+=5;reached(6,"MINUTE_REBUILD_REQUIRED")
         self.assertTrue(self.health_state()["rebuild_required"])
-        self.assertEqual([],self.h.fake.requests);self.assertEqual([],self.h.buy_fake.requests)
+        self.assertEqual([],self.h.fake.requests)
+        if market=="KR":self.assertEqual([],self.h.buy_fake.requests)
         self.assertEqual(1,len(self.callback_calls))
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
-        print("OWNED_NATIVE_MINUTE_NEGATIVE",dict(gap=True,partial=True,future=True,correction=True,orders=0),flush=True)
+        self.override=lambda after:self.batch(after,self.original[:-1]+(changed,)) if market=="KR" else self.batch(after,generation="new-unproven-generation")
+        self.restart_driver()
+        reached(7,"MINUTE_REBUILD_REQUIRED")
+        self.assertTrue(self.health_state()["rebuild_required"]);self.assertEqual(1,len(self.callback_calls))
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("OWNED_NATIVE_MINUTE_NEGATIVE",dict(market=market,gap=True,partial=True,future=True,duplicate_field=True,
+            correction=(market=="KR"),generation_change=(market=="US"),restart_conflict_rejected=True,orders=0),flush=True)
+
+    def test_kr_missing_partial_future_correction_remain_unverified(self):self.actual_negative("KR")
+    def test_us_missing_partial_future_correction_remain_unverified(self):self.actual_negative("US")
+
+    def eight_source_driver(self,*,unverified_old=False):
+        from dataclasses import replace
+        from threading import Event
+        self.setup_market("KR");h=self.h
+        names=("000001","000002","000003","000004","000005","000006","000007",self.symbol)
+        eligible=frozenset({self.symbol,"000002"} if unverified_old else {self.symbol})
+        self.rt._workset=replace(self.rt._workset,observation_candidates=frozenset(names),entry_candidates=eligible)
+        blocker=Event();quote_ready=Event();self.addCleanup(blocker.set);self.addCleanup(quote_ready.set)
+        received=[];self.eight_received=received;self.eight_block=blocker;self.eight_quote=quote_ready
+        if unverified_old:
+            # Already durable original native minute from another source
+            # generation; it has no confirmed replacement/retirement proof.
+            b,w=adapt_rows(self.item,"KR",self.rt._entry.window.market_close)
+            self.assertEqual(("QUEUED",),self.rt.offer_bars(((b,w),)))
+        def original_source(scope,symbol,after):
+            self.assertEqual(self.scope,scope);received.append(symbol)
+            if symbol==names[0]:self.assertTrue(blocker.wait(15))
+            if symbol==self.symbol:self.assertTrue(quote_ready.wait(15))
+            return self.Batch(scope,symbol,self.source_id,"native-eight-"+symbol,after,
+                self.original if after is None else (),True,True)
+        self.source=self.Source(runtime=self.rt,read_minutes=original_source,evaluate_entry=self.evaluate_entry,
+            clock=lambda:self.clock[0],interval=5,workers=2)
+        self.driver=self.driver_cls(coordinator=self.coordinator,bridge=self.bridge,recovery=self.recovery,
+            evaluate=h.evaluate,urgent_inputs=self.urgent,term=1,interval=.05,minute_entry=self.source)
+        h.driver=self.driver;h.w.driver=self.driver;self.addCleanup(lambda:self.driver.stop(timeout=10))
+        self.assertTrue(self.driver.start())
+        self.until(lambda:names[0] in received and self.source.health()[names[0]]["active"])
+        h.push(self.symbol,25,bid=24,ask=25,vwap=19)
+        self.until(lambda:h.w.gate.read(self.scope,self.symbol,now=h.t.now,max_source_age=timedelta(seconds=3),
+            max_observed_age=timedelta(seconds=3),require_two_sided=True) is not None)
+        for s in h.symbols:h.push(s,100)
+        self.until(lambda:all(self.driver.health()["protection"].get(s,{}).get("last_status")=="CANONICAL_KR_PB1_THRESHOLD_HOLD_RECORDED" for s in h.symbols))
+        quote_ready.set()
+        self.until(lambda:all(self.source.health()[s]["completed_count"]==len(self.original)
+            for s in names[1:] if not (unverified_old and s==self.symbol)))
+        if unverified_old:
+            self.until(lambda:self.source.health()[self.symbol]["rebuild_required"])
+            self.until(lambda:self.driver.health()["lanes"]["entry"]["last_status"]=="ENTRY_PENDING_SOURCE_UNPROVEN")
+            self.assertEqual([],self.callback_calls)
+            e=self.rt._inbox.events;k=self.rt._inbox.key(self.scope,Lane.ENTRY)
+            with h.engine.connect() as db:
+                rows=db.execute(sa.select(e.c.symbol,e.c.state).where(e.c.lane_key==k)).all()
+            self.assertCountEqual([(self.symbol,"PENDING"),("000002","PENDING")],rows)
+            self.assertEqual([],h.buy_fake.requests)
+        else:
+            self.until(lambda:hasattr(self,"transport") and self.transport.requests==["a"])
+            self.assertEqual(1,len(self.callback_calls));self.assertEqual(1,self.source.health()[self.symbol]["offered"])
+            self.assertTrue(all(self.source.health()[s]["offered"]==0 for s in names if s!=self.symbol))
+        self.assertTrue(self.source.health()[names[0]]["active"])
+        blocker.set();self.until(lambda:not self.source.health()[names[0]]["active"])
+        self.assertEqual(8,len(received));self.assertEqual(8,len(set(received)))
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("OWNED_NATIVE_MINUTE_EIGHT_SCOPE",dict(candidates=8,source_blocked=1,other_sources_progress=7,
+            protection=5,unverified_fifo_preserved=unverified_old,fake_buys=0 if unverified_old else 1,duplicates=0),flush=True)
+
+    def test_eight_sources_one_blocked_native_protection_and_valid_buy(self):self.eight_source_driver()
+    def test_eight_sources_unproved_older_head_remains_visible_and_fenced(self):self.eight_source_driver(unverified_old=True)

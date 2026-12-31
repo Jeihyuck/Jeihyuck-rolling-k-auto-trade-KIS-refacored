@@ -44,6 +44,14 @@ class NativeMinuteBatch:
     verified_native_scope:bool
 
 
+def _unique_object(pairs):
+    out={}
+    for key,value in pairs:
+        if key in out:raise ValueError("duplicate original native minute field")
+        out[key]=value
+    return out
+
+
 def _aware(v):return isinstance(v,datetime) and v.tzinfo is not None and v.utcoffset() is not None
 
 
@@ -126,7 +134,7 @@ class IsolatedOwnedNativeMinuteEntry:
                     or not _aware(record.original_observed_at) or record.original_observed_at>now
                     or not isinstance(record.raw_json,str) or len(record.raw_json)>8192):
                 return "MINUTE_SOURCE_UNVERIFIED",None
-            try:raw=json.loads(record.raw_json)
+            try:raw=json.loads(record.raw_json,object_pairs_hook=_unique_object)
             except (ValueError,TypeError):return "MINUTE_SOURCE_UNVERIFIED",None
             if (not isinstance(raw,dict) or any(k in raw and raw[k] is not True
                     for k in ("complete","completed","is_complete","is_final"))):
@@ -164,7 +172,8 @@ class IsolatedOwnedNativeMinuteEntry:
             packets.append((b,snapshot))
         if opening and reconstructed!=prior:return "MINUTE_REBUILD_REQUIRED"
         st.window=win;st.generation=batch.generation;st.last=bars[-1]
-        if opening:st.validated.update(reconstructed)
+        if opening:
+            with self._guard:st.validated.update(reconstructed)
         # Startup/restart builds all historical observations; only the last
         # original completed minute is a newly actionable wake. It is passed
         # to the unchanged native timing/entry policy, never a BUY decision.
@@ -183,10 +192,13 @@ class IsolatedOwnedNativeMinuteEntry:
                 st.filtered+=1;st.pending.pop(0);continue
             if status in (("QUEUED",),("DUPLICATE",)):
                 for item in bind_completed_bar(b,w,self._rt._workset):
-                    ident=event_identity(item);st.validated[ident]=encode(item)[1]
+                    ident=event_identity(item)
+                    with self._guard:st.validated[ident]=encode(item)[1]
                 if status==("QUEUED",):st.offered+=1
                 st.pending.pop(0);owner._wake_lane(Lane.ENTRY);continue
-            if status==("IDENTITY_CONFLICT",):st.blocked=True;return "MINUTE_REBUILD_REQUIRED"
+            if status==("IDENTITY_CONFLICT",):
+                with self._guard:st.blocked=True
+                return "MINUTE_REBUILD_REQUIRED"
             return "MINUTE_ENTRY_OFFER_"+str(status[0] if len(status)==1 else "UNPROVEN")
         return "MINUTE_ALL_ADMITTED_OR_OBSERVATION"
 
@@ -221,7 +233,8 @@ class IsolatedOwnedNativeMinuteEntry:
                 if status=="MINUTE_WINDOW_UPDATED":
                     if st.validated:owner._wake_lane(Lane.ENTRY)
                     status=self._flush(owner,st)
-            if status=="MINUTE_REBUILD_REQUIRED":st.blocked=True
+            if status=="MINUTE_REBUILD_REQUIRED":
+                with self._guard:st.blocked=True
             return status
         except (ValueError,TypeError,KeyError,ArithmeticError,AttributeError,sa.exc.SQLAlchemyError):
             status="MINUTE_SOURCE_UNVERIFIED";return status
@@ -245,10 +258,24 @@ class IsolatedOwnedNativeMinuteEntry:
         if not self._entry_current(owner):return "ENTRY_OWNER_OR_SESSION_FENCED"
         rt=self._rt;e=rt._inbox.events;k=rt._inbox.key(self._scope,Lane.ENTRY)
         with rt._gateway.engine.connect() as db:
-            row=db.execute(sa.select(e.c.symbol,e.c.identity,e.c.digest).where(
-                e.c.lane_key==k,e.c.state=="PENDING").order_by(e.c.id).limit(1)).one_or_none()
+            row=db.execute(sa.select(e).where(e.c.lane_key==k,e.c.state.in_(("PENDING","CLAIMED")))
+                .order_by(sa.case((e.c.state=="CLAIMED",0),else_=1),e.c.id).limit(1)).mappings().one_or_none()
         if row is None:return "ENTRY_NO_PENDING"
-        return "ENTRY_NATIVE_HEAD_VERIFIED" if self._valid_entry(*row) else "ENTRY_PENDING_SOURCE_UNPROVEN"
+        try:item=rt._inbox._verified_row(row,self._scope,Lane.ENTRY)
+        except (ValueError,TypeError,KeyError,AttributeError):return "ENTRY_PENDING_SOURCE_UNPROVEN"
+        if (item.event.source_id==self._source and item.event.clock_source is ClockSource.NATIVE_EXCHANGE
+                and self._scope.market=="US" and hasattr(rt._buy,"expiries")):
+            # The existing #834 exact no-send stale retirement owns all
+            # economic checks and claim disposition. Never infer from age
+            # alone: only let its normal runtime claim inspect the old head.
+            from .us_entry_expiry import native_entry_expired
+            if native_entry_expired(item,self._gate.clock()):return "ENTRY_EXACT_EXPIRED_HEAD_REVIEW"
+        if row["state"]=="CLAIMED":return "ENTRY_ACTIVE_CLAIM_REVIEW_REQUIRED"
+        if (item.event.source_id==self._source and item.event.clock_source is ClockSource.NATIVE_EXCHANGE
+                and self._gate.prior_session_item(item)):
+            return "ENTRY_EXACT_PRIOR_SESSION_REVIEW"
+        return ("ENTRY_NATIVE_HEAD_VERIFIED" if self._valid_entry(row["symbol"],row["identity"],row["digest"])
+                else "ENTRY_PENDING_SOURCE_UNPROVEN")
 
     def evaluate(self,owner,claim):
         if not self._entry_current(owner):return "ENTRY_OWNER_OR_SESSION_FENCED"
@@ -259,6 +286,8 @@ class IsolatedOwnedNativeMinuteEntry:
             return "ENTRY_NATIVE_SOURCE_UNPROVEN"
         # Existing policy callback and native handoff/gateway remain unique.
         # Its return is never reported as authorized/fill/terminal success.
+        if not self._entry_current(owner) or not self._valid_entry(claim.item.event.symbol,claim.identity,encode(claim.item)[1]):
+            return "ENTRY_NATIVE_SOURCE_FENCED_BEFORE_CALLBACK"
         self._evaluate(claim)
         return "ENTRY_CALLBACK_RETURNED_NOT_ORDER_PROOF"
 

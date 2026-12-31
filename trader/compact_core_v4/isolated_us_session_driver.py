@@ -162,14 +162,18 @@ class _IsolatedOwnedProtectionDriver:
             version=self._versions[Lane.ENTRY]
             if not self._wake[Lane.ENTRY].is_set():return "ENTRY_WAIT_NATIVE_SOURCE"
         head=self._minute_entry.pending_head(self)
-        if head!="ENTRY_NATIVE_HEAD_VERIFIED":
+        if head not in ("ENTRY_NATIVE_HEAD_VERIFIED","ENTRY_EXACT_EXPIRED_HEAD_REVIEW","ENTRY_EXACT_PRIOR_SESSION_REVIEW"):
             with self._guard:
                 if self._versions[Lane.ENTRY]==version:self._wake[Lane.ENTRY].clear()
             return head
         claim=self._rt.claim_next(Lane.ENTRY,term=self._term)
         if claim.claim is None:
-            with self._guard:
-                if self._versions[Lane.ENTRY]==version:self._wake[Lane.ENTRY].clear()
+            if claim.status in ("PRIOR_SESSION_EXPIRED","US_ENTRY_MINUTE_EXPIRED_NO_ORDER"):
+                # Existing exact retirement completed; bounded next loop, not catch-up.
+                self._wake_lane(Lane.ENTRY)
+            else:
+                with self._guard:
+                    if self._versions[Lane.ENTRY]==version:self._wake[Lane.ENTRY].clear()
             return claim.status
         try:return self._minute_entry.evaluate(self,claim.claim)
         finally:self._wake_lane(Lane.ENTRY)
