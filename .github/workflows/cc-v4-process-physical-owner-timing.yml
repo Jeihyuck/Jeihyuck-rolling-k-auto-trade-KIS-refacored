@@ -69,8 +69,9 @@ jobs:
           arm=None
           for line in Path(sys.argv[1]).read_text().splitlines():
               if line.startswith("V4_PROCESS_TIMING_ARM "):arm=line.split()[-1]
-              if line.startswith("V4_PROCESS_TIMING_SAMPLES "):
-                  _,n,method,raw=line.split(" ",3);v=ast.literal_eval(raw)
+              if "V4_PROCESS_TIMING_SAMPLES " in line:
+                  assert line.count("V4_PROCESS_TIMING_SAMPLES ")==1
+                  _,n,method,raw=line[line.index("V4_PROCESS_TIMING_SAMPLES "):].split(" ",3);v=ast.literal_eval(raw)
                   assert len(v)==3 and all(type(i) is float and i>0 and math.isfinite(i) for i in v)
                   samples.setdefault((arm,int(n),int(method)),[]).extend(v)
           for a in ["base","candidate"]:
