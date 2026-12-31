@@ -274,12 +274,15 @@ class IsolatedDecisionReservationHandoff:
             # proof and absence of any linked outcome make this a benign
             # stale claim. Contradictory/missing evidence still raises.
             from .kr_native_hold_health import valid_native_threshold_hold
+            buy=self.inbox.metadata.tables.get("cc_v4_iso_buy_advisory")
+            if buy is None:raise
             with self.inbox.engine.connect() as c:
                 final=c.execute(sa.select(e).where(e.c.id==event["id"],e.c.lane_key==k,
                     e.c.identity==claim.identity,e.c.symbol==claim.item.event.symbol,
                     e.c.state=="NO_ORDER",e.c.token.is_(None),e.c.term.is_(None),
                     e.c.urgent_hard.is_(False),e.c.digest==digest,e.c.payload==p,
-                    ~sa.exists(sa.select(self.outcomes.c.identity).where(self.outcomes.c.identity==claim.identity))
+                    ~sa.exists(sa.select(self.outcomes.c.identity).where(self.outcomes.c.identity==claim.identity)),
+                    ~sa.exists(sa.select(buy.c.identity).where(buy.c.identity==claim.identity))
                     )).mappings().one_or_none()
                 if final is not None and valid_native_threshold_hold(final["coverage_proof"],final["coverage_digest"],
                         claim,writer_term,final["no_order_reason"],digest):

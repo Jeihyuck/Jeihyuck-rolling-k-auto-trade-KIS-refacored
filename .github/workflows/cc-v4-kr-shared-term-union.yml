@@ -41,7 +41,7 @@ jobs:
           cp tests/compact_core_v4_db/owned_close_controller_fixture.py tests/compact_core_v4_db/test_owned_close_controller_baseline.py "$RUNNER_TEMP/hold-old/tests/compact_core_v4_db/"
           git -C "$RUNNER_TEMP/hold-old" diff --exit-code HEAD -- trader migrations
           test "$(git diff --name-only "$old" HEAD -- trader migrations | sort)" = "$(printf '%s\n' trader/compact_core_v4/decision_reservation_handoff.py trader/compact_core_v4/durable_decision_inbox.py trader/compact_core_v4/kr_native_hold_health.py | sort)"
-          test "$(git rev-parse HEAD:trader/compact_core_v4/decision_reservation_handoff.py)" = f095b76b4c80368769ccef18154f106a20a34688
+          test "$(git rev-parse HEAD:trader/compact_core_v4/decision_reservation_handoff.py)" = 13f1e3fc67d85ecb8311f548b69001c3b9cae924
           test "$(git rev-parse HEAD:trader/compact_core_v4/durable_decision_inbox.py)" = b2981db7eb04dbd0230f6da02660ad304ae4333e
           test "$(git rev-parse HEAD:trader/compact_core_v4/kr_native_hold_health.py)" = 206013821b3de563994623eabc12dbddf6b43f1a
           cat > "$RUNNER_TEMP/hold-run.py" <<'PY'
