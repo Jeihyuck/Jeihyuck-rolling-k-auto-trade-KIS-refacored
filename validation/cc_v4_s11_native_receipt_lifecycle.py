@@ -266,6 +266,8 @@ def da_replay(inputs):
                 with engine.connect() as db:
                     app=app_for(db,o)
                     n=db.execute(sa.select(sa.func.count()).select_from(evidence)).scalar_one()
+                    pr=dict(db.execute(sa.select(projection).where(projection.c.settlement_key==result.atomic_decision.settlement_key)).mappings().one())
+                assert (pr["qty"],pr["notional"])==(app["applied_qty"],Decimal(app["applied_notional"]))
                 vs=next(x["application"] for x in case["steps"] if x["receipt_digest"]==r["receipt_digest"])
                 assert app==vs,(market,side,app,vs)
                 again=route(engine=engine,observation=obs,release=release,apply_atomic_economic_delta=apply,apply_legacy=no_legacy)
@@ -273,9 +275,10 @@ def da_replay(inputs):
                 with engine.connect() as db:
                     assert db.execute(sa.select(sa.func.count()).select_from(evidence)).scalar_one()==n
                     assert app_for(db,o)==app
+                    assert dict(db.execute(sa.select(projection).where(projection.c.settlement_key==result.atomic_decision.settlement_key)).mappings().one())==pr
                 seen.append(dict(side=side,cumulative_qty=o["cumulative_qty"],raw_kr=market=="KR",
                     applied=app,decision_qty_delta=result.atomic_decision.qty_delta,decision_notional_delta=str(result.atomic_decision.notional_delta),
-                    duplicate_delta0=True))
+                    duplicate_delta0=True,actual_da_test_projection_qty=pr["qty"],actual_da_test_projection_notional=str(pr["notional"])))
                 replayed.append(obs)
         # Actual source-derived decision quantity for KR from identical
         # external position/tick evidence. US full original signed BUY contract
@@ -292,8 +295,9 @@ def da_replay(inputs):
                 .where(applications.c.market==market).order_by(applications.c.side)).mappings().all()])
             assert apps==case["final_apps"],(apps,case["final_apps"])
             assert sum((1 if a["side"]=="BUY" else -1)*a["applied_qty"] for a in apps)==0
-            projection_count=db.execute(sa.select(sa.func.count()).select_from(projection)).scalar_one()
-            assert projection_count==2
+            pr_rows=db.execute(sa.select(projection.c.qty,projection.c.notional)).all()
+            assert sorted(pr_rows)==sorted((a["applied_qty"],Decimal(a["applied_notional"])) for a in apps)
+            assert len(pr_rows)==2
         results.append(dict(market=market,load=case["load"],applications=apps,steps=seen,economic_equivalent=True,
             v4_actual_final_custody=case["final_qty"],da_derived_ledger_net_qty=0,da_orderable_qty_not_attested=True,
             v4_actual_cash=case["final_cash"],da_native_cash_not_attested=True,decisions=parity,
