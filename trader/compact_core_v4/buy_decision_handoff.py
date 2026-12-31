@@ -363,8 +363,14 @@ class IsolatedBuyDecisionHandoff:
                 if not allowed_now():raise SessionReservationExpired()
                 check=quote_guard.live(_us_buy_proof) if quote_guard is not None else True
                 if not check:raise PreparedUSBuyQuoteUnproven()
-                if coverage is not None and not coverage.live(gate.runtime,c):raise PreparedProtectionUnproven()
-                if quote_guard is not None and not quote_guard.still_current(check,_us_buy_proof):raise PreparedUSBuyQuoteUnproven()
+                if coverage is not None:
+                    if not coverage.live(gate.runtime,c):raise PreparedProtectionUnproven()
+                    if not allowed_now():raise SessionReservationExpired()
+                if quote_guard is not None:
+                    check=quote_guard.still_current(check,_us_buy_proof,coverage=coverage)
+                    if not check:raise PreparedUSBuyQuoteUnproven()
+                    if coverage is not None and not coverage.deadlines_current(check.checked_at):raise PreparedProtectionUnproven()
+                    if not self._session.window.allows(claim.scope,Lane.ENTRY,check.checked_at):raise SessionReservationExpired()
                 return result("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED")
         except PreparedProtectionUnproven:
             return result("US_PROTECTION_COVERAGE_UNPROVEN")

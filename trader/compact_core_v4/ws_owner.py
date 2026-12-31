@@ -166,13 +166,16 @@ class ScopedWSOwner:
                 return None
             return self._quotes.read(scope, current.source_id, symbol, **freshness)
 
-    def read_native_buy(self,owner:WSOwner,symbol:str,**freshness):
+    def read_native_buy(self,owner:WSOwner,symbol:str,*,coverage_events=(),**freshness):
         """Latest acknowledged native order quote only, not protected fallback."""
         with self._lock:
             if owner.scope.market!="US" or self._active.get(owner.scope)!=owner:return None
             quote=self.read(owner.scope,symbol,**freshness)
             if quote is None:return None
             if self._native_buy_latest[owner.scope].get(symbol)!=(quote.event.sequence,True):return None
+            # Same owner lock for the candidate and all already verified HOLD
+            # source generations/subscription floors; no DB or network lock.
+            if not all(self.is_event_current(owner,event) for event in coverage_events):return None
             return quote
 
     def retire(self, owner: WSOwner, *, verified_disconnect: bool) -> bool:

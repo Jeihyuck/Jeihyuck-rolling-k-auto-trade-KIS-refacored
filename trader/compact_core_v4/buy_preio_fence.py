@@ -11,7 +11,7 @@ from threading import Lock
 from uuid import uuid4
 import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
-from .decision_events import Scope
+from .decision_events import Scope,Lane
 from .decision_payload import _dump,_scope,encode,event_identity
 from .native_quote_generation_fence import NativeQuoteGenerationFence
 from .buy_cash_gate import IsolatedBuyCashGate
@@ -220,7 +220,7 @@ class IsolatedBuyPreIOFence:
         guard=getattr(self,"_prepared_buy_quote",None)
         if guard is None or p.identity.strategy_owner!="US_STANDARD":return True
         proof=t.get("prepared_buy_quote")
-        return proof is not None and guard.still_current(check,proof,p.risk_proof,p.armed_at)
+        return proof is not None and guard.still_current(check,proof,p.risk_proof,p.armed_at,coverage=t.get("prepared_coverage"))
 
     def _native_generation_current(self,c,p,t):
         if self._native_quote_fence is None or p.identity.strategy_owner not in ("KR_INFINITE","TQQQ_INFINITE"):return True
@@ -253,8 +253,13 @@ class IsolatedBuyPreIOFence:
             check=self._prepared_buy_quote_current(p,t)
             if not check:return None
             if not self._prepared_protection_current(c,p,t):return None
+            if t.get("prepared_coverage") is not None and not self._allows_buy_session(scope,identity):return None
             check=self._prepared_buy_quote_still_current(p,t,check)
             if not check:return None
+            if t.get("prepared_buy_quote") is not None:
+                coverage=t.get("prepared_coverage")
+                if coverage is not None and not coverage.deadlines_current(check.checked_at):return None
+                if not self._session.window.allows(scope,Lane.ENTRY,check.checked_at):return None
             audit={}
             if t.get("prepared_buy_quote") is not None:
                 p=replace(p,us_buy_quote_digest=t["prepared_buy_quote"].digest,us_buy_arm_quote_digest=check.digest)
@@ -292,8 +297,13 @@ class IsolatedBuyPreIOFence:
             check=self._prepared_buy_quote_current(p,t)
             if not check:return "FINAL_NATIVE_QUOTE_FENCED"
             if not self._prepared_protection_current(c,p,t):return "FINAL_PREIO_FENCED"
+            if t.get("prepared_coverage") is not None and not self._allows_buy_session(p.scope,p.identity):return session_fence_status(self._session,"FINAL")
             check=self._prepared_buy_quote_still_current(p,t,check)
             if not check:return "FINAL_NATIVE_QUOTE_FENCED"
+            if t.get("prepared_buy_quote") is not None:
+                coverage=t.get("prepared_coverage")
+                if coverage is not None and not coverage.deadlines_current(check.checked_at):return "FINAL_PREIO_FENCED"
+                if not self._session.window.allows(p.scope,Lane.ENTRY,check.checked_at):return session_fence_status(self._session,"FINAL")
             result=transport._send(p.attempt_id)
             audit={} if p.us_buy_quote_digest is None else dict(us_buy_final_evidence=check.payload,us_buy_final_digest=check.digest)
             c.execute(j.update().where(j.c.attempt_id==p.attempt_id).values(status=result,**audit))

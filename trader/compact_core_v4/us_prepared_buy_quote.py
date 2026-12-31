@@ -60,16 +60,18 @@ class PreparedUSBuyQuoteProof:
 class PreparedUSBuyQuoteCheck:
     payload:str
     digest:str
+    checked_at:datetime
 
 
 class IsolatedPreparedUSBuyQuoteGate:
     def __init__(self,runtime):
         self.runtime=runtime
 
-    def _current(self,symbol,max_age):
+    def _current(self,symbol,max_age,coverage_events=()):
         started=self.runtime._gate.clock();age=min(QUOTE_AGE,max_age)
         native=self.runtime._native_quote_fence.read_current_bound_observation(symbol,now=started,
-            max_source_age=age,max_observed_age=age,require_two_sided=True,require_exchange_clock=True)
+            max_source_age=age,max_observed_age=age,require_two_sided=True,require_exchange_clock=True,
+            coverage_events=coverage_events)
         if native is None:return None
         owner,quote=native
         # The publisher locks/read can take time. Its pre-read age check is not
@@ -222,10 +224,10 @@ class IsolatedPreparedUSBuyQuoteGate:
                 owner=_owner(owner),quote=[_event(quote.event),str(quote.last),str(quote.bid),str(quote.ask)],
                 checked_at=latest[2].isoformat(),geometry_sha256=d["evidence_sha256"],limit_micros=link["price_micros"],
                 risk_digest=None if risk_proof is None else risk_proof.digest()))
-            return PreparedUSBuyQuoteCheck(checked,_hash(checked))
+            return PreparedUSBuyQuoteCheck(checked,_hash(checked),latest[2])
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OverflowError):return False
 
-    def still_current(self,check,proof,risk_proof=None,armed_at=None):
+    def still_current(self,check,proof,risk_proof=None,armed_at=None,coverage=None):
         """Last lightweight publisher read after the final protection DB read.
 
         Do not recompute bars/geometry after the protection priority fence.
@@ -236,7 +238,7 @@ class IsolatedPreparedUSBuyQuoteGate:
             d=json.loads(check.payload);data=self._read(proof)
             if data is None or d["original_proof"]!=proof.digest:return False
             link=data["link"];age=timedelta(seconds=data["max_quote_age_seconds"])
-            latest=self._current(link["symbol"],age)
+            latest=self._current(link["symbol"],age,coverage.events if coverage is not None else ())
             if latest is None:return False
             owner,quote,now=latest
             if (_owner(owner)!=d["owner"] or _owner(owner)!=data["owner"]
@@ -246,7 +248,7 @@ class IsolatedPreparedUSBuyQuoteGate:
                     or not valid_risk_proof(risk_proof,proof.item.event.scope,now)):return False
             if armed_at is not None and now<armed_at:return False
             final=_dump(d|{"checked_at":now.isoformat()})
-            return PreparedUSBuyQuoteCheck(final,_hash(final))
+            return PreparedUSBuyQuoteCheck(final,_hash(final),now)
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OverflowError):return False
 
     @staticmethod

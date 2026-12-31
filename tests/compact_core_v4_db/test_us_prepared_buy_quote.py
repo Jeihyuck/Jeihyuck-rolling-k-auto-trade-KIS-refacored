@@ -209,6 +209,105 @@ class PreparedBuyQuote(unittest.TestCase):
         self.assertEqual(3,len(calls));self.assertIsNone(p)
         self.assertEqual(0,c.count(c.g.dispatch_journal))
 
+    def late_publisher_read(self,c,call,*,nth=3,delay=2):
+        from unittest.mock import patch
+        fence=c.runtime._native_quote_fence
+        read=fence.read_current_bound_observation;calls=[]
+        def delayed(*args,**kw):
+            result=read(*args,**kw);calls.append(1)
+            if len(calls)==nth:c.now+=timedelta(seconds=delay)
+            return result
+        with patch.object(fence,"read_current_bound_observation",side_effect=delayed):
+            result=call()
+        self.assertEqual(nth,len(calls))
+        return result
+
+    def near_balance_expiry(self,*,reserve):
+        c=self.start();original=c.now
+        # Actual original account GET/HOLD at T-29; fresh independent
+        # PREP policy and candidate minute at T are not aged/renewed.
+        c.now=original-timedelta(seconds=29);c.prove_current_protection()
+        c.now=original;claim=self.claim()
+        c.inputs["quote"]=c.native_quote(c.symbol,c.quote.last,bid=c.quote.bid,ask=c.quote.ask)
+        if reserve:self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        return c,claim
+
+    def test_original_balance_deadline_during_last_publisher_read_rolls_back_reservation(self):
+        c,claim=self.near_balance_expiry(reserve=False)
+        self.assertEqual("US_PROTECTION_COVERAGE_UNPROVEN",self.late_publisher_read(c,lambda:self.reserve(claim),nth=4))
+        self.assertEqual(0,c.count(c.buy.reserved))
+        c.prove_current_protection()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        p,checks=self.arm();self.assertIsNotNone(p)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual(["a"],fake.requests)
+
+    def test_original_balance_deadline_during_last_publisher_read_cannot_arm(self):
+        c,_=self.near_balance_expiry(reserve=True)
+        p,_=self.late_publisher_read(c,self.arm)
+        self.assertIsNone(p);self.assertEqual(0,c.count(c.g.dispatch_journal))
+        c.prove_current_protection()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual(["a"],fake.requests)
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",c.runtime.dispatch_buy_fake(p,fake,**checks))
+
+    def test_original_balance_deadline_during_last_publisher_read_cannot_send(self):
+        c,_=self.near_balance_expiry(reserve=True)
+        p,checks=self.arm();self.assertIsNotNone(p)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FINAL_PREIO_FENCED",self.late_publisher_read(c,lambda:c.runtime.dispatch_buy_fake(p,fake,**checks)))
+        self.assertEqual([],fake.requests)
+
+    def cutoff_fixture(self):
+        from unittest.mock import patch
+        from test_us_session_gate import at,plan
+        with patch.object(coverage.lifecycle,"plan",side_effect=lambda scope:plan(scope,cutoff=at(10,8,1,day=scope.trading_date))):
+            c=self.start()
+        claim=self.claim();c.prove_current_protection()
+        self.assertTrue(c.runtime._gate.allows_buy(c.us,infinite=False))
+        return c,claim
+
+    def test_session_cutoff_last_publisher_read_rolls_back_reservation(self):
+        c,claim=self.cutoff_fixture()
+        self.assertEqual("US_SESSION_ADVISORY_FENCED",self.late_publisher_read(c,lambda:self.reserve(claim),nth=4))
+        self.assertEqual(0,c.count(c.buy.reserved))
+
+    def test_session_cutoff_last_publisher_read_cannot_arm(self):
+        c,claim=self.cutoff_fixture()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        p,_=self.late_publisher_read(c,self.arm);self.assertIsNone(p)
+        self.assertEqual(0,c.count(c.g.dispatch_journal))
+
+    def test_session_cutoff_last_publisher_read_cannot_send(self):
+        c,claim=self.cutoff_fixture()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        p,checks=self.arm();self.assertIsNotNone(p)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FINAL_US_SESSION_FENCED",self.late_publisher_read(c,lambda:c.runtime.dispatch_buy_fake(p,fake,**checks)))
+        self.assertEqual([],fake.requests)
+
+    def test_held_subscription_revoked_during_last_candidate_read_cannot_send(self):
+        from unittest.mock import patch
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        fence=c.runtime._native_quote_fence
+        read=fence.read_current_bound_observation;calls=[]
+        def revoked(*args,**kw):
+            calls.append(1)
+            if len(calls)==3:
+                self.assertTrue(c.proof_gate.revoke_subscription(c.proof_owner,c.held[0]))
+            return read(*args,**kw)
+        fake=FakeTransport("lost_ack")
+        with patch.object(fence,"read_current_bound_observation",side_effect=revoked):
+            self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual(3,len(calls));self.assertEqual([],fake.requests)
+        # Candidate itself stays native/current; only held proof became invalid.
+        self.assertIsNotNone(read(c.symbol,now=c.now,max_source_age=timedelta(seconds=5),
+            max_observed_age=timedelta(seconds=5),require_two_sided=True,require_exchange_clock=True))
+
     def test_armed_stale_failure_does_not_release_or_rearm_unknown(self):
         c,_=self.ready()
         p,checks=self.arm();self.assertIsNotNone(p)
