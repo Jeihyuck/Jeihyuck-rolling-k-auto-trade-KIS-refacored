@@ -20,7 +20,8 @@ from trader.compact_core_v4.buy_cash_gate import _micros
 
 class IntradaySellCashWorkerCandidate(IntradaySellCashBaseline):
     def configured(self):
-        init=IsolatedOwnedNativeBalanceCadence.__init__;self.sell_cash_book_calls=0;self.mode="valid"
+        init=IsolatedOwnedNativeBalanceCadence.__init__;self.sell_cash_book_calls=0;self.mode="valid";self.source_entered=Event();self.source_release=Event()
+        self.addCleanup(self.source_release.set)
         def configured(obj,**kw):
             actual_balance=kw["read_balance"]
             def source(scope):
@@ -32,6 +33,9 @@ class IntradaySellCashWorkerCandidate(IntradaySellCashBaseline):
                 book=OriginalBook("US",self.account,self.scope.trading_date,stamp,"kis_authenticated_order_book",True,
                     "owned-intraday-sell-book",2,True,True,True,True,True,rows,order_rows_digest(rows))
                 if self.mode=="unavailable":raise RuntimeError("native book unavailable")
+                if self.mode=="blocked":
+                    self.source_entered.set()
+                    if not self.source_release.wait(15):raise RuntimeError("fixture blocked source timeout")
                 balance=actual_balance(scope)
                 spendable=Decimal("979.25")
                 digest=sha256((balance.rows_sha256+"|USD|"+str(spendable)).encode()).hexdigest()
@@ -180,3 +184,77 @@ class IntradaySellCashWorkerCandidate(IntradaySellCashBaseline):
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("V4_SELL_CASH_CONTRADICTORY_HISTORY",dict(load=self.n,old=old,local_faults=4,foreign_receipt_old_cash_commit=old,
             foreign_receipt_fixed_no_source=not old,restored_fresh_cash_once=not old,additional_BUY=0,duplicate=0),flush=True)
+
+    def test_physical_source_overlap_and_original_book_expiry(self):
+        from trader.compact_core_v4.balance_poll import IsolatedBalancePoll
+        self.configured();symbol=self.full_partial();self.mode="blocked";self.advance(5)
+        self.assertTrue(self.source_entered.wait(10))
+        poll=IsolatedBalancePoll(self.g,self.source_clock);calls=[]
+        def competitor(scope):calls.append(scope);raise AssertionError("physical overlap")
+        def denied():
+            r=poll.poll(scope=self.scope,writer_term=1,read_balance=competitor)
+            self.assertEqual("BALANCE_READ_ACTIVE",r.status)
+        denied();self.assertEqual(2,len(self.calls))
+        # Original callback is physically active, but a fresh sibling still
+        # evaluates using valid current prior custody (before source TTL).
+        self.hold_wave((self.h.symbols[1],))
+        self.advance(31);denied();self.assertEqual([],calls)
+        self.source_release.set()
+        self.until(lambda:len(self.calls)==3 and self.cadence.health()["sell_cash_status"]=="SELL_CASH_ORIGINAL_SOURCE_UNPROVEN"
+            and self.cadence.health()["original_observed_at"]==self.source_clock().isoformat())
+        self.assertTrue(self.cash_state()[0]["uncertain"]);self.assertEqual(0,self.cash_state()[1])
+        self.mode="valid";self.advance(10)
+        self.until(lambda:len(self.calls)==4 and self.cadence.health()["sell_cash_status"]=="SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY")
+        self.assertFalse(self.cash_state()[0]["uncertain"]);self.assertEqual(1,self.cash_state()[1])
+        self.assertEqual(2,self.sell_cash_book_calls);self.assertEqual([],calls)
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("V4_SELL_CASH_PHYSICAL_EXPIRY",dict(load=self.n,competing_GETs=0,blocked_original_over31s=True,
+            healthy_sibling_before_TTL=True,stale_book_denied=True,fresh_cash_once=True,account_GETs=4,duplicate=0),flush=True)
+
+    def test_dedicated_native_terminal_sell_never_ordinary_cash_trigger(self):
+        from test_owned_tqqq_health import OwnedTQQQHealth
+        from test_tqqq_protection_hold_runtime import TQQQProtectionHold
+        from test_balance_poll import witness
+        from trader.compact_core_v4.recovery_sources import CustodyRow
+        from trader.compact_core_v4.isolated_us_session_driver import IsolatedUSSessionDriver
+        # Actual dedicated native owner and TP1 20/29, not a fake
+        # ordinary row or generic owner string substitution.
+        t=TQQQProtectionHold("test_gap_hold_releases_exact_claim_next_quote_sells_once")
+        t.setUp();self.addCleanup(t.doCleanups);self.addCleanup(t.tearDown);t.init()
+        harness=OwnedTQQQHealth("test_owned_gap_hold_evidence_restart_tamper_then_true_sell")
+        self.addCleanup(harness.doCleanups)
+        clocks=[0.];regular=[];alternate=[];box=[]
+        def ordinary(scope):
+            regular.append(scope)
+            return witness(scope,t.account,t.now,(CustodyRow("A",10,10),CustodyRow("TQQQ",9,9)))
+        def unexpected(scope):alternate.append(scope);raise AssertionError("dedicated ordinary trigger")
+        init=IsolatedUSSessionDriver.__init__
+        def attach(obj,**kw):
+            cadence=IsolatedOwnedNativeBalanceCadence(runtime=t.runtime,read_balance=ordinary,read_sell_cash=unexpected,
+                clock=lambda:clocks[0],interval=10,initial_delay=1)
+            box.append(cadence);init(obj,**kw,balance_cadence=cadence)
+        def evaluate(claim):
+            out=t.reserve(claim,str(claim.item.quote.last),attempt="tp1")
+            self.assertEqual(20,out.qty);t.dispatch(out);return out
+        with patch.object(IsolatedUSSessionDriver,"__init__",attach):
+            w,release,claims,outcomes=harness.launch(t,evaluate)
+        harness.push(w,t,"53.245")
+        harness.wait_status(w,"EXACT_SELL_RESERVATION_LINK")
+        self.assertEqual(1,len(outcomes));out=outcomes[0]
+        client="TQQQ_INF_V3:tqqq-life:2026-12-23:TP1_DEFENSE";broker="000555"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(t.runtime,out.identity,"TQQQ","tp1",client,broker,"SELL"))
+        t.fill(out,client,broker,10,"53.24");t.fill(out,client,broker,20,"53.24")
+        with t.engine.connect() as db:
+            cash=db.execute(sa.select(t.buy.cash).where(t.buy.cash.c.market=="US",t.buy.cash.c.account==t.account)).mappings().one()
+            reserve=db.execute(sa.select(t.g.reservations).where(t.g.reservations.c.attempt_id=="tp1")).mappings().one()
+        self.assertTrue(cash["uncertain"]);self.assertTrue(reserve["terminal"]);self.assertEqual(20,reserve["filled"])
+        from trader.compact_core_v4.owned_intraday_sell_cash import discover
+        self.assertEqual((None,"NO_ELIGIBLE_TERMINAL_SELL"),discover(t.runtime))
+        cadence=box[0];w.until(lambda:cadence.health()["next_due_monotonic"] is not None)
+        clocks[0]=1.;t.now+=timedelta(seconds=1)
+        w.until(lambda:len(regular)==1 and cadence.health()["sell_cash_status"]=="NO_ELIGIBLE_TERMINAL_SELL")
+        self.assertEqual([],alternate);self.assertEqual(0,cadence.health()["sell_cash_source_callbacks"])
+        release.set();self.assertEqual("STOPPED",w.driver.stop(timeout=10).status)
+        self.assertEqual(1,t.count(t.g.dispatch_journal))
+        print("V4_DEDICATED_SELL_CASH_NOT_ORDINARY",dict(native_TQQQ_TP1=20,terminal=True,remaining=9,ordinary_GETs=1,
+            dedicated_trigger_GETs=0,cash_remains_uncertain=True,duplicate=0),flush=True)
