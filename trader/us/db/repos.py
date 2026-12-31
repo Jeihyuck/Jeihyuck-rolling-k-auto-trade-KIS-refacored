@@ -405,14 +405,20 @@ def claim_execution_action(identity: Any, *, attempt_id: str, requested_qty: int
 def record_execution_action_observation(identity: Any, *, attempt_id: str, state: str,
                                         cumulative_filled_qty: int | None,
                                         authoritative: bool, _conn: Any = None,
-                                        _verified_us_terminal_sell_scope: Any = None):
+                                        _verified_us_terminal_sell_scope: Any = None,
+                                        _native_us_tp_pre_io: dict | None = None):
+    if _native_us_tp_pre_io is not None and _verified_us_terminal_sell_scope is not None:
+        raise ValueError("US_CLAIM_MUTUALLY_EXCLUSIVE_OBSERVATION_PROOFS")
     optional_scope = ({"_verified_us_terminal_sell_scope":_verified_us_terminal_sell_scope}
                       if _verified_us_terminal_sell_scope is not None else {})
+    if _native_us_tp_pre_io is not None:
+        optional_scope["_native_us_tp_pre_io"] = _native_us_tp_pre_io
     return _execution_claim_repo().record_observation(
         identity, attempt_id=attempt_id, state=state,
         cumulative_filled_qty=cumulative_filled_qty,
         authoritative=authoritative, _conn=_conn, **optional_scope,
     )
+
 
 
 def record_execution_action_observation_by_key(action_key: str, *, attempt_id: str, state: str,
@@ -3898,8 +3904,34 @@ def reserve_us_profit_capture_stage_after_claim(
     if engine is None:
         return False
     with engine.begin() as conn:
-        epoch = _active_us_epoch(conn, required=True)
-        scope = _us_execution_claim_scope()
+        # Native PG practice only. Keep strict initial account epoch proof;
+        # the second mutable proof is performed after the unchanged ordered
+        # TP-stage/claim/intent locks, in the order/journal read snapshot.
+        native_scope = (
+            getattr(getattr(conn, "dialect", None), "name", None) == "postgresql"
+            and os.getenv("WSL_RUN_MARKET", "").strip().upper() == "US"
+            and os.getenv("KIS_ENV") == "practice"
+            and os.getenv("US_TP_STAGE_RESERVE_CURRENT_PROOF", "1") == "1"
+        )
+        if native_scope:
+            from trader.account_state import get_account_key, resolve_env_name
+            from trader.db.trading_epoch import active_trading_epoch_id
+            scope_env = resolve_env_name()
+            if scope_env != "practice":
+                return False
+            raw_account = get_account_key(env=scope_env)
+            if not raw_account:
+                return False
+            epoch = active_trading_epoch_id(
+                conn, env=scope_env, account_id=raw_account, required=True,
+            )
+            scope = {
+                "env": scope_env, "trading_epoch_id": str(epoch),
+                "account_id": hashlib.sha256(raw_account.encode("utf-8")).hexdigest(),
+            }
+        else:
+            epoch = _active_us_epoch(conn, required=True)
+            scope = _us_execution_claim_scope()
         if (not epoch or scope.get("env") != "practice"
                 or str(scope.get("trading_epoch_id")) != str(epoch)
                 or not scope.get("account_id")):
@@ -3989,16 +4021,50 @@ def reserve_us_profit_capture_stage_after_claim(
         """), params).mappings().one_or_none()
         if row is None or str(row.get("status") or "") not in {"PENDING", "BLOCKED"}:
             return False
-        if conn.execute(text("""
-            SELECT 1 FROM us_orders WHERE trade_date=:td
-               AND client_order_key=:key AND trading_epoch_id=:epoch LIMIT 1
-        """), params).scalar_one_or_none() is not None:
-            return False
-        events = conn.execute(text("""
-            SELECT event_type,submit_attempt_id FROM us_order_events
-             WHERE trade_date=:td AND client_order_key=:key
-               AND trading_epoch_id=:epoch
-        """), params).mappings().all()
+        if native_scope:
+            # Keep all existing journal rows and the original validator below.
+            # This isn't a cached proof and cannot become HTTP authority.
+            # Unlike the later HTTP verifier, this stage reservation permits
+            # only the existing exact CLAIM_PREPARED event types.
+            if resolve_env_name() != scope_env or get_account_key(env=scope_env) != raw_account:
+                return False
+            proofs = conn.execute(text("""
+                WITH active AS MATERIALIZED (
+                    SELECT trading_epoch_id FROM trading_epochs
+                     WHERE env='practice' AND account_id=:raw_account AND status='ACTIVE'
+                     ORDER BY started_at DESC, created_at DESC LIMIT 2
+                ), header AS MATERIALIZED (
+                    SELECT (
+                        (SELECT COUNT(*) FROM active)=1
+                        AND EXISTS(SELECT 1 FROM active WHERE trading_epoch_id=:epoch)
+                    ) AS epoch_ok,
+                    EXISTS(
+                        SELECT 1 FROM us_orders
+                         WHERE trade_date=:td AND client_order_key=:key AND trading_epoch_id=:epoch
+                    ) AS broker_order_exists
+                )
+                SELECT header.epoch_ok, header.broker_order_exists, e.*
+                  FROM header LEFT JOIN LATERAL (
+                    SELECT TRUE AS event_present, event_type, submit_attempt_id
+                      FROM us_order_events WHERE trade_date=:td
+                       AND client_order_key=:key AND trading_epoch_id=:epoch
+                ) AS e ON TRUE
+            """), {**params, "raw_account":raw_account}).mappings().all()
+            if (not proofs or any(p["epoch_ok"] is not True for p in proofs)
+                    or any(p["broker_order_exists"] is not False for p in proofs)):
+                return False
+            events = [p for p in proofs if p["event_present"] is True]
+        else:
+            if conn.execute(text("""
+                SELECT 1 FROM us_orders WHERE trade_date=:td
+                   AND client_order_key=:key AND trading_epoch_id=:epoch LIMIT 1
+            """), params).scalar_one_or_none() is not None:
+                return False
+            events = conn.execute(text("""
+                SELECT event_type,submit_attempt_id FROM us_order_events
+                 WHERE trade_date=:td AND client_order_key=:key
+                   AND trading_epoch_id=:epoch
+            """), params).mappings().all()
         if any(
             str(event.get("submit_attempt_id") or "") != attempt
             or str(event.get("event_type") or "") != "BROKER_CLAIM_PREPARED"
