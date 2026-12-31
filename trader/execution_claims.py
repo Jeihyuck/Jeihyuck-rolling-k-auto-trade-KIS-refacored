@@ -423,6 +423,7 @@ class DurableExecutionClaimRepo:
             other = history.c.attempt_id != str(attempt_id)
             prior_valid = sa.and_(
                 history.c.authoritative.is_(True),
+                history.c.requested_qty>0,
                 sa.or_(
                     sa.and_(history.c.attempt_state=="ABANDONED_PRE_SUBMIT",
                            sa.func.coalesce(history.c.cumulative_filled_qty,0)==0),
@@ -445,6 +446,7 @@ class DurableExecutionClaimRepo:
                     sa.cast(history.c.cumulative_filled_qty, sa.Numeric)
                 ).filter(other), 0),
                 sa.func.count().filter(other,sa.not_(prior_valid)),
+                sa.func.min(history.c.attempt_no),
             ]), ARRAY(sa.Numeric))).select_from(history).where(
                 history.c.action_key == key
             ).scalar_subquery()
@@ -476,11 +478,13 @@ class DurableExecutionClaimRepo:
             attempts.c.attempt_id == str(attempt_id),
         ).with_for_update()).mappings().one_or_none()
         if action_row is None or attempt_row is None:
+            if native_tp:
+                raise RuntimeError("US_TP_NATIVE_SUBMIT_ATTEMPT_FENCED")
             raise RuntimeError("execution action or submit attempt not found")
         if native_tp_compact:
             native_history = attempt_row["_us_tp_submit_history"]
-            if (not isinstance(native_history,(list,tuple)) or len(native_history)!=4
-                    or native_history[0] is None):
+            if (not isinstance(native_history,(list,tuple)) or len(native_history)!=5
+                    or native_history[0] is None or native_history[4] is None):
                 raise RuntimeError("US_TP_NATIVE_SUBMIT_HISTORY_UNVERIFIED")
             superseded = int(native_history[0]) != int(attempt_row["attempt_no"])
         elif compact_history:
@@ -501,7 +505,8 @@ class DurableExecutionClaimRepo:
         requested = int(attempt_row["requested_qty"])
         previous = attempt_row["cumulative_filled_qty"]
         if native_tp and (
-            superseded or str(attempt_row["attempt_state"]) != "CREATED"
+            superseded or int(attempt_row["attempt_no"])<1
+            or str(attempt_row["attempt_state"]) != "CREATED"
             or attempt_row.get("authoritative") is not False
             or previous not in (None,0)
             or str(attempt_row.get("client_order_key") or "") != _native_us_tp_pre_io["client_order_key"]
@@ -567,9 +572,11 @@ class DurableExecutionClaimRepo:
             has_other_attempts = int(native_history[1]) != 0
             known_other = int(native_history[2])
             native_bad = int(native_history[3])
+            native_history_contiguous = (int(native_history[4])==1
+                    and int(native_history[1])==int(attempt_row["attempt_no"])-1)
         elif native_tp:
             previous_rows = conn.execute(
-                sa.select(attempts.c.attempt_state, attempts.c.authoritative,
+                sa.select(attempts.c.attempt_no, attempts.c.attempt_state, attempts.c.authoritative,
                           attempts.c.requested_qty, attempts.c.cumulative_filled_qty)
                 .where(attempts.c.action_key == key, attempts.c.attempt_id != str(attempt_id))
             ).mappings().all()
@@ -577,7 +584,7 @@ class DurableExecutionClaimRepo:
             known_other = sum(int(p["cumulative_filled_qty"]) for p in previous_rows
                               if p["cumulative_filled_qty"] is not None)
             def safe_prior(p):
-                if p["authoritative"] is not True:
+                if p["authoritative"] is not True or int(p["requested_qty"])<1:
                     return False
                 qty = p["cumulative_filled_qty"]
                 kind = p["attempt_state"]
@@ -588,6 +595,9 @@ class DurableExecutionClaimRepo:
                         and 0 < int(qty) < int(p["requested_qty"]))
                 )
             native_bad = sum(not safe_prior(p) for p in previous_rows)
+            prior_ordinals=sorted(int(p["attempt_no"]) for p in previous_rows)
+            native_history_contiguous = (len(prior_ordinals)==int(attempt_row["attempt_no"])-1
+                    and all(no==index for index,no in enumerate(prior_ordinals,1)))
         elif compact_history:
             has_other_attempts = int(history_projection[1]) != 0
             known_other = int(history_projection[2])
@@ -602,7 +612,7 @@ class DurableExecutionClaimRepo:
             has_other_attempts = bool(previous_attempts)
             known_other = sum(int(qty) for qty in previous_attempts if qty is not None)
         if native_tp and (
-            native_bad != 0
+            native_bad != 0 or not native_history_contiguous
             or known_other != int(action_row["filled_qty_before_attempt"])
             or int(action_row["target_qty"])-known_other != requested
         ):

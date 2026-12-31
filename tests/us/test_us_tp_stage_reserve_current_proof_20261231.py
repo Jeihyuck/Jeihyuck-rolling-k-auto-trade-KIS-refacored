@@ -363,7 +363,8 @@ def actual_router_case(e,m,arm,suffix,*,foreign_journal=False,submit_arm=None,su
                 if "UPDATE us_execution_attempts SET" in sql and not thrown[0]:
                     thrown[0]=True
                     raise RuntimeError("fixture post attempted-state write failure")
-            if submit_fault in ("ambiguous_current","prior_ambiguous","superseded","foreign_account","changed_key","changed_qty"):
+            if submit_fault in ("ambiguous_current","prior_ambiguous","superseded","foreign_account","changed_key","changed_qty",
+                                "missing_current","missing_predecessor","ordinal_gap","invalid_prior_request"):
                 with e.begin() as c:
                     if submit_fault=="ambiguous_current":
                         c.execute(text("UPDATE us_execution_claims SET action_state='UNCERTAIN' WHERE action_key=:action"),p)
@@ -374,13 +375,28 @@ def actual_router_case(e,m,arm,suffix,*,foreign_journal=False,submit_arm=None,su
                         c.execute(text("UPDATE us_execution_attempts SET client_order_key='foreign' WHERE attempt_id=:attempt"),p)
                     elif submit_fault=="changed_qty":
                         c.execute(text("UPDATE us_execution_attempts SET requested_qty=3 WHERE attempt_id=:attempt"),p)
+                    elif submit_fault=="missing_current":
+                        c.execute(text("DELETE FROM us_execution_attempts WHERE attempt_id=:attempt"),p)
+                    elif submit_fault=="missing_predecessor":
+                        c.execute(text("UPDATE us_execution_attempts SET attempt_no=3 WHERE attempt_id=:attempt"),p)
                     else:
+                        prior_case=submit_fault in ("prior_ambiguous","ordinal_gap","invalid_prior_request")
+                        if prior_case:
+                            c.execute(text("UPDATE us_execution_attempts SET attempt_no=2 WHERE attempt_id=:attempt"),p)
+                        if submit_fault=="invalid_prior_request":
+                            # Simulate a legacy/malformed schema missing its
+                            # positive-requested constraint in disposable CI.
+                            c.exec_driver_sql("ALTER TABLE us_execution_attempts DROP CONSTRAINT IF EXISTS us_execution_attempts_requested_qty_check")
+                        bad_terminal=submit_fault in ("ordinal_gap","invalid_prior_request")
                         c.execute(text("""
                             INSERT INTO us_execution_attempts(attempt_id,action_key,attempt_no,
-                                requested_qty,client_order_key,attempt_state,authoritative)
-                            VALUES (:other,:action,:num,2,:other_key,'UNRESOLVED',FALSE)
+                                requested_qty,client_order_key,attempt_state,authoritative,cumulative_filled_qty)
+                            VALUES (:other,:action,:num,:requested,:other_key,:state,:auth,:filled)
                         """),{**p,"other":p["attempt"]+"-foreign","other_key":p["key"]+"-foreign",
-                               "num":0 if submit_fault=="prior_ambiguous" else 2})
+                               "num":0 if submit_fault=="ordinal_gap" else 1 if prior_case else 2,
+                               "requested":0 if submit_fault=="invalid_prior_request" else 2,
+                               "state":"ABANDONED_PRE_SUBMIT" if bad_terminal else "UNRESOLVED",
+                               "auth":bad_terminal,"filled":0 if bad_terminal else None})
             if submit_fault=="rollback":event.listen(e,"after_cursor_execute",rollback_after_update)
             count={"sql":0,"checkout":0}
             def count_sql(*_):count["sql"]+=1
@@ -470,7 +486,7 @@ def actual_router_case(e,m,arm,suffix,*,foreign_journal=False,submit_arm=None,su
         assert result.get("broker_submit") is False and not posts,result
         with e.connect() as c:
             p=holder["params"]
-            attempt=c.execute(text("SELECT attempt_state FROM us_execution_attempts WHERE attempt_id=:attempt"),p).scalar_one()
+            attempt=c.execute(text("SELECT attempt_state FROM us_execution_attempts WHERE attempt_id=:attempt"),p).scalar_one_or_none()
             claim_state=c.execute(text("SELECT action_state FROM us_execution_claims WHERE action_key=:action"),p).scalar_one()
             intent_state=c.execute(text("SELECT status FROM us_order_intents WHERE client_order_key=:key"),p).scalar_one()
         if submit_fault=="rollback":
@@ -493,7 +509,8 @@ def actual_router_case(e,m,arm,suffix,*,foreign_journal=False,submit_arm=None,su
             assert snapshot(e,p)["stage_status"]=="PENDING" and intent_state=="PENDING"
             # Current callback has not sent; historical evidence still fences
             # false release. No newer/foreign/uncertain row is rewritten.
-            assert attempt==("UNRESOLVED" if submit_fault=="ambiguous_current" else "CREATED"),attempt
+            assert attempt==(None if submit_fault=="missing_current" else
+                "UNRESOLVED" if submit_fault=="ambiguous_current" else "CREATED"),attempt
             assert claim_state==("UNCERTAIN" if submit_fault=="ambiguous_current" else "IN_FLIGHT")
     else:
         assert result["status"]=="ACK",result
@@ -567,7 +584,8 @@ def test_locked_active_tp_submit_native_partial_retry_economics(amgn_pg_engine,m
         transition()  # cannot re-arm a possibly-sent attempt by repeating SUBMITTED
     assert snapshot(e,p)["cumulative_filled_qty"]==1
 
-@pytest.mark.parametrize("fault",["ambiguous_current","prior_ambiguous","superseded","foreign_account","changed_key","changed_qty","rollback"])
+@pytest.mark.parametrize("fault",["ambiguous_current","prior_ambiguous","superseded","foreign_account","changed_key","changed_qty",
+                                  "missing_current","missing_predecessor","ordinal_gap","invalid_prior_request","rollback"])
 @pytest.mark.parametrize("arm",["0","1"])
 def test_native_tp_active_claim_changed_or_rolled_back_never_reaches_http(amgn_pg_engine,monkeypatch,fault,arm):
     e=amgn_pg_engine;init(e,monkeypatch)
