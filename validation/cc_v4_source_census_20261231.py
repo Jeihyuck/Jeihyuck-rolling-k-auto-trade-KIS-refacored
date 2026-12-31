@@ -1,0 +1,66 @@
+"""Offline audit of frozen independent source census; no operational changes."""
+from collections import Counter
+from datetime import datetime
+import json
+from pathlib import Path
+import subprocess
+from trader.compact_core_v4.operational_parity import review_inventory
+
+ROOT = Path(__file__).resolve().parents[1]
+DOC = ROOT / "docs/compact_core_v4"
+INVENTORY = DOC / "dual_agent_pr_inventory.json"
+WITNESS = DOC / "dual_agent_census_20261231.json"
+
+def require(condition, label):
+    if not condition:
+        raise ValueError(label)
+
+def git(*args):
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+
+def audit():
+    data = json.loads(INVENTORY.read_text(encoding="utf-8"))
+    evidence = json.loads(WITNESS.read_text(encoding="utf-8"))
+    snap = data["snapshot"]
+    records = evidence["rest_merged_records"]
+    source = evidence["source_head_before"]
+    cutoff = datetime.fromisoformat(evidence["cutoff"].replace("Z", "+00:00"))
+    prior = json.loads(git("show", evidence["previous_compact_commit"] + ":docs/compact_core_v4/dual_agent_pr_inventory.json"))
+    ids = tuple(r["pr"] for r in records)
+    require(source == evidence["source_head_after"] == "74d6555ef57b19a94a8f43363d7fa0d53b0253a6", "source head")
+    require(evidence["source_branch"] == "dual-agent" and evidence["repository"] == snap["repository"], "source scope")
+    require(sum(evidence["rest_closed_page_sizes"]) == evidence["rest_closed_count"] == 487 and evidence["rest_closed_unmerged_count"] == 32, "closed pages")
+    require(evidence["independent_search_incomplete"] is False and evidence["independent_search_count"] == len(ids) == 455, "search count")
+    require(ids == tuple(sorted(set(ids))) == tuple(evidence["independent_search_ids"]), "independent exact ID equality")
+    require(snap["checked_at"] == evidence["cutoff"], "cutoff")
+    require(snap["unmerged_examples_at_cutoff"] == evidence["unmerged_examples_at_cutoff"] == [811,844,830] and all(i not in ids for i in [811,844,830]), "pending source excluded")
+    old = {r["pr"]:r for r in prior["rows"]}
+    actual = {r["pr"]:r for r in data["rows"]}
+    require(len(old) == 375 and all(actual.get(k) == v for k,v in old.items()), "previous rows changed")
+    new = tuple(i for i in ids if i not in old)
+    require(len(new) == 80 and new == tuple(evidence["new_source_pr_ids"]) == tuple(snap["new_source_pr_ids_since_previous"]), "new sources")
+    require(tuple(sorted(i for group in evidence["review_buckets"].values() for i in group)) == new, "bucket coverage")
+    for record in records:
+        row = actual[record["pr"]]
+        require(row["title"] == record["title"] and row["merged_at"] == record["merged_at"], "source row metadata")
+        require(datetime.fromisoformat(record["merged_at"].replace("Z", "+00:00")) <= cutoff, "source after cutoff")
+        if record["pr"] in new:
+            require(row["status"] == "REVIEW_REQUIRED" and row["evidence"] == "" and "v4_pr" not in row and "practice_evidence" not in row, "new evidence inflated")
+            bucket = row["review_bucket"]
+            require(record["pr"] in evidence["review_buckets"][bucket] and row["candidate_review_prs"] == evidence["candidate_review_hints"][bucket], "review hint")
+    report = review_inventory(data, expected_source_sha=source, expected_merged_pr_ids=tuple(evidence["independent_search_ids"]))
+    counts = dict(Counter(r["status"] for r in data["rows"]))
+    require(counts == {"REVIEW_REQUIRED":423, "PARTIAL_REVIEW":30, "ISOLATED_VERIFIED":2}, "status totals")
+    require(report.source_pr_count == 455 and report.outstanding_prs == ids and len(report.isolated_prs) == 2 and not report.coverage_ready, "coverage gate")
+    # Source ancestry is independent of this candidate branch's own commit history.
+    missing = []
+    for record in records:
+        sha = record["merge_commit_sha"]
+        result = subprocess.run(["git", "merge-base", "--is-ancestor", sha, source], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if result.returncode:
+            missing.append((record["pr"], sha, result.returncode))
+    print("SOURCE_CENSUS", {"count": len(ids), "added": len(new), "ancestry": len(ids)-len(missing), "unproven": missing, "statuses": counts, "outstanding": len(report.outstanding_prs), "coverage_ready": report.coverage_ready})
+    require(not missing, "source merge ancestry missing")
+
+if __name__ == "__main__":
+    audit()

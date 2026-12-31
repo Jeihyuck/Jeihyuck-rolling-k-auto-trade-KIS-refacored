@@ -1,0 +1,29 @@
+name: V4 source parity census (read-only)
+on:
+  push:
+    branches: ['cc-v4-source-parity-census-20261231']
+  pull_request:
+    paths:
+      - 'docs/compact_core_v4/dual_agent_pr_inventory.json'
+      - 'docs/compact_core_v4/dual_agent_census_20261231.json'
+      - 'validation/cc_v4_source_census_20261231.py'
+      - '.github/workflows/cc-v4-source-census-20261231.yml'
+permissions:
+  contents: read
+jobs:
+  frozen-source-ancestry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check frozen source census and all exact ancestry
+        run: |
+          git cat-file -e 74d6555ef57b19a94a8f43363d7fa0d53b0253a6^{commit}
+          PYTHONPATH=. python validation/cc_v4_source_census_20261231.py
+          PYTHONPATH=. python -m unittest discover -s tests/compact_core_v4 -p 'test_operational_parity_inventory.py' -v

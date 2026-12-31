@@ -1,10 +1,22 @@
 # Dual-Agent operational parity before replacement
 
 Source scope: all merged pull requests targeting `dual-agent` through the
-2026-12-25 audited source head. The JSON contains 375 source PRs, including
-feature work, diagnostics and incident fixes; these are not 375 known defects.
-Open/closed-unmerged PRs are not applied source behavior. #531 in particular
-requires a separate source merge/operational decision.
+2026-12-31 12:46:03 UTC (21:46:03 KST) audited source head
+`74d6555ef57b19a94a8f43363d7fa0d53b0253a6`. The inventory contains 455
+source PRs (+80 since the December 25 census), including features, diagnostics
+and incident fixes; these are not 455 known defects. The independent REST
+closed-PR census and merged-PR search agree on every ID, not just the count.
+#531 is now source-merged; #811, #844 and #830 were not merged at this fixed
+cutoff. Open/closed-unmerged PRs are not applied source behavior.
+
+All previous 375 review rows are preserved unchanged. The 80 new rows are
+`REVIEW_REQUIRED` with no evidence credit: 423 review-required, 30 partial,
+2 isolated, 0 practice-verified, 455 outstanding. Coverage remains false.
+`dual_agent_census_20261231.json` records both independent census inputs,
+source merge SHAs, exact new IDs, and cross-review pointers. Review buckets
+are triage labels, not completed mappings (including any listed V4 Drafts).
+The following historical design sections report evidence at their own cutoffs;
+this census does not upgrade any status or formal V4 acceptance gate.
 
 ## Workflow
 1. Compare the GitHub source head and all merged PR IDs with the frozen inventory
@@ -171,7 +183,7 @@ claims. Verified socket stop and cross-generation appkey cooldown/reconnect
 still need the supervisor; this module does not open sockets, sleep, or
 release durable ownership. Source coverage remains partial.
 
-### Independent US half-day protection lane (#531 pending source decision)
+### Independent US half-day protection lane (#531 historical pre-merge review)
 
 The 12/24 AM original ended around 12:22 ET while afternoon was skipped at
 the 13:00 ET early close. The new isolated gate takes the native calendar,
@@ -195,7 +207,7 @@ make this gate mandatory and authenticate native calendar/configuration,
 current owner and cutoff, freshness, and actual process/transport time
 budget. The clean CI fixtures use native built-in 2026 holiday rules with
 simulated successful calendar load; source calendar failure is separately
-tested. No live scheduler, KIS, production DB or source #531 merge.
+tested. No live scheduler, KIS or production DB was exercised in this historical review; #531 has since merged on the source side.
 This is isolated design parity, not practice proof of the original gap.
 
 ### One isolated US session runtime entry point
@@ -226,7 +238,7 @@ reservation cannot arm via this runtime. Real collection, original cutoff/
 configuration and account/process/clock authentication, pending order
 recovery, actual KIS submission and session scheduling remain unintegrated;
 lower-level fixture-only APIs are not production alternatives. The
-operating #531 remains an independent approval-pending change.
+operating #531 was an approval-pending change at the historical review cutoff; its subsequent source merge does not establish V4 practice parity.
 
 ### US session integration: original receipt lane (isolated)
 The same US session facade now exposes a separate receipt lane. It requires the
