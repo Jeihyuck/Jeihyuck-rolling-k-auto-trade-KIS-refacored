@@ -845,7 +845,58 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                 assert calls[0]>=2 and not mixed
                                 service._connection_generation=ws_gen
                                 asyncio.run(publish(NOW,False))
-                                print("US_READY_STRICT_NEGATIVES="+json.dumps(dict(count=count,valid_native=len(fresh),legacy_fresh_receipt_old_native=len(legacy),stale_native_rejected=count,unknown_generation_rejected=count,mixed_generation_rejected=count)),flush=True)
+                                # Largest supported native batch: actual
+                                # 16 symbols where fixture roster permits,
+                                # both connection and collector at cap128.
+                                base_gen=gen;gen="C"*128;service._connection_generation="W"*128
+                                asyncio.run(publish(NOW,False))
+                                worst_pairs=list(venue.items())[:16]
+                                real_reply=us_ws_collector._reply
+                                lengths=[]
+                                def capture_reply(*a,**kw):
+                                    reply=real_reply(*a,**kw)
+                                    lengths.append(len(json.dumps(reply,separators=(",",":"),default=str).encode())+1)
+                                    return reply
+                                t=time.perf_counter()
+                                with monkeypatch.context() as cap:
+                                    cap.setattr(us_ws_collector,"_reply",capture_reply)
+                                    worst=us_ws_collector.get_quotes_many(worst_pairs,env="practice",max_age_sec=5,require_native_clock=True,timeout_sec=.2)
+                                worst_elapsed=time.perf_counter()-t
+                                assert len(worst)==len(worst_pairs) and len(lengths)==1 and lengths[0]<=16384 and worst_elapsed<=.2,(len(worst),lengths,worst_elapsed)
+                                service._connection_generation="W"*129
+                                asyncio.run(publish(NOW,False))
+                                over=us_ws_collector.get_quotes_many(worst_pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert not over
+                                gen=base_gen;service._connection_generation=ws_gen
+                                asyncio.run(publish(NOW,False))
+                                # Actual IPC client must reject a truncated,
+                                # slow partial and malformed response; no
+                                # connection to any non-local socket.
+                                def fragment_control(payload,linger):
+                                    with tempfile.TemporaryDirectory(prefix="usws-fragment-") as tmp:
+                                        local_path=Path(tmp)/"fragment.sock"
+                                        listener_socket=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                                        listener_socket.bind(str(local_path));listener_socket.listen(1)
+                                        def reply_fragment():
+                                            try:
+                                                with listener_socket.accept()[0] as conn:
+                                                    conn.recv(4096);conn.sendall(payload)
+                                                    if linger:time.sleep(.15)
+                                            finally:listener_socket.close()
+                                        th=threading.Thread(target=reply_fragment,daemon=True);th.start()
+                                        try:
+                                            with monkeypatch.context() as path_patch:
+                                                path_patch.setattr(us_ws_collector,"socket_path",lambda _:local_path)
+                                                begun=time.perf_counter()
+                                                got=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True,timeout_sec=.05)
+                                                elapsed=time.perf_counter()-begun
+                                            assert not got and elapsed<.2,(got,elapsed)
+                                            return elapsed
+                                        finally:th.join(1)
+                                truncated=fragment_control(b'{"status":"OK"',False)
+                                slow_partial=fragment_control(b'{"status":"OK"',True)
+                                malformed=fragment_control(b'{not-json}'+bytes([10]),False)
+                                print("US_READY_STRICT_NEGATIVES="+json.dumps(dict(count=count,valid_native=len(fresh),legacy_fresh_receipt_old_native=len(legacy),stale_native_rejected=count,unknown_generation_rejected=count,mixed_generation_rejected=count,oversize_generation_rejected=True,truncated_rejected=True,slow_partial_rejected=True,malformed_rejected=True,truncated_elapsed=truncated,slow_partial_elapsed=slow_partial,malformed_elapsed=malformed,worst_case_count=len(worst),worst_case_bytes=lengths[0],worst_case_elapsed_sec=worst_elapsed)),flush=True)
                         realclock=time.monotonic;started=realclock()
                         def vc():return started+5.*(realclock()-started)
                         def wall():return NOW.timestamp()+vc()-started
