@@ -84,7 +84,7 @@ jobs:
             if (( rep % 2 )); then order="candidate base"; fi
             for arm in $order; do
               wd="$RUNNER_TEMP/u1231-$arm"
-              (cd "$wd" && python "$RUNNER_TEMP/forward_runner.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[profit_callback-$rep-$FORWARD_PROFILE_COUNT]") 2>&1 | tee -a "$RUNNER_TEMP/forward/$arm.log"
+              (cd "$wd" && python "$RUNNER_TEMP/forward_runner.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[strategy_ws_guarded_minute-$rep-$MINUTE_PROFILE_COUNT]") 2>&1 | tee -a "$RUNNER_TEMP/forward/$arm.log"
               [[ "${PIPESTATUS[0]}" = 0 ]] || rc=1
             done
           done
@@ -92,7 +92,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-forward-diagnostic-${{ matrix.count }}
+          name: native-focused-minute-diagnostic-${{ matrix.count }}
           path: |
             ${{ runner.temp }}/union.json
             ${{ runner.temp }}/forward
