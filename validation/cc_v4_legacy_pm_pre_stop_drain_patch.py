@@ -46,9 +46,19 @@ edit("    def step(self,owner):\n        if self._active_at(owner,started=monoto
 edit('''            if self._completed.get(symbol)==route:return "LEGACY_SAME_NATIVE_EVENT"
             self._active_symbol=symbol;self._calls+=1''','''            if self._phase_sealed.is_set():return "LEGACY_OWNER_FENCED"
             if self._completed.get(symbol)==route:return "LEGACY_SAME_NATIVE_EVENT"
-            self._active_symbol=symbol;self._calls+=1''')
+            self._active_symbol=symbol''')
 edit("            evidence=self._read(self._rt._scope,symbol)\n            if type(evidence)",
-    "            evidence=self._read(self._rt._scope,symbol)\n            if self._phase_sealed.is_set():return self._record(symbol,\"LEGACY_SOURCE_SUPERSEDED\")\n            if type(evidence)")
+'''            # Last admission check: a seal before this point prevents a
+            # physical history call and is not counted as one. An already
+            # admitted call may still physically unwind; never pretend to
+            # cancel it or start the PM owner until this whole step ends.
+            with self._guard:
+                admitted=not self._phase_sealed.is_set()
+                if admitted:self._calls+=1
+            if not admitted:return self._record(symbol,"LEGACY_SOURCE_SUPERSEDED")
+            evidence=self._read(self._rt._scope,symbol)
+            if self._phase_sealed.is_set():return self._record(symbol,"LEGACY_SOURCE_SUPERSEDED")
+            if type(evidence)''')
 edit("        except Exception:\n            return self._record(symbol,\"LEGACY_HISTORY_BOOK_UNPROVEN\")",
     "        except Exception:\n            return self._record(symbol,\"LEGACY_SOURCE_SUPERSEDED\" if self._phase_sealed.is_set() else \"LEGACY_HISTORY_BOOK_UNPROVEN\")")
 edit('''                            if (owner._stop.is_set() or not self._rt._protection_gate.window.allows(self._rt._scope,Lane.PB1_PROTECTION,final)''',

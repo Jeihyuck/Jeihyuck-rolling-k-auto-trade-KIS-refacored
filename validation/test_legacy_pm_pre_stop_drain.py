@@ -3,6 +3,7 @@ from datetime import timedelta
 from dataclasses import replace
 import os
 from time import monotonic,sleep
+from threading import Event
 from unittest.mock import patch
 import sqlalchemy as sa
 from test_legacy_owned_pm_candidate import LegacyOwnedPMCandidate
@@ -139,3 +140,36 @@ class LegacyPMDrainAvailability(LegacyOwnedPMCandidate):
             old_exact_ack_receipt=1,old_canonical_progress=1,old_receipt_applied=1,
             new_generation=2,old_retired=True,pm_remaining_holdings=len(c.runtime._workset.pb1_holdings),
             additional_buy=0,duplicate=0,hold_ms=hold_ms,receipt_ms=receipt_ms,sell_receipt_ms=sell_receipt_ms),flush=True)
+
+    def test_seal_during_pre_admission_quote_prevents_history_callback(self):
+        from trader.compact_core_v4.owned_legacy_v2_observer import IsolatedOwnedLegacyV2Observer
+        reached=Event();release=Event();self.addCleanup(release.set)
+        original=IsolatedOwnedLegacyV2Observer._quote
+        def pause(obs,owner,symbol,now):
+            q=original(obs,owner,symbol,now)
+            if owner._rt._gate.window.owner=="am" and symbol=="DHR" and q is not None and not reached.is_set():
+                reached.set();self.assertTrue(release.wait(15))
+            return q
+        with patch.object(IsolatedOwnedLegacyV2Observer,"_quote",pause):
+            observer=self.launch_am_legacy();h=self.h;old=self.driver
+            self.assertTrue(reached.wait(10));self.assertTrue(observer.health()["phase_step_active"])
+            self.assertEqual(0,observer.health()["history_callbacks"])
+            self.assertEqual([],self.history_calls)
+            self.switch_clock();self.legacy_clock[0]=0
+            handoff=self.create_handoff()
+            with patch("trader.compact_core_v4.us_atr_daily_source.us_calendar_load_error",return_value=None):
+                status=handoff.step(timeout=.05)
+            self.assertEqual("PM_OLD_LEGACY_DRAIN_PENDING",status)
+            self.assertFalse(old._stop.is_set());self.assertTrue(observer.health()["phase_sealed"])
+            self.assertTrue(h.gate.is_current(self.old_owner));self.assertEqual((0,0),(self.roster_reads,len(self.new_sockets)))
+            release.set()
+            h.until(lambda:not observer.health()["phase_step_active"])
+            sleep(.1)
+            self.assertEqual(0,observer.health()["history_callbacks"]);self.assertEqual([],self.history_calls)
+            self.advance_handoff(handoff)
+            self.assertFalse(h.gate.is_current(self.old_owner));self.assertEqual("STOPPED",old._state)
+            self.assertIsNot(observer,self.driver._legacy_observer)
+            self.assertEqual([],h.fake.requests);self.assertEqual([],self.transport.requests)
+            self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("LEGACY_PM_SEAL_PRE_ADMISSION",dict(load=self.load,old_admitted_callbacks=0,old_actual_callbacks=0,
+            old_owner_retired=True,new_generation=2,orders=0),flush=True)
