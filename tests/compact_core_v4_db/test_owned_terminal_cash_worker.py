@@ -2,7 +2,7 @@
 from datetime import datetime,timedelta
 from dataclasses import replace
 from decimal import Decimal
-from threading import Event,Lock
+from threading import Event,Lock,current_thread
 from unittest.mock import patch
 import unittest
 import sqlalchemy as sa
@@ -22,7 +22,7 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
         self.cash_clock=[0.]
         self.book_entered=Event();self.book_release=Event();self.cash_entered=Event();self.cash_release=Event()
         self.addCleanup(self.book_release.set);self.addCleanup(self.cash_release.set)
-        self.book_failed=False;self.full_book=None;self.source_reads=0;self.account_reads=0;self.late_expiry=False
+        self.book_failed=False;self.full_book=None;self.source_reads=0;self.account_reads=0;self.late_expiry=False;self.late_stop=False;self.historical_stop=False
 
     def prepare(self,market,**kw):
         name="IsolatedKRSessionDriver" if market=="KR" else "IsolatedUSSessionDriver"
@@ -94,6 +94,50 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
         self.until(lambda:self.cadence.health()["status"]=="BALANCE_READ_ACTIVE")
         self.assertEqual(before,len(self.calls));self.assertEqual((2,False,0),state())
         self.hold_wave(self.healthy[:1])
+        if self.late_stop:
+            self.assertEqual("KR",self.market)
+            updated=Event();clock_entered=Event();clock_release=Event();raw_clock=self.driver._source_clock
+            self.addCleanup(clock_release.set)
+            def after_final_cash(conn,cursor,statement,parameters,ctx,many):
+                if (statement.lstrip().startswith("UPDATE "+buy.cash.name+" SET ")
+                        and "snapshot_id=" in statement and "spendable_micros=" in statement):
+                    updated.set()
+            def late_clock():
+                stamp=raw_clock()
+                if updated.is_set() and current_thread().name=="cc-v4-native_terminal_cash":
+                    clock_entered.set();self.assertTrue(clock_release.wait(10))
+                return stamp
+            sa.event.listen(self.engine,"after_cursor_execute",after_final_cash)
+            try:
+                with patch.object(self.driver,"_source_clock",side_effect=late_clock):
+                    self.cash_release.set();self.assertTrue(clock_entered.wait(10))
+                    stopped=self.driver.stop(timeout=.05)
+                    self.assertEqual("STOP_PENDING",stopped.status)
+                    self.assertIn("native_terminal_cash",stopped.pending)
+                    clock_release.set()
+                    self.until(lambda:self.cash_worker.health()["status"]=="OWNED_TERMINAL_CASH_SOURCE_FENCED")
+            finally:
+                clock_release.set();sa.event.remove(self.engine,"after_cursor_execute",after_final_cash)
+            self.assertEqual((2,False,0),state());self.assertEqual(0,self.cash_worker.health()["terminal_cash_commits"])
+            self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+            print("OWNED_KR_CASH_LATE_CLOCK_STOP",dict(load=self.n,post_sql_owner_stopped=True,stale_commit=0),flush=True)
+            return False
+        if self.historical_stop:
+            self.assertEqual("KR",self.market)
+            method=self.rt.refresh_buy_cash;notice=self.cadence.health()["receipt_notice"]
+            def committed_then_stop(**kw):
+                out=method(**kw)
+                if out=="CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY":self.driver._stop.set()
+                return out
+            with patch.object(self.rt,"refresh_buy_cash",side_effect=committed_then_stop):
+                self.cash_release.set()
+                self.until(lambda:self.cash_worker.health()["status"]=="CASH_COMMITTED_OWNER_FENCED_AFTER_RETURN")
+            self.assertEqual((2,True,1),state());self.assertEqual(1,self.cash_worker.health()["terminal_cash_commits"])
+            self.assertEqual(notice,self.cadence.health()["receipt_notice"])
+            self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+            print("OWNED_KR_CASH_HISTORICAL_COMMIT",dict(load=self.n,terminal_commit=1,post_commit_owner_fenced=True,
+                new_holding_authority=False),flush=True)
+            return False
         if self.late_expiry:
             self.assertEqual("KR",self.market)
             seen=[];tick=self.h.t.now
@@ -123,6 +167,7 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
         if self.market=="US":
             with self.engine.connect() as db:
                 self.assertEqual(1,db.execute(sa.select(sa.func.count()).select_from(buy.native_us_terminal_cash)).scalar_one())
+        return True
 
     def stopped_no_source(self):
         before=(self.source_reads,self.account_reads)
@@ -168,7 +213,10 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
             self.assertIsNone(self.cadence.snapshot_hint(candidate))
             if qty==1:self.partial_no_source()
         self.full_book=book
-        self.finish_owned()
+        if not self.finish_owned():
+            self.assertNotIn(candidate,self.rt._workset.pb1_holdings)
+            self.assertEqual(["a"],h.buy_fake.requests);self.assertEqual(1,h.count(self.g.dispatch_journal))
+            self.stopped_no_source();return
         self.advance(10);self.until(lambda:candidate in self.rt._workset.pb1_holdings)
         self.assertIsNotNone(self.cadence.snapshot_hint(candidate))
         self.assertEqual("APPLIED",self.rt.receipts.drain_buy(digest))
@@ -234,6 +282,14 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
 
     def test_kr_owned_source_expiry_after_final_cash_write_rolls_back(self):
         self.late_expiry=True
+        self.test_kr_owned_terminal_cash_source_full_then_admit()
+
+    def test_kr_post_sql_clock_owner_stop_rolls_back(self):
+        self.late_stop=True
+        self.test_kr_owned_terminal_cash_source_full_then_admit()
+
+    def test_kr_historical_committed_result_after_owner_stop(self):
+        self.historical_stop=True
         self.test_kr_owned_terminal_cash_source_full_then_admit()
 
 # Keep native fixture helpers without duplicate inherited tests.

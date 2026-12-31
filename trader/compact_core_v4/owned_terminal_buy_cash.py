@@ -16,7 +16,7 @@ import sqlalchemy as sa
 
 from trader.execution_state import SemanticActionIdentity
 from trader.settlement.core import SettlementConflict
-from .decision_events import Scope
+from .decision_events import Scope,Lane
 from .kr_session_runtime import IsolatedKRSessionRuntime
 from .us_prepared_session import IsolatedPreparedUSSessionRuntime
 from .kr_buy_native_amount import NativeKRBuyBook,native_kr_buy_observation
@@ -171,14 +171,17 @@ class OwnedTerminalCashCommitContext:
     def current(self,*,identity,symbol,attempt_id,proof,source):
         try:
             w=self.worker;c=self.candidate
-            if (type(w) is not IsolatedOwnedTerminalBuyCashCadence or not w._active(self.owner)
+            if (type(w) is not IsolatedOwnedTerminalBuyCashCadence or not w._owns_worker(self.owner)
                     or self.owner._rt is not w._rt or type(c) is not TerminalCashCandidate
                     or source is not self.source or proof is not self.proof
                     or identity!=c.identity or symbol!=c.symbol or attempt_id!=c.attempt_id
                     or proof.writer_term!=w._rt._writer_term or self.native.scope!=w._rt._scope
                     or source.book is not self.native.book or source.fee is not self.native.fee):
                 return False
-            now=self.owner._source_clock()
+            start=monotonic();now=self.owner._source_clock()
+            elapsed=monotonic()-start
+            if not _clock(now) or not isfinite(elapsed) or elapsed<0:return False
+            now=now+timedelta(seconds=elapsed)
             # The complete native source body was copied before its original
             # verification. Recheck original physical clocks and exact live
             # ownership after locks and after writes; never use callback return
@@ -186,7 +189,8 @@ class OwnedTerminalCashCommitContext:
             return (_clock(now) and _clock(self.native.observed_at)
                 and type(source.broker) is FinalBrokerSnapshot
                 and _clock(source.broker.observed_at)
-                and now-_AGE<=self.native.observed_at<=source.broker.observed_at<=now)
+                and now-_AGE<=self.native.observed_at<=source.broker.observed_at<=now
+                and w._active_at(self.owner,now))
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
 
 
@@ -214,12 +218,33 @@ class IsolatedOwnedTerminalBuyCashCadence:
             self._owner=owner
             return True
 
+    def _owns_worker(self,owner):
+        if owner is not self._owner or owner._rt is not self._rt:return False
+        # Only the exact spawned source worker, started driver and exact
+        # coordinator bridge token. No caller-supplied clock under these locks.
+        with owner._guard:
+            thread=owner._threads.get("native_terminal_cash");token=owner._driver_token
+            active=owner._state=="ACTIVE_THREADS" and token is not None and not owner._stop.is_set()
+        if not active or thread is not current_thread():return False
+        with owner._coordinator._lock:
+            exact=(token is owner._coordinator._driver_token and owner._coordinator.bridge is owner._bridge
+                and owner._coordinator.supervisor is owner._bridge._supervisor)
+        supervisor=owner._bridge._supervisor
+        return exact and supervisor.gate.is_current(supervisor.owner) and not owner._stop.is_set()
+
+    def _active_at(self,owner,now):
+        # Local final owner/generation/session snapshot using the already
+        # captured conservative time. No arbitrary clock after this check.
+        return (_clock(now) and owner._protection_gate().window.allows(
+            self._rt._scope,Lane.PB1_PROTECTION,now) and self._owns_worker(owner))
+
     def _active(self,owner):
-        if owner is not self._owner:return False
-        # Only the exact spawned source worker may invoke this source. A
-        # caller holding the driver object is not a second scheduler.
-        with owner._guard:thread=owner._threads.get("native_terminal_cash")
-        return thread is current_thread() and owner._owned_balance_active()
+        if not self._owns_worker(owner):return False
+        try:
+            start=monotonic();now=owner._source_clock();elapsed=monotonic()-start
+            return (_clock(now) and isfinite(elapsed) and elapsed>=0
+                and self._active_at(owner,now+timedelta(seconds=elapsed)))
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
 
     def note_current_receipt(self,owner):
         with self._guard:
