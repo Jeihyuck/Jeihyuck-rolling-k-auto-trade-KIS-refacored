@@ -177,3 +177,125 @@ class PMBookFixed(PMBookBaseline):
         self.assertEqual(1,len(h.fake.requests));self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("V4_PM_BOOK_PRE_ADMISSION_SEAL",dict(load=self.load,old_book_callbacks0=True,old_owner_retired=True,
             new_generation=2,duplicate=0),flush=True)
+
+    def test_admitted_alternate_account_phase_seal_discards_cash_without_overlap(self):
+        from decimal import Decimal
+        from hashlib import sha256
+        from threading import current_thread
+        from tests.compact_core_v4.test_us_hard_stop_protection import fixture as hard_fixture
+        from tests.compact_core_v4.test_us_soft_stop_protection import witness as soft_witness
+        from test_owned_native_balance_cadence import us
+        from trader.execution_state import SemanticActionIdentity
+        from trader.compact_core_v4.owned_intraday_sell_cash import OwnedIntradaySellCashAccount
+        from trader.compact_core_v4.recovery_sources import OriginalBook,OriginalOrder,order_rows_digest
+        from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+        from trader.compact_core_v4.balance_poll import IsolatedBalancePoll
+        init=IsolatedOwnedNativeBalanceCadence.__init__
+        self.book_clock=[0.];self.book_calls=[];cash_calls=[];returns=[]
+        entered=Event();release=Event();self.addCleanup(release.set)
+        h=self.h;c=self.c;target=h.symbols[0]
+        def book(scope):
+            self.assertEqual(c.us,scope)
+            self.book_calls.append(c.now)
+            rows=(OriginalOrder(target,"NASD","299","SELL",5,5,0,0,Decimal("480.00")),)
+            return OriginalBook("US",c.account,c.us.trading_date,c.now,"kis_authenticated_order_book",True,
+                "pm-admitted-cash-book",1,True,True,True,True,True,rows,order_rows_digest(rows))
+        self.book_source=book
+        def cash(scope):
+            cash_calls.append(c.now);entered.set();self.assertTrue(release.wait(25))
+            balance=self.account(scope);spendable=Decimal("979.25")
+            broker=FinalBrokerSnapshot(scope,balance.observed_at,sha256((balance.rows_sha256+"|USD|"+str(spendable)).encode()).hexdigest(),
+                True,True,"USD",spendable,tuple(FinalBrokerHolding(r.symbol,r.holding,r.orderable) for r in balance.rows))
+            returns.append(balance.observed_at)
+            return OwnedIntradaySellCashAccount(balance,broker)
+        self.cash_source=cash
+        def configured(obj,**kw):
+            clock=kw["clock"]
+            def owned_clock():
+                owner=getattr(obj,"_owner",None)
+                return self.book_clock[0] if owner is not None and owner._threads.get("native_sell_cash_book") is current_thread() else clock()
+            init(obj,**dict(kw,clock=owned_clock),zero_source_enabled=True,read_sell_book=book,read_sell_cash=cash)
+        with patch.object(IsolatedOwnedNativeBalanceCadence,"__init__",configured):
+            self.launch_am_legacy()
+        old=self.driver;rt=c.runtime
+        h.until(lambda:all(self.observer.health()["observations"].get(s,{}).get("status")=="HARD_STOP_OBSERVED" for s in ("DHR","TMO")),seconds=20)
+        h.until(lambda:self.balance.health()["sell_book_due_monotonic"] is not None)
+        # Native original times remain less than 30 seconds apart over the
+        # legal immutable AM→PM transition; seal, not aged book, is tested.
+        c.now=self.pm_now-timedelta(seconds=12);self.legacy_clock[0]+=5
+        h.until(lambda:self.balance.health()["original_observed_at"]==c.now.isoformat(),seconds=10)
+        original=h.evaluate;out=[]
+        def evaluation(claim):
+            if not (claim.item.event.symbol==target and claim.item.quote.bid==Decimal(96)):
+                return original(claim)
+            _,args=hard_fixture(c.us,96,qty=10,orderable=10,symbol=target,cycle="cycle-"+target)
+            args.pop("now");args["holdings"]=h.hp
+            ident=SemanticActionIdentity("practice",c.account,"US",c.us.epoch,"US_STANDARD","cycle-"+target,
+                "SELL:SOFT_STOP_LOSS",c.us.trading_date)
+            snap=self.balance.snapshot_hint(target)
+            result=rt.reserve_soft_stop(claim,**args,risk_witness=soft_witness(c.us,args,2),identity=ident,attempt_id="pm-partial",
+                client_order_key="pm-partial",writer_term=1,custody_snapshot_id=snap,verified_fresh_custody=True)
+            self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",result.status)
+            permit=rt.arm_sell(identity=ident,symbol=target,attempt_id="pm-partial",writer_term=1,
+                custody_snapshot_id=snap,verified_fresh_quote=True)
+            self.assertIsNotNone(permit)
+            self.assertEqual("FAKE_ACK_LOST",rt.dispatch_sell_fake(permit,h.fake,verified_fresh_quote=True))
+            self.assertEqual("PERMIT_INVALID_OR_SPENT",rt.dispatch_sell_fake(permit,h.fake,verified_fresh_quote=True))
+            self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(rt,ident,target,"pm-partial","pm-partial","299","SELL"))
+            out.append(ident)
+        h.evaluate=evaluation;h.push(target,96);h.until(lambda:bool(out),seconds=10);ident=out[0]
+        def settled(q):
+            with c.engine.connect() as db:
+                return db.execute(sa.select(c.g.reservations.c.filled).where(c.g.reservations.c.attempt_id=="pm-partial")).scalar_one()==q
+        for q in (2,5):
+            dg=rt.receipts.receive(identity=ident,symbol=target,attempt_id="pm-partial",
+                observation=receipt(ident,"pm-partial","299","SELL",5,q,"96.00"),authoritative_fill=True)
+            h.until(lambda:bool(settled(q)),seconds=10)
+            self.assertEqual("APPLIED",rt.receipts.drain(dg))
+        h.hp=replace(h.hp,proven=tuple(replace(p,quantity=5,orderable=5) if p.symbol==target else p for p in h.hp.proven))
+        for sym,(args,risk,runner) in h.witnesses.items():
+            args["holdings"]=h.hp
+            if sym==target:args["position"].update(qty=5,orderable_qty=5)
+        h.evaluate=original
+        def cash_state():
+            with c.engine.connect() as db:
+                row=dict(db.execute(sa.select(c.buy.cash).where(c.buy.cash.c.market=="US",c.buy.cash.c.account==c.account)).mappings().one())
+                j=db.execute(sa.select(sa.func.count()).select_from(c.buy.sell_cash_refreshes)).scalar_one()
+                return row,j
+        before=cash_state();self.assertTrue(before[0]["uncertain"]);self.assertEqual(0,before[1])
+        self.book_clock[0]=5
+        h.until(lambda:self.balance.health()["sell_book_status"]=="SELL_BOOK_READY",seconds=10)
+        self.legacy_clock[0]=max(self.legacy_clock[0],self.balance.health()["next_due_monotonic"])
+        self.assertTrue(entered.wait(10));self.assertTrue(self.balance.health()["sell_book_account_active"])
+        self.assertEqual(1,len(cash_calls));self.assertEqual(1,len(self.book_calls))
+        # Capture actual shared physical token while callback is in flight.
+        def physical():
+            with c.engine.connect() as db:
+                return db.execute(sa.select(c.g.balance_poll_state.c.physical_token).where(
+                    c.g.balance_poll_state.c.market=="US",c.g.balance_poll_state.c.account==c.account)).scalar_one()
+        token=physical();self.assertTrue(token)
+        self.switch_clock();handoff=self.create_handoff()
+        self.assertEqual("PM_OLD_SELL_BOOK_DRAIN_PENDING",self._drain_pending(handoff))
+        self.assertTrue(self.balance.health()["sell_book_phase_sealed"])
+        self.assertTrue(self.balance.health()["sell_book_account_active"])
+        self.assertEqual("ACTIVE_THREADS",old._state);self.assertFalse(old._stop.is_set())
+        self.assertEqual(token,physical());self.assertIsNone(handoff.successor)
+        self.assertEqual((0,0),(self.roster_reads,len(self.new_sockets)))
+        competitor=[]
+        res=IsolatedBalancePoll(c.g,rt._gate.clock).poll(scope=c.us,writer_term=1,
+            read_balance=lambda scope:competitor.append(scope))
+        self.assertEqual("BALANCE_READ_ACTIVE",res.status);self.assertEqual([],competitor)
+        self.assertEqual(before,cash_state());self.assertEqual(1,len(cash_calls))
+        self.assertFalse(release.is_set())
+        release.set();h.until(lambda:not self.balance.health()["sell_book_account_active"],seconds=10)
+        self.assertEqual(1,len(returns));self.assertLess((returns[0]-self.book_calls[0]).total_seconds(),30)
+        self.assertIsNone(physical());self.assertEqual(before,cash_state())
+        self.assertEqual("SELL_CASH_OWNED_PROOF_UNPROVEN",self.balance.health()["sell_cash_status"])
+        new=self._fresh_owner(handoff,old)
+        self.assertIs(new._sell_cash_source,self.cash_source);self.assertEqual(0,new.health()["sell_cash_source_callbacks"])
+        self.assertEqual(before,cash_state());self.assertEqual(0,c.count(c.buy.reserved))
+        self.assertEqual(1,len(h.fake.requests));self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("V4_PM_ADMITTED_ACCOUNT_SEAL",dict(load=self.load,book_age_seconds=(returns[0]-self.book_calls[0]).total_seconds(),
+            original_account_physically_active=True,competitor_get=0,old_cash_mutation=0,old_cash_journal=0,
+            no_successor_before_return=True,current_lease_cleared=True,old_source_callbacks=1,new_generation=2,
+            new_cash_callbacks=0,duplicate=0,physical_account_lease_protection_progress_not_claimed=True),flush=True)
