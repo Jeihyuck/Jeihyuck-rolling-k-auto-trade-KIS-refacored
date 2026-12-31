@@ -20,7 +20,8 @@ sys.addaudithook(guard)
 # SQLite/PostgreSQL CI always discovers the entire suite.
 benchmarks=[pattern for flag,pattern in (
     ("CC_V4_SELL_GUARD_REPLAY","test_native_sell_guard_projection.py"),
-    ("CC_V4_KR_RECEIPT_REPLAY","test_kr_receipt_projection.py")) if os.getenv(flag)=="1"]
+    ("CC_V4_KR_RECEIPT_REPLAY","test_kr_receipt_projection.py"),
+    ("CC_V4_US_DRAIN_REPLAY","test_us_terminal_drain_projection.py")) if os.getenv(flag)=="1"]
 if len(benchmarks)>1:raise ValueError("single isolated benchmark required")
 pattern=benchmarks[0] if benchmarks else "test*.py"
 suite=unittest.defaultTestLoader.discover("tests/compact_core_v4_db",pattern=pattern)
