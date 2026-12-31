@@ -33,6 +33,8 @@ class NativePreclaimProof(fair.FairDispatch):
     def test_untouched_retired_generation_no_new_same_symbol_source(self):
         self.start(5)
         try:
+            from trader.compact_core_v4.us_stale_generation_advisory import IsolatedUSNativePreclaim
+            with self.assertRaises(ValueError):IsolatedUSNativePreclaim(object())
             symbol=self.symbols[0];self.native_quote(symbol,"100")
             self.next_owner()
             self.assertIsNone(self.gate.read(self.scope,symbol,now=self.now,max_source_age=timedelta(seconds=5),

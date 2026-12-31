@@ -329,6 +329,9 @@ class IsolatedUSNativePreclaim:
     """
 
     def __init__(self,bridge):
+        from .native_quote_runtime_bridge import IsolatedNativeQuoteRuntimeBridge
+        if type(bridge) is not IsolatedNativeQuoteRuntimeBridge:
+            raise ValueError("exact owned native bridge required")
         self.bridge=bridge
 
     def retire_locked(self,db,owner,row,item,*,advance_cursor=False):

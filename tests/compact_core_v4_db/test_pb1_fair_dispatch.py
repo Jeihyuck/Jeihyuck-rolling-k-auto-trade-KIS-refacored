@@ -61,7 +61,9 @@ def legacy_global_claim(self,scope,lane,*,term,per_symbol,allowed_symbols=None,_
         if _preclaim is not None and _preclaim.retire_locked(c,owner,row,item):
             return DurableUnstartedExpiry(item.event.symbol,row["identity"])
         token=uuid4().hex
-        c.execute(self.events.update().where(self.events.c.id==row["id"]).values(state="CLAIMED",token=token,term=term))
+        values=dict(state="CLAIMED",token=token,term=term)
+        if scope.market=="US" and lane is Lane.PB1_PROTECTION:values["us_protection_started"]=True
+        c.execute(self.events.update().where(self.events.c.id==row["id"]).values(**values))
         return DurableDecisionClaim(scope,lane,term,row["identity"],token,item)
 
 
