@@ -502,6 +502,19 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
         lock_stats=observer.publish_prep_collection_priority(env="practice",scope=verified_scope,trade_date=TD,rows=rows,
               contract=contract,now_epoch=at.replace(hour=8,minute=30).timestamp())
         assert (lock_stats["hot"],lock_stats["warm"])==(4,4),lock_stats
+        # Preserve original TTL and exact account/epoch/hash proof. The test
+        # replays Dec29 market time, not the later CI host wall clock. Bind
+        # only the observer explicit clock input; verify a genuinely expired
+        # lock still fails with the same native reason.
+        real_locked_prep=observer.locked_prep_entry_pairs
+        with pytest.raises(ValueError,match="PREP_LOCK_EXPIRED"):
+            real_locked_prep(env="practice",scope=verified_scope,trade_date=TD,
+                             now_epoch=(at+timedelta(days=2)).timestamp())
+        def locked_at_fixture_market_time(*args,**kwargs):
+            kwargs.setdefault("now_epoch",provider.decision_now.timestamp())
+            return real_locked_prep(*args,**kwargs)
+        monkeypatch.setattr(observer,"locked_prep_entry_pairs",locked_at_fixture_market_time)
+        assert len(locked_at_fixture_market_time(env="practice",scope=verified_scope,trade_date=TD))==8
         db=observer.open_store(observer.store_path(env="practice",account_scope=verified_scope,trade_date=TD))
         try:
             first=at.replace(hour=9,minute=30,second=0,microsecond=0)
@@ -609,6 +622,46 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
            locked_watchlist_cache=rows,prep_cache_source="test",watchlist_cache_source="test",
            entry_can_proceed=gates.pop("entry_can_proceed",True),exit_can_proceed=True,**gates)
     try:
+        if case_kind=="strategy":
+            # Real strategy: no synthetic positive intent, no forced BUY.
+            # Every measured Tick starts at a coherent market minute and sees
+            # verified closed 1m rows. Exact entry candidate evaluation and
+            # decisions are logged before a strict phase2 parity assertion.
+            for rep in range(4):
+                provider.decision_now=NOW+timedelta(seconds=65*(rep+1))
+                current=provider.decision_now.astimezone(ZoneInfo("America/New_York"))
+                cutoff=current.replace(second=0,microsecond=0)
+                db=observer.open_store(observer.store_path(env="practice",account_scope=verified_scope,trade_date=TD))
+                try:
+                    opening=current.replace(hour=9,minute=30,second=0,microsecond=0)
+                    for row in rows:
+                        bars=[]
+                        for offset in range(int((cutoff-opening).total_seconds()//60)):
+                            minute=opening+timedelta(minutes=offset)
+                            bars.append(dict(xymd=minute.strftime("%Y%m%d"),xhms=minute.strftime("%H%M%S"),
+                                 open="100.00",high="100.25",low="99.95",last="100.00",evol="1000",eamt="100000"))
+                        observer.persist_bars(db,trade_date=TD,symbol=row["symbol"],owner="US_STANDARD",
+                                              native_rows=bars,now_et=current)
+                finally: db.close()
+                ready();seen.clear();actual_entry_observations.clear();captured.clear();hits.clear();passes.clear()
+                before_receipts=len(broker.native_price_calls)
+                sa.event.listen(engine,"before_cursor_execute",sql_counter)
+                try:
+                    t=time.perf_counter();result=tick(rep+1);elapsed=time.perf_counter()-t
+                finally:sa.event.remove(engine,"before_cursor_execute",sql_counter)
+                observation=dict(count=count,case_rep=case_rep,replicate=rep,warmup=rep==0 or case_rep==0,
+                    candidate_symbols=sorted(set(seen)),broker_calls=copy.deepcopy(broker.calls),
+                    entry_observations=copy.deepcopy(actual_entry_observations),tick_wall_sec=elapsed,
+                    native_price_receipts=len(broker.native_price_calls)-before_receipts,
+                    prep_pairs=sorted(locked_at_fixture_market_time(env="practice",scope=verified_scope,trade_date=TD)),
+                    status=result.get("status"),reason=result.get("reason"),sql=dict(captured))
+                print("US_P0_ACTUAL_STRATEGY="+json.dumps(observation,sort_keys=True),flush=True)
+                assert result["status"] not in {"FAILED","ERROR"},observation
+                assert actual_entry_observations,observation
+                assert set(seen)==set(CAND),observation
+                assert not broker.calls,("no-rebound fixture unexpectedly submitted order",observation)
+                assert set(actual_entry_observations[0]["phase2_symbols"])==set(CAND),observation
+            return
 
         if case_kind in {"coverage","simultaneous","starvation_ready","starvation_writer_loss"}:
             from trader.us.runner.protection_coverage_store import PersistentProtectionCoverage

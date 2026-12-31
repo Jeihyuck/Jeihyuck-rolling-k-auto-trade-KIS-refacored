@@ -1,64 +1,54 @@
 {
-  "baseline": "4b21e46253ae6ef0b6160c1f997172de3c5c6120",
+  "baseline": "257097f9d0ef2c28c9e08e6607d04b46dd4f846f",
   "pins": [
     {
-      "pr": 813,
-      "sha": "6550b374ae60546df5797acc0ad18b5e3b7c264f",
-      "base": "dual-agent"
-    },
-    {
       "pr": 818,
-      "sha": "3b30e68e2cad00cb53a06225796ab21801afb5bc",
+      "sha": "3121a4c20accb290f494c43cc7b92e38f225240c",
       "base": "dual-agent"
     },
     {
       "pr": 811,
-      "sha": "b2249e213f54e8f89372c3d90ed355825dc540e9",
+      "sha": "c3cda641f05463d4722510a16b3ed140ef2f0962",
       "base": "dual-agent"
     },
     {
       "pr": 812,
-      "sha": "5988b6f9dd0447db37d5818a161248f4a8dacdf2",
+      "sha": "ca26bd3b8ce7f05fc62fd5681e201c91ef6082bc",
       "base": "dual-agent"
     },
     {
       "pr": 815,
-      "sha": "6d87294a73236148b59f78e70c89805c6032d42e",
+      "sha": "d8ce5069975aa06e1438b6832c0d89bd9c6d1abd",
       "base": "dual-agent"
     },
     {
       "pr": 816,
-      "sha": "a9ff0abeec8606e13b6719437e7395c25c62b678",
-      "base": "dual-agent"
-    },
-    {
-      "pr": 819,
-      "sha": "f98789aefdb1b98bf5d183268b576889b2b59828",
+      "sha": "e96d7d705a8aa84476eb60275e9887efe7f979c3",
       "base": "dual-agent"
     },
     {
       "pr": 820,
-      "sha": "cb082f7bfa6282fac5cce3bf86cef408c6f2778c",
+      "sha": "bf3ad1eb597db880e4443209b7122be44ed84ac0",
       "base": "dual-agent"
     },
     {
       "pr": 821,
-      "sha": "ea7fbbbe634272dff06404458725525e1228d842",
+      "sha": "43ee4d27043e21f92d6a8ba2f180549d193db2ee",
       "base": "fix-us-native-ws-event-clock-1231"
     },
     {
       "pr": 823,
-      "sha": "8c8dd895575c0b6c07d16a9bd88efb8b45034092",
+      "sha": "f70beeee4a9a93bd5294eb3544aadd262cadf5da",
       "base": "dual-agent"
     },
     {
       "pr": 824,
-      "sha": "9e02750d6208faf1c216149655094dd15a0ef38c",
+      "sha": "0372a06d986685a67a29322fab94277f26ca182f",
       "base": "dual-agent"
     },
     {
       "pr": 830,
-      "sha": "a7582bb5c666d364837a979cb02313b0032fec70",
+      "sha": "0b0242ed9229b89ad97f612ca89caa419b44c508",
       "base": "dual-agent"
     }
   ],
@@ -68,20 +58,24 @@
     822,
     825,
     826,
-    827
+    827,
+    819,
+    831
   ],
   "purpose": "VALIDATION_ONLY_NEVER_MERGE",
   "prior_validation_heads": [
     "e386e1c2df4c8b639e69236fadaee37e7d58b58b",
     "e5ac9024ae0f64d7811526d4dc8b45c364e05c13",
     "f1595e256e4954b7ba99da6ed732bc119ab7a9e9",
-    "645af12775f52f0dc978a078f7fda9091e80c036"
+    "645af12775f52f0dc978a078f7fda9091e80c036",
+    "0d1e9786e2ee901b9437c786c1aff3080e2b62ed"
   ],
   "prior_validation_run_ids": [
     52873082724,
     52874260226,
     52875146433,
-    52877948389
+    52877948389,
+    52881321647
   ],
   "actual_model": "High reasoning selected; inherited runtime model ID unavailable.",
   "fixture_patch": "fa60656d97182d3cb5085d62428aca27f33b7fe0",
@@ -89,5 +83,10 @@
   "port_overlay": "test-only localhost ports after immutable tree recording; every file hash logged",
   "fixture_fix": "actual NativeProvider.get_current_price with raw synthetic REST response, native acquisition clock, explicit stale/unknown negatives; disposable PG clone URL",
   "invalid_validation_workflow_head": "93b2fe4acf77d2fac6b483f4c843429690fe2ea7",
-  "workflow_port_context_fix": "read job.services port in step env per GitHub context availability, export GITHUB_ENV"
+  "workflow_port_context_fix": "read job.services port in step env per GitHub context availability, export GITHUB_ENV",
+  "prior_operating_baseline": "4b21e46253ae6ef0b6160c1f997172de3c5c6120",
+  "already_merged": [
+    813
+  ],
+  "strategy_fixture_fix": "explicit real observer virtual market epoch; actual existing TTL expiry negative; log and return real strategy result, no synthetic signal assertion"
 }

@@ -37,11 +37,11 @@ if kind=="strategy":
         if identity(a)!=identity(b):mismatch.append(k)
     out.update(complete=exact,decision_economic_mismatch=mismatch,
          real_strategy=True,
-         phase2_covered={a:{str(n):[len(x["entry_observations"][0]["phase2_symbols"]) for k,x in records[a].items() if k[0]==n] for n in (5,10,15)} for a in arms},
+         phase2_covered={a:{str(n):[len(x["entry_observations"][0]["phase2_symbols"]) if x["entry_observations"] else 0 for k,x in records[a].items() if k[0]==n] for n in (5,10,15)} for a in arms},
          timing={a:{str(n):dict(tick=stats([x["tick_wall_sec"] for x in records[a].values() if x["count"]==n and not x["warmup"]]),
              entry=stats([sum(q["elapsed"] for q in x["entry_observations"]) for x in records[a].values() if x["count"]==n and not x["warmup"]])) for n in (5,10,15)} for a in arms})
     passed=passed and exact and not mismatch and all(
-        len(x["entry_observations"][0]["phase2_symbols"])==8 for a in arms for x in records[a].values())
+        bool(x["entry_observations"]) and len(x["entry_observations"][0]["phase2_symbols"])==8 for a in arms for x in records[a].values())
 elif kind in ("starvation_ready","starvation_writer_loss"):
     data={a:bykey(rows(a,"US_P0_PROTECTION_STARVATION="),("count","case_rep")) for a in arms}
     recovery={a:bykey(rows(a,"US_P0_PROTECTION_STARVATION_RECOVERY="),("count","case_rep")) for a in arms}
@@ -78,6 +78,11 @@ elif kind in ("coverage","simultaneous"):
     out["raw"]=raw
     out["timing"]={s:{str(n):stats([x["tick_wall_sec"] for x in tick[s] if x["count"]==n and x["case_rep"]>0]) for n in (5,10,15)} for s in arms}
     out["safety_zero_duplicate"]=exact and all(x.get("duplicate_orders")==0 for s in arms for x in raw[s])
+    tick_keys=("count","case_rep","tick")
+    indexed={s:bykey(tick[s],tick_keys) for s in arms}
+    paired=set(indexed["baseline"]) & set(indexed["candidate"])
+    out["matched_tick_timing"]={s:{str(n):stats([indexed[s][k]["tick_wall_sec"] for k in paired if k[0]==n and k[1]>0]) for n in (5,10,15)} for s in arms}
+    out["matched_tick_timing_note"]="Matched ids only; decisions/authority may differ, not equal-work performance proof."
     if kind=="coverage":
         out["candidate_skip_recovered"]=exact and all(all(not t["entry_blocked_after"] for t in x["skipped_ticks"]) for x in raw["candidate"])
         out["candidate_buy_acceptor_reached"]=exact and all(x["recovered_buy_reached_acceptor"] for x in raw["candidate"])
