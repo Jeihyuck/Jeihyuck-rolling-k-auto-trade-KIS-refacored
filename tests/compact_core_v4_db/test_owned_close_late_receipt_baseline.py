@@ -180,8 +180,39 @@ class LateNativeCloseBaseline(unittest.TestCase):
         # Original balance refresh existing native one-account path after exact
         # receipt drain. Unknown possible send stays independently fenced.
         v["set_clock"](v["cutoff"]+timedelta(seconds=3))
-        refreshed=rt.refresh_pb1_balance_source(read_balance=lambda scope:self.source(v)[0])
+        # Existing ordinary account refresh deliberately captures only
+        # positive custody rows. A terminal zero remains uncertain today.
+        # Prove that exact gap, then manual S09 zero-custody refresh using
+        # the actual same original account source token and old revision.
+        c,b=g.custody,g.binding
+        with g.engine.connect() as db:
+            prior=db.execute(sa.select(c.c.holding,c.c.orderable,c.c.uncertain,c.c.uncertain_reason,
+                c.c.revision,c.c.snapshot_id,b.c.owner,b.c.lifecycle).select_from(c.join(b,
+                    sa.and_(c.c.market==b.c.market,c.c.account==b.c.account,c.c.symbol==b.c.symbol))).where(
+                    c.c.market==scope.market,c.c.account==v["account"],c.c.symbol==v["sold"],b.c.epoch==scope.epoch)).mappings().one()
+        self.assertEqual(0,prior["holding"]);self.assertTrue(prior["uncertain"])
+        self.assertIn(prior["uncertain_reason"],("FILL_REQUIRES_FRESH_CUSTODY","TERMINAL_REQUIRES_FRESH_CUSTODY"))
+        self.assertEqual(("US_STANDARD" if scope.market=="US" else "PB1","cycle-"+v["sold"]),(prior["owner"],prior["lifecycle"]))
+        account_reads=[]
+        def original_account(read_scope):
+            self.assertEqual(scope,read_scope)
+            account=self.source(v)[0];account_reads.append(account)
+            return account
+        refreshed=rt.refresh_pb1_balance_source(read_balance=original_account)
         self.assertEqual("BALANCE_SOURCE_VERIFIED",refreshed.source_status)
+        self.assertEqual("BALANCE_OWNER_UNPROVEN",dict(refreshed.outcomes)[v["sold"]])
+        self.assertEqual(1,len(account_reads));account=account_reads[0]
+        native=next(r for r in account.rows if r.symbol==v["sold"])
+        self.assertEqual((0,0),(native.holding,native.orderable))
+        with g.engine.connect() as db:
+            unchanged=db.execute(sa.select(c.c.uncertain,c.c.revision,c.c.snapshot_id).where(
+                c.c.market==scope.market,c.c.account==v["account"],c.c.symbol==v["sold"])).one()
+        self.assertEqual((True,prior["revision"],prior["snapshot_id"]),tuple(unchanged))
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",rt._custody_refresh.refresh(scope=scope,
+            symbol=v["sold"],writer_term=1,expected_revision=prior["revision"],previous_snapshot_id=prior["snapshot_id"],
+            new_snapshot_id="manual-close-exact-zero",broker_holding=0,broker_orderable=0,verified_fresh_custody=True,
+            _balance_fence=(v["clock"],account.observed_at,prior["owner"],prior["lifecycle"],
+                refreshed.source_token,account.rows_sha256)))
         account,book,broker,orders=self.source(v)
         before_cash=review(broker,orders);self.assertEqual("REVIEW_REQUIRED",before_cash.state)
         self.assertIn("BUY_CASH_SNAPSHOT_UNVERIFIED",before_cash.global_reasons)
@@ -197,7 +228,8 @@ class LateNativeCloseBaseline(unittest.TestCase):
             self.assertEqual("SELL_CASH_UNRESOLVED_RESERVATION",cash_status)
             self.assertEqual("REVIEW_REQUIRED",final.state)
             self.assertTrue(any("UNRESOLVED_RESERVATION" in row.reasons for row in final.symbols))
-            self.assertEqual(1,len(balance_queries));self.assertGreaterEqual(len(original_queries),0)
+            # No ACK: boundary selection must not invent a broker order ID or query.
+            self.assertEqual((0,0),(len(balance_queries),len(original_queries)))
         else:
             self.assertEqual("SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY",cash_status)
             self.assertEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",final.state)
@@ -212,7 +244,7 @@ class LateNativeCloseBaseline(unittest.TestCase):
         self.assertEqual(dispatch_count,len(fake.requests));self.assertEqual(dispatch_count,len(set(fake.requests)))
         print("OWNED_CLOSE_BASELINE",dict(market=scope.market,load=self.n,unknown=v["unknown"],cutoff=v["cutoff"].isoformat(),
             actual_stopped=True,late_pending=2,manual_current_applied=2,manual_audit=True,manual_boundary=True,
-            terminal_cash_debt=True,final=final.state,cash_status=cash_status,duplicates=0,
+            terminal_cash_debt=True,ordinary_zero_unproven=True,manual_exact_zero=True,final=final.state,cash_status=cash_status,duplicates=0,
             original_balance_calls=len(balance_queries),original_book_calls=len(original_queries),
             elapsed_ms=(monotonic()-started)*1000),flush=True)
 
