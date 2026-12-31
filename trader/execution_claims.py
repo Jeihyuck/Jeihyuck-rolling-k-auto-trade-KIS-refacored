@@ -415,7 +415,7 @@ class DurableExecutionClaimRepo:
             or str(action_row.get("active_attempt_id") or "") != str(attempt_id)
         ):
             raise RuntimeError("US_TP_NATIVE_SUBMIT_ACTION_FENCED")
-        native_tp_compact = native_tp and os.getenv("US_TP_SUBMITTED_HISTORY_PROJECTION", "1") == "1"
+        native_tp_compact = native_tp and os.getenv("US_TP_SUBMITTED_HISTORY_PROJECTION", "0") == "1"
         statement = sa.select(attempts)
         if native_tp_compact:
             from sqlalchemy.dialects.postgresql import array, ARRAY
