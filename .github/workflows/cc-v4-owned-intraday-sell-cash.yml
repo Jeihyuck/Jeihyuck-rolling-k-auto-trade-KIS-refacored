@@ -62,7 +62,11 @@ jobs:
           assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
           exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
           sys.path.insert(0,"tests/compact_core_v4_db")
-          if sys.argv[1]=="old":
+          if sys.argv[1]=="timing-old":
+              names=["test_owned_intraday_sell_cash_worker_baseline.IntradaySellCashWorkerBaseline.test_timed_same_input_manual_cash"]
+          elif sys.argv[1]=="timing-new":
+              names=["test_owned_intraday_sell_cash_worker.IntradaySellCashWorkerCandidate.test_timed_same_input_owned_cash"]
+          elif sys.argv[1]=="old":
               names=["test_owned_intraday_sell_cash_worker_baseline.IntradaySellCashWorkerBaseline.test_owned_partial_sell_cash_gap"]
           elif sys.argv[1]=="prior":
               names=["test_owned_intraday_sell_cash_worker.IntradaySellCashWorkerCandidate.test_contradictory_terminal_cash_history"]
@@ -84,3 +88,44 @@ jobs:
             env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_OLD_CASH_TRIGGER="$OLD" CC_V4_BALANCE_CADENCE_LOAD=${{ matrix.load }} V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/q_runner.py" "$arm"
           done
 
+
+      - name: Actual matched manual versus owned cash release (exploratory; no speed waiver)
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/sell-cash-timing.log"
+          for i in 0 1 2 3 4; do
+            if [ $((i%2)) = 0 ];then ORDER="old new";else ORDER="new old";fi
+            for arm in $ORDER; do
+              cd "$RUNNER_TEMP/q-$arm"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_BALANCE_CADENCE_LOAD=${{ matrix.load }} V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/q_runner.py" "timing-$arm" 2>&1 | tee -a "$RUNNER_TEMP/sell-cash-timing.log"
+            done
+          done
+          python - "$RUNNER_TEMP/sell-cash-timing.log" <<'PY'
+          import ast,math,statistics,sys
+          rows=[ast.literal_eval(line.split("V4_SELL_CASH_MATCHED_TIMING ",1)[1]) for line in open(sys.argv[1]) if "V4_SELL_CASH_MATCHED_TIMING " in line]
+          assert len(rows)==10 and all(r["load"]==${{ matrix.load }} and r["account_GETs"]==3 and r["quantity"]==5
+              and r["cash_micros"]==979250000 and r["journal"]==1 and r["duplicate"]==0
+              and 0<r["cash_ms"]<=r["total_ms"] and math.isfinite(r["total_ms"]) for r in rows)
+          stats=lambda xs:dict(mean=statistics.mean(xs),p50=statistics.median(xs),p95=sorted(xs)[math.ceil(.95*len(xs))-1],max=max(xs))
+          result={}
+          for arm in ("manual","owned"):
+              selected=[r for r in rows if r["arm"]==arm]
+              assert len(selected)==5 and all(r["manual_fixture_source"]==(arm=="manual") for r in selected)
+              result[arm]={k:stats([r[k] for r in selected]) for k in ("cash_ms","total_ms")}
+          print("V4_SELL_CASH_MATCHED_SUMMARY",dict(load=${{ matrix.load }},pairs=5,p95_is_max=True,manual_fixture_vs_owned=True,
+              no_operating_speed_claim=True,arms=result))
+          PY
+      - name: Full composed native regression with exact prior fixture adapter
+        if: matrix.load != 15
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/q-new"
+          rm tests/compact_core_v4_db/test_owned_intraday_sell_cash_baseline.py tests/compact_core_v4_db/test_owned_intraday_sell_cash_worker.py
+          test "$(git rev-parse HEAD:validation/cc_v4_legacy_cadence_exact_adapter.py)" = d2a90158b110be0c9aaef75935d062514a56fb7a
+          python "$GITHUB_WORKSPACE/validation/cc_v4_legacy_cadence_exact_adapter.py"
+          test "$(git diff --name-only HEAD -- tests/compact_core_v4_db)" = tests/compact_core_v4_db/test_owned_native_balance_cadence.py
+          git diff --exit-code HEAD -- trader migrations
+          PG=0
+          if [ "${{ matrix.load }}" = 5 ];then PG=1;fi
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$PG" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$RUNNER_TEMP/cash-full.log" 2>&1 || { tail -180 "$RUNNER_TEMP/cash-full.log"; exit 1; }
+          tail -45 "$RUNNER_TEMP/cash-full.log"

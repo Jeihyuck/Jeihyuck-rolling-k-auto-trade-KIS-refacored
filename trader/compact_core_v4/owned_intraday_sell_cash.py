@@ -1,10 +1,11 @@
 """Owned US ordinary terminal SELL account cash, explicit source only.
 
-The alternate callback replaces ONE normal native balance callback under
-its existing durable physical lease. It must return original complete order
-book then independently supplied original balance/spendable. No calculated
-proceeds, fee, inferred zero, dedicated trigger, repeat account GET or new
-order privilege. Cash commits only after the ordinary custody handoff.
+The independent read-only book lane never owns the physical balance lease.
+Only a ready exact original book may select one alternate native account
+callback replacing ONE normal GET under its existing durable physical lease.
+The account callback supplies independently verified spendable and balance;
+no calculated proceeds, fee, inferred zero, dedicated trigger, repeat account
+GET or new order privilege. Cash commits after ordinary custody handoff.
 """
 from dataclasses import dataclass
 from datetime import datetime,timedelta

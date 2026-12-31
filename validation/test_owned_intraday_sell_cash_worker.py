@@ -388,3 +388,17 @@ class IntradaySellCashWorkerCandidate(IntradaySellCashBaseline):
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("V4_SELL_BOOK_SLOW_DB_PREFILTER",dict(load=self.n,book_discovery_blocked=True,ordinary_balance_GET=True,
             sibling_canonical_hold=True,fresh_cash_once=True,duplicate=0),flush=True)
+
+    def test_timed_same_input_owned_cash(self):
+        from time import perf_counter
+        total=perf_counter();self.configured();symbol=self.full_partial()
+        begin=perf_counter();self.book_due("SELL_BOOK_READY");self.advance(5)
+        self.until(lambda:len(self.calls)==3 and self.cadence.health()["sell_cash_status"]=="SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY")
+        finished=perf_counter();cash,j=self.cash_state()
+        self.assertEqual((False,1,979250000),(cash["uncertain"],j,cash["spendable_micros"]))
+        self.assertEqual((5,5,False),self.position_state(symbol));self.assertEqual(3,len(self.calls))
+        self.assertEqual(1,self.sell_cash_book_calls);self.assertEqual(1,self.sell_cash_account_calls)
+        self.assertEqual(1,len(self.h.fake.requests))
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("V4_SELL_CASH_MATCHED_TIMING",dict(load=self.n,arm="owned",cash_ms=(finished-begin)*1000,total_ms=(finished-total)*1000,
+            account_GETs=3,quantity=5,cash_micros=979250000,journal=1,manual_fixture_source=False,duplicate=0),flush=True)
