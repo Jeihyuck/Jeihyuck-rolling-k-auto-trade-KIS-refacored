@@ -8,6 +8,7 @@ on:
       - 'validation/cc_v4_incident_native_replay_20261231.py'
       - 'validation/cc_v4_tqqq_hold_phase_20261231.py'
       - 'validation/cc_v4_kr_hold_phase_20261231.py'
+      - 'validation/cc_v4_current_base_replay_20261231.py'
       - '.github/workflows/cc-v4-incident-union-validation-only.yml'
 permissions:
   contents: read
@@ -17,6 +18,9 @@ concurrency:
 env:
   PRIOR: 843e570190e27df3f04a8183c17984a1834bb347
   BASELINE: d036adfe8fb8c8f4e2631d2724860a0ef2def09d
+  CURRENT_APPROVED_BASE: 024862fdb3a163c448d7a8ad2bef0a1eb9453a81
+  # Keep original 24-head historical source chain as immutable proof; latest
+  # candidate runs on detached current approved base plus exact retargets.
   HEADS: 'eab06da2d17aaf0ffe98ac2a903f3052f007efa7 cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5 1bcce2e1e951df88a1cfd55839308a784cc9eeb0 bf9f434ac40adada188dac3fef325737ab837e8d 4119b7a5bb00d52453fceb4104d85722655735e4 f32080d6fd448c9f68a70124a89a7bec65b4ccab 9355b3374ec7f2849636defa56240cdb65f121de 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f 4639dd2256f3eab7c129513039969d2385c2f2df 43105ca33a8fe76a3bedc91c7ae89b3097480167 67a1a3c094711f593991592b198c383dc060df7b b58ada3c3dc29b6f689017cf06669c72080b1a62 9a86b8f01b7d74fb0526e838b75d89bd102516c6 3fb67293bed9b76592540b640f0f52feb81eba39 f33b020b858d3591581a82a446cd402a8117a198 1a567322779334c970fca28e8691455c8ce220bb 23f069b9394dca2d09f2a7a877154c0269263fd4 81c7ad88b5d905f9b11415636e287262159d3873 c9b2a1adaf44712d074f7719caebc27125c022dc dda527c3ad470cc83643f68bdc4be58b78742a9f ca7ab4654ccad77d4c353645b3ebfed1d21203a3 05e8f1a9ffad10f5addf2536d5e31e1d960f3386 01c230fb0c7c70cfb7163ce293def26abf458840 a5a03941cf6c87b892cbe333b740b14583dab6ba'
 jobs:
   raw-exact-merge:
@@ -76,7 +80,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/cc-results"
-          for pair in "prior:$PRIOR" "baseline:$BASELINE" "union:$BASELINE"; do
+          for pair in "prior:$PRIOR" "baseline:$BASELINE" "historical:$BASELINE" "union:$CURRENT_APPROVED_BASE"; do
             arm=${pair%%:*}; sha=${pair#*:}
             git worktree add --detach "$RUNNER_TEMP/cc-$arm" "$sha"
           done
@@ -94,7 +98,11 @@ jobs:
           git merge-base --is-ancestor dda527c3ad470cc83643f68bdc4be58b78742a9f a5a03941cf6c87b892cbe333b740b14583dab6ba
           git merge-base --is-ancestor 1a567322779334c970fca28e8691455c8ce220bb a5a03941cf6c87b892cbe333b740b14583dab6ba
           test "$(git rev-parse f8458a1f5c90dadc273dc59aee32662593c88b5f^{tree})" = "32e264676e1abd959d5e76dc0d414dc4c0e9cdc6"
-          python validation/cc_v4_incident_union_20261231.py "$RUNNER_TEMP/cc-union" "$BASELINE" $HEADS --report "$RUNNER_TEMP/cc-results/merge.json"
+          python validation/cc_v4_incident_union_20261231.py "$RUNNER_TEMP/cc-historical" "$BASELINE" $HEADS --report "$RUNNER_TEMP/cc-results/merge.json"
+          HISTORICAL_HEAD="$(git -C "$RUNNER_TEMP/cc-historical" rev-parse HEAD)"
+          test "$(git -C "$RUNNER_TEMP/cc-historical" rev-parse HEAD^{tree})" = "4a70771a674eaa5448456a3326a68d5aca13a588"
+          echo "HISTORICAL_HEAD=$HISTORICAL_HEAD" >> "$GITHUB_ENV"
+          python validation/cc_v4_current_base_replay_20261231.py "$RUNNER_TEMP/cc-union" "$HISTORICAL_HEAD" "$RUNNER_TEMP/cc-results/current-merge.json"
           for arm in prior baseline union; do
             mkdir -p "$RUNNER_TEMP/cc-$arm/validation"
             cp validation/cc_v4_incident_native_replay_20261231.py "$RUNNER_TEMP/cc-$arm/validation/"
@@ -359,8 +367,8 @@ jobs:
           root="$RUNNER_TEMP/cc-results"
           cd "$RUNNER_TEMP/cc-union"
           rc=0
-          nineteen=$(git rev-parse HEAD^1^1^1^1^1)
-          worker=$(git rev-parse HEAD^1^1^1^1^2)
+          nineteen=$(git rev-parse "$HISTORICAL_HEAD^1^1^1^1^1")
+          worker=$(git rev-parse "$HISTORICAL_HEAD^1^1^1^1^2")
           eighteen=$(git rev-parse "$nineteen^1")
           admission=$(git rev-parse "$nineteen^2")
           if [ "$worker" != "dda527c3ad470cc83643f68bdc4be58b78742a9f" ] || [ "$admission" != "c9b2a1adaf44712d074f7719caebc27125c022dc" ] || [ "$(git rev-parse "$eighteen^{tree}")" != "db4f13db29fa669428ab0243ac2d1d03777385d3" ];then
@@ -572,8 +580,8 @@ jobs:
           # Exact first parent of the preceding #842 validation merge is
           # the independently tested prior nine-head tree, not an older
           # unsafe checkout. No product source copied into that baseline.
-          nineteen=$(git rev-parse HEAD^1^1^1^1^1)
-          worker=$(git rev-parse HEAD^1^1^1^1^2)
+          nineteen=$(git rev-parse "$HISTORICAL_HEAD^1^1^1^1^1")
+          worker=$(git rev-parse "$HISTORICAL_HEAD^1^1^1^1^2")
           eighteen=$(git rev-parse "$nineteen^1")
           admission=$(git rev-parse "$nineteen^2")
           if [ "$worker" != "dda527c3ad470cc83643f68bdc4be58b78742a9f" ] || [ "$admission" != "c9b2a1adaf44712d074f7719caebc27125c022dc" ] || [ "$(git rev-parse "$eighteen^{tree}")" != "db4f13db29fa669428ab0243ac2d1d03777385d3" ];then
@@ -681,7 +689,7 @@ jobs:
           for key in ("total_ms","writer_lock_to_precommit_ms"):
               for field,tolerance in (("mean",.10),("p95",.15)):
                   if rows["new"][key][field]>rows["old"][key][field]*(1+tolerance):failures.append((key,field))
-          result=dict(rows=rows,old_tree="0b95190f3f560cd7d5a79d2cd21faf8bfb12aeeb",new_heads=["43105ca33a8fe76a3bedc91c7ae89b3097480167","67a1a3c094711f593991592b198c383dc060df7b","b58ada3c3dc29b6f689017cf06669c72080b1a62","9a86b8f01b7d74fb0526e838b75d89bd102516c6","3fb67293bed9b76592540b640f0f52feb81eba39","f33b020b858d3591581a82a446cd402a8117a198","1a567322779334c970fca28e8691455c8ce220bb","23f069b9394dca2d09f2a7a877154c0269263fd4","81c7ad88b5d905f9b11415636e287262159d3873","c9b2a1adaf44712d074f7719caebc27125c022dc","dda527c3ad470cc83643f68bdc4be58b78742a9f","ca7ab4654ccad77d4c353645b3ebfed1d21203a3","05e8f1a9ffad10f5addf2536d5e31e1d960f3386","01c230fb0c7c70cfb7163ce293def26abf458840","a5a03941cf6c87b892cbe333b740b14583dab6ba"],
+          result=dict(rows=rows,old_tree="0b95190f3f560cd7d5a79d2cd21faf8bfb12aeeb",new_heads=["43105ca33a8fe76a3bedc91c7ae89b3097480167","67a1a3c094711f593991592b198c383dc060df7b","b58ada3c3dc29b6f689017cf06669c72080b1a62","9a86b8f01b7d74fb0526e838b75d89bd102516c6","3fb67293bed9b76592540b640f0f52feb81eba39","f33b020b858d3591581a82a446cd402a8117a198","1a567322779334c970fca28e8691455c8ce220bb","23f069b9394dca2d09f2a7a877154c0269263fd4","81c7ad88b5d905f9b11415636e287262159d3873","c9b2a1adaf44712d074f7719caebc27125c022dc","dda527c3ad470cc83643f68bdc4be58b78742a9f","ca7ab4654ccad77d4c353645b3ebfed1d21203a3","05e8f1a9ffad10f5addf2536d5e31e1d960f3386","01c230fb0c7c70cfb7163ce293def26abf458840","a5a03941cf6c87b892cbe333b740b14583dab6ba","d616c92808510b22ad98763004697abef32ce31b","9c9a51493579352fae7fd695dd908cbbeec6323a","e7da212a2ec041441b3c299acda124739b1811d3","dcfa23b7c27aef5da686a45d924b90e64894047c"],
               timing_material_regressions=failures)
           print("V4_TQQQ_OWNED_INTEGRATED="+json.dumps(result,sort_keys=True),flush=True)
           (root/"tqqq-report.json").write_text(json.dumps(result,indent=2))
@@ -937,7 +945,7 @@ jobs:
           set +e
           cd "$RUNNER_TEMP/cc-union"
           root="$RUNNER_TEMP/cc-results";rc=0
-          nineteen=$(git rev-parse HEAD^1^1^1^1^1)
+          nineteen=$(git rev-parse "$HISTORICAL_HEAD^1^1^1^1^1")
           eighteen=$(git rev-parse "$nineteen^1")
           prior=$(git rev-parse "$eighteen^1")
           if [ "$(git rev-parse "$prior^{tree}")" != "5d2e879554d867d98b04327b58a513c59a9b9e75" ] || [ "$(git rev-parse "$eighteen^2")" != "81c7ad88b5d905f9b11415636e287262159d3873" ]; then echo 1 > "$root/native-terminal-cash.rc";exit 0;fi
@@ -1021,8 +1029,8 @@ jobs:
           set +e
           cd "$RUNNER_TEMP/cc-union"
           root="$RUNNER_TEMP/cc-results";rc=0
-          nineteen=$(git rev-parse HEAD^1^1^1^1^1);prior=$(git rev-parse "$nineteen^1")
-          if [ "$(git rev-parse "$prior^{tree}")" != "db4f13db29fa669428ab0243ac2d1d03777385d3" ] || [ "$(git rev-parse "$nineteen^2")" != "c9b2a1adaf44712d074f7719caebc27125c022dc" ] || [ "$(git rev-parse HEAD^1^1^1^1^2)" != "dda527c3ad470cc83643f68bdc4be58b78742a9f" ]; then echo 1 > "$root/owned-newcomer-cash.rc";exit 0;fi
+          nineteen=$(git rev-parse "$HISTORICAL_HEAD^1^1^1^1^1");prior=$(git rev-parse "$nineteen^1")
+          if [ "$(git rev-parse "$prior^{tree}")" != "db4f13db29fa669428ab0243ac2d1d03777385d3" ] || [ "$(git rev-parse "$nineteen^2")" != "c9b2a1adaf44712d074f7719caebc27125c022dc" ] || [ "$(git rev-parse "$HISTORICAL_HEAD^1^1^1^1^2")" != "dda527c3ad470cc83643f68bdc4be58b78742a9f" ]; then echo 1 > "$root/owned-newcomer-cash.rc";exit 0;fi
           old="$RUNNER_TEMP/cc-newcomer-old"
           git worktree add --detach "$old" "$prior" || { echo 1 > "$root/owned-newcomer-cash.rc";exit 0; }
           cp tests/compact_core_v4_db/test_owned_settled_us_holding.py "$old/tests/compact_core_v4_db/"
@@ -1067,6 +1075,8 @@ jobs:
           assert neg["denied"]==7 and neg["restored_admitted"]==1 and neg["duplicates"]==0
           busy=one("US_OWNED_HOLDING_BUSY_WRITER")
           assert busy["sqlstate55P03"] and busy["lane_available"] and busy["healthy_sibling"] and busy["retry_admitted"] and busy["duplicates"]==0
+          assert busy["two_stage_writer_lane"] and busy["writer_available"] and 1<=busy["fresh_cadences"]<=3
+          assert busy["exact_busy_statuses"]==["US_PB1_ROSTER_RETRYABLE_LOCK_BUSY"]*2 and 0<=busy["lane_elapsed_ms"]<1000 and 0<=busy["elapsed_ms"]<1000
           first=one("US_OWNED_HOLDING_FIRST")
           assert first["load"]==0 and first["without_config_gets"]==0 and first["no_lane"] and first["explicit_quota"]==4 and first["new_member"]==1 and first["owned_gets"]==1 and first["native_hold"] and first["duplicates"]==0
           revoked=one("US_OWNED_HOLDING_REVOKED")
@@ -1100,8 +1110,8 @@ jobs:
           set +e
           cd "$RUNNER_TEMP/cc-union"
           root="$RUNNER_TEMP/cc-results";rc=0
-          twentyone=$(git rev-parse HEAD^1^1^1);prior=$(git rev-parse "$twentyone^1")
-          if [ "$(git rev-parse "$prior^{tree}")" != "116195f3f0e85d491b3d98512571397913c300d8" ] || [ "$(git rev-parse "$twentyone^2")" != "ca7ab4654ccad77d4c353645b3ebfed1d21203a3" ] || [ "$(git rev-parse HEAD^1^1^2)" != "05e8f1a9ffad10f5addf2536d5e31e1d960f3386" ];then echo 1 > "$root/dedicated-terminal-cash.rc";exit 0;fi
+          twentyone=$(git rev-parse "$HISTORICAL_HEAD^1^1^1");prior=$(git rev-parse "$twentyone^1")
+          if [ "$(git rev-parse "$prior^{tree}")" != "116195f3f0e85d491b3d98512571397913c300d8" ] || [ "$(git rev-parse "$twentyone^2")" != "ca7ab4654ccad77d4c353645b3ebfed1d21203a3" ] || [ "$(git rev-parse "$HISTORICAL_HEAD^1^1^2")" != "05e8f1a9ffad10f5addf2536d5e31e1d960f3386" ];then echo 1 > "$root/dedicated-terminal-cash.rc";exit 0;fi
           # Exact already-reviewed common kernel and source context must
           # survive the added composition; other earlier runtime methods
           # remain untouched and covered by their preceding full gates.
@@ -1199,8 +1209,8 @@ jobs:
           set +e
           cd "$RUNNER_TEMP/cc-union"
           root="$RUNNER_TEMP/cc-results";rc=0
-          prior=$(git rev-parse HEAD^1^1)
-          if [ "$(git rev-parse "$prior^{tree}")" != "8cf3dc5122f763ead34624d23a6e8e49c85be883" ] || [ "$(git rev-parse HEAD^1^2)" != "01c230fb0c7c70cfb7163ce293def26abf458840" ];then echo 1 > "$root/kodex-terminal-cash.rc";exit 0;fi
+          prior=$(git rev-parse "$HISTORICAL_HEAD^1^1")
+          if [ "$(git rev-parse "$prior^{tree}")" != "8cf3dc5122f763ead34624d23a6e8e49c85be883" ] || [ "$(git rev-parse "$HISTORICAL_HEAD^1^2")" != "01c230fb0c7c70cfb7163ce293def26abf458840" ];then echo 1 > "$root/kodex-terminal-cash.rc";exit 0;fi
           python - <<'PY'
           from pathlib import Path
           import subprocess
@@ -1273,8 +1283,8 @@ jobs:
           set +e
           cd "$RUNNER_TEMP/cc-union"
           root="$RUNNER_TEMP/cc-results";rc=0
-          prior=$(git rev-parse HEAD^1);twentytwo=$(git rev-parse "$prior^1")
-          if [ "$(git rev-parse "$twentytwo^{tree}")" != "8cf3dc5122f763ead34624d23a6e8e49c85be883" ] || [ "$(git rev-parse "$prior^2")" != "01c230fb0c7c70cfb7163ce293def26abf458840" ] || [ "$(git rev-parse HEAD^2)" != "a5a03941cf6c87b892cbe333b740b14583dab6ba" ];then echo 1 > "$root/owned-stop-bookkeeping.rc";exit 0;fi
+          prior=$(git rev-parse "$HISTORICAL_HEAD^1");twentytwo=$(git rev-parse "$prior^1")
+          if [ "$(git rev-parse "$twentytwo^{tree}")" != "8cf3dc5122f763ead34624d23a6e8e49c85be883" ] || [ "$(git rev-parse "$prior^2")" != "01c230fb0c7c70cfb7163ce293def26abf458840" ] || [ "$(git rev-parse "$HISTORICAL_HEAD^2")" != "a5a03941cf6c87b892cbe333b740b14583dab6ba" ];then echo 1 > "$root/owned-stop-bookkeeping.rc";exit 0;fi
           python - <<'PY'
           import ast,subprocess
           from pathlib import Path
@@ -1349,15 +1359,16 @@ jobs:
             if [ "$?" != 0 ];then rc=1;fi
           done
           echo "$rc" > "$root/owned-stop-bookkeeping.rc"
-      - name: Adapt stale-entry regression fixture to actual native protection evidence (test-only)
+      - name: Verify already-retargeted stale-entry fixture preserves exact original tests and genuine protection proof
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/cc-union"
+          git show "$HISTORICAL_HEAD:tests/compact_core_v4_db/test_us_stale_entry_retirement.py" > "$RUNNER_TEMP/original-retarget-stale-test.py"
           python - <<'PY'
           from pathlib import Path
-          import hashlib,ast
+          import hashlib,ast,os
           p=Path("tests/compact_core_v4_db/test_us_stale_entry_retirement.py")
-          raw=p.read_bytes()
+          raw=(Path(os.environ['RUNNER_TEMP'])/'original-retarget-stale-test.py').read_bytes()
           assert hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes(1)+raw).hexdigest()=="b47e8f02703dbdc3ec5304aa9266164d1b5cc55b"
           body=raw.decode()
           old="    prepare=lifecycle.PreparedLifecycle.prepare\n"
@@ -1376,7 +1387,12 @@ jobs:
           assert body.count(old)==1
           body=body.replace(old,new,1)
           ast.parse(body)
-          p.write_text(body)
+          old='e3a5fc8129964c18ce348ca3a6d61ea91ae7815e'
+          assert body.count(old)==1
+          body=body.replace(old,'df9bac1888c3470d413657f44f86a1fbdf30c546',1)
+          assert p.read_text()==body
+          ast.parse(body)
+          print('APPROVED_BASE_NATIVE_FIXTURE_EXACT',hashlib.sha256(body.encode()).hexdigest())
           print("STALE_FIXTURE_NATIVE_PROOF_ADAPTED",hashlib.sha256(body.encode()).hexdigest())
           PY
           git diff --exit-code HEAD -- trader migrations
@@ -1461,6 +1477,7 @@ jobs:
             "prior":"pre-833 843e5701","baseline":"post-833 d036adfe","union":"explicit proposed validation-only source",
             "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),"ready_hold_integrated_rc":rc("ready-hold-integrated"),"owned_driver_rc":rc("owned-driver"),"owned_kr_driver_rc":rc("owned-kr-driver"),"kr_hold_rc":rc("kr-hold"),"kr_hold_phase_diagnostic_rc":rc("kr-hold-phase-diagnostic"),"kr_hold_retry_rc":rc("kr-hold-retry"),"tqqq_owned_rc":rc("tqqq-owned"),"tqqq_phase_rc":rc("tqqq-phase"),"physical_rc":rc("physical"),"urgent_cadence_rc":rc("urgent-cadence"),"owned_minute_rc":rc("owned-minute"),"native_terminal_cash_rc":rc("native-terminal-cash"),"owned_newcomer_cash_rc":rc("owned-newcomer-cash"),"dedicated_terminal_cash_rc":rc("dedicated-terminal-cash"),"kodex_terminal_cash_rc":rc("kodex-terminal-cash"),"owned_stop_bookkeeping_rc":rc("owned-stop-bookkeeping"),"ready_admission_diagnostic_rc":rc("ready-admission-diagnostic"),
             "merge":json.loads((root/"merge.json").read_text()) if (root/"merge.json").exists() else None,
+            "current_approved_base_proposed_merge":json.loads((root/"current-merge.json").read_text()) if (root/"current-merge.json").exists() else None,
             "missing_samples":absent,"normal_economic_mismatches":mismatches,"stale_contract_failures":changed,
             "duplicate_or_excess_rows":{a:len(rows[a])-len(ix[a]) for a in arms},"cases":{}}
           for case in normal+stale:
@@ -1474,6 +1491,8 @@ jobs:
           assert not any(absent.values()) and not mismatches and not changed and not any(result["duplicate_or_excess_rows"].values()),"partial or non-parity fixture execution; not integrated acceptance"
           assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or (result["supervisor_rc"]==0 and result["ready_hold_integrated_rc"]==0 and result["owned_driver_rc"]==0 and result["owned_kr_driver_rc"]==0 and result["kr_hold_rc"]==0 and result["kr_hold_retry_rc"]==0 and result["tqqq_owned_rc"]==0 and result["tqqq_phase_rc"]==0 and result["physical_rc"]==0 and result["urgent_cadence_rc"]==0 and result["owned_minute_rc"]==0 and result["native_terminal_cash_rc"]==0 and result["owned_newcomer_cash_rc"]==0 and result["dedicated_terminal_cash_rc"]==0 and result["kodex_terminal_cash_rc"]==0 and result["owned_stop_bookkeeping_rc"]==0)),"raw regression or replay failed; do not merge"
           assert result["merge"]["diff_check_rc"]==0,"source whitespace diagnostics remain; do not merge"
+          current=result["current_approved_base_proposed_merge"]
+          assert current and current["approved_base"]==os.environ["CURRENT_APPROVED_BASE"] and current["historical_tree"]=="4a70771a674eaa5448456a3326a68d5aca13a588" and current["retarget_tree"]=="b42895d31f0ed702186a4311ae7ed4dbea4a64ff" and current["admission"]=="dcfa23b7c27aef5da686a45d924b90e64894047c" and current["retargets"]==["d616c92808510b22ad98763004697abef32ce31b","9c9a51493579352fae7fd695dd908cbbeec6323a","e7da212a2ec041441b3c299acda124739b1811d3"] and current["production_delta_from_historical"]==["trader/compact_core_v4/us_prepared_roster.py"],"exact approved-base source composition unproven"
           # A proposed resolved tree is useful evidence but never says the
           # independent source heads currently merge cleanly.
           PY
