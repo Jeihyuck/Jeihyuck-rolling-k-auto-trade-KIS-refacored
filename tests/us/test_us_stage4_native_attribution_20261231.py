@@ -231,11 +231,15 @@ def test_native_attribution_conflicts_and_failure_propagation(pg_engine, monkeyp
                     UPDATE us_orders SET meta=jsonb_set(meta,'{entry_exit_contract_sha256}',meta->'entry_exit_contract'->'sha256')
                     WHERE client_order_key='US_PC_PANW_tp1_6'
                 """))
-        recovered,_,_=cycle(pg_engine,[rows[0]],clock)
-        assert recovered["fill_receipt_commit"]["count"]==1
+        # A complete current broker snapshot contains the other four
+        # synthetic ACKed receipts too. Do not manufacture an OK result for
+        # those unrelated still-pending rows via an incomplete fake book.
+        recovered,_,_=cycle(pg_engine,rows,clock)
+        assert recovered["fill_receipt_commit"]["count"]==5
         after=snapshot(pg_engine)
-        assert len(after[3])==1
-        assert len([e for e in after[5] if e[1]=="ORDER_FILLED"])==1
+        assert len(after[3])==5
+        assert len([f for f in after[3] if f[1]=="US_PC_PANW_tp1_6"])==1
+        assert len([e for e in after[5] if e[0]=="US_PC_PANW_tp1_6" and e[1]=="ORDER_FILLED"])==1
 
     # Declared original portfolio metadata cannot replace a missing typed
     # scope in a current native US_STANDARD order, even without a race.
