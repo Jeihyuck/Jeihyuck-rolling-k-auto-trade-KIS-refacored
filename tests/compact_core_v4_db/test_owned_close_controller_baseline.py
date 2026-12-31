@@ -5,7 +5,13 @@ import owned_close_controller_fixture as fixture
 class AutomaticCloseBaseline(fixture.OwnedCloseFixture):
     def gap(self,v):
         d=v["driver"];self.assertEqual("ACTIVE_THREADS",d.health()["worker_state"])
-        self.assertTrue(d._native_active());self.assertEqual(0,self.cash_journals(v))
+        # US native last-start reserves 16 seconds before official close;
+        # that is not the CLOSE trigger. KR and US preserve their exact
+        # original lane policy while the actual driver remains running.
+        from trader.compact_core_v4.decision_events import Lane
+        self.assertEqual(d._protection_gate().window.allows(v["scope"],Lane.PB1_PROTECTION,v["clock"]()),d._native_active())
+        if v["market"]=="US":self.assertFalse(d._native_active())
+        self.assertEqual(0,self.cash_journals(v))
         v["set_clock"](v["cutoff"]+timedelta(seconds=2));sleep(.25)
         self.assertFalse(d._native_active())
         self.assertEqual("ACTIVE_THREADS",d.health()["worker_state"])
