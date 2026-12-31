@@ -43,6 +43,10 @@ class Result:
     def all(self):return self.rows
 
 
+class UnexpectedEarlyReturn(BaseException):
+    """Test-only escaped early result must bypass runtime except Exception."""
+
+
 def compile_runner_branch(root):
     tree=ast.parse((root/"trader/us/runner/trade_tick_runner.py").read_text())
     fn=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and any(
@@ -58,7 +62,7 @@ def compile_runner_branch(root):
     class RejectUnexpectedReturn(ast.NodeTransformer):
         def visit_Return(self,node):
             return ast.copy_location(ast.Raise(
-                exc=ast.Call(func=ast.Name(id="AssertionError",ctx=ast.Load()),
+                exc=ast.Call(func=ast.Name(id="UnexpectedEarlyReturn",ctx=ast.Load()),
                     args=[ast.Constant("unexpected early return in original pending-BUY path"),
                           node.value or ast.Constant(None)],keywords=[]),cause=None),node)
     module=RejectUnexpectedReturn().visit(ast.Module(body=fn.body[idx:end+1],type_ignores=[]))
@@ -186,7 +190,7 @@ class Fixture:
                 "block_new_entry":False,"positions":[fresh],"position_count":1}
 
     def run(self,index,*,env="practice",offline=False,worker="WORKER"):
-        ns={"reconcile_only_until_clean":False,"require_protection_coverage":False,"session":"afternoon","tick_index":index,
+        ns={"reconcile_only_until_clean":False,"require_protection_coverage":False,"UnexpectedEarlyReturn":UnexpectedEarlyReturn,"session":"afternoon","tick_index":index,
             "balance_reconcile_interval":3,"provider":object(),"trade_date":TD,
             "env":env,"offline":offline,"os":os,"time":time,
             "logger":logging.getLogger("pending_buy_fixture"),"tick_context":SimpleNamespace(metrics={})}

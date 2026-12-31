@@ -173,3 +173,48 @@ def test_no_active_epoch_cannot_launch_or_consume_native_balance(scope,amgn_pg_e
         b.read_bounded(env="practice",admitted_scope=scope,context=_ctx("no-active-epoch"),
                        timeout=15.,_source_reader=_spawn_native)
     assert str(denied.value)=="NATIVE_BALANCE_SCOPE_UNVERIFIED" and denied.value.reaped and not launched
+
+
+
+@pytest.mark.parametrize("reaped",[True,False])
+@pytest.mark.parametrize("phase",["acquisition","receipt"])
+def test_actual_guarded_tick_branch_typed_failure_no_legacy_fallback(monkeypatch,reaped,phase):
+    import logging
+    from trader.us.runner import bounded_native_balance as b,trade_tick_runner as runner
+    from trader.us.execution import reconcile
+    tree=ast.parse(inspect.getsource(runner))
+    fn=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and any(
+        isinstance(c,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="should_reconcile_balance" for t in c.targets) for c in n.body))
+    start=next(i for i,c in enumerate(fn.body) if isinstance(c,ast.Assign) and any(
+        isinstance(t,ast.Name) and t.id=="should_reconcile_balance" for t in c.targets))
+    end=next(i for i in range(start,len(fn.body)) if isinstance(fn.body[i],ast.Try))
+    # Actual guarded portion stays a function, so its real early return and
+    # finally block execute normally, rather than an artificial module return.
+    fixture_fn=ast.FunctionDef(name="actual_reconcile_branch",args=ast.arguments(posonlyargs=[],args=[],kwonlyargs=[],kw_defaults=[],defaults=[]),
+        body=fn.body[start:end+1]+[ast.Return(value=ast.Name(id="recon",ctx=ast.Load()))],decorator_list=[])
+    receipt=object();calls=[]
+    def acquire(**kw):
+        calls.append("bounded_acquire")
+        if phase=="acquisition":raise b.NativeBalanceUnavailable("TEST_NATIVE_FAILURE",reaped)
+        return receipt
+    def reconcile_check(**kw):
+        assert kw.get("bounded_native_receipt") is receipt,"unbounded fallback invoked"
+        calls.append("bounded_consume")
+        raise b.NativeBalanceUnavailable("TEST_NATIVE_FAILURE",reaped)
+    monkeypatch.setenv("US_RECONCILE_WORKER_MODE","WORKER")
+    monkeypatch.setattr(b,"read_bounded",acquire)
+    monkeypatch.setattr(reconcile,"reconcile_positions",reconcile_check)
+    context=_ctx("typed-failure-branch")
+    ns={"reconcile_only_until_clean":False,"session":"am","tick_index":1,"balance_reconcile_interval":1,
+        "provider":object(),"trade_date":TD,"env":"practice","offline":False,"os":os,"time":time,"tick_context":context,
+        "require_protection_coverage":True,"protection_account_scope":{"env":"practice","account_digest":"fixture"},
+        "logger":logging.getLogger("actual_reconcile_branch")}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[fixture_fn],type_ignores=[])),"<actual_guarded_reconcile_branch>","exec"),ns)
+    result=ns["actual_reconcile_branch"]()
+    assert result["reason"]=="US_PRE_ROUTE_NATIVE_BALANCE_UNAVAILABLE"
+    assert result["status"]==("WARN_KIS_TEMPORARY_ERROR" if reaped else "FAILED")
+    assert result["severity"]==("RECOVERABLE" if reaped else "FATAL")
+    assert result["reader_reaped"] is reaped and result["native_reader_reap_unverified"] is (not reaped)
+    assert result["current_tick_no_submit_proven"] is True and result["orders"]==[] and result["orders_sent"]==result["orders_ack"]==0
+    assert not result["entry_can_proceed"] and not result["exit_can_proceed"] and result["block_new_entry"]
+    assert calls==(["bounded_acquire"] if phase=="acquisition" else ["bounded_acquire","bounded_consume"])
