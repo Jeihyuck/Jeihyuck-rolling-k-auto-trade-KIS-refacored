@@ -161,7 +161,20 @@ jobs:
               if [ "$test_rc" != 0 ]; then rc=1; fi
               # Missing actual native-cadence output is a failed proof even
               # if unittest exits zero, e.g. an accidentally skipped matrix.
-              if [ "$(grep -c '^OWNED_NATIVE_STAGE4_DRIVER' "$log")" != 1 ]; then rc=1; fi
+              python - "$log" "$n" <<'PY'
+          import ast,sys
+          lines=open(sys.argv[1]).read().splitlines()
+          marker="OWNED_NATIVE_STAGE4_DRIVER "
+          rows=[ast.literal_eval(l.split(marker,1)[1]) for l in lines if marker in l]
+          n=int(sys.argv[2])
+          assert len(rows)==1 and rows[0]["load"]==n
+          assert rows[0]["healthy"]==n-2 and rows[0]["hold_events"]==2*(n-2)
+          assert rows[0]["fake_sells"]==n and rows[0]["duplicates"]==0 and rows[0]["unresolved"]==2
+          assert rows[0]["clean_stop_restart"] is True and rows[0]["distinct_exchange_receipt_s"]==1
+          assert 0<rows[0]["max_actual_completion_gap_ms"] and 0<rows[0]["max_native_signal_submit_ms"]
+          PY
+              marker_rc=$?
+              if [ "$marker_rc" != 0 ]; then rc=1; fi
             fi
             echo "=== owned driver load $n ==="
             cat "$log"
