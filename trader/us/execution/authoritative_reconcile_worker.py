@@ -153,7 +153,8 @@ def _read_current_practice_worker_health(engine, *, account_key: str) -> dict | 
                     SELECT COUNT(*) AS active_count, MIN(trading_epoch_id) AS epoch
                     FROM active
                 )
-                SELECT current_epoch.active_count, h.evidence_at,h.worker_state,
+                SELECT current_epoch.active_count, current_epoch.epoch AS proof_epoch,
+                       h.evidence_at,h.worker_state,
                        h.reconcile_status,h.replay_status,h.pending_count,
                        h.unresolved_count,h.filled_rows,h.writer_generation
                 FROM current_epoch
@@ -175,10 +176,14 @@ def _read_current_practice_worker_health(engine, *, account_key: str) -> dict | 
             "ACTIVE_TRADING_EPOCH_MISSING" if count==0
             else "ACTIVE_TRADING_EPOCH_MULTIPLE_ACTIVE"
         )
-    return result if result.get("worker_state") is not None else None
+    if result.get("worker_state") is None:
+        return None
+    result["proof_account_fingerprint"] = fingerprint
+    return result
 
 
-def read_worker_health(*, env: str="practice", max_age_seconds: float=30.) -> dict:
+def read_worker_health(*, env: str="practice", max_age_seconds: float=30.,
+                       include_scope: bool=False) -> dict:
     """Fail closed on stale, wrong-account, wrong-epoch or unready writer."""
     from trader.us.db.repos import _get_engine_or_none, _us_execution_claim_scope
     # Only the native, process-proven US practice worker has strict account
@@ -250,7 +255,21 @@ def read_worker_health(*, env: str="practice", max_age_seconds: float=30.) -> di
         raise RuntimeError("US_STAGE4_WRITER_STALE")
     # The worker may die during the DB query; check the real PID again.
     assert_stage4_worker_process_alive()
-    return dict(row)
+    result = dict(row)
+    proof_epoch = result.pop("proof_epoch", None)
+    proof_account = result.pop("proof_account_fingerprint", None)
+    if include_scope:
+        # Only the exact process-proven native PostgreSQL path has the
+        # current unique epoch and writer evidence in one snapshot. The
+        # returned scope is for immediate preclaim reservation construction,
+        # NOT reusable authority at the later native HTTP boundaries.
+        if not exact_native or not proof_epoch or not proof_account:
+            raise RuntimeError("US_STAGE4_WRITER_SCOPED_PROOF_UNAVAILABLE")
+        result["reservation_scope"] = {
+            "env": "practice", "account_id": proof_account,
+            "trading_epoch_id": str(proof_epoch), "market": "US",
+        }
+    return result
 
 
 

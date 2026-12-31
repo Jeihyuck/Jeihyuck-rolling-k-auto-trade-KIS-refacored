@@ -254,3 +254,15 @@ def test_no_foreign_account_or_ended_epoch_health_reuse():
         for reader in (baseline_reader(),worker.read_worker_health):
             with pytest.raises(RuntimeError,match="US_STAGE4_WRITER_NOT_READY"):
                 reader()
+
+
+def test_scoped_worker_read_provides_only_same_native_snapshot_scope():
+    with isolated_db() as e:
+        fresh(e)
+        proof=worker.read_worker_health(include_scope=True)
+        assert proof.pop("reservation_scope")=={
+            "env":"practice","account_id":FP,"trading_epoch_id":EPOCH,"market":"US"}
+        assert proof==worker.read_worker_health()
+        with patch.dict(os.environ,{"US_STAGE4_PROCESS_PROOF_REQUIRED":"0"}):
+            with pytest.raises(RuntimeError,match="SCOPED_PROOF_UNAVAILABLE"):
+                worker.read_worker_health(include_scope=True)

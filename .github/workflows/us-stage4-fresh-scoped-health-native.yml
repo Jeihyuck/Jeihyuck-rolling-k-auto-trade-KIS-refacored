@@ -4,6 +4,8 @@ on:
     branches: [dual-agent]
     paths:
       - 'trader/us/execution/authoritative_reconcile_worker.py'
+      - 'trader/us/execution/order_router.py'
+      - 'tests/us/test_us_preclaim_scoped_worker_and_atomic_sell_20261231.py'
       - 'tests/us/test_us_stage4_fresh_health_snapshot_20261231.py'
       - '.github/workflows/us-stage4-fresh-scoped-health-native.yml'
 permissions:
@@ -52,3 +54,17 @@ jobs:
       - name: Existing native fences and worker lifecycle regressions
         run: |
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 python -m pytest -q tests/us/test_us_stage4_native_pre_http_fencing_20261023.py tests/us/test_us_stage4_worker_lifecycle_20261027.py
+
+      - name: Real native BUY and canonical SELL preclaim route same-input replay
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 PBCORE_TEST_POSTGRES_URL="postgresql+psycopg://fixture:fixture@127.0.0.1:55439/us_ci" python - <<'PY'
+          import sys
+          def guard(event,args):
+              if event in ("socket.connect","socket.getaddrinfo"):
+                  if not ((event=="socket.getaddrinfo" and args[0]=="127.0.0.1")
+                          or (event=="socket.connect" and args[1]==("127.0.0.1",55439))):
+                      raise RuntimeError("External socket blocked in isolated native router test")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(["-q","-s","tests/us/test_us_preclaim_scoped_worker_and_atomic_sell_20261231.py"]))
+          PY
