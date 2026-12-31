@@ -10,6 +10,7 @@ on:
       - 'trader/us/db/repos.py'
       - 'tests/us/test_us_20261231_tp_current_proof_pg.py'
       - 'tests/us/test_us_buy_preclaim_fastpath_20261230.py'
+      - 'tests/us/test_us_scheduled_buy_protection_boundary_20261231.py'
       - 'tests/us/test_us_20261203_tp_late_quote_refresh.py'
       - 'tests/us/test_us_20261231_tp_submitted_cache_bound.py'
       - 'tests/us/test_cc_us_tp_expiry_native.py'
@@ -101,5 +102,4 @@ jobs:
       - run: python -m pytest -q -s tests/us/test_us_20261231_tp_current_proof_pg.py
       - run: >-
           python -m pytest -q
-          tests/us/test_us_buy_preclaim_fastpath_20261230.py
-          -k scheduled_standard_buy_requires_current_protection
+          tests/us/test_us_scheduled_buy_protection_boundary_20261231.py
