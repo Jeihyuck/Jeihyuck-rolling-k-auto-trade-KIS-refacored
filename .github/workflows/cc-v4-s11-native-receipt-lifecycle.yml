@@ -182,9 +182,17 @@ jobs:
             env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$RUNNER_TEMP/s11-guard:$PWD" PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 GITHUB_ACTIONS=true KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 S11_ALLOWED_PG_CHILD_SHA="$READBACK_SHA" PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://postgres:postgres@127.0.0.1:5432/us_ci python -B "$@"
           }
           safe_env -c 'import os,sitecustomize,sqlalchemy as sa; assert sitecustomize.__file__.endswith("/s11-guard/sitecustomize.py"); e=sa.create_engine(os.environ["PBCORE_TEST_POSTGRES_URL"]); c=e.connect(); r=c.execute(sa.text("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one(); assert r[0:2]==("us_ci","postgres") and r[2] is not None and r[3]==5432; c.close(); e.dispose()'
-          safe_env -m pytest -q -rA -p no:cacheprovider 'tests/us/test_us_postgres_integration_real.py::test_pg_eight_families_actual_buy_route_to_overnight_protective_sell[real-pg-paper-on-enforce-native-router]' | tee "$RUNNER_TEMP/s11-da-us.log"
-          grep -Eq '1 passed' "$RUNNER_TEMP/s11-da-us.log"
-          safe_env -m pytest -q -rA -p no:cacheprovider tests/kr/test_kr_20261023_cumulative_postgres.py tests/kr/test_kr_pr249_kis_stub_end_to_end.py | tee "$RUNNER_TEMP/s11-da-kr.log"
-          grep -Eq '2 passed' "$RUNNER_TEMP/s11-da-kr.log"
+          safe_env -m pytest -q -rA -p no:cacheprovider --junitxml="$RUNNER_TEMP/s11-da-us.xml" 'tests/us/test_us_postgres_integration_real.py::test_pg_eight_families_actual_buy_route_to_overnight_protective_sell[real-pg-paper-on-enforce-native-router]' | tee "$RUNNER_TEMP/s11-da-us.log"
+          safe_env -m pytest -q -rA -p no:cacheprovider --junitxml="$RUNNER_TEMP/s11-da-kr.xml" tests/kr/test_kr_20261023_cumulative_postgres.py tests/kr/test_kr_pr249_kis_stub_end_to_end.py | tee "$RUNNER_TEMP/s11-da-kr.log"
+          python - "$RUNNER_TEMP/s11-da-us.xml" "$RUNNER_TEMP/s11-da-kr.xml" <<'PY'
+          import sys,xml.etree.ElementTree as ET
+          for path,expected in zip(sys.argv[1:],(1,3)):
+              root=ET.parse(path).getroot()
+              suites=list(root.iter('testsuite'))
+              assert sum(int(s.get('tests',0)) for s in suites)==expected
+              assert all(sum(int(s.get(k,0)) for s in suites)==0 for k in ('failures','errors','skipped'))
+              assert len(list(root.iter('testcase')))==expected
+              print('S11_EXACT_DA_ACTUAL_PASS',expected)
+          PY
           test -z "$(git status --porcelain --untracked-files=no)"
           echo 'S11_ORIGINAL_DA_SEPARATE_CONTROL US original-router signed BUY plus overnight SELL, KR raw cumulative PG plus fake original-day SELL replay. Different fixtures; no same-input full decision, custody, cash, or operating parity.'
