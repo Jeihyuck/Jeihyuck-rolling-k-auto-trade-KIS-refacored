@@ -735,7 +735,11 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             context.fills_snapshot=copy.deepcopy(raw)
             now=datetime.now(timezone.utc);market={"market_state":"NORMAL","market_regime":"RISK_ON","profit_capture_enabled":True}
             p0=next(p for p in current_positions if p["symbol"]=="AAPL")
-            assert p0.get("lineage_identity_status")=="VERIFIED_ORIGINAL_KIS_BUY",p0
+            from trader.us.original_buy_lineage import load_verified_us_original_buy_scope
+            proof=load_verified_us_original_buy_scope(symbol="AAPL",trade_date=TD,qty=p0["qty"],identity={
+                "env":"practice","account_id":account,"trading_epoch_id":EPOCH,"strategy_owner":"US_STANDARD"})
+            assert proof and (p0.get("lineage_identity_status") or (p0.get("meta") or {}).get("lineage_identity_status"))=="VERIFIED_ORIGINAL_KIS_BUY",(p0,proof)
+            assert p0.get("position_cycle_id")==proof["position_cycle_id"],(p0,proof)
             def refresh(p):
                 return refresh_tp_source_quotes([p],provider,budget_sec=3.,max_reads=1)[0]
             intents=build_profit_capture_intents([p0],market,set(),now=now,trade_date=TD,
