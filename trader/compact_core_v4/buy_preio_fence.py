@@ -216,6 +216,12 @@ class IsolatedBuyPreIOFence:
         proof=t.get("prepared_buy_quote")
         return proof is not None and guard.live(proof,p.risk_proof,p.armed_at)
 
+    def _prepared_buy_quote_still_current(self,p,t,check):
+        guard=getattr(self,"_prepared_buy_quote",None)
+        if guard is None or p.identity.strategy_owner!="US_STANDARD":return True
+        proof=t.get("prepared_buy_quote")
+        return proof is not None and guard.still_current(check,proof,p.risk_proof,p.armed_at)
+
     def _native_generation_current(self,c,p,t):
         if self._native_quote_fence is None or p.identity.strategy_owner not in ("KR_INFINITE","TQQQ_INFINITE"):return True
         if p.identity.strategy_owner=="TQQQ_INFINITE" and (p.tqqq_proof_digest!=t.get("tqqq_proof_digest") or self._session.clock()>datetime.fromisoformat(t["tqqq_cash_deadline"])):return False
@@ -244,8 +250,10 @@ class IsolatedBuyPreIOFence:
             if c.execute(sa.select(j.c.attempt_id).where(j.c.attempt_id==attempt_id)).first() is not None:return None
             if identity.strategy_owner=="TQQQ_INFINITE":p=replace(p,tqqq_proof_digest=t.get("tqqq_proof_digest"))
             if not self._native_generation_current(c,p,t):return None
-            if not self._prepared_protection_current(c,p,t):return None
             check=self._prepared_buy_quote_current(p,t)
+            if not check:return None
+            if not self._prepared_protection_current(c,p,t):return None
+            check=self._prepared_buy_quote_still_current(p,t,check)
             if not check:return None
             audit={}
             if t.get("prepared_buy_quote") is not None:
@@ -281,8 +289,10 @@ class IsolatedBuyPreIOFence:
                 return "FINAL_PREIO_FENCED"
             if not self._allows_buy_session(p.scope,p.identity):return session_fence_status(self._session,"FINAL")
             if not self._native_generation_current(c,p,t):return "FINAL_NATIVE_QUOTE_FENCED"
-            if not self._prepared_protection_current(c,p,t):return "FINAL_PREIO_FENCED"
             check=self._prepared_buy_quote_current(p,t)
+            if not check:return "FINAL_NATIVE_QUOTE_FENCED"
+            if not self._prepared_protection_current(c,p,t):return "FINAL_PREIO_FENCED"
+            check=self._prepared_buy_quote_still_current(p,t,check)
             if not check:return "FINAL_NATIVE_QUOTE_FENCED"
             result=transport._send(p.attempt_id)
             audit={} if p.us_buy_quote_digest is None else dict(us_buy_final_evidence=check.payload,us_buy_final_digest=check.digest)

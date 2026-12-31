@@ -221,6 +221,96 @@ class PreparedBuyQuote(unittest.TestCase):
             self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",c.runtime.dispatch_buy_fake(p,fake,**checks))
         self.assertEqual([],fake.requests)
 
+    def test_process_stops_after_fake_send_remains_possible_send(self):
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        fake=FakeTransport("after_send")
+        with self.assertRaises(RuntimeError):
+            c.runtime.dispatch_buy_fake(p,fake,**checks)
+        self.assertEqual(["a"],fake.requests)
+        c.restart(c.holdings(),c.expected)
+        again,_=self.arm();self.assertIsNone(again)
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual(["a"],fake.requests)
+        with c.engine.connect() as db:
+            row=dict(db.execute(sa.select(c.g.dispatch_journal)).mappings().one())
+        self.assertEqual("POSSIBLE_SEND",row["status"])
+        self.assertEqual(p.us_buy_arm_quote_digest,row["us_buy_arm_digest"])
+        self.assertIsNone(row["us_buy_final_digest"])
+
+    @unittest.skipUnless(__import__("os").getenv("CC_V4_ISOLATED_PG")=="1","PG independent ordinary protection during C geometry")
+    def test_protection_claim_during_candidate_geometry_fences_final_buy(self):
+        from unittest.mock import patch
+        from concurrent.futures import ThreadPoolExecutor
+        from trader.compact_core_v4 import us_prepared_buy_quote as module
+        from trader.execution_state import SemanticActionIdentity
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        rt=c.runtime;evaluate=module.evaluate_us_entry_advisory;required=[]
+        def race(*args,**kw):
+            decision=evaluate(*args,**kw)
+            def ordinary():
+                held,evidence,risk,runner=coverage.PreparedCoverage.ordinary_quote_claim(self)
+                result=rt.complete_pb1_hold(held,**evidence,risk_witness=risk,runner_evidence=runner,
+                    custody_snapshot_id=c.protection_snaps[c.held[0]])
+                self.assertEqual("US_HARD_STOP_REQUIRES_ORDER",result)
+                return held,evidence
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                required.append(pool.submit(ordinary).result(timeout=2))
+            return decision
+        fake=FakeTransport("lost_ack")
+        with patch.object(module,"evaluate_us_entry_advisory",side_effect=race):
+            self.assertEqual("FINAL_PREIO_FENCED",rt.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual(1,len(required));self.assertEqual([],fake.requests)
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",rt.dispatch_buy_fake(p,fake,**checks))
+        held,args=required[0];sym=held.item.event.symbol;snap=c.protection_snaps[sym]
+        ident=SemanticActionIdentity("practice",c.account,"US",c.us.epoch,"US_STANDARD",
+            "cycle-"+sym,"SELL:HARD_STOP_FULL_EXIT",c.us.trading_date)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",rt.reserve_hard_stop(held,**args,identity=ident,
+            attempt_id="new-ordinary",client_order_key="new-ordinary",writer_term=1,custody_snapshot_id=snap,
+            verified_fresh_custody=True).status)
+        sell=rt.arm_sell(identity=ident,symbol=sym,attempt_id="new-ordinary",writer_term=1,
+            custody_snapshot_id=snap,verified_fresh_quote=True)
+        self.assertEqual("FAKE_ACK_LOST",rt.dispatch_sell_fake(sell,fake,verified_fresh_quote=True))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",rt.dispatch_sell_fake(sell,fake,verified_fresh_quote=True))
+        self.assertEqual(["new-ordinary"],fake.requests)
+
+    @unittest.skipUnless(__import__("os").getenv("CC_V4_ISOLATED_PG")=="1" and
+        __import__("os").getenv("CC_V4_BASELINE_BUY_QUOTE_PREIO"),"PG exact prior final ordering control")
+    def test_previous_final_ordering_reproduces_protection_claim_race(self):
+        """Expected failing old behavior: exact previous dispatch ordering."""
+        import importlib.util,os
+        from unittest.mock import patch
+        from concurrent.futures import ThreadPoolExecutor
+        from trader.compact_core_v4 import us_prepared_buy_quote as module
+        from trader.compact_core_v4 import buy_preio_fence as current
+        spec=importlib.util.spec_from_file_location("trader.compact_core_v4._previous_c_buy_preio",
+            os.environ["CC_V4_BASELINE_BUY_QUOTE_PREIO"])
+        old=importlib.util.module_from_spec(spec);spec.loader.exec_module(old)
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        rt=c.runtime;evaluate=module.evaluate_us_entry_advisory;required=[]
+        def race(*args,**kw):
+            decision=evaluate(*args,**kw)
+            def ordinary():
+                held,evidence,risk,runner=coverage.PreparedCoverage.ordinary_quote_claim(self)
+                result=rt.complete_pb1_hold(held,**evidence,risk_witness=risk,runner_evidence=runner,
+                    custody_snapshot_id=c.protection_snaps[c.held[0]])
+                self.assertEqual("US_HARD_STOP_REQUIRES_ORDER",result)
+                return held
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                required.append(pool.submit(ordinary).result(timeout=2))
+            return decision
+        fake=FakeTransport("lost_ack")
+        # Exact prior dispatch_fake implementation, same current schema,
+        # permit/data types and identical raw native packet.
+        with patch.object(old,"_BuyPermit",current._BuyPermit),patch.object(current.IsolatedBuyPreIOFence,
+                "dispatch_fake",old.IsolatedBuyPreIOFence.dispatch_fake),patch.object(module,
+                "evaluate_us_entry_advisory",side_effect=race):
+            self.assertEqual("FAKE_ACK_LOST",rt.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual(1,len(required));self.assertEqual(["a"],fake.requests)
+        print("V4_US_C_PRIOR_FINAL_ORDERING_REPRO active_ordinary_sell=1 erroneous_fake_buy=1")
+
     @unittest.skipUnless(__import__("os").getenv("CC_V4_US_BUY_QUOTE_REPLAY")=="1","dedicated actual prepared BUY replay")
     def test_same_input_native_quote_and_preio(self):
         from unittest.mock import patch

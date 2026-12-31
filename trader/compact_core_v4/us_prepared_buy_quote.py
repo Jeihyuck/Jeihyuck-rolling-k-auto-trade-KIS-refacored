@@ -219,6 +219,30 @@ class IsolatedPreparedUSBuyQuoteGate:
             return PreparedUSBuyQuoteCheck(checked,_hash(checked))
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OverflowError):return False
 
+    def still_current(self,check,proof,risk_proof=None,armed_at=None):
+        """Last lightweight publisher read after the final protection DB read.
+
+        Do not recompute bars/geometry after the protection priority fence.
+        Any changed quote requires a new decision, never a blind reprice.
+        """
+        try:
+            if not isinstance(check,PreparedUSBuyQuoteCheck) or _hash(check.payload)!=check.digest:return False
+            d=json.loads(check.payload);data=self._read(proof)
+            if data is None or d["original_proof"]!=proof.digest:return False
+            link=data["link"];age=timedelta(seconds=data["max_quote_age_seconds"])
+            latest=self._current(link["symbol"],age)
+            if latest is None:return False
+            owner,quote,now=latest
+            if (_owner(owner)!=d["owner"] or _owner(owner)!=data["owner"]
+                    or d["quote"]!=[_event(quote.event),str(quote.last),str(quote.bid),str(quote.ask)]
+                    or now<datetime.fromisoformat(d["checked_at"])):return False
+            if risk_proof is not None and (d["risk_digest"]!=risk_proof.digest()
+                    or not valid_risk_proof(risk_proof,proof.item.event.scope,now)):return False
+            if armed_at is not None and now<armed_at:return False
+            final=_dump(d|{"checked_at":now.isoformat()})
+            return PreparedUSBuyQuoteCheck(final,_hash(final))
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OverflowError):return False
+
     @staticmethod
     def valid_arm_check(p,journal):
         """Bind the original actual arm check to the single-use permit."""

@@ -361,8 +361,10 @@ class IsolatedBuyDecisionHandoff:
                     raise RuntimeError("entry acknowledgement lost; roll back native claim and cash")
                 if not native_current():raise NativeGenerationExpired()
                 if not allowed_now():raise SessionReservationExpired()
+                check=quote_guard.live(_us_buy_proof) if quote_guard is not None else True
+                if not check:raise PreparedUSBuyQuoteUnproven()
                 if coverage is not None and not coverage.live(gate.runtime,c):raise PreparedProtectionUnproven()
-                if quote_guard is not None and not quote_guard.live(_us_buy_proof):raise PreparedUSBuyQuoteUnproven()
+                if quote_guard is not None and not quote_guard.still_current(check,_us_buy_proof):raise PreparedUSBuyQuoteUnproven()
                 return result("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED")
         except PreparedProtectionUnproven:
             return result("US_PROTECTION_COVERAGE_UNPROVEN")

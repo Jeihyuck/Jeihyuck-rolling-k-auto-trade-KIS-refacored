@@ -46,6 +46,7 @@ jobs:
         run: |
           rm -f .env .env.local .env.price_limit
           git show e9e931f12add929feaa7faf36deefdffa9aff306:trader/compact_core_v4/ws_owner.py > "$RUNNER_TEMP/base_buy_quote_owner.py"
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_US_BUY_QUOTE_REPLAY=1 CC_V4_BASELINE_BUY_QUOTE_OWNER="$RUNNER_TEMP/base_buy_quote_owner.py" python tests/compact_core_v4_db/run_isolated.py
+          git show 42d1b50b05adf59604f9416955b28ea8582ece24:trader/compact_core_v4/buy_preio_fence.py > "$RUNNER_TEMP/previous_c_buy_preio.py"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_US_BUY_QUOTE_REPLAY=1 CC_V4_BASELINE_BUY_QUOTE_OWNER="$RUNNER_TEMP/base_buy_quote_owner.py" CC_V4_BASELINE_BUY_QUOTE_PREIO="$RUNNER_TEMP/previous_c_buy_preio.py" python tests/compact_core_v4_db/run_isolated.py
       - name: Entire isolated V4 PostgreSQL integrated suite
         run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py
