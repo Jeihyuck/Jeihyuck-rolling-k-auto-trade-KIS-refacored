@@ -115,6 +115,13 @@ def seed(engine, account, count, case_key):
                 action="BUY",trade_date=date.fromisoformat(TD))
             attempt=str(uuid.uuid5(uuid.NAMESPACE_URL,key))
             assert repos.claim_execution_action(identity,attempt_id=attempt,requested_qty=quantity,client_order_key=key,_conn=conn).acquired
+            if case_key.startswith("readonly_probe"):
+                # Seed is a synthetic original order; reproduce canonical
+                # router scope persistence, never inject missing authority
+                # into actual recovery evidence or loosen proof.
+                from trader.us.execution.recovery_identity import USRecoveryScope,persist_us_claim_scope
+                persist_us_claim_scope(conn,action_key=identity.action_key,
+                    scope=USRecoveryScope("practice",digest,EPOCH,PORTFOLIO,pos["position_cycle_id"],"US_STANDARD"))
             meta.update(execution_action_key=identity.action_key,submit_attempt_id=attempt,
                         requested_price_usd=100.,requested_notional_usd=quantity*100.)
             pos["meta"].update(meta)
@@ -791,6 +798,54 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                         assert len(prior_full)==count and all(x[1] is not None for x in prior_full.values()),prior_full
                         proposed=os.getenv("US_READY_GAP_PROPOSED")=="1"
                         unavailable=os.getenv("US_READY_GAP_SOURCE_UNAVAILABLE")=="1"
+                        # Diagnostic real native roster/journal chain. Fail
+                        # with exact proof category rather than faking scope.
+                        from trader.us.runner.recovery_pb1_hard_stop import native_standard_holdings,read_pb1_native_roster,_prove_chain
+                        actual_scope=repos._us_execution_claim_scope()
+                        proof=read_pb1_native_roster(engine,actual_scope,TD)
+                        native,unknown=native_standard_holdings(broker.get_us_balance(force_refresh=True))
+                        assert not unknown
+                        chain_errors=[]
+                        for pos in proof["positions"]:
+                            try:_prove_chain(pos,[row for row in proof["fills"] if row.get("symbol")==pos["symbol"] and row.get("position_cycle_id")==pos["position_cycle_id"]],native[pos["symbol"]],actual_scope,account)
+                            except (ValueError,TypeError,KeyError,ArithmeticError) as exc:chain_errors.append((pos["symbol"],str(exc)))
+                        print("US_READY_NATIVE_CHAIN_PROBE="+json.dumps(dict(count=count,proof_positions=len(proof["positions"]),proof_fills=len(proof["fills"]),errors=chain_errors)),flush=True)
+                        assert len(proof["positions"])==count and not chain_errors,chain_errors
+                        if proposed:
+                            # Direct real batch IPC stale-event/fresh receipt,
+                            # unknown connection and mixed generation negative
+                            # controls. Raw HDFSCNT0 clocks are not invented by
+                            # consumer. Restore valid source before main delay.
+                            pairs=[(symbol,venue[symbol]) for symbol in HOLD[:count]]
+                            origin=time.monotonic()
+                            with monkeypatch.context() as clock_control:
+                                clock_control.setattr(time,"time",lambda:NOW.timestamp()+time.monotonic()-origin)
+                                asyncio.run(publish(NOW,False))
+                                fresh=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert len(fresh)==count and all(q["native_exchange_epoch"]>0 for q in fresh.values()),fresh
+                                asyncio.run(publish(NOW-timedelta(seconds=20),False))
+                                legacy=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5)
+                                stale=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert len(legacy)==count and not stale,(legacy,stale)
+                                service._connection_generation=""
+                                asyncio.run(publish(NOW,False))
+                                unknown_generation=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert not unknown_generation
+                                service._connection_generation=ws_gen
+                                asyncio.run(publish(NOW,False))
+                                native_read=service.get_us_quote_with_status
+                                calls=[0]
+                                def mixed_read(*a,**kw):
+                                    q=native_read(*a,**kw);calls[0]+=1
+                                    if calls[0]==2:service._connection_generation="fixture-mixed-generation"
+                                    return q
+                                with monkeypatch.context() as mixed_patch:
+                                    mixed_patch.setattr(service,"get_us_quote_with_status",mixed_read)
+                                    mixed=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert calls[0]>=2 and not mixed
+                                service._connection_generation=ws_gen
+                                asyncio.run(publish(NOW,False))
+                                print("US_READY_STRICT_NEGATIVES="+json.dumps(dict(count=count,valid_native=len(fresh),legacy_fresh_receipt_old_native=len(legacy),stale_native_rejected=count,unknown_generation_rejected=count,mixed_generation_rejected=count)),flush=True)
                         realclock=time.monotonic;started=realclock()
                         def vc():return started+5.*(realclock()-started)
                         def wall():return NOW.timestamp()+vc()-started
