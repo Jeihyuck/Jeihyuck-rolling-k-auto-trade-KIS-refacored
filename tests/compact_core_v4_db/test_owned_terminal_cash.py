@@ -189,8 +189,26 @@ class NativeUSTerminalCash(native.NativeBalanceCadence):
             marker=db.execute(sa.select(c.buy.native_us_terminal_cash)).mappings().one()
             journal=db.execute(sa.select(c.buy.cash_refreshes)).mappings().one()
             self.assertEqual((last["digest"],proof.source_digest,journal["proof_digest"]),(marker["receipt_digest"],marker["source_digest"],marker["proof_digest"]))
+            from trader.compact_core_v4.settlement_inbox import _digest
+            self.assertEqual(journal["proof_digest"],_digest(marker["proof_body"]))
+            self.assertEqual(("US_NATIVE_TERMINAL_BUY_CASH_V1",proof.source_digest),(marker["proof_body"]["native_us_terminal"],marker["proof_body"]["proof"]["source_digest"]))
         self.assertEqual("CASH_REFRESH_ALREADY_APPLIED",apply(proof,source))
         self.assertEqual(after,state())
+        # A shape-valid source hash is not a lineage proof. Bind the exact
+        # retained canonical marker body to the independent cash journal.
+        marker_table=c.buy.native_us_terminal_cash
+        wrong_source="e"*64
+        original_body=marker["proof_body"]
+        wrong_body=original_body|{"proof":original_body["proof"]|{"source_digest":wrong_source}}
+        for changed in (dict(source_digest=wrong_source),
+            dict(source_digest=wrong_source,proof_body=wrong_body,proof_digest=_digest(wrong_body))):
+            with c.engine.begin() as db:
+                db.execute(marker_table.update().where(marker_table.c.attempt_id=="a").values(**changed))
+            self.assertEqual("US_BUY_NATIVE_TERMINAL_CASH_REQUIRED",apply(proof,source))
+            self.assertEqual(after,state())
+            with c.engine.begin() as db:
+                db.execute(marker_table.update().where(marker_table.c.attempt_id=="a").values(
+                    source_digest=proof.source_digest,proof_body=original_body,proof_digest=marker["proof_digest"]))
         # Real partial receipt hash is valid but not the original full receipt.
         partial=next(r for r in rows if r["body"]["observation"]["cumulative_qty"]==1)
         journal=c.buy.native_us_terminal_cash
@@ -203,7 +221,7 @@ class NativeUSTerminalCash(native.NativeBalanceCadence):
         self.assertEqual("CASH_REFRESH_ALREADY_APPLIED",apply(proof,source))
         self.assertEqual(1,c.count(c.g.dispatch_journal))
         self.assertNotIn(c.symbol,self.rt._workset.pb1_holdings)
-        print("US_NATIVE_TERMINAL_BUY_CASH",dict(load=self.n,negative=len(bad)+6,original_source=True,post_write_expiry_rollback=True,
+        print("US_NATIVE_TERMINAL_BUY_CASH",dict(load=self.n,negative=len(bad)+8,original_source=True,post_write_expiry_rollback=True,
             full_receipt=True,terminal_once=True,duplicate0=True,source_ms=elapsed,owned_activation=False),flush=True)
 
     def test_legacy_asserted_exact_digest_never_native_replay(self):

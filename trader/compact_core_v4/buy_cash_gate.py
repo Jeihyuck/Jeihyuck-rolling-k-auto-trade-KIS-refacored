@@ -149,6 +149,7 @@ class IsolatedBuyCashGate:
           sa.Column("action_key",sa.String,nullable=False),sa.Column("writer_term",sa.Integer,nullable=False),
           sa.Column("snapshot_id",sa.String,nullable=False),sa.Column("proof_digest",sa.String(64),nullable=False),
           sa.Column("source_digest",sa.String(64),nullable=False),sa.Column("receipt_digest",sa.String(64),nullable=False),
+          sa.Column("proof_body",sa.JSON,nullable=False),
           sa.UniqueConstraint("market","account","snapshot_id"))
         self.sell_cash_refreshes=sa.Table("cc_v4_iso_sell_cash_refresh",md,
           sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
