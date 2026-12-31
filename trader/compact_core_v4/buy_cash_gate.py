@@ -159,6 +159,9 @@ class IsolatedBuyCashGate:
           sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
           sa.Column("previous_digest",sa.String(64),primary_key=True),sa.Column("new_digest",sa.String(64),nullable=False),
           sa.Column("proof_digest",sa.String(64),nullable=False),
+          # Canonical original transition proof + prior budget for a strict
+          # post-local-retirement rollover chain. Existing replay identity stays.
+          sa.Column("transition_payload",sa.Text),sa.Column("transition_digest",sa.String(64)),
           sa.UniqueConstraint("market","account","new_digest"))
     def reserve_initial_buy(self,*,scope,identity,symbol,attempt_id,client_order_key,qty,limit_price,
                             fee_buffer,currency,writer_term,cash_snapshot_id,custody_snapshot_id,

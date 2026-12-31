@@ -12,12 +12,14 @@ import json
 import sqlalchemy as sa
 
 from .decision_events import Lane
-from .decision_payload import _dump,decode,event_identity
+from .decision_payload import _dump,_scope,decode,event_identity
 from .local_no_send import pretrade_no_send_conflict
 from .us_prepared_buy_quote import IsolatedPreparedUSBuyQuoteGate,PreparedUSBuyQuoteProof,_link
 
 REASON="US_PREPARED_BUY_NEVER_ARMED_SUPERSEDED"
 RETIRED="US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED"
+RISK_REFRESH_REQUIRED="US_PREPARED_BUY_RISK_REFRESH_REQUIRED"
+RISK_REFRESH_UNPROVEN="US_PREPARED_BUY_RISK_REFRESH_UNPROVEN"
 
 
 def _hash(x):return sha256(_dump(x).encode()).hexdigest()
@@ -39,6 +41,92 @@ def _scope_valid(gate,scope,ident,symbol,term,buy):
 
 def _exact_row(row,expected):
     return row is not None and all(row[k]==v for k,v in expected.items())
+
+
+def _external_conflict(c,g,ident,symbol,attempt_id,client_key):
+    if pretrade_no_send_conflict(c,g,identity=ident,attempt_id=attempt_id,client_key=client_key):return True
+    a,t=g.actions,g.attempts
+    ack,receipt,cancel,dispatch=g.ack_bindings,g.receipts,g.cancel_proofs,g.dispatch_journal
+    scoped=lambda table:sa.and_(table.c.market==ident.market,table.c.account==ident.account_id)
+    buy_res=g.metadata.tables.get("cc_v4_iso_buy_cash_reservation")
+    if buy_res is None:return True
+    def physical_reservation(table,r):
+        clauses=[r.c.attempt_id==table.c.attempt_id,r.c.market==table.c.market,r.c.account==table.c.account]
+        if "symbol" in table.c:clauses.append(r.c.symbol==table.c.symbol)
+        return sa.exists(sa.select(r.c.attempt_id).where(*clauses))
+    def orphan(table):
+        # Scope/identity/physical reservation absence is itself ambiguity,
+        # not no-send evidence. For cancellation without a symbol, an
+        # unbound account/day record cannot safely be declared irrelevant.
+        br=physical_reservation(table,buy_res);sr=physical_reservation(table,g.reservations)
+        if table is ack:associated=sa.or_(sa.and_(table.c.side=="BUY",br),sa.and_(table.c.side=="SELL",sr))
+        elif table is receipt:
+            side=table.c.body["observation"]["side"].as_string()
+            associated=sa.or_(sa.and_(side=="BUY",br),sa.and_(side=="SELL",sr))
+        else:associated=sa.or_(br,sr)
+        clauses=[t.c.attempt_id==table.c.attempt_id,a.c.env==ident.env,a.c.market==ident.market,a.c.account_id==ident.account_id]
+        if "trade_date" in table.c:clauses.append(a.c.trade_date==table.c.trade_date)
+        action=sa.exists(sa.select(t.c.attempt_id).select_from(t.join(a,t.c.action_key==a.c.action_key)).where(*clauses))
+        return ~sa.and_(action,sa.func.coalesce(associated,False))
+    checks=(
+        sa.exists(sa.select(dispatch.c.attempt_id).where(dispatch.c.action_key==ident.action_key)),
+        sa.exists(sa.select(ack.c.attempt_id).where(scoped(ack),sa.or_(
+            ack.c.client_key==client_key,sa.and_(ack.c.symbol==symbol,orphan(ack))))),
+        sa.exists(sa.select(receipt.c.digest).where(scoped(receipt),sa.or_(
+            receipt.c.body["observation"]["client_order_key"].as_string()==client_key,
+            sa.and_(receipt.c.symbol==symbol,orphan(receipt))))),
+        # Cancel records have no symbol/client field. An unbound account/day
+        # cancel cannot be declared unrelated to this initial BUY.
+        sa.exists(sa.select(cancel.c.attempt_id).where(scoped(cancel),cancel.c.trade_date==ident.trade_date,orphan(cancel))))
+    return bool(c.execute(sa.select(sa.or_(*checks))).scalar_one())
+
+
+def _hex(value):
+    return isinstance(value,str) and len(value)==64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _risk_chain(c,buy,scope,term,body,admission,now):
+    """Strict durable post-retirement full-projection chain, no inferred reset."""
+    from .entry_risk_refresh import _time
+    g=buy.g;key=dict(market="US",account=sha256(scope.account.encode()).hexdigest())
+    old=body["budget"];previous=body["slot"]["digest"];retired=datetime.fromisoformat(body["checked_at"])
+    if previous==admission.digest:return False
+    if (not _exact_row(old,{**key,"epoch":scope.epoch,"digest":previous})
+            or retired.tzinfo is None or retired.utcoffset() is None or retired>now):return False
+    expected=old;prev_time=_time(old["snapshot_at"]);seen=set();table=buy.risk_refreshes
+    if prev_time>retired:return False
+    first=True
+    while previous!=admission.digest:
+        if previous in seen:return False
+        seen.add(previous)
+        row=c.execute(sa.select(table).where(g._where(table,{**key,"previous_digest":previous}))).mappings().one_or_none()
+        if row is None:return False
+        raw=row["transition_payload"]
+        if not isinstance(raw,str) or sha256(raw.encode()).hexdigest()!=row["transition_digest"]:return False
+        transition=json.loads(raw)
+        if not isinstance(transition,list) or len(transition)!=3 or transition[0]!="RISK_REFRESH_TRANSITION_V1" or transition[1]!=expected:return False
+        source_raw=transition[2]
+        if not isinstance(source_raw,str) or sha256(source_raw.encode()).hexdigest()!=row["proof_digest"]:return False
+        proof=json.loads(source_raw)
+        if (not isinstance(proof,list) or len(proof)!=14 or proof[0]!="RISK_REFRESH_V1" or proof[1]!=_scope(scope)
+                or proof[2]!=previous or proof[3]!=row["new_digest"] or not _hex(proof[3])
+                or proof[3] in seen or type(proof[4]) is not int or not 0<proof[4]<=2**31-1
+                or not _hex(proof[5]) or not _hex(proof[7]) or type(proof[8]) is not int or proof[8]!=term
+                or not isinstance(proof[9],str) or not proof[9] or type(proof[10]) is not int or proof[10]<0
+                or not isinstance(proof[11],list) or any(not isinstance(x,list) or len(x)!=3 or not isinstance(x[0],str)
+                    or not x[0] or not isinstance(x[1],str) or not x[1] or type(x[2]) is not int or x[2]<0 for x in proof[11])
+                or len({x[0] for x in proof[11]})!=len(proof[11])
+                or not isinstance(proof[12],list) or any(not isinstance(x,str) or not x for x in proof[12])
+                or len(set(proof[12]))!=len(proof[12]) or not isinstance(proof[13],str) or not proof[13].strip()):return False
+        next_time=_time(proof[6])
+        if not prev_time<next_time<=now or first and next_time<=retired:return False
+        expected={**key,"epoch":scope.epoch,"digest":proof[3],"capacity":proof[4],"exposure_digest":proof[5],
+            "snapshot_at":proof[6],"holdings_digest":proof[7]}
+        previous=proof[3];prev_time=next_time;first=False
+    budget=c.execute(sa.select(buy.slot_budget).where(g._where(buy.slot_budget,key))).mappings().one_or_none()
+    return (not first and budget is not None and dict(budget)==expected and
+        _exact_row(budget,dict(digest=admission.digest,capacity=admission.capacity,
+            exposure_digest=admission.exposure.digest,snapshot_at=admission.snapshot_at,holdings_digest=admission.holdings_digest)))
 
 
 def _old_proof(c,gate,ident,r):
@@ -162,7 +250,7 @@ def _lineage(c,gate,ident,symbol,term,qty,*,active):
                 or not _exact_row(t,dict(action_key=ident.action_key,requested_qty=qty,
                     cumulative_filled_qty=None,authoritative=not is_active,
                     attempt_state="CREATED" if is_active else "ABANDONED_PRE_SUBMIT"))
-                or pretrade_no_send_conflict(c,g,identity=ident,attempt_id=aid,client_key=r["client_key"])
+                or _external_conflict(c,g,ident,symbol,aid,r["client_key"])
                 or c.execute(sa.select(buy.cash_refreshes.c.attempt_id).where(buy.cash_refreshes.c.attempt_id==aid)).first()
                 or c.execute(sa.select(g.reservations.c.attempt_id).where(g.reservations.c.attempt_id==aid)).first()):
             return None
@@ -186,6 +274,7 @@ def _lineage(c,gate,ident,symbol,term,qty,*,active):
                     or body.get("old_proof")!=p.digest or body.get("old_event")!=event_id
                     or body.get("old_event_digest")!=event_digest or body.get("old_link")!=data["link"]
                     or body.get("reserved_micros")!=r["reserved_micros"]
+                    or not _exact_row(body.get("budget"),{**key,"epoch":scope.epoch,"digest":data["link"]["slot_digest"]})
                     or not _exact_row(body.get("slot"),{**key,"epoch":scope.epoch,"attempt_id":aid,
                         "digest":data["link"]["slot_digest"],"notional_micros":qty*r["price_micros"]})
                     or c.execute(sa.select(buy.slot_claims.c.attempt_id).where(
@@ -240,6 +329,7 @@ def _hash_event(claim):
 
 def recover_prepared_buy(c,gate,claim,proof,admission,holdings,policy_deadline,**kwargs):
     """Only on an actual blocked prepared reserve, with lane + writer locked."""
+    mutating=False
     try:
         rt=gate.runtime;g=rt._gateway;buy=rt._cash_gate
         ident=kwargs["identity"];term=kwargs["writer_term"];qty=kwargs["qty"];symbol=claim.item.event.symbol
@@ -256,6 +346,10 @@ def recover_prepared_buy(c,gate,claim,proof,admission,holdings,policy_deadline,*
             if (not _newer(old.item.event.source_at,claim,link,audit["us_buy_no_send_proof"])
                     or link["attempt_id"]==lineage.latest["attempt_id"] or link["client_key"]==lineage.reservation["client_key"]):
                 return None
+            body=audit["us_buy_no_send_proof"]
+            if body["slot"]["digest"]==admission.digest:return RISK_REFRESH_REQUIRED
+            if not _risk_chain(c,buy,claim.scope,term,body,admission,rt._gate.clock()):
+                return RISK_REFRESH_UNPROVEN
             return PreparedUSBuyRetry(gate,claim,proof,lineage.latest["attempt_id"],audit["us_buy_no_send_digest"],link,policy_deadline)
         r=lineage.reservation;old,old_data,old_id,old_digest=lineage.original
         if (not _newer(old.item.event.source_at,claim,link) or link["attempt_id"]==r["attempt_id"]
@@ -281,7 +375,7 @@ def recover_prepared_buy(c,gate,claim,proof,admission,holdings,policy_deadline,*
                 or check.checked_at>policy_deadline
                 or not rt._gate.window.allows(claim.scope,Lane.ENTRY,check.checked_at)):return None
         body=dict(old_proof=old.digest,old_event=old_id,old_event_digest=old_digest,old_link=old_data["link"],
-            reserved_micros=r["reserved_micros"],slot=dict(slot),fresh_event=claim.identity,
+            reserved_micros=r["reserved_micros"],slot=dict(slot),budget=dict(budget),fresh_event=claim.identity,
             fresh_event_digest=kwargs["event_digest"],fresh_source_at=claim.item.event.source_at.isoformat(),
             fresh_attempt=link["attempt_id"],fresh_client=link["client_key"],fresh_proof=proof.digest,
             fresh_payload=proof.payload,fresh_owner=data["owner"],fresh_check=check.digest,
@@ -289,6 +383,7 @@ def recover_prepared_buy(c,gate,claim,proof,admission,holdings,policy_deadline,*
             policy_deadline=policy_deadline.isoformat(),change=change)
         # Same transaction and exact writer. The slot was never a real order;
         # immutable audit retains its entire economics, not a terminal fill.
+        mutating=True
         g.claims.abandon_created_before_submit(ident,attempt_id=r["attempt_id"],_conn=c)
         c.execute(g.local_no_send.insert().values(attempt_id=r["attempt_id"],**key,symbol=symbol,
             epoch=claim.scope.epoch,lifecycle=ident.lifecycle_id,action_key=ident.action_key,
@@ -302,6 +397,7 @@ def recover_prepared_buy(c,gate,claim,proof,admission,holdings,policy_deadline,*
         if changed.rowcount!=1 or released.rowcount!=1:raise RuntimeError("exact no-send release lost; rollback")
         return RETIRED
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+        if mutating:raise
         return None
 
 
@@ -332,7 +428,8 @@ def authorize_prepared_retry(c,buy,retry,*,scope,identity,symbol,attempt_id,clie
                 digest=_hash_event(retry.claim),symbol=symbol)):return False
         # New client key cannot be borrowed from another order, even across
         # the same account's prior epochs/owners.
-        if pretrade_no_send_conflict(c,buy.g,identity=identity,attempt_id=attempt_id,client_key=client_key):return False
+        if _external_conflict(c,buy.g,identity,symbol,attempt_id,client_key):return False
+        if not _risk_chain(c,buy,scope,writer_term,audit["us_buy_no_send_proof"],admission,gate.runtime._gate.clock()):return False
         check=gate.live(retry.proof)
         return bool(check and check.checked_at<=retry.policy_deadline)
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):

@@ -347,12 +347,13 @@ class IsolatedBuyDecisionHandoff:
                 if (quote_guard is not None and _us_buy_proof is not None and _slot_admission is not None
                         and reserve.status in ("SLOT_SNAPSHOT_REFRESH_REQUIRED","US_PROJECTED_EXPOSURE_REFRESH_REQUIRED",
                             "SYMBOL_BUY_PENDING","SEMANTIC_CLAIM_BLOCKED")):
-                    from .us_prepared_buy_retirement import recover_prepared_buy,PreparedUSBuyRetry,RETIRED
+                    from .us_prepared_buy_retirement import recover_prepared_buy,PreparedUSBuyRetry,RETIRED,RISK_REFRESH_REQUIRED,RISK_REFRESH_UNPROVEN
                     recovery=recover_prepared_buy(c,quote_guard,claim,_us_buy_proof,_slot_admission,_protection_holdings,
                         _prepared_us_policy_deadline,identity=identity,attempt_id=attempt_id,client_key=client_order_key,qty=qty,price_micros=price,
                         fee_micros=fee,currency=currency,writer_term=writer_term,cash_snapshot_id=cash_snapshot_id,
                         custody_snapshot_id=custody_snapshot_id,native_evidence=_native_evidence,event_digest=digest)
-                    if recovery==RETIRED:return result(RETIRED)
+                    if isinstance(recovery,str) and recovery in (RETIRED,RISK_REFRESH_REQUIRED,RISK_REFRESH_UNPROVEN):
+                        return result(recovery)
                     if type(recovery) is PreparedUSBuyRetry and reserve.status=="SEMANTIC_CLAIM_BLOCKED":
                         reserve=reserve_cash(_prepared_us_retry=recovery)
                         prepared_retry=reserve.status=="CASH_RESERVED_NOT_DISPATCH_AUTHORIZED"

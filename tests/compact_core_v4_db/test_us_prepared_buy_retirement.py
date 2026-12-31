@@ -76,6 +76,14 @@ class PreparedRetirement(unittest.TestCase):
         proof=EntryRiskRefreshProof(old,admission,1,cash["snapshot_id"],cash["revision"],c.holdings(),custody,(),True,"fixture-current-risk")
         return IsolatedEntryRiskRefresh(c.buy).refresh(proof)
 
+    def refresh_after_retirement(self,c):
+        c.now+=timedelta(seconds=1)
+        # Genuinely later complete native projection; the existing refresh
+        # verifies exact cash/custody/holdings, not a rewritten old timestamp.
+        c.policy=c.policy|dict(snapshot_at=c.now,projected_risk=c.policy["projected_risk"]|dict(snapshot_at=c.now.isoformat()))
+        c.inputs["quote"]=c.native_quote(c.symbol,c.quote.last,bid=c.quote.bid,ask=c.quote.ask)
+        return self.refresh_risk(c)
+
     def arm_new(self,c):
         reason,_,admission=evaluate_us_frozen_entry_policy(scope=c.us,symbol=c.symbol,style=c.inputs["style"],
             now=c.now,final_qty=c.inputs["qty"],**c.policy)
@@ -98,7 +106,8 @@ class PreparedRetirement(unittest.TestCase):
         self.assertEqual("RISK_REFRESH_OUTSTANDING_RESERVATION",self.refresh_risk(c))
         self.assertEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim))
         self.assert_retired(c,"a")
-        self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_risk(c))
+        self.assertEqual("RISK_REFRESH_POST_RETIREMENT_SNAPSHOT_REQUIRED",self.refresh_risk(c))
+        self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_after_retirement(c))
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
         p,checks=self.arm_new(c);self.assertIsNotNone(p)
         fake=FakeTransport("lost_ack")
@@ -130,11 +139,11 @@ class PreparedRetirement(unittest.TestCase):
         c,_=self.initial()
         claim=self.new_claim(c)
         self.assertEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_retired(c,"a")
-        self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_risk(c))
+        self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_after_retirement(c))
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
         claim=self.new_claim(c,n=40,attempt="c")
         self.assertEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_retired(c,"b")
-        self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_risk(c))
+        self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_after_retirement(c))
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
         p,checks=self.arm_new(c);self.assertIsNotNone(p)
         fake=FakeTransport("lost_ack")
@@ -238,7 +247,7 @@ class PreparedRetirement(unittest.TestCase):
             self.assertEqual(budget,dict(db.execute(sa.select(c.buy.slot_budget)).mappings().one()))
         # Original independent refresh correctly blocks any still-outstanding
         # reservation; retiring a did not magically renew account/slot budget.
-        self.assertEqual("RISK_REFRESH_OUTSTANDING_RESERVATION",self.refresh_risk(c))
+        self.assertEqual("RISK_REFRESH_OUTSTANDING_RESERVATION",self.refresh_after_retirement(c))
 
     def test_policy_expiry_during_final_native_read_cannot_retire(self):
         from unittest.mock import patch
@@ -277,10 +286,120 @@ class PreparedRetirement(unittest.TestCase):
     def test_corrupt_no_send_audit_fences_semantic_retry(self):
         c,_=self.initial();claim=self.new_claim(c)
         self.assertEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim))
-        self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_risk(c))
+        self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_after_retirement(c))
         with c.engine.begin() as db:db.execute(c.g.local_no_send.update().values(us_buy_no_send_digest="f"*64))
         self.assertNotEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
         self.assertEqual(1,c.count(c.buy.reserved));self.assertEqual(0,c.count(c.buy.slot_claims))
+
+    def test_same_still_valid_risk_digest_must_not_retry_without_full_refresh(self):
+        c,_=self.initial();old_policy=c.policy
+        claim=self.new_claim(c)
+        # Existing verified policy can remain valid across adjacent minutes;
+        # its original snapshot/exposure digest must not quietly reset slots.
+        c.policy=old_policy|dict(max_snapshot_age=timedelta(seconds=120))
+        self.assertEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim))
+        self.assert_retired(c,"a")
+        self.assertEqual("US_PREPARED_BUY_RISK_REFRESH_REQUIRED",self.reserve(claim))
+        self.assertEqual(1,c.count(c.buy.reserved));self.assertEqual(0,c.count(c.buy.slot_claims))
+        # New full risk proof must observe after the local retirement.
+        self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_after_retirement(c))
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        p,checks=self.arm_new(c);self.assertIsNotNone(p)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",c.runtime.dispatch_buy_fake(p,fake,**checks));self.assertEqual(["b"],fake.requests)
+
+    def orphan_ack(self,c,client="a"):
+        with c.engine.begin() as db:
+            db.execute(c.g.ack_bindings.insert().values(attempt_id="orphan-"+client,market="US",account=c.account,
+                symbol=c.symbol,side="BUY",trade_date=c.us.trading_date,exchange="NASD",broker_order_no="orphan-"+client,
+                client_key=client,proof_digest="fixture-unlinked-local-evidence"))
+
+    def orphan_dispatch(self,c):
+        with c.engine.begin() as db:
+            db.execute(c.g.dispatch_journal.insert().values(attempt_id="orphan",action_key=c.inputs["identity"].action_key,
+                token_digest="f"*64,writer_term=1,snapshot_id="snap",status="POSSIBLE_SEND"))
+
+    def test_orphan_same_client_ack_cannot_retire(self):
+        c,_=self.initial();claim=self.new_claim(c);self.orphan_ack(c)
+        self.assertNotEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_not_retired(c)
+
+    def test_orphan_semantic_dispatch_cannot_retire(self):
+        c,_=self.initial();claim=self.new_claim(c);self.orphan_dispatch(c)
+        self.assertNotEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_not_retired(c)
+
+    def test_orphan_physical_receipt_cannot_retire(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        with c.engine.begin() as db:db.execute(c.g.receipts.insert().values(digest="f"*64,
+            market="US",account=c.account,symbol=c.symbol,attempt_id="orphan",state="APPLIED",
+            body={"observation":{"client_order_key":"a"}}))
+        self.assertNotEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_not_retired(c)
+
+    def test_orphan_same_scope_cancel_cannot_retire(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        with c.engine.begin() as db:db.execute(c.g.cancel_proofs.insert().values(attempt_id="orphan",market="US",
+            account=c.account,trade_date=c.us.trading_date,exchange="NASD",cancel_order_no="orphan",
+            proof_digest="fixture-unlinked-local-evidence",filled=0,cancelled=2))
+        self.assertNotEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_not_retired(c)
+
+    def test_value_error_after_abandon_rolls_back_entire_transaction(self):
+        from unittest.mock import patch
+        c,_=self.initial();claim=self.new_claim(c)
+        original=c.g.claims.abandon_created_before_submit
+        def fail(*a,**kw):
+            original(*a,**kw);raise ValueError("fixture failure after exact abandon")
+        with patch.object(c.g.claims,"abandon_created_before_submit",side_effect=fail):
+            with self.assertRaisesRegex(ValueError,"fixture failure"):self.reserve(claim)
+        self.assert_not_retired(c)
+        with c.engine.connect() as db:
+            self.assertEqual("CREATED",db.execute(sa.select(c.g.attempts.c.attempt_state)).scalar_one())
+            self.assertEqual("a",db.execute(sa.select(c.g.actions.c.active_attempt_id)).scalar_one())
+
+    def test_two_exact_post_retirement_risk_rollovers_are_allowed(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        self.assertEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim))
+        self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_after_retirement(c))
+        self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_after_retirement(c))
+        self.assertEqual(2,c.count(c.buy.risk_refreshes))
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        p,checks=self.arm_new(c);self.assertIsNotNone(p)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",c.runtime.dispatch_buy_fake(p,fake,**checks));self.assertEqual(["b"],fake.requests)
+
+    def test_missing_or_corrupt_risk_transition_chain_cannot_retry(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        self.assertEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim))
+        self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_after_retirement(c))
+        self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_after_retirement(c))
+        j=c.buy.risk_refreshes
+        with c.engine.begin() as db:
+            row=db.execute(sa.select(j).order_by(j.c.previous_digest)).mappings().first()
+            db.execute(j.update().where(j.c.previous_digest==row["previous_digest"]).values(transition_digest="f"*64))
+        self.assertEqual("US_PREPARED_BUY_RISK_REFRESH_UNPROVEN",self.reserve(claim))
+        self.assertEqual(1,c.count(c.buy.reserved));self.assertEqual(0,c.count(c.buy.slot_claims))
+
+    def test_orphan_ack_after_retirement_cannot_rearm_old_or_new_client(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        self.assertEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim))
+        self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_after_retirement(c));self.orphan_ack(c,"b")
+        self.assertNotEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        self.assertEqual(1,c.count(c.buy.reserved));self.assertEqual(0,c.count(c.buy.slot_claims))
+        with c.engine.begin() as db:db.execute(c.g.ack_bindings.delete())
+        self.orphan_ack(c,"a")
+        self.assertNotEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        self.assertEqual(1,c.count(c.buy.reserved));self.assertEqual(0,c.count(c.buy.slot_claims))
+
+    def test_actual_sql_audit_insert_failure_rolls_back(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        with c.engine.begin() as db:
+            if db.dialect.name=="postgresql":
+                db.exec_driver_sql("ALTER TABLE cc_v4_iso_local_no_send ADD CONSTRAINT fixture_no_send_fail CHECK (reason <> 'US_PREPARED_BUY_NEVER_ARMED_SUPERSEDED')")
+            else:
+                db.exec_driver_sql("CREATE TRIGGER fixture_no_send_fail BEFORE INSERT ON cc_v4_iso_local_no_send BEGIN SELECT RAISE(ABORT, 'fixture_no_send_fail'); END")
+        with self.assertRaises(sa.exc.IntegrityError):self.reserve(claim)
+        self.assert_not_retired(c)
+        with c.engine.connect() as db:
+            self.assertEqual("CREATED",db.execute(sa.select(c.g.attempts.c.attempt_state)).scalar_one())
+            self.assertEqual("a",db.execute(sa.select(c.g.actions.c.active_attempt_id)).scalar_one())
 
     def test_retirement_rolls_back_after_partial_local_state_write(self):
         from unittest.mock import patch
@@ -352,7 +471,7 @@ class PreparedRetirement(unittest.TestCase):
                                             self.assert_not_retired(c)
                                         else:
                                             self.assertEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim))
-                                            self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_risk(c))
+                                            self.assertEqual("RISK_REFRESHED_NO_ORDER_AUTHORITY",self.refresh_after_retirement(c))
                                             self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
                                             p,checks=self.arm_new(c);self.assertIsNotNone(p)
                                             fake=FakeTransport("lost_ack")
