@@ -7,7 +7,7 @@ complete, validated source read. A delayed GET cannot authorize anything.
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
-from math import ceil
+from math import ceil,isfinite
 from uuid import uuid4
 from time import monotonic
 
@@ -62,6 +62,7 @@ class IsolatedBalancePoll:
         if not isinstance(gateway, IsolatedReservationGateway) or not callable(clock):
             raise ValueError("isolated gateway and clock required")
         self.g, self.clock = gateway, clock
+        self._elapsed_clock=monotonic
 
     @staticmethod
     def _ms(now):
@@ -117,6 +118,7 @@ class IsolatedBalancePoll:
     def poll(self, *, scope, writer_term, read_balance):
         if not isinstance(scope, Scope) or type(writer_term) is not int or writer_term < 1 or not callable(read_balance):
             raise ValueError("exact isolated account read required")
+        started_mono=self._elapsed_clock()
         key,started,stamp,deferred=self._preview_read(scope,writer_term)
         if deferred is not None:return deferred
         tbl=self.g.balance_poll_state
@@ -143,6 +145,7 @@ class IsolatedBalancePoll:
             candidate = read_balance(scope)
         except Exception:
             candidate = None
+        end_ms=None
         try:
             ended = self.clock()
             end_ms = self._ms(ended)
@@ -205,7 +208,16 @@ class IsolatedBalancePoll:
             # The synchronous callback has definitely returned/raised.
             # Exact cleanup handles local post-return clock/DB failures;
             # it cannot publish evidence or clear an unproven other owner.
-            retry=self._retire_returned_poll(scope,writer_term,token,stamp)
+            # Do not start the failure cooldown at GET start. If its
+            # return clock failed, the independent elapsed-time estimate
+            # conservatively preserves the actual time spent in callback.
+            try:
+                elapsed=self._elapsed_clock()-started_mono
+                estimated=stamp+ceil(elapsed*1000) if isfinite(elapsed) and elapsed>=0 else None
+            except (ValueError,TypeError,ArithmeticError):
+                estimated=None
+            known=[x for x in (end_ms,estimated) if type(x) is int and x>=stamp]
+            retry=self._retire_returned_poll(scope,writer_term,token,max(known)) if known else 1.
             return BalancePollResult("BALANCE_SOURCE_COMPLETION_UNPROVEN",retry_after_seconds=retry)
 
 
@@ -218,7 +230,7 @@ class IsolatedBalancePoll:
     def _physical_clear():
         return dict(physical_token=None,physical_epoch=None,physical_term=None,physical_kind=None)
 
-    def _retire_returned_poll(self,scope,term,token,stamp):
+    def _retire_returned_poll(self,scope,term,token,failed_at):
         """Best effort exact cleanup only after synchronous callback return.
 
         Never clear a physically uncertain token, never reuse prior proof as
@@ -238,12 +250,12 @@ class IsolatedBalancePoll:
                     db.execute(tbl.update().where(where,tbl.c.physical_token==token).values(**self._physical_clear()))
                     return 1.
                 failures=min(row["failures"]+1,5);delay=min(60,5*2**(failures-1))
-                retry_at=max(stamp,row["next_ms"] or 0)+delay*1000
+                retry_at=max(failed_at,row["next_ms"] or 0)+delay*1000
                 invalidated=(dict(verified_token=None,verified_source_digest=None) if scope.market=="KR" else {})
                 db.execute(tbl.update().where(where,tbl.c.physical_token==token,tbl.c.active_token==token)
                     .values(active_token=None,lease_until_ms=None,failures=failures,next_ms=retry_at,
                         **self._physical_clear(),**invalidated))
-                return (retry_at-stamp)/1000
+                return (retry_at-failed_at)/1000
         except (RecoveryBudgetExpired,ValueError,TypeError,ArithmeticError,sa.exc.SQLAlchemyError):
             return 1.
 
