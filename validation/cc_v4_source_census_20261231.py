@@ -68,6 +68,12 @@ def audit():
     require(all(r["github_compare"]["status"] == "diverged" for r in known["unresolved"]), "independent compare evidence")
     require(all(rc == 1 or (pr == 49 and rc == 128) for pr, _, rc in missing), "unexpected ancestry execution error")
     require(snap["source_ancestry_complete"] is False and snap["source_ancestry_proven_count"] == known["proven_count"] and snap["source_ancestry_unproven_ids"] == [pr for pr, _ in expected], "inventory ancestry status")
+    equivalent = known["unresolved"][0]["original_pr_head_comparison"]
+    require(equivalent["head"] == "9395f40e8524cc97f88e4bf7627705d72ab3f2ba" and equivalent["head_tree"] == equivalent["merge_tree"] == "bae4b1c96f9a3f3ec5ccafa083ec56a5b04ebfee" and equivalent["status"] == "ahead" and equivalent["behind_by"] == 0, "PR49 independent tree witness")
+    git("merge-base", "--is-ancestor", equivalent["head"], source)
+    require(git("rev-parse", equivalent["head"] + "^{tree}").strip() == equivalent["merge_tree"], "PR49 actual original tree")
+    require(known["historical_tree_lineage_proven_count"] == 452 and known["original_tree_lineage_unresolved_ids"] == [109,113,115] and all(r["original_pr_head_comparison"]["status"] == "diverged" for r in known["unresolved"][1:]), "unresolved original heads")
+    print("HISTORICAL_EQUIVALENT_TREE_LINEAGE", 452, "unresolved", [109,113,115])
     print("SOURCE_CENSUS_ANCESTRY_COMPLETE", not missing)
     if "--require-complete-ancestry" in sys.argv and missing:
         print("STRICT_SOURCE_ANCESTRY_BLOCKED", expected)

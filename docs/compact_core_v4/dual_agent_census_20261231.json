@@ -3495,7 +3495,17 @@
           "behind_by": 1,
           "merge_base": "d6bdc93242802c798c2fc99afb226e99dae7b1bd"
         },
-        "classification": "MERGED_METADATA_BUT_EXACT_ANCESTRY_UNPROVEN"
+        "classification": "EXACT_MERGE_SHA_DIVERGED_BUT_ORIGINAL_TREE_ANCESTOR_VERIFIED",
+        "original_pr_head_comparison": {
+          "head": "9395f40e8524cc97f88e4bf7627705d72ab3f2ba",
+          "head_tree": "bae4b1c96f9a3f3ec5ccafa083ec56a5b04ebfee",
+          "merge_tree": "bae4b1c96f9a3f3ec5ccafa083ec56a5b04ebfee",
+          "trees_equal": true,
+          "status": "ahead",
+          "ahead_by": 3907,
+          "behind_by": 0,
+          "merge_base": "9395f40e8524cc97f88e4bf7627705d72ab3f2ba"
+        }
       },
       {
         "pr": 109,
@@ -3507,7 +3517,17 @@
           "behind_by": 1,
           "merge_base": "7e671ec95838773e5c97131e9521f604f52ccadd"
         },
-        "classification": "MERGED_METADATA_BUT_EXACT_ANCESTRY_UNPROVEN"
+        "classification": "MERGED_METADATA_BUT_EXACT_ANCESTRY_UNPROVEN",
+        "original_pr_head_comparison": {
+          "head": "89125d0a78b65be62c4f81dbdae287bcbd24100d",
+          "head_tree": "340fc7127e93c597baf3271f27560a7bf643655c",
+          "merge_tree": "340fc7127e93c597baf3271f27560a7bf643655c",
+          "trees_equal": true,
+          "status": "diverged",
+          "ahead_by": 3823,
+          "behind_by": 10,
+          "merge_base": "7e671ec95838773e5c97131e9521f604f52ccadd"
+        }
       },
       {
         "pr": 113,
@@ -3519,7 +3539,17 @@
           "behind_by": 1,
           "merge_base": "40adf43b4fd53b360f701da2210053b7db831625"
         },
-        "classification": "MERGED_METADATA_BUT_EXACT_ANCESTRY_UNPROVEN"
+        "classification": "MERGED_METADATA_BUT_EXACT_ANCESTRY_UNPROVEN",
+        "original_pr_head_comparison": {
+          "head": "f9907064c494403a6078dec623d4e4c6161c9677",
+          "head_tree": "d857d078753e091d4d2ba54c304d6c93261794d5",
+          "merge_tree": "d857d078753e091d4d2ba54c304d6c93261794d5",
+          "trees_equal": true,
+          "status": "diverged",
+          "ahead_by": 3822,
+          "behind_by": 64,
+          "merge_base": "40adf43b4fd53b360f701da2210053b7db831625"
+        }
       },
       {
         "pr": 115,
@@ -3531,9 +3561,25 @@
           "behind_by": 60,
           "merge_base": "40adf43b4fd53b360f701da2210053b7db831625"
         },
-        "classification": "MERGED_METADATA_BUT_EXACT_ANCESTRY_UNPROVEN"
+        "classification": "MERGED_METADATA_BUT_EXACT_ANCESTRY_UNPROVEN",
+        "original_pr_head_comparison": {
+          "head": "8ece2b08ba3da55db65f36a62396914dd161d9b3",
+          "head_tree": "fcf4d23158cb97722ff1e93c74dd1763d6e9b80f",
+          "merge_tree": "fcf4d23158cb97722ff1e93c74dd1763d6e9b80f",
+          "trees_equal": true,
+          "status": "diverged",
+          "ahead_by": 3822,
+          "behind_by": 59,
+          "merge_base": "40adf43b4fd53b360f701da2210053b7db831625"
+        }
       }
     ],
-    "notice": "All 455 source metadata IDs remain required. Compare API independently confirms all four exact historical merge SHAs diverged; this does not establish whether equivalent content entered by later commits. Strict complete-ancestry gate remains false."
+    "notice": "All 455 source metadata IDs remain required. Compare API independently confirms all four exact historical merge SHAs diverged. #49 original PR head is a verified source ancestor with identical full tree to its merged metadata SHA, a historical tree-equivalence proof (not current policy or practice verification). The other three original heads also diverged; equivalent later content remains unproven. Strict full-ancestry gate remains false.",
+    "historical_tree_lineage_proven_count": 452,
+    "original_tree_lineage_unresolved_ids": [
+      109,
+      113,
+      115
+    ]
   }
 }

@@ -22,8 +22,12 @@ Actual full-history CI [52968002931](https://github.com/Jeihyuck/Jeihyuck-rollin
 Four historically merged PRs remain ancestry-unproven: #49 (commit not present
 in full refs checkout), #109, #113 and #115 (not ancestors). The independent
 GitHub compare API also reports all four exact SHAs diverged. This is not
-proof their behavior is absent: equivalent later patches require separate
-source review. Do not omit these source IDs, infer practice parity, or call
+proof their behavior is absent. In particular #49's original PR head
+`9395f40e8524cc97f88e4bf7627705d72ab3f2ba` is an actual ancestor and has the
+same full tree (`bae4b1c96f9a3f3ec5ccafa083ec56a5b04ebfee`) as its squash
+merge SHA. Historical tree-lineage evidence therefore covers 452/455; it does
+not certify today's behavior or practice. The other three PR original heads
+also diverged; equivalent later patches require separate source review. Do not omit these source IDs, infer practice parity, or call
 source completeness verified. The strict full-ancestry audit remains false;
 read-only census validation now separately checks the exact known exceptions
 and fails on any newly unexplained discrepancy.
