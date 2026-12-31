@@ -159,3 +159,58 @@ class OwnedDriverStopBookkeeping(unittest.TestCase):
             actual_sigkill=1,sql23514=len(self.errors),healthy=len(h.symbols)-2,
             original_handle_retained=True,old_stop=stopped.status,successor_gets=1,
             duplicate0=True,no_economic_change=True),flush=True)
+
+    def test_returned_sync_nonbudget_sql_failure_retains_exact_completion(self):
+        h=self.h;c=self.c;before=self.economics();calls=[];captured=[];errors=[];fault=[False]
+        def drop_cursor_fault():
+            if fault[0]:
+                with self.engine.begin() as db:db.exec_driver_sql(
+                    "ALTER TABLE cc_v4_iso_recovery_cursor DROP CONSTRAINT IF EXISTS fixture_stop_cursor_no_release")
+                fault[0]=False
+        self.addCleanup(drop_cursor_fault)
+        def balance(**kw):
+            calls.append(kw["deadline_monotonic"])
+            self.assertIsNotNone(self.active_lease())
+            with self.engine.begin() as db:db.exec_driver_sql(
+                "ALTER TABLE cc_v4_iso_recovery_cursor ADD CONSTRAINT fixture_stop_cursor_no_release CHECK (active_token IS NOT NULL)")
+            fault[0]=True
+            return None
+        worker=IsolatedBoundaryRecovery(self.g,read_balance=balance,
+            read_original=lambda **kw:self.fail("unproved account source"),now=lambda:c.now)
+        recovery=IsolatedRecoveryCadence(receipt_runtime=c.runtime.receipts,boundary_worker=worker,
+            owner_generation="sync-sql-stop-fixture",phase="AM_START",current_interval=.05,audit_interval=.2,boundary_interval=60)
+        original=recovery._scheduler.complete
+        def observed(**kw):
+            captured.append((kw["batch"],kw["outcomes"]))
+            return original(**kw)
+        def seen(ctx):
+            if getattr(ctx.original_exception,"pgcode",None)=="23514":errors.append("23514")
+        sa.event.listen(self.engine,"handle_error",seen)
+        self.addCleanup(lambda:sa.event.remove(self.engine,"handle_error",seen))
+        self.driver=IsolatedUSSessionDriver(coordinator=h.coordinator,bridge=h.bridge,recovery=recovery,
+            evaluate=h.evaluate,urgent_inputs=lambda s:None,term=1);h.driver=self.driver
+        with patch.object(recovery._scheduler,"complete",side_effect=observed):
+            self.assertTrue(self.driver.start())
+            expected="WORKER_ERROR" if BASELINE else "RAN_BOOKKEEPING_UNPROVEN"
+            h.until(lambda:self.driver.health()["lanes"]["boundary"]["last_status"]==expected)
+        self.assertEqual(["23514"],errors);self.assertEqual(1,len(calls));self.assertEqual(1,len(captured))
+        batch,outcomes=captured[0];lease=self.active_lease()
+        self.assertEqual(batch.lease,lease);self.assertIsNone(self.physical()["physical_token"])
+        if BASELINE:self.assertIsNone(recovery._pending_completion)
+        else:
+            self.assertEqual((batch,outcomes),(recovery._pending_completion.batch,recovery._pending_completion.outcomes))
+        stopped=self.driver.stop(timeout=5)
+        self.assertEqual("STOPPED" if BASELINE else "STOP_PENDING",stopped.status)
+        self.assertEqual(lease,self.active_lease());self.assertEqual(1,len(calls))
+        if not BASELINE:self.assertGreaterEqual(len(errors),2)
+        drop_cursor_fault()
+        if BASELINE:
+            # Exact original batch and returned outcomes available only to
+            # this instrumented test; no fabricated lease or source replay.
+            self.assertEqual("RECOVERY_BATCH_RECORDED",original(batch=batch,outcomes=outcomes,
+                budget=BoundaryRecoveryBudget(monotonic()+2)))
+        else:self.assertEqual("STOPPED",self.driver.stop(timeout=5).status)
+        self.assertIsNone(self.active_lease());self.assertEqual(1,len(calls));self.assertEqual(before,self.economics())
+        self.assertEqual(["old-ack","old-unknown"],h.fake.requests)
+        print("OWNED_DRIVER_SYNC_SQL_NONBUDGET",dict(load=self.n,baseline=BASELINE,actual_sql23514=len(errors),
+            exact_source_calls=1,old_stop=stopped.status,completed_once=True,duplicate0=True,no_economic_change=True),flush=True)

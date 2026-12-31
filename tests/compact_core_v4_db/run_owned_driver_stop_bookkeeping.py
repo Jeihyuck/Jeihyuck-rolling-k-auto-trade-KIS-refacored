@@ -24,7 +24,8 @@ if __name__=="__main__":
             and os.getenv("KIS_ENV")=="practice" and os.getenv("LIVE_TRADING_ENABLED")=="0"
             and os.getenv("ALLOW_REAL_ORDER")=="0"):
         raise RuntimeError("explicit disposable isolated child replay required")
-    suite=unittest.defaultTestLoader.loadTestsFromName(
-        "test_owned_driver_stop_bookkeeping.OwnedDriverStopBookkeeping.test_real_child_stop_bookkeeping_pending")
+    suite=unittest.defaultTestLoader.loadTestsFromNames([
+        "test_owned_driver_stop_bookkeeping.OwnedDriverStopBookkeeping.test_real_child_stop_bookkeeping_pending",
+        "test_owned_driver_stop_bookkeeping.OwnedDriverStopBookkeeping.test_returned_sync_nonbudget_sql_failure_retains_exact_completion"])
     result=unittest.TextTestRunner(verbosity=2).run(suite)
-    raise SystemExit(0 if result.testsRun==1 and not result.skipped and result.wasSuccessful() else 1)
+    raise SystemExit(0 if result.testsRun==2 and not result.skipped and result.wasSuccessful() else 1)
