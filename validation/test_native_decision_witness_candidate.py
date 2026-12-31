@@ -410,9 +410,25 @@ class PMCashLineageRecovery(PMBookFixed):
                 finally:
                     with c.engine.begin() as db:db.execute(e.update().where(e.c.identity==sell_id).values(native_decision_witness=sell_value,native_decision_witness_digest=digest(sell_value)))
                 self.assertEqual(sell_value,verify(sell_id))
+                action=c.g.actions
+                with c.engine.connect() as db:old_action=dict(db.execute(sa.select(action).where(action.c.action_key==ident.action_key)).mappings().one())
+                for field,invalid in (("market","KR"),("action","BUY"),("lifecycle_id","foreign-cycle"),("action_instance","wrong-instance")):
+                    with c.engine.begin() as db:db.execute(action.update().where(action.c.action_key==ident.action_key).values(**{field:invalid}))
+                    try:self.assertIsNone(verify(sell_id),field)
+                    finally:
+                        with c.engine.begin() as db:db.execute(action.update().where(action.c.action_key==ident.action_key).values(**{field:old_action[field]}))
+                    self.assertEqual(sell_value,verify(sell_id))
+                buy=rt._buy.outcomes
+                for key in (hold_id,sell_id):
+                    with c.engine.begin() as db:db.execute(buy.insert().values(identity=key,digest="1"*64,action_key="2"*64,
+                        attempt_id="diagnostic-contradiction",client_key="diagnostic-client",qty=1,price_micros=1,fee_micros=0,currency="USD",native_evidence="3"*64))
+                    try:self.assertIsNone(verify(key))
+                    finally:
+                        with c.engine.begin() as db:db.execute(buy.delete().where(buy.c.identity==key))
+                    self.assertIsNotNone(verify(key))
                 print("V4_DECISION_NATIVE_WITNESS_FIXED",dict(load=self.load,native_packets_after_decisions=count,
                     original_decision_payload_exact=2,old_native_accepted_ring_matches=0,retained_ring=16,overflow=True,
-                    decision_specific_durable_witness=2,malformed_foreign_conflict_denials=11,old_hold_no_order=True,old_sell_done=True,
+                    decision_specific_durable_witness=2,malformed_foreign_conflict_denials=17,old_hold_no_order=True,old_sell_done=True,
                     original_sell_requests=1,no_consumer=True,authority_unchanged=True,duplicate=0),flush=True)
             provenance=dict(load=self.load,actual_late_am_event=True,
                 local_am_owner_protection=True,transient_pm_phase_reused_old_am=True,
@@ -661,6 +677,26 @@ class DecisionWitnessAtomicity(OwnedPhaseHandoffCandidate):
         self.assertIsNone(rt._native_quote_fence.capture_decision_provenance(evicted.item,1))
         self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",hold(evicted))
         self.assertEqual("NO_ORDER",no_marker(evicted)["state"])
+        # A coherently preseeded native marker must remain explicitly
+        # conflicted if the exact accepted capture has been evicted.
+        seeded=claim(h.symbols[4],100)
+        from trader.compact_core_v4.us_prepared_protection import build_hold_coverage
+        a,risk,runner=h.witnesses[seeded.item.event.symbol]
+        with c.engine.connect() as db:
+            custody=db.execute(sa.select(g.custody).where(g.custody.c.market=="US",g.custody.c.account==c.account,
+                g.custody.c.symbol==seeded.item.event.symbol)).mappings().one()
+        cov=build_hold_coverage(rt,seeded,a["position"],custody,runner,"US_NATIVE_PROTECTION_HOLD",rt._protection_gate.clock())
+        from trader.compact_core_v4.decision_payload import encode
+        pre=dict(hold_row["native_decision_witness"],event_id=seeded.identity,event_digest=encode(seeded.item)[1],
+            symbol=seeded.item.event.symbol,hold_digest=cov[1],accepted=rt._native_quote_fence.capture_decision_provenance(seeded.item,1))
+        self.assertIsNotNone(pre["accepted"])
+        with c.engine.begin() as db:db.execute(e.update().where(e.c.identity==seeded.identity).values(native_decision_witness=pre,native_decision_witness_digest=digest(pre)))
+        for _ in range(20):h.receive(h.packet(seeded.item.event.symbol,100))
+        self.assertIsNone(rt._native_quote_fence.capture_decision_provenance(seeded.item,1))
+        self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",hold(seeded))
+        seed_row=row(seeded)
+        self.assertEqual(pre,seed_row["native_decision_witness"]);self.assertEqual(digest(pre),seed_row["native_decision_witness_digest"])
+        self.assertEqual(cov[1],seed_row["coverage_digest"]);self.assertTrue(seed_row["native_decision_witness_conflict"])
         # SELL terminal event and exact economic linkage roll back together.
         selling=claim(s3,93);before_sell=no_marker(selling);a,_,_=h.witnesses[s3]
         ident=SemanticActionIdentity("practice",c.account,"US",c.us.epoch,"US_STANDARD","cycle-"+s3,"SELL:HARD_STOP_FULL_EXIT",c.us.trading_date)
@@ -680,12 +716,13 @@ class DecisionWitnessAtomicity(OwnedPhaseHandoffCandidate):
         self.assertEqual(0,len(h.fake.requests))
         registry=h.coordinator.registry
         self.assertIsNone(read_terminal_native_witness(rt._inbox,rt._sell,registry,c.us,cl.identity))
-        h.wire_end()
+        self.assertTrue(h.s.stop()) # exact physical retirement; fixture cleanup drops registry only later
         self.assertIsNotNone(read_terminal_native_witness(rt._inbox,rt._sell,registry,c.us,cl.identity))
         self.assertIsNotNone(read_terminal_native_witness(rt._inbox,rt._sell,registry,c.us,selling.identity))
         self.assertIsNone(read_terminal_native_witness(rt._inbox,rt._sell,registry,c.us,partial.identity))
         self.assertIsNone(read_terminal_native_witness(rt._inbox,rt._sell,registry,c.us,evicted.identity))
+        self.assertIsNone(read_terminal_native_witness(rt._inbox,rt._sell,registry,c.us,seeded.identity))
         print("V4_DECISION_WITNESS_ATOMIC",dict(load=self.load,real_hold_sql_rollback=True,sell_generation_rollback=True,
-            exact_terminal_replay_unchanged=True,payload_forgery_denied=True,partial_marker_preserved=True,
+            exact_terminal_replay_unchanged=True,payload_forgery_denied=True,partial_marker_preserved=True,unavailable_capture_preseed_conflict=True,
             precommit_eviction_no_witness=True,unoffered_native_packets20_no_db_rows=True,
             retired_exact_witnesses=2,live_read_unqualified=True,fake_requests0=True,duplicate=0),flush=True)
