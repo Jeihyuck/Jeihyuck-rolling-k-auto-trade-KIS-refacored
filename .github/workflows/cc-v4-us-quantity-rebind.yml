@@ -7,7 +7,7 @@ permissions:
 jobs:
   isolated:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -69,3 +69,17 @@ jobs:
             cd "$RUNNER_TEMP/q-$arm"
             env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_BALANCE_CADENCE_LOAD=${{ matrix.load }} V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/q_runner.py" "$arm"
           done
+      - name: Full original composed regression with exact known source adapter
+        if: matrix.load != 15
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/q-new"
+          rm tests/compact_core_v4_db/test_owned_intraday_sell_cash_baseline.py tests/compact_core_v4_db/test_owned_us_partial_quantity_rebind.py trader/compact_core_v4/_quantity_rebind_prior.py trader/compact_core_v4/_quantity_rebind_prior_lineage.py
+          test "$(git rev-parse HEAD:validation/cc_v4_legacy_cadence_exact_adapter.py)" = d2a90158b110be0c9aaef75935d062514a56fb7a
+          python "$GITHUB_WORKSPACE/validation/cc_v4_legacy_cadence_exact_adapter.py"
+          test "$(git diff --name-only HEAD -- tests/compact_core_v4_db)" = tests/compact_core_v4_db/test_owned_native_balance_cadence.py
+          git diff --exit-code HEAD -- trader migrations
+          PG=0
+          if [ "${{ matrix.load }}" = 5 ];then PG=1;fi
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$PG" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$RUNNER_TEMP/q-full.log" 2>&1 || { tail -180 "$RUNNER_TEMP/q-full.log"; exit 1; }
+          tail -45 "$RUNNER_TEMP/q-full.log"
