@@ -260,7 +260,7 @@ def test_actual_pre_http_batch_native_pg_parity_and_performance(holdings):
     with isolated_db(holdings) as e:
         proofs={"base":baseline_verifier(), "candidate":repos.verify_us_tp_claim_stage_at_http_boundary}
         rng=random.Random(42+holdings)
-        orders=[list(proofs),list(reversed(proofs))]*5
+        orders=[list(proofs),list(reversed(proofs))]*15
         rng.shuffle(orders)
         times={k:[] for k in proofs}
         for repeat, order in enumerate([list(proofs)]+orders):
@@ -275,7 +275,7 @@ def test_actual_pre_http_batch_native_pg_parity_and_performance(holdings):
             assert a["proof"] == b["proof"] == 2*holdings
             assert a["checkout"]-b["checkout"] == 2*holdings
             assert a["sql"]-b["sql"] == 6*holdings
-        print("TP_NATIVE_PG_BATCH", {"holdings":holdings,"pairs":10,
+        print("TP_NATIVE_PG_BATCH", {"holdings":holdings,"pairs":30,
              "base":stats(times["base"]),"candidate":stats(times["candidate"]),
              "base_counts":a,"candidate_counts":b,
              "wins":sum(x<y for x,y in zip(times["candidate"],times["base"]))})
@@ -341,3 +341,17 @@ def test_epoch_changed_after_stage_and_claim_lock_is_denied():
         finally:
             sa.event.remove(e,"after_cursor_execute",flip_after_claim)
         assert flipped[0]
+
+
+@pytest.mark.parametrize("native,side,owner,required", [
+    (True,"SELL","US_STANDARD",True),
+    (True,"BUY","TQQQ_INFINITE",True),
+    (False,"BUY","US_STANDARD",True),
+    (True,"BUY","US_STANDARD",False),
+])
+def test_coverage_final_gate_does_not_change_other_policy_paths(native,side,owner,required):
+    def unavailable():
+        raise AssertionError("unrelated policy must not read US_STANDARD BUY coverage")
+    context=SimpleNamespace(require_protection_coverage=required,protection_buy_allowed=unavailable)
+    order_router._assert_native_standard_buy_protection_boundary(
+        native_kis=native,context=context,side=side,strategy_owner=owner)

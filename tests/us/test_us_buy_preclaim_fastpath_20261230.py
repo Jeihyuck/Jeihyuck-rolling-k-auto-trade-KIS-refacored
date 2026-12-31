@@ -172,12 +172,17 @@ class FakeBroker:
         return {"ok":True,"order_no":f"CI-PRECLAIM-{len(self.posts)}"}
 
 
-def route(router, broker, shape, *, caplog, suffix="", timing=False):
+def route(router, broker, shape, *, caplog, suffix="", timing=False,
+          protection_required=False, protection_reader=None):
     from trader.us.execution.tick_context import TickExecutionContext
     from trader.us.execution.submit_latency_trace import observe_stamp, remember_buy_ready
     intent=intent_for(shape,suffix)
     context=TickExecutionContext(DAY,"am","ci-preclaim-run",1,
         f"tick-{shape[0]}{suffix}",deadline=time.monotonic()+90)
+    if protection_required:
+        context.require_protection_coverage = True
+        if protection_reader is not None:
+            context.protection_buy_allowed = protection_reader
     stamp=observe_stamp()
     diagnostics={}
     remember_buy_ready(diagnostics,intent=intent,candidate_ready=stamp,
@@ -323,3 +328,46 @@ def test_actual_buy_route_repeated_same_host_timing(
     finally:
         event.remove(engine,"before_cursor_execute",before_sql)
         event.remove(engine.pool,"checkout",checkout)
+
+
+@pytest.mark.parametrize("fault",["valid","required_missing","required_false","required_error","late_expiry"])
+def test_scheduled_standard_buy_requires_current_protection_at_real_router_boundary(
+    amgn_pg_engine, monkeypatch, tmp_path, caplog, fault,
+):
+    engine = amgn_pg_engine
+    router, repos, worker = setup_route(engine, monkeypatch)
+    caplog.set_level("INFO", logger="trader.us.execution.submit_latency_trace")
+    coverage = {"valid": fault != "required_false", "calls": 0}
+    def protection():
+        coverage["calls"] += 1
+        if fault == "required_error":
+            raise RuntimeError("fixture missing current coverage source")
+        return coverage["valid"]
+    class CoverageBroker(FakeBroker):
+        def place_us_buy_order(self, sym, exchange, qty, price):
+            # This is precisely the native callback after the simulated
+            # authorization/rate wait, not an early entry decision.
+            if fault == "late_expiry":
+                coverage["valid"] = False
+            return super().place_us_buy_order(sym, exchange, qty, price)
+    monkeypatch.setattr(router, "NativeKisUSClient", CoverageBroker)
+    reset(engine, monkeypatch, router, worker, tmp_path/fault)
+    broker=CoverageBroker(worker)
+    result=route(router, broker, SHAPES[0], caplog=caplog,
+                 protection_required=True,
+                 protection_reader=None if fault=="required_missing" else protection)
+    if fault=="valid":
+        assert result["status"]=="ACK",result
+        assert broker.posts==[SHAPES[0]]
+        assert coverage["calls"]==1
+    else:
+        assert result["status"]=="BROKER_SUBMIT_PRE_IO_FAILED",result
+        assert result.get("broker_submit") is False and not broker.posts
+        assert "US_PROTECTION_COVERAGE_FENCED_BEFORE_HTTP" in result.get("execution_integrity_error","")
+        with engine.connect() as conn:
+            assert conn.execute(text("""
+              SELECT COUNT(*) FROM us_order_events
+              WHERE event_type='BROKER_SUBMIT_ABORTED_PRE_IO'
+            """)).scalar_one()==1
+            assert conn.execute(text("SELECT COUNT(*) FROM us_orders")).scalar_one()==0
+        assert coverage["calls"]==(0 if fault=="required_missing" else 1)

@@ -855,6 +855,31 @@ def _assert_tp_post_quote_submit_authority(
         raise KisUSPreSubmitError(quote_reason)
 
 
+def _assert_native_standard_buy_protection_boundary(
+    *, native_kis: bool, context: Any, side: str, strategy_owner: str,
+) -> None:
+    """Required scheduled coverage must still hold at native BUY HTTP.
+
+    A successful earlier BUY evaluation is not a fresh proof after DB/lease/
+    rate-limit wait. Only the existing scheduled coverage provider can grant
+    this additional fence; absence/error/expiry blocks, never invents new
+    authority. SELL, direct/offline calls and independent TQQQ policy are
+    untouched.
+    """
+    if (not native_kis or side != "BUY" or strategy_owner != "US_STANDARD"
+            or context is None
+            or getattr(context, "require_protection_coverage", False) is not True):
+        return
+    from trader.us.execution.kis_us_client import KisUSPreSubmitError
+    try:
+        reader = getattr(context, "protection_buy_allowed", None)
+        if callable(reader) and reader() is True:
+            return
+    except Exception as exc:
+        raise KisUSPreSubmitError("US_PROTECTION_COVERAGE_FENCED_BEFORE_HTTP") from exc
+    raise KisUSPreSubmitError("US_PROTECTION_COVERAGE_FENCED_BEFORE_HTTP")
+
+
 def _is_cash_insufficient_reject(msg: str) -> bool:
     text = str(msg or "").lower()
     return any(token in text for token in ("주문가능금액 부족", "주문가능금액부족", "insufficient cash", "ord psbl", "cash insufficient"))
@@ -3903,6 +3928,12 @@ def route_order(
         # the critical price-age path, and publish only after the call.
         if context is not None and not context.broker_submit_allowed():
             raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
+        _assert_native_standard_buy_protection_boundary(
+            native_kis=_native_kis, context=context, side=side,
+            strategy_owner=str(
+                intent.get("strategy_owner") or lifecycle_meta.get("strategy_owner") or ""
+            ).strip().upper(),
+        )
         _route_latency.boundary_source = (
             "NATIVE_KIS_PRE_HTTP_CALLBACK" if _native_kis and callable(set_submit_boundary)
             else "ADAPTER_CALLBACK_ONLY"

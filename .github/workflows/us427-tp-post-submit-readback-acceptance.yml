@@ -9,6 +9,7 @@ on:
       - 'trader/us/execution/kis_us_client.py'
       - 'trader/us/db/repos.py'
       - 'tests/us/test_us_20261231_tp_current_proof_pg.py'
+      - 'tests/us/test_us_buy_preclaim_fastpath_20261230.py'
       - 'tests/us/test_us_20261203_tp_late_quote_refresh.py'
       - 'tests/us/test_us_20261231_tp_submitted_cache_bound.py'
       - 'tests/us/test_cc_us_tp_expiry_native.py'
@@ -53,7 +54,9 @@ jobs:
             tests/us/test_us_20261231_tp_submitted_cache_bound.py \
             tests/us/test_cc_us_tp_expiry_native.py \
             tests/us/test_us_tp_post_quote_authority_20261106.py \
-            tests/us/test_us_20261117_all_symbols_review_p0.py
+            tests/us/test_us_20261117_all_symbols_review_p0.py \
+            -k 'not operating_43_result_partition_replay'
+      - run: python -m pytest -q -s tests/us/test_us_20261231_tp_submitted_cache_bound.py -k operating_43_result_partition_replay
 
   native-tp-proof-postgres:
     runs-on: ubuntu-latest
@@ -80,6 +83,7 @@ jobs:
       ALLOW_REAL_ORDER: '0'
       KIS_HTTP_BLOCK: '1'
       US_TP_HTTP_PROOF_TEST_PG: '1'
+      PBCORE_TEST_POSTGRES_URL: 'postgresql+psycopg://fixture:fixture@127.0.0.1:55438/us_ci'
       DATABASE_URL: ''
       PBCORE_DB_URL: ''
     steps:
@@ -92,3 +96,7 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -r requirements.txt pytest 'psycopg[binary]'
       - run: python -m pytest -q -s tests/us/test_us_20261231_tp_current_proof_pg.py
+      - run: >-
+          python -m pytest -q
+          tests/us/test_us_buy_preclaim_fastpath_20261230.py
+          -k scheduled_standard_buy_requires_current_protection
