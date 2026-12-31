@@ -175,11 +175,45 @@ def run():
     for pin in (BASE,historical,*RETARGETS,ADMISSION,*CI_CAPS,SCOPE_DIAG,PHASE,CLOSE):
         assert git(root,"merge-base","--is-ancestor",pin,"HEAD",check=False).returncode==0
     assert text(root,"status","--porcelain")==""
+    # Retain the exact earlier 26-head proposed tree as an immutable
+    # replay before checking the latest owner-approved #822 merge.
+    previous=text(root,"rev-parse","HEAD")
+    previous_tree=text(root,"rev-parse","HEAD^{tree}")
+    assert previous_tree=="08f060d8638e0fbb9f863fb014c43de8eb32f782"
+    latest="d232515e7375610fc4e94e9bcbdd788dbb818827"
+    current_837="a42701a066f0a2d17f626b6dd301ec4bc893bf07"
+    current_834="42f58bcfd65f8c5131b9700e57825d79c53a863a"
+    assert git(root,"merge-base","--is-ancestor",CI_CAPS[1],latest,check=False).returncode==0
+    assert text(root,"diff","--name-only",CI_CAPS[1],latest)==""
+    assert git(root,"merge-base","--is-ancestor",latest,current_837,check=False).returncode==0
+    assert git(root,"merge-base","--is-ancestor",latest,current_834,check=False).returncode==0
+    assert git(root,"merge-base","--is-ancestor",CI_CAPS[0],current_837,check=False).returncode==0
+    assert git(root,"merge-base","--is-ancestor",RETARGETS[-1],current_834,check=False).returncode==0
+    assert text(root,"rev-parse",current_834+"^1")=="87d9c6fb7fd7fe6cf613a8c0734e68f8c113c3fd"
+    assert text(root,"diff","--name-only",current_834+"^1",current_834)==CI_PATH
+    old_cap=git(root,"show",current_834+"^1:"+CI_PATH).stdout
+    new_cap=git(root,"show",current_834+":"+CI_PATH).stdout
+    assert old_cap.count("timeout-minutes: 15")==1 and old_cap.replace("timeout-minutes: 15","timeout-minutes: 20",1)==new_cap
+    git(root,"switch","--detach",latest)
+    for pin,delta in ((previous,None),(current_837,set()),(current_834,{CI_PATH})):
+        prior=text(root,"rev-parse","HEAD")
+        r=git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid",
+            "merge","--no-ff","--no-edit",pin,check=False)
+        log.append({"pin":pin,"raw_rc":r.returncode,"raw_log":r.stdout})
+        print("V4_LATEST_BASE_RAW_STEP="+json.dumps(log[-1]),flush=True)
+        assert r.returncode==0 and not text(root,"diff","--name-only","--diff-filter=U")
+        if pin==previous:assert text(root,"rev-parse","HEAD^{tree}")==previous_tree
+        else:assert set(text(root,"diff","--name-only",prior,"HEAD").splitlines())==delta
+        assert compare(root,previous,"HEAD",["trader","migrations"])
+    assert_blob(root,CI_PATH,current_834)
+    for pin in (latest,previous,current_837,current_834):
+        assert git(root,"merge-base","--is-ancestor",pin,"HEAD",check=False).returncode==0
+    assert text(root,"status","--porcelain")==""
     report={"historical_tree":HISTORICAL_TREE,"historical_head":historical,"approved_base":BASE,
         "retargets":RETARGETS,"retarget_tree":retarget_tree,"admission":ADMISSION,
         "prior_current_tree":prior_current,"ci_caps":CI_CAPS,"scope_diag":SCOPE_DIAG,"phase":PHASE,"phase_base":PHASE_BASE,"close":CLOSE,"close_base":CLOSE_BASE,
         "current_tree":text(root,"rev-parse","HEAD^{tree}"),"current_head":text(root,"rev-parse","HEAD"),
-        "raw_steps":log,"production_delta_from_historical":[ADMISSION_SOURCE,*PHASE_FILES[2:],*CLOSE_FILES[3:]],"test_delta_from_historical":[STALE_TEST,STALE_WORKFLOW,ADMISSION_TEST,CI_PATH,SCOPE_TEST,*PHASE_FILES[:2],*CLOSE_FILES[:3]]}
+        "previous_proposed_tree":previous_tree,"latest_approved_base":latest,"latest_retarget_837":current_837,"latest_retarget_834":current_834,"raw_steps":log,"production_delta_from_historical":[ADMISSION_SOURCE,*PHASE_FILES[2:],*CLOSE_FILES[3:]],"test_delta_from_historical":[STALE_TEST,STALE_WORKFLOW,ADMISSION_TEST,CI_PATH,SCOPE_TEST,*PHASE_FILES[:2],*CLOSE_FILES[:3]]}
     pathlib.Path(args.report).write_text(json.dumps(report,indent=2))
     print("V4_CURRENT_BASE_UNION="+json.dumps(report),flush=True)
 

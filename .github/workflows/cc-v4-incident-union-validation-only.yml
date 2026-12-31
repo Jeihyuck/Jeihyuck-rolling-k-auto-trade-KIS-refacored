@@ -19,6 +19,7 @@ env:
   PRIOR: 843e570190e27df3f04a8183c17984a1834bb347
   BASELINE: d036adfe8fb8c8f4e2631d2724860a0ef2def09d
   CURRENT_APPROVED_BASE: 024862fdb3a163c448d7a8ad2bef0a1eb9453a81
+  LATEST_APPROVED_BASE: d232515e7375610fc4e94e9bcbdd788dbb818827
   # Keep original 24-head historical source chain as immutable proof; latest
   # candidate runs on detached current approved base plus exact retargets.
   HEADS: 'eab06da2d17aaf0ffe98ac2a903f3052f007efa7 cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5 1bcce2e1e951df88a1cfd55839308a784cc9eeb0 bf9f434ac40adada188dac3fef325737ab837e8d 4119b7a5bb00d52453fceb4104d85722655735e4 f32080d6fd448c9f68a70124a89a7bec65b4ccab 9355b3374ec7f2849636defa56240cdb65f121de 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f 4639dd2256f3eab7c129513039969d2385c2f2df 43105ca33a8fe76a3bedc91c7ae89b3097480167 67a1a3c094711f593991592b198c383dc060df7b b58ada3c3dc29b6f689017cf06669c72080b1a62 9a86b8f01b7d74fb0526e838b75d89bd102516c6 3fb67293bed9b76592540b640f0f52feb81eba39 f33b020b858d3591581a82a446cd402a8117a198 1a567322779334c970fca28e8691455c8ce220bb 23f069b9394dca2d09f2a7a877154c0269263fd4 81c7ad88b5d905f9b11415636e287262159d3873 c9b2a1adaf44712d074f7719caebc27125c022dc dda527c3ad470cc83643f68bdc4be58b78742a9f ca7ab4654ccad77d4c353645b3ebfed1d21203a3 05e8f1a9ffad10f5addf2536d5e31e1d960f3386 01c230fb0c7c70cfb7163ce293def26abf458840 a5a03941cf6c87b892cbe333b740b14583dab6ba'
@@ -184,7 +185,7 @@ jobs:
           import ast,pathlib,subprocess
           p=pathlib.Path("tests/compact_core_v4_db/test_us_pb1_ready_hold_batch.py")
           s=p.read_text()
-          assert s==subprocess.check_output(["git","show","bf9f434ac40adada188dac3fef325737ab837e8d:"+str(p)],text=True)
+          assert s==subprocess.check_output(["git","show","d355f90ed0ad1304586368ad3aa010bc712c8a5c:"+str(p)],text=True)
           def change(old,new):
               global s
               assert s.count(old)==1,(old,s.count(old))
@@ -1405,7 +1406,7 @@ jobs:
           for arm,k in (("base",3),("race",1),("current",12)):
               s=(root/f"owned-phase-{n}-{arm}.log").read_text()
               print(s[-24000:])
-              assert f"Ran {k} tests" in s and "OK (skipped=" not in s and "FAILED" not in s
+              assert (f"Ran {k} test in " if k==1 else f"Ran {k} tests in ") in s and "OK (skipped=" not in s and "FAILED" not in s
           gaps=[]
           for arm in ("base","current"):
               x=one(arm,"OWNED_PHASE_ENTRY_PREDECESSOR")
@@ -1672,6 +1673,7 @@ jobs:
           assert result["merge"]["diff_check_rc"]==0,"source whitespace diagnostics remain; do not merge"
           current=result["current_approved_base_proposed_merge"]
           assert current and current["approved_base"]==os.environ["CURRENT_APPROVED_BASE"] and current["historical_tree"]=="4a70771a674eaa5448456a3326a68d5aca13a588" and current["retarget_tree"]=="b42895d31f0ed702186a4311ae7ed4dbea4a64ff" and current["admission"]=="dcfa23b7c27aef5da686a45d924b90e64894047c" and current["retargets"]==["d616c92808510b22ad98763004697abef32ce31b","9c9a51493579352fae7fd695dd908cbbeec6323a","e7da212a2ec041441b3c299acda124739b1811d3"] and current["prior_current_tree"]=="e0d88e3116ff9fe552751e660b3eaa384dc3d69b" and current["ci_caps"]==["2675421f7081b05cf4f4341468b228c694c569ec","48d2d14a9823072c3d21ea762fe02df6b51f5670"] and current["scope_diag"]=="d355f90ed0ad1304586368ad3aa010bc712c8a5c" and current["phase"]=="ee2ab2138b0becd74c27729ac4be561d0e810455" and current["phase_base"]=="f1254f18cd0c0022dce68e581af33474551b11ce" and current["close"]=="71d47daf8ea2bf83cbbf3ed0e4381127c300e694" and current["close_base"]=="a5a03941cf6c87b892cbe333b740b14583dab6ba" and current["production_delta_from_historical"]==["trader/compact_core_v4/us_prepared_roster.py","trader/compact_core_v4/owned_us_phase_handoff.py","trader/compact_core_v4/ws_reconnect_coordinator.py","trader/compact_core_v4/balance_poll.py","trader/compact_core_v4/custody_refresh.py","trader/compact_core_v4/owned_close_zero_custody.py"],"exact approved-base source composition unproven"
+          assert current["previous_proposed_tree"]=="08f060d8638e0fbb9f863fb014c43de8eb32f782" and current["latest_approved_base"]==os.environ["LATEST_APPROVED_BASE"] and current["latest_retarget_837"]=="a42701a066f0a2d17f626b6dd301ec4bc893bf07" and current["latest_retarget_834"]=="42f58bcfd65f8c5131b9700e57825d79c53a863a","exact latest base retarget unproven"
           # A proposed resolved tree is useful evidence but never says the
           # independent source heads currently merge cleanly.
           PY
