@@ -10,6 +10,39 @@ from .us_runner_stage_ledger import read_runner_stages
 from .balance_custody_evidence import account_balance_current
 
 
+def _hold_guard_statement(runtime):
+    """Reuse immutable SQL shape only, never a prior row or data decision."""
+    stmt=getattr(runtime,"_hold_current_custody_guard",None)
+    if stmt is not None:return stmt
+    g=runtime._gateway; inv,b=g.custody,g.binding
+    sell,buy=g.reservations,runtime._cash_gate.reserved
+    rec,a,poll=g.receipts,g.actions,g.balance_poll_state
+    account={k:sa.bindparam("hold_"+k) for k in ("market","account")}
+    physical={**account,"symbol":sa.bindparam("hold_symbol")}
+    epoch,cycle,event_identity=(sa.bindparam("hold_"+x) for x in ("epoch","cycle","event_identity"))
+    poll_scope=g._where(poll,account)
+    binding_scope=g._where(b,{**physical,"epoch":epoch})
+    stmt=sa.select(inv,
+        sa.select(sa.func.count()).select_from(b).where(binding_scope).scalar_subquery().label("hold_owner_count"),
+        sa.select(sa.func.count()).select_from(b).where(binding_scope,b.c.owner=="US_STANDARD",
+            b.c.lifecycle==cycle).scalar_subquery().label("hold_exact_owner"),
+        sa.exists(sa.select(sell.c.attempt_id).where(g._where(sell,physical),sell.c.terminal.is_(False))).label("hold_active_sell"),
+        sa.exists(sa.select(buy.c.attempt_id).where(g._where(buy,physical),buy.c.terminal.is_(False))).label("hold_active_buy"),
+        sa.exists(sa.select(rec.c.digest).where(g._where(rec,physical),rec.c.state.in_(("PENDING","CONFLICT")))).label("hold_pending"),
+        sa.exists(sa.select(a.c.action_key).where(a.c.env=="practice",a.c.market=="US",
+            a.c.account_id==account["account"],a.c.strategy_owner=="US_STANDARD",a.c.lifecycle_id==cycle,
+            sa.or_(a.c.active_attempt_id.is_not(None),a.c.action_state.in_(("IN_FLIGHT","UNCERTAIN"))))).label("hold_active_claim"),
+        sa.exists(sa.select(runtime._sell.outcomes.c.identity).where(runtime._sell.outcomes.c.identity==event_identity)).label("hold_linked_sell"),
+        sa.exists(sa.select(runtime._buy.outcomes.c.identity).where(runtime._buy.outcomes.c.identity==event_identity)).label("hold_linked_buy"),
+        sa.exists(sa.select(poll.c.account).where(poll_scope)).label("hold_poll_seen"),
+        sa.exists(sa.select(poll.c.account).where(poll_scope,
+            poll.c.verified_token==inv.c.account_source_proof["source_token"].as_string(),
+            poll.c.failures==0,poll.c.active_token.is_(None))).label("hold_poll_current")
+    ).where(g._where(inv,physical)).with_for_update(of=inv)
+    runtime._hold_current_custody_guard=stmt
+    return stmt
+
+
 class _HoldFenceChanged(Exception):
     pass
 
@@ -35,7 +68,6 @@ def complete_verified_hold(runtime,claim,*,holdings,position,runner_evidence,
     inbox=runtime._inbox;g=runtime._gateway
     key=inbox.key(claim.scope,claim.lane);payload,digest=encode(claim.item)
     account=dict(market="US",account=sha256(claim.scope.account.encode()).hexdigest())
-    physical={**account,"symbol":event.symbol}
     e=inbox.events
     try:
         with inbox.engine.begin() as db:
@@ -59,28 +91,10 @@ def complete_verified_hold(runtime,claim,*,holdings,position,runner_evidence,
             # Writer lock already serializes all economic writers. Lock and
             # read the exact inventory and independent scoped debt predicates
             # in one statement rather than a second wide account-query loop.
-            inv,b=g.custody,g.binding
-            sell,buy=g.reservations,runtime._cash_gate.reserved
-            rec,a,poll=g.receipts,g.actions,g.balance_poll_state
-            poll_scope=g._where(poll,account)
-            binding_scope=g._where(b,{**physical,"epoch":claim.scope.epoch})
-            guard=db.execute(sa.select(inv,
-                sa.select(sa.func.count()).select_from(b).where(binding_scope).scalar_subquery().label("hold_owner_count"),
-                sa.select(sa.func.count()).select_from(b).where(binding_scope,b.c.owner=="US_STANDARD",
-                    b.c.lifecycle==p.cycle_id).scalar_subquery().label("hold_exact_owner"),
-                sa.exists(sa.select(sell.c.attempt_id).where(g._where(sell,physical),sell.c.terminal.is_(False))).label("hold_active_sell"),
-                sa.exists(sa.select(buy.c.attempt_id).where(g._where(buy,physical),buy.c.terminal.is_(False))).label("hold_active_buy"),
-                sa.exists(sa.select(rec.c.digest).where(g._where(rec,physical),rec.c.state.in_(("PENDING","CONFLICT")))).label("hold_pending"),
-                sa.exists(sa.select(a.c.action_key).where(a.c.env=="practice",a.c.market=="US",
-                    a.c.account_id==account["account"],a.c.strategy_owner=="US_STANDARD",a.c.lifecycle_id==p.cycle_id,
-                    sa.or_(a.c.active_attempt_id.is_not(None),a.c.action_state.in_(("IN_FLIGHT","UNCERTAIN"))))).label("hold_active_claim"),
-                sa.exists(sa.select(runtime._sell.outcomes.c.identity).where(runtime._sell.outcomes.c.identity==claim.identity)).label("hold_linked_sell"),
-                sa.exists(sa.select(runtime._buy.outcomes.c.identity).where(runtime._buy.outcomes.c.identity==claim.identity)).label("hold_linked_buy"),
-                sa.exists(sa.select(poll.c.account).where(poll_scope)).label("hold_poll_seen"),
-                sa.exists(sa.select(poll.c.account).where(poll_scope,
-                    poll.c.verified_token==inv.c.account_source_proof["source_token"].as_string(),
-                    poll.c.failures==0,poll.c.active_token.is_(None))).label("hold_poll_current")
-            ).where(g._where(inv,physical)).with_for_update(of=inv)).mappings().one_or_none()
+            guard=db.execute(_hold_guard_statement(runtime),dict(
+                hold_market="US",hold_account=account["account"],hold_symbol=event.symbol,
+                hold_epoch=claim.scope.epoch,hold_cycle=p.cycle_id,hold_event_identity=claim.identity
+            )).mappings().one_or_none()
             if (guard is None or guard["uncertain"] is not False
                     or not isinstance(custody_snapshot_id,str) or not custody_snapshot_id
                     or guard["snapshot_id"]!=custody_snapshot_id
