@@ -1,0 +1,57 @@
+name: V4 exact owned intraday terminal SELL cash missing invocation baseline
+on:
+  push:
+    branches: ["validation-cc-v4-intraday-sell-cash-baseline-0101"]
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 PyYAML==6.0.5 websockets==15.0.1
+      - name: Exact composed source untouched
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/sell-cash-base" 937c6c8064a2d7229b9a8aa821bcca9755f887b6
+          cp validation/test_owned_intraday_sell_cash_baseline.py "$RUNNER_TEMP/sell-cash-base/tests/compact_core_v4_db/"
+          cd "$RUNNER_TEMP/sell-cash-base"
+          git diff --exit-code HEAD -- trader migrations
+          cat > "$RUNNER_TEMP/sell_cash_runner.py" <<'PY'
+          import ast,pathlib,sys,unittest
+          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          prefix=[]
+          for node in ast.parse(p.read_text(),filename=str(p)).body:
+              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):break
+              prefix.append(node)
+          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
+          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
+          sys.path.insert(0,"tests/compact_core_v4_db")
+          names=["test_owned_intraday_sell_cash_baseline.IntradaySellCashBaseline."+n for n in
+                 ("test_partial_terminal_sell_cash_gap","test_full_terminal_sell_zero_custody_separate_gap")]
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
+          assert r.wasSuccessful() and r.testsRun==2 and not r.skipped
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_BALANCE_CADENCE_LOAD=${{ matrix.load }} V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/sell_cash_runner.py"
