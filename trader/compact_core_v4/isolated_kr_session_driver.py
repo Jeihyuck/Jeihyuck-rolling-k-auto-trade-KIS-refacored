@@ -9,12 +9,15 @@ from datetime import datetime
 from hashlib import sha256
 import sqlalchemy as sa
 
-from trader.execution_state import SemanticActionIdentity
+from trader.execution_state import SemanticActionIdentity,exit_stage_for_reason
+from trader.kr.pb1_stability import normalize_sell_reason_family
+from trader.kr_price_utils import normalize_kr_etf_order_price
 from .decision_events import Lane,ClockSource
 from .decision_payload import encode
 from .kr_session_runtime import IsolatedKRSessionRuntime
 from .kr_pb1_native_proposal import kr_proof_digest
-from .kr_infinite_protection import _json
+from .kr_infinite_protection import _json,ACTION as KODEX_FIRST,FINAL_ACTION as KODEX_FINAL,REASONS as KODEX_FIRST_REASONS
+from .kr_tp_stage_ledger import STAGES,RUNNER_STAGES
 from .isolated_us_session_driver import _IsolatedOwnedProtectionDriver
 
 
@@ -36,10 +39,32 @@ def _identity(row,claim,owner):
     except (ValueError,TypeError,KeyError,AttributeError):return None
 
 
+def _sell_semantics(p,ident,owner):
+    # Bind the same original proposer stage and quantity geometry, not just
+    # a coherent hash over arbitrary rewritten evidence.
+    if (type(p["holding"]) is not int or type(p["orderable"]) is not int
+            or type(p["qty"]) is not int or not 0<p["qty"]<=p["orderable"]<=p["holding"]):return False
+    if owner=="PB1":
+        if ident.action!=f'SELL:{normalize_sell_reason_family(p["reason"])}:{p["stage"]}':return False
+        if p["stage"].startswith("KR_US_"):
+            stage=p["stage"].removeprefix("KR_US_")
+            return (stage in STAGES+RUNNER_STAGES and p["reason"]=="KR_TAKE_PROFIT_"+stage
+                    and _sha(p["contract_sha"]) and _sha(p["stage_ledger_digest"]))
+        return (p["reason"] in ("EXIT_HARD_STOP","KR_PB1_SOFT_STOP_3PCT")
+                and p["stage"]==exit_stage_for_reason(p["reason"],requested_sell_qty=p["qty"],broker_qty_before=p["holding"])
+                and p["contract_sha"] is None and p["stage_ledger_digest"] is None)
+    if p["native_lifecycle"]!=ident.lifecycle_id or p["order_type"]!="MARKET" or p["contract_sha"] is not None or p["stage_ledger_digest"] is not None:return False
+    if ident.action==KODEX_FIRST:
+        return p["stage"]=="KR_INFINITE_INITIAL_EXIT" and p["reason"] in KODEX_FIRST_REASONS and "prior_exit_digest" not in p
+    return (ident.action==KODEX_FINAL and p["stage"]=="KR_INFINITE_FINAL_EXIT" and p["reason"]=="TAKE_PROFIT_TP2"
+            and p["qty"]==p["holding"] and _sha(p.get("prior_exit_digest")))
+
+
 def _sell_link(row,claim,term,digest,owner):
     try:
         p=row["sell_proof"];ident=_identity(row,claim,owner)
         return (ident is not None and p["kind"]==("KR_PB1_NATIVE_PROTECTION_V2" if owner=="PB1" else "KR_INFINITE_NATIVE_PROTECTION_V1")
+            and _sell_semantics(p,ident,owner)
             and p["action_key"]==ident.action_key==row["sell_action"]==row["sell_res_action"]
             and p["symbol"]==claim.item.event.symbol==row["sell_res_symbol"]
             and p["cycle"]==ident.lifecycle_id and isinstance(p["native_lifecycle"],str) and p["native_lifecycle"]
@@ -55,6 +80,19 @@ def _sell_link(row,claim,term,digest,owner):
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
 
 
+def _buy_semantics(d,claim):
+    if (type(d["holding"]) is not int or type(d["orderable"]) is not int
+            or not 0<=d["orderable"]<=d["holding"] or type(d["unit_no"]) is not int or d["unit_no"]<=0
+            or not all(type(d[x]) is int and d[x]>=0 for x in ("price_micros","fee_micros","available_micros","unit_budget_micros","remaining_capital_micros"))
+            or d["price_micros"]<=0 or not all(_sha(d[x]) for x in ("cycle_digest","cash_digest","policy_digest"))
+            or not isinstance(d["portfolio_epoch_id"],str) or not d["portfolio_epoch_id"]
+            or d["native_reason"] not in ("NEW_CYCLE_BUY","RECOVERY_PROBE","ADAPTIVE_ADD_BUY")):return False
+    q=claim.item.quote
+    prices={normalize_kr_etf_order_price(float(p),side="BUY")[0]*1_000_000 for p in (q.last,q.ask) if p is not None}
+    return (d["price_micros"] in prices and d["qty"]*d["price_micros"]<=min(d["unit_budget_micros"],d["remaining_capital_micros"])
+            and d["qty"]*d["price_micros"]+d["fee_micros"]<=d["available_micros"])
+
+
 def _buy_link(row,claim,term,digest):
     """Existing exact KODEX ADD reservation only; no fill or order inference."""
     try:
@@ -62,6 +100,7 @@ def _buy_link(row,claim,term,digest):
         return (ident is not None and p["kind"] in ("KR_INFINITE_NATIVE_ADD_V1","KR_INFINITE_NATIVE_ADD_V2")
             and kr_proof_digest(d)==p["digest"]==row["buy_evidence"]
             and d["identity"]==_json(asdict(ident)) and d["scope"]==_json(asdict(claim.scope))
+            and _buy_semantics(d,claim)
             and d["symbol"]=="122630"==claim.item.event.symbol==row["buy_res_symbol"]
             and d["event_id"]==claim.identity and d["event_digest"]==digest==row["buy_digest"]
             and ident.action==f'BUY:KR_INFINITE:UNIT:{d["unit_no"]}' and d["trade_date"]==claim.scope.trading_date.isoformat()

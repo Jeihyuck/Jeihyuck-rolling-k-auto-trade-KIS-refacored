@@ -252,7 +252,24 @@ class OwnedKRDriver(unittest.TestCase):
         self.assertTrue(driver.health()["lanes"]["boundary"]["active"])
         # Native exact original partial/full BUY and SELL receipts are
         # consumed by the independently owned current recovery worker.
-        selected=next(o for k,s,c,o in self.results if k==3 and s==healthy[0] and o.qty==10)
+        selected_claim,selected=next((c,o) for k,s,c,o in self.results if k==3 and s==healthy[0] and o.qty==10)
+        # Coherent altered proof+digest is still not exact native health.
+        from trader.compact_core_v4.kr_pb1_native_proposal import kr_proof_digest
+        out_table=self.rt._sell.outcomes
+        with self.engine.connect() as db:
+            original=db.execute(sa.select(out_table.c.native_kr_proof,out_table.c.native_kr_proof_digest)
+                .where(out_table.c.identity==selected_claim.identity)).one()
+        for change in (dict(holding=False),dict(orderable=0),dict(stage="KR_US_TP1"),
+                       dict(reason="KR_PB1_SOFT_STOP_3PCT"),dict(contract_sha="a"*64)):
+            p=original[0]|change
+            try:
+                with self.engine.begin() as db:db.execute(out_table.update().where(out_table.c.identity==selected_claim.identity)
+                    .values(native_kr_proof=p,native_kr_proof_digest=kr_proof_digest(p)))
+                self.assertEqual("KR_DONE_WITHOUT_EXACT_NATIVE_LINK",driver._exact_completion(selected_claim))
+            finally:
+                with self.engine.begin() as db:db.execute(out_table.update().where(out_table.c.identity==selected_claim.identity)
+                    .values(native_kr_proof=original[0],native_kr_proof_digest=original[1]))
+        self.assertEqual("EXACT_SELL_RESERVATION_LINK",driver._exact_completion(selected_claim))
         seller=self.ack(selected.identity,healthy[0],selected.attempt_id,"0000000411")
         buyer=self.ack(self.buy_ident,self.candidate,"a","0000000412",buy=True)
         digests=[]
@@ -354,7 +371,46 @@ class OwnedKRDriver(unittest.TestCase):
                     w.until(lambda:driver.health()["protection"].get("122630",{}).get("last_status")==expected)
                     self.assertEqual(14 if buy_mode else 33,out[-1][1].qty)
                     self.assertEqual(["add" if buy_mode else "profit"],fake.requests)
-                    result=out[-1][1];attempt="add" if buy_mode else "profit";ident=result.identity if buy_mode else result.protection.identity
+                    result=out[-1][1];claim=out[-1][0];attempt="add" if buy_mode else "profit";ident=result.identity if buy_mode else result.protection.identity
+                    from trader.compact_core_v4.kr_pb1_native_proposal import kr_proof_digest
+                    if buy_mode:
+                        br=t.buy.reserved;b=t.rt._buy.outcomes
+                        with t.engine.connect() as db:
+                            original=dict(db.execute(sa.select(br).where(br.c.attempt_id==attempt)).mappings().one())
+                            original_out=dict(db.execute(sa.select(b).where(b.c.identity==claim.identity)).mappings().one())
+                        p=original["native_infinite_buy_proof"]
+                        for delta in (dict(holding=False),dict(native_reason="OTHER"),dict(price_micros=52_010_000_000)):
+                            data=p["data"]|delta;bad=p|{"data":data,"digest":kr_proof_digest(data)}
+                            # Price tamper remains coherent in original outcome,
+                            # reservation and native hash, but not native quote.
+                            fields={"native_infinite_buy_proof":bad}
+                            outcome={"native_evidence":bad["digest"]}
+                            if "price_micros" in delta:
+                                fields|=dict(price_micros=data["price_micros"],reserved_micros=data["price_micros"]*data["qty"]+data["fee_micros"])
+                                outcome["price_micros"]=data["price_micros"]
+                            try:
+                                with t.engine.begin() as db:
+                                    db.execute(br.update().where(br.c.attempt_id==attempt).values(**fields))
+                                    db.execute(b.update().where(b.c.identity==claim.identity).values(**outcome))
+                                self.assertEqual("KR_DONE_WITHOUT_EXACT_NATIVE_LINK",driver._exact_completion(claim))
+                            finally:
+                                with t.engine.begin() as db:
+                                    db.execute(br.update().where(br.c.attempt_id==attempt).values(**{a:original[a] for a in fields}))
+                                    db.execute(b.update().where(b.c.identity==claim.identity).values(**{a:original_out[a] for a in outcome}))
+                    else:
+                        st=t.rt._sell.outcomes
+                        with t.engine.connect() as db:
+                            original=db.execute(sa.select(st.c.native_kr_proof,st.c.native_kr_proof_digest).where(st.c.identity==claim.identity)).one()
+                        for delta in (dict(orderable=0),dict(stage="KR_INFINITE_FINAL_EXIT"),dict(reason="TAKE_PROFIT_TP2")):
+                            p=original[0]|delta
+                            try:
+                                with t.engine.begin() as db:db.execute(st.update().where(st.c.identity==claim.identity)
+                                    .values(native_kr_proof=p,native_kr_proof_digest=kr_proof_digest(p)))
+                                self.assertEqual("KR_DONE_WITHOUT_EXACT_NATIVE_LINK",driver._exact_completion(claim))
+                            finally:
+                                with t.engine.begin() as db:db.execute(st.update().where(st.c.identity==claim.identity)
+                                    .values(native_kr_proof=original[0],native_kr_proof_digest=original[1]))
+                    self.assertEqual(expected,driver._exact_completion(claim))
                     broker="0000000987" if buy_mode else "0000000998";client="client-"+attempt
                     with t.engine.connect() as db:
                         j=db.execute(sa.select(t.g.dispatch_journal).where(t.g.dispatch_journal.c.attempt_id==attempt)).mappings().one()
