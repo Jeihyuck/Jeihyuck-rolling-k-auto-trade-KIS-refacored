@@ -79,6 +79,7 @@ class _IsolatedOwnedProtectionDriver:
         self._interval=interval;self._symbols=names;self._workers=protection_workers
         self._stop=Event();self._guard=Lock();self._stop_guard=Lock();self._threads={}
         self._state="NEW";self._lanes={};self._coverage={};self._symbol_faults={};self._urgent_schedule={}
+        self._stop_bookkeeping_thread=None;self._stop_bookkeeping_status="NOT_REQUESTED"
         self._roster_checked=None;self._roster_due=0.;self._durable_held=()
         self._wake={lane:Event() for lane in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION)}
         self._versions={lane:0 for lane in self._wake}
@@ -331,7 +332,7 @@ class _IsolatedOwnedProtectionDriver:
 
     def start(self):
         with self._guard:
-            if self._state!="NEW" or not self._native_active():return False
+            if self._state!="NEW" or self._recovery.stop_requested or not self._native_active():return False
             token=self._coordinator._claim_driver_bridge(self._bridge)
             if token is None:return False
             self._driver_token=token
@@ -371,19 +372,54 @@ class _IsolatedOwnedProtectionDriver:
             if self._state=="NEW":return DriverStop("NOT_STARTED")
             if self._state=="STOPPED":return DriverStop("STOPPED")
             self._stop.set();self._state="STOP_PENDING"
+            self._recovery.request_stop()
             threads=tuple(self._threads.items())
         deadline=monotonic()+timeout
         for _,thread in threads:
             if thread.ident is not None and thread is not current_thread():thread.join(max(0.,deadline-monotonic()))
         pending=tuple(name for name,thread in threads if thread.is_alive())
         if pending:return DriverStop("STOP_PENDING",pending)
-        # Only actual thread termination permits trying the exact socket
+        if not self._finish_stop_bookkeeping(deadline):
+            return DriverStop("STOP_PENDING",("boundary_stop_bookkeeping",))
+        # Only actual thread termination and discharge of any known owned
+        # boundary metadata permits trying the exact socket
         # closure/lease retirement, never cancellation or clock takeover.
         try:retired=self._coordinator._retire_driver_bridge(self._bridge,self._driver_token)
         except Exception:retired=False
         with self._guard:
             self._state="STOPPED" if retired else "STOP_UNPROVEN"
             return DriverStop(self._state)
+
+    def _finish_stop_bookkeeping(self,deadline):
+        """Preserve exact old handle across bounded stop calls.
+
+        Only one metadata-only finalizer may be alive. Caller timeout is
+        independent of database bookkeeping time; no source worker or new
+        recovery batch is launched after the cadence stop seal.
+        """
+        thread=self._stop_bookkeeping_thread
+        if thread is not None and thread.is_alive():
+            thread.join(max(0.,deadline-monotonic()))
+            if thread.is_alive():return False
+        if not self._recovery.stop_bookkeeping_pending():
+            with self._guard:self._stop_bookkeeping_status="STOP_BOOKKEEPING_CLEAR"
+            return True
+        if monotonic()>=deadline:return False
+        def finish():
+            try:status=self._recovery.finalize_stop_bookkeeping().status
+            except Exception:status="STOP_BOOKKEEPING_UNPROVEN"
+            with self._guard:self._stop_bookkeeping_status=status
+        with self._guard:self._stop_bookkeeping_status="STOP_BOOKKEEPING_PENDING"
+        thread=Thread(target=finish,name="cc-v4-boundary-stop-bookkeeping",daemon=True)
+        self._stop_bookkeeping_thread=thread
+        try:thread.start()
+        except Exception:
+            self._stop_bookkeeping_thread=None
+            with self._guard:self._stop_bookkeeping_status="STOP_BOOKKEEPING_UNPROVEN"
+            return False
+        thread.join(max(0.,deadline-monotonic()))
+        if thread.is_alive():return False
+        return not self._recovery.stop_bookkeeping_pending()
 
     def _health_clock(self):
         """Diagnostic only; the runtime still owns all order-policy clocks."""
@@ -480,6 +516,7 @@ class _IsolatedOwnedProtectionDriver:
                 elif record is None:statuses[symbol]="NO_VERIFIED_COMPLETION"
                 else:statuses[symbol]="LAST_"+record["last_status"]
             return dict(state=state,worker_state=self._state,**feed,protection_status=statuses,balance_cadence=balance,
+                recovery_stop_bookkeeping=self._stop_bookkeeping_status,
                 lanes={k:dict(v) for k,v in self._lanes.items()},
                 symbol_faults=dict(self._symbol_faults),
                 protection={k:dict(v,age_ms=(now-v["last"])*1000 if v["last"] is not None else None)

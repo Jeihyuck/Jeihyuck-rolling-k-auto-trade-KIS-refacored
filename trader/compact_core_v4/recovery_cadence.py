@@ -10,7 +10,7 @@ scheduler or an external owner lookup.
 """
 from dataclasses import dataclass
 from math import isfinite
-from threading import Lock
+from threading import Event,Lock
 from time import monotonic
 
 from .boundary_recovery import IsolatedBoundaryRecovery
@@ -84,6 +84,7 @@ class IsolatedRecoveryCadence:
         self._audit=_Cadence(audit_interval,clock)
         self._boundary=_Cadence(boundary_interval,clock)
         self._pending_completion=None
+        self._stop_requested=Event()
 
     def _check_scope(self):
         if self._runtime.scope!=self._scope:
@@ -100,9 +101,68 @@ class IsolatedRecoveryCadence:
     def _bookkeeping_budget(self):
         return BoundaryRecoveryBudget(self._clock()+self._bookkeeping_seconds,self._clock)
 
+    @property
+    def stop_requested(self):
+        return self._stop_requested.is_set()
+
+    def request_stop(self):
+        """Seal new boundary source admissions; already admitted work unwinds."""
+        self._stop_requested.set()
+
+    def stop_bookkeeping_pending(self):
+        """Nonblocking exact local ownership snapshot, not a lease takeover."""
+        if not self._stop_requested.is_set():return True
+        if not self._boundary._lock.acquire(blocking=False):return True
+        try:
+            if self._supervisor is not None:
+                # The cadence alone invokes this exact supervisor. Never
+                # wait on its lock from the caller's bounded driver.stop.
+                if not self._supervisor._lock.acquire(blocking=False):return True
+                try:return self._supervisor._active is not None
+                finally:self._supervisor._lock.release()
+            return self._pending_completion is not None
+        finally:self._boundary._lock.release()
+
+    def finalize_stop_bookkeeping(self):
+        """One exact pending-owner metadata retry, no new boundary source."""
+        self._check_scope()
+        if not self._stop_requested.is_set():
+            return RecoveryInvocation("STOP_BOOKKEEPING_NOT_REQUESTED")
+        if not self._boundary._lock.acquire(blocking=False):
+            return RecoveryInvocation("STOP_BOOKKEEPING_PENDING")
+        try:
+            if self._supervisor is not None:
+                # poll_stopped itself is nonblocking with respect to another
+                # supervisor invocation. It can only use the original owned
+                # handle/wait/group proof; it never selects a new batch.
+                detail=self._supervisor.poll_stopped()
+                if detail.selection=="PROCESS_LANE_BUSY":
+                    return RecoveryInvocation("STOP_BOOKKEEPING_PENDING",detail)
+                if not self._supervisor._lock.acquire(blocking=False):
+                    return RecoveryInvocation("STOP_BOOKKEEPING_PENDING",detail)
+                try:pending=self._supervisor._active is not None
+                finally:self._supervisor._lock.release()
+                return RecoveryInvocation("STOP_BOOKKEEPING_PENDING" if pending else "STOP_BOOKKEEPING_CLEAR",detail)
+            pending=self._pending_completion
+            if pending is None:return RecoveryInvocation("STOP_BOOKKEEPING_CLEAR")
+            finish=self._scheduler.complete(batch=pending.batch,outcomes=pending.outcomes,
+                budget=self._bookkeeping_budget())
+            detail=ScheduledRecoveryResult("COMPLETE_DEFERRED_BATCH",pending.batch,pending.outcomes,finish)
+            # Only the known exact completion can discharge the local
+            # pending result. Any identity mismatch stays unproven.
+            if finish!="RECOVERY_BATCH_RECORDED":
+                return RecoveryInvocation("STOP_BOOKKEEPING_PENDING",detail)
+            self._pending_completion=None
+            return RecoveryInvocation("STOP_BOOKKEEPING_CLEAR",detail)
+        finally:self._boundary._lock.release()
+
     def run_boundary(self):
         self._check_scope()
+        if self._stop_requested.is_set():return RecoveryInvocation("STOP_REQUESTED")
         def invoke():
+            # Recheck after acquiring the cadence lane. An invocation
+            # admitted before stop may finish; do not admit another one.
+            if self._stop_requested.is_set():return ScheduledRecoveryResult("STOP_REQUESTED",None)
             if self._supervisor is not None:
                 if self._supervisor.pending:
                     # Retry only wait/closure or exact terminal bookkeeping,
