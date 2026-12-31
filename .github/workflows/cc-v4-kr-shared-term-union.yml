@@ -33,14 +33,15 @@ jobs:
           python-version: "3.12"
       - name: Install isolated fixture dependencies only
         run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
-      - name: Exact paired current-tree native gate (original source versus two changed blobs)
+      - name: Exact paired current-tree native gate (original source versus three changed blobs)
         run: |
           set -euo pipefail
           old=fb87670002d26f38121f577e5b42c58ed29d748e
           git worktree add --detach "$RUNNER_TEMP/hold-old" "$old"
           cp tests/compact_core_v4_db/owned_close_controller_fixture.py tests/compact_core_v4_db/test_owned_close_controller_baseline.py "$RUNNER_TEMP/hold-old/tests/compact_core_v4_db/"
           git -C "$RUNNER_TEMP/hold-old" diff --exit-code HEAD -- trader migrations
-          test "$(git diff --name-only "$old" HEAD -- trader migrations | sort)" = "$(printf '%s\n' trader/compact_core_v4/durable_decision_inbox.py trader/compact_core_v4/kr_native_hold_health.py | sort)"
+          test "$(git diff --name-only "$old" HEAD -- trader migrations | sort)" = "$(printf '%s\n' trader/compact_core_v4/decision_reservation_handoff.py trader/compact_core_v4/durable_decision_inbox.py trader/compact_core_v4/kr_native_hold_health.py | sort)"
+          test "$(git rev-parse HEAD:trader/compact_core_v4/decision_reservation_handoff.py)" = f095b76b4c80368769ccef18154f106a20a34688
           test "$(git rev-parse HEAD:trader/compact_core_v4/durable_decision_inbox.py)" = b2981db7eb04dbd0230f6da02660ad304ae4333e
           test "$(git rev-parse HEAD:trader/compact_core_v4/kr_native_hold_health.py)" = 206013821b3de563994623eabc12dbddf6b43f1a
           cat > "$RUNNER_TEMP/hold-run.py" <<'PY'

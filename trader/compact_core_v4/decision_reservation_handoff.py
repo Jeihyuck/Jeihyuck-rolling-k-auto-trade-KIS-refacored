@@ -25,6 +25,10 @@ class HandoffResult:
     attempt_id: str
 
 
+class _KRCanonicalHoldCASLost(RuntimeError):
+    """A KR advisory may have completed concurrently; verify after rollback."""
+
+
 class IsolatedDecisionReservationHandoff:
     def __init__(self,inbox,gateway, *, us_session_gate=None, kr_session_gate=None,native_quote_fence=None):
         if (not isinstance(inbox,IsolatedDurableDecisionInbox) or not isinstance(gateway,IsolatedReservationGateway)
@@ -256,10 +260,31 @@ class IsolatedDecisionReservationHandoff:
                     attempt_id=attempt_id,client_key=client_order_key,qty=qty,native_kr_proof=native_payload,native_kr_proof_digest=native_digest,native_quote_deadline=deadline_text,native_quote_deadline_digest=deadline_digest))
                 done=c.execute(e.update().where(e.c.id==event["id"],e.c.state=="CLAIMED",e.c.token==claim.token,
                     e.c.term==claim.term).values(state="DONE",token=None,term=None))
-                if done.rowcount!=1:raise RuntimeError("advisory acknowledgement lost; roll back reservation")
+                if done.rowcount!=1:
+                    if claim.scope.market=="KR" and claim.lane is Lane.PB1_PROTECTION:
+                        raise _KRCanonicalHoldCASLost("advisory acknowledgement lost; roll back reservation")
+                    raise RuntimeError("advisory acknowledgement lost; roll back reservation")
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
                 if not native_current():raise NativeGenerationExpired()
                 return blocked("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED")
+        except _KRCanonicalHoldCASLost:
+            # The economic transaction is already rolled back. A lane-free
+            # optional KR HOLD may have won this exact event's CAS while the
+            # SELL waited for the account writer. Only its immutable native
+            # proof and absence of any linked outcome make this a benign
+            # stale claim. Contradictory/missing evidence still raises.
+            from .kr_native_hold_health import valid_native_threshold_hold
+            with self.inbox.engine.connect() as c:
+                final=c.execute(sa.select(e).where(e.c.id==event["id"],e.c.lane_key==k,
+                    e.c.identity==claim.identity,e.c.symbol==claim.item.event.symbol,
+                    e.c.state=="NO_ORDER",e.c.token.is_(None),e.c.term.is_(None),
+                    e.c.urgent_hard.is_(False),e.c.digest==digest,e.c.payload==p,
+                    ~sa.exists(sa.select(self.outcomes.c.identity).where(self.outcomes.c.identity==claim.identity))
+                    )).mappings().one_or_none()
+                if final is not None and valid_native_threshold_hold(final["coverage_proof"],final["coverage_digest"],
+                        claim,writer_term,final["no_order_reason"],digest):
+                    return blocked("ADVISORY_CLAIM_STALE")
+            raise
         except NativeGenerationExpired:
             return blocked("NATIVE_QUOTE_GENERATION_FENCED")
         except SessionReservationExpired:
