@@ -19,12 +19,12 @@ BASELINE=os.getenv("CC_V4_RUNNER_ORPHAN_BASELINE")=="1"
 
 
 class NativeRunnerOrphan(runner.USRunnerStageLedger):
-    def args(self,**changes):
+    def stage_args(self,**changes):
         return dict(scope=self.s,symbol=self.sym,cycle=self.stage.cycle,native_lifecycle=self.stage.native_lifecycle,
             portfolio_epoch=self.stage.portfolio_epoch,contract_sha=self.stage.contract_sha,
             outcomes=self.rt._sell.outcomes,events=self.rt._inbox.events)|changes
     def stage_in(self,db,**changes):
-        return read_runner_stages(db,self.g,**self.args(**changes))
+        return read_runner_stages(db,self.g,**self.stage_args(**changes))
     def expect_orphan(self,db,**changes):
         stage=self.stage_in(db,**changes)
         self.assertEqual(("NOT_TRIGGERED","NOT_TRIGGERED") if BASELINE else ("BLOCKED","BLOCKED"),(stage.partial,stage.final))
