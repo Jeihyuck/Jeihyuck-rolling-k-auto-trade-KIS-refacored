@@ -122,3 +122,37 @@ jobs:
             cd "$RUNNER_TEMP/pm-new"
             env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=0 CC_V4_WS_LINEAGE_FIXED=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/pm_runner.py" sqlite
           fi
+
+      - name: Original whole PG/SQLite regression including #840 (no waiver)
+        if: matrix.load == 5 || matrix.load == 10
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pm-new"
+          for f in test_legacy_owned_pm_baseline.py test_legacy_owned_pm_candidate.py test_legacy_pm_pre_stop_drain.py test_legacy_owned_observer_baseline.py test_legacy_owned_observer_candidate.py test_owned_pm_split_sell_book_baseline.py test_owned_pm_split_sell_book_fixed.py test_pm_prior_am_cash_recovery.py test_ws_generation_lifecycle.py ws_legacy_registry_fixture.py; do
+            file=tests/compact_core_v4_db/$f
+            test -f "$file"
+            test -z "$(git ls-files "$file")"
+            rm "$file"
+          done
+          test "$(git hash-object validation/cc_v4_legacy_cadence_exact_adapter.py)" = d2a90158b110be0c9aaef75935d062514a56fb7a
+          python validation/cc_v4_legacy_cadence_exact_adapter.py
+          test "$(git diff --name-only HEAD -- tests/compact_core_v4_db)" = tests/compact_core_v4_db/test_owned_native_balance_cadence.py
+          test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 11
+          test "$(sha256sum trader/compact_core_v4/ws_owner.py | cut -d' ' -f1)" = ac3af4d5557615af5a7afedee64a101e1dca88275274fcdcf4f8f930650eb8bc
+          test "$(sha256sum trader/compact_core_v4/durable_ws_owner.py | cut -d' ' -f1)" = 12326c80576a205d59b41f0c778516790702e4156b350ccea5c6153dc4879670
+          test "$(sha256sum trader/compact_core_v4/isolated_ws_supervisor.py | cut -d' ' -f1)" = 174d51130ba7d7791aa08d0c227fcb8c7794e8678fec2dac286d8b0004df8895
+          test "$(sha256sum trader/compact_core_v4/ws_reconnect_coordinator.py | cut -d' ' -f1)" = 2837ac1fa3128c055acd883a9ff2072e0694f4d94c5f7e059a40a6a84ef985b9
+          test "$(sha256sum trader/compact_core_v4/ws_generation_provenance.py | cut -d' ' -f1)" = 32ad7bc5ad84715b3b209bb70e45432870752703d8c4dff88d36434393e70559
+          test "$(sha256sum trader/compact_core_v4/us_prepared_quantity_rebind.py | cut -d' ' -f1)" = 27b997ee9a5133ffaa114bc2bdceabbfbdceb625a558d5bad43e3c26e18b0ef6
+          git diff --check
+          pg=0
+          if [ "${{ matrix.load }}" = 5 ]; then pg=1; fi
+          LOG="$RUNNER_TEMP/ws-provenance-full.log"
+          set +e
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$pg" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$LOG" 2>&1
+          RC=$?
+          set -e
+          grep -F 'US_READY_HOLD_SCOPE_REPLAY_DIAGNOSTIC=' "$LOG" || true
+          tail -180 "$LOG"
+          grep -E '^Ran 1025 tests in ' "$LOG"
+          exit "$RC"
