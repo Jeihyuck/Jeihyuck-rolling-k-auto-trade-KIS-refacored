@@ -1,0 +1,88 @@
+name: Compact Core V4 Current US terminal native receive claim proof
+on:
+  push:
+    branches: [cc-v4-us-current-terminal-receive-claim-0101]
+  pull_request:
+    branches: [compact-core]
+    paths:
+      - trader/compact_core_v4/us_exact_receive_proof.py
+      - trader/compact_core_v4/settlement_inbox.py
+      - tests/compact_core_v4_db/test_us_current_terminal_orphan.py
+permissions:
+  contents: read
+jobs:
+  pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Actual same-digest old and strict current native proof
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/terminal-old" d232515e7375610fc4e94e9bcbdd788dbb818827
+          cp tests/compact_core_v4_db/test_us_current_terminal_orphan.py "$RUNNER_TEMP/terminal-old/tests/compact_core_v4_db/"
+          for arm in old new; do
+            if [ "$arm" = old ];then work="$RUNNER_TEMP/terminal-old";baseline=1;else work="$PWD";baseline=0;fi
+            git -C "$work" diff --exit-code HEAD -- trader migrations
+            (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_US_CURRENT_RECEIVE_BASELINE="$baseline" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -) <<'PY'
+          import pathlib,unittest,os
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suffix="test_us_current_terminal_orphan.CurrentUSTerminalOrphan."
+          names=[suffix+"test_actual_orphan_current_receive_fast_and_locked"]
+          if os.getenv("CC_V4_US_CURRENT_RECEIVE_BASELINE")=="0": names.append(suffix+"test_current_claim_coherent_scope_and_state")
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
+          assert r.wasSuccessful() and r.testsRun==len(names) and not r.skipped
+          PY
+          done
+      - name: Exact repeated native receive before and after (all samples)
+        run: |
+          set -euo pipefail
+          for arm in old new new old old new; do
+            if [ "$arm" = old ];then work="$RUNNER_TEMP/terminal-old";baseline=1;else work="$PWD";baseline=0;fi
+            git -C "$work" diff --exit-code HEAD -- trader migrations
+            (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_US_CURRENT_RECEIVE_BASELINE="$baseline" CC_V4_US_TERMINAL_COST=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -) <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suffix="test_us_current_terminal_orphan.CurrentUSTerminalOrphan."
+          names=[suffix+"test_measure"+str(n) for n in (5,10,15)]
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
+          assert r.wasSuccessful() and r.testsRun==3 and not r.skipped
+          PY
+          done
+      - name: Established native receipt dedicated benchmark and correction
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_US_RECEIVE_REPLAY=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+      - name: Full PG isolated lifecycle
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+  sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 websockets==15.0.1
+      - name: Full SQLite isolated lifecycle
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
