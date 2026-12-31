@@ -118,7 +118,7 @@ def _custody_cycle(db,rt,symbol,account):
     return life,row
 
 
-def _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,acks,receipts,actions,apps,evs):
+def _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,acks,receipts,actions,apps,evs,markers):
     """Narrow proof: one unchanged current ordinary full native BUY only.
 
     Reuse the exact #853 admission lineage and verify every retained
@@ -127,7 +127,7 @@ def _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,ac
     unproven. This historical proof never grants new custody or authority.
     """
     g=rt._gateway;scope=rt._scope;physical={**account,"symbol":symbol}
-    _require(len(bindings)==len(reserves)==len(acks)==len(actions)==len(apps)==1
+    _require(len(bindings)==len(reserves)==len(acks)==len(actions)==len(apps)==len(markers)==1
         and bindings[0]["epoch"]==scope.epoch and bindings[0]["owner"]=="US_STANDARD"
         and bindings[0]["lifecycle"]==life)
     reserve=reserves[0];ack=acks[0];action=actions[0];attempt_id=reserve["attempt_id"]
@@ -140,8 +140,48 @@ def _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,ac
     _require(len(attempts)==1 and attempts[0]["attempt_id"]==attempt_id)
     _require(db.execute(sa.select(g.cancel_proofs.c.attempt_id).where(
         g.cancel_proofs.c.attempt_id==attempt_id).limit(1)).first() is None)
-    marker=rt._cash_gate.native_us_terminal_cash
-    digest=db.execute(sa.select(marker.c.receipt_digest).where(marker.c.attempt_id==attempt_id)).scalar_one_or_none()
+    # Exactly one original BUY outcome and its durable native completed
+    # minute advisory. A deleted/corrupt event or cross-action orphan is
+    # not a known history even if the economic marker still exists.
+    out=rt._buy.outcomes;events=rt._inbox.events
+    linked=db.execute(sa.select(out).where(sa.or_(out.c.action_key==ident.action_key,
+        out.c.attempt_id==attempt_id,out.c.client_key==reserve["client_key"])).limit(17)).mappings().all()
+    _require(1<=len(linked)<=16)
+    ours=[]
+    for row in linked:
+        event=db.execute(sa.select(events).where(events.c.identity==row["identity"])).mappings().one_or_none()
+        _require(event is not None)
+        if (row["action_key"],row["attempt_id"])==(ident.action_key,attempt_id):
+            ours.append((row,event));continue
+        # A genuine foreign-account advisory with a coincident client key
+        # is independent; unknown or same-account cross-action remains debt.
+        from .decision_payload import decode
+        item=decode(event["payload"],event["digest"])
+        _require(row["action_key"]!=ident.action_key and row["attempt_id"]!=attempt_id
+            and row["client_key"]==reserve["client_key"] and item.event.scope.account!=scope.account
+            and item.event.scope.market==scope.market and item.lane is Lane.ENTRY
+            and item.event.kind is EventKind.MINUTE_COMPLETED and event_identity(item)==row["identity"]
+            and event["lane_key"]==rt._inbox.key(item.event.scope,Lane.ENTRY) and event["digest"]==row["digest"] and event["state"]=="DONE")
+    _require(len(ours)==1)
+    row,event=ours[0]
+    item=rt._inbox._verified_row(event,scope,Lane.ENTRY)
+    _require(event["lane_key"]==rt._inbox.key(scope,Lane.ENTRY) and event["state"]=="DONE"
+        and event["token"] is None and event["term"] is None and event["digest"]==row["digest"]
+        and item.event.symbol==symbol and item.event.kind is EventKind.MINUTE_COMPLETED
+        and row["client_key"]==reserve["client_key"] and row["currency"]==reserve["currency"]
+        and row["qty"]==reserve["qty"] and row["price_micros"]==reserve["price_micros"]
+        and row["fee_micros"]==reserve["fee_micros"])
+    slot=rt._cash_gate.slot_claims
+    slot_row=db.execute(sa.select(slot).where(slot.c.attempt_id==attempt_id)).mappings().one_or_none()
+    if slot_row is not None:
+        _require(slot_row["market"]=="US" and slot_row["account"]==account["account"] and slot_row["epoch"]==scope.epoch
+            and isinstance(slot_row["digest"],str) and len(slot_row["digest"])==64
+            and ((slot_row["cluster"] is None and slot_row["notional_micros"] is None)
+                 or (isinstance(slot_row["cluster"],str) and bool(slot_row["cluster"])
+                     and type(slot_row["notional_micros"]) is int
+                     and slot_row["notional_micros"]==qty*reserve["price_micros"])))
+    _require(markers[0]["attempt_id"]==attempt_id)
+    digest=markers[0]["receipt_digest"]
     _require(isinstance(digest,str) and len(digest)==64)
     _,_,_,_,full,app,_=verify_settled_buy_lineage(db,rt,identity=ident,symbol=symbol,attempt_id=attempt_id,
         client_key=reserve["client_key"],receipt_digest=digest,expected_qty=qty,term=rt._writer_term,require_native=True)
@@ -149,6 +189,12 @@ def _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,ac
     # economic evidence row. A coherent orphan or unpriced application never
     # gets inferred as harmless merely from terminal action status.
     _require(1<=len(receipts)<=16 and len(evs)==len(receipts) and apps[0]["settlement_key"]==app["settlement_key"])
+    # Unknown same-client economic lineage in any other physical cycle is
+    # still unresolved. A valid current marker cannot hide it.
+    for t,known,key in ((applications,apps,"settlement_key"),(evidence,evs,"evidence_id")):
+        actual=set(db.execute(sa.select(t.c[key]).where(t.c.market=="US",
+            t.c.account_scope==account["account"],t.c.client_order_key==reserve["client_key"]).limit(17)).scalars())
+        _require(actual=={x[key] for x in known})
     by_evidence={e["evidence_id"]:e for e in evs}
     _require(len(by_evidence)==len(evs))
     aliases=original_ack_aliases("US",ack["broker_order_no"])
@@ -189,6 +235,13 @@ def _no_economic_link(db,rt,symbol,account,life,qty,ids):
         exists(g.dispatch_journal,~exists(g.attempts,g.attempts.c.attempt_id==g.dispatch_journal.c.attempt_id)),
         exists(g.attempts,~exists(g.actions,g.actions.c.action_key==g.attempts.c.action_key)),
         exists(g.cancel_proofs,g._where(g.cancel_proofs,account),~exists(g.attempts,g.attempts.c.attempt_id==g.cancel_proofs.c.attempt_id))]
+    # Account-scoped journals/slots without their exact BUY reservation
+    # cannot be assigned to another symbol by guessing.
+    cash=rt._cash_gate;reserve_table=cash.reserved
+    for table in (cash.cash_refreshes,cash.slot_claims):
+        checks.append(exists(table,g._where(table,account),~exists(reserve_table,
+            reserve_table.c.attempt_id==table.c.attempt_id,reserve_table.c.market==table.c.market,
+            reserve_table.c.account==table.c.account)))
     if any(db.execute(sa.select(*checks)).one()):return False
     # Preserve old/foreign physical cycle debt, including an action lacking
     # any reservation or receipt. Scope binding is not inferred from status.
@@ -204,8 +257,9 @@ def _no_economic_link(db,rt,symbol,account,life,qty,ids):
     reserves=db.execute(sa.select(rt._cash_gate.reserved).where(g._where(rt._cash_gate.reserved,physical)).limit(2)).mappings().all()
     acks=db.execute(sa.select(g.ack_bindings).where(g._where(g.ack_bindings,physical)).limit(2)).mappings().all()
     receipts=db.execute(sa.select(g.receipts).where(g._where(g.receipts,physical)).limit(17)).mappings().all()
-    if not (actions or apps or evs or reserves or acks or receipts):return True
-    return _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,acks,receipts,actions,apps,evs)
+    markers=db.execute(sa.select(cash.native_us_terminal_cash).where(g._where(cash.native_us_terminal_cash,physical)).limit(2)).mappings().all()
+    if not (actions or apps or evs or reserves or acks or receipts or markers):return True
+    return _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,acks,receipts,actions,apps,evs,markers)
 
 
 def retire_old_us_native(bridge,symbol,claim=None):

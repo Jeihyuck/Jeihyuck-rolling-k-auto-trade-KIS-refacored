@@ -73,6 +73,64 @@ class ResolvedBuyHistoryGap(terminal.NativeUSTerminalCash):
         with c.engine.begin() as db:
             db.execute(c.g.actions.delete().where(c.g.actions.c.action_key==old.action_key))
             db.execute(c.g.binding.delete().where(c.g.binding.c.symbol==symbol,c.g.binding.c.lifecycle==old.lifecycle_id))
+        # Additional coherent orphan lineage and actual active boundary
+        # physical read must all retain the four untouched stale advisories.
+        from trader.settlement.schema import evidence
+        buyout=rt._buy.outcomes;cash=c.buy
+        with c.engine.begin() as db:
+            out=db.execute(sa.select(buyout).where(buyout.c.attempt_id=="a")).mappings().one()
+            original_event=db.execute(sa.select(events).where(events.c.identity==out["identity"])).mappings().one()
+            ec=db.execute(sa.select(evidence).where(evidence.c.client_order_key=="a",
+                evidence.c.confirmed_cumulative_qty==2)).mappings().one()
+            journal=db.execute(sa.select(cash.cash_refreshes).where(cash.cash_refreshes.c.attempt_id=="a")).mappings().one()
+        def retained():
+            self.assertEqual("SYMBOL_BACKPRESSURE",h.bridge.dispatch_one(symbol))
+            with c.engine.connect() as db:
+                self.assertEqual(4,db.execute(sa.select(sa.func.count()).select_from(events).where(
+                    events.c.symbol==symbol,events.c.state=="PENDING")).scalar_one())
+        with c.engine.begin() as db:
+            db.execute(marker.insert().values(**(dict(m)|dict(attempt_id="orphan-native-marker",snapshot_id="orphan-native-marker-snapshot"))))
+        retained()
+        with c.engine.begin() as db:
+            db.execute(marker.delete().where(marker.c.attempt_id=="orphan-native-marker"))
+            db.execute(events.delete().where(events.c.identity==out["identity"]))
+        retained()
+        with c.engine.begin() as db:
+            db.execute(events.insert().values(**dict(original_event)))
+            db.execute(buyout.insert().values(**(dict(out)|dict(identity="e"*64,attempt_id="orphan-buy-outcome"))))
+        retained()
+        with c.engine.begin() as db:
+            db.execute(buyout.delete().where(buyout.c.attempt_id=="orphan-buy-outcome"))
+            db.execute(evidence.insert().values(**(dict(ec)|dict(evidence_id="d"*64,position_cycle_id="foreign-cycle-same-client"))))
+        retained()
+        with c.engine.begin() as db:
+            db.execute(evidence.delete().where(evidence.c.evidence_id=="d"*64))
+            db.execute(cash.cash_refreshes.insert().values(**(dict(journal)|dict(attempt_id="orphan-journal",snapshot_id="orphan-journal-snapshot"))))
+        retained()
+        with c.engine.begin() as db:
+            db.execute(cash.cash_refreshes.delete().where(cash.cash_refreshes.c.attempt_id=="orphan-journal"))
+            db.execute(cash.slot_claims.insert().values(attempt_id="orphan-slot",market="US",account=c.account,
+                epoch=c.us.epoch,digest="c"*64))
+        retained()
+        with c.engine.begin() as db:
+            db.execute(cash.slot_claims.delete().where(cash.slot_claims.c.attempt_id=="orphan-slot"))
+        # Actual physical callback uses same arbiter as periodic custody.
+        from trader.compact_core_v4.balance_poll import IsolatedBalancePoll
+        from trader.compact_core_v4.recovery_budget import BoundaryRecoveryBudget
+        from threading import Event
+        from concurrent.futures import ThreadPoolExecutor
+        from time import monotonic
+        entered=Event();release=Event()
+        def physical_read():
+            entered.set();self.assertTrue(release.wait(5));return None
+        poll=IsolatedBalancePoll(c.g,lambda:c.now)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future=pool.submit(poll.run_boundary_balance,scope=c.us,writer_term=1,
+                budget=BoundaryRecoveryBudget(monotonic()+5),read=physical_read)
+            try:
+                self.assertTrue(entered.wait(3));retained()
+            finally:release.set()
+            self.assertEqual(("BALANCE_PHYSICAL_READ_RETURNED",None),future.result(timeout=5))
         # Actual current durable native source + verified single BUY
         # historical lineage, no SELL/uncertain/orphan authority.
         status=h.bridge.dispatch_one(symbol)
@@ -100,7 +158,7 @@ class ResolvedBuyHistoryGap(terminal.NativeUSTerminalCash):
         h.wire_end()
         print("NATIVE_RESOLVED_BUY_STALE_GENERATION_PROOF",dict(load=self.n,
             native_terminal_buy=1,current_full_custody=True,current_generation=True,
-            partial_marker_denied=True,foreign_cycle_denied=True,current_hold=True,explicit_retired=4,
+            partial_marker_denied=True,foreign_cycle_denied=True,orphan_marker_event_outcome_economic_journal_slot_denied=True,physical_read_denied=True,current_hold=True,explicit_retired=4,
             original_fake_buy=1,new_sells=0,duplicates=0),flush=True)
 
 
