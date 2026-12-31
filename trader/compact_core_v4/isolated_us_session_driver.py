@@ -157,7 +157,12 @@ class IsolatedUSSessionDriver:
 
     def _exact_completion(self,claim):
         """Read-only diagnostic; never an authorization or economic result."""
-        rt=self._rt;inbox=rt._inbox;e=inbox.events;o=rt._sell.outcomes
+        rt=self._rt
+        if claim.lane is Lane.INFINITE_PROTECTION:
+            from .tqqq_health_evidence import dedicated_completion
+            dedicated=dedicated_completion(rt,claim,self._term)
+            if dedicated is not None:return dedicated
+        inbox=rt._inbox;e=inbox.events;o=rt._sell.outcomes
         r=rt._gateway.reservations
         body,digest=encode(claim.item)
         key=inbox.key(claim.scope,claim.lane);symbol=claim.item.event.symbol
@@ -211,7 +216,8 @@ class IsolatedUSSessionDriver:
         except Exception as exc:
             with self._guard:self._symbol_faults[symbol]=type(exc).__name__
             raise
-        if status in ("CANONICAL_HOLD_RECORDED","EXACT_SELL_RESERVATION_LINK"):
+        if status in ("CANONICAL_HOLD_RECORDED","EXACT_SELL_RESERVATION_LINK",
+                      "CANONICAL_DEDICATED_HOLD_RECORDED","EXACT_DEDICATED_BUY_RESERVATION_LINK"):
             now=monotonic()
             with self._guard:
                 record=self._coverage.setdefault(symbol,dict(count=0,last=None,max_gap_ms=None,last_status=None,sequence=-1))

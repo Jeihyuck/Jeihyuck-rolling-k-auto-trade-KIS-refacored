@@ -98,6 +98,10 @@ def complete_protection_only_hold(runtime,claim,*,native,state,position,prior,de
                 and timedelta(0)<=now-event.observed_at<=max_quote_age)
 
     if not current():return False
+    from .tqqq_health_evidence import prepare_hold_health,build_hold_health
+    health_seed=prepare_hold_health(claim,native=native,state=state,position=position,decision=decision,
+        reason=reason,buy_witness=w if active else None)
+    if not current():return False
     inbox=runtime._inbox;g=runtime._gateway
     key=inbox.key(claim.scope,claim.lane);payload,digest=encode(claim.item)
     account=dict(market="US",account=sha256(claim.scope.account.encode()).hexdigest())
@@ -170,10 +174,14 @@ def complete_protection_only_hold(runtime,claim,*,native,state,position,prior,de
                           outcomes=runtime._sell.outcomes,events=inbox.events)!=prior:return False
             e=inbox.events
             if not current():return False
+            health=build_hold_health(runtime,claim,seed=health_seed,native=native,state=state,position=position,prior=prior,
+                decision=decision,holding=holding,reason=reason,writer_term=writer_term,max_quote_age=max_quote_age,
+                buy_witness=w if active else None)
+            if not current():return False
             result=db.execute(e.update().where(e.c.lane_key==key,e.c.identity==claim.identity,
                 e.c.symbol=="TQQQ",e.c.token==claim.token,e.c.term==claim.term,
                 e.c.state=="CLAIMED",e.c.digest==digest,e.c.payload==payload).values(
-                state="NO_ORDER",no_order_reason=reason,token=None,term=None))
+                state="NO_ORDER",no_order_reason=reason,token=None,term=None,**health))
             if not current():raise _NoOrderFenceChanged()
             return result.rowcount==1
     except (_NoOrderFenceChanged,sa.exc.SQLAlchemyError,ValueError,TypeError,KeyError,AttributeError,ArithmeticError):

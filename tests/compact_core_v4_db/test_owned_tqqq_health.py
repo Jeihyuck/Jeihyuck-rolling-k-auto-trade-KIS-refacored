@@ -111,8 +111,17 @@ class OwnedTQQQHealth(unittest.TestCase):
             with t.engine.begin() as db:
                 db.execute(e.update().where(e.c.identity==claims[0].identity).values(coverage_digest="0"*64))
             self.assertEqual("DEDICATED_NO_ORDER_HEALTH_UNVERIFIED",w.driver._exact_completion(claims[0]))
+            from trader.compact_core_v4.tqqq_health_evidence import _digest
+            for delta in (dict(epoch="other"),dict(prior_residual=1),dict(native_qty=False),
+                          dict(orderable=True),dict(max_age_s=-1),dict(lane_term=True)):
+                malformed=proof|delta
+                with t.engine.begin() as db:
+                    db.execute(e.update().where(e.c.identity==claims[0].identity).values(
+                        coverage_proof=malformed,coverage_digest=_digest(malformed)))
+                self.assertEqual("DEDICATED_NO_ORDER_HEALTH_UNVERIFIED",w.driver._exact_completion(claims[0]))
             with t.engine.begin() as db:
-                db.execute(e.update().where(e.c.identity==claims[0].identity).values(coverage_digest=event["coverage_digest"]))
+                db.execute(e.update().where(e.c.identity==claims[0].identity).values(
+                    coverage_proof=proof,coverage_digest=event["coverage_digest"]))
         t.now+=timedelta(seconds=1)
         self.push(w,t,"53.245")
         h=self.wait_status(w,"EXACT_SELL_RESERVATION_LINK")
@@ -156,6 +165,21 @@ class OwnedTQQQHealth(unittest.TestCase):
             self.assertEqual("DEDICATED_BUY_OR_OTHER_HEALTH_UNVERIFIED",w.driver._exact_completion(claims[0]))
             with t.engine.begin() as db:
                 db.execute(r.update().where(r.c.attempt_id=="tq").values(native_tqqq_buy_proof=old))
+            a=t.g.actions;attempt=t.g.attempts
+            with t.engine.begin() as db:
+                ar=db.execute(sa.select(attempt).where(attempt.c.attempt_id=="tq")).mappings().one()
+                ar=dict(ar);act=db.execute(sa.select(a).where(a.c.action_key==ar["action_key"])).mappings().one();act=dict(act)
+            for table,key,delta in ((attempt,attempt.c.attempt_id=="tq",dict(client_order_key="wrong")),
+                                    (attempt,attempt.c.attempt_id=="tq",dict(requested_qty=5)),
+                                    (a,a.c.action_key==ar["action_key"],dict(lifecycle_id="other-cycle"))):
+                with t.engine.begin() as db:db.execute(table.update().where(key).values(**delta))
+                self.assertEqual("DEDICATED_BUY_OR_OTHER_HEALTH_UNVERIFIED",w.driver._exact_completion(claims[0]))
+                original=ar if table is attempt else act
+                with t.engine.begin() as db:db.execute(table.update().where(key).values(**{k:original[k] for k in delta}))
+            with t.engine.begin() as db:db.execute(attempt.delete().where(attempt.c.attempt_id=="tq"))
+            self.assertEqual("DEDICATED_BUY_OR_OTHER_HEALTH_UNVERIFIED",w.driver._exact_completion(claims[0]))
+            with t.engine.begin() as db:db.execute(attempt.insert().values(**ar))
+            self.assertEqual(expect,w.driver._exact_completion(claims[0]))
         arm=t.arm_inputs();ident=arm["identity"];client="TQQQ_INF_V3:tqqq-life:2026-12-23:BUY";broker="000123"
         self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",us.ack(t.runtime,ident,"TQQQ","tq",client,broker,"BUY"))
         digests=[]
@@ -196,3 +220,44 @@ class OwnedTQQQHealth(unittest.TestCase):
             self.assertEqual("CANONICAL_DEDICATED_HOLD_RECORDED",dedicated_completion(t.runtime,c,1))
         self.assertEqual((0,0),(t.count(t.g.reservations),t.count(t.buy.reserved)))
         print("TQQQ_JOINT_WAIT_HEALTH",dict(baseline=BASELINE,zero_orders=True),flush=True)
+
+    def test_same_input_native_hold_writer_critical_timing(self):
+        """Diagnostic only: full canonical HOLD and writer lock→precommit."""
+        from statistics import mean,median
+        from math import ceil
+        t=hold_fixture.TQQQProtectionHold("test_gap_hold_releases_exact_claim_next_quote_sells_once")
+        t.setUp();self.addCleanup(t.doCleanups);self.addCleanup(t.tearDown);t.init()
+        current={};samples=[]
+        def after(conn,cursor,stmt,params,ctx,many):
+            if not current:return
+            current["sql"]+=1
+            sql=stmt.upper()
+            if "CC_V4_ISO_WRITER" in sql and "FOR UPDATE" in sql:
+                self.assertNotIn("lock",current)
+                current["lock"]=monotonic()
+        def commit(conn):
+            if "lock" in current:
+                current["critical_ms"]=(monotonic()-current["lock"])*1000
+        sa.event.listen(t.engine,"after_cursor_execute",after)
+        sa.event.listen(t.engine,"commit",commit)
+        try:
+            for i in range(21):
+                t.now+=timedelta(seconds=1)
+                c=t.quote("50.70")
+                current["sql"]=0;start=monotonic()
+                self.assertEqual("TQQQ_NATIVE_PROTECTION_HOLD_RECORDED",t.reserve(c,"50.70",attempt=f"timed-{i}").status)
+                elapsed=(monotonic()-start)*1000
+                self.assertIn("critical_ms",current)
+                if i:samples.append(dict(total_ms=elapsed,critical_ms=current["critical_ms"],sql=current["sql"]))
+                current.clear()
+                if not BASELINE:
+                    self.assertIsNotNone(t.event(c)["coverage_proof"])
+        finally:
+            sa.event.remove(t.engine,"after_cursor_execute",after)
+            sa.event.remove(t.engine,"commit",commit)
+        self.assertEqual(0,t.count(t.g.reservations))
+        def stats(key):
+            xs=sorted(row[key] for row in samples)
+            return [mean(xs),median(xs),xs[ceil(.95*len(xs))-1],xs[-1]]
+        print("TQQQ_SAME_INPUT_HOLD_TIMING",dict(baseline=BASELINE,samples=samples,
+            total_ms=stats("total_ms"),writer_lock_to_precommit_ms=stats("critical_ms")),flush=True)
