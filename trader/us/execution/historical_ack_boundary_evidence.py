@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 import time
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from trader.us.execution.historical_tp_resolution import digest
 from trader.us.execution.historical_ack_zero_fill_repair import (
@@ -148,22 +148,6 @@ def assess_current_custody(snapshot, *, account, today, symbol, expected, now):
     )
 
 
-class _BoundedReadOnlyConnection:
-    """Don't start another local proof query after the existing boundary deadline."""
-    def __init__(self, conn, deadline):
-        self._conn = conn
-        self._deadline = deadline
-
-    @property
-    def dialect(self):
-        return self._conn.dialect
-
-    def execute(self, *args, **kwargs):
-        if time.monotonic() >= self._deadline:
-            raise Unverified("BOUNDARY_EVIDENCE_BUDGET_EXHAUSTED")
-        return self._conn.execute(*args, **kwargs)
-
-
 def _read_exact_candidate(*, today, lookup, claim, deadline):
     from trader.us.db import repos
 
@@ -177,11 +161,20 @@ def _read_exact_candidate(*, today, lookup, claim, deadline):
         # Bound any one DB statement. Each subsequent query additionally
         # checks the same existing ten-second AM/CLOSE replay deadline.
         conn.execute(text("SET LOCAL statement_timeout='500ms'"))
-        candidate = _read_candidate(
-            _BoundedReadOnlyConnection(conn, deadline),
-            source_day=lookup["source_trade_date"], symbol=lookup["symbol"],
-            stage_name=lookup["stage"].lower(), today=today, lock=False,
-        )
+        # Keep a real SQLAlchemy Connection: active_trading_epoch_id uses
+        # SQLAlchemy inspection. A proxy would fail inspection in production.
+        # The connection-local event also checks inspector statements.
+        def check_budget(*_args):
+            if time.monotonic() >= deadline:
+                raise Unverified("BOUNDARY_EVIDENCE_BUDGET_EXHAUSTED")
+        event.listen(conn, "before_cursor_execute", check_budget)
+        try:
+            candidate = _read_candidate(
+                conn, source_day=lookup["source_trade_date"], symbol=lookup["symbol"],
+                stage_name=lookup["stage"].lower(), today=today, lock=False,
+            )
+        finally:
+            event.remove(conn, "before_cursor_execute", check_budget)
     submitted = lookup["submitted"]
     if not (
         candidate["account"] == lookup["account_id"] == claim.get("account_id")

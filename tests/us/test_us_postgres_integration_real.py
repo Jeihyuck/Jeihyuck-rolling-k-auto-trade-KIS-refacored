@@ -5312,7 +5312,7 @@ def test_historical_ack_zero_fill_approval_atomic_concurrent_and_fresh_tp_pg(pg_
     assert current_state()==("CANCELLED","CANCELLED_ZERO_FILL","NOT_TRIGGERED",0,1)
 
 
-def test_historical_ack_boundary_native_readonly_pg(pg_engine, monkeypatch):
+def test_historical_ack_boundary_native_readonly_pg(pg_engine, monkeypatch, request):
     """AM/CLOSE actual scoped DB and native-normalizer path; no live client."""
     import hashlib
     import json
@@ -5320,7 +5320,7 @@ def test_historical_ack_boundary_native_readonly_pg(pg_engine, monkeypatch):
     import statistics
     from collections import Counter
     from datetime import datetime, timedelta, timezone
-    from sqlalchemy import text
+    from sqlalchemy import inspect, text
     from trader import account_state
     from trader.us.db import repos
     from trader.us.entry_exit_contract import build_us_entry_exit_contract
@@ -5338,7 +5338,8 @@ def test_historical_ack_boundary_native_readonly_pg(pg_engine, monkeypatch):
     today=today_date.isoformat()
     source_day=(today_date-timedelta(days=30)).isoformat()
     buy_day=(today_date-timedelta(days=33)).isoformat()
-    epoch="ack-boundary-terminal-fixture"
+    from uuid import uuid4
+    epoch=str(uuid4())
     raw_account="practice:fixture:ack-boundary"
     account=hashlib.sha256(raw_account.encode()).hexdigest()
     life="synthetic-original-legacy-life-ack-boundary"
@@ -5347,9 +5348,8 @@ def test_historical_ack_boundary_native_readonly_pg(pg_engine, monkeypatch):
     monkeypatch.setenv("KIS_ENV","practice")
     monkeypatch.setenv("WSL_RUN_MARKET","US")
     monkeypatch.setenv("US_SWING_EXIT_MODE","LEGACY_V2")
-    monkeypatch.setattr(account_state,"resolve_env_name",lambda:"practice")
+    monkeypatch.setattr(account_state,"resolve_env_name",lambda *args,**kw:"practice")
     monkeypatch.setattr(account_state,"get_account_key",lambda **kw:raw_account)
-    monkeypatch.setattr(repos,"_active_us_epoch",lambda *args,**kw:epoch)
     # The fixture writes only a simulated original practice history. The
     # immutable BUY chain is NOT stubbed; real legacy verifier reads it.
     contract=build_us_entry_exit_contract({
@@ -5367,7 +5367,31 @@ def test_historical_ack_boundary_native_readonly_pg(pg_engine, monkeypatch):
     sell_meta={"strategy_owner":"US_STANDARD","position_lifecycle_id":life,
                "profit_capture_stage":"tp1","trading_epoch_id":epoch,
                "execution_action_key":action,"submit_attempt_id":aid}
+    with pg_engine.connect() as db:
+        epoch_table_was_present = inspect(db).has_table("trading_epochs")
+    def cleanup_epoch_fixture():
+        with pg_engine.begin() as db:
+            if epoch_table_was_present:
+                db.execute(text("DELETE FROM trading_epochs WHERE env='practice' AND account_id=:account"),
+                           {"account":raw_account})
+            else:
+                db.execute(text("DROP TABLE IF EXISTS trading_epochs"))
+    request.addfinalizer(cleanup_epoch_fixture)
     with pg_engine.begin() as db:
+        # Use the real active_trading_epoch_id + SQLAlchemy inspect path,
+        # not the older repair fixture's epoch mock.
+        db.execute(text("""
+            CREATE TABLE IF NOT EXISTS trading_epochs(
+                trading_epoch_id UUID PRIMARY KEY,env TEXT NOT NULL,account_id TEXT NOT NULL,
+                status TEXT NOT NULL,reason TEXT NOT NULL,
+                started_at TIMESTAMPTZ DEFAULT NOW(),created_at TIMESTAMPTZ DEFAULT NOW(),
+                ended_at TIMESTAMPTZ)
+        """))
+        db.execute(text("DELETE FROM trading_epochs WHERE env='practice' AND account_id=:account"),
+                   {"account":raw_account})
+        db.execute(text("""INSERT INTO trading_epochs(trading_epoch_id,env,account_id,status,reason)
+                           VALUES(:epoch,'practice',:account,'ACTIVE','ISOLATED_ACK_BOUNDARY_TEST')"""),
+                   {"epoch":epoch,"account":raw_account})
         db.execute(text("""
             CREATE TABLE IF NOT EXISTS us_position_risk_state(
                 trade_date DATE NOT NULL,symbol TEXT NOT NULL,
@@ -5411,6 +5435,7 @@ def test_historical_ack_boundary_native_readonly_pg(pg_engine, monkeypatch):
                            client_order_key,cumulative_filled_qty,attempt_state,authoritative)
                            VALUES(:aid,:action,1,2,:key,0,'ACKED',false)"""),
                    {"aid":aid,"action":action,"key":key})
+    assert repos._active_us_epoch(required=True)==epoch
     repos.mark_us_profit_capture_stage(source_day,symbol,"tp1",order_key=key,qty=2,
         position_lifecycle_id=life,broker_order_no=sell_no,status="OPEN",filled_qty=0,
         evidence_type="KIS_ORDER_STATUS_ACTUAL")
@@ -5498,6 +5523,7 @@ def test_historical_ack_boundary_native_readonly_pg(pg_engine, monkeypatch):
             rows={name:sorted(digest(dict(r)) for r in conn.execute(text(
                 f"SELECT * FROM {name} WHERE trading_epoch_id=:epoch"),{"epoch":epoch}).mappings())
                 for name in tables}
+            rows["epoch"]=[digest(dict(r)) for r in conn.execute(text("SELECT * FROM trading_epochs WHERE env=\'practice\' AND account_id=:account"),{"account":raw_account}).mappings()]
             rows["attempts"]=[digest(dict(r)) for r in conn.execute(text(
                 "SELECT * FROM us_execution_attempts WHERE action_key=:action"),{"action":action}).mappings()]
             return rows
