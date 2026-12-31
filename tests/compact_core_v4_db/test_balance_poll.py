@@ -340,15 +340,23 @@ class KRBalancePoll(unittest.TestCase):
         self.assertEqual(0,self.count(self.g.reservations))
 
     def test_expired_read_cannot_overtake_newer_success(self):
+        calls=[]
+        def current(scope):
+            calls.append("new")
+            return witness(scope,self.account,self.now,())
         def delayed(scope):
             self.now+=timedelta(seconds=31)
-            next_result=self.connect().poll_balance_source(
-                read_balance=lambda s:witness(s,self.account,self.now,()))
-            self.assertEqual("BALANCE_SOURCE_VERIFIED",next_result.status)
+            next_result=self.connect().poll_balance_source(read_balance=current)
+            # Logical age is not evidence the physical old callback ended.
+            self.assertEqual("BALANCE_READ_ACTIVE",next_result.status)
+            self.assertEqual([],calls)
             return witness(scope,self.account,self.now,())
         prior=self.rt.poll_balance_source(read_balance=delayed)
-        self.assertEqual("BALANCE_READ_SUPERSEDED",prior.status)
+        self.assertEqual("BALANCE_SOURCE_UNVERIFIED",prior.status)
         self.assertIsNone(prior.balance)
+        self.now+=timedelta(seconds=5)
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",self.rt.poll_balance_source(read_balance=current).status)
+        self.assertEqual(["new"],calls)
 
 
 class USBalancePoll(unittest.TestCase):

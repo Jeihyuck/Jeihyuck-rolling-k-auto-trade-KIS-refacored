@@ -90,6 +90,9 @@ class IsolatedReservationGateway:
         self.recovery_cursor = sa.Table("cc_v4_iso_recovery_cursor",self.metadata,
             sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
             sa.Column("last_attempt_id",sa.String),sa.Column("active_token",sa.String),
+            # Original cursor before this selected lease. A physical-source
+            # deferral with no original lookup restores this exact value.
+            sa.Column("prior_attempt_id",sa.String),
             sa.Column("owner_generation",sa.String),sa.Column("batch_epoch",sa.String),
             sa.Column("batch_date",sa.Date),sa.Column("active_ids",sa.JSON))
 
@@ -97,6 +100,10 @@ class IsolatedReservationGateway:
             sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
             sa.Column("failures",sa.Integer,nullable=False),sa.Column("next_ms",sa.BigInteger,nullable=False),
             sa.Column("active_token",sa.String),sa.Column("lease_until_ms",sa.BigInteger),
+            # Physical native balance callback ownership is independent of
+            # the logical result deadline. No TTL/process guess releases it.
+            sa.Column("physical_token",sa.String),sa.Column("physical_epoch",sa.String),
+            sa.Column("physical_term",sa.Integer),sa.Column("physical_kind",sa.String),
             # Source read generation, never a quantity or order permission.
             # Only successful complete KR/US GETs advance it; old evidence from
             # a same-clock earlier read cannot masquerade as the latest book.

@@ -138,7 +138,8 @@ class IsolatedRecoveryScheduler:
                 # stopped-owner crash the next round still moves past it.
                 budget.prepare(conn,"rotation_claim",reserve=.25)
                 conn.execute(table.update().where(self.g._where(table,key)).values(
-                    last_attempt_id=targets[0].attempt_id,active_token=token,owner_generation=owner_generation,
+                    last_attempt_id=targets[0].attempt_id,prior_attempt_id=row["last_attempt_id"],
+                    active_token=token,owner_generation=owner_generation,
                     batch_epoch=scope.epoch,batch_date=scope.trading_date,
                     active_ids=[t.attempt_id for t in targets]))
                 budget.require("rotation_claim_before_commit",reserve=.25)
@@ -157,12 +158,17 @@ class IsolatedRecoveryScheduler:
                 or not batch.targets or len(outcomes)!=len(batch.targets) or not all(isinstance(x,str) and x for x in outcomes)
                 or not isinstance(budget,BoundaryRecoveryBudget)):
             raise ValueError("exact selected batch and results required")
+        # These statuses arise before any original book lookup. Preserve the
+        # exact pre-selection cursor, including multi-target batches; unlike
+        # verified crash abandonment no first-slot guess is justified.
+        source_deferred=any(x in ("BALANCE_READ_ACTIVE","BALANCE_RETRY_DEFERRED","BALANCE_WRITER_FENCED",
+                                  "BALANCE_PHYSICAL_RELEASE_UNPROVEN") for x in outcomes)
         last=batch.targets[0].attempt_id
         for target,outcome in zip(batch.targets,outcomes):
             if outcome=="NOT_ATTEMPTED_BUDGET":break
             last=target.attempt_id
             if outcome=="DEFERRED_BUDGET":break
-        return self._finish(lease=batch.lease,last=last,budget=budget,abandon=False)
+        return self._finish(lease=batch.lease,last=last,budget=budget,abandon=False,restore_prior=source_deferred)
 
     def active_lease(self, *, scope, budget):
         """Read the durable scheduling claim after restart (no economic state)."""
@@ -185,7 +191,7 @@ class IsolatedRecoveryScheduler:
             raise ValueError("exact selected lease and budget required")
         return self._finish(lease=lease,last=lease.attempt_ids[0],budget=budget,abandon=True)
 
-    def _finish(self, *, lease,last,budget,abandon):
+    def _finish(self, *, lease,last,budget,abandon,restore_prior=False):
         g=self.g;table=g.recovery_cursor;key=self._key(lease.scope)
         try:
             budget.require("rotation_finish_connect",reserve=.25)
@@ -197,8 +203,8 @@ class IsolatedRecoveryScheduler:
                         or row["active_ids"]!=list(lease.attempt_ids)):
                     return "RECOVERY_BATCH_IDENTITY_UNPROVEN"
                 budget.prepare(conn,"rotation_finish_update",reserve=.25)
-                conn.execute(table.update().where(g._where(table,key)).values(last_attempt_id=last,
-                    active_token=None,owner_generation=None,batch_epoch=None,batch_date=None,active_ids=None))
+                conn.execute(table.update().where(g._where(table,key)).values(last_attempt_id=row["prior_attempt_id"] if restore_prior else last,
+                    prior_attempt_id=None,active_token=None,owner_generation=None,batch_epoch=None,batch_date=None,active_ids=None))
                 budget.require("rotation_finish_before_commit",reserve=.25)
             return "RECOVERY_BATCH_ABANDONED_NO_SETTLEMENT" if abandon else "RECOVERY_BATCH_RECORDED"
         except (RecoveryBudgetExpired,sa.exc.DBAPIError) as exc:

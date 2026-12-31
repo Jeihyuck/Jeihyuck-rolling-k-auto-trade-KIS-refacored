@@ -70,6 +70,25 @@ class FairRecoveryContract(unittest.TestCase):
         third=self.select(worker)
         self.assertEqual(("b03","b04","b05","b06"),third.batch.lease.attempt_ids)
 
+    def test_source_refusal_restores_original_cursor_for_multi_target_batch(self):
+        self.seed(5);worker=IsolatedRecoveryScheduler(self.g)
+        first=self.select(worker,limit=1)
+        self.assertEqual(("a",),first.batch.lease.attempt_ids)
+        self.assertEqual("RECOVERY_BATCH_RECORDED",worker.complete(batch=first.batch,
+            outcomes=("ORIGINAL_BOOK_UNPROVEN",),budget=self.budget()))
+        for outcome in ("BALANCE_READ_ACTIVE","BALANCE_RETRY_DEFERRED","BALANCE_WRITER_FENCED","BALANCE_PHYSICAL_RELEASE_UNPROVEN"):
+            worker=IsolatedRecoveryScheduler(self.g)
+            selected=self.select(worker,limit=4)
+            self.assertEqual(("b01","b02","b03","b04"),selected.batch.lease.attempt_ids)
+            self.assertEqual("RECOVERY_BATCH_RECORDED",worker.complete(batch=selected.batch,
+                outcomes=(outcome,)*4,budget=self.budget()))
+        selected=self.select(worker,limit=4)
+        self.assertEqual(("b01","b02","b03","b04"),selected.batch.lease.attempt_ids)
+        self.assertEqual("RECOVERY_BATCH_RECORDED",worker.complete(batch=selected.batch,
+            outcomes=("ORIGINAL_BOOK_UNPROVEN",)*4,budget=self.budget()))
+        self.assertEqual("a",self.select(worker,limit=1).batch.targets[0].attempt_id)
+        self.assertEqual(5,self.count(self.g.reservations));self.assertEqual(0,self.count(self.g.cancel_proofs))
+
     def test_concurrent_workers_one_active_batch_and_verified_stop_recovery(self):
         self.seed();first=IsolatedRecoveryScheduler(self.g);second=IsolatedRecoveryScheduler(self.g)
         with ThreadPoolExecutor(max_workers=2) as pool:
