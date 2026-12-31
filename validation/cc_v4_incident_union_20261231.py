@@ -97,10 +97,12 @@ def main():
             git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid",
                 "commit","--no-edit")
     tree=git(root,"rev-parse","HEAD^{tree}").stdout.strip()
-    git(root,"diff","--check",args.baseline,"HEAD")
+    diff=git(root,"diff","--check",args.baseline,"HEAD",check=False)
+    print("V4_INCIDENT_DIFF_CHECK="+json.dumps(dict(rc=diff.returncode,output=diff.stdout)),flush=True)
     info={"baseline":args.baseline,"heads":args.heads,"steps":results,
           "raw_merge_clean":not any(x["conflicts"] for x in results),
-          "proposed_validation_only_tree":tree,"head":git(root,"rev-parse","HEAD").stdout.strip()}
+          "proposed_validation_only_tree":tree,"head":git(root,"rev-parse","HEAD").stdout.strip(),
+          "diff_check_rc":diff.returncode,"diff_check_output":diff.stdout}
     pathlib.Path(args.report).write_text(json.dumps(info,indent=2))
     print("V4_INCIDENT_UNION_TREE="+json.dumps(info),flush=True)
 if __name__=="__main__":

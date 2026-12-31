@@ -202,6 +202,7 @@ jobs:
           (root/"report.json").write_text(json.dumps(result,indent=2))
           assert not any(absent.values()) and not mismatches and not changed and not any(result["duplicate_or_excess_rows"].values()),"partial or non-parity fixture execution; not integrated acceptance"
           assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or result["supervisor_rc"]==0),"raw regression or replay failed; do not merge"
+          assert result["merge"]["diff_check_rc"]==0,"source whitespace diagnostics remain; do not merge"
           # A proposed resolved tree is useful evidence but never says the
           # independent source heads currently merge cleanly.
           PY
