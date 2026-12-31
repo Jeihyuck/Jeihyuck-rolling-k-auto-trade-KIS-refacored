@@ -153,14 +153,26 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
             self.reserve_send(claim,f"stop-{i:02d}",str(200+i),bind=True,fill=True)
         with self.lock:self.results.append((symbol,status))
 
-    def make_recovery(self,*,blocked,owner="owned-session-driver"):
+    def make_recovery(self,*,blocked,owner="owned-session-driver",block_balance=True):
         c=self.c;self.boundary_entered=Event();self.boundary_release=Event()
+        self.boundary_balance_returned=Event()
         def source(**kw):
+            if block_balance:
+                self.boundary_entered.set()
+                if blocked:self.assertTrue(self.boundary_release.wait(30),"blocked fixture timed out")
+                return None
+            # Exact independent balance source finishes before we block the
+            # original-order lookup. A concurrent source GET is forbidden
+            # while the old balance callback is itself physically active.
+            result=witness(c.us,c.account,c.now,tuple(CustodyRow(p.symbol,p.quantity,p.orderable) for p in self.hp.proven))
+            self.boundary_balance_returned.set()
+            return result
+        def original(**kw):
+            if block_balance:self.fail("unproven boundary balance")
             self.boundary_entered.set()
             if blocked:self.assertTrue(self.boundary_release.wait(30),"blocked fixture timed out")
             return None
-        worker=IsolatedBoundaryRecovery(c.g,read_balance=source,
-            read_original=lambda **kw:self.fail("unproven boundary balance"),now=lambda:c.now)
+        worker=IsolatedBoundaryRecovery(c.g,read_balance=source,read_original=original,now=lambda:c.now)
         return IsolatedRecoveryCadence(receipt_runtime=c.runtime.receipts,boundary_worker=worker,
             owner_generation=owner,phase="AM_START",current_interval=.05,
             audit_interval=.2,boundary_interval=60)
@@ -186,7 +198,7 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         self.seed_old(self.symbols[0],"a-old","101",bind=True)
         self.seed_old(self.symbols[1],"b-unknown","102",bind=False)
         self.refresh()
-        recovery=self.make_recovery(blocked=True)
+        recovery=self.make_recovery(blocked=True,block_balance=False)
         self.driver=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,recovery=recovery,evaluate=self.evaluate,
             urgent_inputs=self.urgent_inputs,term=1,interval=.05,protection_workers=2)
         self.addCleanup(lambda:self.driver.stop(timeout=10))
@@ -195,6 +207,7 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         for symbol in healthy:self.push(symbol,100)
         self.assertTrue(self.driver.start())
         self.assertTrue(self.boundary_entered.wait(5))
+        self.assertTrue(self.boundary_balance_returned.is_set())
         self.assertEqual("DRIVER_OWNS_BRIDGE",self.coordinator.step(phase=WSPhase.TRADE_AM,subscriber_enabled=True,
             native_network_allowed=True,verified_owner=True,now_mono=monotonic()))
         competitor=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,recovery=recovery,
