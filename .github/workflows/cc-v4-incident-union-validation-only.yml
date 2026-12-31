@@ -1,0 +1,1820 @@
+name: Compact Core V4 incident union validation only
+on:
+  pull_request:
+    branches: [compact-core]
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'validation/cc_v4_incident_union_20261231.py'
+      - 'validation/cc_v4_incident_native_replay_20261231.py'
+      - 'validation/cc_v4_tqqq_hold_phase_20261231.py'
+      - 'validation/cc_v4_kr_hold_phase_20261231.py'
+      - 'validation/cc_v4_current_base_replay_20261231.py'
+      - '.github/workflows/cc-v4-incident-union-validation-only.yml'
+permissions:
+  contents: read
+concurrency:
+  group: cc-v4-incident-validation-${{ github.event.pull_request.head.sha }}-${{ github.run_id }}
+  cancel-in-progress: false
+env:
+  PRIOR: 843e570190e27df3f04a8183c17984a1834bb347
+  BASELINE: d036adfe8fb8c8f4e2631d2724860a0ef2def09d
+  CURRENT_APPROVED_BASE: 024862fdb3a163c448d7a8ad2bef0a1eb9453a81
+  LATEST_APPROVED_BASE: d232515e7375610fc4e94e9bcbdd788dbb818827
+  # Keep original 24-head historical source chain as immutable proof; latest
+  # candidate runs on detached current approved base plus exact retargets.
+  HEADS: 'eab06da2d17aaf0ffe98ac2a903f3052f007efa7 cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5 1bcce2e1e951df88a1cfd55839308a784cc9eeb0 bf9f434ac40adada188dac3fef325737ab837e8d 4119b7a5bb00d52453fceb4104d85722655735e4 f32080d6fd448c9f68a70124a89a7bec65b4ccab 9355b3374ec7f2849636defa56240cdb65f121de 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f 4639dd2256f3eab7c129513039969d2385c2f2df 43105ca33a8fe76a3bedc91c7ae89b3097480167 67a1a3c094711f593991592b198c383dc060df7b b58ada3c3dc29b6f689017cf06669c72080b1a62 9a86b8f01b7d74fb0526e838b75d89bd102516c6 3fb67293bed9b76592540b640f0f52feb81eba39 f33b020b858d3591581a82a446cd402a8117a198 1a567322779334c970fca28e8691455c8ce220bb 23f069b9394dca2d09f2a7a877154c0269263fd4 81c7ad88b5d905f9b11415636e287262159d3873 c9b2a1adaf44712d074f7719caebc27125c022dc dda527c3ad470cc83643f68bdc4be58b78742a9f ca7ab4654ccad77d4c353645b3ebfed1d21203a3 05e8f1a9ffad10f5addf2536d5e31e1d960f3386 01c230fb0c7c70cfb7163ce293def26abf458840 a5a03941cf6c87b892cbe333b740b14583dab6ba'
+jobs:
+  raw-exact-merge:
+    name: Raw source merge (must be conflict-free for merge readiness)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Actual detached git merge, no resolutions
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cc-raw"
+          git worktree add --detach "$RUNNER_TEMP/cc-raw-tree" "$BASELINE"
+          python validation/cc_v4_incident_union_20261231.py "$RUNNER_TEMP/cc-raw-tree" "$BASELINE" $HEADS --raw --report "$RUNNER_TEMP/cc-raw/report.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v4-incident-raw-source
+          path: ${{ runner.temp }}/cc-raw
+  proposed-integration:
+    name: Actual validation-only proposed integration PG=${{ matrix.pg }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ["0", "1"]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PG: ${{ matrix.pg }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated fixture dependencies only
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Exact detached source union and explicit conflict diagnostics
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cc-results"
+          for pair in "prior:$PRIOR" "baseline:$BASELINE" "historical:$BASELINE" "union:$CURRENT_APPROVED_BASE"; do
+            arm=${pair%%:*}; sha=${pair#*:}
+            git worktree add --detach "$RUNNER_TEMP/cc-$arm" "$sha"
+          done
+          # #850 is an exact child of a disposable #836/#846 composition.
+          # Its temporary validation base ref is never merged or updated.
+          git merge-base --is-ancestor 9355b3374ec7f2849636defa56240cdb65f121de 1a567322779334c970fca28e8691455c8ce220bb
+          git merge-base --is-ancestor 9a86b8f01b7d74fb0526e838b75d89bd102516c6 1a567322779334c970fca28e8691455c8ce220bb
+          git merge-base --is-ancestor f33b020b858d3591581a82a446cd402a8117a198 23f069b9394dca2d09f2a7a877154c0269263fd4
+          # #856 exact candidate depends on a detached #854/#855 composition.
+          # Validate ancestor pins; never merge the temporary branch itself.
+          git merge-base --is-ancestor dda527c3ad470cc83643f68bdc4be58b78742a9f 05e8f1a9ffad10f5addf2536d5e31e1d960f3386
+          git merge-base --is-ancestor ca7ab4654ccad77d4c353645b3ebfed1d21203a3 05e8f1a9ffad10f5addf2536d5e31e1d960f3386
+          # #858 exact source depends on the prior #854/#850 two-parent
+          # validation base; do not merge that temporary branch itself.
+          git merge-base --is-ancestor dda527c3ad470cc83643f68bdc4be58b78742a9f a5a03941cf6c87b892cbe333b740b14583dab6ba
+          git merge-base --is-ancestor 1a567322779334c970fca28e8691455c8ce220bb a5a03941cf6c87b892cbe333b740b14583dab6ba
+          test "$(git rev-parse f8458a1f5c90dadc273dc59aee32662593c88b5f^{tree})" = "32e264676e1abd959d5e76dc0d414dc4c0e9cdc6"
+          python validation/cc_v4_incident_union_20261231.py "$RUNNER_TEMP/cc-historical" "$BASELINE" $HEADS --report "$RUNNER_TEMP/cc-results/merge.json"
+          HISTORICAL_HEAD="$(git -C "$RUNNER_TEMP/cc-historical" rev-parse HEAD)"
+          test "$(git -C "$RUNNER_TEMP/cc-historical" rev-parse HEAD^{tree})" = "4a70771a674eaa5448456a3326a68d5aca13a588"
+          echo "HISTORICAL_HEAD=$HISTORICAL_HEAD" >> "$GITHUB_ENV"
+          python validation/cc_v4_current_base_replay_20261231.py "$RUNNER_TEMP/cc-union" "$HISTORICAL_HEAD" "$RUNNER_TEMP/cc-results/current-merge.json"
+          for arm in prior baseline union; do
+            mkdir -p "$RUNNER_TEMP/cc-$arm/validation"
+            cp validation/cc_v4_incident_native_replay_20261231.py "$RUNNER_TEMP/cc-$arm/validation/"
+            sha256sum "$RUNNER_TEMP/cc-$arm/validation/cc_v4_incident_native_replay_20261231.py"
+          done
+          # Identical test-only KR benchmark methods for all arms; never copy
+          # production code into either baseline.
+          for arm in prior baseline; do
+            for f in test_kr_balance_generation.py test_kr_unarmed_tp_rearm.py; do
+              cp "$RUNNER_TEMP/cc-union/tests/compact_core_v4_db/$f" "$RUNNER_TEMP/cc-$arm/tests/compact_core_v4_db/$f"
+              sha256sum "$RUNNER_TEMP/cc-union/tests/compact_core_v4_db/$f" "$RUNNER_TEMP/cc-$arm/tests/compact_core_v4_db/$f"
+            done
+            git -C "$RUNNER_TEMP/cc-$arm" diff --exit-code HEAD -- trader migrations
+          done
+      - name: Paired native economic workload (all samples retained)
+        run: |
+          set -euo pipefail
+          rc=0
+          # 1 warmup + 5 interleaved independent matched repetitions.
+          for rep in 0 1 2 3 4 5; do
+            for case in kr_full us_full:5 us_full:10 us_full:15 kr_hard:5 kr_hard:10 kr_hard:15 kr_tp:5 kr_tp:10 kr_tp:15; do
+              case $((rep % 3)) in
+                0) arms="prior baseline union";;
+                1) arms="union prior baseline";;
+                2) arms="baseline union prior";;
+              esac
+              for arm in $arms; do
+                (cd "$RUNNER_TEMP/cc-$arm" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$PG" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python validation/cc_v4_incident_native_replay_20261231.py "$case" "$arm" "$rep") >> "$RUNNER_TEMP/cc-results/$arm.log" 2>&1 || rc=1
+              done
+            done
+          done
+          # Stale bar recovery is a changed correctness outcome, not a
+          # percentage speedup. Verify baseline remains blocked and union
+          # obtains real current protection proof before one BUY.
+          for rep in 0 1 2; do
+            for n in 5 10 15; do
+              for arm in prior baseline union; do
+                (cd "$RUNNER_TEMP/cc-$arm" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$PG" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python validation/cc_v4_incident_native_replay_20261231.py "us_stale:$n" "$arm" "$rep") >> "$RUNNER_TEMP/cc-results/$arm.log" 2>&1 || rc=1
+              done
+            done
+          done
+          echo "$rc" > "$RUNNER_TEMP/cc-results/paired.rc"
+          for arm in prior baseline union; do
+            echo "=== $arm evidence lines ==="
+            grep '^V4_INCIDENT_NATIVE_BENCH=' "$RUNNER_TEMP/cc-results/$arm.log" | wc -l || true
+            grep -B4 -A3 -E 'Traceback|Error:|AssertionError' "$RUNNER_TEMP/cc-results/$arm.log" | tail -200 || true
+          done
+      - name: Same-safety exact #839 HOLD baseline vs #840 integrated ready batch native lifecycle
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          git show 1bcce2e1e951df88a1cfd55839308a784cc9eeb0:trader/compact_core_v4/us_session_runtime.py > "$RUNNER_TEMP/base_us_ready_hold_runtime.py"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()"
+          reset_rc=$?
+          if [ "$reset_rc" != 0 ]; then echo "$reset_rc" > "$RUNNER_TEMP/cc-results/ready-hold-integrated.rc";exit 0;fi
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 CC_V4_READY_HOLD_REPLAY=1 CC_V4_READY_HOLD_BASE_RUNTIME="$RUNNER_TEMP/base_us_ready_hold_runtime.py" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$RUNNER_TEMP/cc-results/ready-hold-integrated.log" 2>&1
+          rc=$?
+          echo "$rc" > "$RUNNER_TEMP/cc-results/ready-hold-integrated.rc"
+          tail -200 "$RUNNER_TEMP/cc-results/ready-hold-integrated.log"
+      - name: Conditional ready HOLD admission and PREP tail attribution (diagnostic only; never overrides strict result)
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results"
+          # Actual #83818 tail was native_ready before batch completion;
+          # #83820 moved to prepare/restart while completion improved.
+          # If the exact latest original gate passes, no repeat requested.
+          if [ "$(cat "$root/ready-hold-integrated.rc" 2>/dev/null)" = "0" ];then
+            echo "Exact original gate passes; prior failure retained, no blind repeat";exit 0
+          fi
+          cd "$RUNNER_TEMP/cc-union"
+          work="$RUNNER_TEMP/cc-ready-admission-diagnostic"
+          git worktree add --detach "$work" HEAD || { echo 1 > "$root/ready-admission-diagnostic.rc";exit 0; }
+          mkdir -p "$work/validation"
+          cp "$RUNNER_TEMP/cc-union/validation/cc_v4_incident_native_replay_20261231.py" "$work/validation/" || { echo 1 > "$root/ready-admission-diagnostic.rc";exit 0; }
+          cd "$work"
+          python - <<'PY'
+          import ast,pathlib,subprocess
+          p=pathlib.Path("tests/compact_core_v4_db/test_us_pb1_ready_hold_batch.py")
+          s=p.read_text()
+          assert s==subprocess.check_output(["git","show","d355f90ed0ad1304586368ad3aa010bc712c8a5c:"+str(p)],text=True)
+          def change(old,new):
+              global s
+              assert s.count(old)==1,(old,s.count(old))
+              s=s.replace(old,new,1)
+          change('q,native=life.hard_fixture(self.us,mark,symbol=p.symbol,cycle=p.cycle_id,qty=p.quantity,orderable=p.orderable)',
+                 'q,native=self._phase("admission.fixture_contract",life.hard_fixture,self.us,mark,symbol=p.symbol,cycle=p.cycle_id,qty=p.quantity,orderable=p.orderable)')
+          change('quote=self.native_quote(p.symbol,mark)','quote=self._phase("admission.native_quote",self.native_quote,p.symbol,mark)')
+          change('self.assertEqual(("QUEUED",),self.runtime.offer_quote(quote))','self.assertEqual(("QUEUED",),self._phase("admission.offer_quote",self.runtime.offer_quote,quote))')
+          change('claim=self.runtime.claim_next(Lane.PB1_PROTECTION,term=1).claim',
+                 'claim=self._phase("admission.claim_next",self.runtime.claim_next,Lane.PB1_PROTECTION,term=1).claim')
+          old=('            started=perf_counter()\n'
+               '            try:return fn(*a,**kw)\n'
+               '            finally:\n'
+               '                elapsed=(perf_counter()-started)*1000\n')
+          new=('            started=perf_counter()\n'
+               '            tracked=name.startswith(("admission.","prepare."))\n'
+               '            cpu=process_time() if tracked else 0.\n'
+               '            before=sum(x["collections"] for x in gc.get_stats()) if tracked else 0\n'
+               '            try:return fn(*a,**kw)\n'
+               '            finally:\n'
+               '                elapsed=(perf_counter()-started)*1000\n'
+               '                if tracked:\n'
+               '                    d=getattr(self,"native_admission_diagnostic",{})\n'
+               '                    d.setdefault(name,[]).append(dict(wall_ms=elapsed,cpu_ms=(process_time()-cpu)*1000,collections=sum(x["collections"] for x in gc.get_stats())-before))\n'
+               '                    self.native_admission_diagnostic=d\n')
+          change(old,new)
+          # Both arms use the same exact product source. Distinguish test
+          # fixture build/DDL and native PREP contract work from batch itself.
+          change('from contextlib import nullcontext','from contextlib import nullcontext,ExitStack')
+          old='            result=self._phase("prepare",super().prepare,*a,**kw)\n'
+          new=('            with ExitStack() as stack:\n'
+               '                for obj,name,label in ((self,"make","fixture_make"),(self,"open","runtime_open"),\n'
+               '                    (self,"holdings","holdings"),(life,"prep_fixture","prep_input"),\n'
+               '                    (life,"freeze_us_prep","freeze_prep"),(life,"commitments","commitments"),\n'
+               '                    (sa.MetaData,"create_all","schema_create"),(sa.MetaData,"drop_all","schema_drop"),\n'
+               '                    (life.IsolatedUSPrepJournal,"freeze","persist_prep")):\n'
+               '                    orig=getattr(obj,name)\n'
+               '                    def measured(*x,_orig=orig,_label=label,**kwargs):\n'
+               '                        return self._phase("prepare."+_label,_orig,*x,**kwargs)\n'
+               '                    stack.enter_context(patch.object(obj,name,measured))\n'
+               '                result=self._phase("prepare",super().prepare,*a,**kw)\n')
+          change(old,new)
+          change('        for n in (5,10,15):','        for n in (5,): # detached attribution of observed load5 tail only')
+          change('phase_inclusive_ms=t.phase_ms,phase_max_call_ms=t.phase_max_ms,',
+                 'phase_inclusive_ms=t.phase_ms,phase_max_call_ms=t.phase_max_ms,native_admission_diagnostic=t.native_admission_diagnostic,')
+          ast.parse(s);p.write_text(s)
+          PY
+          if [ "$?" != 0 ];then echo 1 > "$root/ready-admission-diagnostic.rc";exit 0;fi
+          git diff --exit-code HEAD -- trader migrations || { echo 1 > "$root/ready-admission-diagnostic.rc";exit 0; }
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" > "$root/ready-admission-diagnostic.log" 2>&1
+          if [ "$?" != 0 ];then echo 1 > "$root/ready-admission-diagnostic.rc";exit 0;fi
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_READY_HOLD_REPLAY=1 CC_V4_READY_HOLD_BASE_RUNTIME="$RUNNER_TEMP/base_us_ready_hold_runtime.py" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$root/ready-admission-diagnostic.log" 2>&1 <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_us_pb1_ready_hold_batch.ReadyHoldPerformance.test_exact_original_native_lifecycle_same_ready_input")
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          echo "$?" > "$root/ready-admission-diagnostic.rc"
+          tail -80 "$root/ready-admission-diagnostic.log"
+          # Do not replace original ready-hold-integrated.rc. Diagnostic
+          # timings, extra phase instrumentation and GC counts are inclusive.
+      - name: Exact composed owned native US session driver, blocked Stage4 and 5/10/15 holdings
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          rc=0
+          for n in 5 10 15; do
+            log="$RUNNER_TEMP/cc-results/owned-driver-$n.log"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" > "$log" 2>&1
+            reset_rc=$?
+            if [ "$reset_rc" != 0 ]; then rc=1; else
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_DRIVER_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_us_session_driver")
+          sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
+          PY
+              test_rc=$?
+              if [ "$test_rc" != 0 ]; then rc=1; fi
+              # Missing actual native-cadence output is a failed proof even
+              # if unittest exits zero, e.g. an accidentally skipped matrix.
+              python - "$log" "$n" <<'PY'
+          import ast,sys
+          lines=open(sys.argv[1]).read().splitlines()
+          marker="OWNED_NATIVE_STAGE4_DRIVER "
+          rows=[ast.literal_eval(l.split(marker,1)[1]) for l in lines if marker in l]
+          n=int(sys.argv[2])
+          assert len(rows)==1 and rows[0]["load"]==n
+          assert rows[0]["healthy"]==n-2 and rows[0]["hold_events"]==2*(n-2)
+          assert rows[0]["fake_sells"]==n and rows[0]["duplicates"]==0 and rows[0]["unresolved"]==2
+          assert rows[0]["clean_stop_restart"] is True and rows[0]["distinct_exchange_receipt_s"]==1
+          assert 0<rows[0]["max_actual_completion_gap_ms"] and 0<rows[0]["max_native_signal_submit_ms"]
+          PY
+              marker_rc=$?
+              if [ "$marker_rc" != 0 ]; then rc=1; fi
+            fi
+            echo "=== owned driver load $n ==="
+            cat "$log"
+          done
+          echo "$rc" > "$RUNNER_TEMP/cc-results/owned-driver.rc"
+      - name: Strengthen exact KR owned test-only fixture with second-wave canonical proof
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cc-union"
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib,ast
+          p=Path("tests/compact_core_v4_db/test_owned_kr_session_driver.py")
+          raw=p.read_bytes()
+          assert hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes(1)+raw).hexdigest()=="57f5151047289609896d56424926cfbb6c2d447a"
+          body=raw.decode()
+          old="        self.until(lambda:held(2)==set(healthy))\n"
+          new=old+("        self.until(lambda:all(driver.health()[\"protection\"].get(s,{}).get(\"count\")==2 and "
+                   "driver.health()[\"protection\"].get(s,{}).get(\"last_status\")==\"CANONICAL_KR_PB1_THRESHOLD_HOLD_RECORDED\" for s in healthy))\n"
+                   "        print(\"OWNED_KR_CANONICAL_HOLD_WAVES\",dict(load=n,count=2*len(healthy),waves=2),flush=True)\n")
+          assert body.count(old)==1
+          body=body.replace(old,new,1)
+          ast.parse(body);p.write_text(body)
+          print("KR_OWNED_CANONICAL_FIXTURE_ADAPTED",hashlib.sha256(body.encode()).hexdigest())
+          PY
+          git diff --exit-code HEAD -- trader migrations
+      - name: Exact composed owned native KR session driver, parallel BUY, blocked Stage4 and 5/10/15 holdings
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          rc=0
+          for n in 5 10 15; do
+            log="$RUNNER_TEMP/cc-results/owned-kr-driver-$n.log"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" > "$log" 2>&1
+            reset_rc=$?
+            if [ "$reset_rc" != 0 ]; then rc=1; else
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_KR_DRIVER_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_kr_session_driver")
+          sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
+          PY
+              test_rc=$?
+              if [ "$test_rc" != 0 ]; then rc=1; fi
+              # Missing actual native-cadence output is a failed proof even
+              # if unittest exits zero, e.g. an accidentally skipped matrix.
+              python - "$log" "$n" <<'PY'
+          import ast,sys
+          lines=open(sys.argv[1]).read().splitlines()
+          marker="OWNED_KR_NATIVE_DRIVER "
+          rows=[ast.literal_eval(l.split(marker,1)[1]) for l in lines if marker in l]
+          n=int(sys.argv[2]);assert len(rows)==1 and rows[0]["load"]==n
+          r=rows[0]
+          assert r["healthy"]==n-2 and r["actual_hold_callbacks"]==2*(n-2)
+          assert r["fake_sells"]==n and r["fake_buys"]==1 and r["settled_sell"]==10 and r["settled_buy"]==2
+          assert r["duplicates"]==0 and r["unresolved_old"]==2 and r["clean_pm_restart"] is True
+          assert 0<r["max_hold_callback_gap_ms"]<=60000 and 0<r["max_signal_submit_ms"]<=60000
+          marker="OWNED_KR_CANONICAL_HOLD_WAVES "
+          rows=[ast.literal_eval(l.split(marker,1)[1]) for l in lines if marker in l]
+          assert len(rows)==1 and rows[0]==dict(load=n,count=2*(n-2),waves=2)
+          marker="OWNED_KR_KODEX_EXCLUSIVE_NATIVE "
+          rows=[ast.literal_eval(l.split(marker,1)[1]) for l in lines if marker in l]
+          assert len(rows)==2 and {r["side"] for r in rows}=={"BUY","SELL"}
+          for r in rows:
+              assert (r["qty"],r["partial"],r["final"],r["holding"])==((14,5,14,80) if r["side"]=="BUY" else (33,10,33,33))
+              assert r["duplicate"]==r["pb1_orders"]==0 and r["restart_replay"] is True
+          PY
+              marker_rc=$?
+              if [ "$marker_rc" != 0 ]; then rc=1; fi
+            fi
+            echo "=== owned KR driver load $n ==="
+            cat "$log"
+          done
+          echo "$rc" > "$RUNNER_TEMP/cc-results/owned-kr-driver.rc"
+      - name: Same-proof exact #845 standalone vs fifteen-head KR threshold HOLD cost with unverified predecessor separate
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results"
+          cd "$RUNNER_TEMP/cc-union"
+          rc=0
+          nineteen=$(git rev-parse "$HISTORICAL_HEAD^1^1^1^1^1")
+          worker=$(git rev-parse "$HISTORICAL_HEAD^1^1^1^1^2")
+          eighteen=$(git rev-parse "$nineteen^1")
+          admission=$(git rev-parse "$nineteen^2")
+          if [ "$worker" != "dda527c3ad470cc83643f68bdc4be58b78742a9f" ] || [ "$admission" != "c9b2a1adaf44712d074f7719caebc27125c022dc" ] || [ "$(git rev-parse "$eighteen^{tree}")" != "db4f13db29fa669428ab0243ac2d1d03777385d3" ];then
+            echo "Unexpected prior eighteen or owned admission/cash worker identity";exit 1
+          fi
+          seventeen=$(git rev-parse "$eighteen^1")
+          cash=$(git rev-parse "$eighteen^2")
+          if [ "$cash" != "81c7ad88b5d905f9b11415636e287262159d3873" ] || [ "$(git rev-parse "$seventeen^{tree}")" != "5d2e879554d867d98b04327b58a513c59a9b9e75" ];then
+            echo "Unexpected prior seventeen or original cash identity";exit 1
+          fi
+          sixteen=$(git rev-parse "$seventeen^1")
+          minute=$(git rev-parse "$seventeen^2")
+          fifteen=$(git rev-parse "$sixteen^1")
+          process=$(git rev-parse "$sixteen^2")
+          if [ "$minute" != "23f069b9394dca2d09f2a7a877154c0269263fd4" ] || [ "$process" != "1a567322779334c970fca28e8691455c8ce220bb" ] || [ "$(git rev-parse "$fifteen^{tree}")" != "752cef0d249a401109c9c874abbb420122fbad3a" ];then
+            echo "Unexpected prior fifteen or process/minute identity";exit 1
+          fi
+          fourteen=$(git rev-parse "$fifteen^1")
+          cadence=$(git rev-parse "$fifteen^2")
+          thirteen=$(git rev-parse "$fourteen^1")
+          urgent=$(git rev-parse "$fourteen^2")
+          if [ "$cadence" != "f33b020b858d3591581a82a446cd402a8117a198" ] || [ "$urgent" != "3fb67293bed9b76592540b640f0f52feb81eba39" ] || [ "$(git rev-parse "$thirteen^{tree}")" != "e9b694bacaaddefad78298f5268638bb3bc735d4" ];then
+            echo "Unexpected exact cadence/urgent predecessor";exit 1
+          fi
+          twelve=$(git rev-parse "$thirteen^1")
+          guard=$(git rev-parse "$thirteen^2")
+          if [ "$guard" != "9a86b8f01b7d74fb0526e838b75d89bd102516c6" ] || [ "$(git rev-parse "$twelve^{tree}")" != "cff3d15faabf5bb0ec95bd3fba97a33fdc58b3d2" ]; then
+            echo "unexpected physical guard predecessor";exit 1
+          fi
+          eleven=$(git rev-parse "$twelve^1")
+          pin=$(git rev-parse "$twelve^2")
+          tree=$(git rev-parse "$eleven^{tree}")
+          if [ "$pin" != "b58ada3c3dc29b6f689017cf06669c72080b1a62" ] || [ "$tree" != "9e1f12d9818a1fe87c6c299ec625d1ae9df189b7" ]; then
+            echo "Unexpected KR HOLD predecessor $tree / $pin"
+            echo 1 > "$root/kr-hold.rc";exit 0
+          fi
+          git worktree add --detach "$RUNNER_TEMP/cc-kr-hold-old" "$eleven" || rc=1
+          git worktree add --detach "$RUNNER_TEMP/cc-kr-hold-standalone" "$pin" || rc=1
+          cp tests/compact_core_v4_db/test_kr_native_hold_health.py "$RUNNER_TEMP/cc-kr-hold-old/tests/compact_core_v4_db/" || rc=1
+          for arm in old standalone; do
+            mkdir -p "$RUNNER_TEMP/cc-kr-hold-$arm/validation"
+            cp validation/cc_v4_incident_native_replay_20261231.py "$RUNNER_TEMP/cc-kr-hold-$arm/validation/" || rc=1
+            git -C "$RUNNER_TEMP/cc-kr-hold-$arm" diff --exit-code HEAD -- trader migrations || rc=1
+          done
+          if [ "$rc" != 0 ];then echo "$rc" > "$root/kr-hold.rc";exit 0;fi
+          sha256sum tests/compact_core_v4_db/test_kr_native_hold_health.py "$RUNNER_TEMP/cc-kr-hold-old/tests/compact_core_v4_db/test_kr_native_hold_health.py" "$RUNNER_TEMP/cc-kr-hold-standalone/tests/compact_core_v4_db/test_kr_native_hold_health.py"
+          for rep in 0 1; do
+            if [ "$rep" = 0 ];then arms="old standalone union";else arms="union standalone old";fi
+            for arm in $arms; do
+              if [ "$arm" = union ];then work="$RUNNER_TEMP/cc-union";else work="$RUNNER_TEMP/cc-kr-hold-$arm";fi
+              if [ "$arm" = old ];then base=1;else base=0;fi
+              log="$root/kr-hold-$arm-$rep.log"
+              (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()") > "$log" 2>&1
+              reset_rc=$?
+              if [ "$reset_rc" != 0 ];then rc=1;else
+                (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_KR_HOLD_HEALTH_BASELINE="$base" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -) >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_kr_native_hold_health")
+          sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
+          PY
+                test_rc=$?
+                if [ "$test_rc" != 0 ];then rc=1;fi
+              fi
+              cat "$log"
+            done
+          done
+          python - <<'PY'
+          import ast,json,math,os,statistics
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])/"cc-results";marker="KR_NATIVE_HOLD_HEALTH_TIMING "
+          results={}
+          for arm in ("old","standalone","union"):
+              samples=[]
+              for rep in (0,1):
+                  rows=[ast.literal_eval(l.split(marker,1)[1]) for l in (root/f"kr-hold-{arm}-{rep}.log").read_text().splitlines() if marker in l]
+                  assert len(rows)==1
+                  row=rows[0];baseline=arm=="old"
+                  assert row["baseline"] is baseline and row["restart"] is True and row["duplicate"]==0
+                  assert row["status"]==("KR_NO_ORDER_HEALTH_UNVERIFIED:KR_NATIVE_PROTECTION_NOT_TRIGGERED" if baseline else "CANONICAL_KR_PB1_THRESHOLD_HOLD_RECORDED")
+                  assert len(row["elapsed"])==20 and all(type(x) in (int,float) and math.isfinite(x) and x>0 for x in row["elapsed"])
+                  samples.extend(row["elapsed"])
+              a=sorted(samples);results[arm]=dict(n=len(a),mean=statistics.mean(a),p50=statistics.median(a),p95=a[math.ceil(.95*len(a))-1],max=a[-1],samples=samples)
+          # Exact standalone #845 and integrated #845 have the same safety
+          # proof; the old 11-head arm does not. Report added diagnostic cost
+          # without calling the different-evidence comparison a speed gain.
+          failures=[field for field,tolerance in (("mean",.10),("p95",.15))
+                    if results["union"][field]>results["standalone"][field]*(1+tolerance)]
+          summary=dict(results=results,same_proof_material_regressions=failures,
+              label="isolated native threshold HOLD callback only; old unverified differs in proof; exact standalone vs union same proof")
+          print("V4_KR_HOLD_INTEGRATED="+json.dumps(summary,sort_keys=True),flush=True)
+          (root/"kr-hold-report.json").write_text(json.dumps(summary,indent=2))
+          assert not failures,"same-proof KR integrated threshold HOLD latency material regression"
+          PY
+          parse_rc=$?
+          if [ "$parse_rc" != 0 ];then rc=1;fi
+          echo "$rc" > "$root/kr-hold.rc"
+      - name: Conditional KR same-proof threshold HOLD phase and SQL attribution (diagnostic only)
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results";rc=0
+          if [ "$(cat "$root/kr-hold.rc" 2>/dev/null)" = "0" ];then
+            echo "Exact KR same-proof gate passed; previous failure retained; no repeat";exit 0
+          fi
+          cd "$RUNNER_TEMP/cc-union"
+          solo="$RUNNER_TEMP/cc-kr-hold-phase-solo";merged="$RUNNER_TEMP/cc-kr-hold-phase-union"
+          git worktree add --detach "$solo" b58ada3c3dc29b6f689017cf06669c72080b1a62 || rc=1
+          git worktree add --detach "$merged" HEAD || rc=1
+          for tree in "$solo" "$merged";do
+            mkdir -p "$tree/validation"
+            cp validation/cc_v4_incident_native_replay_20261231.py "$tree/validation/" || rc=1
+            cp "$GITHUB_WORKSPACE/validation/cc_v4_kr_hold_phase_20261231.py" "$tree/validation/" || rc=1
+            git -C "$tree" diff --exit-code HEAD -- trader migrations || rc=1
+            (cd "$tree" && cmp tests/compact_core_v4_db/test_kr_native_hold_health.py <(git show b58ada3c3dc29b6f689017cf06669c72080b1a62:tests/compact_core_v4_db/test_kr_native_hold_health.py)) || rc=1
+          done
+          if [ "$rc" != 0 ];then echo 1 > "$root/kr-hold-phase-diagnostic.rc";exit 0;fi
+          for rep in 0 1;do
+            if [ "$rep" = 0 ];then arms="solo merged";else arms="merged solo";fi
+            for arm in $arms;do
+              if [ "$arm" = solo ];then work="$solo";else work="$merged";fi
+              log="$root/kr-hold-phase-$arm-$rep.log"
+              (
+                cd "$work"
+                env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" || exit 1
+                env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python validation/cc_v4_kr_hold_phase_20261231.py
+              ) > "$log" 2>&1
+              if [ "$?" != 0 ];then rc=1;fi
+              cat "$log"
+            done
+          done
+          python - "$root" <<'PY'
+          import json,math,statistics,sys
+          from pathlib import Path
+          root=Path(sys.argv[1]);arms={}
+          def stats(xs):
+              a=sorted(xs);return dict(n=len(a),mean=statistics.mean(a),p50=statistics.median(a),p95=a[math.ceil(.95*len(a))-1],max=a[-1])
+          for arm in ("solo","merged"):
+              samples=[]
+              for rep in (0,1):
+                  log=(root/f"kr-hold-phase-{arm}-{rep}.log").read_text().splitlines()
+                  rows=[json.loads(l.split("V4_KR_HOLD_PHASE_TRACE=",1)[1])["rows"] for l in log if "V4_KR_HOLD_PHASE_TRACE=" in l]
+                  assert len(rows)==1 and len(rows[0])==20
+                  samples.extend(rows[0])
+              keys={k for r in samples for k in r["phases"]};sql_keys={k for r in samples for k in r["sql"]}
+              arms[arm]=dict(wall=stats([r["wall_ms"] for r in samples]),cpu=stats([r["cpu_ms"] for r in samples]),
+                  gc=stats([r["gc_collections"] for r in samples]),phase_wall_inclusive={k:stats([r["phases"].get(k,{}).get("wall_ms",0.) for r in samples]) for k in keys},
+                  sql_success_wall={k:stats([r["sql"].get(k,{}).get("wall_ms",0.) for r in samples]) for k in sql_keys},
+                  sql_success_count={k:stats([r["sql"].get(k,{}).get("n",0) for r in samples]) for k in sql_keys})
+          print("V4_KR_HOLD_PHASE_DIAGNOSTIC="+json.dumps(arms,sort_keys=True),flush=True)
+          PY
+          if [ "$?" != 0 ];then rc=1;fi
+          echo "$rc" > "$root/kr-hold-phase-diagnostic.rc"
+          # This separate diagnostic never replaces original kr-hold.rc.
+      - name: Actual composed KR HOLD transient lock failure, persistent and urgent preemption
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results";rc=0
+          cd "$RUNNER_TEMP/cc-union"
+          git worktree add --detach "$RUNNER_TEMP/cc-kr-hold-retry-old" 78a530937aff6277de258ddb28b05c26d7355691 || rc=1
+          cp tests/compact_core_v4_db/test_kr_hold_lock_contention.py "$RUNNER_TEMP/cc-kr-hold-retry-old/tests/compact_core_v4_db/" || rc=1
+          mkdir -p "$RUNNER_TEMP/cc-kr-hold-retry-old/validation"
+          cp validation/cc_v4_incident_native_replay_20261231.py "$RUNNER_TEMP/cc-kr-hold-retry-old/validation/" || rc=1
+          git -C "$RUNNER_TEMP/cc-kr-hold-retry-old" diff --exit-code HEAD -- trader migrations || rc=1
+          if [ "$rc" != 0 ];then echo "$rc" > "$root/kr-hold-retry.rc";exit 0;fi
+          for arm in old new; do
+            if [ "$arm" = old ];then work="$RUNNER_TEMP/cc-kr-hold-retry-old";base=1;else work="$RUNNER_TEMP/cc-union";base=0;fi
+            log="$root/kr-hold-retry-$arm.log"
+            (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()") > "$log" 2>&1
+            reset_rc=$?
+            if [ "$reset_rc" != 0 ];then rc=1;else
+              (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_KR_HOLD_RETRY_BASELINE="$base" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -) >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_kr_hold_lock_contention")
+          sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
+          PY
+              if [ "$?" != 0 ];then rc=1;fi
+            fi
+            cat "$log"
+          done
+          python - <<'PY'
+          import ast,os
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])/"cc-results"
+          def rows(arm,marker):
+              marker+=" "
+              return [ast.literal_eval(l.split(marker,1)[1]) for l in (root/f"kr-hold-retry-{arm}.log").read_text().splitlines() if marker in l]
+          for arm in ("old","new"):
+              r=rows(arm,"KR_NATIVE_HOLD_LOCK_RETRY")
+              assert len(r)==1 and r[0]["baseline"] is (arm=="old") and r[0]["errors"]==1 and r[0]["duplicate"]==0
+              assert r[0]["status"]==("KR_NO_ORDER_HEALTH_UNVERIFIED:KR_NATIVE_PROTECTION_NOT_TRIGGERED" if arm=="old" else "CANONICAL_KR_PB1_THRESHOLD_HOLD_RECORDED")
+          p=rows("new","KR_NATIVE_HOLD_LOCK_RETRY_PERSISTENT")
+          u=rows("new","KR_NATIVE_HOLD_LOCK_RETRY_URGENT")
+          assert len(p)==1 and p[0]["errors"]==3 and p[0]["unknown"] is True
+          assert len(u)==1 and u[0]==dict(old_state="PENDING",fake_sells=1,duplicate=0)
+          PY
+          if [ "$?" != 0 ];then rc=1;fi
+          echo "$rc" > "$root/kr-hold-retry.rc"
+      - name: Exact #845 updated shared-term contention, same-event rollback and urgent protection
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results";rc=0
+          cd "$RUNNER_TEMP/cc-union"
+          old="$RUNNER_TEMP/cc-kr-shared-old";race="$RUNNER_TEMP/cc-kr-race-old";cross="$RUNNER_TEMP/cc-kr-cross-buy-old"
+          git worktree add --detach "$old" b58ada3c3dc29b6f689017cf06669c72080b1a62 || rc=1
+          git worktree add --detach "$race" be70a59990b820fff23f186914135e630bd815b5 || rc=1
+          git worktree add --detach "$cross" 381babc1731d657cec29e577a3839a5f82898222 || rc=1
+          # Both predecessor checkouts receive only the exact test harness;
+          # they never receive current product code.
+          for arm in "$old" "$race" "$cross";do
+            cp tests/compact_core_v4_db/test_kr_hold_lock_contention.py "$arm/tests/compact_core_v4_db/" || rc=1
+            git -C "$arm" diff --exit-code HEAD -- trader migrations || rc=1
+          done
+          if [ "$rc" != 0 ];then echo "$rc" > "$root/kr-hold-shared-current.rc";exit 0;fi
+          cat > "$RUNNER_TEMP/kr_shared_exact_suite.py" <<'PY'
+          import pathlib,unittest,os
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          arm=os.environ["CC_KR_SHARED_ARM"]
+          base="test_kr_hold_lock_contention"
+          names={"old":base+".KRHoldLockContention.test_shared_term_read_ignores_unrelated_exclusive_lane",
+                 "race":base+".KRHoldLockContention.test_shared_hold_same_claim_concurrent_reservation_rollback",
+                 "cross":base+".KRHoldLockContention.test_shared_hold_cross_buy_link_is_not_downgraded","new":base}
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName(names[arm]))
+          assert r.testsRun==(11 if arm=="new" else 1) and not r.skipped and r.wasSuccessful()
+          PY
+          for arm in old race cross new;do
+            case "$arm" in old) work="$old";shared=1;raceflag=0;crossflag=0;;race) work="$race";shared=0;raceflag=1;crossflag=0;;cross) work="$cross";shared=0;raceflag=0;crossflag=1;;new) work="$RUNNER_TEMP/cc-union";shared=0;raceflag=0;crossflag=0;;esac
+            log="$root/kr-hold-shared-$arm.log"
+            (cd "$RUNNER_TEMP/cc-union" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()") || { rc=1;continue; }
+            (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_KR_SHARED_ARM="$arm" CC_V4_KR_HOLD_SHARED_BASELINE="$shared" CC_V4_KR_HOLD_RACE_BASELINE="$raceflag" CC_V4_KR_HOLD_CROSS_BUY_BASELINE="$crossflag" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/kr_shared_exact_suite.py") > "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;fi
+            cat "$log"
+          done
+          python - <<'PY'
+          import ast,os,math
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])/"cc-results"
+          def rows(arm,label):
+              label+=" "
+              return [ast.literal_eval(l.split(label,1)[1]) for l in (root/f"kr-hold-shared-{arm}.log").read_text().splitlines() if label in l]
+          for arm in ("old","new"):
+              p=rows(arm,"KR_NATIVE_HOLD_SHARED_TERM_LANE")
+              assert len(p)==1 and p[0]["baseline"] is (arm=="old") and p[0]["errors"]==(3 if arm=="old" else 0) and p[0]["duplicate"]==0
+              assert p[0]["status"]==("KR_NO_ORDER_HEALTH_UNVERIFIED:KR_NATIVE_PROTECTION_NOT_TRIGGERED" if arm=="old" else "CANONICAL_KR_PB1_THRESHOLD_HOLD_RECORDED")
+              assert math.isfinite(p[0]["elapsed_ms"]) and p[0]["elapsed_ms"]>0
+          for arm in ("race","cross","new"):
+              r=rows(arm,"KR_NATIVE_SHARED_HOLD_RESERVATION_RACE")
+              assert len(r)==(3 if arm=="new" else 1)
+              assert all(v["baseline"] is (arm=="race") and v["cross_buy_baseline"] is (arm=="cross") and v["rolled_back"] and v["fresh_fake_sell"]==1 and v["duplicate"]==0 for v in r)
+              assert {v["tamper"] for v in r}==({False,True,"buy"} if arm=="new" else {"buy"} if arm=="cross" else {False})
+          PY
+          if [ "$?" != 0 ];then rc=1;fi
+          echo "$rc" > "$root/kr-hold-shared-current.rc"
+      - name: Same-safety nine-head predecessor vs thirteen-head dedicated TQQQ native lifecycle and timing
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          rc=0
+          # Exact first parent of the preceding #842 validation merge is
+          # the independently tested prior nine-head tree, not an older
+          # unsafe checkout. No product source copied into that baseline.
+          nineteen=$(git rev-parse "$HISTORICAL_HEAD^1^1^1^1^1")
+          worker=$(git rev-parse "$HISTORICAL_HEAD^1^1^1^1^2")
+          eighteen=$(git rev-parse "$nineteen^1")
+          admission=$(git rev-parse "$nineteen^2")
+          if [ "$worker" != "dda527c3ad470cc83643f68bdc4be58b78742a9f" ] || [ "$admission" != "c9b2a1adaf44712d074f7719caebc27125c022dc" ] || [ "$(git rev-parse "$eighteen^{tree}")" != "db4f13db29fa669428ab0243ac2d1d03777385d3" ];then
+            echo "Unexpected prior eighteen or owned admission/cash worker identity";exit 1
+          fi
+          seventeen=$(git rev-parse "$eighteen^1")
+          cash=$(git rev-parse "$eighteen^2")
+          if [ "$cash" != "81c7ad88b5d905f9b11415636e287262159d3873" ] || [ "$(git rev-parse "$seventeen^{tree}")" != "5d2e879554d867d98b04327b58a513c59a9b9e75" ];then
+            echo "Unexpected prior seventeen or original cash identity";exit 1
+          fi
+          sixteen=$(git rev-parse "$seventeen^1")
+          minute=$(git rev-parse "$seventeen^2")
+          fifteen=$(git rev-parse "$sixteen^1")
+          process=$(git rev-parse "$sixteen^2")
+          if [ "$minute" != "23f069b9394dca2d09f2a7a877154c0269263fd4" ] || [ "$process" != "1a567322779334c970fca28e8691455c8ce220bb" ] || [ "$(git rev-parse "$fifteen^{tree}")" != "752cef0d249a401109c9c874abbb420122fbad3a" ];then
+            echo "Unexpected prior fifteen or process/minute identity";exit 1
+          fi
+          fourteen=$(git rev-parse "$fifteen^1")
+          cadence=$(git rev-parse "$fifteen^2")
+          thirteen=$(git rev-parse "$fourteen^1")
+          urgent=$(git rev-parse "$fourteen^2")
+          if [ "$cadence" != "f33b020b858d3591581a82a446cd402a8117a198" ] || [ "$urgent" != "3fb67293bed9b76592540b640f0f52feb81eba39" ] || [ "$(git rev-parse "$thirteen^{tree}")" != "e9b694bacaaddefad78298f5268638bb3bc735d4" ];then
+            echo "Unexpected exact cadence/urgent predecessor";exit 1
+          fi
+          twelve=$(git rev-parse "$thirteen^1")
+          guard=$(git rev-parse "$thirteen^2")
+          if [ "$guard" != "9a86b8f01b7d74fb0526e838b75d89bd102516c6" ] || [ "$(git rev-parse "$twelve^{tree}")" != "cff3d15faabf5bb0ec95bd3fba97a33fdc58b3d2" ]; then
+            echo "unexpected physical guard predecessor";exit 1
+          fi
+          eleven=$(git rev-parse "$twelve^1")
+          hold=$(git rev-parse "$twelve^2")
+          eleven_tree=$(git rev-parse "$eleven^{tree}")
+          ten=$(git rev-parse "$eleven^1")
+          kr=$(git rev-parse "$eleven^2")
+          ten_tree=$(git rev-parse "$ten^{tree}")
+          old=$(git rev-parse "$ten^1")
+          last=$(git rev-parse "$ten^2")
+          tree=$(git rev-parse "$old^{tree}")
+          if [ "$hold" != "b58ada3c3dc29b6f689017cf06669c72080b1a62" ] || [ "$eleven_tree" != "9e1f12d9818a1fe87c6c299ec625d1ae9df189b7" ] || [ "$kr" != "67a1a3c094711f593991592b198c383dc060df7b" ] || [ "$ten_tree" != "6fcbdc956e87f9079e2dd69440c8f6b403e6fc67" ] || [ "$last" != "43105ca33a8fe76a3bedc91c7ae89b3097480167" ] || [ "$tree" != "0b95190f3f560cd7d5a79d2cd21faf8bfb12aeeb" ]; then
+            echo "Unexpected predecessor tree: $old $tree $last $ten_tree $kr"
+            echo 1 > "$RUNNER_TEMP/cc-results/tqqq-owned.rc"
+            exit 0
+          fi
+          git worktree add --detach "$RUNNER_TEMP/cc-tqqq-old" "$old" || rc=1
+          cp tests/compact_core_v4_db/test_owned_tqqq_health.py "$RUNNER_TEMP/cc-tqqq-old/tests/compact_core_v4_db/" || rc=1
+          mkdir -p "$RUNNER_TEMP/cc-tqqq-old/validation"
+          cp validation/cc_v4_incident_native_replay_20261231.py "$RUNNER_TEMP/cc-tqqq-old/validation/" || rc=1
+          git -C "$RUNNER_TEMP/cc-tqqq-old" diff --exit-code HEAD -- trader migrations || rc=1
+          if [ "$rc" != 0 ]; then echo "$rc" > "$RUNNER_TEMP/cc-results/tqqq-owned.rc";exit 0;fi
+          sha256sum tests/compact_core_v4_db/test_owned_tqqq_health.py "$RUNNER_TEMP/cc-tqqq-old/tests/compact_core_v4_db/test_owned_tqqq_health.py"
+          # Two independent identical 20-sample runs per arm, reverse arm order.
+          for rep in 0 1; do
+            if [ "$rep" = 0 ]; then arms="old new";else arms="new old";fi
+            for arm in $arms; do
+              if [ "$arm" = old ]; then work="$RUNNER_TEMP/cc-tqqq-old";base=1;else work="$RUNNER_TEMP/cc-union";base=0;fi
+              log="$RUNNER_TEMP/cc-results/tqqq-$arm-$rep.log"
+              (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()") > "$log" 2>&1
+              reset_rc=$?
+              if [ "$reset_rc" != 0 ]; then rc=1;else
+                (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_TQQQ_HEALTH_BASELINE="$base" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -) >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_tqqq_health")
+          sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
+          PY
+                test_rc=$?
+                if [ "$test_rc" != 0 ]; then rc=1;fi
+              fi
+              echo "=== TQQQ $arm $rep ==="
+              cat "$log"
+            done
+          done
+          python - <<'PY'
+          import ast,json,math,os,statistics
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])/"cc-results"
+          def exact(lines,marker):
+              matches=[ast.literal_eval(l.split(marker+" ",1)[1]) for l in lines if marker+" " in l]
+              assert len(matches)==1,marker
+              return matches[0]
+          rows={}
+          for arm in ("old","new"):
+              samples=[]
+              for rep in (0,1):
+                  lines=(root/f"tqqq-{arm}-{rep}.log").read_text().splitlines()
+                  hold=exact(lines,"TQQQ_OWNED_HOLD_HEALTH");buy=exact(lines,"TQQQ_OWNED_BUY_HEALTH")
+                  joint=exact(lines,"TQQQ_JOINT_WAIT_HEALTH");perf=exact(lines,"TQQQ_SAME_INPUT_HOLD_TIMING")
+                  baseline=arm=="old"
+                  assert all(r["baseline"] is baseline for r in (hold,buy,joint,perf))
+                  assert hold["status"]==("DEDICATED_NO_ORDER_HEALTH_UNVERIFIED" if baseline else "CANONICAL_DEDICATED_HOLD_RECORDED")
+                  assert buy["status"]==("DEDICATED_BUY_OR_OTHER_HEALTH_UNVERIFIED" if baseline else "EXACT_DEDICATED_BUY_RESERVATION_LINK")
+                  assert hold["sells"]==buy["buys"]==1 and hold["duplicate"]==buy["duplicate"]==0 and buy["filled_qty"]==4
+                  assert joint["zero_orders"] is True and len(perf["samples"])==20
+                  assert all(s["sql"]==12 and 0<s["critical_ms"]<=s["total_ms"] and math.isfinite(s["total_ms"]) for s in perf["samples"])
+                  samples.extend(perf["samples"])
+              def stats(key):
+                  a=sorted(x[key] for x in samples)
+                  return dict(n=len(a),mean=statistics.mean(a),p50=statistics.median(a),p95=a[math.ceil(.95*len(a))-1],max=a[-1])
+              rows[arm]=dict(total_ms=stats("total_ms"),writer_lock_to_precommit_ms=stats("critical_ms"),sql=[s["sql"] for s in samples])
+          # Diagnostic addition must not materially slow identical already
+          # evaluated HOLDs. No claim of global speedup; lock interval ends
+          # before commit acknowledgement, and no wall sample is omitted.
+          failures=[]
+          for key in ("total_ms","writer_lock_to_precommit_ms"):
+              for field,tolerance in (("mean",.10),("p95",.15)):
+                  if rows["new"][key][field]>rows["old"][key][field]*(1+tolerance):failures.append((key,field))
+          result=dict(rows=rows,old_tree="0b95190f3f560cd7d5a79d2cd21faf8bfb12aeeb",new_heads=["43105ca33a8fe76a3bedc91c7ae89b3097480167","67a1a3c094711f593991592b198c383dc060df7b","b58ada3c3dc29b6f689017cf06669c72080b1a62","9a86b8f01b7d74fb0526e838b75d89bd102516c6","3fb67293bed9b76592540b640f0f52feb81eba39","f33b020b858d3591581a82a446cd402a8117a198","1a567322779334c970fca28e8691455c8ce220bb","23f069b9394dca2d09f2a7a877154c0269263fd4","81c7ad88b5d905f9b11415636e287262159d3873","c9b2a1adaf44712d074f7719caebc27125c022dc","dda527c3ad470cc83643f68bdc4be58b78742a9f","ca7ab4654ccad77d4c353645b3ebfed1d21203a3","05e8f1a9ffad10f5addf2536d5e31e1d960f3386","01c230fb0c7c70cfb7163ce293def26abf458840","a5a03941cf6c87b892cbe333b740b14583dab6ba","d616c92808510b22ad98763004697abef32ce31b","9c9a51493579352fae7fd695dd908cbbeec6323a","e7da212a2ec041441b3c299acda124739b1811d3","dcfa23b7c27aef5da686a45d924b90e64894047c","2675421f7081b05cf4f4341468b228c694c569ec","48d2d14a9823072c3d21ea762fe02df6b51f5670","d355f90ed0ad1304586368ad3aa010bc712c8a5c","ee2ab2138b0becd74c27729ac4be561d0e810455","71d47daf8ea2bf83cbbf3ed0e4381127c300e694","a42701a066f0a2d17f626b6dd301ec4bc893bf07","42f58bcfd65f8c5131b9700e57825d79c53a863a","3b34b90aaae2e6a674f4abe4c1109ba1cd338229","0c4b5df61c24022144654ad648a15476dac48331"],current_tree="69e5628fe45cf443c746ca440a638a226be782c6",
+              timing_material_regressions=failures)
+          print("V4_TQQQ_OWNED_INTEGRATED="+json.dumps(result,sort_keys=True),flush=True)
+          (root/"tqqq-report.json").write_text(json.dumps(result,indent=2))
+          assert not failures,"dedicated health added material same-input HOLD latency; do not claim readiness"
+          PY
+          parse_rc=$?
+          if [ "$parse_rc" != 0 ]; then rc=1;fi
+          echo "$rc" > "$RUNNER_TEMP/cc-results/tqqq-owned.rc"
+      - name: Attribute exact TQQQ HOLD tail to measured policy/source/SQL/GC phases
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results"
+          rc=0
+          for arm in old new; do
+            if [ "$arm" = old ]; then work="$RUNNER_TEMP/cc-tqqq-old";else work="$RUNNER_TEMP/cc-union";fi
+            cp validation/cc_v4_tqqq_hold_phase_20261231.py "$work/validation/" || rc=1
+            git -C "$work" diff --exit-code HEAD -- trader migrations || rc=1
+          done
+          if [ "$rc" != 0 ]; then echo "$rc" > "$root/tqqq-phase.rc";exit 0;fi
+          for rep in 0 1; do
+            if [ "$rep" = 0 ]; then arms="old new";else arms="new old";fi
+            for arm in $arms; do
+              if [ "$arm" = old ]; then work="$RUNNER_TEMP/cc-tqqq-old";base=1;else work="$RUNNER_TEMP/cc-union";base=0;fi
+              log="$root/tqqq-phase-$arm-$rep.log"
+              (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()") > "$log" 2>&1
+              reset_rc=$?
+              if [ "$reset_rc" != 0 ]; then rc=1;else
+                (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_TQQQ_HEALTH_BASELINE="$base" CC_V4_TQQQ_PHASE_REP="$rep" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -) >> "$log" 2>&1 <<'PY'
+          import pathlib,sys,os
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          sys.path.insert(0,"validation")
+          from cc_v4_tqqq_hold_phase_20261231 import main
+          main(int(os.environ["CC_V4_TQQQ_PHASE_REP"]))
+          PY
+                test_rc=$?
+                if [ "$test_rc" != 0 ]; then rc=1;fi
+              fi
+              cat "$log"
+            done
+          done
+          python - <<'PY'
+          import json,math,os,statistics
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])/"cc-results";marker="V4_TQQQ_PHASE_SAMPLE="
+          rows={}
+          for arm in ("old","new"):
+              selected=[]
+              for rep in (0,1):
+                  sample=[json.loads(l.split(marker,1)[1]) for l in (root/f"tqqq-phase-{arm}-{rep}.log").read_text().splitlines() if l.startswith(marker)]
+                  assert len(sample)==20 and {s["index"] for s in sample}==set(range(1,21))
+                  assert all(s["rep"]==rep and s["baseline"] is (arm=="old") and s["sql_count"]==12 and 0<s["writer_ms"]<=s["total_ms"] for s in sample)
+                  selected.extend(sample)
+              rows[arm]=selected
+          def stats(xs):
+              a=sorted(xs);return dict(n=len(a),mean=statistics.mean(a),p50=statistics.median(a),p95=a[math.ceil(.95*len(a))-1],max=a[-1])
+          keys=("total_ms","writer_ms","cpu_ms","gc_ms","gc_count","sql_ms","sql_max_ms","writer_select_ms","locked_sql_ms")
+          phases=sorted({p for v in rows.values() for r in v for p in r["phase_inclusive_ms"]})
+          summary={a:dict(total={k:stats([r[k] for r in v]) for k in keys},
+              phase_inclusive={p:stats([r["phase_inclusive_ms"].get(p,0.) for r in v]) for p in phases},
+              worst_total=sorted(v,key=lambda x:x["total_ms"],reverse=True)[:4],
+              worst_writer=sorted(v,key=lambda x:x["writer_ms"],reverse=True)[:4]) for a,v in rows.items()}
+          summary["label"]="instrumented diagnostic only: inclusive phase/SQL/GC, not additive; original strict uninstrumented timing gate unchanged"
+          print("V4_TQQQ_PHASE_ATTRIBUTION="+json.dumps(summary,sort_keys=True),flush=True)
+          (root/"tqqq-phase-report.json").write_text(json.dumps(summary,indent=2))
+          PY
+          parse_rc=$?
+          if [ "$parse_rc" != 0 ]; then rc=1;fi
+          echo "$rc" > "$root/tqqq-phase.rc"
+      - name: Exact composed shared physical account GET exclusion KR US 5/10/15, cleanup and cursor
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          root="$RUNNER_TEMP/cc-results";rc=0
+          for n in 5 10 15; do
+            log="$root/physical-$n.log"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" > "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;continue;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_BALANCE_CADENCE_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromNames(["test_owned_balance_physical_guard",
+              "test_recovery_scheduler.FairRecoveryContract.test_source_refusal_restores_original_cursor_for_multi_target_batch"])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==7 and not result.skipped and result.wasSuccessful()
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+            tail -n 40 "$log"
+            python - "$log" "$n" <<'PY'
+          import ast,sys,pathlib
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines()
+          def markers(name):
+              return [ast.literal_eval(l.split(name+" ",1)[1]) for l in lines if name+" {" in l]
+          rows=markers("OWNED_BALANCE_PHYSICAL_GUARD")
+          assert len(rows)==2 and {r["market"] for r in rows}=={"KR","US"}
+          assert all(r["load"]==int(sys.argv[2]) and r["max_concurrent_GET"]==1 for r in rows)
+          for name,key,value in (("OWNED_BALANCE_PHYSICAL_TERM_FENCE","new_GET_before_return",0),
+              ("OWNED_BALANCE_RETURNED_CLEANUP","backoff_GETs",0),
+              ("OWNED_BALANCE_RETURNED_SQL_FAULT","source_published",False),
+              ("OWNED_BALANCE_BOUNDARY_RELEASE_UNPROVEN","after_expiry_GETs",0)):
+              values=markers(name);assert len(values)==1 and values[0][key]==value
+          print("V4_PHYSICAL_GUARD_INTEGRATED",rows,flush=True)
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/physical.rc"
+      - name: Adapt exact #849 true-unavailable US case to #847 native same-symbol proof (validation only)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cc-union"
+          python - <<'PY'
+          import pathlib,subprocess
+          p=pathlib.Path("tests/compact_core_v4_db/test_owned_native_balance_cadence.py")
+          body=p.read_text()
+          exact=subprocess.check_output(["git","show","f33b020b858d3591581a82a446cd402a8117a198:"+str(p)],text=True)
+          assert body==exact,"unexpected cadence fixture divergence"
+          old='        target=self.healthy[1];self.send(target,False)\n'
+          new=("        target=self.healthy[1]\n"
+               "        if market==\"US\":\n"
+               "            from unittest.mock import patch\n"
+               "            original=self.driver._claim\n"
+               "            with patch.object(self.driver,\"_claim\",side_effect=lambda lane:\n"
+               "                    \"FIXTURE_ORDINARY_PB1_PAUSED\" if lane is Lane.PB1_PROTECTION else original(lane)):\n"
+               "                self.send(target,False)\n"
+               "        else:self.send(target,False)\n")
+          assert body.count(old)==1;body=body.replace(old,new,1)
+          old=("        # Cadence owns freshness, not unrelated advisory lifecycle. KR can\n"
+               "        # re-evaluate the same symbol. US has a separately reproduced old\n"
+               "        # urgent CLAIMED pre-reservation stale-custody gap; keep that symbol\n"
+               "        # explicitly fenced here and verify another fresh-sourced symbol.\n"
+               "        urgent_gap=False\n"
+               "        if market==\"US\":\n"
+               "            e=self.rt._inbox.events\n"
+               "            with self.engine.connect() as db:\n"
+               "                old=db.execute(sa.select(e).where(e.c.symbol==target,e.c.state==\"CLAIMED\")).mappings().one()\n"
+               "                self.assertIs(type(old[\"urgent_hard\"]),bool);self.assertIsNotNone(old[\"token\"])\n"
+               "                urgent_gap=old[\"urgent_hard\"]\n"
+               "                self.assertIsNone(db.execute(sa.select(self.g.reservations.c.attempt_id)\n"
+               "                    .where(self.g.reservations.c.symbol==target)).scalar_one_or_none())\n"
+               "            target=self.healthy[0]\n")
+          new=("        urgent_gap=False;exact_urgent_retired=False\n"
+               "        if market==\"US\":\n"
+               "            e=self.rt._inbox.events\n"
+               "            with self.engine.connect() as db:\n"
+               "                old=db.execute(sa.select(e).where(e.c.symbol==target,e.c.urgent_hard.is_(True))).mappings().one()\n"
+               "                self.assertEqual((\"NO_ORDER\",\"US_NATIVE_HARD_STOP_EXPIRED_BALANCE_NO_RESERVATION\",None,None),\n"
+               "                    (old[\"state\"],old[\"no_order_reason\"],old[\"token\"],old[\"term\"]))\n"
+               "                self.assertIsNone(db.execute(sa.select(self.g.reservations.c.attempt_id)\n"
+               "                    .where(self.g.reservations.c.symbol==target)).scalar_one_or_none())\n"
+               "            exact_urgent_retired=True\n")
+          assert body.count(old)==1;body=body.replace(old,new,1)
+          old="            US_same_symbol_urgent_gap=urgent_gap),flush=True)"
+          new="            US_same_symbol_urgent_gap=urgent_gap,US_exact_stale_urgent_retired=exact_urgent_retired),flush=True)"
+          assert body.count(old)==1;body=body.replace(old,new,1)
+          compile(body,str(p),"exec");p.write_text(body)
+          PY
+          git diff --exit-code HEAD -- trader migrations
+      - name: Actual composed urgent expiry and owned native balance cadence 5/10/15
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          root="$RUNNER_TEMP/cc-results";rc=0
+          for n in 5 10 15; do
+            log="$root/urgent-cadence-$n.log"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" > "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;continue;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_BALANCE_CADENCE_LOAD="$n" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromNames(["test_us_urgent_expired_custody","test_owned_native_balance_cadence"])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==16 and not result.skipped and result.wasSuccessful()
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+            tail -n 60 "$log"
+            python - "$log" "$n" <<'PY'
+          import ast,sys,pathlib
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines()
+          def markers(name):
+              return [ast.literal_eval(l.split(name+" ",1)[1]) for l in lines if name+" {" in l]
+          u=markers("US_URGENT_EXPIRED_BALANCE_NATIVE_REPLAY")
+          assert len(u)==1 and u[0]==dict(baseline=False,old_state="NO_ORDER",stale_no_attempt=True,restart=True,fresh_claim=True,fake_sells=1,duplicate=0)
+          rows=markers("OWNED_NATIVE_BALANCE_TRUE_UNAVAILABLE")
+          assert len(rows)==2 and {r["market"] for r in rows}=={"KR","US"}
+          assert all(r["load"]==int(sys.argv[2]) and r["blocked_expired_GETs"]==0 and r["stale_fake_orders"]==0
+              and r["recovered_GETs"]==1 and r["recovered_fake_sells"]==1 and r["duplicates"]==0
+              and r["US_same_symbol_urgent_gap"] is False for r in rows)
+          assert next(r for r in rows if r["market"]=="US")["US_exact_stale_urgent_retired"] is True
+          renewal=markers("OWNED_NATIVE_BALANCE_RENEWAL")
+          assert len(renewal)==2 and all(r["partial_full"] and r["healthy_protection"] and r["duplicates"]==0
+              and r["periodic_GETs"]==4 and r["after_stop_GETs"]==0 for r in renewal)
+          buys=markers("OWNED_NATIVE_BALANCE_BUY_ADMISSION")
+          assert len(buys)==2 and all(r["partial_admission"] is False and r["duplicates"]==0 for r in buys)
+          assert next(r for r in buys if r["market"]=="KR")["full_admission"] is True
+          assert next(r for r in buys if r["market"]=="US")["full_admission_unproven"] is False
+          print("V4_URGENT_CADENCE_INTEGRATED",rows,renewal,buys,flush=True)
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/urgent-cadence.rc"
+      - name: Actual composed owned native completed minute input and exact no-send ENTRY retirement 5/10/15
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          root="$RUNNER_TEMP/cc-results";rc=0
+          for n in 5 10 15;do
+            log="$root/owned-minute-$n.log"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" > "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;continue;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_MINUTE_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromNames(["test_owned_native_minute_entry.OwnedNativeMinuteCandidate",
+              "test_owned_native_minute_entry.ExactComposedExpiredEntry"])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==8 and not result.skipped and result.wasSuccessful()
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+            tail -100 "$log"
+            python - "$log" "$n" <<'PY'
+          import ast,sys,pathlib,math
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines();n=int(sys.argv[2])
+          def markers(name):
+              return [ast.literal_eval(l.split(name+" ",1)[1]) for l in lines if name+" {" in l]
+          rows=markers("OWNED_NATIVE_MINUTE_ENTRY")
+          assert len(rows)==2 and {r["market"] for r in rows}=={"KR","US"}
+          assert all(r["load"]==n and r["completed"]==38 and r["fake_buys"]==1 and r["duplicates"]==0
+              and r["protection_while_source_blocked"]==n and r["after_stop_source_calls"]==0
+              and r["restart_exact_replay"] and r["historical_orders"]==0
+              and all(math.isfinite(r[k]) and 0<r[k]<=60000 for k in (
+                  "source_release_to_callback_ms","source_release_to_fake_ms","protected_callback_max_ms")) for r in rows)
+          scope=markers("OWNED_NATIVE_MINUTE_EIGHT_SCOPE")
+          assert len(scope)==2 and all(r["candidates"]==8 and r["source_blocked"]==1 and r["other_sources_progress"]==7
+              and r["protection"]==n and r["duplicates"]==0 for r in scope)
+          assert {r["unverified_fifo_preserved"]:r["fake_buys"] for r in scope}=={False:1,True:0}
+          expiry=markers("OWNED_NATIVE_ENTRY_COMPOSED_EXPIRY")
+          assert len(expiry)==2 and {r["orphan_possible_send"]:(r["old_state"],r["fake_buys"],r["duplicates"]) for r in expiry}=={False:("NO_ORDER",1,0),True:("CLAIMED",0,0)}
+          print("V4_OWNED_MINUTE_INTEGRATED",rows,scope,expiry,flush=True)
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/owned-minute.rc"
+      - name: Actual composed original US terminal BUY cash body and exact legacy rejection 5/10/15
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          root="$RUNNER_TEMP/cc-results";rc=0
+          nineteen=$(git rev-parse "$HISTORICAL_HEAD^1^1^1^1^1")
+          eighteen=$(git rev-parse "$nineteen^1")
+          prior=$(git rev-parse "$eighteen^1")
+          if [ "$(git rev-parse "$prior^{tree}")" != "5d2e879554d867d98b04327b58a513c59a9b9e75" ] || [ "$(git rev-parse "$eighteen^2")" != "81c7ad88b5d905f9b11415636e287262159d3873" ]; then echo 1 > "$root/native-terminal-cash.rc";exit 0;fi
+          old="$RUNNER_TEMP/cc-terminal-cash-old"
+          git worktree add --detach "$old" "$prior" || { echo 1 > "$root/native-terminal-cash.rc";exit 0; }
+          cp tests/compact_core_v4_db/test_owned_terminal_cash.py "$old/tests/compact_core_v4_db/"
+          git -C "$old" diff --exit-code HEAD -- trader migrations || { echo 1 > "$root/native-terminal-cash.rc";exit 0; }
+          for n in 5 10 15;do
+            log="$root/native-terminal-cash-$n.log"
+            (
+              cd "$old"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_TERMINAL_CASH_BASELINE=1 CC_V4_BALANCE_CADENCE_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromNames([
+            "test_owned_terminal_cash.TerminalCashBaseline.test_kr_full_fill_periodic_balance_needs_external_terminal_cash",
+            "test_owned_terminal_cash.TerminalCashBaseline.test_us_full_fill_and_balance_no_cash_source_or_activation"])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==2 and not result.skipped and result.wasSuccessful()
+          PY
+            ) > "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_BALANCE_CADENCE_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_terminal_cash.NativeUSTerminalCash")
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==3 and not result.skipped and result.wasSuccessful()
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+            tail -100 "$log"
+            python - "$log" "$n" <<'PY'
+          import ast,sys,pathlib,math
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines();n=int(sys.argv[2])
+          def markers(name):
+              return [ast.literal_eval(l.split(name+" ",1)[1]) for l in lines if name+" {" in l]
+          before=markers("OWNED_TERMINAL_CASH_PREDECESSOR")
+          assert len(before)==2 and {r["market"] for r in before}=={"KR","US"}
+          assert all(r["load"]==n and r["native_buy"]==1 and r["partial_full"]
+              and r["owned_cash_source_calls"]==0 and r["duplicate0"] for r in before)
+          assert next(r for r in before if r["market"]=="US")["remaining_cash_reserved"] is True
+          exact=markers("US_NATIVE_TERMINAL_BUY_CASH")
+          assert len(exact)==1 and exact[0]["load"]==n and exact[0]["negative"]==20 and all(exact[0][k]
+              for k in ("original_source","post_write_expiry_rollback","full_receipt","terminal_once","duplicate0"))
+          assert exact[0]["owned_activation"] is False and math.isfinite(exact[0]["source_ms"]) and 0<exact[0]["source_ms"]<=60000
+          legacy=markers("US_NATIVE_CASH_LEGACY_ONLY")
+          assert len(legacy)==1 and legacy[0]==dict(load=n,native_proof=False,synthetic_journal=1,duplicate0=True)
+          alias=markers("US_NATIVE_CASH_ALIAS")
+          assert len(alias)==1 and alias[0]==dict(load=n,original_ack="92",original_receipt="000092",native_cash_terminal_once=True,duplicate0=True)
+          print("V4_NATIVE_TERMINAL_CASH_INTEGRATED",exact,legacy,alias,flush=True)
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/native-terminal-cash.rc"
+      - name: Adapt exact worker-only US test to composed newcomer admission (test-only)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cc-union"
+          python - <<'PY'
+          import pathlib,subprocess,ast
+          p=pathlib.Path("tests/compact_core_v4_db/test_owned_terminal_cash_worker.py")
+          original=subprocess.check_output(["git","show","dda527c3ad470cc83643f68bdc4be58b78742a9f:"+str(p)],text=True)
+          assert p.read_text()==original,"unexpected worker test-only change"
+          old='        self.assertNotIn(candidate,self.rt._workset.pb1_holdings) # separate exact native roster admission candidate\n'
+          new=('        self.assertNotIn(candidate,self.rt._workset.pb1_holdings) # no admission before fresh original GET\n'
+               '        self.advance(10);self.until(lambda:candidate in self.rt._workset.pb1_holdings)\n'
+               '        self.assertIsNotNone(self.cadence.snapshot_hint(candidate))\n')
+          assert original.count(old)==1
+          body=original.replace(old,new)
+          old_marker='physical_overlap=0,terminal_once=True,new_holding=False,duplicate=0)'
+          assert body.count(old_marker)==1
+          body=body.replace(old_marker,'physical_overlap=0,terminal_once=True,new_holding=True,duplicate=0)')
+          ast.parse(body);p.write_text(body)
+          PY
+          git diff --exit-code HEAD -- trader migrations
+      - name: Actual composed US native newcomer and independent KR US terminal cash ownership 5/10/15
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          root="$RUNNER_TEMP/cc-results";rc=0
+          nineteen=$(git rev-parse "$HISTORICAL_HEAD^1^1^1^1^1");prior=$(git rev-parse "$nineteen^1")
+          if [ "$(git rev-parse "$prior^{tree}")" != "db4f13db29fa669428ab0243ac2d1d03777385d3" ] || [ "$(git rev-parse "$nineteen^2")" != "c9b2a1adaf44712d074f7719caebc27125c022dc" ] || [ "$(git rev-parse "$HISTORICAL_HEAD^1^1^1^1^2")" != "dda527c3ad470cc83643f68bdc4be58b78742a9f" ]; then echo 1 > "$root/owned-newcomer-cash.rc";exit 0;fi
+          old="$RUNNER_TEMP/cc-newcomer-old"
+          git worktree add --detach "$old" "$prior" || { echo 1 > "$root/owned-newcomer-cash.rc";exit 0; }
+          cp tests/compact_core_v4_db/test_owned_settled_us_holding.py "$old/tests/compact_core_v4_db/"
+          git -C "$old" diff --exit-code HEAD -- trader migrations || { echo 1 > "$root/owned-newcomer-cash.rc";exit 0; }
+          for n in 5 10 15;do
+            log="$root/owned-newcomer-cash-$n.log"
+            (
+              cd "$old"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_US_HOLDING_BASELINE=1 CC_V4_BALANCE_CADENCE_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_settled_us_holding.OwnedSettledUSHolding.test_owned_terminal_cash_to_new_held_route_and_restart")
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+            ) > "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_BALANCE_CADENCE_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromNames(["test_owned_settled_us_holding.OwnedSettledUSHolding","test_owned_terminal_cash_worker.OwnedTerminalCashWorker"])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==14 and not result.skipped and result.wasSuccessful()
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+            tail -140 "$log"
+            python - "$log" "$n" <<'PY'
+          import ast,sys,pathlib,math
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines();n=int(sys.argv[2])
+          def one(name):
+              rows=[ast.literal_eval(l.split(name+" ",1)[1]) for l in lines if name+" {" in l]
+              assert len(rows)==1,(name,len(rows));return rows[0]
+          before=one("US_OWNED_HOLDING_BASELINE")
+          assert before==dict(load=n,terminal_native_cash=True,original_GETs=4,fresh_account_but_unadmitted=True,duplicates=0)
+          new=one("US_OWNED_NEW_HOLDING")
+          assert new["load"]==n and new["prior_members"]==n and new["native_buy"]==new["new_member"]==new["new_fake_sell"]==1 and new["duplicates"]==0
+          assert all(new[k] for k in ("partial_unadmitted","native_terminal","postcash_get","capacity_once","owned_restart","native_hold","partial_full_sell"))
+          assert math.isfinite(new["admission_ms"]) and 0<new["admission_ms"]<=60000
+          neg=one("US_OWNED_HOLDING_NEGATIVES")
+          assert neg["denied"]==7 and neg["restored_admitted"]==1 and neg["duplicates"]==0
+          busy=one("US_OWNED_HOLDING_BUSY_WRITER")
+          assert busy["sqlstate55P03"] and busy["lane_available"] and busy["healthy_sibling"] and busy["retry_admitted"] and busy["duplicates"]==0
+          assert busy["two_stage_writer_lane"] and busy["writer_available"] and 1<=busy["fresh_cadences"]<=3
+          assert busy["exact_busy_statuses"]==["US_PB1_ROSTER_RETRYABLE_LOCK_BUSY"]*2 and 0<=busy["lane_elapsed_ms"]<1000 and 0<=busy["elapsed_ms"]<1000
+          first=one("US_OWNED_HOLDING_FIRST")
+          assert first["load"]==0 and first["without_config_gets"]==0 and first["no_lane"] and first["explicit_quota"]==4 and first["new_member"]==1 and first["owned_gets"]==1 and first["native_hold"] and first["duplicates"]==0
+          revoked=one("US_OWNED_HOLDING_REVOKED")
+          assert revoked["revoked_after_lane_mutation"] and revoked["rollback"] and revoked["new_owner_admission"] and revoked["duplicates"]==0
+          source=one("US_OWNED_HOLDING_SOURCE_NEGATIVES")
+          assert source["superseded"]==source["precommit_expiry"]==source["fresh_retry_admitted"]==1 and source["rollback"] and source["duplicates"]==0
+          rows=[ast.literal_eval(l.split("OWNED_TERMINAL_CASH_WORKER ",1)[1]) for l in lines if "OWNED_TERMINAL_CASH_WORKER {" in l]
+          assert len(rows)==5 and [r["market"] for r in rows].count("US")==2 and all(r["load"]==n and r["partial_callbacks"]==0
+              and r["failed_book_cash"]==0 and r["book_block_protection"] and r["physical_overlap"]==0
+              and r["terminal_once"] and r["new_holding"] and r["duplicate"]==0 for r in rows)
+          late=one("OWNED_KR_CASH_LATE_UPDATE_ROLLBACK")
+          assert late["stale_commit"]==0 and late["clock_advance"]==31 and late["fresh_terminal_once"]
+          lock=one("OWNED_KR_CASH_FINAL_OWNER_LOCK_EXPIRY")
+          assert lock["stale_commit"]==0 and lock["actual_lock_held_ms"]>=200 and lock["remaining_source_ms"]==100 and lock["fresh_terminal_once"]
+          stop=one("OWNED_KR_CASH_LATE_CLOCK_STOP")
+          assert stop["post_sql_owner_stopped"] and stop["stale_commit"]==0
+          historical=one("OWNED_KR_CASH_HISTORICAL_COMMIT")
+          assert historical["terminal_commit"]==1 and historical["post_commit_owner_fenced"] and historical["new_holding_authority"] is False
+          us_stop=one("OWNED_US_FINAL_NATIVE_CLOCK_STOP")
+          assert us_stop["post_sql_owner_stopped"] and us_stop["stale_commit"]==0
+          us_fee=one("OWNED_US_INDIVIDUAL_FEE_FINAL_LOCK_EXPIRY")
+          assert us_fee["remaining_fee_ms"]==100 and us_fee["actual_lock_held_ms"]>=200 and us_fee["stale_commit"]==0 and us_fee["fresh_terminal_once"]
+          print("V4_OWNED_NEWCOMER_CASH_INTEGRATED",new,neg,busy,first,rows,late,lock,stop,historical,us_stop,us_fee,flush=True)
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/owned-newcomer-cash.rc"
+      - name: Exact composed TQQQ native terminal cash and independent owned source 5/10/15
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          root="$RUNNER_TEMP/cc-results";rc=0
+          twentyone=$(git rev-parse "$HISTORICAL_HEAD^1^1^1");prior=$(git rev-parse "$twentyone^1")
+          if [ "$(git rev-parse "$prior^{tree}")" != "116195f3f0e85d491b3d98512571397913c300d8" ] || [ "$(git rev-parse "$twentyone^2")" != "ca7ab4654ccad77d4c353645b3ebfed1d21203a3" ] || [ "$(git rev-parse "$HISTORICAL_HEAD^1^1^2")" != "05e8f1a9ffad10f5addf2536d5e31e1d960f3386" ];then echo 1 > "$root/dedicated-terminal-cash.rc";exit 0;fi
+          # Exact already-reviewed common kernel and source context must
+          # survive the added composition; other earlier runtime methods
+          # remain untouched and covered by their preceding full gates.
+          python - <<'PY'
+          import ast,subprocess
+          from pathlib import Path
+          ref="05e8f1a9ffad10f5addf2536d5e31e1d960f3386"
+          def original(p):
+              source_ref="01c230fb0c7c70cfb7163ce293def26abf458840" if p.endswith("/owned_terminal_buy_cash.py") else ref
+              return subprocess.check_output(["git","show",source_ref+":"+p],text=True)
+          def method(src,cls,name):
+              c=[n for n in ast.parse(src).body if isinstance(n,ast.ClassDef) and n.name==cls]
+              assert len(c)==1
+              f=[n for n in c[0].body if isinstance(n,ast.FunctionDef) and n.name==name]
+              assert len(f)==1
+              return ast.dump(f[0],include_attributes=False)
+          for suffix in ("owned_terminal_buy_cash.py","us_buy_cash_source.py","buy_cash_refresh.py"):
+              p="trader/compact_core_v4/"+suffix
+              assert Path(p).read_text()==original(p),p
+          p="trader/compact_core_v4/us_session_runtime.py"
+          for name in ("refresh_native_buy_cash","refresh_native_tqqq_buy_cash","refresh_tqqq_custody"):
+              assert method(Path(p).read_text(),"IsolatedUSSessionRuntime",name)==method(original(p),"IsolatedUSSessionRuntime",name),name
+          print("V4_DEDICATED_NATIVE_SOURCE_EXACT_COMPOSED_EQUIVALENT",flush=True)
+          PY
+          if [ "$?" != 0 ];then echo 1 > "$root/dedicated-terminal-cash.rc";exit 0;fi
+          old="$RUNNER_TEMP/cc-dedicated-terminal-old"
+          git worktree add --detach "$old" "$prior" || { echo 1 > "$root/dedicated-terminal-cash.rc";exit 0; }
+          mkdir -p "$old/validation";cp validation/cc_v4_incident_native_replay_20261231.py "$old/validation/"
+          for f in test_tqqq_native_terminal_cash.py test_owned_tqqq_terminal_cash.py;do cp "tests/compact_core_v4_db/$f" "$old/tests/compact_core_v4_db/";done
+          git -C "$old" diff --exit-code HEAD -- trader migrations || { echo 1 > "$root/dedicated-terminal-cash.rc";exit 0; }
+          for n in 5 10 15;do
+            log="$root/dedicated-terminal-cash-$n.log"
+            (
+              cd "$old"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" || exit 1
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_TQQQ_NATIVE_CASH_BASELINE=1 CC_V4_OWNED_TQQQ_CASH_BASELINE=1 CC_V4_TQQQ_CASH_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromNames([
+              "test_tqqq_native_terminal_cash.DedicatedCashBaseline.test_existing_cycle_terminal_source_gap",
+              "test_tqqq_native_terminal_cash.DedicatedCashBaseline.test_initial_cycle_terminal_source_gap",
+              "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_existing_cycle_terminal_source_gap",
+              "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_initial_cycle_terminal_source_gap"])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==4 and not result.skipped and result.wasSuccessful()
+          PY
+            ) > "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" >> "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;continue;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_TQQQ_CASH_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromNames([
+              "test_tqqq_native_terminal_cash.DedicatedCashCandidate",
+              "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_existing_cycle_cash_then_next_native_unit",
+              "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_initial_cycle_cash_no_inferred_custody",
+              "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_dedicated_late_owner_revocation_rolls_back",
+              "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_dedicated_post_clock_wait_expiry_rolls_back",
+              "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_dedicated_discovery_db_fault_truthful"])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==9 and not result.skipped and result.wasSuccessful()
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+            tail -130 "$log"
+            python - "$log" "$n" <<'PY'
+          import ast,sys,pathlib,math
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines();n=int(sys.argv[2])
+          def rows(name,count):
+              values=[ast.literal_eval(x.split(name+" ",1)[1]) for x in lines if name+" {" in x]
+              assert len(values)==count,(name,len(values));assert all(v["load"]==n for v in values);return values
+          pre=rows("TQQQ_TERMINAL_CASH_PREDECESSOR",2)
+          assert {r["initial"] for r in pre}=={True,False} and all(r["partial_full"] and r["ordinary_native_refused"] and not r["dedicated_native_endpoint"] and r["legacy_assertion_released"] and r["original_native_marker"]==0 and r["restart"] and r["duplicate0"] for r in pre)
+          pre_owned=rows("OWNED_TQQQ_CASH_PREDECESSOR",2)
+          assert {r["initial"] for r in pre_owned}=={True,False} and all(r["partial_full"] and r["full_native_cash_reserved"] and r["owned_book"]==r["owned_account"]==r["duplicates"]==0 and r["custody_unproved"] for r in pre_owned)
+          native=rows("TQQQ_NATIVE_TERMINAL_CASH",2)
+          assert {r["initial"] for r in native}=={True,False} and all(r["partial_denied"] and r["exact_raw"] and r["native_terminal_once"] and r["cycle_unchanged"] and r["restart"] and r["duplicate0"] and math.isfinite(r["source_ms"]) and 0<r["source_ms"]<=60000 and r["negatives"]==14 for r in native)
+          legacy=rows("TQQQ_NATIVE_LEGACY_DENIED",1)[0];assert not legacy["legacy_marker"] and legacy["duplicate0"]
+          next_unit=rows("TQQQ_NATIVE_TERMINAL_NEXT_UNIT",1)[0];assert all(next_unit[k] for k in ("first_native_terminal","prior_cycle_digest_preserved","next_native_buy","duplicate0"))
+          owned=rows("OWNED_TQQQ_NATIVE_CASH",2)
+          assert {r["initial"] for r in owned}=={True,False} and all(r["native_partial_full"] and r["raw_alias_denied"] and r["book_block_protection"] and r["ordinary_blocked_source_get0"] and r["physical_overlap"]==r["duplicates"]==0 and r["terminal_once"] and r["custody_unchanged_until_original"] and r["restart"] and r["next_unit"]!=r["initial"] and math.isfinite(r["final_cash_ms"]) and 0<r["final_cash_ms"]<=60000 for r in owned)
+          late=rows("OWNED_TQQQ_NATIVE_CASH_LATE",2)
+          assert {r["owner_revoked"] for r in late}=={True,False} and all(r["late_ttl"]!=r["owner_revoked"] and r["rollback"] and r["fresh_retry_terminal_once"] and r["duplicates"]==0 for r in late)
+          fault=rows("OWNED_TQQQ_LINK_DB_FAULT",1)[0];assert not fault["old_false_empty"] and fault["actual_sqlstate22012"] and fault["source_reads_on_error"]==fault["duplicates"]==0 and fault["fresh_terminal_once"]
+          print("V4_DEDICATED_TERMINAL_CASH_INTEGRATED",native,owned,late,fault,flush=True)
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/dedicated-terminal-cash.rc"
+      - name: Exact composed KR KODEX dedicated owned terminal cash 5/10/15
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          root="$RUNNER_TEMP/cc-results";rc=0
+          prior=$(git rev-parse "$HISTORICAL_HEAD^1^1")
+          if [ "$(git rev-parse "$prior^{tree}")" != "8cf3dc5122f763ead34624d23a6e8e49c85be883" ] || [ "$(git rev-parse "$HISTORICAL_HEAD^1^2")" != "01c230fb0c7c70cfb7163ce293def26abf458840" ];then echo 1 > "$root/kodex-terminal-cash.rc";exit 0;fi
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess
+          for suffix in ("owned_terminal_buy_cash.py","kr_infinite_unit_state.py"):
+              p="trader/compact_core_v4/"+suffix
+              assert Path(p).read_text()==subprocess.check_output(["git","show","01c230fb0c7c70cfb7163ce293def26abf458840:"+p],text=True),p
+          print("V4_KODEX_TERMINAL_CASH_EXACT_COMPOSED_EQUIVALENT",flush=True)
+          PY
+          if [ "$?" != 0 ];then echo 1 > "$root/kodex-terminal-cash.rc";exit 0;fi
+          old="$RUNNER_TEMP/cc-kodex-terminal-old"
+          git worktree add --detach "$old" "$prior" || { echo 1 > "$root/kodex-terminal-cash.rc";exit 0; }
+          mkdir -p "$old/validation";cp validation/cc_v4_incident_native_replay_20261231.py "$old/validation/"
+          cp tests/compact_core_v4_db/test_owned_kodex_terminal_cash.py "$old/tests/compact_core_v4_db/"
+          git -C "$old" diff --exit-code HEAD -- trader migrations || { echo 1 > "$root/kodex-terminal-cash.rc";exit 0; }
+          for n in 5 10 15;do
+            log="$root/kodex-terminal-cash-$n.log"
+            (
+              cd "$old"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" || exit 1
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_OWNED_KODEX_CASH_BASELINE=1 CC_V4_KODEX_CASH_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_kodex_terminal_cash.OwnedKODEXCash.test_native_full_kodex_predecessor_no_owned_read")
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+            ) > "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" >> "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;continue;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_KODEX_CASH_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          prefix="test_owned_kodex_terminal_cash.OwnedKODEXCash."
+          suite=unittest.defaultTestLoader.loadTestsFromNames([prefix+x for x in (
+              "test_owned_kodex_cash_partial_full_physical_and_restart",
+              "test_owned_kodex_late_owner_revocation",
+              "test_owned_kodex_post_clock_expiry",
+              "test_owned_kodex_discovery_bad_unit_and_db_fault",
+              "test_locked_kernel_rechecks_after_read_only_discovery")])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==5 and not result.skipped and result.wasSuccessful()
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+            tail -100 "$log"
+            python - "$log" "$n" <<'PY'
+          import ast,sys,pathlib,math
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines();n=int(sys.argv[2])
+          def rows(name,count):
+              values=[ast.literal_eval(x.split(name+" ",1)[1]) for x in lines if name+" {" in x]
+              assert len(values)==count,(name,len(values));assert all(v["load"]==n for v in values);return values
+          old=rows("OWNED_KODEX_CASH_PREDECESSOR",1)[0]
+          assert old["pb1_native_holds"]==n-1 and old["partial_full"] and old["full_native_cash_reserved"] and old["holding"]==80 and old["owned_book"]==old["owned_account"]==old["duplicate"]==0
+          new=rows("OWNED_KODEX_NATIVE_CASH",1)[0]
+          assert new["pb1_native_holds"]==n-1 and new["partial_full"] and new["bad_fee_blocked"] and new["book_block_protection"] and new["ordinary_blocked_source_get0"] and new["physical_overlap"]==new["duplicates"]==0 and new["terminal_once"] and new["holding"]==80 and new["custody_unverified"] and new["restart"] and math.isfinite(new["final_cash_ms"]) and 0<new["final_cash_ms"]<=60000
+          late=rows("OWNED_KODEX_NATIVE_CASH_LATE",2)
+          assert {v["owner_revoked"] for v in late}=={True,False} and all(v["late_ttl"]!=v["owner_revoked"] and v["rollback"] and v["fresh_retry_once"] and v["duplicate"]==0 for v in late)
+          fault=rows("OWNED_KODEX_NATIVE_CASH_FAULT",1)[0];assert fault["malformed_unit_denied"] and fault["malformed_full_status"]=="TERMINAL_CASH_SOURCE_UNPROVEN" and fault["sqlstate22012"] and fault["no_source_reads"] and fault["fresh_retry_once"] and fault["duplicate"]==0
+          locked=rows("OWNED_KODEX_LOCKED_RECHECK",1)[0];assert all(locked[k] for k in ("after_discovery_unit_change_denied","after_discovery_custody_change_denied","prior_cash_unchanged","fresh_once")) and locked["duplicate"]==0
+          print("V4_OWNED_KODEX_TERMINAL_CASH_INTEGRATED",old,new,late,fault,locked,flush=True)
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/kodex-terminal-cash.rc"
+      - name: Exact composed owned session stop child and returned sync metadata 5/10/15
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          root="$RUNNER_TEMP/cc-results";rc=0
+          prior=$(git rev-parse "$HISTORICAL_HEAD^1");twentytwo=$(git rev-parse "$prior^1")
+          if [ "$(git rev-parse "$twentytwo^{tree}")" != "8cf3dc5122f763ead34624d23a6e8e49c85be883" ] || [ "$(git rev-parse "$prior^2")" != "01c230fb0c7c70cfb7163ce293def26abf458840" ] || [ "$(git rev-parse "$HISTORICAL_HEAD^2")" != "a5a03941cf6c87b892cbe333b740b14583dab6ba" ];then echo 1 > "$root/owned-stop-bookkeeping.rc";exit 0;fi
+          python - <<'PY'
+          import ast,subprocess
+          from pathlib import Path
+          ref="a5a03941cf6c87b892cbe333b740b14583dab6ba"
+          def original(p):return subprocess.check_output(["git","show",ref+":"+p],text=True)
+          for suffix in ("recovery_cadence.py","recovery_scheduler.py"):
+              p="trader/compact_core_v4/"+suffix
+              assert Path(p).read_text()==original(p),p
+          def method(src,name):
+              c=[n for n in ast.parse(src).body if isinstance(n,ast.ClassDef) and n.name=="_IsolatedOwnedProtectionDriver"]
+              assert len(c)==1
+              f=[n for n in c[0].body if isinstance(n,ast.FunctionDef) and n.name==name]
+              assert len(f)==1
+              return ast.dump(f[0],include_attributes=False)
+          p="trader/compact_core_v4/isolated_us_session_driver.py"
+          for name in ("stop","_stop_owned","_finish_stop_bookkeeping"):
+              assert method(Path(p).read_text(),name)==method(original(p),name),name
+          print("V4_OWNED_STOP_EXACT_COMPOSED_EQUIVALENT",flush=True)
+          PY
+          if [ "$?" != 0 ];then echo 1 > "$root/owned-stop-bookkeeping.rc";exit 0;fi
+          old="$RUNNER_TEMP/cc-stop-old"
+          shared="$RUNNER_TEMP/cc-stop-shared-old"
+          git worktree add --detach "$old" "$prior" || { echo 1 > "$root/owned-stop-bookkeeping.rc";exit 0; }
+          git worktree add --detach "$shared" 4e996dc48792e153f904323a3581afe5ddf90029 || { echo 1 > "$root/owned-stop-bookkeeping.rc";exit 0; }
+          for work in "$old" "$shared";do
+            mkdir -p "$work/validation";cp validation/cc_v4_incident_native_replay_20261231.py "$work/validation/"
+            cp tests/compact_core_v4_db/test_owned_driver_stop_bookkeeping.py tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py "$work/tests/compact_core_v4_db/"
+            git -C "$work" diff --exit-code HEAD -- trader migrations || { echo 1 > "$root/owned-stop-bookkeeping.rc";exit 0; }
+          done
+          for n in 5 10 15;do
+            log="$root/owned-stop-bookkeeping-$n.log"
+            (
+              cd "$old"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" || exit 1
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_OWNED_STOP_REPLAY=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_OWNED_STOP_BASELINE=1 CC_V4_STOP_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py
+            ) > "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;fi
+            (
+              cd "$shared"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" || exit 1
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_OWNED_STOP_REPLAY=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_STOP_SHARED_PREDECESSOR=1 CC_V4_STOP_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py
+            ) >> "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" >> "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;continue;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_OWNED_STOP_REPLAY=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_STOP_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py >> "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;fi
+            tail -120 "$log"
+            python - "$log" "$n" <<'PY'
+          import ast,sys,pathlib,math
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines();n=int(sys.argv[2])
+          def rows(name,count):
+              values=[ast.literal_eval(x.split(name+" ",1)[1]) for x in lines if name+" {" in x]
+              assert len(values)==count,(name,len(values));assert all(v["load"]==n for v in values);return values
+          child=rows("OWNED_DRIVER_PENDING_CHILD_STOP",2)
+          assert {v["baseline"] for v in child}=={True,False}
+          for v in child:
+              assert v["actual_sigkill"]==1 and v["sql23514"]==(1 if v["baseline"] else 2) and v["healthy"]==n-2 and v["original_handle_retained"] and v["old_stop"]==("STOPPED" if v["baseline"] else "STOP_PENDING") and v["successor_gets"]==1 and v["duplicate0"] and v["no_economic_change"]
+          sync=rows("OWNED_DRIVER_SYNC_SQL_NONBUDGET",2)
+          assert {v["baseline"] for v in sync}=={True,False}
+          for v in sync:
+              assert v["actual_sql23514"]==(1 if v["baseline"] else 2) and v["exact_source_calls"]==1 and v["old_stop"]==("STOPPED" if v["baseline"] else "STOP_PENDING") and v["completed_once"] and v["duplicate0"] and v["no_economic_change"]
+          shared=rows("OWNED_DRIVER_SHARED_CADENCE",2)
+          assert {v["predecessor"] for v in shared}=={True,False}
+          for v in shared:
+              assert v["actual_disconnect"] and v["new_ws_term"]==2 and v["shared_start_accepted"]==v["predecessor"] and v["successor_stage4_sealed"]==v["predecessor"] and v["failed_competitor_reusable"]!=v["predecessor"] and v["healthy"]==n-2 and v["duplicate0"]
+          bounded=rows("OWNED_DRIVER_STOP_BOUNDED_METADATA",1)[0]
+          assert math.isfinite(bounded["elapsed_ms"]) and 0<bounded["elapsed_ms"]<500 and bounded["same_finalizer"] and bounded["same_exact_handle"] and bounded["new_source"]==0
+          ret=rows("OWNED_DRIVER_STOP_SYNC_EXACT",1)[0];assert ret["source_calls"]==1 and ret["old_metadata_only"] and ret["foreign_retry_retained"] and ret["duplicate0"] and ret["no_economic_change"]
+          print("V4_OWNED_STOP_BOOKKEEPING_INTEGRATED",child,sync,shared,bounded,ret,flush=True)
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/owned-stop-bookkeeping.rc"
+      - name: Actual composed immutable native AM PM handoff, old owner fencing and later exact pending admission 5/10/15
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results"
+          cd "$RUNNER_TEMP/cc-union"
+          old="$RUNNER_TEMP/cc-phase-old"
+          race="$RUNNER_TEMP/cc-phase-term-old"
+          git worktree add --detach "$old" 23f069b9394dca2d09f2a7a877154c0269263fd4 || { echo 1 > "$root/owned-phase.rc";exit 0; }
+          git worktree add --detach "$race" fae7b5f0bb25d1573f819c69993fc5330bde28a5 || { echo 1 > "$root/owned-phase.rc";exit 0; }
+          for work in "$old" "$race"; do
+            cp tests/compact_core_v4_db/test_owned_phase_handoff_baseline.py "$work/tests/compact_core_v4_db/" || { echo 1 > "$root/owned-phase.rc";exit 0; }
+            git -C "$work" diff --exit-code HEAD -- trader migrations || { echo 1 > "$root/owned-phase.rc";exit 0; }
+          done
+          cat > "$RUNNER_TEMP/phase_exact_suite.py" <<'PY'
+          import pathlib,unittest,os
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          names={"base":["test_owned_phase_handoff_baseline.OwnedPhaseHandoffBaseline"],
+            "race":["test_owned_phase_handoff_baseline.OwnedPhaseHandoffCandidate.test_competing_generation_between_precheck_and_coordinator_read"],
+            "current":["test_owned_phase_handoff_baseline.OwnedPhaseHandoffCandidate","test_owned_phase_handoff_baseline.OwnedPhaseZeroQuota"]}
+          arm=os.environ["CC_PHASE_ARM"];suite=unittest.defaultTestLoader.loadTestsFromNames(names[arm])
+          r=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert r.testsRun=={"base":3,"race":1,"current":12}[arm] and not r.skipped and r.wasSuccessful()
+          PY
+          rc=0
+          for n in 5 10 15; do
+            for arm in base race current;do
+              case "$arm" in base) work="$old";flag=0;;race) work="$race";flag=1;;current) work="$RUNNER_TEMP/cc-union";flag=0;;esac
+              (cd "$RUNNER_TEMP/cc-union" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()") || { rc=1;continue; }
+              (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_PHASE_TERM_BASELINE="$flag" CC_PHASE_ARM="$arm" CC_V4_PM_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/phase_exact_suite.py") > "$root/owned-phase-$n-$arm.log" 2>&1
+              if [ "$?" != 0 ];then rc=1;fi
+            done
+            N="$n" ROOT="$root" python - <<'PY'
+          import os,ast,math
+          from pathlib import Path
+          n=int(os.environ["N"]);root=Path(os.environ["ROOT"])
+          def records(arm,label,count):
+              lines=(root/f"owned-phase-{n}-{arm}.log").read_text().splitlines()
+              rows=[ast.literal_eval(l.split(label+" ",1)[1]) for l in lines if label+" {" in l]
+              assert len(rows)==count,(arm,label,len(rows))
+              return rows
+          def one(arm,label):return records(arm,label,1)[0]
+          for arm,k in (("base",3),("race",1),("current",12)):
+              s=(root/f"owned-phase-{n}-{arm}.log").read_text()
+              print(s[-24000:])
+              assert (f"Ran {k} test in " if k==1 else f"Ran {k} tests in ") in s and "OK (skipped=" not in s and "FAILED" not in s
+          gaps=[]
+          for arm in ("base","current"):
+              x=one(arm,"OWNED_PHASE_ENTRY_PREDECESSOR")
+              assert x["load"]==n and x["original_completed"]==222 and x["opening"]==30 and x["recent"]==15 and x["am_socket_reused"] and x["am_filtered"]==1 and x["old_fake_buys"]==0 and x["pm_fresh_generation"] and x["pm_fake_buys"]==1 and x["same_frozen_prep"] and x["duplicate"]==0 and x["healthy_protection"]==n and math.isfinite(x["handoff_max_actual_gap_ms"]) and x["handoff_max_actual_gap_ms"]>0
+              gaps.append(x["handoff_max_actual_gap_ms"])
+              x=one(arm,"OWNED_PHASE_NEGATIVE_POLICY")
+              assert x["early_close_pm_denied"] and x["kr_pm_entry_disabled"] and x["kr_protection_preserved"]
+              x=one(arm,"OWNED_PHASE_OLD_PERMIT_FENCE")
+              assert x["load"]==n and x["old_possible_send_retained"] and x["old_armed_permit_denied"] and x["fake_after_transition"]==0 and x["healthy_protection"]==n-2 and x["duplicate"]==0
+          for x in records("current","OWNED_PHASE_AUTO_HANDOFF",2):
+              assert x["load"]==n and x["physical_new"]==x["account_source_reads"]==1 and x["old_closed"] and x["new_acks_before_start"] and x["new_cadence"]
+          for arm,old,opens in (("race",True,1),("current",False,0)):
+              x=one(arm,"OWNED_PHASE_INTERVENING_TERM")
+              assert x["load"]==n and x["old_stale_open"] is old and x["competing_open_close"] and x["phase_socket_opens"]==opens and x["new_fake"]==0
+          x=one("current","OWNED_PHASE_PENDING_DRAIN")
+          assert x["load"]==n and x["old_protection_active"] and x["old_boundary_sealed"] and x["pending_new_reads0"] and x["pending_new_sockets0"] and x["actual_old_sell_full"] and x["current_holdings"]==n-1 and x["no_stale_sold"] and x["old_unknown_retained"] and x["new_entry_fake0"] and x["duplicate"]==0
+          rows=records("current","OWNED_PHASE_UNADMITTED_BUY",4)
+          assert {(x["full_without_cash"],x["prior_closed_cycle"]) for x in rows}=={(False,False),(False,True),(True,False),(True,True)}
+          assert all(x["load"]==n and x["actual_native_qty"]==(2 if x["full_without_cash"] else 1) and x["pm_new_holding_not_admitted"] and x["terminal_cash_unproved"] and x["healthy"]==n and x["duplicate"]==0 for x in rows)
+          rows=records("current","OWNED_PHASE_PENDING_NATIVE_ADMITTED",2)
+          assert {x["full"] for x in rows}=={False,True}
+          assert all(x["load"]==n and x["prior_closed_cycle"] and x["partial_full_before_cash_unadmitted"] and x["terminal_original_cash"] and x["fresh_owned_admission"] and x["exact_new_cycle"] and x["quota_once"]==4*(n+1) and x["native_hold"] and x["duplicates"]==0 for x in rows)
+          x=one("current","OWNED_PHASE_NEW_CLOSE_FENCE")
+          assert x["load"]==n and x["ack_expired_no_start"] and x["unclosed_exact_socket_retained"] and x["second_socket_before_close"]==0 and x["fresh_after_verified_close"] and x["new_generation"]==3 and x["duplicates"]==0
+          x=one("current","OWNED_PHASE_FINAL_PREP_TTL")
+          assert x["load"]==n and x["late_prep_source_expired"] and x["stale_driver_never_started"] and x["fresh_native_retry"] and x["duplicate"]==0
+          x=one("current","OWNED_PHASE_ZERO_QUOTA")
+          assert x["load"]==0 and x["initial_quota"]==4 and x["empty_lane_preserved"] and x["new_balance_worker"] and x["new_ordinary_terminal_worker"] and x["new_tqqq_terminal_worker"] and x["duplicates"]==0
+          print("V4_CURRENT_BASE_OWNED_PHASE_INTEGRATED",dict(load=n,manual_max_gap_ms=gaps[0],owned_max_gap_ms=gaps[1],duplicate=0,old_race_open=1,new_race_open=0,exact_pending_native_admissions=2),flush=True)
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/owned-phase.rc"
+
+      - name: Actual composed native KR US late CLOSE receipt and exact zero custody scope 5/10/15
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results"
+          for pair in "baseline:f017216334a03a7163031ed82e7d74023aaa9307:a5a03941cf6c87b892cbe333b740b14583dab6ba" "foreign:af352b7760a4c4a316b002aa38dddb0dbe992eaa:172b502eb0ba25d37f787439c76b9776dc9973a9" "lineage:eb42f65744490ec9f5368f9022f6ade2c3491c4a:02c4293667307b87320fbba45c102b2bb479eca4";do
+            arm=${pair%%:*};rest=${pair#*:};pin=${rest%%:*};source=${rest#*:}
+            git worktree add --detach "$RUNNER_TEMP/cc-close-$arm" "$pin" || { echo 1 > "$root/owned-close-zero.rc";exit 0; }
+            git -C "$RUNNER_TEMP/cc-close-$arm" diff --exit-code "$source" HEAD -- trader migrations || { echo 1 > "$root/owned-close-zero.rc";exit 0; }
+          done
+          cat > "$RUNNER_TEMP/close_exact_suite.py" <<'PY'
+          import ast,os,pathlib,sys,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          prefix=[]
+          for node in ast.parse(src.read_text(),filename=str(src)).body:
+              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):break
+              prefix.append(node)
+          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
+          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(src),"exec"))
+          sys.path.insert(0,"tests/compact_core_v4_db")
+          arm=os.environ["CC_CLOSE_ARM"]
+          if arm=="baseline": suite=unittest.defaultTestLoader.discover("tests/compact_core_v4_db",pattern="test_owned_close_late_receipt_baseline.py")
+          elif arm=="foreign": suite=unittest.defaultTestLoader.loadTestsFromName("test_close_foreign_receipt_diagnostic.ForeignReceipt.test_exact_foreign_full_receipt")
+          elif arm=="lineage":
+              suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName("test_close_extra_lineage_diagnostic.ExtraReceiptLineage."+n) for n in ("test_noncanonical_env","test_incoherent_stored_evidence"))
+          else:suite=unittest.defaultTestLoader.discover("tests/compact_core_v4_db",pattern="test_owned_close_zero_custody.py")
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.wasSuccessful() and not result.skipped and result.testsRun=={"baseline":4,"foreign":1,"lineage":2,"current":12}[arm]
+          PY
+          rc=0
+          for n in 5 10 15;do
+            for arm in baseline foreign lineage current;do
+              if [ "$arm" = current ];then work="$RUNNER_TEMP/cc-union";else work="$RUNNER_TEMP/cc-close-$arm";fi
+              (cd "$RUNNER_TEMP/cc-union" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()") || { rc=1;continue; }
+              (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_CLOSE_BASELINE=1 CC_V4_CLOSE_LOAD="$n" CC_CLOSE_ARM="$arm" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/close_exact_suite.py") > "$root/owned-close-zero-$n-$arm.log" 2>&1
+              tmp=$?; if [ "$tmp" != 0 ];then rc=1;fi
+              tail -70 "$root/owned-close-zero-$n-$arm.log"
+            done
+            python - "$root" "$n" <<'PY'
+          import ast,math,pathlib,re,sys
+          root=pathlib.Path(sys.argv[1]);n=int(sys.argv[2])
+          def records(arm,mark,count):
+              s=(root/f"owned-close-zero-{n}-{arm}.log").read_text()
+              out=[ast.literal_eval(line.split(mark+" ",1)[1]) for line in s.splitlines() if mark+" " in line]
+              assert len(out)==count,(arm,mark,len(out))
+              return out
+          for arm,count in (("baseline",4),("foreign",1),("lineage",2),("current",12)):
+              s=(root/f"owned-close-zero-{n}-{arm}.log").read_text()
+              assert re.search(rf"Ran {count} tests? in ",s) and not re.search(r"OK \(skipped=",s)
+          b=records("baseline","OWNED_CLOSE_BASELINE",4)
+          assert {(x["market"],x["unknown"]) for x in b}=={("KR",False),("KR",True),("US",False),("US",True)}
+          assert all(x["load"]==n and x["actual_stopped"] and x["late_pending"]==x["manual_current_applied"]==2 and x["manual_audit"] and x["manual_boundary"] and x["terminal_cash_debt"] and x["ordinary_zero_unproven"] and x["manual_exact_zero"] and x["duplicates"]==0 and x["original_balance_calls"]==x["original_book_calls"]==0 for x in b)
+          assert all(x["final"]==("REVIEW_REQUIRED" if x["unknown"] else "ISOLATED_FULL_CLOSE_COMPARISON_CLEAR") for x in b)
+          for arm,mark in (("foreign","CLOSE_FOREIGN_FULL_RECEIPT_DETACHED"),("lineage","CLOSE_NONCANONICAL_ENV_DETACHED"),("lineage","CLOSE_INCOHERENT_EVIDENCE_DETACHED")):
+              x=records(arm,mark,1)[0];assert x["zero_changed"] and x["prior_uncertain"] and x["status"]=="CUSTODY_REFRESHED_NO_ORDER_AUTHORITY"
+          rows=records("current","OWNED_CLOSE_ZERO",4)
+          assert {(x["market"],x["unknown"]) for x in rows}=={("KR",False),("KR",True),("US",False),("US",True)}
+          assert all(x["load"]==n and x["prior_uncertain"] and x["close_zero_verified"] and x["revision_once"] and x["source_account_reads"]==x["source_book_reads"]==1 and x["repeat_zero_writes"]==x["duplicates"]==0 and x["final"]==("REVIEW_REQUIRED" if x["unknown"] else "ISOLATED_FULL_CLOSE_COMPARISON_CLEAR") and math.isfinite(x["zero_elapsed_ms"]) and x["zero_elapsed_ms"]>0 for x in rows)
+          for label in ("OWNED_CLOSE_ZERO_NEGATIVES","OWNED_CLOSE_ZERO_NEWER_OWNER","OWNED_CLOSE_ZERO_OWNER_DURING_READ"):
+              rr=records("current",label,2);assert {x["market"] for x in rr}=={"KR","US"} and all(x["load"]==n for x in rr)
+              if label=="OWNED_CLOSE_ZERO_NEGATIVES":assert all(x["denied"]==17 and x["late_rollback"] and x["source_superseded"] and x["source_sql_rollback"] and x["source_expiry_rollback"] and x["source_runtime_rollback"] and x["fresh_once"] and x["duplicates"]==0 for x in rr)
+              elif label=="OWNED_CLOSE_ZERO_NEWER_OWNER":assert all(x["active0"] and x["retired_newer0"] and x["zero_unchanged"] for x in rr)
+              else:assert all(x["source_unchanged"] and x["positive_unchanged"] and x["zero_unchanged"] and x["returned_token_retired"] and x["duplicates"]==0 for x in rr)
+          x=records("current","CLOSE_FOREIGN_FULL_RECEIPT_FIXED",1)[0];assert x["load"]==n and not x["zero_changed_on_foreign"] and x["foreign_economic_id"] and x["exact_restored_once"] and x["duplicates"]==0
+          x=records("current","CLOSE_EXTRA_RECEIPT_LINEAGE_FIXED",1)[0];assert x["load"]==n and x["noncanonical_env_denied"] and x["exact_evidence_fields_denied"]==3 and x["same_action_key"] and x["exact_restored_once"] and x["duplicates"]==0
+          print("V4_CURRENT_BASE_CLOSE_ZERO_INTEGRATED",dict(load=n,baseline4=4,old_false_clear3=3,current12=12,duplicates=0,zero_elapsed_ms=[x["zero_elapsed_ms"] for x in rows]),flush=True)
+          PY
+            tmp=$?;if [ "$tmp" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/owned-close-zero.rc"
+          exit 0
+
+      - name: Exact composed autonomous official CLOSE controller and original concurrent gate
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results";rc=0
+          cd "$RUNNER_TEMP/cc-union"
+          baseline="$RUNNER_TEMP/cc-auto-close-baseline"
+          concurrent="$RUNNER_TEMP/cc-auto-close-concurrent"
+          git worktree add --detach "$baseline" cb9931269f50f17e7e57499ed12ec4d27be3da8e || rc=1
+          git -C "$baseline" diff --exit-code 71d47daf8ea2bf83cbbf3ed0e4381127c300e694 HEAD -- trader migrations || rc=1
+          git worktree add --detach "$concurrent" HEAD || rc=1
+          git show e31e24a02f1501589f5d592ffd89b54eb299a623:tests/compact_core_v4_db/owned_close_controller_fixture.py > "$concurrent/tests/compact_core_v4_db/owned_close_controller_fixture.py"
+          git show e31e24a02f1501589f5d592ffd89b54eb299a623:tests/compact_core_v4_db/test_owned_close_controller_baseline.py > "$concurrent/tests/compact_core_v4_db/test_owned_close_controller_baseline.py"
+          git -C "$concurrent" diff --exit-code HEAD -- trader migrations || rc=1
+          test "$(git rev-parse HEAD^{tree})" = "69e5628fe45cf443c746ca440a638a226be782c6" || rc=1
+          if [ "$rc" != 0 ];then echo "$rc" > "$root/owned-auto-close.rc";exit 0;fi
+          cat > "$RUNNER_TEMP/auto_close_exact_suite.py" <<'PY'
+          import ast,pathlib,unittest,os,sys
+          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          prefix=[]
+          for node in ast.parse(p.read_text(),filename=str(p)).body:
+              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):break
+              prefix.append(node)
+          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
+          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
+          sys.path.insert(0,"tests/compact_core_v4_db")
+          arm=os.environ["CC_AUTO_CLOSE_ARM"]
+          if arm=="current":
+              cls="test_owned_close_controller.AutomaticCloseCandidate."
+              names=("test_kr_regular_known_auto","test_kr_regular_unknown_auto","test_us_early_known_auto","test_us_normal_unknown_auto",
+                     "test_kr_blocked_old_boundary_auto","test_us_blocked_old_boundary_auto","test_kr_cash_postwrite_expiry","test_us_cash_postwrite_expiry",
+                     "test_kr_cash_competing_owner","test_us_cash_competing_owner","test_kr_stop_during_source","test_us_stop_during_source",
+                     "test_kr_invalid_original_pair","test_us_invalid_original_pair","test_us_historical_boundary_not_starved","test_us_historical_boundary_competing_owner",
+                     "test_kr_final_review_exact_source","test_us_final_review_exact_source","test_kr_partial_attempt_marks_dirty","test_us_partial_attempt_marks_dirty")
+          else:
+              cls="test_owned_close_controller_baseline.AutomaticCloseBaseline."
+              names=("test_kr_regular_known_gap","test_kr_regular_unknown_gap","test_us_early_known_gap","test_us_normal_unknown_gap")
+          suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName(cls+name) for name in names)
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.wasSuccessful() and result.testsRun==(20 if arm=="current" else 4) and not result.skipped
+          PY
+          for n in 5 10 15;do
+            for arm in baseline concurrent current;do
+              case "$arm" in baseline) work="$baseline";;concurrent) work="$concurrent";;current) work="$RUNNER_TEMP/cc-union";;esac
+              log="$root/owned-auto-close-$n-$arm.log"
+              (cd "$RUNNER_TEMP/cc-union" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()") || { rc=1;continue; }
+              (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_CLOSE_BASELINE=1 CC_V4_CLOSE_LOAD="$n" CC_AUTO_CLOSE_ARM="$arm" US_KIS_GLOBAL_RATE_GOVERNOR=0 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/auto_close_exact_suite.py") > "$log" 2>&1
+              if [ "$?" != 0 ];then rc=1;fi
+              cat "$log"
+            done
+            N="$n" ROOT="$root" python - <<'PY'
+          import ast,os
+          from pathlib import Path
+          root=Path(os.environ["ROOT"]);n=int(os.environ["N"])
+          def rows(arm,label):
+              label+=" "
+              return [ast.literal_eval(l.split(label,1)[1]) for l in (root/f"owned-auto-close-{n}-{arm}.log").read_text().splitlines() if label in l]
+          for arm in ("baseline","concurrent"):
+              old=rows(arm,"OWNED_AUTO_CLOSE_BASELINE")
+              assert len(old)==4 and all(x["load"]==n and x["native_fenced"] and not x["automatic_stop"] and not x["automatic_current"] and not x["automatic_cash"] and x["late_pending"]==2 and x["duplicates"]==0 for x in old)
+          fixed=rows("current","OWNED_AUTO_CLOSE_FIXED")
+          assert len(fixed)==6 and all(x["load"]==n and x["official_auto_stop"] and x["receipt_during_block"] and x["native_partial_full"]==2 and x["zero_proved"] and x["cash_once"] is (not x["unknown"]) and x["max_source_overlap"]==0 and x["duplicates"]==0 for x in fixed)
+          labels={"OWNED_AUTO_CLOSE_CASH_EXPIRY":("postwrite_rollback","old_cash_unchanged","fresh_once"),
+                  "OWNED_AUTO_CLOSE_CASH_NEW_OWNER":("newer_owner_denied","cash_unchanged"),
+                  "OWNED_AUTO_CLOSE_STOP_RESTART":("blocked_stop_pending","actual_return_join","restart_clear_once"),
+                  "OWNED_AUTO_CLOSE_INVALID_SOURCE":("cash_pair_denied","incomplete_book_denied","original_restored_once"),
+                  "OWNED_AUTO_CLOSE_FINAL_REVIEW_FENCES":("delayed_review_denied","superseded_token_denied","newer_owner_denied","fresh_revalidation"),
+                  "OWNED_AUTO_CLOSE_PARTIAL_ATTEMPT_DIRTY":("actual55P03","first_applied_second_pending","source_rechecked_before_full","full_once")}
+          for label,keys in labels.items():
+              r=rows("current",label);assert len(r)==2 and {v["market"] for v in r}=={"KR","US"}
+              assert all(v["load"]==n and v["duplicates"]==0 and all(v[k] is True for k in keys) for v in r)
+          hist=rows("current","OWNED_AUTO_CLOSE_HISTORICAL");assert len(hist)==2 and {v["compete"] for v in hist}=={False,True}
+          assert all(v["load"]==n and v["today_failed"] and v["historical_original_called"] and v["terminal_proof"] is (not v["compete"]) and v["stale_owner_denied"] is v["compete"] and v["max_source_overlap"]==0 and v["duplicates"]==0 for v in hist)
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/owned-auto-close.rc"
+      - name: Verify already-retargeted stale-entry fixture preserves exact original tests and genuine protection proof
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cc-union"
+          git show "$HISTORICAL_HEAD:tests/compact_core_v4_db/test_us_stale_entry_retirement.py" > "$RUNNER_TEMP/original-retarget-stale-test.py"
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib,ast,os
+          p=Path("tests/compact_core_v4_db/test_us_stale_entry_retirement.py")
+          raw=(Path(os.environ['RUNNER_TEMP'])/'original-retarget-stale-test.py').read_bytes()
+          assert hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes(1)+raw).hexdigest()=="b47e8f02703dbdc3ec5304aa9266164d1b5cc55b"
+          body=raw.decode()
+          old="    prepare=lifecycle.PreparedLifecycle.prepare\n"
+          new=("    native_packet=staticmethod(lifecycle.PreparedLifecycle.native_packet)\n"
+               "    native_quote=lifecycle.PreparedLifecycle.native_quote\n"
+               "    prove_current_protection=lifecycle.PreparedLifecycle.prove_current_protection\n\n"
+               "    def prepare(self,*args,**kw):\n"
+               "        lifecycle.PreparedLifecycle.prepare(self,*args,**kw)\n"
+               "        self.prove_current_protection()\n")
+          assert body.count(old)==1
+          body=body.replace(old,new,1)
+          old="        return item\n\n    def offer(self,item):"
+          new=("        self.quote=quote\n"
+               "        self.prove_current_protection()\n"
+               "        return item\n\n    def offer(self,item):")
+          assert body.count(old)==1
+          body=body.replace(old,new,1)
+          ast.parse(body)
+          old='e3a5fc8129964c18ce348ca3a6d61ea91ae7815e'
+          assert body.count(old)==1
+          body=body.replace(old,'df9bac1888c3470d413657f44f86a1fbdf30c546',1)
+          assert p.read_text()==body
+          ast.parse(body)
+          print('APPROVED_BASE_NATIVE_FIXTURE_EXACT',hashlib.sha256(body.encode()).hexdigest())
+          print("STALE_FIXTURE_NATIVE_PROOF_ADAPTED",hashlib.sha256(body.encode()).hexdigest())
+          PY
+          git diff --exit-code HEAD -- trader migrations
+          git diff --stat
+      - name: Full isolated fixture regression with authentic native protection inputs
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$PG" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()"
+          reset_rc=$?
+          if [ "$reset_rc" != 0 ]; then echo "$reset_rc" > "$RUNNER_TEMP/cc-results/raw-suite.rc";exit 0;fi
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$PG" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$RUNNER_TEMP/cc-results/raw-suite.log" 2>&1
+          rc=$?
+          echo "$rc" > "$RUNNER_TEMP/cc-results/raw-suite.rc"
+          tail -200 "$RUNNER_TEMP/cc-results/raw-suite.log"
+      - name: Preserve exact malformed-to-valid HOLD replay attribution from dedicated and full PG (no waiver)
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results"
+          ROOT="$root" python - <<'PY'
+          import json,os,math
+          from pathlib import Path
+          root=Path(os.environ["ROOT"])
+          marker="US_READY_HOLD_SCOPE_REPLAY_DIAGNOSTIC="
+          for file in ("ready-hold-integrated.log","raw-suite.log"):
+              lines=(root/file).read_text().splitlines()
+              rows=[json.loads(l.split(marker,1)[1]) for l in lines if marker in l]
+              print("V4_READY_HOLD_SCOPE_DIAGNOSTIC_FILE",file,json.dumps(rows,sort_keys=True),flush=True)
+              by={r["label"]:r for r in rows}
+              assert len(rows)==5 and set(by)=={"after_malformed_scope_valid_exact","forced_real_pg_statement_timeout","after_real_pg_statement_timeout_valid_exact","forced_post_update_native_clock_delay","forced_writer_critical_delay"}
+              for label in ("after_malformed_scope_valid_exact","after_real_pg_statement_timeout_valid_exact"):
+                  x=by[label]
+                  assert x["statuses"]==["US_NATIVE_PROTECTION_HOLD_RECORDED"]*4 and x["durable_states"]==["NO_ORDER"]*4 and not x["native_denials"] and not x["sql_errors"] and x["critical_budget_ms"]==100 and max(x["writer_clock_samples_ms"])<100
+              x=by["forced_real_pg_statement_timeout"]
+              assert x["statuses"]==["US_READY_HOLD_BATCH_RETRY_INDEPENDENT"]*4 and x["durable_states"]==["CLAIMED"]*4 and any(r["sqlstate"]=="57014" for r in x["sql_errors"])
+              for label in ("forced_post_update_native_clock_delay","forced_writer_critical_delay"):
+                  x=by[label]
+                  assert x["statuses"]==["US_READY_HOLD_BATCH_RETRY_INDEPENDENT"]*4 and x["durable_states"]==["CLAIMED"]*4 and x["require_sites"] and max(x["writer_clock_samples_ms"])>=100 and x["critical_budget_ms"]==100
+          PY
+          echo "$?" > "$root/ready-hold-scope-diag.rc"
+      - name: Real owned child exit, exact unknown order recovery and duplicate check
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()"
+          reset_rc=$?
+          if [ "$reset_rc" != 0 ]; then echo "$reset_rc" > "$RUNNER_TEMP/cc-results/supervisor.rc";exit 0;fi
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 CC_V4_RECOVERY_PROCESS_REPLAY=1 python tests/compact_core_v4_db/run_supervised_isolated.py > "$RUNNER_TEMP/cc-results/supervisor.log" 2>&1
+          rc=$?
+          echo "$rc" > "$RUNNER_TEMP/cc-results/supervisor.rc"
+          tail -160 "$RUNNER_TEMP/cc-results/supervisor.log"
+          python - "$RUNNER_TEMP/cc-results/supervisor.log" <<'PY'
+          import pathlib,re,sys
+          s=pathlib.Path(sys.argv[1]).read_text()
+          assert re.search(r"Ran 17 tests in ",s) and not re.search(r"OK \(skipped=",s)
+          for m in (
+              "V4_PROCESS_RECOVERY actual_sigkill=1 exact_original_cancel=1 unknown_fill=1 duplicate_send=0",
+              "V4_PROCESS_PHYSICAL_CROSS_TERM actual_sigkill=1 previous_term=1 current_term=2 expired_gets=0 pidfd_unproved=1 boot_unproved=1 fresh_gets=1 duplicate_send=0",
+              "V4_PROCESS_PHYSICAL_BINDING_NEGATIVES exact_owner_mismatches=19 cursor_retained=1 source_published=0",
+              "V4_PROCESS_PHYSICAL_RELEASE_SQL actual_sqlstate=23514 failed_retained=1 retry_released=1 order_state_change=0",
+              "V4_PROCESS_PHYSICAL_FOREIGN_POLL foreign_token_retained=1",
+              "V4_PROCESS_PHYSICAL_ORDINARY_BLOCKED expired_overlap=0 foreign_ordinary_released=0",
+              "V4_PROCESS_PHYSICAL_RESIDUE partial_rows=4 ordinary_GETs=0 boundary_GETs=0 source_state_unchanged=1"):
+              assert s.count(m)==1,m
+          print("V4_PROCESS_PHYSICAL_INTEGRATED 17 actual child tests, exact proof, no duplicate",flush=True)
+          PY
+          if [ "$?" != 0 ];then echo 1 > "$RUNNER_TEMP/cc-results/supervisor.rc";fi
+      - name: Separate correctness, economics, scope and actual elapsed
+        if: always()
+        run: |
+          python - <<'PY'
+          import json,math,os,statistics
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])/"cc-results"
+          marker="V4_INCIDENT_NATIVE_BENCH="
+          arms=("prior","baseline","union")
+          normal=("kr_full","us_full:5","us_full:10","us_full:15","kr_hard:5","kr_hard:10","kr_hard:15","kr_tp:5","kr_tp:10","kr_tp:15")
+          stale=("us_stale:5","us_stale:10","us_stale:15")
+          expected={(case,r) for case in normal for r in range(6)}|{(case,r) for case in stale for r in range(3)}
+          rows={arm:[json.loads(l.split(marker,1)[1]) for l in (root/(arm+".log")).read_text().splitlines() if l.startswith(marker)] if (root/(arm+".log")).exists() else [] for arm in arms}
+          ix={arm:{(r["case"],r["rep"]):r for r in v} for arm,v in rows.items()}
+          def stats(xs):
+              if not xs:return None
+              a=sorted(xs);return {"n":len(a),"mean":statistics.mean(a),"p50":statistics.median(a),"p95":a[math.ceil(.95*len(a))-1],"max":a[-1]}
+          absent={arm:sorted(expected-set(v)) for arm,v in ix.items()}
+          mismatches=[]
+          for case in normal:
+              for rep in range(6):
+                  key=case,rep
+                  if all(key in ix[a] for a in arms):
+                      if not ix["prior"][key]["evidence"]==ix["baseline"][key]["evidence"]==ix["union"][key]["evidence"]:
+                          mismatches.append({"key":key,"evidence":{a:ix[a][key]["evidence"] for a in arms}})
+          changed=[]
+          for case in stale:
+              for rep in range(3):
+                  key=case,rep
+                  if all(key in ix[a] for a in arms):
+                      b=ix["prior"][key]["evidence"];c=ix["baseline"][key]["evidence"];d=ix["union"][key]["evidence"]
+                      if b.get("recovered") or c.get("recovered") or not d.get("recovered") or d.get("expired_no_order")!=8 or d.get("fake_requests")!=1:
+                          changed.append({"key":key,"evidence":dict(prior=b,baseline=c,union=d)})
+          def rc(name):
+              p=root/(name+".rc")
+              return int(p.read_text()) if p.exists() else None
+          result={"pg":os.environ["PG"],"model":"High requested, actual model ID unavailable",
+            "label":"isolated product-path fixtures with synthetic native sources, never operating KIS; safety work differs where old contract lacked evidence",
+            "prior":"pre-833 843e5701","baseline":"post-833 d036adfe","union":"explicit proposed validation-only source",
+            "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),"ready_hold_integrated_rc":rc("ready-hold-integrated"),"owned_driver_rc":rc("owned-driver"),"owned_kr_driver_rc":rc("owned-kr-driver"),"kr_hold_rc":rc("kr-hold"),"kr_hold_phase_diagnostic_rc":rc("kr-hold-phase-diagnostic"),"kr_hold_retry_rc":rc("kr-hold-retry"),"kr_hold_shared_current_rc":rc("kr-hold-shared-current"),"tqqq_owned_rc":rc("tqqq-owned"),"tqqq_phase_rc":rc("tqqq-phase"),"physical_rc":rc("physical"),"urgent_cadence_rc":rc("urgent-cadence"),"owned_minute_rc":rc("owned-minute"),"native_terminal_cash_rc":rc("native-terminal-cash"),"owned_newcomer_cash_rc":rc("owned-newcomer-cash"),"dedicated_terminal_cash_rc":rc("dedicated-terminal-cash"),"kodex_terminal_cash_rc":rc("kodex-terminal-cash"),"owned_stop_bookkeeping_rc":rc("owned-stop-bookkeeping"),"owned_phase_rc":rc("owned-phase"),"owned_close_zero_rc":rc("owned-close-zero"),"owned_auto_close_rc":rc("owned-auto-close"),"ready_hold_scope_diag_rc":rc("ready-hold-scope-diag"),"ready_admission_diagnostic_rc":rc("ready-admission-diagnostic"),
+            "merge":json.loads((root/"merge.json").read_text()) if (root/"merge.json").exists() else None,
+            "current_approved_base_proposed_merge":json.loads((root/"current-merge.json").read_text()) if (root/"current-merge.json").exists() else None,
+            "missing_samples":absent,"normal_economic_mismatches":mismatches,"stale_contract_failures":changed,
+            "duplicate_or_excess_rows":{a:len(rows[a])-len(ix[a]) for a in arms},"cases":{}}
+          for case in normal+stale:
+              result["cases"][case]={a:{
+                "elapsed_s":stats([r["elapsed_s"] for r in rows[a] if r["case"]==case and (r["rep"]>0 or case in stale)]),
+                "sql_total":[r["sql_total"] for r in rows[a] if r["case"]==case and (r["rep"]>0 or case in stale)],
+                "evidence":ix[a].get((case,1),{}).get("evidence"),"phase_stats_ms":{phase:stats([1000*r["extra"]["phases"][phase] for r in rows[a] if r["case"]==case and r["rep"]>0 and phase in r.get("extra",{}).get("phases",{})]) for phase in ("prepare","fresh_protection_proof","entry_reserve","entry_arm","entry_dispatch")}} for a in arms}
+          print("V4_INCIDENT_INTEGRATION_REPORT="+json.dumps(result,sort_keys=True))
+          root.mkdir(exist_ok=True)
+          (root/"report.json").write_text(json.dumps(result,indent=2))
+          assert not any(absent.values()) and not mismatches and not changed and not any(result["duplicate_or_excess_rows"].values()),"partial or non-parity fixture execution; not integrated acceptance"
+          assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or (result["supervisor_rc"]==0 and result["ready_hold_integrated_rc"]==0 and result["owned_driver_rc"]==0 and result["owned_kr_driver_rc"]==0 and result["kr_hold_rc"]==0 and result["kr_hold_retry_rc"]==0 and result["kr_hold_shared_current_rc"]==0 and result["tqqq_owned_rc"]==0 and result["tqqq_phase_rc"]==0 and result["physical_rc"]==0 and result["urgent_cadence_rc"]==0 and result["owned_minute_rc"]==0 and result["native_terminal_cash_rc"]==0 and result["owned_newcomer_cash_rc"]==0 and result["dedicated_terminal_cash_rc"]==0 and result["kodex_terminal_cash_rc"]==0 and result["owned_stop_bookkeeping_rc"]==0 and result["owned_phase_rc"]==0 and result["owned_close_zero_rc"]==0 and result["owned_auto_close_rc"]==0 and result["ready_hold_scope_diag_rc"]==0)),"raw regression or replay failed; do not merge"
+          assert result["merge"]["diff_check_rc"]==0,"source whitespace diagnostics remain; do not merge"
+          current=result["current_approved_base_proposed_merge"]
+          assert current and current["approved_base"]==os.environ["CURRENT_APPROVED_BASE"] and current["historical_tree"]=="4a70771a674eaa5448456a3326a68d5aca13a588" and current["retarget_tree"]=="b42895d31f0ed702186a4311ae7ed4dbea4a64ff" and current["admission"]=="dcfa23b7c27aef5da686a45d924b90e64894047c" and current["retargets"]==["d616c92808510b22ad98763004697abef32ce31b","9c9a51493579352fae7fd695dd908cbbeec6323a","e7da212a2ec041441b3c299acda124739b1811d3"] and current["prior_current_tree"]=="e0d88e3116ff9fe552751e660b3eaa384dc3d69b" and current["ci_caps"]==["2675421f7081b05cf4f4341468b228c694c569ec","48d2d14a9823072c3d21ea762fe02df6b51f5670"] and current["scope_diag"]=="d355f90ed0ad1304586368ad3aa010bc712c8a5c" and current["phase"]=="ee2ab2138b0becd74c27729ac4be561d0e810455" and current["phase_base"]=="f1254f18cd0c0022dce68e581af33474551b11ce" and current["close"]=="71d47daf8ea2bf83cbbf3ed0e4381127c300e694" and current["close_base"]=="a5a03941cf6c87b892cbe333b740b14583dab6ba" and current["production_delta_from_historical"]==["trader/compact_core_v4/us_prepared_roster.py","trader/compact_core_v4/owned_us_phase_handoff.py","trader/compact_core_v4/ws_reconnect_coordinator.py","trader/compact_core_v4/balance_poll.py","trader/compact_core_v4/custody_refresh.py","trader/compact_core_v4/owned_close_zero_custody.py"],"exact approved-base source composition unproven"
+          assert current["previous_proposed_tree"]=="08f060d8638e0fbb9f863fb014c43de8eb32f782" and current["latest_approved_base"]==os.environ["LATEST_APPROVED_BASE"] and current["latest_retarget_837"]=="a42701a066f0a2d17f626b6dd301ec4bc893bf07" and current["latest_retarget_834"]=="42f58bcfd65f8c5131b9700e57825d79c53a863a","exact latest base retarget unproven"
+          assert current["kr_hold_latest"]=="3b34b90aaae2e6a674f4abe4c1109ba1cd338229" and current["pre_kr_tree"]=="7f491b579bdc96d0ba1d0a8ce707bbd9213fc798" and current["expected_kr_tree"]=="14e6720999ee5cc2dce39ed82c36decf04dc426c" and current["close_controller"]=="0c4b5df61c24022144654ad648a15476dac48331" and current["close_controller_base"]=="b64cdd2798093b82fb491d0134065ace86e8c59e" and current["expected_controller_tree"]=="69e5628fe45cf443c746ca440a638a226be782c6","exact #845/#862 latest source unproven"
+          assert len(current["latest_production_delta_from_historical"])==14,"latest production delta count mismatch"
+          # A proposed resolved tree is useful evidence but never says the
+          # independent source heads currently merge cleanly.
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v4-incident-proposed-integration-${{ matrix.pg }}
+          path: ${{ runner.temp }}/cc-results
