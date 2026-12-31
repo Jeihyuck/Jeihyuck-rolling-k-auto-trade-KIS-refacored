@@ -87,5 +87,7 @@
   "fixture_patch": "fa60656d97182d3cb5085d62428aca27f33b7fe0",
   "lifecycle_validation_source": "da36d8804703dd854cd324397565129716dd2747",
   "port_overlay": "test-only localhost ports after immutable tree recording; every file hash logged",
-  "fixture_fix": "actual NativeProvider.get_current_price with raw synthetic REST response, native acquisition clock, explicit stale/unknown negatives; disposable PG clone URL"
+  "fixture_fix": "actual NativeProvider.get_current_price with raw synthetic REST response, native acquisition clock, explicit stale/unknown negatives; disposable PG clone URL",
+  "invalid_validation_workflow_head": "93b2fe4acf77d2fac6b483f4c843429690fe2ea7",
+  "workflow_port_context_fix": "read job.services port in step env per GitHub context availability, export GITHUB_ENV"
 }

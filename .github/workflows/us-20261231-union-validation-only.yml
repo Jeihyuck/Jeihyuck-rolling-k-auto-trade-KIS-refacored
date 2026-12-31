@@ -31,8 +31,6 @@ jobs:
           --health-cmd "pg_isready -U postgres -d us_ci"
           --health-interval 5s --health-timeout 5s --health-retries 20
     env:
-      PGPORT: ${{ job.services.postgres.ports[5432] }}
-      PBCORE_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/us_ci
       DRY_RUN: "1"
       KIS_ENV: practice
       STRATEGY_ENV: practice
@@ -47,6 +45,14 @@ jobs:
       PYTHONPATH: "."
       MATRIX_KIND: ${{ matrix.kind }}
     steps:
+      - name: Resolve allocated service port for following isolated steps
+        env:
+          ALLOCATED_PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+        shell: bash
+        run: |
+          [[ "$ALLOCATED_PG_PORT" =~ ^[0-9]+$ ]]
+          echo "PGPORT=$ALLOCATED_PG_PORT" >> "$GITHUB_ENV"
+          echo "PBCORE_TEST_POSTGRES_URL=postgresql+psycopg2://postgres:postgres@127.0.0.1:$ALLOCATED_PG_PORT/us_ci" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
