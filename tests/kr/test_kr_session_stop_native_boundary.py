@@ -1,4 +1,6 @@
 """Real KIS request guard, with injected fake limiter and fake HTTP only."""
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +14,8 @@ URL = "https://openapivts.koreainvestment.com:29443/uapi/domestic-stock/v1/tradi
 
 
 def fake_api(monkeypatch, flag, *, stop_in_limiter, request, method="POST", url=URL, timeout=(.01,.01)):
+    # Exercise stop boundaries on a regular session, not CI host holiday.
+    monkeypatch.setattr(kw, "now_kst", lambda: datetime(2026,7,7,10,0,tzinfo=ZoneInfo("Asia/Seoul")))
     monkeypatch.setenv("STRATEGY_MODE", "LIVE")
     monkeypatch.setenv("KIS_HTTP_ENABLED", "1")
     monkeypatch.setenv("DIAG_KIS_CALLS_ENABLED", "1")
