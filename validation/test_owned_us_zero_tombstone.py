@@ -63,16 +63,25 @@ class ZeroTombstoneCandidate(IntradaySellCashBaseline):
         finally:
             with self.engine.begin() as db:
                 db.execute(reg.owners.update().where(reg.owners.c.key==key).values(token=original["token"]))
-        wave(6,paired);self.assertEqual((0,0,False),self.position_state(symbol))
+        cf=self.coordinator.fingerprint;cred=sa.select(reg.credentials).where(reg.credentials.c.fingerprint==cf)
+        with self.engine.begin() as db:
+            orig_cred=dict(db.execute(cred).mappings().one())
+            db.execute(reg.credentials.update().where(reg.credentials.c.fingerprint==cf).values(token="foreign-credential-synthetic"))
+        try:
+            wave(6,paired);self.assertEqual((0,0,True),self.position_state(symbol))
+        finally:
+            with self.engine.begin() as db:
+                db.execute(reg.credentials.update().where(reg.credentials.c.fingerprint==cf).values(token=orig_cred["token"]))
+        wave(7,paired);self.assertEqual((0,0,False),self.position_state(symbol))
         # Return to ordinary native balance, no historical original-book
         # read again, current explicit zero still mandatory for the gate.
-        wave(7,None);self.assertEqual(5,count[0])
+        wave(8,None);self.assertEqual(6,count[0])
         # A later complete account missing the symbol cannot be interpreted
         # as zero, even with the retained exact historical tombstone.
         def omitted(a):
             rows=tuple(r for r in a.rows if r.symbol!=symbol)
             return replace(a,rows=rows,rows_sha256=balance_rows_digest(rows))
-        wave(8,omitted)
+        wave(9,omitted)
         from trader.compact_core_v4.us_owned_zero_custody import verify_closed_member
         with self.engine.begin() as db:
             self.g._locked(db,self.g.writer,dict(market="US",account=self.account),"term")
@@ -82,7 +91,7 @@ class ZeroTombstoneCandidate(IntradaySellCashBaseline):
             native=tuple(CustodyRow(*r) for r in source["verified_roster"]["rows"])
             before=next(p for p in frozen.holding_proof.proven if p.symbol==symbol)
             self.assertFalse(verify_closed_member(db,self.rt,before,source,native))
-        wave(9,None);self.assertEqual(5,count[0])
+        wave(10,None);self.assertEqual(6,count[0])
         current=verify_holdings(scope=c.us,
             broker_rows=tuple(BrokerHolding(c.us,s,0 if s==symbol else 10,0 if s==symbol else 10) for s in h.symbols),
             ledger_rows=tuple(OwnershipWitness(c.us,s,"US_STANDARD","cycle-"+s,10) for s in h.symbols if s!=symbol),
@@ -169,7 +178,7 @@ class ZeroTombstoneCandidate(IntradaySellCashBaseline):
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("V4_OWNED_ZERO_TOMBSTONE",dict(load=self.n,full_native_receipt=True,missing_zero_denied=True,
             incomplete_book_denied=True,zero_proven=True,old_membership_unchanged=True,periodic_GETs=len(self.calls),
-            original_book_reads=count[0],registry_contention_and_mismatch_denied=True,ordinary_next_read=True,later_missing_denied=True,manual_cash_once=True,negative_cases=13,buy_fake_once=True,duplicate=0),flush=True)
+            original_book_reads=count[0],registry_contention_and_mismatch_denied=True,credential_mismatch_denied=True,ordinary_next_read=True,later_missing_denied=True,manual_cash_once=True,negative_cases=13,buy_fake_once=True,duplicate=0),flush=True)
 
     def test_zero_stop_after_actual_update(self):
         from threading import Event

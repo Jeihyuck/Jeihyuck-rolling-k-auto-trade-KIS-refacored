@@ -129,6 +129,23 @@ class IsolatedWSLeaseRegistry:
             return c.execute(sa.select(self.credentials.c.fingerprint).where(
                 self.credentials.c.fingerprint==credential_fingerprint,self.credentials.c.token==token)).scalar_one_or_none() is not None
 
+    def locked_current(self,conn,owner,*,credential_fingerprint):
+        """Exact current fixture owner and credential under caller transaction.
+
+        Match registry acquisition order (credential then scoped owner), use
+        NOWAIT, retain both row locks through existing caller commit. No
+        source I/O, caller clock, permission creation or retry inside locks.
+        """
+        if conn.engine is not self.engine or conn.dialect.name!="postgresql" or not conn.in_transaction():return False
+        self._fingerprint(credential_fingerprint);token=self.token(owner)
+        c=conn.execute(sa.select(self.credentials.c.token).where(
+            self.credentials.c.fingerprint==credential_fingerprint).with_for_update(nowait=True)).scalar_one_or_none()
+        if c!=token:return False
+        return conn.execute(sa.select(self.owners.c.key).where(
+            self.owners.c.key==self.key(owner.scope),self.owners.c.active.is_(True),
+            self.owners.c.term==owner.term,self.owners.c.token==token,
+            self.owners.c.credential_fingerprint==credential_fingerprint).with_for_update(nowait=True)).scalar_one_or_none() is not None
+
     def _now_us(self,c):
         # Persist a common isolated DB wall-clock deadline across process restarts.
         # Production clock qualification is a separate integration gate.

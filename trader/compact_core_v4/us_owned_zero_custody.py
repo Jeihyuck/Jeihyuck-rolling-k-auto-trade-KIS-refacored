@@ -117,14 +117,11 @@ class _OwnedZeroProof:
         sampled=self._current_time()
         if not sampled:return False
         effective,start=sampled;d=self.ctx.owner;r=d._coordinator.registry;s=d._bridge._supervisor
-        q=sa.select(r.owners).where(r.owners.c.key==r.key(s.owner.scope)).with_for_update(nowait=True)
-        row=db.execute(q).mappings().one_or_none()
+        exact=r.locked_current(db,s.owner,credential_fingerprint=d._coordinator.fingerprint)
         elapsed=monotonic()-start
         if not isfinite(elapsed) or elapsed<0:return False
         end=effective+timedelta(seconds=elapsed)
-        return (row is not None and row["active"] is True and row["term"]==s.owner.term
-            and row["token"]==r.token(s.owner) and row["credential_fingerprint"]==d._coordinator.fingerprint
-            and end<self.pair.book.observed_at+timedelta(seconds=30)
+        return (exact and end<self.pair.book.observed_at+timedelta(seconds=30)
             and d._protection_gate().window.allows(self.ctx.rt._scope,Lane.PB1_PROTECTION,end) and not d._stop.is_set())
     def locked(self,db,*,g,cash,scope,writer_term,row,orderable,balance_fence):
         rt=self.ctx.rt;before=_before(rt,row["symbol"])
