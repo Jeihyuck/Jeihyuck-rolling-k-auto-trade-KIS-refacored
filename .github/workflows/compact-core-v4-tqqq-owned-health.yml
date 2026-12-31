@@ -1,0 +1,78 @@
+name: Compact Core V4 dedicated TQQQ health exact replay
+on:
+  push:
+    branches: [cc-v4-tqqq-owned-health-proof-1231]
+  pull_request:
+    branches: [cc-v4-us-owned-session-driver-1231, compact-core]
+    paths:
+      - 'trader/compact_core_v4/tqqq_health_evidence.py'
+      - 'trader/compact_core_v4/tqqq_hold_completion.py'
+      - 'trader/compact_core_v4/isolated_us_session_driver.py'
+      - 'tests/compact_core_v4_db/test_owned_tqqq_health.py'
+permissions:
+  contents: read
+jobs:
+  baseline-and-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Exact predecessor with same native test input
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/cc-tq-old" 4639dd2256f3eab7c129513039969d2385c2f2df
+          cp tests/compact_core_v4_db/test_owned_tqqq_health.py "$RUNNER_TEMP/cc-tq-old/tests/compact_core_v4_db/"
+          cd "$RUNNER_TEMP/cc-tq-old"
+          git diff --exit-code HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_TQQQ_HEALTH_BASELINE=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_tqqq_health")
+          sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
+          PY
+      - name: Exact candidate native owned driver and retained evidence
+        if: ${{ hashFiles('trader/compact_core_v4/tqqq_health_evidence.py') != '' }}
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_tqqq_health")
+          sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
+          PY
+      - name: Full PG regression
+        if: ${{ hashFiles('trader/compact_core_v4/tqqq_health_evidence.py') != '' }}
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+  sqlite:
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44
+      - name: Full SQLite unchanged path
+        if: ${{ hashFiles('trader/compact_core_v4/tqqq_health_evidence.py') != '' }}
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
