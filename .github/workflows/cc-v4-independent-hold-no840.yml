@@ -1,0 +1,104 @@
+name: V4 exact independent HOLD alternative (validation only; #840 held)
+on:
+  push:
+    branches: ["validation-cc-v4-independent-hold-no840-0101"]
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [postgres, sqlite, paired]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 PyYAML==6.0.5 websockets==15.0.1
+      - name: Exact independent source alternative and frozen batch manifest
+        run: |
+          set -euo pipefail
+          BASE=a18a0f40f6d14740c6f596bd222ce4a7b2fd2fca
+          git diff --exit-code "$BASE" HEAD -- trader migrations tests
+          git worktree add --detach "$RUNNER_TEMP/single" "$BASE"
+          python validation/cc_v4_without_840.py "$RUNNER_TEMP/single"
+          if [ "${{ matrix.kind }}" = paired ]; then
+            git worktree add --detach "$RUNNER_TEMP/batch" "$BASE"
+            git show "$BASE:tests/compact_core_v4_db/test_us_pb1_ready_hold_batch.py" > "$RUNNER_TEMP/hold_fixture.py"
+            test "$(git hash-object "$RUNNER_TEMP/hold_fixture.py")" = 209c067ef964ba67280d1a8911014aa2714850f6
+          fi
+          for work in "$RUNNER_TEMP/single" "$RUNNER_TEMP/batch"; do
+            if [ ! -d "$work" ]; then continue; fi
+            cd "$work"
+            test "$(git rev-parse HEAD:validation/cc_v4_legacy_cadence_exact_adapter.py)" = d2a90158b110be0c9aaef75935d062514a56fb7a
+            python validation/cc_v4_legacy_cadence_exact_adapter.py
+            test "$(git diff --name-only -- tests/compact_core_v4_db)" = tests/compact_core_v4_db/test_owned_native_balance_cadence.py
+            git diff --exit-code -- trader migrations
+          done
+          echo "#840 acceleration-specific 11 tests and mandatory speed gate remain HELD, not waived; prior failed runs preserved."
+      - name: Existing whole suite excluding ONLY 11 acceleration-specific tests
+        if: matrix.kind != 'paired'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/single"
+          pg=0
+          if [ "${{ matrix.kind }}" = postgres ]; then pg=1; fi
+          LOG="$RUNNER_TEMP/single-full.log"
+          set +e
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$pg" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$LOG" 2>&1
+          RC=$?
+          set -e
+          tail -180 "$LOG"
+          grep -E '^Ran 1014 tests in ' "$LOG"
+          exit "$RC"
+      - name: Same exact native lifecycle on current batch and restored independent source, all sample pairs
+        if: matrix.kind == 'paired'
+        run: |
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/paired.log"
+          for load in 5 10 15; do
+            for rep in $(seq 0 9); do
+              arms="batch independent"
+              if (( rep % 2 )); then arms="independent batch"; fi
+              for arm in $arms; do
+                work=single
+                if [ "$arm" = batch ]; then work=batch; fi
+                cd "$RUNNER_TEMP/$work"
+                env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$GITHUB_WORKSPACE/validation/cc_v4_without_840_pair.py" "$arm" "$load" "$rep" "$RUNNER_TEMP/hold_fixture.py" | tee -a "$LOG"
+              done
+            done
+          done
+          python - "$LOG" <<'PY'
+          import json,math,statistics,sys
+          rows=[json.loads(x.split("V4_NO840_PAIR=",1)[1]) for x in open(sys.argv[1]) if x.startswith("V4_NO840_PAIR=")]
+          assert len(rows)==60 and len({(r["load"],r["rep"],r["arm"]) for r in rows})==60
+          def stats(xs):
+              a=sorted(xs);assert len(a)==10 and all(x>0 and math.isfinite(x) for x in a)
+              return dict(mean=statistics.mean(a),p50=statistics.median(a),p95=a[math.ceil(.95*len(a))-1],max=a[-1])
+          for n in (5,10,15):
+              arms={}
+              for arm in ("batch","independent"):
+                  subset=[r for r in rows if r["load"]==n and r["arm"]==arm]
+                  assert all(r["hold_members"]==2*n+1 and r["duplicate_orders"]==0 and r["exact_native_full_lifecycle"] for r in subset)
+                  arms[arm]=dict(whole_ms=stats([r["whole_ms"] for r in subset]),completion_ms=stats([r["completion_ms"] for r in subset]),
+                      sql=stats([r["sql"] for r in subset]),batch_calls=sum(r["batch_calls"] for r in subset),batch_retries=sum(r["batch_retries"] for r in subset))
+              print("V4_NO840_PAIR_SUMMARY",n,json.dumps(arms,sort_keys=True))
+          print("V4_NO840_NOT_ACCEPTANCE: rejected #840 gate remains held; no target waiver; comparative performance only")
+          PY
