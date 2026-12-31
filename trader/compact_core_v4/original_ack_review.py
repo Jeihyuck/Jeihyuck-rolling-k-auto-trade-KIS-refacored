@@ -5,7 +5,7 @@ attempt, reservation and ACK, never from the currently held position. The
 result is a diagnostic witness only: no terminalization, authorization or
 economic mutation, and no actual external adapter is constructed here.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 from hashlib import sha256
@@ -31,6 +31,8 @@ class OriginalAckReview:
     native_open: int | None = None
     native_notional: Decimal | None = None
     source_digest: str | None = None
+    # Last-confirmed local identity, not an account-wide live order proof.
+    local_state_rechecked: bool = False
 
 
 def review_original_acks(gateway, *, scope, targets, read_original, now, budget):
@@ -74,6 +76,11 @@ def review_original_acks(gateway, *, scope, targets, read_original, now, budget)
         k.c.market==scope.market,k.c.account==account,k.c.symbol==r.c.symbol,k.c.side=="SELL",
         k.c.trade_date==a.c.trade_date,k.c.client_key==r.c.client_key,
         k.c.broker_order_no!="",k.c.exchange!="",k.c.proof_digest!="")
+    if scope.market=="US":
+        q=q.add_columns(a.c.action_state,a.c.target_qty,a.c.cumulative_filled_qty.label("action_filled"),
+            a.c.remaining_target_qty,a.c.filled_qty_before_attempt,a.c.active_attempt_id,a.c.claim_conflicts,
+            a.c.updated_at.label("action_updated_at"),t.c.attempt_no,t.c.attempt_state,t.c.authoritative,
+            t.c.updated_at.label("attempt_updated_at"),r.c.writer_term,r.c.native_economics_mode)
     def status(target,label):return OriginalAckReview(target.attempt_id,label,target.identity.trade_date)
     try:
         budget.require("ack_preview_connect")
@@ -139,4 +146,61 @@ def review_original_acks(gateway, *, scope, targets, read_original, now, budget)
                "BROKER_PARTIAL_CANCEL_REVIEW" if original.filled else "BROKER_ZERO_CANCEL_REVIEW")
         results.append(OriginalAckReview(target.attempt_id,label,day,row["filled"],original.filled,
             original.cancelled,original.open_qty,original.notional,book.rows_sha256))
+    # An external source read can outlive the exact local ACK/attempt
+    # identity. Keep source-day facts read-only and confirm the projected
+    # local state once, in a fresh bounded SQL snapshot for the whole batch.
+    # The current writer/custody is deliberately NOT an eligibility gate
+    # for this historical original-day review.
+    if scope.market!="US":return tuple(results)
+    observed_labels={"BROKER_OPEN_REVIEW","BROKER_FULL_FILL_REVIEW",
+        "BROKER_PARTIAL_CANCEL_REVIEW","BROKER_ZERO_CANCEL_REVIEW"}
+    matched=[i for i,value in enumerate(results) if value.status in observed_labels]
+    if not matched:return tuple(results)
+    peer=k.alias("ack_preview_recheck_peer")
+    alias_predicates=[]
+    for i in matched:
+        initial=rows[targets[i].attempt_id]
+        aliases=original_book_number_aliases(scope.market,initial["broker_order_no"])
+        if len(aliases)>1:
+            # Alias list is from the exact prior identity. Any changed
+            # identity in the final projection already denies this result.
+            alias_predicates.append(sa.and_(r.c.attempt_id==initial["attempt_id"],
+                sa.exists(sa.select(1).select_from(peer).where(
+                    peer.c.attempt_id!=initial["attempt_id"],peer.c.market==scope.market,
+                    peer.c.account==account,peer.c.trade_date==initial["trade_date"],
+                    peer.c.exchange==initial["exchange"],peer.c.broker_order_no.in_(aliases)))))
+    collision=sa.or_(*alias_predicates) if alias_predicates else sa.literal(False)
+    recheck=q.add_columns(collision.label("recheck_alias_conflict"))
+    def downgrade(label):
+        for i in matched:results[i]=status(targets[i],label)
+        return tuple(results)
+    try:
+        checked=now()
+        if (not isinstance(checked,datetime) or checked.tzinfo is None or checked.utcoffset() is None
+                or checked.astimezone(zone).date()!=scope.trading_date or checked<at
+                or any(checked<books[targets[i].identity.trade_date].observed_at for i in matched)):
+            return downgrade("LOCAL_ACK_RECHECK_UNPROVEN")
+        budget.require("ack_preview_recheck_connect")
+        with gateway.engine.connect() as c:
+            budget.prepare(c,"ack_preview_recheck")
+            fresh={row["attempt_id"]:dict(row) for row in c.execute(recheck).mappings().all()}
+            budget.require("ack_preview_recheck_done")
+    except RecoveryBudgetExpired:
+        return downgrade("DEFERRED_BUDGET")
+    except sa.exc.DBAPIError as exc:
+        if (getattr(exc.orig,"sqlstate",None) or getattr(exc.orig,"pgcode",None)) in ("57014","55P03"):
+            return downgrade("DEFERRED_BUDGET")
+        raise
+    # One final statement gave the local row and same-account alias proof
+    # together. This is a last-confirmed snapshot, never a live-order
+    # assertion, lock spanning the source, or settlement permission.
+    for i in matched:
+        target=targets[i];latest=fresh.get(target.attempt_id)
+        conflict=latest.pop("recheck_alias_conflict",None) if latest is not None else None
+        if latest is None or latest!=dict(rows[target.attempt_id]):
+            results[i]=status(target,"LOCAL_ACK_STATE_CHANGED")
+        elif conflict is not False:
+            results[i]=status(target,"LOCAL_ACK_IDENTITY_CONFLICT")
+        else:
+            results[i]=replace(results[i],local_state_rechecked=True)
     return tuple(results)
