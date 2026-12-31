@@ -7,6 +7,9 @@ No original account data, external KIS, order execution, or production DB.
 from __future__ import annotations
 import ast
 import collections
+import gc
+import threading
+import random
 import copy
 import hashlib
 import importlib
@@ -48,6 +51,7 @@ class SnapshotProfiler:
     def __init__(self,delay):
         self.real=repos.save_position_snapshot;self.delay=delay
         self.last={};self.rows=[]
+        self.diagnostic=os.getenv('SNAPSHOT_MIXED_DIAGNOSTIC')=='1'
     def wrapper(self,positions,*args,**kwargs):
         e=repos._get_engine_or_none()
         if e is None:return self.real(positions,*args,**kwargs)
@@ -58,30 +62,66 @@ class SnapshotProfiler:
         injected=self.delay if source_key[0]=="kis_reconcile_balance" else 0
         cnt=collections.Counter();wall=collections.defaultdict(float);begins={}
         fixture_wait=0.;commits=[];pool=[]
+        commit_spans=[];lock_sql_ms=[];pids=set();samples=[];gc_samples=[];gc_start={};observer_errors=[]
+        sample_lock=threading.Lock();stop=threading.Event();sampler=None
+        def gc_event(phase,info):
+            gen=info["generation"]
+            if phase=="start":gc_start[gen]=ms()
+            elif gen in gc_start:gc_samples.append((gen,ms()-gc_start.pop(gen)))
+        def observe():
+            # Dedicated local observer, never part of application transaction.
+            # Sampling adds symmetric DB load; this is diagnosis, not a SLA.
+            monitor=sa.create_engine(e.url,isolation_level="AUTOCOMMIT",pool_size=1,max_overflow=0)
+            try:
+                with monitor.connect() as c:
+                    while not stop.wait(.003):
+                        with sample_lock: ids=list(pids)
+                        if not ids:continue
+                        a=ms()
+                        for row in c.execute(text("""SELECT pid,state,wait_event_type,wait_event,cardinality(pg_blocking_pids(pid)) AS blockers
+                          FROM pg_stat_activity WHERE pid=ANY(CAST(:pids AS integer[]))"""),{"pids":ids}).mappings():
+                            samples.append((a,ms(),row["state"],row["wait_event_type"],row["wait_event"],int(row["blockers"] or 0)))
+            except BaseException as error:
+                observer_errors.append(type(error).__name__)
+            finally:monitor.dispose()
         original_commit=e.dialect.do_commit;original_pool=e.pool.connect
         def before_sql(conn,cursor,sql,params,ctx,many):
             nonlocal fixture_wait
             kind=tables(sql);cnt[kind]+=1
+            if self.diagnostic:
+                pid=conn.connection.driver_connection.get_backend_pid()
+                with sample_lock:pids.add(pid)
+                if 'FOR SHARE NOWAIT' in sql.upper():kind='LOCK_ACTIVE_EPOCH_FOR_SHARE_NOWAIT'
             if injected:
                 t=ms();time.sleep(injected/1000.);fixture_wait+=ms()-t
             begins[id(ctx)]=(kind,ms())
         def after_sql(conn,cursor,sql,params,ctx,many):
             item=begins.pop(id(ctx),None)
-            if item:wall[item[0]]+=ms()-item[1]
+            if item:
+                dt=ms()-item[1];wall[item[0]]+=dt
+                if item[0]=='LOCK_ACTIVE_EPOCH_FOR_SHARE_NOWAIT':lock_sql_ms.append(dt)
         def timed(fn,out):
             def wrap(*a,**kw):
                 t=ms()
                 try:return fn(*a,**kw)
-                finally:out.append(ms()-t)
+                finally:
+                    end=ms();out.append(end-t)
+                    if self.diagnostic and out is commits:commit_spans.append((t,end))
             return wrap
         sa.event.listen(e,"before_cursor_execute",before_sql);sa.event.listen(e,"after_cursor_execute",after_sql)
-        t=ms();ok=False
+        if self.diagnostic:
+            sampler=threading.Thread(target=observe,daemon=True);sampler.start();gc.callbacks.append(gc_event)
+        t=ms();cpu=time.process_time_ns();ok=False
         try:
             with patch.object(e.dialect,"do_commit",timed(original_commit,commits)),patch.object(e.pool,"connect",timed(original_pool,pool)):
                 ret=self.real(positions,*args,**kwargs);ok=True
             return ret
         finally:
             elapsed=ms()-t
+            cpu_ms=(time.process_time_ns()-cpu)/1_000_000
+            if self.diagnostic:
+                gc.callbacks.remove(gc_event);stop.set();sampler.join(timeout=2.)
+                assert not sampler.is_alive() and not observer_errors,observer_errors
             sa.event.remove(e,"before_cursor_execute",before_sql);sa.event.remove(e,"after_cursor_execute",after_sql)
             if ok:self.last[source_key]=pairs
             row=dict(index=len(self.rows),pid=os.getpid(),source=source_key[0],trade_date=source_key[1],count=len(positions),
@@ -90,6 +130,12 @@ class SnapshotProfiler:
                 wall_ms=elapsed,sql_count=sum(cnt.values()),sql_groups=dict(cnt),actual_sql_ms=dict(wall),
                 injected_per_sql_ms=injected,actual_injected_sleep_ms=fixture_wait,commit_ms=sum(commits),pool_ms=sum(pool),
                 no_order=True,success=ok)
+            if self.diagnostic:
+                overlapping=[x for x in samples if any(x[0]<=b and x[1]>=a for a,b in commit_spans)]
+                row.update(cpu_ms=cpu_ms,gc_samples=gc_samples,lock_sql_ms=sum(lock_sql_ms),
+                    lock_wait_samples=[x[2:] for x in samples if x[3]=="Lock" or x[5]],
+                    pg_wait_counts=dict(collections.Counter(str((x[2],x[3],x[4],x[5])) for x in samples)),
+                    commit_overlap_wait_counts=dict(collections.Counter(str((x[2],x[3],x[4],x[5])) for x in overlapping)))
             self.rows.append(row);print("US_SNAPSHOT_BASELINE_PROFILE="+json.dumps(row,sort_keys=True),flush=True)
 
 def _legacy_helper():
@@ -156,16 +202,35 @@ def test_direct_mixed_same_native_rows(amgn_pg_engine,monkeypatch):
     proof_status=[(x.get("meta") or {}).get("lineage_identity_status") or x.get("lineage_identity_status") for x in result0["positions"]]
     assert proof_status.count("VERIFIED_ORIGINAL_KIS_BUY")==n-3 and proof_status.count("VERIFIED_LEGACY_ORIGINAL")==2,proof_status
     before=helper.durable(e)[0]
-    for delay in (0,20):
-        with patch.object(repos,"save_position_snapshot",SnapshotProfiler(delay).wrapper):
-            for repeat in range(6):
-                t=ms();result=reconcile_positions(provider=provider,trade_date=fx.TD);elapsed=ms()-t
-                assert result["status"]=="OK" and result["position_count"]==n
-                durable=helper.durable(e)
-                assert durable[0]==before,"same native raw row must keep exact economic/scope snapshot"
-                assert durable[1:]==initial_immutable
-                print("US_MIXED_REPEAT_NATIVE_SNAPSHOT="+json.dumps(dict(count=n,delay=delay,repeat=repeat,
-                   whole_reconcile_ms=elapsed,exact_durable_same=True,current_verified=n-3,legacy_verified=2,unproved_special=1,economic_digest=economic_digest(e,helper))),flush=True)
+    if os.getenv("SNAPSHOT_MIXED_DIAGNOSTIC")=="1":
+        # Paired crossover on the same exact proposed source with real PG:
+        # flag OFF is the original lookup path, flag ON is the new lock path.
+        # Twenty-four predetermined balanced pairs; no retries or trimming.
+        profiler=SnapshotProfiler(0)
+        ordering=[("baseline","proposed")]*12+[("proposed","baseline")]*12
+        random.Random(20261231).shuffle(ordering)
+        with patch.object(repos,"save_position_snapshot",profiler.wrapper):
+            for pair,arm_order in enumerate(ordering):
+                for arm in arm_order:
+                    monkeypatch.setenv("US_SNAPSHOT_LOCKED_ACTIVE_EPOCH_REUSE_ENABLED","1" if arm=="proposed" else "0")
+                    t=ms();result=reconcile_positions(provider=provider,trade_date=fx.TD);elapsed=ms()-t
+                    assert result["status"]=="OK" and result["position_count"]==n
+                    durable=helper.durable(e)
+                    assert durable[0]==before and durable[1:]==initial_immutable
+                    print("US_MIXED_DIAGNOSTIC_PAIR="+json.dumps(dict(count=n,pair=pair,arm=arm,whole_reconcile_ms=elapsed,
+                        profile=profiler.rows[-1],economic_digest=economic_digest(e,helper))),flush=True)
+        monkeypatch.setenv("US_SNAPSHOT_LOCKED_ACTIVE_EPOCH_REUSE_ENABLED","1")
+    else:
+        for delay in (0,20):
+            with patch.object(repos,"save_position_snapshot",SnapshotProfiler(delay).wrapper):
+                for repeat in range(6):
+                    t=ms();result=reconcile_positions(provider=provider,trade_date=fx.TD);elapsed=ms()-t
+                    assert result["status"]=="OK" and result["position_count"]==n
+                    durable=helper.durable(e)
+                    assert durable[0]==before,"same native raw row must keep exact economic/scope snapshot"
+                    assert durable[1:]==initial_immutable
+                    print("US_MIXED_REPEAT_NATIVE_SNAPSHOT="+json.dumps(dict(count=n,delay=delay,repeat=repeat,
+                       whole_reconcile_ms=elapsed,exact_durable_same=True,current_verified=n-3,legacy_verified=2,unproved_special=1,economic_digest=economic_digest(e,helper))),flush=True)
     # One real native price change must update economic record without
     # changing original immutable orders/fills/stages or other holdings.
     first=positions[0]["symbol"];positions[0]["current_px"]=106.
