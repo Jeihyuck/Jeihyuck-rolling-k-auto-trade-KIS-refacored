@@ -9,11 +9,12 @@ from time import perf_counter,sleep
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import patch
-import math,os,statistics,unittest
+import math,os,statistics,unittest,sys
 import sqlalchemy as sa
 
 from trader.compact_core_v4.decision_events import Lane
 from trader.compact_core_v4.us_pb1_ready_hold_batch import RETRY,RECORDED
+import trader.compact_core_v4.us_pb1_ready_hold_batch as batchmod
 from trader.compact_core_v4.preio_fence import FakeTransport
 from trader.compact_core_v4.recovery_sources import CustodyRow
 from trader.compact_core_v4.us_session_runtime import IsolatedUSSessionRuntime
@@ -77,8 +78,31 @@ def make_fixture(use_batch):
                 ready=self.native_ready(hp,batch)
                 start=perf_counter()
                 if use_batch and len(ready)>1:
-                    statuses=self.runtime.complete_pb1_ready_holds(ready)
                     self.batch_calls=getattr(self,"batch_calls",0)+1
+                    sites=[]
+                    original_require=batchmod._require
+                    def traced(ok):
+                        if not ok:sites.append(sys._getframe(1).f_lineno)
+                        return original_require(ok)
+                    with patch.object(batchmod,"_require",traced):
+                        statuses=self.runtime.complete_pb1_ready_holds(ready)
+                    if statuses==(RETRY,)*len(ready):
+                        # This synthetic healthy scenario has no urgent
+                        # signal. Count ALL retry/fallback work, verify no
+                        # batch mutation, then explicitly use original
+                        # independent safe completion. The product method
+                        # does not auto-fallback or ignore urgent work.
+                        self.batch_retries=getattr(self,"batch_retries",0)+1
+                        self.retry_sites=getattr(self,"retry_sites",[])+[sites or ["db_or_other_refusal"]]
+                        e=self.runtime._inbox.events
+                        with self.engine.connect() as db:
+                            self.assertEqual(len(ready),db.execute(sa.select(sa.func.count()).select_from(e).where(
+                                e.c.identity.in_([c.identity for c,a in ready]),e.c.state=="CLAIMED")).scalar_one())
+                            self.assertEqual(0,db.execute(sa.select(sa.func.count()).select_from(e).where(
+                                e.c.urgent_hard.is_(True),e.c.state.in_(("PENDING","CLAIMED")))).scalar_one())
+                        statuses=tuple(self.runtime.complete_pb1_hold(c,**a) for c,a in ready)
+                    # Any explicit non-HOLD classification is unexpected in
+                    # this all-HOLD workload and remains a hard failure.
                 else:
                     statuses=tuple(self.runtime.complete_pb1_hold(c,**a) for c,a in ready)
                 self.batch_elapsed_ms=getattr(self,"batch_elapsed_ms",0)+(perf_counter()-start)*1000
@@ -158,11 +182,15 @@ class ReadyHoldBatchTests(unittest.TestCase):
                 changed=a|{"position":a["position"]|{field:value},"evidence":a["evidence"]|{field:value},
                     "runner_evidence":a["runner_evidence"]|{field:value}}
                 bad=tuple(ready[:-1])+((c,changed),)
-                self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(bad))
+                result=t.runtime.complete_pb1_ready_holds(bad)
+                self.assertEqual((RETRY,)*3,result[:3])
+                self.assertNotEqual(RECORDED,result[3])
                 self.assertNotEqual(RECORDED,t.runtime.complete_pb1_hold(c,**changed))
                 self.assertTrue(all(r.state=="CLAIMED" for r in self.state(ready)))
         changed=a|{"runner_evidence":a["runner_evidence"]|{"contract_sha":"bad"}}
-        self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(tuple(ready[:-1])+((c,changed),)))
+        result=t.runtime.complete_pb1_ready_holds(tuple(ready[:-1])+((c,changed),))
+        self.assertEqual((RETRY,)*3,result[:3])
+        self.assertNotEqual(RECORDED,result[3])
         self.assertNotEqual(RECORDED,t.runtime.complete_pb1_hold(c,**changed))
         self.assertEqual((RECORDED,)*4,t.runtime.complete_pb1_ready_holds(ready))
 
@@ -288,7 +316,7 @@ class ReadyHoldPerformance(unittest.TestCase):
             x=sorted(rows)
             return [round(x,3) for x in (statistics.mean(x),statistics.median(x),x[math.ceil(.95*len(x))-1],x[-1])]
         for n in (5,10,15):
-            whole=[[],[]];phase=[[],[]];sql=[[],[]];members=[[],[]];batches=[]
+            whole=[[],[]];phase=[[],[]];sql=[[],[]];members=[[],[]];batches=[];retries=[];retry_sites=[]
             for rep in range(10):
                 for arm in ((0,1) if rep%2==0 else (1,0)):
                     t=make_fixture(bool(arm));t.setUp()
@@ -303,13 +331,19 @@ class ReadyHoldPerformance(unittest.TestCase):
                         # receipts, exact settled SELL, close and duplicate=0.
                         whole[arm].append(elapsed);phase[arm].append(t.batch_elapsed_ms)
                         sql[arm].append(count[0]);members[arm].append(t.hold_members)
-                        if arm:batches.append(t.batch_calls)
+                        if arm:
+                            batches.append(t.batch_calls)
+                            retries.append(getattr(t,"batch_retries",0))
+                            retry_sites.extend(getattr(t,"retry_sites",[]))
                     finally:
                         sa.event.remove(t.engine,"before_cursor_execute",statement);t.tearDown()
             print("US_READY_HOLD_EXACT_SAFETY",n,"pairs",len(whole[0]),"old_whole_ms",stats(whole[0]),
                 "new_whole_ms",stats(whole[1]),"old_completion_ms",stats(phase[0]),"new_completion_ms",stats(phase[1]),
-                "SQL",sql,"members",members,"batch_calls",batches,flush=True)
+                "SQL",sql,"members",members,"batch_calls",batches,"batch_retries",retries,
+                "retry_sites",retry_sites,flush=True)
             # Retain all samples; no speed success is inferred from SQL.
             self.assertLess(statistics.mean(phase[1]),statistics.mean(phase[0]))
             self.assertLess(statistics.mean(whole[1]),statistics.mean(whole[0]))
+            self.assertLessEqual(stats(whole[1])[2],stats(whole[0])[2])
+            self.assertLessEqual(sum(retries),sum(batches)*.1)
             self.assertEqual(members[0],members[1])

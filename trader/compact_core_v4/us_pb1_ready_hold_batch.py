@@ -161,9 +161,10 @@ def complete_ready_batch(runtime,ready):
             for c,args,p,reason,payload,digest in plans]
         urgent=sa.exists(sa.select(e.c.id).where(e.c.lane_key==key,
             e.c.urgent_hard.is_(True),e.c.state.in_(("PENDING","CLAIMED"))))
+        def pre_current():
+            return all(_ready_current(runtime,c,args) for c,args,p,reason,payload,digest in plans)
         def current(t0):
-            return (monotonic()-t0<CRITICAL_BUDGET and all(_ready_current(runtime,c,args)
-                for c,args,p,reason,payload,digest in plans) and monotonic()-t0<CRITICAL_BUDGET)
+            return (monotonic()-t0<CRITICAL_BUDGET and pre_current() and monotonic()-t0<CRITICAL_BUDGET)
         with inbox.engine.begin() as db:
             # Transaction-local database protection only. NOWAIT cannot bound
             # table locks, query execution or transport itself. A network/driver
@@ -174,11 +175,10 @@ def complete_ready_batch(runtime,ready):
             # claim/requeue even while this ordinary candidate checks sources.
             # This nonblocking shared term guard only fences lane takeover.
             # Economic authorization stays under the original account writer.
-            t0=monotonic()
             if bool(db.execute(sa.select(urgent)).scalar_one()):return retry
-            _require(inbox.us_pb1_term_guard(db,key,shared=True) and current(t0))
+            _require(inbox.us_pb1_term_guard(db,key,shared=True) and pre_current())
             lane=db.execute(sa.select(inbox.lanes.c.term).where(inbox.lanes.c.key==key)).scalar_one_or_none()
-            _require(lane==term and current(t0))
+            _require(lane==term and pre_current())
             # Initial exact claims are observations (not locks or authority).
             ev=e.alias("batch_urgent")
             blocked=sa.exists(sa.select(ev.c.id).where(ev.c.lane_key==key,
@@ -187,7 +187,10 @@ def complete_ready_batch(runtime,ready):
             def active_exact(rows):
                 return (len(rows)==len(plans) and not any(x.urgent_pending for x in rows)
                     and {x.identity for x in rows}=={x[0].identity for x in plans})
-            _require(active_exact(db.execute(exact_stmt).all()) and current(t0))
+            _require(active_exact(db.execute(exact_stmt).all()) and pre_current())
+            # Measure the actual writer-critical section; reads above held
+            # neither the writer nor the PB1 lane/event row locks.
+            t0=monotonic()
             writer=db.execute(sa.select(g.writer).where(g._where(g.writer,account)).with_for_update(nowait=True)).mappings().one_or_none()
             _require(writer is not None and writer["epoch"]==scope.epoch and writer["term"]==runtime._writer_term
                 and current(t0))
