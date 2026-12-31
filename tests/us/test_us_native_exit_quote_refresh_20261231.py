@@ -263,3 +263,137 @@ def test_pending_quote_cohort_never_spends_refresh_budget(tmp_path,monkeypatch):
         assert snaps[0]["resolved_current_price"]==100
         assert snaps[0]["exit_quote_evidence"]["native_clock_required"] is True
         assert snaps[0]["exit_quote_evidence"]["native_clock_proof"] is None
+
+
+@pytest.mark.parametrize("count",[5,10,15,16])
+def test_strict_native_batch_actual_parser_ipc_size_and_negatives(tmp_path,monkeypatch,count):
+    """Genuine native HDFSCNT0 wire and actual _handle/_reply/get_quotes_many.
+    No native network/account/order. Exact proof compared with legacy client.
+    """
+    import asyncio,uuid
+    from trader.marketdata import kis_ws_price,us_ws_collector as ws
+    from trader.marketdata.us_native_trade_clock import proven_native_us_collector_quote
+    symbols=("AAPL MSFT NVDA AMZN GOOGL META TSLA AMD MRVL QCOM AVGO ORCL CRM IBM INTC GD").split()[:count]
+    pairs=[(s,"NASDAQ" if s!="GD" else "NYSE") for s in symbols]
+    for key,val in {"KIS_WS_PRICE_TEST_ENABLE":"1","KIS_WS_PRICE_ENABLED":"1",
+          "KIS_HTTP_ENABLED":"1","US_KIS_HTTP_ENABLED":"1","STRATEGY_MODE":"LIVE","US_WS_COLLECTOR_ENABLED":"1"}.items():
+        monkeypatch.setenv(key,val)
+    for key in ("KIS_EXPLICIT_OFFLINE","DIAG_KIS_CALLS_ENABLED","MINERVINI_ONLY","US_PREP_SCAN_NO_WS"):
+        monkeypatch.delenv(key,raising=False)
+    service=kis_ws_price.KisWebSocketPriceService()
+    service._connected.set();connection="W"*128;service._connection_generation=connection;generation="C"*128
+    monkeypatch.setattr(service,"_ensure_started",lambda:None)
+    monkeypatch.setattr(ws,"_account_identity",lambda *a:"fixture")
+    addr=tmp_path/"native-batch.sock"
+    monkeypatch.setattr(ws,"socket_path",lambda *a:addr)
+    sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);sock.bind(str(addr));sock.listen(32);sock.settimeout(.05)
+    stopped=Event();sizes=[];requests=[];failures=[]
+    actual_reply=ws._reply
+    def observed_reply(req,**kw):
+        response=actual_reply(req,**kw)
+        requests.append(dict(req));sizes.append(len(json.dumps(response,separators=(",",":"),default=str).encode())+1)
+        return response
+    monkeypatch.setattr(ws,"_reply",observed_reply)
+    def serve():
+        while not stopped.is_set():
+            try:conn,_=sock.accept()
+            except (OSError,TimeoutError):continue
+            try:
+                with conn:ws._handle(conn,env="practice",generation=generation,service=service)
+            except (OSError,ValueError,TypeError,RuntimeError) as exc:failures.append(type(exc).__name__)
+    thread=Thread(target=serve,daemon=True);thread.start()
+    async def publish(epoch):
+        utc=datetime.fromtimestamp(epoch,timezone.utc)
+        local=utc.astimezone(ZoneInfo("America/New_York"));kst=utc.astimezone(ZoneInfo("Asia/Seoul"))
+        frames=[]
+        for i,(symbol,exchange) in enumerate(pairs):
+            assert service.subscribe_us(symbol,exchange)
+            key=service.us_subscription_key(symbol,exchange)
+            await service._handle_message(None,json.dumps({"header":{"tr_id":service.US_TR_ID,"tr_key":key},"body":{"rt_cd":"0"}}))
+            px=100.+i/100
+            row=[key,"4",local.strftime("%Y%m%d"),local.strftime("%Y%m%d"),local.strftime("%H%M%S"),
+                 kst.strftime("%Y%m%d"),kst.strftime("%H%M%S"),str(px),str(px+.25),str(px-.05),
+                 str(px),"2","0","0",str(px-.01),str(px+.01)]
+            row+=["0"]*(25-len(row));frames.append("^".join(row))
+        await service._handle_message(None,"0|"+service.US_TR_ID+"|"+str(len(frames))+"|"+"^".join(frames))
+    try:
+        elapsed={False:[],True:[]};strict_sizes=[]
+        # Same raw quotes, same requested identities and prices. Native
+        # strict adds provenance bytes and may cost more; record all samples.
+        for rep in range(11):
+            asyncio.run(publish(time.time()))
+            for strict in ((False,True) if rep%2==0 else (True,False)):
+                t=time.perf_counter()
+                q=ws.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=strict,timeout_sec=.2)
+                wall=time.perf_counter()-t
+                assert set(q)==set(pairs) and wall<.2,(len(q),wall)
+                if strict:
+                    assert all(proven_native_us_collector_quote(row,symbol=key[0],exchange=key[1],
+                        expected_collector_generation=generation,expected_connection_generation=connection) for key,row in q.items())
+                    assert sizes[-1]<=16384;strict_sizes.append(sizes[-1])
+                    assert requests[-1]["require_native_clock"] is True
+                else:
+                    assert "require_native_clock" not in requests[-1] and sizes[-1]<=8192
+                    assert all(set(row)=={"last","received_at","stale","suspect","source","collector_generation"} for row in q.values())
+                if rep:elapsed[strict].append(wall*1000)
+        asyncio.run(publish(time.time()-20))
+        old=ws.get_quotes_many(pairs,env="practice",max_age_sec=5)
+        assert len(old)==count and not ws.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+        service._connection_generation=""
+        asyncio.run(publish(time.time()))
+        assert not ws.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+        service._connection_generation=connection
+        asyncio.run(publish(time.time()))
+        read=service.get_us_quote_with_status;calls=[0]
+        def mixed(*a,**kw):
+            q=read(*a,**kw);calls[0]+=1
+            if calls[0]==2:service._connection_generation="new-connection"
+            return q
+        with monkeypatch.context() as m:
+            m.setattr(service,"get_us_quote_with_status",mixed)
+            assert not ws.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+        assert calls[0]>=2
+        service._connection_generation="X"*129
+        asyncio.run(publish(time.time()))
+        assert not ws.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+        service._connection_generation=connection
+        asyncio.run(publish(time.time()))
+        assert len(ws.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True))==count
+        assert not failures,failures
+        print("US_NATIVE_STRICT_BATCH="+json.dumps(dict(count=count,legacy=dist(elapsed[False]),strict=dist(elapsed[True]),
+              max_strict_bytes=max(strict_sizes),stale_native_rejected=count,unknown_generation_rejected=count,
+              mixed_generation_rejected=count,oversize_generation_rejected=True),sort_keys=True))
+    finally:
+        stopped.set();sock.close();thread.join(1)
+
+
+@pytest.mark.parametrize("mode",["truncated","slow_partial","malformed","oversize","legacy_reply"])
+def test_strict_native_batch_old_or_partial_ipc_never_proves_native(tmp_path,monkeypatch,mode):
+    from trader.marketdata import us_ws_collector as ws
+    addr=tmp_path/"bad-batch.sock";sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+    sock.bind(str(addr));sock.listen(1)
+    monkeypatch.setattr(ws,"socket_path",lambda *a:addr)
+    monkeypatch.setattr(ws,"_account_identity",lambda *a:"fixture")
+    monkeypatch.setattr(ws,"enabled",lambda:True)
+    legacy=dict(status="OK",generation="g",quotes=[dict(symbol="AAA",exchange="NASDAQ",
+                quote=dict(last=100,received_at=time.time(),stale=False,suspect=False))])
+    def serve():
+        try:
+            with sock.accept()[0] as conn:
+                conn.recv(4096)
+                if mode in {"truncated","slow_partial"}:
+                    conn.sendall(b'{"status":"OK"')
+                    if mode=="slow_partial":time.sleep(.15)
+                elif mode=="malformed":conn.sendall(b'{not-json}'+bytes([10]))
+                elif mode=="oversize":conn.sendall(b'X'*16385+bytes([10]))
+                else:conn.sendall(json.dumps(legacy).encode()+bytes([10]))
+        except OSError:pass
+        finally:sock.close()
+    thread=Thread(target=serve,daemon=True);thread.start()
+    try:
+        t=time.perf_counter()
+        assert ws.get_quotes_many([("AAA","NASDAQ")],env="practice",max_age_sec=5,require_native_clock=True,timeout_sec=.05)=={}
+        elapsed=time.perf_counter()-t
+        assert elapsed<.2,elapsed
+        print("US_NATIVE_STRICT_BATCH_INVALID="+json.dumps(dict(mode=mode,elapsed_sec=elapsed)))
+    finally:thread.join(1)
