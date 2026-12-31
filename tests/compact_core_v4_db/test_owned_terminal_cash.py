@@ -191,9 +191,19 @@ class NativeUSTerminalCash(native.NativeBalanceCadence):
             self.assertEqual((last["digest"],proof.source_digest,journal["proof_digest"]),(marker["receipt_digest"],marker["source_digest"],marker["proof_digest"]))
         self.assertEqual("CASH_REFRESH_ALREADY_APPLIED",apply(proof,source))
         self.assertEqual(after,state())
+        # Real partial receipt hash is valid but not the original full receipt.
+        partial=next(r for r in rows if r["body"]["observation"]["cumulative_qty"]==1)
+        journal=c.buy.native_us_terminal_cash
+        with c.engine.begin() as db:
+            db.execute(journal.update().where(journal.c.attempt_id=="a").values(receipt_digest=partial["digest"]))
+        self.assertEqual("US_BUY_NATIVE_TERMINAL_CASH_REQUIRED",apply(proof,source))
+        self.assertEqual(after,state())
+        with c.engine.begin() as db:
+            db.execute(journal.update().where(journal.c.attempt_id=="a").values(receipt_digest=last["digest"]))
+        self.assertEqual("CASH_REFRESH_ALREADY_APPLIED",apply(proof,source))
         self.assertEqual(1,c.count(c.g.dispatch_journal))
         self.assertNotIn(c.symbol,self.rt._workset.pb1_holdings)
-        print("US_NATIVE_TERMINAL_BUY_CASH",dict(load=self.n,negative=len(bad)+5,original_source=True,post_write_expiry_rollback=True,
+        print("US_NATIVE_TERMINAL_BUY_CASH",dict(load=self.n,negative=len(bad)+6,original_source=True,post_write_expiry_rollback=True,
             full_receipt=True,terminal_once=True,duplicate0=True,source_ms=elapsed,owned_activation=False),flush=True)
 
     def test_legacy_asserted_exact_digest_never_native_replay(self):
@@ -207,6 +217,47 @@ class NativeUSTerminalCash(native.NativeBalanceCadence):
             self.assertEqual(1,db.execute(sa.select(sa.func.count()).select_from(c.buy.cash_refreshes)).scalar_one())
         self.assertEqual(1,c.count(c.g.dispatch_journal))
         print("US_NATIVE_CASH_LEGACY_ONLY",dict(load=self.n,native_proof=False,synthetic_journal=1,duplicate0=True),flush=True)
+
+    def test_native_terminal_padded_original_receipt_and_book_alias(self):
+        from dataclasses import replace
+        from trader.compact_core_v4.recovery_sources import order_rows_digest
+        from trader.compact_core_v4.us_buy_cash_source import us_buy_cash_source_digest
+        from trader.settlement.schema import evidence
+        raw=native.us.receipt
+        def padded(identity,client,broker,side,requested,total,price):
+            return raw(identity,client,"000092" if broker=="92" and side=="BUY" else broker,side,requested,total,price)
+        with patch.object(native.us,"receipt",side_effect=padded):
+            native.NativeBalanceCadence.test_us_native_buy_partial_and_full_no_unproved_admission(self)
+        c=self.h.c;proof,source=self.source(c)
+        rows=tuple(replace(r,order_no="00092") for r in source.book.rows)
+        source=replace(source,book=replace(source.book,rows=rows,rows_sha256=order_rows_digest(rows)),
+            fee=replace(source.fee,broker_order_no="092"))
+        proof=replace(proof,broker_order_no="0000092",source_digest=us_buy_cash_source_digest(source))
+        args=dict(identity=c.inputs["identity"],symbol=c.symbol,attempt_id="a",client_key="a")
+        with c.engine.connect() as db:
+            self.assertEqual("92",db.execute(sa.select(c.g.ack_bindings.c.broker_order_no).where(
+                c.g.ack_bindings.c.attempt_id=="a")).scalar_one())
+            self.assertEqual("000092",db.execute(sa.select(evidence.c.broker_order_no).where(
+                evidence.c.confirmed_cumulative_qty==2,evidence.c.side=="BUY")).scalar_one())
+        wrong=replace(source,fee=replace(source.fee,broker_order_no="93"))
+        self.assertEqual("US_BUY_NATIVE_TERMINAL_CASH_REQUIRED",self.rt.refresh_native_buy_cash(
+            **args,proof=replace(proof,source_digest=us_buy_cash_source_digest(wrong)),source=wrong))
+        ack_table=c.g.ack_bindings
+        with c.engine.begin() as db:
+            retained=dict(db.execute(sa.select(ack_table).where(ack_table.c.attempt_id=="a")).mappings().one())
+            db.execute(ack_table.insert().values(**(retained|dict(attempt_id="peer",client_key="peer",
+                broker_order_no="00000092"))))
+        self.assertEqual("US_BUY_NATIVE_TERMINAL_CASH_REQUIRED",self.rt.refresh_native_buy_cash(
+            **args,proof=proof,source=source))
+        with c.engine.begin() as db:
+            db.execute(ack_table.delete().where(ack_table.c.attempt_id=="peer"))
+        self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",self.rt.refresh_native_buy_cash(
+            **args,proof=proof,source=source))
+        self.assertEqual("CASH_REFRESH_ALREADY_APPLIED",self.rt.refresh_native_buy_cash(
+            **args,proof=proof,source=source))
+        self.assertEqual(1,c.count(c.g.dispatch_journal))
+        print("US_NATIVE_CASH_ALIAS",dict(load=self.n,original_ack="92",original_receipt="000092",
+            native_cash_terminal_once=True,duplicate0=True),flush=True)
 
 # Reuse the native fixture without duplicating its inherited full suite.
 for _name in dir(native.NativeBalanceCadence):

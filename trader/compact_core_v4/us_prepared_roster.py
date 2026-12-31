@@ -40,6 +40,7 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
     if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
             or identity.market!="US" or identity.account_id!=account["account"]
             or identity.strategy_owner!="US_STANDARD" or identity.action!="ENTRY"
+            or (automatic and identity.action_instance is not None)
             or identity.trading_epoch_id!=scope.epoch or identity.trade_date!=scope.trading_date
             or not isinstance(symbol,str) or symbol=="TQQQ" or (not automatic and symbol not in runtime._workset.pb1_holdings)
             or (automatic and (symbol not in runtime._workset.entry_candidates or runtime._prepared is None))
@@ -89,6 +90,7 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
                     action["strategy_owner"],action["lifecycle_id"],action["action"],action["trade_date"])!= (
                     "practice",account["account"],"US",scope.epoch,"US_STANDARD",identity.lifecycle_id,"ENTRY",scope.trading_date)
                     or action["action_state"]!="SATISFIED" or action["active_attempt_id"] is not None
+                    or (automatic and (action["action_instance"] is not None or action["remaining_target_qty"]!=0))
                     or action["target_qty"]!=p.quantity or action["cumulative_filled_qty"]!=p.quantity
                     or attempt["action_key"]!=identity.action_key or attempt["attempt_state"]!="FILLED"
                     or attempt["requested_qty"]!=p.quantity or attempt["client_order_key"]!=client_key
@@ -132,7 +134,8 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
                     or ev["evidence_id"]!=_evidence_id(obs) or ev["settlement_key"]!=sk
                     or ev["evidence_type"]!=obs.evidence_type or ev["evidence_digest"]!=obs.evidence_digest
                     or ev["broker_order_no"] not in aliases or ev["execution_price"]!=obs.execution_price
-                    or ev["confirmed_cumulative_qty"]!=p.quantity):raise _RosterUnproven()
+                    or ev["confirmed_cumulative_qty"]!=p.quantity
+                    or (automatic and ev["execution_qty"]!=obs.execution_qty)):raise _RosterUnproven()
             if db.execute(sa.select(rec.c.digest).where(g._where(rec,physical),
                     rec.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():raise _RosterUnproven()
             symbols=inbox.symbols

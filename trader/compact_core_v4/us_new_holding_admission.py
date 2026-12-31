@@ -1,6 +1,7 @@
 """Owned US native BUY-to-PB1 roster bridge; no new broker or order authority."""
 from dataclasses import dataclass,replace
 from datetime import date,datetime,timedelta
+from threading import current_thread
 import sqlalchemy as sa
 
 from trader.execution_state import SemanticActionIdentity
@@ -17,9 +18,19 @@ def _sha(value):
 class NativeAdmissionContext:
     token:str
     observed:datetime
-    owner_current:object
+    rt:object
+    cadence:object
+    owner:object
     def active(self):
-        try:return callable(self.owner_current) and self.owner_current() is True
+        # Exact current cadence thread, not a caller-supplied permission.
+        from .owned_native_balance_cadence import IsolatedOwnedNativeBalanceCadence
+        from .isolated_us_session_driver import IsolatedUSSessionDriver
+        try:
+            return (type(self.cadence) is IsolatedOwnedNativeBalanceCadence
+                and type(self.owner) is IsolatedUSSessionDriver and self.owner._rt is self.rt
+                and self.owner._balance_cadence is self.cadence and self.cadence._rt is self.rt
+                and self.cadence._owner is self.owner and self.cadence._admission_thread is current_thread()
+                and self.cadence._active.locked() and self.owner._owned_balance_active())
         except Exception:return False
 
 def _candidate_query(rt,symbols):
@@ -35,7 +46,7 @@ def _candidate_query(rt,symbols):
         r.c.market=="US",r.c.account==account,r.c.epoch==scope.epoch,r.c.symbol.in_(tuple(sorted(symbols))),
         r.c.infinite_trade_date.is_(None),a.c.env=="practice",a.c.market=="US",a.c.account_id==account,
         a.c.trading_epoch_id==scope.epoch,a.c.trade_date==scope.trading_date,a.c.strategy_owner=="US_STANDARD",
-        a.c.action=="ENTRY").subquery()
+        a.c.action=="ENTRY",a.c.action_instance.is_(None)).subquery()
     return sa.select(q).where(q.c.rn==1).order_by(q.c.symbol)
 
 def _discover(rt,candidates):
@@ -55,11 +66,12 @@ def _discover(rt,candidates):
         proofs[sym]=dict(row)
     return proofs,statuses
 
-def _lane_capacity(rt):
+def _lane_capacity(rt,configured):
     lane=rt._inbox.lanes;key=rt._inbox.key(rt._scope,Lane.PB1_PROTECTION)
     with rt._gateway.engine.connect() as db:
         row=db.execute(sa.select(lane.c.term,lane.c.symbol_capacity).where(lane.c.key==key)).one_or_none()
-    return row.symbol_capacity if row is not None and row.term==rt._writer_term and type(row.symbol_capacity) is int and 0<row.symbol_capacity<=2_147_483_647 else None
+    if row is None:return configured if not rt._workset.pb1_holdings else None
+    return row.symbol_capacity if row.term==rt._writer_term and type(row.symbol_capacity) is int and 0<row.symbol_capacity<=2_147_483_647 and (configured is None or configured==row.symbol_capacity) else None
 
 def native_terminal_marker_current(db,rt,ident,symbol,attempt,client,digest,reserve,term):
     """Exact persisted native terminal cash and original BUY economic lineage."""
@@ -69,7 +81,8 @@ def native_terminal_marker_current(db,rt,ident,symbol,attempt,client,digest,rese
     expected=dict(market="US",account=ident.account_id,epoch=scope.epoch,symbol=symbol,action_key=ident.action_key)
     if (marker is None or journal is None or any(marker[k]!=v for k,v in expected.items())
             or any(reserve[k]!=v for k,v in expected.items()) or reserve["client_key"]!=client
-            or reserve["terminal"] is not True or reserve["qty"]<=0 or reserve["qty"]!=reserve["filled_qty"]
+            or reserve["terminal"] is not True or any(type(reserve[k]) is not int for k in ("qty","filled_qty"))
+            or reserve["qty"]<=0 or reserve["qty"]!=reserve["filled_qty"]
             or reserve["currency"]!="USD" or reserve["native_kr_order_required"] is not False
             or reserve["native_tqqq_buy_proof"] is not None or reserve["infinite_trade_date"] is not None
             or type(marker["writer_term"]) is not int or not 0<marker["writer_term"]<=term
@@ -98,7 +111,7 @@ def current_native_holding(db,rt,ident,symbol,custody,ctx):
     """Read exact current original roster under the account writer lock."""
     scope=rt._scope;term=rt._writer_term;clock=rt._protection_gate.clock;g=rt._gateway
     now=clock()
-    if (not rt._protection_gate.window.allows(scope,Lane.PB1_PROTECTION,now)
+    if (not ctx.active() or not rt._protection_gate.window.allows(scope,Lane.PB1_PROTECTION,now)
             or not str(custody["snapshot_id"]).startswith("account-balance-") or custody["uncertain"] is not False
             or any(type(custody[k]) is not int for k in ("revision","holding","orderable"))
             or not 0<custody["orderable"]<=custody["holding"]
@@ -124,7 +137,7 @@ def current_native_holding(db,rt,ident,symbol,custody,ctx):
     if len({x.symbol for x in native})!=len(native) or balance_rows_digest(native)!=roster["rows_sha256"]:return False
     matches=[x for x in native if x.symbol==symbol]
     return (len(matches)==1 and (matches[0].holding,matches[0].orderable)==(custody["holding"],custody["orderable"])
-        and observed<=clock()<observed+timedelta(seconds=30))
+        and observed<=clock()<observed+timedelta(seconds=30) and ctx.active())
 
 def _admit(rt,proof,snapshot,capacity,ctx):
     from .us_prepared_roster import activate_settled_pb1_holding
@@ -140,11 +153,11 @@ def _admit(rt,proof,snapshot,capacity,ctx):
         client_key=proof["client_key"],receipt_digest=digest,custody_snapshot_id=snapshot,
         capacity_per_symbol=capacity,term=rt._writer_term,_native_admission=ctx)
 
-def refresh_owned_us_holdings(rt,*,read_balance,owner_current):
+def refresh_owned_us_holdings(rt,*,read_balance,cadence,owner):
     """Refresh and admit exact settled BUY on the same one account GET."""
     scope=rt._scope;clock=rt._gate.clock;work=rt._workset
     proofs={};statuses={};capacity=None
-    context=NativeAdmissionContext("",None,owner_current)
+    context=NativeAdmissionContext("",None,rt,cadence,owner)
     def discover():
         nonlocal proofs,statuses,capacity
         if not context.active():return frozenset()
@@ -157,7 +170,7 @@ def refresh_owned_us_holdings(rt,*,read_balance,owner_current):
             candidates=candidates-{s for s,_ in hp.blocked}
             proofs,statuses=_discover(rt,candidates)
             if proofs:
-                capacity=_lane_capacity(rt)
+                capacity=_lane_capacity(rt,cadence._initial_pb1_capacity_per_symbol)
                 if capacity is None:
                     statuses.update({s:"US_NEW_HOLDING_LANE_CAPACITY_UNPROVEN" for s in proofs});proofs={}
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
@@ -175,7 +188,7 @@ def refresh_owned_us_holdings(rt,*,read_balance,owner_current):
     result=refresh_pb1_custody_from_account(gateway=rt._gateway,custody_refresh=rt._custody_refresh,workset=work,
         writer_term=rt._writer_term,clock=clock,read_balance=read_balance,_additional_symbols=additional)
     snapshots=dict(result.snapshots);outcomes=dict(result.outcomes)
-    ctx=NativeAdmissionContext(result.source_token,result.source_observed_at,owner_current)
+    ctx=NativeAdmissionContext(result.source_token,result.source_observed_at,rt,cadence,owner)
     for symbol,proof in sorted(proofs.items()):
         snapshot=snapshots.get(symbol)
         if not ctx.active():status="US_NEW_HOLDING_OWNER_FENCED"

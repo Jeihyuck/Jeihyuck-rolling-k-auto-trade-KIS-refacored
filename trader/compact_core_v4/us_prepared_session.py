@@ -108,11 +108,14 @@ class IsolatedPreparedUSSessionRuntime(IsolatedUSSessionRuntime):
                 return None
         return super().arm_buy(**inputs)
 
-    def refresh_pb1_balance_source(self,*,read_balance,_owned_admission_current=None):
-        if _owned_admission_current is None:
+    def refresh_pb1_balance_source(self,*,read_balance,_owned_admission=None):
+        if _owned_admission is None:
             return super().refresh_pb1_balance_source(read_balance=read_balance)
         from .us_new_holding_admission import refresh_owned_us_holdings
-        return refresh_owned_us_holdings(self,read_balance=read_balance,owner_current=_owned_admission_current)
+        if type(_owned_admission) is not tuple or len(_owned_admission)!=2:
+            from .balance_poll import AccountCustodyRefreshResult
+            return AccountCustodyRefreshResult("BALANCE_SESSION_FENCED")
+        return refresh_owned_us_holdings(self,read_balance=read_balance,cadence=_owned_admission[0],owner=_owned_admission[1])
 
     def activate_settled_pb1_holding(self,**inputs):
         from .us_prepared_roster import activate_settled_pb1_holding

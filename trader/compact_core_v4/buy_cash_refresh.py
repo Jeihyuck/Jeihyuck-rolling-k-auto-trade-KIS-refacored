@@ -86,6 +86,34 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                         rec.c.symbol==symbol,rec.c.state=="APPLIED")).mappings().one_or_none()
                     if retained is None or _digest(retained["body"])!=marker["receipt_digest"]:
                         return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
+                    from .us_buy_cash_source import verify_us_terminal_cash_source
+                    ak=c.execute(sa.select(self.g.ack_bindings).where(
+                        self.g.ack_bindings.c.attempt_id==attempt_id)).mappings().one_or_none()
+                    original_where=dict(env="practice",market="US",account_scope=identity.account_id,
+                        trading_epoch_id=identity.trading_epoch_id,strategy_owner=identity.strategy_owner,
+                        position_cycle_id=identity.lifecycle_id,client_order_key=r["client_key"],
+                        broker_trade_date=identity.trade_date,exchange=proof.exchange,side="BUY",
+                        currency="USD",requested_qty=r["qty"])
+                    replay_apps=c.execute(sa.select(applications).where(
+                        self.g._where(applications,original_where))).mappings().all()
+                    if ak is None or len(replay_apps)!=1:
+                        return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
+                    replay_app=replay_apps[0]
+                    replay_e=c.execute(sa.select(evidence).where(
+                        evidence.c.evidence_id==replay_app["last_evidence_id"])).mappings().one_or_none()
+                    from .original_ack_identity import original_ack_aliases
+                    aliases=original_ack_aliases("US",ak["broker_order_no"])
+                    if (replay_e is None or not all(ak[x]==v for x,v in {**physical,
+                            "side":"BUY","trade_date":identity.trade_date,"exchange":proof.exchange,
+                            "client_key":r["client_key"]}.items())
+                            or c.execute(sa.select(self.g.ack_bindings.c.attempt_id).where(
+                                self.g._where(self.g.ack_bindings,{x:ak[x] for x in ("market","account","trade_date","exchange")}),
+                                self.g.ack_bindings.c.broker_order_no.in_(aliases),
+                                self.g.ack_bindings.c.attempt_id!=attempt_id)).first()
+                            or not verify_us_terminal_cash_source(_us_source,scope=_us_scope,identity=identity,
+                                symbol=symbol,attempt_id=attempt_id,proof=proof,now=_us_clock(),ack=ak,
+                                reservation=r,ledger=replay_app,economic=replay_e,receipt=retained)):
+                        return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
                 return "CASH_REFRESH_ALREADY_APPLIED" if old["proof_digest"]==digest and r["terminal"] else "CASH_REFRESH_TERMINAL_CONFLICT"
             if (cash["snapshot_id"]!=proof.previous_snapshot_id or cash["revision"]!=proof.revision
                     or cash["currency"]!=proof.currency):return "CASH_REFRESH_REVISION_STALE"
@@ -108,7 +136,11 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
             ack=c.execute(sa.select(self.g.ack_bindings).where(self.g.ack_bindings.c.attempt_id==attempt_id)).mappings().one_or_none()
             a=c.execute(sa.select(self.g.actions).where(self.g.actions.c.action_key==identity.action_key)).mappings().one_or_none()
             t=c.execute(sa.select(self.g.attempts).where(self.g.attempts.c.attempt_id==attempt_id)).mappings().one_or_none()
-            if (ack is None or any(ack[k]!=v for k,v in {**physical,"side":"BUY","trade_date":identity.trade_date,"exchange":proof.exchange,"broker_order_no":proof.broker_order_no,"client_key":r["client_key"]}.items())
+            from .original_ack_identity import original_ack_aliases
+            ack_fields={**physical,"side":"BUY","trade_date":identity.trade_date,"exchange":proof.exchange,"client_key":r["client_key"]}
+            if not native_us:ack_fields["broker_order_no"]=proof.broker_order_no
+            if (ack is None or any(ack[k]!=v for k,v in ack_fields.items())
+                    or native_us and proof.broker_order_no not in original_ack_aliases("US",ack["broker_order_no"])
                     or a is None or a["target_qty"]!=r["qty"] or a["cumulative_filled_qty"]!=filled
                     or t is None or t["action_key"]!=identity.action_key or not t["authoritative"]
                     or t["client_order_key"]!=r["client_key"] or t["requested_qty"]!=r["qty"] or t["cumulative_filled_qty"]!=filled):
@@ -132,7 +164,8 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                 if ledger["applied_qty"]!=filled or ledger["priced_qty"]!=filled or _micros(ledger["applied_notional"],proof.currency)!=debit:
                     return "CASH_REFRESH_LEDGER_UNPROVEN"
                 e=c.execute(sa.select(evidence).where(evidence.c.evidence_id==ledger["last_evidence_id"])).mappings().one_or_none()
-                if (e is None or e["broker_order_no"]!=proof.broker_order_no or e["settlement_key"]!=ledger["settlement_key"]
+                if (e is None or (e["broker_order_no"] not in original_ack_aliases("US",ack["broker_order_no"]) if native_us
+                        else e["broker_order_no"]!=proof.broker_order_no) or e["settlement_key"]!=ledger["settlement_key"]
                         or e["side"]!="BUY" or e["confirmed_cumulative_qty"]!=filled or e["evidence_type"]!="KIS_ORDER_CUMULATIVE_ACTUAL"):
                     return "CASH_REFRESH_LEDGER_UNPROVEN"
                 if identity.strategy_owner=="TQQQ_INFINITE":
@@ -140,7 +173,6 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                     if not verified_tqqq_fill_state(c,self.buy,identity=identity,res=r):return "TQQQ_CYCLE_FILL_ACCOUNTING_UNPROVEN"
                 if native_us:
                     from .us_buy_cash_source import verify_us_terminal_cash_source
-                    from .original_ack_identity import original_ack_aliases
                     # Scope, exact durable ACK and last economic evidence identify
                     # one actual applied native receipt, not any historical fill.
                     rr=self.g.receipts
