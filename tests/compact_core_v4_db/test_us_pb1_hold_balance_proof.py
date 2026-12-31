@@ -103,6 +103,28 @@ class USHoldBalanceProof(unittest.TestCase):
             self.assertEqual("NO_ORDER",self.state(c));self.no_orders()
         finally:self.cleanup_case()
 
+    def test_timeout_then_complete_empty_is_not_a_missing_source_or_holding_proof(self):
+        self.start()
+        try:
+            snapshots=dict(self.refresh().snapshots);sym=self.symbols[0]
+            c,a,r,u=self.offer_claim(sym,100)
+            def failed(scope):
+                self.calls+=1
+                raise TimeoutError("fixture native GET timeout")
+            self.assertEqual("BALANCE_SOURCE_UNVERIFIED",self.rt.refresh_pb1_balance_source(read_balance=failed).source_status)
+            self.assertEqual("US_PROTECTION_HOLD_UNPROVEN",self.hold(c,a,r,u,snapshots[sym]))
+            self.now+=timedelta(seconds=5)
+            empty=self.refresh(())
+            self.assertEqual("BALANCE_SOURCE_VERIFIED",empty.source_status)
+            self.assertEqual((),empty.snapshots)
+            self.assertEqual({"BALANCE_SYMBOL_MISSING"},set(dict(empty.outcomes).values()))
+            self.assertEqual("US_PROTECTION_HOLD_UNPROVEN",self.hold(c,a,r,u,snapshots[sym]))
+            self.assertEqual("CLAIMED",self.state(c))
+            fresh=dict(self.refresh().snapshots)
+            self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",self.hold(c,a,r,u,fresh[sym]))
+            self.no_orders()
+        finally:self.cleanup_case()
+
     def test_new_full_source_omitting_symbol_does_not_reuse_older_same_clock_token(self):
         self.start()
         try:
@@ -136,7 +158,10 @@ class USHoldBalanceProof(unittest.TestCase):
                 original=dict(db.execute(sa.select(inv).where(where)).mappings().one())
             for changes in (dict(holding=9,orderable=9),dict(uncertain=True),
                             dict(revision=original["revision"]+1),
-                            dict(account_source_proof=original["account_source_proof"]|{"owner":"OTHER"})):
+                            *(dict(account_source_proof=original["account_source_proof"]|{k:v})
+                              for k,v in (("owner","OTHER"),("epoch","OTHER"),("date","2026-12-23"),
+                                  ("term",2),("source_token","f"*32),("revision",True),("holding",10.0),
+                                  ("orderable",10.0)))):
                 with self.engine.begin() as db:db.execute(inv.update().where(where).values(**changes))
                 self.assertEqual("US_PROTECTION_HOLD_UNPROVEN",self.hold(c,a,r,u,sid),changes)
                 with self.engine.begin() as db:db.execute(inv.update().where(where).values(**dict((k,original[k]) for k in changes)))

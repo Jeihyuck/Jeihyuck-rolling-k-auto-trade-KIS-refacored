@@ -100,6 +100,7 @@ def complete_verified_hold(runtime,claim,*,holdings,position,runner_evidence,
             token_valid=(isinstance(token,str) and len(token)==32
                          and all(x in "0123456789abcdef" for x in token))
             if original_snapshot and (not token_valid or not guard["hold_poll_current"]
+                    or any(type(proof.get(k)) is not int for k in ("revision","holding","orderable","term"))
                     or not account_balance_current(custody,claim.scope,identity,runtime._writer_term,clock)):
                 return "US_PROTECTION_HOLD_UNPROVEN"
             if not original_snapshot and (proof is not None or guard["hold_poll_seen"] or runtime._native_quote_fence.applies(event)):
