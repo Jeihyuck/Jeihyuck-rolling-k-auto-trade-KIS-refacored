@@ -13,6 +13,10 @@ STALE_TEST="tests/compact_core_v4_db/test_us_stale_entry_retirement.py"
 STALE_WORKFLOW=".github/workflows/compact-core-v4-us-stale-entry.yml"
 ADMISSION_SOURCE="trader/compact_core_v4/us_prepared_roster.py"
 ADMISSION_TEST="tests/compact_core_v4_db/test_owned_settled_us_holding.py"
+CI_CAPS=("2675421f7081b05cf4f4341468b228c694c569ec","48d2d14a9823072c3d21ea762fe02df6b51f5670")
+CI_PATH=".github/workflows/compact-core-v4-reservation-offline.yml"
+SCOPE_DIAG="d355f90ed0ad1304586368ad3aa010bc712c8a5c"
+SCOPE_TEST="tests/compact_core_v4_db/test_us_pb1_ready_hold_batch.py"
 
 def git(root,*args,check=True):
     return subprocess.run(["git","-C",str(root),*args],text=True,stdout=subprocess.PIPE,
@@ -71,13 +75,34 @@ def run():
     assert r.returncode==0 and not text(root,"diff","--name-only","--diff-filter=U")
     assert set(text(root,"diff","--name-only",old,"HEAD").splitlines())=={ADMISSION_SOURCE,ADMISSION_TEST}
     assert_blob(root,ADMISSION_SOURCE,ADMISSION);assert_blob(root,ADMISSION_TEST,ADMISSION)
-    for pin in (BASE,historical,*RETARGETS,ADMISSION):
+    prior_current=text(root,"rev-parse","HEAD^{tree}")
+    assert prior_current=="e0d88e3116ff9fe552751e660b3eaa384dc3d69b",prior_current
+    # Same host-only cap on independent retargets; both exact heads are
+    # retained, second source merge introduces identical bytes (no delta).
+    for pin,parent in zip(CI_CAPS,RETARGETS[:2]):
+        assert text(root,"rev-parse",pin+"^1")==parent
+        assert text(root,"diff","--name-only",pin+"^1",pin)==CI_PATH
+    assert text(root,"rev-parse",CI_CAPS[0]+":"+CI_PATH)==text(root,"rev-parse",CI_CAPS[1]+":"+CI_PATH)
+    assert text(root,"rev-parse",SCOPE_DIAG+"^1")=="bf9f434ac40adada188dac3fef325737ab837e8d"
+    assert text(root,"diff","--name-only",SCOPE_DIAG+"^1",SCOPE_DIAG)==SCOPE_TEST
+    for pin,delta,exact in ((CI_CAPS[0],{CI_PATH},CI_PATH),(CI_CAPS[1],set(),CI_PATH),(SCOPE_DIAG,{SCOPE_TEST},SCOPE_TEST)):
+        old=text(root,"rev-parse","HEAD")
+        r=git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid",
+            "merge","--no-ff","--no-edit",pin,check=False)
+        log.append({"pin":pin,"raw_rc":r.returncode,"raw_log":r.stdout})
+        print("V4_CURRENT_BASE_RAW_STEP="+json.dumps(log[-1]),flush=True)
+        assert r.returncode==0 and not text(root,"diff","--name-only","--diff-filter=U")
+        assert set(text(root,"diff","--name-only",old,"HEAD").splitlines())==delta
+        assert_blob(root,exact,pin)
+        assert compare(root,old,"HEAD",["trader","migrations"])
+    for pin in (BASE,historical,*RETARGETS,ADMISSION,*CI_CAPS,SCOPE_DIAG):
         assert git(root,"merge-base","--is-ancestor",pin,"HEAD",check=False).returncode==0
     assert text(root,"status","--porcelain")==""
     report={"historical_tree":HISTORICAL_TREE,"historical_head":historical,"approved_base":BASE,
         "retargets":RETARGETS,"retarget_tree":retarget_tree,"admission":ADMISSION,
+        "prior_current_tree":prior_current,"ci_caps":CI_CAPS,"scope_diag":SCOPE_DIAG,
         "current_tree":text(root,"rev-parse","HEAD^{tree}"),"current_head":text(root,"rev-parse","HEAD"),
-        "raw_steps":log,"production_delta_from_historical":[ADMISSION_SOURCE],"test_delta_from_historical":[STALE_TEST,STALE_WORKFLOW,ADMISSION_TEST]}
+        "raw_steps":log,"production_delta_from_historical":[ADMISSION_SOURCE],"test_delta_from_historical":[STALE_TEST,STALE_WORKFLOW,ADMISSION_TEST,CI_PATH,SCOPE_TEST]}
     pathlib.Path(args.report).write_text(json.dumps(report,indent=2))
     print("V4_CURRENT_BASE_UNION="+json.dumps(report),flush=True)
 

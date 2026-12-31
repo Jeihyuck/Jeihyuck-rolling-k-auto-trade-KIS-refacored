@@ -689,7 +689,7 @@ jobs:
           for key in ("total_ms","writer_lock_to_precommit_ms"):
               for field,tolerance in (("mean",.10),("p95",.15)):
                   if rows["new"][key][field]>rows["old"][key][field]*(1+tolerance):failures.append((key,field))
-          result=dict(rows=rows,old_tree="0b95190f3f560cd7d5a79d2cd21faf8bfb12aeeb",new_heads=["43105ca33a8fe76a3bedc91c7ae89b3097480167","67a1a3c094711f593991592b198c383dc060df7b","b58ada3c3dc29b6f689017cf06669c72080b1a62","9a86b8f01b7d74fb0526e838b75d89bd102516c6","3fb67293bed9b76592540b640f0f52feb81eba39","f33b020b858d3591581a82a446cd402a8117a198","1a567322779334c970fca28e8691455c8ce220bb","23f069b9394dca2d09f2a7a877154c0269263fd4","81c7ad88b5d905f9b11415636e287262159d3873","c9b2a1adaf44712d074f7719caebc27125c022dc","dda527c3ad470cc83643f68bdc4be58b78742a9f","ca7ab4654ccad77d4c353645b3ebfed1d21203a3","05e8f1a9ffad10f5addf2536d5e31e1d960f3386","01c230fb0c7c70cfb7163ce293def26abf458840","a5a03941cf6c87b892cbe333b740b14583dab6ba","d616c92808510b22ad98763004697abef32ce31b","9c9a51493579352fae7fd695dd908cbbeec6323a","e7da212a2ec041441b3c299acda124739b1811d3","dcfa23b7c27aef5da686a45d924b90e64894047c"],
+          result=dict(rows=rows,old_tree="0b95190f3f560cd7d5a79d2cd21faf8bfb12aeeb",new_heads=["43105ca33a8fe76a3bedc91c7ae89b3097480167","67a1a3c094711f593991592b198c383dc060df7b","b58ada3c3dc29b6f689017cf06669c72080b1a62","9a86b8f01b7d74fb0526e838b75d89bd102516c6","3fb67293bed9b76592540b640f0f52feb81eba39","f33b020b858d3591581a82a446cd402a8117a198","1a567322779334c970fca28e8691455c8ce220bb","23f069b9394dca2d09f2a7a877154c0269263fd4","81c7ad88b5d905f9b11415636e287262159d3873","c9b2a1adaf44712d074f7719caebc27125c022dc","dda527c3ad470cc83643f68bdc4be58b78742a9f","ca7ab4654ccad77d4c353645b3ebfed1d21203a3","05e8f1a9ffad10f5addf2536d5e31e1d960f3386","01c230fb0c7c70cfb7163ce293def26abf458840","a5a03941cf6c87b892cbe333b740b14583dab6ba","d616c92808510b22ad98763004697abef32ce31b","9c9a51493579352fae7fd695dd908cbbeec6323a","e7da212a2ec041441b3c299acda124739b1811d3","dcfa23b7c27aef5da686a45d924b90e64894047c","2675421f7081b05cf4f4341468b228c694c569ec","48d2d14a9823072c3d21ea762fe02df6b51f5670","d355f90ed0ad1304586368ad3aa010bc712c8a5c"],
               timing_material_regressions=failures)
           print("V4_TQQQ_OWNED_INTEGRATED="+json.dumps(result,sort_keys=True),flush=True)
           (root/"tqqq-report.json").write_text(json.dumps(result,indent=2))
@@ -1408,6 +1408,32 @@ jobs:
           rc=$?
           echo "$rc" > "$RUNNER_TEMP/cc-results/raw-suite.rc"
           tail -200 "$RUNNER_TEMP/cc-results/raw-suite.log"
+      - name: Preserve exact malformed-to-valid HOLD replay attribution from dedicated and full PG (no waiver)
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results"
+          ROOT="$root" python - <<'PY'
+          import json,os,math
+          from pathlib import Path
+          root=Path(os.environ["ROOT"])
+          marker="US_READY_HOLD_SCOPE_REPLAY_DIAGNOSTIC="
+          for file in ("ready-hold-integrated.log","raw-suite.log"):
+              lines=(root/file).read_text().splitlines()
+              rows=[json.loads(l.split(marker,1)[1]) for l in lines if marker in l]
+              print("V4_READY_HOLD_SCOPE_DIAGNOSTIC_FILE",file,json.dumps(rows,sort_keys=True),flush=True)
+              by={r["label"]:r for r in rows}
+              assert len(rows)==5 and set(by)=={"after_malformed_scope_valid_exact","forced_real_pg_statement_timeout","after_real_pg_statement_timeout_valid_exact","forced_post_update_native_clock_delay","forced_writer_critical_delay"}
+              for label in ("after_malformed_scope_valid_exact","after_real_pg_statement_timeout_valid_exact"):
+                  x=by[label]
+                  assert x["statuses"]==["US_NATIVE_PROTECTION_HOLD_RECORDED"]*4 and x["durable_states"]==["NO_ORDER"]*4 and not x["native_denials"] and not x["sql_errors"] and x["critical_budget_ms"]==100 and max(x["writer_clock_samples_ms"])<100
+              x=by["forced_real_pg_statement_timeout"]
+              assert x["statuses"]==["US_READY_HOLD_BATCH_RETRY_INDEPENDENT"]*4 and x["durable_states"]==["CLAIMED"]*4 and any(r["sqlstate"]=="57014" for r in x["sql_errors"])
+              for label in ("forced_post_update_native_clock_delay","forced_writer_critical_delay"):
+                  x=by[label]
+                  assert x["statuses"]==["US_READY_HOLD_BATCH_RETRY_INDEPENDENT"]*4 and x["durable_states"]==["CLAIMED"]*4 and x["require_sites"] and max(x["writer_clock_samples_ms"])>=100 and x["critical_budget_ms"]==100
+          PY
+          echo "$?" > "$root/ready-hold-scope-diag.rc"
       - name: Real owned child exit, exact unknown order recovery and duplicate check
         if: matrix.pg == '1'
         run: |
@@ -1475,7 +1501,7 @@ jobs:
           result={"pg":os.environ["PG"],"model":"High requested, actual model ID unavailable",
             "label":"isolated product-path fixtures with synthetic native sources, never operating KIS; safety work differs where old contract lacked evidence",
             "prior":"pre-833 843e5701","baseline":"post-833 d036adfe","union":"explicit proposed validation-only source",
-            "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),"ready_hold_integrated_rc":rc("ready-hold-integrated"),"owned_driver_rc":rc("owned-driver"),"owned_kr_driver_rc":rc("owned-kr-driver"),"kr_hold_rc":rc("kr-hold"),"kr_hold_phase_diagnostic_rc":rc("kr-hold-phase-diagnostic"),"kr_hold_retry_rc":rc("kr-hold-retry"),"tqqq_owned_rc":rc("tqqq-owned"),"tqqq_phase_rc":rc("tqqq-phase"),"physical_rc":rc("physical"),"urgent_cadence_rc":rc("urgent-cadence"),"owned_minute_rc":rc("owned-minute"),"native_terminal_cash_rc":rc("native-terminal-cash"),"owned_newcomer_cash_rc":rc("owned-newcomer-cash"),"dedicated_terminal_cash_rc":rc("dedicated-terminal-cash"),"kodex_terminal_cash_rc":rc("kodex-terminal-cash"),"owned_stop_bookkeeping_rc":rc("owned-stop-bookkeeping"),"ready_admission_diagnostic_rc":rc("ready-admission-diagnostic"),
+            "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),"ready_hold_integrated_rc":rc("ready-hold-integrated"),"owned_driver_rc":rc("owned-driver"),"owned_kr_driver_rc":rc("owned-kr-driver"),"kr_hold_rc":rc("kr-hold"),"kr_hold_phase_diagnostic_rc":rc("kr-hold-phase-diagnostic"),"kr_hold_retry_rc":rc("kr-hold-retry"),"tqqq_owned_rc":rc("tqqq-owned"),"tqqq_phase_rc":rc("tqqq-phase"),"physical_rc":rc("physical"),"urgent_cadence_rc":rc("urgent-cadence"),"owned_minute_rc":rc("owned-minute"),"native_terminal_cash_rc":rc("native-terminal-cash"),"owned_newcomer_cash_rc":rc("owned-newcomer-cash"),"dedicated_terminal_cash_rc":rc("dedicated-terminal-cash"),"kodex_terminal_cash_rc":rc("kodex-terminal-cash"),"owned_stop_bookkeeping_rc":rc("owned-stop-bookkeeping"),"ready_hold_scope_diag_rc":rc("ready-hold-scope-diag"),"ready_admission_diagnostic_rc":rc("ready-admission-diagnostic"),
             "merge":json.loads((root/"merge.json").read_text()) if (root/"merge.json").exists() else None,
             "current_approved_base_proposed_merge":json.loads((root/"current-merge.json").read_text()) if (root/"current-merge.json").exists() else None,
             "missing_samples":absent,"normal_economic_mismatches":mismatches,"stale_contract_failures":changed,
@@ -1489,10 +1515,10 @@ jobs:
           root.mkdir(exist_ok=True)
           (root/"report.json").write_text(json.dumps(result,indent=2))
           assert not any(absent.values()) and not mismatches and not changed and not any(result["duplicate_or_excess_rows"].values()),"partial or non-parity fixture execution; not integrated acceptance"
-          assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or (result["supervisor_rc"]==0 and result["ready_hold_integrated_rc"]==0 and result["owned_driver_rc"]==0 and result["owned_kr_driver_rc"]==0 and result["kr_hold_rc"]==0 and result["kr_hold_retry_rc"]==0 and result["tqqq_owned_rc"]==0 and result["tqqq_phase_rc"]==0 and result["physical_rc"]==0 and result["urgent_cadence_rc"]==0 and result["owned_minute_rc"]==0 and result["native_terminal_cash_rc"]==0 and result["owned_newcomer_cash_rc"]==0 and result["dedicated_terminal_cash_rc"]==0 and result["kodex_terminal_cash_rc"]==0 and result["owned_stop_bookkeeping_rc"]==0)),"raw regression or replay failed; do not merge"
+          assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or (result["supervisor_rc"]==0 and result["ready_hold_integrated_rc"]==0 and result["owned_driver_rc"]==0 and result["owned_kr_driver_rc"]==0 and result["kr_hold_rc"]==0 and result["kr_hold_retry_rc"]==0 and result["tqqq_owned_rc"]==0 and result["tqqq_phase_rc"]==0 and result["physical_rc"]==0 and result["urgent_cadence_rc"]==0 and result["owned_minute_rc"]==0 and result["native_terminal_cash_rc"]==0 and result["owned_newcomer_cash_rc"]==0 and result["dedicated_terminal_cash_rc"]==0 and result["kodex_terminal_cash_rc"]==0 and result["owned_stop_bookkeeping_rc"]==0 and result["ready_hold_scope_diag_rc"]==0)),"raw regression or replay failed; do not merge"
           assert result["merge"]["diff_check_rc"]==0,"source whitespace diagnostics remain; do not merge"
           current=result["current_approved_base_proposed_merge"]
-          assert current and current["approved_base"]==os.environ["CURRENT_APPROVED_BASE"] and current["historical_tree"]=="4a70771a674eaa5448456a3326a68d5aca13a588" and current["retarget_tree"]=="b42895d31f0ed702186a4311ae7ed4dbea4a64ff" and current["admission"]=="dcfa23b7c27aef5da686a45d924b90e64894047c" and current["retargets"]==["d616c92808510b22ad98763004697abef32ce31b","9c9a51493579352fae7fd695dd908cbbeec6323a","e7da212a2ec041441b3c299acda124739b1811d3"] and current["production_delta_from_historical"]==["trader/compact_core_v4/us_prepared_roster.py"],"exact approved-base source composition unproven"
+          assert current and current["approved_base"]==os.environ["CURRENT_APPROVED_BASE"] and current["historical_tree"]=="4a70771a674eaa5448456a3326a68d5aca13a588" and current["retarget_tree"]=="b42895d31f0ed702186a4311ae7ed4dbea4a64ff" and current["admission"]=="dcfa23b7c27aef5da686a45d924b90e64894047c" and current["retargets"]==["d616c92808510b22ad98763004697abef32ce31b","9c9a51493579352fae7fd695dd908cbbeec6323a","e7da212a2ec041441b3c299acda124739b1811d3"] and current["prior_current_tree"]=="e0d88e3116ff9fe552751e660b3eaa384dc3d69b" and current["ci_caps"]==["2675421f7081b05cf4f4341468b228c694c569ec","48d2d14a9823072c3d21ea762fe02df6b51f5670"] and current["scope_diag"]=="d355f90ed0ad1304586368ad3aa010bc712c8a5c" and current["production_delta_from_historical"]==["trader/compact_core_v4/us_prepared_roster.py"],"exact approved-base source composition unproven"
           # A proposed resolved tree is useful evidence but never says the
           # independent source heads currently merge cleanly.
           PY
