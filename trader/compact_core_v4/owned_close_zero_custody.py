@@ -77,6 +77,8 @@ def _current(driver,book=None,account=None):
 @dataclass(frozen=True)
 class _CloseSourceOwner:
     driver:object
+    def current(self,account):
+        return _stopped(self.driver) and _current(self.driver,account=account) is not None
     def locked(self,conn,*,gateway,scope,writer_term,account=None):
         d=self.driver
         if not _stopped(d):return False

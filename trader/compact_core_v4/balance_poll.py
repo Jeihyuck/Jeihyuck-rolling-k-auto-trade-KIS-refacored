@@ -200,6 +200,10 @@ class IsolatedBalancePoll:
                                 rows=[[r.symbol,r.holding,r.orderable] for r in candidate.rows])
                     db.execute(tbl.update().where(where).values(active_token=None,lease_until_ms=None,failures=0,next_ms=0,
                         verified_token=source_token,verified_source_digest=source_digest,verified_roster=roster,**self._physical_clear()))
+                    if _close_owner is not None and not _close_owner.current(candidate):
+                        # Roll back the source publication if a caller clock
+                        # or elapsed wait consumes its TTL before commit.
+                        raise ValueError("retired close source expired before publication")
                     return BalancePollResult("BALANCE_SOURCE_VERIFIED", candidate,source_token=source_token)
                 if circuit_ms is not None and current:
                     # A valid local denial reports an already-existing horizon.
@@ -235,7 +239,12 @@ class IsolatedBalancePoll:
             except (ValueError,TypeError,ArithmeticError):
                 estimated=None
             known=[x for x in (end_ms,estimated) if type(x) is int and x>=stamp]
-            retry=self._retire_returned_poll(scope,writer_term,token,max(known)) if known else 1.
+            # Optional CLOSE source never changes the previous source or
+            # retry horizon when local completion/retired-owner proof fails.
+            # The synchronous callback has already returned; no TTL guess.
+            retry=(self._retire_returned_poll(scope,writer_term,token,max(known) if known else stamp,_close_only=True)
+                   if _close_owner is not None else
+                   self._retire_returned_poll(scope,writer_term,token,max(known)) if known else 1.)
             return BalancePollResult("BALANCE_SOURCE_COMPLETION_UNPROVEN",retry_after_seconds=retry)
 
 
@@ -252,7 +261,7 @@ class IsolatedBalancePoll:
     def _physical_clear():
         return dict(physical_token=None,physical_epoch=None,physical_term=None,physical_kind=None,physical_process_owner=None)
 
-    def _retire_returned_poll(self,scope,term,token,failed_at):
+    def _retire_returned_poll(self,scope,term,token,failed_at,*,_close_only=False):
         """Best effort exact cleanup only after synchronous callback return.
 
         Never clear a physically uncertain token, never reuse prior proof as
@@ -270,6 +279,10 @@ class IsolatedBalancePoll:
                 if not self._physical_matches(row,scope,term,token,"POLL"):return 1.
                 if row["active_token"]!=token:
                     db.execute(tbl.update().where(where,tbl.c.physical_token==token).values(**self._physical_clear()))
+                    return 1.
+                if _close_only:
+                    db.execute(tbl.update().where(where,tbl.c.physical_token==token,tbl.c.active_token==token)
+                        .values(active_token=None,lease_until_ms=None,**self._physical_clear()))
                     return 1.
                 failures=min(row["failures"]+1,5);delay=min(60,5*2**(failures-1))
                 retry_at=max(failed_at,row["next_ms"] or 0)+delay*1000
