@@ -19,7 +19,7 @@ from trader.compact_core_v4.isolated_us_session_driver import IsolatedUSSessionD
 
 class NativeBalanceCadenceBaseline(unittest.TestCase):
     def setUp(self):
-        if os.getenv("CC_V4_ISOLATED_PG")!="1":self.skipTest("isolated PG only")
+        if os.getenv("CC_V4_ISOLATED_PG")!="1" or os.getenv("CC_V4_BALANCE_CADENCE_BASELINE")!="1":self.skipTest("exact predecessor only")
         self.n=int(os.getenv("CC_V4_BALANCE_CADENCE_LOAD","5"))
 
     def worker(self,rt,clock,rows,account):

@@ -159,7 +159,10 @@ class IsolatedRecoveryScheduler:
             raise ValueError("exact selected batch and results required")
         last=batch.targets[0].attempt_id
         for target,outcome in zip(batch.targets,outcomes):
-            if outcome=="NOT_ATTEMPTED_BUDGET":break
+            # A shared native balance source refusal did not reach this
+            # original-order target; retain its cursor for a later pass.
+            if outcome in ("NOT_ATTEMPTED_BUDGET","BALANCE_READ_ACTIVE","BALANCE_RETRY_DEFERRED",
+                           "BALANCE_WRITER_FENCED","BALANCE_PHYSICAL_RELEASE_UNPROVEN"):break
             last=target.attempt_id
             if outcome=="DEFERRED_BUDGET":break
         return self._finish(lease=batch.lease,last=last,budget=budget,abandon=False)
