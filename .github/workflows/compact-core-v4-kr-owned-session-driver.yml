@@ -1,0 +1,89 @@
+name: Compact Core V4 isolated owned KR native session driver
+on:
+  push:
+    branches: [cc-v4-kr-owned-session-driver-1231]
+  pull_request:
+    branches: [cc-v4-tqqq-owned-health-proof-1231, compact-core]
+    paths:
+      - 'trader/compact_core_v4/isolated_kr_session_driver.py'
+      - 'trader/compact_core_v4/isolated_us_session_driver.py'
+      - 'tests/compact_core_v4_db/test_owned_kr_session_driver.py'
+permissions:
+  contents: read
+jobs:
+  exact-native-kr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Exact predecessor source audit
+        run: |
+          git grep -n -E 'IsolatedRecoveryCadence|IsolatedNativeQuoteRuntimeBridge|IsolatedUSSessionDriver' 43105ca33a8fe76a3bedc91c7ae89b3097480167 -- trader scripts || true
+          if git grep -n -E 'IsolatedKRSessionDriver|IsolatedWSReconnectCoordinator[[:space:]]*\(' 43105ca33a8fe76a3bedc91c7ae89b3097480167 -- trader scripts; then
+            echo "Unexpected KR session callsite; review scope before driver"
+            exit 1
+          fi
+          git grep -n "self.bridge=IsolatedNativeQuoteRuntimeBridge" 43105ca33a8fe76a3bedc91c7ae89b3097480167 -- trader/compact_core_v4/ws_reconnect_coordinator.py
+      - name: Actual old KR native fixture missing autonomous consumption
+        if: matrix.load == 5
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/cc-kr-old" 43105ca33a8fe76a3bedc91c7ae89b3097480167
+          cp tests/compact_core_v4_db/test_owned_kr_session_driver.py "$RUNNER_TEMP/cc-kr-old/tests/compact_core_v4_db/"
+          cd "$RUNNER_TEMP/cc-kr-old"
+          git diff --exit-code HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_KR_DRIVER_BASELINE=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_kr_session_driver")
+          sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
+          PY
+      - name: Actual candidate native isolated KR owned session
+        if: ${{ hashFiles('trader/compact_core_v4/isolated_kr_session_driver.py') != '' }}
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_KR_DRIVER_LOAD=${{ matrix.load }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_kr_session_driver")
+          sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
+          PY
+      - name: Full PG including existing US owned source and TQQQ proof
+        if: ${{ matrix.load == 5 && hashFiles('trader/compact_core_v4/isolated_kr_session_driver.py') != '' }}
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+  sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44
+      - name: Full unchanged SQLite path
+        if: ${{ hashFiles('trader/compact_core_v4/isolated_kr_session_driver.py') != '' }}
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
