@@ -7,6 +7,7 @@ from unittest.mock import patch
 import unittest
 import sqlalchemy as sa
 import test_owned_native_balance_cadence as native
+from test_owned_native_balance_cadence import us
 from trader.compact_core_v4.decision_events import Lane
 from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
 from trader.compact_core_v4.kr_buy_cash_source import KRBuyFeeWitness
