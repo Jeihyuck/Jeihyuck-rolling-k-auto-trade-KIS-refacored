@@ -1,7 +1,7 @@
-name: V4 actual late AM WS generation phase provenance gap (baseline only)
+name: V4 isolated append-only verified WS generation provenance
 on:
   push:
-    branches: ["validation-cc-v4-ws-generation-phase-provenance-baseline-0101"]
+    branches: ["validation-cc-v4-ws-generation-provenance-0101"]
 permissions:
   contents: read
 jobs:
@@ -68,18 +68,22 @@ jobs:
             cp "$GITHUB_WORKSPACE/validation/test_owned_pm_split_book_fixed.py" tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py
             test "$(git hash-object tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py)" = 57619563db7fa8f9b129c42acef55fbe32891f1b
             cp "$GITHUB_WORKSPACE/validation/test_pm_prior_am_cash_recovery.py" tests/compact_core_v4_db/
-            test "$(git hash-object tests/compact_core_v4_db/test_pm_prior_am_cash_recovery.py)" = 8dde9802867f84541e48055c1573502e9b89b8c5
+            test "$(git hash-object tests/compact_core_v4_db/test_pm_prior_am_cash_recovery.py)" = a1eff56fbc043f09f9e8214c569eb3873b19596c
           done
-          python "$GITHUB_WORKSPACE/validation/cc_v4_pm_prior_am_cash_patch.py" "$RUNNER_TEMP/pm-new"
+          for arm in old new; do
+            python "$GITHUB_WORKSPACE/validation/cc_v4_pm_prior_am_cash_patch.py" "$RUNNER_TEMP/pm-$arm"
+            cd "$RUNNER_TEMP/pm-$arm"
+            test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 6
+            test "$(sha256sum trader/compact_core_v4/us_prepared_quantity_rebind.py | cut -d' ' -f1)" = 27b997ee9a5133ffaa114bc2bdceabbfbdceb625a558d5bad43e3c26e18b0ef6
+            cp "$GITHUB_WORKSPACE/validation/test_ws_generation_lifecycle.py" tests/compact_core_v4_db/
+            test "$(git hash-object tests/compact_core_v4_db/test_ws_generation_lifecycle.py)" = 3eb68790b74ae56156168bf84b694f1a572eb7e0
+          done
+          python "$GITHUB_WORKSPACE/validation/cc_v4_ws_generation_provenance_patch.py" "$RUNNER_TEMP/pm-new"
           cd "$RUNNER_TEMP/pm-new"
-          test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 6
+          git add -N trader/compact_core_v4/ws_generation_provenance.py
+          test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 11
           git diff --check
-          for f in test_owned_intraday_sell_cash_baseline.py test_owned_intraday_sell_cash_worker.py test_owned_zero_cash_composed.py; do
-            git show "$SHARED":validation/$f > tests/compact_core_v4_db/$f
-          done
-          test "$(git hash-object tests/compact_core_v4_db/test_owned_intraday_sell_cash_baseline.py)" = 88177707c2d4a7c0c191aca8c50bd4d514812fa6
-          test "$(git hash-object tests/compact_core_v4_db/test_owned_intraday_sell_cash_worker.py)" = ff42abe36fb013c46ff89cf2992291b0a381a694
-          test "$(git hash-object tests/compact_core_v4_db/test_owned_zero_cash_composed.py)" = de073a7d8eb3b1bc7bbd380a62ad61dfa5682021
+          git diff --name-only HEAD -- trader migrations
       - name: Actual held phase baseline with independent book blocked and source config lost
         run: |
           set -euo pipefail
@@ -93,13 +97,25 @@ jobs:
           assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
           exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
           sys.path.insert(0,"tests/compact_core_v4_db")
-          names=["test_pm_prior_am_cash_recovery.PMCashLateSource.test_actual_pm_prior_am_cash"]
+          generic=["test_ws_generation_lifecycle.WSGenerationLifecycle."+n for n in (
+              "test_actual_acquire_and_retire_atomic_failure_retry","test_corrupt_acquisition_stop_pending_and_exact_repair_retry",
+              "test_unverified_stop_overflow_and_invalid_registry_clock","test_legacy_no_backfill_and_injected_envelope_not_credited",
+              "test_competing_acquisition_append_only_and_bad_clock")]
+          names=["test_pm_prior_am_cash_recovery.PMCashLateSource.test_actual_pm_prior_am_cash",
+              "test_ws_generation_lifecycle.WSGenerationNativeCost.test_same_native_ingress_cost"]
+          if sys.argv[1]=="new":names+=generic
+          elif sys.argv[1]=="sqlite":names=generic
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
-          assert r.wasSuccessful() and r.testsRun==1 and not r.skipped
+          assert r.wasSuccessful() and r.testsRun==(7 if sys.argv[1]=='new' else 5 if sys.argv[1]=='sqlite' else 2) and not r.skipped
           PY
-          for arm in new; do
+          for arm in old new; do
             cd "$RUNNER_TEMP/pm-$arm"
-            fixed=1
-            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_PM_LOAD=${{ matrix.load }} CC_V4_DRIVER_LOAD=${{ matrix.load }} CC_V4_LEGACY_PM_DRAIN_FIXED=1 CC_V4_PM_PRIOR_CASH_FIXED="$fixed" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/pm_runner.py" "$arm"
+            fixed=0; if [ "$arm" = new ]; then fixed=1; fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_PM_LOAD=${{ matrix.load }} CC_V4_DRIVER_LOAD=${{ matrix.load }} CC_V4_LEGACY_PM_DRAIN_FIXED=1 CC_V4_PM_PRIOR_CASH_FIXED=1 CC_V4_WS_LINEAGE_FIXED="$fixed" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/pm_runner.py" "$arm"
           done
 
+
+          if [ "${{ matrix.load }}" = 15 ]; then
+            cd "$RUNNER_TEMP/pm-new"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=0 CC_V4_WS_LINEAGE_FIXED=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/pm_runner.py" sqlite
+          fi

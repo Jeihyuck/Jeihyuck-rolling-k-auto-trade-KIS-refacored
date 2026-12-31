@@ -54,6 +54,7 @@ class PMCashLineageRecovery(PMBookFixed):
     def test_actual_pm_prior_am_cash(self):
         import os
         fixed=os.getenv("CC_V4_PM_PRIOR_CASH_FIXED")=="1"
+        lineage_fixed=os.getenv("CC_V4_WS_LINEAGE_FIXED")=="1"
         from decimal import Decimal
         from hashlib import sha256
         from threading import current_thread
@@ -206,6 +207,20 @@ class PMCashLineageRecovery(PMBookFixed):
                 self.assertNotIn("phase",late_event.__dataclass_fields__)
                 self.assertNotIn("phase",original_hold["coverage_proof"])
                 self.assertTrue(all(set(x)=={"key","generation_key"} for x in before_history))
+                if lineage_fixed:
+                    active_lineage=registry.read_generation_lifecycle(c.us,before_owner.generation)
+                    self.assertIsNotNone(active_lineage);self.assertIsNone(active_lineage["retired"])
+                    acq=active_lineage["acquired"]
+                    self.assertEqual(("TRADE_AM","am",True,"protection_day"),(acq["phase"],acq["runtime"]["entry"]["owner"],
+                        acq["runtime"]["phase_matches_runtime"],acq["runtime"]["protection"]["owner"]))
+                    self.assertEqual((c.us.trading_date.isoformat(),before_owner.term,old._coordinator.fingerprint),
+                        (acq["identity"]["date"],acq["identity"]["term"],acq["identity"]["credential_fingerprint"]))
+                    self.assertEqual(sha256(registry.token(before_owner).encode()).hexdigest(),acq["identity"]["owner_token_digest"])
+                    self.assertEqual(rt._protection_gate.window.last_start.isoformat(),acq["runtime"]["protection"]["last_start"])
+                    self.assertEqual("FIXTURE_REGISTRY_CLOCK",acq["registry_clock"]["kind"])
+                    late_quote=decode(sold["payload"],sold["digest"]).quote
+                    prior_quote=decode(original_hold["payload"],original_hold["digest"]).quote
+
 
 
         # Original AM execution is before PM window start; the retained
@@ -229,6 +244,7 @@ class PMCashLineageRecovery(PMBookFixed):
             self.assertEqual("am",rt._gate.window.owner)
             self.assertEqual(before_owner,h.s.owner)
             self.assertTrue(h.gate.is_current(before_owner))
+            if lineage_fixed:self.assertEqual(active_lineage,registry.read_generation_lifecycle(c.us,before_owner.generation))
         handoff=self.create_handoff()
         self.assertEqual("PM_OLD_SELL_BOOK_DRAIN_PENDING",self._drain_pending(handoff))
         self.assertTrue(self.balance.health()["sell_book_phase_sealed"])
@@ -293,13 +309,34 @@ class PMCashLineageRecovery(PMBookFixed):
             self.assertTrue(current["active"]);self.assertEqual(reopened.token(current_owner),current["token"])
             self.assertNotEqual(registry.token(before_owner),current["token"])
             self.assertFalse({"phase","retired_at","acquired_at"}&owner_columns)
+            if lineage_fixed:
+                from trader.compact_core_v4.ws_owner import native_quote_witness_digest
+                old_lineage=reopened.read_generation_lifecycle(c.us,before_owner.generation)
+                new_lineage=reopened.read_generation_lifecycle(c.us,current_owner.generation)
+                self.assertIsNotNone(old_lineage);self.assertIsNotNone(new_lineage)
+                self.assertEqual(active_lineage["acquired"],old_lineage["acquired"])
+                retirement=old_lineage["retired"];self.assertTrue(retirement["verified_disconnect"])
+                self.assertTrue(retirement["registry_chronology_qualified"])
+                self.assertEqual(old_lineage["acquired"]["identity"],retirement["identity"])
+                self.assertEqual(("TRADE_PM","afternoon",True),(new_lineage["acquired"]["phase"],
+                    new_lineage["acquired"]["runtime"]["entry"]["owner"],new_lineage["acquired"]["runtime"]["phase_matches_runtime"]))
+                self.assertIsNone(new_lineage["retired"])
+                env=retirement["native_envelope"];self.assertTrue(env["complete"]);self.assertFalse(env["overflow"] or env["invalid"])
+                exact=next(x for x in env["symbols"] if x["symbol"]==target)
+                for quote in (prior_quote,late_quote):
+                    witness=dict(sequence=quote.event.sequence,source_at=quote.event.source_at.isoformat(),
+                        observed_at=quote.event.observed_at.isoformat(),digest=native_quote_witness_digest(quote))
+                    self.assertIn(witness,exact["witnesses"])
+                self.assertLessEqual(exact["first_sequence"],prior_quote.event.sequence)
+                self.assertGreaterEqual(exact["last_sequence"],late_quote.event.sequence)
+                self.assertEqual(exact["count"],len(exact["witnesses"]))
             provenance=dict(load=self.load,actual_late_am_event=True,
                 local_am_owner_protection=True,transient_pm_phase_reused_old_am=True,
                 old_generation_registered=True,current_generation_registered=True,
                 old_retired_token_scope_verified_only_before_replacement=True,actual_physical_retirement=True,
                 new_owner_term=current_owner.term,registry_reopened=True,
-                generation_columns=sorted(columns),old_scope_phase_term_history_absent=True,
-                old_acquired_retired_clock_absent=True,old_phase_not_reconstructible=True,
+                generation_columns=sorted(columns),old_scope_phase_term_history_absent=not lineage_fixed,
+                old_acquired_retired_clock_absent=not lineage_fixed,old_phase_not_reconstructible=not lineage_fixed,
                 current_token_replaced_old=True,old_event_retained=True)
         else:new=self._fresh_owner(handoff,old)
         self.assertIs(new._sell_cash_source,self.cash_source);self.assertEqual(0,new.health()["sell_cash_source_callbacks"])
@@ -352,9 +389,19 @@ class PMCashLineageRecovery(PMBookFixed):
             self.assertEqual(before,cash_state());self.assertEqual(retained,chain())
             if self.LATE:
                 self.assertEqual(0,c.count(c.buy.reserved));self.assertEqual(1,len(h.fake.requests))
-                print("V4_WS_OWNER_PHASE_PROVENANCE_BASELINE",dict(**provenance,cash_uncertain=True,cash_journal=0,
-                    late_auto_cash_excluded=True,new_buy0=True,duplicate=0),flush=True)
+                if not lineage_fixed:
+                    print("V4_WS_OWNER_PHASE_PROVENANCE_BASELINE",dict(**provenance,cash_uncertain=True,cash_journal=0,
+                        late_auto_cash_excluded=True,new_buy0=True,duplicate=0),flush=True)
             self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+            if self.LATE and lineage_fixed:
+                self.assertEqual(old_lineage,reopened.read_generation_lifecycle(c.us,before_owner.generation))
+                new_retired=reopened.read_generation_lifecycle(c.us,current_owner.generation)
+                self.assertTrue(new_retired["retired"]["verified_disconnect"])
+                print("V4_WS_OWNER_PHASE_PROVENANCE_FIXED",dict(**provenance,acquired_phase="TRADE_AM",
+                    runtime_owner="am",exact_old_phase_immutable=True,exact_native_witnesses=2,envelope_complete=True,
+                    old_retirement_before_new_acquire=True,new_owner_phase="TRADE_PM",new_verified_retired=True,
+                    registry_clock_separate=True,cash_uncertain=True,cash_journal=0,no_consumer_activation=True,
+                    new_buy0=True,duplicate=0),flush=True)
             print("V4_PM_PRIOR_CASH_CONTROL",dict(load=self.load,original_pm_lookup=False,late_pre_pm_boundary_excluded=self.LATE,fresh_pm_qty=5,old_terminal_qty=5,
                 current_native_source=1,original_book_get=0,alternate_get=0,cash_uncertain=True,journal=0,duplicate=0),flush=True)
             return
