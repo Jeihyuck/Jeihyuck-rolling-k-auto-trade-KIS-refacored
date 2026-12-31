@@ -329,6 +329,12 @@ class AutomaticCloseCandidate(fixture.OwnedCloseFixture):
         rt=v["rt"].receipts;method="drain_sell" if v["market"]=="KR" else "drain"
         original=getattr(rt,method);allow_second=Event();self.addCleanup(allow_second.set)
         errors=[];g=v["g"];key=dict(market=v["market"],account=v["account"])
+        def exact_partial():
+            with g.engine.connect() as db:
+                rows=dict(db.execute(sa.select(g.receipts.c.digest,g.receipts.c.state).where(
+                    g.receipts.c.digest.in_(v["digests"]))).all())
+            self.assertEqual({v["digests"][0]:"APPLIED",v["digests"][1]:"PENDING"},rows)
+            self.assertEqual([(4,v["price"]*4)],self.states(v)[1])
         try:
             v["digests"]=v["inject"]()
             def drain(digest,**kw):
@@ -343,14 +349,14 @@ class AutomaticCloseCandidate(fixture.OwnedCloseFixture):
                 lane._lock.release();held=False
                 self.wait(lambda:errors and c.health()["receipt_applied"]>=1,controller=c)
                 self.assertIn("55P03",errors)
-                self.assertEqual((["APPLIED","PENDING"],[(4,v["price"]*4)]),self.states(v))
+                exact_partial()
                 self.assertEqual(6,self.zero_state(v)["holding"])
                 self.assertEqual(0,self.cash_journals(v));release.set()
                 # First applied receipt is not discarded merely because the
                 # second in the same attempt deferred. A new source round
                 # must actually be triggered before allowing the full fill.
                 self.wait(lambda:calls.count("ACCOUNT")>=2,seconds=22,controller=c)
-                self.assertEqual((["APPLIED","PENDING"],[(4,v["price"]*4)]),self.states(v))
+                exact_partial()
                 allow_second.set()
                 self.wait(lambda:self.states(v)[0]==["APPLIED","APPLIED"],controller=c)
                 self.wait(lambda:c.health()["state"]=="ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",seconds=22,controller=c)
