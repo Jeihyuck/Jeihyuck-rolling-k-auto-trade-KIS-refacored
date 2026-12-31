@@ -306,15 +306,17 @@ def reconcile_positions(provider: Any | None = None, *, trade_date: str | None =
     if stop_settlement_budget is not None:stop_settlement_budget.require("balance_persist_start",reserve=.25)
     try:
         from trader.us.db.repos import save_position_snapshot
-        saved = save_position_snapshot(
-            positions,
-            trade_date=trade_date,
-            balance_fetch_status="OK",
-            balance_parse_status="OK",
-            authoritative_positions=True,
-            preserve_previous_positions=False,
-            close_source="kis_reconcile_balance",
-        )
+        from trader.db.trading_epoch import us_authoritative_snapshot_epoch_diagnostics
+        with us_authoritative_snapshot_epoch_diagnostics():
+            saved = save_position_snapshot(
+                positions,
+                trade_date=trade_date,
+                balance_fetch_status="OK",
+                balance_parse_status="OK",
+                authoritative_positions=True,
+                preserve_previous_positions=False,
+                close_source="kis_reconcile_balance",
+            )
         if positions and int(saved or 0) < len(positions):
             raise RuntimeError(
                 f"authoritative position persistence incomplete saved={saved} expected={len(positions)}"
