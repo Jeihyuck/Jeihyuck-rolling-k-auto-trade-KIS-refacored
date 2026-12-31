@@ -209,11 +209,45 @@ def run():
     for pin in (latest,previous,current_837,current_834):
         assert git(root,"merge-base","--is-ancestor",pin,"HEAD",check=False).returncode==0
     assert text(root,"status","--porcelain")==""
+    # Exact current #845 source update after independently proven
+    # shared-term/custody safety and original concurrent CLOSE gate.
+    kr_prior="b58ada3c3dc29b6f689017cf06669c72080b1a62"
+    kr_latest="3b34b90aaae2e6a674f4abe4c1109ba1cd338229"
+    kr_files=["trader/compact_core_v4/durable_decision_inbox.py","trader/compact_core_v4/kr_native_hold_health.py","trader/compact_core_v4/decision_reservation_handoff.py","tests/compact_core_v4_db/test_kr_hold_lock_contention.py",".github/workflows/compact-core-v4-kr-native-hold-health.yml"]
+    assert git(root,"merge-base","--is-ancestor",kr_prior,kr_latest,check=False).returncode==0
+    assert git(root,"merge-base","--is-ancestor",kr_prior,"HEAD",check=False).returncode==0
+    assert set(text(root,"diff","--name-only",kr_prior,kr_latest).splitlines())==set(kr_files)
+    pre_kr=text(root,"rev-parse","HEAD")
+    pre_kr_tree=text(root,"rev-parse","HEAD^{tree}")
+    # Independently derive the expected tree by applying the exact reviewed
+    # candidate patch to the current detached tree, never referencing a
+    # temporary integration parent or rewriting any product source.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="exact-kr-patch-") as tmp:
+        other=pathlib.Path(tmp)/"expected"
+        git(root,"worktree","add","--detach",str(other),pre_kr)
+        try:
+            patch=git(root,"diff","--binary","--full-index",kr_prior,kr_latest).stdout
+            p=pathlib.Path(tmp)/"exact.patch";p.write_text(patch)
+            git(other,"apply","--check",str(p))
+            git(other,"apply","--index",str(p))
+            expected_kr_tree=text(other,"write-tree")
+        finally:
+            git(root,"worktree","remove","--force",str(other))
+    result=git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid",
+        "merge","--no-ff","--no-edit",kr_latest,check=False)
+    log.append({"pin":kr_latest,"raw_rc":result.returncode,"raw_log":result.stdout})
+    print("V4_LATEST_KR_HOLD_RAW_STEP="+json.dumps(log[-1]),flush=True)
+    assert result.returncode==0 and not text(root,"diff","--name-only","--diff-filter=U")
+    assert text(root,"rev-parse","HEAD^{tree}")==expected_kr_tree
+    assert set(text(root,"diff","--name-only",pre_kr,"HEAD").splitlines())==set(kr_files)
+    assert git(root,"merge-base","--is-ancestor",kr_latest,"HEAD",check=False).returncode==0
+    assert text(root,"status","--porcelain")==""
     report={"historical_tree":HISTORICAL_TREE,"historical_head":historical,"approved_base":BASE,
         "retargets":RETARGETS,"retarget_tree":retarget_tree,"admission":ADMISSION,
         "prior_current_tree":prior_current,"ci_caps":CI_CAPS,"scope_diag":SCOPE_DIAG,"phase":PHASE,"phase_base":PHASE_BASE,"close":CLOSE,"close_base":CLOSE_BASE,
         "current_tree":text(root,"rev-parse","HEAD^{tree}"),"current_head":text(root,"rev-parse","HEAD"),
-        "previous_proposed_tree":previous_tree,"latest_approved_base":latest,"latest_retarget_837":current_837,"latest_retarget_834":current_834,"raw_steps":log,"production_delta_from_historical":[ADMISSION_SOURCE,*PHASE_FILES[2:],*CLOSE_FILES[3:]],"test_delta_from_historical":[STALE_TEST,STALE_WORKFLOW,ADMISSION_TEST,CI_PATH,SCOPE_TEST,*PHASE_FILES[:2],*CLOSE_FILES[:3]]}
+        "previous_proposed_tree":previous_tree,"latest_approved_base":latest,"latest_retarget_837":current_837,"latest_retarget_834":current_834,"kr_hold_latest":kr_latest,"kr_hold_prior":kr_prior,"pre_kr_tree":pre_kr_tree,"expected_kr_tree":expected_kr_tree,"raw_steps":log,"production_delta_from_historical":[ADMISSION_SOURCE,*PHASE_FILES[2:],*CLOSE_FILES[3:]],"test_delta_from_historical":[STALE_TEST,STALE_WORKFLOW,ADMISSION_TEST,CI_PATH,SCOPE_TEST,*PHASE_FILES[:2],*CLOSE_FILES[:3]]}
     pathlib.Path(args.report).write_text(json.dumps(report,indent=2))
     print("V4_CURRENT_BASE_UNION="+json.dumps(report),flush=True)
 
