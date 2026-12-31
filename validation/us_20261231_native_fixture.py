@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import multiprocessing as mp
 import os
 import statistics
@@ -317,7 +318,7 @@ def row_hits(statement):
 
 @pytest.mark.parametrize("count",(5,10,15))
 @pytest.mark.parametrize("case_rep",(0,1,2,3))
-@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy"))
+@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy","starvation_ready","starvation_writer_loss"))
 def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_rep,case_kind,caplog):
     from trader.us.db import repos
     from trader.us.runner import trade_tick_runner
@@ -577,7 +578,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
            entry_can_proceed=gates.pop("entry_can_proceed",True),exit_can_proceed=True,**gates)
     try:
 
-        if case_kind in {"coverage","simultaneous"}:
+        if case_kind in {"coverage","simultaneous","starvation_ready","starvation_writer_loss"}:
             from trader.us.runner.protection_coverage_store import PersistentProtectionCoverage
             provider.native_source=True
             # Preserve the actual bounded read-only native proof algorithm;
@@ -590,7 +591,10 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             # Actual native-scope producer and persistent parent tracker;
             # same parent decision contract as trade_session_runner. No
             # synthetic coverage OK or forged quote timestamps/authority.
-            monitor_scope={"env":"practice","account_digest":hashlib.sha256(account.encode()).hexdigest(),"trading_epoch_id":EPOCH}
+            from trader.us.utils.session_guard import _child_fence_scope
+            admitted_scope=_child_fence_scope("practice")
+            assert admitted_scope["account_digest"]==hashlib.sha256(account.encode()).hexdigest()
+            monitor_scope={**admitted_scope,"trading_epoch_id":EPOCH}
             monitor=PersistentProtectionCoverage(directory=tmp_path/"coverage",scope=monitor_scope,trade_date=TD,session="am",now=time.monotonic())
             reports=[]
             prior_protection_balance=None
@@ -605,18 +609,43 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 sa.event.listen(engine,"before_cursor_execute",sql_counter)
                 try:
                     t=time.perf_counter()
-                    import inspect
-                    proof_args={}
-                    if "require_protection_coverage" in inspect.signature(trade_tick_runner.run_trade_tick).parameters:
-                        proof_args.update(require_protection_coverage=True,
-                            protection_account_scope={"env":"practice","account_digest":monitor_scope["account_digest"]},
-                            prior_protection_balance_proof=prior_protection_balance)
+                    import ast,inspect
+                    from trader.us.runner import trade_session_runner
+                    # Execute the actual production parent dispatch gate
+                    # (the rest of this fixture still uses its exact Tick).
+                    # Baseline's old latch must stay old; current candidate
+                    # has independent current proof and must retain PREP.
+                    has_current="require_protection_coverage" in inspect.signature(trade_tick_runner.run_trade_tick).parameters
+                    prep_result=prep["result"]
+                    prep_allowed=bool(prep_result.get("entry_can_proceed") and prep_result.get("trade_can_proceed"))
+                    original=dict(entry_can_proceed=prep_allowed,session_entry_allowed=prep_allowed,
+                        tqqq_policy_override_allowed=False,entry_block_reason=str(prep_result.get("trade_block_reason") or ""))
+                    tree=ast.parse(inspect.getsource(trade_session_runner))
+                    if has_current:
+                        guard=next(n for n in ast.walk(tree) if isinstance(n,ast.If)
+                            and ast.unparse(n.test)=="_coverage_monitor is not None and (not target_is_injected)"
+                            and "prior_protection_balance_proof" in ast.unparse(n))
+                    else:
+                        guard=next(n for n in ast.walk(tree) if isinstance(n,ast.If)
+                            and ast.unparse(n.test)=="_coverage_at_submit and _coverage_at_submit.get('entry_blocked')"
+                            and "entry_can_proceed" in ast.unparse(n))
+                    ns={"_coverage_monitor":monitor,"target_is_injected":False,
+                        "_coverage_at_submit":old,"tick_kwargs":dict(original),
+                        "session_account_scope":admitted_scope,
+                        "_coverage_prior_balance_proof":prior_protection_balance,
+                        "logger":logging.getLogger("exact_parent_adapter")}
+                    exec(compile(ast.Module(body=[guard],type_ignores=[]),"<actual-parent-coverage-dispatch>","exec"),ns)
+                    proof_args=ns["tick_kwargs"]
+                    if has_current:
+                        assert proof_args.get("require_protection_coverage") is True
+                        assert proof_args.get("entry_can_proceed")==prep_allowed
+                        assert ns["_coverage_prior_balance_proof"] is None
                         if "protection_progress" in inspect.signature(trade_tick_runner.run_trade_tick).parameters and hasattr(monitor,"observe_progress"):
                             proof_args["protection_progress"]=lambda evidence: monitor.observe_progress(
                                 {"protection_coverage":evidence},time.monotonic())
-                    result=tick(i,interval=interval,session=session,entry_can_proceed=not blocked,
-                       session_entry_allowed=not blocked,
-                       entry_block_reason="PROTECTION_COVERAGE_UNVERIFIED" if blocked else "",
+                    elif blocked:
+                        assert not proof_args["entry_can_proceed"]
+                    result=tick(i,interval=interval,session=session,
                        session_run_id="validation-"+session,session_generation=1 if session=="am" else 2,
                        tick_id="validation-"+session+"-"+str(i),**proof_args)
                     prior_protection_balance=result.get("_protection_balance_proof")
@@ -631,13 +660,16 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 callback_summary=[dict(d,roster_match=d.get("identity_token") in expected_keys) for d in protection_callbacks]
                 evaluation_reasons=dict(Counter((e.get("status") or "MISSING")+":"+(e.get("reason") or "MISSING") for e in evidence.get("evaluations",[])))
                 new_calls=broker.calls[before_calls:]
-                if blocked:
-                    assert not any(x[0]=="BUY" for x in new_calls),("false BUY under parent fence",i,result)
+                if blocked and not has_current:
+                    assert not any(x[0]=="BUY" for x in new_calls),("false BUY under old parent fence",i,result)
+                if has_current and any(x[0]=="BUY" for x in new_calls):
+                    assert qualified==len(evidence.get("roster") or []) and evidence.get("roster_authoritative") is True,("BUY without actual current full evidence",result)
+                    assert not any(x[0]=="SELL" for x in new_calls),("BUY after same-tick custody invalidation",new_calls)
                 assert len(set(tuple(x) for x in new_calls))==len(new_calls)
                 if snapshot.get("status")=="OK":
                     assert snapshot.get("active_count")==count or snapshot.get("active_count")==len(broker.positions),("false roster",snapshot,count)
                 row=dict(count=count,case_rep=case_rep,case_kind=case_kind,tick=i,session=session,interval=interval,
-                    entry_fenced=blocked,actual_entry_eval=bool(seen),seen=sorted(set(seen)),
+                    entry_fenced=blocked,current_proof_required=has_current,actual_entry_eval=bool(seen),seen=sorted(set(seen)),
                     full_roster=bool(evidence.get("roster_full_snapshot")),authoritative=bool(evidence.get("roster_authoritative")),
                     qualified_evaluations=qualified,evaluation_reasons=evaluation_reasons,
                     protection_callbacks=copy.deepcopy(callback_summary),
@@ -651,9 +683,67 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 reports.append(row)
                 print("US_P0_COVERAGE_INTEGRATED="+json.dumps(row,sort_keys=True))
                 return result,snapshot
-            # Initial actual authoritative tick cannot BUY on bootstrap.
+            # Initial parent proof is absent; no synthetic current proof.
             r,s=observed_tick(1,3,monitor)
             assert reports[-1]["entry_fenced"],reports[-1]
+            if case_kind.startswith("starvation_"):
+                # Deterministic virtual delay inserted INSIDE the real native
+                # balance acquisition, NOT inside producer/evaluator or DB
+                # authorization. Localhost PG and perf_counter are real.
+                # Whole 65s is deliberately NOT reported as measured latency.
+                original_mono=time.monotonic
+                clock={"offset":0.,"applied":False}
+                last_callbacks=[float(x["completed"]) for x in reports[-1]["protection_callbacks"] if "completed" in x]
+                positive["enabled"]=True
+                provider.quote_override["GD"]=382.69
+                worker_loss=case_kind=="starvation_writer_loss"
+                if worker_loss:
+                    provider.quote_override["AAPL"]=90.
+                    positions[0].update(current_px=90.,current_price_usd=90.,market_value_usd=90.*positions[0]["qty"])
+                native_get=provider.get_balance
+                def delayed_get(*args,**kwargs):
+                    if not clock["applied"]:
+                        clock["applied"]=True
+                        clock["offset"]=65.
+                        if worker_loss:
+                            # Actual active writer PID remains alive, but its
+                            # health is falsified only in disposable fixture DB
+                            # AFTER dispatch/initial health and before decision.
+                            with engine.begin() as c:
+                                c.execute(text("UPDATE us_stage4_reconcile_health SET evidence_at=NOW()-INTERVAL '73 seconds' WHERE trading_epoch_id=:e"),{"e":EPOCH})
+                    return native_get(*args,**kwargs)
+                with monkeypatch.context() as m:
+                    m.setattr(time,"monotonic",lambda:original_mono()+clock["offset"])
+                    m.setattr(provider,"get_balance",delayed_get)
+                    r,s=observed_tick(2,1,monitor)
+                    slow=dict(reports[-1]); assert clock["applied"],"native balance delay not exercised"
+                    callbacks=[float(x["completed"]) for x in slow["protection_callbacks"] if "completed" in x]
+                    gap=(min(callbacks)-max(last_callbacks)) if callbacks and last_callbacks else None
+                    if gap is not None: assert gap>=65.,(gap,slow)
+                    if slow["current_proof_required"]:
+                        assert not any(x[0]=="BUY" for x in slow["broker_calls"]),("expired balance proof authorized BUY",slow)
+                    if worker_loss:
+                        assert not slow["broker_calls"],("stale active writer authorized native order",slow)
+                    assert process.is_alive(), "must not create second writer or kill sole writer"
+                    print("US_P0_PROTECTION_STARVATION="+json.dumps(dict(count=count,case_rep=case_rep,
+                        case_kind=case_kind,virtual_delay_seconds=65,real_tick_wall_seconds=slow["tick_wall_sec"],
+                        actual_first_callback_gap_sec=gap,callbacks_present=len(callbacks),qualified_evaluations=slow["qualified_evaluations"],
+                        all_candidates_seen=sorted(set(slow["seen"]))==sorted(CAND),buy_reached_acceptor=bool(positive["acceptor_calls"]),
+                        broker_calls=slow["broker_calls"],worker_pid_alive=process.is_alive(),sql=slow["sql"],
+                        gap_sec=slow["gap_sec"],entry_blocked_after=slow["entry_blocked_after"],
+                        result_status=slow["result_status"],result_reason=slow["result_reason"]),sort_keys=True))
+                    # Ready-HOLD recovery is genuine new balance/current
+                    # source; activation was requested on same 8 candidates.
+                    # The virtual clock remains monotone during recovery.
+                    if not worker_loss:
+                        m.setattr(provider,"get_balance",native_get)
+                        r,s=observed_tick(3,1,monitor)
+                        print("US_P0_PROTECTION_STARVATION_RECOVERY="+json.dumps(dict(count=count,case_rep=case_rep,
+                            all_candidates_seen=sorted(set(reports[-1]["seen"]))==sorted(CAND),qualified_evaluations=reports[-1]["qualified_evaluations"],
+                            buy_reached_acceptor=bool(positive["acceptor_calls"]),buy_accepted=bool(positive["accepted"]),broker_calls=broker.calls,
+                            real_tick_wall_seconds=reports[-1]["tick_wall_sec"],entry_blocked_after=reports[-1]["entry_blocked_after"]),sort_keys=True))
+                    assert len(set(tuple(x) for x in broker.calls))==len(broker.calls)
+                return
             if case_kind=="simultaneous":
                 positive["enabled"]=True
                 provider.quote_override["GD"]=382.69
@@ -713,7 +803,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                     attempted_positive_signal=True,buy_reached_acceptor=initial_signals["buy_reached_acceptor"],
                     buy_accepted_on_signal_tick=any(x[0]=="BUY" for x in pending),buy_denials=positive["acceptor_denials"],
                     protection_sell_calls=[x for x in pending if x[0]=="SELL"],buy_calls=[x for x in pending if x[0]=="BUY"],
-                    coverage_gate_passed=not signal_tick["entry_fenced"],observed_signal=initial_signals["observed_signal"],
+                    coverage_gate_passed=bool(signal_tick["authoritative"] and signal_tick["qualified_evaluations"]==count),prior_parent_entry_fenced=signal_tick["entry_fenced"],observed_signal=initial_signals["observed_signal"],
                     current_buy_acceptor_after_fresh_balance=bool(positive["acceptor_calls"]),
                     final_buy_calls=[x for x in broker.calls if x[0]=="BUY"],
                     native_economics_proven=len(pending),duplicate_orders=0,tick_wall_sec=signal_tick["tick_wall_sec"]),sort_keys=True))
