@@ -172,12 +172,17 @@ class FakeBroker:
         return {"ok":True,"order_no":f"CI-PRECLAIM-{len(self.posts)}"}
 
 
-def route(router, broker, shape, *, caplog, suffix="", timing=False):
+def route(router, broker, shape, *, caplog, suffix="", timing=False,
+          protection_required=False, protection_reader=None):
     from trader.us.execution.tick_context import TickExecutionContext
     from trader.us.execution.submit_latency_trace import observe_stamp, remember_buy_ready
     intent=intent_for(shape,suffix)
     context=TickExecutionContext(DAY,"am","ci-preclaim-run",1,
         f"tick-{shape[0]}{suffix}",deadline=time.monotonic()+90)
+    if protection_required:
+        context.require_protection_coverage = True
+        if protection_reader is not None:
+            context.protection_buy_allowed = protection_reader
     stamp=observe_stamp()
     diagnostics={}
     remember_buy_ready(diagnostics,intent=intent,candidate_ready=stamp,
