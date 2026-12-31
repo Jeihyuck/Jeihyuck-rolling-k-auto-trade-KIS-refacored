@@ -173,6 +173,44 @@ class IsolatedUSSessionRuntime:
             return HandoffResult(PB1_EXPIRED_QUOTE,inputs.get("attempt_id"))
         return self._sell.reserve_us_soft_stop(claim,now=self._gate.clock(),**inputs)
 
+    def _evaluate_pb1_hold_reason(self,claim,*,holdings,position,evidence,risk_witness,runner_evidence,
+                                  max_quote_age,native_price_field,now):
+        """Pure current native strategy HOLD evaluation; no writes or authority."""
+        from collections.abc import Mapping
+        from .us_hard_stop_protection import evaluate_us_hard_stop
+        from .us_soft_stop_protection import evaluate_us_soft_stop
+        from .us_runner_protection import evaluate_us_runner_protection
+        try:
+            native=dict(holdings=holdings,position=position,evidence=evidence,now=now,
+                        max_quote_age=max_quote_age,native_price_field=native_price_field)
+            hard=evaluate_us_hard_stop(claim.item,**native)
+            if hard.sell_qty:return "US_HARD_STOP_REQUIRES_ORDER",None
+            if (not isinstance(risk_witness,Mapping) or risk_witness.get("verified_native_risk_row") is not True
+                    or risk_witness.get("scope")!=self._scope or risk_witness.get("symbol")!=claim.item.event.symbol
+                    or risk_witness.get("contract_sha")!=hard.contract_sha
+                    or type(risk_witness.get("pilot_enabled")) is not bool):
+                return "US_SOFT_STOP_EVIDENCE_UNPROVEN",None
+            soft=evaluate_us_soft_stop(claim.item,**native,risk_witness=risk_witness)
+            if soft.sell_qty:return "US_SOFT_STOP_REQUIRES_ORDER",None
+            if (not isinstance(runner_evidence,Mapping) or runner_evidence.get("high_verified") is not True
+                    or runner_evidence.get("trend_verified") is not True
+                    or runner_evidence.get("trend_state") not in ("HEALTHY","WARNING","TRIM","EXIT")
+                    or runner_evidence.get("partial_stage_status") not in ("NOT_TRIGGERED","DONE")
+                    or runner_evidence.get("final_stage_status")!="NOT_TRIGGERED"):
+                return "US_RUNNER_EVIDENCE_UNPROVEN",None
+            mark=getattr(claim.item.quote,native_price_field)
+            runner=evaluate_us_runner_protection(claim.item,holdings=holdings,position=position,
+                evidence=runner_evidence,native_mark=float(mark),native_price_field=native_price_field)
+            if runner.get("action")=="SELL":return "US_RUNNER_REQUIRES_ORDER",None
+            allowed_reason=("PARTIAL_STAGE_ALREADY_ACTIVE_OR_UNVERIFIED",) if runner_evidence["partial_stage_status"]=="DONE" else ("V3_RUNNER_HOLD","ONE_SHARE_RUNNER")
+            if runner.get("action")!="HOLD" or runner.get("reason") not in allowed_reason:
+                return "US_RUNNER_HOLD_UNPROVEN",None
+            reason="US_NATIVE_PROTECTION_ONE_SHARE" if runner["reason"]=="ONE_SHARE_RUNNER" else "US_NATIVE_PROTECTION_HOLD"
+            if not self._native_quote_fence.current(claim.item.event):return "US_RUNTIME_FENCED",None
+            return None,reason
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
+            return "US_PROTECTION_HOLD_UNPROVEN",None
+
     def complete_pb1_hold(self,claim,*,holdings,position,evidence,risk_witness,runner_evidence,
                           max_quote_age,native_price_field,custody_snapshot_id=None):
         """Release a no-signal quote only after all native PB1 paths agree.
@@ -182,10 +220,6 @@ class IsolatedUSSessionRuntime:
         confirmations, positions, orders, cash or reservations. The next
         exact price can be claimed without waiting for an unrelated Tick.
         """
-        from collections.abc import Mapping
-        from .us_hard_stop_protection import evaluate_us_hard_stop
-        from .us_soft_stop_protection import evaluate_us_soft_stop
-        from .us_runner_protection import evaluate_us_runner_protection
         if (not self._valid_claim(claim) or claim.lane is not Lane.PB1_PROTECTION
                 or not self._native_quote_fence.current(claim.item.event)):
             return "US_RUNTIME_FENCED"
@@ -193,39 +227,26 @@ class IsolatedUSSessionRuntime:
         if retire_expired_pb1_quote(self,claim,holdings=holdings,position=position,evidence=evidence,
                 max_quote_age=max_quote_age,native_price_field=native_price_field,writer_term=self._writer_term):
             return PB1_EXPIRED_QUOTE
+        status,reason=self._evaluate_pb1_hold_reason(claim,holdings=holdings,position=position,
+            evidence=evidence,risk_witness=risk_witness,runner_evidence=runner_evidence,
+            now=now,max_quote_age=max_quote_age,native_price_field=native_price_field)
+        if reason is None:return status
         try:
-            native=dict(holdings=holdings,position=position,evidence=evidence,now=now,
-                        max_quote_age=max_quote_age,native_price_field=native_price_field)
-            hard=evaluate_us_hard_stop(claim.item,**native)
-            if hard.sell_qty:return "US_HARD_STOP_REQUIRES_ORDER"
-            if (not isinstance(risk_witness,Mapping) or risk_witness.get("verified_native_risk_row") is not True
-                    or risk_witness.get("scope")!=self._scope or risk_witness.get("symbol")!=claim.item.event.symbol
-                    or risk_witness.get("contract_sha")!=hard.contract_sha
-                    or type(risk_witness.get("pilot_enabled")) is not bool):
-                return "US_SOFT_STOP_EVIDENCE_UNPROVEN"
-            soft=evaluate_us_soft_stop(claim.item,**native,risk_witness=risk_witness)
-            if soft.sell_qty:return "US_SOFT_STOP_REQUIRES_ORDER"
-            if (not isinstance(runner_evidence,Mapping) or runner_evidence.get("high_verified") is not True
-                    or runner_evidence.get("trend_verified") is not True
-                    or runner_evidence.get("trend_state") not in ("HEALTHY","WARNING","TRIM","EXIT")
-                    or runner_evidence.get("partial_stage_status") not in ("NOT_TRIGGERED","DONE")
-                    or runner_evidence.get("final_stage_status")!="NOT_TRIGGERED"):
-                return "US_RUNNER_EVIDENCE_UNPROVEN"
-            mark=getattr(claim.item.quote,native_price_field)
-            runner=evaluate_us_runner_protection(claim.item,holdings=holdings,position=position,
-                evidence=runner_evidence,native_mark=float(mark),native_price_field=native_price_field)
-            if runner.get("action")=="SELL":return "US_RUNNER_REQUIRES_ORDER"
-            allowed_reason=("PARTIAL_STAGE_ALREADY_ACTIVE_OR_UNVERIFIED",) if runner_evidence["partial_stage_status"]=="DONE" else ("V3_RUNNER_HOLD","ONE_SHARE_RUNNER")
-            if runner.get("action")!="HOLD" or runner.get("reason") not in allowed_reason:
-                return "US_RUNNER_HOLD_UNPROVEN"
-            reason="US_NATIVE_PROTECTION_ONE_SHARE" if runner["reason"]=="ONE_SHARE_RUNNER" else "US_NATIVE_PROTECTION_HOLD"
-            if not self._native_quote_fence.current(claim.item.event):return "US_RUNTIME_FENCED"
             from .us_pb1_hold_completion import complete_verified_hold
             return complete_verified_hold(self,claim,holdings=holdings,position=position,
                 runner_evidence=runner_evidence,max_quote_age=max_quote_age,reason=reason,
                 custody_snapshot_id=custody_snapshot_id)
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
             return "US_PROTECTION_HOLD_UNPROVEN"
+
+    def complete_pb1_ready_holds(self,ready):
+        """Experimental bounded, already-ready native HOLDs only (no batch wait).
+
+        Non-HOLD, historical stage, stale or uncertain input remains on the
+        independent path. This method never emits or reserves an order.
+        """
+        from .us_pb1_ready_hold_batch import complete_ready_batch
+        return complete_ready_batch(self,ready)
 
     def reserve_native_runner(self,claim,*,holdings,position,evidence,max_quote_age,native_price_field,
                           daily=None,attempt_id,writer_term,custody_snapshot_id,verified_fresh_custody):

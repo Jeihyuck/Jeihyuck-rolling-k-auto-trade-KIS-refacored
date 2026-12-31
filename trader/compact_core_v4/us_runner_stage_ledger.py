@@ -144,11 +144,17 @@ def _exact_terminal(conn,g,row,identity,proof,scope):
         return primary
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return None
 
+def runner_stage_scope_valid(scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha):
+    """Shared exact original stage boundary for single or verified empty lookup."""
+    return (isinstance(scope,Scope) and scope.market=="US" and symbol!="TQQQ"
+            and all(isinstance(v,str) and bool(v) for v in (symbol,cycle,native_lifecycle,portfolio_epoch))
+            and _sha(contract_sha))
+
+
 def read_runner_stages(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha,outcomes,events,
                        exclude_action_key=None):
-    if (not isinstance(scope,Scope) or scope.market!="US" or symbol=="TQQQ"
-            or any(not isinstance(v,str) or not v for v in (symbol,cycle,native_lifecycle,portfolio_epoch))
-            or not _sha(contract_sha)):raise ValueError("US runner stage scope unproven")
+    if not runner_stage_scope_valid(scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha):
+        raise ValueError("US runner stage scope unproven")
     a,r,t,p,k,j=g.actions,g.reservations,g.attempts,g.us_runner_proofs,g.ack_bindings,g.dispatch_journal
     o,e=outcomes,events;account=sha256(scope.account.encode()).hexdigest()
     source=a.outerjoin(r,r.c.action_key==a.c.action_key).outerjoin(t,t.c.attempt_id==r.c.attempt_id).outerjoin(

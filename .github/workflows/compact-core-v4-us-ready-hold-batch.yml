@@ -1,0 +1,61 @@
+name: Compact Core V4 Experimental Ready US HOLD Batch
+on:
+  pull_request:
+    branches: [compact-core, cc-v4-us-prepared-buy-never-armed-retirement-1231]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'trader/compact_core_v4/us_pb1_ready_hold_batch.py'
+      - 'trader/compact_core_v4/us_session_runtime.py'
+      - 'trader/compact_core_v4/us_runner_stage_ledger.py'
+      - 'tests/compact_core_v4_db/test_us_pb1_ready_hold_batch.py'
+      - 'tests/compact_core_v4_db/run_isolated.py'
+      - '.github/workflows/compact-core-v4-us-ready-hold-batch.yml'
+permissions:
+  contents: read
+jobs:
+  exact-ready-hold-pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated fixture dependencies
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Exact baseline single hold plus candidate batch full native lifecycle
+        run: |
+          git show 1bcce2e1e951df88a1cfd55839308a784cc9eeb0:trader/compact_core_v4/us_session_runtime.py > "$RUNNER_TEMP/base_us_runtime.py"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_READY_HOLD_REPLAY=1 CC_V4_READY_HOLD_BASE_RUNTIME="$RUNNER_TEMP/base_us_runtime.py" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+      - name: Entire isolated PostgreSQL regression
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+  sqlite-independent-unchanged:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated fixture dependencies
+        run: python -m pip install SQLAlchemy==2.0.44 websockets==15.0.1
+      - name: Entire isolated SQLite regression (no fast path)
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=0 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
