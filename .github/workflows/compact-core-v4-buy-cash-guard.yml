@@ -40,12 +40,29 @@ jobs:
       - name: Actual same-input exact terminal cash and native lifecycle
         run: |
           git show d036adfe8fb8c8f4e2631d2724860a0ef2def09d:trader/compact_core_v4/buy_cash_refresh.py > "$RUNNER_TEMP/cash-base.py"
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_CASH_BASELINE_SOURCE="$RUNNER_TEMP/cash-base.py" CC_V4_CASH_REPRODUCTION_ONLY=1 python - <<'PY'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_CASH_BASELINE_SOURCE="$RUNNER_TEMP/cash-base.py" python - <<'PY'
           import runpy,unittest,sys,os
           import pathlib
           # Exactly the same transport restrictions as the isolated suite.
           source=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
           exec(source.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
           suite=unittest.defaultTestLoader.loadTestsFromName("test_buy_cash_guard_projection")
+          suite.addTests(unittest.defaultTestLoader.loadTestsFromName("test_buy_cancel_cash"))
           sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
           PY
+      - name: Entire isolated PG regression
+        if: always()
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py
+  sqlite-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44
+      - name: Full SQLite isolated regression
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" python tests/compact_core_v4_db/run_isolated.py

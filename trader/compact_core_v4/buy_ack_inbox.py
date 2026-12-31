@@ -18,7 +18,7 @@ class IsolatedBuyAckInbox:
         self.buy,self.g=cash_gate,cash_gate.g
         self.engine=cash_gate.engine
 
-    def _lock(self,c,identity,symbol,attempt_id):
+    def _lock(self,c,identity,symbol,attempt_id,*,_return_writer=False):
         key=dict(market=identity.market,account=identity.account_id)
         physical=dict(key,symbol=symbol)
         writer=self.g._locked(c,self.g.writer,key,"term")
@@ -30,7 +30,9 @@ class IsolatedBuyAckInbox:
         if (r is None or r["action_key"]!=identity.action_key or r["epoch"]!=identity.trading_epoch_id
                 or any(r[k]!=v for k,v in physical.items())):
             raise SettlementConflict("BUY_RESERVATION_UNPROVEN")
-        return physical,r,custody,cash
+        # The optional proof is only for a caller inside this same writer-locked
+        # transaction. Never retain it across a retry, connection or source read.
+        return (physical,r,custody,cash,writer) if _return_writer else (physical,r,custody,cash)
 
     def bind_ack(self,*,identity,symbol,attempt_id,client_key,broker_order_no,exchange,proof_digest,authoritative_ack):
         return self._bind_ack(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key,

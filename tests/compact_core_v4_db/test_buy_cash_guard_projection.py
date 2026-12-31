@@ -15,7 +15,7 @@ import sqlalchemy as sa
 import trader.compact_core_v4.buy_cash_refresh as product
 import test_buy_cash_refresh as cash
 import test_buy_cancel_cash as cancel
-from test_us_prepared_lifecycle import PreparedLifecycle
+import test_us_prepared_lifecycle as lifecycle
 
 
 class CashGuardParity(cash.BuyCashRefreshTest):
@@ -99,7 +99,6 @@ def exact_baseline():
 
 
 def trace_phase(fn,fixture,samples):
-    writer=fixture.g.writer.name if hasattr(fixture,"g") else None
     def wrapped(self,**kwargs):
         statements=[]
         def capture(c,cur,s,p,ctx,m):
@@ -135,7 +134,7 @@ class CashGuardBenchmark(unittest.TestCase):
         phase={};whole={};all_fail=[]
         def exercise(fn,load,mode):
             fixture=(cash.BuyCashRefreshTest("test_full_kr_release_and_new_cash_limit_exact") if mode in ("KR","US")
-                     else PreparedLifecycle("test_full_lifecycle_5"))
+                     else lifecycle.PreparedLifecycle("test_full_lifecycle_5"))
             fixture.setUp();sample=[]
             try:
                 if mode in ("KR","US"):fixture.full(mode)
@@ -175,4 +174,10 @@ class CashGuardBenchmark(unittest.TestCase):
                     all_fail.append((key,"cash phase mean improvement >=10% and p95"))
                 if mode=="NATIVE_US" and not (wstats[1][0]<wstats[0][0] and wstats[1][2]<=wstats[0][2]):
                     all_fail.append((key,"whole native lifecycle mean and p95"))
+        if not reproduction:
+            # Material total benefit, not simply SQL/phase savings. Keep all
+            # individual whole mean/p95 requirements above and >=1% aggregate.
+            full=[whole[k] for k in whole if k[0]=="NATIVE_US"]
+            if not sum(mean(x[1]) for x in full)<sum(mean(x[0]) for x in full)*.99:
+                all_fail.append(("aggregate_native","whole mean improvement >=1%"))
         self.assertFalse(all_fail,all_fail)
