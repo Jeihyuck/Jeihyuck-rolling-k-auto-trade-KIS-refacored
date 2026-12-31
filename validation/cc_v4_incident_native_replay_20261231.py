@@ -63,9 +63,18 @@ def scaled_us_case(n):
     from test_us_prepared_lifecycle import PreparedLifecycle
     from tests.compact_core_v4.test_us_entry_advisory import build
     class EightCandidates(PreparedLifecycle):
+        def _measure(self,name,call,*a,**kw):
+            started=time.perf_counter()
+            try:
+                return call(*a,**kw)
+            finally:
+                self.phases[name]=self.phases.get(name,0.0)+time.perf_counter()-started
+
         def prepare(self,*args,**kw):
-            super().prepare(*args,**kw)
+            self.phases={}
+            self._measure("prepare",super().prepare,*args,**kw)
             rt=self.runtime
+            self.measure_order_methods(rt)
             orig=rt.offer_bars
             self.extra_enqueued=0
             def expanded(batch):
@@ -81,10 +90,29 @@ def scaled_us_case(n):
                     self.extra_enqueued=7
                 return out
             rt.offer_bars=expanded
+
+        def measure_order_methods(self,rt):
+            for name,phase in (("reserve_verified_entry","entry_reserve"),
+                               ("arm_buy","entry_arm"),("dispatch_buy_fake","entry_dispatch")):
+                original=getattr(rt,name)
+                def traced(*a,_original=original,_phase=phase,**kw):
+                    return self._measure(_phase,_original,*a,**kw)
+                setattr(rt,name,traced)
+
+        def prove_current_protection(self,*args,**kw):
+            # Actual helper only called by the newer fixture. Earlier
+            # source trees never invoke this hook, and no proof is fabricated.
+            return self._measure("fresh_protection_proof",super().prove_current_protection,*args,**kw)
+
+        def restart(self,*args,**kw):
+            super().restart(*args,**kw)
+            self.measure_order_methods(self.runtime)
+
     t=EightCandidates("test_full_lifecycle_5")
     def run():
         t.exercise(n)
         t.assertEqual(7,t.extra_enqueued)
+        return {"phases":t.phases}
     return t,run
 
 def kr_full_case():
@@ -213,7 +241,7 @@ def measured(case,arm):
         sa.event.remove(t.engine,"before_cursor_execute",capture)
         evidence=extra if case.startswith("us_stale") else snapshot(t)
         return {"elapsed_s":elapsed,"sql":dict(counts),"sql_total":sum(counts.values()),
-                "evidence":evidence,"extra":{}}
+                "evidence":evidence,"extra":extra if isinstance(extra,dict) and not case.startswith("us_stale") else {}}
     finally:
         if sa.event.contains(t.engine,"before_cursor_execute",capture):
             sa.event.remove(t.engine,"before_cursor_execute",capture)

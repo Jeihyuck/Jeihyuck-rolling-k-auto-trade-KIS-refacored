@@ -46,14 +46,16 @@ def resolve_validation_only(root,path):
         body=exact_replace(body,original,proposed,path+" roster scope")
     elif path=="tests/compact_core_v4_db/run_isolated.py":
         expect={
-            '    ("CC_V4_US_HOLD_REPLAY","test_us_pb1_hold_balance_proof.py"),\n'
-            '    ("CC_V4_US_COVERAGE_REPLAY","test_us_prepared_protection_gate.py")) if os.getenv(flag)=="1"]\n',
+            '    ("CC_V4_US_COVERAGE_REPLAY","test_us_prepared_protection_gate.py"),\n'
+            '    ("CC_V4_US_BUY_QUOTE_REPLAY","test_us_prepared_buy_quote.py"),\n'
+            '    ("CC_V4_US_BUY_RETIRE_REPLAY","test_us_prepared_buy_retirement.py")) if os.getenv(flag)=="1"]\n',
             '    ("CC_V4_US_STALE_ENTRY_REPLAY","test_us_stale_entry_retirement.py")) if os.getenv(flag)=="1"]\n',
         }
         assert {a,b}==expect,(a,b)
         body=body[:m.start()]+(
-            '    ("CC_V4_US_HOLD_REPLAY","test_us_pb1_hold_balance_proof.py"),\n'
             '    ("CC_V4_US_COVERAGE_REPLAY","test_us_prepared_protection_gate.py"),\n'
+            '    ("CC_V4_US_BUY_QUOTE_REPLAY","test_us_prepared_buy_quote.py"),\n'
+            '    ("CC_V4_US_BUY_RETIRE_REPLAY","test_us_prepared_buy_retirement.py"),\n'
             '    ("CC_V4_US_STALE_ENTRY_REPLAY","test_us_stale_entry_retirement.py")) if os.getenv(flag)=="1"]\n'
         )+body[m.end():]
     else:
@@ -92,6 +94,9 @@ def main():
                 pathlib.Path(args.report).write_text(json.dumps({"raw_merge_clean":False,"steps":results},indent=2))
                 raise SystemExit(3)
             for path in conflicts:
+                print("V4_INCIDENT_CONFLICT_CHUNKS="+json.dumps({
+                    "path":path,"chunks":[m.group(0) for m in conflict_parts((root/path).read_text())]
+                }),flush=True)
                 resolve_validation_only(root,path)
             assert not git(root,"diff","--name-only","--diff-filter=U").stdout.strip()
             git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid",

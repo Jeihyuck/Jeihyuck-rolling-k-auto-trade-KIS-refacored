@@ -13,9 +13,9 @@ concurrency:
   group: cc-v4-incident-validation-${{ github.event.pull_request.head.sha }}-${{ github.run_id }}
   cancel-in-progress: false
 env:
-  PRIOR: 8754f246a1cef210f5f8eccc63937f67a96e3d43
-  BASELINE: 843e570190e27df3f04a8183c17984a1834bb347
-  HEADS: '89b6391fedce6c99131b80cdd51e4423ad471d6c 0f12ba9e23150c80f1059b3a571dbbc1c01fd2c6 6d52c205c206189a5c5a354718a891777afae9a0 57a43318f7ffd52570aeba7e0d01fb11b747f768 3d56c69029663f08c49152c6673e9b6ace1b28b2 810cc27ef0ffda827cc80456529035ba01018b14'
+  PRIOR: 843e570190e27df3f04a8183c17984a1834bb347
+  BASELINE: d036adfe8fb8c8f4e2631d2724860a0ef2def09d
+  HEADS: 'eab06da2d17aaf0ffe98ac2a903f3052f007efa7 cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5 1bcce2e1e951df88a1cfd55839308a784cc9eeb0 4119b7a5bb00d52453fceb4104d85722655735e4 f32080d6fd448c9f68a70124a89a7bec65b4ccab 9355b3374ec7f2849636defa56240cdb65f121de 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f'
 jobs:
   raw-exact-merge:
     name: Raw source merge (must be conflict-free for merge readiness)
@@ -126,7 +126,39 @@ jobs:
             grep '^V4_INCIDENT_NATIVE_BENCH=' "$RUNNER_TEMP/cc-results/$arm.log" | wc -l || true
             grep -B4 -A3 -E 'Traceback|Error:|AssertionError' "$RUNNER_TEMP/cc-results/$arm.log" | tail -200 || true
           done
-      - name: Full isolated raw fixture regression on proposed resolved tree
+      - name: Adapt stale-entry regression fixture to actual native protection evidence (test-only)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cc-union"
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib,ast
+          p=Path("tests/compact_core_v4_db/test_us_stale_entry_retirement.py")
+          raw=p.read_bytes()
+          assert hashlib.sha1(b"blob "+str(len(raw)).encode()+bytes(1)+raw).hexdigest()=="b47e8f02703dbdc3ec5304aa9266164d1b5cc55b"
+          body=raw.decode()
+          old="    prepare=lifecycle.PreparedLifecycle.prepare\n"
+          new=("    native_packet=staticmethod(lifecycle.PreparedLifecycle.native_packet)\n"
+               "    native_quote=lifecycle.PreparedLifecycle.native_quote\n"
+               "    prove_current_protection=lifecycle.PreparedLifecycle.prove_current_protection\n\n"
+               "    def prepare(self,*args,**kw):\n"
+               "        lifecycle.PreparedLifecycle.prepare(self,*args,**kw)\n"
+               "        self.prove_current_protection()\n")
+          assert body.count(old)==1
+          body=body.replace(old,new,1)
+          old="        return item\n\n    def offer(self,item):"
+          new=("        self.quote=quote\n"
+               "        self.prove_current_protection()\n"
+               "        return item\n\n    def offer(self,item):")
+          assert body.count(old)==1
+          body=body.replace(old,new,1)
+          ast.parse(body)
+          p.write_text(body)
+          print("STALE_FIXTURE_NATIVE_PROOF_ADAPTED",hashlib.sha256(body.encode()).hexdigest())
+          PY
+          git diff --exit-code HEAD -- trader migrations
+          git diff --stat
+      - name: Full isolated fixture regression with authentic native protection inputs
         run: |
           set +e
           cd "$RUNNER_TEMP/cc-union"
@@ -187,7 +219,7 @@ jobs:
               return int(p.read_text()) if p.exists() else None
           result={"pg":os.environ["PG"],"model":"High requested, actual model ID unavailable",
             "label":"isolated product-path fixtures with synthetic native sources, never operating KIS; safety work differs where old contract lacked evidence",
-            "prior":"pre-829 8754f246","baseline":"post-829 843e5701","union":"explicit proposed validation-only source",
+            "prior":"pre-833 843e5701","baseline":"post-833 d036adfe","union":"explicit proposed validation-only source",
             "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),
             "merge":json.loads((root/"merge.json").read_text()) if (root/"merge.json").exists() else None,
             "missing_samples":absent,"normal_economic_mismatches":mismatches,"stale_contract_failures":changed,
@@ -196,7 +228,7 @@ jobs:
               result["cases"][case]={a:{
                 "elapsed_s":stats([r["elapsed_s"] for r in rows[a] if r["case"]==case and (r["rep"]>0 or case in stale)]),
                 "sql_total":[r["sql_total"] for r in rows[a] if r["case"]==case and (r["rep"]>0 or case in stale)],
-                "evidence":ix[a].get((case,1),{}).get("evidence")} for a in arms}
+                "evidence":ix[a].get((case,1),{}).get("evidence"),"phase_stats_ms":{phase:stats([1000*r["extra"]["phases"][phase] for r in rows[a] if r["case"]==case and r["rep"]>0 and phase in r.get("extra",{}).get("phases",{})]) for phase in ("prepare","fresh_protection_proof","entry_reserve","entry_arm","entry_dispatch")}} for a in arms}
           print("V4_INCIDENT_INTEGRATION_REPORT="+json.dumps(result,sort_keys=True))
           root.mkdir(exist_ok=True)
           (root/"report.json").write_text(json.dumps(result,indent=2))
