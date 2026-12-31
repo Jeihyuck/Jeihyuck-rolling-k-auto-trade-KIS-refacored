@@ -43,7 +43,15 @@ def audit():
     old = {r["pr"]:r for r in prior["rows"]}
     actual = {r["pr"]:r for r in data["rows"]}
     previous_rows = {r["pr"]:r for r in previous["rows"]}
-    require(len(previous_rows) == 455 and all(actual.get(k) == v for k,v in previous_rows.items()) and set(actual) - set(previous_rows) == {811}, "previous frozen rows changed")
+    allowed_review_updates={824,831}
+    additions=evidence["partial_review_additions"]
+    require(set(additions["changed_ids"])==allowed_review_updates and additions["source_metadata_changed"] is False
+        and additions["practice_verified"] is False and additions["formal_acceptance_credit"] is False, "partial source evidence only")
+    require(len(previous_rows) == 455 and {k for k,v in previous_rows.items() if actual.get(k)!=v} == allowed_review_updates
+        and all(actual[k]["title"]==previous_rows[k]["title"] and actual[k]["merged_at"]==previous_rows[k]["merged_at"]
+            and previous_rows[k]["status"]=="REVIEW_REQUIRED" and previous_rows[k]["evidence"]=="" for k in allowed_review_updates)
+        and set(actual) - set(previous_rows) == {811}, "previous frozen rows changed outside exact partial updates")
+    require({r["pr"]:r for r in additions["original_rows"]} == {k:previous_rows[k] for k in allowed_review_updates}, "original partial rows preserved")
     require(all(r in records for r in previous_witness["rest_merged_records"]), "previous source metadata changed")
     require(len(old) == 375 and all(actual.get(k) == v for k,v in old.items()), "previous rows changed")
     new = tuple(i for i in ids if i not in old)
@@ -57,6 +65,8 @@ def audit():
             require("v4_pr" not in row and "practice_evidence" not in row, "new evidence inflated")
             if record["pr"] == 811:
                 require(row["status"] == "PARTIAL_REVIEW" and row["evidence"].startswith("PARTIAL only: #822 is merged") and "automatic observer remains" in row["evidence"] and record["merge_commit_sha"] == source, "legacy observer partial only")
+            elif record["pr"] in allowed_review_updates:
+                require(row["status"]=="PARTIAL_REVIEW" and row["evidence"].startswith("PARTIAL only: DA #"+str(record["pr"])) and "no practice or acceptance credit" in row["evidence"], "new source mapping remains partial")
             else:
                 require(row["status"] == "REVIEW_REQUIRED" and row["evidence"] == "", "new evidence inflated")
             bucket = row["review_bucket"]
@@ -65,7 +75,7 @@ def audit():
     require(update["source_pr"] == 811 and update["status"] == "PARTIAL_REVIEW" and update["observer_draft_pr"] == 868 and update["observer_exact_head"] == "937c6c8064a2d7229b9a8aa821bcca9755f887b6" and update["practice_verified"] is False and update["formal_acceptance_credit"] is False and update["operating_adapter_verified"] is False, "later partial source evidence only")
     report = review_inventory(data, expected_source_sha=source, expected_merged_pr_ids=tuple(evidence["independent_search_ids"]))
     counts = dict(Counter(r["status"] for r in data["rows"]))
-    require(counts == {"REVIEW_REQUIRED":423, "PARTIAL_REVIEW":31, "ISOLATED_VERIFIED":2}, "status totals")
+    require(counts == {"REVIEW_REQUIRED":421, "PARTIAL_REVIEW":33, "ISOLATED_VERIFIED":2}, "status totals")
     require(report.source_pr_count == 456 and report.outstanding_prs == ids and len(report.isolated_prs) == 2 and not report.coverage_ready, "coverage gate")
     # Source ancestry is independent of this candidate branch's own commit history.
     missing = []

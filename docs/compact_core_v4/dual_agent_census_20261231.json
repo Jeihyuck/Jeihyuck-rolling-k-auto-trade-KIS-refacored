@@ -3344,8 +3344,7 @@
       770,
       785,
       790,
-      816,
-      824
+      816
     ],
     "historical_order": [
       650,
@@ -3360,8 +3359,7 @@
       720,
       775,
       777,
-      778,
-      831
+      778
     ],
     "native_quote_entry": [
       695,
@@ -3412,6 +3410,12 @@
     ],
     "legacy_observer": [
       811
+    ],
+    "terminal_current_receipt": [
+      824
+    ],
+    "historical_ack_supplement": [
+      831
     ]
   },
   "candidate_review_hints": {
@@ -3498,6 +3502,22 @@
       849,
       858,
       859,
+      868
+    ],
+    "terminal_current_receipt": [
+      783,
+      827,
+      867,
+      838
+    ],
+    "historical_ack_supplement": [
+      700,
+      717,
+      822,
+      846,
+      849,
+      852,
+      862,
       868
     ]
   },
@@ -3637,5 +3657,62 @@
     "practice_verified": false,
     "formal_acceptance_credit": false,
     "operating_adapter_verified": false
+  },
+  "partial_review_additions": {
+    "prior_immutable_review": "72f902ce834a99226fa141a2e721d048592681c7",
+    "original_rows": [
+      {
+        "pr": 824,
+        "title": "US Stage4: exact terminal receipt revalidation and no-op completed TP claim replay",
+        "merged_at": "2026-12-31T11:53:58Z",
+        "status": "REVIEW_REQUIRED",
+        "evidence": "",
+        "review_bucket": "balance_receipt",
+        "candidate_review_prs": [
+          786,
+          801,
+          805,
+          827,
+          832,
+          846,
+          847,
+          849,
+          852,
+          853,
+          854,
+          857
+        ]
+      },
+      {
+        "pr": 831,
+        "title": "US P0: add original BUY and current custody evidence to fenced ACK boundary report",
+        "merged_at": "2026-12-31T11:54:10Z",
+        "status": "REVIEW_REQUIRED",
+        "evidence": "",
+        "review_bucket": "historical_order",
+        "candidate_review_prs": [
+          780,
+          781,
+          802,
+          822,
+          835,
+          839,
+          847,
+          850,
+          858
+        ]
+      }
+    ],
+    "changed_ids": [
+      824,
+      831
+    ],
+    "source_metadata_changed": false,
+    "practice_verified": false,
+    "formal_acceptance_credit": false,
+    "current_gap_runs": [
+      52999873348,
+      53000163801
+    ]
   }
 }
