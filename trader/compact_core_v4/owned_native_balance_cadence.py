@@ -12,7 +12,8 @@ from time import monotonic
 
 from .kr_session_runtime import IsolatedKRSessionRuntime
 from .us_prepared_session import IsolatedPreparedUSSessionRuntime
-from .balance_poll import AccountCustodyRefreshResult
+from .balance_poll import AccountCustodyRefreshResult,IsolatedBalancePoll
+from .recovery_sources import OriginalBalance
 
 _MIN_INTERVAL=5.
 _MAX_INTERVAL=15.
@@ -41,12 +42,28 @@ class IsolatedOwnedNativeBalanceCadence:
         self._observed=None;self._token=None;self._hints={};self._calls=0
         self._elapsed_ms=None;self._admissions=();self._admission_thread=None
         self._initial_pb1_capacity_per_symbol=initial_pb1_capacity_per_symbol
+        self._legacy_observer=None;self._legacy_balance=None
 
     def _bind(self,owner):
         with self._guard:
             if self._owner is not None or owner._rt is not self._rt:return False
             self._owner=owner
             return True
+
+    def _register_legacy_observer(self,observer,owner):
+        from .owned_legacy_v2_observer import IsolatedOwnedLegacyV2Observer
+        with self._guard:
+            if (type(observer) is not IsolatedOwnedLegacyV2Observer or self._legacy_observer is not None
+                    or owner is not self._owner or self._rt._scope.market!="US" or observer._rt is not self._rt):
+                return False
+            self._legacy_observer=observer;return True
+
+    def _legacy_observation_source(self,observer,owner):
+        # Immutable original source from this exact account callback.
+        # No timestamp reset, new GET, or custody authority.
+        with self._guard:
+            if observer is not self._legacy_observer or owner is not self._owner:return None
+            return self._legacy_balance
 
     def _source_clock(self):
         return (self._rt._protection.clock() if self._rt._scope.market=="KR" else self._rt._gate.clock())
@@ -63,6 +80,7 @@ class IsolatedOwnedNativeBalanceCadence:
         with self._guard:
             if owner is not self._owner:return
             self._notice+=1
+            self._legacy_balance=None
             if self._last_success and self._last_end is not None and self._next is not None:
                 self._next=min(self._next,self._last_end+_MIN_INTERVAL)
 
@@ -79,17 +97,34 @@ class IsolatedOwnedNativeBalanceCadence:
                 if start<self._next:return "BALANCE_CADENCE_NOT_DUE"
                 notice=self._notice;before=self._calls
             if not owner._owned_balance_active():return "BALANCE_SESSION_FENCED"
+            raw=[]
             def read(scope):
                 if scope!=self._rt._scope or not owner._owned_balance_active():return None
                 with self._guard:self._calls+=1
                 # This is the only native source invocation, guarded by
                 # existing durable original account physical ownership.
                 value=self._source(scope)
-                return value if owner._owned_balance_active() else None
+                if not owner._owned_balance_active():return None
+                with self._guard:
+                    if self._legacy_observer is not None:raw.append(value)
+                return value
             self._admission_thread=current_thread()
             try:
                 if self._rt._scope.market=="US":
                     result=self._rt.refresh_pb1_balance_source(read_balance=read,_owned_admission=(self,owner))
+                    # Zero ordinary holdings never calls the original source
+                    # in the existing custody handoff. A registered missing-
+                    # only read-only observer uses that SAME physical poll
+                    # once, with no per-symbol custody installation.
+                    with self._guard:legacy=self._legacy_observer
+                    if (type(result) is AccountCustodyRefreshResult and result.source_status=="BALANCE_NO_ORDINARY_HOLDINGS"
+                            and not raw and legacy is not None and owner._owned_balance_active()
+                            and any(legacy._missing_only(s) for s in self._rt.verified_workset.holding_proof.legacy_unbound_symbols)):
+                        polled=IsolatedBalancePoll(self._rt._gateway,self._rt._gate.clock).poll(
+                            scope=self._rt._scope,writer_term=self._rt._writer_term,read_balance=read)
+                        result=AccountCustodyRefreshResult(polled.status,retry_after_seconds=polled.retry_after_seconds,
+                            new_holding_admissions=result.new_holding_admissions,source_observed_at=(polled.balance.observed_at if polled.balance is not None else None),
+                            source_token=polled.source_token)
                 else:
                     result=self._rt.refresh_pb1_balance_source(read_balance=read)
             except Exception:
@@ -118,8 +153,10 @@ class IsolatedOwnedNativeBalanceCadence:
                 # symbol is missing. Failed actual reads never refresh age.
                 if valid_source:
                     self._hints=dict(result.snapshots);self._observed=result.source_observed_at;self._token=result.source_token
+                    self._legacy_balance=((result.source_token,raw[0]) if self._notice==notice and len(raw)==1
+                        and type(raw[0]) is OriginalBalance and raw[0].observed_at==result.source_observed_at else None)
                 elif not owner_current or result.source_status not in ("BALANCE_READ_ACTIVE","BALANCE_RETRY_DEFERRED") or self._calls!=before:
-                    self._hints={};self._observed=None;self._token=None
+                    self._hints={};self._observed=None;self._token=None;self._legacy_balance=None
                 self._last_success=owner_current and (valid_source or result.source_status=="BALANCE_NO_ORDINARY_HOLDINGS")
                 if not valid_clock:self._next=float("inf")
                 elif self._last_success:
