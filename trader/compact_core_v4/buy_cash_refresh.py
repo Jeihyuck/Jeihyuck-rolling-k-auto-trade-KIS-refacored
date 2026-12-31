@@ -266,9 +266,9 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                     raise RuntimeError("native terminal BUY cancellation unproven")
                 c.execute(table.insert().values(**canonical,attempt_id=attempt_id))
                 c.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="TERMINAL_REQUIRES_FRESH_CUSTODY",revision=custody["revision"]+1))
-            if owned and not owned_current():return "OWNED_TERMINAL_CASH_SOURCE_FENCED"
             if native_us and not source_clock_current(_us_source,_us_scope,_us_clock()):
                 return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
+            if owned and not owned_current():return "OWNED_TERMINAL_CASH_SOURCE_FENCED"
             c.execute(journal.insert().values(**key,attempt_id=attempt_id,snapshot_id=proof.snapshot_id,previous_snapshot_id=proof.previous_snapshot_id,proof_digest=digest))
             if native_us:
                 c.execute(self.buy.native_us_terminal_cash.insert().values(**key,attempt_id=attempt_id,
@@ -277,8 +277,11 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                     source_digest=proof.source_digest,receipt_digest=receipts[0]["digest"],proof_body=body))
             c.execute(self.buy.reserved.update().where(self.buy.reserved.c.attempt_id==attempt_id).values(terminal=True))
             c.execute(self.buy.cash.update().where(self.g._where(self.buy.cash,key)).values(snapshot_id=proof.snapshot_id,spendable_micros=spendable,uncertain=False,revision=cash["revision"]+1))
-            if owned and not owned_current():raise OwnedTerminalCashSourceFenced("owned source expired or fenced before commit")
             if native_us and not source_clock_current(_us_source,_us_scope,_us_clock()):
                 from .us_buy_cash_source import USBuyCashSourceExpired
                 raise USBuyCashSourceExpired("source expired before commit")
+            # This is the final owned-only clock and local owner snapshot.
+            # It also checks original individual US book/fee ages against the
+            # post-lock effective time; no external caller clock afterward.
+            if owned and not owned_current():raise OwnedTerminalCashSourceFenced("owned source expired or fenced before commit")
         return "CASH_REFRESHED_CANCELLED_BUY_NO_ORDER_AUTHORITY" if cancellation is not None else "CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY"

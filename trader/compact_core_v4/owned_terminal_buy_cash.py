@@ -21,7 +21,7 @@ from .kr_session_runtime import IsolatedKRSessionRuntime
 from .us_prepared_session import IsolatedPreparedUSSessionRuntime
 from .kr_buy_native_amount import NativeKRBuyBook,native_kr_buy_observation
 from .kr_buy_cash_source import KRBuyCashSource,KRBuyFeeWitness,kr_buy_cash_source_digest
-from .us_buy_cash_source import USBuyCashSource,USBuyFeeWitness,us_buy_cash_source_digest
+from .us_buy_cash_source import USBuyCashSource,USBuyFeeWitness,us_buy_cash_source_digest,source_clock_current
 from .recovery_sources import OriginalBook
 from .close_review import FinalBrokerSnapshot,_proof_valid
 from .buy_cash_refresh import TerminalBuyCashProof
@@ -188,6 +188,7 @@ class OwnedTerminalCashCommitContext:
                 and type(source.broker) is FinalBrokerSnapshot
                 and _clock(source.broker.observed_at)
                 and now-_AGE<=self.native.observed_at<=source.broker.observed_at<=now
+                and (self.native.scope.market!="US" or source_clock_current(source,self.native.scope,now))
                 and not self.owner._stop.is_set())
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
 

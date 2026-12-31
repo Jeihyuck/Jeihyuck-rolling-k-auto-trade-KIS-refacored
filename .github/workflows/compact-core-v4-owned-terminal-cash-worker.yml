@@ -32,6 +32,22 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Actual exact US final-clock and individual fee expiry predecessor
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/owned-us-old" 156e9bb63a041183d3e0b4e3d04e74683f73808f
+          cp tests/compact_core_v4_db/test_owned_terminal_cash_worker.py "$RUNNER_TEMP/owned-us-old/tests/compact_core_v4_db/"
+          cd "$RUNNER_TEMP/owned-us-old"
+          git diff --exit-code HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_BALANCE_CADENCE_LOAD=${{ matrix.holdings }} CC_V4_US_LATE_OWNER_PREDECESSOR=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromNames([
+              "test_owned_terminal_cash_worker.OwnedTerminalCashWorker.test_us_post_sql_second_clock_stop_rolls_back",
+              "test_owned_terminal_cash_worker.OwnedTerminalCashWorker.test_us_individual_fee_expiry_during_final_owner_lock_rolls_back"])
+          res=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert res.testsRun==2 and not res.skipped and res.wasSuccessful()
+          PY
       - name: Actual owned native terminal account book and fee separate source work
         run: |
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_BALANCE_CADENCE_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
@@ -40,7 +56,7 @@ jobs:
           exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
           suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_terminal_cash_worker.OwnedTerminalCashWorker")
           res=unittest.TextTestRunner(verbosity=2).run(suite)
-          assert res.testsRun==6 and not res.skipped and res.wasSuccessful()
+          assert res.testsRun==8 and not res.skipped and res.wasSuccessful()
           PY
   broad-pg:
     runs-on: ubuntu-latest
