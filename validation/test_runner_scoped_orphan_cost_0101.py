@@ -33,7 +33,8 @@ def run(n,arm,rep):
             sa.event.listen(h.engine,"after_cursor_execute",after_cursor)
             try:
                 with ExitStack() as stack:
-                    for name in ("runner_scoped_orphan","_foreign_runner_projection","_foreign_runner_proven"):
+                    for name in ("runner_scoped_orphan","_runner_scoped_orphan_template","_foreign_runner_projection","_foreign_runner_proven",
+                                 "_runner_stage_statement","_build_runner_stage_statement","_runner_values"):
                         fn=getattr(ledger_module,name,None)
                         if fn is not None:stack.enter_context(patch.object(ledger_module,name,timed(name,fn)))
                     stack.enter_context(patch.object(db,"execute",timed("execute",db.execute)))

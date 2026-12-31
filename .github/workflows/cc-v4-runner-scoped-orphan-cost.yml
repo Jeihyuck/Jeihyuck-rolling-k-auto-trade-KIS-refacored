@@ -35,15 +35,19 @@ jobs:
       - name: Exact paired native stage and complete fixture, no operations
         run: |
           set -euo pipefail
-          git diff --exit-code 53a1b0b88338359d30b7318165317107d50769fe HEAD -- trader migrations
+          git diff --exit-code 33a92f0a4fce3cff4bfe5ce8d35311dd9503efef HEAD -- trader migrations
           git worktree add --detach "$RUNNER_TEMP/runner-cost-old" d232515e7375610fc4e94e9bcbdd788dbb818827
           mkdir -p "$RUNNER_TEMP/runner-cost-old/validation"
           cp validation/test_runner_scoped_orphan_cost_0101.py "$RUNNER_TEMP/runner-cost-old/validation/"
           git -C "$RUNNER_TEMP/runner-cost-old" diff --exit-code HEAD -- trader migrations
+          git worktree add --detach "$RUNNER_TEMP/runner-cost-uncached" 53a1b0b88338359d30b7318165317107d50769fe
+          mkdir -p "$RUNNER_TEMP/runner-cost-uncached/validation"
+          cp validation/test_runner_scoped_orphan_cost_0101.py "$RUNNER_TEMP/runner-cost-uncached/validation/"
+          git -C "$RUNNER_TEMP/runner-cost-uncached" diff --exit-code HEAD -- trader migrations
           for rep in 1 2 3; do
-            if [ "$rep" = 2 ];then arms="new old";else arms="old new";fi
+            if [ "$rep" = 2 ];then arms="new uncached old";else arms="old uncached new";fi
             for arm in $arms; do
-              if [ "$arm" = old ];then work="$RUNNER_TEMP/runner-cost-old";else work="$PWD";fi
+              if [ "$arm" = old ];then work="$RUNNER_TEMP/runner-cost-old";elif [ "$arm" = uncached ];then work="$RUNNER_TEMP/runner-cost-uncached";else work="$PWD";fi
               (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - "${{ matrix.load }}" "$arm" "$rep") <<'PY'
           import pathlib,sys,runpy
           src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()

@@ -151,7 +151,27 @@ def runner_stage_scope_valid(scope,symbol,cycle,native_lifecycle,portfolio_epoch
         and _sha(contract_sha))
 
 
+def _runner_values(scope,symbol,cycle,contract_sha,exclude_action_key=None):
+    from .durable_decision_inbox import IsolatedDurableDecisionInbox
+    ids=tuple(runner_identity(scope,cycle,contract_sha,stage) for stage in STAGES)
+    prefix='"event":[["US",'+json.dumps(scope.account,ensure_ascii=True)+','
+    prefix_pattern="%"+prefix.replace("/","//").replace("%","/%").replace("_","/_")+"%"
+    return dict(runner_account=sha256(scope.account.encode()).hexdigest(),runner_raw_account=scope.account,
+        runner_symbol=symbol,runner_cycle=cycle,runner_contract=contract_sha,
+        runner_key0=ids[0].action_key,runner_key1=ids[1].action_key,
+        runner_client0=runner_client_key(ids[0]),runner_client1=runner_client_key(ids[1]),
+        runner_lane=IsolatedDurableDecisionInbox.key(scope,Lane.PB1_PROTECTION),
+        runner_prefix=prefix_pattern,runner_exclude=exclude_action_key)
+
+
 def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dialect,pg_version=()):
+    """Uncached expression for validation/other exact statement composition."""
+    values=_runner_values(scope,symbol,cycle,contract_sha)
+    return _runner_scoped_orphan_template(g,values=values,outcomes=outcomes,events=events,dialect=dialect,
+        pg_version=pg_version)
+
+
+def _runner_scoped_orphan_template(g,*,values,outcomes,events,dialect,pg_version=()):
     """Same-snapshot contradiction guard, not an empty-history requirement.
 
     Anchor retained lineage by exact account/cycle, physical SELL symbol,
@@ -163,11 +183,11 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
     o,e=outcomes,events;rec=g.receipts;refresh=g.us_runner_quote_refresh
     buy=g.metadata.tables.get("cc_v4_iso_buy_cash_reservation")
     if buy is None:raise ValueError("Runner BUY lineage schema unproven")
-    account=sha256(scope.account.encode()).hexdigest()
+    account,raw_account,symbol,cycle,contract_sha=(values[k] for k in
+        ("runner_account","runner_raw_account","runner_symbol","runner_cycle","runner_contract"))
     physical=dict(market="US",account=account,symbol=symbol)
-    current_ids=tuple(runner_identity(scope,cycle,contract_sha,stage) for stage in STAGES)
-    keys=tuple(x.action_key for x in current_ids)
-    clients=tuple(runner_client_key(x) for x in current_ids)
+    keys=(values["runner_key0"],values["runner_key1"])
+    clients=(values["runner_client0"],values["runner_client1"])
     def has(table,*where):
         return sa.exists(sa.select(sa.literal(1)).select_from(table).where(*where).correlate(None))
     def linked(outer,*,attempt=None,action=None,client=None,day=None,epoch=None,
@@ -211,7 +231,7 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
             ).correlate(*outer))
     def proof_scope(table,body):
         d=body["data"];ss=d["scope"]
-        native=sa.and_(ss[0].as_string()=="US",ss[1].as_string()==scope.account,d["cycle"].as_string()==cycle)
+        native=sa.and_(ss[0].as_string()=="US",ss[1].as_string()==raw_account,d["cycle"].as_string()==cycle)
         if table is p:return sa.or_(sa.and_(p.c.account==account,p.c.cycle==cycle),native)
         return native
     pd=proof_scope(p,p.c.payload)
@@ -271,21 +291,18 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
         # an invalid JSON cast on an unrelated corrupted event.
         safe=sa.case((sa.func.pg_input_is_valid(e.c.payload,sa.literal("json")),e.c.payload),else_=None)
         data=sa.cast(safe,sa.JSON)
-        historical_scope=sa.and_(data["event"][0][0].as_string()=="US",data["event"][0][1].as_string()==scope.account)
+        historical_scope=sa.and_(data["event"][0][0].as_string()=="US",data["event"][0][1].as_string()==raw_account)
     elif dialect=="sqlite":
         safe=sa.case((sa.func.json_valid(e.c.payload)==1,e.c.payload),else_=None)
         historical_scope=sa.and_(sa.func.json_extract(safe,"$.event[0][0]")=="US",
-            sa.func.json_extract(safe,"$.event[0][1]")==scope.account)
+            sa.func.json_extract(safe,"$.event[0][1]")==raw_account)
     elif dialect=="postgresql":
         # Earlier PG lacks the safe input predicate. Exact canonical event
         # serialization is only a contradiction anchor; an unscoped damaged
         # noncanonical payload needs separate audit, never positive evidence.
-        prefix='"event":[["US",'+json.dumps(scope.account,ensure_ascii=True)+','
-        historical_scope=e.c.payload.contains(prefix,autoescape=True)
+        historical_scope=e.c.payload.like(values["runner_prefix"],escape="/")
     else:raise ValueError("Runner orphan scope dialect unproven")
-    from .durable_decision_inbox import IsolatedDurableDecisionInbox
-    lane=IsolatedDurableDecisionInbox.key(scope,Lane.PB1_PROTECTION)
-    event_scope=sa.and_(e.c.symbol==symbol,sa.or_(e.c.lane_key==lane,historical_scope))
+    event_scope=sa.and_(e.c.symbol==symbol,sa.or_(e.c.lane_key==values["runner_lane"],historical_scope))
     exact_client=sa.or_(o.c.client_key.in_(clients),o.c.action_key.in_(keys),scoped_action((o,e),o.c.action_key))
     exact_target=linked((o,e),attempt=o.c.attempt_id,action=o.c.action_key,client=o.c.client_key,runner=True)
     exact_foreign=linked((o,e),attempt=o.c.attempt_id,action=o.c.action_key,client=o.c.client_key,target=False,foreign=True)
@@ -298,7 +315,7 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
     pp=p.alias()
     dd=pp.c.payload["data"];ss=dd["scope"]
     original_scope=sa.or_(sa.and_(pp.c.account==account,pp.c.cycle==cycle),
-        sa.and_(ss[0].as_string()=="US",ss[1].as_string()==scope.account,dd["cycle"].as_string()==cycle))
+        sa.and_(ss[0].as_string()=="US",ss[1].as_string()==raw_account,dd["cycle"].as_string()==cycle))
     original_exists=sa.exists(sa.select(sa.literal(1)).select_from(pp).where(
         pp.c.attempt_id==refresh.c.attempt_id,original_scope).correlate(refresh))
     flags.append(has(refresh,proof_scope(refresh,refresh.c.proof),~original_exists))
@@ -311,7 +328,7 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
     return sa.or_(*flags)
 
 
-def _foreign_runner_projection(g,*,scope,cycle,contract_sha,outcomes,events,dialect):
+def _foreign_runner_projection(g,*,values,outcomes,events,dialect):
     """Bounded foreign stable-client candidates in the same MVCC statement.
 
     SQL's coherent foreign a/r/t link is not enough: decode the immutable
@@ -326,8 +343,8 @@ def _foreign_runner_projection(g,*,scope,cycle,contract_sha,outcomes,events,dial
     source=aa.join(rr,rr.c.action_key==aa.c.action_key).join(tt,tt.c.attempt_id==rr.c.attempt_id).outerjoin(
         pp,pp.c.attempt_id==rr.c.attempt_id).outerjoin(oo,oo.c.attempt_id==rr.c.attempt_id).outerjoin(
         ee,ee.c.identity==oo.c.identity)
-    clients=tuple(runner_client_key(runner_identity(scope,cycle,contract_sha,st)) for st in STAGES)
-    account=sha256(scope.account.encode()).hexdigest()
+    clients=(values["runner_client0"],values["runner_client1"])
+    account=values["runner_account"]
     pack=sa.func.json_build_array(*cols) if dialect=="postgresql" else sa.func.json_array(*cols)
     rows=sa.select(pack.label("body")).select_from(source).where(
         sa.or_(aa.c.market!="US",aa.c.account_id!=account),
@@ -362,27 +379,63 @@ def _foreign_runner_proven(raw,cols,g,*,scope,cycle,contract_sha,outcomes,events
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
 
 
+def _build_runner_stage_statement(g,*,outcomes,events,dialect,pg_version,exclude):
+    """Only immutable SQL shape: no scope, source, result or authority cached."""
+    names=("runner_account","runner_raw_account","runner_symbol","runner_cycle","runner_contract",
+        "runner_key0","runner_key1","runner_client0","runner_client1","runner_lane","runner_prefix","runner_exclude")
+    values={name:sa.bindparam(name,type_=sa.String()) for name in names}
+    a,r,t,p,k,j=g.actions,g.reservations,g.attempts,g.us_runner_proofs,g.ack_bindings,g.dispatch_journal
+    o,e=outcomes,events
+    source=a.outerjoin(r,r.c.action_key==a.c.action_key).outerjoin(t,t.c.attempt_id==r.c.attempt_id).outerjoin(
+        p,p.c.attempt_id==r.c.attempt_id).outerjoin(k,k.c.attempt_id==r.c.attempt_id).outerjoin(
+        j,j.c.attempt_id==r.c.attempt_id).outerjoin(o,o.c.attempt_id==r.c.attempt_id).outerjoin(e,e.c.identity==o.c.identity)
+    filters=[a.c.market=="US",a.c.account_id==values["runner_account"],a.c.strategy_owner=="US_STANDARD",
+        a.c.lifecycle_id==values["runner_cycle"],a.c.action.in_(ACTIONS)]
+    if exclude:filters.append(a.c.action_key!=values["runner_exclude"])
+    orphan=_runner_scoped_orphan_template(g,values=values,outcomes=o,events=e,
+        dialect=dialect,pg_version=pg_version).label("runner_scoped_orphan")
+    foreign,foreign_cols=_foreign_runner_projection(g,values=values,outcomes=o,events=e,dialect=dialect)
+    anchor=sa.select(sa.literal(1).label("probe")).subquery("runner_stage_anchor")
+    query=sa.select(a,r,t,p,k,j,o,e,orphan,foreign.label("runner_foreign_witnesses")).select_from(
+        anchor.outerjoin(source,sa.and_(*filters))).limit(5)
+    return query,foreign_cols
+
+
+def _runner_stage_statement(g,*,outcomes,events,dialect,pg_version,exclude):
+    # Per-gateway metadata only; a reconstructed runtime/gateway does not
+    # inherit old table objects or an old database result. Include every
+    # referenced table identity, dialect capability and projection variant.
+    buy=g.metadata.tables.get("cc_v4_iso_buy_cash_reservation")
+    key=(dialect,pg_version>=(16,),exclude,g.actions,g.reservations,g.attempts,g.us_runner_proofs,
+        g.ack_bindings,g.dispatch_journal,g.receipts,g.us_runner_quote_refresh,g.local_no_send,
+        buy,applications,evidence,outcomes,events)
+    cache=g.__dict__.setdefault("_runner_stage_sql_templates",{})
+    result=cache.get(key)
+    if result is None:
+        built=_build_runner_stage_statement(g,outcomes=outcomes,events=events,dialect=dialect,
+            pg_version=pg_version,exclude=exclude)
+        # Concurrent first callers may build the same shape independently.
+        # No added wait around a broker/order/DB operation or cached evidence.
+        result=cache.setdefault(key,built)
+    return result
+
+
 def read_runner_stages(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha,outcomes,events,
                        exclude_action_key=None):
     if not runner_stage_scope_valid(scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha):
         raise ValueError("US runner stage scope unproven")
-    a,r,t,p,k,j=g.actions,g.reservations,g.attempts,g.us_runner_proofs,g.ack_bindings,g.dispatch_journal
-    o,e=outcomes,events;account=sha256(scope.account.encode()).hexdigest()
-    source=a.outerjoin(r,r.c.action_key==a.c.action_key).outerjoin(t,t.c.attempt_id==r.c.attempt_id).outerjoin(
-        p,p.c.attempt_id==r.c.attempt_id).outerjoin(k,k.c.attempt_id==r.c.attempt_id).outerjoin(
-        j,j.c.attempt_id==r.c.attempt_id).outerjoin(o,o.c.attempt_id==r.c.attempt_id).outerjoin(e,e.c.identity==o.c.identity)
-    filters=[a.c.market=="US",a.c.account_id==account,a.c.strategy_owner=="US_STANDARD",
-        a.c.lifecycle_id==cycle,a.c.action.in_(ACTIONS)]
-    if exclude_action_key is not None:filters.append(a.c.action_key!=exclude_action_key)
-    # A single MVCC statement returns the contradiction flag even when the
-    # root action query has no rows. Never infer absence across snapshots.
-    orphan=runner_scoped_orphan(g,scope=scope,symbol=symbol,cycle=cycle,contract_sha=contract_sha,
-        outcomes=o,events=e,dialect=conn.dialect.name,pg_version=conn.dialect.server_version_info or ()).label("runner_scoped_orphan")
-    foreign,foreign_cols=_foreign_runner_projection(g,scope=scope,cycle=cycle,contract_sha=contract_sha,
-        outcomes=o,events=e,dialect=conn.dialect.name)
-    anchor=sa.select(sa.literal(1).label("probe")).subquery("runner_stage_anchor")
-    query=sa.select(a,r,t,p,k,j,o,e,orphan,foreign.label("runner_foreign_witnesses")).select_from(anchor.outerjoin(source,sa.and_(*filters)))
-    projected=conn.execute(query.limit(5)).mappings().all()
+    a,r,p=g.actions,g.reservations,g.us_runner_proofs
+    o,e=outcomes,events
+    version=conn.dialect.server_version_info or ()
+    exclude=exclude_action_key is not None
+    query,foreign_cols=_runner_stage_statement(g,outcomes=o,events=e,dialect=conn.dialect.name,
+        pg_version=version,exclude=exclude)
+    values=_runner_values(scope,symbol,cycle,contract_sha,exclude_action_key)
+    # No previous parameter, row, proof, decision, or source clock survives.
+    # Fresh bind values and actual one-statement MVCC on every invocation.
+    if not exclude:values.pop("runner_exclude")
+    if conn.dialect.name!="postgresql" or version>=(16,):values.pop("runner_prefix")
+    projected=conn.execute(query,values).mappings().all()
     if not projected:raise ValueError("Runner stage projection missing")
     contradicted=any(row["runner_scoped_orphan"] is not False for row in projected) or not _foreign_runner_proven(
         projected[0]["runner_foreign_witnesses"],foreign_cols,g,scope=scope,cycle=cycle,contract_sha=contract_sha,
