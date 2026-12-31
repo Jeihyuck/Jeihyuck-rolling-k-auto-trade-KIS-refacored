@@ -155,13 +155,17 @@ class IsolatedBalancePoll:
                 # including an omitted symbol and a read at the same clock.
                 # No new token on intentional skip or failed/partial GET.
                 source_token=token if scope.market=="US" else None
-                source_digest=None
+                source_digest=None; roster=None
                 if source_token is not None:
                     from .balance_custody_evidence import account_source_digest
                     source_digest=account_source_digest(scope,writer_term,source_token,
                         candidate.observed_at.isoformat(),candidate.rows_sha256)
+                    # Preserve the exact native full source rows, including a
+                    # valid empty account. Never infer a roster from DB rows.
+                    roster=dict(observed=candidate.observed_at.isoformat(),rows_sha256=candidate.rows_sha256,
+                        rows=[[r.symbol,r.holding,r.orderable] for r in candidate.rows])
                 db.execute(tbl.update().where(where).values(active_token=None,lease_until_ms=None,failures=0,next_ms=0,
-                                                            verified_token=source_token,verified_source_digest=source_digest))
+                    verified_token=source_token,verified_source_digest=source_digest,verified_roster=roster))
                 return BalancePollResult("BALANCE_SOURCE_VERIFIED", candidate,source_token=source_token)
             if circuit_ms is not None and current:
                 # A valid local denial reports an already-existing horizon.

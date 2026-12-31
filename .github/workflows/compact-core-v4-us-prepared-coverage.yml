@@ -1,0 +1,52 @@
+name: Compact Core V4 Prepared US Protection Coverage
+on:
+  pull_request:
+    branches: [compact-core, cc-v4-us-hold-current-custody-1231]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'trader/compact_core_v4/us_prepared_protection.py'
+      - 'trader/compact_core_v4/buy_decision_handoff.py'
+      - 'trader/compact_core_v4/buy_preio_fence.py'
+      - 'trader/compact_core_v4/us_pb1_hold_completion.py'
+      - 'trader/compact_core_v4/us_prepared_session.py'
+      - 'trader/compact_core_v4/durable_decision_inbox.py'
+      - 'tests/compact_core_v4_db/test_us_prepared*.py'
+      - '.github/workflows/compact-core-v4-us-prepared-coverage.yml'
+permissions:
+  contents: read
+jobs:
+  actual-prepared-buy-postgresql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated DB test dependencies
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Paired exact-base native HOLD, prepared BUY and takeover fault
+        run: |
+          rm -f .env .env.local .env.price_limit
+          git show da1f0cd9c64d5022fadfe10c7dba1d194da9267f:trader/compact_core_v4/us_pb1_hold_completion.py > "$RUNNER_TEMP/base_coverage_hold.py"
+          git show da1f0cd9c64d5022fadfe10c7dba1d194da9267f:trader/compact_core_v4/balance_poll.py > "$RUNNER_TEMP/base_coverage_balance.py"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_US_COVERAGE_REPLAY=1 CC_V4_BASELINE_COVERAGE_MODULE="$RUNNER_TEMP/base_coverage_hold.py" CC_V4_BASELINE_COVERAGE_BALANCE="$RUNNER_TEMP/base_coverage_balance.py" python tests/compact_core_v4_db/run_isolated.py
+      - name: Entire isolated V4 PostgreSQL integrated suite
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py

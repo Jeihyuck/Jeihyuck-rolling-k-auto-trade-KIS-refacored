@@ -115,6 +115,44 @@ class PreparedLifecycle(unittest.TestCase):
                 holdings=holdings,prep_journal=self.journal,commitments=expected,
                 clock=lambda:self.now,writer_term=1)
 
+    def prove_current_protection(self, *, symbols=None, refresh=True, holdings=None,source_age=0):
+        from trader.compact_core_v4.recovery_sources import CustodyRow
+        from test_balance_poll import witness
+        hp=holdings or self.holdings()
+        rt=self.runtime
+        if refresh:
+            def source(scope):
+                self.proof_source_calls=getattr(self,"proof_source_calls",0)+1
+                return witness(scope,self.account,self.now,tuple(CustodyRow(p.symbol,p.quantity,p.orderable) for p in hp.proven))
+            if hp.pb1_symbols:
+                result=rt.refresh_pb1_balance_source(read_balance=source)
+                self.assertEqual("BALANCE_SOURCE_VERIFIED",result.source_status)
+                self.protection_snaps=dict(result.snapshots)
+            else:
+                self.assertEqual("BALANCE_SOURCE_VERIFIED",rt.poll_balance_source(read_balance=source).status)
+                self.protection_snaps={}
+        for p in hp.proven:
+            if p.owner!="US_STANDARD" or (symbols is not None and p.symbol not in symbols):continue
+            self.proof_seq=getattr(self,"proof_seq",0)+1
+            q,args=hard_fixture(self.us,100,symbol=p.symbol,cycle=p.cycle_id,qty=p.quantity,orderable=p.orderable)
+            quote=replace(q.quote,event=replace(q.event,source_at=self.now-timedelta(seconds=source_age),observed_at=self.now,sequence=self.proof_seq))
+            args.pop("now");args["holdings"]=hp
+            if source_age:args["max_quote_age"]=timedelta(seconds=15)
+            if p.symbol==self.symbol:
+                # Actual synthetic terminal BUY cost from this lifecycle,
+                # not a generic cost from the pre-existing holding fixture.
+                args["position"]["entry_price"]=float(self.inputs["limit_price"])
+                args["evidence"]["verified_entry_price"]=float(self.inputs["limit_price"])
+            risk=dict(scope=self.us,symbol=p.symbol,contract_sha=args["evidence"]["contract_sha"],
+                      verified_native_risk_row=True,pilot_enabled=False)
+            runner=args["evidence"]|dict(verified_high=max(100.,args["position"]["entry_price"]),high_verified=True,trend_state="HEALTHY",
+                trend_verified=True,partial_stage_status="NOT_TRIGGERED",final_stage_status="NOT_TRIGGERED",
+                atr_evidence={"valid":True,"atr14":1.,"two_completed_below_stop":False,"stop":90.})
+            self.assertEqual(("QUEUED",),rt.offer_quote(quote))
+            claim=rt.claim_next(Lane.PB1_PROTECTION,term=1).claim
+            self.assertEqual(p.symbol,claim.item.event.symbol)
+            self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",rt.complete_pb1_hold(claim,**args,
+                risk_witness=risk,runner_evidence=runner,custody_snapshot_id=self.protection_snaps[p.symbol]))
     def reserve(self,rt,claim,policy):
         return rt.reserve_verified_entry(claim,policy=policy,**self.inputs).status
 
@@ -202,6 +240,7 @@ class PreparedLifecycle(unittest.TestCase):
         self.assertEqual(21,len(self.snapshot.selection.final_symbols))
         self.assertEqual("PREP_VERIFIED",self.runtime.prep_state)
         self.restart(self.holdings(),self.expected)
+        self.prove_current_protection()
         partial,_,_,_=build(self.us,38,symbol="S0")
         self.assertEqual((),self.runtime.offer_bars(((partial.bar,partial.window),)))
         self.assertEqual(("QUEUED",),self.runtime.offer_bars(((self.item.bar,self.item.window),)))
@@ -213,6 +252,7 @@ class PreparedLifecycle(unittest.TestCase):
 
     def exercise(self,n):
         start=perf_counter();self.prepare(n)
+        self.prove_current_protection()
         self.assertEqual("PREP_VERIFIED",self.runtime.prep_state)
         self.assertEqual(("QUEUED",),self.runtime.offer_bars(((self.item.bar,self.item.window),)))
         claim=self.runtime.claim_next(Lane.ENTRY,term=1).claim;self.assertIsNotNone(claim)
@@ -268,12 +308,28 @@ class PreparedLifecycle(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             result=list(pool.map(lambda _:self.runtime.activate_settled_pb1_holding(**roster),range(2)))
         self.assertCountEqual(["US_PB1_ROSTER_ACTIVATED_NO_ORDER_AUTHORITY","US_PB1_ROSTER_ALREADY_ACTIVE"],result)
+        # The actual terminal BUY/receipt and new runtime roster invalidate
+        # the prior full-account coverage; a newly activated member requires
+        # its own exact proof, not an inherited old aggregate.
+        hp=self.holdings(True)
+        def coverage_current():
+            with self.engine.begin() as db:
+                self.g._locked(db,self.g.writer,dict(market="US",account=self.account),"term")
+                return self.runtime._prepared_protection.current(db,hp,1)
+        self.assertIsNone(coverage_current())
+        self.prove_current_protection(symbols=self.held,holdings=hp)
+        self.assertIsNone(coverage_current())
+        self.prove_current_protection(symbols=(self.symbol,),refresh=False,holdings=hp)
+        self.assertIsNotNone(coverage_current())
+        event=replace(event,sequence=self.proof_seq+1)
+        quote=replace(quote,event=event)
+        sell_snapshot=self.protection_snaps[self.symbol]
         self.assertEqual(("QUEUED",),self.runtime.offer_quote(quote))
         c=self.runtime.claim_next(Lane.PB1_PROTECTION,term=1).claim
         sell=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"US_STANDARD","newAMGN","SELL:HARD_STOP_FULL_EXIT",self.us.trading_date)
-        res=dict(identity=sell,attempt_id="sell",client_order_key="sell",writer_term=1,custody_snapshot_id="postbuy-holding",verified_fresh_custody=True)
+        res=dict(identity=sell,attempt_id="sell",client_order_key="sell",writer_term=1,custody_snapshot_id=sell_snapshot,verified_fresh_custody=True)
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.runtime.reserve_hard_stop(c,**args,**res).status)
-        permit=self.runtime.arm_sell(identity=sell,symbol=self.symbol,attempt_id="sell",writer_term=1,custody_snapshot_id="postbuy-holding",verified_fresh_quote=True)
+        permit=self.runtime.arm_sell(identity=sell,symbol=self.symbol,attempt_id="sell",writer_term=1,custody_snapshot_id=sell_snapshot,verified_fresh_quote=True)
         fake_sell=FakeTransport("lost_ack")
         self.assertEqual("FAKE_ACK_LOST",self.runtime.dispatch_sell_fake(permit,fake_sell,verified_fresh_quote=True))
         self.assertEqual("PERMIT_INVALID_OR_SPENT",self.runtime.dispatch_sell_fake(permit,fake_sell,verified_fresh_quote=True))
@@ -290,12 +346,12 @@ class PreparedLifecycle(unittest.TestCase):
             rev=db.execute(sa.select(self.g.custody.c.revision).where(self.g.custody.c.market=="US",self.g.custody.c.symbol==self.symbol)).scalar_one()
             cashrev=db.execute(sa.select(self.buy.cash.c.revision).where(self.buy.cash.c.market=="US")).scalar_one()
         self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_custody(symbol=self.symbol,
-            expected_revision=rev,previous_snapshot_id="postbuy-holding",new_snapshot_id="postsell-holding",
+            expected_revision=rev,previous_snapshot_id=sell_snapshot,new_snapshot_id="postsell-holding",
             broker_holding=0,broker_orderable=0,verified_fresh_custody=True))
         self.restart(self.holdings(),self.expected)
         if n:
             other,_=hard_fixture(self.us,100,symbol=self.held[0],cycle="cycle-"+self.held[0])
-            other_quote=replace(other.quote,event=replace(other.event,source_at=self.now,observed_at=self.now))
+            other_quote=replace(other.quote,event=replace(other.event,source_at=self.now,observed_at=self.now,sequence=self.proof_seq+3))
             self.assertEqual(("QUEUED",),self.runtime.offer_quote(other_quote))
             fresh=self.runtime.claim_next(Lane.PB1_PROTECTION,term=1).claim
             self.assertEqual(self.held[0],fresh.item.event.symbol)

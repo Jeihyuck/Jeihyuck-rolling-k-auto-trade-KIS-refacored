@@ -100,7 +100,9 @@ class IsolatedReservationGateway:
             # Source read generation, never a quantity or order permission.
             # Only successful complete US GETs advance it; old evidence from
             # a same-clock earlier read cannot masquerade as the latest book.
-            sa.Column("verified_token",sa.String),sa.Column("verified_source_digest",sa.String(64)))
+            sa.Column("verified_token",sa.String),sa.Column("verified_source_digest",sa.String(64)),
+            # Exact isolated verified full native source roster; not order authority.
+            sa.Column("verified_roster",sa.JSON))
 
         self.ack_bindings = sa.Table("cc_v4_iso_ack", self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),

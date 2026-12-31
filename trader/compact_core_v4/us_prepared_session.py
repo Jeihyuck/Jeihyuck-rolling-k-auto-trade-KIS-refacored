@@ -48,6 +48,10 @@ class IsolatedPreparedUSSessionRuntime(IsolatedUSSessionRuntime):
         super().__init__(gateway=gateway,cash_gate=cash_gate,window=window,
             workset=verified.prep_result.workset,clock=clock,writer_term=writer_term,
             protection_window=protection_window)
+        from .us_prepared_protection import IsolatedPreparedUSProtectionGate
+        self._prepared_protection=IsolatedPreparedUSProtectionGate(self)
+        self._buy._prepared_protection=self._prepared_protection
+        self._buy_fence._prepared_protection=self._prepared_protection
 
     @property
     def prep_state(self):
