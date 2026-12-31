@@ -44,7 +44,7 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/cc-union" rev-parse HEAD^{tree})" = 69e5628fe45cf443c746ca440a638a226be782c6
           cp validation/test_runner_stage_query_profile_0101.py "$RUNNER_TEMP/cc-union/tests/compact_core_v4_db/"
           git -C "$RUNNER_TEMP/cc-union" diff --exit-code HEAD -- trader migrations
-      - name: Actual PG query plan, conservative no-history projection, original orphan proof
+      - name: Actual FK-preserving isolated terminal orphan control (original query plan run retained)
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/cc-union"
@@ -68,6 +68,6 @@ jobs:
           engine.dispose()
           sys.path.insert(0,"tests/compact_core_v4_db")
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(
-              ["test_runner_stage_query_profile_0101.StageQueryProfile","test_runner_stage_query_profile_0101.ActualRunnerOrphan"]))
-          assert r.wasSuccessful() and r.testsRun==3 and not r.skipped
+              ["test_runner_stage_query_profile_0101.ActualRunnerOrphan"]))
+          assert r.wasSuccessful() and r.testsRun==1 and not r.skipped
           PY

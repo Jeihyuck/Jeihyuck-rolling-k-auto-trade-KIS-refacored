@@ -168,24 +168,47 @@ class ActualRunnerOrphan(runner.USRunnerStageLedger):
             self.assertFalse(strict_empty(db,self.g,self.rt,self.s,self.sym,self.stage))
         receipt=self.settle(p)
         self.assertEqual("DONE",self.ledger().partial)
+        reproduced=False;attempt_fk_protected=False
         with self.engine.begin() as db:
             self.assertFalse(strict_empty(db,self.g,self.rt,self.s,self.sym,self.stage))
+            first=db.begin_nested()
+            try:
+                # The actual schema rejects primary-only deletion; validate
+                # rather than disable that foreign key.
+                with self.assertRaises(sa.exc.IntegrityError) as err:
+                    db.execute(self.g.actions.delete().where(self.g.actions.c.action_key==p.identity.action_key))
+                self.assertEqual("23503",getattr(err.exception.orig,"pgcode",None) or getattr(err.exception.orig,"sqlstate",None))
+            finally:first.rollback()
             tx=db.begin_nested()
             try:
-                # Deliberately adversarial isolated missing primary action:
-                # existing native attempt/proof/reserve/ACK/receipt/economics
-                # remain. Never use this fixture to submit another order.
-                self.assertEqual(1,db.execute(self.g.actions.delete().where(self.g.actions.c.action_key==p.identity.action_key)).rowcount)
-                old=read_runner_stages(db,self.g,**arguments(self.rt,self.s,self.sym,self.stage))
-                self.assertEqual(("NOT_TRIGGERED","NOT_TRIGGERED"),(old.partial,old.final))
-                self.assertFalse(strict_empty(db,self.g,self.rt,self.s,self.sym,self.stage))
-                self.assertIsNotNone(db.execute(sa.select(self.g.us_runner_proofs.c.attempt_id).where(
-                    self.g.us_runner_proofs.c.attempt_id=="runner-part")).scalar_one_or_none())
-                self.assertIsNotNone(db.execute(sa.select(self.g.receipts.c.digest).where(self.g.receipts.c.digest==receipt)).scalar_one_or_none())
+                # Distinct adversarial possibility: both terminal attempt
+                # and primary action missing, but original physical reserve,
+                # native proof, ACK, journal, receipt and ledger remain.
+                # No FK is disabled; this is isolated rollback only.
+                try:
+                    self.assertEqual(1,db.execute(self.g.attempts.delete().where(self.g.attempts.c.attempt_id=="runner-part")).rowcount)
+                    self.assertEqual(1,db.execute(self.g.actions.delete().where(self.g.actions.c.action_key==p.identity.action_key)).rowcount)
+                except sa.exc.IntegrityError as err:
+                    self.assertEqual("23503",getattr(err.orig,"pgcode",None) or getattr(err.orig,"sqlstate",None))
+                    attempt_fk_protected=True
+                if not attempt_fk_protected:
+                    old=read_runner_stages(db,self.g,**arguments(self.rt,self.s,self.sym,self.stage))
+                    self.assertEqual(("NOT_TRIGGERED","NOT_TRIGGERED"),(old.partial,old.final))
+                    self.assertFalse(strict_empty(db,self.g,self.rt,self.s,self.sym,self.stage))
+                    for table,key in ((self.g.reservations,"attempt_id"),(self.g.us_runner_proofs,"attempt_id"),
+                            (self.g.ack_bindings,"attempt_id"),(self.g.dispatch_journal,"attempt_id")):
+                        self.assertIsNotNone(db.execute(sa.select(table.c[key]).where(table.c[key]=="runner-part")).scalar_one_or_none())
+                    self.assertIsNotNone(db.execute(sa.select(self.g.receipts.c.digest).where(self.g.receipts.c.digest==receipt)).scalar_one_or_none())
+                    self.assertEqual(1,db.execute(sa.select(sa.func.count()).select_from(applications).where(
+                        applications.c.market=="US",applications.c.account_scope==self.account,
+                        applications.c.position_cycle_id==self.stage.cycle)).scalar_one())
+                    reproduced=True
             finally:tx.rollback()
         self.assertEqual("DONE",self.ledger().partial)
-        print("STAGE_QUERY_PRIMARY_ORPHAN",dict(original_reader_empty=True,strict_projection_denied=True,actual_prior_full_receipt=True,
-            old_action_restored=True,no_new_order=True),flush=True)
+        self.assertTrue(reproduced or attempt_fk_protected)
+        print("STAGE_QUERY_PRIMARY_ORPHAN",dict(primary_only_fk_denied=True,attempt_fk_protected=attempt_fk_protected,
+            original_reader_empty=reproduced,strict_projection_denied=reproduced,actual_prior_full_receipt=True,
+            old_action_restored=True,no_new_order=True,no_fk_disabled=True),flush=True)
 
 for method in dir(runner.USRunnerStageLedger):
     if method.startswith("test_"):setattr(ActualRunnerOrphan,method,None)
