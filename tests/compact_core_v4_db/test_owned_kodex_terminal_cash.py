@@ -352,3 +352,33 @@ class OwnedKODEXCash(unittest.TestCase):
         self.due(self.dedicated);self.verify_terminal(before)
         print("OWNED_KODEX_NATIVE_CASH_FAULT",dict(load=self.load,malformed_unit_denied=True,sqlstate22012=True,
             no_source_reads=True,fresh_retry_once=True,duplicate=0),flush=True)
+
+    def test_locked_kernel_rechecks_after_read_only_discovery(self):
+        if BASELINE:self.skipTest("candidate only")
+        self.partial_no_source();before=self.full_receipt();t=self.t
+        # Both mutations occur after the second native candidate prefilter and
+        # the original cash callback has physically begun. The existing
+        # locked terminal settlement kernel, not the read-only prefilter,
+        # must refuse the changed durable unit or custody.
+        for table,where,changed,restore,status in (
+            (t.buy.kr_infinite_units,t.buy.kr_infinite_units.c.attempt_id=="add",
+                dict(state_digest="0"*64),dict(state_digest=before["unit"]["state_digest"]),
+                "KR_INF_NATIVE_UNIT_ACCOUNTING_UNPROVEN"),
+            (t.g.custody,sa.and_(t.g.custody.c.market=="KR",t.g.custody.c.account==self.account,t.g.custody.c.symbol=="122630"),
+                dict(holding=81),dict(holding=80),"KR_BUY_NATIVE_CASH_CUSTODY_MISMATCH")):
+            self.cash_entered.clear();self.cash_release.clear();self.block_cash=True
+            self.advance(self.dedicated,wait=False);self.assertTrue(self.cash_entered.wait(10))
+            with self.engine.begin() as db:db.execute(table.update().where(where).values(**changed))
+            try:
+                self.cash_release.set();self.until(lambda:self.dedicated.health()["status"]==status)
+                state=self.cash_state()
+                for field in ("filled","terminal","revision","snapshot","spendable","journal"):
+                    self.assertEqual(before[field],state[field])
+                self.assertEqual(0,self.dedicated.health()["terminal_cash_commits"])
+            finally:
+                with self.engine.begin() as db:db.execute(table.update().where(where).values(**restore))
+            self.assertEqual(before,self.cash_state())
+        self.block_cash=False;self.due(self.dedicated);self.verify_terminal(before)
+        self.assertEqual((3,3),(self.book_reads,self.cash_reads))
+        print("OWNED_KODEX_LOCKED_RECHECK",dict(load=self.load,after_discovery_unit_change_denied=True,
+            after_discovery_custody_change_denied=True,prior_cash_unchanged=True,fresh_once=True,duplicate=0),flush=True)

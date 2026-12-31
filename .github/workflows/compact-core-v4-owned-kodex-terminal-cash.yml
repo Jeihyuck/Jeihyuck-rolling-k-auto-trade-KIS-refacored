@@ -56,9 +56,10 @@ jobs:
             "test_owned_kodex_terminal_cash.OwnedKODEXCash.test_owned_kodex_cash_partial_full_physical_and_restart",
             "test_owned_kodex_terminal_cash.OwnedKODEXCash.test_owned_kodex_late_owner_revocation",
             "test_owned_kodex_terminal_cash.OwnedKODEXCash.test_owned_kodex_post_clock_expiry",
-            "test_owned_kodex_terminal_cash.OwnedKODEXCash.test_owned_kodex_discovery_bad_unit_and_db_fault"])
+            "test_owned_kodex_terminal_cash.OwnedKODEXCash.test_owned_kodex_discovery_bad_unit_and_db_fault",
+            "test_owned_kodex_terminal_cash.OwnedKODEXCash.test_locked_kernel_rechecks_after_read_only_discovery"])
           r=unittest.TextTestRunner(verbosity=2).run(suite)
-          assert r.testsRun==4 and not r.skipped and r.wasSuccessful()
+          assert r.testsRun==5 and not r.skipped and r.wasSuccessful()
           PY
       - name: Previous native KODEX same-day and TQQQ dedicated owned lifecycles
         run: |
