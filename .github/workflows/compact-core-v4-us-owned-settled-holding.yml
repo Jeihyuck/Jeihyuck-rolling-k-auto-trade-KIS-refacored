@@ -34,7 +34,7 @@ jobs:
       - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
       - name: Exact terminal-native predecessor with no owned holding admission
         run: |
-          git worktree add --detach "$RUNNER_TEMP/holding-old" 20efb587429c48ac416238926c6e44e677cafe16
+          git worktree add --detach "$RUNNER_TEMP/holding-old" 81c7ad88b5d905f9b11415636e287262159d3873
           cp tests/compact_core_v4_db/test_owned_settled_us_holding.py "$RUNNER_TEMP/holding-old/tests/compact_core_v4_db/"
           cd "$RUNNER_TEMP/holding-old"
           git diff --exit-code HEAD -- trader migrations
@@ -55,7 +55,7 @@ jobs:
           exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
           suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_settled_us_holding.OwnedSettledUSHolding")
           res=unittest.TextTestRunner(verbosity=2).run(suite)
-          assert res.testsRun==5 and not res.skipped and res.wasSuccessful()
+          assert res.testsRun==6 and not res.skipped and res.wasSuccessful()
           PY
   broad-pg:
     runs-on: ubuntu-latest

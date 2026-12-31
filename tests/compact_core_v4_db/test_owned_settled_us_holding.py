@@ -240,12 +240,21 @@ class OwnedSettledUSHolding(native.NativeBalanceCadence):
             receipts=db.execute(sa.select(self.g.receipts.c.digest).where(self.g.receipts.c.attempt_id=="a",
                 self.g.receipts.c.digest!=mark["receipt_digest"])).scalars().all()
         self.assertEqual(1,len(receipts))
-        for changes in ({"receipt_digest":receipts[0]},{"account":"foreign"},{"proof_digest":"f"*64},{"writer_term":2}):
+        for changes in ({"receipt_digest":receipts[0]},{"account":"foreign"},{"proof_digest":"f"*64},{"writer_term":2},{"source_digest":"e"*64}):
             with self.engine.begin() as db:db.execute(m.update().values(**changes))
             self.step_balance()
             self.assertNotIn(s,self.rt._workset.pb1_holdings);self.assertEqual(before,self.members())
             self.assertIsNone(self.cadence.snapshot_hint(s));self.assertEqual(1,c.count(self.g.dispatch_journal))
             with self.engine.begin() as db:db.execute(m.update().values(**mark))
+        # Coherent new marker body+digest still cannot replace the exact
+        # original atomic journal, even after an independent owner restart.
+        from trader.compact_core_v4.settlement_inbox import _digest
+        body=dict(mark["proof_body"]);body["proof"]=dict(body["proof"],source_digest="e"*64)
+        with self.engine.begin() as db:db.execute(m.update().values(proof_body=body,proof_digest=_digest(body),source_digest="e"*64))
+        self.restart_owned();self.step_balance()
+        self.assertNotIn(s,self.rt._workset.pb1_holdings);self.assertEqual(before,self.members())
+        self.assertIsNone(self.cadence.snapshot_hint(s));self.assertEqual(1,c.count(self.g.dispatch_journal))
+        with self.engine.begin() as db:db.execute(m.update().values(**mark))
         # Legacy assertion/exact journal alone cannot be reclassified.
         with self.engine.begin() as db:db.execute(m.delete())
         self.step_balance()
@@ -256,8 +265,8 @@ class OwnedSettledUSHolding(native.NativeBalanceCadence):
         self.until(lambda:s in self.rt._workset.pb1_holdings)
         self.assertEqual((set(c.held)|{s},(4*(self.n+1),4)),self.members())
         self.assertEqual(1,c.count(self.g.dispatch_journal))
-        print("US_OWNED_HOLDING_NEGATIVES",dict(load=self.n,partial_wrong_scope_digest_term_and_legacy=5,
-            denied=5,restored_admitted=1,duplicates=0),flush=True)
+        print("US_OWNED_HOLDING_NEGATIVES",dict(load=self.n,partial_wrong_scope_digest_term_source_body_restart_and_legacy=7,
+            denied=7,restored_admitted=1,duplicates=0),flush=True)
 
     def test_actual_owner_revoked_after_lane_mutation_rolls_back(self):
         if BASELINE:self.skipTest("candidate only")
@@ -338,6 +347,39 @@ class OwnedSettledUSHolding(native.NativeBalanceCadence):
         self.hold_wave((s,));self.assertEqual(1,c.count(self.g.dispatch_journal))
         print("US_OWNED_HOLDING_FIRST",dict(load=0,without_config_gets=0,no_lane=True,
             explicit_quota=4,new_member=1,owned_gets=1,native_hold=True,duplicates=0),flush=True)
+
+    def test_superseded_original_and_precommit_expiry_roll_back(self):
+        if BASELINE:self.skipTest("candidate only")
+        self.native_buy();c=self.h.c;s=c.symbol;before=self.members();self.terminal();self.witness_new()
+        import trader.compact_core_v4.us_new_holding_admission as admission
+        from trader.compact_core_v4.balance_poll import IsolatedBalancePoll
+        original=admission._admit;superseded=[]
+        def newer(*args,**kwargs):
+            # Another complete original account GET wins before the lane
+            # transaction; old custody source token may not be reused.
+            rows=tuple(CustodyRow(k,*v) for k,v in self.provider_rows.items())
+            new=IsolatedBalancePoll(self.g,self.source_clock).poll(scope=self.scope,writer_term=1,
+                read_balance=lambda scope:witness(scope,self.account,self.source_clock(),rows))
+            self.assertEqual("BALANCE_SOURCE_VERIFIED",new.status);superseded.append(new.source_token)
+            return original(*args,**kwargs)
+        with patch.object(admission,"_admit",side_effect=newer):
+            self.step_balance()
+        self.assertEqual(1,len(superseded));self.assertNotIn(s,self.rt._workset.pb1_holdings)
+        self.assertEqual(before,self.members());self.assertIsNone(self.cadence.snapshot_hint(s))
+        now=admission.current_native_holding;checks=[]
+        def expire(*args,**kwargs):
+            checks.append(1)
+            if len(checks)==2:self.advance(31)
+            return now(*args,**kwargs)
+        with patch.object(admission,"current_native_holding",side_effect=expire):
+            self.advance(10)
+            self.until(lambda:self.source_status()=="BALANCE_SOURCE_VERIFIED_BUT_EXPIRED")
+        self.assertEqual(2,len(checks));self.assertNotIn(s,self.rt._workset.pb1_holdings)
+        self.assertEqual(before,self.members());self.assertIsNone(self.cadence.snapshot_hint(s))
+        self.step_balance();self.until(lambda:s in self.rt._workset.pb1_holdings)
+        self.assertEqual((set(c.held)|{s},(4*(self.n+1),4)),self.members());self.assertEqual(1,c.count(self.g.dispatch_journal))
+        print("US_OWNED_HOLDING_SOURCE_NEGATIVES",dict(load=self.n,superseded=1,precommit_expiry=1,rollback=True,
+            fresh_retry_admitted=1,duplicates=0),flush=True)
 
 # Avoid repeating inherited cadence tests in this dedicated suite.
 for _name in dir(native.NativeBalanceCadence):

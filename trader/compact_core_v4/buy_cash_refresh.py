@@ -56,6 +56,7 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
         try: debit,fee,spendable=(_micros(x,proof.currency) for x in (proof.debit,proof.fee,proof.spendable))
         except ValueError:return "CASH_REFRESH_AMOUNT_UNPROVEN"
         body=dict(action=identity.action_key,symbol=symbol,attempt_id=attempt_id,proof={k:str(v) if isinstance(v,Decimal) else v for k,v in asdict(proof).items()})
+        if native_us:body["native_us_terminal"]="US_NATIVE_TERMINAL_BUY_CASH_V1"
         if cancellation is not None:body["cancellation"]={k:v.isoformat() if k=="trade_date" else v for k,v in asdict(cancellation).items()}
         digest=_digest(body)
         with self.engine.begin() as c:
@@ -77,6 +78,7 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                         "writer_term":proof.writer_term,"snapshot_id":proof.snapshot_id,"proof_digest":digest,
                         "source_digest":proof.source_digest}
                     if (marker is None or any(marker[x]!=v for x,v in expected.items())
+                            or marker["proof_body"]!=body or _digest(marker["proof_body"])!=old["proof_digest"]
                             or not isinstance(marker["receipt_digest"],str) or len(marker["receipt_digest"])!=64
                             or any(x not in "0123456789abcdef" for x in marker["receipt_digest"])):
                         return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
@@ -259,7 +261,7 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                 c.execute(self.buy.native_us_terminal_cash.insert().values(**key,attempt_id=attempt_id,
                     epoch=identity.trading_epoch_id,symbol=symbol,action_key=identity.action_key,
                     writer_term=proof.writer_term,snapshot_id=proof.snapshot_id,proof_digest=digest,
-                    source_digest=proof.source_digest,receipt_digest=receipts[0]["digest"]))
+                    source_digest=proof.source_digest,receipt_digest=receipts[0]["digest"],proof_body=body))
             c.execute(self.buy.reserved.update().where(self.buy.reserved.c.attempt_id==attempt_id).values(terminal=True))
             c.execute(self.buy.cash.update().where(self.g._where(self.buy.cash,key)).values(snapshot_id=proof.snapshot_id,spendable_micros=spendable,uncertain=False,revision=cash["revision"]+1))
             if native_us and not source_clock_current(_us_source,_us_scope,_us_clock()):

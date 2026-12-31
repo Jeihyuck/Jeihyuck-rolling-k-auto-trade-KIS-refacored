@@ -91,8 +91,6 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
             br=runtime._cash_gate.reserved
             reserve=db.execute(sa.select(br).where(br.c.attempt_id==attempt_id)).mappings().one()
             if reserve["qty"]!=p.quantity or reserve["filled_qty"]!=p.quantity:raise _RosterUnproven()
-            if automatic and not native_terminal_marker_current(db,runtime,identity,symbol,attempt_id,client_key,receipt_digest,reserve,term):
-                raise _RosterUnproven()
             a,t=g.actions,g.attempts
             action=db.execute(sa.select(a).where(a.c.action_key==identity.action_key)).mappings().one()
             attempt=db.execute(sa.select(t).where(t.c.attempt_id==attempt_id)).mappings().one()
@@ -113,6 +111,8 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
             if not aliases or db.execute(sa.select(k.c.attempt_id).where(k.c.market=="US",
                     k.c.account==account["account"],k.c.trade_date==scope.trading_date,k.c.exchange==ack["exchange"],
                     k.c.attempt_id!=attempt_id,k.c.broker_order_no.in_(aliases)).limit(1)).first():raise _RosterUnproven()
+            if automatic and not native_terminal_marker_current(db,runtime,identity,symbol,attempt_id,client_key,receipt_digest,reserve,term,ack):
+                raise _RosterUnproven()
             rec=g.receipts
             row=db.execute(sa.select(rec).where(rec.c.digest==receipt_digest)).mappings().one()
             if (row["market"],row["account"],row["symbol"],row["attempt_id"],row["state"])!=(

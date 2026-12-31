@@ -1,12 +1,15 @@
 """Owned US native BUY-to-PB1 roster bridge; no new broker or order authority."""
 from dataclasses import dataclass,replace
 from datetime import date,datetime,timedelta
+from decimal import Decimal
 from threading import current_thread
 import sqlalchemy as sa
 
 from trader.execution_state import SemanticActionIdentity
 from .decision_events import Lane
 from .settlement_inbox import _digest
+from .buy_cash_gate import _micros
+from .original_ack_identity import original_ack_aliases
 from .balance_poll import AccountCustodyRefreshResult,IsolatedBalancePoll,refresh_pb1_custody_from_account
 from .balance_custody_evidence import account_balance_current,account_source_digest
 from .recovery_sources import CustodyRow,balance_rows_digest
@@ -74,7 +77,7 @@ def _lane_capacity(rt,configured):
     if row is None:return configured if not rt._workset.pb1_holdings else None
     return row.symbol_capacity if row.term==rt._writer_term and type(row.symbol_capacity) is int and 0<row.symbol_capacity<=2_147_483_647 and (configured is None or configured==row.symbol_capacity) else None
 
-def native_terminal_marker_current(db,rt,ident,symbol,attempt,client,digest,reserve,term):
+def native_terminal_marker_current(db,rt,ident,symbol,attempt,client,digest,reserve,term,ack):
     """Exact persisted native terminal cash and original BUY economic lineage."""
     g=rt._gateway;scope=rt._scope;m=rt._cash_gate.native_us_terminal_cash;j=rt._cash_gate.cash_refreshes
     marker=db.execute(sa.select(m).where(m.c.attempt_id==attempt)).mappings().one_or_none()
@@ -86,7 +89,8 @@ def native_terminal_marker_current(db,rt,ident,symbol,attempt,client,digest,rese
             or reserve["qty"]<=0 or reserve["qty"]!=reserve["filled_qty"]
             or reserve["currency"]!="USD" or reserve["native_kr_order_required"] is not False
             or reserve["native_tqqq_buy_proof"] is not None or reserve["infinite_trade_date"] is not None
-            or type(marker["writer_term"]) is not int or not 0<marker["writer_term"]<=term
+            or type(marker["writer_term"]) is not int or type(reserve["writer_term"]) is not int
+            or not 0<reserve["writer_term"]<=marker["writer_term"]<=term
             or marker["receipt_digest"]!=digest
             or not all(_sha(marker[k]) for k in ("receipt_digest","source_digest","proof_digest"))
             or not isinstance(marker["snapshot_id"],str) or not marker["snapshot_id"]
@@ -94,6 +98,30 @@ def native_terminal_marker_current(db,rt,ident,symbol,attempt,client,digest,rese
             or not isinstance(journal["previous_snapshot_id"],str) or not journal["previous_snapshot_id"]
             or journal["previous_snapshot_id"]==journal["snapshot_id"]):
         return False
+    body=marker["proof_body"]
+    if (not isinstance(body,dict) or set(body)!={"action","symbol","attempt_id","proof","native_us_terminal"}
+            or body["native_us_terminal"]!="US_NATIVE_TERMINAL_BUY_CASH_V1" or body["action"]!=ident.action_key
+            or body["symbol"]!=symbol or body["attempt_id"]!=attempt or _digest(body)!=marker["proof_digest"]):
+        return False
+    proof=body["proof"]
+    if (not isinstance(proof,dict) or set(proof)!={"previous_snapshot_id","snapshot_id","revision","writer_term",
+            "broker_order_no","exchange","currency","debit","fee","spendable","source_digest",
+            "authoritative","spendable_after_debit_before_local_reserves"}
+            or proof["previous_snapshot_id"]!=journal["previous_snapshot_id"] or proof["snapshot_id"]!=marker["snapshot_id"]
+            or type(proof["revision"]) is not int or proof["revision"]<0
+            or type(proof["writer_term"]) is not int or proof["writer_term"]!=marker["writer_term"]
+            or proof["source_digest"]!=marker["source_digest"] or proof["currency"]!="USD"
+            or proof["authoritative"] is not True or proof["spendable_after_debit_before_local_reserves"] is not True
+            or proof["exchange"]!=ack["exchange"] or proof["broker_order_no"] not in original_ack_aliases("US",ack["broker_order_no"])
+            or any(not isinstance(proof[k],str) for k in ("debit","fee","spendable"))):
+        return False
+    try:
+        amounts=tuple(Decimal(proof[k]) for k in ("debit","fee","spendable"))
+        if (any(not v.is_finite() or v<0 for v in amounts)
+                or _micros(amounts[0],"USD")!=reserve["filled_cost_micros"]):return False
+        # Preserve original decimal geometry, not floating reconstruction.
+        for n in amounts:_micros(n,"USD")
+    except (ValueError,TypeError,ArithmeticError):return False
     candidate=db.execute(_candidate_query(rt,{symbol})).mappings().one_or_none()
     if (candidate is None or candidate["n"]!=1 or candidate["attempt_id"]!=attempt or candidate["receipt_digest"]!=digest
             or candidate["client_key"]!=client or candidate["action_key"]!=ident.action_key
