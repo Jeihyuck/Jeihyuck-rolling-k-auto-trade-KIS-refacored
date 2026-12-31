@@ -7,7 +7,7 @@ is also shared by Stage4; an old blocked callback is never replaced by TTL.
 """
 from datetime import datetime,timedelta
 from math import isfinite
-from threading import Lock
+from threading import Lock,current_thread
 from time import monotonic
 
 from .kr_session_runtime import IsolatedKRSessionRuntime
@@ -26,11 +26,12 @@ class IsolatedOwnedNativeBalanceCadence:
     writer or newer balance generation may invalidate them before use.
     The existing runtime/gateway/pre-I/O checks remain sole authority.
     """
-    def __init__(self,*,runtime,read_balance,interval=10.,initial_delay=1.,clock=monotonic):
+    def __init__(self,*,runtime,read_balance,interval=10.,initial_delay=1.,clock=monotonic,initial_pb1_capacity_per_symbol=None):
         if (type(runtime) not in (IsolatedKRSessionRuntime,IsolatedPreparedUSSessionRuntime)
                 or runtime._gateway.engine.dialect.name!="postgresql" or not callable(read_balance) or not callable(clock)
                 or type(interval) not in (int,float) or not isfinite(interval) or not _MIN_INTERVAL<=interval<=_MAX_INTERVAL
-                or type(initial_delay) not in (int,float) or not isfinite(initial_delay) or not 0<=initial_delay<=5):
+                or type(initial_delay) not in (int,float) or not isfinite(initial_delay) or not 0<=initial_delay<=5
+                or initial_pb1_capacity_per_symbol is not None and (type(initial_pb1_capacity_per_symbol) is not int or not 1<=initial_pb1_capacity_per_symbol<=2_147_483_647)):
             raise ValueError("exact isolated native balance source and bounded cadence required")
         self._rt=runtime;self._source=read_balance;self._clock=clock;self._interval=float(interval)
         self._initial_delay=float(initial_delay)
@@ -38,7 +39,8 @@ class IsolatedOwnedNativeBalanceCadence:
         self._next=None;self._last_end=None;self._notice=0
         self._last_success=False;self._last_status="NOT_STARTED"
         self._observed=None;self._token=None;self._hints={};self._calls=0
-        self._elapsed_ms=None
+        self._elapsed_ms=None;self._admissions=();self._admission_thread=None
+        self._initial_pb1_capacity_per_symbol=initial_pb1_capacity_per_symbol
 
     def _bind(self,owner):
         with self._guard:
@@ -66,6 +68,8 @@ class IsolatedOwnedNativeBalanceCadence:
 
     def step(self,owner):
         if owner is not self._owner or not owner._owned_balance_active():return "BALANCE_SESSION_FENCED"
+        if self._rt._scope.market=="US" and owner._threads.get("native_balance") is not current_thread():
+            return "BALANCE_SESSION_FENCED"
         if not self._active.acquire(blocking=False):return "BALANCE_CADENCE_BUSY"
         try:
             start=self._clock()
@@ -82,7 +86,12 @@ class IsolatedOwnedNativeBalanceCadence:
                 # existing durable original account physical ownership.
                 value=self._source(scope)
                 return value if owner._owned_balance_active() else None
-            try:result=self._rt.refresh_pb1_balance_source(read_balance=read)
+            self._admission_thread=current_thread()
+            try:
+                if self._rt._scope.market=="US":
+                    result=self._rt.refresh_pb1_balance_source(read_balance=read,_owned_admission=(self,owner))
+                else:
+                    result=self._rt.refresh_pb1_balance_source(read_balance=read)
             except Exception:
                 result=AccountCustodyRefreshResult("BALANCE_CADENCE_SOURCE_UNPROVEN",retry_after_seconds=_MIN_INTERVAL)
             if type(result) is not AccountCustodyRefreshResult:
@@ -104,6 +113,7 @@ class IsolatedOwnedNativeBalanceCadence:
                     "BALANCE_SOURCE_VERIFIED_BUT_EXPIRED" if result.source_status=="BALANCE_SOURCE_VERIFIED" and not valid_source else result.source_status)
                 self._elapsed_ms=(end-start)*1000 if valid_clock else None
                 self._last_end=end if valid_clock else None
+                self._admissions=result.new_holding_admissions if owner_current else ()
                 # A newer complete source replaces hints, even when a held
                 # symbol is missing. Failed actual reads never refresh age.
                 if valid_source:
@@ -123,7 +133,9 @@ class IsolatedOwnedNativeBalanceCadence:
                     if result.source_status=="BALANCE_READ_ACTIVE":delay=min(_MIN_INTERVAL,delay)
                     self._next=end+delay
                 return self._last_status
-        finally:self._active.release()
+        finally:
+            self._admission_thread=None
+            self._active.release()
 
     def snapshot_hint(self,symbol):
         """Read candidate ID only if its original source timestamp is alive.
@@ -146,7 +158,7 @@ class IsolatedOwnedNativeBalanceCadence:
             owner=self._owner;observed=self._observed;symbols=tuple(sorted(self._hints))
             result=dict(status=self._last_status,native_callbacks=self._calls,
                 original_observed_at=observed.isoformat() if observed is not None else None,
-                snapshot_hint_symbols=symbols,elapsed_ms=self._elapsed_ms,
+                snapshot_hint_symbols=symbols,elapsed_ms=self._elapsed_ms,new_holding_admissions=self._admissions,
                 next_due_monotonic=self._next if self._finite(self._next) else None,receipt_notice=self._notice,
                 note="historical candidate snapshot hints only; final account/quote/order fences remain authoritative")
         try:
