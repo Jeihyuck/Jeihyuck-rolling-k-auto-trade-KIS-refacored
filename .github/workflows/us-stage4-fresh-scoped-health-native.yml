@@ -57,7 +57,7 @@ jobs:
 
       - name: Real native BUY and canonical SELL preclaim route same-input replay
         run: |
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 PBCORE_TEST_POSTGRES_URL="postgresql+psycopg://fixture:fixture@127.0.0.1:55439/us_ci" python - <<'PY'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_SCOPED_PRECLAIM_PERF=1 PBCORE_TEST_POSTGRES_URL="postgresql+psycopg://fixture:fixture@127.0.0.1:55439/us_ci" python - <<'PY'
           import sys
           def guard(event,args):
               if event in ("socket.connect","socket.getaddrinfo"):

@@ -76,6 +76,7 @@ def real_worker_setup(e,m):
     m.setattr(worker_module,"read_worker_health",reader)
     return router,repos,status,refresh_health
 
+@pytest.mark.skipif(os.getenv("US_SCOPED_PRECLAIM_PERF")!="1",reason="mandatory dedicated same-input benchmark")
 def test_same_input_real_worker_native_full_buy_route_scope_fusion(amgn_pg_engine,monkeypatch,tmp_path,caplog):
     e=amgn_pg_engine
     router,repos,worker,refresh=real_worker_setup(e,monkeypatch)
@@ -157,6 +158,7 @@ def actual_sell_case(e,m,tmp_path,caplog,arm,*,fault=None):
     """
     tmp_path.mkdir(parents=True,exist_ok=True)
     from trader.us.execution import order_router as router, recovery_identity
+    from trader.us.pb1 import us_exit_engine
     from trader.us.db import repos
     m.setenv(SELL_SCOPE_FLAG,arm)
     m.setenv(WORKER_SCOPE_FLAG,"0")
@@ -164,7 +166,21 @@ def actual_sell_case(e,m,tmp_path,caplog,arm,*,fault=None):
     original_bind=recovery_identity.bind_existing_standard_order_buy_source
     original_append=repos.append_us_order_event
     binds=[];outbox=[];sample={}
+    ready={};boundary=[]
+    actual_generate=us_exit_engine.generate_exit_intents
+    actual_mark=router.OrderRouteLatency.mark
     counts={"sql":0,"checkout":0};active=[False]
+    def generate(*args,**kwargs):
+        intents=actual_generate(*args,**kwargs)
+        sells=[i for i in intents if i.get("side")=="SELL"]
+        if len(sells)==1:
+            ready.update(intent=sells[0],mono=time.monotonic())
+        return intents
+    def mark(trace,phase):
+        observed=actual_mark(trace,phase)
+        if active[0] and phase=="broker_boundary":
+            boundary.append(observed)
+        return observed
     def sql(*_):
         if active[0]:counts["sql"]+=1
     def checkout(*_):
@@ -214,6 +230,11 @@ def actual_sell_case(e,m,tmp_path,caplog,arm,*,fault=None):
                     assert c.execute(text("SELECT qty_filled FROM us_orders WHERE client_order_key='ci-eight-original-buy'")).scalar_one()==0
             raise ExpectedNoNativeOrder()
         assert result["status"]=="ACK",result
+        assert ready.get("intent") is intent and len(boundary)==1
+        assert boundary[0]>=ready["mono"]
+        # Test-local actual producer return -> actual router callback seam.
+        # Never replace a missing production trace timestamp with a fake zero.
+        sample["exit_engine_return_to_adapter_boundary_ms"]=(boundary[0]-ready["mono"])*1000
         assert len(binds)==2 and len(outbox)==1
         assert (binds[-1] is outbox[0]) == (arm=="1")
         rows=[r.getMessage().split(" evidence=",1)[1] for r in caplog.records
@@ -222,9 +243,12 @@ def actual_sell_case(e,m,tmp_path,caplog,arm,*,fault=None):
             points=json.loads(rows[-1])["elapsed_ms"]
             for key in ("risk_gate_passed_to_claim_prepared_ms","claim_prepared_to_submit_ready_ms",
                         "submit_ready_to_broker_boundary_ms","strategy_decision_ready_to_broker_boundary_ms"):
-                if key in points:sample[key]=points[key]
+                if isinstance(points.get(key),(float,int)):
+                    sample[key]=points[key]
         return result
     m.setattr(router,"route_order",wrapped)
+    m.setattr(router.OrderRouteLatency,"mark",mark)
+    m.setattr(us_exit_engine,"generate_exit_intents",generate)
     m.setattr(recovery_identity,"bind_existing_standard_order_buy_source",bind)
     m.setattr(repos,"append_us_order_event",append)
     event.listen(e,"before_cursor_execute",sql);event.listen(e.pool,"checkout",checkout)
@@ -238,6 +262,7 @@ def actual_sell_case(e,m,tmp_path,caplog,arm,*,fault=None):
         event.remove(e,"before_cursor_execute",sql);event.remove(e.pool,"checkout",checkout)
     return sample
 
+@pytest.mark.skipif(os.getenv("US_SCOPED_PRECLAIM_PERF")!="1",reason="mandatory dedicated full lifecycle benchmark")
 def test_full_canonical_sell_route_same_economics_and_atomic_scope(amgn_pg_engine,monkeypatch,tmp_path,caplog):
     e=amgn_pg_engine
     caplog.set_level("INFO",logger="trader.us.execution.submit_latency_trace")
