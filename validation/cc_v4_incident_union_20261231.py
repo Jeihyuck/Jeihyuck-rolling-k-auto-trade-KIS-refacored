@@ -43,7 +43,8 @@ def resolve_validation_only(root,path):
              "            if self._terminal_cash_cadence is not None:\n                steps[\"native_terminal_cash\"]=lambda:self._terminal_cash_cadence.step(self)\n",
              "            if self._minute_entry is not None:\n                steps[\"entry\"]=self._claim_entry\n                steps.update({f\"minute:{i}\":lambda:self._minute_entry.step(self) for i in range(self._minute_entry._workers)})\n            if self._terminal_cash_cadence is not None:\n                steps[\"native_terminal_cash\"]=lambda:self._terminal_cash_cadence.step(self)\n"),
         ]
-        dedicated=len(chunks)==1
+        dedicated=len(chunks)==1 and chunks[0].group(0).endswith(">>>>>>> 05e8f1a9ffad10f5addf2536d5e31e1d960f3386\n")
+        kodex=len(chunks)==1 and chunks[0].group(0).endswith(">>>>>>> 01c230fb0c7c70cfb7163ce293def26abf458840\n")
         if dedicated:
             # Exact #856 adds one separate TQQQ source worker to already
             # resolved prior20 minute + ordinary terminal constructor.
@@ -51,6 +52,11 @@ def resolve_validation_only(root,path):
             expected=[("                 term, interval=.05, protection_workers=2,balance_cadence=None,minute_entry=None,terminal_cash_cadence=None):\n",
                        "                 term, interval=.05, protection_workers=2,balance_cadence=None,terminal_cash_cadence=None,tqqq_terminal_cash_cadence=None):\n",
                        "                 term, interval=.05, protection_workers=2,balance_cadence=None,minute_entry=None,terminal_cash_cadence=None,tqqq_terminal_cash_cadence=None):\n")]
+        elif kodex:
+            # Exact prior22 constructor plus #857 separate KR-only source.
+            expected=[("                 term, interval=.05, protection_workers=2,balance_cadence=None,minute_entry=None,terminal_cash_cadence=None,tqqq_terminal_cash_cadence=None):\n",
+                       "                 term, interval=.05, protection_workers=2,balance_cadence=None,terminal_cash_cadence=None,tqqq_terminal_cash_cadence=None,\n                 kodex_terminal_cash_cadence=None):\n",
+                       "                 term, interval=.05, protection_workers=2,balance_cadence=None,minute_entry=None,terminal_cash_cadence=None,tqqq_terminal_cash_cadence=None,\n                 kodex_terminal_cash_cadence=None):\n")]
         assert len(chunks)==len(expected),(path,len(chunks))
         for m,(a,b,_) in zip(chunks,expected):
             assert (m.group(1),m.group(2))==(a,b),(path,m.group(0))
@@ -69,8 +75,9 @@ def resolve_validation_only(root,path):
         ):
             assert body.count(required)==1,(path,required)
         if dedicated:
+            assert body.count("or terminal_cash_cadence._rt is not rt or terminal_cash_cadence._dedicated_tqqq)")==1
+        if dedicated or kodex:
             for required in (
-                'or terminal_cash_cadence._rt is not rt or terminal_cash_cadence._dedicated_tqqq)',
                 'or tqqq_terminal_cash_cadence is not None and (self._market!="US"',
                 'or tqqq_terminal_cash_cadence._rt is not rt or not tqqq_terminal_cash_cadence._dedicated_tqqq',
                 'or tqqq_terminal_cash_cadence is terminal_cash_cadence)',
@@ -78,6 +85,19 @@ def resolve_validation_only(root,path):
                 'if tqqq_terminal_cash_cadence is not None and not tqqq_terminal_cash_cadence._bind(self):',
                 'self._tqqq_terminal_cash_cadence.note_current_receipt(self)',
                 'steps["native_tqqq_terminal_cash"]=lambda:self._tqqq_terminal_cash_cadence.step(self)',
+            ):
+                assert body.count(required)==1,(path,required)
+        if kodex:
+            for required in (
+                'or terminal_cash_cadence._rt is not rt or terminal_cash_cadence._dedicated_tqqq or terminal_cash_cadence._dedicated_kodex)',
+                'or kodex_terminal_cash_cadence is not None and (self._market!="KR"',
+                'or type(kodex_terminal_cash_cadence) is not IsolatedOwnedTerminalBuyCashCadence',
+                'or kodex_terminal_cash_cadence._rt is not rt or not kodex_terminal_cash_cadence._dedicated_kodex',
+                'or kodex_terminal_cash_cadence is terminal_cash_cadence)',
+                'self._kodex_terminal_cash_cadence=kodex_terminal_cash_cadence',
+                'if kodex_terminal_cash_cadence is not None and not kodex_terminal_cash_cadence._bind(self):',
+                'self._kodex_terminal_cash_cadence.note_current_receipt(self)',
+                'steps["native_kodex_terminal_cash"]=lambda:self._kodex_terminal_cash_cadence.step(self)',
             ):
                 assert body.count(required)==1,(path,required)
         ast.parse(body,filename=path)
