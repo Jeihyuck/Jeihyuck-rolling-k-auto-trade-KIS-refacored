@@ -24,8 +24,9 @@ class DedicatedCashBaseline(native.TQQQRuntime):
         super().setUp()
 
     def full(self,held):
+        from test_owned_tqqq_health import OwnedTQQQHealth
         self.init(held=held,available="1000" if held else "250")
-        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.claim()).status)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(OwnedTQQQHealth.native_claim(self,self,"53")).status)
         arm=self.arm_inputs()
         if not held:arm["identity"]=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,
             "TQQQ_INFINITE",self.newid,"TQQQ_INFINITE_BUY",self.us.trading_date,action_instance=self.us.trading_date.isoformat())
