@@ -10,6 +10,7 @@ from datetime import datetime,timedelta
 from decimal import Decimal
 from hashlib import sha256
 from math import isfinite
+from time import monotonic
 from types import SimpleNamespace
 
 import sqlalchemy as sa
@@ -98,12 +99,17 @@ def _guard(rt,db,claim,h,account):
 class _Expired(Exception):pass
 
 
+_LOCK_CONTENDED=object()
+_MAX_LOCK_ATTEMPTS=3
+_RETRY_BUDGET_SECONDS=.050
+
+
 def complete_native_threshold_hold(rt,claim,*,native,writer_term,custody_snapshot_id,verified_fresh_custody):
     """Optional exact proof update, otherwise the former generic NO_ORDER.
 
     All locks match the existing reservation order. Bounded PostgreSQL
-    timeouts are diagnostic only: contention yields no proof, not a new
-    permission or retry. Do not wait for unrelated recovery before a SELL.
+    timeouts are diagnostic only: transient pre-write lock refusal may
+    retry at most three independent current-proof attempts; otherwise no proof. Do not wait for unrelated recovery before a SELL.
     """
     if verified_fresh_custody is not True or not _text(custody_snapshot_id) or not custody_snapshot_id.startswith("account-balance-"):
         return False
@@ -122,55 +128,75 @@ def complete_native_threshold_hold(rt,claim,*,native,writer_term,custody_snapsho
     key=inbox.key(claim.scope,claim.lane);payload,digest=encode(claim.item)
     exact=(e.c.lane_key==key,e.c.identity==claim.identity,e.c.symbol==event.symbol,e.c.token==claim.token,
         e.c.term==claim.term,e.c.state=="CLAIMED",e.c.digest==digest,e.c.payload==payload,e.c.urgent_hard.is_(False))
-    try:
-        with inbox.engine.begin() as db:
-            if db.dialect.name=="postgresql":
-                db.execute(sa.select(sa.func.set_config("lock_timeout","10ms",True),sa.func.set_config("statement_timeout","50ms",True)))
-            lane=inbox._lock(db,key)
-            if lane is None or lane["term"]!=claim.term:return False
-            if db.execute(sa.select(e.c.identity).where(*exact)).first() is None:return False
-            writer=g._locked(db,g.writer,account,"term")
-            if writer is None or writer["term"]!=writer_term or writer["epoch"]!=claim.scope.epoch:return False
-            custody=_guard(rt,db,claim,h,account)
-            if (custody is None or custody["uncertain"] is not False
-                    or custody["snapshot_id"]!=custody_snapshot_id or (custody["holding"],custody["orderable"])!=(h.quantity,h.orderable)
-                    or custody["owner_count"]!=1 or custody["owner_exact"]!=1
-                    or any(custody[k] for k in ("sell_active","buy_active","receipt_pending","action_active","sell_linked","buy_linked"))):
-                return False
-            ident=SimpleNamespace(strategy_owner="PB1",lifecycle_id=h.cycle_id)
-            if not account_balance_current(custody,claim.scope,ident,writer_term,clock,conn=db,gateway=g):return False
-            pos=frozen["position"];contract=frozen["contract"]
-            ledger=read_stage_ledger(db,g,scope=claim.scope,symbol=event.symbol,cycle=h.cycle_id,
-                native_lifecycle=pos["position_lifecycle_id"],portfolio_epoch=pos["portfolio_epoch_id"],
-                contract_sha=contract["sha256"],outcomes=rt._sell.outcomes,events=e,include_runner=contract.get("runner_version")=="US_V3")
-            if ledger.status!="KR_NATIVE_STAGE_LEDGER_VERIFIED" or ledger.states!={} or ledger.next_stage!="TP1" or not _sha(ledger.digest):return False
-            source=custody["account_source_proof"]
-            observed=datetime.fromisoformat(source["observed"])
-            def proof_current():
-                return (native==frozen and current() and observed<=clock()<observed+timedelta(seconds=30))
-            if not proof_current():return False
-            now=clock()
-            body=dict(kind=KIND,event_id=claim.identity,event_digest=digest,account=account["account"],
-                epoch=claim.scope.epoch,date=claim.scope.trading_date.isoformat(),symbol=event.symbol,
-                clock_source=event.clock_source.value,source_at=event.source_at.isoformat(),observed_at=event.observed_at.isoformat(),
-                completed_at=now.isoformat(),max_age_s=age.total_seconds(),writer_term=writer_term,lane_term=claim.term,
-                cycle=h.cycle_id,native_lifecycle=pos["position_lifecycle_id"],portfolio_epoch=pos["portfolio_epoch_id"],
-                holding=h.quantity,orderable=h.orderable,snapshot=custody_snapshot_id,revision=custody["revision"],
-                balance_observed=source["observed"],source_token=source["source_token"],source_digest=source["source_digest"],
-                rows_sha256=source["rows_sha256"],contract_sha=contract["sha256"],position_digest=pos_digest,stage_digest=ledger.digest,
-                stage="TP1",stop_reason="PAPER_STOP_NO_TRIGGER",tp_reason="TP_THRESHOLD_NOT_MET",native_qty=0,
-                native_tick_id=frozen["native_tick_id"],native_price_field=frozen["native_price_field"],
-                native_mark=str(Decimal(str(frozen["native_mark"]))),entry_price=float(pos["avg_buy_price"]),
-                hard_stop=float(hard),reason=REASON)
-            stored=kr_proof_digest(body)
-            if not valid_native_threshold_hold(body,stored,claim,writer_term,REASON,digest):return False
-            result=db.execute(e.update().where(*exact).values(state="NO_ORDER",no_order_reason=REASON,token=None,term=None,
-                coverage_proof=body,coverage_digest=stored))
-            if not proof_current():raise _Expired()
-            return result.rowcount==1
-    except (_Expired,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
-        return False
+    def attempt():
+        wrote=False
+        try:
+            with inbox.engine.begin() as db:
+                if db.dialect.name=="postgresql":
+                    db.execute(sa.select(sa.func.set_config("lock_timeout","10ms",True),sa.func.set_config("statement_timeout","50ms",True)))
+                lane=inbox._lock(db,key)
+                if lane is None or lane["term"]!=claim.term:return False
+                if db.execute(sa.select(e.c.identity).where(*exact)).first() is None:return False
+                writer=g._locked(db,g.writer,account,"term")
+                if writer is None or writer["term"]!=writer_term or writer["epoch"]!=claim.scope.epoch:return False
+                custody=_guard(rt,db,claim,h,account)
+                if (custody is None or custody["uncertain"] is not False
+                        or custody["snapshot_id"]!=custody_snapshot_id or (custody["holding"],custody["orderable"])!=(h.quantity,h.orderable)
+                        or custody["owner_count"]!=1 or custody["owner_exact"]!=1
+                        or any(custody[k] for k in ("sell_active","buy_active","receipt_pending","action_active","sell_linked","buy_linked"))):
+                    return False
+                ident=SimpleNamespace(strategy_owner="PB1",lifecycle_id=h.cycle_id)
+                if not account_balance_current(custody,claim.scope,ident,writer_term,clock,conn=db,gateway=g):return False
+                pos=frozen["position"];contract=frozen["contract"]
+                ledger=read_stage_ledger(db,g,scope=claim.scope,symbol=event.symbol,cycle=h.cycle_id,
+                    native_lifecycle=pos["position_lifecycle_id"],portfolio_epoch=pos["portfolio_epoch_id"],
+                    contract_sha=contract["sha256"],outcomes=rt._sell.outcomes,events=e,include_runner=contract.get("runner_version")=="US_V3")
+                if ledger.status!="KR_NATIVE_STAGE_LEDGER_VERIFIED" or ledger.states!={} or ledger.next_stage!="TP1" or not _sha(ledger.digest):return False
+                source=custody["account_source_proof"]
+                observed=datetime.fromisoformat(source["observed"])
+                def proof_current():
+                    return (native==frozen and current() and observed<=clock()<observed+timedelta(seconds=30))
+                if not proof_current():return False
+                now=clock()
+                body=dict(kind=KIND,event_id=claim.identity,event_digest=digest,account=account["account"],
+                    epoch=claim.scope.epoch,date=claim.scope.trading_date.isoformat(),symbol=event.symbol,
+                    clock_source=event.clock_source.value,source_at=event.source_at.isoformat(),observed_at=event.observed_at.isoformat(),
+                    completed_at=now.isoformat(),max_age_s=age.total_seconds(),writer_term=writer_term,lane_term=claim.term,
+                    cycle=h.cycle_id,native_lifecycle=pos["position_lifecycle_id"],portfolio_epoch=pos["portfolio_epoch_id"],
+                    holding=h.quantity,orderable=h.orderable,snapshot=custody_snapshot_id,revision=custody["revision"],
+                    balance_observed=source["observed"],source_token=source["source_token"],source_digest=source["source_digest"],
+                    rows_sha256=source["rows_sha256"],contract_sha=contract["sha256"],position_digest=pos_digest,stage_digest=ledger.digest,
+                    stage="TP1",stop_reason="PAPER_STOP_NO_TRIGGER",tp_reason="TP_THRESHOLD_NOT_MET",native_qty=0,
+                    native_tick_id=frozen["native_tick_id"],native_price_field=frozen["native_price_field"],
+                    native_mark=str(Decimal(str(frozen["native_mark"]))),entry_price=float(pos["avg_buy_price"]),
+                    hard_stop=float(hard),reason=REASON)
+                stored=kr_proof_digest(body)
+                if not valid_native_threshold_hold(body,stored,claim,writer_term,REASON,digest):return False
+                wrote=True
+                result=db.execute(e.update().where(*exact).values(state="NO_ORDER",no_order_reason=REASON,token=None,term=None,
+                    coverage_proof=body,coverage_digest=stored))
+                if not proof_current():raise _Expired()
+                return result.rowcount==1
+        except sa.exc.DBAPIError as exc:
+            # Only an exact PostgreSQL lock refusal before any proof write
+            # can be retried. The context rolled back/released all locks.
+            state=getattr(exc.orig,"pgcode",None) or getattr(exc.orig,"sqlstate",None)
+            return _LOCK_CONTENDED if not wrote and state=="55P03" else False
+        except (_Expired,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
+            return False
 
+    # A short contention refusal is not missing native evidence. Retry
+    # only independent rolled-back lock failures before proof write. The
+    # original strategy outcome and fallback are otherwise unchanged.
+    # No sleep while any lock is held; max attempts and retry-start budget
+    # are separate from the existing 10ms lock / 50ms statement limits.
+    started=monotonic()
+    for index in range(_MAX_LOCK_ATTEMPTS):
+        if index and (monotonic()-started>=_RETRY_BUDGET_SECONDS or native!=frozen or not current()):
+            return False
+        result=attempt()
+        if result is not _LOCK_CONTENDED:return result
+    return False
 
 def valid_native_threshold_hold(body,stored,claim,term,reason,digest):
     """Historical diagnostic only; no current custody or execution authority."""
