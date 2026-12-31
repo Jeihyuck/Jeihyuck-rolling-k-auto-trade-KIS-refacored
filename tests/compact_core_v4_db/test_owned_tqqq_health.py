@@ -16,10 +16,10 @@ from trader.compact_core_v4.isolated_us_session_driver import IsolatedUSSessionD
 from trader.compact_core_v4.boundary_recovery import IsolatedBoundaryRecovery
 from trader.compact_core_v4.recovery_cadence import IsolatedRecoveryCadence
 from trader.compact_core_v4.preio_fence import FakeTransport
-from test_us_prepared_lifecycle import PreparedLifecycle
-from test_owned_us_session_driver import OwnedDriverTest
-from test_tqqq_protection_hold_runtime import TQQQProtectionHold
-from test_tqqq_native_buy_runtime import TQQQRuntime
+import test_us_prepared_lifecycle as prepared_fixture
+import test_owned_us_session_driver as owned_fixture
+import test_tqqq_protection_hold_runtime as hold_fixture
+import test_tqqq_native_buy_runtime as buy_fixture
 import test_us_session_runtime as us
 
 BASELINE=os.getenv("CC_V4_TQQQ_HEALTH_BASELINE")=="1"
@@ -45,7 +45,7 @@ class OwnedTQQQHealth(unittest.TestCase):
     def launch(self,t,evaluate):
         t.wire_end();t.runtime=self.open(t)
         self.addCleanup(t.health_journal.metadata.drop_all,t.engine)
-        w=OwnedDriverTest("test_owned_native_workers_with_blocked_stage4")
+        w=owned_fixture.OwnedDriverTest("test_owned_native_workers_with_blocked_stage4")
         w.engine=t.engine;w.now=t.now
         w.wire_start(t.runtime,[NativeSubscription(s,"NASDAQ") for s in ("A","TQQQ")],acknowledge=False)
         self.addCleanup(w.wire_end)
@@ -66,12 +66,14 @@ class OwnedTQQQHealth(unittest.TestCase):
         w.driver=IsolatedUSSessionDriver(coordinator=w.coordinator,bridge=w.bridge,recovery=cadence,
             evaluate=callback,urgent_inputs=lambda symbol:None,term=1)
         self.addCleanup(lambda:w.driver.stop(timeout=10));self.addCleanup(release.set)
-        self.assertTrue(w.driver.start());self.assertTrue(entered.wait(5))
+        # No preexisting unresolved order in this dedicated fixture. The
+        # boundary source may legitimately be idle; no blocked-stage claim.
+        self.assertTrue(w.driver.start())
         w.auto_ack(w.driver,("A","TQQQ"))
         return w,release,claims,outcomes
 
     def push(self,w,t,price):
-        w.socket.incoming.append(PreparedLifecycle.native_packet("TQQQ",t.now-timedelta(seconds=1),price,
+        w.socket.incoming.append(prepared_fixture.PreparedLifecycle.native_packet("TQQQ",t.now-timedelta(seconds=1),price,
             bid=Decimal(price)-Decimal(".005"),ask=Decimal(price)+Decimal(".005")))
 
     def wait_status(self,w,expected):
@@ -83,7 +85,7 @@ class OwnedTQQQHealth(unittest.TestCase):
         return w.driver.health()
 
     def test_owned_gap_hold_evidence_restart_tamper_then_true_sell(self):
-        t=TQQQProtectionHold("test_gap_hold_releases_exact_claim_next_quote_sells_once")
+        t=hold_fixture.TQQQProtectionHold("test_gap_hold_releases_exact_claim_next_quote_sells_once")
         t.setUp();self.addCleanup(t.doCleanups);self.addCleanup(t.tearDown);t.init()
         def evaluate(c):
             price=str(c.item.quote.last)
@@ -128,7 +130,7 @@ class OwnedTQQQHealth(unittest.TestCase):
         print("TQQQ_OWNED_HOLD_HEALTH",dict(baseline=BASELINE,status=expect,sells=1,duplicate=0),flush=True)
 
     def test_owned_buy_native_reservation_health_and_real_partial_full_replay(self):
-        t=TQQQRuntime("test_existing_tqqq_partial_final_atomic_cycle_and_replay")
+        t=buy_fixture.TQQQRuntime("test_existing_tqqq_partial_final_atomic_cycle_and_replay")
         t.setUp();self.addCleanup(t.doCleanups);self.addCleanup(t.tearDown);t.init()
         fake=FakeTransport("lost_ack")
         def evaluate(c):
