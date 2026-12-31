@@ -273,6 +273,22 @@ class PMBookFixed(PMBookBaseline):
                 j=db.execute(sa.select(sa.func.count()).select_from(c.buy.sell_cash_refreshes)).scalar_one()
                 return row,j
         before=cash_state();self.assertTrue(before[0]["uncertain"]);self.assertEqual(0,before[1])
+        from trader.compact_core_v4.us_prepared_quantity_rebind import verify_cash_terminal,_verify
+        before_member=next(p for p in rt.verified_workset.holding_proof.proven if p.symbol==target)
+        self.assertEqual((10,10,"US_STANDARD","cycle-"+target),
+            (before_member.quantity,before_member.orderable,before_member.owner,before_member.cycle_id))
+        def chain():
+            with c.engine.connect() as db:
+                result=[]
+                for table in (c.g.reservations,c.g.attempts,c.g.ack_bindings,c.g.dispatch_journal):
+                    result.append(dict(db.execute(sa.select(table).where(table.c.attempt_id=="pm-partial")).mappings().one()))
+                result.append(dict(db.execute(sa.select(c.g.actions).where(c.g.actions.c.action_key==ident.action_key)).mappings().one()))
+                result.append(tuple(dict(row) for row in db.execute(sa.select(c.g.receipts).where(c.g.receipts.c.attempt_id=="pm-partial").order_by(c.g.receipts.c.digest)).mappings()))
+                return result
+        retained=chain()
+        self.assertEqual(2,len(retained[-1]));self.assertTrue(all(x["state"]=="APPLIED" for x in retained[-1]))
+        with c.engine.connect() as db:self.assertTrue(verify_cash_terminal(db,rt,target))
+
         self.book_clock[0]=5
         h.until(lambda:self.balance.health()["sell_book_status"]=="SELL_BOOK_READY",seconds=10)
         self.legacy_clock[0]=max(self.legacy_clock[0],self.balance.health()["next_due_monotonic"])
@@ -304,6 +320,37 @@ class PMBookFixed(PMBookBaseline):
         new=self._fresh_owner(handoff,old)
         self.assertIs(new._sell_cash_source,self.cash_source);self.assertEqual(0,new.health()["sell_cash_source_callbacks"])
         self.assertEqual(before,cash_state());self.assertEqual(0,c.count(c.buy.reserved))
+        # Baseline only: actual new PM native source worker has fresh
+        # configuration, nothing carried from AM. The retained AM order
+        # has settled economically but cash stayed uncertain due phase seal.
+        pm=new._rt;self.assertIsNot(pm,rt)
+        member=next(p for p in pm.verified_workset.holding_proof.proven if p.symbol==target)
+        self.assertEqual((5,5,before_member.owner,before_member.cycle_id),
+            (member.quantity,member.orderable,member.owner,member.cycle_id))
+        self.assertEqual(retained,chain())
+        self.assertIsNone(new._sell_book_ready)
+        h.until(lambda:new.health()["next_due_monotonic"] is not None and new.health()["sell_book_due_monotonic"] is not None)
+        self.legacy_clock[0]=max(new.health()["next_due_monotonic"],new.health()["sell_book_due_monotonic"])
+        h.until(lambda:new.health()["original_observed_at"]==c.now.isoformat() and new.health()["native_callbacks"]==1,seconds=10)
+        h.until(lambda:new.health()["sell_book_status"]=="NO_ELIGIBLE_TERMINAL_SELL",seconds=10)
+        self.assertEqual(0,new.health()["sell_book_source_callbacks"]);self.assertEqual(0,new.health()["sell_cash_source_callbacks"])
+        self.assertEqual(1,len(self.book_calls));self.assertEqual(1,len(cash_calls))
+        self.assertEqual(before,cash_state());self.assertEqual(retained,chain())
+        with c.engine.connect() as db:
+            row=dict(db.execute(sa.select(c.g.custody).where(c.g.custody.c.market=="US",c.g.custody.c.account==c.account,
+                c.g.custody.c.symbol==target)).mappings().one())
+            self.assertEqual((5,5,False),(row["holding"],row["orderable"],row["uncertain"]))
+            self.assertFalse(verify_cash_terminal(db,pm,target))
+            # Read-only comparison oracle: exact AM frozen membership and
+            # durable original terminal lineage, no reference is installed
+            # in the real PM worker or used as trade/cash authority.
+            self.assertTrue(_verify(db,pm,before_member,member,row,None,None,pm._gate.clock(),terminal_only=True))
+        self.assertEqual(0,c.count(c.buy.reserved));self.assertEqual(1,len(h.fake.requests))
+        print("V4_PM_PRIOR_AM_TERMINAL_CASH_BASELINE",dict(load=self.load,am_start_qty=10,terminal_sell_qty=5,
+            pm_start_qty=5,current_native_holding=5,original_receipts=2,original_chain_unchanged=True,
+            am_read_only_terminal_verified=True,pm_current_lookup=False,read_only_exact_prior_member_lineage=True,
+            pm_native_source=1,pm_original_book_get=0,pm_alternate_account_get=0,cash_uncertain=True,cash_journal=0,
+            old_cache_not_carried=True,new_buy=0,duplicate=0),flush=True)
         self.assertEqual(1,len(h.fake.requests));self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("V4_PM_ADMITTED_ACCOUNT_SEAL",dict(load=self.load,book_age_seconds=(returns[0]-self.book_calls[0]).total_seconds(),
             original_account_physically_active=True,competitor_get=0,old_cash_mutation=0,old_cash_journal=0,
