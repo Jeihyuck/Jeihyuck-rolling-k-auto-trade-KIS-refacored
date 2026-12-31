@@ -1,7 +1,7 @@
 name: V4 held PM independent book pre-stop actual before and after
 on:
   push:
-    branches: ["validation-cc-v4-pm-split-book-prestop-0101"]
+    branches: ["validation-cc-v4-pm-admitted-account-trace-0101"]
 permissions:
   contents: read
 jobs:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        load: [5,10,15]
+        load: [5]
     services:
       postgres:
         image: postgres:16
@@ -66,7 +66,7 @@ jobs:
           git diff --name-only HEAD -- trader migrations
           git diff --check
           cp "$GITHUB_WORKSPACE/validation/test_owned_pm_split_book_fixed.py" tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py
-          test "$(git hash-object tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py)" = 78a2b51d3216b03116bfe4f34db79ed1750f6439
+          test "$(git hash-object tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py)" = f70b0c7411298ccc729d3f7cb6df834801c2db61
           python - tests/compact_core_v4_db/test_legacy_owned_pm_candidate.py <<'PY'
           import pathlib,sys
           p=pathlib.Path(sys.argv[1]);s=p.read_text()
@@ -90,21 +90,11 @@ jobs:
           assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
           exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
           sys.path.insert(0,"tests/compact_core_v4_db")
-          if sys.argv[1]=="old":
-              names=["test_owned_pm_split_sell_book_baseline.PMBookBaseline."+n for n in
-                  ("test_old_phase_stops_live_protection_while_book_physically_blocked","test_old_pm_successor_loses_new_book_source_config")]
-          else:
-              names=["test_owned_pm_split_sell_book_fixed.PMBookFixed."+n for n in
-                  ("test_book_drain_preserves_old_native_protection_receipt","test_exact_callbacks_and_fresh_successor_config","test_seal_before_physical_original_book_admission","test_admitted_alternate_account_phase_seal_discards_cash_without_overlap")]
-              names+=["test_legacy_pm_pre_stop_drain.LegacyPMDrainAvailability."+n for n in
-                  ("test_native_old_protection_and_current_receipt_during_history_block","test_seal_during_pre_admission_quote_prevents_history_callback")]
-              names+=["test_legacy_owned_observer_candidate.LegacyOwnedCandidate."+n for n in ("test_native_legacy_observation_owned_shared_account_and_canonical_sell","test_blocked_legacy_history_does_not_delay_canonical_sell_and_revoke","test_malformed_original_and_current_native_sibling","test_same_native_clocks_different_event_discards_historical_result","test_stale_missing_only_runtime_with_current_durable_binding_denied","test_zero_canonical_shared_poll_and_new_physical_owner_restart","test_native_replacement_after_final_read_before_publication","test_native_age_crosses_budget_after_final_read_before_publication")]
-              names+=["test_legacy_owned_pm_candidate.LegacyOwnedPMCandidate."+n for n in ("test_am_owned_legacy_preserved_in_actual_pm_successor","test_pending_old_legacy_retained_and_fresh_pm_observer","test_missing_or_substituted_legacy_source_cannot_start_handoff")]
-              names+=["test_owned_phase_handoff_baseline.OwnedPhaseHandoffCandidate."+n for n in ("test_am_reuse_has_no_legal_pm_entry_until_explicit_new_owner","test_pending_old_boundary_keeps_protection_and_latest_native_holdings","test_early_close_and_explicit_kr_pm_disabled_contract")]
+          names=["test_owned_pm_split_sell_book_fixed.PMBookFixed.test_admitted_alternate_account_phase_seal_discards_cash_without_overlap"]
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
-          assert r.wasSuccessful() and r.testsRun==(2 if sys.argv[1]=="old" else 20) and not r.skipped
+          assert r.wasSuccessful() and r.testsRun==1 and not r.skipped
           PY
-          for arm in old new; do
+          for arm in new; do
             cd "$RUNNER_TEMP/pm-$arm"
             env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_PM_LOAD=${{ matrix.load }} CC_V4_DRIVER_LOAD=${{ matrix.load }} CC_V4_LEGACY_PM_DRAIN_FIXED=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/pm_runner.py" "$arm"
           done

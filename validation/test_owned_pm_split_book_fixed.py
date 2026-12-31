@@ -244,7 +244,15 @@ class PMBookFixed(PMBookBaseline):
             self.assertEqual("PERMIT_INVALID_OR_SPENT",rt.dispatch_sell_fake(permit,h.fake,verified_fresh_quote=True))
             self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(rt,ident,target,"pm-partial","pm-partial","299","SELL"))
             out.append(ident)
-        h.evaluate=evaluation;h.push(target,96);h.until(lambda:bool(out),seconds=10);ident=out[0]
+        def traced(claim):
+            try:return evaluation(claim)
+            except Exception as exc:
+                import traceback
+                traceback.print_exc()
+                out.append(exc)
+                raise
+        h.evaluate=traced;h.push(target,96);h.until(lambda:bool(out),seconds=10);ident=out[0]
+        if isinstance(ident,Exception):raise ident
         def settled(q):
             with c.engine.connect() as db:
                 return db.execute(sa.select(c.g.reservations.c.filled).where(c.g.reservations.c.attempt_id=="pm-partial")).scalar_one()==q
