@@ -358,8 +358,8 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
         VerifiedFillPersistenceMemo, fills_digest,
     )
     memo = _STAGE4_FILL_MEMOS.setdefault(trade_date, VerifiedFillPersistenceMemo())
-    memo.bind_owner((scope.get("env"), scope.get("account_id"),
-                     scope.get("trading_epoch_id"), writer_generation))
+    owner_changed = memo.bind_owner((scope.get("env"), scope.get("account_id"),
+                                     scope.get("trading_epoch_id"), writer_generation))
     broker_fills = fills.get("fills") or []
     # Always read native KIS evidence above. The scoped terminal witness only
     # replaces an identical full receipt write after a fresh database read of
@@ -371,39 +371,50 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
     witness_enabled = (scope.get("env") == "practice" and scope.get("market") == "US"
                        and os.getenv("US_STAGE4_TERMINAL_RECEIPT_WITNESS", "1") == "1")
     broker_digest = fills_digest(broker_fills)
-    reason = memo.persist_reason(broker_fills, broker_digest)
-    prior_witness = memo.terminal_witnesses if witness_enabled and memo.matches_digest(broker_digest) else ()
-    prior_proved = bool(prior_witness and verify_current_receipts(
+    reason = ("GENERATION_CHANGED" if owner_changed else
+              memo.persist_reason(broker_fills, broker_digest))
+    prior_witness = memo.terminal_witnesses if witness_enabled else ()
+    prior_proved = verify_current_receipts(
         prior_witness, broker_fills, trade_date=trade_date, scope=scope,
-    ))
+    ) if prior_witness else {}
+    stage_rows = [row for index,row in enumerate(broker_fills) if index not in prior_proved]
     if prior_proved:
         # This is current fresh verification, not a newly committed fill.
-        logger.info("[US_STAGE4][FILL_REVALIDATED_NO_WRITE] cycle_id=%s count=%d reason=%s generation=%s",
-                    _stage4_cycle_id.get(), len(broker_fills), reason, writer_generation)
-    elif prior_witness or reason != "BOUNDED_MEMO_HIT":
-        # Save mutates input dictionaries. Capture native proof before the
-        # save (the original hash must remain exactly the KIS observation).
+        logger.info("[US_STAGE4][FILL_REVALIDATED_NO_WRITE] cycle_id=%s count=%d reason=%s generation=%s actual_changed_rows=0",
+                    _stage4_cycle_id.get(), len(prior_proved), reason, writer_generation)
+    lost_proof = bool(prior_witness and len(prior_proved) != len(prior_witness))
+    if (stage_rows or not broker_fills) and (lost_proof or reason != "BOUNDED_MEMO_HIT"):
+        # Only changed, unverified or uncleared receipts use the original
+        # atomic writer. Every other current receipt has fresh exact proof.
+        # On a changed/lost proof, all uncovered rows are written so the
+        # old bounded memo age for non-witness rows can never be extended.
         receipt_copy = []
-        if witness_enabled and 0 < len(broker_fills) <= 64:
+        if witness_enabled and len(broker_fills) <= 64:
             from copy import deepcopy
-            if all(native_identity(row, trade_date) is not None for row in broker_fills):
-                receipt_copy = deepcopy(broker_fills)
+            if any(native_identity(row, trade_date) is not None for row in stage_rows):
+                receipt_copy = deepcopy(stage_rows)
         persist_started = time.monotonic()
         try:
             with capture_terminal_receipts(bool(receipt_copy)) as captured:
-                save = save_fills_with_result(broker_fills, trade_date=trade_date)
+                save = save_fills_with_result(stage_rows, trade_date=trade_date)
         except Exception:
             memo.invalidate()
+            logger.warning("[US_STAGE4][FILL_PERSIST_FAILED] cycle_id=%s generation=%s reason=%s",
+                           _stage4_cycle_id.get(), writer_generation, reason)
             raise
         memo.mark_persisted_digest(broker_digest, status=save.get("status", ""))
         if save.get("status") != "OK":
+            logger.warning("[US_STAGE4][FILL_PERSIST_FAILED] cycle_id=%s generation=%s reason=%s",
+                           _stage4_cycle_id.get(), writer_generation, reason)
             raise RuntimeError("US_STAGE4_FILLS_PERSIST_UNVERIFIED")
-        if receipt_copy:
-            memo.terminal_witnesses = match_capture(captured, receipt_copy, trade_date)
-        logger.info("[US_STAGE4][FILL_PERSIST_REASON] cycle_id=%s generation=%s reason=%s requested=%d confirmed=%d witness_count=%d elapsed_ms=%.1f",
+        # Retain only complete captures after the current successful save.
+        # Source rows outside this subset retain legacy bounded memo behavior.
+        new_witness = match_capture(captured, receipt_copy, trade_date) if receipt_copy else ()
+        memo.terminal_witnesses = tuple(prior_proved.values()) + new_witness
+        logger.info("[US_STAGE4][FILL_PERSIST_REASON] cycle_id=%s generation=%s reason=%s source_count=%d requested=%d confirmed=%d witness_count=%d elapsed_ms=%.1f",
                     _stage4_cycle_id.get(), writer_generation,
-                    "TERMINAL_DB_WITNESS_CHANGED" if prior_witness else reason,
-                    len(broker_fills), int(save.get("inserted_count") or 0),
+                    "TERMINAL_DB_WITNESS_CHANGED" if lost_proof else reason,
+                    len(broker_fills), len(stage_rows), int(save.get("inserted_count") or 0),
                     len(memo.terminal_witnesses), (time.monotonic()-persist_started)*1000)
         # This timestamp is AFTER save_fills_with_result's transaction has
         # returned, not a surrogate for broker execution time.
@@ -411,7 +422,7 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
             verified_fill_receive_to_commit,
         )
         fill_receipt_commit_metrics = verified_fill_receive_to_commit(
-            broker_fills,
+            stage_rows,
             committed_utc=datetime.now(timezone.utc).isoformat(),
         )
         logger.info(
@@ -419,8 +430,8 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
             "broker_execution_to_commit=UNKNOWN_IF_NO_EXECUTION_PROOF",
             fill_receipt_commit_metrics,
         )
-    else:
-        logger.info("[US_STAGE4][FILL_SAVE_MEMO_HIT] count=%d verified_prior_save=1", len(broker_fills))
+    elif stage_rows:
+        logger.info("[US_STAGE4][FILL_SAVE_MEMO_HIT] count=%d verified_prior_save=1", len(stage_rows))
     phase.mark("db_fill_persist_or_memo")
     # Partial SOFT stops and trend stage acknowledgments are strategy-state
     # transitions owned by this writer when the Tick no longer writes fills.
@@ -430,22 +441,22 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
     if prior_proved:
         # The exact witness includes the current completed TP and original
         # metadata without trend/soft-stop tokens. These two consumers are
-        # proven non-applicable to each receipt, not lazily marked DONE.
+        # proven non-applicable to those receipts, not lazily marked DONE.
         logger.info("[US_STAGE4][CURRENT_FILL_STAGE_REVALIDATED] cycle_id=%s count=%d action=NO_SECONDARY_STAGE",
-                    _stage4_cycle_id.get(), len(broker_fills))
-    elif fills.get("fills"):
+                    _stage4_cycle_id.get(), len(prior_proved))
+    if stage_rows:
         from trader.us.db.repos import stage4_current_fill_order_projection
         # Both native stage consumers resolve the same original order; share
         # only exact, fully persisted terminal current-fill metadata within
         # this one phase. ACK, active replay and recovery still read afresh.
         with stage4_current_fill_order_projection(
-            fills["fills"], trade_date=trade_date, scope=scope,
+            stage_rows, trade_date=trade_date, scope=scope,
         ):
             _mark_trend_stages_from_records(
-                fills["fills"],trade_date=trade_date,status="FILLED",
+                stage_rows,trade_date=trade_date,status="FILLED",
             )
             _mark_soft_stop_stages_from_records(
-                fills["fills"],trade_date=trade_date,status="FILLED",
+                stage_rows,trade_date=trade_date,status="FILLED",
             )
     # Do not attribute native fill-driven TP/stop state DB work to the
     # later active-claim replay phase. The original 17s replay observation
@@ -513,6 +524,7 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
         ),
         "filled_rows":len(fills.get("fills") or []),
         "fill_receipt_commit":fill_receipt_commit_metrics,
+        "fill_current_db_witness_count":len(prior_proved),
         "latency":metrics,
     }
 

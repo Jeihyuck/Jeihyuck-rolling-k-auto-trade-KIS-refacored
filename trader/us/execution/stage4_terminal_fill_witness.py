@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -36,6 +36,7 @@ class TerminalReceiptWitness:
     action_key: str
     price: str
     state_digest: str
+    receipt_digest: str = ""
 
 
 @contextmanager
@@ -139,7 +140,7 @@ WITH input AS MATERIALIZED (
 ), active_epoch AS MATERIALIZED (
   SELECT trading_epoch_id FROM trading_epochs
    WHERE env='practice' AND account_id=:account_key AND status='ACTIVE'
-)
+), snapshot AS MATERIALIZED (
 SELECT k.client_order_key,
  ARRAY(SELECT row_to_json(o)::text FROM (
      SELECT * FROM us_orders
@@ -184,10 +185,15 @@ SELECT k.client_order_key,
 FROM input k
 WHERE (SELECT COUNT(*) FROM active_epoch)=1
   AND k.trading_epoch_id=(SELECT MIN(trading_epoch_id) FROM active_epoch)
+)
+SELECT client_order_key,
+       CASE WHEN CAST(:include_rows AS boolean) THEN row_to_json(snapshot)::text ELSE NULL END AS proof,
+       encode(sha256(convert_to(row_to_json(snapshot)::text,'UTF8')),'hex') AS digest
+FROM snapshot
 """)
 
 
-def _read(conn, items):
+def _read(conn, items, *, include_rows=True):
     from trader.account_state import get_account_key, resolve_env_name
     env = resolve_env_name()
     account_key = get_account_key(env=env)
@@ -195,16 +201,14 @@ def _read(conn, items):
     if env != "practice" or any(scope.account_id != account for scope, _, _ in items):
         return {}
     keys = [dict(asdict(scope), action_key=action) for scope, action, _ in items]
-    rows = conn.execute(_SNAPSHOT, {"keys": json.dumps(keys), "account_key": account_key}).mappings().all()
-    result = {str(row["client_order_key"]): dict(row) for row in rows}
+    rows = conn.execute(_SNAPSHOT, {"keys": json.dumps(keys), "account_key": account_key,
+                                    "include_rows": include_rows}).mappings().all()
+    result = {str(row["client_order_key"]): {
+        "digest": row["digest"], "proof": json.loads(row["proof"]) if row["proof"] is not None else None,
+    } for row in rows}
     if len(rows) != len(keys) or len(result) != len(keys):
         return {}
     return result
-
-
-def _digest(row):
-    return hashlib.sha256(json.dumps(row, sort_keys=True, separators=(",", ":"),
-                                     default=str, allow_nan=False).encode()).hexdigest()
 
 
 def _scope_matches(row, scope):
@@ -310,50 +314,102 @@ def capture_after_atomic_settlement(conn, *, scope, action_key, price, order_met
         with conn.begin_nested():
             px = _price(price)
             row = _read(conn, [(scope, action_key, px)]).get(scope.client_order_key)
-            if _valid(row, scope, action_key, px):
-                captured.append(TerminalReceiptWitness(scope, action_key, str(px), _digest(row)))
+            if row and _valid(row["proof"], scope, action_key, px):
+                captured.append(TerminalReceiptWitness(scope, action_key, str(px), row["digest"]))
     except Exception as exc:
         logger.warning("[US_STAGE4][TERMINAL_CAPTURE_UNAVAILABLE] type=%s", type(exc).__name__)
 
 
+def _eligible_rows(rows, trade_date):
+    """A duplicate/unknown broker alias must not disappear in selective replay."""
+    if not rows or len(rows) > 64:
+        return {}
+    alias = {}
+    counts = {}
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            return {}
+        symbol = str(row.get("symbol") or "").upper()
+        no = normalize_us_order_no(row.get("order_no"))
+        if not symbol or not no:
+            return {}
+        alias[index] = (symbol, no)
+        counts[alias[index]] = counts.get(alias[index], 0) + 1
+    return {index: ident for index, row in enumerate(rows)
+            if counts[alias[index]] == 1
+            and (ident := native_identity(row, trade_date)) is not None}
+
+
 def match_capture(captured, rows, trade_date):
-    """Only a whole exact native batch with one committed witness per receipt."""
-    if not rows or len(rows) > 64 or len(captured) != len(rows):
-        return ()
-    identities = [native_identity(row, trade_date) for row in rows]
-    if any(i is None for i in identities) or len(set(identities)) != len(rows):
+    """Bind each atomically committed DB witness to its original native row."""
+    from trader.us.execution.stage4_fill_memo import fills_digest
+    candidates = _eligible_rows(rows, trade_date)
+    if not candidates or not captured:
         return ()
     try:
         by_identity = {(w.scope.symbol, w.scope.broker_order_no, w.scope.quantity, _price(w.price)): w
                        for w in captured}
-        if len(by_identity) != len(rows) or set(by_identity) != set(identities):
+        if len(by_identity) != len(captured):
             return ()
-        return tuple(by_identity[i] for i in identities)
+        return tuple(replace(by_identity[ident], receipt_digest=fills_digest([rows[index]]))
+                     for index, ident in candidates.items() if ident in by_identity)
     except (ValueError, TypeError, InvalidOperation):
         return ()
 
 
+def _exclude_conflicting_symbol(items, rows):
+    # A new/changed/unknown receipt for the same symbol can alter a stage
+    # shared with another order. Let canonical persistence handle the entire
+    # symbol group, rather than relying on proof captured before the change.
+    others = {str(row.get("symbol") or "").upper()
+              for index, row in enumerate(rows) if index not in items}
+    if "" in others:
+        return {}
+    return {index: w for index, w in items.items() if w.scope.symbol not in others}
+
+
 def verify_current_receipts(witnesses, rows, *, trade_date, scope):
-    """Never return OK from old cache: fresh current epoch plus full state read."""
-    if not match_capture(witnesses, rows, trade_date):
-        return False
-    if (scope.get("env") != "practice" or scope.get("market") != "US"
+    """Return only individually exact current witnesses; never a cached OK.
+
+    Newly filled/partially corrected/new symbols are not replay-eligible.
+    If the broker removes a formerly seen receipt or returns ambiguous source,
+    discard the selective witness and use the full original recovery path.
+    """
+    from trader.us.execution.stage4_fill_memo import fills_digest
+    if (not witnesses or scope.get("env") != "practice" or scope.get("market") != "US"
             or any(w.scope.trade_date != trade_date
                    or w.scope.account_id != scope.get("account_id")
                    or w.scope.trading_epoch_id != scope.get("trading_epoch_id") for w in witnesses)):
-        return False
+        return {}
+    candidates = _eligible_rows(rows, trade_date)
+    if not candidates:
+        return {}
+    aliases = {(str(row["symbol"]).upper(), normalize_us_order_no(row["order_no"]))
+               for row in rows}
+    if any((w.scope.symbol, normalize_us_order_no(w.scope.broker_order_no)) not in aliases for w in witnesses):
+        return {}
     try:
+        by_identity = {(w.scope.symbol, w.scope.broker_order_no, w.scope.quantity,
+                        _price(w.price)): w for w in witnesses}
+        matched = {index: by_identity[ident] for index, ident in candidates.items()
+                   if ident in by_identity and by_identity[ident].receipt_digest == fills_digest([rows[index]])}
+        matched = _exclude_conflicting_symbol(matched, rows)
+        if not matched:
+            return {}
         from trader.us.db.repos import _get_engine_or_none
         engine = _get_engine_or_none()
         if engine is None:
-            return False
+            return {}
         with engine.begin() as conn:
             # The active account generation participates in this very same
             # statement, avoiding a split epoch/proof snapshot.
-            current = _read(conn, [(w.scope, w.action_key, _price(w.price)) for w in witnesses])
+            current = _read(conn, [(w.scope, w.action_key, _price(w.price)) for w in matched.values()],
+                            include_rows=False)
         # Exact same fully scoped rows, *including* immutable contract and
         # economics, every prior attempt/event and durable current TP/outbox.
-        return all(_digest(current.get(w.scope.client_order_key)) == w.state_digest for w in witnesses)
+        verified = {index: w for index,w in matched.items()
+                    if (current.get(w.scope.client_order_key) or {}).get("digest") == w.state_digest}
+        return _exclude_conflicting_symbol(verified, rows)
     except Exception as exc:
         logger.warning("[US_STAGE4][TERMINAL_VERIFY_UNAVAILABLE] type=%s", type(exc).__name__)
-        return False
+        return {}

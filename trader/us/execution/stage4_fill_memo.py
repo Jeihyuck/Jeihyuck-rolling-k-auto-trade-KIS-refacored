@@ -103,11 +103,13 @@ class VerifiedFillPersistenceMemo:
         self._owner: tuple | None = None
         self.terminal_witnesses: tuple = ()
 
-    def bind_owner(self, owner: tuple) -> None:
+    def bind_owner(self, owner: tuple) -> bool:
         """No memo or prior transaction proof crosses an account/generation."""
-        if self._owner is not None and self._owner != owner:
+        changed = self._owner is not None and self._owner != owner
+        if changed:
             self.invalidate()
         self._owner = owner
+        return changed
 
     def matches_digest(self, digest: str) -> bool:
         return self._digest is not None and self._digest == digest
