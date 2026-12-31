@@ -114,12 +114,12 @@ class Trace:
 class HoldLaneDiagnostic(fixture.OwnedCloseFixture):
     def probe(self):
         from test_owned_kr_session_driver import OwnedKRDriver
-        original=OwnedKRDriver.setUp;traces=[];handles=[]
-        def attach(h):
-            original(h);handles.append(h);traces.append(Trace(h.engine))
+        original=OwnedKRDriver.prepare;traces=[];handles=[]
+        def attach(h,*args,**kwargs):
+            result=original(h,*args,**kwargs);handles.append(h);traces.append(Trace(h.engine));return result
         failed=False;missing=[];error=None
         try:
-            with patch.object(OwnedKRDriver,"setUp",attach):
+            with patch.object(OwnedKRDriver,"prepare",attach):
                 try:v=self.setup_kr(False)
                 except AssertionError as exc:
                     failed=True;error=type(exc).__name__
