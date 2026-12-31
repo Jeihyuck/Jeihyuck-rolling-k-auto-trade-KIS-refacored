@@ -1,0 +1,210 @@
+name: Compact Core V4 incident union validation only
+on:
+  pull_request:
+    branches: [compact-core]
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'validation/cc_v4_incident_union_20261231.py'
+      - 'validation/cc_v4_incident_native_replay_20261231.py'
+      - '.github/workflows/cc-v4-incident-union-validation-only.yml'
+permissions:
+  contents: read
+concurrency:
+  group: cc-v4-incident-validation-${{ github.event.pull_request.head.sha }}-${{ github.run_id }}
+  cancel-in-progress: false
+env:
+  PRIOR: 8754f246a1cef210f5f8eccc63937f67a96e3d43
+  BASELINE: 843e570190e27df3f04a8183c17984a1834bb347
+  HEADS: '89b6391fedce6c99131b80cdd51e4423ad471d6c 0f12ba9e23150c80f1059b3a571dbbc1c01fd2c6 6d52c205c206189a5c5a354718a891777afae9a0 57a43318f7ffd52570aeba7e0d01fb11b747f768 3d56c69029663f08c49152c6673e9b6ace1b28b2 810cc27ef0ffda827cc80456529035ba01018b14'
+jobs:
+  raw-exact-merge:
+    name: Raw source merge (must be conflict-free for merge readiness)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Actual detached git merge, no resolutions
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cc-raw"
+          git worktree add --detach "$RUNNER_TEMP/cc-raw-tree" "$BASELINE"
+          python validation/cc_v4_incident_union_20261231.py "$RUNNER_TEMP/cc-raw-tree" "$BASELINE" $HEADS --raw --report "$RUNNER_TEMP/cc-raw/report.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v4-incident-raw-source
+          path: ${{ runner.temp }}/cc-raw
+  proposed-integration:
+    name: Actual validation-only proposed integration PG=${{ matrix.pg }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ["0", "1"]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PG: ${{ matrix.pg }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated fixture dependencies only
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Exact detached source union and explicit conflict diagnostics
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cc-results"
+          for pair in "prior:$PRIOR" "baseline:$BASELINE" "union:$BASELINE"; do
+            arm=${pair%%:*}; sha=${pair#*:}
+            git worktree add --detach "$RUNNER_TEMP/cc-$arm" "$sha"
+            mkdir -p "$RUNNER_TEMP/cc-$arm/validation"
+            cp validation/cc_v4_incident_native_replay_20261231.py "$RUNNER_TEMP/cc-$arm/validation/"
+            sha256sum "$RUNNER_TEMP/cc-$arm/validation/cc_v4_incident_native_replay_20261231.py"
+          done
+          python validation/cc_v4_incident_union_20261231.py "$RUNNER_TEMP/cc-union" "$BASELINE" $HEADS --report "$RUNNER_TEMP/cc-results/merge.json"
+          # Identical test-only KR benchmark methods for all arms; never copy
+          # production code into either baseline.
+          for arm in prior baseline; do
+            for f in test_kr_balance_generation.py test_kr_unarmed_tp_rearm.py; do
+              cp "$RUNNER_TEMP/cc-union/tests/compact_core_v4_db/$f" "$RUNNER_TEMP/cc-$arm/tests/compact_core_v4_db/$f"
+              sha256sum "$RUNNER_TEMP/cc-union/tests/compact_core_v4_db/$f" "$RUNNER_TEMP/cc-$arm/tests/compact_core_v4_db/$f"
+            done
+            git -C "$RUNNER_TEMP/cc-$arm" diff --exit-code HEAD -- trader migrations
+          done
+      - name: Paired native economic workload (all samples retained)
+        run: |
+          set -euo pipefail
+          rc=0
+          # 1 warmup + 5 interleaved independent matched repetitions.
+          for rep in 0 1 2 3 4 5; do
+            for case in kr_full us_full:5 us_full:10 us_full:15 kr_hard:5 kr_hard:10 kr_hard:15 kr_tp:5 kr_tp:10 kr_tp:15; do
+              case $((rep % 3)) in
+                0) arms="prior baseline union";;
+                1) arms="union prior baseline";;
+                2) arms="baseline union prior";;
+              esac
+              for arm in $arms; do
+                (cd "$RUNNER_TEMP/cc-$arm" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$PG" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python validation/cc_v4_incident_native_replay_20261231.py "$case" "$arm" "$rep") >> "$RUNNER_TEMP/cc-results/$arm.log" 2>&1 || rc=1
+              done
+            done
+          done
+          # Stale bar recovery is a changed correctness outcome, not a
+          # percentage speedup. Verify baseline remains blocked and union
+          # obtains real current protection proof before one BUY.
+          for rep in 0 1 2; do
+            for n in 5 10 15; do
+              for arm in prior baseline union; do
+                (cd "$RUNNER_TEMP/cc-$arm" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$PG" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python validation/cc_v4_incident_native_replay_20261231.py "us_stale:$n" "$arm" "$rep") >> "$RUNNER_TEMP/cc-results/$arm.log" 2>&1 || rc=1
+              done
+            done
+          done
+          echo "$rc" > "$RUNNER_TEMP/cc-results/paired.rc"
+          for arm in prior baseline union; do
+            echo "=== $arm evidence lines ==="
+            grep '^V4_INCIDENT_NATIVE_BENCH=' "$RUNNER_TEMP/cc-results/$arm.log" | wc -l || true
+            grep -B4 -A3 -E 'Traceback|Error:|AssertionError' "$RUNNER_TEMP/cc-results/$arm.log" | tail -200 || true
+          done
+      - name: Full isolated raw fixture regression on proposed resolved tree
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$PG" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()"
+          reset_rc=$?
+          if [ "$reset_rc" != 0 ]; then echo "$reset_rc" > "$RUNNER_TEMP/cc-results/raw-suite.rc";exit 0;fi
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$PG" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$RUNNER_TEMP/cc-results/raw-suite.log" 2>&1
+          rc=$?
+          echo "$rc" > "$RUNNER_TEMP/cc-results/raw-suite.rc"
+          tail -200 "$RUNNER_TEMP/cc-results/raw-suite.log"
+      - name: Real owned child exit, exact unknown order recovery and duplicate check
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()"
+          reset_rc=$?
+          if [ "$reset_rc" != 0 ]; then echo "$reset_rc" > "$RUNNER_TEMP/cc-results/supervisor.rc";exit 0;fi
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 CC_V4_RECOVERY_PROCESS_REPLAY=1 python tests/compact_core_v4_db/run_supervised_isolated.py > "$RUNNER_TEMP/cc-results/supervisor.log" 2>&1
+          rc=$?
+          echo "$rc" > "$RUNNER_TEMP/cc-results/supervisor.rc"
+          tail -160 "$RUNNER_TEMP/cc-results/supervisor.log"
+      - name: Separate correctness, economics, scope and actual elapsed
+        if: always()
+        run: |
+          python - <<'PY'
+          import json,math,os,statistics
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])/"cc-results"
+          marker="V4_INCIDENT_NATIVE_BENCH="
+          arms=("prior","baseline","union")
+          normal=("kr_full","us_full:5","us_full:10","us_full:15","kr_hard:5","kr_hard:10","kr_hard:15","kr_tp:5","kr_tp:10","kr_tp:15")
+          stale=("us_stale:5","us_stale:10","us_stale:15")
+          expected={(case,r) for case in normal for r in range(6)}|{(case,r) for case in stale for r in range(3)}
+          rows={arm:[json.loads(l.split(marker,1)[1]) for l in (root/(arm+".log")).read_text().splitlines() if l.startswith(marker)] if (root/(arm+".log")).exists() else [] for arm in arms}
+          ix={arm:{(r["case"],r["rep"]):r for r in v} for arm,v in rows.items()}
+          def stats(xs):
+              if not xs:return None
+              a=sorted(xs);return {"n":len(a),"mean":statistics.mean(a),"p50":statistics.median(a),"p95":a[math.ceil(.95*len(a))-1],"max":a[-1]}
+          absent={arm:sorted(expected-set(v)) for arm,v in ix.items()}
+          mismatches=[]
+          for case in normal:
+              for rep in range(6):
+                  key=case,rep
+                  if all(key in ix[a] for a in arms):
+                      if not ix["prior"][key]["evidence"]==ix["baseline"][key]["evidence"]==ix["union"][key]["evidence"]:
+                          mismatches.append({"key":key,"evidence":{a:ix[a][key]["evidence"] for a in arms}})
+          changed=[]
+          for case in stale:
+              for rep in range(3):
+                  key=case,rep
+                  if all(key in ix[a] for a in arms):
+                      b=ix["prior"][key]["evidence"];c=ix["baseline"][key]["evidence"];d=ix["union"][key]["evidence"]
+                      if b.get("recovered") or c.get("recovered") or not d.get("recovered") or d.get("expired_no_order")!=8 or d.get("fake_requests")!=1:
+                          changed.append({"key":key,"evidence":dict(prior=b,baseline=c,union=d)})
+          def rc(name):
+              p=root/(name+".rc")
+              return int(p.read_text()) if p.exists() else None
+          result={"pg":os.environ["PG"],"model":"High requested, actual model ID unavailable",
+            "label":"isolated product-path fixtures with synthetic native sources, never operating KIS; safety work differs where old contract lacked evidence",
+            "prior":"pre-829 8754f246","baseline":"post-829 843e5701","union":"explicit proposed validation-only source",
+            "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),
+            "merge":json.loads((root/"merge.json").read_text()) if (root/"merge.json").exists() else None,
+            "missing_samples":absent,"normal_economic_mismatches":mismatches,"stale_contract_failures":changed,
+            "duplicate_or_excess_rows":{a:len(rows[a])-len(ix[a]) for a in arms},"cases":{}}
+          for case in normal+stale:
+              result["cases"][case]={a:{
+                "elapsed_s":stats([r["elapsed_s"] for r in rows[a] if r["case"]==case and (r["rep"]>0 or case in stale)]),
+                "sql_total":[r["sql_total"] for r in rows[a] if r["case"]==case and (r["rep"]>0 or case in stale)],
+                "evidence":ix[a].get((case,1),{}).get("evidence")} for a in arms}
+          print("V4_INCIDENT_INTEGRATION_REPORT="+json.dumps(result,sort_keys=True))
+          root.mkdir(exist_ok=True)
+          (root/"report.json").write_text(json.dumps(result,indent=2))
+          assert not any(absent.values()) and not mismatches and not changed and not any(result["duplicate_or_excess_rows"].values()),"partial or non-parity fixture execution; not integrated acceptance"
+          assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or result["supervisor_rc"]==0),"raw regression or replay failed; do not merge"
+          # A proposed resolved tree is useful evidence but never says the
+          # independent source heads currently merge cleanly.
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v4-incident-proposed-integration-${{ matrix.pg }}
+          path: ${{ runner.temp }}/cc-results

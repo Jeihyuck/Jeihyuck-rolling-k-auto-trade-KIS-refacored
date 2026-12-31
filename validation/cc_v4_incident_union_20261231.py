@@ -1,0 +1,107 @@
+"""VALIDATION ONLY. Pin and merge development heads in a disposable detached tree.
+Do not use this file to merge or resolve any operating/development branch.
+"""
+import argparse
+import ast
+import json
+import pathlib
+import re
+import subprocess
+
+def git(tree,*args,check=True):
+    return subprocess.run(["git","-C",str(tree),*args],check=check,text=True,
+        stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+
+def exact_replace(text,old,new,label):
+    if text.count(old)!=1:
+        raise AssertionError(f"expected one exact occurrence for {label}, observed {text.count(old)}")
+    return text.replace(old,new,1)
+
+def conflict_parts(text):
+    pattern=re.compile(r"(?ms)^<<<<<<< [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n")
+    return list(pattern.finditer(text))
+
+def resolve_validation_only(root,path):
+    p=root/path
+    body=p.read_text()
+    chunks=conflict_parts(body)
+    if len(chunks)!=1:
+        raise AssertionError(f"expected exactly one known conflict in {path}, actual {len(chunks)}")
+    m=chunks[0]
+    a,b=m.group(1),m.group(2)
+    if path=="trader/compact_core_v4/balance_poll.py":
+        expect={
+            '                source_token=token if scope.market=="US" else None\n                source_digest=None; roster=None\n',
+            '                source_token=token\n                source_digest=None\n',
+        }
+        assert {a,b}==expect,(a,b)
+        body=body[:m.start()]+'                source_token=token\n                source_digest=None; roster=None\n'+body[m.end():]
+        # Both sources publish the exact generation and digest. Only US has
+        # the new complete roster consumer. Never manufacture a KR roster.
+        original=('                    roster=dict(observed=candidate.observed_at.isoformat(),rows_sha256=candidate.rows_sha256,\n'
+                  '                        rows=[[r.symbol,r.holding,r.orderable] for r in candidate.rows])')
+        proposed=('                    if scope.market=="US":\n'
+                  '                        roster=dict(observed=candidate.observed_at.isoformat(),rows_sha256=candidate.rows_sha256,\n'
+                  '                            rows=[[r.symbol,r.holding,r.orderable] for r in candidate.rows])')
+        body=exact_replace(body,original,proposed,path+" roster scope")
+    elif path=="tests/compact_core_v4_db/run_isolated.py":
+        expect={
+            '    ("CC_V4_US_HOLD_REPLAY","test_us_pb1_hold_balance_proof.py"),\n'
+            '    ("CC_V4_US_COVERAGE_REPLAY","test_us_prepared_protection_gate.py")) if os.getenv(flag)=="1"]\n',
+            '    ("CC_V4_US_STALE_ENTRY_REPLAY","test_us_stale_entry_retirement.py")) if os.getenv(flag)=="1"]\n',
+        }
+        assert {a,b}==expect,(a,b)
+        body=body[:m.start()]+(
+            '    ("CC_V4_US_HOLD_REPLAY","test_us_pb1_hold_balance_proof.py"),\n'
+            '    ("CC_V4_US_COVERAGE_REPLAY","test_us_prepared_protection_gate.py"),\n'
+            '    ("CC_V4_US_STALE_ENTRY_REPLAY","test_us_stale_entry_retirement.py")) if os.getenv(flag)=="1"]\n'
+        )+body[m.end():]
+    else:
+        raise AssertionError("unexpected conflict; validation must stop, no automatic resolution: "+path)
+    if conflict_parts(body) or "<<<<<<<" in body:
+        raise AssertionError("unresolved marker in "+path)
+    ast.parse(body,filename=path)
+    p.write_text(body)
+    git(root,"add","--",path)
+
+def main():
+    ap=argparse.ArgumentParser()
+    ap.add_argument("root")
+    ap.add_argument("baseline")
+    ap.add_argument("heads",nargs="+")
+    ap.add_argument("--raw",action="store_true")
+    ap.add_argument("--report",required=True)
+    args=ap.parse_args()
+    root=pathlib.Path(args.root).resolve()
+    # The workflow creates a fresh detached worktree under RUNNER_TEMP.
+    assert git(root,"branch","--show-current").stdout.strip()=="", "never merge on any branch"
+    assert git(root,"rev-parse","HEAD").stdout.strip()==args.baseline
+    assert not git(root,"status","--porcelain").stdout.strip()
+    results=[]
+    for sha in args.heads:
+        assert git(root,"cat-file","-t",sha).stdout.strip()=="commit"
+        r=git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid","merge","--no-ff","--no-edit",sha,check=False)
+        row={"head":sha,"raw_merge_rc":r.returncode,"raw_log":r.stdout}
+        conflicts=git(root,"diff","--name-only","--diff-filter=U").stdout.splitlines()
+        row["conflicts"]=conflicts
+        print("V4_INCIDENT_EXACT_MERGE="+json.dumps(row),flush=True)
+        results.append(row)
+        if r.returncode:
+            assert conflicts, "merge failed without known content conflict"
+            if args.raw:
+                pathlib.Path(args.report).write_text(json.dumps({"raw_merge_clean":False,"steps":results},indent=2))
+                raise SystemExit(3)
+            for path in conflicts:
+                resolve_validation_only(root,path)
+            assert not git(root,"diff","--name-only","--diff-filter=U").stdout.strip()
+            git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid",
+                "commit","--no-edit")
+    tree=git(root,"rev-parse","HEAD^{tree}").stdout.strip()
+    git(root,"diff","--check",args.baseline,"HEAD")
+    info={"baseline":args.baseline,"heads":args.heads,"steps":results,
+          "raw_merge_clean":not any(x["conflicts"] for x in results),
+          "proposed_validation_only_tree":tree,"head":git(root,"rev-parse","HEAD").stdout.strip()}
+    pathlib.Path(args.report).write_text(json.dumps(info,indent=2))
+    print("V4_INCIDENT_UNION_TREE="+json.dumps(info),flush=True)
+if __name__=="__main__":
+    main()
