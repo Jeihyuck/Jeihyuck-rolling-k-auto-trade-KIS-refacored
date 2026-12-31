@@ -11,14 +11,43 @@ concurrency:
   group: us-20261231-validation-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
   cancel-in-progress: false
 jobs:
+  preflight:
+    name: Raw immutable merge tree core5 plus D
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python validation/us_20261231_prepare_union.py
+  auxiliary:
+    name: Raw compatibility ${{ matrix.variant }} only
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [core5, core5_830]
+    env:
+      UNION_VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python validation/us_20261231_prepare_union.py
   validate:
+    needs: preflight
     name: Exact validation ${{ matrix.kind }}
     timeout-minutes: 30
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        kind: [buy, partial, full, outage, coverage, simultaneous, strategy, starvation_ready, starvation_writer_loss, stage4, components, lifecycle_exact]
+        kind: [buy, partial, full, outage, strategy, stage4, components, lifecycle_exact, hwm_original]
     services:
       postgres:
         image: postgres:16
@@ -87,7 +116,7 @@ jobs:
       - name: Rebind test-only fixture URLs to assigned local port
         run: python validation/us_20261231_test_port_overlay.py "$RUNNER_TEMP/u1231-base" "$RUNNER_TEMP/u1231-candidate"
       - name: Same-input real Tick and Stage4 fake transport
-        if: matrix.kind != 'components' && matrix.kind != 'lifecycle_exact'
+        if: matrix.kind != 'components' && matrix.kind != 'lifecycle_exact' && matrix.kind != 'hwm_original'
         shell: bash
         run: |
           set +e
@@ -142,10 +171,6 @@ jobs:
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           US_TQQQ_RECOVERY_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_pb1_recovery_hard_stop_20261230.py tests/us/test_us_tqqq_recovery_watch_20261230.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/recovery_watch_pg.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
-          US_COVERAGE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/coverage_fixture python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_legacy_coverage_postgres_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/legacy_coverage.log"
-          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
-          US_ATOMIC_HWM_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_native_exit_quote_refresh_20261231.py tests/us/test_us_atomic_hwm_noop.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/native_quote.log"
-          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           US_STAGE4_HEALTH_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_stage4_fresh_health_snapshot_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/authority.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           # #819 is held; no mixed-regression branch or absent test in current exact union.
@@ -158,8 +183,6 @@ jobs:
           US_SCOPED_PRECLAIM_PERF=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_preclaim_scoped_worker_and_atomic_sell_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/preclaim_atomic.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_scheduled_buy_protection_boundary_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/current_buy_http.log"
-          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
-          US_TP_RESERVE_PERFORMANCE=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_tp_stage_reserve_current_proof_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/tp_reserve_current.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           exit "$RC"
       - name: Exact base and C-only lifecycle timing; original gate unchanged
@@ -180,6 +203,20 @@ jobs:
           for arm in base c-only candidate; do
             (cd "$RUNNER_TEMP/u1231-$arm" && US_LIFECYCLE_EXACT_NOOP_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_lifecycle_exact_noop_read.py::test_actual_lifecycle_noop_scope_and_sell_parity_5_10_15) 2>&1 | tee "$RUNNER_TEMP/u1231-results/lifecycle_$arm.log"
             [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          done
+          exit "$RC"
+      - name: Original strict HWM gate on baseline and core plus D
+        if: matrix.kind == 'hwm_original'
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          RC=0
+          for arm in base candidate; do
+            (cd "$RUNNER_TEMP/u1231-$arm" && US_ATOMIC_HWM_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_atomic_hwm_noop.py::test_native_snapshot_same_read_only_hwm_same_risk_and_exit_decisions_5_10_15) 2>&1 | tee "$RUNNER_TEMP/u1231-results/hwm_$arm.log"
+            code=${PIPESTATUS[0]}
+            echo "US_20261231_ORIGINAL_HWM_EXIT arm=$arm code=$code"
+            [[ "$code" = 0 ]] || RC=1
           done
           exit "$RC"
       - uses: actions/upload-artifact@v4

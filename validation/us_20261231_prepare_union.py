@@ -10,6 +10,8 @@ ROOT=Path.cwd()
 OUT=Path(os.environ["RUNNER_TEMP"])
 MANIFEST=json.loads((ROOT/"validation/us_20261231_union_manifest.json").read_text())
 BASE=MANIFEST["baseline"]
+VARIANT=os.getenv("UNION_VARIANT","core5_d")
+PINS=MANIFEST["pins"] if VARIANT=="core5_d" else MANIFEST["aux_variants"][VARIANT]
 def git(cwd,*args,check=True):
     return subprocess.run(["git",*args],cwd=cwd,text=True,check=check,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
 def display(proc):
@@ -20,7 +22,7 @@ def prepare():
     for folder in (a,b):
         display(git(ROOT,"worktree","add","--detach",str(folder),BASE))
     merges=[]
-    for p in MANIFEST["pins"]:
+    for p in PINS:
         sha=p["sha"]
         assert len(sha)==40 and git(ROOT,"cat-file","-t",sha).stdout.strip()=="commit"
         ancestor=git(b,"merge-base","--is-ancestor",BASE,sha,check=False)
@@ -35,10 +37,10 @@ def prepare():
             print("US_UNION_CONFLICT="+json.dumps(p),flush=True)
             raise SystemExit(2)
         merges.append(dict(p,tree=git(b,"rev-parse","HEAD^{tree}").stdout.strip()))
-    for p in MANIFEST["pins"]:
+    for p in PINS:
         assert git(b,"merge-base","--is-ancestor",p["sha"],"HEAD",check=False).returncode==0
     st=git(b,"status","--porcelain").stdout.strip(); assert not st,st
-    data=dict(base=BASE,baseline_tree=git(a,"rev-parse","HEAD^{tree}").stdout.strip(),
+    data=dict(variant=VARIANT,base=BASE,baseline_tree=git(a,"rev-parse","HEAD^{tree}").stdout.strip(),
             union_commit=git(b,"rev-parse","HEAD").stdout.strip(),union_tree=git(b,"rev-parse","HEAD^{tree}").stdout.strip(),merge_steps=merges)
     print("US_20261231_UNION="+json.dumps(data),flush=True)
     (OUT/"union.json").write_text(json.dumps(data,indent=2))
