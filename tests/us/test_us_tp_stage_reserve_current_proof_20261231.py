@@ -327,7 +327,8 @@ def actual_router_case(e,m,arm,suffix,*,foreign_journal=False,submit_arm=None,su
     actual_verify=repos.verify_us_tp_claim_stage_at_http_boundary
     actual_observe=repos.record_execution_action_observation
     submit_times=[];submit_counts=[];callback_times=[]
-    if submit_arm is not None:m.setenv("US_TP_SUBMITTED_HISTORY_PROJECTION",submit_arm)
+    if submit_arm=="default":m.delenv("US_TP_SUBMITTED_HISTORY_PROJECTION",raising=False)
+    elif submit_arm is not None:m.setenv("US_TP_SUBMITTED_HISTORY_PROJECTION",submit_arm)
     cycle="route-stage-cycle-"+suffix
     key="US_PC_route_reserve_tp1_"+suffix
     def claim(identity,*_args,attempt_id,client_order_key,**_kw):
@@ -624,3 +625,12 @@ def test_native_tp_conflict_journal_is_not_unsent_release_certificate():
             {**common,"event_type":"BROKER_SUBMIT_ABORTED_PRE_IO"}]
     assert proven_unsent_attempts(benign)=={("fixture-key","fixture-attempt")}
     assert broker_submission_possible_for_client_key(benign,"fixture-key") is False
+
+
+def test_native_tp_default_projection_off_retains_actual_positive_and_conflict_fences(amgn_pg_engine,monkeypatch):
+    e=amgn_pg_engine;init(e,monkeypatch)
+    with monkeypatch.context() as m:
+        sample=actual_router_case(e,m,"1","default-valid",submit_arm="default")
+        assert sample["submit_sql"]==7 and sample["submit_checkout"]==1
+    with monkeypatch.context() as m:
+        actual_router_case(e,m,"1","default-prior-conflict",submit_arm="default",submit_fault="prior_ambiguous")
