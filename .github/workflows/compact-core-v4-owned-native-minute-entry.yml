@@ -1,0 +1,153 @@
+name: Compact Core V4 native minute ownership exact predecessor
+on:
+  push:
+    branches: [cc-v4-owned-native-minute-entry-1231]
+permissions:
+  contents: read
+jobs:
+  pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Actual native minute predecessor owns protection but never consumes ENTRY
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/minute-old" f33b020b858d3591581a82a446cd402a8117a198
+          cp tests/compact_core_v4_db/test_owned_native_minute_entry.py "$RUNNER_TEMP/minute-old/tests/compact_core_v4_db/"
+          cd "$RUNNER_TEMP/minute-old"
+          git diff --exit-code HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_NATIVE_MINUTE_BASELINE=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_native_minute_entry.OwnedNativeMinuteBaseline")
+          res=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert res.testsRun==2 and not res.skipped and res.wasSuccessful()
+          PY
+      - name: Actual candidate native source ownership and unchanged BUY path
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_native_minute_entry.OwnedNativeMinuteCandidate")
+          res=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert res.testsRun==6 and not res.skipped and res.wasSuccessful()
+          PY
+      - name: Actual exact #834 existing stale no-send kernel with owned native ENTRY
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/minute-composed"
+          git worktree add --detach "$work" HEAD
+          set +e
+          git -C "$work" -c user.name="validation only" -c user.email="validation@example.invalid" merge --no-ff --no-edit 4119b7a5bb00d52453fceb4104d85722655735e4
+          merge_rc=$?
+          set -e
+          if [ "$merge_rc" != 0 ];then
+            # Same exact existing validation-only conflict resolver; no
+            # source branch update, unexpected marker fails.
+            git show 877e5eb046594a10c01bd6a39651b6df367f36d8:validation/cc_v4_incident_union_20261231.py > "$RUNNER_TEMP/union-resolver.py"
+            python - "$work" "$RUNNER_TEMP/union-resolver.py" <<'PY'
+          import importlib.util,pathlib,subprocess,sys
+          work=pathlib.Path(sys.argv[1]);spec=importlib.util.spec_from_file_location("resolver",sys.argv[2])
+          module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+          conflicts=subprocess.check_output(["git","-C",str(work),"diff","--name-only","--diff-filter=U"],text=True).splitlines()
+          # This stacked predecessor contains #832 but not the other
+          # later selectors. Preserve both exact markers from the observed
+          # source conflict; no broader conflict heuristic.
+          import ast
+          assert conflicts==["tests/compact_core_v4_db/run_isolated.py"],conflicts
+          p=work/conflicts[0];body=p.read_text();chunks=module.conflict_parts(body)
+          assert len(chunks)==1
+          m=chunks[0]
+          left='    ("CC_V4_US_COVERAGE_REPLAY","test_us_prepared_protection_gate.py")) if os.getenv(flag)=="1"]\n'
+          right='    ("CC_V4_US_STALE_ENTRY_REPLAY","test_us_stale_entry_retirement.py")) if os.getenv(flag)=="1"]\n'
+          assert {m.group(1),m.group(2)}=={left,right},(m.group(1),m.group(2))
+          merged=('    ("CC_V4_US_COVERAGE_REPLAY","test_us_prepared_protection_gate.py"),\n'+right)
+          body=body[:m.start()]+merged+body[m.end():]
+          assert not module.conflict_parts(body);ast.parse(body)
+          p.write_text(body)
+          subprocess.run(["git","-C",str(work),"add","--",str(p)],check=True)
+          PY
+            git -C "$work" -c user.name="validation only" -c user.email="validation@example.invalid" commit --no-edit
+          fi
+          test -z "$(git -C "$work" branch --show-current)"
+          git -C "$work" diff --check HEAD^1 HEAD
+          cd "$work"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_native_minute_entry.ExactComposedExpiredEntry")
+          res=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert res.testsRun==2 and not res.skipped and res.wasSuccessful()
+          PY
+      - name: Full isolated PG native regression
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+  sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44
+      - name: Full isolated SQLite regression
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+  native-load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        holdings: [10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Actual native minute source, eight symbols and protected holdings under same load
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_MINUTE_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_native_minute_entry.OwnedNativeMinuteCandidate")
+          res=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert res.testsRun==6 and not res.skipped and res.wasSuccessful()
+          PY
