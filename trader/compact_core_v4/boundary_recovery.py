@@ -39,9 +39,12 @@ def _utc_now():
 
 
 class IsolatedBoundaryRecovery:
-    def __init__(self, gateway, *, read_balance, read_original, now=_utc_now):
+    def __init__(self, gateway, *, read_balance, read_original, now=_utc_now, capture_original_ack_supplements=False):
         if not isinstance(gateway,IsolatedReservationGateway) or not all(callable(x) for x in (read_balance,read_original,now)):
             raise ValueError("isolated gateway and read adapters required")
+        if type(capture_original_ack_supplements) is not bool:
+            raise ValueError("explicit read-only supplemental capture flag required")
+        self.capture_original_ack_supplements=capture_original_ack_supplements
         self.g=gateway
         self.read_balance=read_balance
         self.read_original=read_original
@@ -79,7 +82,30 @@ class IsolatedBoundaryRecovery:
         budget.require(stage+"_received")
         return value,started,self.now()
 
-    def recover(self, *, scope: Scope, targets: tuple[RecoveryTarget,...], budget: BoundaryRecoveryBudget):
+    def recover_with_supplements(self, *, batch, budget):
+        """One existing boundary recovery invocation plus an optional report.
+
+        A report never changes the already-authorized cancellation kernel.
+        No additional source lookup is launched, even when its evidence is
+        missing. Only the scheduler's explicit synchronous opt-in uses this.
+        """
+        from .original_ack_supplement import BoundaryOriginalAckCapture,OriginalAckSupplement
+        from .recovery_scheduler import RecoveryBatch
+        if (type(batch) is not RecoveryBatch or self.capture_original_ack_supplements is not True
+                or batch.scope.market!="US"):
+            raise ValueError("explicit US synchronous owned supplemental capture required")
+        scope,targets=batch.scope,batch.targets
+        def incomplete():
+            return tuple(OriginalAckSupplement(t.attempt_id,"READONLY_EVIDENCE_INCOMPLETE") for t in targets)
+        try:capture=BoundaryOriginalAckCapture(self.g,scope,targets,budget,self.now,batch)
+        except Exception:capture=None
+        outcomes=self.recover(scope=scope,targets=targets,budget=budget,_readonly_capture=capture)
+        try:reports=capture.finish() if capture is not None else incomplete()
+        except Exception:reports=incomplete()
+        return outcomes,reports
+
+    def recover(self, *, scope: Scope, targets: tuple[RecoveryTarget,...], budget: BoundaryRecoveryBudget,
+                _readonly_capture=None):
         if (not isinstance(scope,Scope) or not isinstance(budget,BoundaryRecoveryBudget)
                 or not isinstance(targets,tuple) or len(targets)>4):
             raise ValueError("isolated bounded targets required")
@@ -125,6 +151,7 @@ class IsolatedBoundaryRecovery:
                                      epoch=scope.epoch,trade_date=scope.trading_date)
         except RecoveryBudgetExpired:
             results[eligible[0][0]]="DEFERRED_BUDGET";return tuple(results)
+        if _readonly_capture is not None:_readonly_capture.note_balance(bal,start,end)
         if not isinstance(bal,OriginalBalance) or not bal.verified(market=scope.market,account_scope=account,
                 epoch=scope.epoch,trade_date=scope.trading_date,started=start,ended=end):
             for i,_,_ in eligible:results[i]="BALANCE_SOURCE_UNPROVEN"
@@ -142,6 +169,7 @@ class IsolatedBoundaryRecovery:
                 if day not in books:
                     book,start,end=self._read(self.read_original,"original_book",budget,market=scope.market,
                                              account_scope=account,query_date=day)
+                    if _readonly_capture is not None:_readonly_capture.note_book(day,book,start,end)
                     books[day]=( {(o.exchange,o.order_no):o for o in book.rows}
                                  if isinstance(book,OriginalBook) and book.verified(market=scope.market,account_scope=account,
                                      query_date=day,started=start,ended=end) else None )

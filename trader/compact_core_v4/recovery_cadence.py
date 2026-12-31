@@ -68,7 +68,7 @@ class IsolatedRecoveryCadence:
                 or type(bookkeeping_seconds) not in (int,float) or not isfinite(bookkeeping_seconds)
                 or not .25<bookkeeping_seconds<=10
                 or type(supervise_boundary_process) is not bool
-                or (supervise_boundary_process and clock is not monotonic)):
+                or (supervise_boundary_process and (clock is not monotonic or boundary_worker.capture_original_ack_supplements))):
             raise ValueError("one isolated native scope, owner and boundary budget required")
         self._scope=receipt_runtime.scope
         self._runtime=receipt_runtime;self._worker=boundary_worker
@@ -114,7 +114,7 @@ class IsolatedRecoveryCadence:
                 pending=self._pending_completion
                 finish=self._scheduler.complete(batch=pending.batch,outcomes=pending.outcomes,
                     budget=self._bookkeeping_budget())
-                result=ScheduledRecoveryResult("COMPLETE_DEFERRED_BATCH",pending.batch,pending.outcomes,finish)
+                result=ScheduledRecoveryResult("COMPLETE_DEFERRED_BATCH",pending.batch,pending.outcomes,finish,pending.original_ack_supplements)
                 if finish!="DEFERRED_BUDGET":self._pending_completion=None
                 return result
             result=self._scheduler.run(scope=self._scope,owner_generation=self._owner,worker=self._worker,

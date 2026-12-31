@@ -62,6 +62,8 @@ class ScheduledRecoveryResult:
     batch: RecoveryBatch | None
     outcomes: tuple[str,...] = ()
     finalization: str | None = None
+    # Optional immutable, read-only diagnostics from exactly this invocation.
+    original_ack_supplements: tuple = ()
 
 
 def _budget_error(exc):
@@ -221,8 +223,13 @@ class IsolatedRecoveryScheduler:
         selected=self.select(scope=scope,owner_generation=owner_generation,budget=budget,limit=limit)
         if selected.batch is None:return ScheduledRecoveryResult(selected.status,None)
         batch=selected.batch
+        supplements=()
         try:
-            outcomes=worker.recover(scope=scope,targets=batch.targets,budget=budget)
+            if (type(worker) is IsolatedBoundaryRecovery and worker.capture_original_ack_supplements
+                    and scope.market=="US"):
+                outcomes,supplements=worker.recover_with_supplements(batch=batch,budget=budget)
+            else:
+                outcomes=worker.recover(scope=scope,targets=batch.targets,budget=budget)
         except Exception as original:
             # Only the exact synchronous implementation can prove unwind.
             # A custom worker may delegate asynchronous work: retain its lease.
@@ -241,4 +248,4 @@ class IsolatedRecoveryScheduler:
                 original.add_note(cleanup)
             raise
         finish=self.complete(batch=batch,outcomes=outcomes,budget=finish_budget())
-        return ScheduledRecoveryResult(selected.status,batch,outcomes,finish)
+        return ScheduledRecoveryResult(selected.status,batch,outcomes,finish,supplements)
