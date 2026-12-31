@@ -404,6 +404,8 @@ class _IsolatedOwnedProtectionDriver:
                 "boundary":lambda:self._recovery_step(self._recovery.run_boundary)}
             if self._balance_cadence is not None:
                 steps["native_balance"]=lambda:self._balance_cadence.step(self)
+                if self._balance_cadence.sell_book_enabled:
+                    steps["native_sell_cash_book"]=lambda:self._balance_cadence.step_sell_book(self)
             if self._legacy_observer is not None:
                 steps["legacy_v2_observer"]=lambda:self._legacy_observer.step(self)
             if self._minute_entry is not None:

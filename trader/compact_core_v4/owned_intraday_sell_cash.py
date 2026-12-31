@@ -35,6 +35,12 @@ class OwnedIntradaySellCashSource:
 
 
 @dataclass(frozen=True)
+class OwnedIntradaySellCashAccount:
+    balance:OriginalBalance
+    broker:FinalBrokerSnapshot
+
+
+@dataclass(frozen=True)
 class _TerminalSell:
     attempt:str
     action:str
@@ -122,17 +128,40 @@ def _orders(scope,book):
             r.notional,r.cancel_order_no) for r in book.rows))
 
 
-def _source_valid(rt,candidate,source,started,ended):
+def _book_valid(rt,candidate,b,started,ended):
+    try:
+        if (type(b) is not OriginalBook or not started<=b.observed_at<=ended
+                or ended-b.observed_at>=timedelta(seconds=30)
+                or not b.verified(market="US",account_scope=rt.receipts.account,query_date=rt._scope.trading_date,
+                    started=started,ended=ended)):return False
+        alias=original_ack_aliases("US",candidate.broker_order_no)
+        rows=[r for r in b.rows if r.exchange==candidate.exchange and r.order_no in alias]
+        return (len(rows)==1 and rows[0].symbol==candidate.symbol and rows[0].side=="SELL"
+            and rows[0].requested==rows[0].filled==candidate.qty and rows[0].open_qty==rows[0].cancelled==0
+            and rows[0].notional==candidate.notional)
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
+
+
+@dataclass(frozen=True)
+class _ReadyBook:
+    candidate:_TerminalSell
+    book:OriginalBook
+    started:datetime
+    ended:datetime
+    receipt_notice:int
+
+
+def _source_valid(rt,candidate,source,book_started,book_ended,account_started,account_ended):
     scope=rt._scope;account=rt.receipts.account
     try:
         if (type(source) is not OwnedIntradaySellCashSource or type(source.book) is not OriginalBook
                 or type(source.balance) is not OriginalBalance or type(source.broker) is not FinalBrokerSnapshot):return False
         b=source.book;a=source.balance;p=source.broker
-        if (not started<=b.observed_at<=a.observed_at<=ended
-                or ended-b.observed_at>=timedelta(seconds=30)
-                or not b.verified(market="US",account_scope=account,query_date=scope.trading_date,started=started,ended=ended)
-                or not a.verified(market="US",account_scope=account,epoch=scope.epoch,trade_date=scope.trading_date,started=started,ended=ended)
-                or not _proof_valid(p,b.observed_at,ended,scope) or p.observed_at!=a.observed_at or p.currency!="USD"
+        if (not book_started<=b.observed_at<=book_ended<=account_started<=a.observed_at<=account_ended
+                or account_ended-b.observed_at>=timedelta(seconds=30)
+                or not _book_valid(rt,candidate,b,book_started,book_ended)
+                or not a.verified(market="US",account_scope=account,epoch=scope.epoch,trade_date=scope.trading_date,started=account_started,ended=account_ended)
+                or not _proof_valid(p,b.observed_at,account_ended,scope) or p.observed_at!=a.observed_at or p.currency!="USD"
                 or tuple((r.symbol,r.holding,r.orderable) for r in p.holdings)!=tuple((r.symbol,r.holding,r.orderable) for r in a.rows)
                 or p.source_digest!=sha256((a.rows_sha256+"|"+p.currency+"|"+str(p.spendable)).encode()).hexdigest()):return False
         alias=original_ack_aliases("US",candidate.broker_order_no)
@@ -148,17 +177,23 @@ class _OwnedSellCashContext:
     ctx:NativeAdmissionContext
     candidate:_TerminalSell
     source:OwnedIntradaySellCashSource
-    started:datetime
-    ended:datetime
+    book_started:datetime
+    book_ended:datetime
+    account_started:datetime
+    account_ended:datetime
+    receipt_notice:int
     proof:USSellCashProof
     def _sample(self):
         try:
             if not self.ctx._local_current():return None
             start=monotonic();now=self.ctx.owner._source_clock()
-            exact=self.ctx._local_current();elapsed=monotonic()-start
+            exact=self.ctx._local_current()
+            with self.ctx.cadence._guard:
+                exact=exact and self.ctx.cadence._sell_account_active and self.ctx.cadence._notice==self.receipt_notice
+            elapsed=monotonic()-start
             if not exact or not isfinite(elapsed) or elapsed<0:return None
             effective=now+timedelta(seconds=elapsed);b=self.source.book.observed_at;a=self.source.balance.observed_at
-            if not (self.started<=b<=a<=self.ended<=now<=effective<b+timedelta(seconds=30)
+            if not (self.book_started<=b<=self.book_ended<=self.account_started<=a<=self.account_ended<=now<=effective<b+timedelta(seconds=30)
                     and self.ctx.owner._protection_gate().window.allows(self.ctx.rt._scope,Lane.PB1_PROTECTION,effective)
                     and not self.ctx.owner._stop.is_set()):return None
             return effective,monotonic()
@@ -169,7 +204,7 @@ class _OwnedSellCashContext:
         if (proof is not self.proof or rt._gateway is not gateway or rt._cash_gate is not cash or rt._scope!=scope
                 or rt._writer_term!=writer_term or proof.original_orders!=_orders(scope,self.source.book)
                 or proof.broker_snapshot is not self.source.broker or not self._sample()
-                or not _source_valid(rt,self.candidate,self.source,self.started,self.ended)):return False
+                or not _source_valid(rt,self.candidate,self.source,self.book_started,self.book_ended,self.account_started,self.account_ended)):return False
         account=self.source.balance;tbl=gateway.balance_poll_state;key=dict(market="US",account=rt.receipts.account)
         row=db.execute(sa.select(tbl).where(gateway._where(tbl,key))).mappings().one_or_none()
         roster=dict(observed=account.observed_at.isoformat(),rows_sha256=account.rows_sha256,
@@ -186,25 +221,25 @@ class _OwnedSellCashContext:
         sample=self._sample()
         if sample is None:return False
         effective,start=sample;d=self.ctx.owner;r=d._coordinator.registry;s=d._bridge._supervisor
-        q=sa.select(r.owners).where(r.owners.c.key==r.key(s.owner.scope)).with_for_update(nowait=True)
-        row=db.execute(q).mappings().one_or_none();elapsed=monotonic()-start
+        exact=r.locked_current(db,s.owner,credential_fingerprint=d._coordinator.fingerprint)
+        elapsed=monotonic()-start
         if not isfinite(elapsed) or elapsed<0:return False
         end=effective+timedelta(seconds=elapsed)
-        return (row is not None and row["active"] is True and row["term"]==s.owner.term and row["token"]==r.token(s.owner)
-            and row["credential_fingerprint"]==d._coordinator.fingerprint and end<self.source.book.observed_at+timedelta(seconds=30)
+        return (exact and end<self.source.book.observed_at+timedelta(seconds=30)
             and d._protection_gate().window.allows(self.ctx.rt._scope,Lane.PB1_PROTECTION,end) and not d._stop.is_set())
 
 
-def commit(cadence,owner,result,candidate,source,started,ended):
+def commit(cadence,owner,result,ready,source,started,ended):
+    candidate=ready.candidate
     rt=cadence._rt
     if (result.source_status!="BALANCE_SOURCE_VERIFIED" or result.source_observed_at is None
-            or not _source_valid(rt,candidate,source,started,ended)
+            or not _source_valid(rt,candidate,source,ready.started,ready.ended,started,ended)
             or source.balance.observed_at!=result.source_observed_at):return "SELL_CASH_ORIGINAL_SOURCE_UNPROVEN"
     if dict(result.outcomes).get(candidate.symbol)!="CUSTODY_REFRESHED_NO_ORDER_AUTHORITY":return "SELL_CASH_CUSTODY_UNVERIFIED"
     proof=USSellCashProof(rt._scope,candidate.cash_snapshot,"owned-sell-cash-"+uuid4().hex,candidate.cash_revision,
         rt._writer_term,_orders(rt._scope,source.book),source.broker)
     ctx=_OwnedSellCashContext(NativeAdmissionContext(result.source_token,result.source_observed_at,rt,cadence,owner),
-        candidate,source,started,ended,proof)
+        candidate,source,ready.started,ready.ended,started,ended,ready.receipt_notice,proof)
     try:return rt._sell_cash_refresh.refresh(scope=rt._scope,writer_term=rt._writer_term,now=rt._gate.clock,
         proof=proof,_owned_context=ctx)
     except (SettlementConflict,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
