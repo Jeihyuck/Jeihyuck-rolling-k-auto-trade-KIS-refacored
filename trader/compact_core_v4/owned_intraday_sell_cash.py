@@ -75,9 +75,22 @@ def _candidate(db,rt):
     # liquidation already included in an explicit manual journal: that
     # journal retains a digest, not the original proof body per order.
     # Do not let this positive-only worker indirectly automate that zero.
-    if db.execute(sa.select(a.c.action_key).where(a.c.env=="practice",a.c.market=="US",a.c.account_id==key["account"],
-            a.c.trading_epoch_id==scope.epoch,a.c.trade_date==scope.trading_date,a.c.strategy_owner=="US_STANDARD",
-            a.c.action=="SELL:HARD_STOP_FULL_EXIT",a.c.action_state=="SATISFIED").limit(1)).first():return None
+    hard_scope=sa.and_(a.c.env=="practice",a.c.market=="US",a.c.account_id==key["account"],
+        a.c.trading_epoch_id==scope.epoch,a.c.trade_date==scope.trading_date,a.c.strategy_owner=="US_STANDARD",
+        a.c.action=="SELL:HARD_STOP_FULL_EXIT")
+    zero_terminal=sa.exists(sa.select(r.c.attempt_id).where(r.c.action_key==a.c.action_key,g._where(r,key),
+        r.c.terminal.is_(True),r.c.filled>0,r.c.filled==r.c.requested))
+    if db.execute(sa.select(a.c.action_key).where(hard_scope,
+            sa.or_(a.c.cumulative_filled_qty>0,a.c.action_state=="SATISFIED",zero_terminal)).limit(1)).first():return None
+    # Neither an edited claim state nor an orphaned action row can make a
+    # retained native full-exit receipt / zero marker ordinary auto cash.
+    if db.execute(sa.select(rr.c.digest).where(g._where(rr,key),
+            rr.c.body["identity"]["action"].as_string()=="SELL:HARD_STOP_FULL_EXIT",
+            rr.c.body["identity"]["strategy_owner"].as_string()=="US_STANDARD",
+            rr.c.body["identity"]["trade_date"].as_string()==scope.trading_date.isoformat(),
+            rr.c.body["observation"]["cumulative_qty"].as_integer()>0).limit(1)).first():return None
+    if db.execute(sa.select(g.custody.c.symbol).where(g._where(g.custody,key),
+            g.custody.c.account_source_proof["closed_member"]["date"].as_string()==scope.trading_date.isoformat()).limit(1)).first():return None
     if db.execute(sa.select(rr.c.digest).where(g._where(rr,key),rr.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():return None
     if db.execute(sa.select(a.c.action_key).where(a.c.env=="practice",a.c.market=="US",a.c.account_id==key["account"],
             sa.or_(a.c.active_attempt_id.is_not(None),a.c.action_state.in_(("IN_FLIGHT","UNCERTAIN")))).limit(1)).first():return None

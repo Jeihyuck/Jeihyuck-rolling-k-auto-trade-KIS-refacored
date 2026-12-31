@@ -316,6 +316,7 @@ class ComposedZeroTombstone(IntradaySellCashBaseline):
         from trader.compact_core_v4.us_sell_cash_refresh import USSellCashProof
         from test_balance_poll import witness
         old=os.getenv("CC_V4_OLD_MIXED_ZERO_CASH")=="1"
+        damaged=os.getenv("CC_V4_CORRUPT_ZERO_STATE")=="1"
         self.configured_zero(both=True);h=self.h;c=h.c;zero=self.full_zero();sibling=h.symbols[1]
         frozen=self.rt.verified_workset
         self.book_due("SELL_BOOK_READY");self.advance(5)
@@ -340,17 +341,27 @@ class ComposedZeroTombstone(IntradaySellCashBaseline):
         ident=self.native_soft_sell(sibling)
         self.receipt_partial_sell(ident,sibling,2);self.receipt_partial_sell(ident,sibling,5)
         with self.lock:self.provider_rows[sibling]=(5,5)
+        if damaged:
+            with self.engine.begin() as db:
+                zero_action=db.execute(sa.select(self.g.reservations.c.action_key).where(self.g.reservations.c.attempt_id=="cad-stop-"+zero)).scalar_one()
+                old_state=db.execute(sa.select(self.g.actions.c.action_state).where(self.g.actions.c.action_key==zero_action)).scalar_one()
+                self.assertEqual("SATISFIED",old_state)
+                db.execute(self.g.actions.update().where(self.g.actions.c.action_key==zero_action).values(action_state="ABANDONED"))
         self.mixed_rows=(OriginalOrder(zero,"NASD","200","SELL",10,10,0,0,Decimal("930.00")),
             OriginalOrder(sibling,"NASD","299","SELL",5,5,0,0,Decimal("480.00")))
         self.book_due("SELL_BOOK_READY" if old else "NO_ELIGIBLE_TERMINAL_SELL",10);self.advance(10)
         self.until(lambda:len(self.calls)==3 and self.cadence.health()["original_observed_at"]==self.source_clock().isoformat())
         self.assertEqual((5,5,False),self.position_state(sibling))
+        if damaged:
+            with self.engine.begin() as db:
+                self.assertEqual("ABANDONED",db.execute(sa.select(self.g.actions.c.action_state).where(self.g.actions.c.action_key==zero_action)).scalar_one())
+                db.execute(self.g.actions.update().where(self.g.actions.c.action_key==zero_action).values(action_state=old_state))
         if old:
             cash,j=self.cash_state();self.assertEqual((False,1,1800130000),(cash["uncertain"],j,cash["spendable_micros"]))
             self.assertEqual(1,self.mixed_cash_calls)
             self.assertEqual(0,c.count(c.buy.reserved))
             self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
-            print("V4_PRIOR_MIXED_ZERO_AUTO_CASH",dict(load=self.n,auto_full_zero_indirectly_cleared=True,alternate_account_calls=1,buy0=True),flush=True)
+            print("V4_PRIOR_MIXED_ZERO_AUTO_CASH",dict(load=self.n,auto_full_zero_indirectly_cleared=True,damaged_zero_claim=damaged,alternate_account_calls=1,buy0=True),flush=True)
             return
         self.assertEqual(0,self.mixed_cash_calls);self.assertEqual(1,self.zero_book_calls)
         cash,j=self.cash_state();self.assertTrue(cash["uncertain"]);self.assertEqual(0,j)
@@ -393,5 +404,10 @@ class ComposedZeroTombstone(IntradaySellCashBaseline):
         self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_buy_fake(permit,transport,**checks))
         self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_buy_fake(permit,transport,**checks))
         self.assertEqual(["a"],transport.requests);self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
-        print("V4_MIXED_ZERO_MANUAL_BOUNDARY",dict(load=self.n,zero_and_partial_terminal=True,alternate_cash_calls=0,
+        print("V4_MIXED_ZERO_MANUAL_BOUNDARY",dict(load=self.n,zero_and_partial_terminal=True,damaged_zero_claim=damaged,alternate_cash_calls=0,
             original_book_calls=1,ordinary_GETs=3,pre_manual_BUY0=True,manual_full_book_cash_once=True,native_BUY_once=True,duplicate=0),flush=True)
+
+    def test_both_modes_damaged_zero_claim_still_manual(self):
+        import os
+        with patch.dict(os.environ,{"CC_V4_CORRUPT_ZERO_STATE":"1"}):
+            self.test_both_modes_manual_full_zero_cash_boundary()
