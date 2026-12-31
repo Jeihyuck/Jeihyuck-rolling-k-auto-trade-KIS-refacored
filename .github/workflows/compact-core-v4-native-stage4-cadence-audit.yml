@@ -36,7 +36,7 @@ jobs:
       - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
       - name: Native fixture source, blocked recovery and exact protective lifecycle
         run: |
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_STAGE4_CADENCE_LOAD=${{ matrix.load }} python - <<'PY'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_STAGE4_CADENCE_LOAD=${{ matrix.load }} CC_V4_STAGE4_CADENCE_FULL=1 python - <<'PY'
           import pathlib,unittest,sys
           src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
           exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
