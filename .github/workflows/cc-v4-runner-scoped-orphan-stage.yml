@@ -48,7 +48,7 @@ jobs:
           exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
           suite=unittest.defaultTestLoader.loadTestsFromName("test_us_runner_scoped_orphan")
           r=unittest.TextTestRunner(verbosity=2).run(suite)
-          assert r.wasSuccessful() and r.testsRun==9
+          assert r.wasSuccessful() and r.testsRun==10
           PY
           done
           cd "$RUNNER_TEMP/runner-old"

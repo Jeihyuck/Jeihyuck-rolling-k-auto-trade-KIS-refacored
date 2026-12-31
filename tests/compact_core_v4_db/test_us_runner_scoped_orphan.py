@@ -230,6 +230,55 @@ class NativeRunnerOrphan(runner.USRunnerStageLedger):
         print("RUNNER_SCOPED_EVENT_ATTRIBUTION",dict(baseline=BASELINE,canonical_and_noncanonical_prior=not BASELINE,
             malformed_current_fenced=not BASELINE,unrelated_malformed_not_global=True,rollback=True),flush=True)
 
+    def test_immutable_template_fresh_parameters_and_database_rows(self):
+        if BASELINE:self.skipTest("candidate statement-template only")
+        from trader.compact_core_v4 import us_runner_stage_ledger as module
+        from unittest.mock import patch
+        from concurrent.futures import ThreadPoolExecutor
+        p=self.reserve_fixture();self.settle(p);before=self.ledger()
+        foreign=replace(self.s,account="foreign-native-account")
+        other=self.symbols[1]
+        with self.engine.connect() as db:
+            version=db.dialect.server_version_info or ()
+            query,_=module._runner_stage_statement(self.g,outcomes=self.rt._sell.outcomes,events=self.rt._inbox.events,
+                dialect=db.dialect.name,pg_version=version,exclude=False)
+            query_excluded,_=module._runner_stage_statement(self.g,outcomes=self.rt._sell.outcomes,events=self.rt._inbox.events,
+                dialect=db.dialect.name,pg_version=version,exclude=True)
+            self.assertIsNot(query,query_excluded)
+            params=query.compile(dialect=db.dialect).params
+            names=("runner_account","runner_raw_account","runner_symbol","runner_cycle","runner_contract",
+                "runner_key0","runner_key1","runner_client0","runner_client1","runner_lane")
+            self.assertTrue(all(x in params and params[x] is None for x in names))
+            if db.dialect.name=="postgresql" and version<(16,):
+                self.assertIsNone(params["runner_prefix"])
+        # No statement construction on a warm path, but every invocation
+        # reads actual current rows and binds its own scope/identity values.
+        with patch.object(module,"_build_runner_stage_statement",side_effect=AssertionError("unexpected template rebuild")):
+            self.assertEqual(before,self.ledger())
+            self.assertEqual("NOT_TRIGGERED",self.ledger(scope=foreign).partial)
+            self.assertEqual("NOT_TRIGGERED",self.ledger(symbol=other,cycle="cycle-"+other).partial)
+            self.assertEqual("BLOCKED",self.ledger(contract_sha="f"*64).partial)
+            self.assertEqual("NOT_TRIGGERED",self.ledger(exclude_action_key=p.identity.action_key).partial)
+            if os.getenv("CC_V4_ISOLATED_PG")=="1":
+                # Same cached immutable statement, independent concurrent
+                # connection parameter dictionaries, no cross-scope reuse.
+                def read(i):
+                    if i%3==0:return self.ledger().partial
+                    if i%3==1:return self.ledger(scope=foreign).partial
+                    return self.ledger(symbol=other,cycle="cycle-"+other).partial
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    self.assertEqual(["DONE","NOT_TRIGGERED","NOT_TRIGGERED"]*5,list(pool.map(read,range(15))))
+            with self.engine.begin() as db:
+                tx=db.begin_nested()
+                try:
+                    self.erase_root(db,p)
+                    self.expect_orphan(db)
+                    self.assertEqual("NOT_TRIGGERED",self.stage_in(db,symbol=other,cycle="cycle-"+other).partial)
+                finally:tx.rollback()
+                self.assertEqual(before,self.stage_in(db))
+        print("RUNNER_IMMUTABLE_TEMPLATE",dict(dynamic_parameters=True,distinct_exclude=True,
+            actual_current_rows=True,concurrent_pg=os.getenv("CC_V4_ISOLATED_PG")=="1",duplicates=0),flush=True)
+
     def test_missing_economic_schema_never_proves_empty_stage(self):
         with self.engine.begin() as db:
             tx=db.begin_nested()
