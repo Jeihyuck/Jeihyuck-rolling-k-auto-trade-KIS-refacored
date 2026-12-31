@@ -197,21 +197,21 @@ class OriginalAckSupplementCandidate(ExactOriginalAckSupplementBaseline):
         print("V4_ORIGINAL_ACK_SUPPLEMENT_LINKED_NEGATIVES",dict(old_false_matched=4,new_unproven=4,retained_rows=4,restored=True,
             additional_orders=0,economic_writes=0))
 
-    def test_low_remaining_budget_skips_optional_report_preserves_real_existing_cancel(self):
+    def verify_low_remaining_budget_cancel(self,new):
         from time import monotonic
-        def run_mode(new):
-            self.setup_lineage(5)
-            buy,sell=self.book_rows
-            self.book_rows=buy,replace(sell,open_qty=0,cancelled=2,cancel_order_no="native-cancel-93")
-            r,s=self.collect(capture=new,source_budget=BoundaryRecoveryBudget(monotonic()+.9))
-            self.assertEqual(("CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED",),r.outcomes)
-            if new:self.assertEqual(("READONLY_EVIDENCE_INCOMPLETE",False),(s.status,s.local_state_rechecked))
-            self.assertEqual(["BALANCE","BOOK"],[x[0] for x in self.source_calls])
-            with self.engine.connect() as c:
-                self.assertEqual((True,0),tuple(c.execute(sa.select(self.g.reservations.c.terminal,self.g.reservations.c.filled)
-                    .where(self.g.reservations.c.attempt_id=="sell")).one()))
-            self.assertEqual(1,self.count(self.g.cancel_proofs))
-        run_mode(False)
-        self.tearDown();self.setUp()
-        run_mode(True)
-        print("V4_ORIGINAL_ACK_SUPPLEMENT_LOW_BUDGET",dict(old_cancel=True,new_cancel=True,diagnostics_skipped=True,source_GETs=2))
+        self.setup_lineage(5)
+        buy,sell=self.book_rows
+        self.book_rows=buy,replace(sell,open_qty=0,cancelled=2,cancel_order_no="native-cancel-93")
+        r,s=self.collect(capture=new,source_budget=BoundaryRecoveryBudget(monotonic()+.9))
+        self.assertEqual(("CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED",),r.outcomes)
+        if new:self.assertEqual(("READONLY_EVIDENCE_INCOMPLETE",False),(s.status,s.local_state_rechecked))
+        self.assertEqual(["BALANCE","BOOK"],[x[0] for x in self.source_calls])
+        with self.engine.connect() as c:
+            self.assertEqual((True,0),tuple(c.execute(sa.select(self.g.reservations.c.terminal,self.g.reservations.c.filled)
+                .where(self.g.reservations.c.attempt_id=="sell")).one()))
+        self.assertEqual(1,self.count(self.g.cancel_proofs))
+        print("V4_ORIGINAL_ACK_SUPPLEMENT_LOW_BUDGET",dict(capture=new,cancel=True,diagnostics_skipped=new,source_GETs=2))
+    def test_low_remaining_budget_existing_cancel_baseline(self):
+        self.verify_low_remaining_budget_cancel(False)
+    def test_low_remaining_budget_skips_optional_report_preserves_real_existing_cancel(self):
+        self.verify_low_remaining_budget_cancel(True)

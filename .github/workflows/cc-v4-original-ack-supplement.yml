@@ -58,7 +58,7 @@ jobs:
           if sys.argv[1]=="old":
               names=["test_original_ack_supplement_baseline.ExactOriginalAckSupplementBaseline.test_baseline"+str(n) for n in (5,10,15)]
           else:
-              names=["test_original_ack_supplement_candidate.OriginalAckSupplementCandidate."+n for n in ("test_fixed5","test_fixed10","test_fixed15","test_native_original_buy_economic_and_sell_conflicts","test_current_balance_missing_mismatch_and_incomplete","test_local_ack_economics_and_clock_change_during_owned_read","test_preexisting_ambiguous_original_buy_lineage","test_existing_owner_excludes_second_boundary_and_process_opt_in_denied","test_paired_existing_owned_boundary_cost","test_linked_contradictory_markers_and_wrong_physical_receipt_before_after","test_low_remaining_budget_skips_optional_report_preserves_real_existing_cancel")]
+              names=["test_original_ack_supplement_candidate.OriginalAckSupplementCandidate."+n for n in ("test_fixed5","test_fixed10","test_fixed15","test_native_original_buy_economic_and_sell_conflicts","test_current_balance_missing_mismatch_and_incomplete","test_local_ack_economics_and_clock_change_during_owned_read","test_preexisting_ambiguous_original_buy_lineage","test_existing_owner_excludes_second_boundary_and_process_opt_in_denied","test_paired_existing_owned_boundary_cost","test_linked_contradictory_markers_and_wrong_physical_receipt_before_after","test_low_remaining_budget_existing_cancel_baseline","test_low_remaining_budget_skips_optional_report_preserves_real_existing_cancel")]
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
           assert r.wasSuccessful() and r.testsRun==len(names) and not r.skipped
           PY
