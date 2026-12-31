@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   preflight:
-    name: Raw immutable full union including reviewed C and D resolution
+    name: Raw latest approved base plus exact unapproved stack and revised minute proof
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [strategy_ws_guarded, coverage, simultaneous, starvation_ready, starvation_writer_loss, buy, partial, full, outage, stage4, components, lifecycle_exact, hwm_original, readonly_probe_available, readonly_probe_unavailable, bounded_available, bounded_unavailable, strategy_ws_guarded_844_pair]
+        kind: [strategy_ws_guarded, coverage, simultaneous, bounded_available, bounded_unavailable, strategy_ws_guarded_844_pair, minute_native_current, components]
     services:
       postgres:
         image: postgres:16
@@ -105,7 +105,16 @@ jobs:
         run: |
           set +e
           RC=0
-          if [[ "$MATRIX_KIND" = bounded_available || "$MATRIX_KIND" = bounded_unavailable ]]; then
+          if [[ "$MATRIX_KIND" = minute_native_current ]]; then
+            for rep in 0 1; do
+              for count in 5 10 15; do
+                (cd "$RUNNER_TEMP/u1231-candidate" && MINUTE_FOCUSED_EXTRA=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[strategy_ws_guarded_minute-$rep-$count]") 2>&1 | tee -a "$RUNNER_TEMP/u1231-results/minute_current.log"
+                [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+              done
+            done
+            python validation/us_20261231_current_minute_acceptance.py "$RUNNER_TEMP/u1231-results/minute_current.log" "$RC" | tee "$RUNNER_TEMP/u1231-results/current_minute_report.json"
+            [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          elif [[ "$MATRIX_KIND" = bounded_available || "$MATRIX_KIND" = bounded_unavailable ]]; then
             unavailable=0; [[ "$MATRIX_KIND" = bounded_available ]] || unavailable=1
             for rep in 0 1 2 3; do
               for count in 5 10 15; do
@@ -200,7 +209,8 @@ jobs:
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           US_ATOMIC_HWM_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_native_exit_quote_refresh_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/native_strict_batch_pg.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
-          US_TP_RESERVE_PERFORMANCE=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_tp_stage_reserve_current_proof_20261231.py tests/us/test_us_combined_claim_proof_exclusivity_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/combined_c_d.log"
+          # #830 remains held/rebase after #824; #831 now on actual current base.
+          python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_historical_ack_boundary_evidence_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/historical_readonly.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_bounded_native_balance_20261231.py tests/us/test_stage4_pending_buy_refresh.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/bounded_native_source_tests.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1

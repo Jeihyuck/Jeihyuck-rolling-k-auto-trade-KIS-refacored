@@ -375,7 +375,7 @@ def row_hits(statement):
 
 @pytest.mark.parametrize("count",(5,10,15))
 @pytest.mark.parametrize("case_rep",(0,1,2,3))
-@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy","strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe","starvation_ready","starvation_writer_loss"))
+@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy","strategy_ws","strategy_ws_guarded","strategy_ws_guarded_minute","readonly_probe","bounded_balance_probe","starvation_ready","starvation_writer_loss"))
 def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_rep,case_kind,caplog):
     from trader.us.db import repos
     from trader.us.runner import trade_tick_runner
@@ -436,7 +436,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
         if provider.fail_balance:return {"rt_cd":"1","balance_complete":False,"balance_authoritative":False}
         return original_native(**kw)
     monkeypatch.setattr(broker,"get_us_balance",fixture_native)
-    if case_kind in {"coverage","simultaneous","strategy_ws_guarded"}:
+    if case_kind in {"coverage","simultaneous","strategy_ws_guarded","strategy_ws_guarded_minute"}:
         # Real provider's verified holdings subscription prewarm is part
         # of normal custody acquisition in both the pre/post source arms.
         original_balance=provider.get_balance
@@ -446,7 +446,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 NativeProvider._prewarm_verified_us_holdings(provider,result["raw_balance"],result)
             return result
         provider.get_balance=real_prewarm_balance
-    if bounded_native_installed and case_kind in {"coverage","simultaneous","starvation_ready","starvation_writer_loss","strategy_ws_guarded","readonly_probe","bounded_balance_probe"}:
+    if bounded_native_installed and case_kind in {"coverage","simultaneous","starvation_ready","starvation_writer_loss","strategy_ws_guarded","strategy_ws_guarded_minute","readonly_probe","bounded_balance_probe"}:
         from trader.us.runner import bounded_native_balance as bounded
         from trader.us.execution import kis_us_client as native_client
         class ScopedNativeFactory:
@@ -531,7 +531,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             opportunities=[(x.get("symbol"),x.get("state"),x.get("reason"),x.get("verified_bars")) for x in diagnostics.get("price_opportunity",[]) if isinstance(x,dict)],
             intents=[(x.get("symbol"),x.get("qty"),x.get("side")) for x in intents]))
         return intents
-    monkeypatch.setattr(USPb1Engine,"evaluate_entries",measured_real_entry if case_kind in {"strategy","strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe"} else entries)
+    monkeypatch.setattr(USPb1Engine,"evaluate_entries",measured_real_entry if case_kind in {"strategy","strategy_ws","strategy_ws_guarded","strategy_ws_guarded_minute","readonly_probe","bounded_balance_probe"} else entries)
     monkeypatch.setattr(trade_tick_runner,"_get_strategy_engine",lambda **kw:USPb1Engine(**kw))
     rows=[{"symbol":s,"exchange":"NASDAQ","score":.95-i*.003,"score_final":.95-i*.003,"trend_score":.9,
            "theme_cluster":"OTHER","rank_final30":i+1,"classification_source":"locked_final30_fixture",
@@ -541,7 +541,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
       "final30_trade_ready":True,"cluster_contract_ok":True,"cap_violations":[],"trade_block_reason":"",
       "rotation_regime":"BROAD_UP","allow_new_buy":True,"allow_ai_tech_buy":True,
       "capital_scale":1.,"max_new_positions":3,"effective_max_new_positions":3}}
-    if case_kind in {"strategy","strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe"}:
+    if case_kind in {"strategy","strategy_ws","strategy_ws_guarded","strategy_ws_guarded_minute","readonly_probe","bounded_balance_probe"}:
         from trader.us import path_contract
         from trader.us.entry_timing import opening_observer as observer
         from trader.us.prep_contract import _compute_final30_hash
@@ -556,7 +556,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
         monkeypatch.setenv("US_WS_COLLECTOR_ENABLED","1")
         from trader.marketdata import us_ws_collector as _collector_module
         original_collector_get_quote=_collector_module.get_quote
-        if case_kind not in {"strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe"}:
+        if case_kind not in {"strategy_ws","strategy_ws_guarded","strategy_ws_guarded_minute","readonly_probe","bounded_balance_probe"}:
             monkeypatch.setattr("trader.marketdata.us_ws_collector.get_quote",lambda *a,**kw:None)
         monkeypatch.setattr(observer,"_US_PROJECT_ROOT",tmp_path)
         verified_scope=observer.resolve_locked_scope(env="practice")
@@ -567,7 +567,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             row.update(strategy_owner="US_STANDARD",entry_style_selected="ENTRY_PULLBACK",
                        entry_reason="ENTRY_PULLBACK",entry_strategy="us_pb1",entry_signal_type="pullback")
             provider.quote_override[row["symbol"]]=100.0
-            if case_kind in {"strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe"}:
+            if case_kind in {"strategy_ws","strategy_ws_guarded","strategy_ws_guarded_minute","readonly_probe","bounded_balance_probe"}:
                 row["exchange"]="NYSE" if row["symbol"] in {"GD","RTX"} else "NASDAQ"
                 # Synthetic PREP eligibility inputs, never an injected BUY
                 # intent. Actual opportunity and entry strategy still decide.
@@ -606,7 +606,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 for offset in range(50):
                     minute=first+timedelta(minutes=offset)
                     bars.append(dict(xymd=minute.strftime("%Y%m%d"),xhms=minute.strftime("%H%M%S"),
-                         open="100.00",high="105.00" if case_kind in {"strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe"} and row["symbol"]=="GD" and offset<30 else "100.25",low="99.95",last="100.00",evol="1000",eamt="100000"))
+                         open="100.00",high="105.00" if case_kind in {"strategy_ws","strategy_ws_guarded","strategy_ws_guarded_minute","readonly_probe","bounded_balance_probe"} and row["symbol"]=="GD" and offset<30 else "100.25",low="99.95",last="100.00",evol="1000",eamt="100000"))
                 assert observer.persist_bars(db,trade_date=TD,symbol=row["symbol"],owner="US_STANDARD",
                        native_rows=bars,now_et=at)==50
         finally:db.close()
@@ -705,14 +705,14 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
            locked_watchlist_cache=rows,prep_cache_source="test",watchlist_cache_source="test",
            entry_can_proceed=gates.pop("entry_can_proceed",True),exit_can_proceed=True,**gates)
     try:
-        if case_kind in {"strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe"}:
+        if case_kind in {"strategy_ws","strategy_ws_guarded","strategy_ws_guarded_minute","readonly_probe","bounded_balance_probe"}:
             # Actual native HDFSCNT0 parser + subscription/ACK + collector
             # _handle/_reply and Unix socket client. No KIS connection or
             # invented market evidence; only transport is simulated.
             import asyncio,socket,threading,tempfile
             from trader.marketdata import kis_ws_price,us_ws_collector
             from trader.us.data_provider import USDataProvider as _ProductionProvider
-            guarded=case_kind in {"strategy_ws_guarded","readonly_probe","bounded_balance_probe"}
+            guarded=case_kind in {"strategy_ws_guarded","strategy_ws_guarded_minute","readonly_probe","bounded_balance_probe"}
             if guarded: provider.native_source=True
             service=kis_ws_price.KisWebSocketPriceService()
             for k,v in {"KIS_WS_PRICE_TEST_ENABLE":"1","KIS_WS_PRICE_ENABLED":"1",
@@ -764,18 +764,19 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                         low=round(close-.05,4)
                         high=105. if symbol=="GD" and offset<30 else round(close+.25,4)
                         return close,low,high
-                    def native_frame(symbol,exchange,last,stamp):
+                    def native_frame(symbol,exchange,last,stamp,spread=.01):
                         ny=stamp.astimezone(ZoneInfo("America/New_York"));kst=stamp.astimezone(ZoneInfo("Asia/Seoul"))
                         prefix=service.us_subscription_key(symbol,exchange)
                         fields=[prefix,"4",ny.strftime("%Y%m%d"),ny.strftime("%Y%m%d"),ny.strftime("%H%M%S"),
                            kst.strftime("%Y%m%d"),kst.strftime("%H%M%S"),str(last),str(last+.25),str(last-.05),
-                           str(last),"2","0","0",f"{last-.01:.2f}",f"{last+.01:.2f}"]
+                           str(last),"2","0","0",f"{last-spread:.2f}",f"{last+spread:.2f}"]
                         fields+=["0"]*(25-len(fields))
                         return "^".join(fields)
-                    async def publish(stamp,positive_occurs,hard_probe=False):
+                    async def publish(stamp,positive_occurs,hard_probe=False,wide_symbol=None,omit_hold=False):
                         # Real broker subscribe ACK and raw bundled quote.
                         frames=[]
                         for symbol,exchange in venue.items():
+                            if omit_hold and symbol in HOLD:continue
                             assert service.subscribe_us(symbol,exchange)
                             key=service.us_subscription_key(symbol,exchange)
                             await service._handle_message(None,json.dumps({"header":{"tr_id":service.US_TR_ID,"tr_key":key},"body":{"rt_cd":"0"}}))
@@ -783,7 +784,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                   if symbol in CAND and positive_occurs else 100.)
                             if hard_probe and symbol=="AAPL": last=90.
                             provider.quote_override[symbol]=last
-                            frames.append(native_frame(symbol,exchange,last,stamp))
+                            frames.append(native_frame(symbol,exchange,last,stamp,spread=(1. if symbol==wide_symbol else .01)))
                         await service._handle_message(None,"0|"+service.US_TR_ID+"|"+str(len(frames))+"|"+"^".join(frames))
                     positive_call=None
                     guard_monitor=None
@@ -809,7 +810,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                 and ast.unparse(n.test)=="_coverage_at_submit and _coverage_at_submit.get('entry_blocked')"
                                 and "entry_can_proceed" in ast.unparse(n))
                         compiled_guard=compile(ast.Module(body=[guard],type_ignores=[]),"<actual-native-ws-parent-dispatch>","exec")
-                    def exact_guarded_tick(i):
+                    def exact_guarded_tick(i,minute_focus=None):
                         nonlocal guard_prior
                         if not guarded:return tick(i),None
                         prep_result=prep["result"]
@@ -829,9 +830,10 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                         bounded_before=bounded_read_calls.value
                         native_before=native_balance_http.value
                         result=tick(i,session_run_id="native-ws-guarded",session_generation=1,
-                            tick_id="native-ws-guarded-"+str(i),**proof_args)
+                            tick_id="native-ws-guarded-"+str(i),
+                            **({"hot_focus":minute_focus} if minute_focus is not None else {}),**proof_args)
                         actual_bounded=bounded_read_calls.value-bounded_before
-                        if bounded_native_installed and case_kind in {"strategy_ws_guarded","bounded_balance_probe"}:
+                        if bounded_native_installed and case_kind in {"strategy_ws_guarded","strategy_ws_guarded_minute","bounded_balance_probe"}:
                             assert actual_bounded==1,("exact full native acquisition not reached",i,result.get("reason"))
                         print("US_P0_BOUND_844_ACTUAL_ENTRY="+json.dumps(dict(case_kind=case_kind,count=count,tick=i,actual_bounded_reads=actual_bounded,native_balance_http_delta=native_balance_http.value-native_before)),flush=True)
                         guard_prior=result.get("_protection_balance_proof")
@@ -1486,6 +1488,104 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                         else:assert not valid,report
                         assert report["full_observational_gap_sec"]>60,report
                         return
+                    minute_case=case_kind=="strategy_ws_guarded_minute"
+                    if minute_case:
+                        from trader.us.entry_timing import hot_event_evaluator as minute_hot
+                        minute_consumed={}
+                        minute_audit=minute_hot.MinuteSessionAudit() if hasattr(minute_hot,"MinuteSessionAudit") else None
+                        def make_minute_poll():
+                            return minute_hot.make_locked_minute_slot_poll(env="practice",scope=verified_scope,
+                                trade_date=TD,clock=lambda:time.time(),monotonic=time.monotonic,consumed=minute_consumed)
+                        minute_poll=make_minute_poll()
+                        assert callable(minute_poll)
+                        def ack_minute(focus,result,i,scenario):
+                            args=dict(env="practice",scope=verified_scope,trade_date=TD)
+                            if minute_audit is not None:
+                                args.update(session_run_id="native-ws-guarded",tick_id="native-ws-guarded-"+str(i),
+                                    session_generation=1,audit=minute_audit)
+                            outcome=minute_hot.acknowledge_locked_minute_slot(focus,minute_consumed,result,**args)
+                            db=observer.open_store(observer.store_path(env="practice",account_scope=verified_scope,trade_date=TD))
+                            try:
+                                durable={}
+                                for sym,exc,minute in focus["pairs"]:
+                                    rec=db.execute("""SELECT state FROM minute_analysis_ledger WHERE trade_date=? AND generation=? AND symbol=?
+                                      AND exchange=? AND minute_et=?""",(TD,focus["generation"],sym,exc,minute)).fetchone()
+                                    assert rec is not None,(sym,minute,outcome)
+                                    classification=None
+                                    if minute_audit is not None:
+                                        x=db.execute("""SELECT classification FROM minute_analysis_outcomes WHERE trade_date=? AND generation=? AND symbol=?
+                                          AND exchange=? AND minute_et=? AND session_run_id=? AND tick_id=? AND session_generation=?""",
+                                          (TD,focus["generation"],sym,exc,minute,"native-ws-guarded","native-ws-guarded-"+str(i),1)).fetchone()
+                                        assert x is not None,(sym,minute,outcome)
+                                        classification=x[0]
+                                    durable[sym]={"state":rec[0],"classification":classification}
+                            finally:db.close()
+                            raw_result=result or {}
+                            proof=raw_result.get("minute_focus_result_scope")
+                            print("US_NATIVE_FOCUSED_MINUTE="+json.dumps(dict(count=count,case_rep=case_rep,scenario=scenario,
+                                focused_members=len(focus["pairs"]),engine_calls=len(actual_entry_observations),
+                                focus_symbols=[p[0] for p in focus["pairs"]],result_scope=proof,
+                                guard_skip=bool(raw_result.get("minute_focus_guard_skip_proof")),
+                                child_states=raw_result.get("minute_focus_symbol_results"),child_status=raw_result.get("status"),
+                                child_reason=raw_result.get("reason"),
+                                ordinary_orders=[dict(symbol=(o.get("intent") or {}).get("symbol") or o.get("symbol"),
+                                  status=o.get("status"),kis_ack=o.get("kis_ack"),ack_db_saved=o.get("ack_db_saved"),
+                                  requires_reconcile=o.get("requires_reconcile"),broker_submit=o.get("broker_submit"))
+                                  for o in raw_result.get("orders",[]) if isinstance(o,dict)],
+                                actual_diagnostics=copy.deepcopy(actual_entry_observations),outcome=outcome,durable=durable,
+                                audit=minute_audit.report() if minute_audit is not None else None,
+                                posts=copy.deepcopy(broker.calls)),sort_keys=True),flush=True)
+                            assert len(durable)==len(focus["pairs"])
+                            if minute_audit is not None:
+                                assert sum(minute_audit.report()["counts"].values())==minute_audit.report()["input_members"]
+                            return outcome,durable
+                        def dispatch_minute(focus,i):
+                            if minute_audit is not None:
+                                minute_audit.dispatch("native-ws-guarded-"+str(i),focus)
+                        def extra_minute(i,subset,scenario,*,lost=False,wrong_generation=False,wide_symbol=None,coverage_fault=False):
+                            nonlocal minute_consumed,minute_poll
+                            provider.decision_now=NOW+timedelta(seconds=65*i)
+                            current=provider.decision_now.astimezone(ZoneInfo("America/New_York"))
+                            cutoff=current.replace(second=0,microsecond=0)
+                            db=observer.open_store(observer.store_path(env="practice",account_scope=verified_scope,trade_date=TD))
+                            try:
+                                for row in rows:
+                                    if row["symbol"] not in subset:continue
+                                    bars=[]
+                                    for offset in range(int((cutoff-first).total_seconds()//60)):
+                                        minute=first+timedelta(minutes=offset);close,low,high=pricebar(row["symbol"],offset)
+                                        bars.append(dict(xymd=minute.strftime("%Y%m%d"),xhms=minute.strftime("%H%M%S"),
+                                            open=str(close),high=str(high),low=str(low),last=str(close),evol="1000",eamt=str(int(close*1000))))
+                                    observer.persist_bars(db,trade_date=TD,symbol=row["symbol"],owner="US_STANDARD",
+                                                          native_rows=bars,now_et=current)
+                            finally:db.close()
+                            ready();seen.clear();actual_entry_observations.clear();captured.clear();hits.clear();passes.clear()
+                            start_virtual=provider.decision_now.timestamp();start_real=time.monotonic()
+                            with monkeypatch.context() as local_clock:
+                                local_clock.setattr(time,"time",lambda:start_virtual+time.monotonic()-start_real)
+                                asyncio.run(publish(provider.decision_now,False,wide_symbol=wide_symbol,omit_hold=coverage_fault))
+                                focus=minute_poll()
+                                assert focus and set(p[0] for p in focus["pairs"])==set(subset),focus
+                                dispatch_minute(focus,i)
+                                if lost:
+                                    result=None
+                                else:
+                                    dispatch={**focus,"generation":"wrong-locked-generation"} if wrong_generation else focus
+                                    prior=provider.native_quote_defect
+                                    try:
+                                        if coverage_fault:provider.native_quote_defect="UNKNOWN_SOURCE"
+                                        result,_=exact_guarded_tick(i,dispatch)
+                                    finally:provider.native_quote_defect=prior
+                                outcome,durable=ack_minute(focus,result,i,scenario)
+                                assert not broker.calls,(scenario,broker.calls)
+                                if (lost or wrong_generation) and minute_audit is not None:
+                                    assert all(x["state"]=="UNCERTAIN" and x["classification"]=="SUBMIT_UNCERTAIN" for x in durable.values()),(scenario,durable)
+                                if coverage_fault and minute_audit is not None:
+                                    assert result and not actual_entry_observations
+                                    assert result.get("minute_focus_guard_skip_proof"),(result.get("status"),result.get("reason"),result.get("minute_focus_symbol_results"))
+                                    assert all(x["classification"]=="SKIPPED_GUARD" for x in durable.values()),durable
+                                minute_consumed={};minute_poll=make_minute_poll()
+                                assert minute_poll() is None,(scenario,"durable restart replayed old focus")
                     for rep,i in enumerate((1,2,3,8)):
                         provider.decision_now=NOW+timedelta(seconds=65*i)
                         current=provider.decision_now.astimezone(ZoneInfo("America/New_York"))
@@ -1524,10 +1624,24 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                     assert native_clock_ok,q
                                 evidence.append(dict(symbol=row["symbol"],exchange=row["exchange"],last=q["last"],
                                     bid=q["bid"],ask=q["ask"],age=q["age_sec"],native_clock_ok=native_clock_ok))
+                            minute_focus=None
+                            if minute_case:
+                                minute_focus=minute_poll()
+                                assert minute_focus and len(minute_focus["pairs"])==8,minute_focus
+                                assert set(p[0] for p in minute_focus["pairs"])==set(CAND)
+                                dispatch_minute(minute_focus,i)
                             sa.event.listen(engine,"before_cursor_execute",sql_counter)
                             try:
-                                t=time.perf_counter();result,guard_summary=exact_guarded_tick(i);elapsed=time.perf_counter()-t
+                                t=time.perf_counter();result,guard_summary=exact_guarded_tick(i,minute_focus);elapsed=time.perf_counter()-t
                             finally:sa.event.remove(engine,"before_cursor_execute",sql_counter)
+                            if minute_case:
+                                scenario="positive" if rep==3 else "negative-"+str(rep)
+                                ack_minute(minute_focus,result,i,scenario)
+                                # Real new in-memory owner simulates session
+                                # restart: durable consumption forbids replay.
+                                minute_consumed={}
+                                minute_poll=make_minute_poll()
+                                assert minute_poll() is None
                         obs=dict(count=count,case_rep=case_rep,replicate=rep,warmup=rep==0 or case_rep==0,
                                kind="positive" if rep==3 else "negative",candidate_symbols=sorted(set(seen)),
                                broker_calls=copy.deepcopy(broker.calls),entry_observations=copy.deepcopy(actual_entry_observations),
@@ -1538,6 +1652,16 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                             assert not broker.calls and not actual_entry_observations[0]["intents"],obs
                             assert set(r[1] for r in actual_entry_observations[0]["blocked"])=={"reversal_not_confirmed"},obs
                             assert len(actual_entry_observations[0]["opportunities"])==8 and all(r[1:3]==("WAIT","reversal_not_confirmed") for r in actual_entry_observations[0]["opportunities"]),obs
+                            if minute_case and rep==2 and os.getenv("MINUTE_FOCUSED_EXTRA","0")=="1":
+                                # New native bars for six only; the omitted
+                                # members retain their already-consumed old
+                                # minutes. One real wide book is policy blocked,
+                                # while five verified no-rebound candidates wait.
+                                partial=set(CAND)-{"GD","RTX"}
+                                extra_minute(4,partial,"partial-wide-book",wide_symbol="APP")
+                                extra_minute(5,set(CAND),"lost-child",lost=True)
+                                extra_minute(6,set(CAND),"wrong-generation",wrong_generation=True)
+                                extra_minute(7,set(CAND),"coverage-guard",coverage_fault=True)
                         else:
                             assert len(broker.calls)==1 and broker.calls[0][:2]==("BUY","GD"),obs
                             if guarded and has_current:

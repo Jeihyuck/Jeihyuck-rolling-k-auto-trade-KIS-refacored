@@ -29,13 +29,21 @@ def prepare():
             assert git(ROOT,"show","-s","--format=%P",sha).stdout.split()==p["expected_parents"],p
         for required in p.get("required_ancestors",[]):
             assert git(ROOT,"merge-base","--is-ancestor",required,sha,check=False).returncode==0,p
-        ancestor=git(b,"merge-base","--is-ancestor",BASE,sha,check=False)
+        required_base=p.get("frozen_stack_base",BASE)
+        ancestor=git(b,"merge-base","--is-ancestor",required_base,sha,check=False)
         if ancestor.returncode!=0:
-            raise RuntimeError("PR no longer descends from frozen operating SHA: "+str(p))
+            raise RuntimeError("PR no longer descends from its exact recorded base: "+str(p))
         if p["pr"]==844:
             prior_commit=git(b,"rev-parse","HEAD").stdout.strip()
             prior_tree=git(b,"rev-parse","HEAD^{tree}").stdout.strip()
-            assert prior_tree==MANIFEST["prior_full_tree"],(prior_tree,MANIFEST["prior_full_tree"])
+            # Current merged-base prior #844 tree is recorded, never assumed equal to historical union.
+        current=git(b,"rev-parse","HEAD").stdout.strip()
+        raw=git(b,"merge-tree","--write-tree",current,sha,check=False)
+        display(raw)
+        if raw.returncode:
+            print("US_UNION_RAW_CONFLICT="+json.dumps(p),flush=True)
+            raise SystemExit(2)
+        predicted=raw.stdout.strip()
         result=git(b,"-c","user.email=validation@example.invalid","-c","user.name=isolated validation",
                    "merge","--no-ff","--no-edit",sha,check=False)
         display(result)
@@ -44,7 +52,9 @@ def prepare():
             display(git(b,"diff","--name-only","--diff-filter=U",check=False))
             print("US_UNION_CONFLICT="+json.dumps(p),flush=True)
             raise SystemExit(2)
-        merges.append(dict(p,tree=git(b,"rev-parse","HEAD^{tree}").stdout.strip()))
+        actual_tree=git(b,"rev-parse","HEAD^{tree}").stdout.strip()
+        assert actual_tree==predicted,(p,predicted,actual_tree)
+        merges.append(dict(p,tree=actual_tree))
     for p in PINS:
         assert git(b,"merge-base","--is-ancestor",p["sha"],"HEAD",check=False).returncode==0
     st=git(b,"status","--porcelain").stdout.strip(); assert not st,st

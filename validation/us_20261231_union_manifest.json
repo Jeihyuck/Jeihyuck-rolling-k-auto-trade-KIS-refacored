@@ -1,200 +1,68 @@
 {
-  "baseline": "257097f9d0ef2c28c9e08e6607d04b46dd4f846f",
+  "baseline": "f5dad0b33a3ed1020c85755d575f6394612ca236",
   "pins": [
     {
-      "pr": 815,
-      "sha": "d8ce5069975aa06e1438b6832c0d89bd9c6d1abd",
-      "base": "dual-agent"
-    },
-    {
-      "pr": 820,
-      "sha": "bf3ad1eb597db880e4443209b7122be44ed84ac0",
-      "base": "dual-agent"
-    },
-    {
-      "pr": 823,
-      "sha": "f70beeee4a9a93bd5294eb3544aadd262cadf5da",
-      "base": "dual-agent"
-    },
-    {
-      "pr": 816,
-      "sha": "e96d7d705a8aa84476eb60275e9887efe7f979c3",
-      "base": "dual-agent"
-    },
-    {
-      "pr": 812,
-      "sha": "ca26bd3b8ce7f05fc62fd5681e201c91ef6082bc",
-      "base": "dual-agent"
-    },
-    {
-      "pr": 818,
-      "sha": "6acd42c8420e9def940996c5f26ee489a13b7ebf",
-      "base": "dual-agent"
-    },
-    {
       "pr": 821,
-      "sha": "3f36212458aa2399ac03244a32df28e57f55017f",
-      "base": "stacked #820 exact bf3ad1eb"
+      "sha": "0ac5b68c68250f911ac7dcf8ec82aad69e8abac5",
+      "required_ancestors": [
+        "3f36212458aa2399ac03244a32df28e57f55017f",
+        "f5dad0b33a3ed1020c85755d575f6394612ca236"
+      ],
+      "expected_parents": [
+        "3f36212458aa2399ac03244a32df28e57f55017f",
+        "f5dad0b33a3ed1020c85755d575f6394612ca236"
+      ]
     },
     {
       "pr": 811,
       "sha": "e64c567c36f6a5de4e30bdf02d6ece0a42c28aeb",
-      "base": "stacked #821 exact3f362124",
+      "frozen_stack_base": "3f36212458aa2399ac03244a32df28e57f55017f",
       "required_ancestors": [
-        "c3cda641f05463d4722510a16b3ed140ef2f0962",
         "3f36212458aa2399ac03244a32df28e57f55017f"
       ]
     },
     {
-      "pr": "824+830 reviewed validation-only resolution",
-      "sha": "c3422d932cc45ecd0df57f4235525f5079877da0",
-      "base": "exact merge parents",
-      "expected_parents": [
-        "0372a06d986685a67a29322fab94277f26ca182f",
-        "0b0242ed9229b89ad97f612ca89caa419b44c508"
+      "pr": 823,
+      "sha": "1691aa2f93390b646172aaf7146fc6ad0c90aca1",
+      "required_ancestors": [
+        "f5dad0b33a3ed1020c85755d575f6394612ca236",
+        "df7d35f49a4e57fde59359f59e9809d92852e6ae"
       ]
     },
     {
       "pr": 844,
       "sha": "031f651ffcd67e2a134d786fe459b5f2a597a69a",
-      "base": "stacked #811 exacte64c567c",
+      "frozen_stack_base": "e64c567c36f6a5de4e30bdf02d6ece0a42c28aeb",
       "required_ancestors": [
-        "e64c567c36f6a5de4e30bdf02d6ece0a42c28aeb",
-        "d5b46df87b025b41e1903b34cbb2607271a8fce9"
+        "e64c567c36f6a5de4e30bdf02d6ece0a42c28aeb"
       ]
     }
+  ],
+  "already_merged": [
+    813,
+    820,
+    818,
+    815,
+    816,
+    812,
+    824,
+    831
   ],
   "excluded": [
     814,
     817,
-    822,
-    825,
-    826,
-    827,
     819,
-    831
+    822,
+    830,
+    848
   ],
   "purpose": "VALIDATION_ONLY_NEVER_MERGE",
-  "prior_validation_heads": [
-    "e386e1c2df4c8b639e69236fadaee37e7d58b58b",
-    "e5ac9024ae0f64d7811526d4dc8b45c364e05c13",
-    "f1595e256e4954b7ba99da6ed732bc119ab7a9e9",
-    "645af12775f52f0dc978a078f7fda9091e80c036",
-    "0d1e9786e2ee901b9437c786c1aff3080e2b62ed",
-    "23acef99f636ad8e6b5b738dc4c9630252073349",
-    "014f1674898e7cfc7ac8512e1c8c9264d88cde87",
-    "87ad62eed844bdcf61e8cec5a0a9499d33f592cf",
-    "46732e310aefd0d8c155994b742956b9530c0484",
-    "f448b36049c79257599d2ee269d0e404640b9eb9",
-    "e711c42d02e35441a1400b9410f869be26e76895",
-    "daeff1197b7227806f3f705da1bb6aa2acb7b7f5",
-    "9438a5050b66ef739c2e3140f9100d97b7b9df08"
+  "prior_validation_head": "484b01f2aefe700656ad9e9779c4377b53c0e894",
+  "prior_run": 52926343375,
+  "prior_full_tree": "970572670c05c15ce6ddb6466cb1f7163f0e2aa1",
+  "prior_failed_gates": [
+    "pre-844 historical full 65s source stall ready/writer loss",
+    "strict HWM nearest-rank P95"
   ],
-  "prior_validation_run_ids": [
-    52873082724,
-    52874260226,
-    52875146433,
-    52877948389,
-    52881321647,
-    52886896958,
-    52891936948,
-    52897736126,
-    52898204930,
-    52915268818,
-    52916104800,
-    52920328648,
-    52921713671
-  ],
-  "actual_model": "High reasoning selected; inherited runtime model ID unavailable.",
-  "fixture_patch": "fa60656d97182d3cb5085d62428aca27f33b7fe0",
-  "lifecycle_validation_source": "da36d8804703dd854cd324397565129716dd2747",
-  "port_overlay": "test-only localhost ports after immutable tree recording; every file hash logged",
-  "fixture_fix": "actual NativeProvider.get_current_price with raw synthetic REST response, native acquisition clock, explicit stale/unknown negatives; disposable PG clone URL",
-  "invalid_validation_workflow_head": "93b2fe4acf77d2fac6b483f4c843429690fe2ea7",
-  "workflow_port_context_fix": "read job.services port in step env per GitHub context availability, export GITHUB_ENV",
-  "prior_operating_baseline": "4b21e46253ae6ef0b6160c1f997172de3c5c6120",
-  "already_merged": [
-    813
-  ],
-  "strategy_fixture_fix": "explicit real observer virtual market epoch; actual existing TTL expiry negative; log and return real strategy result, no synthetic signal assertion",
-  "scope": "Full exact prior source tree plus #844 separately pinned. Historical starvation/readonly monitor gates run exact prior source, latest healthy/unavailable bounded acquisition, normal guarded strategy, 5/10/15 same input measured separately. Never merge.",
-  "excluded_conflict": "Sixth raw #824+#830 merge FAILED; now explicitly pin independently reviewed two-parent validation resolution c3422d93, both standalone heads unchanged.",
-  "aux_variants": {
-    "core5": [
-      {
-        "pr": 815,
-        "sha": "d8ce5069975aa06e1438b6832c0d89bd9c6d1abd",
-        "base": "dual-agent"
-      },
-      {
-        "pr": 820,
-        "sha": "bf3ad1eb597db880e4443209b7122be44ed84ac0",
-        "base": "dual-agent"
-      },
-      {
-        "pr": 823,
-        "sha": "f70beeee4a9a93bd5294eb3544aadd262cadf5da",
-        "base": "dual-agent"
-      },
-      {
-        "pr": 816,
-        "sha": "e96d7d705a8aa84476eb60275e9887efe7f979c3",
-        "base": "dual-agent"
-      },
-      {
-        "pr": 812,
-        "sha": "ca26bd3b8ce7f05fc62fd5681e201c91ef6082bc",
-        "base": "dual-agent"
-      }
-    ],
-    "core5_830": [
-      {
-        "pr": 815,
-        "sha": "d8ce5069975aa06e1438b6832c0d89bd9c6d1abd",
-        "base": "dual-agent"
-      },
-      {
-        "pr": 820,
-        "sha": "bf3ad1eb597db880e4443209b7122be44ed84ac0",
-        "base": "dual-agent"
-      },
-      {
-        "pr": 823,
-        "sha": "f70beeee4a9a93bd5294eb3544aadd262cadf5da",
-        "base": "dual-agent"
-      },
-      {
-        "pr": 816,
-        "sha": "e96d7d705a8aa84476eb60275e9887efe7f979c3",
-        "base": "dual-agent"
-      },
-      {
-        "pr": 812,
-        "sha": "ca26bd3b8ce7f05fc62fd5681e201c91ef6082bc",
-        "base": "dual-agent"
-      },
-      {
-        "pr": 830,
-        "sha": "0b0242ed9229b89ad97f612ca89caa419b44c508",
-        "base": "dual-agent"
-      }
-    ]
-  },
-  "main_held_candidate": 824,
-  "auxiliary_held_candidate": 830,
-  "native_ws_fixture": "Production HDFSCNT0 parser/ACK + local Unix IPC collector and native proof, isolated synthetic no-rebound and positive pullback, real entry + order route",
-  "combined_resolution_ci": [
-    52892445177,
-    52892445176
-  ],
-  "readonly_prototype": {
-    "head": "8d5bf61bede51d5979011298a18cc56fd01ac20a",
-    "run": 52919419776
-  },
-  "prior_full_tree": "4781e3e81c399b5456120e66ddda64cd3cc2e584",
-  "bounded_prototype": {
-    "head": "d0cd542ca8243bd886c97eb3c867716f0c8a4cee",
-    "run": 52923595980,
-    "result": "6/6; true spawn corrected, independent peer source PASS; actual same input fake source 65s scenario; current source #844 exact PG/broad all pass 52925227762"
-  }
+  "scope": "Latest approved actual merged base, unapproved stack #821/#811/#844 and revised #823. #830 held separately, no operating merge. Raw merge-tree only."
 }
