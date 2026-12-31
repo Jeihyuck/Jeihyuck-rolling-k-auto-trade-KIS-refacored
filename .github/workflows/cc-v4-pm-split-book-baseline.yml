@@ -68,7 +68,7 @@ jobs:
             cp "$GITHUB_WORKSPACE/validation/test_owned_pm_split_book_fixed.py" tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py
             test "$(git hash-object tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py)" = 57619563db7fa8f9b129c42acef55fbe32891f1b
             cp "$GITHUB_WORKSPACE/validation/test_pm_prior_am_cash_recovery.py" tests/compact_core_v4_db/
-            test "$(git hash-object tests/compact_core_v4_db/test_pm_prior_am_cash_recovery.py)" = 1cf2cb6a004145f38d28415b8f8a17b851d14b82
+            test "$(git hash-object tests/compact_core_v4_db/test_pm_prior_am_cash_recovery.py)" = 86f426b2367392fe236bd9438b71ef0efc391b4a
           done
           python "$GITHUB_WORKSPACE/validation/cc_v4_pm_prior_am_cash_patch.py" "$RUNNER_TEMP/pm-new"
           cd "$RUNNER_TEMP/pm-new"
@@ -108,3 +108,32 @@ jobs:
             fixed=0; if [ "$arm" = new ]; then fixed=1; fi
             env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_PM_LOAD=${{ matrix.load }} CC_V4_DRIVER_LOAD=${{ matrix.load }} CC_V4_LEGACY_PM_DRAIN_FIXED=1 CC_V4_PM_PRIOR_CASH_FIXED="$fixed" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/pm_runner.py" "$arm"
           done
+
+      - name: Original whole regression on exact composed source (no #840 waiver)
+        if: matrix.load == 5 || matrix.load == 10
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pm-new"
+          for f in test_legacy_owned_pm_baseline.py test_legacy_owned_pm_candidate.py test_legacy_pm_pre_stop_drain.py test_legacy_owned_observer_baseline.py test_legacy_owned_observer_candidate.py test_owned_pm_split_sell_book_baseline.py test_owned_pm_split_sell_book_fixed.py test_pm_prior_am_cash_recovery.py test_owned_intraday_sell_cash_baseline.py test_owned_intraday_sell_cash_worker.py test_owned_zero_cash_composed.py; do
+            file=tests/compact_core_v4_db/$f
+            test -f "$file"
+            test -z "$(git ls-files "$file")"
+            rm "$file"
+          done
+          test "$(git hash-object validation/cc_v4_legacy_cadence_exact_adapter.py)" = d2a90158b110be0c9aaef75935d062514a56fb7a
+          python validation/cc_v4_legacy_cadence_exact_adapter.py
+          test "$(git diff --name-only HEAD -- tests/compact_core_v4_db)" = tests/compact_core_v4_db/test_owned_native_balance_cadence.py
+          test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 6
+          test "$(sha256sum trader/compact_core_v4/us_prepared_quantity_rebind.py | cut -d' ' -f1)" = 27b997ee9a5133ffaa114bc2bdceabbfbdceb625a558d5bad43e3c26e18b0ef6
+          git diff --check
+          pg=0
+          if [ "${{ matrix.load }}" = 5 ]; then pg=1; fi
+          LOG="$RUNNER_TEMP/pm-prior-cash-full.log"
+          set +e
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$pg" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$LOG" 2>&1
+          RC=$?
+          set -e
+          grep -F 'US_READY_HOLD_SCOPE_REPLAY_DIAGNOSTIC=' "$LOG" || true
+          tail -180 "$LOG"
+          grep -E '^Ran 1025 tests in ' "$LOG"
+          exit "$RC"

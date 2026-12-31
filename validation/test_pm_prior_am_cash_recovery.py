@@ -249,6 +249,17 @@ class PMCashLineageRecovery(PMBookFixed):
             # Independent read-only oracle only; not an input to the actual
             # PM cash worker or any order/cash mutation.
             self.assertTrue(_verify(db,pm,before_member,member,row,None,None,pm._gate.clock(),terminal_only=True))
+            if not self.MIXED and not self.LATE:
+                import statistics,math
+                from time import perf_counter
+                samples=[]
+                for _ in range(10):
+                    start=perf_counter();result=verify_cash_terminal(db,pm,target)
+                    samples.append((perf_counter()-start)*1000);self.assertEqual(eligible,result)
+                values=sorted(samples);self.assertTrue(all(x>0 and math.isfinite(x) for x in values))
+                print("V4_PM_PRIOR_CASH_PROOF_COST",dict(load=self.load,arm="fixed" if fixed else "old",samples=len(values),
+                    mean_ms=statistics.mean(values),p50_ms=statistics.median(values),p95_ms=values[math.ceil(.95*len(values))-1],
+                    max_ms=values[-1],result=eligible,different_proof_depth=True,no_speed_claim=True),flush=True)
         if not eligible:
             next_book("NO_ELIGIBLE_TERMINAL_SELL")
             self.assertEqual((0,0),(new.health()["sell_book_source_callbacks"],new.health()["sell_cash_source_callbacks"]))
