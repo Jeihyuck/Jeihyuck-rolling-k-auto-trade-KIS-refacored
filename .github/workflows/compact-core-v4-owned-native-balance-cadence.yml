@@ -1,0 +1,65 @@
+name: Compact Core V4 owned native balance cadence
+on:
+  push:
+    branches: [cc-v4-owned-native-balance-cadence-1231]
+  pull_request:
+    branches: [cc-v4-native-physical-balance-guard-1231, compact-core]
+    paths:
+      - 'trader/compact_core_v4/owned_native_balance_cadence.py'
+      - 'trader/compact_core_v4/balance_poll.py'
+      - 'trader/compact_core_v4/isolated_us_session_driver.py'
+      - 'tests/compact_core_v4_db/test_owned_native_balance_cadence.py'
+permissions:
+  contents: read
+jobs:
+  exact-pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Actual native owned cadence with blocked balance vs original, receipts and backoff
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_BALANCE_CADENCE_LOAD=${{ matrix.n }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_native_balance_cadence")
+          sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
+          PY
+      - name: Full isolated native PG lifecycle
+        if: matrix.n == 5
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+  sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44
+      - name: Full unchanged SQLite lifecycle
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py

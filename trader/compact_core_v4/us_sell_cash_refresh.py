@@ -55,7 +55,7 @@ class IsolatedUSSellCashRefresh:
             raise ValueError("isolated cash gate required")
         self.buy,self.g=cash_gate,cash_gate.g
 
-    def refresh(self, *, scope, writer_term, now, proof):
+    def refresh(self, *, scope, writer_term, now, proof,_close_context=None):
         if (not isinstance(scope,Scope) or scope.market!=self.market or type(proof) is not self.proof_type
                 or proof.scope!=scope or type(writer_term) is not int or writer_term<1
                 or type(proof.writer_term) is not int or proof.writer_term!=writer_term
@@ -65,6 +65,9 @@ class IsolatedUSSellCashRefresh:
                 or not isinstance(proof.original_orders,FinalOrderSnapshot)
                 or not isinstance(proof.broker_snapshot,FinalBrokerSnapshot)):
             return "SELL_CASH_PROOF_UNPROVEN"
+        if _close_context is not None:
+            from .owned_close_controller import _CloseCashContext
+            if type(_close_context) is not _CloseCashContext:return "SELL_CASH_CLOSE_OWNER_UNPROVEN"
         clock=now if callable(now) else None
         now=clock() if clock is not None else now
         orders,broker=proof.original_orders,proof.broker_snapshot
@@ -97,6 +100,9 @@ class IsolatedUSSellCashRefresh:
                     return "SELL_CASH_WRITER_OR_SCOPE_UNPROVEN"
                 if not evidence_current():
                     return "SELL_CASH_ORIGINAL_EVIDENCE_UNPROVEN"
+                if _close_context is not None and not _close_context.locked(c,gateway=g,cash=b,scope=scope,
+                        writer_term=writer_term,proof=proof):
+                    return "SELL_CASH_CLOSE_OWNER_UNPROVEN"
                 now=checked_at
                 old=c.execute(sa.select(journal).where(g._where(journal,key),journal.c.snapshot_id==proof.snapshot_id)).mappings().one_or_none()
                 if old is not None:
@@ -156,6 +162,10 @@ class IsolatedUSSellCashRefresh:
                 c.execute(b.cash.update().where(g._where(b.cash,key)).values(snapshot_id=proof.snapshot_id,
                     spendable_micros=_micros(broker.spendable,self.currency),uncertain=False,revision=proof.revision+1))
                 if not evidence_current():raise _SellCashEvidenceExpired()
+                # No external clock after the optional typed close source
+                # final local ownership/freshness proof. Registry row remains
+                # locked in this same writer/cash transaction.
+                if _close_context is not None and not _close_context.current(proof):raise _SellCashEvidenceExpired()
         except _SellCashEvidenceExpired:
             return "SELL_CASH_ORIGINAL_EVIDENCE_UNPROVEN"
         return "SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY"

@@ -39,9 +39,13 @@ def _utc_now():
 
 
 class IsolatedBoundaryRecovery:
-    def __init__(self, gateway, *, read_balance, read_original, now=_utc_now):
+    def __init__(self, gateway, *, read_balance, read_original, now=_utc_now,_close_owner=None):
         if not isinstance(gateway,IsolatedReservationGateway) or not all(callable(x) for x in (read_balance,read_original,now)):
             raise ValueError("isolated gateway and read adapters required")
+        if _close_owner is not None:
+            from .owned_close_controller import _CloseBoundaryOwner
+            if type(_close_owner) is not _CloseBoundaryOwner:raise ValueError("exact owned close boundary required")
+        self._close_owner=_close_owner
         self.g=gateway
         self.read_balance=read_balance
         self.read_original=read_original
@@ -79,7 +83,7 @@ class IsolatedBoundaryRecovery:
         budget.require(stage+"_received")
         return value,started,self.now()
 
-    def recover(self, *, scope: Scope, targets: tuple[RecoveryTarget,...], budget: BoundaryRecoveryBudget):
+    def recover(self, *, scope: Scope, targets: tuple[RecoveryTarget,...], budget: BoundaryRecoveryBudget, _process_owner=None):
         if (not isinstance(scope,Scope) or not isinstance(budget,BoundaryRecoveryBudget)
                 or not isinstance(targets,tuple) or len(targets)>4):
             raise ValueError("isolated bounded targets required")
@@ -107,6 +111,8 @@ class IsolatedBoundaryRecovery:
             raise
         eligible=[]
         for i,t in enumerate(targets):
+            if self._close_owner is not None and not self._close_owner.ordinary(t):
+                results[i]="CLOSE_DEDICATED_UNVERIFIED";continue
             r=rows.get(t.attempt_id);ident=t.identity
             if not r or (r["action_key"]!=ident.action_key or r["symbol"]!=t.symbol
                     or r["ack_market"]!=scope.market or r["ack_account"]!=account or r["ack_symbol"]!=t.symbol
@@ -120,11 +126,27 @@ class IsolatedBoundaryRecovery:
                 results[i]="FILL_EVIDENCE_PENDING";continue
             eligible.append((i,t,r));results[i]="NOT_ATTEMPTED_BUDGET"
         if not eligible:return tuple(results)
+        from .balance_poll import IsolatedBalancePoll
+        arbiter=IsolatedBalancePoll(self.g,self.now)
+        term=eligible[0][2]["term"]
+        if any(r["term"]!=term for _,_,r in eligible):
+            for i,_,_ in eligible:results[i]="BALANCE_WRITER_FENCED"
+            return tuple(results)
         try:
-            bal,start,end=self._read(self.read_balance,"balance",budget,market=scope.market,account_scope=account,
-                                     epoch=scope.epoch,trade_date=scope.trading_date)
+            physical,value=arbiter.run_boundary_balance(scope=scope,writer_term=term,budget=budget,_process_owner=_process_owner,
+                read=lambda:self._read(self.read_balance,"balance",budget,market=scope.market,account_scope=account,
+                                       epoch=scope.epoch,trade_date=scope.trading_date))
+            if physical!="BALANCE_PHYSICAL_READ_RETURNED":
+                for i,_,_ in eligible:results[i]=physical
+                return tuple(results)
+            bal,start,end=value
+            balance_started,balance_ended=start,end
         except RecoveryBudgetExpired:
             results[eligible[0][0]]="DEFERRED_BUDGET";return tuple(results)
+        except sa.exc.DBAPIError as exc:
+            if is_native_budget_timeout(exc):
+                results[eligible[0][0]]="DEFERRED_BUDGET";return tuple(results)
+            raise
         if not isinstance(bal,OriginalBalance) or not bal.verified(market=scope.market,account_scope=account,
                 epoch=scope.epoch,trade_date=scope.trading_date,started=start,ended=end):
             for i,_,_ in eligible:results[i]="BALANCE_SOURCE_UNPROVEN"
@@ -142,12 +164,13 @@ class IsolatedBoundaryRecovery:
                 if day not in books:
                     book,start,end=self._read(self.read_original,"original_book",budget,market=scope.market,
                                              account_scope=account,query_date=day)
-                    books[day]=( {(o.exchange,o.order_no):o for o in book.rows}
-                                 if isinstance(book,OriginalBook) and book.verified(market=scope.market,account_scope=account,
-                                     query_date=day,started=start,ended=end) else None )
-                originals=books[day]
-                if originals is None:
+                    books[day]=( {(o.exchange,o.order_no):o for o in book.rows},book,start,end) if (
+                        isinstance(book,OriginalBook) and book.verified(market=scope.market,account_scope=account,
+                            query_date=day,started=start,ended=end)) else None
+                complete=books[day]
+                if complete is None:
                     results[i]="ORIGINAL_BOOK_UNPROVEN";continue
+                originals,book,book_started,book_ended=complete
                 o=originals.get((r["exchange"],r["broker_order_no"]))
                 if (o is None or o.symbol!=t.symbol or o.side!="SELL" or o.requested!=r["requested"]
                         or o.filled!=r["filled"] or not o.cancelled or o.open_qty
@@ -156,7 +179,12 @@ class IsolatedBoundaryRecovery:
                 witness=CancellationCustodyWitness(r["term"],r["revision"],r["snapshot_id"],holding.holding,o.notional,r["proof_digest"])
                 proof=TerminalCancellationEvidence(o.order_no,o.cancel_order_no,r["client_key"],day,o.exchange,
                         o.requested,o.filled,o.cancelled,o.open_qty,order_rows_digest((o,)),True,witness)
-                results[i]=self.cancel.apply(identity=t.identity,symbol=t.symbol,attempt_id=t.attempt_id,proof=proof,budget=budget)
+                if self._close_owner is None:
+                    results[i]=self.cancel.apply(identity=t.identity,symbol=t.symbol,attempt_id=t.attempt_id,proof=proof,budget=budget)
+                else:
+                    context=self._close_owner.context(scope,t,bal,balance_started,balance_ended,book,book_started,book_ended,proof)
+                    results[i]=self.cancel.apply(identity=t.identity,symbol=t.symbol,attempt_id=t.attempt_id,proof=proof,
+                        budget=budget,_close_context=context)
                 if results[i]=="DEFERRED_BUDGET":break
             except RecoveryBudgetExpired:
                 results[i]="DEFERRED_BUDGET";break

@@ -1,0 +1,182 @@
+name: Compact Core V4 autonomous isolated CLOSE owner
+on:
+  push:
+    branches: [cc-v4-owned-automatic-close-controller-1231]
+permissions:
+  contents: read
+jobs:
+  pg-close-controller:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5, 10, 15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify exact audited #845 dependency files
+        run: |
+          set -euo pipefail
+          git diff --exit-code 3b34b90aaae2e6a674f4abe4c1109ba1cd338229 HEAD -- trader/compact_core_v4/durable_decision_inbox.py trader/compact_core_v4/kr_native_hold_health.py trader/compact_core_v4/decision_reservation_handoff.py tests/compact_core_v4_db/test_kr_hold_lock_contention.py .github/workflows/compact-core-v4-kr-native-hold-health.yml
+          git diff --exit-code fb87670002d26f38121f577e5b42c58ed29d748e HEAD -- trader/compact_core_v4/owned_close_controller.py trader/compact_core_v4/boundary_recovery.py trader/compact_core_v4/cancel_recovery.py trader/compact_core_v4/isolated_us_session_driver.py trader/compact_core_v4/us_sell_cash_refresh.py
+      - name: Install isolated fixture dependencies only
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Exact unchanged #861 paired serial KR native CLOSE absence
+        run: |
+          set -euo pipefail
+          baseline="$RUNNER_TEMP/auto-close-baseline"
+          git worktree add --detach "$baseline" cb9931269f50f17e7e57499ed12ec4d27be3da8e
+          cd "$baseline"
+          git diff --exit-code 71d47daf8ea2bf83cbbf3ed0e4381127c300e694 HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_CLOSE_BASELINE=1 CC_V4_CLOSE_LOAD=${{ matrix.load }} US_KIS_GLOBAL_RATE_GOVERNOR=0 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import ast,pathlib,unittest
+          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          prefix=[]
+          for node in ast.parse(p.read_text(),filename=str(p)).body:
+              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):break
+              prefix.append(node)
+          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
+          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
+          import sys;sys.path.insert(0,"tests/compact_core_v4_db")
+          suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName("test_owned_close_controller_baseline.AutomaticCloseBaseline."+name)
+              for name in ("test_kr_regular_known_gap","test_kr_regular_unknown_gap","test_us_early_known_gap","test_us_normal_unknown_gap"))
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.wasSuccessful() and result.testsRun==4 and not result.skipped
+          PY
+          git diff --exit-code 71d47daf8ea2bf83cbbf3ed0e4381127c300e694 HEAD -- trader migrations
+
+      - name: Actual isolated autonomous official CLOSE candidate
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_CLOSE_BASELINE=1 CC_V4_CLOSE_LOAD=${{ matrix.load }} US_KIS_GLOBAL_RATE_GOVERNOR=0 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import ast,pathlib,unittest
+          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          prefix=[]
+          for node in ast.parse(p.read_text(),filename=str(p)).body:
+              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):break
+              prefix.append(node)
+          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
+          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
+          import sys;sys.path.insert(0,"tests/compact_core_v4_db")
+          suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName("test_owned_close_controller.AutomaticCloseCandidate."+name)
+              for name in ("test_kr_regular_known_auto","test_kr_regular_unknown_auto","test_us_early_known_auto","test_us_normal_unknown_auto",
+              "test_kr_blocked_old_boundary_auto","test_us_blocked_old_boundary_auto","test_kr_cash_postwrite_expiry","test_us_cash_postwrite_expiry",
+              "test_kr_cash_competing_owner","test_us_cash_competing_owner","test_kr_stop_during_source","test_us_stop_during_source",
+              "test_kr_invalid_original_pair","test_us_invalid_original_pair","test_us_historical_boundary_not_starved","test_us_historical_boundary_competing_owner",
+              "test_kr_final_review_exact_source","test_us_final_review_exact_source","test_kr_partial_attempt_marks_dirty","test_us_partial_attempt_marks_dirty"))
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.wasSuccessful() and result.testsRun==20 and not result.skipped
+          PY
+
+  concurrent-native-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5, 10, 15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify exact audited #845 dependency files
+        run: |
+          set -euo pipefail
+          git diff --exit-code 3b34b90aaae2e6a674f4abe4c1109ba1cd338229 HEAD -- trader/compact_core_v4/durable_decision_inbox.py trader/compact_core_v4/kr_native_hold_health.py trader/compact_core_v4/decision_reservation_handoff.py tests/compact_core_v4_db/test_kr_hold_lock_contention.py .github/workflows/compact-core-v4-kr-native-hold-health.yml
+          git diff --exit-code fb87670002d26f38121f577e5b42c58ed29d748e HEAD -- trader/compact_core_v4/owned_close_controller.py trader/compact_core_v4/boundary_recovery.py trader/compact_core_v4/cancel_recovery.py trader/compact_core_v4/isolated_us_session_driver.py trader/compact_core_v4/us_sell_cash_refresh.py
+      - name: Install isolated fixture dependencies only
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Original concurrent native baseline gate on exact current product
+        run: |
+          set -euo pipefail
+          git show e31e24a02f1501589f5d592ffd89b54eb299a623:tests/compact_core_v4_db/owned_close_controller_fixture.py > tests/compact_core_v4_db/owned_close_controller_fixture.py
+          git show e31e24a02f1501589f5d592ffd89b54eb299a623:tests/compact_core_v4_db/test_owned_close_controller_baseline.py > tests/compact_core_v4_db/test_owned_close_controller_baseline.py
+          git diff --exit-code HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_CLOSE_BASELINE=1 CC_V4_CLOSE_LOAD=${{ matrix.load }} US_KIS_GLOBAL_RATE_GOVERNOR=0 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import ast,pathlib,unittest
+          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          prefix=[]
+          for node in ast.parse(p.read_text(),filename=str(p)).body:
+              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):break
+              prefix.append(node)
+          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
+          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
+          import sys;sys.path.insert(0,"tests/compact_core_v4_db")
+          suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName("test_owned_close_controller_baseline.AutomaticCloseBaseline."+name)
+              for name in ("test_kr_regular_known_gap","test_kr_regular_unknown_gap","test_us_early_known_gap","test_us_normal_unknown_gap"))
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.wasSuccessful() and result.testsRun==4 and not result.skipped
+          PY
+          git diff --exit-code HEAD -- trader migrations
+
+  broad-pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Full isolated PG
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+      - name: Prior exact real-child guard
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_RECOVERY_PROCESS_REPLAY=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_supervised_isolated.py
+  broad-sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 websockets==15.0.1
+      - name: Full isolated SQLite
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py

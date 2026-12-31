@@ -1,0 +1,95 @@
+name: Compact Core V4 owned session stop exact pending bookkeeping
+on:
+  push:
+    branches: [cc-v4-owned-stop-bookkeeping-1231]
+permissions:
+  contents: read
+jobs:
+  exact:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        holdings: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Exact source predecessor same actual native and child proof
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/cc-stop-base"
+          git worktree add --detach "$work" f8458a1f5c90dadc273dc59aee32662593c88b5f
+          test "$(git -C "$work" rev-parse HEAD^{tree})" = "32e264676e1abd959d5e76dc0d414dc4c0e9cdc6"
+          test "$(git -C "$work" rev-parse HEAD^1)" = "dda527c3ad470cc83643f68bdc4be58b78742a9f"
+          test "$(git -C "$work" rev-parse HEAD^2)" = "1a567322779334c970fca28e8691455c8ce220bb"
+          cp tests/compact_core_v4_db/test_owned_driver_stop_bookkeeping.py tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py "$work/tests/compact_core_v4_db/"
+          cd "$work"
+          git diff --exit-code HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_OWNED_STOP_REPLAY=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_OWNED_STOP_BASELINE=1 CC_V4_STOP_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py
+      - name: Actual exact initial candidate shared-cadence stop regression
+        run: |
+          work="$RUNNER_TEMP/cc-stop-shared-old"
+          git worktree add --detach "$work" 4e996dc48792e153f904323a3581afe5ddf90029
+          cp tests/compact_core_v4_db/test_owned_driver_stop_bookkeeping.py tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py "$work/tests/compact_core_v4_db/"
+          cd "$work"
+          git diff --exit-code HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_OWNED_STOP_REPLAY=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_STOP_SHARED_PREDECESSOR=1 CC_V4_STOP_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py
+      - name: Actual owned stop keeps old handle and synchronous deferred completion, bounded caller
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_OWNED_STOP_REPLAY=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_STOP_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py
+  broad-pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Full isolated PG
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+      - name: Prior exact real-child guard
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_RECOVERY_PROCESS_REPLAY=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_supervised_isolated.py
+  broad-sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 websockets==15.0.1
+      - name: Full isolated SQLite
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py

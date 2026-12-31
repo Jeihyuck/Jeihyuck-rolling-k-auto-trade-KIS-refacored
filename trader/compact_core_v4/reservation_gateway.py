@@ -90,6 +90,9 @@ class IsolatedReservationGateway:
         self.recovery_cursor = sa.Table("cc_v4_iso_recovery_cursor",self.metadata,
             sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
             sa.Column("last_attempt_id",sa.String),sa.Column("active_token",sa.String),
+            # Original cursor before this selected lease. A physical-source
+            # deferral with no original lookup restores this exact value.
+            sa.Column("prior_attempt_id",sa.String),
             sa.Column("owner_generation",sa.String),sa.Column("batch_epoch",sa.String),
             sa.Column("batch_date",sa.Date),sa.Column("active_ids",sa.JSON))
 
@@ -97,6 +100,13 @@ class IsolatedReservationGateway:
             sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
             sa.Column("failures",sa.Integer,nullable=False),sa.Column("next_ms",sa.BigInteger,nullable=False),
             sa.Column("active_token",sa.String),sa.Column("lease_until_ms",sa.BigInteger),
+            # Physical native balance callback ownership is independent of
+            # the logical result deadline. No TTL/process guess releases it.
+            sa.Column("physical_token",sa.String),sa.Column("physical_epoch",sa.String),
+            sa.Column("physical_term",sa.Integer),sa.Column("physical_kind",sa.String),
+            # Exact owned process context only for supervised boundary callbacks.
+            # Ordinary synchronous polls/boundary calls never set this binding.
+            sa.Column("physical_process_owner",sa.JSON),
             # Source read generation, never a quantity or order permission.
             # Only successful complete KR/US GETs advance it; old evidence from
             # a same-clock earlier read cannot masquerade as the latest book.
@@ -136,7 +146,11 @@ class IsolatedReservationGateway:
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("token_digest",sa.String(64),nullable=False),
             sa.Column("action_key",sa.String(64),nullable=False),sa.Column("writer_term",sa.Integer,nullable=False),
             sa.Column("snapshot_id",sa.String,nullable=False),sa.Column("status",sa.String,nullable=False),
-            sa.Column("kr_native_intent",sa.JSON))
+            sa.Column("kr_native_intent",sa.JSON),
+            # Isolated US prepared BUY observation audit only. Existing
+            # possible-send journal and ambiguity rules remain unchanged.
+            sa.Column("us_buy_arm_evidence",sa.Text),sa.Column("us_buy_arm_digest",sa.String(64)),
+            sa.Column("us_buy_final_evidence",sa.Text),sa.Column("us_buy_final_digest",sa.String(64)))
 
         self.local_no_send = sa.Table("cc_v4_iso_local_no_send",self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),
@@ -145,7 +159,9 @@ class IsolatedReservationGateway:
             sa.Column("action_key",sa.String(64),nullable=False),sa.Column("client_key",sa.String,nullable=False),
             sa.Column("trade_date",sa.Date,nullable=False),sa.Column("writer_term",sa.Integer,nullable=False),
             sa.Column("requested",sa.Integer,nullable=False),sa.Column("reason",sa.String,nullable=False),
-            sa.Column("broker_submit",sa.Boolean,nullable=False),sa.Column("order_http_attempted",sa.Boolean,nullable=False))
+            sa.Column("broker_submit",sa.Boolean,nullable=False),sa.Column("order_http_attempted",sa.Boolean,nullable=False),
+            # Exact isolated prepared US never-armed BUY/slot proof; not a broker cancellation.
+            sa.Column("us_buy_no_send_proof",sa.JSON),sa.Column("us_buy_no_send_digest",sa.String(64)))
 
         self.tqqq_cancel_proofs=sa.Table("cc_v4_iso_tqqq_native_cancel_proof",self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("digest",sa.String(64),nullable=False),

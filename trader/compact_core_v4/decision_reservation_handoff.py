@@ -25,6 +25,10 @@ class HandoffResult:
     attempt_id: str
 
 
+class _KRCanonicalHoldCASLost(RuntimeError):
+    """A KR advisory may have completed concurrently; verify after rollback."""
+
+
 class IsolatedDecisionReservationHandoff:
     def __init__(self,inbox,gateway, *, us_session_gate=None, kr_session_gate=None,native_quote_fence=None):
         if (not isinstance(inbox,IsolatedDurableDecisionInbox) or not isinstance(gateway,IsolatedReservationGateway)
@@ -76,7 +80,7 @@ class IsolatedDecisionReservationHandoff:
             from .balance_denial_rearm import NativeHardStopRearm
             rearm=NativeHardStopRearm(prior_balance_denial_attempt_id,claim,self.inbox,self.outcomes,decision,deadline)
         return self.reserve_then_complete(claim,qty=decision.sell_qty,_balance_denial_rearm=rearm,
-            _native_quote_deadline=deadline,**reservation)
+            _native_quote_deadline=deadline,_us_hard_stop_advisory=decision,**reservation)
 
     def reserve_us_soft_stop(self, claim, *, holdings, position, evidence, now,
                              max_quote_age, native_price_field, risk_witness, **reservation):
@@ -105,7 +109,7 @@ class IsolatedDecisionReservationHandoff:
 
     def reserve_then_complete(self,claim,*,identity,attempt_id,client_order_key,qty,writer_term,
                               custody_snapshot_id,verified_fresh_custody,_prior_soft_fill=None,_kr_native_proof=None,_kr_stage_guard=None,_native_quote_deadline=None,_tqqq_exit_proof=None,_us_runner_proof=None,_balance_denial_rearm=None,
-                              _kr_balance_denial_prior=None):
+                              _kr_balance_denial_prior=None,_us_hard_stop_advisory=None):
         blocked=lambda reason:HandoffResult(reason,attempt_id)
         if (not isinstance(identity,SemanticActionIdentity) or not isinstance(claim,DurableDecisionClaim) or claim.lane not in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION)
                 or claim.item.quote is None or claim.scope!=claim.item.event.scope
@@ -251,17 +255,52 @@ class IsolatedDecisionReservationHandoff:
                     _us_runner_proof=_us_runner_proof,_us_runner_stage_tables=(self.outcomes,self.inbox.events) if native_runner else None,
                     _account_balance_clock=self._session.clock if self._session is not None else None,
                     _balance_denial_rearm=_balance_denial_rearm)
-                if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":return blocked(result.status)
+                if result.status!="RESERVED_NOT_DISPATCH_AUTHORIZED":
+                    if (result.status=="CUSTODY_UNPROVEN" and _us_hard_stop_advisory is not None
+                            and _balance_denial_rearm is None and _prior_soft_fill is None and _kr_native_proof is None
+                            and _tqqq_exit_proof is None and _us_runner_proof is None
+                            and self._native_quote_fence is not None and native_deadline is not None
+                            and native_current() and self._session.allows_item(claim.item)):
+                        from .us_urgent_balance_denial import retire_expired_urgent_advisory
+                        if retire_expired_urgent_advisory(c,self,claim,event,identity,attempt_id,client_order_key,qty,
+                                writer_term,custody_snapshot_id,_us_hard_stop_advisory):
+                            if not native_current():raise NativeGenerationExpired()
+                            if not self._session.allows_item(claim.item):raise SessionReservationExpired()
+                    return blocked(result.status)
                 if not native_current():raise NativeGenerationExpired()
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
                 c.execute(self.outcomes.insert().values(identity=claim.identity,digest=digest,action_key=identity.action_key,
                     attempt_id=attempt_id,client_key=client_order_key,qty=qty,native_kr_proof=native_payload,native_kr_proof_digest=native_digest,native_quote_deadline=deadline_text,native_quote_deadline_digest=deadline_digest))
                 done=c.execute(e.update().where(e.c.id==event["id"],e.c.state=="CLAIMED",e.c.token==claim.token,
                     e.c.term==claim.term).values(state="DONE",token=None,term=None))
-                if done.rowcount!=1:raise RuntimeError("advisory acknowledgement lost; roll back reservation")
+                if done.rowcount!=1:
+                    if claim.scope.market=="KR" and claim.lane is Lane.PB1_PROTECTION:
+                        raise _KRCanonicalHoldCASLost("advisory acknowledgement lost; roll back reservation")
+                    raise RuntimeError("advisory acknowledgement lost; roll back reservation")
                 if self._session is not None and not self._session.allows_item(claim.item):raise SessionReservationExpired()
                 if not native_current():raise NativeGenerationExpired()
                 return blocked("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED")
+        except _KRCanonicalHoldCASLost:
+            # The economic transaction is already rolled back. A lane-free
+            # optional KR HOLD may have won this exact event's CAS while the
+            # SELL waited for the account writer. Only its immutable native
+            # proof and absence of any linked outcome make this a benign
+            # stale claim. Contradictory/missing evidence still raises.
+            from .kr_native_hold_health import valid_native_threshold_hold
+            buy=self.inbox.metadata.tables.get("cc_v4_iso_buy_advisory")
+            if buy is None:raise
+            with self.inbox.engine.connect() as c:
+                final=c.execute(sa.select(e).where(e.c.id==event["id"],e.c.lane_key==k,
+                    e.c.identity==claim.identity,e.c.symbol==claim.item.event.symbol,
+                    e.c.state=="NO_ORDER",e.c.token.is_(None),e.c.term.is_(None),
+                    e.c.urgent_hard.is_(False),e.c.digest==digest,e.c.payload==p,
+                    ~sa.exists(sa.select(self.outcomes.c.identity).where(self.outcomes.c.identity==claim.identity)),
+                    ~sa.exists(sa.select(buy.c.identity).where(buy.c.identity==claim.identity))
+                    )).mappings().one_or_none()
+                if final is not None and valid_native_threshold_hold(final["coverage_proof"],final["coverage_digest"],
+                        claim,writer_term,final["no_order_reason"],digest):
+                    return blocked("ADVISORY_CLAIM_STALE")
+            raise
         except NativeGenerationExpired:
             return blocked("NATIVE_QUOTE_GENERATION_FENCED")
         except SessionReservationExpired:

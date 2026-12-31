@@ -261,8 +261,15 @@ class FairDispatch(bridge.BridgeFixture,unittest.TestCase):
         for depth in (0,32):
             for n in (5,10,15):
                 old=[];new=[]
+                current_claim=IsolatedDurableDecisionInbox._claim
+                def legacy_protection_only(inbox,scope,lane,**kwargs):
+                    # Isolate the original PB1 fairness selector. Independent
+                    # ENTRY admission/recovery must be identical in both arms.
+                    if lane is Lane.PB1_PROTECTION:
+                        return legacy_global_claim(inbox,scope,lane,**kwargs)
+                    return current_claim(inbox,scope,lane,**kwargs)
                 def baseline():
-                    with patch.object(IsolatedDurableDecisionInbox,"_claim",legacy_global_claim):
+                    with patch.object(IsolatedDurableDecisionInbox,"_claim",legacy_protection_only):
                         old.append(self.backlog(n,depth=depth))
                 for rep in range(5):
                     if rep%2:

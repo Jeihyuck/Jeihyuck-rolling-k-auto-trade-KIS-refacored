@@ -26,6 +26,12 @@ class DurableDecisionClaim:
     item: BoundDecisionInput
 
 
+@dataclass(frozen=True)
+class BusyUSEntryAdvisory:
+    """Exact current active advisory or an explicitly corrupt projection."""
+    claim: DurableDecisionClaim | None
+
+
 class IsolatedDurableDecisionInbox:
     def __init__(self,engine):
         u=engine.url
@@ -183,6 +189,11 @@ class IsolatedDurableDecisionInbox:
             return tuple(results)
     def claim_next(self,scope,lane,*,term):
         return self._claim(scope,lane,term=term,per_symbol=False)
+    def claim_next_us_entry(self,scope,*,term):
+        """Runtime-only busy observation, same lane query/lock as FIFO claim."""
+        if not isinstance(scope,Scope) or scope.market!="US":return None
+        return self._claim(scope,Lane.ENTRY,term=term,per_symbol=False,report_busy_entry=True)
+
     def claim_next_pb1_symbol(self,scope,*,term,allowed_symbols=None):
         """Allow different PB1 symbols to progress while one needs recovery.
 
@@ -260,8 +271,15 @@ class IsolatedDurableDecisionInbox:
             original=db.execute(sa.select(table).where(table.c.identity==ident)).mappings().one_or_none()
             if original is not None and (original["lane_key"]!=k or original["symbol"]!=e.symbol
                 or original["state"]!="PENDING" or original["digest"]!=digest or original["payload"]!=payload):return None
-            active=db.execute(sa.select(table).where(table.c.lane_key==k,table.c.symbol==e.symbol,
-                table.c.state.in_(("PENDING","CLAIMED"))).limit(owner["symbol_capacity"]+2)).mappings().all()
+            active_query=sa.select(table).where(table.c.lane_key==k,table.c.symbol==e.symbol,
+                table.c.state.in_(("PENDING","CLAIMED"))).limit(owner["symbol_capacity"]+2)
+            # A KR threshold HOLD may now finish without the lane lock.
+            # Lock only this urgent symbol's current advisory rows before
+            # inspecting/requeueing them. HOLD does not acquire the lane
+            # while holding its exact event, so there is no reverse lock.
+            if scope.market=="KR" and db.dialect.name=="postgresql":
+                active_query=active_query.with_for_update(of=table)
+            active=db.execute(active_query).mappings().all()
             if len(active)>owner["symbol_capacity"]+1:return None
             prior_claim=None
             for row in active:
@@ -294,7 +312,7 @@ class IsolatedDurableDecisionInbox:
             if not eligible():raise ValueError("urgent native quote no longer current")
             return DurableDecisionClaim(scope,item.lane,term,ident,token,item)
 
-    def _claim(self,scope,lane,*,term,per_symbol,allowed_symbols=None):
+    def _claim(self,scope,lane,*,term,per_symbol,allowed_symbols=None,report_busy_entry=False):
         k=self.key(scope,lane)
         if type(term) is not int:return None
         with self.engine.begin() as c:
@@ -315,6 +333,18 @@ class IsolatedDurableDecisionInbox:
                         raise ValueError("claimed symbol/term conflict")
                     active.add(prior.event.symbol)
                 if active:q=q.where(self.events.c.symbol.not_in(active))
+            elif report_busy_entry:
+                active=c.execute(sa.select(self.events).where(self.events.c.lane_key==k,
+                    self.events.c.state=="CLAIMED").limit(2)).mappings().all()
+                if active:
+                    if len(active)!=1:return BusyUSEntryAdvisory(None)
+                    r=active[0]
+                    try:item=self._verified_row(r,scope,lane)
+                    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+                        return BusyUSEntryAdvisory(None)
+                    if r["term"]!=term or not isinstance(r["token"],str) or not r["token"]:
+                        return BusyUSEntryAdvisory(None)
+                    return BusyUSEntryAdvisory(DurableDecisionClaim(scope,lane,term,r["identity"],r["token"],item))
             elif c.execute(sa.select(self.events.c.id).where(self.events.c.lane_key==k,self.events.c.state=="CLAIMED").limit(1)).first() is not None:return None
             order=[self.events.c.urgent_hard.desc()]
             cursor=owner["last_claimed_symbol"]
@@ -418,6 +448,15 @@ class IsolatedDurableDecisionInbox:
         fn=sa.func.pg_try_advisory_xact_lock_shared if shared else sa.func.pg_try_advisory_xact_lock
         return c.execute(sa.select(fn(sa.literal(k,type_=sa.BigInteger)))).scalar_one() is True
 
+    @staticmethod
+    def kr_pb1_term_guard(c,key,*,shared):
+        """Fence optional KR native HOLD reads against term takeover only."""
+        if c.dialect.name=="sqlite":return True
+        if c.dialect.name!="postgresql":return False
+        k=int.from_bytes(sha256(("CC_V4_KR_PB1_TERM:"+key).encode()).digest()[:8],"big",signed=True)
+        fn=sa.func.pg_try_advisory_xact_lock_shared if shared else sa.func.pg_try_advisory_xact_lock
+        return c.execute(sa.select(fn(sa.literal(k,type_=sa.BigInteger)))).scalar_one() is True
+
     def takeover(self,scope,lane,*,prior_term,new_term,isolated_owner_stopped):
         # This explicit input is *not* real process ownership proof. Production
         # takeover needs the real writer/worker authority contract separately.
@@ -425,6 +464,7 @@ class IsolatedDurableDecisionInbox:
         k=self.key(scope,lane)
         with self.engine.begin() as c:
             if scope.market=="US" and lane is Lane.PB1_PROTECTION and not self.us_pb1_term_guard(c,k,shared=False):return False
+            if scope.market=="KR" and lane is Lane.PB1_PROTECTION and not self.kr_pb1_term_guard(c,k,shared=False):return False
             row=self._lock(c,k)
             if row is None or row["term"]!=prior_term:return False
             c.execute(self.lanes.update().where(self.lanes.c.key==k).values(term=new_term))

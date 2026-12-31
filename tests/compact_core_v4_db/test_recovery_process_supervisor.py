@@ -1,10 +1,11 @@
 """Real child exit / scheduling-lease replay, no native broker or live DB."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass,replace
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
 from decimal import Decimal
 from statistics import mean,median
 from unittest.mock import patch
+from threading import Event
 import multiprocessing as mp
 import os
 import signal
@@ -16,6 +17,7 @@ import sqlalchemy as sa
 
 from trader.execution_state import SemanticActionIdentity
 from trader.compact_core_v4.boundary_recovery import IsolatedBoundaryRecovery
+from trader.compact_core_v4.balance_poll import IsolatedBalancePoll
 from trader.compact_core_v4.preio_fence import IsolatedPreIOFence, FakeTransport
 from trader.compact_core_v4.recovery_budget import BoundaryRecoveryBudget
 from trader.compact_core_v4.recovery_scheduler import IsolatedRecoveryScheduler
@@ -135,6 +137,12 @@ class RecoveryProcessContract(unittest.TestCase):
             budget=self.budget()).status)
         self.assertEqual(before,self.states());self.assert_unknown_fenced()
         self.assertEqual("NO_OWNED_PROCESS",self.supervisor().poll_stopped().selection)
+        orphan=self.physical_row()
+        self.assertEqual("BOUNDARY",orphan["physical_kind"]);self.assertIsNone(orphan["physical_process_owner"])
+        self.assertIsNotNone(orphan["physical_token"])
+        self.assertEqual("BALANCE_READ_ACTIVE",IsolatedBalancePoll(self.g,FixedClock(self.fixed+timedelta(seconds=31)))
+            .poll(scope=self.scope,writer_term=1,read_balance=lambda s:self.fail("orphan token cleared")).status)
+        self.assertEqual(orphan,self.physical_row())
         print("V4_PROCESS_BASELINE actual_sigkill=1 stranded_batch=1 order_state_change=0")
 
     def test_owned_real_term_kill_and_numeric_exit_are_distinct(self):
@@ -267,6 +275,224 @@ class RecoveryProcessContract(unittest.TestCase):
                 self.g.custody.c.market=="KR",self.g.custody.c.symbol=="B")).scalar_one())
         self.assertEqual(["b-unknown"],self.transport.requests)
         print("V4_PROCESS_RECOVERY actual_sigkill=1 exact_original_cancel=1 unknown_fill=1 duplicate_send=0")
+
+
+    def physical_row(self):
+        t=self.g.balance_poll_state
+        with self.engine.connect() as c:
+            return dict(c.execute(sa.select(t).where(t.c.market==self.scope.market,
+                t.c.account==self.account)).mappings().one())
+
+    def set_physical(self,**values):
+        t=self.g.balance_poll_state
+        with self.engine.begin() as c:
+            c.execute(t.update().where(t.c.market==self.scope.market,t.c.account==self.account).values(**values))
+
+    def stopped_with_guard(self):
+        sup=self.supervisor()
+        with patch("trader.compact_core_v4.recovery_process_supervisor._group_empty",return_value=False):
+            stopped=sup.run(read_balance=ReadFixture(mode="kill"),read_original=ReadFixture(),
+                now=FixedClock(self.fixed),limit=1)
+        self.assertEqual((-signal.SIGKILL,"RECOVERY_OWNER_STOP_UNPROVEN"),
+            (stopped.returncode,stopped.finalization))
+        self.assertTrue(stopped.wait_observed);self.assertFalse(stopped.group_empty)
+        row=self.physical_row();owner=row["physical_process_owner"]
+        self.assertEqual("BOUNDARY",row["physical_kind"]);self.assertIsNotNone(row["physical_token"])
+        self.assertEqual(row["physical_token"],owner["physical_token"])
+        self.assertEqual(stopped.generation,owner["generation"])
+        lease=IsolatedRecoveryScheduler(self.g).active_lease(scope=self.scope,budget=self.budget())
+        self.assertEqual((lease.token,lease.owner_generation,list(lease.attempt_ids)),
+            (owner["lease_token"],owner["generation"],owner["attempt_ids"]))
+        self.assertEqual((self.scope.market,self.account,self.scope.epoch,self.scope.trading_date.isoformat(),1),
+            (owner["market"],owner["account"],owner["epoch"],owner["trade_date"],owner["writer_term"]))
+        self.assertEqual(owner["child_identity"][0],owner["child_identity"][1])
+        self.assertNotEqual(owner["parent_identity"][0],owner["child_identity"][0])
+        self.assertIsNone(row["active_token"])
+        return sup,row
+
+    def assert_physical_released(self):
+        row=self.physical_row()
+        self.assertTrue(all(row[k] is None for k in ("physical_token","physical_epoch","physical_term",
+            "physical_kind","physical_process_owner","active_token","lease_until_ms")))
+
+    def test_owned_stop_binding_cross_term_reopens_only_original_identity(self):
+        self.make();self.unknown()
+        first=IsolatedBalancePoll(self.g,FixedClock(self.fixed)).poll(scope=self.scope,writer_term=1,
+            read_balance=lambda scope:self.balance)
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",first.status)
+        sup,row=self.stopped_with_guard()
+        self.assertEqual(first.source_token,row["verified_token"])
+        with self.engine.begin() as c:
+            c.execute(self.g.writer.update().where(self.g.writer.c.market==self.scope.market,
+                self.g.writer.c.account==self.account).values(term=2))
+        before=self.states();now=self.fixed+timedelta(seconds=31);calls=[]
+        new=IsolatedBalancePoll(self.g,FixedClock(now))
+        def fresh(scope):
+            calls.append(scope);return replace(self.balance,observed_at=now)
+        # No logical expiry or newer term releases the actual old callback.
+        self.assertEqual("BALANCE_READ_ACTIVE",new.poll(scope=self.scope,writer_term=2,read_balance=fresh).status)
+        self.assertEqual([],calls)
+        self.assertEqual(row,self.physical_row())
+        self.assertEqual("NO_OWNED_PROCESS",self.supervisor().poll_stopped().selection)
+        self.assertEqual(row,self.physical_row())
+        with patch("trader.compact_core_v4.recovery_process_supervisor._pidfd_wait_ready",return_value=False):
+            nofd=sup.poll_stopped()
+        self.assertEqual("RECOVERY_OWNER_STOP_UNPROVEN",nofd.finalization)
+        self.assertEqual(row,self.physical_row());self.assertTrue(sup.pending)
+        with patch("trader.compact_core_v4.recovery_process_supervisor._boot_id",return_value="wrong-boot"):
+            noboot=sup.poll_stopped()
+        self.assertEqual("RECOVERY_OWNER_STOP_UNPROVEN",noboot.finalization)
+        self.assertEqual(row,self.physical_row());self.assertTrue(sup.pending)
+        done=sup.poll_stopped()
+        self.assertEqual("RECOVERY_BATCH_ABANDONED_NO_SETTLEMENT",done.finalization)
+        self.assertTrue(done.wait_observed and done.group_empty)
+        self.assert_physical_released()
+        after=self.physical_row()
+        for k in ("verified_token","verified_roster","verified_source_digest","next_ms","failures"):
+            self.assertEqual(row[k],after[k])
+        self.assertEqual(before,self.states());self.assert_unknown_fenced()
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",new.poll(scope=self.scope,writer_term=2,read_balance=fresh).status)
+        self.assertEqual([self.scope],calls)
+        self.assertEqual("NO_OWNED_PROCESS",sup.poll_stopped().selection)
+        print("V4_PROCESS_PHYSICAL_CROSS_TERM actual_sigkill=1 previous_term=1 current_term=2 "
+              "expired_gets=0 pidfd_unproved=1 boot_unproved=1 fresh_gets=1 duplicate_send=0",flush=True)
+
+    def test_exact_child_binding_mismatches_keep_both_guards(self):
+        self.make();before=self.states();sup,row=self.stopped_with_guard()
+        owner=row["physical_process_owner"]
+        for field,value in (("lease_token","foreign"),("generation","foreign"),
+                            ("market","US"),("account","foreign"),("epoch","other"),
+                            ("trade_date","2000-01-01"),("writer_term",2),("writer_term",True),("writer_term",1.0),
+                            ("attempt_ids",["foreign"]),("physical_token","foreign"),
+                            ("child_identity",[owner["child_identity"][0],owner["child_identity"][1],
+                                owner["child_identity"][2]+1,owner["child_identity"][3]]),
+                            ("child_identity",[float(owner["child_identity"][0]),owner["child_identity"][1],
+                                owner["child_identity"][2],owner["child_identity"][3]]),
+                            ("child_identity",[owner["child_identity"][0],owner["child_identity"][1],
+                                float(owner["child_identity"][2]),owner["child_identity"][3]]),
+                            ("parent_identity",[1,1,1,"foreign"])):
+            with self.subTest(field=field):
+                self.set_physical(physical_process_owner={**owner,field:value})
+                self.assertEqual("BOOKKEEPING_UNPROVEN",sup.poll_stopped().finalization)
+                self.assertTrue(sup.pending)
+                self.assertEqual(row["physical_token"],self.physical_row()["physical_token"])
+                self.assertIsNotNone(IsolatedRecoveryScheduler(self.g).active_lease(scope=self.scope,budget=self.budget()))
+                self.set_physical(physical_process_owner=owner)
+        self.set_physical(physical_token="foreign-token")
+        self.assertEqual("BOOKKEEPING_UNPROVEN",sup.poll_stopped().finalization)
+        self.assertEqual("foreign-token",self.physical_row()["physical_token"])
+        self.set_physical(physical_process_owner={"malformed":"unrelated"})
+        self.assertEqual("BOOKKEEPING_UNPROVEN",sup.poll_stopped().finalization)
+        self.assertTrue(sup.pending)
+        self.set_physical(physical_token=row["physical_token"],physical_process_owner=owner)
+        self.set_physical(physical_term=2)
+        self.assertEqual("BOOKKEEPING_UNPROVEN",sup.poll_stopped().finalization)
+        self.assertEqual(2,self.physical_row()["physical_term"])
+        self.set_physical(physical_term=1)
+        with self.engine.begin() as c:c.execute(self.g.writer.update().values(epoch="unrelated-epoch"))
+        self.assertEqual("BOOKKEEPING_UNPROVEN",sup.poll_stopped().finalization)
+        self.assertEqual(row,self.physical_row())
+        with self.engine.begin() as c:c.execute(self.g.writer.update().values(epoch=self.scope.epoch))
+        self.assertEqual("RECOVERY_BATCH_ABANDONED_NO_SETTLEMENT",sup.poll_stopped().finalization)
+        self.assert_physical_released();self.assertEqual(before,self.states())
+        print("V4_PROCESS_PHYSICAL_BINDING_NEGATIVES exact_owner_mismatches=19 "
+              "cursor_retained=1 source_published=0",flush=True)
+
+    def test_actual_child_stop_release_sql_fault_retains_guard_and_retries(self):
+        self.make();before=self.states();sup,row=self.stopped_with_guard();errors=[]
+        if self.engine.dialect.name!="postgresql":self.skipTest("actual PG server constraint")
+        def seen(ctx):
+            if getattr(ctx.original_exception,"pgcode",None)=="23514":errors.append("23514")
+        with self.engine.begin() as c:c.exec_driver_sql(
+            "ALTER TABLE cc_v4_iso_balance_poll ADD CONSTRAINT fixture_no_stopped_release CHECK (physical_token IS NOT NULL)")
+        sa.event.listen(self.engine,"handle_error",seen)
+        try:
+            failed=sup.poll_stopped()
+            self.assertEqual("BOOKKEEPING_UNPROVEN",failed.finalization)
+            self.assertEqual(["23514"],errors);self.assertTrue(sup.pending)
+            self.assertEqual(row,self.physical_row())
+            self.assertIsNotNone(IsolatedRecoveryScheduler(self.g).active_lease(scope=self.scope,budget=self.budget()))
+        finally:
+            sa.event.remove(self.engine,"handle_error",seen)
+            with self.engine.begin() as c:c.exec_driver_sql(
+                "ALTER TABLE cc_v4_iso_balance_poll DROP CONSTRAINT IF EXISTS fixture_no_stopped_release")
+        self.assertEqual("RECOVERY_BATCH_ABANDONED_NO_SETTLEMENT",sup.poll_stopped().finalization)
+        self.assert_physical_released();self.assertEqual(before,self.states())
+        self.assertEqual("NO_OWNED_PROCESS",sup.poll_stopped().selection)
+        print("V4_PROCESS_PHYSICAL_RELEASE_SQL actual_sqlstate=23514 failed_retained=1 "
+              "retry_released=1 order_state_change=0",flush=True)
+
+    def test_stopped_child_cannot_clear_foreign_poll_token(self):
+        self.make();before=self.states();sup,row=self.stopped_with_guard()
+        # Fault fixture replaces only the guard metadata with a different
+        # ordinary owner. It is not evidence to release this foreign read.
+        self.set_physical(physical_token="f"*32,physical_kind="POLL",physical_process_owner=None,
+            active_token="f"*32,lease_until_ms=int(self.fixed.timestamp()*1000)+30_000)
+        foreign=self.physical_row()
+        self.assertEqual("RECOVERY_BATCH_ABANDONED_NO_SETTLEMENT",sup.poll_stopped().finalization)
+        self.assertEqual(foreign,self.physical_row());self.assertEqual(before,self.states())
+        print("V4_PROCESS_PHYSICAL_FOREIGN_POLL foreign_token_retained=1",flush=True)
+
+    def test_child_death_before_guard_acquisition_has_no_balance_metadata(self):
+        self.make();before=self.states()
+        # First clock invocation occurs in the child before its preflight
+        # transaction and before any physical token write.
+        result=self.supervisor().run(read_balance=ReadFixture(),read_original=ReadFixture(),
+            now=ReadFixture(mode="kill"),limit=1)
+        self.assertEqual((-signal.SIGKILL,"RECOVERY_BATCH_ABANDONED_NO_SETTLEMENT"),
+            (result.returncode,result.finalization))
+        self.assertTrue(result.wait_observed and result.group_empty)
+        self.assertEqual(0,self.count(self.g.balance_poll_state))
+        self.assertEqual(before,self.states())
+
+    def test_actual_blocked_ordinary_poll_not_released_by_stopped_boundary_child(self):
+        self.make();before=self.states();started=Event();release=Event();calls=[];wall=[self.fixed]
+        def ordinary(scope):
+            calls.append(scope);started.set();self.assertTrue(release.wait(10))
+            return self.balance
+        poll=IsolatedBalancePoll(self.g,lambda:wall[0])
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future=pool.submit(poll.poll,scope=self.scope,writer_term=1,read_balance=ordinary)
+            try:
+                self.assertTrue(started.wait(5));row=self.physical_row()
+                self.assertEqual("POLL",row["physical_kind"]);self.assertIsNone(row["physical_process_owner"])
+                wall[0]+=timedelta(seconds=31)
+                result=self.supervisor().run(read_balance=ReadFixture(mode="kill"),read_original=ReadFixture(),
+                    now=FixedClock(wall[0]),limit=1)
+                self.assertEqual(("NORMAL_RETURN","RECOVERY_BATCH_RECORDED",("BALANCE_READ_ACTIVE",)),
+                    (result.classification,result.finalization,result.outcomes))
+                self.assertEqual(row,self.physical_row());self.assertFalse(future.done())
+                self.assertEqual("BALANCE_READ_ACTIVE",poll.poll(scope=self.scope,writer_term=1,
+                    read_balance=lambda s:self.fail("competing native GET")).status)
+            finally:release.set()
+            self.assertEqual("BALANCE_SOURCE_UNVERIFIED",future.result(timeout=5).status)
+        self.assert_physical_released();self.assertEqual([self.scope],calls)
+        self.assertEqual(before,self.states())
+        print("V4_PROCESS_PHYSICAL_ORDINARY_BLOCKED expired_overlap=0 foreign_ordinary_released=0",flush=True)
+
+
+    def test_residual_partial_physical_fields_never_overwritten(self):
+        self.make();before=self.states();calls=[]
+        poll=IsolatedBalancePoll(self.g,FixedClock(self.fixed))
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",poll.poll(scope=self.scope,writer_term=1,
+            read_balance=lambda scope:self.balance).status)
+        original=self.physical_row()
+        for field,value in (("physical_epoch",self.scope.epoch),("physical_term",1),("physical_kind","BOUNDARY"),
+                            ("lease_until_ms",int(self.fixed.timestamp()*1000)+30_000)):
+            self.set_physical(**{field:value})
+            residual=self.physical_row()
+            self.assertIsNone(residual["physical_token"]);self.assertIsNone(residual["physical_process_owner"])
+            def unexpected(*args,**kw):
+                calls.append("unexpected");return self.balance
+            self.assertEqual("BALANCE_READ_ACTIVE",poll.poll(scope=self.scope,writer_term=1,
+                read_balance=unexpected).status)
+            self.assertEqual(("BALANCE_READ_ACTIVE",None),poll.run_boundary_balance(scope=self.scope,writer_term=1,
+                budget=self.budget(),read=unexpected))
+            self.assertEqual(residual,self.physical_row())
+            self.set_physical(**{field:None})
+        self.assertEqual([],calls);self.assertEqual(original,self.physical_row());self.assertEqual(before,self.states())
+        print("V4_PROCESS_PHYSICAL_RESIDUE partial_rows=4 ordinary_GETs=0 boundary_GETs=0 "
+              "source_state_unchanged=1",flush=True)
 
     def test_same_input_normal_5_10_15_holdings(self):
         # Native same-input scheduler path (no trusted source => no economic

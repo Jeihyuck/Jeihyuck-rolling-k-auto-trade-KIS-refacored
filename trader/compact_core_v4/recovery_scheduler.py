@@ -138,7 +138,8 @@ class IsolatedRecoveryScheduler:
                 # stopped-owner crash the next round still moves past it.
                 budget.prepare(conn,"rotation_claim",reserve=.25)
                 conn.execute(table.update().where(self.g._where(table,key)).values(
-                    last_attempt_id=targets[0].attempt_id,active_token=token,owner_generation=owner_generation,
+                    last_attempt_id=targets[0].attempt_id,prior_attempt_id=row["last_attempt_id"],
+                    active_token=token,owner_generation=owner_generation,
                     batch_epoch=scope.epoch,batch_date=scope.trading_date,
                     active_ids=[t.attempt_id for t in targets]))
                 budget.require("rotation_claim_before_commit",reserve=.25)
@@ -157,12 +158,17 @@ class IsolatedRecoveryScheduler:
                 or not batch.targets or len(outcomes)!=len(batch.targets) or not all(isinstance(x,str) and x for x in outcomes)
                 or not isinstance(budget,BoundaryRecoveryBudget)):
             raise ValueError("exact selected batch and results required")
+        # These statuses arise before any original book lookup. Preserve the
+        # exact pre-selection cursor, including multi-target batches; unlike
+        # verified crash abandonment no first-slot guess is justified.
+        source_deferred=any(x in ("BALANCE_READ_ACTIVE","BALANCE_RETRY_DEFERRED","BALANCE_WRITER_FENCED",
+                                  "BALANCE_PHYSICAL_RELEASE_UNPROVEN","BALANCE_PHYSICAL_PROCESS_UNPROVEN") for x in outcomes)
         last=batch.targets[0].attempt_id
         for target,outcome in zip(batch.targets,outcomes):
             if outcome=="NOT_ATTEMPTED_BUDGET":break
             last=target.attempt_id
             if outcome=="DEFERRED_BUDGET":break
-        return self._finish(lease=batch.lease,last=last,budget=budget,abandon=False)
+        return self._finish(lease=batch.lease,last=last,budget=budget,abandon=False,restore_prior=source_deferred)
 
     def active_lease(self, *, scope, budget):
         """Read the durable scheduling claim after restart (no economic state)."""
@@ -185,7 +191,7 @@ class IsolatedRecoveryScheduler:
             raise ValueError("exact selected lease and budget required")
         return self._finish(lease=lease,last=lease.attempt_ids[0],budget=budget,abandon=True)
 
-    def _finish(self, *, lease,last,budget,abandon):
+    def _finish(self, *, lease,last,budget,abandon,restore_prior=False):
         g=self.g;table=g.recovery_cursor;key=self._key(lease.scope)
         try:
             budget.require("rotation_finish_connect",reserve=.25)
@@ -197,22 +203,25 @@ class IsolatedRecoveryScheduler:
                         or row["active_ids"]!=list(lease.attempt_ids)):
                     return "RECOVERY_BATCH_IDENTITY_UNPROVEN"
                 budget.prepare(conn,"rotation_finish_update",reserve=.25)
-                conn.execute(table.update().where(g._where(table,key)).values(last_attempt_id=last,
-                    active_token=None,owner_generation=None,batch_epoch=None,batch_date=None,active_ids=None))
+                conn.execute(table.update().where(g._where(table,key)).values(last_attempt_id=row["prior_attempt_id"] if restore_prior else last,
+                    prior_attempt_id=None,active_token=None,owner_generation=None,batch_epoch=None,batch_date=None,active_ids=None))
                 budget.require("rotation_finish_before_commit",reserve=.25)
             return "RECOVERY_BATCH_ABANDONED_NO_SETTLEMENT" if abandon else "RECOVERY_BATCH_RECORDED"
         except (RecoveryBudgetExpired,sa.exc.DBAPIError) as exc:
             if _budget_error(exc):return "DEFERRED_BUDGET"
             raise
 
-    def run(self, *, scope, owner_generation, worker, budget, completion_budget, limit=4):
+    def run(self, *, scope, owner_generation, worker, budget, completion_budget, limit=4,_retain_returned_completion=False):
         """Run one independent batch through the existing verified-source bridge.
 
         The completion budget is explicitly separate and can only write cursor
         metadata, never extend the original source/recovery deadline.
         """
         if (not isinstance(worker,IsolatedBoundaryRecovery) or worker.g is not self.g
-                or not (isinstance(completion_budget,BoundaryRecoveryBudget) or callable(completion_budget))):
+                or not (isinstance(completion_budget,BoundaryRecoveryBudget) or callable(completion_budget))
+                or type(_retain_returned_completion) is not bool
+                or (_retain_returned_completion and (type(worker) is not IsolatedBoundaryRecovery
+                    or getattr(worker.recover,"__func__",None) is not IsolatedBoundaryRecovery.recover))):
             raise ValueError("same isolated gateway and bookkeeping budget required")
         def finish_budget():
             value=completion_budget() if callable(completion_budget) else completion_budget
@@ -240,5 +249,12 @@ class IsolatedRecoveryScheduler:
             else:
                 original.add_note(cleanup)
             raise
-        finish=self.complete(batch=batch,outcomes=outcomes,budget=finish_budget())
+        try:finish=self.complete(batch=batch,outcomes=outcomes,budget=finish_budget())
+        except Exception:
+            # The exact synchronous source already returned. An opted-in
+            # cadence may retain its exact selected batch and returned
+            # outcomes across even an ambiguous completion/commit error.
+            # Never reconstruct a lease, guess settlement, or rerun source.
+            if not _retain_returned_completion:raise
+            finish="BOOKKEEPING_UNPROVEN"
         return ScheduledRecoveryResult(selected.status,batch,outcomes,finish)

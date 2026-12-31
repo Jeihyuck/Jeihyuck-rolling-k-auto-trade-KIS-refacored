@@ -39,30 +39,80 @@ class IsolatedWSReconnectCoordinator:
         self.supervisor=None;self.bridge=None;self.phase=None
         self.retry_at=0.;self.failures=0;self.last_mono=None;self._started_mono=None;self._retired_handled=True
         self._lock=RLock()
+        self._driver_token=None
+
+    def _claim_driver_bridge(self,bridge):
+        """One exact isolated worker owner for the already-active bridge."""
+        with self._lock:
+            if (self._driver_token is not None or bridge is not self.bridge
+                    or bridge is None or self.supervisor is not bridge._supervisor
+                    or not self.supervisor._running or not self.gate.is_current(self.supervisor.owner)):
+                return None
+            self._driver_token=object()
+            return self._driver_token
+
+    def _retire_driver_bridge(self,bridge,token):
+        """Driver invokes only after its actual worker threads have joined.
+
+        A pending/failed stop keeps the token and the old physical lease.
+        No arbitrary caller-supplied stopped flag or timeout takeover.
+        """
+        with self._lock:
+            if token is None or token is not self._driver_token or bridge is not self.bridge:
+                return False
+            s=self.supervisor
+            if s is None or s is not bridge._supervisor:return False
+            # Receiver may already have observed and verified socket closure.
+            retired=(not s._claimed and s._terminated) or self._stop(s)
+            if not retired:return False
+            self._driver_token=None;self.bridge=None;self._retired_handled=True
+            return True
 
     def _backoff(self,now,result):
         self.failures=min(self.failures+1,16)
         self.retry_at=now+min(self.retry_cap,self.retry_base*2**(self.failures-1))
         return result
 
-    def step(self,*,phase,subscriber_enabled,native_network_allowed,verified_owner,now_mono):
+    def step(self,*,phase,subscriber_enabled,native_network_allowed,verified_owner,now_mono,expected_previous_term=None):
         with self._lock:
             return self._step(phase=phase,subscriber_enabled=subscriber_enabled,native_network_allowed=native_network_allowed,
-                verified_owner=verified_owner,now_mono=now_mono)
+                verified_owner=verified_owner,now_mono=now_mono,expected_previous_term=expected_previous_term)
 
     @staticmethod
     def _stop(supervisor):
         try:return supervisor.stop()
         except (sa.exc.SQLAlchemyError,OSError,RuntimeError):return False
 
-    def _step(self,*,phase,subscriber_enabled,native_network_allowed,verified_owner,now_mono):
+    def _step(self,*,phase,subscriber_enabled,native_network_allowed,verified_owner,now_mono,expected_previous_term=None):
         if (not isinstance(phase,WSPhase) or any(type(x) is not bool for x in
             (subscriber_enabled,native_network_allowed,verified_owner)) or type(now_mono) not in (int,float)
             or not isfinite(now_mono) or now_mono<0 or self.last_mono is not None and now_mono<self.last_mono):
             raise ValueError("explicit monotonic recovery decision required")
+        if expected_previous_term is not None and (type(expected_previous_term) is not int or expected_previous_term<0):
+            raise ValueError("explicit prior native owner term")
         self.last_mono=now_mono
         eligible=phase is not WSPhase.PREP_SCAN and subscriber_enabled and native_network_allowed and verified_owner
         s=self.supervisor
+        if expected_previous_term is not None and (self._driver_token is not None or s is not None and s._running):
+            return "EXPECTED_PREVIOUS_TERM_ACTIVE"
+        # A running driver owns receiver/worker scheduling. Revocation still
+        # fences native reads immediately, but only the actual joined driver
+        # may close/retire its old socket. A valid AM/PM active transition can
+        # reuse that same owner; it is never a second connection.
+        if self._driver_token is not None:
+            if s is None:return "DRIVER_FENCED_STOP_REQUIRED"
+            if not eligible:
+                self.gate.quarantine(s.owner)
+                return "DRIVER_FENCED_STOP_REQUIRED"
+            if not s._running or not self.gate.is_current(s.owner):return "DRIVER_FENCED_STOP_REQUIRED"
+            if self._started_mono is not None and now_mono-self._started_mono>=30 and s.pump._acked:self.failures=0
+            if phase==self.phase:return "DRIVER_OWNS_BRIDGE"
+            try:transition=s.transition(phase)
+            except (sa.exc.SQLAlchemyError,OSError,RuntimeError):transition=False
+            if not transition:
+                self.gate.quarantine(s.owner)
+                return "DRIVER_FENCED_STOP_REQUIRED"
+            self.phase=phase;return "DRIVER_ACTIVE_REUSED"
         if s is not None and s._running:
             if not eligible:
                 if not self._stop(s):return self._backoff(now_mono,"DISCONNECT_UNPROVEN")
@@ -89,6 +139,11 @@ class IsolatedWSReconnectCoordinator:
         try:status,term=self.registry.reconnect_admission(self.runtime._scope,credential_fingerprint=self.fingerprint)
         except (sa.exc.SQLAlchemyError,OSError,RuntimeError):return self._backoff(now_mono,"LEASE_READ_UNCERTAIN")
         if status!="RECONNECT_ELIGIBLE":return self._backoff(now_mono,status)
+        if expected_previous_term is not None and term!=expected_previous_term:
+            # The caller's exact retired owner must still be the latest
+            # durable generation. A competing acquire/retire between its
+            # precheck and this read must not open a new physical transport.
+            return "EXPECTED_PREVIOUS_TERM_MISMATCH"
         owner=WSOwner(self.runtime._scope,self.owner_id,uuid4().hex,term+1)
         try:transport=self.transport_factory()
         except (OSError,RuntimeError):return self._backoff(now_mono,"FIXTURE_TRANSPORT_UNAVAILABLE")
