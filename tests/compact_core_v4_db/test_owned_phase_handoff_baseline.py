@@ -207,7 +207,7 @@ class OwnedPhaseHandoffBaseline(unittest.TestCase):
 
     def test_unknown_and_armed_old_sell_permits_do_not_cross_generation(self):
         h=self.h;c=self.c;rt=c.runtime
-        c.now=at(12,18,day=self.scope.trading_date);h.refresh()
+        c.now=at(12,18,day=self.scope.trading_date);h.now=c.now;h.refresh()
         unknown,armed=h.symbols[:2]
         h.seed_old(unknown,"unknown-am","901",bind=False)
         h.refresh()
