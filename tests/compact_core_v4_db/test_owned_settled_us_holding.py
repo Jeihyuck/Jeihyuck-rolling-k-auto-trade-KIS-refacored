@@ -301,37 +301,78 @@ class OwnedSettledUSHolding(native.NativeBalanceCadence):
         if BASELINE:self.skipTest("candidate only")
         self.native_buy();c=self.h.c;s=c.symbol;before=self.members();self.terminal();self.witness_new()
         import trader.compact_core_v4.us_new_holding_admission as admission
-        original=admission._admit;codes=[];timings=[];lane_free=[];attempted=[]
+        original=admission._admit;codes=[];timings=[];lane_free=[];writer_free=[];attempted=[];statuses=[]
+        key=self.rt._inbox.key(self.scope,Lane.PB1_PROTECTION)
+        busy="US_PB1_ROSTER_RETRYABLE_LOCK_BUSY"
         def error(ctx):
             code=getattr(ctx.original_exception,"pgcode",None)
-            if code is not None:codes.append(code)
-        def contend(*args,**kwargs):
-            attempted.append(1)
+            if code is not None:codes.append((code,ctx.statement or ""))
+        def unchanged():
+            self.assertNotIn(s,self.rt._workset.pb1_holdings);self.assertEqual(before,self.members())
+            self.assertIsNone(self.cadence.snapshot_hint(s))
+            self.assertEqual(1,c.count(self.g.dispatch_journal))
+        def contend_writer(*args,**kwargs):
+            attempted.append("writer")
             with self.engine.begin() as blocker:
                 self.g._locked(blocker,self.g.writer,dict(market="US",account=c.account),"term")
                 started=monotonic();status=original(*args,**kwargs);timings.append(monotonic()-started)
+                statuses.append(status)
                 with self.engine.begin() as probe:
-                    key=self.rt._inbox.key(self.scope,Lane.PB1_PROTECTION)
                     row=probe.execute(sa.select(self.rt._inbox.lanes.c.capacity).where(
                         self.rt._inbox.lanes.c.key==key).with_for_update(nowait=True)).scalar_one()
                     lane_free.append(row==before[1][0])
                 return status
+        def contend_lane(*args,**kwargs):
+            attempted.append("lane")
+            with self.engine.begin() as blocker:
+                blocker.execute(sa.select(self.rt._inbox.lanes).where(
+                    self.rt._inbox.lanes.c.key==key).with_for_update()).one()
+                started=monotonic();status=original(*args,**kwargs);timings.append(monotonic()-started)
+                statuses.append(status)
+                with self.engine.begin() as probe:
+                    row=probe.execute(sa.select(self.g.writer.c.term).where(
+                        self.g.writer.c.market=="US",self.g.writer.c.account==c.account).with_for_update(nowait=True)).scalar_one()
+                    writer_free.append(row==self.rt._writer_term)
+                return status
         sa.event.listen(self.engine,"handle_error",error)
         try:
-            with patch.object(admission,"_admit",side_effect=contend):
+            n=len(self.calls)
+            with patch.object(admission,"_admit",side_effect=contend_writer):
                 self.step_balance()
+            self.assertEqual(["writer"],attempted);self.assertEqual([True],lane_free)
+            self.assertEqual([busy],statuses)
+            self.assertTrue(any(code=="55P03" and "cc_v4_iso_writer" in sql for code,sql in codes))
+            self.assertEqual(n+1,len(self.calls));unchanged()
+            self.hold_wave((c.held[0],))
+            with patch.object(admission,"_admit",side_effect=contend_lane):
+                self.step_balance()
+            self.assertEqual(["writer","lane"],attempted);self.assertEqual([True],writer_free)
+            self.assertEqual([busy,busy],statuses)
+            self.assertTrue(any(code=="55P03" and "cc_v4_iso_decision_lane" in sql for code,sql in codes))
+            self.assertEqual(n+2,len(self.calls));unchanged()
+            self.hold_wave((c.held[0],))
+            # Natural protection workers may still hold the lane. A future
+            # original account cadence, not a same-proof retry, is required.
+            # Bound the virtual horizon/GET count and require the only allowed
+            # intervening status to be exact 55P03 contention.
+            fresh_tries=0
+            for _ in range(3):
+                self.step_balance();fresh_tries+=1
+                actual=dict(self.cadence.health()["new_holding_admissions"])[s]
+                if actual=="US_NEW_HOLDING_PROTECTION_ADMITTED":break
+                self.assertEqual(busy,actual);unchanged()
+            self.assertEqual("US_NEW_HOLDING_PROTECTION_ADMITTED",actual)
+            self.assertEqual(n+2+fresh_tries,len(self.calls))
         finally:sa.event.remove(self.engine,"handle_error",error)
-        self.assertEqual([1],attempted);self.assertEqual([True],lane_free);self.assertIn("55P03",codes)
-        self.assertLess(timings[0],1.)
-        self.assertNotIn(s,self.rt._workset.pb1_holdings);self.assertEqual(before,self.members())
-        self.assertIsNone(self.cadence.snapshot_hint(s))
-        self.hold_wave((c.held[0],))
-        self.step_balance()
+        self.assertTrue(all(t<1. for t in timings))
         self.until(lambda:s in self.rt._workset.pb1_holdings)
         self.assertEqual((set(c.held)|{s},(4*(self.n+1),4)),self.members())
+        self.assertIsNotNone(self.cadence.snapshot_hint(s))
         self.assertEqual(1,c.count(self.g.dispatch_journal))
         print("US_OWNED_HOLDING_BUSY_WRITER",dict(load=self.n,sqlstate55P03=True,lane_available=True,
-            elapsed_ms=timings[0]*1000,healthy_sibling=True,retry_admitted=True,duplicates=0),flush=True)
+            elapsed_ms=timings[0]*1000,healthy_sibling=True,retry_admitted=True,duplicates=0,
+            two_stage_writer_lane=True,writer_available=True,fresh_cadences=fresh_tries,
+            lane_elapsed_ms=timings[1]*1000,exact_busy_statuses=statuses),flush=True)
 
     def test_first_owned_holding_needs_explicit_lane_quota(self):
         if BASELINE:self.skipTest("candidate only")

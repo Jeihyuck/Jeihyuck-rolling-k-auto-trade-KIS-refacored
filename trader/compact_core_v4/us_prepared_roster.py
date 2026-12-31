@@ -178,5 +178,12 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
                 runtime._workset=work
             return "US_NEW_HOLDING_PROTECTION_ADMITTED"
         return "US_PB1_ROSTER_ALREADY_ACTIVE" if already else "US_PB1_ROSTER_ACTIVATED_NO_ORDER_AUTHORITY"
+    except sa.exc.DBAPIError as exc:
+        # The transaction context has exited (and rolled back) before this
+        # diagnostic. Only actual PostgreSQL lock-unavailable has an explicit
+        # retryable status; no second attempt or stale proof is used here.
+        if automatic and (getattr(exc.orig,"sqlstate",None) or getattr(exc.orig,"pgcode",None))=="55P03":
+            return "US_PB1_ROSTER_RETRYABLE_LOCK_BUSY"
+        return "US_PB1_ROSTER_EVIDENCE_UNPROVEN"
     except (_RosterUnproven,SettlementConflict,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
         return "US_PB1_ROSTER_EVIDENCE_UNPROVEN"
