@@ -39,6 +39,7 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/q-new" HEAD
           cp validation/test_owned_intraday_sell_cash_baseline.py "$RUNNER_TEMP/q-old/tests/compact_core_v4_db/"
           cp validation/test_owned_intraday_sell_cash_baseline.py validation/test_owned_us_zero_tombstone.py "$RUNNER_TEMP/q-new/tests/compact_core_v4_db/"
+          git show ee2d1212755cdd375d1f1ab3b0601904a56531f2:trader/compact_core_v4/us_prepared_protection.py > "$RUNNER_TEMP/q-new/trader/compact_core_v4/_zero_old_gate.py"
           git -C "$RUNNER_TEMP/q-old" diff --exit-code HEAD -- trader migrations
           git -C "$RUNNER_TEMP/q-new" diff --exit-code HEAD -- trader migrations
       - name: Actual baseline and new original same-cycle native reduction

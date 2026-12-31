@@ -141,5 +141,5 @@ class IsolatedCustodyRefresh:
                 snapshot_id=new_snapshot_id,orderable=broker_orderable,uncertain=False,uncertain_reason=None,
                 revision=row["revision"]+1,account_source_proof=account_proof))
             if _close_zero is not None and not _close_zero.current():raise _CloseZeroLost()
-            if _owned_zero is not None and not _owned_zero.current():raise _ZeroLost()
+            if _owned_zero is not None and not _owned_zero.current_locked(conn):raise _ZeroLost()
         return "CUSTODY_REFRESHED_NO_ORDER_AUTHORITY"

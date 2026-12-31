@@ -19,6 +19,7 @@ from .decision_payload import _dump
 from .balance_custody_evidence import account_source_digest
 from .us_new_holding_admission import NativeAdmissionContext
 from .us_prepared_quantity_rebind import _verify,_Unproven
+from trader.settlement.core import SettlementConflict
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,7 @@ def _book_body(book):
 
 def _read_book(raw):
     data=dict(raw)
+    if not isinstance(data.get("rows"),list) or len(data["rows"])>64:raise ValueError("bounded historical book required")
     data["query_date"]=date.fromisoformat(data["query_date"]);data["observed_at"]=datetime.fromisoformat(data["observed_at"])
     data["rows"]=tuple(OriginalOrder(**dict(row,notional=Decimal(row["notional"]))) for row in data["rows"])
     b=OriginalBook(**data)
@@ -95,7 +97,7 @@ class _OwnedZeroProof:
     before_row:object
     started:datetime
     ended:datetime
-    def current(self):
+    def _current_time(self):
         try:
             if (type(self.pair) is not OwnedUSZeroBalance or type(self.pair.book) is not OriginalBook
                     or type(self.pair.account) is not OriginalBalance or not self.ctx._local_current()):return False
@@ -104,10 +106,26 @@ class _OwnedZeroProof:
             if not exact or not isfinite(elapsed) or elapsed<0:return False
             effective=sample+timedelta(seconds=elapsed)
             book=self.pair.book.observed_at;acct=self.pair.account.observed_at
-            return (self.started<=book<=acct<=self.ended<=sample<=effective<book+timedelta(seconds=30)
+            return (effective,monotonic()) if (self.started<=book<=acct<=self.ended<=sample<=effective<book+timedelta(seconds=30)
                 and self.ctx.owner._protection_gate().window.allows(self.ctx.rt._scope,Lane.PB1_PROTECTION,effective)
-                and not self.ctx.owner._stop.is_set())
-        except (ValueError,TypeError,AttributeError,ArithmeticError):return False
+                and not self.ctx.owner._stop.is_set()) else None
+        except (ValueError,TypeError,AttributeError,ArithmeticError):return None
+    def current(self):return bool(self._current_time())
+    def current_locked(self,db):
+        # Last local owner/clock check before taking durable owner row.
+        # No coordinator/gate lock or external clock after that DB lock.
+        sampled=self._current_time()
+        if not sampled:return False
+        effective,start=sampled;d=self.ctx.owner;r=d._coordinator.registry;s=d._bridge._supervisor
+        q=sa.select(r.owners).where(r.owners.c.key==r.key(s.owner.scope)).with_for_update(nowait=True)
+        row=db.execute(q).mappings().one_or_none()
+        elapsed=monotonic()-start
+        if not isfinite(elapsed) or elapsed<0:return False
+        end=effective+timedelta(seconds=elapsed)
+        return (row is not None and row["active"] is True and row["term"]==s.owner.term
+            and row["token"]==r.token(s.owner) and row["credential_fingerprint"]==d._coordinator.fingerprint
+            and end<self.pair.book.observed_at+timedelta(seconds=30)
+            and d._protection_gate().window.allows(self.ctx.rt._scope,Lane.PB1_PROTECTION,end) and not d._stop.is_set())
     def locked(self,db,*,g,cash,scope,writer_term,row,orderable,balance_fence):
         rt=self.ctx.rt;before=_before(rt,row["symbol"])
         if (not self.current() or rt._gateway is not g or rt._cash_gate is not cash or scope!=rt._scope
@@ -119,6 +137,7 @@ class _OwnedZeroProof:
         try:
             if (balance_fence[1:]!=(account.observed_at,before.owner,before.cycle_id,self.ctx.token,account.rows_sha256)
                     or account.observed_at!=self.ctx.observed or not book.observed_at<=account.observed_at
+                    or len(book.rows)>64
                     or not book.verified(market="US",account_scope=key["account"],query_date=scope.trading_date,
                         started=self.started,ended=self.ended)
                     or not account.verified(market="US",account_scope=key["account"],epoch=scope.epoch,
@@ -142,7 +161,7 @@ class _OwnedZeroProof:
                 book=_book_body(book))
             if not _lineage(db,rt,row,before,marker,book) or not self.current():return None
             return marker
-        except (_Unproven,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return None
+        except (_Unproven,SettlementConflict,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return None
 
 def verify_closed_member(db,rt,before,source,native):
     """Exact historical terminal proof plus newest explicit zero account row.
@@ -166,14 +185,21 @@ def verify_closed_member(db,rt,before,source,native):
                 or (marker["kind"],marker["symbol"],marker["cycle"],marker["market"],marker["account"],marker["epoch"],marker["date"],
                     marker["term"],marker["revision"],marker["initial_qty"])!=("US_CLOSED_MEMBER_V1",before.symbol,before.cycle_id,
                     "US",physical["account"],scope.epoch,scope.trading_date.isoformat(),term,row["revision"],before.quantity)
+                or set(proof)!={"snapshot","market","account","symbol","owner","lifecycle","epoch","date","term","revision",
+                    "holding","orderable","observed","source_token","source_digest","rows_sha256","closed_member","closed_member_digest"}
+                or any(type(proof[k]) is not int for k in ("term","revision","holding","orderable"))
+                or (proof["market"],proof["account"],proof["symbol"],proof["owner"],proof["lifecycle"],proof["epoch"],
+                    proof["date"],proof["term"])!=("US",physical["account"],before.symbol,before.owner,before.cycle_id,
+                    scope.epoch,scope.trading_date.isoformat(),term)
                 or (proof.get("snapshot"),proof.get("revision"),proof.get("holding"),proof.get("orderable"),proof.get("source_token"),
                     proof.get("observed"),proof.get("rows_sha256"))!=(row["snapshot_id"],row["revision"],0,0,marker["source_token"],
                     marker["source_observed"],marker["balance_rows_sha256"])
                 or proof.get("source_digest")!=account_source_digest(scope,term,marker["source_token"],marker["source_observed"],marker["balance_rows_sha256"])):
             return False
         book=_read_book(marker["book"]);initial=datetime.fromisoformat(marker["source_observed"])
+        if not timedelta(0)<=initial-book.observed_at<timedelta(seconds=30):return False
         if not book.verified(market="US",account_scope=physical["account"],query_date=scope.trading_date,
                 started=book.observed_at,ended=initial):return False
         if not initial<=datetime.fromisoformat(source["verified_roster"]["observed"]):return False
         return _lineage(db,rt,row,before,marker,book)
-    except (_Unproven,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return False
+    except (_Unproven,SettlementConflict,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return False

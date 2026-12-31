@@ -50,6 +50,22 @@ class ZeroTombstoneCandidate(IntradaySellCashBaseline):
         # Return to ordinary native balance, no historical original-book
         # read again, current explicit zero still mandatory for the gate.
         wave(5,None);self.assertEqual(3,count[0])
+        # A later complete account missing the symbol cannot be interpreted
+        # as zero, even with the retained exact historical tombstone.
+        def omitted(a):
+            rows=tuple(r for r in a.rows if r.symbol!=symbol)
+            return replace(a,rows=rows,rows_sha256=balance_rows_digest(rows))
+        wave(6,omitted)
+        from trader.compact_core_v4.us_owned_zero_custody import verify_closed_member
+        with self.engine.begin() as db:
+            self.g._locked(db,self.g.writer,dict(market="US",account=self.account),"term")
+            p=self.g.balance_poll_state
+            source=db.execute(sa.select(p).where(p.c.market=="US",p.c.account==self.account)).mappings().one()
+            from trader.compact_core_v4.recovery_sources import CustodyRow
+            native=tuple(CustodyRow(*r) for r in source["verified_roster"]["rows"])
+            before=next(p for p in frozen.holding_proof.proven if p.symbol==symbol)
+            self.assertFalse(verify_closed_member(db,self.rt,before,source,native))
+        wave(7,None);self.assertEqual(3,count[0])
         current=verify_holdings(scope=c.us,
             broker_rows=tuple(BrokerHolding(c.us,s,0 if s==symbol else 10,0 if s==symbol else 10) for s in h.symbols),
             ledger_rows=tuple(OwnershipWitness(c.us,s,"US_STANDARD","cycle-"+s,10) for s in h.symbols if s!=symbol),
@@ -87,15 +103,36 @@ class ZeroTombstoneCandidate(IntradaySellCashBaseline):
                 with db.begin_nested() as sp:
                     fn();self.assertIsNone(check());sp.rollback()
                 self.assertIsNotNone(check())
-            for change in (dict(initial_qty=9),dict(cycle="new-cycle"),dict(book=dict(marker["book"],complete=False))):
+            for change in (dict(initial_qty=9),dict(cycle="new-cycle"),dict(book=dict(marker["book"],complete=False)),
+                    dict(book=dict(marker["book"],observed_at=(self.source_clock()-timedelta(seconds=60)).isoformat()))):
                 bad=dict(marker,**change);data=dict(source,closed_member=bad,closed_member_digest=_digest(bad))
                 denied(lambda:db.execute(g.custody.update().where(where).values(account_source_proof=data)))
+            for field,value in (("symbol","WRONG"),("owner","TQQQ_INFINITE"),("term",2),("epoch","other"),("lifecycle","other-cycle")):
+                bad=dict(source,**{field:value})
+                denied(lambda:db.execute(g.custody.update().where(where).values(account_source_proof=bad)))
+            receipt=db.execute(sa.select(g.receipts).where(g.receipts.c.attempt_id=="cad-stop-"+symbol)).mappings().first()
+            bad=deepcopy(receipt["body"]);bad["symbol"]="WRONG"
+            denied(lambda:db.execute(g.receipts.update().where(g.receipts.c.digest==receipt["digest"]).values(body=bad)))
             denied(lambda:db.execute(g.custody.update().where(where).values(uncertain=True)))
             denied(lambda:db.execute(g.attempts.update().where(g.attempts.c.attempt_id=="cad-stop-"+symbol).values(authoritative=False)))
             denied(lambda:db.execute(g.ack_bindings.insert().values(attempt_id="orphan-zero",market="US",account=self.account,
                 symbol=symbol,side="SELL",trade_date=self.scope.trading_date,exchange="NASD",broker_order_no="other-zero",
                 client_key="orphan-zero",proof_digest="f"*64)))
             self.assertEqual(0,c.count(c.buy.reserved))
+            from trader.compact_core_v4._zero_old_gate import IsolatedPreparedUSProtectionGate as OldGate
+            from time import perf_counter
+            from statistics import mean,median
+            from math import ceil
+            old_gate=OldGate(self.rt);samples=[[],[]]
+            for index in range(11):
+                for new in ((False,True) if index%2==0 else (True,False)):
+                    begin=perf_counter()
+                    if new:self.assertIsNotNone(check())
+                    else:self.assertIsNone(old_gate.current(db,current,1))
+                    if index:samples[int(new)].append((perf_counter()-begin)*1000)
+            stats=lambda xs:dict(mean=mean(xs),p50=median(xs),p95=sorted(xs)[ceil(.95*len(xs))-1],max=max(xs))
+            print("V4_CLOSED_TOMBSTONE_GATE_COST",dict(load=self.n,old_denial=stats(samples[0]),new_exact=stats(samples[1]),
+                pairs=10,different_proof_depth=True),flush=True)
         self.assertEqual(frozen,self.rt.verified_workset)
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",c.reserve(self.rt,claim,c.policy))
         _,_,admission=evaluate_us_frozen_entry_policy(scope=c.us,symbol=c.symbol,style=c.inputs["style"],now=c.now,final_qty=2,**c.policy)
@@ -115,4 +152,4 @@ class ZeroTombstoneCandidate(IntradaySellCashBaseline):
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("V4_OWNED_ZERO_TOMBSTONE",dict(load=self.n,full_native_receipt=True,missing_zero_denied=True,
             incomplete_book_denied=True,zero_proven=True,old_membership_unchanged=True,periodic_GETs=len(self.calls),
-            original_book_reads=count[0],ordinary_next_read=True,manual_cash_once=True,negative_cases=6,buy_fake_once=True,duplicate=0),flush=True)
+            original_book_reads=count[0],ordinary_next_read=True,later_missing_denied=True,manual_cash_once=True,negative_cases=13,buy_fake_once=True,duplicate=0),flush=True)

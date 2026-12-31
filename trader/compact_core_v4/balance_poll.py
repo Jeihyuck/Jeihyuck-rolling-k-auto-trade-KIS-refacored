@@ -464,7 +464,7 @@ def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_te
                     expected_revision=row.revision,previous_snapshot_id=row.snapshot_id,new_snapshot_id=snapshot,
                     broker_holding=0,broker_orderable=0,verified_fresh_custody=True,
                     _balance_fence=(clock,observed,owner,row.lifecycle,result.source_token,result.balance.rows_sha256),_owned_zero=proof)
-            except _ZeroLost:status="US_OWNED_ZERO_PROOF_UNPROVEN"
+            except (_ZeroLost,sa.exc.SQLAlchemyError):status="US_OWNED_ZERO_PROOF_UNPROVEN"
             # Zero is never a protection/order snapshot hint.
         elif len(before)!=1 or before[0].owner!=owner:
             status="BALANCE_OWNER_UNPROVEN"
