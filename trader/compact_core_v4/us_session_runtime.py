@@ -563,7 +563,8 @@ class IsolatedUSSessionRuntime:
         """Independent single account read to revision-fenced ordinary custody."""
         from .balance_poll import refresh_pb1_custody_from_account
         return refresh_pb1_custody_from_account(gateway=self._gateway,custody_refresh=self._custody_refresh,
-            workset=self._workset,writer_term=self._writer_term,clock=self._gate.clock,read_balance=read_balance)
+            workset=self._workset,writer_term=self._writer_term,clock=self._gate.clock,read_balance=read_balance,
+            _ready_batch_inbox=self._inbox)
 
     def retire_balance_no_send(self,*,identity,symbol,attempt_id,client_key):
         """Exact isolated no-transport recovery, separate from new decisions."""

@@ -391,7 +391,7 @@ class AccountCustodyRefreshResult:
     source_token: str | None = None
 
 
-def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_term,clock,read_balance,_additional_symbols=None):
+def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_term,clock,read_balance,_additional_symbols=None,_ready_batch_inbox=None):
     """One original account GET, revision-fenced ordinary-position handoff.
 
     Dedicated Infinite holdings retain their own native receipt/cycle route.
@@ -435,22 +435,37 @@ def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_te
     observed=result.balance.observed_at
     by_native={row.symbol:row for row in result.balance.rows}
     outcomes=[];snapshots=[]
-    for symbol in symbols:
-        before=by_symbol.get(symbol,())
-        native=by_native.get(symbol)
-        if len(before)!=1 or before[0].owner!=owner:
-            status="BALANCE_OWNER_UNPROVEN"
-        elif native is None:
-            status="BALANCE_SYMBOL_MISSING"
-        else:
-            row=before[0]
-            snapshot="account-balance-"+uuid4().hex
-            status=custody_refresh.refresh(scope=scope,symbol=symbol,writer_term=writer_term,
-                expected_revision=row.revision,previous_snapshot_id=row.snapshot_id,
-                new_snapshot_id=snapshot,broker_holding=native.holding,
-                broker_orderable=native.orderable,verified_fresh_custody=True,
-                _balance_fence=(clock,observed,owner,row.lifecycle,result.source_token,result.balance.rows_sha256))
-            if status=="CUSTODY_REFRESHED_NO_ORDER_AUTHORITY":snapshots.append((symbol,snapshot))
-        outcomes.append((symbol,status))
+    # Already returned complete original source; no collection timer or
+    # parallel GET. Only US native PB1 can attempt bounded ready installation.
+    group_size=4 if (_ready_batch_inbox is not None and scope.market=="US"
+        and gateway.engine.dialect.name=="postgresql") else 1
+    for offset in range(0,len(symbols),group_size):
+        group=symbols[offset:offset+group_size]
+        ready={};excluded={}
+        for symbol in group:
+            before=by_symbol.get(symbol,())
+            native=by_native.get(symbol)
+            if len(before)!=1 or before[0].owner!=owner:
+                excluded[symbol]="BALANCE_OWNER_UNPROVEN"
+            elif native is None:
+                excluded[symbol]="BALANCE_SYMBOL_MISSING"
+            else:
+                row=before[0]
+                snapshot="account-balance-"+uuid4().hex
+                ready[symbol]=dict(scope=scope,symbol=symbol,writer_term=writer_term,
+                    expected_revision=row.revision,previous_snapshot_id=row.snapshot_id,
+                    new_snapshot_id=snapshot,broker_holding=native.holding,
+                    broker_orderable=native.orderable,verified_fresh_custody=True,
+                    _balance_fence=(clock,observed,owner,row.lifecycle,result.source_token,result.balance.rows_sha256))
+        batch=(custody_refresh._ready_account_batch(inbox=_ready_batch_inbox,plans=tuple(ready.values()))
+            if len(group)>=2 and len(ready)==len(group) else None)
+        for symbol in group:
+            if symbol in excluded:status=excluded[symbol]
+            else:
+                plan=ready[symbol]
+                status=batch[symbol] if batch is not None else custody_refresh.refresh(**plan)
+                if status=="CUSTODY_REFRESHED_NO_ORDER_AUTHORITY":
+                    snapshots.append((symbol,plan["new_snapshot_id"]))
+            outcomes.append((symbol,status))
     return AccountCustodyRefreshResult(result.status,tuple(outcomes),tuple(snapshots),
         source_observed_at=observed,source_token=result.source_token)
