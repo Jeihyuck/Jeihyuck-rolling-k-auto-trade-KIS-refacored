@@ -9,7 +9,7 @@ permissions:
   contents: read
 concurrency:
   group: us-20261231-validation-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   validate:
     name: Exact validation ${{ matrix.kind }}
@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [buy, partial, full, outage, coverage, simultaneous, strategy, stage4, components]
+        kind: [buy, partial, full, outage, coverage, simultaneous, strategy, starvation_ready, starvation_writer_loss, stage4, components]
     services:
       postgres:
         image: postgres:16
@@ -141,15 +141,17 @@ jobs:
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           US_LEGACY_SNAPSHOT_TEST_PG=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:55440/us_legacy_snapshot python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_legacy_snapshot_lineage_batch_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/legacy_snapshot.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
-          US_COMPLETED_CLAIM_TEST_PG=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:55441/us_claim_replay python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_stage4_completed_claim_replay_20261231.py tests/us/test_us_stage4_terminal_witness_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/claim.log"
+          US_COMPLETED_CLAIM_TEST_PG=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:55441/us_claim_replay python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_stage4_completed_claim_replay_20261231.py tests/us/test_us_stage4_terminal_witness_20261231.py tests/us/test_us_stage4_native_attribution_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/claim.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           US_TP_43_SYNTHETIC_REPLAY=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_20261231_tp_submitted_cache_bound.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/route_43.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           US_TP_HTTP_PROOF_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_20261231_tp_current_proof_pg.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/current_tp_http.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
-          PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:55439/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_preclaim_scoped_worker_and_atomic_sell_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/preclaim_atomic.log"
+          US_SCOPED_PRECLAIM_PERF=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:55439/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_preclaim_scoped_worker_and_atomic_sell_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/preclaim_atomic.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_buy_preclaim_fastpath_20261230.py -k scheduled_standard_buy_requires_current_protection 2>&1 | tee "$RUNNER_TEMP/u1231-results/current_buy_http.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          US_TP_RESERVE_PERFORMANCE=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:55437/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_tp_stage_reserve_current_proof_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/tp_reserve_current.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           exit "$RC"
       - uses: actions/upload-artifact@v4

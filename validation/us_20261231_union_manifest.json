@@ -13,7 +13,7 @@
     },
     {
       "pr": 811,
-      "sha": "62be9e16d4189ccffb59dbc96864a1efe861916f",
+      "sha": "b2249e213f54e8f89372c3d90ed355825dc540e9",
       "base": "dual-agent"
     },
     {
@@ -28,7 +28,7 @@
     },
     {
       "pr": 816,
-      "sha": "8ce4bf57f873fc70749c9a0a3b9378324372f057",
+      "sha": "a9ff0abeec8606e13b6719437e7395c25c62b678",
       "base": "dual-agent"
     },
     {
@@ -48,12 +48,17 @@
     },
     {
       "pr": 823,
-      "sha": "80f6fd0e91baa7b10a2b965266ef4d3e0d465673",
+      "sha": "8c8dd895575c0b6c07d16a9bd88efb8b45034092",
       "base": "dual-agent"
     },
     {
       "pr": 824,
-      "sha": "592c748f3623a77732526efd00d181be72f0de1c",
+      "sha": "9e02750d6208faf1c216149655094dd15a0ef38c",
+      "base": "dual-agent"
+    },
+    {
+      "pr": 830,
+      "sha": "a7582bb5c666d364837a979cb02313b0032fec70",
       "base": "dual-agent"
     }
   ],
@@ -68,11 +73,14 @@
   "purpose": "VALIDATION_ONLY_NEVER_MERGE",
   "prior_validation_heads": [
     "e386e1c2df4c8b639e69236fadaee37e7d58b58b",
-    "e5ac9024ae0f64d7811526d4dc8b45c364e05c13"
+    "e5ac9024ae0f64d7811526d4dc8b45c364e05c13",
+    "f1595e256e4954b7ba99da6ed732bc119ab7a9e9"
   ],
   "prior_validation_run_ids": [
     52873082724,
-    52874260226
+    52874260226,
+    52875146433
   ],
-  "actual_model": "High reasoning selected; inherited runtime model ID unavailable."
+  "actual_model": "High reasoning selected; inherited runtime model ID unavailable.",
+  "fixture_patch": "fa60656d97182d3cb5085d62428aca27f33b7fe0"
 }

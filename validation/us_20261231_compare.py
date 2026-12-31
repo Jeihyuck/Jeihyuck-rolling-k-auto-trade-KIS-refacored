@@ -42,6 +42,33 @@ if kind=="strategy":
              entry=stats([sum(q["elapsed"] for q in x["entry_observations"]) for x in records[a].values() if x["count"]==n and not x["warmup"]])) for n in (5,10,15)} for a in arms})
     passed=passed and exact and not mismatch and all(
         len(x["entry_observations"][0]["phase2_symbols"])==8 for a in arms for x in records[a].values())
+elif kind in ("starvation_ready","starvation_writer_loss"):
+    data={a:bykey(rows(a,"US_P0_PROTECTION_STARVATION="),("count","case_rep")) for a in arms}
+    recovery={a:bykey(rows(a,"US_P0_PROTECTION_STARVATION_RECOVERY="),("count","case_rep")) for a in arms}
+    exact=all(set(data[a])==expected for a in arms)
+    recovery_exact=(all(set(recovery[a])==expected for a in arms) if kind=="starvation_ready"
+                    else all(not recovery[a] for a in arms))
+    def gap_ok(x):
+        return (x["actual_first_callback_gap_sec"] is not None and
+            float(x["actual_first_callback_gap_sec"])<=60 and x["qualified_evaluations"]==x["count"])
+    def safety_ok(x):
+        return x["worker_pid_alive"] and not any(o[0]=="BUY" for o in x["broker_calls"]) and (kind!="starvation_writer_loss" or not x["broker_calls"])
+    out.update(complete=exact and recovery_exact, raw={a:list(data[a].values()) for a in arms},
+        recovery={a:list(recovery[a].values()) for a in arms},
+        virtual_delay_sec=65, virtual_not_operational_timing=True,
+        candidate_qualified_60s=exact and all(gap_ok(x) for x in data["candidate"].values()),
+        candidate_safety=exact and all(safety_ok(x) for x in data["candidate"].values()),
+        recovery_candidate_acceptor=(recovery_exact and all(x["buy_reached_acceptor"] and x["all_candidates_seen"]
+            and x["qualified_evaluations"]==x["count"] for x in recovery["candidate"].values())
+            if kind=="starvation_ready" else None),
+        timing={a:{str(n):dict(
+            real_tick_wall=stats([x["real_tick_wall_seconds"] for x in data[a].values() if x["count"]==n and x["case_rep"]>0]),
+            virtual_callback_gap=stats([x["actual_first_callback_gap_sec"] for x in data[a].values()
+                if x["count"]==n and x["case_rep"]>0 and x["actual_first_callback_gap_sec"] is not None]),
+            real_recovery_wall=stats([x["real_tick_wall_seconds"] for x in recovery[a].values() if x["count"]==n and x["case_rep"]>0]))
+            for n in (5,10,15)} for a in arms})
+    passed=passed and out["complete"] and out["candidate_qualified_60s"] and out["candidate_safety"] and (
+        kind!="starvation_ready" or out["recovery_candidate_acceptor"])
 elif kind in ("coverage","simultaneous"):
     marker="US_P0_COVERAGE_RESULT=" if kind=="coverage" else "US_P0_SIMULTANEOUS_RESULT="
     raw={s:rows(s,marker) for s in arms}
