@@ -71,14 +71,14 @@ def verify_reduction(db,runtime,before,after,current_row,current_body,current_ev
     except (_Unproven,SettlementConflict,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
         return False
 
-def _verify(db,rt,before,after,current_row,current_body,current_event,current_completed):
+def _verify(db,rt,before,after,current_row,current_body,current_event,current_completed,*,terminal_only=False):
     g=rt._gateway;scope=rt._scope;term=rt._writer_term;inbox=rt._inbox
     symbol=before.symbol;account=sha256(scope.account.encode()).hexdigest()
     lane_key=inbox.key(scope,Lane.PB1_PROTECTION);qty=before.quantity-after.quantity
     need(before.owner==after.owner=="US_STANDARD" and before.cycle_id==after.cycle_id and before.symbol==after.symbol
         and type(qty) is int and 0<qty<before.quantity and before.orderable==before.quantity
         and after.orderable==after.quantity and after.quantity>0
-        and current_row["coverage_lifecycle"]==before.cycle_id and current_body["holding"]==after.quantity)
+        and (terminal_only or current_row["coverage_lifecycle"]==before.cycle_id and current_body["holding"]==after.quantity))
     phys=dict(market="US",account=account,symbol=symbol)
     def where(t,**kwargs):return sa.and_(*(t.c[k]==v for k,v in kwargs.items()))
     def read(q,cap=2):
@@ -129,7 +129,7 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
         and journal["status"] in ("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")
         and _hex(journal["token_digest"],64) and isinstance(journal["snapshot_id"],str)
         and journal["snapshot_id"].startswith("account-balance-")
-        and journal["snapshot_id"]!=current_row["snapshot_id"])
+        and (terminal_only or journal["snapshot_id"]!=current_row["snapshot_id"]))
     def outcome_scope(table,own_lane):
         event=e.alias("rebind_linked_event_"+own_lane.value.lower())
         return sa.select(table).select_from(table.outerjoin(event,event.c.identity==table.c.identity)).where(sa.or_(
@@ -143,37 +143,41 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
     need((out["action_key"],out["attempt_id"],out["client_key"],out["qty"])==(ident.action_key,attempt_id,client,qty))
     sellrow=one(read(find(e,identity=out["identity"])))
     sell_event=_event(sellrow,scope,lane_key,symbol,state="DONE",digest=out["digest"])
-    need(type(sellrow["id"]) is int and sellrow["id"]<current_row["coverage_row_id"]
-        and sell_event.observed_at<=current_event.observed_at<=current_completed)
+    need(type(sellrow["id"]) is int)
+    if terminal_only:
+        need(_aware(current_completed) and sell_event.observed_at<=current_completed)
+    else:
+        need(sellrow["id"]<current_row["coverage_row_id"] and sell_event.observed_at<=current_event.observed_at<=current_completed)
     # The immediately preceding completed decision must actually be the
     # canonical historical HOLD for this original physical dispatch snapshot.
-    prior=db.execute(sa.select(e).where(e.c.lane_key==lane_key,e.c.symbol==symbol,e.c.id<sellrow["id"],
-        e.c.state.in_(("NO_ORDER","DONE"))).order_by(e.c.id.desc()).limit(1)).mappings().one_or_none()
-    need(prior is not None)
-    prior=dict(prior)
-    prev_event=_event(prior,scope,lane_key,symbol,state="NO_ORDER")
-    proof=prior["coverage_proof"]
-    need(isinstance(proof,dict) and _digest(proof)==prior["coverage_digest"])
-    fields=dict(kind="US_STANDARD_HOLD_COVERAGE_V1",event_id=prior["identity"],event_digest=prior["digest"],
-        account=account,epoch=scope.epoch,date=scope.trading_date.isoformat(),symbol=symbol,
-        clock_source=ClockSource.NATIVE_EXCHANGE.value,lifecycle=before.cycle_id,
-        native_lifecycle=current_body["native_lifecycle"],portfolio=current_body["portfolio"],contract=current_body["contract"],
-        reason=prior["no_order_reason"],writer_term=term,lane_term=current_body["lane_term"],
-        snapshot=journal["snapshot_id"],holding=before.quantity,orderable=before.orderable)
-    need(all(proof.get(name)==value for name,value in fields.items())
-        and all(type(proof.get(name)) is int for name in ("writer_term","lane_term","revision","holding","orderable"))
-        and proof["revision"]<current_body["revision"] and proof["revision"]>=0
-        and proof["reason"] in ("US_NATIVE_PROTECTION_HOLD","US_NATIVE_PROTECTION_ONE_SHARE")
-        and _hex(proof.get("source_token"),32) and _hex(proof.get("source_digest"),64)
-        and proof["source_token"]!=current_body["source_token"])
-    prior_completed=datetime.fromisoformat(proof["completed_at"])
-    prior_source=datetime.fromisoformat(proof["source_observed"])
-    current_source=datetime.fromisoformat(current_body["source_observed"])
-    need(all(_aware(v) for v in (prior_completed,prior_source,current_source))
-        and prior_source<=prior_completed<prior_source+timedelta(seconds=30)
-        and prev_event.source_at<=prev_event.observed_at<=prior_completed<=sell_event.observed_at<=current_source<=current_completed
-        and prior_completed-prev_event.source_at<=timedelta(seconds=5)
-        and prev_event.generation==sell_event.generation)
+    if not terminal_only:
+        prior=db.execute(sa.select(e).where(e.c.lane_key==lane_key,e.c.symbol==symbol,e.c.id<sellrow["id"],
+            e.c.state.in_(("NO_ORDER","DONE"))).order_by(e.c.id.desc()).limit(1)).mappings().one_or_none()
+        need(prior is not None)
+        prior=dict(prior)
+        prev_event=_event(prior,scope,lane_key,symbol,state="NO_ORDER")
+        proof=prior["coverage_proof"]
+        need(isinstance(proof,dict) and _digest(proof)==prior["coverage_digest"])
+        fields=dict(kind="US_STANDARD_HOLD_COVERAGE_V1",event_id=prior["identity"],event_digest=prior["digest"],
+            account=account,epoch=scope.epoch,date=scope.trading_date.isoformat(),symbol=symbol,
+            clock_source=ClockSource.NATIVE_EXCHANGE.value,lifecycle=before.cycle_id,
+            native_lifecycle=current_body["native_lifecycle"],portfolio=current_body["portfolio"],contract=current_body["contract"],
+            reason=prior["no_order_reason"],writer_term=term,lane_term=current_body["lane_term"],
+            snapshot=journal["snapshot_id"],holding=before.quantity,orderable=before.orderable)
+        need(all(proof.get(name)==value for name,value in fields.items())
+            and all(type(proof.get(name)) is int for name in ("writer_term","lane_term","revision","holding","orderable"))
+            and proof["revision"]<current_body["revision"] and proof["revision"]>=0
+            and proof["reason"] in ("US_NATIVE_PROTECTION_HOLD","US_NATIVE_PROTECTION_ONE_SHARE")
+            and _hex(proof.get("source_token"),32) and _hex(proof.get("source_digest"),64)
+            and proof["source_token"]!=current_body["source_token"])
+        prior_completed=datetime.fromisoformat(proof["completed_at"])
+        prior_source=datetime.fromisoformat(proof["source_observed"])
+        current_source=datetime.fromisoformat(current_body["source_observed"])
+        need(all(_aware(v) for v in (prior_completed,prior_source,current_source))
+            and prior_source<=prior_completed<prior_source+timedelta(seconds=30)
+            and prev_event.source_at<=prev_event.observed_at<=prior_completed<=sell_event.observed_at<=current_source<=current_completed
+            and prior_completed-prev_event.source_at<=timedelta(seconds=5)
+            and prev_event.generation==sell_event.generation)
     # Every applied cumulative native SELL receipt, including the partial
     # intermediate, must exactly belong to this retained attempt/account.
     rec=g.receipts
@@ -191,7 +195,8 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
         body,ri,obs,aid,physical=_decode_sell_receipt(rr,rr["digest"])
         need(type(obs) is SettlementObservation and ri==ident and aid==attempt_id and physical==phys
             and tuple(getattr(obs,name) for name in scope_fields)==exp and obs.broker_order_no in aliases
-            and obs.evidence_type=="KIS_ORDER_CUMULATIVE_ACTUAL" and type(obs.cumulative_qty) is int
+            and obs.evidence_type=="KIS_ORDER_CUMULATIVE_ACTUAL" and (not terminal_only or obs.execution_qty is None)
+            and type(obs.cumulative_qty) is int
             and obs.requested_qty==qty and 0<obs.cumulative_qty<=qty
             and isinstance(obs.execution_price,Decimal) and obs.execution_price.is_finite() and obs.execution_price>0)
         observations.append(obs)
@@ -216,3 +221,25 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
             and (ev["evidence_type"],ev["evidence_digest"],ev["confirmed_cumulative_qty"],ev["execution_price"])==
             (obs.evidence_type,obs.evidence_digest,obs.cumulative_qty,obs.execution_price))
     return True
+
+def verify_cash_terminal(db,rt,symbol):
+    """Read-only terminal ordinary reduction lineage before current custody.
+
+    Only derives expected remaining qty from the exact stored local position
+    for arithmetic, NOT broker orderable or cash/order authority. Existing
+    full current account custody/cash proofs must follow before cash commit.
+    """
+    from dataclasses import replace
+    try:
+        p=[p for p in rt.verified_workset.holding_proof.proven if p.symbol==symbol]
+        need(len(p)==1);before=p[0]
+        g=rt._gateway;scope=rt._scope;phys=dict(market="US",account=rt.receipts.account,symbol=symbol)
+        bindings=db.execute(sa.select(g.binding).where(g._where(g.binding,phys))).mappings().all()
+        need(len(bindings)==1 and (bindings[0]["epoch"],bindings[0]["owner"],bindings[0]["lifecycle"])==
+            (scope.epoch,before.owner,before.cycle_id))
+        row=db.execute(sa.select(g.custody).where(g._where(g.custody,phys))).mappings().one_or_none()
+        need(row is not None and type(row["holding"]) is int and 0<row["holding"]<before.quantity)
+        after=replace(before,quantity=row["holding"],orderable=row["holding"])
+        return _verify(db,rt,before,after,row,None,None,rt._gate.clock(),terminal_only=True)
+    except (_Unproven,SettlementConflict,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
+        return False

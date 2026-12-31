@@ -37,8 +37,11 @@ jobs:
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/q-old" ee2d1212755cdd375d1f1ab3b0601904a56531f2
           git worktree add --detach "$RUNNER_TEMP/q-new" HEAD
+          git worktree add --detach "$RUNNER_TEMP/q-prior" 186be509e6d1f17d82249c01689112d0f01cd968
           cp validation/test_owned_intraday_sell_cash_baseline.py validation/test_owned_intraday_sell_cash_worker_baseline.py "$RUNNER_TEMP/q-old/tests/compact_core_v4_db/"
           cp validation/test_owned_intraday_sell_cash_baseline.py validation/test_owned_intraday_sell_cash_worker.py "$RUNNER_TEMP/q-new/tests/compact_core_v4_db/"
+          cp validation/test_owned_intraday_sell_cash_baseline.py validation/test_owned_intraday_sell_cash_worker.py "$RUNNER_TEMP/q-prior/tests/compact_core_v4_db/"
+          git -C "$RUNNER_TEMP/q-prior" diff --exit-code HEAD -- trader migrations
           git -C "$RUNNER_TEMP/q-old" diff --exit-code HEAD -- trader migrations
           git -C "$RUNNER_TEMP/q-new" diff --exit-code HEAD -- trader migrations
       - name: Actual baseline and new original same-cycle native reduction
@@ -56,14 +59,17 @@ jobs:
           sys.path.insert(0,"tests/compact_core_v4_db")
           if sys.argv[1]=="old":
               names=["test_owned_intraday_sell_cash_worker_baseline.IntradaySellCashWorkerBaseline.test_owned_partial_sell_cash_gap"]
+          elif sys.argv[1]=="prior":
+              names=["test_owned_intraday_sell_cash_worker.IntradaySellCashWorkerCandidate.test_contradictory_terminal_cash_history"]
           else:
               names=["test_owned_intraday_sell_cash_worker.IntradaySellCashWorkerCandidate."+n for n in
-                  ("test_actual_owned_sell_cash","test_source_failure_and_stop_rollback")]
+                  ("test_actual_owned_sell_cash","test_source_failure_and_stop_rollback","test_contradictory_terminal_cash_history")]
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
-          assert r.wasSuccessful() and r.testsRun==(1 if sys.argv[1]=="old" else 2) and not r.skipped
+          assert r.wasSuccessful() and r.testsRun==(3 if sys.argv[1]=="new" else 1) and not r.skipped
           PY
-          for arm in old new; do
+          for arm in old prior new; do
+            OLD=0; if [ "$arm" = prior ];then OLD=1;fi
             cd "$RUNNER_TEMP/q-$arm"
-            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_BALANCE_CADENCE_LOAD=${{ matrix.load }} V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/q_runner.py" "$arm"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_OLD_CASH_TRIGGER="$OLD" CC_V4_BALANCE_CADENCE_LOAD=${{ matrix.load }} V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/q_runner.py" "$arm"
           done
 

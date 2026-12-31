@@ -93,13 +93,17 @@ def _candidate(db,rt):
     receipt=db.execute(sa.select(rr).where(rr.c.digest==x["digest"])).mappings().one()
     body,ident,obs,attempt,physical=_decode_sell_receipt(receipt,receipt["digest"])
     if (ident.action_key!=x["action_key"] or ident.market!="US" or ident.account_id!=key["account"]
-            or ident.trading_epoch_id!=scope.epoch or ident.trade_date!=scope.trading_date or ident.strategy_owner!="US_STANDARD"
+            or ident.env!="practice" or ident.trading_epoch_id!=scope.epoch or ident.trade_date!=scope.trading_date or ident.strategy_owner!="US_STANDARD"
+            or (obs.env,obs.market,obs.account_scope,obs.trading_epoch_id,obs.strategy_owner,obs.position_cycle_id,obs.broker_trade_date)!=
+                (ident.env,ident.market,ident.account_id,ident.trading_epoch_id,ident.strategy_owner,ident.lifecycle_id,ident.trade_date)
             or attempt!=x["attempt_id"] or physical!={**key,"symbol":x["symbol"]}
             or receipt["native_kr_book_proof"] is not None or obs.execution_qty is not None
             or obs.side!="SELL" or obs.currency!="USD" or obs.client_order_key!=x["client_key"]
             or obs.exchange!=x["exchange"] or obs.broker_order_no not in original_ack_aliases("US",x["broker_order_no"])
             or obs.evidence_type!="KIS_ORDER_CUMULATIVE_ACTUAL" or obs.requested_qty!=x["requested"] or obs.cumulative_qty!=x["requested"]
             or not isinstance(obs.execution_price,Decimal) or not obs.execution_price.is_finite() or obs.execution_price<=0):return None
+    from .us_prepared_quantity_rebind import verify_cash_terminal
+    if not verify_cash_terminal(db,rt,x["symbol"]):return None
     return _TerminalSell(attempt,ident.action_key,x["symbol"],x["client_key"],receipt["digest"],x["requested"],
         obs.execution_price*Decimal(x["requested"]),x["broker_order_no"],x["exchange"],cash["snapshot_id"],cash["revision"])
 

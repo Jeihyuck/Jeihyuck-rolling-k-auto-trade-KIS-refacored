@@ -129,3 +129,54 @@ class IntradaySellCashWorkerCandidate(IntradaySellCashBaseline):
         self.assertEqual(2,self.sell_cash_book_calls);self.assertEqual(3,len(self.calls))
         print("V4_OWNED_SELL_CASH_STOP",dict(load=self.n,failed_book_no_account_retry=True,actual_update=True,
             stop_pending=True,cash_uncertain=True,journal0=True,BUY0=True,duplicates=0),flush=True)
+
+    def test_contradictory_terminal_cash_history(self):
+        import os
+        from copy import deepcopy
+        from trader.compact_core_v4.owned_intraday_sell_cash import _candidate
+        from trader.compact_core_v4.settlement_inbox import _digest
+        self.configured();h=self.h;c=h.c;symbol=self.full_partial();g=self.g
+        old=os.getenv("CC_V4_OLD_CASH_TRIGGER")=="1"
+        attempt="sell-partial";rr=g.receipts
+        with self.engine.begin() as db:
+            original=dict(db.execute(sa.select(rr).where(rr.c.attempt_id==attempt,
+                rr.c.body["observation"]["cumulative_qty"].as_integer()==5)).mappings().one())
+            body=deepcopy(original["body"]);body["observation"]["account_scope"]="foreign-original-observation-scope"
+            digest=_digest(body);aid=db.execute(sa.select(g.attempts.c.action_key).where(g.attempts.c.attempt_id==attempt)).scalar_one()
+            self.assertIsNotNone(_candidate(db,self.rt))
+            def probe(fn):
+                with db.begin_nested() as sp:
+                    fn()
+                    if old:self.assertIsNotNone(_candidate(db,self.rt))
+                    else:self.assertIsNone(_candidate(db,self.rt))
+                    sp.rollback()
+                self.assertIsNotNone(_candidate(db,self.rt))
+            probe(lambda:db.execute(g.actions.update().where(g.actions.c.action_key==aid).values(claim_conflicts=1)))
+            probe(lambda:db.execute(g.actions.update().where(g.actions.c.action_key==aid).values(filled_qty_before_attempt=1)))
+            known=dict(db.execute(sa.select(g.attempts).where(g.attempts.c.attempt_id==attempt)).mappings().one())
+            probe(lambda:db.execute(g.attempts.insert().values(**dict(known,attempt_id="orphan-extra-attempt",
+                attempt_no=2,client_order_key="orphan-extra-client"))))
+            probe(lambda:db.execute(g.local_no_send.insert().values(attempt_id=attempt,market="US",account=self.account,
+                symbol=symbol,epoch=self.scope.epoch,lifecycle="cycle-"+symbol,action_key=aid,client_key=attempt,
+                trade_date=self.scope.trading_date,writer_term=1,requested=5,reason="contradictory",
+                broker_submit=False,order_http_attempted=False)))
+            db.execute(rr.update().where(rr.c.digest==original["digest"]).values(body=body,digest=digest))
+        self.advance(5);self.until(lambda:len(self.calls)==3 and self.cadence.health()["original_observed_at"]==self.source_clock().isoformat())
+        if old:
+            self.assertEqual("SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY",self.cadence.health()["sell_cash_status"])
+            self.assertFalse(self.cash_state()[0]["uncertain"]);self.assertEqual(1,self.cash_state()[1])
+            self.assertEqual(1,self.sell_cash_book_calls)
+        else:
+            self.assertEqual("NO_ELIGIBLE_TERMINAL_SELL",self.cadence.health()["sell_cash_status"])
+            self.assertTrue(self.cash_state()[0]["uncertain"]);self.assertEqual(0,self.cash_state()[1])
+            self.assertEqual(0,self.sell_cash_book_calls)
+            with self.engine.begin() as db:
+                self.assertIsNotNone(db.execute(sa.select(rr.c.digest).where(rr.c.digest==digest)).scalar_one_or_none())
+                db.execute(rr.update().where(rr.c.digest==digest).values(body=original["body"],digest=original["digest"]))
+            self.advance(10)
+            self.until(lambda:len(self.calls)==4 and self.cadence.health()["sell_cash_status"]=="SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY")
+            self.assertEqual(1,self.sell_cash_book_calls);self.assertFalse(self.cash_state()[0]["uncertain"]);self.assertEqual(1,self.cash_state()[1])
+        self.assertEqual(0,c.count(c.buy.reserved));self.assertEqual(1,len(h.fake.requests))
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("V4_SELL_CASH_CONTRADICTORY_HISTORY",dict(load=self.n,old=old,local_faults=4,foreign_receipt_old_cash_commit=old,
+            foreign_receipt_fixed_no_source=not old,restored_fresh_cash_once=not old,additional_BUY=0,duplicate=0),flush=True)
