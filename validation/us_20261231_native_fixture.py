@@ -897,6 +897,49 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                 slow_partial=fragment_control(b'{"status":"OK"',True)
                                 malformed=fragment_control(b'{not-json}'+bytes([10]),False)
                                 print("US_READY_STRICT_NEGATIVES="+json.dumps(dict(count=count,valid_native=len(fresh),legacy_fresh_receipt_old_native=len(legacy),stale_native_rejected=count,unknown_generation_rejected=count,mixed_generation_rejected=count,oversize_generation_rejected=True,truncated_rejected=True,slow_partial_rejected=True,malformed_rejected=True,truncated_elapsed=truncated,slow_partial_elapsed=slow_partial,malformed_elapsed=malformed,worst_case_count=len(worst),worst_case_bytes=lengths[0],worst_case_elapsed_sec=worst_elapsed)),flush=True)
+                                from trader.us.runner.recovery_pb1_hard_stop import observe_pb1_hard_stop
+                                from trader.us.stop_policy_revision import load_approved_revisions
+                                order=[]
+                                def revised(positions):
+                                    answer=load_approved_revisions(positions,env="practice")
+                                    order.append("revision")
+                                    # Reconnect during revision, then stream
+                                    # actual new generation WIRE. Quote reader
+                                    # must acquire after this event.
+                                    service._connection_generation="reconnected-after-revision"
+                                    asyncio.run(publish(NOW+timedelta(seconds=0),False))
+                                    return answer
+                                def after_revision():
+                                    order.append("quote")
+                                    q=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                    gs={(x["collector_generation"],x["ws_connection_generation"]) for x in q.values()}
+                                    assert gs=={(gen,"reconnected-after-revision")},gs
+                                    return q,next(iter(gs))
+                                observed_mono=time.monotonic()
+                                evidence=observe_pb1_hard_stop(proof=proof,native_roster=(native,unknown),scope=actual_scope,raw_account=account,
+                                    quotes={},balance_observed_mono=observed_mono,now_mono=time.monotonic(),now_epoch=time.time(),
+                                    revision_reader=revised,monotonic=time.monotonic,epoch_clock=time.time,native_quote_reader=after_revision)
+                                assert order==["revision","quote"] and len(evidence["rows"])==count and evidence["order_authorized"] is False,evidence
+                                # At the exact same captured evaluation clock:
+                                # native event 5.1s old while local receipt newly
+                                # stamped must fail; never upgrade receipt-only.
+                                asyncio.run(publish(NOW-timedelta(seconds=6),False))
+                                stale_after=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert not stale_after
+                                service._connection_generation=ws_gen;asyncio.run(publish(NOW,False))
+                                print("US_READY_REVISION_THEN_NATIVE="+json.dumps(dict(count=count,sequence=order,new_connection_proven=count,hard_only=len(evidence["rows"]),stale_rejected=count)),flush=True)
+                                import builtins
+                                from trader.us.infinite import protection_runtime as runtime
+                                real_import=builtins.__import__
+                                def missing_clock(name,*a,**kw):
+                                    if name=="trader.marketdata.us_native_trade_clock":raise ImportError("synthetic missing required module")
+                                    return real_import(name,*a,**kw)
+                                with monkeypatch.context() as dependency:
+                                    dependency.setenv("US_SHARED_KIS_LIMITER_ENABLED","1")
+                                    dependency.setattr(builtins,"__import__",missing_clock)
+                                    denied=runtime._runtime_observe(TD,guard_admitted)
+                                assert denied["reason"]=="RECOVERY_NATIVE_CLOCK_DEPENDENCY_UNAVAILABLE" and denied["order_authorized"] is False,denied
+                                print("US_READY_MISSING_CLOCK_DEPENDENCY_REJECTED="+str(count),flush=True)
                         realclock=time.monotonic;started=realclock()
                         def vc():return started+5.*(realclock()-started)
                         def wall():return NOW.timestamp()+vc()-started
@@ -917,14 +960,45 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                             engine.dispose(close=False);provider.get_balance=delayed
                             r=actual_tick(**kw)
                             return {**r,"_validation_native_fake_posts":copy.deepcopy(broker.calls)}
-                        watch=None;observations=[];health=[];before=None;last_pub=-float("inf")
+                        # Exercise an already created default-45/20 watch,
+                        # not only the convenient new-instance branch.
+                        watch=TqqqRecoveryWatch(trade_date=TD,admitted_scope=guard_admitted,context=ctx,clock=vc)
+                        observations=[];health=[];before=None;last_pub=-float("inf")
+                        if proposed:
+                            # Exact dynamic scheduler state: simulate pre-existing
+                            # active child and a live deadline; never reset gap
+                            # counters or start a concurrent worker.
+                            class FakeChild:
+                                def __init__(self):self.alive=False
+                                def start(self):self.alive=True
+                                def is_alive(self):return self.alive
+                                def terminate(self):self.alive=False
+                                def kill(self):self.alive=False
+                                def join(self,*a):pass
+                            class Receiver:
+                                def poll(self,*a):return False
+                                def close(self):pass
+                            class FakeContext:
+                                def Pipe(self,**kw):return Receiver(),Receiver()
+                                def Process(self,**kw):return FakeChild()
+                            tm=[0.]
+                            existing=TqqqRecoveryWatch(trade_date=TD,admitted_scope=guard_admitted,context=FakeContext(),clock=lambda:tm[0])
+                            existing.poll(enabled=True)
+                            assert existing.starts==1 and existing.interval==45 and existing.timeout==20 and existing.next_due==45
+                            tm[0]=16;existing.configure_gap_mode(True)
+                            assert existing.interval==35 and existing.timeout==15 and existing.next_due==35
+                            existing.poll(enabled=True)
+                            assert existing.child is None and existing.starts==1
+                            tm[0]=34;existing.poll(enabled=True);assert existing.starts==1
+                            tm[0]=35;existing.poll(enabled=True);assert existing.starts==2 and existing.child.is_alive()
+                            existing.configure_gap_mode(False);assert existing.timeout==15
+                            existing.close();existing.configure_gap_mode(False)
+                            assert existing.interval==45 and existing.timeout==20
+                            print("US_READY_EXISTING_WATCH="+json.dumps(dict(timeout=15,interval=35,old_worker_reaped=True,second_start=35,max_simultaneous=1)),flush=True)
                         def read_only(*,enabled,allow_wake=False,active_gap=False):
                             nonlocal watch
                             assert not allow_wake
-                            if watch is None and enabled:
-                                watch=TqqqRecoveryWatch(trade_date=TD,admitted_scope=guard_admitted,context=ctx,clock=vc,
-                                    **({"interval":35.,"timeout":15.} if active_gap else {}))
-                            if watch is None:return
+                            if proposed:watch.configure_gap_mode(active_gap)
                             observed=watch.poll(enabled=enabled)
                             if observed is None:return
                             raw=watch.last_result
