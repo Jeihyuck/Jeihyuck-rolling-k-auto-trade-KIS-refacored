@@ -86,6 +86,51 @@ class KRUnarmedTP(unittest.TestCase):
         self.assertEqual(["tp3"],fake.requests)
         self.assertEqual(2,self.count(self.g.dispatch_journal))
 
+    def test_tp2_and_tp3_retry_exact_same_tranche_after_prior_native_receipts(self):
+        def fresh(qty):
+            self.now+=timedelta(seconds=1)
+            result=self.refresh(lambda scope:witness(scope,self.account,self.now,
+                (CustodyRow(self.symbol,qty,qty),CustodyRow("086280",10,10))))
+            self.assertEqual("BALANCE_SOURCE_VERIFIED",result.source_status)
+            return dict(result.snapshots)[self.symbol]
+        def propose(seq,qty,snap,**changes):
+            self.now+=timedelta(seconds=1)
+            return self.reserve(self.claim(self.symbol,108,seq),"tp"+str(seq),**(self.updated(qty)|dict(
+                custody_snapshot_id=snap,native_tick_id=f"native-tick-{seq}")|changes))
+        snap=self.old();tp1=propose(1,10,snap)
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",2),(tp1.status,tp1.qty))
+        self.original_fill(tp1,1,snap);self.restart()
+        for seq,qty,tranche,stage in ((2,8,2,"TP2"),(4,6,1,"TP3")):
+            snap=fresh(qty);old=propose(seq,qty,snap)
+            self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",tranche,
+                f"SELL:KR_TAKE_PROFIT_{stage}:KR_US_{stage}"),(old.status,old.qty,old.identity.action))
+            self.now+=timedelta(seconds=1);self.refresh(self.time_out)
+            self.assertIsNone(self.arm(old,self.symbol,custody_snapshot_id=snap))
+            self.restart()
+            self.assertEqual("LOCAL_NO_SEND_RECORDED_NO_DISPATCH",self.rt.retire_unarmed_pretrade_no_send(
+                identity=old.identity,symbol=self.symbol,attempt_id=old.attempt_id,client_key="client-"+old.attempt_id))
+            self.restart();self.now+=timedelta(seconds=5)
+            snap=fresh(qty)
+            retry=propose(seq+1,qty,snap,prior_balance_denial_attempt_id=old.attempt_id)
+            if os.getenv("CC_V4_KR_TP_EXPECT_OLD")=="1":
+                self.assertEqual("KR_NATIVE_STAGE_TERMINAL_UNPROVEN",retry.status);return
+            self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",tranche,old.identity.action),
+                (retry.status,retry.qty,retry.identity.action))
+            self.original_fill(retry,seq+1,snap);self.restart()
+        l=self.ledger()
+        self.assertEqual("KR_NATIVE_STAGE_LEDGER_VERIFIED",l.status)
+        self.assertEqual([2,2,1],[l.states[stage]["filled_qty"] for stage in ("TP1","TP2","TP3")])
+        self.assertIsNone(l.next_stage)
+        self.assertEqual(3,self.count(self.g.dispatch_journal))
+
+    def test_other_symbol_cannot_use_old_stage_identity(self):
+        _,fresh=self.prior()
+        other=self.rows()["086280"]["snapshot_id"]
+        blocked=self.reserve(self.claim("086280",108,seq=2),"foreign",custody_snapshot_id=other,
+            native_tick_id="native-tick-2",prior_balance_denial_attempt_id="tp1")
+        self.assertEqual("BALANCE_REARM_PROOF_UNPROVEN",blocked.status)
+        self.assertEqual(1,self.count(self.g.reservations))
+
     def test_no_signal_cannot_retry_when_price_recovers_below_tp(self):
         _,fresh=self.prior()
         no=self.retry(fresh,mark=100)
