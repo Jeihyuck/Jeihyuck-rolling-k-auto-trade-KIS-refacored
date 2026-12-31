@@ -773,6 +773,14 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                             full=bool(evidence.get("roster_full_snapshot")),status=snapshot.get("status"),
                             max_gap_sec=snapshot.get("max_gap_sec"))
                         return result,summary
+                    if case_kind=="bounded_balance_probe" and os.getenv("US_READY_GAP_PROPOSED")=="1":
+                        from trader.us.runner import bounded_native_balance
+                        from trader.us.execution import kis_us_client
+                        class WarmupNativeFactory:
+                            def __new__(cls,*a,**kw):return broker
+                        monkeypatch.setenv("US_SHARED_KIS_LIMITER_ENABLED","1")
+                        monkeypatch.setattr(kis_us_client,"KisUSClient",WarmupNativeFactory)
+                        monkeypatch.setattr(bounded_native_balance,"_context",lambda:mp.get_context("fork"))
                     if guarded:
                         # A real initial HOLD Tick opens baseline's prior gate.
                         # This warmup precedes measured candidate bars; no
@@ -787,6 +795,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                         print("US_P0_WS_GUARD_WARMUP="+json.dumps(coverage,sort_keys=True),flush=True)
                         assert not broker.calls,coverage
                     if case_kind=="bounded_balance_probe":
+                        assert has_current and coverage["qualified"]==count and coverage["authoritative"],coverage
                         from trader.us.runner import tick_process
                         from trader.us.execution import kis_us_client
                         proposed=os.getenv("US_READY_GAP_PROPOSED")=="1"
