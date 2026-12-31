@@ -1,0 +1,67 @@
+{
+  "source_snapshot": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+  "approved": "d232515e7375610fc4e94e9bcbdd788dbb818827",
+  "candidate": "91a3a3ab130d15f48d7dcdf2fc618ee61d992585",
+  "dependencies": [
+    {
+      "pr": 822,
+      "head": "48d2d14a9823072c3d21ea762fe02df6b51f5670",
+      "merged": true,
+      "qualification": "APPROVED_MERGED"
+    },
+    {
+      "pr": 837,
+      "head": "a42701a066f0a2d17f626b6dd301ec4bc893bf07",
+      "merged": false,
+      "qualification": "UNMERGED_READY"
+    },
+    {
+      "pr": 838,
+      "head": "25d6b961ca77d5c8cd7a5f1113470f46dd352023",
+      "merged": false,
+      "qualification": "VALIDATION_ONLY_FAILED"
+    },
+    {
+      "pr": 840,
+      "head": "d355f90ed0ad1304586368ad3aa010bc712c8a5c",
+      "merged": false,
+      "qualification": "HELD_UNMERGED"
+    },
+    {
+      "pr": 860,
+      "head": "1e4a119385c43fdb47776afd64d4df3b76cae7da",
+      "merged": false,
+      "qualification": "CENSUS_ONLY_UNMERGED"
+    },
+    {
+      "pr": 865,
+      "head": "b3a3380a953850a9c56049bbb49922d669a7bb10",
+      "merged": false,
+      "qualification": "UNMERGED_DRAFT"
+    },
+    {
+      "pr": 868,
+      "head": "937c6c8064a2d7229b9a8aa821bcca9755f887b6",
+      "merged": false,
+      "qualification": "MIXED_VALIDATION_HELD"
+    }
+  ],
+  "ready_hold_integrated_rc": 1,
+  "raw_source_merge_passed": false,
+  "evidence": {
+    "checked_at": "2026-12-31T22:30:00Z",
+    "current_source_verified_by_branch_api": true,
+    "union_pr": 838,
+    "union_exact_run": 52983027238,
+    "union_pg_job": 164046595343,
+    "union_raw_merge_job": 164046594985,
+    "held_840_isolated_green_run": 52966227472,
+    "legacy_868_failed_push": 52999127250,
+    "legacy_868_green_pr": 52999191038,
+    "frozen_census_pr": 860,
+    "frozen_census_commit": "1e4a119385c43fdb47776afd64d4df3b76cae7da",
+    "isolated_s11_run": 53047024103,
+    "isolated_91a3_run": 53044075899,
+    "source_scope": "frozen read-only connector evidence at audit cut, not continuing operating approval"
+  }
+}
