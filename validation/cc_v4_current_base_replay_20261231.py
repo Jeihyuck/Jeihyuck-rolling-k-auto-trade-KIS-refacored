@@ -256,14 +256,33 @@ def run():
     pre_controller=text(root,"rev-parse","HEAD")
     pre_controller_tree=text(root,"rev-parse","HEAD^{tree}")
     assert pre_controller_tree=="14e6720999ee5cc2dce39ed82c36decf04dc426c"
+    driver="trader/compact_core_v4/isolated_us_session_driver.py"
+    old_line="        self._coordinator=coordinator;self._driver_token=None\n"
+    new_line="        self._coordinator=coordinator;self._driver_token=None;self._close_controller_owner=None\n"
+    old_driver=git(root,"show",close_controller_base+":"+driver).stdout
+    new_driver=git(root,"show",close_controller+":"+driver).stdout
+    prior_driver=git(root,"show",pre_controller+":"+driver).stdout
+    # Candidate #862 changes exactly one constructor field. Prior composed
+    # driver includes all independently owned workers in a different order.
+    # Preserve all those bytes; install ONLY the original one-line change.
+    assert old_driver.count(old_line)==prior_driver.count(old_line)==1
+    assert new_driver==old_driver.replace(old_line,new_line,1)
+    assert text(root,"rev-parse",pre_controller+":"+driver)=="ea0b02af4dc3a982f24e89374c2beac552a73f8d"
+    proposed_driver=prior_driver.replace(old_line,new_line,1)
+    compile(proposed_driver,driver,"exec")
     with tempfile.TemporaryDirectory(prefix="exact-owned-close-patch-") as tmp:
         other=pathlib.Path(tmp)/"expected"
         git(root,"worktree","add","--detach",str(other),pre_controller)
         try:
-            patch=git(root,"diff","--binary","--full-index",close_controller_base,close_controller).stdout
+            patch=git(root,"diff","--binary","--full-index",close_controller_base,close_controller,
+                "--",*(p for p in close_controller_files if p!=driver)).stdout
             patch_path=pathlib.Path(tmp)/"exact.patch";patch_path.write_text(patch)
-            git(other,"apply","--check",str(patch_path))
+            check=git(other,"apply","--check",str(patch_path),check=False)
+            print("V4_OWNED_CLOSE_NON_DRIVER_PATCH",check.returncode,check.stdout,flush=True)
+            assert check.returncode==0
             git(other,"apply","--index",str(patch_path))
+            (other/driver).write_text(proposed_driver)
+            git(other,"add","--",driver)
             expected_controller_tree=text(other,"write-tree")
         finally:
             git(root,"worktree","remove","--force",str(other))
@@ -271,7 +290,19 @@ def run():
         "merge","--no-ff","--no-edit",close_controller,check=False)
     log.append({"pin":close_controller,"raw_rc":result.returncode,"raw_log":result.stdout})
     print("V4_LATEST_OWNED_CLOSE_RAW_STEP="+json.dumps(log[-1]),flush=True)
-    assert result.returncode==0 and not text(root,"diff","--name-only","--diff-filter=U")
+    if result.returncode:
+        assert text(root,"diff","--name-only","--diff-filter=U")==driver
+        stages=text(root,"ls-files","-u","--",driver)
+        expected_stages=["100644 "+text(root,"rev-parse",CLOSE+":"+driver)+" 1\t"+driver,
+            "100644 "+text(root,"rev-parse",pre_controller+":"+driver)+" 2\t"+driver,
+            "100644 "+text(root,"rev-parse",close_controller+":"+driver)+" 3\t"+driver]
+        assert stages.splitlines()==expected_stages
+        assert git(root,"show",":2:"+driver).stdout==prior_driver and git(root,"show",":3:"+driver).stdout==new_driver
+        (root/driver).write_text(proposed_driver)
+        git(root,"add","--",driver)
+        git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid","-c","commit.gpgsign=false","commit","--no-edit")
+        log[-1]["exact_constructor_only_resolution"]=True
+    assert not text(root,"diff","--name-only","--diff-filter=U")
     assert text(root,"rev-parse","HEAD^{tree}")==expected_controller_tree
     assert set(text(root,"diff","--name-only",pre_controller,"HEAD").splitlines())==set(close_controller_files)
     assert git(root,"merge-base","--is-ancestor",close_controller,"HEAD",check=False).returncode==0
