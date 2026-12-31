@@ -73,7 +73,8 @@ class IsolatedBalancePoll:
     @staticmethod
     def _deferred(row, stamp):
         if (row["active_token"] is not None or row["physical_token"] is not None
-                or row["physical_process_owner"] is not None):
+                or row["physical_process_owner"] is not None or row["physical_epoch"] is not None
+                or row["physical_term"] is not None or row["physical_kind"] is not None):
             # An expired logical deadline does not prove the physical GET
             # stopped. It still blocks another account source callback.
             until=row["lease_until_ms"]
@@ -94,7 +95,8 @@ class IsolatedBalancePoll:
         w,t=self.g.writer,self.g.balance_poll_state
         with self.g.engine.connect() as db:
             return db.execute(sa.select(w.c.epoch,w.c.term,t.c.active_token,
-                t.c.lease_until_ms,t.c.next_ms,t.c.physical_token,t.c.physical_process_owner).select_from(w.outerjoin(t,
+                t.c.lease_until_ms,t.c.next_ms,t.c.physical_token,t.c.physical_process_owner,
+                t.c.physical_epoch,t.c.physical_term,t.c.physical_kind).select_from(w.outerjoin(t,
                     sa.and_(w.c.market==t.c.market,w.c.account==t.c.account)))
                 .where(self.g._where(w,key))).mappings().one_or_none()
 
@@ -224,9 +226,12 @@ class IsolatedBalancePoll:
 
     @staticmethod
     def _physical_matches(row,scope,term,token,kind,_process_owner=None):
-        return (row is not None and row["physical_token"]==token and row["physical_epoch"]==scope.epoch
-            and row["physical_term"]==term and row["physical_kind"]==kind
-            and row["physical_process_owner"]==(None if _process_owner is None else _process_owner.metadata()))
+        if not (row is not None and row["physical_token"]==token and row["physical_epoch"]==scope.epoch
+                and type(row["physical_term"]) is int and row["physical_term"]==term and row["physical_kind"]==kind):
+            return False
+        if _process_owner is None:return row["physical_process_owner"] is None
+        from .recovery_process_binding import _exact_process_metadata
+        return _exact_process_metadata(row["physical_process_owner"],_process_owner.metadata())
 
     @staticmethod
     def _physical_clear():

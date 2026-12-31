@@ -362,10 +362,14 @@ class RecoveryProcessContract(unittest.TestCase):
         owner=row["physical_process_owner"]
         for field,value in (("lease_token","foreign"),("generation","foreign"),
                             ("market","US"),("account","foreign"),("epoch","other"),
-                            ("trade_date","2000-01-01"),("writer_term",2),
+                            ("trade_date","2000-01-01"),("writer_term",2),("writer_term",True),("writer_term",1.0),
                             ("attempt_ids",["foreign"]),("physical_token","foreign"),
                             ("child_identity",[owner["child_identity"][0],owner["child_identity"][1],
                                 owner["child_identity"][2]+1,owner["child_identity"][3]]),
+                            ("child_identity",[float(owner["child_identity"][0]),owner["child_identity"][1],
+                                owner["child_identity"][2],owner["child_identity"][3]]),
+                            ("child_identity",[owner["child_identity"][0],owner["child_identity"][1],
+                                float(owner["child_identity"][2]),owner["child_identity"][3]]),
                             ("parent_identity",[1,1,1,"foreign"])):
             with self.subTest(field=field):
                 self.set_physical(physical_process_owner={**owner,field:value})
@@ -377,7 +381,10 @@ class RecoveryProcessContract(unittest.TestCase):
         self.set_physical(physical_token="foreign-token")
         self.assertEqual("BOOKKEEPING_UNPROVEN",sup.poll_stopped().finalization)
         self.assertEqual("foreign-token",self.physical_row()["physical_token"])
-        self.set_physical(physical_token=row["physical_token"])
+        self.set_physical(physical_process_owner={"malformed":"unrelated"})
+        self.assertEqual("BOOKKEEPING_UNPROVEN",sup.poll_stopped().finalization)
+        self.assertTrue(sup.pending)
+        self.set_physical(physical_token=row["physical_token"],physical_process_owner=owner)
         self.set_physical(physical_term=2)
         self.assertEqual("BOOKKEEPING_UNPROVEN",sup.poll_stopped().finalization)
         self.assertEqual(2,self.physical_row()["physical_term"])
@@ -388,7 +395,7 @@ class RecoveryProcessContract(unittest.TestCase):
         with self.engine.begin() as c:c.execute(self.g.writer.update().values(epoch=self.scope.epoch))
         self.assertEqual("RECOVERY_BATCH_ABANDONED_NO_SETTLEMENT",sup.poll_stopped().finalization)
         self.assert_physical_released();self.assertEqual(before,self.states())
-        print("V4_PROCESS_PHYSICAL_BINDING_NEGATIVES exact_owner_mismatches=14 "
+        print("V4_PROCESS_PHYSICAL_BINDING_NEGATIVES exact_owner_mismatches=19 "
               "cursor_retained=1 source_published=0",flush=True)
 
     def test_actual_child_stop_release_sql_fault_retains_guard_and_retries(self):
@@ -419,8 +426,8 @@ class RecoveryProcessContract(unittest.TestCase):
         self.make();before=self.states();sup,row=self.stopped_with_guard()
         # Fault fixture replaces only the guard metadata with a different
         # ordinary owner. It is not evidence to release this foreign read.
-        self.set_physical(physical_token="foreign-poll",physical_kind="POLL",physical_process_owner=None,
-            active_token="foreign-poll",lease_until_ms=int(self.fixed.timestamp()*1000)+30_000)
+        self.set_physical(physical_token="f"*32,physical_kind="POLL",physical_process_owner=None,
+            active_token="f"*32,lease_until_ms=int(self.fixed.timestamp()*1000)+30_000)
         foreign=self.physical_row()
         self.assertEqual("RECOVERY_BATCH_ABANDONED_NO_SETTLEMENT",sup.poll_stopped().finalization)
         self.assertEqual(foreign,self.physical_row());self.assertEqual(before,self.states())
@@ -462,6 +469,29 @@ class RecoveryProcessContract(unittest.TestCase):
         self.assert_physical_released();self.assertEqual([self.scope],calls)
         self.assertEqual(before,self.states())
         print("V4_PROCESS_PHYSICAL_ORDINARY_BLOCKED expired_overlap=0 foreign_ordinary_released=0",flush=True)
+
+
+    def test_residual_partial_physical_fields_never_overwritten(self):
+        self.make();before=self.states();calls=[]
+        poll=IsolatedBalancePoll(self.g,FixedClock(self.fixed))
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",poll.poll(scope=self.scope,writer_term=1,
+            read_balance=lambda scope:self.balance).status)
+        original=self.physical_row()
+        for field,value in (("physical_epoch",self.scope.epoch),("physical_term",1),("physical_kind","BOUNDARY")):
+            self.set_physical(**{field:value})
+            residual=self.physical_row()
+            self.assertIsNone(residual["physical_token"]);self.assertIsNone(residual["physical_process_owner"])
+            def unexpected(*args,**kw):
+                calls.append("unexpected");return self.balance
+            self.assertEqual("BALANCE_READ_ACTIVE",poll.poll(scope=self.scope,writer_term=1,
+                read_balance=unexpected).status)
+            self.assertEqual(("BALANCE_READ_ACTIVE",None),poll.run_boundary_balance(scope=self.scope,writer_term=1,
+                budget=self.budget(),read=unexpected))
+            self.assertEqual(residual,self.physical_row())
+            self.set_physical(**{field:None})
+        self.assertEqual([],calls);self.assertEqual(original,self.physical_row());self.assertEqual(before,self.states())
+        print("V4_PROCESS_PHYSICAL_RESIDUE partial_rows=3 ordinary_GETs=0 boundary_GETs=0 "
+              "source_state_unchanged=1",flush=True)
 
     def test_same_input_normal_5_10_15_holdings(self):
         # Native same-input scheduler path (no trusted source => no economic

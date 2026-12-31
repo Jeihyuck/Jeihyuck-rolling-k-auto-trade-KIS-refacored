@@ -5,8 +5,10 @@ only; no TTL takeover and no process discovery. Foreign/unproved rows stay
 fenced. The parent retains its original child/pidfd and observes its wait.
 """
 from dataclasses import dataclass
+from datetime import date
 from hashlib import sha256
 import os
+import json
 from pathlib import Path
 
 from .decision_events import Scope
@@ -94,3 +96,54 @@ class _OwnedChildBalance:
             lease_token=self.lease_token,generation=self.generation,attempt_ids=list(self.attempt_ids),
             child_identity=list(self.child_identity),parent_identity=list(self.parent_identity),
             physical_token=self.physical_token,writer_term=self.writer_term)
+
+
+def _exact_process_metadata(value,expected):
+    # JSON bool and float compare equal to int under ordinary Python dict
+    # equality. The exact durable metadata needs type-strict canonical proof.
+    if type(value) is not dict or type(expected) is not dict:return False
+    try:
+        return json.dumps(value,sort_keys=True,separators=(",",":"),allow_nan=False)==json.dumps(
+            expected,sort_keys=True,separators=(",",":"),allow_nan=False)
+    except (ValueError,TypeError,OverflowError):return False
+
+
+def _foreign_physical_binding_valid(row,key,cursor=None):
+    """Only an exact, structurally valid *other* owner may be left alone.
+
+    This never authorizes releasing any foreign token. Ambiguity retains the
+    stopped child's cursor/handle as well; a malformed unrelated dictionary
+    is not proof that our own outstanding token changed to another owner.
+    """
+    token=row["physical_token"];kind=row["physical_kind"];binding=row["physical_process_owner"]
+    if (not _hex_token(token) or type(row["physical_epoch"]) is not str or not row["physical_epoch"]
+            or type(row["physical_term"]) is not int or row["physical_term"]<1):
+        return False
+    if kind=="POLL":
+        return (binding is None and row["active_token"]==token
+                and type(row["lease_until_ms"]) is int and row["lease_until_ms"]>0)
+    if kind!="BOUNDARY" or row["active_token"] is not None or row["lease_until_ms"] is not None:
+        return False
+    if binding is None:return True  # ordinary synchronous boundary callback
+    if (type(binding) is not dict or set(binding)!={"market","account","epoch","trade_date",
+            "lease_token","generation","attempt_ids","child_identity","parent_identity","physical_token","writer_term"}):
+        return False
+    try:
+        day=date.fromisoformat(binding["trade_date"])
+        child=tuple(binding["child_identity"]);parent=tuple(binding["parent_identity"])
+    except (ValueError,TypeError):return False
+    gen=binding["generation"];ids=binding["attempt_ids"]
+    if (day.isoformat()!=binding["trade_date"] or binding["market"]!=key["market"] or binding["account"]!=key["account"]
+            or binding["epoch"]!=row["physical_epoch"] or binding["writer_term"]!=row["physical_term"]
+            or type(binding["writer_term"]) is not int or binding["physical_token"]!=token
+            or not _hex_token(binding["lease_token"]) or type(gen) is not str or len(gen)!=64
+            or not all(c in "0123456789abcdef" for c in gen)
+            or type(ids) is not list or not 1<=len(ids)<=4
+            or not all(type(x) is str and bool(x) for x in ids) or len(set(ids))!=len(ids)
+            or type(binding["child_identity"]) is not list or type(binding["parent_identity"]) is not list
+            or not _valid_identity(child) or not _valid_identity(parent) or child[0]!=child[1]
+            or child[0]==parent[0] or child[3]!=parent[3]):
+        return False
+    return (cursor is not None and cursor["active_token"]==binding["lease_token"]
+            and cursor["owner_generation"]==gen and cursor["batch_epoch"]==binding["epoch"]
+            and cursor["batch_date"]==day and cursor["active_ids"]==ids)

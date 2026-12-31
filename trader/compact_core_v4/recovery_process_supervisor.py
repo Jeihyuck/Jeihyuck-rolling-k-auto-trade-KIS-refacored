@@ -27,7 +27,8 @@ from .decision_events import Scope
 from .recovery_budget import BoundaryRecoveryBudget
 from .recovery_scheduler import IsolatedRecoveryScheduler, RecoveryBatch
 from .reservation_gateway import IsolatedReservationGateway
-from .recovery_process_binding import (_OwnedChildBalance,_boot_id,_process_identity,_generation)
+from .recovery_process_binding import (_OwnedChildBalance,_boot_id,_process_identity,_generation,
+    _foreign_physical_binding_valid)
 from .balance_poll import IsolatedBalancePoll
 
 
@@ -324,7 +325,8 @@ class IsolatedRecoveryProcessSupervisor:
             token=row["physical_token"];binding=row["physical_process_owner"]
             if token is None:
                 if (binding is not None or row["physical_epoch"] is not None or row["physical_term"] is not None
-                        or row["physical_kind"] is not None):return "BOOKKEEPING_UNPROVEN"
+                        or row["physical_kind"] is not None or row["active_token"] is not None
+                        or row["lease_until_ms"] is not None):return "BOOKKEEPING_UNPROVEN"
                 return "NO_CHILD_BALANCE_TOKEN"
             if token!=owner.physical_token:
                 # Never infer or clear another physical read. Any partially
@@ -334,7 +336,12 @@ class IsolatedRecoveryProcessSupervisor:
                         or binding.get("lease_token")==owner.lease_token
                         or binding.get("physical_token")==owner.physical_token):
                     return "BOOKKEEPING_UNPROVEN"
-                return "NO_CHILD_BALANCE_TOKEN"
+                foreign_cursor=None
+                if binding is not None:
+                    budget.prepare(db,"stopped_child_foreign_cursor")
+                    foreign_cursor=g._locked(db,g.recovery_cursor,key,"market")
+                return ("NO_CHILD_BALANCE_TOKEN" if _foreign_physical_binding_valid(row,key,foreign_cursor)
+                        else "BOOKKEEPING_UNPROVEN")
             if (not IsolatedBalancePoll._physical_matches(row,owner.scope,owner.writer_term,
                         owner.physical_token,"BOUNDARY",owner)
                     or row["active_token"] is not None or row["lease_until_ms"] is not None):
