@@ -1,5 +1,6 @@
 """Actual prepared native BUY fill -> prior bound SELL ACK; historical evidence gap only."""
 from test_us_prepared_lifecycle import *
+from trader.compact_core_v4.buy_cash_gate import _micros
 from datetime import datetime, timezone
 from trader.compact_core_v4.recovery_sources import OriginalOrder,OriginalBook,OriginalBalance,CustodyRow,order_rows_digest,balance_rows_digest
 from trader.compact_core_v4.boundary_recovery import RecoveryTarget,IsolatedBoundaryRecovery
