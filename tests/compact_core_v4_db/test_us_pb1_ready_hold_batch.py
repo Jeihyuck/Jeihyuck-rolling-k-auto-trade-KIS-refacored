@@ -5,11 +5,11 @@ from datetime import timedelta
 from decimal import Decimal
 from hashlib import sha1
 from pathlib import Path
-from time import perf_counter,sleep
+from time import perf_counter,process_time,sleep
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
+from threading import Event,Lock
 from unittest.mock import patch
-import math,os,statistics,unittest,sys
+import math,os,statistics,unittest,sys,gc,json
 import sqlalchemy as sa
 
 from trader.compact_core_v4.decision_events import Lane
@@ -28,6 +28,41 @@ BASE_BLOB="c24857f22415ee11fbaafdec79bb002fabdb6dd5"
 
 def make_fixture(use_batch):
     class ReadyFixture(life.PreparedLifecycle):
+        def _phase(self,name,fn,*a,**kw):
+            started=perf_counter()
+            try:return fn(*a,**kw)
+            finally:
+                elapsed=(perf_counter()-started)*1000
+                with self.phase_lock:
+                    self.phase_ms[name]=self.phase_ms.get(name,0.)+elapsed
+                    self.phase_max_ms[name]=max(self.phase_max_ms.get(name,0.),elapsed)
+
+        def _instrument_runtime(self):
+            # Diagnostics only, identically installed in both paired arms.
+            # Inclusive per-call durations can overlap concurrent roster
+            # workers or nest under native proof; never sum them as wall.
+            rt=self.runtime
+            names=("offer_bars","reserve_verified_entry","arm_buy","dispatch_buy_fake",
+                   "refresh_buy_cash","refresh_custody","activate_settled_pb1_holding",
+                   "reserve_hard_stop","arm_sell","dispatch_sell_fake","refresh_sell_cash","review_close")
+            for obj,methods,prefix in ((rt,names,""),(rt.receipts,("receive","drain"),"receipt.")):
+                for name in methods:
+                    original=getattr(obj,name)
+                    def measured(*a,_original=original,_name=prefix+name,**kw):
+                        return self._phase(_name,_original,*a,**kw)
+                    setattr(obj,name,measured)
+
+        def prepare(self,*a,**kw):
+            self.phase_lock=Lock();self.phase_ms={};self.phase_max_ms={}
+            result=self._phase("prepare",super().prepare,*a,**kw)
+            self._instrument_runtime()
+            return result
+
+        def restart(self,*a,**kw):
+            result=self._phase("restart",super().restart,*a,**kw)
+            self._instrument_runtime()
+            return result
+
         def native_ready(self,hp,symbols,mark=100):
             args={}
             for p in hp.proven:
@@ -67,15 +102,18 @@ def make_fixture(use_batch):
                 self.assertEqual("BALANCE_SOURCE_VERIFIED",self.runtime.poll_balance_source(read_balance=source).status)
                 self.protection_snaps={}
 
-        def prove_current_protection(self,*,symbols=None,refresh=True,holdings=None,**unused):
+        def prove_current_protection(self,**kw):
+            return self._phase("protection_total",self._prove_current_protection,**kw)
+
+        def _prove_current_protection(self,*,symbols=None,refresh=True,holdings=None,**unused):
             hp=holdings or self.holdings()
-            if refresh:self.ready_source(hp)
+            if refresh:self._phase("protection_source",self.ready_source,hp)
             if self.symbol not in hp.pb1_symbols:
                 self.inputs["quote"]=self.native_quote(self.symbol,self.quote.last,bid=self.quote.bid,ask=self.quote.ask)
             members=sorted(p.symbol for p in hp.proven if p.owner=="US_STANDARD" and (symbols is None or p.symbol in symbols))
             for i in range(0,len(members),4):
                 batch=members[i:i+4]
-                ready=self.native_ready(hp,batch)
+                ready=self._phase("protection_admission",self.native_ready,hp,batch)
                 start=perf_counter()
                 if use_batch and len(ready)>1:
                     self.batch_calls=getattr(self,"batch_calls",0)+1
@@ -315,17 +353,34 @@ class ReadyHoldPerformance(unittest.TestCase):
         def stats(rows):
             x=sorted(rows)
             return [round(x,3) for x in (statistics.mean(x),statistics.median(x),x[math.ceil(.95*len(x))-1],x[-1])]
+        failures=[]
         for n in (5,10,15):
-            whole=[[],[]];phase=[[],[]];sql=[[],[]];members=[[],[]];batches=[];retries=[];retry_sites=[]
+            whole=[[],[]];phase=[[],[]];sql=[[],[]];members=[[],[]];batches=[];retries=[];retry_sites=[];sample_rows=[]
             for rep in range(10):
                 for arm in ((0,1) if rep%2==0 else (1,0)):
                     t=make_fixture(bool(arm));t.setUp()
-                    count=[0]
-                    def statement(*a):count[0]+=1
+                    count=[0];sql_sum=[0.];sql_max=[0.];gc_sum=[0.];gc_count=[0];gc_started=[]
+                    measure_lock=Lock()
+                    def statement(conn,cursor,stmt,params,ctx,many):
+                        ctx._ready_holding_diag_started=perf_counter()
+                        with measure_lock:count[0]+=1
+                    def after(conn,cursor,stmt,params,ctx,many):
+                        began=getattr(ctx,"_ready_holding_diag_started",None)
+                        if began is None:return
+                        wall=(perf_counter()-began)*1000
+                        with measure_lock:
+                            sql_sum[0]+=wall;sql_max[0]=max(sql_max[0],wall)
+                    def collection(phase,info):
+                        if phase=="start":gc_started.append(perf_counter())
+                        elif phase=="stop" and gc_started:
+                            gc_sum[0]+=(perf_counter()-gc_started.pop())*1000;gc_count[0]+=1
                     sa.event.listen(t.engine,"before_cursor_execute",statement)
+                    sa.event.listen(t.engine,"after_cursor_execute",after)
+                    gc.callbacks.append(collection)
                     try:
                         with patch.object(IsolatedUSSessionRuntime,"complete_pb1_hold",old) if arm==0 else nullcontext():
-                            start=perf_counter();t.exercise(n);elapsed=(perf_counter()-start)*1000
+                            cpu=process_time();start=perf_counter();t.exercise(n);elapsed=(perf_counter()-start)*1000
+                            cpu_ms=(process_time()-cpu)*1000
                         self.assertEqual(n+n+1,t.hold_members)
                         # Existing composed fixture asserts native BUY, actual
                         # receipts, exact settled SELL, close and duplicate=0.
@@ -335,15 +390,33 @@ class ReadyHoldPerformance(unittest.TestCase):
                             batches.append(t.batch_calls)
                             retries.append(getattr(t,"batch_retries",0))
                             retry_sites.extend(getattr(t,"retry_sites",[]))
+                        sample=dict(load=n,rep=rep,arm=arm,whole_ms=elapsed,
+                            completion_ms=t.batch_elapsed_ms,sql_count=count[0],sql_inclusive_ms=sql_sum[0],
+                            sql_max_ms=sql_max[0],cpu_ms=cpu_ms,gc_ms=gc_sum[0],gc_collections=gc_count[0],
+                            phase_inclusive_ms=t.phase_ms,phase_max_call_ms=t.phase_max_ms,
+                            batch_retries=getattr(t,"batch_retries",0))
+                        sample_rows.append(sample)
+                        print("US_READY_HOLD_PHASE_SAMPLE="+json.dumps(sample,sort_keys=True),flush=True)
                     finally:
-                        sa.event.remove(t.engine,"before_cursor_execute",statement);t.tearDown()
+                        gc.callbacks.remove(collection)
+                        sa.event.remove(t.engine,"before_cursor_execute",statement)
+                        sa.event.remove(t.engine,"after_cursor_execute",after)
+                        t.tearDown()
             print("US_READY_HOLD_EXACT_SAFETY",n,"pairs",len(whole[0]),"old_whole_ms",stats(whole[0]),
                 "new_whole_ms",stats(whole[1]),"old_completion_ms",stats(phase[0]),"new_completion_ms",stats(phase[1]),
                 "SQL",sql,"members",members,"batch_calls",batches,"batch_retries",retries,
                 "retry_sites",retry_sites,flush=True)
             # Retain all samples; no speed success is inferred from SQL.
-            self.assertLess(statistics.mean(phase[1]),statistics.mean(phase[0]))
-            self.assertLess(statistics.mean(whole[1]),statistics.mean(whole[0]))
-            self.assertLessEqual(stats(whole[1])[2],stats(whole[0])[2])
-            self.assertLessEqual(sum(retries),sum(batches)*.1)
-            self.assertEqual(members[0],members[1])
+            checks=dict(completion_mean=statistics.mean(phase[1])<statistics.mean(phase[0]),
+                whole_mean=statistics.mean(whole[1])<statistics.mean(whole[0]),
+                whole_p95=stats(whole[1])[2]<=stats(whole[0])[2],
+                retry_rate=sum(retries)<=sum(batches)*.1,
+                same_members=members[0]==members[1])
+            if not all(checks.values()):failures.append((n,checks))
+            for worst in (max((r for r in sample_rows if r["arm"]==0),key=lambda r:r["whole_ms"]),
+                          max((r for r in sample_rows if r["arm"]==1),key=lambda r:r["whole_ms"])):
+                paired=next(r for r in sample_rows if r["rep"]==worst["rep"] and r["arm"]!=worst["arm"])
+                print("US_READY_HOLD_TAIL_PAIR="+json.dumps(dict(worst=worst,matched=paired),sort_keys=True),flush=True)
+        # Preserve every load even when an earlier whole p95 fails; policy
+        # gates unchanged. Phase/SQL call sums are inclusive, not wall sum.
+        self.assertFalse(failures,failures)
