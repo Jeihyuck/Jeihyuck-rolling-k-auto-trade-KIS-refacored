@@ -225,7 +225,8 @@ class OwnedTQQQCash(native.TQQQRuntime):
     def hold_wave(self):
         before=len(self.hold_results)
         self.socket.incoming.append(prepared.PreparedLifecycle.native_packet(self.healthy,self.now-timedelta(seconds=1),100))
-        self.until(lambda:len(self.hold_results)>before and self.hold_results[-1]==(self.healthy,"CANONICAL_HOLD_RECORDED"))
+        self.until(lambda:len(self.hold_results)>before and self.hold_results[-1]==(self.healthy,"US_NATIVE_PROTECTION_HOLD_RECORDED")
+            and self.driver.health()["protection"].get(self.healthy,{}).get("last_status")=="CANONICAL_HOLD_RECORDED")
 
     def advance(self,seconds,*,cash=True,balance=True):
         self.now+=timedelta(seconds=seconds)
