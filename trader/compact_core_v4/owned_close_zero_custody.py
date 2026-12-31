@@ -213,13 +213,18 @@ class _CloseZeroProof:
                 if (rec["state"]!="APPLIED" or ident.action_key!=x["action_key"] or ident.lifecycle_id!=b.lifecycle
                         or ident.strategy_owner!=b.owner or ident.trading_epoch_id!=scope.epoch
                         or ident.trade_date!=scope.trading_date or obs.client_order_key!=x["client_key"]
+                        or obs.env!=ident.env or obs.market!=ident.market or obs.account_scope!=ident.account_id
+                        or obs.trading_epoch_id!=ident.trading_epoch_id or obs.strategy_owner!=ident.strategy_owner
+                        or obs.position_cycle_id!=ident.lifecycle_id or obs.broker_trade_date!=ident.trade_date
+                        or obs.side!="SELL" or obs.currency!=("KRW" if scope.market=="KR" else "USD")
                         or obs.broker_order_no!=x["broker_order_no"] or obs.exchange!=x["exchange"]
-                        or obs.requested_qty!=x["requested"] or obs.evidence_type!="KIS_ORDER_CUMULATIVE_ACTUAL"
+                        or type(obs.requested_qty) is not int or obs.requested_qty!=x["requested"]
+                        or obs.evidence_type!="KIS_ORDER_CUMULATIVE_ACTUAL"
                         or type(obs.cumulative_qty) is not int or not 0<obs.cumulative_qty<=obs.requested_qty):
                     return False
                 if scope.market=="KR":
                     if not verify_native_kr_book_proof(rec["native_kr_book_proof"],body=body):return False
-                elif rec["native_kr_book_proof"] is not None:return False
+                elif rec["native_kr_book_proof"] is not None or obs.execution_qty is not None:return False
                 if obs.cumulative_qty==x["requested"]:full.append(obs)
             if len(full)!=1:return False
             obs=full[0]

@@ -1,10 +1,14 @@
 """Actual scoped zero-only CLOSE successor to exact baseline; no live broker."""
 from dataclasses import replace
+import copy
 from datetime import timedelta
 from hashlib import sha256
 from time import monotonic
 from unittest.mock import patch
 import sqlalchemy as sa
+from trader.settlement.core import canonical_settlement_key,_evidence_id
+from trader.settlement.schema import applications,evidence
+from trader.compact_core_v4.settlement_inbox import _decode_sell_receipt,_digest
 
 from trader.compact_core_v4.owned_close_zero_custody import refresh_owned_close_zero,_CloseZeroProof,_CloseSourceOwner
 from trader.compact_core_v4.recovery_sources import balance_rows_digest,order_rows_digest
@@ -264,3 +268,40 @@ class CloseZeroCandidate(baseline.LateNativeCloseBaseline):
             v=self.own_kr(False)
         self.owner_during_read(v)
     def test_us_owner_during_original_read(self):self.owner_during_read(self.own_us(False))
+
+    def test_us_coherent_foreign_full_receipt_denied(self):
+        # Exact detached predecessor accepted this coherent but wrong-scope
+        # native receipt despite owning the independent correct S10 ledger.
+        v=self.own_us(False);self.drain(v);g=v["g"];initial=self.state(v)
+        old_digest=v["digests"][-1]
+        with g.engine.begin() as db:
+            rec=dict(db.execute(sa.select(g.receipts).where(g.receipts.c.digest==old_digest)).mappings().one())
+            body,ident,obs,attempt,physical=_decode_sell_receipt(rec,old_digest)
+            self.assertEqual(10,obs.cumulative_qty);oldkey=canonical_settlement_key(obs);oldeid=_evidence_id(obs)
+            app=dict(db.execute(sa.select(applications).where(applications.c.settlement_key==oldkey)).mappings().one())
+            ev=dict(db.execute(sa.select(evidence).where(evidence.c.evidence_id==oldeid)).mappings().one())
+            remote=replace(obs,account_scope="f"*64)
+            newkey=canonical_settlement_key(remote);neweid=_evidence_id(remote);self.assertNotEqual(oldkey,newkey)
+            body=copy.deepcopy(body);body["observation"]["account_scope"]=remote.account_scope
+            app.update(settlement_key=newkey,account_scope=remote.account_scope,last_evidence_id=neweid)
+            ev.update(evidence_id=neweid,settlement_key=newkey,account_scope=remote.account_scope)
+            db.execute(applications.insert().values(**app));db.execute(evidence.insert().values(**ev))
+            db.execute(g.receipts.delete().where(g.receipts.c.digest==old_digest))
+            altered=dict(rec,digest=_digest(body),body=body);db.execute(g.receipts.insert().values(**altered))
+        try:
+            result,counts=self.run_close(v)
+            self.assertEqual([1,1],counts);self.assertEqual("CLOSE_ZERO_PROOF_UNPROVEN",dict(result.outcomes)[v["sold"]])
+            self.assertEqual(initial,self.state(v))
+        finally:
+            with g.engine.begin() as db:
+                db.execute(g.receipts.delete().where(g.receipts.c.digest==altered["digest"]))
+                db.execute(g.receipts.insert().values(**rec))
+                db.execute(evidence.delete().where(evidence.c.evidence_id==neweid))
+                db.execute(applications.delete().where(applications.c.settlement_key==newkey))
+        restored,counts=self.run_close(v)
+        self.assertEqual([1,1],counts)
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",dict(restored.outcomes)[v["sold"]])
+        self.assertEqual((False,initial["revision"]+1),(self.state(v)["uncertain"],self.state(v)["revision"]))
+        self.assertEqual((["APPLIED","APPLIED"],[(10,v["price"]*10)]),self.states(v))
+        print("CLOSE_FOREIGN_FULL_RECEIPT_FIXED",dict(load=self.n,zero_changed_on_foreign=False,
+            foreign_economic_id=True,exact_restored_once=True,duplicates=0),flush=True)
