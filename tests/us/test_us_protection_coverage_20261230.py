@@ -248,7 +248,7 @@ class NativeCoverageProof(unittest.TestCase):
 
     @staticmethod
     def native(rows):
-        raw_rows=[{"ovrs_pdno":p["symbol"],"ovrs_cblc_qty":str(p["qty"])} for p in rows]
+        raw_rows=[{"ovrs_pdno":p["symbol"],"ovrs_cblc_qty":str(p["qty"]),"ovrs_excg_cd":"NASD"} for p in rows]
         return {"balance_parse_status":"OK", "positions":rows, "raw_balance":{
             "rt_cd":"0", "balance_complete":True, "balance_authoritative":True,
             "failed_exchanges":{}, "balance_conflicts":[],
@@ -311,6 +311,8 @@ class NativeCoverageProof(unittest.TestCase):
             lambda b:b["raw_balance"].update(balance_conflicts=["ABC"]),
             lambda b:b["raw_balance"]["output1"][0].update(ovrs_cblc_qty="11"),
             lambda b:b["raw_balance"]["output1"][0].update(qty="12"),
+            lambda b:b["raw_balance"]["raw_by_exchange"].update(NYSE={"rt_cd":"0","output1":[{"ovrs_pdno":"OMITTED","ovrs_cblc_qty":"1","ovrs_excg_cd":"NYSE"}]}) or b["raw_balance"]["exchange_result_counts"].update(NYSE=1),
+            lambda b:b["raw_balance"]["raw_by_exchange"].update(NASD={"rt_cd":"0","output1":[{**r,"ovrs_cblc_qty":"99"} for r in b["raw_balance"]["output1"]]}),
         ):
             with self.subTest(mutate=mutate):
                 normalized=self.native(copy.deepcopy(self.rows))
@@ -320,6 +322,29 @@ class NativeCoverageProof(unittest.TestCase):
         foreign=self.proof(10,scope={**self.scope,"account_digest":"wrong"})
         self.assertEqual(foreign["roster"]["unknown_count"],9)
         self.assertFalse(self.evidence(foreign).current_ok(12))
+
+    def test_original_venue_duplicate_and_distinct_custody_math(self):
+        rows=copy.deepcopy(self.rows)
+        b=self.native(rows)
+        original=b["raw_balance"]["raw_by_exchange"]["NASD"]["output1"]
+        # Identical repeated original page row may be deduplicated, but the
+        # merged output must remain unchanged and exact.
+        b["raw_balance"]["raw_by_exchange"]["NASD"]["output1"]=original+[dict(original[0])]
+        b["raw_balance"]["exchange_result_counts"]["NASD"]+=1
+        self.assertEqual(self.bo.native_quantities(b)["AAA"],10)
+        b["raw_balance"]["raw_by_exchange"]["NASD"]["output1"][-1]["ovrs_cblc_qty"]="11"
+        self.assertIsNone(self.bo.native_quantities(b))
+        # A separately proven actual venue is additional custody, not a
+        # duplicate. The merged total and normalized positive holdings agree.
+        b=self.native(copy.deepcopy(rows))
+        b["raw_balance"]["raw_by_exchange"]["NYSE"]["output1"]=[{
+            "ovrs_pdno":"AAA","ovrs_cblc_qty":"2","ovrs_excg_cd":"NYSE"}]
+        b["raw_balance"]["exchange_result_counts"]["NYSE"]=1
+        # Preserve native original first venue before replacing merged row.
+        b["raw_balance"]["output1"]=[dict(r) for r in b["raw_balance"]["output1"]]
+        b["raw_balance"]["output1"][0]["ovrs_cblc_qty"]="12"
+        b["positions"][0]["qty"]=12
+        self.assertEqual(self.bo.native_quantities(b)["AAA"],12)
 
     def test_invalidation_uses_scope_quantity_lifecycle_fill_marker_generation_and_expiry(self):
         proof=self.evidence(self.proof(10)).reusable_native_proof(12)

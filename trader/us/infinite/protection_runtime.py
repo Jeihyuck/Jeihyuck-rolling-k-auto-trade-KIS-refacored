@@ -79,8 +79,13 @@ def _runtime_observe(trade_date, admitted_scope):
     )
     from trader.us.stop_policy_revision import load_approved_revisions
     client=USDataProvider(offline=False)._get_client()
+    observed=time.monotonic()  # conservative age includes all-venue read
     raw=client.get_us_balance(force_refresh=True)
-    observed=time.monotonic()
+    from trader.us.data_provider import normalize_us_balance
+    from trader.us.runner.protection_balance_observation import native_quantities
+    # A configured subset is NOT a full current account observation.
+    if native_quantities(normalize_us_balance(raw)) is None:
+        return _unknown("RECOVERY_NATIVE_ALL_VENUES_UNVERIFIED")
     balance=_one_native_balance(raw,scope)
     roster=native_standard_holdings(raw)
     pb1_proof=None
@@ -111,11 +116,13 @@ def _runtime_observe(trade_date, admitted_scope):
         try:
             # Revision query is existing read-only batch. Resolve it before
             # timestamping the evidence so quote expiry includes DB delay.
+            from trader.us.execution.us_legacy_nine_active_sell import enrich_legacy_nine_v2_decision_position
             pb1=observe_pb1_hard_stop(proof=pb1_proof,native_roster=roster,
                 scope=scope,raw_account=get_account_key(env="practice"),quotes=quotes,
                 balance_observed_mono=observed,now_mono=time.monotonic(),now_epoch=time.time(),
                 revision_reader=lambda positions:load_approved_revisions(positions,env="practice"),
-                monotonic=time.monotonic,epoch_clock=time.time)
+                monotonic=time.monotonic,epoch_clock=time.time,
+                legacy_reader=lambda p:enrich_legacy_nine_v2_decision_position(p,trade_date=trade_date))
         except Exception:
             pass
     quote=quotes.get(pair)

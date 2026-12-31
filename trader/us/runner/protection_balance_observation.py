@@ -40,7 +40,7 @@ def _quantities(rows, *, native=False):
             raise ValueError("invalid row")
         if native:
             symbols = [str(row[k]).strip().upper() for k in
-                       ("ovrs_pdno", "pdno", "symbol") if row.get(k) not in (None, "")]
+                       ("ovrs_pdno", "pdno", "PDNO", "symbol") if row.get(k) not in (None, "")]
             quantities = [_exact_qty(row[k]) for k in
                           ("ovrs_cblc_qty", "cblc_qty", "hldg_qty", "qty")
                           if row.get(k) not in (None, "")]
@@ -55,6 +55,43 @@ def _quantities(rows, *, native=False):
         if quantities[0]:
             answer[symbols[0]] = quantities[0]
     return answer
+
+
+def _original_venue_quantities(originals):
+    # Reconcile the actual individual native pages, not merely counts. The
+    # broker client's documented identical/same-venue page deduplication is
+    # permitted only for identical evidence; distinct proven venues sum qty.
+    venues = {"NASD":"NASD","NASDAQ":"NASD","NYSE":"NYSE","NYS":"NYSE",
+              "AMEX":"AMEX","AMS":"AMEX"}
+    seen = {}
+    total = {}
+    for requested, original in originals.items():
+        for row in original["output1"]:
+            if not isinstance(row, dict):
+                raise ValueError("invalid original row")
+            symbols = [str(row[k]).strip().upper() for k in ("ovrs_pdno","pdno","PDNO","symbol")
+                       if row.get(k) not in (None,"")]
+            quantities = [_exact_qty(row[k]) for k in ("ovrs_cblc_qty","cblc_qty","hldg_qty","qty")
+                          if row.get(k) not in (None,"")]
+            declared = [venues.get(str(row[k]).strip().upper()) for k in
+                        ("ovrs_excg_cd","exchange") if row.get(k) not in (None,"")]
+            # tr_mket_name may be a human display name, not a venue code.
+            market_name = venues.get(str(row.get("tr_mket_name") or "").strip().upper())
+            if market_name is not None:
+                declared.append(market_name)
+            if (not symbols or not symbols[0] or len(set(symbols))!=1 or not quantities
+                    or len(set(quantities))!=1 or not declared or None in declared
+                    or len(set(declared))!=1):
+                raise ValueError("ambiguous original row")
+            pair=(symbols[0],declared[0])
+            if pair in seen:
+                if seen[pair] != row:
+                    raise ValueError("conflicting duplicate original")
+                continue
+            seen[pair]=row
+            if quantities[0]:
+                total[symbols[0]]=total.get(symbols[0],0)+quantities[0]
+    return total
 
 
 def native_quantities(balance):
@@ -81,7 +118,8 @@ def native_quantities(balance):
                 return None
         qty = _quantities(raw.get("output1"), native=True)
         normalized = _quantities(balance.get("positions"))
-        return qty if qty == normalized else None
+        original_qty = _original_venue_quantities(originals)
+        return qty if qty == normalized == original_qty else None
     except (KeyError, TypeError, ValueError, InvalidOperation):
         return None
 

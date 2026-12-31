@@ -5460,7 +5460,10 @@ def run_trade_tick(
                 entry_degraded = True
                 entry_degraded_reason = "PROTECTION_COVERAGE_UNVERIFIED"
                 result = {"status":"BLOCKED", "reason":"PROTECTION_COVERAGE_UNVERIFIED",
-                          "intent":intent}
+                          "intent":intent,"side":"BUY",
+                          "symbol":str(intent.get("symbol") or "").upper(),
+                          "broker_submit":False,"kis_ack":False,"requires_reconcile":False,
+                          "minute_local_pre_route_guard":True}
             else:
                 result = route_order(
                     intent,
@@ -5521,6 +5524,10 @@ def run_trade_tick(
                     "[US_ENTRY][ACK_DB_FAILED][BUY_STOP] symbol=%s committed=%.4f subsequent_buy=blocked",
                     intent.get("symbol"), committed,
                 )
+                break
+            if result.get("minute_local_pre_route_guard") is True:
+                logger.warning("[US_ENTRY][PROTECTION_COVERAGE_UNVERIFIED] symbol=%s action=NO_ROUTER_CALL",
+                               intent.get("symbol"))
                 break
             if str(intent.get("side") or "BUY").upper() == "BUY" and result.get("status") in {
                 "BLOCKED", "INVALID_ORDER_IDENTITY", "ORDER_DISABLED", "EXCHANGE_MISSING_FATAL",

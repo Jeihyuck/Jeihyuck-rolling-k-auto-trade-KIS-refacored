@@ -183,9 +183,39 @@ def _prove_chain(position, rows, native, scope, raw_account):
             "entry_exit_contract":deepcopy(contract)}
 
 
+def _prove_legacy_original(pos, native, *, scope, raw_account, legacy_reader):
+    """Exact original V2 observation only; no fabricated canonical portfolio."""
+    from hashlib import sha256
+    from trader.us.entry_exit_contract import verify_us_entry_exit_contract, US_ENTRY_EXIT_CONTRACT_VERSION
+    from trader.us.runner.protection_coverage import _key, _LEGACY_OBSERVER_PREFIX
+    if (legacy_reader is None or pos.get("portfolio_epoch_id") or pos.get("position_cycle_id")
+            or sha256(raw_account.encode()).hexdigest()!=scope["account_id"]
+            or _qty(pos.get("qty"))!=native["qty"]
+            or _decimal(pos.get("avg_cost"))!=_decimal(native["avg_decimal"])):
+        raise ValueError("native original quantity/account")
+    # The injected live reader is the established read-only DB BUY/fill/life
+    # bridge. Missing proof must remain unknown; a symbol alone is not identity.
+    restored=legacy_reader(pos)
+    if not isinstance(restored,dict):
+        raise ValueError("legacy original proof")
+    key=_key(restored)
+    meta=restored.get("meta") or {}
+    contract=meta.get("entry_exit_contract")
+    if (key is None or not key[3].startswith(_LEGACY_OBSERVER_PREFIX)
+            or key[1]!=scope["account_id"] or key[2]!=scope["trading_epoch_id"]
+            or key[5]!=native["symbol"] or _qty(restored.get("qty"))!=native["qty"]
+            or not verify_us_entry_exit_contract(contract)
+            or contract.get("version")!=US_ENTRY_EXIT_CONTRACT_VERSION
+            or meta.get("entry_exit_contract_sha256")!=contract.get("sha256")):
+        raise ValueError("legacy frozen policy proof")
+    return {**deepcopy(restored),**native,"account_id":raw_account,
+            "broker_account_hash":scope["account_id"],"entry_exit_contract":deepcopy(contract),
+            "_hard_observation_legacy_original":True}
+
+
 def observe_pb1_hard_stop(*, proof, native_roster, scope, raw_account, quotes,
                          balance_observed_mono, now_mono, now_epoch, revision_reader,
-                         monotonic=None, epoch_clock=None):
+                         monotonic=None, epoch_clock=None, legacy_reader=None):
     """Return hard-only per-lifecycle evidence and wake hints; never an intent."""
     from trader.us.entry_exit_contract import contract_exit_config
     from trader.us.stop_policy_revision import scope_for_position, validated_revision
@@ -195,6 +225,7 @@ def observe_pb1_hard_stop(*, proof, native_roster, scope, raw_account, quotes,
             or not 0<=now_mono-balance_observed_mono<=30):
         return {**result,"status":"UNKNOWN_INPUT"}
     holdings,unknown=native_roster
+    unknown=list(unknown)
     result["roster_symbols"]=sorted(set(holdings)|set(unknown))
     result["roster_authoritative"]=True
     positions=defaultdict(list);fills=defaultdict(list)
@@ -205,7 +236,11 @@ def observe_pb1_hard_stop(*, proof, native_roster, scope, raw_account, quotes,
         try:
             if len(positions[symbol])!=1:raise ValueError("missing or ambiguous DB position")
             pos=positions[symbol][0]
-            prepared.append(_prove_chain(pos,fills[(symbol,pos.get("position_cycle_id"))],holding,scope,raw_account))
+            if not pos.get("portfolio_epoch_id") and not pos.get("position_cycle_id"):
+                prepared.append(_prove_legacy_original(pos,holding,scope=scope,
+                    raw_account=raw_account,legacy_reader=legacy_reader))
+            else:
+                prepared.append(_prove_chain(pos,fills[(symbol,pos.get("position_cycle_id"))],holding,scope,raw_account))
         except (TypeError,ValueError,KeyError,ArithmeticError):
             unknown.append(symbol)
     # Do not clear absent DB holdings merely from an empty native roster.
@@ -237,7 +272,9 @@ def observe_pb1_hard_stop(*, proof, native_roster, scope, raw_account, quotes,
             result["rows"].append({"symbol":symbol,"lifecycle":pos["position_lifecycle_id"],
                 "evaluated_mono":evaluated_mono,"decision":"HARD_STOP_SIGNAL" if signal else "NO_HARD_STOP_SIGNAL",
                 "proposed_qty":pos["orderable_qty"] if signal else 0,
-                "order_state":"PENDING_OR_UNVERIFIED" if symbol in proof.get("pending",[]) else "NO_KNOWN_PENDING",
+                "order_state":("LEGACY_ORIGINAL_READONLY_ORDER_RECHECK_REQUIRED"
+                     if pos.get("_hard_observation_legacy_original") else
+                     "PENDING_OR_UNVERIFIED" if symbol in proof.get("pending",[]) else "NO_KNOWN_PENDING"),
                 "order_authorized":False})
             result["wake_requested"] |= signal
         except (TypeError,ValueError,KeyError,ArithmeticError,AttributeError):

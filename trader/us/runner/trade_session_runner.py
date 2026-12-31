@@ -2678,10 +2678,34 @@ def run_trade_session(
                             )
                             if _active_poll is not None:
                                 _active_watch = ActiveProtectiveWatch(_active_poll)
+                        _running_recovery_observer = False
+                        _running_health_watch = None
+                        if _coverage_monitor is not None and _reconcile_mode == "WORKER":
+                            from trader.us.runner.protection_health_watch import ActiveWriterReadOnlyWatch
+                            _running_health_watch = ActiveWriterReadOnlyWatch(time_mod.monotonic)
                         def _observe_running_child():
+                            nonlocal _running_recovery_observer
                             _check_coverage()
-                            if _verified_legacy_protection():
-                                _poll_tqqq_recovery(enabled=True,allow_wake=False)
+                            need_readonly = _verified_legacy_protection()
+                            if _running_health_watch is not None:
+                                # A Stage4 failure can occur AFTER dispatch.
+                                # While the sole order-capable child remains
+                                # alive, start only the independent read-only
+                                # recovery observer. No new writer/SELL rights.
+                                def _probe_running_writer():
+                                    wait_for_stage4_ready(
+                                        _shadow_reconcile_child,env=env,
+                                        timeout_sec=0.1,poll_sec=0.05,
+                                        health_max_age_seconds=float(os.getenv(
+                                            "US_STAGE4_HEALTH_MAX_AGE_SEC","30")))
+                                need_readonly = need_readonly or _running_health_watch.needs_observer(
+                                    _shadow_reconcile_child,_probe_running_writer)
+                            if need_readonly != _running_recovery_observer:
+                                logger.warning("[US_PROTECTION_COVERAGE][ACTIVE_CHILD_READONLY] enabled=%d order_authorized=0",
+                                               int(need_readonly))
+                            if need_readonly or _running_recovery_observer:
+                                _poll_tqqq_recovery(enabled=need_readonly,allow_wake=False)
+                            _running_recovery_observer = need_readonly
                             if _active_watch is not None:_active_watch()
                         try:
                             process_result = run_tick_in_process(
