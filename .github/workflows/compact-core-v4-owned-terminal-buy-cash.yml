@@ -1,0 +1,50 @@
+name: Compact Core V4 native terminal BUY custody predecessor
+on:
+  push:
+    branches: [cc-v4-owned-terminal-buy-cash-1231]
+permissions:
+  contents: read
+jobs:
+  pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        holdings: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Actual original predecessor native BUY full receipts no owned terminal cash lifecycle
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/terminal-old" f33b020b858d3591581a82a446cd402a8117a198
+          cp tests/compact_core_v4_db/test_owned_terminal_cash.py "$RUNNER_TEMP/terminal-old/tests/compact_core_v4_db/"
+          cd "$RUNNER_TEMP/terminal-old"
+          git diff --exit-code HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_TERMINAL_CASH_BASELINE=1 CC_V4_BALANCE_CADENCE_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromNames([
+            "test_owned_terminal_cash.TerminalCashBaseline.test_kr_full_fill_periodic_balance_needs_external_terminal_cash",
+            "test_owned_terminal_cash.TerminalCashBaseline.test_us_full_fill_and_balance_no_cash_source_or_activation"])
+          res=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert res.testsRun==2 and not res.skipped and res.wasSuccessful()
+          PY
