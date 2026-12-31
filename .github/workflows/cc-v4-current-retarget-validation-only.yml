@@ -7,7 +7,18 @@ permissions:
 jobs:
   raw-current-union:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,3 +76,38 @@ jobs:
           test "$(git rev-parse HEAD:tests/compact_core_v4_db/test_us_stale_entry_retirement.py)" = "$(git rev-parse e7da212a2ec041441b3c299acda124739b1811d3:tests/compact_core_v4_db/test_us_stale_entry_retirement.py)"
           test "$(git rev-parse HEAD:.github/workflows/compact-core-v4-us-stale-entry.yml)" = "$(git rev-parse e7da212a2ec041441b3c299acda124739b1811d3:.github/workflows/compact-core-v4-us-stale-entry.yml)"
           echo "CURRENT_APPROVED_COMPOSED_TREE=$(git rev-parse HEAD^{tree}) CURRENT_TEST_SELECTOR_RESOLVED PRODUCT_SOURCE_IDENTICAL"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated fixture dependencies only
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Actual combined #822/#837 read-only legacy and independent native BUY evidence
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/current"
+          test "$(git rev-parse HEAD^{tree})" = b42895d31f0ed702186a4311ae7ed4dbea4a64ff
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import ast,pathlib,sys,unittest
+          # Install exact existing loopback-only audit guard without changing
+          # the product or the default complete discovery behavior.
+          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          code=ast.parse(p.read_text(),filename=str(p))
+          prefix=[]
+          for node in code.body:
+              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):
+                  break
+              prefix.append(node)
+          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
+          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
+          loader=unittest.defaultTestLoader
+          for name in ("test_us_legacy_v2_observation.py","test_us_prepared_buy_quote.py","test_us_prepared_protection_gate.py"):
+              suite=loader.discover("tests/compact_core_v4_db",pattern=name)
+              result=unittest.TextTestRunner(verbosity=2).run(suite)
+              assert result.wasSuccessful()
+              if name=="test_us_legacy_v2_observation.py":assert result.testsRun==3 and not result.skipped
+              elif name=="test_us_prepared_buy_quote.py":assert result.testsRun==30 and len(result.skipped)==1
+              else:assert result.testsRun>=9
+              print("CURRENT_BASE_NATIVE_V2_BUY_PROOF",name,result.testsRun,len(result.skipped),flush=True)
+          PY
+          git diff --exit-code HEAD -- trader migrations
