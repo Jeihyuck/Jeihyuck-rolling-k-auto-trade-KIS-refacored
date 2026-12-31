@@ -30,6 +30,46 @@ class NativePreclaimProof(fair.FairDispatch):
         with self.engine.connect() as db:
             self.assertEqual(1,count(db,self.g.reservations));self.assertEqual(1,count(db,self.g.dispatch_journal))
 
+    def test_absence_projection_matches_original_exact_predicates(self):
+        from time import perf_counter
+        from trader.compact_core_v4.us_stale_generation_advisory import _no_economic_link,_RetirementUnproven
+        self.start(5)
+        try:
+            symbol=self.symbols[0];account=dict(market="US",account=sha256(self.scope.account.encode()).hexdigest())
+            self.native_quote(symbol,"100");self.next_owner()
+            row=self.stale_row(symbol)[0]
+            with self.engine.connect() as db:
+                life=db.execute(sa.select(self.g.binding.c.lifecycle).where(
+                    self.g._where(self.g.binding,{**account,"symbol":symbol,"epoch":self.scope.epoch}))).scalar_one()
+            def arm(old):
+                calls=[]
+                def saw(*args):calls.append(args[2])
+                sa.event.listen(self.engine,"before_cursor_execute",saw)
+                begin=perf_counter()
+                try:
+                    with self.engine.connect() as db:
+                        try:ok=_no_economic_link(db,self.rt,symbol,account,life,-1,(row["identity"],),allow_settled_history=old)
+                        except _RetirementUnproven:ok=False
+                    return ok,len(calls),(perf_counter()-begin)*1000
+                finally:sa.event.remove(self.engine,"before_cursor_execute",saw)
+            old=[];new=[]
+            for i in range(10):
+                for legacy in ((True,False) if i%2==0 else (False,True)):
+                    (old if legacy else new).append(arm(legacy))
+            self.assertTrue(all(v[0] and v[1]>=12 for v in old))
+            self.assertTrue(all(v[0] and v[1]==1 for v in new))
+            t=self.buy.native_us_terminal_cash
+            with self.engine.begin() as db:
+                db.execute(t.insert().values(attempt_id="unexpected-same-symbol-native-marker",market="US",account=account["account"],epoch=self.scope.epoch,
+                    symbol=symbol,action_key="a"*64,writer_term=1,snapshot_id="bad-marker",proof_digest="b"*64,
+                    source_digest="c"*64,receipt_digest="d"*64,proof_body={"orphan":True}))
+            self.assertFalse(arm(True)[0]);self.assertFalse(arm(False)[0])
+            self.assertTrue(self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status.endswith("ECONOMIC_OR_MARKER_UNKNOWN"))
+            after=self.stale_row(symbol)[0]
+            self.assertEqual(("PENDING",False,None,None),(after["state"],after["us_protection_started"],after["token"],after["coverage_proof"]))
+            print("PRECLAIM_EXACT_ABSENCE_PROJECTION",dict(legacy=old,projected=new,orphan_denied=True,still_pending=True),flush=True)
+        finally:self.end()
+
     def test_untouched_retired_generation_no_new_same_symbol_source(self):
         self.start(5)
         try:

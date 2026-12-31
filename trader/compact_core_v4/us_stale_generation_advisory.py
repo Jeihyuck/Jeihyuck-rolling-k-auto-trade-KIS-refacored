@@ -272,8 +272,12 @@ def _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,ac
 def _no_economic_link(db,rt,symbol,account,life,qty,ids,*,allow_settled_history=True):
     """Exact absent event link; all physical history must be absent or proven."""
     g=rt._gateway;physical={**account,"symbol":symbol}
-    for t in (applications,evidence):
-        if not sa.inspect(db).has_table(t.name):return False
+    # Full lineage recovery still keeps the original explicit table checks.
+    # The absence-only path queries both tables directly inside the existing
+    # caller savepoint; a missing table is an unproved DB result, never absent.
+    if allow_settled_history:
+        for t in (applications,evidence):
+            if not sa.inspect(db).has_table(t.name):return False
     def exists(t,*conditions):
         return sa.exists(sa.select(sa.literal(1)).select_from(t).where(*conditions))
     checks=[exists(rt._sell.outcomes,rt._sell.outcomes.c.identity.in_(ids)),
@@ -290,6 +294,37 @@ def _no_economic_link(db,rt,symbol,account,life,qty,ids,*,allow_settled_history=
         checks.append(exists(table,g._where(table,account),~exists(reserve_table,
             reserve_table.c.attempt_id==table.c.attempt_id,reserve_table.c.market==table.c.market,
             reserve_table.c.account==table.c.account)))
+    if not allow_settled_history:
+        # For untouched rows we cannot accept *any* history. All original
+        # absence predicates and binding cardinality/geometry can be read
+        # in one MVCC statement under the same exact writer/lane/owner
+        # transaction. No historical row becomes a positive proof, and no
+        # result or source is cached across transactions.
+        binding=g.binding
+        bound=g._where(binding,physical)
+        lives=sa.select(binding.c.lifecycle).where(bound)
+        limited=lives.limit(17).subquery()
+        binding_count=sa.select(sa.func.count()).select_from(limited).scalar_subquery()
+        invalid=[binding.c.lifecycle.is_(None),binding.c.lifecycle==""]
+        if db.dialect.name=="sqlite":
+            invalid.append(sa.func.typeof(binding.c.lifecycle)!="text")
+        ev=rt._inbox.events
+        entry,protect=(rt._inbox.key(rt._scope,lane) for lane in (Lane.ENTRY,Lane.PB1_PROTECTION))
+        checks.extend([
+            ~binding_count.between(1,16),
+            exists(binding,bound,sa.or_(*invalid)),
+            exists(g.actions,g.actions.c.market=="US",g.actions.c.account_id==account["account"],g.actions.c.lifecycle_id.in_(lives)),
+            exists(applications,applications.c.market=="US",applications.c.account_scope==account["account"],applications.c.position_cycle_id.in_(lives)),
+            exists(evidence,evidence.c.market=="US",evidence.c.account_scope==account["account"],evidence.c.position_cycle_id.in_(lives)),
+            exists(reserve_table,g._where(reserve_table,physical)),
+            exists(g.ack_bindings,g._where(g.ack_bindings,physical)),
+            exists(g.receipts,g._where(g.receipts,physical)),
+            exists(cash.native_us_terminal_cash,g._where(cash.native_us_terminal_cash,physical)),
+        ])
+        for out,lane in ((rt._buy.outcomes,entry),(rt._sell.outcomes,protect)):
+            checks.append(sa.exists(sa.select(sa.literal(1)).select_from(out.join(ev,out.c.identity==ev.c.identity))
+                .where(ev.c.lane_key==lane,ev.c.symbol==symbol)))
+        return not any(db.execute(sa.select(*checks)).one())
     if any(db.execute(sa.select(*checks)).one()):return False
     # Preserve old/foreign physical cycle debt, including an action lacking
     # any reservation or receipt. Scope binding is not inferred from status.
