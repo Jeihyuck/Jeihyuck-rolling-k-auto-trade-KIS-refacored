@@ -333,8 +333,14 @@ class _IsolatedOwnedProtectionDriver:
     def start(self):
         with self._guard:
             if self._state!="NEW" or self._recovery.stop_requested or not self._native_active():return False
-            token=self._coordinator._claim_driver_bridge(self._bridge)
-            if token is None:return False
+            if not self._recovery._claim_driver(self):return False
+            try:token=self._coordinator._claim_driver_bridge(self._bridge)
+            except Exception:
+                self._recovery._release_unstarted_driver(self)
+                raise
+            if token is None:
+                self._recovery._release_unstarted_driver(self)
+                return False
             self._driver_token=token
             steps={"receiver":self._receive,"durable_roster_health":self._monitor_roster,
                 "infinite":lambda:self._claim(Lane.INFINITE_PROTECTION),
@@ -372,7 +378,8 @@ class _IsolatedOwnedProtectionDriver:
             if self._state=="NEW":return DriverStop("NOT_STARTED")
             if self._state=="STOPPED":return DriverStop("STOPPED")
             self._stop.set();self._state="STOP_PENDING"
-            self._recovery.request_stop()
+            if not self._recovery.request_stop(self):
+                return DriverStop("STOP_PENDING",("boundary_stop_owner_unproven",))
             threads=tuple(self._threads.items())
         deadline=monotonic()+timeout
         for _,thread in threads:
@@ -401,12 +408,12 @@ class _IsolatedOwnedProtectionDriver:
         if thread is not None and thread.is_alive():
             thread.join(max(0.,deadline-monotonic()))
             if thread.is_alive():return False
-        if not self._recovery.stop_bookkeeping_pending():
+        if not self._recovery.stop_bookkeeping_pending(self):
             with self._guard:self._stop_bookkeeping_status="STOP_BOOKKEEPING_CLEAR"
             return True
         if monotonic()>=deadline:return False
         def finish():
-            try:status=self._recovery.finalize_stop_bookkeeping().status
+            try:status=self._recovery.finalize_stop_bookkeeping(self).status
             except Exception:status="STOP_BOOKKEEPING_UNPROVEN"
             with self._guard:self._stop_bookkeeping_status=status
         with self._guard:self._stop_bookkeeping_status="STOP_BOOKKEEPING_PENDING"
@@ -419,7 +426,7 @@ class _IsolatedOwnedProtectionDriver:
             return False
         thread.join(max(0.,deadline-monotonic()))
         if thread.is_alive():return False
-        return not self._recovery.stop_bookkeeping_pending()
+        return not self._recovery.stop_bookkeeping_pending(self)
 
     def _health_clock(self):
         """Diagnostic only; the runtime still owns all order-policy clocks."""

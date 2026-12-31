@@ -44,6 +44,14 @@ jobs:
           cd "$work"
           git diff --exit-code HEAD -- trader migrations
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_OWNED_STOP_REPLAY=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_OWNED_STOP_BASELINE=1 CC_V4_STOP_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py
+      - name: Actual exact initial candidate shared-cadence stop regression
+        run: |
+          work="$RUNNER_TEMP/cc-stop-shared-old"
+          git worktree add --detach "$work" 4e996dc48792e153f904323a3581afe5ddf90029
+          cp tests/compact_core_v4_db/test_owned_driver_stop_bookkeeping.py tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py "$work/tests/compact_core_v4_db/"
+          cd "$work"
+          git diff --exit-code HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_OWNED_STOP_REPLAY=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_STOP_SHARED_PREDECESSOR=1 CC_V4_STOP_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py
       - name: Actual owned stop keeps old handle and synchronous deferred completion, bounded caller
         run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_OWNED_STOP_REPLAY=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_STOP_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py
   broad-pg:

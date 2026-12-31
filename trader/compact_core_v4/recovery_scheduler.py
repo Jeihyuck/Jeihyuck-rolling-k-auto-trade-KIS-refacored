@@ -211,14 +211,17 @@ class IsolatedRecoveryScheduler:
             if _budget_error(exc):return "DEFERRED_BUDGET"
             raise
 
-    def run(self, *, scope, owner_generation, worker, budget, completion_budget, limit=4):
+    def run(self, *, scope, owner_generation, worker, budget, completion_budget, limit=4,_retain_returned_completion=False):
         """Run one independent batch through the existing verified-source bridge.
 
         The completion budget is explicitly separate and can only write cursor
         metadata, never extend the original source/recovery deadline.
         """
         if (not isinstance(worker,IsolatedBoundaryRecovery) or worker.g is not self.g
-                or not (isinstance(completion_budget,BoundaryRecoveryBudget) or callable(completion_budget))):
+                or not (isinstance(completion_budget,BoundaryRecoveryBudget) or callable(completion_budget))
+                or type(_retain_returned_completion) is not bool
+                or (_retain_returned_completion and (type(worker) is not IsolatedBoundaryRecovery
+                    or getattr(worker.recover,"__func__",None) is not IsolatedBoundaryRecovery.recover))):
             raise ValueError("same isolated gateway and bookkeeping budget required")
         def finish_budget():
             value=completion_budget() if callable(completion_budget) else completion_budget
@@ -246,5 +249,12 @@ class IsolatedRecoveryScheduler:
             else:
                 original.add_note(cleanup)
             raise
-        finish=self.complete(batch=batch,outcomes=outcomes,budget=finish_budget())
+        try:finish=self.complete(batch=batch,outcomes=outcomes,budget=finish_budget())
+        except Exception:
+            # The exact synchronous source already returned. An opted-in
+            # cadence may retain its exact selected batch and returned
+            # outcomes across even an ambiguous completion/commit error.
+            # Never reconstruct a lease, guess settlement, or rerun source.
+            if not _retain_returned_completion:raise
+            finish="BOOKKEEPING_UNPROVEN"
         return ScheduledRecoveryResult(selected.status,batch,outcomes,finish)

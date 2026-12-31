@@ -84,7 +84,7 @@ class IsolatedRecoveryCadence:
         self._audit=_Cadence(audit_interval,clock)
         self._boundary=_Cadence(boundary_interval,clock)
         self._pending_completion=None
-        self._stop_requested=Event()
+        self._stop_requested=Event();self._driver_lock=Lock();self._driver_owner=None
 
     def _check_scope(self):
         if self._runtime.scope!=self._scope:
@@ -105,13 +105,37 @@ class IsolatedRecoveryCadence:
     def stop_requested(self):
         return self._stop_requested.is_set()
 
-    def request_stop(self):
-        """Seal new boundary source admissions; already admitted work unwinds."""
-        self._stop_requested.set()
+    def _claim_driver(self,driver):
+        # Bound only at an actual start attempt, never construction. A
+        # failed coordinator claim may release its unstarted reservation.
+        from .isolated_us_session_driver import IsolatedUSSessionDriver
+        from .isolated_kr_session_driver import IsolatedKRSessionDriver
+        if (type(driver) not in (IsolatedUSSessionDriver,IsolatedKRSessionDriver)
+                or driver._recovery is not self or driver._rt.receipts is not self._runtime
+                or driver._driver_token is not None):return False
+        with self._driver_lock:
+            if self._driver_owner is not None or self._stop_requested.is_set():return False
+            self._driver_owner=driver
+            return True
 
-    def stop_bookkeeping_pending(self):
+    def _release_unstarted_driver(self,driver):
+        with self._driver_lock:
+            if self._driver_owner is driver and driver._driver_token is None and not self._stop_requested.is_set():
+                self._driver_owner=None
+
+    def _owner_is(self,driver):
+        with self._driver_lock:return self._driver_owner is driver and driver is not None
+
+    def request_stop(self,driver):
+        """Seal only the exact started owner's boundary; admitted work unwinds."""
+        with self._driver_lock:
+            if self._driver_owner is not driver or driver is None or driver._driver_token is None:return False
+            self._stop_requested.set()
+            return True
+
+    def stop_bookkeeping_pending(self,driver):
         """Nonblocking exact local ownership snapshot, not a lease takeover."""
-        if not self._stop_requested.is_set():return True
+        if not self._owner_is(driver) or not self._stop_requested.is_set():return True
         if not self._boundary._lock.acquire(blocking=False):return True
         try:
             if self._supervisor is not None:
@@ -123,10 +147,10 @@ class IsolatedRecoveryCadence:
             return self._pending_completion is not None
         finally:self._boundary._lock.release()
 
-    def finalize_stop_bookkeeping(self):
+    def finalize_stop_bookkeeping(self,driver):
         """One exact pending-owner metadata retry, no new boundary source."""
         self._check_scope()
-        if not self._stop_requested.is_set():
+        if not self._owner_is(driver) or not self._stop_requested.is_set():
             return RecoveryInvocation("STOP_BOOKKEEPING_NOT_REQUESTED")
         if not self._boundary._lock.acquire(blocking=False):
             return RecoveryInvocation("STOP_BOOKKEEPING_PENDING")
@@ -172,15 +196,16 @@ class IsolatedRecoveryCadence:
                     read_original=self._worker.read_original,now=self._worker.now)
             if self._pending_completion is not None:
                 pending=self._pending_completion
-                finish=self._scheduler.complete(batch=pending.batch,outcomes=pending.outcomes,
+                try:finish=self._scheduler.complete(batch=pending.batch,outcomes=pending.outcomes,
                     budget=self._bookkeeping_budget())
+                except Exception:finish="BOOKKEEPING_UNPROVEN"
                 result=ScheduledRecoveryResult("COMPLETE_DEFERRED_BATCH",pending.batch,pending.outcomes,finish)
-                if finish!="DEFERRED_BUDGET":self._pending_completion=None
+                if finish=="RECOVERY_BATCH_RECORDED":self._pending_completion=None
                 return result
             result=self._scheduler.run(scope=self._scope,owner_generation=self._owner,worker=self._worker,
                 budget=BoundaryRecoveryBudget.start(self._phase,clock=self._clock),
-                completion_budget=self._bookkeeping_budget)
-            if result.batch is not None and result.finalization=="DEFERRED_BUDGET":
+                completion_budget=self._bookkeeping_budget,_retain_returned_completion=True)
+            if result.batch is not None and result.finalization!="RECOVERY_BATCH_RECORDED":
                 # Only this exact completed synchronous result may retry
                 # bookkeeping; never launch source reads while it is pending.
                 self._pending_completion=result
