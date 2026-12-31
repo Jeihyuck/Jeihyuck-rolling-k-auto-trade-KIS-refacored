@@ -57,8 +57,6 @@ jobs:
           body="\n".join(l[10:] for l in block[block.index("          import pathlib,subprocess"):block.index("          PY")].split("\n"))
           assert pathlib.Path("validation/cc_v4_legacy_cadence_exact_adapter.py").read_text()==body
           PY
-          cp validation/cc_v4_legacy_cadence_raw_control.py "$RUNNER_TEMP/cc-union/validation/"
-          cp validation/cc_v4_legacy_cadence_exact_adapter.py "$RUNNER_TEMP/cc-union/validation/"
           git -C "$RUNNER_TEMP/cc-union" diff --exit-code HEAD -- trader migrations
       - name: Actual raw predecessor and current source deterministic urgent fixture witness
         run: |
@@ -84,7 +82,7 @@ jobs:
           PY
           patcher="$GITHUB_WORKSPACE/validation/cc_v4_legacy_owned_observer_patch.py"
           cd "$RUNNER_TEMP/cc-union"
-          python validation/cc_v4_legacy_cadence_raw_control.py
+          python "$GITHUB_WORKSPACE/validation/cc_v4_legacy_cadence_raw_control.py"
           for arm in predecessor candidate;do
             if [ "$arm" = candidate ];then python "$patcher" "$RUNNER_TEMP/cc-union";fi
             echo "LEGACY_CADENCE_RAW_ARM=$arm"
@@ -94,7 +92,7 @@ jobs:
           git diff --exit-code HEAD -- tests/compact_core_v4_db/test_owned_native_balance_cadence.py
           # This adapter is byte-for-byte the previously reviewed #838 fixture,
           # not a product edit or broader expected result.
-          python validation/cc_v4_legacy_cadence_exact_adapter.py
+          python "$GITHUB_WORKSPACE/validation/cc_v4_legacy_cadence_exact_adapter.py"
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_BALANCE_CADENCE_LOAD=5 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/legacy_cadence_runner.py" fixed
       - name: Full composed PG with exact previously reviewed cadence fixture only
         run: |
