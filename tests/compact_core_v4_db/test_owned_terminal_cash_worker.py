@@ -84,6 +84,8 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
         self.assertEqual((2,False,0),state())
         self.book_failed=True;self.cash_clock[0]+=10
         self.assertTrue(self.book_entered.wait(10))
+        self.assertEqual("TERMINAL_CASH_OWNER_FENCED",self.cash_worker.step(self.driver))
+        self.assertEqual((2,0),(self.source_reads,self.account_reads))
         # Original-book callback is physically separate; healthy native
         # protection is still continuously evaluated while it is blocked.
         self.hold_wave(self.healthy[:1]);self.assertEqual((2,False,0),state())

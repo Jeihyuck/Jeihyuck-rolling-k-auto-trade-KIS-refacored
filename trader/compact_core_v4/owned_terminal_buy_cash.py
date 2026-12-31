@@ -11,7 +11,7 @@ from decimal import Decimal
 from copy import deepcopy
 from math import isfinite
 from time import monotonic
-from threading import Lock
+from threading import Lock,current_thread
 import sqlalchemy as sa
 
 from trader.execution_state import SemanticActionIdentity
@@ -178,7 +178,12 @@ class IsolatedOwnedTerminalBuyCashCadence:
             self._owner=owner
             return True
 
-    def _active(self,owner):return owner is self._owner and owner._owned_balance_active()
+    def _active(self,owner):
+        if owner is not self._owner:return False
+        # Only the exact spawned source worker may invoke this source. A
+        # caller holding the driver object is not a second scheduler.
+        with owner._guard:thread=owner._threads.get("native_terminal_cash")
+        return thread is current_thread() and owner._owned_balance_active()
 
     def note_current_receipt(self,owner):
         with self._guard:
