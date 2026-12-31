@@ -1,7 +1,7 @@
 """Actual original native BUY contract before dispatch and restored after restart."""
 from cc_v4_s11_original_buy_exit_contract import (reset,claim_state,KRBuyProtectionBridge,PreparedLifecycle,
     IsolatedKRSessionRuntime,IsolatedReservationGateway,IsolatedBuyCashGate,quote,verify_holdings,BrokerHolding,OwnershipWitness,Lane,sa)
-from trader.compact_core_v4.original_buy_contract import OriginalBuyContractInput,read_original_terminal_contract
+from trader.compact_core_v4.original_buy_contract import OriginalBuyContractInput,read_original_terminal_contract,source_commitment
 from trader.compact_core_v4.us_prepared_session import IsolatedPreparedUSSessionRuntime
 from trader.kr.us_standard_profit_parity import build_new_swing_parity_contract
 from trader.db.repos import _kr_buy_entry_contract_hash,KR_BUY_ENTRY_CONTRACT_VERSION
@@ -41,7 +41,10 @@ def capture_input(rt,claim,inputs,policy=None):
     else:
         source.update(book="SWING_BOOK",horizon="SWING_CARRY",entry_strategy="us_pb1",strategy="us_pb1")
         signed=build_us_entry_exit_contract(source)
-    return OriginalBuyContractInput.capture(source=source,original_signed=signed),signed
+    commitment=source_commitment(source,signed)
+    source["original_setup_witness"]=commitment
+    if kr:source["final_preflight_witness"]=commitment
+    return OriginalBuyContractInput.capture(source=source,original_signed=signed),signed,commitment
 
 def one(db,t,**kw):return db.execute(sa.select(t).where(sa.and_(*(t.c[k]==v for k,v in kw.items())))).mappings().one()
 def assert_before_fake(rt,attempt):
@@ -62,10 +65,32 @@ def wrapped_reserve(original,records,kr=False):
         if not kr and (policy["session_execution_mode"]=="EXIT_ONLY" or policy["prep_contract"].get("cluster_contract_ok") is False):
             return original(rt,claim,**kwargs)
         with patch.dict(os.environ,mode):
-            capture,signed=capture_input(rt,claim,kwargs,policy)
+            capture,signed,commitment=capture_input(rt,claim,kwargs,policy)
+            # Initially the actual old native setup witness is only a label:
+            # supplying a signed body without independently binding that
+            # original raw contract into admission must not certify it.
+            assert original(rt,claim,**(kwargs|{"original_buy_contract":capture})).status=="ORIGINAL_BUY_CONTRACT_UNPROVEN"
+            # Explicit fixture source commitment provided BEFORE the original
+            # verified native setup admission; not derived at SELL or restart.
+            if kr:kwargs["policy_witness"]=commitment
+            else:policy["original_setup_witness"]=commitment
             source=json.loads(capture.source_json);source["position_cycle_id"]="FOREIGN"
             bad=OriginalBuyContractInput.capture(source=source,original_signed=signed)
             assert original(rt,claim,**(kwargs|{"original_buy_contract":bad})).status=="ORIGINAL_BUY_CONTRACT_UNPROVEN"
+            source=json.loads(capture.source_json);source["position_lifecycle_id"]="OTHER-NATIVE-LIFE"
+            bad=OriginalBuyContractInput.capture(source=source,original_signed=signed)
+            assert original(rt,claim,**(kwargs|{"original_buy_contract":bad})).status=="ORIGINAL_BUY_CONTRACT_UNPROVEN"
+            source=json.loads(capture.source_json);changed=deepcopy(signed)
+            if kr:
+                source["entry_exit_plan"]["risk_plan"]["initial_stop"]=22.0
+                changed["entry_exit_plan"]=source["entry_exit_plan"]
+                changed["entry_contract_sha256"]=_kr_buy_entry_contract_hash(changed)
+            else:
+                source["min_hold_minutes"]=1
+                changed=build_us_entry_exit_contract(source)
+                assert changed!=signed
+            same_witness_alternate=OriginalBuyContractInput.capture(source=source,original_signed=changed)
+            assert original(rt,claim,**(kwargs|{"original_buy_contract":same_witness_alternate})).status=="ORIGINAL_BUY_CONTRACT_UNPROVEN"
             result=original(rt,claim,**(kwargs|{"original_buy_contract":capture}))
             assert result.status=="LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",result
             dg=assert_before_fake(rt,kwargs["attempt_id"])
@@ -111,11 +136,12 @@ def resolve(rt,records,symbol,*,faults=False):
     if faults:
         g=rt._gateway;o=rt._buy.outcomes;j=g.dispatch_journal
         with g.engine.connect() as db:
-            row=one(db,o,attempt_id="a");body=row["original_contract_body"]
+            row=one(db,o,attempt_id="a");body=row["original_contract_body"];original_shot=one(db,j,attempt_id="a")["snapshot_id"]
         bad=deepcopy(body);bad["source"]["position_cycle_id"]="WRONG"
         for table,changes,restore in ((o,{"original_contract_body":bad},{"original_contract_body":body}),
             (o,{"original_contract_digest":None},{"original_contract_digest":original["digest"]}),
-            (j,{"original_contract_digest":"0"*64},{"original_contract_digest":original["digest"]})):
+            (j,{"original_contract_digest":"0"*64},{"original_contract_digest":original["digest"]}),
+            (j,{"snapshot_id":"foreign-snapshot"},{"snapshot_id":original_shot})):
             with g.engine.begin() as db:db.execute(table.update().where(table.c.attempt_id=="a").values(**changes))
             try:assert f() is None
             finally:
@@ -127,6 +153,21 @@ def resolve(rt,records,symbol,*,faults=False):
         try:assert f() is None
         finally:
             with g.engine.begin() as db:db.execute(b.delete().where(b.c.lifecycle=="COMPETING"))
+        from trader.settlement.schema import evidence
+        with g.engine.begin() as db:
+            r=one(db,g.receipts,digest=dg);orphan=dict(r);orphan["attempt_id"]="ORPHAN";orphan["digest"]="f"*64
+            db.execute(g.receipts.insert().values(**orphan))
+        try:assert f() is None
+        finally:
+            with g.engine.begin() as db:db.execute(g.receipts.delete().where(g.receipts.c.digest=="f"*64))
+        with g.engine.begin() as db:
+            v=dict(db.execute(sa.select(evidence).where(evidence.c.market==identity.market,evidence.c.account_scope==identity.account_id,
+                evidence.c.position_cycle_id==identity.lifecycle_id).limit(1)).mappings().one())
+            v["evidence_id"]="foreign-evidence-same-settlement"
+            db.execute(evidence.insert().values(**v))
+        try:assert f() is None
+        finally:
+            with g.engine.begin() as db:db.execute(evidence.delete().where(evidence.c.evidence_id=="foreign-evidence-same-settlement"))
         assert f()==got
     return got
 
@@ -166,7 +207,7 @@ def kr():
         assert result.status=="LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED" and result.qty==1,result
         assert claim_state(rt,claim)==dict(event="DONE",sell_reservations=1,sends=1)
         return dict(market="KR",original_persisted_before_fake=True,restored_after_restart=True,selected_qty=1,
-            original_fill_qty=2,entry_cost="49",duplicate_buy_dispatch0=True,hard_policy_unchanged=True,negative_faults=7)
+            original_fill_qty=2,entry_cost="49",duplicate_buy_dispatch0=True,hard_policy_unchanged=True,negative_faults=13,explicit_original_setup_commitment=True,operating_source_authenticated=False)
     finally:t.tearDown()
 
 def us(n):
@@ -192,7 +233,7 @@ def us(n):
             t.exercise(n)
         assert len(records)==1 and len(checks)>=2 and all(x==records[0]["digest"] for x in checks)
         return dict(market="US",load=n,original_persisted_before_fake=True,restored_after_restart=True,
-            original_full_native_fixture_buy_sell_close_pass=True,duplicate_dispatch0=True,original_contract_reads=len(checks),negative_faults=6)
+            original_full_native_fixture_buy_sell_close_pass=True,duplicate_dispatch0=True,original_contract_reads=len(checks),negative_faults=12,explicit_original_setup_commitment=True,operating_source_authenticated=False)
     finally:t.tearDown()
 
 if __name__=="__main__":
