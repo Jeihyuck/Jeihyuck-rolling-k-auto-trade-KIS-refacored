@@ -100,6 +100,16 @@ class IsolatedOwnedNativeBalanceCadence:
         return (self._sell_book_source is not None and owner is self._owner and owner._rt is self._rt
             and owner._threads.get("native_sell_cash_book") is current_thread() and owner._owned_balance_active())
 
+    def _book_durable_owner(self,owner):
+        # This query happens only on independent book lane, never while
+        # taking the physical account balance lease. No registry lock is
+        # held across original source I/O.
+        if not self._book_owner(owner):return False
+        try:
+            r=owner._coordinator.registry;sup=owner._bridge._supervisor
+            return r.is_current(sup.owner,credential_fingerprint=owner._coordinator.fingerprint) and self._book_owner(owner)
+        except Exception:return False
+
     def step_sell_book(self,owner):
         """Only exact spawned source lane; never holds the balance lease."""
         if not self._book_owner(owner):return "SELL_BOOK_SESSION_FENCED"
@@ -117,14 +127,16 @@ class IsolatedOwnedNativeBalanceCadence:
                 ready=old;status="SELL_BOOK_READY"
             else:
                 candidate,status=discover(self._rt)
-                if candidate is not None and self._book_owner(owner):
-                    with self._guard:
-                        if self._notice!=notice or self._sell_account_active:return "SELL_BOOK_RECHECK"
-                        self._sell_book_calls+=1
-                    begun=self._source_clock();book=self._sell_book_source(self._rt._scope);ended=self._source_clock()
-                    if self._book_owner(owner) and _book_valid(self._rt,candidate,book,begun,ended):
-                        ready=_ReadyBook(candidate,book,begun,ended,notice);status="SELL_BOOK_READY"
-                    else:status="SELL_BOOK_SOURCE_UNPROVEN"
+                if candidate is not None:
+                    if not self._book_durable_owner(owner):status="SELL_BOOK_DURABLE_OWNER_UNPROVEN"
+                    else:
+                        with self._guard:
+                            if self._notice!=notice or self._sell_account_active:return "SELL_BOOK_RECHECK"
+                            self._sell_book_calls+=1
+                        begun=self._source_clock();book=self._sell_book_source(self._rt._scope);ended=self._source_clock()
+                        if self._book_durable_owner(owner) and _book_valid(self._rt,candidate,book,begun,ended):
+                            ready=_ReadyBook(candidate,book,begun,ended,notice);status="SELL_BOOK_READY"
+                        else:status="SELL_BOOK_SOURCE_UNPROVEN"
         except Exception:status="SELL_BOOK_SOURCE_UNPROVEN"
         finish=self._clock();owned=self._book_owner(owner)
         with self._guard:
@@ -143,13 +155,15 @@ class IsolatedOwnedNativeBalanceCadence:
     def _take_sell_book(self,owner):
         with self._guard:ready=self._sell_book_ready;notice=self._notice
         if ready is None:return None
-        from .owned_intraday_sell_cash import discover
-        candidate,_=discover(self._rt)
+        # No DB discovery under the physical account lease. The book
+        # lane already captured exact candidate; receipt notice invalidates
+        # the ready book and the final writer-locked cash kernel repeats the
+        # complete candidate/terminal/source proof before any cash update.
         now=self._source_clock()
         with self._guard:
             if (ready is not self._sell_book_ready or notice!=self._notice or self._sell_account_active):return None
             self._sell_book_ready=None
-            if (candidate!=ready.candidate or ready.receipt_notice!=notice or not ready.book.observed_at<=now<ready.book.observed_at+_TTL):
+            if (ready.receipt_notice!=notice or not ready.book.observed_at<=now<ready.book.observed_at+_TTL):
                 self._sell_book_status="SELL_BOOK_STALE_OR_RECEIPT_CHANGED";return None
             self._sell_account_active=True
         if not owner._owned_balance_active():

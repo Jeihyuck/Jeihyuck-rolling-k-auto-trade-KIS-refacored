@@ -72,9 +72,11 @@ jobs:
               names=["test_owned_intraday_sell_cash_worker.IntradaySellCashWorkerCandidate."+n for n in
                   ("test_actual_owned_sell_cash","test_source_failure_and_stop_rollback","test_contradictory_terminal_cash_history",
                    "test_blocked_original_book_keeps_custody_protection_and_receipts","test_physical_account_overlap_and_original_book_expiry",
-                   "test_dedicated_native_terminal_sell_never_ordinary_cash_trigger","test_durable_credential_mismatch_rolls_back_cash")]
+                   "test_old_book_expiry_with_fresh_account_inside_lease",
+                   "test_dedicated_native_terminal_sell_never_ordinary_cash_trigger","test_durable_credential_mismatch_rolls_back_cash",
+                   "test_slow_book_discovery_never_holds_physical_balance")]
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
-          assert r.wasSuccessful() and r.testsRun==(7 if sys.argv[1]=="new" else 1) and not r.skipped
+          assert r.wasSuccessful() and r.testsRun==(9 if sys.argv[1]=="new" else 1) and not r.skipped
           PY
           for arm in old prior paired new; do
             OLD=0; if [ "$arm" = prior ];then OLD=1;fi
