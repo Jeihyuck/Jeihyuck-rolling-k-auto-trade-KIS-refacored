@@ -5,6 +5,9 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 import os
+import gc
+import json
+import resource
 import statistics
 import random
 import time
@@ -157,24 +160,79 @@ def stats(values):
 
 
 def replay(e,symbols,flag,*,price=99.5,delay_sql=.002,delay_checkout=.001):
-    calls={"cursor":0,"checkout":0};callbacks=[]
-    def count(*a):
+    calls={"cursor":0,"checkout":0}; callbacks=[]
+    # Validation-only native timings. None of these measurements changes
+    # the actual gate or removes a wall sample. Categories can overlap GC.
+    diag={"injected_cursor_sleep_ms":[],"injected_checkout_sleep_ms":[],
+          "sql_ms":{},"commit_to_checkin_ms":[],"gc_ms":[]}
+    pending_sql={}; pending_commit={}; pending_gc={}
+    def ms(t):return (time.perf_counter_ns()-t)/1000000
+    def sleep_record(delay,key):
+        if delay:
+            start=time.perf_counter_ns()
+            time.sleep(delay)
+            diag[key].append(ms(start))
+    def sql_kind(stmt):
+        normalized=" ".join(stmt.lower().split())
+        if "for share" in normalized and "trading_epochs" in normalized:return "epoch_shared_lock"
+        if "insert into us_position_risk_state as old" in normalized:return "risk_upsert"
+        if "pg_catalog.pg_class" in normalized or "pg_class" in normalized:return "table_inspect"
+        if "trading_epochs" in normalized:return "other_epoch"
+        if "us_position_risk_state" in normalized:return "other_risk_state"
+        return "other"
+    def count(conn,cursor,stmt,params,context,executemany):
         calls["cursor"]+=1
-        if delay_sql:time.sleep(delay_sql)
+        sleep_record(delay_sql,"injected_cursor_sleep_ms")
+        pending_sql[id(context)]=(time.perf_counter_ns(),sql_kind(stmt))
+    def after(conn,cursor,stmt,params,context,executemany):
+        started,kind=pending_sql.pop(id(context))
+        diag["sql_ms"].setdefault(kind,[]).append(ms(started))
     def checkout(*a):
         calls["checkout"]+=1
-        if delay_checkout:time.sleep(delay_checkout)
-    sa.event.listen(e,"before_cursor_execute",count);sa.event.listen(e,"checkout",checkout)
+        sleep_record(delay_checkout,"injected_checkout_sleep_ms")
+    def commit(conn):
+        pending_commit[id(conn.connection.dbapi_connection)]=time.perf_counter_ns()
+    def checkin(dbapi_connection,record):
+        started=pending_commit.pop(id(dbapi_connection),None)
+        if started is not None:diag["commit_to_checkin_ms"].append(ms(started))
+    def gc_event(phase,info):
+        generation=info.get("generation")
+        if phase=="start":pending_gc[generation]=time.perf_counter_ns()
+        elif generation in pending_gc:
+            diag["gc_ms"].append({"generation":generation,"elapsed":ms(pending_gc.pop(generation))})
+    listeners=(("before_cursor_execute",count),("after_cursor_execute",after),
+               ("checkout",checkout),("commit",commit),("checkin",checkin))
+    for event,handler in listeners:sa.event.listen(e,event,handler)
+    gc.callbacks.append(gc_event)
     try:
         with patch.dict(os.environ,{"US_ATOMIC_HWM_NOOP_ENABLED":flag}):
+            ru0=resource.getrusage(resource.RUSAGE_THREAD)
+            cpu0=time.thread_time_ns()
+            p0=time.process_time_ns()
             start=time.perf_counter()
             snaps=prepare_exit_position_snapshots([pos(s) for s in symbols],Provider(price),NOW,
                       on_snapshot_ready=lambda p:callbacks.append(p["symbol"]))
             elapsed=(time.perf_counter()-start)*1000
+            diag["thread_cpu_ms"]=(time.thread_time_ns()-cpu0)/1000000
+            diag["process_cpu_ms"]=(time.process_time_ns()-p0)/1000000
+            ru1=resource.getrusage(resource.RUSAGE_THREAD)
+            diag["voluntary_switches"]=ru1.ru_nvcsw-ru0.ru_nvcsw
+            diag["involuntary_switches"]=ru1.ru_nivcsw-ru0.ru_nivcsw
+            diag["major_faults"]=ru1.ru_majflt-ru0.ru_majflt
     finally:
-        sa.event.remove(e,"before_cursor_execute",count);sa.event.remove(e,"checkout",checkout)
+        gc.callbacks.remove(gc_event)
+        for event,handler in listeners:sa.event.remove(e,event,handler)
     assert callbacks==symbols and len(snaps)==len(symbols)
-    return [comparable(p) for p in snaps],persisted(e),decisions(snaps),calls,elapsed
+    assert len(diag["injected_cursor_sleep_ms"])==(calls["cursor"] if delay_sql else 0)
+    assert len(diag["injected_checkout_sleep_ms"])==(calls["checkout"] if delay_checkout else 0)
+    assert sum(map(len,diag["sql_ms"].values()))==calls["cursor"]
+    def aggregate(values):
+        return {"count":len(values),"sum":round(sum(values),4),"max":round(max(values,default=0),4)}
+    for key in ("injected_cursor_sleep_ms","injected_checkout_sleep_ms","commit_to_checkin_ms"):
+        diag[key]=aggregate(diag[key])
+    diag["sql_ms"]={key:aggregate(values) for key,values in diag["sql_ms"].items()}
+    diag["gc_ms"]=[dict(generation=v["generation"],elapsed=round(v["elapsed"],4)) for v in diag["gc_ms"]]
+    return [comparable(p) for p in snaps],persisted(e),decisions(snaps),calls,diag,elapsed
 
 
 def test_native_snapshot_same_read_only_hwm_same_risk_and_exit_decisions_5_10_15():
@@ -191,7 +249,7 @@ def test_native_snapshot_same_read_only_hwm_same_risk_and_exit_decisions_5_10_15
             # sample. Balanced reproducible random ordering removes the
             # fixed baseline-first bias; no retry, trimming or outlier removal.
             for delay_sql,delay_checkout,repeats in ((.002,.001,24),(0,0,12)):
-                samples={"0":[],"1":[]}; counts={}; deltas=[]
+                samples={"0":[],"1":[]}; counts={}; deltas=[]; timings={"0":[],"1":[]}
                 schedule=[("0","1"),("1","0")]*(repeats//2)
                 random.Random(20261231+n).shuffle(schedule)
                 # One warmup for each orientation, excluded a priori.
@@ -201,7 +259,15 @@ def test_native_snapshot_same_read_only_hwm_same_risk_and_exit_decisions_5_10_15
                         seed(e,symbols)
                         pair[flag]=replay(e,symbols,flag,delay_sql=delay_sql,
                                           delay_checkout=delay_checkout)
-                        if repeat>=2:samples[flag].append(pair[flag][-1])
+                        if repeat>=2:
+                            samples[flag].append(pair[flag][-1])
+                            timing={"flag":flag,"pair":repeat-2,"first_arm":order[0],"wall_ms":pair[flag][-1],**pair[flag][-2]}
+                            timings[flag].append(timing)
+                            record={"holdings":n,"delay_sql_ms":delay_sql*1000,**timing}
+                            print("US_ATOMIC_HWM_NATIVE_PAIR_DIAG",record)
+                            if os.getenv("HWM_DIAG_PATH"):
+                                with open(os.environ["HWM_DIAG_PATH"],"a",encoding="utf-8") as out:
+                                    out.write(json.dumps(record,sort_keys=True)+"\n")
                     a,b=pair["0"],pair["1"]
                     assert a[:3]==b[:3]
                     assert a[3]["checkout"]==2*n and b[3]["checkout"]==n
