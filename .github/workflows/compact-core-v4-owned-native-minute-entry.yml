@@ -70,9 +70,22 @@ jobs:
           work=pathlib.Path(sys.argv[1]);spec=importlib.util.spec_from_file_location("resolver",sys.argv[2])
           module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
           conflicts=subprocess.check_output(["git","-C",str(work),"diff","--name-only","--diff-filter=U"],text=True).splitlines()
-          assert conflicts
-          for p in conflicts:
-              module.resolve_validation_only(work,p)
+          # This stacked predecessor contains #832 but not the other
+          # later selectors. Preserve both exact markers from the observed
+          # source conflict; no broader conflict heuristic.
+          import ast
+          assert conflicts==["tests/compact_core_v4_db/run_isolated.py"],conflicts
+          p=work/conflicts[0];body=p.read_text();chunks=module.conflict_parts(body)
+          assert len(chunks)==1
+          m=chunks[0]
+          left='    ("CC_V4_US_COVERAGE_REPLAY","test_us_prepared_protection_gate.py")) if os.getenv(flag)=="1"]\n'
+          right='    ("CC_V4_US_STALE_ENTRY_REPLAY","test_us_stale_entry_retirement.py")) if os.getenv(flag)=="1"]\n'
+          assert {m.group(1),m.group(2)}=={left,right},(m.group(1),m.group(2))
+          merged=('    ("CC_V4_US_COVERAGE_REPLAY","test_us_prepared_protection_gate.py"),\n'+right)
+          body=body[:m.start()]+merged+body[m.end():]
+          assert not module.conflict_parts(body);ast.parse(body)
+          p.write_text(body)
+          subprocess.run(["git","-C",str(work),"add","--",str(p)],check=True)
           PY
             git -C "$work" -c user.name="validation only" -c user.email="validation@example.invalid" commit --no-edit
           fi
