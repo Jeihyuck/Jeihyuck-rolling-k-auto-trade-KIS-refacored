@@ -19,7 +19,7 @@ from trader.execution_state import SemanticActionIdentity
 
 
 class OwnedCloseFixture(prior.LateNativeCloseBaseline):
-    def setup_us(self,unknown,*,normal=False,blocked=False):
+    def setup_us(self,unknown,*,normal=False,blocked=False,history=False):
         h=us.OwnedDriverTest("test_owned_native_workers_with_blocked_stage4")
         h.setUp();self.addCleanup(h.doCleanups);self.addCleanup(h.tearDown)
         if normal:
@@ -46,11 +46,36 @@ class OwnedCloseFixture(prior.LateNativeCloseBaseline):
         c=h.c;rt=c.runtime;symbol=h.symbols[0]
         broker="101";attempt="a-close-known";h.seed_old(symbol,attempt,broker,bind=True)
         if unknown:h.seed_old(h.symbols[1],"b-close-unknown","102",bind=False)
-        h.refresh();rec=h.make_recovery(blocked=blocked,block_balance=True)
+        h.refresh();historical=None
+        if history:
+            from trader.compact_core_v4.balance_poll import refresh_pb1_custody_from_account
+            from trader.compact_core_v4.recovery_sources import CustodyRow
+            from trader.compact_core_v4.settlement_inbox import IsolatedSettlementInbox
+            from test_balance_poll import witness
+            prior_scope=replace(c.us,trading_date=c.us.trading_date-timedelta(days=1))
+            old_clock=lambda:at(10,25,day=prior_scope.trading_date)
+            sibling=h.symbols[1]
+            native=refresh_pb1_custody_from_account(gateway=c.g,custody_refresh=rt._custody_refresh,
+                workset=replace(rt._workset,scope=prior_scope),writer_term=1,clock=old_clock,
+                read_balance=lambda scope:witness(scope,c.account,old_clock(),
+                    tuple(CustodyRow(p.symbol,p.quantity,p.orderable) for p in h.hp.proven)))
+            self.assertEqual("BALANCE_SOURCE_VERIFIED",native.source_status)
+            snap=dict(native.snapshots)[sibling];old_identity=SemanticActionIdentity("practice",c.account,"US",c.us.epoch,
+                "US_STANDARD","cycle-"+sibling,"SELL:HARD_STOP_FULL_EXIT",prior_scope.trading_date)
+            reserved=c.g.reserve_sell(scope=prior_scope,identity=old_identity,symbol=sibling,attempt_id="historical-close",
+                client_order_key="historical-close-client",qty=10,writer_term=1,custody_snapshot_id=snap,
+                verified_fresh_custody=True,_account_balance_clock=old_clock)
+            self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",reserved.status)
+            self.assertEqual("ACK_BOUND_NO_DISPATCH",IsolatedSettlementInbox(c.g,cash_gate=c.buy).bind_ack(identity=old_identity,
+                symbol=sibling,attempt_id="historical-close",client_key="historical-close-client",broker_order_no="history-close-order",
+                exchange="NASD",proof_digest="history-exact-ack",authoritative_ack=True))
+            historical=dict(scope=prior_scope,symbol=sibling,attempt="historical-close")
+            h.refresh()
+        rec=h.make_recovery(blocked=blocked,block_balance=True)
         driver=IsolatedUSSessionDriver(coordinator=h.coordinator,bridge=h.bridge,recovery=rec,
             evaluate=h.evaluate,urgent_inputs=h.urgent_inputs,term=1,interval=.05,protection_workers=2)
         h.driver=driver;h.addCleanup(lambda:driver.stop(timeout=10));h.addCleanup(h.boundary_release.set)
-        self.assertTrue(driver.start());healthy=h.symbols[2:] if unknown else h.symbols[1:]
+        self.assertTrue(driver.start());healthy=h.symbols[2:] if (unknown or history) else h.symbols[1:]
         for s in healthy:h.push(s,100)
         h.until(lambda:all(driver.health()["protection"].get(s,{}).get("count",0)>=1 for s in healthy))
         if blocked:self.assertTrue(h.boundary_entered.wait(10))
@@ -69,7 +94,7 @@ class OwnedCloseFixture(prior.LateNativeCloseBaseline):
             symbols=h.symbols,sold=symbol,attempt=attempt,client=attempt,broker=broker,exchange="NASD",
             cutoff=cutoff,set_clock=set_clock,clock=lambda:c.now,inject=inject,blocked=blocked,release=h.boundary_release,
             fake=h.fake,price=Decimal("93.00"),spendable=Decimal("1429.75"),currency="USD",
-            proof=USSellCashProof,driver=driver,unknown=unknown,normal=normal)
+            proof=USSellCashProof,driver=driver,unknown=unknown,normal=normal,history=historical)
 
     def setup_kr(self,unknown,*,blocked=False):
         h=kr.OwnedKRDriver("test_owned_kr_native_protection_parallel_buy_and_blocked_recovery")
@@ -86,7 +111,12 @@ class OwnedCloseFixture(prior.LateNativeCloseBaseline):
         self.assertIsNotNone(submitted.tzinfo)
         h.wave=1;driver=h.create_driver(h.evaluate,blocked=blocked);self.assertTrue(driver.start())
         healthy=h.symbols[2:] if unknown else h.symbols[1:]
-        for s in healthy:h.push(s,100)
+        # Paired CLOSE-specific setup (not an intraday throughput test).
+        # Keep every actual native symbol and unchanged canonical HOLD
+        # requirement, but do not force unrelated known pre-CLOSE contention.
+        for s in healthy:
+            h.push(s,100)
+            h.until(lambda s=s:driver.health()["protection"].get(s,{}).get("count",0)>=1)
         h.until(lambda:all(driver.health()["protection"].get(s,{}).get("count",0)>=1 for s in healthy))
         if blocked:self.assertTrue(h.boundary_entered.wait(10))
         cutoff=rt._protection.window.market_close

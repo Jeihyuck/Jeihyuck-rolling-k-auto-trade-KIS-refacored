@@ -22,7 +22,7 @@ from .balance_poll import IsolatedBalancePoll
 from .balance_custody_evidence import account_source_digest
 from .boundary_recovery import IsolatedBoundaryRecovery,RecoverySourceUnavailable
 from .recovery_cadence import IsolatedRecoveryCadence
-from .recovery_sources import OriginalBalance,OriginalBook
+from .recovery_sources import OriginalBalance,OriginalBook,order_rows_digest
 from .close_review import FinalBrokerSnapshot,_proof_valid
 from .close_order_review import FinalOrder,FinalOrderSnapshot,_valid
 from .us_sell_cash_refresh import USSellCashProof,KRSellCashProof
@@ -69,7 +69,7 @@ class _CloseCashContext:
     account_started:datetime
     account_ended:datetime
 
-    def current(self,proof):
+    def current_pair(self):
         c=self.controller;d=c._driver;started=monotonic()
         now=_current(d,self.book,self.pair.balance)
         if now is None or not c._source_actor():return False
@@ -77,14 +77,17 @@ class _CloseCashContext:
         cutoff=d._protection_gate().window.market_close
         return (effective.astimezone(cutoff.tzinfo).date()==d._rt._scope.trading_date
             and self.pair.balance.observed_at<=effective<self.pair.balance.observed_at+timedelta(seconds=30)
-            and self.book.observed_at<=effective<self.book.observed_at+timedelta(seconds=30)
-            and proof.broker_snapshot==self.pair.broker and proof.original_orders==_orders(d._rt._scope,self.book))
+            and self.book.observed_at<=effective<self.book.observed_at+timedelta(seconds=30))
 
-    def locked(self,conn,*,gateway,cash,scope,writer_term,proof):
+    def current(self,proof):
+        return (self.current_pair() and proof.broker_snapshot==self.pair.broker
+            and proof.original_orders==_orders(self.controller._driver._rt._scope,self.book))
+
+    def locked_pair(self,conn,*,gateway,cash,scope,writer_term):
         if type(self.controller) is not IsolatedOwnedCloseController:return False
         c=self.controller;d=c._driver;rt=d._rt
         if (rt._gateway is not gateway or rt._cash_gate is not cash or rt._scope!=scope
-                or rt._writer_term!=writer_term or not self.current(proof)
+                or rt._writer_term!=writer_term or not self.current_pair()
                 or not _CloseSourceOwner(d).locked(conn,gateway=gateway,scope=scope,writer_term=writer_term,account=self.pair.balance)):
             return False
         cutoff=d._protection_gate().window.market_close
@@ -105,7 +108,95 @@ class _CloseCashContext:
             roster=dict(observed=b.observed_at.isoformat(),rows_sha256=b.rows_sha256,
                 rows=[[r.symbol,r.holding,r.orderable] for r in b.rows])
             if _digest(row["verified_roster"])!=_digest(roster):return False
-        return self.current(proof)
+        return self.current_pair()
+
+    def locked(self,conn,*,gateway,cash,scope,writer_term,proof):
+        return (self.current(proof) and self.locked_pair(conn,gateway=gateway,cash=cash,scope=scope,writer_term=writer_term)
+                and self.current(proof))
+
+
+def _source_marker(row):
+    return (row["verified_token"],row["verified_source_digest"],row["failures"],row["next_ms"],
+        _digest(row["verified_roster"]))
+
+
+class _CloseBoundaryOwner:
+    """Owned controller's exact synchronous boundary source adapter."""
+    def __init__(self,controller):
+        self.controller=controller;self.marker=None
+    def capture(self,scope):
+        c=self.controller;d=c._driver;g=d._rt._gateway;self.marker=None
+        if not c._source_allowed() or scope!=d._rt._scope:raise RecoverySourceUnavailable("close boundary owner lost")
+        key=dict(market=scope.market,account=sha256(scope.account.encode()).hexdigest());p=g.balance_poll_state
+        with g.engine.connect() as conn:row=conn.execute(sa.select(p).where(g._where(p,key))).mappings().one_or_none()
+        if (row is None or row["physical_kind"]!="BOUNDARY" or not isinstance(row["physical_token"],str)
+                or row["physical_epoch"]!=scope.epoch or row["physical_term"]!=d._term
+                or row["physical_process_owner"] is not None or row["active_token"] is not None):
+            raise RecoverySourceUnavailable("close exact boundary physical token unproven")
+        self.marker=_source_marker(row)
+    def ordinary(self,target):
+        return (target.identity.strategy_owner==("PB1" if target.identity.market=="KR" else "US_STANDARD")
+                and target.symbol not in ("TQQQ","122630"))
+    def context(self,scope,target,bal,bstart,bend,book,ostart,oend,proof):
+        return _CloseCancelContext(self.controller,scope,target.identity,target.symbol,target.attempt_id,
+            bal,bstart,bend,book,ostart,oend,proof,self.marker)
+
+
+@dataclass(frozen=True)
+class _CloseCancelContext:
+    controller:object
+    scope:object
+    identity:object
+    symbol:str
+    attempt_id:str
+    balance:OriginalBalance
+    balance_started:datetime
+    balance_ended:datetime
+    book:OriginalBook
+    book_started:datetime
+    book_ended:datetime
+    proof:object
+    marker:tuple | None
+
+    def current(self):
+        c=self.controller;d=c._driver;started=monotonic()
+        now=_current(d,self.book,self.balance)
+        if now is None or not c._source_actor():return False
+        effective=now+timedelta(seconds=max(0.,monotonic()-started))
+        return (effective.astimezone(d._protection_gate().window.market_close.tzinfo).date()==self.scope.trading_date
+            and self.balance.observed_at<=effective<self.balance.observed_at+timedelta(seconds=30)
+            and self.book.observed_at<=effective<self.book.observed_at+timedelta(seconds=30))
+
+    def locked(self,conn,*,gateway,identity,symbol,attempt_id,proof,writer_term):
+        if type(self.controller) is not IsolatedOwnedCloseController:return False
+        c=self.controller;d=c._driver;scope=self.scope;account=sha256(scope.account.encode()).hexdigest()
+        if (scope!=d._rt._scope or gateway is not d._rt._gateway or writer_term!=d._term
+                or identity!=self.identity or symbol!=self.symbol or attempt_id!=self.attempt_id or proof!=self.proof
+                or identity.env!="practice" or identity.market!=scope.market or identity.account_id!=account
+                or identity.trading_epoch_id!=scope.epoch or identity.trade_date>scope.trading_date
+                or identity.strategy_owner!=("PB1" if scope.market=="KR" else "US_STANDARD")
+                or symbol in ("122630","TQQQ") or self.marker is None or not self.current()
+                or not _CloseSourceOwner(d).locked(conn,gateway=gateway,scope=scope,writer_term=writer_term,account=self.balance)):
+            return False
+        cutoff=d._protection_gate().window.market_close
+        if (not cutoff<=self.balance_started<=self.balance_ended<=self.book_started<=self.book_ended
+                or not self.balance.verified(market=scope.market,account_scope=account,epoch=scope.epoch,
+                    trade_date=scope.trading_date,started=self.balance_started,ended=self.balance_ended)
+                or not self.book.verified(market=scope.market,account_scope=account,query_date=identity.trade_date,
+                    started=self.book_started,ended=self.book_ended)):
+            return False
+        witness=proof.custody_witness
+        exact=[r for r in self.book.rows if r.symbol==symbol and r.side=="SELL" and r.exchange==proof.exchange
+            and r.order_no==proof.broker_order_no and r.cancel_order_no==proof.cancel_order_no
+            and (r.requested,r.filled,r.cancelled,r.open_qty)==(proof.requested,proof.filled,proof.cancelled,proof.open_qty)
+            and witness is not None and r.notional==witness.notional and order_rows_digest((r,))==proof.proof_digest]
+        if len(exact)!=1 or not any(r.symbol==symbol and r.holding==witness.holding for r in self.balance.rows):return False
+        p=gateway.balance_poll_state;key=dict(market=scope.market,account=account)
+        row=conn.execute(sa.select(p).where(gateway._where(p,key))).mappings().one_or_none()
+        if (row is None or _source_marker(row)!=self.marker or any(row[n] is not None for n in ("active_token","lease_until_ms",
+                "physical_token","physical_process_owner","physical_epoch","physical_term","physical_kind"))):
+            return False
+        return self.current()
 
 
 class IsolatedOwnedCloseController:
@@ -126,7 +217,7 @@ class IsolatedOwnedCloseController:
         self._day_exits=day_exit_symbols;self._interval=interval;self._source_interval=source_interval;self._stop_slice=stop_slice
         self._guard=Lock();self._lifecycle=Lock();self._stop=Event()
         self._monitor=None;self._receipts=None;self._token=None;self._admitted=False;self._recovery=None
-        self._version=1;self._completed_version=0;self._next_at=0.
+        self._version=1;self._completed_version=0;self._next_at=0.;self._boundary_turn=False
         self._state="NEW";self._review=None;self._source_status=None;self._cash_status=None
         self._source_observed=None;self._receipt_applied=0;self._external_rounds=0;self._error=None
 
@@ -222,11 +313,18 @@ class IsolatedOwnedCloseController:
                 # already admitted page during stop. No external GET here.
                 if self._close_window()=="CLOSE" and self._owns() and self._same_generation():
                     outcome=self._driver._recovery.run_current()
-                    count=sum(getattr(a,"status",None)=="APPLIED" for a in getattr(outcome.result,"attempts",()))
+                    # One attempt may commit its first receipt and then
+                    # defer a later cumulative watermark. Trigger review
+                    # from every actual committed result, not the whole
+                    # attempt's final status.
+                    count=sum(status=="APPLIED" for a in getattr(outcome.result,"attempts",())
+                        for _,status in getattr(a,"results",()))
                     if count:
                         with self._guard:self._receipt_applied+=count;self._version+=1
             except Exception as exc:
-                with self._guard:self._error="RECEIPT_"+type(exc).__name__
+                # Receipt transactions are independent; an exception after
+                # one successful apply may hide a durable partial change.
+                with self._guard:self._error="RECEIPT_"+type(exc).__name__;self._version+=1
             if self._stop.wait(self._interval):break
 
     def _account(self,scope):
@@ -247,18 +345,19 @@ class IsolatedOwnedCloseController:
         return book,started,ended
 
     def _new_recovery(self):
-        d=self._driver;rt=d._rt
+        d=self._driver;rt=d._rt;owner=_CloseBoundaryOwner(self)
         def balance(**kw):
             scope=rt._scope
             if (kw["market"],kw["account_scope"],kw["epoch"],kw["trade_date"])!=(scope.market,sha256(scope.account.encode()).hexdigest(),
                     scope.epoch,scope.trading_date):raise RecoverySourceUnavailable("close recovery scope unproven")
+            owner.capture(scope)
             return self._account(scope)[0].balance
         def original(**kw):
             scope=rt._scope
             if (kw["market"],kw["account_scope"])!=(scope.market,sha256(scope.account.encode()).hexdigest()):
                 raise RecoverySourceUnavailable("close book scope unproven")
             return self._book(scope,kw["query_date"])[0]
-        worker=IsolatedBoundaryRecovery(rt._gateway,read_balance=balance,read_original=original,now=self._clock)
+        worker=IsolatedBoundaryRecovery(rt._gateway,read_balance=balance,read_original=original,now=self._clock,_close_owner=owner)
         return IsolatedRecoveryCadence(receipt_runtime=rt.receipts,boundary_worker=worker,
             owner_generation="owned-close-"+uuid4().hex,phase="CLOSE",current_interval=self._interval,
             audit_interval=self._source_interval,boundary_interval=self._source_interval)
@@ -269,6 +368,28 @@ class IsolatedOwnedCloseController:
         if not self._day_exits<=expected:raise ValueError("frozen day-exit policy not in current workset")
         return rt.review_close(expected_holdings=expected,day_exit_symbols=self._day_exits,
             broker_snapshot=broker,original_orders=orders)
+
+    def _review_exact(self,context):
+        """Existing S10 snapshot under exact source/writer/retired-owner lock.
+
+        No broker calls or economic writes in this transaction. The local
+        snapshot publishes only after same source and final age revalidation.
+        """
+        from .close_review import _review
+        d=self._driver;rt=d._rt;g=rt._gateway;scope=rt._scope
+        expected=rt._workset.pb1_holdings|rt._workset.infinite_holdings
+        if not self._day_exits<=expected:return None
+        key=dict(market=scope.market,account=sha256(scope.account.encode()).hexdigest())
+        with g.engine.begin() as conn:
+            writer=g._locked(conn,g.writer,key,"term")
+            if (writer is None or writer["epoch"]!=scope.epoch or writer["term"]!=rt._writer_term
+                    or not context.locked_pair(conn,gateway=g,cash=rt._cash_gate,scope=scope,writer_term=rt._writer_term)):
+                return None
+            cutoff=d._protection_gate().window.market_close;now=self._clock()
+            result=_review(g,conn,scope,key,expected,self._day_exits,rt._cash_gate,
+                (context.pair.broker,cutoff,now),(_orders(scope,context.book),cutoff,now))
+            if not context.locked_pair(conn,gateway=g,cash=rt._cash_gate,scope=scope,writer_term=rt._writer_term):return None
+            return result
 
     def _round(self):
         d=self._driver;rt=d._rt;g=rt._gateway;scope=rt._scope
@@ -282,7 +403,8 @@ class IsolatedOwnedCloseController:
         # worker and never launched in the same round. Exact pending
         # metadata always takes precedence; otherwise a fresh final proof is
         # not starved behind a forever-unresolved original order.
-        if self._recovery._pending_completion is not None or not dirty:
+        if self._recovery._pending_completion is not None or not dirty or self._boundary_turn:
+            self._boundary_turn=False
             old=self._recovery.run_boundary()
             if self._recovery._pending_completion is not None:
                 self._set("CLOSE_BOOKKEEPING_PENDING");return
@@ -291,6 +413,7 @@ class IsolatedOwnedCloseController:
                         for outcome in getattr(old.result,"outcomes",())):
                     with self._guard:self._version+=1
             return
+        self._boundary_turn=True
         if not self._source_allowed():return
         key=dict(market=scope.market,account=sha256(scope.account.encode()).hexdigest())
         with g.engine.connect() as db:
@@ -323,17 +446,21 @@ class IsolatedOwnedCloseController:
                 cash_status="CLOSE_CASH_NOT_PROVEN",source_observed=None)
             return
         orders=_orders(scope,book);cash_status="CLOSE_CASH_ALREADY_CURRENT"
+        context=_CloseCashContext(self,pair,book,token,captured["book_started"],captured["book_ended"],
+            captured["account_started"],captured["account_ended"])
         if cash is None:cash_status="CLOSE_CASH_MISSING"
         elif cash["uncertain"]:
             cls=KRSellCashProof if scope.market=="KR" else USSellCashProof
             proof=cls(scope,cash["snapshot_id"],"close-cash-"+uuid4().hex,cash["revision"],rt._writer_term,orders,pair.broker)
-            context=_CloseCashContext(self,pair,book,token,captured["book_started"],captured["book_ended"],
-                captured["account_started"],captured["account_ended"])
             cash_status=rt._sell_cash_refresh.refresh(scope=scope,writer_term=rt._writer_term,now=self._clock,proof=proof,_close_context=context)
         if not self._source_allowed():
             self._set("REVIEW_REQUIRED",review=self._review_from(None,None),source_status="CLOSE_OWNER_UNPROVEN",cash_status=cash_status)
             return
-        review=self._review_from(pair.broker,orders)
+        review=self._review_exact(context)
+        if review is None:
+            self._set("REVIEW_REQUIRED",review=self._review_from(None,None),source_status="CLOSE_REVIEW_SOURCE_UNPROVEN",
+                cash_status=cash_status,source_observed=None)
+            return
         self._set(review.state,review=review,source_status=status,cash_status=cash_status,source_observed=pair.balance.observed_at)
         # Retry only failed source or stale local capture; unresolved correct
         # review is historical until a real receipt/boundary change, not a

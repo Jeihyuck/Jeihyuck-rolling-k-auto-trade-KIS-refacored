@@ -71,6 +71,10 @@ class BoundaryCancelCandidate:
     proof: TerminalCancellationEvidence
 
 
+class _CloseCancellationExpired(RuntimeError):
+    """Rollback a CLOSE-only cancellation if its source/owner proof expires."""
+
+
 class IsolatedCancelRecovery:
     def __init__(self,gateway:IsolatedReservationGateway,*,tqqq_stage_tables=None):
         if not isinstance(gateway,IsolatedReservationGateway):raise ValueError("isolated gateway required")
@@ -130,13 +134,20 @@ class IsolatedCancelRecovery:
         return (row[evidence.c.settlement_key]==row[applications.c.settlement_key] and row[evidence.c.broker_order_no]==ack["broker_order_no"]
                 and row[evidence.c.confirmed_cumulative_qty]==proof.filled and row[evidence.c.evidence_type]=="KIS_ORDER_CUMULATIVE_ACTUAL")
 
-    def apply(self,*,identity:SemanticActionIdentity,symbol:str,attempt_id:str,proof:TerminalCancellationEvidence,budget:BoundaryRecoveryBudget|None=None)->str:
+    def apply(self,*,identity:SemanticActionIdentity,symbol:str,attempt_id:str,proof:TerminalCancellationEvidence,budget:BoundaryRecoveryBudget|None=None,_close_context=None)->str:
         # Only callers in the independent recovery lane supply a shared budget.
         # Exceptions leave the existing transaction before being classified.
         if budget is not None and not isinstance(budget,BoundaryRecoveryBudget):
             raise ValueError("invalid recovery budget")
+        if _close_context is not None:
+            from .owned_close_controller import _CloseCancelContext
+            if type(_close_context) is not _CloseCancelContext:return "CANCEL_CLOSE_OWNER_UNPROVEN"
         try:
-            return self._apply(identity=identity,symbol=symbol,attempt_id=attempt_id,proof=proof,budget=budget)
+            if _close_context is None:
+                return self._apply(identity=identity,symbol=symbol,attempt_id=attempt_id,proof=proof,budget=budget)
+            return self._apply(identity=identity,symbol=symbol,attempt_id=attempt_id,proof=proof,budget=budget,_close_context=_close_context)
+        except _CloseCancellationExpired:
+            return "CANCEL_CLOSE_SOURCE_EXPIRED"
         except RecoveryBudgetExpired:
             return "DEFERRED_BUDGET"
         except sa.exc.DBAPIError as exc:
@@ -144,7 +155,7 @@ class IsolatedCancelRecovery:
                 return "DEFERRED_BUDGET"
             raise
 
-    def _apply(self,*,identity,symbol,attempt_id,proof,budget):
+    def _apply(self,*,identity,symbol,attempt_id,proof,budget,_close_context=None):
         if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice" or not isinstance(proof,TerminalCancellationEvidence)
                 or not proof.valid() or proof.trade_date!=identity.trade_date or not isinstance(symbol,str) or not symbol or not isinstance(attempt_id,str) or not attempt_id):return "CANCEL_PROOF_UNVERIFIED"
         native_tqqq=(identity.market=="US" and symbol=="TQQQ" and identity.strategy_owner=="TQQQ_INFINITE"
@@ -163,6 +174,8 @@ class IsolatedCancelRecovery:
             if budget is not None:budget.prepare(conn,"custody",reserve=.25)
             custody=self.g._locked(conn,self.g.custody,physical,"holding")
             if writer is None or custody is None or writer["epoch"]!=identity.trading_epoch_id:return "CANCEL_SCOPE_UNPROVEN"
+            if _close_context is not None and not _close_context.locked(conn,gateway=self.g,identity=identity,symbol=symbol,
+                    attempt_id=attempt_id,proof=proof,writer_term=writer["term"]):return "CANCEL_CLOSE_OWNER_UNPROVEN"
             witness=proof.custody_witness
             if native_tqqq:
                 recorded=conn.execute(sa.select(self.g.tqqq_cancel_proofs).where(self.g.tqqq_cancel_proofs.c.attempt_id==attempt_id)).mappings().one_or_none()
@@ -205,6 +218,7 @@ class IsolatedCancelRecovery:
                 if budget is not None:budget.prepare(conn,"conflict_fence",reserve=.25)
                 conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="CANCEL_IDENTITY_CONFLICT"))
                 if budget is not None:budget.require("conflict_before_commit",reserve=.25)
+                if _close_context is not None and not _close_context.current():raise _CloseCancellationExpired()
                 return "CANCEL_IDENTITY_CONFLICT_FENCED"
             if r["terminal"]:return "CANCEL_TERMINAL_CONFLICT"
             if budget is not None:budget.prepare(conn,"cancel_peer",reserve=.25)
@@ -216,6 +230,7 @@ class IsolatedCancelRecovery:
                     if budget is not None:budget.prepare(conn,"peer_conflict_fence",reserve=.25)
                     conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,affected)).values(uncertain=True,uncertain_reason="CANCEL_IDENTITY_CONFLICT"))
                 if budget is not None:budget.require("peer_conflict_before_commit",reserve=.25)
+                if _close_context is not None and not _close_context.current():raise _CloseCancellationExpired()
                 return "CANCEL_IDENTITY_CONFLICT_FENCED"
             base_qty=0
             if native_tqqq:
@@ -251,4 +266,5 @@ class IsolatedCancelRecovery:
             if budget is not None:budget.prepare(conn,"custody_fence",reserve=.25)
             conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason=reason,revision=custody["revision"]+1))
             if budget is not None:budget.require("terminal_before_commit",reserve=.25)
+            if _close_context is not None and not _close_context.current():raise _CloseCancellationExpired()
         return "CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED"

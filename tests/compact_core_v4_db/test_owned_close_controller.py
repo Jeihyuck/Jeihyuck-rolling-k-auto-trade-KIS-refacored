@@ -44,9 +44,16 @@ class AutomaticCloseCandidate(fixture.OwnedCloseFixture):
                 return modify_pair(pair,first) if modify_pair else pair
             finally:leave()
         def book(scope,*,query_date):
-            enter(scope,"BOOK")
+            enter(scope,"BOOK" if query_date==scope.trading_date else "BOOK_HIST")
             try:
-                if query_date!=scope.trading_date:raise RecoverySourceUnavailable("no fixture historical original")
+                if query_date!=scope.trading_date:
+                    from decimal import Decimal
+                    from trader.compact_core_v4.recovery_sources import OriginalOrder,OriginalBook,order_rows_digest
+                    h=v.get("history")
+                    if not h or query_date!=h["scope"].trading_date:raise RecoverySourceUnavailable("no fixture historical original")
+                    rows=(OriginalOrder(h["symbol"],"NASD","history-close-order","SELL",10,0,10,0,Decimal(0),"history-close-cancel"),)
+                    return OriginalBook(scope.market,v["account"],query_date,v["clock"](),"kis_authenticated_order_book",
+                        True,"history-original-page",1,True,True,True,True,True,rows,order_rows_digest(rows))
                 original=self.source(v)[1]
                 with lock:index=calls.count("BOOK")
                 return modify_book(original,index) if modify_book else original
@@ -214,3 +221,146 @@ class AutomaticCloseCandidate(fixture.OwnedCloseFixture):
 
     def test_kr_invalid_original_pair(self):self.invalid_source(self.setup_kr(False))
     def test_us_invalid_original_pair(self):self.invalid_source(self.setup_us(False))
+
+    def historical(self,v,*,compete=False):
+        # Today's original book remains unavailable. Exact prior-day
+        # cancellation must still get its separate bounded boundary round.
+        from trader.compact_core_v4.cancel_recovery import IsolatedCancelRecovery
+        c,calls,maximum,entered,release,_,_=self.launch(v,block_first=True,modify_book=lambda b,i:replace(b,complete=False))
+        self.preclose(v,c,calls);self.wait(lambda:entered.is_set(),controller=c)
+        self.inject_both(v,c);g=v["g"];hist=v["history"];d=v["driver"];registry=d._coordinator.registry
+        def reservation():
+            with g.engine.connect() as db:return dict(db.execute(sa.select(g.reservations).where(
+                g.reservations.c.attempt_id==hist["attempt"])).mappings().one())
+        def proofs():
+            with g.engine.connect() as db:return db.execute(sa.select(sa.func.count()).select_from(g.cancel_proofs).where(
+                g.cancel_proofs.c.attempt_id==hist["attempt"])).scalar_one()
+        self.assertFalse(reservation()["terminal"]);self.assertEqual(0,proofs())
+        original=IsolatedCancelRecovery.apply;seen=[]
+        def change(worker,**kw):
+            if kw.get("_close_context") is not None and kw["attempt_id"]==hist["attempt"]:
+                old=d._bridge._supervisor.owner
+                new=WSOwner(old.scope,"competing-cancel-owner","competing-cancel-generation",old.term+1)
+                self.assertTrue(registry.acquire_fresh(new,phase=WSPhase.TRADE_PM,subscriber_enabled=True,
+                    native_network_allowed=True,verified_owner=True,credential_fingerprint=d._coordinator.fingerprint))
+                self.assertTrue(registry.retire(new,verified_disconnect=True,credential_fingerprint=d._coordinator.fingerprint))
+                status=original(worker,**kw);seen.append(status);return status
+            return original(worker,**kw)
+        if compete:
+            with patch.object(IsolatedCancelRecovery,"apply",change):
+                release.set();self.wait(lambda:seen,controller=c)
+            self.assertEqual(["CANCEL_CLOSE_OWNER_UNPROVEN"],seen)
+            self.assertFalse(reservation()["terminal"]);self.assertEqual(0,proofs())
+        else:
+            release.set();self.wait(lambda:reservation()["terminal"],controller=c)
+            self.assertEqual(1,proofs());self.assertEqual(0,self.cash_journals(v))
+            self.assertEqual("REVIEW_REQUIRED",c.health()["state"])
+        self.assertIn("BOOK_HIST",calls);self.assertEqual(1,maximum[0]);self.assertEqual("STOPPED",c.stop(timeout=10))
+        print("OWNED_AUTO_CLOSE_HISTORICAL",dict(load=self.n,compete=compete,today_failed=True,
+            historical_original_called=True,terminal_proof=not compete,stale_owner_denied=compete,max_source_overlap=0,duplicates=0),flush=True)
+
+    def test_us_historical_boundary_not_starved(self):self.historical(self.setup_us(False,history=True))
+    def test_us_historical_boundary_competing_owner(self):self.historical(self.setup_us(False,history=True),compete=True)
+
+    def review_fences(self,v):
+        # First genuine closure, then already-current cash/no zero candidate
+        # restart. The final review itself must still prove current source
+        # and exact retired owner; cash refresh bypass is not authority.
+        c,calls,maximum,entered,release,account,book=self.launch(v,block_first=True)
+        self.preclose(v,c,calls);self.wait(lambda:entered.is_set(),controller=c)
+        self.inject_both(v,c);release.set()
+        self.wait(lambda:c.health()["state"]=="ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",controller=c)
+        self.assertEqual("STOPPED",c.stop(timeout=10));snap=self.zero_state(v);cash=self.cash_state(v)
+        def new():
+            x=IsolatedOwnedCloseController(driver=v["driver"],read_account=account,read_original=book,
+                day_exit_symbols=frozenset({v["sold"]}),interval=.05,source_interval=5,stop_slice=.1)
+            self.addCleanup(lambda:x.stop(timeout=10));return x
+        from trader.compact_core_v4 import close_review as reviewmod
+        old_review=reviewmod._review;seen=[]
+        def expired(*args,**kw):
+            result=old_review(*args,**kw)
+            if not seen:
+                seen.append(1);v["set_clock"](v["clock"]()+timedelta(seconds=31))
+            return result
+        x=new()
+        with patch.object(reviewmod,"_review",expired):
+            self.assertTrue(x.start())
+            self.wait(lambda:x.health()["source_status"]=="CLOSE_REVIEW_SOURCE_UNPROVEN",controller=x)
+            self.assertNotEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",x.health()["state"])
+        self.wait(lambda:x.health()["state"]=="ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",controller=x)
+        self.assertEqual(snap,self.zero_state(v));self.assertEqual(cash,self.cash_state(v));self.assertEqual("STOPPED",x.stop(timeout=10))
+        x=new();original=x._review_exact;seen=[]
+        def superseded(context):
+            if not seen:
+                seen.append(1);fresh=v["rt"].poll_balance_source(read_balance=lambda scope:self.source(v)[0])
+                self.assertEqual("BALANCE_SOURCE_VERIFIED",fresh.status)
+            return original(context)
+        with patch.object(x,"_review_exact",side_effect=superseded):
+            self.assertTrue(x.start());self.wait(lambda:x.health()["source_status"]=="CLOSE_REVIEW_SOURCE_UNPROVEN",controller=x)
+            self.assertNotEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",x.health()["state"])
+        self.wait(lambda:x.health()["state"]=="ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",controller=x)
+        self.assertEqual("STOPPED",x.stop(timeout=10))
+        x=new();original=x._review_exact;seen=[];d=v["driver"];r=d._coordinator.registry;old=d._bridge._supervisor.owner
+        def competitor(context):
+            if not seen:
+                seen.append(1);new_owner=WSOwner(old.scope,"competing-final-review","competing-final-review-generation",old.term+1)
+                self.assertTrue(r.acquire_fresh(new_owner,phase=WSPhase.TRADE_PM,subscriber_enabled=True,native_network_allowed=True,
+                    verified_owner=True,credential_fingerprint=d._coordinator.fingerprint))
+                self.assertTrue(r.retire(new_owner,verified_disconnect=True,credential_fingerprint=d._coordinator.fingerprint))
+            return original(context)
+        with patch.object(x,"_review_exact",side_effect=competitor):
+            self.assertTrue(x.start());self.wait(lambda:seen and x.health()["state"] in ("REVIEW_REQUIRED","CLOSE_OWNER_UNPROVEN"),controller=x)
+            self.assertNotEqual("ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",x.health()["state"])
+        self.assertEqual(snap,self.zero_state(v));self.assertEqual(cash,self.cash_state(v));self.assertEqual(1,self.cash_journals(v))
+        self.assertEqual("STOPPED",x.stop(timeout=10))
+        print("OWNED_AUTO_CLOSE_FINAL_REVIEW_FENCES",dict(market=v["market"],load=self.n,cash_already_current=True,
+            delayed_review_denied=True,superseded_token_denied=True,newer_owner_denied=True,fresh_revalidation=True,duplicates=0),flush=True)
+
+    def test_kr_final_review_exact_source(self):self.review_fences(self.setup_kr(False))
+    def test_us_final_review_exact_source(self):self.review_fences(self.setup_us(False))
+
+    def partial_attempt(self,v):
+        c,calls,maximum,entered,release,_,_=self.launch(v,block_first=True)
+        self.preclose(v,c,calls);self.wait(lambda:entered.is_set(),controller=c)
+        # Actual lane lock keeps both newly arrived cumulative receipts
+        # pending until the next one bounded page. This is fixture scheduling
+        # only; each receipt uses the existing real native transactional drain.
+        lane=v["driver"]._recovery._current;self.assertTrue(lane._lock.acquire(timeout=2));held=True
+        rt=v["rt"].receipts;method="drain_sell" if v["market"]=="KR" else "drain"
+        original=getattr(rt,method);allow_second=Event();self.addCleanup(allow_second.set)
+        errors=[];g=v["g"];key=dict(market=v["market"],account=v["account"])
+        try:
+            v["digests"]=v["inject"]()
+            def drain(digest,**kw):
+                if digest==v["digests"][1] and not allow_second.is_set():
+                    with g.engine.begin() as db:
+                        db.execute(sa.select(g.writer.c.term).where(g._where(g.writer,key)).with_for_update())
+                        try:return original(digest,lock_timeout_ms=10)
+                        except sa.exc.DBAPIError as exc:
+                            errors.append(getattr(exc.orig,"pgcode",None) or getattr(exc.orig,"sqlstate",None));raise
+                return original(digest,**kw)
+            with patch.object(rt,method,side_effect=drain):
+                lane._lock.release();held=False
+                self.wait(lambda:errors and c.health()["receipt_applied"]>=1,controller=c)
+                self.assertIn("55P03",errors)
+                self.assertEqual((["APPLIED","PENDING"],[(4,v["price"]*4)]),self.states(v))
+                self.assertEqual(6,self.zero_state(v)["holding"])
+                self.assertEqual(0,self.cash_journals(v));release.set()
+                # First applied receipt is not discarded merely because the
+                # second in the same attempt deferred. A new source round
+                # must actually be triggered before allowing the full fill.
+                self.wait(lambda:calls.count("ACCOUNT")>=2,seconds=22,controller=c)
+                self.assertEqual((["APPLIED","PENDING"],[(4,v["price"]*4)]),self.states(v))
+                allow_second.set()
+                self.wait(lambda:self.states(v)[0]==["APPLIED","APPLIED"],controller=c)
+                self.wait(lambda:c.health()["state"]=="ISOLATED_FULL_CLOSE_COMPARISON_CLEAR",seconds=22,controller=c)
+        finally:
+            if held:lane._lock.release()
+            allow_second.set()
+        self.assertEqual((["APPLIED","APPLIED"],[(10,v["price"]*10)]),self.states(v))
+        self.assertEqual(1,self.cash_journals(v));self.assertEqual("STOPPED",c.stop(timeout=10))
+        print("OWNED_AUTO_CLOSE_PARTIAL_ATTEMPT_DIRTY",dict(market=v["market"],load=self.n,actual55P03=True,
+            first_applied_second_pending=True,source_rechecked_before_full=True,full_once=True,duplicates=0),flush=True)
+
+    def test_kr_partial_attempt_marks_dirty(self):self.partial_attempt(self.setup_kr(False))
+    def test_us_partial_attempt_marks_dirty(self):self.partial_attempt(self.setup_us(False))
