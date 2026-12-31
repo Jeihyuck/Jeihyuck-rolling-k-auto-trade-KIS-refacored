@@ -64,7 +64,7 @@ class PreparedCoverage(unittest.TestCase):
             _micros(c.inputs["limit_price"],"USD"),True,"fixture-final-risk",timedelta(seconds=15))
         checks=dict(verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True,risk_proof=risk)
         permit=rt.arm_buy(identity=c.inputs["identity"],symbol=c.symbol,attempt_id="a",writer_term=1,
-            custody_snapshot_id="snap",cash_snapshot_id="cash",prep_policy=c.policy,entry_style=c.inputs["style"],**checks)
+            custody_snapshot_id="snap",cash_snapshot_id=c.inputs["cash_snapshot_id"],prep_policy=c.policy,entry_style=c.inputs["style"],**checks)
         return permit,checks
 
     def test_unqualified_ordinary_roster_cannot_reserve_prepared_buy(self):
@@ -156,6 +156,88 @@ class PreparedCoverage(unittest.TestCase):
         fake=FakeTransport("lost_ack")
         self.assertEqual("FAKE_ACK_LOST",rt.dispatch_buy_fake(permit,fake,**checks))
         self.assertEqual(["a"],fake.requests)
+
+    def test_new_verified_urgent_hard_stop_not_hidden_by_older_hold(self):
+        c=self.start();claim=self.claim();c.prove_current_protection()
+        rt=c.runtime;sym=c.held[0]
+        item,args=lifecycle.hard_fixture(c.us,93,symbol=sym,cycle="cycle-"+sym)
+        q=replace(item.quote,event=replace(item.event,source_at=c.now,observed_at=c.now,sequence=c.proof_seq+1))
+        args.pop("now");args["holdings"]=c.holdings()
+        urgent=rt.claim_urgent_hard_stop(q,term=1,**args)
+        self.assertEqual("CLAIMED_URGENT_HARD_STOP",urgent.status)
+        self.deny(claim)
+        self.assertEqual(0,c.count(c.g.reservations))
+        self.assertEqual(sym,urgent.claim.item.event.symbol)
+        from trader.execution_state import SemanticActionIdentity
+        from test_us_session_runtime import ack,receipt
+        from trader.compact_core_v4.us_sell_cash_refresh import USSellCashProof
+        from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+        from trader.compact_core_v4.close_order_review import FinalOrderSnapshot,FinalOrder
+        from decimal import Decimal
+        identity=SemanticActionIdentity("practice",c.account,"US",c.us.epoch,"US_STANDARD",
+            "cycle-"+sym,"SELL:HARD_STOP_FULL_EXIT",c.us.trading_date)
+        snap=c.protection_snaps[sym]
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",rt.reserve_hard_stop(urgent.claim,**args,
+            identity=identity,attempt_id="urgent",client_order_key="urgent",writer_term=1,
+            custody_snapshot_id=snap,verified_fresh_custody=True).status)
+        permit=rt.arm_sell(identity=identity,symbol=sym,attempt_id="urgent",writer_term=1,custody_snapshot_id=snap,verified_fresh_quote=True)
+        self.assertIsNotNone(permit)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",rt.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        # Actual unresolved ACK cannot be bypassed by previous HOLD.
+        self.deny(claim)
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",ack(rt,identity,sym,"urgent","urgent","91","SELL"))
+        d=rt.receipts.receive(identity=identity,symbol=sym,attempt_id="urgent",
+            observation=receipt(identity,"urgent","91","SELL",10,10,"93.00"),authoritative_fill=True)
+        self.assertEqual("APPLIED",rt.receipts.drain(d))
+        self.assertEqual("APPLIED",rt.receipts.drain(d))
+        with c.engine.connect() as db:
+            rev=db.execute(sa.select(c.g.custody.c.revision).where(c.g.custody.c.market=="US",c.g.custody.c.symbol==sym)).scalar_one()
+            cashrev=db.execute(sa.select(c.buy.cash.c.revision).where(c.buy.cash.c.market=="US")).scalar_one()
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",rt.refresh_custody(symbol=sym,expected_revision=rev,
+            previous_snapshot_id=snap,new_snapshot_id="settled-urgent",broker_holding=0,broker_orderable=0,verified_fresh_custody=True))
+        c.held=tuple(x for x in c.held if x!=sym)
+        broker=FinalBrokerSnapshot(c.us,c.now,"c"*64,True,True,"USD",Decimal("1429.75"),
+            tuple(FinalBrokerHolding(x,10,10) for x in c.held))
+        orders=FinalOrderSnapshot(c.us,c.now,"d"*64,True,(FinalOrder(sym,"NASD","91","SELL",10,10,0,0,Decimal(930)),))
+        self.assertEqual("SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY",rt.refresh_sell_cash(
+            USSellCashProof(c.us,"cash","sellcash",cashrev,1,orders,broker)))
+        c.inputs["cash_snapshot_id"]="sellcash";c.policy=c.policy|dict(holdings=c.holdings())
+        c.restart(c.holdings(),c.expected)
+        self.deny(claim)
+        c.prove_current_protection()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        buy,checks=self.arm();self.assertIsNotNone(buy)
+        self.assertEqual("FAKE_ACK_LOST",c.runtime.dispatch_buy_fake(buy,fake,**checks))
+        self.assertEqual(["urgent","a"],fake.requests)
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",c.runtime.dispatch_buy_fake(buy,fake,**checks))
+
+    def test_verified_urgent_after_arm_blocks_fake_buy_no_duplicate(self):
+        c=self.start();claim=self.claim();c.prove_current_protection()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        permit,checks=self.arm();self.assertIsNotNone(permit)
+        rt=c.runtime;sym=c.held[0]
+        item,args=lifecycle.hard_fixture(c.us,93,symbol=sym,cycle="cycle-"+sym)
+        q=replace(item.quote,event=replace(item.event,source_at=c.now,observed_at=c.now,sequence=c.proof_seq+1))
+        args.pop("now");args["holdings"]=c.holdings()
+        urgent=rt.claim_urgent_hard_stop(q,term=1,**args)
+        self.assertEqual("CLAIMED_URGENT_HARD_STOP",urgent.status)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FINAL_PREIO_FENCED",rt.dispatch_buy_fake(permit,fake,**checks))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",rt.dispatch_buy_fake(permit,fake,**checks))
+        self.assertEqual([],fake.requests)
+        from trader.execution_state import SemanticActionIdentity
+        identity=SemanticActionIdentity("practice",c.account,"US",c.us.epoch,"US_STANDARD",
+            "cycle-"+sym,"SELL:HARD_STOP_FULL_EXIT",c.us.trading_date)
+        snap=c.protection_snaps[sym]
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",rt.reserve_hard_stop(urgent.claim,**args,
+            identity=identity,attempt_id="urgent",client_order_key="urgent",writer_term=1,
+            custody_snapshot_id=snap,verified_fresh_custody=True).status)
+        sell=rt.arm_sell(identity=identity,symbol=sym,attempt_id="urgent",writer_term=1,custody_snapshot_id=snap,verified_fresh_quote=True)
+        self.assertIsNotNone(sell)
+        self.assertEqual("FAKE_ACK_LOST",rt.dispatch_sell_fake(sell,fake,verified_fresh_quote=True))
+        self.assertEqual(["urgent"],fake.requests)
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",rt.dispatch_sell_fake(sell,fake,verified_fresh_quote=True))
 
     def test_source_superseded_after_arm_fences_before_fake_transport(self):
         c=self.start();claim=self.claim();c.prove_current_protection()

@@ -63,14 +63,27 @@ class _CoverageCurrent:
     balance_deadline:datetime
     protection_deadline:datetime
     events:tuple
-    def live(self,runtime):
+    def live(self,runtime,db=None):
         now=runtime._protection_gate.clock()
-        return (_aware(now) and self.checked_at<=now<self.balance_deadline and now<=self.protection_deadline
-            and all(runtime._native_quote_fence.current(e) for e in self.events))
+        if not (_aware(now) and self.checked_at<=now<self.balance_deadline and now<=self.protection_deadline
+                and all(runtime._native_quote_fence.current(e) for e in self.events)):
+            return False
+        if db is not None and self.events:
+            # New verified urgent SELL can be claimed independently while
+            # the account writer is held. Re-read just before the final
+            # decision boundary; don't lock or delay the protection inbox.
+            inbox=runtime._inbox;e=inbox.events
+            if db.execute(sa.select(e.c.id).where(e.c.lane_key==inbox.key(runtime._scope,Lane.PB1_PROTECTION),
+                    e.c.symbol.in_(tuple(x.symbol for x in self.events)),e.c.urgent_hard.is_(True),
+                    e.c.state.in_(("PENDING","CLAIMED"))).limit(1)).first() is not None:
+                return False
+            # Do not authorize on a pre-query clock if SQL itself stalls.
+            return self.live(runtime)
+        return True
 
 
 class IsolatedPreparedUSProtectionGate:
-    """Read the scoped complete source and only each symbol's latest HOLD.
+    """Read the scoped complete source and only each symbol's latest completion.
 
     Caller holds the account writer. No write, API, fallback or privilege
     enlargement. Missing/old/partial/ambiguous inputs block only new BUY;
@@ -123,13 +136,16 @@ class IsolatedPreparedUSProtectionGate:
             inv,b,e=g.custody,g.binding,inbox.events
             older=e.alias("coverage_latest")
             latest=sa.select(older.c.id).where(older.c.lane_key==lane_key,
-                older.c.symbol==inv.c.symbol,older.c.state=="NO_ORDER").order_by(older.c.id.desc()).limit(1).correlate(inv).scalar_subquery()
+                older.c.symbol==inv.c.symbol,older.c.state.in_(("NO_ORDER","DONE"))).order_by(older.c.id.desc()).limit(1).correlate(inv).scalar_subquery()
+            urgent=e.alias("coverage_urgent")
             binding_on=sa.and_(b.c.market==inv.c.market,b.c.account==inv.c.account,b.c.symbol==inv.c.symbol,b.c.epoch==scope.epoch)
             phys=lambda t:sa.and_(t.c.market==inv.c.market,t.c.account==inv.c.account,t.c.symbol==inv.c.symbol)
             sell,buy,receipt,a=g.reservations,rt._cash_gate.reserved,g.receipts,g.actions
             rows=db.execute(sa.select(inv,b.c.owner.label("coverage_owner"),b.c.lifecycle.label("coverage_lifecycle"),
                 e.c.identity.label("coverage_event_id"),e.c.digest.label("coverage_event_digest"),
                 e.c.payload.label("coverage_event_payload"),e.c.coverage_proof,e.c.coverage_digest,e.c.no_order_reason,
+                sa.exists(sa.select(urgent.c.id).where(urgent.c.lane_key==lane_key,urgent.c.symbol==inv.c.symbol,
+                    urgent.c.urgent_hard.is_(True),urgent.c.state.in_(("PENDING","CLAIMED")))).label("coverage_urgent_pending"),
                 sa.exists(sa.select(inbox.symbols.c.symbol).where(
                     inbox.symbols.c.lane_key==lane_key,inbox.symbols.c.symbol==inv.c.symbol)).label("coverage_member"),
                 sa.exists(sa.select(sell.c.attempt_id).where(phys(sell),sell.c.terminal.is_(False))).label("coverage_sell_pending"),
@@ -153,7 +169,7 @@ class IsolatedPreparedUSProtectionGate:
                     # for US_STANDARD. No claim about TQQQ protection state.
                     continue
                 if p.owner!="US_STANDARD" or symbol=="TQQQ" or symbol not in holdings.pb1_symbols:return None
-                if not row["coverage_member"] or any(row[k] for k in ("coverage_sell_pending","coverage_buy_pending","coverage_receipt_pending","coverage_action_pending")):
+                if not row["coverage_member"] or any(row[k] for k in ("coverage_urgent_pending","coverage_sell_pending","coverage_buy_pending","coverage_receipt_pending","coverage_action_pending")):
                     return None
                 csource=row["account_source_proof"]
                 if (not isinstance(row["snapshot_id"],str) or not row["snapshot_id"].startswith("account-balance-")
