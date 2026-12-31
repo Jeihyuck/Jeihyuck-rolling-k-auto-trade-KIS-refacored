@@ -1667,6 +1667,7 @@ def run_trade_session(
                     and _scheduled_window is not None and interval_sec > 0
                     else None)
         _coverage_monitor = None
+        _coverage_prior_balance_proof = None
         _tqqq_recovery_watch = None
         _tqqq_recovery_wake_pending = False
         if _cadence is not None:
@@ -2620,16 +2621,24 @@ def run_trade_session(
                     # force. The running child is never cancelled just to
                     # manufacture a liveness success or duplicate an order.
                     _coverage_at_submit=_check_coverage()
-                    if _coverage_at_submit and _coverage_at_submit.get("entry_blocked"):
-                        # PREP may already have blocked BUY for a policy that a
-                        # live rebound can relax. The coverage fence dominates it.
-                        if tick_kwargs.get("entry_block_reason")!="PROTECTION_COVERAGE_UNVERIFIED":
-                            logger.warning("[US_PROTECTION_COVERAGE][ENTRY_FENCE] prior_reason=%s",
-                                           tick_kwargs.get("entry_block_reason"))
+                    target_is_injected = getattr(run_trade_tick, "__module__", "") != "trader.us.runner.trade_tick_runner"
+                    if _coverage_monitor is not None and not target_is_injected:
+                        # The actual child must prove current coverage before
+                        # BUY; keep its original PREP/timeout/tail restrictions.
+                        tick_kwargs.update(require_protection_coverage=True,
+                            protection_account_scope=session_account_scope,
+                            prior_protection_balance_proof=_coverage_prior_balance_proof)
+                        # Incomplete/dead child never resurrects a prior proof.
+                        _coverage_prior_balance_proof=None
+                    elif _coverage_at_submit and _coverage_at_submit.get("entry_blocked"):
+                        # Legacy/injected target lacks the new current gate.
                         tick_kwargs["entry_block_reason"]="PROTECTION_COVERAGE_UNVERIFIED"
                         tick_kwargs["entry_can_proceed"]=False
                         tick_kwargs["session_entry_allowed"]=False
                         tick_kwargs["tqqq_policy_override_allowed"]=False
+                    if _coverage_at_submit and _coverage_at_submit.get("entry_blocked"):
+                        logger.warning("[US_PROTECTION_COVERAGE][ENTRY_FENCE] prior_reason=%s current_proof_required=1",
+                                       tick_kwargs.get("entry_block_reason"))
                     # Count only genuine elapsed regular slots. Focused native
                     # minutes may evaluate early; they never borrow future slots.
                     if _cadence is not None:
@@ -2643,7 +2652,6 @@ def run_trade_session(
                             _slot.slot_index, _cadence.next_index)
                     # Legacy marker retained for deploy-diff scanners; hard timeout
                     # no longer uses: pool.shutdown(wait=False, cancel_futures=True)
-                    target_is_injected = getattr(run_trade_tick, "__module__", "") != "trader.us.runner.trade_tick_runner"
                     if offline or target_is_injected or os.getenv("US_DISABLE_TICK_PROCESS_ISOLATION") == "1":
                         # Offline fixtures have no broker side effect and often rely on
                         # in-process mocks; production/practice always uses isolation.
@@ -2682,6 +2690,9 @@ def run_trade_session(
                                 fence_account_scope=session_account_scope,
                                 **({"observe_while_running": _observe_running_child}
                                    if _active_watch is not None or _coverage_monitor is not None else {}),
+                                **({"observe_protection_progress": lambda result:
+                                    _coverage_monitor.observe_progress(result, time_mod.monotonic())}
+                                   if _coverage_monitor is not None else {}),
                             )
                         except TickChildUnverifiedError as exc:
                             _unreaped_child_seen = True
@@ -2706,6 +2717,7 @@ def run_trade_session(
                         tick_result.setdefault("total_tick_sec", process_result.duration_sec)
                     if _coverage_monitor is not None:
                         _coverage_monitor.observe_tick(tick_result,time_mod.monotonic())
+                        _coverage_prior_balance_proof = tick_result.pop("_protection_balance_proof", None)
                     _idle_watch = tick_result.pop("_protective_idle_watch", [])
                     _returned_hot_wait=tick_result.pop("_hot_idle_wait",None)
                     _entry_profit_followup=tick_result.pop("_entry_profit_followup",None)

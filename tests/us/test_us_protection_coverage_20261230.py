@@ -233,5 +233,205 @@ class VerifiedLegacyCoverage(unittest.TestCase):
         self.assertEqual(result["active_count"],9)
 
 
+
+class NativeCoverageProof(unittest.TestCase):
+    def setUp(self):
+        from trader.us.runner import protection_balance_observation as bo
+        self.bo=bo
+        self.scope={"env":"practice", "account_digest":hashlib.sha256(b"fixture-account").hexdigest(),
+                    "epoch":"epoch", "session_run_id":"am", "session_generation":1,
+                    "trade_date":"2026-12-30"}
+        self.marker=["writer-1","health-receipt","OK",5,"digest"]
+        self.rows=VerifiedLegacyCoverage().roster()
+        for row in self.rows:
+            row["exit_quote_evidence"]=dict(row["exit_quote_evidence"],collector_generation="collector-1",ws_connection_generation="connection-1")
+
+    @staticmethod
+    def native(rows):
+        raw_rows=[{"ovrs_pdno":p["symbol"],"ovrs_cblc_qty":str(p["qty"])} for p in rows]
+        return {"balance_parse_status":"OK", "positions":rows, "raw_balance":{
+            "rt_cd":"0", "balance_complete":True, "balance_authoritative":True,
+            "failed_exchanges":{}, "balance_conflicts":[],
+            "queried_exchanges":["NASD","NYSE","AMEX"],
+            "raw_by_exchange":{"NASD":{"rt_cd":"0","output1":raw_rows},
+                               "NYSE":{"rt_cd":"0","output1":[]},
+                               "AMEX":{"rt_cd":"0","output1":[]}},
+            "exchange_result_counts":{"NASD":len(raw_rows),"NYSE":0,"AMEX":0},
+            "output1":raw_rows}}
+
+    def proof(self, at, rows=None, scope=None, marker=None, source="NATIVE_FULL_RECONCILE"):
+        rows=self.rows if rows is None else rows
+        return self.bo.make_proof(self.native(rows),rows,scope or self.scope,
+            self.marker if marker is None else marker, started=at,received=at+1,
+            now=at+1,source=source)
+
+    def evidence(self, proof, rows=None, *, at=None, quote_age=1, reused=False):
+        rows=self.rows if rows is None else rows
+        observed=proof["observed_mono"] if proof else (at or 10)
+        e=ProtectionCoverageEvidence(rows, authoritative=proof is not None,
+            full_roster=proof is not None, observed_mono=observed,env="practice",
+            order_state="PRECHECK_AVAILABLE",native_proof=proof,reused=reused)
+        for row in rows:
+            e.evaluated(row,outcome="HOLD",completed_mono=at if at is not None else observed+2,
+                        now_epoch=1000+quote_age)
+        return e
+
+    def test_explicit_operational_98_full_178_skip_count(self):
+        tracker=ProtectionCoverageTracker(0)
+        prior=None; reused_count=full=skip=0
+        for i in range(276):
+            at=10+i*4
+            if i % 3 == 0 or i in (1,2,4,5,7,8):
+                full+=1
+                proof=self.proof(at);reuse=False
+            else:
+                skip+=1
+                proof=self.bo.reusable_proof(prior,self.rows,self.scope,self.marker,now=at)
+                reuse=proof is not None
+                reused_count+=int(reuse)
+                if not proof:
+                    proof=self.proof(at,source="NATIVE_READONLY_REFRESH")
+            if reuse:
+                self.assertEqual(proof["observed_mono"],prior["observed_mono"])
+                self.assertEqual(proof["received_mono"],prior["received_mono"])
+            e=self.evidence(proof,at=at+2,reused=reuse)
+            self.assertTrue(e.current_ok(at+2))
+            self.assertFalse(tracker.observe_tick({"protection_coverage":e.result()},at+2)["entry_blocked"])
+            prior=e.reusable_native_proof(at+2)
+        self.assertEqual((full,skip),(98,178))
+        self.assertGreater(reused_count,0)
+
+    def test_exact_original_scope_and_native_all_venues(self):
+        for mutate in (
+            lambda b:b["raw_balance"].pop("balance_complete"),
+            lambda b:b["raw_balance"].update(balance_authoritative=False),
+            lambda b:b["raw_balance"].update(queried_exchanges=["NASD"]),
+            lambda b:b["raw_balance"]["exchange_result_counts"].update(NYSE=1),
+            lambda b:b["raw_balance"].update(failed_exchanges={"AMEX":"TIMEOUT"}),
+            lambda b:b["raw_balance"].update(balance_conflicts=["ABC"]),
+            lambda b:b["raw_balance"]["output1"][0].update(ovrs_cblc_qty="11"),
+            lambda b:b["raw_balance"]["output1"][0].update(qty="12"),
+        ):
+            with self.subTest(mutate=mutate):
+                normalized=self.native(copy.deepcopy(self.rows))
+                mutate(normalized)
+                self.assertIsNone(self.bo.make_proof(normalized,self.rows,self.scope,self.marker,
+                    started=10,received=11,now=11,source="NATIVE_FULL_RECONCILE"))
+        foreign=self.proof(10,scope={**self.scope,"account_digest":"wrong"})
+        self.assertEqual(foreign["roster"]["unknown_count"],9)
+        self.assertFalse(self.evidence(foreign).current_ok(12))
+
+    def test_invalidation_uses_scope_quantity_lifecycle_fill_marker_generation_and_expiry(self):
+        proof=self.evidence(self.proof(10)).reusable_native_proof(12)
+        for scope in ({**self.scope,"session_generation":2}, {**self.scope,"session_run_id":"pm"},
+                      {**self.scope,"epoch":"new-epoch"}, {**self.scope,"account_digest":"wrong"}):
+            self.assertIsNone(self.bo.reusable_proof(proof,self.rows,scope,self.marker,now=20))
+        for marker in (None, ["new-writer"]+self.marker[1:],self.marker[:-1]+["new-fill"]):
+            self.assertIsNone(self.bo.reusable_proof(proof,self.rows,self.scope,marker,now=20))
+        for field,value in (("qty",11),("position_lifecycle_id","re-buy")):
+            changed=copy.deepcopy(self.rows);changed[0][field]=value
+            self.assertIsNone(self.bo.reusable_proof(proof,changed,self.scope,self.marker,now=20))
+        self.assertIsNone(self.bo.reusable_proof(proof,self.rows,self.scope,self.marker,now=41))
+        changed=copy.deepcopy(self.rows)
+        changed[0]["exit_quote_evidence"]["collector_generation"]="collector-2"
+        self.assertFalse(self.evidence(proof,changed,at=20,reused=True).current_ok(20))
+
+    def test_failed_partial_empty_and_expired_proof_cannot_authorize_buy(self):
+        tracker=ProtectionCoverageTracker(0)
+        fresh=self.evidence(self.proof(10))
+        self.assertTrue(fresh.current_ok(12))
+        tracker.observe_tick({"protection_coverage":fresh.result()},12)
+        failed=self.evidence(None,[],at=15)
+        self.assertFalse(failed.current_ok(16))
+        self.assertTrue(tracker.observe_tick({"protection_coverage":failed.result()},16)["entry_blocked"])
+        self.assertEqual(tracker.snapshot(16)["active_count"],9)
+        verified_zero=self.evidence(self.proof(17,[]),[],at=19)
+        out=tracker.observe_tick({"protection_coverage":verified_zero.result()},19)
+        self.assertEqual(out["active_count"],0)
+        self.assertTrue(verified_zero.current_ok(19))
+        self.assertFalse(self.evidence(self.proof(20),quote_age=6).current_ok(22))
+        self.assertFalse(self.evidence(self.proof(20),at=81).current_ok(81))
+        receiver=ProtectionCoverageTracker(0)
+        proof=self.evidence(self.proof(20),at=22)
+        out=receiver.observe_tick({"protection_coverage":proof.result()},90)
+        self.assertTrue(out["entry_blocked"])
+        self.assertEqual(out["status"],"VIOLATION")
+
+    def test_progress_retains_late_history_and_rejects_older_final(self):
+        tracker=ProtectionCoverageTracker(0)
+        older=self.evidence(self.proof(10),at=12)
+        newer=self.evidence(self.proof(30),at=32)
+        self.assertFalse(tracker.observe_tick({"protection_coverage":newer.result()},32)["entry_blocked"])
+        tracker.observe_tick({"protection_coverage":older.result()},33)
+        self.assertEqual(tracker._latest_native_roster_mono,31)
+        self.assertEqual(tracker.snapshot(33)["max_confirmed_gap_sec"],2)
+        restored=ProtectionCoverageTracker.restore(tracker.export_state(),100)
+        self.assertTrue(restored.snapshot(100)["entry_blocked"])
+        self.assertFalse(restored.observe_tick({"protection_coverage":self.evidence(self.proof(101)).result()},103)["entry_blocked"])
+        self.assertTrue(restored.history)
+
+
+    def test_observe_for_tick_fails_closed_and_reuses_only_exact_native(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        context=SimpleNamespace(remaining_sec=lambda: 200.0, is_cancelled=lambda:False, metrics={})
+        admitted={"env":"practice","account_digest":self.scope["account_digest"]}
+        health={"worker_state":"READY","reconcile_status":"OK","replay_status":"OK",
+                "pending_count":0,"unresolved_count":0,"filled_rows":0,
+                "writer_generation":"generation","evidence_at":"source-clock"}
+        arguments=dict(env="practice",offline=False,admitted_scope=admitted,
+            trade_date=self.scope["trade_date"],session_run_id="am",session_generation=1,
+            authoritative_recon=False,intentional_skip=True,native_balance=None,
+            native_received=None,reconcile_started=10,positions=self.rows,stage4_health=health,
+            fills=[],prior_proof=None,context=context)
+        with patch("trader.us.utils.session_guard._child_fence_scope",return_value=admitted), \
+             patch("trader.us.db.repos._us_execution_claim_scope",return_value={
+                 "env":"practice","account_id":admitted["account_digest"],"trading_epoch_id":"epoch"}), \
+             patch.object(self.bo.time,"monotonic",return_value=20), \
+             patch.object(self.bo,"refresh_readonly",return_value=(self.native(self.rows),18,19)) as refresh:
+            proof,status,reused=self.bo.observe_for_tick(**arguments)
+            self.assertEqual(status,"INTERVAL_SKIP_NATIVE_REFRESH")
+            self.assertFalse(reused)
+            self.assertEqual(refresh.call_count,1)
+            prior=self.evidence(proof,at=20).reusable_native_proof(20)
+            proof,status,reused=self.bo.observe_for_tick(**dict(arguments,prior_proof=prior))
+            self.assertEqual(status,"INTERVAL_SKIP_REUSED_NATIVE_PROOF")
+            self.assertTrue(reused)
+            self.assertEqual(proof["observed_mono"],18)
+            self.assertEqual(refresh.call_count,1)
+            failed=self.bo.observe_for_tick(**dict(arguments,intentional_skip=False,prior_proof=prior))
+            self.assertEqual(failed,(None,"FAILED_OR_PARTIAL",False))
+            self.assertEqual(refresh.call_count,1)
+            changed=copy.deepcopy(self.rows);changed[0]["qty"]+=1
+            bad=self.bo.observe_for_tick(**dict(arguments,prior_proof=prior,positions=changed))
+            self.assertIsNone(bad[0])
+            self.assertEqual(refresh.call_count,2)
+
+
+def _progress_fixture_target(*, gate, protection_progress, tick_cancellation_event, **kwargs):
+    protection_progress({"version":1,"sequence_fixture":"first"})
+    if not gate.wait(3):
+        return {"status":"FAILED_PROGRESS_NOT_DELIVERED"}
+    protection_progress({"version":1,"sequence_fixture":"second"})
+    return {"status":"OK","received_parent_ack":True}
+
+
+class ChildCoverageProgress(unittest.TestCase):
+    def test_real_child_pipe_delivers_progress_before_complete_result(self):
+        import multiprocessing as mp
+        from trader.us.runner.tick_process import run_tick_in_process
+        ctx=mp.get_context("fork")
+        gate=ctx.Event()
+        received=[]
+        def observe(event):
+            received.append(event["protection_coverage"]["sequence_fixture"])
+            gate.set()  # Child cannot complete until parent receives first proof.
+        result=run_tick_in_process(_progress_fixture_target,
+            kwargs={"gate":gate,"tick_id":"tick","session_run_id":"am","session_generation":1},
+            timeout_sec=8,mp_context=ctx,observe_protection_progress=observe)
+        self.assertEqual(result.result,{"status":"OK","received_parent_ack":True})
+        self.assertEqual(received,["first","second"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1570,6 +1570,10 @@ def prepare_exit_position_snapshots(
                 "asof_epoch": _quote_fields.get("_quote_asof_epoch") or _quote_fields.get("asof_epoch"),
                 "received_at_utc": datetime.now(timezone.utc).isoformat(),
                 "quality": str(_quote_fields.get("_quote_quality") or _quote_fields.get("quality") or "UNVERIFIED"),
+                # Exact native collector/connection identities, not invented
+                # on REST fallback or before the collector exposes proof.
+                "collector_generation": _quote_fields.get("collector_generation"),
+                "ws_connection_generation": _quote_fields.get("ws_connection_generation"),
             }
             if current_price <= 0:
                 logger.debug("[US_EXIT][SKIP] symbol=%s reason=price_nonpositive price=%.4f", symbol, current_price)

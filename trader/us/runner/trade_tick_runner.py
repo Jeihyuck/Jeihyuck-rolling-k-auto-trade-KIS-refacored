@@ -2087,6 +2087,10 @@ def run_trade_tick(
     protective_wakeup_identity: dict | None = None,
     protective_wakeup_kind: str = "stop",
     hot_focus: dict | None = None,
+    require_protection_coverage: bool = False,
+    protection_account_scope: dict | None = None,
+    prior_protection_balance_proof: dict | None = None,
+    protection_progress=None,
 ) -> dict:
     """미국장 단일 tick 실행.
 
@@ -2283,6 +2287,7 @@ def run_trade_tick(
     )
     # Monotonic tick origin for the REAL native KIS HTTP-boundary hook.
     # Do not substitute selected-signal readiness for end-to-end tick latency.
+    tick_context.require_protection_coverage = bool(require_protection_coverage)
     tick_context.metrics["tick_start_monotonic"] = tick_started_at
     if hasattr(provider, "bind_tick_context"):
         provider.bind_tick_context(tick_context)
@@ -2430,6 +2435,9 @@ def run_trade_tick(
         }
     finally:
         _coverage_balance_observed_mono = time.monotonic()
+        # Capture actual source receipt before subsequent context rebinding.
+        _coverage_native_balance = tick_context.balance_snapshot
+        _coverage_native_received = tick_context.balance_snapshot_at
         tick_context.metrics["position_reconcile_ms"] = (_coverage_balance_observed_mono - _position_reconcile_started) * 1000.0
     
     # A malformed reconcile result cannot safely identify holdings.  A normal
@@ -3182,20 +3190,59 @@ def run_trade_tick(
                     len(current_positions or []), _exit_resolver_ms)
 
     from trader.us.runner.protection_coverage import ProtectionCoverageEvidence
+    _coverage_native_proof = None
+    _coverage_reused = False
+    _coverage_balance_status = ("FULL_RECONCILE" if authoritative_recon else
+        "INTERVAL_SKIPPED" if intentional_balance_skip else "FAILED_OR_PARTIAL")
+    _coverage_is_authoritative = authoritative_recon and not offline
+    if require_protection_coverage:
+        from trader.us.runner.protection_balance_observation import observe_for_tick
+        _coverage_native_proof, _coverage_balance_status, _coverage_reused = observe_for_tick(
+            env=env, offline=offline, admitted_scope=protection_account_scope,
+            trade_date=trade_date, session_run_id=session_run_id, session_generation=session_generation,
+            authoritative_recon=authoritative_recon, intentional_skip=intentional_balance_skip,
+            native_balance=_coverage_native_balance, native_received=_coverage_native_received,
+            reconcile_started=_position_reconcile_started, positions=current_positions,
+            stage4_health=_stage4_health, fills=fills_today,
+            prior_proof=prior_protection_balance_proof, context=tick_context)
+        _coverage_is_authoritative = _coverage_native_proof is not None
+        logger.info("[US_PROTECTION_COVERAGE][BALANCE_SOURCE] status=%s authoritative=%d reused=%d",
+                    _coverage_balance_status, int(_coverage_is_authoritative), int(_coverage_reused))
+    _coverage_order_precheck = (real_order_mode and exit_can_proceed
+        and not fills_contract_error and not fills_temp_error and tick_context.broker_submit_allowed())
+    if require_protection_coverage:
+        _coverage_order_precheck = bool(_coverage_order_precheck
+            and str(ack_recon.get("status") or "").upper() in {"OK", "WARN"}
+            and int(ack_recon.get("pending_count") or 0) == 0
+            and int(ack_recon.get("unresolved_count") or 0) == 0)
     _coverage_evidence = ProtectionCoverageEvidence(
-        current_positions, authoritative=(authoritative_recon and not offline),
-        full_roster=(authoritative_recon and not offline),
-        observed_mono=_coverage_balance_observed_mono, env=env,
-        order_state=("PRECHECK_AVAILABLE" if real_order_mode and exit_can_proceed
-                      and not fills_contract_error and not fills_temp_error
-                      and tick_context.broker_submit_allowed() else "PRECHECK_UNAVAILABLE"),
+        current_positions, authoritative=_coverage_is_authoritative,
+        full_roster=_coverage_is_authoritative,
+        observed_mono=(_coverage_native_proof or {}).get("observed_mono", _coverage_balance_observed_mono),
+        env=env, order_state=("PRECHECK_AVAILABLE" if _coverage_order_precheck else "PRECHECK_UNAVAILABLE"),
+        native_proof=_coverage_native_proof, balance_status=_coverage_balance_status,
+        reused=_coverage_reused,
     )
+    def _emit_protection_progress():
+        if protection_progress is not None:
+            try:
+                protection_progress(_coverage_evidence.result())
+            except Exception:
+                logger.warning("[US_PROTECTION_COVERAGE][PROGRESS_UNAVAILABLE]")
+    _emit_protection_progress()
     def _observe_protection(pos, outcome, completed_mono):
         # Evaluation evidence is deliberately separate from order rights.
         _coverage_evidence.evaluated(
             pos, outcome=outcome, completed_mono=completed_mono,
             now_epoch=time.time()
         )
+        _emit_protection_progress()
+
+    def _current_coverage_fence():
+        return bool(require_protection_coverage and (
+            not _coverage_evidence.current_ok(time.monotonic())
+            or tick_context.invalidated_symbols
+            or not tick_context.broker_submit_allowed()))
 
     # Process-local earliest readiness; observation only, never persisted.
     _sell_signal_ready_by_symbol: dict[str, float] = {}
@@ -3713,6 +3760,9 @@ def run_trade_tick(
     logger.info("[US_EXIT][EVAL][DONE] exit_intents=%d", len(exit_intents))
     tick_context.metrics["exit_engine_ms"] = (time.monotonic() - _exit_engine_started) * 1000.0
 
+    _coverage_entry_fenced = _coverage_entry_fenced or _current_coverage_fence()
+    if require_protection_coverage:
+        tick_context.protection_buy_allowed = lambda: not _coverage_entry_fenced and not _current_coverage_fence()
     market_state_overlay = {"market_state": "NORMAL", "exposure_multiplier": 1.0, "allow_new_buy": True, "allow_add_to_existing": allow_add_to_existing, "force_entry_block": False, "trailing_stop_mode": "normal"}
     prep_result_for_overlay = {}
     _market_state_started = time.monotonic()
@@ -3837,7 +3887,8 @@ def run_trade_tick(
         allow_new_symbols = False
         allow_add_to_existing = False
         entry_block_reason = "early_exit_snapshot_stream_incomplete"
-    if _coverage_entry_fenced:
+    if _coverage_entry_fenced or _current_coverage_fence():
+        _coverage_entry_fenced = True
         entry_can_proceed=False
         allow_new_symbols=False
         allow_add_to_existing=False
@@ -4207,6 +4258,13 @@ def run_trade_tick(
         _profit_result["protection_coverage"] = _coverage_evidence.result()
         return _profit_result
 
+    # SELL/long-running work may invalidate the current observation. This
+    # only adds a fence; never restores or overrides an existing strategy gate.
+    if _current_coverage_fence():
+        _coverage_entry_fenced = True
+        entry_can_proceed = session_entry_allowed = tqqq_policy_override_allowed = False
+        allow_new_symbols = allow_add_to_existing = False
+        entry_block_reason = "PROTECTION_COVERAGE_UNVERIFIED"
     # BUY-specific committed notional is loaded only after protective sells
     # have passed the existing router, durability fences and broker boundary.
     # Do not treat a SELL intent or ACK as new cash/buying power.
@@ -4231,6 +4289,10 @@ def run_trade_tick(
             from trader.us.execution.order_router import route_order as _route_infinite_order
 
             def _route_infinite(intent: dict) -> dict:
+                if (str(intent.get("side") or "").upper()=="BUY"
+                        and (_coverage_entry_fenced or _current_coverage_fence())):
+                    return {"status":"BLOCKED", "reason":"PROTECTION_COVERAGE_UNVERIFIED",
+                            "intent":intent}
                 return _route_infinite_order(
                     intent,
                     current_daily_notional_usd=buy_daily_notional,
@@ -4331,6 +4393,11 @@ def run_trade_tick(
     exit_routed_before_entry = 1
     routed_sent, routed_ack, routed_rejected, routed_blocked = _routed_order_truth_counts(orders)
 
+    if _current_coverage_fence():
+        _coverage_entry_fenced = True
+        entry_can_proceed = session_entry_allowed = tqqq_policy_override_allowed = False
+        allow_new_symbols = allow_add_to_existing = False
+        entry_block_reason = "PROTECTION_COVERAGE_UNVERIFIED"
     # ── ENTRY 평가 ────────────────────────────────────────────────────────────
     logger.info("[US_ENTRY][EVAL][START] session=%s budget=%.2f", session, effective_budget)
     _entry_engine_started = time.monotonic()
@@ -5384,30 +5451,41 @@ def run_trade_tick(
             }
             _router_allowed_symbols = set(_route_preflight_snapshot.get("allowed_symbols") or locked_watchlist_symbols) if str(intent.get("side", "BUY")).upper() == "BUY" else None
             _router_position_symbols = set(_route_preflight_snapshot.get("current_position_symbols") or current_position_symbols) or None
-            result = route_order(
-                intent,
-                current_daily_notional_usd=_router_risk_state["daily_notional_usd"],
-                current_filled_notional_usd=fills_confirmed_buy_notional,
-                current_acknowledged_notional_usd=max(fills_confirmed_buy_notional, _router_risk_state["daily_notional_usd"]),
-                current_pending_notional_usd=max(0.0, _router_risk_state["daily_notional_usd"] - fills_confirmed_buy_notional),
-                current_reserved_notional_usd=max(0.0, _router_risk_state["daily_notional_usd"] - fills_confirmed_buy_notional),
-                current_risk_total_notional_usd=max(_router_risk_state["daily_notional_usd"], fills_confirmed_buy_notional),
-                current_position_count=_router_risk_state["position_count"],
-                total_portfolio_usd=_router_risk_state["portfolio_usd"],
-                available_cash_usd=_router_risk_state["available_cash_usd"],
-                signal_only=signal_only,
-                kis_order_allowed=kis_order_allowed,
-                allowed_symbols=_router_allowed_symbols,
-                current_position_symbols=_router_position_symbols,
-                context=tick_context,
-                kis_client=routing_kis_client,
-                now=now,
-                projected_cluster_exposure=_router_risk_state["cluster_exposure"],
-                cluster_caps_usd=_router_risk_state["cluster_caps_usd"],
-                default_cluster_cap_usd=_router_risk_state["default_cluster_cap_usd"],
-                ai_combined_cap_usd=_router_risk_state["ai_combined_cap_usd"],
-                projected_order_keys=_router_risk_state["order_keys"],
-            )
+            if (str(intent.get("side") or "BUY").upper()=="BUY"
+                    and (_coverage_entry_fenced or _current_coverage_fence())):
+                # Definite pre-submit block; never call the broker/router with
+                # a candidate whose protective proof expired during evaluation.
+                _coverage_entry_fenced = True
+                entry_can_proceed = False
+                entry_degraded = True
+                entry_degraded_reason = "PROTECTION_COVERAGE_UNVERIFIED"
+                result = {"status":"BLOCKED", "reason":"PROTECTION_COVERAGE_UNVERIFIED",
+                          "intent":intent}
+            else:
+                result = route_order(
+                    intent,
+                    current_daily_notional_usd=_router_risk_state["daily_notional_usd"],
+                    current_filled_notional_usd=fills_confirmed_buy_notional,
+                    current_acknowledged_notional_usd=max(fills_confirmed_buy_notional, _router_risk_state["daily_notional_usd"]),
+                    current_pending_notional_usd=max(0.0, _router_risk_state["daily_notional_usd"] - fills_confirmed_buy_notional),
+                    current_reserved_notional_usd=max(0.0, _router_risk_state["daily_notional_usd"] - fills_confirmed_buy_notional),
+                    current_risk_total_notional_usd=max(_router_risk_state["daily_notional_usd"], fills_confirmed_buy_notional),
+                    current_position_count=_router_risk_state["position_count"],
+                    total_portfolio_usd=_router_risk_state["portfolio_usd"],
+                    available_cash_usd=_router_risk_state["available_cash_usd"],
+                    signal_only=signal_only,
+                    kis_order_allowed=kis_order_allowed,
+                    allowed_symbols=_router_allowed_symbols,
+                    current_position_symbols=_router_position_symbols,
+                    context=tick_context,
+                    kis_client=routing_kis_client,
+                    now=now,
+                    projected_cluster_exposure=_router_risk_state["cluster_exposure"],
+                    cluster_caps_usd=_router_risk_state["cluster_caps_usd"],
+                    default_cluster_cap_usd=_router_risk_state["default_cluster_cap_usd"],
+                    ai_combined_cap_usd=_router_risk_state["ai_combined_cap_usd"],
+                    projected_order_keys=_router_risk_state["order_keys"],
+                )
             orders.append(result)
             if str(intent.get("side") or "").upper() == "BUY":
                 submitted_statuses = {"ACK", "ACK_DB_FAILED", "BROKER_SUBMIT_RESULT_UNKNOWN", "ACK_JOURNAL_FAILED_RECONCILE_REQUIRED", "DB_ACK_JOURNAL_FAILED_RECONCILE_REQUIRED", "REJECT"}
@@ -6220,6 +6298,9 @@ def run_trade_tick(
     return {
         **latency_metrics,
         "protection_coverage": _coverage_evidence.result(),
+        "_protection_balance_proof": (_coverage_evidence.reusable_native_proof(time.monotonic())
+            if require_protection_coverage and not tick_context.invalidated_symbols
+            and not _current_coverage_fence() else None),
         "minute_focus_decision_completed": _minute_focus_completed,
         "minute_focus_safe_retry": _minute_focus_safe_retry,
         "minute_focus_symbol_results": _minute_symbol_outcomes,

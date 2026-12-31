@@ -92,6 +92,10 @@ class PersistentProtectionCoverage:
             return self._result
         return self._publish(self.tracker.snapshot(now),now,force=force)
 
+    def observe_progress(self,result,now):
+        """Durable status updates while child runs, no per-symbol forced rewrite."""
+        return self._publish(self.tracker.observe_tick(result,now),now)
+
     def observe_tick(self,result,now):
         return self._publish(self.tracker.observe_tick(result,now),now,force=True)
 

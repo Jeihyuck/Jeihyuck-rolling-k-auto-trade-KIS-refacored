@@ -114,14 +114,18 @@ def _source_epoch(value):
 
 class ProtectionCoverageEvidence:
     """One child Tick's roster and completed safety decisions (pure data)."""
-    def __init__(self, positions: Iterable[dict], *, authoritative: bool, observed_mono: float, env: str, order_state: str = "UNVERIFIED", full_roster: bool = False):
+    def __init__(self, positions: Iterable[dict], *, authoritative: bool, observed_mono: float, env: str, order_state: str = "UNVERIFIED", full_roster: bool = False, native_proof=None, balance_status: str = "LEGACY", reused: bool = False):
         self.observed_mono = float(observed_mono)
         self.authoritative = bool(authoritative)
         self.env = str(env)
         self.order_state = order_state
         self.full_roster = full_roster is True
+        self.native_proof = native_proof
+        self.balance_status = balance_status
+        self.reused = reused
         self.expected = []
         self.unknown_count = 0
+        self.unmatched_evaluations = 0
         self.decisions = []
         self._quantities = {}
         seen_symbols = {}
@@ -132,7 +136,10 @@ class ProtectionCoverageEvidence:
                 continue
             qty = _positive(position.get("qty"))
             key = _key(position)
-            if qty is None or key is None or key[0] != self.env:
+            scope = (self.native_proof or {}).get("scope")
+            if (qty is None or key is None or key[0] != self.env
+                    or (scope is not None and (key[1] != scope.get("account_digest")
+                                               or key[2] != scope.get("epoch")))):
                 self.unknown_count += 1
                 continue
             if key[5] in seen_symbols:
@@ -148,6 +155,8 @@ class ProtectionCoverageEvidence:
     def evaluated(self, position: dict, *, outcome: str, completed_mono: float,
                   now_epoch: float, order_state: str | None = None):
         """Called only after actual safety strategy evaluation completes."""
+        if str(position.get("symbol") or "").upper() == "TQQQ":
+            return  # Dedicated strategy never counts as an unmatched PB1 decision.
         key = _key(position)
         qty = _positive(position.get("qty"))
         evidence = position.get("exit_quote_evidence")
@@ -164,26 +173,75 @@ class ProtectionCoverageEvidence:
             and source in {"KIS_LIVE", "KIS_CACHE", "KIS_WEBSOCKET", "KIS_WEBSOCKET_COLLECTOR"}
         )
         if key is None or self._quantities.get(key) != qty:
+            self.unmatched_evaluations += 1
             return
+        collector_generation = str(evidence.get("collector_generation") or "")
+        connection_generation = str(evidence.get("ws_connection_generation") or "")
+        generation_valid = (not self.reused or (bool(collector_generation and connection_generation)
+            and collector_generation == (self.native_proof or {}).get("collector_generation")
+            and connection_generation == (self.native_proof or {}).get("ws_connection_generation")))
         valid = (
-            self.authoritative and qty is not None and quote_valid
+            self.authoritative and qty is not None and quote_valid and generation_valid
             and outcome in {"HOLD", "SELL"}
             and _positive(position.get("resolved_entry_price") or position.get("entry_price")) is not None
             and not position.get("exit_resolution_failed")
             and not position.get("epoch_visibility_status") == "STALE_EPOCH_VISIBLE_PROTECTIVE"
             and math.isfinite(completed_mono) and 0 <= completed_mono-self.observed_mono <= 60
         )
+        reason = ("COMPLETED" if valid else "BALANCE_UNVERIFIED" if not self.authoritative
+                  else "CONTRACT_OR_DECISION_UNVERIFIED" if outcome not in {"HOLD", "SELL"}
+                  else "QUOTE_GENERATION_CHANGED" if not generation_valid
+                  else "QUOTE_UNVERIFIED" if not quote_valid
+                  else "BALANCE_OBSERVATION_EXPIRED" if not 0 <= completed_mono-self.observed_mono <= 60
+                  else "LIFECYCLE_UNVERIFIED")
         self.decisions.append({"key": list(key), "evaluated_mono": float(completed_mono),
             "status": "VALID_EVALUATION" if valid else "UNKNOWN_INPUT",
             "decision": outcome, "order_state": order_state or self.order_state,
-            "reason": "COMPLETED" if valid else ("BALANCE_UNVERIFIED" if not self.authoritative else "QUOTE_OR_LIFECYCLE_UNVERIFIED")})
+            "collector_generation": collector_generation,
+            "ws_connection_generation": connection_generation,
+            "reason": reason})
+
+    def current_ok(self, now: float):
+        """Entry fence proof only. Never grants a strategy/order permission."""
+        latest = {}
+        for row in self.decisions:
+            key = tuple(row["key"])
+            if key not in latest or row["evaluated_mono"] >= latest[key]["evaluated_mono"]:
+                latest[key] = row
+        return bool(self.native_proof is not None and self.authoritative and self.full_roster
+                    and self.unknown_count == 0 and self.unmatched_evaluations == 0
+                    and self.order_state == "PRECHECK_AVAILABLE"
+                    and math.isfinite(now) and 0 <= now-self.observed_mono <= 60
+                    and all(tuple(k) in latest and latest[tuple(k)]["status"] == "VALID_EVALUATION"
+                            and 0 <= now-latest[tuple(k)]["evaluated_mono"] <= 60
+                            for k in self.expected))
 
     def result(self):
         return {"version": 1, "scope": "US_STANDARD_ONLY", "dedicated_protection": "NOT_ASSESSED",
             "env": self.env, "order_state": self.order_state, "roster_observed_mono": self.observed_mono,
             "roster_authoritative": self.authoritative, "roster_full_snapshot": self.full_roster,
             "roster": self.expected, "roster_unknown_count": self.unknown_count,
+            "balance_status": self.balance_status,
+            "unmatched_evaluations": self.unmatched_evaluations,
+            "native_empty_confirmed": bool(self.native_proof is not None and not self.expected
+                                           and self.unknown_count == 0 and self.authoritative),
+            "native_balance_received_mono": (self.native_proof or {}).get("received_mono"),
             "evaluations": self.decisions}
+
+    def reusable_native_proof(self, now: float):
+        # Reconnection/unknown quote generation prevents reusing the prior
+        # balance proof. Each fresh source is still independently usable.
+        if not self.current_ok(now):
+            return None
+        generations = {(row.get("collector_generation"),row.get("ws_connection_generation"))
+                       for row in self.decisions if row["status"] == "VALID_EVALUATION"}
+        if len(generations) != 1:
+            return None
+        collector, connection = next(iter(generations))
+        if not collector or not connection:
+            return None
+        return {**self.native_proof, "collector_generation": collector,
+                "ws_connection_generation": connection}
 
 
 class ProtectionCoverageTracker:
@@ -200,6 +258,8 @@ class ProtectionCoverageTracker:
         self._unknown_gap = None
         self._order_state = "UNVERIFIED"
         self._open_gaps = {}
+        self._latest_native_roster_mono = None
+        self._native_balance_observed_mono = None
         self.history = []
         self.max_gap_sec = 0.0
         self.max_confirmed_gap_sec = 0.0
@@ -213,7 +273,22 @@ class ProtectionCoverageTracker:
         if not isinstance(at, (int, float)) or not math.isfinite(at) or not self.started <= at <= now:
             self._unverified = True
             return self.snapshot(now)
-        usable = payload.get("roster_authoritative") is True and payload.get("roster_unknown_count") == 0
+        usable = payload.get("roster_authoritative") is True
+        complete_identity = (payload.get("roster_unknown_count") == 0
+                             and payload.get("unmatched_evaluations",0) == 0)
+        # A final/duplicate child result must never supersede a newer native
+        # roster after a progress event. Same-source partial decision updates
+        # are allowed and retain their actual completion clocks.
+        received = payload.get("native_balance_received_mono")
+        if received is not None:
+            if (not isinstance(received, (int,float)) or not math.isfinite(received)
+                    or not at <= received <= now):
+                self._unverified = True
+                return self.snapshot(now)
+            if self._latest_native_roster_mono is not None and received < self._latest_native_roster_mono:
+                return self.snapshot(now)
+            self._latest_native_roster_mono = received
+            self._native_balance_observed_mono = at
         self._order_state = str(payload.get("order_state") or "UNVERIFIED")
         roster = set()
         for raw in payload.get("roster") or []:
@@ -225,7 +300,8 @@ class ProtectionCoverageTracker:
         # nonempty authoritative replacement, with no unknown identities,
         # permits roster succession; even then retain and close old gaps.
         full = payload.get("roster_full_snapshot") is True
-        if usable and roster and full:
+        native_empty = (payload.get("native_empty_confirmed") is True and received is not None)
+        if usable and complete_identity and full and (roster or native_empty):
             for key in self._active - roster:
                 self._measure(key, at, closing=True, reason="AUTHORITATIVE_ROSTER_CHANGED")
             self._active = roster
@@ -242,27 +318,34 @@ class ProtectionCoverageTracker:
             self._active.update(roster)
             for key in roster:
                 self._last.setdefault(key, (at, None))
-            self._unverified = not self._had_roster
-        elif usable and full and not roster and not self._active:
+            self._unverified = not self._had_roster or not complete_identity
+        elif usable and complete_identity and full and not roster and not self._active:
             self._had_roster = True
             self._unverified = False
         else:
             self._unverified = True
         invalid_keys = set()
         valid_keys = set()
+        latest_rows = {}
         for row in payload.get("evaluations") or []:
             if not isinstance(row, dict):
-                continue
-            if row.get("status") != "VALID_EVALUATION":
-                raw = row.get("key")
-                if isinstance(raw, list) and all(isinstance(x,str) for x in raw):
-                    invalid_keys.add(tuple(raw))
                 continue
             raw = row.get("key")
             key = tuple(raw) if isinstance(raw, list) and all(isinstance(x, str) for x in raw) else ()
             ev = row.get("evaluated_mono")
+            if (not isinstance(ev, (int,float)) or not math.isfinite(ev) or ev > now):
+                continue
+            if key not in latest_rows or ev >= latest_rows[key]["evaluated_mono"]:
+                latest_rows[key] = row
+        for key, row in latest_rows.items():
+            ev = row["evaluated_mono"]
+            if row.get("status") != "VALID_EVALUATION":
+                previous = self._last.get(key, (None, None))[1]
+                if previous is None or ev >= previous:
+                    invalid_keys.add(key)
+                continue
             if (not usable or key not in roster or not isinstance(ev, (int, float))
-                    or not math.isfinite(ev) or not at <= ev <= now
+                    or not math.isfinite(ev) or not at <= ev <= now or ev-at > self.threshold
                     or row.get("decision") not in {"HOLD", "SELL"}):
                 continue
             started, previous = self._last[key]
@@ -305,6 +388,9 @@ class ProtectionCoverageTracker:
             return {"status":"UNKNOWN_CLOCK", "entry_blocked":True, "max_gap_sec":self.max_gap_sec,
                     "history":list(self.history)}
         self.last_observation = now
+        if (self._native_balance_observed_mono is not None
+                and now-self._native_balance_observed_mono > self.threshold):
+            self._unverified = True
         if self._unverified:
             if self._unknown_since is None:
                 self._unknown_since = now
@@ -353,6 +439,7 @@ class ProtectionCoverageTracker:
                 "unknown_since":self._unknown_since,"unknown_gap":self._unknown_gap,
                 "order_state":self._order_state,
                 "open_gaps":[[list(k),dict(v)] for k,v in self._open_gaps.items()],
+                "latest_native_roster_mono": self._latest_native_roster_mono,
                 "history":[dict(v) for v in self.history],"max_gap_sec":self.max_gap_sec,
                 "max_confirmed_gap_sec":self.max_confirmed_gap_sec}
 
@@ -383,6 +470,8 @@ class ProtectionCoverageTracker:
             tracker._unknown_since=state["unknown_since"] if state["unknown_since"] is not None else state["last_observation"]
             tracker._unknown_gap=state["unknown_gap"]
             tracker._open_gaps={key(k):dict(v) for k,v in state["open_gaps"]}
+            # Across process/session restoration the next native proof must
+            # be acquired again; do not inherit its authority or cached time.
             tracker.history=[dict(v) for v in state["history"]]
             tracker.max_gap_sec=float(state["max_gap_sec"])
             tracker.max_confirmed_gap_sec=float(state.get("max_confirmed_gap_sec",0.0))
