@@ -98,6 +98,9 @@ def assess_acknowledged_tp_snapshot(lookup, snapshot, *, now=None):
         return {"symbol": lookup["symbol"], "stage": lookup["stage"],
                 "source_trade_date": lookup["source_trade_date"],
                 "reason": reason, "order_sha256": digest(lookup["order_no"]),
+                "source_day_observation_only": True,
+                "current_active_order_status": "UNVERIFIED_ACCOUNT_WIDE_OPEN_BOOK",
+                "unsent_proven": False,
                 "settlement_authorized": False, "retry_authorized": False, **facts}
     if not isinstance(snapshot, dict) or snapshot.get("status") != "OK":
         return report("ORIGINAL_DAY_UNAVAILABLE")
@@ -175,7 +178,8 @@ def assess_acknowledged_tp_snapshot(lookup, snapshot, *, now=None):
     return report(reason, broker_status=status, requested_qty=requested,
                   cumulative_filled_qty=filled, broker_open_qty=broker_open,
                   broker_avg_price=str(price) if filled else None,
-                  snapshot_sha256=snapshot["rows_sha256"], pages=query["pages"])
+                  snapshot_sha256=snapshot["rows_sha256"], pages=query["pages"],
+                  source_day_observed_at=observed_at.isoformat())
 
 
 def preview_historical_ack(claim, submitted, events, *, today, snapshot_reader, cache, budget_available):
@@ -187,6 +191,9 @@ def preview_historical_ack(claim, submitted, events, *, today, snapshot_reader, 
     if not budget_available():
         return {"symbol": lookup["symbol"], "stage": lookup["stage"], "source_trade_date": day,
                 "reason": "DEFERRED_TO_NEXT_BOUNDARY_BUDGET",
+                "source_day_observation_only": True,
+                "current_active_order_status": "UNVERIFIED_ACCOUNT_WIDE_OPEN_BOOK",
+                "unsent_proven": False,
                 "settlement_authorized": False, "retry_authorized": False}
     if day not in cache:
         try:

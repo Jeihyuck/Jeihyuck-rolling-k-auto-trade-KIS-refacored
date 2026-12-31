@@ -855,6 +855,31 @@ def _assert_tp_post_quote_submit_authority(
         raise KisUSPreSubmitError(quote_reason)
 
 
+def _assert_native_standard_buy_protection_boundary(
+    *, native_kis: bool, context: Any, side: str, strategy_owner: str,
+) -> None:
+    """Required scheduled coverage must still hold at native BUY HTTP.
+
+    A successful earlier BUY evaluation is not a fresh proof after DB/lease/
+    rate-limit wait. Only the existing scheduled coverage provider can grant
+    this additional fence; absence/error/expiry blocks, never invents new
+    authority. SELL, direct/offline calls and independent TQQQ policy are
+    untouched.
+    """
+    if (not native_kis or side != "BUY" or strategy_owner != "US_STANDARD"
+            or context is None
+            or getattr(context, "require_protection_coverage", False) is not True):
+        return
+    from trader.us.execution.kis_us_client import KisUSPreSubmitError
+    try:
+        reader = getattr(context, "protection_buy_allowed", None)
+        if callable(reader) and reader() is True:
+            return
+    except Exception as exc:
+        raise KisUSPreSubmitError("US_PROTECTION_COVERAGE_FENCED_BEFORE_HTTP") from exc
+    raise KisUSPreSubmitError("US_PROTECTION_COVERAGE_FENCED_BEFORE_HTTP")
+
+
 def _is_cash_insufficient_reject(msg: str) -> bool:
     text = str(msg or "").lower()
     return any(token in text for token in ("주문가능금액 부족", "주문가능금액부족", "insufficient cash", "ord psbl", "cash insufficient"))
@@ -2819,6 +2844,7 @@ def route_order(
                 lifecycle_meta[field] = value
         _us_claim_scope = None
         _defer_new_buy_scope_check = False
+        _defer_existing_sell_scope_check = False
         if (
             os.getenv("WSL_RUN_MARKET", "").strip().upper() == "US"
             and str(intent.get("strategy_owner") or "").upper() == "US_STANDARD"
@@ -2852,46 +2878,66 @@ def route_order(
                     position_action=position_action,
                 )
             )
+            # A canonical native practice SELL already acquires the same
+            # execution claim lock inside the atomic outbox transaction.
+            # Re-run all source/SST/scope validators there, keeping the
+            # lock until claim/reservation/outbox commit. Legacy recovery
+            # has separate restrictions and remains on its original path.
+            _defer_existing_sell_scope_check = (
+                _native_kis and side == "SELL" and account_env == "practice"
+                and _legacy_nine_auto_sell_proof is None
+                and (intent.get("meta") or {}).get("us_legacy_forward_management_version")
+                    != "US_LEGACY_NINE_V2_SELL_V1"
+                and os.getenv("US_ATOMIC_CLAIM_OUTBOX_ENABLED", "0") == "1"
+                and os.getenv("US_PRACTICE_STANDARD_SELL_ATOMIC_PRECLAIM_SCOPE", "1") == "1"
+            )
             _preclaim_engine = _get_engine_or_none()
             if _preclaim_engine is None:
                 raise RuntimeError("US_CLAIM_SCOPE_DB_UNAVAILABLE")
-            if not _defer_new_buy_scope_check:
-                with _preclaim_engine.begin() as _preclaim_conn:
-                    if (
-                        (side == "SELL" and _legacy_nine_auto_sell_proof is None)
-                        or (side == "BUY" and is_existing_position_buy)
-                    ):
-                        # Same receipt and immutable source immediately before
-                        # the claim boundary, not just a caller-supplied cycle.
-                        from trader.us.execution.recovery_identity import (
-                            bind_existing_standard_order_buy_source,
-                        )
-                        bind_existing_standard_order_buy_source(
-                            intent, conn=_preclaim_conn, scope=_us_claim_scope,
-                            raw_account=_raw_account_key,
-                        )
-                    # A prior unknown one-share legacy stop under a fluctuating
-                    # PnL action key is not a new order entitlement. This checks
-                    # the same native-verified account/epoch/cycle *before* the
-                    # new semantic claim can be created.
-                    _legacy_stop_meta = intent.get("meta") if isinstance(intent.get("meta"), dict) else {}
-                    if (
-                        side == "SELL" and account_env == "practice"
-                        and _legacy_stop_meta.get("us_legacy_forward_management_version")
-                            == "US_LEGACY_NINE_V2_SELL_V1"
-                        and str(intent.get("exit_type") or "") in {
-                            "soft_stop_loss", "persistent_soft_stop_full_exit",
-                            "hard_stop_loss", "hard_stop_full_exit",
-                        }
-                    ):
-                        assert_no_conflicting_us_legacy_stop_claim(
-                            _preclaim_conn, scope=_us_claim_scope,
-                            prospective_action_key=claim_identity.action_key,
-                        )
-                    assert_preexisting_us_claim_scope(
-                        _preclaim_conn, action_key=claim_identity.action_key,
-                        scope=_us_claim_scope,
+            _defer_existing_sell_scope_check = (
+                _defer_existing_sell_scope_check
+                and getattr(getattr(_preclaim_engine, "dialect", None), "name", None) == "postgresql"
+            )
+
+            def _verify_preclaim_source_and_scope(_preclaim_conn):
+                if (
+                    (side == "SELL" and _legacy_nine_auto_sell_proof is None)
+                    or (side == "BUY" and is_existing_position_buy)
+                ):
+                    # Same receipt and immutable source immediately before
+                    # the claim boundary, not just a caller-supplied cycle.
+                    from trader.us.execution.recovery_identity import (
+                        bind_existing_standard_order_buy_source,
                     )
+                    bind_existing_standard_order_buy_source(
+                        intent, conn=_preclaim_conn, scope=_us_claim_scope,
+                        raw_account=_raw_account_key,
+                    )
+                # A prior unknown one-share legacy stop under a fluctuating
+                # PnL action key is not a new order entitlement. This checks
+                # the same native-verified account/epoch/cycle *before* the
+                # new semantic claim can be created.
+                _legacy_stop_meta = intent.get("meta") if isinstance(intent.get("meta"), dict) else {}
+                if (
+                    side == "SELL" and account_env == "practice"
+                    and _legacy_stop_meta.get("us_legacy_forward_management_version")
+                        == "US_LEGACY_NINE_V2_SELL_V1"
+                    and str(intent.get("exit_type") or "") in {
+                        "soft_stop_loss", "persistent_soft_stop_full_exit",
+                        "hard_stop_loss", "hard_stop_full_exit",
+                    }
+                ):
+                    assert_no_conflicting_us_legacy_stop_claim(
+                        _preclaim_conn, scope=_us_claim_scope,
+                        prospective_action_key=claim_identity.action_key,
+                    )
+                assert_preexisting_us_claim_scope(
+                    _preclaim_conn, action_key=claim_identity.action_key,
+                    scope=_us_claim_scope,
+                )
+            if not (_defer_new_buy_scope_check or _defer_existing_sell_scope_check):
+                with _preclaim_engine.begin() as _preclaim_conn:
+                    _verify_preclaim_source_and_scope(_preclaim_conn)
         from trader.us.db.repos import claim_execution_action, record_execution_action_observation
         # Stage A: persist the Claim and an immutable PRE-SUBMIT DB outbox
         # marker atomically.  The existing fsync journal below still proves
@@ -2926,8 +2972,32 @@ def route_order(
             if _account_reservation_required:
                 from trader.us.db.repos import _us_execution_claim_scope
                 from trader.us.execution.account_authority import AccountExecutionAuthority
-                _account_scope = _us_execution_claim_scope()
                 _mode=os.getenv("US_RECONCILE_WORKER_MODE", "LEGACY")
+                _scoped_worker = None
+                _use_worker_scope = (
+                    _mode == "WORKER" and account_env == "practice"
+                    and str(os.getenv("WSL_RUN_MARKET") or "").strip().upper() == "US"
+                    and os.getenv("KIS_ENV") == "practice"
+                    and os.getenv("US_STAGE4_PROCESS_PROOF_REQUIRED") == "1"
+                    and getattr(getattr(_outbox_engine, "dialect", None), "name", None) == "postgresql"
+                    and os.getenv("US_STAGE4_PRECLAIM_SCOPE_FROM_WORKER", "1") == "1"
+                )
+                if _use_worker_scope:
+                    # Reuse only the current unique epoch/account selected
+                    # in this SAME fresh Stage4 read, for this immediate
+                    # claim/lease construction. Every later worker/claim/
+                    # reservation gate remains fresh and independent.
+                    from trader.us.execution.authoritative_reconcile_worker import read_worker_health
+                    _scoped_worker = read_worker_health(env=account_env, include_scope=True)
+                    _account_scope = _scoped_worker.get("reservation_scope")
+                    if (not isinstance(_account_scope, dict)
+                            or _account_scope.get("env") != claim_identity.env
+                            or _account_scope.get("account_id") != claim_identity.account_id
+                            or _account_scope.get("trading_epoch_id") != claim_identity.trading_epoch_id
+                            or _account_scope.get("market") != "US"):
+                        raise RuntimeError("US_PRECLAIM_SCOPED_WRITER_IDENTITY_MISMATCH")
+                else:
+                    _account_scope = _us_execution_claim_scope()
                 if _mode=="RESERVATION_ONLY":
                     from trader.us.execution.reservation_reconcile_worker import (
                         assert_fresh_reservation_worker,
@@ -2946,7 +3016,10 @@ def route_order(
                     # Never trust a stale writer, an earlier execution epoch or
                     # the wrong broker account at the actual submit boundary.
                     from trader.us.execution.authoritative_reconcile_worker import read_worker_health
-                    _worker=read_worker_health(env=_account_scope["env"])
+                    _worker=(
+                        _scoped_worker if _scoped_worker is not None
+                        else read_worker_health(env=_account_scope["env"])
+                    )
                     if (_worker.get("reconcile_status") not in {"OK","WARN"}
                             or _worker.get("replay_status") not in {
                                 "OK","RECOVERED","NO_ACTIVE_CLAIMS",
@@ -2966,16 +3039,14 @@ def route_order(
                 )
             try:
                 with _outbox_engine.begin() as _outbox_conn:
-                    if _defer_new_buy_scope_check:
-                        # Identical scope validator on the same connection,
-                        # before claim acquisition. Failure rolls back before
-                        # any native submit; no cached scope or omitted gate.
+                    if _defer_new_buy_scope_check or _defer_existing_sell_scope_check:
+                        # Exact same original proof and locked scope checks,
+                        # now immediately before claim in the same transaction.
+                        # No cached source, no dropped legacy guard, no lock
+                        # spanning a broker call.
                         if _preclaim_engine is not _outbox_engine:
                             raise RuntimeError("US_CLAIM_SCOPE_DB_CHANGED")
-                        assert_preexisting_us_claim_scope(
-                            _outbox_conn, action_key=claim_identity.action_key,
-                            scope=_us_claim_scope,
-                        )
+                        _verify_preclaim_source_and_scope(_outbox_conn)
                     claim = claim_execution_action(
                         claim_identity,
                         attempt_id=_outbox_attempt,
@@ -3866,7 +3937,13 @@ def route_order(
             else:
                 _tp_quote = _refresh_expired_submitted_tp_quote_once(
                     intent, _tp_quote, symbol=symbol_upper, exchange=exchange,
-                    quote_reader=kis_client.get_us_price,
+                    # The ordinary client cache may retain KIS prices for
+                    # 20s, while TP permits KIS_CACHE only up to 5s. A late
+                    # refresh must use the same bounded native read as the
+                    # CREATED refresh or it simply returns the expired quote.
+                    quote_reader=lambda sym, venue: _read_tp_created_refresh_quote(
+                        kis_client, sym, venue,
+                    ),
                     verify_current_authority=_recheck_all_after_late_tp_get,
                     practice_live_grace=_tp_practice_live_grace,
                     practice_quote_evidence=_tp_practice_quote_evidence,
@@ -3897,6 +3974,12 @@ def route_order(
         # the critical price-age path, and publish only after the call.
         if context is not None and not context.broker_submit_allowed():
             raise KisUSPreSubmitError("US_TICK_AUTHORITY_EXPIRED_BEFORE_HTTP")
+        _assert_native_standard_buy_protection_boundary(
+            native_kis=_native_kis, context=context, side=side,
+            strategy_owner=str(
+                intent.get("strategy_owner") or lifecycle_meta.get("strategy_owner") or ""
+            ).strip().upper(),
+        )
         _route_latency.boundary_source = (
             "NATIVE_KIS_PRE_HTTP_CALLBACK" if _native_kis and callable(set_submit_boundary)
             else "ADAPTER_CALLBACK_ONLY"
