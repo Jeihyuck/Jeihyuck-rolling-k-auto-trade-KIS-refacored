@@ -1,0 +1,3815 @@
+{
+  "repository": "Jeihyuck/Jeihyuck-rolling-k-auto-trade-KIS-refacored",
+  "source_branch": "dual-agent",
+  "cutoff": "2026-12-31T15:45:18Z",
+  "source_head_before": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+  "source_head_after": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+  "previous_compact_commit": "024862fdb3a163c448d7a8ad2bef0a1eb9453a81",
+  "rest_closed_page_sizes": [
+    30,
+    30,
+    30,
+    30,
+    30,
+    30,
+    30,
+    30,
+    30,
+    30,
+    30,
+    30,
+    30,
+    30,
+    30,
+    30,
+    8
+  ],
+  "rest_closed_count": 488,
+  "rest_closed_unmerged_count": 32,
+  "rest_merged_records": [
+    {
+      "pr": 3,
+      "title": "[KR PB1] Fix swing/day exit routing, DB ACK recovery, sizing, filters, and PNL report",
+      "merged_at": "2026-05-21T07:16:39Z",
+      "merge_commit_sha": "f1579aba55370f6d2596d2c75468c0d7919999f6"
+    },
+    {
+      "pr": 6,
+      "title": "US workflows: schedule/timezone updates, session locks, offline KIS HTTP audit and guards; Kis client and PnL validator improvements",
+      "merged_at": "2026-06-09T04:44:11Z",
+      "merge_commit_sha": "bbea5752a26e93e5d7b92fbbe820a1fe9a08bb65"
+    },
+    {
+      "pr": 7,
+      "title": "Fix KR PB1 late-start entry and blocker logging",
+      "merged_at": "2026-06-09T14:18:08Z",
+      "merge_commit_sha": "d4d5dcbe2d26759dc8efac09b2cd352c1bb8a107"
+    },
+    {
+      "pr": 8,
+      "title": "Remove embedded Python heredoc from US workflows and add robust session-lock scripts & runner-start guards",
+      "merged_at": "2026-06-09T15:22:35Z",
+      "merge_commit_sha": "9e928fd624946c3240adfc67e0c493369f62606a"
+    },
+    {
+      "pr": 9,
+      "title": "PB1: Enforce Entry-Exit Plan Contract — build/persist EntryExitPlan and use it for close/restore",
+      "merged_at": "2026-06-10T15:31:27Z",
+      "merge_commit_sha": "374f67dd05479c5b1053a574900a9e8ad16564da"
+    },
+    {
+      "pr": 10,
+      "title": "Fix US AM runner gating and reconcile synthetic fills",
+      "merged_at": "2026-06-12T07:00:56Z",
+      "merge_commit_sha": "b7c3b18a22e0ae75b233c9cff7952ed1dd4b4bb6"
+    },
+    {
+      "pr": 11,
+      "title": "Migrate trading schedules to WSL and enforce safe manual-only GitHub workflows",
+      "merged_at": "2026-06-14T13:47:28Z",
+      "merge_commit_sha": "4681c3c66338d4672d864806b81589b4c5d27805"
+    },
+    {
+      "pr": 13,
+      "title": "Fix US daily report prep status loader import",
+      "merged_at": "2026-06-14T15:09:56Z",
+      "merge_commit_sha": "d7f787fc944f2705cd71fef1848a4775ec40ffc6"
+    },
+    {
+      "pr": 14,
+      "title": "Fix KR WSL sessions and US order gates",
+      "merged_at": "2026-06-15T15:15:49Z",
+      "merge_commit_sha": "656a429d883fc43b74655d99d1222908f5a48222"
+    },
+    {
+      "pr": 15,
+      "title": "Restore WSL KR/US session operating contracts",
+      "merged_at": "2026-06-16T15:21:22Z",
+      "merge_commit_sha": "c0d9a79fdcf9f33710fcdad72a98f84b01d50d98"
+    },
+    {
+      "pr": 16,
+      "title": "Stabilize KR WSL trading sessions",
+      "merged_at": "2026-06-17T15:24:56Z",
+      "merge_commit_sha": "c5259331433e109f903ce8a7dfbda04771f50bb0"
+    },
+    {
+      "pr": 17,
+      "title": "Fix US dual-agent session status and sell idempotency",
+      "merged_at": "2026-06-18T13:25:43Z",
+      "merge_commit_sha": "4e786ffea3141ad31aa781438125fd8053d475a2"
+    },
+    {
+      "pr": 18,
+      "title": "KR: canonical-first artifact validation, prep/runner fixes, close balance WARN, AM locks, pykrx disabled",
+      "merged_at": "2026-06-18T13:58:14Z",
+      "merge_commit_sha": "b62da5afd22872b82076eec970f7f5808574585f"
+    },
+    {
+      "pr": 19,
+      "title": "Stabilize KR canonical final30 injection and classify US max-position sessions as OK_RISK_BLOCKED",
+      "merged_at": "2026-06-19T13:35:05Z",
+      "merge_commit_sha": "0a55c3a5fd067f0c310fe25bf290d966a6abdff9"
+    },
+    {
+      "pr": 20,
+      "title": "Add KR WSL single-instance locks",
+      "merged_at": "2026-06-19T14:01:32Z",
+      "merge_commit_sha": "6b33ce36ab9779839e95efd3baeca5d25526f5ca"
+    },
+    {
+      "pr": 21,
+      "title": "Prevent stale KR prep lock hangs",
+      "merged_at": "2026-06-19T15:16:08Z",
+      "merge_commit_sha": "94056e9f9d550d44e4537225de35b97b10dc53e9"
+    },
+    {
+      "pr": 22,
+      "title": "Fix KR schedule diagnostic false positives",
+      "merged_at": "2026-06-20T02:46:04Z",
+      "merge_commit_sha": "730cb53bb7a33a1640d467635dd95c576116a1f3"
+    },
+    {
+      "pr": 23,
+      "title": "Fix KR final30 gate and session retry contracts",
+      "merged_at": "2026-06-22T13:13:01Z",
+      "merge_commit_sha": "13a5fa86818da78b1a2a4bd35e2a86f105a29c0c"
+    },
+    {
+      "pr": 24,
+      "title": "Separate ADD_BUY vs NEW_BUY risk policy; add .running session locks and WSL flocking",
+      "merged_at": "2026-06-23T13:17:14Z",
+      "merge_commit_sha": "2eab54de65029ac4eef631c33d4517e5063a0adf"
+    },
+    {
+      "pr": 25,
+      "title": "Enforce KR final30 contract across prep and trade",
+      "merged_at": "2026-06-23T15:19:25Z",
+      "merge_commit_sha": "7b2a4e2819363739804f0e836e402b0cf2cad33f"
+    },
+    {
+      "pr": 26,
+      "title": "Fix KR stale locks and scheduled log mail delivery",
+      "merged_at": "2026-06-25T14:59:12Z",
+      "merge_commit_sha": "634079f4fba916dbd2f3baf07eba763803bf1be2"
+    },
+    {
+      "pr": 27,
+      "title": "KR prep: immediate canonical artifact publish, AM DB-rescue, schedule & timeout, KIS provider fixes",
+      "merged_at": "2026-06-26T01:40:12Z",
+      "merge_commit_sha": "c0728856e71d68f293804761b190fb992ca797a9"
+    },
+    {
+      "pr": 28,
+      "title": "KR prep: fast core artifact write, bounded DB/session checks, and KIS flow fail‑soft",
+      "merged_at": "2026-06-26T06:52:01Z",
+      "merge_commit_sha": "63bffa5e3b3f3e579c8baad9115b8f09235288fe"
+    },
+    {
+      "pr": 29,
+      "title": "Fix KR prep core artifact fast path ordering",
+      "merged_at": "2026-06-26T12:15:33Z",
+      "merge_commit_sha": "2bf78cffcf04dad0993bb975fec7610824f48bbe"
+    },
+    {
+      "pr": 31,
+      "title": "KR prep: publish core artifact before DB save and fail-soft aux",
+      "merged_at": "2026-06-26T13:14:46Z",
+      "merge_commit_sha": "700f73474366249a91f9add96d268f858cec4686"
+    },
+    {
+      "pr": 32,
+      "title": "US trade: route exits despite entry watchlist DB timeout",
+      "merged_at": "2026-06-26T15:28:21Z",
+      "merge_commit_sha": "c2caa6560f073ff7be527116dfd1c30fc0f82eb2"
+    },
+    {
+      "pr": 33,
+      "title": "Fix US dual-agent exit-first resilience",
+      "merged_at": "2026-06-27T13:00:15Z",
+      "merge_commit_sha": "e3f98b6d7690fa454b8791c586634afb34600b0e"
+    },
+    {
+      "pr": 34,
+      "title": "Fix KR prep window and artifact handling; KIS marketcap params; balance fail-soft; final30 locking; sell-ACK preservation; DB lock warnings",
+      "merged_at": "2026-06-29T10:47:53Z",
+      "merge_commit_sha": "4b413979fcee4683562ea892ec6dc454c5ad03e9"
+    },
+    {
+      "pr": 35,
+      "title": "US: Separate stop policies, open-vol guard, fill idempotency & daily-report fixes",
+      "merged_at": "2026-06-30T13:17:59Z",
+      "merge_commit_sha": "4c2dc7ecd9502f158e1a47517f95c95b7f54e301"
+    },
+    {
+      "pr": 36,
+      "title": "PB1: build/validate `entry_plan`, use plan for order submission, and preserve retryable session state",
+      "merged_at": "2026-06-30T14:06:38Z",
+      "merge_commit_sha": "8447a5dc5bd1296cf1b7353bc85465f7c740f33b"
+    },
+    {
+      "pr": 37,
+      "title": "Improve US session timeout handling, fills degradation, full-position guard, and daily report reconciliation",
+      "merged_at": "2026-07-01T13:23:56Z",
+      "merge_commit_sha": "9bc46e0b63c0fb545645d1fcff38d96044fd4e39"
+    },
+    {
+      "pr": 39,
+      "title": "Fix PB1 entry plan retry and PM recovery",
+      "merged_at": "2026-07-02T14:03:36Z",
+      "merge_commit_sha": "82652c5d371a01cbb9bc9f7071b7f9d065b322e1"
+    },
+    {
+      "pr": 40,
+      "title": "US: risk-aware BUY sizing, hard-stop full exits, balance-delta reconcile, reporting and launcher fixes",
+      "merged_at": "2026-07-04T14:33:10Z",
+      "merge_commit_sha": "0d047eadf90c1b80a5051957af269cd437b605c8"
+    },
+    {
+      "pr": 41,
+      "title": "PB1: style-specific final30 gates, relax Minervini bridge, PM dedupe and DB lock timeout fixes",
+      "merged_at": "2026-07-05T14:07:53Z",
+      "merge_commit_sha": "21f8c1c4df5421c36b50cd487ad1bb984adb7385"
+    },
+    {
+      "pr": 42,
+      "title": "Fix KR practice order submit path: ensure entry->API submit, force-min-trade & price/ATR fallbacks",
+      "merged_at": "2026-07-06T13:58:57Z",
+      "merge_commit_sha": "3b73fc0c1eb228b015fcfb5fffced682fcfb060d"
+    },
+    {
+      "pr": 43,
+      "title": "Improve US session tick timeout, cache prep/watchlist, and strengthen daily report",
+      "merged_at": "2026-07-07T06:02:20Z",
+      "merge_commit_sha": "9b6a62734c0538edae656b2363124d698ec99be7"
+    },
+    {
+      "pr": 44,
+      "title": "Fix KR entry price normalization, entry_mode UnboundLocalError, and balance fail-soft handling",
+      "merged_at": "2026-07-07T07:52:28Z",
+      "merge_commit_sha": "7e931344b8521cf285b6d1478caf84b2dcd8d886"
+    },
+    {
+      "pr": 45,
+      "title": "US: Broker cash/qty hard checks, reconcile state split, and unified daily report output",
+      "merged_at": "2026-07-08T08:41:38Z",
+      "merge_commit_sha": "7726e457c0bd81bdc2e93e0b1e0e76263927b962"
+    },
+    {
+      "pr": 46,
+      "title": "Add US rotation-aware prep allocation and cluster-aware final30 selection",
+      "merged_at": "2026-07-08T11:04:03Z",
+      "merge_commit_sha": "52db25626fc59b2066cee96ce6b6b63ee648d02a"
+    },
+    {
+      "pr": 47,
+      "title": "PR47 — Enforce rotation cluster caps, portfolio cluster guard, session .done separation, and daily-report fallback",
+      "merged_at": "2026-07-09T04:51:41Z",
+      "merge_commit_sha": "913b655c06bec37ed5a86718dd8fcd2012bf4548"
+    },
+    {
+      "pr": 48,
+      "title": "PR48: US long-only market-state overlay (defense + risk-on profit-capture)",
+      "merged_at": "2026-07-09T10:03:35Z",
+      "merge_commit_sha": "d6bdc93242802c798c2fc99afb226e99dae7b1bd"
+    },
+    {
+      "pr": 49,
+      "title": "PR49: KR Market State Overlay v2 — KOSPI/KOSDAQ + Sector Rotation, Growth Defense & Profit-Capture",
+      "merged_at": "2026-07-09T13:26:30Z",
+      "merge_commit_sha": "d8d006df1305c4729f1a06b4d203c5bab94bf6d0"
+    },
+    {
+      "pr": 50,
+      "title": "PR49 restore: KR Market State Overlay v2 review branch",
+      "merged_at": "2026-07-09T14:59:58Z",
+      "merge_commit_sha": "9395f40e8524cc97f88e4bf7627705d72ab3f2ba"
+    },
+    {
+      "pr": 52,
+      "title": "Add US leading-indicator market regime, contract fields, and regime-based caps/entry controls",
+      "merged_at": "2026-07-10T10:46:55Z",
+      "merge_commit_sha": "94fd54f1353ea8cdf0d815ad1f1b1b2ef4bdb3eb"
+    },
+    {
+      "pr": 53,
+      "title": "Fix NASDAQ exchange aliases, preserve final30 under RISK_OFF, and improve cap/crash logic",
+      "merged_at": "2026-07-10T13:29:34Z",
+      "merge_commit_sha": "843427b9cbe60b7bc610e439762a91787838c272"
+    },
+    {
+      "pr": 54,
+      "title": "Allow safe underfilled US final30 contracts with scaled entry limits",
+      "merged_at": "2026-07-10T14:29:52Z",
+      "merge_commit_sha": "dd68bfd4226d4487dba644c8907b3f9fffb01b94"
+    },
+    {
+      "pr": 55,
+      "title": "Make prep_runner use prep_contract as authoritative source for trade gate and status",
+      "merged_at": "2026-07-10T15:05:45Z",
+      "merge_commit_sha": "bf5381f9849fd42e9ec971a5282be5c28dd68d64"
+    },
+    {
+      "pr": 56,
+      "title": "Fix US prep dispatcher exit policy",
+      "merged_at": "2026-07-10T15:22:42Z",
+      "merge_commit_sha": "858e3d16dc949e2becba8fca807e5e2db10c4c55"
+    },
+    {
+      "pr": 57,
+      "title": "Make US prep guard contract-authoritative; improve DB fallback, logs, exit codes, and daily-report fallback",
+      "merged_at": "2026-07-11T02:18:00Z",
+      "merge_commit_sha": "f7af89b6930e969c4660573c1a0822462b7e1586"
+    },
+    {
+      "pr": 58,
+      "title": "Fix US tick underfilled final30 entry gate",
+      "merged_at": "2026-07-11T14:15:20Z",
+      "merge_commit_sha": "5efc8c68f4a833223d3bbe5c1a4f13251ef21d44"
+    },
+    {
+      "pr": 59,
+      "title": "Persist US position lifecycle and add staged trend/time exits",
+      "merged_at": "2026-07-12T14:53:29Z",
+      "merge_commit_sha": "11a24ba0e4876130221cdf8fcaf2f42e1215e503"
+    },
+    {
+      "pr": 60,
+      "title": "Recover KR/US WSL trading control plane",
+      "merged_at": "2026-07-13T15:40:45Z",
+      "merge_commit_sha": "c916fe050673b4e8a74440d9fca7fc5b7011b13a"
+    },
+    {
+      "pr": 61,
+      "title": "Split US prep permissions and preserve exit/close liveness when Final30/cluster caps block entries",
+      "merged_at": "2026-07-14T01:57:35Z",
+      "merge_commit_sha": "d771290b9489661182766085dc75ab9530fafded"
+    },
+    {
+      "pr": 62,
+      "title": "Fix KR close liquidation guardrails",
+      "merged_at": "2026-07-14T09:47:17Z",
+      "merge_commit_sha": "a6d554df48bf715ec2060b95060a89299523925d"
+    },
+    {
+      "pr": 63,
+      "title": "Fix US prep volume-missing universe fallback",
+      "merged_at": "2026-07-14T15:08:57Z",
+      "merge_commit_sha": "1a1f9554b187895209df1e9417090464d887e224"
+    },
+    {
+      "pr": 67,
+      "title": "Fix US scheduler/prep guard, exit-only fallback, and daily report reconciliation",
+      "merged_at": "2026-07-16T10:44:52Z",
+      "merge_commit_sha": "530edb7d069fda3c6cf32c5d41faa020d54de6b6"
+    },
+    {
+      "pr": 68,
+      "title": "Fix all US dual-agent execution, identity, reconcile, restart, and reporting failures",
+      "merged_at": "2026-07-19T02:19:29Z",
+      "merge_commit_sha": "69bc1ec3f1a6fa2bf9a288de3ae3e5f0b0314aac"
+    },
+    {
+      "pr": 69,
+      "title": "Fix KR PB1 finalization and buyable backfill",
+      "merged_at": "2026-07-19T12:36:11Z",
+      "merge_commit_sha": "4b104927a27a0ba7adfd4b02655ef871971ada73"
+    },
+    {
+      "pr": 70,
+      "title": "Fix KR/US Ubuntu canonical path and KR session trading stability",
+      "merged_at": "2026-07-20T10:46:23Z",
+      "merge_commit_sha": "87f15fa48b48d0fd6ea8d1e1fc9c5c9ae5c7e653"
+    },
+    {
+      "pr": 71,
+      "title": "Fix authoritative US position snapshot stale-close typing and safety",
+      "merged_at": "2026-07-20T14:31:33Z",
+      "merge_commit_sha": "43f769ebdcc4ffbcc34cde0ba726091cf39230a0"
+    },
+    {
+      "pr": 72,
+      "title": "fix(us): reconcile zero-padded KIS fill order numbers",
+      "merged_at": "2026-07-21T07:32:50Z",
+      "merge_commit_sha": "8cdb48ecee85f554817d759e5e7c4363791b6bfa"
+    },
+    {
+      "pr": 73,
+      "title": "fix(kr): prevent PB1 advisory lock false-OK sessions",
+      "merged_at": "2026-07-21T11:04:38Z",
+      "merge_commit_sha": "1b1aa23390e290710eea1e740c5ad13195b53add"
+    },
+    {
+      "pr": 74,
+      "title": "fix(us): prevent fill reconcile bind failures and stale AM locks",
+      "merged_at": "2026-07-21T14:50:35Z",
+      "merge_commit_sha": "d2d6c0d82cce19d3de4d05975c4ae3da6ee0ba06"
+    },
+    {
+      "pr": 75,
+      "title": "fix(us): block orders until failed ACKs reconcile",
+      "merged_at": "2026-07-22T07:12:00Z",
+      "merge_commit_sha": "06c38e5393e4954b50684079f0a277ea0ba0344d"
+    },
+    {
+      "pr": 76,
+      "title": "Enforce Windows-only KR/US trading scheduler ownership",
+      "merged_at": "2026-07-22T10:41:51Z",
+      "merge_commit_sha": "5c97530d7bcdcce04b5d71af73842c190b666ebd"
+    },
+    {
+      "pr": 77,
+      "title": "fix: harden PR #76 scheduler and ignore stale KR/US repo paths",
+      "merged_at": "2026-07-22T15:21:14Z",
+      "merge_commit_sha": "40a1e60e1e6c07255a4024f7cb9b134cf973a0b9"
+    },
+    {
+      "pr": 78,
+      "title": "Harden market log mail pipeline: fail-closed collectors, session logging, and scheduler installer",
+      "merged_at": "2026-07-27T14:00:22Z",
+      "merge_commit_sha": "7aaafd8f158ce05c21eb1cb9f922a6027cab7e61"
+    },
+    {
+      "pr": 79,
+      "title": "Fix Windows scheduler installer and verifier runtime failures",
+      "merged_at": "2026-07-27T14:43:03Z",
+      "merge_commit_sha": "7394271114c92b85aacee9dd9d1061926e4931c0"
+    },
+    {
+      "pr": 80,
+      "title": "Fix scheduler install marker shell quoting",
+      "merged_at": "2026-07-27T14:52:34Z",
+      "merge_commit_sha": "296d1e7aca4105b9603369d31fb4ee25ea269350"
+    },
+    {
+      "pr": 81,
+      "title": "Do not fail scheduler installation on historical task results",
+      "merged_at": "2026-07-28T13:02:37Z",
+      "merge_commit_sha": "654292212d3417e1fadf52b5346eb2f5b507d416"
+    },
+    {
+      "pr": 82,
+      "title": "Write scheduler install marker through WSL stdin",
+      "merged_at": "2026-07-28T13:40:18Z",
+      "merge_commit_sha": "cfc22f5a409f2199f7cc8f324b48537077e95ca5"
+    },
+    {
+      "pr": 83,
+      "title": "Fix US Prep exchange registry preparation before daily sync",
+      "merged_at": "2026-07-28T15:30:30Z",
+      "merge_commit_sha": "ab30e7d3c8f1b0471461abe6bec9c2753b9b1f5f"
+    },
+    {
+      "pr": 84,
+      "title": "Remove KRX/PyKRX hard gates from KR scheduled runtime",
+      "merged_at": "2026-07-29T14:40:50Z",
+      "merge_commit_sha": "6ac7d929d78133d8aeb9f4d960e17645a8503191"
+    },
+    {
+      "pr": 85,
+      "title": "Harden US prep quality gates and preserve JSON log archives",
+      "merged_at": "2026-07-30T07:56:13Z",
+      "merge_commit_sha": "21bcca8724a69323bd7a2bd7e2ab235151ba5e01"
+    },
+    {
+      "pr": 86,
+      "title": "Fix KR mail final30 evidence date resolution",
+      "merged_at": "2026-07-30T14:39:32Z",
+      "merge_commit_sha": "c3956a9574d75c5fb207a3895a2385da60700a08"
+    },
+    {
+      "pr": 87,
+      "title": "feat(us): allow limited entries after confirmed crash rebound",
+      "merged_at": "2026-07-31T07:23:27Z",
+      "merge_commit_sha": "c02ea6241dc27dcd1b77ab160bb5c592b4e7fac0"
+    },
+    {
+      "pr": 89,
+      "title": "[P0][KR] Unify KOSPI/KOSDAQ regime gating, remove legacy 229200 regime path",
+      "merged_at": "2026-08-02T14:30:47Z",
+      "merge_commit_sha": "428daf0e72addea7802f68f6adae3f223b9a970d"
+    },
+    {
+      "pr": 90,
+      "title": "Fix US market-state filtering before top-N entry selection",
+      "merged_at": "2026-08-02T02:12:23Z",
+      "merge_commit_sha": "ea2ffd8a2a8fd5804e2e1751bdc2ce3809d3ff97"
+    },
+    {
+      "pr": 91,
+      "title": "[P0] Fix undefined KR prep benchmark references",
+      "merged_at": "2026-08-03T14:23:13Z",
+      "merge_commit_sha": "a2d36a98d5883a33b6e3dfd86f521e2bc69b8d6c"
+    },
+    {
+      "pr": 92,
+      "title": "Fix US take-profit and reconciliation safety",
+      "merged_at": "2026-08-04T08:13:19Z",
+      "merge_commit_sha": "54051fc1b345852fb6e062641e555a89506e3248"
+    },
+    {
+      "pr": 93,
+      "title": "Make preflight non-blocking for dirty working trees, add controlled sync, and fix US fills/avg-price reconciliation",
+      "merged_at": "2026-08-11T07:04:06Z",
+      "merge_commit_sha": "59ea486e83bcbb1176b7acd95449a6d4281ac46f"
+    },
+    {
+      "pr": 94,
+      "title": "Add isolated TQQQ Infinite V3 sleeve with additive migration and guarded integration (disabled by default)",
+      "merged_at": "2026-08-11T14:22:18Z",
+      "merge_commit_sha": "7a1f70bfa228b14289ef024563bd814338f760e1"
+    },
+    {
+      "pr": 95,
+      "title": "feat(us): TQQQ Infinite ADAPTIVE_RUNWAY_V2 — quote guard, CHOP & Capital Preservation",
+      "merged_at": "2026-08-12T08:24:53Z",
+      "merge_commit_sha": "20bf0a8666a4184166d94729be7b247d02eeb9d7"
+    },
+    {
+      "pr": 96,
+      "title": "PR96: Prevent stale locks from blocking trading sessions",
+      "merged_at": "2026-08-12T15:00:00Z",
+      "merge_commit_sha": "d0a081f2df6d42b0c6593686af90547bbb4652df"
+    },
+    {
+      "pr": 100,
+      "title": "feat(kr): add isolated KR_INFINITE_V1 adaptive infinite-buy sleeve (additive migration & tests)",
+      "merged_at": "2026-08-14T08:16:26Z",
+      "merge_commit_sha": "80526ad16d5c6e229b406bf7feb58fee25b8c16b"
+    },
+    {
+      "pr": 101,
+      "title": "fix(kr): isolate position cycles and block stale-metadata exits",
+      "merged_at": "2026-08-14T10:15:11Z",
+      "merge_commit_sha": "5be448bdf85c51f6377194e697a0fc233f1ffe30"
+    },
+    {
+      "pr": 102,
+      "title": "fix(us): isolate TQQQ Infinite order ownership and remove TQQQ from standard US flows",
+      "merged_at": "2026-08-16T13:48:49Z",
+      "merge_commit_sha": "d8ef08b030017cf657b5e456a64af800477dc2fb"
+    },
+    {
+      "pr": 103,
+      "title": "Enforce adaptive TP regime maps and adaptive-first exits for KR 122630 and US TQQQ",
+      "merged_at": "2026-08-21T09:43:56Z",
+      "merge_commit_sha": "fbb211a321fb76720aa55ee6e2e6bd136bc9be0e"
+    },
+    {
+      "pr": 104,
+      "title": "Fix US sell PnL audit, duplicate-exit classification, reconcile, exit-merge and session summary counts",
+      "merged_at": "2026-08-23T13:11:58Z",
+      "merge_commit_sha": "929a4ac600a986adce745255759040afe1c89f8a"
+    },
+    {
+      "pr": 105,
+      "title": "Fix KR/US opening BUY gate and KR sell state handling",
+      "merged_at": "2026-08-25T07:46:52Z",
+      "merge_commit_sha": "728049d376ca0a77a9db96ed1246e9284303c79d"
+    },
+    {
+      "pr": 106,
+      "title": "Enforce KR execution-state consistency (lifecycle, balance snapshot, durable sell guard, reconciliation)",
+      "merged_at": "2026-08-31T14:20:02Z",
+      "merge_commit_sha": "267a7f4f0a2f943f57bdfc22de2c6ddb6684319c"
+    },
+    {
+      "pr": 107,
+      "title": "Fix US tick timeout observability, tick-scoped context, and order economics (JNJ notional)",
+      "merged_at": "2026-09-01T06:28:31Z",
+      "merge_commit_sha": "a54bb79cd45cb456f3207de49724abdc0c5d5928"
+    },
+    {
+      "pr": 108,
+      "title": "Enforce KR/US execution integrity: PB1 SELL economics, shared tick deadline, deadline-aware KIS retries, POLICY_MISSING & TP progression fixes",
+      "merged_at": "2026-09-02T07:12:56Z",
+      "merge_commit_sha": "7e671ec95838773e5c97131e9521f604f52ccadd"
+    },
+    {
+      "pr": 109,
+      "title": "Fix scoped execution lifecycle and Infinite partial rollover",
+      "merged_at": "2026-09-03T13:41:30Z",
+      "merge_commit_sha": "733a1d52fc4a0af22d4f5d1436d0aac3de0b4d51"
+    },
+    {
+      "pr": 111,
+      "title": "Fix PR108 production integrity: Infinite lifecycle, SELL liveness, KR duplicate orders",
+      "merged_at": "2026-09-05T07:05:14Z",
+      "merge_commit_sha": "40adf43b4fd53b360f701da2210053b7db831625"
+    },
+    {
+      "pr": 113,
+      "title": "Add AI-safe maintenance docs and execution boundary map for dual-agent refactor",
+      "merged_at": "2026-09-06T14:35:53Z",
+      "merge_commit_sha": "fdfa923ed9fada561ab48dc1e9f0cda6e96f21bd"
+    },
+    {
+      "pr": 115,
+      "title": "Repair KR 2026-09-07 runtime recovery and isolate KR Infinite",
+      "merged_at": "2026-09-07T15:24:17Z",
+      "merge_commit_sha": "b75a93f35096e44f1d46ca64ee8620467c5c4c0f"
+    },
+    {
+      "pr": 117,
+      "title": "Fix PR111 US live execution regressions: BUY economics, TQQQ TTL, soft-stop idempotency",
+      "merged_at": "2026-09-09T10:30:53Z",
+      "merge_commit_sha": "7cc06e58b2f8e2d1b07caae28a43475fa810f1a0"
+    },
+    {
+      "pr": 119,
+      "title": "Fix KR live exit integrity: stale Infinite SELL, POLICY_MISSING authority, Close recovery",
+      "merged_at": "2026-09-09T11:28:17Z",
+      "merge_commit_sha": "09e06ed7cc1e1494aff41f709e93020f4ab8dbc2"
+    },
+    {
+      "pr": 120,
+      "title": "Fix KR/US accounting truth: separate equity, risk capital, holdings MV and PnL units",
+      "merged_at": "2026-09-10T03:13:25Z",
+      "merge_commit_sha": "8d975deb2249b122c48be831125f388bbba0e6bb"
+    },
+    {
+      "pr": 121,
+      "title": "PR121: US/KR log mail degraded-delivery and completed-trade-date recovery",
+      "merged_at": "2026-09-11T07:03:45Z",
+      "merge_commit_sha": "695a33da234ca32f293a0c33bba3c2961374a187"
+    },
+    {
+      "pr": 125,
+      "title": "Fix KR broker-truth reconciliation, Infinite stale pending, and lifecycle recovery",
+      "merged_at": "2026-09-12T01:31:42Z",
+      "merge_commit_sha": "915af8af65d6b76a265a469fc36bfa326fbc291e"
+    },
+    {
+      "pr": 126,
+      "title": "Fix US TQQQ stale-pending starvation, TP cost-basis freshness, and audit truth",
+      "merged_at": "2026-09-12T13:27:40Z",
+      "merge_commit_sha": "3c865465d63136697e56bc55e15d5b21b97ffa53"
+    },
+    {
+      "pr": 127,
+      "title": "Fix residual KR/US runtime integrity: quote freshness, exit truth, TQQQ liveness, timeout I/O, close phase",
+      "merged_at": "2026-09-12T16:13:13Z",
+      "merge_commit_sha": "2086cafd960b5e88b095763f5d1a4bb0c6fce4a1"
+    },
+    {
+      "pr": 128,
+      "title": "PR128: close post-127 runtime integrity gaps",
+      "merged_at": "2026-09-13T13:22:34Z",
+      "merge_commit_sha": "22234ff292a5b8e5b23a32cd16cb4badf64b7f7a"
+    },
+    {
+      "pr": 129,
+      "title": "P0: preserve KR/US policy and TP lifecycle",
+      "merged_at": "2026-09-14T11:51:08Z",
+      "merge_commit_sha": "eb7c963c8cc69ff33c43b1d0db40b0ee736b66b2"
+    },
+    {
+      "pr": 130,
+      "title": "P0: eliminate TQQQ stale-pending BUY starvation",
+      "merged_at": "2026-09-15T06:05:04Z",
+      "merge_commit_sha": "1e27a21829921d7095bbc211c3ccd861c7602c5d"
+    },
+    {
+      "pr": 131,
+      "title": "P0: close KR Sep-15 execution, adoption, and Infinite liveness gaps",
+      "merged_at": "2026-09-15T08:40:02Z",
+      "merge_commit_sha": "d69d4b9d59af28075bdc5c5c743d0335f7dc00bf"
+    },
+    {
+      "pr": 132,
+      "title": "P0 KR/US: restore execution integrity, policy adoption, Infinite reconciliation and US runtime safeguards",
+      "merged_at": "2026-09-17T11:18:59Z",
+      "merge_commit_sha": "3af62255b4eb9abd0844095c33cfbdb47ca4279b"
+    },
+    {
+      "pr": 133,
+      "title": "P0 KR/US: make BUY entry contracts authoritative for SELL execution",
+      "merged_at": "2026-09-18T10:58:05Z",
+      "merge_commit_sha": "d6ee08f89cc88ed5e99fc1e0b02b835953680528"
+    },
+    {
+      "pr": 135,
+      "title": "P0 KR/US: enforce immutable BUY reason contract through SELL lifecycle",
+      "merged_at": "2026-09-20T08:33:57Z",
+      "merge_commit_sha": "a370f33f46345c7abbb11927b0b32d7b4d91773b"
+    },
+    {
+      "pr": 137,
+      "title": "P0 KR/US: preserve old practice DB and start on a fresh database",
+      "merged_at": "2026-09-20T15:42:27Z",
+      "merge_commit_sha": "650326132f977c08e49dd590e71470271e4d825e"
+    },
+    {
+      "pr": 138,
+      "title": "P0 KR/US: revert PR137 and restore unified trading epoch on PR135 baseline",
+      "merged_at": "2026-09-21T07:40:45Z",
+      "merge_commit_sha": "b6b35a2da1774f98392cb1a96b5f5ab570fee6d8"
+    },
+    {
+      "pr": 139,
+      "title": "P1 KR: fix PR138 epoch broker-flat daily order query",
+      "merged_at": "2026-09-21T13:53:33Z",
+      "merge_commit_sha": "158a54c7a33b333a492cd35b80eddda8d6b960b5"
+    },
+    {
+      "pr": 140,
+      "title": "P0 KR/US: WebSocket-first prices and repair KR pre-submit retry lifecycle",
+      "merged_at": "2026-09-22T06:11:28Z",
+      "merge_commit_sha": "a6d037187f0f4118520a5eaaaa72595cc3a2ae8c"
+    },
+    {
+      "pr": 141,
+      "title": "P0 KR: recover tick timeouts, repair reconcile run identity, preserve broker-truth budget",
+      "merged_at": "2026-09-22T10:58:50Z",
+      "merge_commit_sha": "8021af7e3992052d670b84887bfaa3202f5d75a8"
+    },
+    {
+      "pr": 144,
+      "title": "P0 KR/US: fence ambiguous broker submits and preserve staged TP exits",
+      "merged_at": "2026-09-23T08:47:01Z",
+      "merge_commit_sha": "fd44111ee7daf1d817706862000424a91e8fbb93"
+    },
+    {
+      "pr": 145,
+      "title": "P1 US: reduce tick deadline pressure and harden PnL/accounting reports",
+      "merged_at": "2026-09-24T05:41:51Z",
+      "merge_commit_sha": "2019020b55f7263eb03cacedba7787238465ef51"
+    },
+    {
+      "pr": 146,
+      "title": "P1 KR/US: preserve entry contracts and harden US cancel/reconcile path",
+      "merged_at": "2026-09-25T11:04:53Z",
+      "merge_commit_sha": "2d4cec13276cd1b2b6aa57a675ae35b1d5468b7f"
+    },
+    {
+      "pr": 147,
+      "title": "P0 KR: repair broker-truth convergence and tick liveness",
+      "merged_at": "2026-09-28T05:57:07Z",
+      "merge_commit_sha": "1372604b4c6010f4abeaf66714ea7000d916c31c"
+    },
+    {
+      "pr": 148,
+      "title": "P0 KR: converge Sep-29 broker truth and preserve cross-day entry contracts",
+      "merged_at": "2026-09-29T08:39:37Z",
+      "merge_commit_sha": "bcf69b8027ea9badc0165c8be4b57b4b879bc8bd"
+    },
+    {
+      "pr": 149,
+      "title": "P1 KR: restore PB1 tick liveness and close PR140 pretrade quote gap",
+      "merged_at": "2026-09-30T05:56:20Z",
+      "merge_commit_sha": "e61f4628b0447ab95ec75a47a09970914c2e5a1e"
+    },
+    {
+      "pr": 150,
+      "title": "P0 US: stop duplicate PREP recovery on valid warning contracts",
+      "merged_at": "2026-09-30T07:49:45Z",
+      "merge_commit_sha": "387ca1de1bd0b747f422a58ed7c29311dde4f114"
+    },
+    {
+      "pr": 151,
+      "title": "P0 US: make trade sessions the sole KIS WebSocket owner",
+      "merged_at": "2026-09-30T07:12:06Z",
+      "merge_commit_sha": "7692cf75814fe050e14cc3d48d30156bebad0b4e"
+    },
+    {
+      "pr": 152,
+      "title": "P0/P1 US: isolate TQQQ runtime gate and keep cluster exposure consistent",
+      "merged_at": "2026-09-30T07:49:59Z",
+      "merge_commit_sha": "11eb1d67d3922c81723ff606264c9032ae308b37"
+    },
+    {
+      "pr": 154,
+      "title": "P1 US: restore PB1 entry liveness and cross-day min-hold timing",
+      "merged_at": "2026-10-01T05:36:22Z",
+      "merge_commit_sha": "5a2c3fb86f01ad30fd8dc22f3fe2eb001abc5626"
+    },
+    {
+      "pr": 155,
+      "title": "Stabilization 1/5: KR/US execution state contract and durable submit claims",
+      "merged_at": "2026-10-05T10:42:12Z",
+      "merge_commit_sha": "59088af23a345091522001a638ba69effbedd228"
+    },
+    {
+      "pr": 157,
+      "title": "Stabilization 3/5: KR unresolved ACK recovery and SELL liveness",
+      "merged_at": "2026-10-05T13:53:28Z",
+      "merge_commit_sha": "89e65ebc2a4ce40a4c5de8e9e9d4ea1bb5278447"
+    },
+    {
+      "pr": 158,
+      "title": "Stabilization 4/5: KR/US BUY-to-SELL lifecycle and contract recovery",
+      "merged_at": "2026-10-05T14:11:29Z",
+      "merge_commit_sha": "69b154b95037e8432999f0964e42eb40d1bf0a5f"
+    },
+    {
+      "pr": 159,
+      "title": "Stabilization 5/5: runtime liveness, production replay, owner wiring, and close integrity",
+      "merged_at": "2026-10-05T14:46:27Z",
+      "merge_commit_sha": "d928a7882ef8744de551a89ef8471d04afe45517"
+    },
+    {
+      "pr": 162,
+      "title": "Stabilization 2/5 (restacked): US ambiguous ACK recovery and broker-truth attribution",
+      "merged_at": "2026-10-05T13:40:25Z",
+      "merge_commit_sha": "17a072bb33899dcf2a6e20f5d7f8c8ced7e18229"
+    },
+    {
+      "pr": 163,
+      "title": "P1 US: preserve confirmed persistent soft-stop full-exit escalation",
+      "merged_at": "2026-10-06T06:40:46Z",
+      "merge_commit_sha": "a23ed17b389728a5ceb02f15b55f2320c823c4cd"
+    },
+    {
+      "pr": 164,
+      "title": "P1 KR: converge execution claims, SELL quantity, lifecycle and entry retries",
+      "merged_at": "2026-10-06T10:16:21Z",
+      "merge_commit_sha": "e2501608ecb6c97f08f5d0aa115309ba12c75a58"
+    },
+    {
+      "pr": 165,
+      "title": "Phase 2/4: add KR/US shared settlement evidence and atomic application ledger",
+      "merged_at": "2026-10-06T10:17:06Z",
+      "merge_commit_sha": "ea33f10c90cebc66d45500266a041fa8ebc0fbae"
+    },
+    {
+      "pr": 166,
+      "title": "Phase 3/4: KR/US settlement shadow adapters and read-only reconciliation probes",
+      "merged_at": "2026-10-06T10:17:41Z",
+      "merge_commit_sha": "bc0256bd547b762fc0cf878f7b3de60e1fd3c0b1"
+    },
+    {
+      "pr": 168,
+      "title": "Phase 4/4: KR/US settlement integrity health and fail-closed release gates",
+      "merged_at": "2026-10-06T10:18:11Z",
+      "merge_commit_sha": "2bd566dc68a36d31ede8a0ae50cc70f0635e1721"
+    },
+    {
+      "pr": 169,
+      "title": "fix(us): P1 TP final-share safety and broker-open close truth (2026-10-06)",
+      "merged_at": "2026-10-07T06:37:23Z",
+      "merge_commit_sha": "8d4cd5228b55e5dbfef605b1867b7edc0a33c0ab"
+    },
+    {
+      "pr": 170,
+      "title": "perf(us): PB1 sustained tick latency and entry liveness (stacked on #169)",
+      "merged_at": "2026-10-07T06:44:43Z",
+      "merge_commit_sha": "480a4727d810bcfe48b32147dccbe40d89c72073"
+    },
+    {
+      "pr": 171,
+      "title": "fix(us): scope PB1 lifecycle zero-close by strategy owner (stacked on #170)",
+      "merged_at": "2026-10-07T06:50:57Z",
+      "merge_commit_sha": "d314c3ae89b985248cc95f67ffa060bd45b8ad26"
+    },
+    {
+      "pr": 173,
+      "title": "P0 KR: recover KIS token and balance liveness",
+      "merged_at": "2026-10-07T10:18:17Z",
+      "merge_commit_sha": "86198e8c4f05e21cf3a714031222edbb4e657530"
+    },
+    {
+      "pr": 174,
+      "title": "P0 KR: restore close owner exit-policy liveness",
+      "merged_at": "2026-10-07T10:18:57Z",
+      "merge_commit_sha": "058873416dd2e36e6f9f37c6621c9f3674a6ee24"
+    },
+    {
+      "pr": 175,
+      "title": "P1 KR: guarded atomic settlement writer cutover",
+      "merged_at": "2026-10-07T10:27:33Z",
+      "merge_commit_sha": "639ef253499a59d3f2c4b8f42817452a4643a5aa"
+    },
+    {
+      "pr": 176,
+      "title": "P1 US: guarded atomic settlement writer cutover",
+      "merged_at": "2026-10-07T10:31:53Z",
+      "merge_commit_sha": "0e2d37131f91017284c5ba7d2e7845c128cd2363"
+    },
+    {
+      "pr": 177,
+      "title": "P1/P2 US: preserve legacy frozen TP, broker-safe protective exit recovery, repair proven TP fills",
+      "merged_at": "2026-10-08T07:23:36Z",
+      "merge_commit_sha": "910e1ae36673ca2e111b08b59ce025c7bc737370"
+    },
+    {
+      "pr": 178,
+      "title": "P0 KR 10/08: restore proven immutable PB1 BUY contract and idempotent watermark",
+      "merged_at": "2026-10-08T10:19:11Z",
+      "merge_commit_sha": "3bcb75b38d07e5803d4bec6008b7e904dbe6d16c"
+    },
+    {
+      "pr": 179,
+      "title": "P0 KR 10/08: fence unknown SELL and persist genuine KIS broker identity separately",
+      "merged_at": "2026-10-08T10:09:10Z",
+      "merge_commit_sha": "b491adbc20dd170234ff8b4c82466ff7c59b10dc"
+    },
+    {
+      "pr": 180,
+      "title": "P2 KR 10/08: persist pinned PB1 runtime revision in runs.git_sha",
+      "merged_at": "2026-10-08T10:20:00Z",
+      "merge_commit_sha": "d73886f6df00352cc1fb621591ec24ce346ca860"
+    },
+    {
+      "pr": 181,
+      "title": "P1 KR 10/08: fail-visible audit for SELL prices and unresolved realized PnL",
+      "merged_at": "2026-10-08T10:19:38Z",
+      "merge_commit_sha": "7a155361b13488a851685b42db2b1d486effef89"
+    },
+    {
+      "pr": 182,
+      "title": "P1 KR 10/08: monotonic KIS limiter and measurable bounded balance-fetch failures",
+      "merged_at": "2026-10-08T10:04:17Z",
+      "merge_commit_sha": "d90ec25fc7dc6d78d97ded1b407af10a89376289"
+    },
+    {
+      "pr": 184,
+      "title": "fix(us): distinguish claim conflicts from duplicate broker submits (Oct 08 incident)",
+      "merged_at": "2026-10-09T07:11:21Z",
+      "merge_commit_sha": "44a07749d0ea0255e06d1d63c35845fd49edcd96"
+    },
+    {
+      "pr": 185,
+      "title": "perf(us): instrument tick phase budget and residual latency (Oct 08)",
+      "merged_at": "2026-10-09T07:11:43Z",
+      "merge_commit_sha": "1f0b48a9a1c7e35df5f9b4044a3e1e70738f461c"
+    },
+    {
+      "pr": 186,
+      "title": "audit(us): cross-check broker/local fills and close integrity (Oct 08)",
+      "merged_at": "2026-10-09T07:11:59Z",
+      "merge_commit_sha": "d81a7b383bff84c335804f63c7352530270fa3e5"
+    },
+    {
+      "pr": 187,
+      "title": "fix(us): audit stale cross-day TP claims without deleting broker safety evidence",
+      "merged_at": "2026-10-09T12:27:38Z",
+      "merge_commit_sha": "e08b69ad1fb5cbb0cec67e43432701a5178c609b"
+    },
+    {
+      "pr": 188,
+      "title": "fix(kr, P0): correct entry RS units and reject mislabeled emergency universe",
+      "merged_at": "2026-10-11T06:38:48Z",
+      "merge_commit_sha": "3610433e03d9e1a12ed4df202ebe9c97901e7dfd"
+    },
+    {
+      "pr": 189,
+      "title": "feat(kr): preserve independently proven VCP/Minervini buy-to-exit provenance",
+      "merged_at": "2026-10-11T06:40:19Z",
+      "merge_commit_sha": "a1cd79862edb00b6d22d4a2c17017676144922af"
+    },
+    {
+      "pr": 190,
+      "title": "feat(us): select independently proven Minervini/VCP entries without pullback fallback",
+      "merged_at": "2026-10-11T06:42:00Z",
+      "merge_commit_sha": "55a1353b06c9da69c4e9c95ef1cde5972cca476e"
+    },
+    {
+      "pr": 191,
+      "title": "feat(us): generate Minervini/VCP trend-contraction-pivot proof from completed daily OHLCV",
+      "merged_at": "2026-10-11T06:42:25Z",
+      "merge_commit_sha": "ac697ad495dd3e22918831984d79e4247bdd9132"
+    },
+    {
+      "pr": 192,
+      "title": "feat(kr): feed verified Minervini/VCP evidence into independently tradable Final30 setup",
+      "merged_at": "2026-10-11T06:40:46Z",
+      "merge_commit_sha": "3849ca8dd00a59ac72b91d68b007ce90c39f2266"
+    },
+    {
+      "pr": 193,
+      "title": "feat(us): run standalone Momentum and confirmed Breakout entry proofs in PREP",
+      "merged_at": "2026-10-11T06:43:10Z",
+      "merge_commit_sha": "93c53f69c4fe811a0c0216e70d71939e5f73d17f"
+    },
+    {
+      "pr": 194,
+      "title": "test(us): verify all 4 strategy styles reach BUY and immutable exit contract",
+      "merged_at": "2026-10-11T06:42:48Z",
+      "merge_commit_sha": "a99b1cc4a15ef5ca513f19867b4d8c1acf826f6e"
+    },
+    {
+      "pr": 195,
+      "title": "obs(us): audit independent strategy candidate funnel from PREP to Final30",
+      "merged_at": "2026-10-11T06:45:20Z",
+      "merge_commit_sha": "6fd0664f485fab501ad06c30e5daa778d872e37a"
+    },
+    {
+      "pr": 196,
+      "title": "fix(kr): verify code-only emergency universe venues against current KRX listing",
+      "merged_at": "2026-10-11T06:39:26Z",
+      "merge_commit_sha": "403a1b8c55bf71e8af3abef6d87775f78437fe4e"
+    },
+    {
+      "pr": 197,
+      "title": "fix(us): persist four-strategy PREP proof through DB, BUY, and frozen exit contract",
+      "merged_at": "2026-10-11T06:43:41Z",
+      "merge_commit_sha": "3b99e9d16ba01ef4ace705152cfa49ee1dff9452"
+    },
+    {
+      "pr": 198,
+      "title": "fix(us): block unverified Momentum, Breakout and VCP before live BUY intent",
+      "merged_at": "2026-10-11T06:44:05Z",
+      "merge_commit_sha": "b5fc2adc47dc4629393ea0b1116698c6593def3a"
+    },
+    {
+      "pr": 199,
+      "title": "fix(kr, P0): normalize RS percentiles in tech and Final30 weighted scoring",
+      "merged_at": "2026-10-11T06:41:12Z",
+      "merge_commit_sha": "06b003a05b58f33c19710cd96d399c2569454f53"
+    },
+    {
+      "pr": 200,
+      "title": "fix(us, P1): verify VCP breakout with fresh KIS volume, pivot and chase limits",
+      "merged_at": "2026-10-11T06:44:28Z",
+      "merge_commit_sha": "0db1d2781890549e958aad5f4a6dec1bddbec67a"
+    },
+    {
+      "pr": 201,
+      "title": "fix(us): independently qualify four entry families before owner-safe symbol arbitration",
+      "merged_at": "2026-10-11T06:44:56Z",
+      "merge_commit_sha": "b026a3e9511c624cd6fb5d50bda6a2a7da25d506"
+    },
+    {
+      "pr": 202,
+      "title": "review(us): opt-in near-pivot VCP arming without weakening live broker breakout trigger",
+      "merged_at": "2026-10-11T08:13:49Z",
+      "merge_commit_sha": "51b5c34785edf2ac6a1cd514fd9dff0f9c86f079"
+    },
+    {
+      "pr": 203,
+      "title": "fix(us, P1): reject inherited US_STANDARD frozen contract in TQQQ Infinite sleeve",
+      "merged_at": "2026-10-11T06:38:12Z",
+      "merge_commit_sha": "cf185a208f5c9232dd9ef0720bd66572557554c5"
+    },
+    {
+      "pr": 204,
+      "title": "feat(kr): preserve independent four-family candidates before pool cut",
+      "merged_at": "2026-10-11T06:41:32Z",
+      "merge_commit_sha": "846405cd970fac4f29cbadfbdf3fa5824ec03543"
+    },
+    {
+      "pr": 205,
+      "title": "feat(us): evidence-first four-family cohort arbitration and pool admission",
+      "merged_at": "2026-10-11T06:45:43Z",
+      "merge_commit_sha": "dd1ad2a907afdd10f51bf750fd21a96d4b8a7e68"
+    },
+    {
+      "pr": 206,
+      "title": "test(integration): verify KR/US four-family OHLCV to BUY contracts before sequential merge",
+      "merged_at": "2026-10-11T06:46:21Z",
+      "merge_commit_sha": "8c2dc67a02eeb8875480926d78fc2b6c580e336f"
+    },
+    {
+      "pr": 207,
+      "title": "ci: require merged dual-agent four-family BUY→SELL and TQQQ owner acceptance",
+      "merged_at": "2026-10-11T06:53:11Z",
+      "merge_commit_sha": "a6351a69e688c1cddc118bcc1a032eaad7fb1310"
+    },
+    {
+      "pr": 208,
+      "title": "fix(kr): holiday-safe PREP universe recovery and same-day afternoon BUY gate",
+      "merged_at": "2026-10-12T01:48:42Z",
+      "merge_commit_sha": "6bf1f16e49544458802ee9ddccf4fd433e778ad6"
+    },
+    {
+      "pr": 209,
+      "title": "fix(kr): correct KIS market-cap TR/market and restore PREP-failure protective SELL",
+      "merged_at": "2026-10-12T10:29:09Z",
+      "merge_commit_sha": "eb924b380ace9a5e2a0d9e7b65fa1ca15a379d81"
+    },
+    {
+      "pr": 210,
+      "title": "perf(us, PR-A): batch exact exit risk-history reads without lifecycle policy drift",
+      "merged_at": "2026-10-13T09:31:43Z",
+      "merge_commit_sha": "55c60d3b2a4bd853befc653418e909ce80230c82"
+    },
+    {
+      "pr": 211,
+      "title": "perf(us, PR-B): isolate WebSocket collector across forked trading ticks",
+      "merged_at": "2026-10-13T09:32:17Z",
+      "merge_commit_sha": "dd02462e60f8dc7a0aa070fc62dad1d33a3900d1"
+    },
+    {
+      "pr": 212,
+      "title": "fix(us, PR-C): drain tick IPC before join and preserve broker submission uncertainty",
+      "merged_at": "2026-10-13T09:32:56Z",
+      "merge_commit_sha": "dba6da71acfb0ecad0d618f0da8834eaed814db0"
+    },
+    {
+      "pr": 213,
+      "title": "fix(kr): deliver degraded log mail without Final30",
+      "merged_at": "2026-10-14T11:25:39Z",
+      "merge_commit_sha": "49ec4c9a2e90258f34af84a66ab038883fa166de"
+    },
+    {
+      "pr": 214,
+      "title": "fix(kr): P0 protective SELL latency and single tick watchdog",
+      "merged_at": "2026-10-18T14:41:07Z",
+      "merge_commit_sha": "5f5fae3f2e7b40e0157ea4d720caa9b19503e2e9"
+    },
+    {
+      "pr": 215,
+      "title": "perf(kr): PR-B owner-first WS subscriptions and REST overflow preservation",
+      "merged_at": "2026-10-18T14:42:24Z",
+      "merge_commit_sha": "dc9a273911acc85d6d48a16aa80183c3e9a92ff2"
+    },
+    {
+      "pr": 216,
+      "title": "perf(kr): PR-C start-aligned evaluation cadence with no catch-up overlap",
+      "merged_at": "2026-10-18T14:43:24Z",
+      "merge_commit_sha": "28ceff3c79ac67de870d0b8dbf4b1051164283dc"
+    },
+    {
+      "pr": 218,
+      "title": "fix(kr): recover PREP 150+150 from KIS official daily stock masters",
+      "merged_at": "2026-10-14T12:47:48Z",
+      "merge_commit_sha": "a0d7c2052c0214efa554311d0abc2a637b370f01"
+    },
+    {
+      "pr": 220,
+      "title": "fix(us,P1): repair actual Final30 sector caps and restore TQQQ owner PREP provenance",
+      "merged_at": "2026-10-14T12:03:55Z",
+      "merge_commit_sha": "ef80ea251ebe0b2e147d4b326e65c4301cb1daad"
+    },
+    {
+      "pr": 221,
+      "title": "fix(us,P1): recover MCK zero-qty close ACK using unique confirmed balance evidence",
+      "merged_at": "2026-10-14T12:02:14Z",
+      "merge_commit_sha": "754d7c04ec37e70b9684dba8ce388c402e134010"
+    },
+    {
+      "pr": 222,
+      "title": "perf(us,P1): reuse KIS order evidence within one journal replay without stale cross-tick cache",
+      "merged_at": "2026-10-14T12:03:05Z",
+      "merge_commit_sha": "5a7ff6de742e926d9558b499874f7a746cc21f1b"
+    },
+    {
+      "pr": 224,
+      "title": "fix(us,P1): stop order-capable child tick on parent SIGINT before lock release",
+      "merged_at": "2026-10-14T12:01:09Z",
+      "merge_commit_sha": "e8ddc43f703ad89ef03355d4ce5af8918e4e9cd4"
+    },
+    {
+      "pr": 228,
+      "title": "perf(us): PR-A exact per-signal / per-attempt protective SELL latency instrumentation",
+      "merged_at": "2026-10-16T12:21:56Z",
+      "merge_commit_sha": "651f14673abfd708fcd216f59cac2e832753af56"
+    },
+    {
+      "pr": 229,
+      "title": "perf(us): PR-B opt-in practice-only PB1 HARD STOP early submission",
+      "merged_at": "2026-10-16T12:22:45Z",
+      "merge_commit_sha": "0fd0cee6d33a8da5f4265b78bc022886b9f5d410"
+    },
+    {
+      "pr": 230,
+      "title": "perf(us): PR-C read-only WS prewarm and safe claim replay memoization",
+      "merged_at": "2026-10-16T12:23:39Z",
+      "merge_commit_sha": "a188e2623324c84162afc2270c099b73b0941e43"
+    },
+    {
+      "pr": 232,
+      "title": "fix(us): recognize defensive PREP completion with strict preflight run identity",
+      "merged_at": "2026-10-18T02:04:31Z",
+      "merge_commit_sha": "bad5c6b56bd9590cf7b7b692212607b7eef3432e"
+    },
+    {
+      "pr": 233,
+      "title": "fix(us): surface protective SELL permission denial and sanitize AM/PM startup diagnosis",
+      "merged_at": "2026-10-18T02:06:39Z",
+      "merge_commit_sha": "169bc47939605f0c80e79a0d5411d27a3175de0e"
+    },
+    {
+      "pr": 234,
+      "title": "fix(us): bind recovery to exact finished PREP run despite newer STARTED",
+      "merged_at": "2026-10-18T02:05:14Z",
+      "merge_commit_sha": "72f2e2fb2cbf83a14f254647cd34ca9ab9f3339f"
+    },
+    {
+      "pr": 235,
+      "title": "fix(us): optional broker-proof fence for synthetic US_STANDARD fills + read-only dry-run audit",
+      "merged_at": "2026-10-18T02:07:27Z",
+      "merge_commit_sha": "ec7341bbed89f1a333c6dff1d50c4cd421a2a2a4"
+    },
+    {
+      "pr": 236,
+      "title": "perf(us): lazily retrieve historical claim broker evidence without redundant current-day REST",
+      "merged_at": "2026-10-18T02:07:50Z",
+      "merge_commit_sha": "cab70cb7407fe9e8ca7ebd7c9c2b93cbae7b663b"
+    },
+    {
+      "pr": 238,
+      "title": "fix(us): stop blocked order-intended AM/afternoon sessions before expensive ticks",
+      "merged_at": "2026-10-18T02:07:02Z",
+      "merge_commit_sha": "f21ce9ce27808a6da6a81d131d265429706c0b00"
+    },
+    {
+      "pr": 239,
+      "title": "fix(us): preflight immutable PREP revision before heavy candidate scan",
+      "merged_at": "2026-10-18T02:06:05Z",
+      "merge_commit_sha": "29a24211ee034e74cb9369193c6cc809aefa36a1"
+    },
+    {
+      "pr": 240,
+      "title": "fix(us): allow isolated read-only WS subscriber under HTTP AUTO and prove quote readiness",
+      "merged_at": "2026-10-18T02:08:37Z",
+      "merge_commit_sha": "1f1002676eb6df8c24653a2486f576f83efa6378"
+    },
+    {
+      "pr": 241,
+      "title": "perf(us): batch account-scoped KIS ACK status reads before protective exits",
+      "merged_at": "2026-10-18T02:08:12Z",
+      "merge_commit_sha": "9eb1cb9be5fc2e2d51d07c4f8e1ff1d5ac0d69b0"
+    },
+    {
+      "pr": 242,
+      "title": "fix(kr): 360s PB1 ticks, Final30 proof, audited SELL claim recovery, KR_INFINITE timing",
+      "merged_at": "2026-10-19T08:19:57Z",
+      "merge_commit_sha": "8406a8ef2a8e0d6d5a85a7372a852a253b6cecd9"
+    },
+    {
+      "pr": 243,
+      "title": "fix(us): recover practice order path and PREP identity; correct unsent replay",
+      "merged_at": "2026-10-20T09:48:24Z",
+      "merge_commit_sha": "a031497618f1fac21434b670057c511b27cc6a7b"
+    },
+    {
+      "pr": 244,
+      "title": "KR P0: bulk fail-closed BUY dedupe and KIS-number SELL postsubmit reconciliation",
+      "merged_at": "2026-10-20T13:46:26Z",
+      "merge_commit_sha": "754893c8ee09f1258d82326f8f4f2aef2be91cc5"
+    },
+    {
+      "pr": 248,
+      "title": "feat(us): default-ON Stage 1–3 KIS PRACTICE WSL integration for tonight's paper test",
+      "merged_at": "2026-10-22T07:24:27Z",
+      "merge_commit_sha": "7312592c30c48ac9caaa8249ec284ee4f46a602e"
+    },
+    {
+      "pr": 249,
+      "title": "KR P0/P1: 10/21-22 cycle integrity, broker-truth settlement and flow recovery",
+      "merged_at": "2026-10-22T15:32:56Z",
+      "merge_commit_sha": "490fd0969cd948ab028f1f1b9a6a4b9e264dd24e"
+    },
+    {
+      "pr": 250,
+      "title": "[Draft][US P0] PB1 -3/-6 stop policy and protective SELL recovery (in progress)",
+      "merged_at": "2026-10-23T13:46:25Z",
+      "merge_commit_sha": "d4c8f7b55d45e8455afe86144ba16ac0b99ff4c5"
+    },
+    {
+      "pr": 252,
+      "title": "fix(us): authorize Stage4 WORKER in WSL startup invariant",
+      "merged_at": "2026-10-23T14:05:18Z",
+      "merge_commit_sha": "f311648e37859d2d238e3bb72dcbbf7e79afd03f"
+    },
+    {
+      "pr": 253,
+      "title": "fix(us): Stage4 broker-terminal read-only recovery and accurate health",
+      "merged_at": "2026-10-23T14:18:38Z",
+      "merge_commit_sha": "ce9b1d6e020209a5a67cd012e03f59cf0310ce91"
+    },
+    {
+      "pr": 254,
+      "title": "fix(us): Stage4 native HTTP fencing plus WSL operational proof gates",
+      "merged_at": "2026-10-23T15:56:19Z",
+      "merge_commit_sha": "acb613ffbc36ef70940e44b379a44c320ee8b9bf"
+    },
+    {
+      "pr": 256,
+      "title": "[KR 10/26] New practice account / epoch validation and 100m capital alignment",
+      "merged_at": "2026-10-25T15:39:13Z",
+      "merge_commit_sha": "b4e80ad8beff17b4799976da215b3e0cc00a697e"
+    },
+    {
+      "pr": 257,
+      "title": "[Draft][KR PR257] Oct26 PB1 -3/-6 paper execution + safeguarded SELL latency, original KIS evidence and off-hours reconcile worker",
+      "merged_at": "2026-10-26T06:07:22Z",
+      "merge_commit_sha": "c196baa693c1ea38c69c40b4db4bb5f80d2b5d8f"
+    },
+    {
+      "pr": 258,
+      "title": "fix(kr): Oct26 epoch isolation, frozen exit routing and truthful close settlement",
+      "merged_at": "2026-10-26T15:19:38Z",
+      "merge_commit_sha": "1de860fed12f0e6f7ccab2aa6e9b161ae28ea704"
+    },
+    {
+      "pr": 259,
+      "title": "[Draft][US] Stage4 READY startup handshake + generation-fenced shutdown (Oct26 AM failure)",
+      "merged_at": "2026-10-27T02:20:08Z",
+      "merge_commit_sha": "75341f4459dc00d64306810bafb7355136d5a8e3"
+    },
+    {
+      "pr": 260,
+      "title": "fix(kr): preserve frozen BUY contract across broker fill/import/reconcile (P1 draft)",
+      "merged_at": "2026-10-27T02:38:35Z",
+      "merge_commit_sha": "cf2adb579436571fddba055768b150406e56e173"
+    },
+    {
+      "pr": 261,
+      "title": "fix(kr): restore PR260 frozen BUY contracts from prior trading dates with exact KIS/account proof",
+      "merged_at": "2026-10-27T05:26:02Z",
+      "merge_commit_sha": "16ca5a3f0194e653e141302d0c361a820e16484b"
+    },
+    {
+      "pr": 263,
+      "title": "fix(kr) PR-A: fail-closed volume proof for PB1 momentum/breakout BUY",
+      "merged_at": "2026-10-27T10:50:22Z",
+      "merge_commit_sha": "4922709c33eeda6a8e6c05202847cb1ae53463ef"
+    },
+    {
+      "pr": 264,
+      "title": "fix(kr) PR-B: separate PB1 strategy-owner and trigger evidence",
+      "merged_at": "2026-10-27T10:51:22Z",
+      "merge_commit_sha": "d5396d60105fe6ce007ed0b999c46573ee4ba03b"
+    },
+    {
+      "pr": 265,
+      "title": "fix(kr) PR-C: prevent KR PB1 entry-style / frozen exit horizon conflict",
+      "merged_at": "2026-10-27T10:52:09Z",
+      "merge_commit_sha": "68074ad90a10ea2f42b4e9e5a76c93da6d0819e5"
+    },
+    {
+      "pr": 266,
+      "title": "diagnostics(kr) PR-D: measure protected SELL evaluation-to-submit latency",
+      "merged_at": "2026-10-27T10:53:00Z",
+      "merge_commit_sha": "af996829201fa578bc1cf89000503579290cf3c9"
+    },
+    {
+      "pr": 267,
+      "title": "fix(kr) PR-E: reject nonfinite SELL fill prices and preserve unresolved realized PnL",
+      "merged_at": "2026-10-27T10:53:48Z",
+      "merge_commit_sha": "b1936bad6bf8ae6c7f789f6414f93d89298c4a1d"
+    },
+    {
+      "pr": 277,
+      "title": "test(us): PR #268~276 전체 통합 검증 및 충돌 해결 (운영 미적용)",
+      "merged_at": "2026-10-30T02:22:12Z",
+      "merge_commit_sha": "0b95656a2831a237a12c8f56846cccc9eb5214df"
+    },
+    {
+      "pr": 285,
+      "title": "fix(us): consolidate #255 + #268–#284 with practice ENFORCE (pre-merge)",
+      "merged_at": "2026-10-30T02:22:10Z",
+      "merge_commit_sha": "2870c4074a614743f69cffd2a2743e5f279af5d4"
+    },
+    {
+      "pr": 291,
+      "title": "test(kr): Oct29 integrated P0 fill/owner/DAY close + practice swing ON + price-aware timing (NO DEPLOY)",
+      "merged_at": "2026-10-29T15:24:13Z",
+      "merge_commit_sha": "4118cc3ffc5380076da830c9f0b4dbad3cf15df0"
+    },
+    {
+      "pr": 292,
+      "title": "fix(kr P0): automatically settle ALL historic SELLs with original KIS proof and durable retries",
+      "merged_at": "2026-10-30T08:11:24Z",
+      "merge_commit_sha": "db2e7b57e2d9eca375af0ba0ab98448557005970"
+    },
+    {
+      "pr": 293,
+      "title": "fix(us P0): live intraday risk, WS socket crash and TP1 pre-HTTP recovery",
+      "merged_at": "2026-10-30T07:51:07Z",
+      "merge_commit_sha": "adaf32b5769a7ac6d0b03643773ef24d342b2662"
+    },
+    {
+      "pr": 294,
+      "title": "draft(kr P0): Nov 2 broker-day/epoch identity, reconciliation truth and 0061 migration",
+      "merged_at": "2026-11-02T13:35:39Z",
+      "merge_commit_sha": "86e82712df4c962c933f79ac173e39efcff9bd0b"
+    },
+    {
+      "pr": 299,
+      "title": "fix(kr P0): AM 12:55, KIS settlement integrity and KR Infinite terminal TP2 freeze recovery",
+      "merged_at": "2026-11-03T09:49:52Z",
+      "merge_commit_sha": "362943d65196a75dc317e187830505fc01e6785b"
+    },
+    {
+      "pr": 307,
+      "title": "[Draft][US Stage4 INTEGRATED MERGE CANDIDATE] A+B+C+D+E+F2 clean ancestry",
+      "merged_at": "2026-11-03T07:21:18Z",
+      "merge_commit_sha": "3ea35cf5d01d89cfbbe06e88b7aa1c760ff1b7fd"
+    },
+    {
+      "pr": 308,
+      "title": "[TQQQ Infinite][POLICY REVIEW] Guarded two-session $125 first-buy bootstrap in conflicting defensive regime",
+      "merged_at": "2026-11-03T10:02:05Z",
+      "merge_commit_sha": "7d4af01da779de226a576bac14d138ef981bbf46"
+    },
+    {
+      "pr": 309,
+      "title": "fix(us): 180s entry timing, per-symbol clock and proven-unsent BUY retry identity",
+      "merged_at": "2026-11-04T05:45:59Z",
+      "merge_commit_sha": "b889ad1a1fa33d142ec312c532d69885093f2221"
+    },
+    {
+      "pr": 310,
+      "title": "[KR][P0/P1] Fix stale OHLCV cache order skips and scope execution-claim reconciliation (2026-11-04)",
+      "merged_at": "2026-11-04T02:55:08Z",
+      "merge_commit_sha": "097cd05f957b4ec579298ab9e96db9123a138a59"
+    },
+    {
+      "pr": 311,
+      "title": "fix(us): exact account, epoch and lifecycle fences on historic TP/stop recovery",
+      "merged_at": "2026-11-04T11:12:47Z",
+      "merge_commit_sha": "578138c79286b9207ef3c9f7126695a7969e43f9"
+    },
+    {
+      "pr": 312,
+      "title": "[KR][P0/P1/P2] 2026-11-04 full incident recovery: account/epoch fences, execution integrity and runtime diagnostics",
+      "merged_at": "2026-11-06T06:21:13Z",
+      "merge_commit_sha": "0a8cc320e36420135055f6baae8c1b45804bcb58"
+    },
+    {
+      "pr": 313,
+      "title": "[P0][KR/US] Restore KR sessions: fix migration 0062 COMMIT/SAVEPOINT crash",
+      "merged_at": "2026-11-05T08:22:17Z",
+      "merge_commit_sha": "9c7116bdf0c88ece8318a4f7766494a882f3a1ce"
+    },
+    {
+      "pr": 314,
+      "title": "fix(us): fence unproven TP retries and failed stage persistence [PR-B 1/3]",
+      "merged_at": "2026-11-05T14:22:13Z",
+      "merge_commit_sha": "64d3c1d5e5fedefe602f8ab67729e90ea53f742b"
+    },
+    {
+      "pr": 315,
+      "title": "fix(us): assert Stage4 worker deployed SHA matches WSL pin before READY [PR-A 1/3]",
+      "merged_at": "2026-11-05T14:21:36Z",
+      "merge_commit_sha": "1139d36647ad2e94c5a8c143809bf724aa9b5f1c"
+    },
+    {
+      "pr": 316,
+      "title": "feat(us): v3 giveback partial and ATR-trend runner policy evaluator [PR-C 1/3]",
+      "merged_at": "2026-11-05T14:33:33Z",
+      "merge_commit_sha": "71b2ae65f007ffd21b21792ac11f6438456e5fc3"
+    },
+    {
+      "pr": 320,
+      "title": "[KR][P0] Preserve original BUY fill status across KIS reconciliation (#312 follow-up)",
+      "merged_at": "2026-11-06T06:22:35Z",
+      "merge_commit_sha": "1c41a1b8ed698b0db4d2161bc734e6c4d942cb3d"
+    },
+    {
+      "pr": 325,
+      "title": "fix(us P0): integrated Stage4 + TP boundary + legacy provenance [code merge candidate]",
+      "merged_at": "2026-11-06T07:13:57Z",
+      "merge_commit_sha": "dd79aea2926fad88985793b5b476696562a232c9"
+    },
+    {
+      "pr": 326,
+      "title": "[Draft][KR PR-A] 원본 KIS 잔고 신선도 전달 및 대사 성능 정상화 (진행 중)",
+      "merged_at": "2026-11-09T13:33:36Z",
+      "merge_commit_sha": "cbcbebd928712222919890d067220769eda92229"
+    },
+    {
+      "pr": 327,
+      "title": "[Draft][KR P0] PREP Final30 파일·DB 종목/순위/전략 계약 1:1 정합성 차단",
+      "merged_at": "2026-11-06T13:59:26Z",
+      "merge_commit_sha": "d1e6d2baaa5c3251814e600433c8d006c7ea81e4"
+    },
+    {
+      "pr": 328,
+      "title": "[Draft][KR PR-B] US_STANDARD +3/+5/+8% 수익보호 계약/TP 정책 parity (SHADOW 준비)",
+      "merged_at": "2026-11-09T13:35:43Z",
+      "merge_commit_sha": "81f08e732cc47b58baabbf6b4a93cd0731d3c453"
+    },
+    {
+      "pr": 329,
+      "title": "[Draft][KR diagnostics] AM 종료 코드 137 원인 증거 수집 (매매 영향 없음)",
+      "merged_at": "2026-11-06T13:25:49Z",
+      "merge_commit_sha": "d2df1f47f37cb53a8ed52616da7a3dd151775fb1"
+    },
+    {
+      "pr": 331,
+      "title": "[US Stage 4] Isolate historical recovery and persist BUY evidence before KIS",
+      "merged_at": "2026-11-06T23:22:26Z",
+      "merge_commit_sha": "a99b8c6f7abff3102af3cad7be5e4f347734c2fe"
+    },
+    {
+      "pr": 332,
+      "title": "[KR][P0][Draft] 2026-11-09 HASH–fill–cycle audit and KR_INFINITE price evidence fix",
+      "merged_at": "2026-11-09T11:04:18Z",
+      "merge_commit_sha": "f26616aae0ceddde3d890b69a2c051dd10e985d0"
+    },
+    {
+      "pr": 333,
+      "title": "[KR][P1][Draft] Split 2026-11-09 CLOSE priced settlement from older KR_INFINITE debt",
+      "merged_at": "2026-11-09T11:05:19Z",
+      "merge_commit_sha": "77b09fb840cc43247d5035b6b5b0ddb13e40b770"
+    },
+    {
+      "pr": 334,
+      "title": "[KR][P1][Draft] Terminalize orphaned 12:41 tick and AM guard after verified child exit",
+      "merged_at": "2026-11-09T11:05:55Z",
+      "merge_commit_sha": "0b0b815ef0252a2885993816ba06ed42014815c9"
+    },
+    {
+      "pr": 335,
+      "title": "[KR][P1][Draft] 2026-11-09 quote/volume provenance and residual stop36 regression",
+      "merged_at": "2026-11-09T11:06:25Z",
+      "merge_commit_sha": "bb399eaeb6c0b1050f5c163ece3a0384ea5b41b5"
+    },
+    {
+      "pr": 336,
+      "title": "[KR][P0][Draft] 2026-11-09 exact original KIS proof for Kakao/Mico/Infinite recovery",
+      "merged_at": "2026-11-09T11:06:57Z",
+      "merge_commit_sha": "e590dd5966c9b642e4ef7d8d196cd85811b1e7cb"
+    },
+    {
+      "pr": 340,
+      "title": "fix(kr): AM/CLOSE historical once ON + practice PB1 price-aware 1m entry timing ENFORCE",
+      "merged_at": "2026-11-10T08:48:06Z",
+      "merge_commit_sha": "1c626e39e5566af241494e23c58931f0583ede75"
+    },
+    {
+      "pr": 341,
+      "title": "[US P0] Bind PB1 BUY timing proof to final order identity and close proven unsent attempts",
+      "merged_at": "2026-11-10T09:54:11Z",
+      "merge_commit_sha": "7ee56e24c7937d64756ab6ae014817de98c588c4"
+    },
+    {
+      "pr": 342,
+      "title": "[US P1] Keep Close warning status and mail intended US trade-date evidence",
+      "merged_at": "2026-11-10T08:47:08Z",
+      "merge_commit_sha": "8f3b185bf0101e162da4b29031f6cdac674c75ac"
+    },
+    {
+      "pr": 343,
+      "title": "[US] Activate Swing V3 for new practice positions in scheduled sessions",
+      "merged_at": "2026-11-11T06:15:04Z",
+      "merge_commit_sha": "09733146ee4c53ff7e3c27c405d3ead036a80dc0"
+    },
+    {
+      "pr": 344,
+      "title": "[KR P0] Wire PB1 staged TP to active practice BUY/SELL and KIS durable stage (2026-11-11)",
+      "merged_at": "2026-11-11T10:23:46Z",
+      "merge_commit_sha": "301081af28be70ee39abb4e5d1383c8f5b1c8b61"
+    },
+    {
+      "pr": 345,
+      "title": "[US P0] TQQQ Infinite DEFENSIVE $125 first-cycle micro entry (6.1 integrated directive)",
+      "merged_at": "2026-11-11T06:15:22Z",
+      "merge_commit_sha": "615f24dd2d53b95adc79806c1e17b8f33300225f"
+    },
+    {
+      "pr": 346,
+      "title": "[US P0] AMGN original BUY → lifecycle identity proof bridge (6.1 PR-A)",
+      "merged_at": "2026-11-11T08:50:48Z",
+      "merge_commit_sha": "64a4047755665b3b10a228e444979e03ab7b19da"
+    },
+    {
+      "pr": 347,
+      "title": "[US P0] Fail closed on coerced share quantities at common order identity boundary",
+      "merged_at": "2026-11-11T07:58:57Z",
+      "merge_commit_sha": "3f816e39d5c16c99403a66031db983498150d837"
+    },
+    {
+      "pr": 348,
+      "title": "US P0: verified Stage4 stop -> canonical EXIT_ONLY failover for protective SELL",
+      "merged_at": "2026-11-11T11:12:11Z",
+      "merge_commit_sha": "e1e493c8d5c977d534993b1293f75035e0f2a2cf"
+    },
+    {
+      "pr": 349,
+      "title": "US Swing V2 holdings: broker-proven forward-only V3 management without historical BUY rewrite",
+      "merged_at": "2026-11-11T11:11:19Z",
+      "merge_commit_sha": "b6ce73cf8745622307515e00c322410887db72e9"
+    },
+    {
+      "pr": 350,
+      "title": "US P0: historical lifecycle vs BUY placeholder, authenticated nine-position KIS certification",
+      "merged_at": "2026-11-11T08:16:06Z",
+      "merge_commit_sha": "b22918219b1d95b03dad1ce32ef6efe40a82d2d1"
+    },
+    {
+      "pr": 351,
+      "title": "US P0: executable KIS read-only SELL readiness for nine legacy positions + broker manual rescue runbook",
+      "merged_at": "2026-11-11T09:20:21Z",
+      "merge_commit_sha": "ba1f1315219afac9a0b2b9de8b92601f7263b8b2"
+    },
+    {
+      "pr": 352,
+      "title": "US P0 ACTIVE: conditional KIS-verified automatic V2 SELL for 9 legacy holdings (no original BUY rewrite)",
+      "merged_at": "2026-11-11T11:12:43Z",
+      "merge_commit_sha": "00f182ae9ff86a5615763f05f7a7e184a2e87277"
+    },
+    {
+      "pr": 353,
+      "title": "[US P0] Preserve original BUY-to-SELL contracts and safe TP remainder",
+      "merged_at": "2026-11-13T07:06:14Z",
+      "merge_commit_sha": "518f3fd9bb3a121401865b94bc8d0da3584f48bf"
+    },
+    {
+      "pr": 358,
+      "title": "[DRAFT][TEST-ONLY] KR PR #354–#357 combined offline/PG regression — DO NOT MERGE",
+      "merged_at": "2026-11-13T12:30:10Z",
+      "merge_commit_sha": "cd367c3af5164e780d56b97841c8b95ba53b0cc6"
+    },
+    {
+      "pr": 359,
+      "title": "[DRAFT][KR P0] Integrate #354–#357 verified PB1 BUY→SELL fixes for controlled release",
+      "merged_at": "2026-11-13T12:30:08Z",
+      "merge_commit_sha": "5347e2e727322bc51941b800976a7c99ebbba0c6"
+    },
+    {
+      "pr": 360,
+      "title": "[DRAFT][KR P0] Nov16 opening-bar recovery, active TP freshness, reconcile scope and WS contention",
+      "merged_at": "2026-11-16T14:46:33Z",
+      "merge_commit_sha": "f59560445ef2648e94925361ec75a5d7e59703ce"
+    },
+    {
+      "pr": 361,
+      "title": "fix(kr): PB1 동적 후보 집중 1분봉 수집·원본 충돌 복구 안정화",
+      "merged_at": "2026-11-17T11:11:17Z",
+      "merge_commit_sha": "69f1d9815d07f32163e82d54b0dc1091c512e28a"
+    },
+    {
+      "pr": 362,
+      "title": "[DRAFT][US P0] All-symbol TP decision clock, proven-unsent lifecycle & entry filter hardening (6.1 review)",
+      "merged_at": "2026-11-17T10:53:42Z",
+      "merge_commit_sha": "1fedc3b4523e94010c622572e4feba46da3344b3"
+    },
+    {
+      "pr": 363,
+      "title": "[DRAFT][US v3][MERGE BLOCKED] Native BUY durable identity, atomic TP release, TQQQ real claim proof and latency",
+      "merged_at": "2026-11-17T11:02:15Z",
+      "merge_commit_sha": "f1b762310709357bebec6a1ee8f9e0f6aaaf0d03"
+    },
+    {
+      "pr": 364,
+      "title": "[US][P0] Remove both PREWARM schedules; run single primary PREP with code pin",
+      "merged_at": "2026-11-18T03:03:38Z",
+      "merge_commit_sha": "3687a177cb18849cf04737552f222d1daec00523"
+    },
+    {
+      "pr": 365,
+      "title": "[US P0] Legacy nine SELL: active practice account/Epoch DB originals only; fresh current KIS safety",
+      "merged_at": "2026-11-18T02:56:09Z",
+      "merge_commit_sha": "fbb744388c3178df990cc0dc84e1fe8ee4f3ffb0"
+    },
+    {
+      "pr": 366,
+      "title": "[US P0] Preserve legacy V2 protective STOP debt in active Epoch and prove safe cross-day min-hold",
+      "merged_at": "2026-11-18T05:51:53Z",
+      "merge_commit_sha": "f3408b4019218710ae2dfa1ec4defa17902af7fa"
+    },
+    {
+      "pr": 367,
+      "title": "[KR P0] Focus native-minute collection and harden trading integrity",
+      "merged_at": "2026-11-18T14:03:09Z",
+      "merge_commit_sha": "2e51473ec431941addf6cfce2ed2d2386637feb3"
+    },
+    {
+      "pr": 368,
+      "title": "[US P0] Preserve original BUY linkage after partial SELL for all standard symbols",
+      "merged_at": "2026-11-19T03:47:58Z",
+      "merge_commit_sha": "1d42e5e0d08553684961dea11bd144d786e8d72f"
+    },
+    {
+      "pr": 369,
+      "title": "[US] Fix residual TP retry proof, post-ACK close health, SELL audit and daily aggregation",
+      "merged_at": "2026-11-19T08:45:24Z",
+      "merge_commit_sha": "225deb4999b99f2b76c4aa918e608d7bc96f33d5"
+    },
+    {
+      "pr": 370,
+      "title": "[KR P0] Fix PB1 final-shortlist HOT publisher and silent 1m observer idle",
+      "merged_at": "2026-11-19T10:22:37Z",
+      "merge_commit_sha": "b12a37f28c9864eec6858d0ccfddda8e171eb4c2"
+    },
+    {
+      "pr": 371,
+      "title": "[US P0] Resolve historical TP stages excluded from claim-only original-day recovery",
+      "merged_at": "2026-11-19T11:27:24Z",
+      "merge_commit_sha": "f8144e40df1a00e615b85cc102ea4c61d292d43f"
+    },
+    {
+      "pr": 372,
+      "title": "[KR P0/P1] 11/19 residual SELL rejection-state reconciliation and settlement evidence hardening",
+      "merged_at": "2026-11-19T11:36:29Z",
+      "merge_commit_sha": "60e9d3fff71788442b59e7febf8ac472aa6eef61"
+    },
+    {
+      "pr": 379,
+      "title": "[US P0 Integrated] 11/20 SST-original + 1m collector + executable BUY + Stage4",
+      "merged_at": "2026-11-20T11:17:52Z",
+      "merge_commit_sha": "e3267dc0bc0877d7660ca1ce4db83e972e703f08"
+    },
+    {
+      "pr": 380,
+      "title": "[US P0 preflight] Stage4 cumulative fill permutation-safe memo and failure-path tests",
+      "merged_at": "2026-11-20T12:47:19Z",
+      "merge_commit_sha": "fc709a92d82cd1f6c98fa118df380492f9ef3a5b"
+    },
+    {
+      "pr": 381,
+      "title": "[US Close P1] Five independent broker/policy/PnL/history/Stage4 evidence axes",
+      "merged_at": "2026-11-20T13:10:38Z",
+      "merge_commit_sha": "dd3e9e24eed6f7b9085ab25d1b2080c88417b517"
+    },
+    {
+      "pr": 382,
+      "title": "[US P0] Pre-paper native BUY durability/ACK-loss and AMGN original policy fault matrix",
+      "merged_at": "2026-11-20T13:21:29Z",
+      "merge_commit_sha": "1ef7cfbbae82ab73ee5fe712afadb8f4c690762a"
+    },
+    {
+      "pr": 383,
+      "title": "[US P0-A][v2] Refresh verified TP source quotes at decision boundary (draft)",
+      "merged_at": "2026-11-23T08:50:12Z",
+      "merge_commit_sha": "6f26adf625be66356c3f36c61e65b7f7dada4de2"
+    },
+    {
+      "pr": 385,
+      "title": "[US P1-B][v2] Point-in-time pullback sector/stock strength research (no BUY policy change)",
+      "merged_at": "2026-11-23T08:35:03Z",
+      "merge_commit_sha": "3d07b2629374cecc0c22c7a0ea5d8ed7748fbc14"
+    },
+    {
+      "pr": 387,
+      "title": "[US P0-B][v2] Preserve verified SPY/QQQ/SMH completed-date proof through PREP",
+      "merged_at": "2026-11-23T08:38:25Z",
+      "merge_commit_sha": "f99a5597c355703526975a0866f26cb2c3ca2101"
+    },
+    {
+      "pr": 389,
+      "title": "[US P1-A][v2] Verified unit-invariant standalone momentum score + 213-symbol replay",
+      "merged_at": "2026-11-23T09:16:57Z",
+      "merge_commit_sha": "16c67ee53db1f23e1ea1c47f9b1d41ed310f4178"
+    },
+    {
+      "pr": 390,
+      "title": "[US P1-D][v2][DRAFT] Signed portfolio profit guard: native SELL, HWM, claim/fill, Close integration — acceptance pending",
+      "merged_at": "2026-11-25T09:46:57Z",
+      "merge_commit_sha": "63236f599c6e7d24f1d05b4b57885e4d8e5cc362"
+    },
+    {
+      "pr": 391,
+      "title": "[US P0-A][v2] Verified DHR 14→7 persistent stop, cross-day fill and UNCERTAIN claim fence",
+      "merged_at": "2026-11-23T09:28:28Z",
+      "merge_commit_sha": "9da40773c41c855873bd653de6da5bfdc5b213d1"
+    },
+    {
+      "pr": 392,
+      "title": "[US P0-C][v2] Verified native 1m duplicate/conflict quarantine (CI release)",
+      "merged_at": "2026-11-23T09:37:33Z",
+      "merge_commit_sha": "4975629630e6f663637c5adc5aeb8a16f310c614"
+    },
+    {
+      "pr": 393,
+      "title": "[KR P0] 11/23 KODEX cross-owner KIS reconcile + blocked 1m decision audit",
+      "merged_at": "2026-11-23T14:42:42Z",
+      "merge_commit_sha": "66106538db2cdcda516eac867a821132587a6a18"
+    },
+    {
+      "pr": 394,
+      "title": "[US P0][DRAFT] Position lifecycle SST and BUY-to-SELL E2E completion",
+      "merged_at": "2026-11-24T09:48:31Z",
+      "merge_commit_sha": "6846994f3e157ad2d841ae280d72fe7f0d11c4be"
+    },
+    {
+      "pr": 395,
+      "title": "[KR P0][Draft] 11/24 반복 실행 장애 근본 수정: 1m 복구·tick 생존성·주문 상태·SST",
+      "merged_at": "2026-11-24T09:22:52Z",
+      "merge_commit_sha": "4736204a02ef2813b522482ef7cd9ed59c15e31d"
+    },
+    {
+      "pr": 396,
+      "title": "KR PB1: US-aligned active entry opportunity and bounded price policy",
+      "merged_at": "2026-11-24T09:23:20Z",
+      "merge_commit_sha": "fce3ef36193775110f2e214680e84462f7acda75"
+    },
+    {
+      "pr": 397,
+      "title": "[US P0/P1][DRAFT] 2026-11-25 integrated runtime recovery: ETF daily, PREP, SST, profit protection and lifecycle acceptance",
+      "merged_at": "2026-11-25T09:12:21Z",
+      "merge_commit_sha": "fb96562cd8904f5847fd489824ab355104dd61ff"
+    },
+    {
+      "pr": 398,
+      "title": "KR 11/25: current-trading recovery, native minute reliability and Adaptive Entry V3 (historical debt #399)",
+      "merged_at": "2026-11-25T11:55:21Z",
+      "merge_commit_sha": "851fe3b9100287ea73ca39a7be690f34f5a05643"
+    },
+    {
+      "pr": 401,
+      "title": "[KR P0] 11/26 BUY contract, executable quotes, V3 entry and shared market-data recovery",
+      "merged_at": "2026-11-26T15:38:11Z",
+      "merge_commit_sha": "5aa3c04702aa6f0eaeed2e9672bfc6db424d4850"
+    },
+    {
+      "pr": 402,
+      "title": "[KR P0][FINAL V2.0] PREP collection, shared market data and BUY/SELL latency optimization",
+      "merged_at": "2026-11-28T14:12:18Z",
+      "merge_commit_sha": "df0a69f7ce498c6301960e5bc1dc0f8696069974"
+    },
+    {
+      "pr": 409,
+      "title": "[US rebuild 1/5] Order lifecycle, exact TP retry and Stage4 safety",
+      "merged_at": "2026-11-28T02:19:29Z",
+      "merge_commit_sha": "7ddbc83b5a158c5ab184c158ffb7f3e20ee692fe"
+    },
+    {
+      "pr": 410,
+      "title": "[US rebuild 2/5] Native market data, PREP and HOT/WARM collection",
+      "merged_at": "2026-11-28T02:30:07Z",
+      "merge_commit_sha": "7f69b21c55bc95ee8c5c6cb633d22873dc22c6bf"
+    },
+    {
+      "pr": 411,
+      "title": "[US rebuild 3/5] Canonical protective SELL and HOT event consumer",
+      "merged_at": "2026-11-28T02:49:16Z",
+      "merge_commit_sha": "a8ce1fa51783ae6d6c69cc174761c475911cd180"
+    },
+    {
+      "pr": 412,
+      "title": "[US rebuild 4/5] Incremental feature engine and measurable runtime acceptance",
+      "merged_at": "2026-11-28T02:59:20Z",
+      "merge_commit_sha": "e29c75e384d2d86269d7ae0aad7a763d80f92964"
+    },
+    {
+      "pr": 413,
+      "title": "[US rebuild 5/5] Portfolio guard and complete migration acceptance",
+      "merged_at": "2026-11-28T03:04:06Z",
+      "merge_commit_sha": "a431750be3b50b87b408853be4bbdae73964b7b3"
+    },
+    {
+      "pr": 415,
+      "title": "[US P0] US Locked HOT4/WARM4 Universe and Minute-Based Entry Execution",
+      "merged_at": "2026-12-01T10:15:14Z",
+      "merge_commit_sha": "bff1f8f0663a72e7e741c953ef6e995db9c9d377"
+    },
+    {
+      "pr": 416,
+      "title": "[KR P0][DRAFT] PREP Locked HOT5/WARM5 Universe & Minute-Based Entry V2.0",
+      "merged_at": "2026-12-01T12:53:36Z",
+      "merge_commit_sha": "e6af4e313c87df6a8a8f8ea922c12bb2c5bc3df6"
+    },
+    {
+      "pr": 421,
+      "title": "[US P0 V3] Locked PREP + minute execution + exact TP/Claim + atomic fill settlement and AM continuity",
+      "merged_at": "2026-12-02T11:36:23Z",
+      "merge_commit_sha": "33b4e32992486364413b2c129fdaceb837e1717c"
+    },
+    {
+      "pr": 422,
+      "title": "[KR P0] 12/02 integrated settlement, latency, DAY_TRADE V2 and session remediation",
+      "merged_at": "2026-12-02T15:09:23Z",
+      "merge_commit_sha": "f5b4d343b6bbd5eb8b90e52e9ed3f39e830d749a"
+    },
+    {
+      "pr": 423,
+      "title": "[US P0 V5 PR A][DRAFT] Canonical PREP atomic readback + actual HOT/WARM reader regression",
+      "merged_at": "2026-12-03T07:35:05Z",
+      "merge_commit_sha": "1fae7170bcecad9f18e1c788dafe124b5a7b9dab"
+    },
+    {
+      "pr": 424,
+      "title": "[KR P0][DRAFT] Execution latency — scoped minute entry + batched reconcile + CI gates",
+      "merged_at": "2026-12-03T14:45:40Z",
+      "merge_commit_sha": "aa8dc93f854d006ef854d692553416d70a42b00e"
+    },
+    {
+      "pr": 425,
+      "title": "[US P0 V5 PR C][DRAFT] Restore 12:30–13:00 ET protective session coverage",
+      "merged_at": "2026-12-03T07:15:42Z",
+      "merge_commit_sha": "1b5acd5f6e0fb58dba881fb0a9b1cf090face614"
+    },
+    {
+      "pr": 426,
+      "title": "[US P0 V5 PR B][DRAFT][STACKED] Correct native 1m opening coverage denominator before 10:00 ET",
+      "merged_at": "2026-12-03T07:37:51Z",
+      "merge_commit_sha": "a7b973179ee8dc40f095dfdcbfd24c59970363ce"
+    },
+    {
+      "pr": 427,
+      "title": "[US P0 V5 PR C][DRAFT] TP late pre-HTTP quote refresh with same Stage4/claim fences",
+      "merged_at": "2026-12-03T07:17:41Z",
+      "merge_commit_sha": "9af33c8e607b76b005e31cb2f4d60832d9a35fb8"
+    },
+    {
+      "pr": 428,
+      "title": "[KR P0] Isolate prior uncertain PB1 symbols; fix KR Infinite SELL owner reconciliation",
+      "merged_at": "2026-12-04T01:53:01Z",
+      "merge_commit_sha": "835ed9d003f44ccb250e2a6ec0c25b5dd5d9f654"
+    },
+    {
+      "pr": 430,
+      "title": "[KR][Practice] Allow one final protective sell after a confirmed partial stop",
+      "merged_at": "2026-12-10T09:10:42Z",
+      "merge_commit_sha": "bfc9735f2b4edc802ee5d390b02b4a287ed34bc4"
+    },
+    {
+      "pr": 431,
+      "title": "[US] Identify the stage of TP quote expiry without changing orders",
+      "merged_at": "2026-12-10T10:21:59Z",
+      "merge_commit_sha": "bfa5e2aab349338b2d50cd2b36615a094f89d9d8"
+    },
+    {
+      "pr": 432,
+      "title": "[US][S07] Bound the existing TP1 quote refresh before submit",
+      "merged_at": "2026-12-11T09:06:24Z",
+      "merge_commit_sha": "11829c5aceab37b787e275b7070c4684f2e6e90a"
+    },
+    {
+      "pr": 433,
+      "title": "[V4/S03] Measure KR and US practice-order HTTP latency",
+      "merged_at": "2026-12-14T07:53:43Z",
+      "merge_commit_sha": "b08c75946b9f75f5cbc94072d562c2577f400d89"
+    },
+    {
+      "pr": 434,
+      "title": "[V4] 한국장 모의 마감 매도에 장중 공용 요청 한도 적용",
+      "merged_at": "2026-12-15T02:05:17Z",
+      "merge_commit_sha": "7c4ef51affa91e7fe748bdf4c52ba310090722fc"
+    },
+    {
+      "pr": 435,
+      "title": "[V4/S07] 미국장 1차 익절의 주문 전 지연 구간 계측",
+      "merged_at": "2026-12-15T08:16:52Z",
+      "merge_commit_sha": "2693f8a5d8a9689c24c0ac2a68e4357d55884517"
+    },
+    {
+      "pr": 436,
+      "title": "[KR P0][V4 S10] 접수된 과거 매도의 대사 오류를 장마감 복구에 다시 포함",
+      "merged_at": "2026-12-15T07:43:22Z",
+      "merge_commit_sha": "6c28de650f9c359c89a65dfdffccf3f86c6b2303"
+    },
+    {
+      "pr": 437,
+      "title": "[US P0][V4 S07] 모의 익절 실시간 호가 유효시간 완화",
+      "merged_at": "2026-12-16T10:21:09Z",
+      "merge_commit_sha": "501c59dbc6806264008046d73e0cc07e822748e3"
+    },
+    {
+      "pr": 438,
+      "title": "[KR P0][V4] 모의 한국장 장중 Tick 기본 한도 600초 적용",
+      "merged_at": "2026-12-16T10:30:36Z",
+      "merge_commit_sha": "5c50cc9b90d90567062aed7ef27f084e544d5868"
+    },
+    {
+      "pr": 439,
+      "title": "[US P0][V4] 모의 보호매도 전용 Stage4 증거 대기 한도 확대",
+      "merged_at": "2026-12-16T10:21:59Z",
+      "merge_commit_sha": "085ba15dbdc7892937b720fb0ead765fabffaa00"
+    },
+    {
+      "pr": 440,
+      "title": "fix(us prep): validate verified practice shortlists below 30",
+      "merged_at": "2026-12-17T01:03:25Z",
+      "merge_commit_sha": "7c1b5dce0b91de9267b0f563740b195013e527b9"
+    },
+    {
+      "pr": 441,
+      "title": "[KR P0][V4] Record proven no-send on PB1 practice sell pretrade denial",
+      "merged_at": "2026-12-17T01:42:52Z",
+      "merge_commit_sha": "ab816b84b34002856e2ddb8676650124f3be6f15"
+    },
+    {
+      "pr": 442,
+      "title": "[Draft][Compact-Core V4 S09][KR] 체결대사 주문 식별 DB 왕복 줄이기",
+      "merged_at": "2026-12-17T08:00:02Z",
+      "merge_commit_sha": "8c93fda7d1dfe7987ae10824b32d4927b6bb2081"
+    },
+    {
+      "pr": 443,
+      "title": "[V4 US] Prevent late soft-stop fills from overwriting a reopened holding",
+      "merged_at": "2026-12-17T13:26:44Z",
+      "merge_commit_sha": "10c5707e9350c24527043f3e9b23672a53abbbd1"
+    },
+    {
+      "pr": 444,
+      "title": "[KR] Pass the live AM/afternoon launcher PID to the read-only watchdog",
+      "merged_at": "2026-12-17T07:57:22Z",
+      "merge_commit_sha": "660120a4e4af8380acfb3f9e531c417b7dd264c5"
+    },
+    {
+      "pr": 445,
+      "title": "[Compact-Core V4][KR] 같은 부분체결을 반복 대사할 때 주문 저장 생략",
+      "merged_at": "2026-12-17T08:00:39Z",
+      "merge_commit_sha": "e187adf27d279182a1f5d2d2a6a665284e181e8e"
+    },
+    {
+      "pr": 446,
+      "title": "[Draft][V4][KR] Normalize incoming completed minute bars once",
+      "merged_at": "2026-12-17T13:25:13Z",
+      "merge_commit_sha": "2ca2c0434e75f5a15c4ac6e0f4c6f9dfa858df52"
+    },
+    {
+      "pr": 447,
+      "title": "[Compact-Core V4][KR] 당일 미결 주문을 DB에서 먼저 좁히기",
+      "merged_at": "2026-12-17T13:25:42Z",
+      "merge_commit_sha": "356b46a3e880fecf54c677fc3c90f72ad0375bb0"
+    },
+    {
+      "pr": 448,
+      "title": "[V4 US] PREP 계약 검증 실패를 정상 종료로 표시하지 않기",
+      "merged_at": "2026-12-18T03:37:17Z",
+      "merge_commit_sha": "e6922c7f16323e81b06a85edd662f3c081c03578"
+    },
+    {
+      "pr": 449,
+      "title": "[V4 US] 모의 PREP의 20~24개 적격 후보 검증 불일치 수정",
+      "merged_at": "2026-12-18T07:41:47Z",
+      "merge_commit_sha": "e5019f7cd680974d21f99cf99ce7bb595f0ebada"
+    },
+    {
+      "pr": 450,
+      "title": "[V4 KR] KIS 호출 한도 거절 후 익절 안전 재평가",
+      "merged_at": "2026-12-18T08:26:26Z",
+      "merge_commit_sha": "91d7bdfff8fda3b14b7f8194497b48388e49945d"
+    },
+    {
+      "pr": 451,
+      "title": "fix(kr practice): reconcile verified late fills after partial close sells",
+      "merged_at": "2026-12-20T12:45:44Z",
+      "merge_commit_sha": "ea8425d2e150f58440d95f23d8bbb7f66a84f1e6"
+    },
+    {
+      "pr": 452,
+      "title": "[V4 US] Keep PREP-only WebSocket disable out of the opening observer",
+      "merged_at": "2026-12-20T12:44:42Z",
+      "merge_commit_sha": "5cd15df299521803483aa089cf674c8c1e20b743"
+    },
+    {
+      "pr": 453,
+      "title": "fix(kr): keep preopen WebSocket diagnostics read-only",
+      "merged_at": "2026-12-20T12:45:37Z",
+      "merge_commit_sha": "dd9acfde3289952ddfaf745e797ce64ae64e64d9"
+    },
+    {
+      "pr": 454,
+      "title": "fix(us): keep disabled WebSocket collectors from taking ownership",
+      "merged_at": "2026-12-20T12:45:25Z",
+      "merge_commit_sha": "a98cb30eb335ac48fe2fcf12b5527881c42a91fa"
+    },
+    {
+      "pr": 455,
+      "title": "fix(us mail): distinguish verified early-close afternoon skips",
+      "merged_at": "2026-12-23T11:51:55Z",
+      "merge_commit_sha": "70c19e0798137ab0e971cde543e357a741bdf716"
+    },
+    {
+      "pr": 456,
+      "title": "diagnostics(us): native practice TP quote expiry evidence",
+      "merged_at": "2026-12-23T12:50:34Z",
+      "merge_commit_sha": "f518606f4ca3e926b57d5eb045cf144c075853c8"
+    },
+    {
+      "pr": 457,
+      "title": "V4 US: observe underfilled PREP HOT/WARM without granting entry",
+      "merged_at": "2026-12-24T08:40:03Z",
+      "merge_commit_sha": "0bdf9584ccf65aabd7d0d72a52af7e8e16e35a0d"
+    },
+    {
+      "pr": 458,
+      "title": "V4 US: distinguish verified sparse PREP completion from missing PREP",
+      "merged_at": "2026-12-24T01:51:03Z",
+      "merge_commit_sha": "b994212cd4bb03fc10145286795ceb5fe1b0507e"
+    },
+    {
+      "pr": 459,
+      "title": "V4 US: isolate and budget historical protective-stop debt proof at Close",
+      "merged_at": "2026-12-24T01:51:34Z",
+      "merge_commit_sha": "94e08c58ff1bea2cdf8a2c1e66a5eaa5b5cecc2b"
+    },
+    {
+      "pr": 460,
+      "title": "V4 US: inherit balance stage time budget and reject late partial snapshots",
+      "merged_at": "2026-12-24T02:09:01Z",
+      "merge_commit_sha": "fc671d62706107c39f4423f5e61608cd7a37c975"
+    },
+    {
+      "pr": 461,
+      "title": "V4 US: skip BUY-only DB accounting before practice TQQQ profit sells",
+      "merged_at": "2026-12-24T03:28:55Z",
+      "merge_commit_sha": "1604d2771c6df3ebf11a9a98fd7a062e69e841d9"
+    },
+    {
+      "pr": 462,
+      "title": "V4 US: batch exact lifecycle profit-state reads for practice protection",
+      "merged_at": "2026-12-24T03:32:45Z",
+      "merge_commit_sha": "5ca0d536a23bb3071770e5de100585a72d8eee1d"
+    },
+    {
+      "pr": 463,
+      "title": "V4 KR: stop recursive CCLD request observation growth while preserving audit history",
+      "merged_at": "2026-12-24T04:04:10Z",
+      "merge_commit_sha": "26b897cae3ebc482b31a4045d1a481b35fe0c34f"
+    },
+    {
+      "pr": 464,
+      "title": "V4 KR: skip identical fully executed CCLD order updates",
+      "merged_at": "2026-12-24T04:25:55Z",
+      "merge_commit_sha": "19a33ed25ab04fb35ba642dddbcb06ba5ee0383f"
+    },
+    {
+      "pr": 465,
+      "title": "V4 KR: skip identical fully closed position projection updates",
+      "merged_at": "2026-12-24T04:37:38Z",
+      "merge_commit_sha": "1d64e1468633b3b94bbb56e238ea563285d41c98"
+    },
+    {
+      "pr": 466,
+      "title": "V4 KR: defer exact SELL ACK probes behind serial sell pass",
+      "merged_at": "2026-12-24T05:00:34Z",
+      "merge_commit_sha": "ced45ba3ccce30de80390107124c972942ac809b"
+    },
+    {
+      "pr": 467,
+      "title": "V4 KR: rearm durable fill evidence wake after replay failure",
+      "merged_at": "2026-12-24T05:00:06Z",
+      "merge_commit_sha": "9ee316a4d947b3c53345ea1557771b862bca7761"
+    },
+    {
+      "pr": 468,
+      "title": "V4 KR: bound nested practice balance page retry attempts",
+      "merged_at": "2026-12-24T05:03:34Z",
+      "merge_commit_sha": "6cbb40891c87d8fc0eab7324ba24772dd99e2b2c"
+    },
+    {
+      "pr": 469,
+      "title": "V4 KR: reuse verified existing native WS trade before REST refresh",
+      "merged_at": "2026-12-24T05:05:18Z",
+      "merge_commit_sha": "60828d86d23c260fd571c775d152b873afe607e1"
+    },
+    {
+      "pr": 470,
+      "title": "V4 KR: add native multi-holding reconcile performance regressions",
+      "merged_at": "2026-12-24T05:03:51Z",
+      "merge_commit_sha": "f5ff5121e81607661d55b7ea85fe21398c1806c7"
+    },
+    {
+      "pr": 471,
+      "title": "V4 KR: skip exact completed authoritative sell claim replay writes",
+      "merged_at": "2026-12-24T06:11:58Z",
+      "merge_commit_sha": "36e20bffa845885ad708517779256e52620feaa6"
+    },
+    {
+      "pr": 472,
+      "title": "V4 US: restrict TQQQ cycle accounting DB transfer to current exact cycle",
+      "merged_at": "2026-12-24T06:48:25Z",
+      "merge_commit_sha": "af389044c20515abb6834e0d71547eb704b00ef8"
+    },
+    {
+      "pr": 473,
+      "title": "V4 KR: exact native BUY cumulative amount in retry",
+      "merged_at": "2026-12-24T07:38:52Z",
+      "merge_commit_sha": "fe286219a77b7a2d7778d76d8909eac84d755153"
+    },
+    {
+      "pr": 474,
+      "title": "V4 KR: classify incomplete close audit evidence safely",
+      "merged_at": "2026-12-24T07:39:04Z",
+      "merge_commit_sha": "e7e1396e7191b5ef3f93a54ddca526df43678c34"
+    },
+    {
+      "pr": 475,
+      "title": "V4 KR: stop redundant balance retries while circuit known open",
+      "merged_at": "2026-12-24T07:38:57Z",
+      "merge_commit_sha": "73152f861fe8c60288339db3baf0fbecc32145c4"
+    },
+    {
+      "pr": 476,
+      "title": "V4 KR: expose order-level timestamp review reasons without repair",
+      "merged_at": "2026-12-24T07:39:10Z",
+      "merge_commit_sha": "028ed3e9cdd0224421cac3e834d0e7fbc02b0ee2"
+    },
+    {
+      "pr": 477,
+      "title": "V4 KR: distinguish reserved KODEX owner from PB1 balance match",
+      "merged_at": "2026-12-24T07:51:33Z",
+      "merge_commit_sha": "6adbf2106642c77f17a169ec26a6747048cd6032"
+    },
+    {
+      "pr": 478,
+      "title": "V4 KR: invalidate ended WS generations and expose quote lifecycle",
+      "merged_at": "2026-12-24T07:51:39Z",
+      "merge_commit_sha": "68f1b2439686784644bd13cf65d450b569494356"
+    },
+    {
+      "pr": 479,
+      "title": "V4 KR: verify exact native SELL amount and close audit scope",
+      "merged_at": "2026-12-24T07:51:46Z",
+      "merge_commit_sha": "df8b528dcc72bc17055959f3516fec71ce834026"
+    },
+    {
+      "pr": 480,
+      "title": "V4 KR: avoid false native BUY audit notional conflict",
+      "merged_at": "2026-12-24T07:51:52Z",
+      "merge_commit_sha": "6d6090358c079e388d6d85669d914dc9e5913ab7"
+    },
+    {
+      "pr": 481,
+      "title": "V4 KR: stop redundant orderable-cash retries while circuit open",
+      "merged_at": "2026-12-24T07:51:58Z",
+      "merge_commit_sha": "21bf68ae91bfc0b1e121f312cecd70f7443ee376"
+    },
+    {
+      "pr": 482,
+      "title": "V4 KR: read-only archived historical SELL gap evidence inventory",
+      "merged_at": "2026-12-24T07:54:04Z",
+      "merge_commit_sha": "61a2a5801cd9f8d7f0edf50deb3bbb53f62a2c51"
+    },
+    {
+      "pr": 483,
+      "title": "V4 US: shared TQQQ pending order side projection",
+      "merged_at": "2026-12-24T08:40:59Z",
+      "merge_commit_sha": "55d18dca92abddef45b3ac295439c4f72b9fbf73"
+    },
+    {
+      "pr": 484,
+      "title": "diagnostics(kr): require complete original historical sell identity proof",
+      "merged_at": "2026-12-24T08:31:42Z",
+      "merge_commit_sha": "002eb4a541414c77f1bddf4a03b1c00c764a9683"
+    },
+    {
+      "pr": 485,
+      "title": "diagnostics(kr): separate physical ETF custody from PB1 mirror",
+      "merged_at": "2026-12-24T08:32:12Z",
+      "merge_commit_sha": "60b10dd8ab30e616de47b27382be5041d64a2c32"
+    },
+    {
+      "pr": 486,
+      "title": "fix(kr): validate already-applied legacy native buy evidence",
+      "merged_at": "2026-12-24T08:32:23Z",
+      "merge_commit_sha": "a1c37d3977054820b454a0ed7c98e4f433f5d768"
+    },
+    {
+      "pr": 487,
+      "title": "diagnostics(kr): record native balance attempt failure and elapsed time",
+      "merged_at": "2026-12-24T08:32:34Z",
+      "merge_commit_sha": "eb7d4008e9bbae4c2e43b1826a1d3aa9c2415b96"
+    },
+    {
+      "pr": 488,
+      "title": "fix(kr): verify legacy close-clock representation using exact SELL evidence",
+      "merged_at": "2026-12-24T08:34:05Z",
+      "merge_commit_sha": "eb2c67ebc4358cde2dcc736b7896a4c62b05ccfc"
+    },
+    {
+      "pr": 530,
+      "title": "[US P0 A1] Preserve PostgreSQL NUMERIC daily OHLC and native ATR evidence",
+      "merged_at": "2026-12-25T02:06:07Z",
+      "merge_commit_sha": "8c89713a05f23fa85c930864254a3b2233ce236b"
+    },
+    {
+      "pr": 531,
+      "title": "[US P0] Align scheduled AM/PM protection windows without extending BUY",
+      "merged_at": "2026-12-29T00:32:14Z",
+      "merge_commit_sha": "dc4697b12d2ac5775b37bf4155bc23d36d2bc354"
+    },
+    {
+      "pr": 532,
+      "title": "[US P2 E] Correct early-close cutoff newline and exact archived-marker compatibility",
+      "merged_at": "2026-12-25T02:07:34Z",
+      "merge_commit_sha": "dc50b584fbf58543e3c342861d74b345b8f6e55d"
+    },
+    {
+      "pr": 533,
+      "title": "[US P1 C1] Enforce one stop-settlement boundary deadline at next I/O and scoped SQL",
+      "merged_at": "2026-12-25T02:07:44Z",
+      "merge_commit_sha": "631d81f90db1ffb7dc7717f22d6265736a77d8e9"
+    },
+    {
+      "pr": 534,
+      "title": "[US P1 D] Remove redundant original-position SELECT in legacy protective advisory",
+      "merged_at": "2026-12-25T02:07:56Z",
+      "merge_commit_sha": "a1d0b77e5f977d12931a83c950cdaea58d5d7754"
+    },
+    {
+      "pr": 535,
+      "title": "fix(us prep): verified ATR subset and fail-closed candidate quality",
+      "merged_at": "2026-12-25T02:08:07Z",
+      "merge_commit_sha": "a9abeee40d953efed614a0f75790af0033f54a00"
+    },
+    {
+      "pr": 650,
+      "title": "[KR P0] 과거 EXPIRED 미전송 손절 증명·익절 차단 복구",
+      "merged_at": "2026-12-28T01:44:56Z",
+      "merge_commit_sha": "ba52b570e89634fc49f4c36a302441b20a35b070"
+    },
+    {
+      "pr": 651,
+      "title": "KR: classify confirmed sell-only ticks as trading activity",
+      "merged_at": "2026-12-28T01:45:10Z",
+      "merge_commit_sha": "532563acd300c20e7337d54126094c9ca0b2d51c"
+    },
+    {
+      "pr": 654,
+      "title": "[KR P0] 잔고 확인 불가 Tick 반복 실행 방지 및 정상 복귀",
+      "merged_at": "2026-12-28T03:19:29Z",
+      "merge_commit_sha": "2b9e9ac87e21f18d76c92f7e60d43470c81f9b91"
+    },
+    {
+      "pr": 660,
+      "title": "[KR P0] 잔고 회로 차단 해제 전 전체 Tick 재진입 방지 (#654 후속)",
+      "merged_at": "2026-12-28T08:51:27Z",
+      "merge_commit_sha": "4de827fb1f6b6082232467e7fec27f187b8197d7"
+    },
+    {
+      "pr": 661,
+      "title": "KR V4 performance diagnostics: exact undated runner tick pairing and stage cohorts",
+      "merged_at": "2026-12-28T09:04:24Z",
+      "merge_commit_sha": "ac81dc6fe86057e752b90f3130dfc746d1ed5b8d"
+    },
+    {
+      "pr": 662,
+      "title": "[KR P0] 장마감 원본 체결 금액과 legacy 부동소수점 표기 분리",
+      "merged_at": "2026-12-28T08:56:00Z",
+      "merge_commit_sha": "63746e09649db2d4a4cc9174dce12aa31e4c4bd5"
+    },
+    {
+      "pr": 665,
+      "title": "[KR P0] 종료 137 진단 증거 보관 및 원인 미확정 표시",
+      "merged_at": "2026-12-28T08:59:47Z",
+      "merge_commit_sha": "4c769590f17eebd88d2b44651829c5a328467f63"
+    },
+    {
+      "pr": 666,
+      "title": "KR: distinguish Safe Mode marker restore, expiry and entry evidence without policy change",
+      "merged_at": "2026-12-28T09:01:26Z",
+      "merge_commit_sha": "b2bd512d84f6357663c58f6458470d9bd092724d"
+    },
+    {
+      "pr": 667,
+      "title": "[KR P0] 과거 미전송 매도 복구 preview 경제 근거 강화·재시작 멱등성",
+      "merged_at": "2026-12-28T08:58:01Z",
+      "merge_commit_sha": "672911e6d2bb21a9986f498c99e10718cd637943"
+    },
+    {
+      "pr": 668,
+      "title": "KR PB1 performance: reuse canonical PostgreSQL pool across OHLCV cache misses",
+      "merged_at": "2026-12-28T09:02:55Z",
+      "merge_commit_sha": "7e07e8c4af5865e7745ec3d6adf4ffbea2100427"
+    },
+    {
+      "pr": 670,
+      "title": "[KR P0] 잔고 회로 대기 중 원본 체결 inbox 대사 유지 (#660 후속, stacked)",
+      "merged_at": "2026-12-30T02:55:18Z",
+      "merge_commit_sha": "339aaad3c40ed9d840b0f039a4dd01e90b5f16ac"
+    },
+    {
+      "pr": 672,
+      "title": "KR offline performance evidence: exact post-entry recovery cohorts and true tick cadence",
+      "merged_at": "2026-12-28T09:05:53Z",
+      "merge_commit_sha": "20e29bfc25e3715462955c5a72beb03dfb9abeaa"
+    },
+    {
+      "pr": 673,
+      "title": "[KR P1] Preserve every ORDER_SKIP audit while eliminating redundant run-parent DB round trips",
+      "merged_at": "2026-12-28T09:57:05Z",
+      "merge_commit_sha": "3241a00d582fc76494ef649e4d9e2043c66680d9"
+    },
+    {
+      "pr": 674,
+      "title": "KR: exact completed CCLD replay proof in current-only reconciliation",
+      "merged_at": "2026-12-28T09:58:54Z",
+      "merge_commit_sha": "1d4fc647d350d4c4b4bb50c632c7ae2854c0f52f"
+    },
+    {
+      "pr": 675,
+      "title": "KR runtime: bound canonical SQL/pool stopwatch to existing exact tick run and monotonic clock",
+      "merged_at": "2026-12-28T10:00:26Z",
+      "merge_commit_sha": "0fecf2949faef0e6e98f1b0b07a2372a54158170"
+    },
+    {
+      "pr": 676,
+      "title": "KR: measure native receipt backlog and preserve exact deferral reason",
+      "merged_at": "2026-12-28T10:01:57Z",
+      "merge_commit_sha": "1c61874ec06af560eabb2a3600d56c19a4233901"
+    },
+    {
+      "pr": 677,
+      "title": "KR tick: exact synchronous KIS transport and actual retry wait stopwatch",
+      "merged_at": "2026-12-28T10:52:06Z",
+      "merge_commit_sha": "e0804011dd1c3a5cffd8fa53f2322432bc09f703"
+    },
+    {
+      "pr": 692,
+      "title": "[US P0] HWM/exit advisory legacy proof: 7→2 fresh scoped SELECTs",
+      "merged_at": "2026-12-29T00:20:17Z",
+      "merge_commit_sha": "cac3817547e5ff3d4bfb675d60f95f38f1d3316f"
+    },
+    {
+      "pr": 694,
+      "title": "US P0: read original-day broker evidence for fenced historical ACKed TPs",
+      "merged_at": "2026-12-29T00:32:21Z",
+      "merge_commit_sha": "01c3c4fb29aa279a4864baf7179b1d7877e7ed3e"
+    },
+    {
+      "pr": 695,
+      "title": "[US P1] Exact WebSocket pair miss evidence and exchange fence",
+      "merged_at": "2026-12-29T00:32:28Z",
+      "merge_commit_sha": "be3411d7d9978be8a9f873823570ace90bcce11a"
+    },
+    {
+      "pr": 696,
+      "title": "US P0: reduce live router duplicate-key transfer to exact candidate",
+      "merged_at": "2026-12-29T00:32:35Z",
+      "merge_commit_sha": "cbd9649a55f3bcdeaa992067698043fe83d65760"
+    },
+    {
+      "pr": 697,
+      "title": "US P0: close proven pre-I/O failed TP stage and intent atomically",
+      "merged_at": "2026-12-29T00:32:42Z",
+      "merge_commit_sha": "73204069d96d3244ff482eea6cffaba51af034c7"
+    },
+    {
+      "pr": 698,
+      "title": "US close audit: preserve source-labelled fill timestamps and policy evidence",
+      "merged_at": "2026-12-29T00:32:49Z",
+      "merge_commit_sha": "13ad65374a912b75e5b851655021246c2df00cb3"
+    },
+    {
+      "pr": 699,
+      "title": "US P0: trace actual candidate readiness to broker and durable ACK",
+      "merged_at": "2026-12-29T00:32:56Z",
+      "merge_commit_sha": "154d4d9085b9592c886dd79a857e48c067eb8139"
+    },
+    {
+      "pr": 701,
+      "title": "[US P1] Prioritize verified holdings in existing WebSocket collector",
+      "merged_at": "2026-12-29T00:33:03Z",
+      "merge_commit_sha": "13cbadcde56d07fab26e830729df22b6e82a1e49"
+    },
+    {
+      "pr": 702,
+      "title": "US P0: skip unused exchange lookup without skipping fresh SELL holding guard",
+      "merged_at": "2026-12-29T00:33:10Z",
+      "merge_commit_sha": "ec84e79d3b137a6cf48ef29be5ea4b0878847eae"
+    },
+    {
+      "pr": 703,
+      "title": "US P0: exact legacy ACK zero-fill repair with explicit approval digest",
+      "merged_at": "2026-12-29T00:33:17Z",
+      "merge_commit_sha": "25c936ce0303c8bc25369312208c98a04bc3a1df"
+    },
+    {
+      "pr": 705,
+      "title": "[US P1] TQQQ Infinite stable no-order tick: redundant CAS and pending sum",
+      "merged_at": "2026-12-29T00:33:25Z",
+      "merge_commit_sha": "118cf74877a9b9a4e634fe5d7e4b11ca0d3c47a5"
+    },
+    {
+      "pr": 706,
+      "title": "US fills: persist exact original KIS order clock without inventing execution time",
+      "merged_at": "2026-12-29T00:33:32Z",
+      "merge_commit_sha": "603801854d5d72319e2a1fb0ea723816604aee5c"
+    },
+    {
+      "pr": 710,
+      "title": "KR PB1: no-send proof parity and exact historical SELL blocker diagnostics",
+      "merged_at": "2026-12-29T05:18:07Z",
+      "merge_commit_sha": "6bc090775ee3a9ea19f8f34d5d01622b9c6bf0d1"
+    },
+    {
+      "pr": 711,
+      "title": "KR P0: avoid redundant historical journal claims and distinguish timeout evidence",
+      "merged_at": "2026-12-29T05:18:28Z",
+      "merge_commit_sha": "6c534e2b1797c3694aa35f75a4d05411cbadca2b"
+    },
+    {
+      "pr": 712,
+      "title": "KR PB1: distinguish completed, pending and unverified runner stages",
+      "merged_at": "2026-12-29T05:18:34Z",
+      "merge_commit_sha": "78a5258dc8f4c60840e5406ec0879d70fc95a861"
+    },
+    {
+      "pr": 720,
+      "title": "KR PB1 diagnostic: correctly report active retry ACK and current-cycle soft-stop replay",
+      "merged_at": "2026-12-29T06:28:42Z",
+      "merge_commit_sha": "5dc91da6ebcc9f7d4035c4e17b368845c4a6f548"
+    },
+    {
+      "pr": 722,
+      "title": "KR practice balance: distinguish native failures from local defers and verify single complete recovery",
+      "merged_at": "2026-12-29T06:51:21Z",
+      "merge_commit_sha": "4d2a5bfeead7761cb155dc34f864109adcede404"
+    },
+    {
+      "pr": 723,
+      "title": "KR P1: exact receipt readback 5→3 SQLs and latency attribution",
+      "merged_at": "2026-12-29T06:41:13Z",
+      "merge_commit_sha": "a0ec3e98f21a496aca9b0d7989fb51b893b1da32"
+    },
+    {
+      "pr": 724,
+      "title": "[KR P0 PR4-A] TERM 후 신규 PB1 매수 스캔·주문 차단, 기존 체결 상태 보존",
+      "merged_at": "2026-12-29T06:55:31Z",
+      "merge_commit_sha": "451dca9f9a5416d23fdd71cd0765fdf439b8554b"
+    },
+    {
+      "pr": 725,
+      "title": "KR PB1: measure verified balance recovery to actual protection evaluation without relaxing safety",
+      "merged_at": "2026-12-29T07:02:50Z",
+      "merge_commit_sha": "a19a29094dccb341455be297b13468d4847ffeb5"
+    },
+    {
+      "pr": 726,
+      "title": "KR practice AM/PM exact child-return handoff and clock evidence (PR4-B)",
+      "merged_at": "2026-12-29T07:07:17Z",
+      "merge_commit_sha": "1082ed23a2cf733127904ff4680e2fc548eca93e"
+    },
+    {
+      "pr": 733,
+      "title": "KR PB1 daily OHLCV exact bounded batch upsert (practice only)",
+      "merged_at": "2026-12-29T09:50:26Z",
+      "merge_commit_sha": "e630638c59692900cbd17c1ab00ac94c99f61ed2"
+    },
+    {
+      "pr": 734,
+      "title": "KR inbox: read exact legacy TEXT order proof without repeating canonical replay",
+      "merged_at": "2026-12-29T09:49:49Z",
+      "merge_commit_sha": "ea44d958e918852e0d694fdf921b7469a35bd9ab"
+    },
+    {
+      "pr": 736,
+      "title": "KR practice: fence known year-end holidays and January 4 delayed-open native orders",
+      "merged_at": "2026-12-29T09:50:51Z",
+      "merge_commit_sha": "bfda9f3d1de882bb35742911cc2e231c7a6664cf"
+    },
+    {
+      "pr": 737,
+      "title": "KR practice PB1 bounded TERM drain at native HTTP and optional waits (Task4 residual)",
+      "merged_at": "2026-12-29T09:51:53Z",
+      "merge_commit_sha": "50ab9797d8cd61e8382e07c280ca7f39965ec989"
+    },
+    {
+      "pr": 738,
+      "title": "KR PB1 exact transaction-local timeout guards in one round trip",
+      "merged_at": "2026-12-29T09:52:08Z",
+      "merge_commit_sha": "a947f309384dc91664c3e5196697fe06b62d4b21"
+    },
+    {
+      "pr": 739,
+      "title": "KR PB1 practice: keep Jan 4 delayed-open first 30 minutes BUY-fenced",
+      "merged_at": "2026-12-29T09:52:20Z",
+      "merge_commit_sha": "eb989aaf4f4080cbaa3143df8201d2d675e274ac"
+    },
+    {
+      "pr": 740,
+      "title": "KR: retain native SELL cumulative economics on delayed regression",
+      "merged_at": "2026-12-29T09:52:45Z",
+      "merge_commit_sha": "aa6f955d0cb2e57f66882fd624ee159adec4029f"
+    },
+    {
+      "pr": 743,
+      "title": "KR: anchor opening proof and entry wake to the January 4 exchange open",
+      "merged_at": "2026-12-29T10:25:06Z",
+      "merge_commit_sha": "ef966dd3ccfd3da30a229c15947ea1487f5a9967"
+    },
+    {
+      "pr": 756,
+      "title": "P0 US: real slot cadence, verified exit-only continuity and protection-gap detection",
+      "merged_at": "2026-12-30T00:27:51Z",
+      "merge_commit_sha": "cc79c888207f17ac64202980c7b5791b9308ef78"
+    },
+    {
+      "pr": 758,
+      "title": "P0 US Stage4: retain verified fill-write memo across local receipt timestamps",
+      "merged_at": "2026-12-30T00:27:04Z",
+      "merge_commit_sha": "7454b5b8c86b7ac9fedee0128b799a5da6b49167"
+    },
+    {
+      "pr": 760,
+      "title": "US PB1 eliminate repeated trend risk read/full-write on exact current-row proof",
+      "merged_at": "2026-12-30T00:28:02Z",
+      "merge_commit_sha": "48a5e9dea66e8b9b7e878a97414c9e9cf802c710"
+    },
+    {
+      "pr": 761,
+      "title": "US Stage4: share exact terminal native fill order identity across stage updates",
+      "merged_at": "2026-12-30T00:28:14Z",
+      "merge_commit_sha": "88defde856575bd484f2cbeff10d5ef5c8233fc9"
+    },
+    {
+      "pr": 762,
+      "title": "US practice standard BUY: atomic preclaim scope and single reservation aggregate",
+      "merged_at": "2026-12-30T00:28:21Z",
+      "merge_commit_sha": "d5d486fa81cb70b9ba7754438e047437fb1b9c96"
+    },
+    {
+      "pr": 764,
+      "title": "US practice: refresh fresh authoritative holdings when Stage4 original BUY becomes provable",
+      "merged_at": "2026-12-30T00:28:28Z",
+      "merge_commit_sha": "3b0e4ae9605de0f73c4f1bb6f91d4e13f437e0a0"
+    },
+    {
+      "pr": 765,
+      "title": "US PB1 commit-bound exact no-op HWM during existing atomic risk update",
+      "merged_at": "2026-12-30T00:28:35Z",
+      "merge_commit_sha": "370b685c405853252a82b952eca43dd27fbd07d4"
+    },
+    {
+      "pr": 766,
+      "title": "US recovery: independent bounded TQQQ protective observation and verified fallback wake",
+      "merged_at": "2026-12-30T01:22:30Z",
+      "merge_commit_sha": "43b6efe4ba541e959105b8b628f1ae5ac56ce1a6"
+    },
+    {
+      "pr": 767,
+      "title": "US V3 exact active scope and fresh lifecycle stage truth in one query",
+      "merged_at": "2026-12-30T00:28:42Z",
+      "merge_commit_sha": "8fc3d96c807d5c687aa4bbb99ee5e586921b6764"
+    },
+    {
+      "pr": 768,
+      "title": "US Stage4: consolidate bounded reservation candidate reads",
+      "merged_at": "2026-12-30T00:28:49Z",
+      "merge_commit_sha": "3cb4a78dfc4d240c5cb0482aaf7ecfc6e205800f"
+    },
+    {
+      "pr": 770,
+      "title": "US recovery: fresh native PB1 hard-stop observation sharing the dedicated balance",
+      "merged_at": "2026-12-30T02:29:04Z",
+      "merge_commit_sha": "1f4fce50425b393a699a51ffe6679cec91d31dff"
+    },
+    {
+      "pr": 771,
+      "title": "US: exact newest-day risk projection for protective exit resolver",
+      "merged_at": "2026-12-30T00:29:10Z",
+      "merge_commit_sha": "30c4670513a4d194e878a53e65a86f3561d07b97"
+    },
+    {
+      "pr": 772,
+      "title": "US: fresh exact account and risk read for unchanged lifecycle only",
+      "merged_at": "2026-12-30T00:29:17Z",
+      "merge_commit_sha": "47dacffea73a95479b443ffa17afac8ff6c8595f"
+    },
+    {
+      "pr": 775,
+      "title": "KR P0: run exact Nano 12/08 original KIS preview on home PC after CLOSE",
+      "merged_at": "2026-12-30T02:28:43Z",
+      "merge_commit_sha": "3ebf6cb661d63da10f3aacee77b868d121d68b41"
+    },
+    {
+      "pr": 777,
+      "title": "KR PB1: preserve blocked profit-parity reason in final skip diagnostics",
+      "merged_at": "2026-12-30T02:55:05Z",
+      "merge_commit_sha": "e9e245bdbc05dab3bd53f4f8683dd55cd4b4579d"
+    },
+    {
+      "pr": 778,
+      "title": "KR P0: collect HMM original-day native evidence without inferring lost ACK identity",
+      "merged_at": "2026-12-30T03:07:50Z",
+      "merge_commit_sha": "81110d875b4921d319e89800b161f01ca61afe70"
+    },
+    {
+      "pr": 779,
+      "title": "KR: report dedicated KODEX physical custody once; fence stale PB1 mirror",
+      "merged_at": "2026-12-30T06:31:05Z",
+      "merge_commit_sha": "e41721b80f8ca2e8680dc793a1ddd3bee3d2b63f"
+    },
+    {
+      "pr": 785,
+      "title": "KR P1: fold completed SELL claim history reads in full CCLD reconciliation",
+      "merged_at": "2026-12-30T09:47:53Z",
+      "merge_commit_sha": "4b21e46253ae6ef0b6160c1f997172de3c5c6120"
+    },
+    {
+      "pr": 787,
+      "title": "KR AM: preserve configured timeout and classify archive-safe clock evidence",
+      "merged_at": "2026-12-30T09:31:35Z",
+      "merge_commit_sha": "f7ade6b5b59d76b41ab79ee9c751fc0e2017b88d"
+    },
+    {
+      "pr": 788,
+      "title": "KR returned-child finalizer: support legacy physical TEXT and JSONB safely",
+      "merged_at": "2026-12-30T09:31:24Z",
+      "merge_commit_sha": "f544cd49358f71b399fb7c6f981bc041ca447077"
+    },
+    {
+      "pr": 789,
+      "title": "KR P0: fence PB1 KODEX replica writes at CLOSE and common reconciliation boundaries",
+      "merged_at": "2026-12-30T09:31:53Z",
+      "merge_commit_sha": "80bc85fc19450bc24b881284a2e9b0e1e2ce6821"
+    },
+    {
+      "pr": 790,
+      "title": "KR CLOSE: separate historical recovery, current ACK/ownership and priced SELL evidence",
+      "merged_at": "2026-12-30T09:31:29Z",
+      "merge_commit_sha": "b6feb92869a0cfb4e8810d38e486ef4c208f4bf9"
+    },
+    {
+      "pr": 791,
+      "title": "KR test only: make preopen WS semantic fixture independent of host scheduling",
+      "merged_at": "2026-12-30T09:31:42Z",
+      "merge_commit_sha": "b604b2e56aef92cfa4daa5e8755e2b6a9b70d6cc"
+    },
+    {
+      "pr": 793,
+      "title": "KR: restore protection reconciliation after transient nontrading tick",
+      "merged_at": "2026-12-30T09:47:49Z",
+      "merge_commit_sha": "5c1f6cc99cbc4c01e633ca9c3239e3664bd3b3dd"
+    },
+    {
+      "pr": 811,
+      "title": "US protection coverage: observe verified legacy originals without invented portfolio scope",
+      "merged_at": "2026-12-31T13:26:51Z",
+      "merge_commit_sha": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2"
+    },
+    {
+      "pr": 812,
+      "title": "US TP: force bounded native freshness for late SUBMITTED quote refresh",
+      "merged_at": "2026-12-31T11:53:45Z",
+      "merge_commit_sha": "7072b5e91286c6222f31add0176e022048daf1dd"
+    },
+    {
+      "pr": 813,
+      "title": "Tests: stabilize KR equity/ETF payload clock while retaining year-end order guard",
+      "merged_at": "2026-12-31T02:24:15Z",
+      "merge_commit_sha": "257097f9d0ef2c28c9e08e6607d04b46dd4f846f"
+    },
+    {
+      "pr": 815,
+      "title": "US Close report: distinguish schedule, protection, execution and minute outcomes",
+      "merged_at": "2026-12-31T11:53:11Z",
+      "merge_commit_sha": "d9b14cced3265b5b18a4f59d5ee2fb13af99f90f"
+    },
+    {
+      "pr": 816,
+      "title": "US Stage4: fuse fresh active-account and writer health proof per native HTTP gate",
+      "merged_at": "2026-12-31T11:53:27Z",
+      "merge_commit_sha": "b2bbc9b9e850aadb322f747c34570fda63136c1d"
+    },
+    {
+      "pr": 818,
+      "title": "Tests only: stabilize HWM and V3 actual PG paired wall-time gates",
+      "merged_at": "2026-12-31T11:52:36Z",
+      "merge_commit_sha": "771f0fd8df24376e9ef2a0ba3bf1edcbb94f7ac3"
+    },
+    {
+      "pr": 820,
+      "title": "US WebSocket: preserve verified native event clock and connection identity",
+      "merged_at": "2026-12-31T11:52:00Z",
+      "merge_commit_sha": "7a188f25f07a74e02b53d759de8445b9e6f6c046"
+    },
+    {
+      "pr": 821,
+      "title": "US prefetched protective decisions: bounded native WS refresh before risk state",
+      "merged_at": "2026-12-31T12:23:48Z",
+      "merge_commit_sha": "74d6555ef57b19a94a8f43363d7fa0d53b0253a6"
+    },
+    {
+      "pr": 824,
+      "title": "US Stage4: exact terminal receipt revalidation and no-op completed TP claim replay",
+      "merged_at": "2026-12-31T11:53:58Z",
+      "merge_commit_sha": "6c62aea269e0d9d5429116bff0a86e19ddd3d2ed"
+    },
+    {
+      "pr": 831,
+      "title": "US P0: add original BUY and current custody evidence to fenced ACK boundary report",
+      "merged_at": "2026-12-31T11:54:10Z",
+      "merge_commit_sha": "f5dad0b33a3ed1020c85755d575f6394612ca236"
+    }
+  ],
+  "independent_search_count": 456,
+  "independent_search_incomplete": false,
+  "independent_search_ids": [
+    3,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    111,
+    113,
+    115,
+    117,
+    119,
+    120,
+    121,
+    125,
+    126,
+    127,
+    128,
+    129,
+    130,
+    131,
+    132,
+    133,
+    135,
+    137,
+    138,
+    139,
+    140,
+    141,
+    144,
+    145,
+    146,
+    147,
+    148,
+    149,
+    150,
+    151,
+    152,
+    154,
+    155,
+    157,
+    158,
+    159,
+    162,
+    163,
+    164,
+    165,
+    166,
+    168,
+    169,
+    170,
+    171,
+    173,
+    174,
+    175,
+    176,
+    177,
+    178,
+    179,
+    180,
+    181,
+    182,
+    184,
+    185,
+    186,
+    187,
+    188,
+    189,
+    190,
+    191,
+    192,
+    193,
+    194,
+    195,
+    196,
+    197,
+    198,
+    199,
+    200,
+    201,
+    202,
+    203,
+    204,
+    205,
+    206,
+    207,
+    208,
+    209,
+    210,
+    211,
+    212,
+    213,
+    214,
+    215,
+    216,
+    218,
+    220,
+    221,
+    222,
+    224,
+    228,
+    229,
+    230,
+    232,
+    233,
+    234,
+    235,
+    236,
+    238,
+    239,
+    240,
+    241,
+    242,
+    243,
+    244,
+    248,
+    249,
+    250,
+    252,
+    253,
+    254,
+    256,
+    257,
+    258,
+    259,
+    260,
+    261,
+    263,
+    264,
+    265,
+    266,
+    267,
+    277,
+    285,
+    291,
+    292,
+    293,
+    294,
+    299,
+    307,
+    308,
+    309,
+    310,
+    311,
+    312,
+    313,
+    314,
+    315,
+    316,
+    320,
+    325,
+    326,
+    327,
+    328,
+    329,
+    331,
+    332,
+    333,
+    334,
+    335,
+    336,
+    340,
+    341,
+    342,
+    343,
+    344,
+    345,
+    346,
+    347,
+    348,
+    349,
+    350,
+    351,
+    352,
+    353,
+    358,
+    359,
+    360,
+    361,
+    362,
+    363,
+    364,
+    365,
+    366,
+    367,
+    368,
+    369,
+    370,
+    371,
+    372,
+    379,
+    380,
+    381,
+    382,
+    383,
+    385,
+    387,
+    389,
+    390,
+    391,
+    392,
+    393,
+    394,
+    395,
+    396,
+    397,
+    398,
+    401,
+    402,
+    409,
+    410,
+    411,
+    412,
+    413,
+    415,
+    416,
+    421,
+    422,
+    423,
+    424,
+    425,
+    426,
+    427,
+    428,
+    430,
+    431,
+    432,
+    433,
+    434,
+    435,
+    436,
+    437,
+    438,
+    439,
+    440,
+    441,
+    442,
+    443,
+    444,
+    445,
+    446,
+    447,
+    448,
+    449,
+    450,
+    451,
+    452,
+    453,
+    454,
+    455,
+    456,
+    457,
+    458,
+    459,
+    460,
+    461,
+    462,
+    463,
+    464,
+    465,
+    466,
+    467,
+    468,
+    469,
+    470,
+    471,
+    472,
+    473,
+    474,
+    475,
+    476,
+    477,
+    478,
+    479,
+    480,
+    481,
+    482,
+    483,
+    484,
+    485,
+    486,
+    487,
+    488,
+    530,
+    531,
+    532,
+    533,
+    534,
+    535,
+    650,
+    651,
+    654,
+    660,
+    661,
+    662,
+    665,
+    666,
+    667,
+    668,
+    670,
+    672,
+    673,
+    674,
+    675,
+    676,
+    677,
+    692,
+    694,
+    695,
+    696,
+    697,
+    698,
+    699,
+    701,
+    702,
+    703,
+    705,
+    706,
+    710,
+    711,
+    712,
+    720,
+    722,
+    723,
+    724,
+    725,
+    726,
+    733,
+    734,
+    736,
+    737,
+    738,
+    739,
+    740,
+    743,
+    756,
+    758,
+    760,
+    761,
+    762,
+    764,
+    765,
+    766,
+    767,
+    768,
+    770,
+    771,
+    772,
+    775,
+    777,
+    778,
+    779,
+    785,
+    787,
+    788,
+    789,
+    790,
+    791,
+    793,
+    811,
+    812,
+    813,
+    815,
+    816,
+    818,
+    820,
+    821,
+    824,
+    831
+  ],
+  "new_source_pr_ids": [
+    531,
+    650,
+    651,
+    654,
+    660,
+    661,
+    662,
+    665,
+    666,
+    667,
+    668,
+    670,
+    672,
+    673,
+    674,
+    675,
+    676,
+    677,
+    692,
+    694,
+    695,
+    696,
+    697,
+    698,
+    699,
+    701,
+    702,
+    703,
+    705,
+    706,
+    710,
+    711,
+    712,
+    720,
+    722,
+    723,
+    724,
+    725,
+    726,
+    733,
+    734,
+    736,
+    737,
+    738,
+    739,
+    740,
+    743,
+    756,
+    758,
+    760,
+    761,
+    762,
+    764,
+    765,
+    766,
+    767,
+    768,
+    770,
+    771,
+    772,
+    775,
+    777,
+    778,
+    779,
+    785,
+    787,
+    788,
+    789,
+    790,
+    791,
+    793,
+    811,
+    812,
+    813,
+    815,
+    816,
+    818,
+    820,
+    821,
+    824,
+    831
+  ],
+  "unmerged_examples_at_cutoff": [
+    830,
+    844,
+    863,
+    864
+  ],
+  "review_buckets": {
+    "session_stop": [
+      531,
+      665,
+      724,
+      726,
+      736,
+      737,
+      739,
+      743,
+      756,
+      787,
+      788,
+      793,
+      815
+    ],
+    "balance_receipt": [
+      654,
+      660,
+      670,
+      674,
+      676,
+      722,
+      725,
+      758,
+      761,
+      764,
+      768,
+      770,
+      785,
+      790,
+      816
+    ],
+    "historical_order": [
+      650,
+      662,
+      667,
+      694,
+      697,
+      703,
+      710,
+      711,
+      712,
+      720,
+      775,
+      777,
+      778
+    ],
+    "native_quote_entry": [
+      695,
+      701,
+      702,
+      706,
+      766,
+      812,
+      820,
+      821,
+      762
+    ],
+    "dedicated": [
+      705,
+      779,
+      789
+    ],
+    "risk_policy": [
+      666,
+      760,
+      765,
+      767,
+      771,
+      772
+    ],
+    "performance_diagnostics": [
+      651,
+      661,
+      668,
+      672,
+      673,
+      675,
+      677,
+      692,
+      696,
+      698,
+      699,
+      723,
+      733,
+      734,
+      738,
+      740
+    ],
+    "test_only": [
+      791,
+      813,
+      818
+    ],
+    "legacy_observer": [
+      811
+    ],
+    "terminal_current_receipt": [
+      824
+    ],
+    "historical_ack_supplement": [
+      831
+    ]
+  },
+  "candidate_review_hints": {
+    "session_stop": [
+      797,
+      801,
+      836,
+      841,
+      843,
+      850,
+      858,
+      859
+    ],
+    "balance_receipt": [
+      786,
+      801,
+      805,
+      827,
+      832,
+      846,
+      847,
+      849,
+      852,
+      853,
+      854,
+      857
+    ],
+    "historical_order": [
+      780,
+      781,
+      802,
+      822,
+      835,
+      839,
+      847,
+      850,
+      858
+    ],
+    "native_quote_entry": [
+      797,
+      804,
+      807,
+      832,
+      834,
+      837,
+      841,
+      851,
+      859
+    ],
+    "dedicated": [
+      792,
+      794,
+      799,
+      842,
+      855,
+      856,
+      857
+    ],
+    "risk_policy": [
+      784,
+      804,
+      832,
+      837,
+      839,
+      846
+    ],
+    "performance_diagnostics": [
+      786,
+      808,
+      838,
+      840,
+      845
+    ],
+    "test_only": [
+      809,
+      838
+    ],
+    "legacy_observer": [
+      822,
+      832,
+      841,
+      846,
+      847,
+      849,
+      858,
+      859,
+      868
+    ],
+    "terminal_current_receipt": [
+      783,
+      827,
+      867,
+      838
+    ],
+    "historical_ack_supplement": [
+      700,
+      717,
+      822,
+      846,
+      849,
+      852,
+      862,
+      868
+    ]
+  },
+  "notice": "Candidate references are triage pointers, not reviewed mapping, exact CI or operational practice acceptance. GitHub metadata captured at fixed cutoff; subsequent merges require a fresh independently verified census. Updated current cutoff adds only source #811; partial review is not practice or acceptance credit.",
+  "ancestry_audit": {
+    "original_run_id": 52968002931,
+    "original_job_id": 163996765600,
+    "proven_count": 452,
+    "complete": false,
+    "unresolved": [
+      {
+        "pr": 49,
+        "merge_commit_sha": "d8d006df1305c4729f1a06b4d203c5bab94bf6d0",
+        "first_host_returncode": 128,
+        "github_compare": {
+          "status": "diverged",
+          "ahead_by": 3925,
+          "behind_by": 1,
+          "merge_base": "d6bdc93242802c798c2fc99afb226e99dae7b1bd"
+        },
+        "classification": "EXACT_MERGE_SHA_DIVERGED_BUT_ORIGINAL_TREE_ANCESTOR_VERIFIED",
+        "original_pr_head_comparison": {
+          "head": "9395f40e8524cc97f88e4bf7627705d72ab3f2ba",
+          "head_tree": "bae4b1c96f9a3f3ec5ccafa083ec56a5b04ebfee",
+          "merge_tree": "bae4b1c96f9a3f3ec5ccafa083ec56a5b04ebfee",
+          "trees_equal": true,
+          "status": "ahead",
+          "ahead_by": 3922,
+          "behind_by": 0,
+          "merge_base": "9395f40e8524cc97f88e4bf7627705d72ab3f2ba"
+        }
+      },
+      {
+        "pr": 109,
+        "merge_commit_sha": "733a1d52fc4a0af22d4f5d1436d0aac3de0b4d51",
+        "first_host_returncode": 1,
+        "github_compare": {
+          "status": "diverged",
+          "ahead_by": 3838,
+          "behind_by": 1,
+          "merge_base": "7e671ec95838773e5c97131e9521f604f52ccadd"
+        },
+        "classification": "MERGED_METADATA_BUT_EXACT_ANCESTRY_UNPROVEN",
+        "original_pr_head_comparison": {
+          "head": "89125d0a78b65be62c4f81dbdae287bcbd24100d",
+          "head_tree": "340fc7127e93c597baf3271f27560a7bf643655c",
+          "merge_tree": "340fc7127e93c597baf3271f27560a7bf643655c",
+          "trees_equal": true,
+          "status": "diverged",
+          "ahead_by": 3838,
+          "behind_by": 10,
+          "merge_base": "7e671ec95838773e5c97131e9521f604f52ccadd"
+        }
+      },
+      {
+        "pr": 113,
+        "merge_commit_sha": "fdfa923ed9fada561ab48dc1e9f0cda6e96f21bd",
+        "first_host_returncode": 1,
+        "github_compare": {
+          "status": "diverged",
+          "ahead_by": 3837,
+          "behind_by": 1,
+          "merge_base": "40adf43b4fd53b360f701da2210053b7db831625"
+        },
+        "classification": "MERGED_METADATA_BUT_EXACT_ANCESTRY_UNPROVEN",
+        "original_pr_head_comparison": {
+          "head": "f9907064c494403a6078dec623d4e4c6161c9677",
+          "head_tree": "d857d078753e091d4d2ba54c304d6c93261794d5",
+          "merge_tree": "d857d078753e091d4d2ba54c304d6c93261794d5",
+          "trees_equal": true,
+          "status": "diverged",
+          "ahead_by": 3837,
+          "behind_by": 64,
+          "merge_base": "40adf43b4fd53b360f701da2210053b7db831625"
+        }
+      },
+      {
+        "pr": 115,
+        "merge_commit_sha": "b75a93f35096e44f1d46ca64ee8620467c5c4c0f",
+        "first_host_returncode": 1,
+        "github_compare": {
+          "status": "diverged",
+          "ahead_by": 3837,
+          "behind_by": 60,
+          "merge_base": "40adf43b4fd53b360f701da2210053b7db831625"
+        },
+        "classification": "MERGED_METADATA_BUT_EXACT_ANCESTRY_UNPROVEN",
+        "original_pr_head_comparison": {
+          "head": "8ece2b08ba3da55db65f36a62396914dd161d9b3",
+          "head_tree": "fcf4d23158cb97722ff1e93c74dd1763d6e9b80f",
+          "merge_tree": "fcf4d23158cb97722ff1e93c74dd1763d6e9b80f",
+          "trees_equal": true,
+          "status": "diverged",
+          "ahead_by": 3837,
+          "behind_by": 59,
+          "merge_base": "40adf43b4fd53b360f701da2210053b7db831625"
+        }
+      }
+    ],
+    "notice": "All 456 source metadata IDs remain required. Compare API independently confirms all four exact historical merge SHAs diverged. #49 original PR head is a verified source ancestor with identical full tree to its merged metadata SHA, a historical tree-equivalence proof (not current policy or practice verification). The other three original heads also diverged; equivalent later content remains unproven. Strict full-ancestry gate remains false.",
+    "historical_tree_lineage_proven_count": 453,
+    "original_tree_lineage_unresolved_ids": [
+      109,
+      113,
+      115
+    ],
+    "current_host_ancestry": "expected from prior exact hosted census plus new source tip; current CI pending"
+  },
+  "previous_frozen_census": {
+    "commit": "43c5ce06b7fbe340b8fbdf7647f7a20a32b6c39f",
+    "source_head": "74d6555ef57b19a94a8f43363d7fa0d53b0253a6",
+    "cutoff": "2026-12-31T12:46:03Z",
+    "merged_count": 455,
+    "status_counts": {
+      "REVIEW_REQUIRED": 423,
+      "PARTIAL_REVIEW": 30,
+      "ISOLATED_VERIFIED": 2
+    },
+    "exact_ancestry": 451,
+    "historical_tree_lineage": 452
+  },
+  "review_evidence_update": {
+    "prior_immutable_census": "a3730fc53621715e25663c211733123a33b40649",
+    "source_pr": 811,
+    "status": "PARTIAL_REVIEW",
+    "prior_evidence": "PARTIAL only: #822 is merged in compact-core d232515e and proves isolated read-only missing-only V2 original-history/book/current-balance legacy hard-stop observation without invented portfolio/cycle, BUY, full coverage or order authority. Synthetic DHR/TMO source-equivalent observations are not actual practice. #811 also adds owned automatic observation and Stage4 watcher/coverage health; V4 owned observer scheduling, shared physical account-read ownership, blocked-source isolation, native operating coverage and AM/PM ownership are not fully equivalent or practice-verified. Existing isolated candidates #841/#846/#849/#858/#859 are review pointers, not merged parity. Actual V4 automatic observer remains to be reproduced and developed.",
+    "observer_draft_pr": 868,
+    "observer_exact_head": "937c6c8064a2d7229b9a8aa821bcca9755f887b6",
+    "validation_runs": [
+      52993943375,
+      52995060455,
+      52995443625,
+      52997751987
+    ],
+    "pm_validation_only_head": "b93e00618fa79a755e8556f51bd6ca131fad1e1a",
+    "pm_validation_run": 52998510582,
+    "practice_verified": false,
+    "formal_acceptance_credit": false,
+    "operating_adapter_verified": false
+  },
+  "partial_review_additions": {
+    "prior_immutable_review": "72f902ce834a99226fa141a2e721d048592681c7",
+    "original_rows": [
+      {
+        "pr": 824,
+        "title": "US Stage4: exact terminal receipt revalidation and no-op completed TP claim replay",
+        "merged_at": "2026-12-31T11:53:58Z",
+        "status": "REVIEW_REQUIRED",
+        "evidence": "",
+        "review_bucket": "balance_receipt",
+        "candidate_review_prs": [
+          786,
+          801,
+          805,
+          827,
+          832,
+          846,
+          847,
+          849,
+          852,
+          853,
+          854,
+          857
+        ]
+      },
+      {
+        "pr": 831,
+        "title": "US P0: add original BUY and current custody evidence to fenced ACK boundary report",
+        "merged_at": "2026-12-31T11:54:10Z",
+        "status": "REVIEW_REQUIRED",
+        "evidence": "",
+        "review_bucket": "historical_order",
+        "candidate_review_prs": [
+          780,
+          781,
+          802,
+          822,
+          835,
+          839,
+          847,
+          850,
+          858
+        ]
+      }
+    ],
+    "changed_ids": [
+      824,
+      831
+    ],
+    "source_metadata_changed": false,
+    "practice_verified": false,
+    "formal_acceptance_credit": false,
+    "current_gap_runs": [
+      52999873348,
+      53000163801
+    ],
+    "registered_draft_evidence": {
+      "prior_exact_review": "57dc4a8a9aec58a4da8c1a8d99f9f0e9bf5d0fd4",
+      "prior_rows": [
+        {
+          "pr": 824,
+          "title": "US Stage4: exact terminal receipt revalidation and no-op completed TP claim replay",
+          "merged_at": "2026-12-31T11:53:58Z",
+          "status": "PARTIAL_REVIEW",
+          "evidence": "PARTIAL only: DA #824 merged 6c62aea2 exact terminal native TP full receipt revalidation/current claim+attempt+prior certified abort/stage/outbox and selective unchanged replay. Approved V4 #827 merged8754f246, exact head590de, actual native benchmark CI52871754550 and full isolated CI green, current d232 us_exact_receive_proof.py uses same fresh exact linked reservation/ACK/current epoch/body/economic evidence one statement, no repeated economic write; #783 preserves distinct exact cumulative native witnesses. Distinct receipt architecture; V4 historical APPLIED drain is intentionally not a current lineage assertion. Actual approved d232 PG52999873348 retained terminal receipt/reservation/ACK/journal/economic evidence after actual canonical action+attempt removal: both exact current fast and forced locked fallback returned same digest, historical APPLIED preserved; current exact same-digest lineage guard branchc01f10d6 (prior22a safety review found additional prior-zero-chain and malformed direct-scope gaps) pending full proof/PR. Separate #867 staged orphan safety Draft concerns Runner stage reader, not current receipt completion. DA whole Stage4 670-cycle selective full-state witness, exact prior attempt/stage/outbox and actual operating parity remain unverified; no practice or acceptance credit.",
+          "review_bucket": "terminal_current_receipt",
+          "candidate_review_prs": [
+            783,
+            827,
+            867,
+            838
+          ]
+        },
+        {
+          "pr": 831,
+          "title": "US P0: add original BUY and current custody evidence to fenced ACK boundary report",
+          "merged_at": "2026-12-31T11:54:10Z",
+          "status": "PARTIAL_REVIEW",
+          "evidence": "PARTIAL only: DA #831 merged f5dad0b3 original-day fenced ACK read-only original BUY/local lifecycle and fresh complete current custody supplemental evidence, recheck local scope after reads; no current account-wide open order or authority. Approved V4 #700 merged86f24ac0 and #717 mergede5be46d5 full isolated CI52409571934/52453855773 exact read-only original ACK action/attempt/reservation and native numeric alias scope, independent of current custody/writer (historical diagnosis only). Current d232 original_ack_review.py and separate boundary_recovery.py current custody/cancellation path are not the same as no-write original BUY+current custody supplementation. #852 explicit native terminal BUY cash source is separate unmerged economic path; #868 dependent Draft missing-only hard-stop observer is read-only but different scope. Actual approved d232 PG+SQLite53000163801: local authority revoked or numeric ACK peer inserted during original source read yet old reports BROKER_OPEN_REVIEW/BROKER_FULL_FILL_REVIEW; sibling valid, GET1, economic writes0. Narrow US post-source local recheck branch30316da8 (post-final clock and native ACK metadata tightened after bd81 review) pending exact full approval. Original native BUY plus current full custody supplementary fenced historical ACK report and actual operating authentication/AM-CLOSE path remain unverified; no practice or acceptance credit.",
+          "review_bucket": "historical_ack_supplement",
+          "candidate_review_prs": [
+            700,
+            717,
+            822,
+            846,
+            849,
+            852,
+            862,
+            868
+          ]
+        }
+      ],
+      "approved_compact_base": "d232515e7375610fc4e94e9bcbdd788dbb818827",
+      "registrations": [
+        {
+          "source_pr": 824,
+          "draft_pr": 870,
+          "head": "c01f10d6f89c49b8fcfd09f7619cc810d49da88c",
+          "run": 53001072436,
+          "postgres_pass": 743,
+          "postgres_skipped": 22,
+          "sqlite_pass": 734,
+          "sqlite_skipped": 31
+        },
+        {
+          "source_pr": 831,
+          "draft_pr": 869,
+          "head": "30316da86217bf83988391af709f9d3b671829e4",
+          "run": 53001148224,
+          "postgres_pass": 739,
+          "postgres_skipped": 19,
+          "sqlite_pass": 730,
+          "sqlite_skipped": 28
+        }
+      ],
+      "merged": false,
+      "practice_verified": false,
+      "formal_acceptance_credit": false
+    },
+    "supplement_draft": {
+      "prior_exact_review": "5a65ae71ff51fb13574da3d99f3bca88ae6caae1",
+      "prior_row": {
+        "pr": 831,
+        "title": "US P0: add original BUY and current custody evidence to fenced ACK boundary report",
+        "merged_at": "2026-12-31T11:54:10Z",
+        "status": "PARTIAL_REVIEW",
+        "evidence": "PARTIAL only: DA #831 merged f5dad0b3 original-day fenced ACK read-only original BUY/local lifecycle and fresh complete current custody supplemental evidence, recheck local scope after reads; no current account-wide open order or authority. Approved V4 #700 merged86f24ac0 and #717 mergede5be46d5 full isolated CI52409571934/52453855773 exact read-only original ACK action/attempt/reservation and native numeric alias scope, independent of current custody/writer (historical diagnosis only). Current d232 original_ack_review.py and separate boundary_recovery.py current custody/cancellation path are not the same as no-write original BUY+current custody supplementation. #852 explicit native terminal BUY cash source is separate unmerged economic path; #868 dependent Draft missing-only hard-stop observer is read-only but different scope. Actual approved d232 PG+SQLite53000163801: local authority revoked or numeric ACK peer inserted during original source read yet old reports BROKER_OPEN_REVIEW/BROKER_FULL_FILL_REVIEW; sibling valid, GET1, economic writes0. Narrow US post-source local recheck Draft #869 head30316da8 (post-final clock and native ACK metadata tightened after bd81 review), actual exact PG/SQLite CI53001148224 all2 green, independent High review PASS, source GET1/economic writes0 and valid sibling preserved; same-input PG20 pairs two targets mean6.914→12.036ms and P95 6.987→12.322ms (additional local read safety cost, no speedup). Original native BUY plus current full custody supplementary fenced historical ACK report and actual operating authentication/AM-CLOSE path remain unverified; no practice or acceptance credit.",
+        "review_bucket": "historical_ack_supplement",
+        "candidate_review_prs": [
+          700,
+          717,
+          822,
+          846,
+          849,
+          852,
+          862,
+          868
+        ]
+      },
+      "source_pr": 831,
+      "draft_pr": 871,
+      "head": "90603db53ae3bd859e672abe755f86847b7cc136",
+      "base": "30316da86217bf83988391af709f9d3b671829e4",
+      "run": 53005572350,
+      "postgres_pass": 739,
+      "postgres_skipped": 19,
+      "sqlite_pass": 730,
+      "sqlite_skipped": 28,
+      "default_enabled": false,
+      "merged": false,
+      "practice_verified": false,
+      "formal_acceptance_credit": false
+    }
+  }
+}

@@ -1,10 +1,41 @@
 # Dual-Agent operational parity before replacement
 
+## Current frozen refresh (2027-01-01 00:45:18 KST)
+Source head `206e2604104f1d5dd9d1e824fb200cf9ad9238f2` was unchanged before and after the independent 456-ID REST and search census. 488 closed rows include 32 unmerged; sole added merged ID since prior455 is #811, merged 13:26:51 UTC. #830/#844/#863/#864 were not source-merged at cutoff. Prior455 source metadata and all prior375 review rows remain exact; later evidence changes only two prior review rows (#824/#831 REVIEW_REQUIRED→PARTIAL) while all other453 frozen review rows are unchanged. #811 is PARTIAL_REVIEW only: approved #822 V4 isolated read-only original-history native legacy hard-stop observation, missing-only/no invented portfolio scope, no BUY/full coverage/order authority; Subsequent isolated owned observer evidence is available in dependent Draft #868 (exact native source/owner, zero-canonical restart, canonical independent SELL, no new authority) and validation-only PM phase candidate b93e0061 (fresh owner/ACK and auto0→2, old callback pending fenced). The actual external KIS adapter, operating scheduler/phase and full Stage4 equivalence remain unproven. This is still PARTIAL_REVIEW, never practice or formal acceptance. No operating or formal acceptance credit.
+Current 421 review-required / 33 partial / 2 isolated / 0 practice / 456 outstanding. #824 partial: approved #827 exact native same-digest receive/economic replay; actual current claim/attempt orphan true gap on d232 (PG52999873348), new exact current lineage Draft #870 (c01f10d6, actual PG/SQLite53001072436 all2 green; same-input latency increased, not speedup), not historical drain or DA full-stage parity. #831 partial: approved #700/#717 original ACK source preview, actual post-source local authority/alias race (PG/SQLite53000163801); narrow recheck Draft #869 (30316da8, actual PG/SQLite53001148224 all2 green; same-input latency increased, not speedup), dependent #871 narrow same-day BUY/current custody supplemental read-only isolated proof passes; default disabled, uncaptured date/process/physical-guard/operating adapter remain unverified. No practice/acceptance credit. Actual prior a373 and72f hosted census verification confirmed exact source ancestry452/456 and historical tree-lineage453/456; four exact ancestry exceptions persist. Prior partial-only exact57dc hosted census passed; registered Draft evidence update requires fresh hosted revalidation; strict ancestry remains false. The prior actual hosted results and original witness are preserved at immutable #860 head `43c5ce06b7fbe340b8fbdf7647f7a20a32b6c39f`. This is evidence inventory only; no strategy or operating changes.
+
+## Prior frozen source census (preserved historical evidence)
 Source scope: all merged pull requests targeting `dual-agent` through the
-2026-12-25 audited source head. The JSON contains 375 source PRs, including
-feature work, diagnostics and incident fixes; these are not 375 known defects.
-Open/closed-unmerged PRs are not applied source behavior. #531 in particular
-requires a separate source merge/operational decision.
+2026-12-31 12:46:03 UTC (21:46:03 KST) audited source head
+`74d6555ef57b19a94a8f43363d7fa0d53b0253a6`. The inventory contains 455
+source PRs (+80 since the December 25 census), including features, diagnostics
+and incident fixes; these are not 455 known defects. The independent REST
+closed-PR census and merged-PR search agree on every ID, not just the count.
+#531 is now source-merged; #811, #844 and #830 were not merged at this fixed
+cutoff. Open/closed-unmerged PRs are not applied source behavior.
+
+All previous 375 review rows are preserved unchanged. The 80 new rows are
+`REVIEW_REQUIRED` with no evidence credit: 423 review-required, 30 partial,
+2 isolated, 0 practice-verified, 455 outstanding. Coverage remains false.
+`dual_agent_census_20261231.json` records both independent census inputs,
+source merge SHAs, exact new IDs, and cross-review pointers. Review buckets
+are triage labels, not completed mappings (including any listed V4 Drafts).
+The following historical design sections report evidence at their own cutoffs;
+this census does not upgrade any status or formal V4 acceptance gate.
+
+Actual full-history CI [52968002931](https://github.com/Jeihyuck/Jeihyuck-rolling-k-auto-trade-KIS-refacored/actions/runs/52968002931) confirmed 451 of 455 exact source merge SHAs are ancestors.
+Four historically merged PRs remain ancestry-unproven: #49 (commit not present
+in full refs checkout), #109, #113 and #115 (not ancestors). The independent
+GitHub compare API also reports all four exact SHAs diverged. This is not
+proof their behavior is absent. In particular #49's original PR head
+`9395f40e8524cc97f88e4bf7627705d72ab3f2ba` is an actual ancestor and has the
+same full tree (`bae4b1c96f9a3f3ec5ccafa083ec56a5b04ebfee`) as its squash
+merge SHA. Historical tree-lineage evidence therefore covers 452/455; it does
+not certify today's behavior or practice. The other three PR original heads
+also diverged; equivalent later patches require separate source review. Do not omit these source IDs, infer practice parity, or call
+source completeness verified. The strict full-ancestry audit remains false;
+read-only census validation now separately checks the exact known exceptions
+and fails on any newly unexplained discrepancy.
 
 ## Workflow
 1. Compare the GitHub source head and all merged PR IDs with the frozen inventory
@@ -171,7 +202,7 @@ claims. Verified socket stop and cross-generation appkey cooldown/reconnect
 still need the supervisor; this module does not open sockets, sleep, or
 release durable ownership. Source coverage remains partial.
 
-### Independent US half-day protection lane (#531 pending source decision)
+### Independent US half-day protection lane (#531 historical pre-merge review)
 
 The 12/24 AM original ended around 12:22 ET while afternoon was skipped at
 the 13:00 ET early close. The new isolated gate takes the native calendar,
@@ -195,7 +226,7 @@ make this gate mandatory and authenticate native calendar/configuration,
 current owner and cutoff, freshness, and actual process/transport time
 budget. The clean CI fixtures use native built-in 2026 holiday rules with
 simulated successful calendar load; source calendar failure is separately
-tested. No live scheduler, KIS, production DB or source #531 merge.
+tested. No live scheduler, KIS or production DB was exercised in this historical review; #531 has since merged on the source side.
 This is isolated design parity, not practice proof of the original gap.
 
 ### One isolated US session runtime entry point
@@ -226,7 +257,7 @@ reservation cannot arm via this runtime. Real collection, original cutoff/
 configuration and account/process/clock authentication, pending order
 recovery, actual KIS submission and session scheduling remain unintegrated;
 lower-level fixture-only APIs are not production alternatives. The
-operating #531 remains an independent approval-pending change.
+operating #531 was an approval-pending change at the historical review cutoff; its subsequent source merge does not establish V4 practice parity.
 
 ### US session integration: original receipt lane (isolated)
 The same US session facade now exposes a separate receipt lane. It requires the

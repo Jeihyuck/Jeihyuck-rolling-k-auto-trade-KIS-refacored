@@ -2,9 +2,9 @@
   "snapshot": {
     "repository": "Jeihyuck/Jeihyuck-rolling-k-auto-trade-KIS-refacored",
     "source_branch": "dual-agent",
-    "source_sha": "a9abeee40d953efed614a0f75790af0033f54a00",
-    "checked_at": "2026-12-25T08:23:19Z",
-    "merged_pr_count": 375,
+    "source_sha": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+    "checked_at": "2026-12-31T15:45:18Z",
+    "merged_pr_count": 456,
     "scope": "All merged PRs targeting dual-agent, not all are defect fixes. No source PR is presumed irrelevant until reviewed.",
     "source_pr_ids": [
       3,
@@ -378,10 +378,91 @@
       487,
       488,
       530,
+      531,
       532,
       533,
       534,
-      535
+      535,
+      650,
+      651,
+      654,
+      660,
+      661,
+      662,
+      665,
+      666,
+      667,
+      668,
+      670,
+      672,
+      673,
+      674,
+      675,
+      676,
+      677,
+      692,
+      694,
+      695,
+      696,
+      697,
+      698,
+      699,
+      701,
+      702,
+      703,
+      705,
+      706,
+      710,
+      711,
+      712,
+      720,
+      722,
+      723,
+      724,
+      725,
+      726,
+      733,
+      734,
+      736,
+      737,
+      738,
+      739,
+      740,
+      743,
+      756,
+      758,
+      760,
+      761,
+      762,
+      764,
+      765,
+      766,
+      767,
+      768,
+      770,
+      771,
+      772,
+      775,
+      777,
+      778,
+      779,
+      785,
+      787,
+      788,
+      789,
+      790,
+      791,
+      793,
+      811,
+      812,
+      813,
+      815,
+      816,
+      818,
+      820,
+      821,
+      824,
+      831
     ],
     "anticipated_next_steps": [
       "535",
@@ -401,8 +482,123 @@
       "484",
       "487"
     ],
-    "unmerged_example": 531,
-    "unmerged_total": 87
+    "previous_snapshot": {
+      "source_sha": "a9abeee40d953efed614a0f75790af0033f54a00",
+      "checked_at": "2026-12-25T08:23:19Z",
+      "merged_pr_count": 375
+    },
+    "new_source_pr_ids_since_previous": [
+      531,
+      650,
+      651,
+      654,
+      660,
+      661,
+      662,
+      665,
+      666,
+      667,
+      668,
+      670,
+      672,
+      673,
+      674,
+      675,
+      676,
+      677,
+      692,
+      694,
+      695,
+      696,
+      697,
+      698,
+      699,
+      701,
+      702,
+      703,
+      705,
+      706,
+      710,
+      711,
+      712,
+      720,
+      722,
+      723,
+      724,
+      725,
+      726,
+      733,
+      734,
+      736,
+      737,
+      738,
+      739,
+      740,
+      743,
+      756,
+      758,
+      760,
+      761,
+      762,
+      764,
+      765,
+      766,
+      767,
+      768,
+      770,
+      771,
+      772,
+      775,
+      777,
+      778,
+      779,
+      785,
+      787,
+      788,
+      789,
+      790,
+      791,
+      793,
+      811,
+      812,
+      813,
+      815,
+      816,
+      818,
+      820,
+      821,
+      824,
+      831
+    ],
+    "unmerged_examples_at_cutoff": [
+      830,
+      844,
+      863,
+      864
+    ],
+    "closed_without_merge_observed": 32,
+    "independent_witness": "dual_agent_census_20261231.json",
+    "source_ancestry_complete": false,
+    "source_ancestry_proven_count": 452,
+    "source_ancestry_unproven_ids": [
+      49,
+      109,
+      113,
+      115
+    ],
+    "previous_frozen_census": {
+      "commit": "43c5ce06b7fbe340b8fbdf7647f7a20a32b6c39f",
+      "source_head": "74d6555ef57b19a94a8f43363d7fa0d53b0253a6",
+      "cutoff": "2026-12-31T12:46:03Z",
+      "merged_count": 455,
+      "status_counts": {
+        "REVIEW_REQUIRED": 423,
+        "PARTIAL_REVIEW": 30,
+        "ISOLATED_VERIFIED": 2
+      },
+      "exact_ancestry": 451,
+      "historical_tree_lineage": 452
+    }
   },
   "rows": [
     {
@@ -3005,6 +3201,24 @@
       "v4_pr": 544
     },
     {
+      "pr": 531,
+      "title": "[US P0] Align scheduled AM/PM protection windows without extending BUY",
+      "merged_at": "2026-12-29T00:32:14Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "session_stop",
+      "candidate_review_prs": [
+        797,
+        801,
+        836,
+        841,
+        843,
+        850,
+        858,
+        859
+      ]
+    },
+    {
       "pr": 532,
       "title": "[US P2 E] Correct early-close cutoff newline and exact archived-marker compatibility",
       "merged_at": "2026-12-25T02:07:34Z",
@@ -3031,6 +3245,1444 @@
       "merged_at": "2026-12-25T02:08:07Z",
       "status": "PARTIAL_REVIEW",
       "evidence": "V4 #546-#549 native daily ATR, frozen PREP and selector 7/7, 211 invalid mixed->21 verified, all-invalid observation-only, 25 concentrated->11 with entry blocked; authentic native scores/lock source and practice replay pending."
+    },
+    {
+      "pr": 650,
+      "title": "[KR P0] 과거 EXPIRED 미전송 손절 증명·익절 차단 복구",
+      "merged_at": "2026-12-28T01:44:56Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "historical_order",
+      "candidate_review_prs": [
+        780,
+        781,
+        802,
+        822,
+        835,
+        839,
+        847,
+        850,
+        858
+      ]
+    },
+    {
+      "pr": 651,
+      "title": "KR: classify confirmed sell-only ticks as trading activity",
+      "merged_at": "2026-12-28T01:45:10Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 654,
+      "title": "[KR P0] 잔고 확인 불가 Tick 반복 실행 방지 및 정상 복귀",
+      "merged_at": "2026-12-28T03:19:29Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 660,
+      "title": "[KR P0] 잔고 회로 차단 해제 전 전체 Tick 재진입 방지 (#654 후속)",
+      "merged_at": "2026-12-28T08:51:27Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 661,
+      "title": "KR V4 performance diagnostics: exact undated runner tick pairing and stage cohorts",
+      "merged_at": "2026-12-28T09:04:24Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 662,
+      "title": "[KR P0] 장마감 원본 체결 금액과 legacy 부동소수점 표기 분리",
+      "merged_at": "2026-12-28T08:56:00Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "historical_order",
+      "candidate_review_prs": [
+        780,
+        781,
+        802,
+        822,
+        835,
+        839,
+        847,
+        850,
+        858
+      ]
+    },
+    {
+      "pr": 665,
+      "title": "[KR P0] 종료 137 진단 증거 보관 및 원인 미확정 표시",
+      "merged_at": "2026-12-28T08:59:47Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "session_stop",
+      "candidate_review_prs": [
+        797,
+        801,
+        836,
+        841,
+        843,
+        850,
+        858,
+        859
+      ]
+    },
+    {
+      "pr": 666,
+      "title": "KR: distinguish Safe Mode marker restore, expiry and entry evidence without policy change",
+      "merged_at": "2026-12-28T09:01:26Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "risk_policy",
+      "candidate_review_prs": [
+        784,
+        804,
+        832,
+        837,
+        839,
+        846
+      ]
+    },
+    {
+      "pr": 667,
+      "title": "[KR P0] 과거 미전송 매도 복구 preview 경제 근거 강화·재시작 멱등성",
+      "merged_at": "2026-12-28T08:58:01Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "historical_order",
+      "candidate_review_prs": [
+        780,
+        781,
+        802,
+        822,
+        835,
+        839,
+        847,
+        850,
+        858
+      ]
+    },
+    {
+      "pr": 668,
+      "title": "KR PB1 performance: reuse canonical PostgreSQL pool across OHLCV cache misses",
+      "merged_at": "2026-12-28T09:02:55Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 670,
+      "title": "[KR P0] 잔고 회로 대기 중 원본 체결 inbox 대사 유지 (#660 후속, stacked)",
+      "merged_at": "2026-12-30T02:55:18Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 672,
+      "title": "KR offline performance evidence: exact post-entry recovery cohorts and true tick cadence",
+      "merged_at": "2026-12-28T09:05:53Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 673,
+      "title": "[KR P1] Preserve every ORDER_SKIP audit while eliminating redundant run-parent DB round trips",
+      "merged_at": "2026-12-28T09:57:05Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 674,
+      "title": "KR: exact completed CCLD replay proof in current-only reconciliation",
+      "merged_at": "2026-12-28T09:58:54Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 675,
+      "title": "KR runtime: bound canonical SQL/pool stopwatch to existing exact tick run and monotonic clock",
+      "merged_at": "2026-12-28T10:00:26Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 676,
+      "title": "KR: measure native receipt backlog and preserve exact deferral reason",
+      "merged_at": "2026-12-28T10:01:57Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 677,
+      "title": "KR tick: exact synchronous KIS transport and actual retry wait stopwatch",
+      "merged_at": "2026-12-28T10:52:06Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 692,
+      "title": "[US P0] HWM/exit advisory legacy proof: 7→2 fresh scoped SELECTs",
+      "merged_at": "2026-12-29T00:20:17Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 694,
+      "title": "US P0: read original-day broker evidence for fenced historical ACKed TPs",
+      "merged_at": "2026-12-29T00:32:21Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "historical_order",
+      "candidate_review_prs": [
+        780,
+        781,
+        802,
+        822,
+        835,
+        839,
+        847,
+        850,
+        858
+      ]
+    },
+    {
+      "pr": 695,
+      "title": "[US P1] Exact WebSocket pair miss evidence and exchange fence",
+      "merged_at": "2026-12-29T00:32:28Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "native_quote_entry",
+      "candidate_review_prs": [
+        797,
+        804,
+        807,
+        832,
+        834,
+        837,
+        841,
+        851,
+        859
+      ]
+    },
+    {
+      "pr": 696,
+      "title": "US P0: reduce live router duplicate-key transfer to exact candidate",
+      "merged_at": "2026-12-29T00:32:35Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 697,
+      "title": "US P0: close proven pre-I/O failed TP stage and intent atomically",
+      "merged_at": "2026-12-29T00:32:42Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "historical_order",
+      "candidate_review_prs": [
+        780,
+        781,
+        802,
+        822,
+        835,
+        839,
+        847,
+        850,
+        858
+      ]
+    },
+    {
+      "pr": 698,
+      "title": "US close audit: preserve source-labelled fill timestamps and policy evidence",
+      "merged_at": "2026-12-29T00:32:49Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 699,
+      "title": "US P0: trace actual candidate readiness to broker and durable ACK",
+      "merged_at": "2026-12-29T00:32:56Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 701,
+      "title": "[US P1] Prioritize verified holdings in existing WebSocket collector",
+      "merged_at": "2026-12-29T00:33:03Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "native_quote_entry",
+      "candidate_review_prs": [
+        797,
+        804,
+        807,
+        832,
+        834,
+        837,
+        841,
+        851,
+        859
+      ]
+    },
+    {
+      "pr": 702,
+      "title": "US P0: skip unused exchange lookup without skipping fresh SELL holding guard",
+      "merged_at": "2026-12-29T00:33:10Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "native_quote_entry",
+      "candidate_review_prs": [
+        797,
+        804,
+        807,
+        832,
+        834,
+        837,
+        841,
+        851,
+        859
+      ]
+    },
+    {
+      "pr": 703,
+      "title": "US P0: exact legacy ACK zero-fill repair with explicit approval digest",
+      "merged_at": "2026-12-29T00:33:17Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "historical_order",
+      "candidate_review_prs": [
+        780,
+        781,
+        802,
+        822,
+        835,
+        839,
+        847,
+        850,
+        858
+      ]
+    },
+    {
+      "pr": 705,
+      "title": "[US P1] TQQQ Infinite stable no-order tick: redundant CAS and pending sum",
+      "merged_at": "2026-12-29T00:33:25Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "dedicated",
+      "candidate_review_prs": [
+        792,
+        794,
+        799,
+        842,
+        855,
+        856,
+        857
+      ]
+    },
+    {
+      "pr": 706,
+      "title": "US fills: persist exact original KIS order clock without inventing execution time",
+      "merged_at": "2026-12-29T00:33:32Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "native_quote_entry",
+      "candidate_review_prs": [
+        797,
+        804,
+        807,
+        832,
+        834,
+        837,
+        841,
+        851,
+        859
+      ]
+    },
+    {
+      "pr": 710,
+      "title": "KR PB1: no-send proof parity and exact historical SELL blocker diagnostics",
+      "merged_at": "2026-12-29T05:18:07Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "historical_order",
+      "candidate_review_prs": [
+        780,
+        781,
+        802,
+        822,
+        835,
+        839,
+        847,
+        850,
+        858
+      ]
+    },
+    {
+      "pr": 711,
+      "title": "KR P0: avoid redundant historical journal claims and distinguish timeout evidence",
+      "merged_at": "2026-12-29T05:18:28Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "historical_order",
+      "candidate_review_prs": [
+        780,
+        781,
+        802,
+        822,
+        835,
+        839,
+        847,
+        850,
+        858
+      ]
+    },
+    {
+      "pr": 712,
+      "title": "KR PB1: distinguish completed, pending and unverified runner stages",
+      "merged_at": "2026-12-29T05:18:34Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "historical_order",
+      "candidate_review_prs": [
+        780,
+        781,
+        802,
+        822,
+        835,
+        839,
+        847,
+        850,
+        858
+      ]
+    },
+    {
+      "pr": 720,
+      "title": "KR PB1 diagnostic: correctly report active retry ACK and current-cycle soft-stop replay",
+      "merged_at": "2026-12-29T06:28:42Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "historical_order",
+      "candidate_review_prs": [
+        780,
+        781,
+        802,
+        822,
+        835,
+        839,
+        847,
+        850,
+        858
+      ]
+    },
+    {
+      "pr": 722,
+      "title": "KR practice balance: distinguish native failures from local defers and verify single complete recovery",
+      "merged_at": "2026-12-29T06:51:21Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 723,
+      "title": "KR P1: exact receipt readback 5→3 SQLs and latency attribution",
+      "merged_at": "2026-12-29T06:41:13Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 724,
+      "title": "[KR P0 PR4-A] TERM 후 신규 PB1 매수 스캔·주문 차단, 기존 체결 상태 보존",
+      "merged_at": "2026-12-29T06:55:31Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "session_stop",
+      "candidate_review_prs": [
+        797,
+        801,
+        836,
+        841,
+        843,
+        850,
+        858,
+        859
+      ]
+    },
+    {
+      "pr": 725,
+      "title": "KR PB1: measure verified balance recovery to actual protection evaluation without relaxing safety",
+      "merged_at": "2026-12-29T07:02:50Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 726,
+      "title": "KR practice AM/PM exact child-return handoff and clock evidence (PR4-B)",
+      "merged_at": "2026-12-29T07:07:17Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "session_stop",
+      "candidate_review_prs": [
+        797,
+        801,
+        836,
+        841,
+        843,
+        850,
+        858,
+        859
+      ]
+    },
+    {
+      "pr": 733,
+      "title": "KR PB1 daily OHLCV exact bounded batch upsert (practice only)",
+      "merged_at": "2026-12-29T09:50:26Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 734,
+      "title": "KR inbox: read exact legacy TEXT order proof without repeating canonical replay",
+      "merged_at": "2026-12-29T09:49:49Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 736,
+      "title": "KR practice: fence known year-end holidays and January 4 delayed-open native orders",
+      "merged_at": "2026-12-29T09:50:51Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "session_stop",
+      "candidate_review_prs": [
+        797,
+        801,
+        836,
+        841,
+        843,
+        850,
+        858,
+        859
+      ]
+    },
+    {
+      "pr": 737,
+      "title": "KR practice PB1 bounded TERM drain at native HTTP and optional waits (Task4 residual)",
+      "merged_at": "2026-12-29T09:51:53Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "session_stop",
+      "candidate_review_prs": [
+        797,
+        801,
+        836,
+        841,
+        843,
+        850,
+        858,
+        859
+      ]
+    },
+    {
+      "pr": 738,
+      "title": "KR PB1 exact transaction-local timeout guards in one round trip",
+      "merged_at": "2026-12-29T09:52:08Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 739,
+      "title": "KR PB1 practice: keep Jan 4 delayed-open first 30 minutes BUY-fenced",
+      "merged_at": "2026-12-29T09:52:20Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "session_stop",
+      "candidate_review_prs": [
+        797,
+        801,
+        836,
+        841,
+        843,
+        850,
+        858,
+        859
+      ]
+    },
+    {
+      "pr": 740,
+      "title": "KR: retain native SELL cumulative economics on delayed regression",
+      "merged_at": "2026-12-29T09:52:45Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "performance_diagnostics",
+      "candidate_review_prs": [
+        786,
+        808,
+        838,
+        840,
+        845
+      ]
+    },
+    {
+      "pr": 743,
+      "title": "KR: anchor opening proof and entry wake to the January 4 exchange open",
+      "merged_at": "2026-12-29T10:25:06Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "session_stop",
+      "candidate_review_prs": [
+        797,
+        801,
+        836,
+        841,
+        843,
+        850,
+        858,
+        859
+      ]
+    },
+    {
+      "pr": 756,
+      "title": "P0 US: real slot cadence, verified exit-only continuity and protection-gap detection",
+      "merged_at": "2026-12-30T00:27:51Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "session_stop",
+      "candidate_review_prs": [
+        797,
+        801,
+        836,
+        841,
+        843,
+        850,
+        858,
+        859
+      ]
+    },
+    {
+      "pr": 758,
+      "title": "P0 US Stage4: retain verified fill-write memo across local receipt timestamps",
+      "merged_at": "2026-12-30T00:27:04Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 760,
+      "title": "US PB1 eliminate repeated trend risk read/full-write on exact current-row proof",
+      "merged_at": "2026-12-30T00:28:02Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "risk_policy",
+      "candidate_review_prs": [
+        784,
+        804,
+        832,
+        837,
+        839,
+        846
+      ]
+    },
+    {
+      "pr": 761,
+      "title": "US Stage4: share exact terminal native fill order identity across stage updates",
+      "merged_at": "2026-12-30T00:28:14Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 762,
+      "title": "US practice standard BUY: atomic preclaim scope and single reservation aggregate",
+      "merged_at": "2026-12-30T00:28:21Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "native_quote_entry",
+      "candidate_review_prs": [
+        797,
+        804,
+        807,
+        832,
+        834,
+        837,
+        841,
+        851,
+        859
+      ]
+    },
+    {
+      "pr": 764,
+      "title": "US practice: refresh fresh authoritative holdings when Stage4 original BUY becomes provable",
+      "merged_at": "2026-12-30T00:28:28Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 765,
+      "title": "US PB1 commit-bound exact no-op HWM during existing atomic risk update",
+      "merged_at": "2026-12-30T00:28:35Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "risk_policy",
+      "candidate_review_prs": [
+        784,
+        804,
+        832,
+        837,
+        839,
+        846
+      ]
+    },
+    {
+      "pr": 766,
+      "title": "US recovery: independent bounded TQQQ protective observation and verified fallback wake",
+      "merged_at": "2026-12-30T01:22:30Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "native_quote_entry",
+      "candidate_review_prs": [
+        797,
+        804,
+        807,
+        832,
+        834,
+        837,
+        841,
+        851,
+        859
+      ]
+    },
+    {
+      "pr": 767,
+      "title": "US V3 exact active scope and fresh lifecycle stage truth in one query",
+      "merged_at": "2026-12-30T00:28:42Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "risk_policy",
+      "candidate_review_prs": [
+        784,
+        804,
+        832,
+        837,
+        839,
+        846
+      ]
+    },
+    {
+      "pr": 768,
+      "title": "US Stage4: consolidate bounded reservation candidate reads",
+      "merged_at": "2026-12-30T00:28:49Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 770,
+      "title": "US recovery: fresh native PB1 hard-stop observation sharing the dedicated balance",
+      "merged_at": "2026-12-30T02:29:04Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 771,
+      "title": "US: exact newest-day risk projection for protective exit resolver",
+      "merged_at": "2026-12-30T00:29:10Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "risk_policy",
+      "candidate_review_prs": [
+        784,
+        804,
+        832,
+        837,
+        839,
+        846
+      ]
+    },
+    {
+      "pr": 772,
+      "title": "US: fresh exact account and risk read for unchanged lifecycle only",
+      "merged_at": "2026-12-30T00:29:17Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "risk_policy",
+      "candidate_review_prs": [
+        784,
+        804,
+        832,
+        837,
+        839,
+        846
+      ]
+    },
+    {
+      "pr": 775,
+      "title": "KR P0: run exact Nano 12/08 original KIS preview on home PC after CLOSE",
+      "merged_at": "2026-12-30T02:28:43Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "historical_order",
+      "candidate_review_prs": [
+        780,
+        781,
+        802,
+        822,
+        835,
+        839,
+        847,
+        850,
+        858
+      ]
+    },
+    {
+      "pr": 777,
+      "title": "KR PB1: preserve blocked profit-parity reason in final skip diagnostics",
+      "merged_at": "2026-12-30T02:55:05Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "historical_order",
+      "candidate_review_prs": [
+        780,
+        781,
+        802,
+        822,
+        835,
+        839,
+        847,
+        850,
+        858
+      ]
+    },
+    {
+      "pr": 778,
+      "title": "KR P0: collect HMM original-day native evidence without inferring lost ACK identity",
+      "merged_at": "2026-12-30T03:07:50Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "historical_order",
+      "candidate_review_prs": [
+        780,
+        781,
+        802,
+        822,
+        835,
+        839,
+        847,
+        850,
+        858
+      ]
+    },
+    {
+      "pr": 779,
+      "title": "KR: report dedicated KODEX physical custody once; fence stale PB1 mirror",
+      "merged_at": "2026-12-30T06:31:05Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "dedicated",
+      "candidate_review_prs": [
+        792,
+        794,
+        799,
+        842,
+        855,
+        856,
+        857
+      ]
+    },
+    {
+      "pr": 785,
+      "title": "KR P1: fold completed SELL claim history reads in full CCLD reconciliation",
+      "merged_at": "2026-12-30T09:47:53Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 787,
+      "title": "KR AM: preserve configured timeout and classify archive-safe clock evidence",
+      "merged_at": "2026-12-30T09:31:35Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "session_stop",
+      "candidate_review_prs": [
+        797,
+        801,
+        836,
+        841,
+        843,
+        850,
+        858,
+        859
+      ]
+    },
+    {
+      "pr": 788,
+      "title": "KR returned-child finalizer: support legacy physical TEXT and JSONB safely",
+      "merged_at": "2026-12-30T09:31:24Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "session_stop",
+      "candidate_review_prs": [
+        797,
+        801,
+        836,
+        841,
+        843,
+        850,
+        858,
+        859
+      ]
+    },
+    {
+      "pr": 789,
+      "title": "KR P0: fence PB1 KODEX replica writes at CLOSE and common reconciliation boundaries",
+      "merged_at": "2026-12-30T09:31:53Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "dedicated",
+      "candidate_review_prs": [
+        792,
+        794,
+        799,
+        842,
+        855,
+        856,
+        857
+      ]
+    },
+    {
+      "pr": 790,
+      "title": "KR CLOSE: separate historical recovery, current ACK/ownership and priced SELL evidence",
+      "merged_at": "2026-12-30T09:31:29Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 791,
+      "title": "KR test only: make preopen WS semantic fixture independent of host scheduling",
+      "merged_at": "2026-12-30T09:31:42Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "test_only",
+      "candidate_review_prs": [
+        809,
+        838
+      ]
+    },
+    {
+      "pr": 793,
+      "title": "KR: restore protection reconciliation after transient nontrading tick",
+      "merged_at": "2026-12-30T09:47:49Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "session_stop",
+      "candidate_review_prs": [
+        797,
+        801,
+        836,
+        841,
+        843,
+        850,
+        858,
+        859
+      ]
+    },
+    {
+      "pr": 811,
+      "title": "US protection coverage: observe verified legacy originals without invented portfolio scope",
+      "merged_at": "2026-12-31T13:26:51Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "PARTIAL only: #822 is merged in compact-core d232515e and proves isolated read-only missing-only V2 original-history/book/current-balance legacy hard-stop observation without invented portfolio/cycle, BUY, full coverage or order authority. Frozen source census cut remains 15:45:18Z. Subsequent isolated evidence: dependent Draft #868 exact937c6c80 adds explicit owned native missing-only observer, actual 5/10/15 synthetic runtime and shared native account source, legacy-only restart, exact same-clock/late-age/old-owner fences, canonical independent fake SELL once, no legacy order authority/coverage. Hosted focused24 and full SQLite1025 + exact #838-adapted PG1025 pass, original raw fixture failure separately retained, independent source PASS. PM handoff prototype b93e0061 actual 5/10/15 isolated old auto0→new auto2, new owner/ACK and shared source, blocked old no new reads/socket, same policy, no order authority; full phase suite/registration pending. Actual operating automatic observer remains unverified: external authentic KIS source adapter/live scheduler/current deployed path, full Stage4/legacy equivalence and practice are not established. #841/#846/#849/#858/#859/#868 remain dependency/review pointers, no practice or formal acceptance credit.",
+      "review_bucket": "legacy_observer",
+      "candidate_review_prs": [
+        822,
+        832,
+        841,
+        846,
+        847,
+        849,
+        858,
+        859,
+        868
+      ]
+    },
+    {
+      "pr": 812,
+      "title": "US TP: force bounded native freshness for late SUBMITTED quote refresh",
+      "merged_at": "2026-12-31T11:53:45Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "native_quote_entry",
+      "candidate_review_prs": [
+        797,
+        804,
+        807,
+        832,
+        834,
+        837,
+        841,
+        851,
+        859
+      ]
+    },
+    {
+      "pr": 813,
+      "title": "Tests: stabilize KR equity/ETF payload clock while retaining year-end order guard",
+      "merged_at": "2026-12-31T02:24:15Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "test_only",
+      "candidate_review_prs": [
+        809,
+        838
+      ]
+    },
+    {
+      "pr": 815,
+      "title": "US Close report: distinguish schedule, protection, execution and minute outcomes",
+      "merged_at": "2026-12-31T11:53:11Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "session_stop",
+      "candidate_review_prs": [
+        797,
+        801,
+        836,
+        841,
+        843,
+        850,
+        858,
+        859
+      ]
+    },
+    {
+      "pr": 816,
+      "title": "US Stage4: fuse fresh active-account and writer health proof per native HTTP gate",
+      "merged_at": "2026-12-31T11:53:27Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "balance_receipt",
+      "candidate_review_prs": [
+        786,
+        801,
+        805,
+        827,
+        832,
+        846,
+        847,
+        849,
+        852,
+        853,
+        854,
+        857
+      ]
+    },
+    {
+      "pr": 818,
+      "title": "Tests only: stabilize HWM and V3 actual PG paired wall-time gates",
+      "merged_at": "2026-12-31T11:52:36Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "test_only",
+      "candidate_review_prs": [
+        809,
+        838
+      ]
+    },
+    {
+      "pr": 820,
+      "title": "US WebSocket: preserve verified native event clock and connection identity",
+      "merged_at": "2026-12-31T11:52:00Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "native_quote_entry",
+      "candidate_review_prs": [
+        797,
+        804,
+        807,
+        832,
+        834,
+        837,
+        841,
+        851,
+        859
+      ]
+    },
+    {
+      "pr": 821,
+      "title": "US prefetched protective decisions: bounded native WS refresh before risk state",
+      "merged_at": "2026-12-31T12:23:48Z",
+      "status": "REVIEW_REQUIRED",
+      "evidence": "",
+      "review_bucket": "native_quote_entry",
+      "candidate_review_prs": [
+        797,
+        804,
+        807,
+        832,
+        834,
+        837,
+        841,
+        851,
+        859
+      ]
+    },
+    {
+      "pr": 824,
+      "title": "US Stage4: exact terminal receipt revalidation and no-op completed TP claim replay",
+      "merged_at": "2026-12-31T11:53:58Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "PARTIAL only: DA #824 merged 6c62aea2 exact terminal native TP full receipt revalidation/current claim+attempt+prior certified abort/stage/outbox and selective unchanged replay. Approved V4 #827 merged8754f246, exact head590de, actual native benchmark CI52871754550 and full isolated CI green, current d232 us_exact_receive_proof.py uses same fresh exact linked reservation/ACK/current epoch/body/economic evidence one statement, no repeated economic write; #783 preserves distinct exact cumulative native witnesses. Distinct receipt architecture; V4 historical APPLIED drain is intentionally not a current lineage assertion. Actual approved d232 PG52999873348 retained terminal receipt/reservation/ACK/journal/economic evidence after actual canonical action+attempt removal: both exact current fast and forced locked fallback returned same digest, historical APPLIED preserved; current exact same-digest lineage guard Draft #870 headc01f10d6 (prior22a safety review found additional prior-zero-chain and malformed direct-scope gaps), actual exact PG/SQLite CI53001072436 all2 green with independent High review PASS, old/fixed orphan and prior no-send retry adversaries, historical APPLIED preserved and duplicate0. Same-input current five receive+drain cycles at5/10/15 holdings mean15.415→18.119/14.616→18.326/15.788→18.658ms (higher safety cost, no speedup). Separate #867 staged orphan safety Draft concerns Runner stage reader, not current receipt completion. DA whole Stage4 670-cycle selective full-state witness, exact prior attempt/stage/outbox and actual operating parity remain unverified; no practice or acceptance credit.",
+      "review_bucket": "terminal_current_receipt",
+      "candidate_review_prs": [
+        783,
+        827,
+        867,
+        838
+      ]
+    },
+    {
+      "pr": 831,
+      "title": "US P0: add original BUY and current custody evidence to fenced ACK boundary report",
+      "merged_at": "2026-12-31T11:54:10Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "PARTIAL only: DA #831 merged f5dad0b3 original-day fenced ACK read-only original BUY/local lifecycle and fresh complete current custody supplemental evidence, recheck local scope after reads; no current account-wide open order or authority. Approved V4 #700 merged86f24ac0 and #717 mergede5be46d5 full isolated CI52409571934/52453855773 exact read-only original ACK action/attempt/reservation and native numeric alias scope, independent of current custody/writer (historical diagnosis only). Current d232 original_ack_review.py and separate boundary_recovery.py current custody/cancellation path are not the same as no-write original BUY+current custody supplementation. #852 explicit native terminal BUY cash source is separate unmerged economic path; #868 dependent Draft missing-only hard-stop observer is read-only but different scope. Actual approved d232 PG+SQLite53000163801: local authority revoked or numeric ACK peer inserted during original source read yet old reports BROKER_OPEN_REVIEW/BROKER_FULL_FILL_REVIEW; sibling valid, GET1, economic writes0. Narrow US post-source local recheck Draft #869 head30316da8 (post-final clock and native ACK metadata tightened after bd81 review), actual exact PG/SQLite CI53001148224 all2 green, independent High review PASS, source GET1/economic writes0 and valid sibling preserved; same-input PG20 pairs two targets mean6.914→12.036ms and P95 6.987→12.322ms (additional local read safety cost, no speedup). Dependent Draft #871 exact90603db5 on unmerged #86930316, actual isolated PG/SQLite53005572350 all2 green and High peer PASS: same-day original terminal BUY2, prior zero-local-fill bound SELL ACK and fresh current custody2/orderable0 captured from one already-owned boundary book/balance pair GET2 (no additional GET), read-only exact before/after, contradictory source/local rows denied, no order authority. Optional capture default OFF; PG paired 5/10/15 mean14.281→79.896/13.976→75.423/16.118→78.684ms and P95 increased, safety evidence not speedup. Different uncaptured BUY date, complex histories, process-mode, #846 physical guard composition and actual operating authentication/AM-CLOSE path remain unverified; no practice or acceptance credit.",
+      "review_bucket": "historical_ack_supplement",
+      "candidate_review_prs": [
+        700,
+        717,
+        822,
+        846,
+        849,
+        852,
+        862,
+        868
+      ]
     }
   ]
 }
