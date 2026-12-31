@@ -1,0 +1,61 @@
+name: V4 owned legacy PM full exact dependent validation
+on:
+  push:
+    branches: ["validation-cc-v4-legacy-observer-pm-full-0101"]
+permissions:
+  contents: read
+jobs:
+  isolated-full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [0,1]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact earlier owned observer Draft source and narrow reviewed phase hook
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/cc-legacy-pm-full" 937c6c8064a2d7229b9a8aa821bcca9755f887b6
+          test "$(git -C "$RUNNER_TEMP/cc-legacy-pm-full" rev-parse HEAD^{tree})" = 8bff6b4f57a84c429fbe8a09877ee0a2f5b40b70
+          test "$(git -C "$RUNNER_TEMP/cc-legacy-pm-full" rev-parse HEAD^1^{tree})" = 69e5628fe45cf443c746ca440a638a226be782c6
+          python validation/cc_v4_legacy_pm_candidate_patch.py "$RUNNER_TEMP/cc-legacy-pm-full"
+          cd "$RUNNER_TEMP/cc-legacy-pm-full"
+          test "$(git diff --name-only HEAD -- trader migrations)" = trader/compact_core_v4/owned_us_phase_handoff.py
+          git diff --check
+          python - <<'PY'
+          import base64,json,pathlib,subprocess
+          path="trader/compact_core_v4/owned_us_phase_handoff.py"
+          data=base64.b64encode(pathlib.Path(path).read_bytes()).decode()
+          digest=subprocess.check_output(["git","hash-object",path],text=True).strip()
+          parts=[data[i:i+12000] for i in range(0,len(data),12000)]
+          for i,part in enumerate(parts):print("LEGACY_PM_PRODUCT_CHUNK",json.dumps(dict(index=i,part=part)),flush=True)
+          print("LEGACY_PM_PRODUCT_MANIFEST",json.dumps(dict(path=path,sha=digest,chunks=len(parts))),flush=True)
+          PY
+          python validation/cc_v4_legacy_cadence_exact_adapter.py
+          test "$(git diff --name-only HEAD -- tests/compact_core_v4_db)" = tests/compact_core_v4_db/test_owned_native_balance_cadence.py
+      - name: Full original composed regression with exact precedent fixture adapter
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cc-legacy-pm-full"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=${{ matrix.pg }} V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$RUNNER_TEMP/legacy-pm-full.log" 2>&1 || { tail -200 "$RUNNER_TEMP/legacy-pm-full.log"; exit 1; }
+          tail -45 "$RUNNER_TEMP/legacy-pm-full.log"
