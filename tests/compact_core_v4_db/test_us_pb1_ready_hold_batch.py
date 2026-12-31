@@ -1,0 +1,280 @@
+"""Exact native ready-HOLD batch vs independent completion, disposable PG."""
+import ast
+from contextlib import nullcontext
+from datetime import timedelta
+from decimal import Decimal
+from hashlib import sha1
+from pathlib import Path
+from time import perf_counter,sleep
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from unittest.mock import patch
+import math,os,statistics,unittest
+import sqlalchemy as sa
+
+from trader.compact_core_v4.decision_events import Lane
+from trader.compact_core_v4.us_pb1_ready_hold_batch import RETRY,RECORDED
+from trader.compact_core_v4.preio_fence import FakeTransport
+from trader.compact_core_v4.recovery_sources import CustodyRow
+from trader.compact_core_v4.us_session_runtime import IsolatedUSSessionRuntime
+import trader.compact_core_v4.us_session_runtime as rtmod
+from trader.execution_state import SemanticActionIdentity
+import test_us_prepared_lifecycle as life
+from test_balance_poll import witness
+
+BASE_BLOB="c24857f22415ee11fbaafdec79bb002fabdb6dd5"
+
+
+def make_fixture(use_batch):
+    class ReadyFixture(life.PreparedLifecycle):
+        def native_ready(self,hp,symbols,mark=100):
+            args={}
+            for p in hp.proven:
+                if p.owner!="US_STANDARD" or p.symbol not in symbols:continue
+                q,native=life.hard_fixture(self.us,mark,symbol=p.symbol,cycle=p.cycle_id,qty=p.quantity,orderable=p.orderable)
+                quote=self.native_quote(p.symbol,mark)
+                native.pop("now");native["holdings"]=hp
+                if p.symbol==self.symbol:
+                    native["position"]["entry_price"]=float(self.inputs["limit_price"])
+                    native["evidence"]["verified_entry_price"]=float(self.inputs["limit_price"])
+                risk=dict(scope=self.us,symbol=p.symbol,contract_sha=native["evidence"]["contract_sha"],
+                    verified_native_risk_row=True,pilot_enabled=False)
+                runner=native["evidence"]|dict(verified_high=max(100.,native["position"]["entry_price"]),high_verified=True,
+                    trend_state="HEALTHY",trend_verified=True,partial_stage_status="NOT_TRIGGERED",
+                    final_stage_status="NOT_TRIGGERED",atr_evidence={"valid":True,"atr14":1.,"two_completed_below_stop":False,"stop":90.})
+                self.assertEqual(("QUEUED",),self.runtime.offer_quote(quote))
+                args[p.symbol]=native|dict(risk_witness=risk,runner_evidence=runner,
+                    custody_snapshot_id=self.protection_snaps[p.symbol])
+            out=[]
+            for _ in range(len(args)):
+                claim=self.runtime.claim_next(Lane.PB1_PROTECTION,term=1).claim
+                self.assertIsNotNone(claim)
+                self.assertIn(claim.item.event.symbol,args)
+                out.append((claim,args.pop(claim.item.event.symbol)))
+            self.assertFalse(args)
+            return tuple(out)
+
+        def ready_source(self,hp):
+            def source(scope):
+                self.source_calls=getattr(self,"source_calls",0)+1
+                return witness(scope,self.account,self.now,tuple(CustodyRow(p.symbol,p.quantity,p.orderable) for p in hp.proven))
+            if hp.pb1_symbols:
+                result=self.runtime.refresh_pb1_balance_source(read_balance=source)
+                self.assertEqual("BALANCE_SOURCE_VERIFIED",result.source_status)
+                self.protection_snaps=dict(result.snapshots)
+            else:
+                self.assertEqual("BALANCE_SOURCE_VERIFIED",self.runtime.poll_balance_source(read_balance=source).status)
+                self.protection_snaps={}
+
+        def prove_current_protection(self,*,symbols=None,refresh=True,holdings=None,**unused):
+            hp=holdings or self.holdings()
+            if refresh:self.ready_source(hp)
+            if self.symbol not in hp.pb1_symbols:
+                self.inputs["quote"]=self.native_quote(self.symbol,self.quote.last,bid=self.quote.bid,ask=self.quote.ask)
+            members=sorted(p.symbol for p in hp.proven if p.owner=="US_STANDARD" and (symbols is None or p.symbol in symbols))
+            for i in range(0,len(members),4):
+                batch=members[i:i+4]
+                ready=self.native_ready(hp,batch)
+                start=perf_counter()
+                if use_batch and len(ready)>1:
+                    statuses=self.runtime.complete_pb1_ready_holds(ready)
+                    self.batch_calls=getattr(self,"batch_calls",0)+1
+                else:
+                    statuses=tuple(self.runtime.complete_pb1_hold(c,**a) for c,a in ready)
+                self.batch_elapsed_ms=getattr(self,"batch_elapsed_ms",0)+(perf_counter()-start)*1000
+                self.assertEqual((RECORDED,)*len(ready),statuses)
+                self.hold_members=getattr(self,"hold_members",0)+len(ready)
+    return ReadyFixture("test_full_lifecycle_5")
+
+
+def original_hold():
+    path=os.environ["CC_V4_READY_HOLD_BASE_RUNTIME"]
+    data=Path(path).read_bytes()
+    assert sha1(b"blob "+str(len(data)).encode()+bytes(1)+data).hexdigest()==BASE_BLOB
+    tree=ast.parse(data)
+    klass=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="IsolatedUSSessionRuntime")
+    method=next(n for n in klass.body if isinstance(n,ast.FunctionDef) and n.name=="complete_pb1_hold")
+    env=vars(rtmod).copy()
+    exec(compile(ast.Module(body=[method],type_ignores=[]),path,"exec"),env)
+    return env["complete_pb1_hold"]
+
+
+@unittest.skipUnless(os.getenv("CC_V4_ISOLATED_PG")=="1","PG batch is opt-in; SQLite retains independent path")
+class ReadyHoldBatchTests(unittest.TestCase):
+    def setUp(self):
+        self.t=make_fixture(True);self.t.setUp()
+    def tearDown(self):self.t.tearDown()
+    def ready(self,n=5,members=4):
+        t=self.t;t.prepare(n);hp=t.holdings();t.ready_source(hp)
+        return t.native_ready(hp,t.held[:members])
+
+    def state(self,ready):
+        t=self.t;e=t.inbox.events
+        with t.engine.connect() as db:
+            return db.execute(sa.select(e.c.state,e.c.no_order_reason,e.c.coverage_proof,e.c.coverage_digest).where(
+                e.c.identity.in_([c.identity for c,a in ready])).order_by(e.c.symbol)).all()
+
+    def test_native_full_batch_and_exact_replay_no_economics(self):
+        t=self.t;ready=self.ready()
+        self.assertEqual((RECORDED,)*4,t.runtime.complete_pb1_ready_holds(ready))
+        rows=self.state(ready);self.assertEqual(4,len(rows))
+        self.assertTrue(all(r.state=="NO_ORDER" and r.coverage_proof and r.coverage_digest for r in rows))
+        self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(ready))
+        self.assertEqual(rows,self.state(ready))
+        self.assertEqual(0,t.count(t.g.reservations));self.assertEqual(0,t.count(t.buy.reserved))
+        self.assertEqual(0,t.count(t.g.dispatch_journal))
+
+    def test_wrong_snapshot_corrupt_or_history_fail_atomically(self):
+        t=self.t;ready=self.ready()
+        c,a=ready[-1]
+        corrupt=tuple(ready[:-1])+((c,a|{"custody_snapshot_id":"account-balance-wrong"}),)
+        self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(corrupt))
+        self.assertTrue(all(r.state=="CLAIMED" for r in self.state(ready)))
+        # Corrupt source token must remain a block, not a cached prior proof.
+        with t.engine.begin() as db:
+            saved=db.execute(sa.select(t.g.custody.c.account_source_proof).where(t.g.custody.c.symbol==c.item.event.symbol)).scalar_one()
+            db.execute(t.g.custody.update().where(t.g.custody.c.symbol==c.item.event.symbol).values(account_source_proof=saved|{"source_token":"0"*32}))
+        self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(ready))
+        self.assertTrue(all(r.state=="CLAIMED" for r in self.state(ready)))
+        with t.engine.begin() as db:
+            db.execute(t.g.custody.update().where(t.g.custody.c.symbol==c.item.event.symbol).values(account_source_proof=saved))
+            # Even an old terminal-looking runner action without linked
+            # original evidence is not a fast-path NOT_TRIGGERED stage.
+            db.execute(t.g.actions.insert().values(action_key="f"*64,env="practice",market="US",
+                account_id=t.account,trading_epoch_id="old-epoch",strategy_owner="US_STANDARD",
+                lifecycle_id="cycle-"+c.item.event.symbol,action="SELL:PROFIT_DEFENSE_PARTIAL",
+                action_instance="e"*64,target_qty=1,cumulative_filled_qty=1,remaining_target_qty=0,
+                action_state="SATISFIED",trade_date=t.us.trading_date-timedelta(days=1)))
+        self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(ready))
+        self.assertTrue(all(r.state=="CLAIMED" for r in self.state(ready)))
+        with t.engine.begin() as db:db.execute(t.g.actions.delete().where(t.g.actions.c.action_key=="f"*64))
+        self.assertEqual((RECORDED,)*4,t.runtime.complete_pb1_ready_holds(ready))
+
+    def test_writer_contention_no_wait_and_claim_preserved(self):
+        t=self.t;ready=self.ready()
+        with t.engine.begin() as locked:
+            locked.execute(sa.select(t.g.writer).where(t.g.writer.c.market=="US",t.g.writer.c.account==t.account).with_for_update())
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future=pool.submit(t.runtime.complete_pb1_ready_holds,ready)
+                self.assertEqual((RETRY,)*4,future.result(timeout=2))
+        self.assertTrue(all(r.state=="CLAIMED" for r in self.state(ready)))
+
+    def test_urgent_existing_batch_yields_and_real_sell_once(self):
+        t=self.t;ready=self.ready(n=5,members=4);sym=t.held[-1]
+        q=t.native_quote(sym,93)
+        item,args=life.hard_fixture(t.us,93,symbol=sym,cycle="cycle-"+sym)
+        args.pop("now");args["holdings"]=t.holdings()
+        urgent=t.runtime.claim_urgent_hard_stop(q,term=1,**args)
+        self.assertEqual("CLAIMED_URGENT_HARD_STOP",urgent.status)
+        self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(ready))
+        self.assertTrue(all(r.state=="CLAIMED" for r in self.state(ready)))
+        ident=SemanticActionIdentity("practice",t.account,"US",t.us.epoch,"US_STANDARD",
+            "cycle-"+sym,"SELL:HARD_STOP_FULL_EXIT",t.us.trading_date)
+        snap=t.protection_snaps[sym]
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",t.runtime.reserve_hard_stop(urgent.claim,**args,
+            identity=ident,attempt_id="urgent",client_order_key="urgent",writer_term=1,
+            custody_snapshot_id=snap,verified_fresh_custody=True).status)
+        permit=t.runtime.arm_sell(identity=ident,symbol=sym,attempt_id="urgent",writer_term=1,
+            custody_snapshot_id=snap,verified_fresh_quote=True)
+        self.assertIsNotNone(permit)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",t.runtime.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",t.runtime.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.assertEqual(["urgent"],fake.requests)
+
+    def test_urgent_arrives_during_writer_guard_no_lane_wait_and_batch_yields(self):
+        t=self.t;ready=self.ready(n=5,members=4);sym=t.held[0]
+        q=t.native_quote(sym,93)
+        _,args=life.hard_fixture(t.us,93,symbol=sym,cycle="cycle-"+sym)
+        args.pop("now");args["holdings"]=t.holdings()
+        urgent=[]
+        elapsed=[]
+        fired=False
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            def during_guard(conn,cursor,statement,params,ctx,many):
+                nonlocal fired
+                if not fired and "FROM cc_v4_iso_writer" in statement and "NOWAIT" in statement:
+                    fired=True
+                    start=perf_counter()
+                    f=pool.submit(t.runtime.claim_urgent_hard_stop,q,term=1,**args)
+                    # Actual urgent producer must not wait behind the ordinary
+                    # batch's lane lock or term guard. If it does, this fails.
+                    urgent.append(f.result(timeout=.5))
+                    elapsed.append((perf_counter()-start)*1000)
+            sa.event.listen(t.engine,"after_cursor_execute",during_guard)
+            try:self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(ready))
+            finally:sa.event.remove(t.engine,"after_cursor_execute",during_guard)
+        self.assertTrue(fired);self.assertEqual("CLAIMED_URGENT_HARD_STOP",urgent[0].status)
+        # Actual same-symbol urgent preempts the old ordinary advisory
+        # before the batch obtains late exact row locks.
+        self.assertEqual(["PENDING","CLAIMED","CLAIMED","CLAIMED"],[r.state for r in self.state(ready)])
+        ident=SemanticActionIdentity("practice",t.account,"US",t.us.epoch,"US_STANDARD",
+            "cycle-"+sym,"SELL:HARD_STOP_FULL_EXIT",t.us.trading_date)
+        snap=t.protection_snaps[sym]
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",t.runtime.reserve_hard_stop(urgent[0].claim,**args,
+            identity=ident,attempt_id="urgent",client_order_key="urgent",writer_term=1,
+            custody_snapshot_id=snap,verified_fresh_custody=True).status)
+        permit=t.runtime.arm_sell(identity=ident,symbol=sym,attempt_id="urgent",writer_term=1,
+            custody_snapshot_id=snap,verified_fresh_quote=True)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",t.runtime.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.assertEqual(["urgent"],fake.requests)
+        print("US_READY_HOLD_URGENT_INJECTION_MS",elapsed,flush=True)
+
+    def test_clock_native_generation_change_after_update_rolls_back_all(self):
+        t=self.t;ready=self.ready()
+        now=t.now
+        def change(conn,cursor,statement,params,ctx,many):
+            if "UPDATE cc_v4_iso_decision_event SET" in statement and "coverage_proof" in statement:
+                t.now+=timedelta(minutes=2)
+        sa.event.listen(t.engine,"after_cursor_execute",change)
+        try:self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(ready))
+        finally:
+            sa.event.remove(t.engine,"after_cursor_execute",change);t.now=now
+        self.assertTrue(all(r.state=="CLAIMED" and r.coverage_proof is None for r in self.state(ready)))
+
+    def test_budget_exceeded_no_extra_work_or_mutation(self):
+        t=self.t;ready=self.ready()
+        def slow(conn,cursor,statement,params,ctx,many):
+            if "FROM cc_v4_iso_writer" in statement and "NOWAIT" in statement:
+                sleep(.125)
+        sa.event.listen(t.engine,"after_cursor_execute",slow)
+        try:self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(ready))
+        finally:sa.event.remove(t.engine,"after_cursor_execute",slow)
+        self.assertTrue(all(r.state=="CLAIMED" for r in self.state(ready)))
+
+
+@unittest.skipUnless(os.getenv("CC_V4_ISOLATED_PG")=="1" and os.getenv("CC_V4_READY_HOLD_REPLAY")=="1",
+    "dedicated exact paired PG benchmark")
+class ReadyHoldPerformance(unittest.TestCase):
+    def test_exact_original_native_lifecycle_same_ready_input(self):
+        old=original_hold()
+        def stats(rows):
+            x=sorted(rows)
+            return [round(x,3) for x in (statistics.mean(x),statistics.median(x),x[math.ceil(.95*len(x))-1],x[-1])]
+        for n in (5,10,15):
+            whole=[[],[]];phase=[[],[]];sql=[[],[]];members=[[],[]];batches=[]
+            for rep in range(10):
+                for arm in ((0,1) if rep%2==0 else (1,0)):
+                    t=make_fixture(bool(arm));t.setUp()
+                    count=[0]
+                    def statement(*a):count[0]+=1
+                    sa.event.listen(t.engine,"before_cursor_execute",statement)
+                    try:
+                        with patch.object(IsolatedUSSessionRuntime,"complete_pb1_hold",old) if arm==0 else nullcontext():
+                            start=perf_counter();t.exercise(n);elapsed=(perf_counter()-start)*1000
+                        self.assertEqual(n+n+1,t.hold_members)
+                        # Existing composed fixture asserts native BUY, actual
+                        # receipts, exact settled SELL, close and duplicate=0.
+                        whole[arm].append(elapsed);phase[arm].append(t.batch_elapsed_ms)
+                        sql[arm].append(count[0]);members[arm].append(t.hold_members)
+                        if arm:batches.append(t.batch_calls)
+                    finally:
+                        sa.event.remove(t.engine,"before_cursor_execute",statement);t.tearDown()
+            print("US_READY_HOLD_EXACT_SAFETY",n,"pairs",len(whole[0]),"old_whole_ms",stats(whole[0]),
+                "new_whole_ms",stats(whole[1]),"old_completion_ms",stats(phase[0]),"new_completion_ms",stats(phase[1]),
+                "SQL",sql,"members",members,"batch_calls",batches,flush=True)
+            # Retain all samples; no speed success is inferred from SQL.
+            self.assertLess(statistics.mean(phase[1]),statistics.mean(phase[0]))
+            self.assertLess(statistics.mean(whole[1]),statistics.mean(whole[0]))
+            self.assertEqual(members[0],members[1])
