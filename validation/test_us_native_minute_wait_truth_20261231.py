@@ -7,7 +7,7 @@ MINUTE="2026-12-29T10:20:00-05:00"
 FOCUS={"kind":"minute_slot","generation":"native-generation","pairs":[["AAA","NYSE",MINUTE]]}
 BLOCK={"symbol":"AAA","reason":"reversal_not_confirmed","state":"WAIT","block_stage":"intent_generation"}
 OP={"symbol":"AAA","family":"ENTRY_PULLBACK","state":"WAIT","reason":"reversal_not_confirmed",
-    "verified_bars":50,"last_completed_bar_et":MINUTE,"last_completed_bar_age_sec":82,
+    "verified_bars":50,"last_completed_bar_et":MINUTE,"last_completed_bar_age_sec":82,"observed_at_et":"2026-12-29T10:21:22-05:00",
     "opening_coverage":{"observed_1m":30}}
 def status(**overrides):
     params=dict(eligible_rows=[{"symbol":"AAA"}],blocked_rows=[dict(BLOCK)],
@@ -20,7 +20,11 @@ def test_typed_native_strategy_wait_exact(family,reason):
     assert status(blocked_rows=[{**BLOCK,"reason":reason}],opportunity_rows=[{**OP,"family":family,"reason":reason}])=="EVALUATED_WAIT"
 
 @pytest.mark.parametrize("change",[
-    {"opportunity_rows":[]},{"opportunity_rows":[{**OP,"last_completed_bar_et":"2026-12-29T10:21:00-05:00"}]},
+    {"opportunity_rows":[]},{"opportunity_rows":[{k:v for k,v in OP.items() if k!="observed_at_et"}]},
+    {"opportunity_rows":[{**OP,"observed_at_et":"2026-12-29T10:21:22"}]},
+    {"opportunity_rows":[{**OP,"observed_at_et":"2026-12-29T10:23:01-05:00"}]},
+    {"opportunity_rows":[{**OP,"observed_at_et":"2026-12-30T10:21:22-05:00"}]},
+    {"opportunity_rows":[{**OP,"observed_at_et":"2026-12-29T10:21:59-05:00"}]},{"opportunity_rows":[{**OP,"last_completed_bar_et":"2026-12-29T10:21:00-05:00"}]},
     {"opportunity_rows":[{**OP,"last_completed_bar_et":"2026-12-29T10:20:00"}]},
     {"opportunity_rows":[{**OP,"last_completed_bar_age_sec":181}]},
     {"opportunity_rows":[{**OP,"last_completed_bar_age_sec":11}]},
