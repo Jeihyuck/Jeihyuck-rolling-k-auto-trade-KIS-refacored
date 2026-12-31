@@ -107,7 +107,9 @@ _RETRY_BUDGET_SECONDS=.050
 def complete_native_threshold_hold(rt,claim,*,native,writer_term,custody_snapshot_id,verified_fresh_custody):
     """Optional exact proof update, otherwise the former generic NO_ORDER.
 
-    All locks match the existing reservation order. Bounded PostgreSQL
+    PostgreSQL uses a shared lane-term fence and read-only account writer
+    guard, never an exclusive lane lock during the optional proof. Exact
+    event completion remains CAS. Bounded PostgreSQL
     timeouts are diagnostic only: transient pre-write lock refusal may
     retry at most three independent current-proof attempts; otherwise no proof. Do not wait for unrelated recovery before a SELL.
     """
@@ -134,10 +136,18 @@ def complete_native_threshold_hold(rt,claim,*,native,writer_term,custody_snapsho
             with inbox.engine.begin() as db:
                 if db.dialect.name=="postgresql":
                     db.execute(sa.select(sa.func.set_config("lock_timeout","10ms",True),sa.func.set_config("statement_timeout","50ms",True)))
-                lane=inbox._lock(db,key)
+                if db.dialect.name=="postgresql":
+                    if not inbox.kr_pb1_term_guard(db,key,shared=True):return False
+                    lane=db.execute(sa.select(inbox.lanes).where(inbox.lanes.c.key==key)).mappings().one_or_none()
+                else:lane=inbox._lock(db,key)
                 if lane is None or lane["term"]!=claim.term:return False
                 if db.execute(sa.select(e.c.identity).where(*exact)).first() is None:return False
-                writer=g._locked(db,g.writer,account,"term")
+                if db.dialect.name=="postgresql":
+                    # A read-only proof shares the writer guard with other
+                    # symbol proofs. Every economic writer still needs its
+                    # existing exclusive row lock; no mutation is authorized.
+                    writer=db.execute(sa.select(g.writer).where(g._where(g.writer,account)).with_for_update(read=True)).mappings().one_or_none()
+                else:writer=g._locked(db,g.writer,account,"term")
                 if writer is None or writer["term"]!=writer_term or writer["epoch"]!=claim.scope.epoch:return False
                 custody=_guard(rt,db,claim,h,account)
                 if (custody is None or custody["uncertain"] is not False
