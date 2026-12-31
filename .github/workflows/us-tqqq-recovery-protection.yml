@@ -38,7 +38,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install 'SQLAlchemy>=2,<3' 'psycopg[binary]>=3,<4'
+      - run: python -m pip install 'SQLAlchemy>=2,<3' 'psycopg[binary]>=3,<4' requests
       - name: Isolated SQLite and localhost PostgreSQL exact native proof
         run: |
           for pg in 0 1; do
