@@ -16,7 +16,7 @@ concurrency:
 env:
   PRIOR: 843e570190e27df3f04a8183c17984a1834bb347
   BASELINE: d036adfe8fb8c8f4e2631d2724860a0ef2def09d
-  HEADS: 'eab06da2d17aaf0ffe98ac2a903f3052f007efa7 cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5 1bcce2e1e951df88a1cfd55839308a784cc9eeb0 bf9f434ac40adada188dac3fef325737ab837e8d 4119b7a5bb00d52453fceb4104d85722655735e4 f32080d6fd448c9f68a70124a89a7bec65b4ccab 9355b3374ec7f2849636defa56240cdb65f121de 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f 4639dd2256f3eab7c129513039969d2385c2f2df 43105ca33a8fe76a3bedc91c7ae89b3097480167 67a1a3c094711f593991592b198c383dc060df7b b58ada3c3dc29b6f689017cf06669c72080b1a62'
+  HEADS: 'eab06da2d17aaf0ffe98ac2a903f3052f007efa7 cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5 1bcce2e1e951df88a1cfd55839308a784cc9eeb0 bf9f434ac40adada188dac3fef325737ab837e8d 4119b7a5bb00d52453fceb4104d85722655735e4 f32080d6fd448c9f68a70124a89a7bec65b4ccab 9355b3374ec7f2849636defa56240cdb65f121de 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f 4639dd2256f3eab7c129513039969d2385c2f2df 43105ca33a8fe76a3bedc91c7ae89b3097480167 67a1a3c094711f593991592b198c383dc060df7b b58ada3c3dc29b6f689017cf06669c72080b1a62 9a86b8f01b7d74fb0526e838b75d89bd102516c6'
 jobs:
   raw-exact-merge:
     name: Raw source merge (must be conflict-free for merge readiness)
@@ -252,15 +252,20 @@ jobs:
             cat "$log"
           done
           echo "$rc" > "$RUNNER_TEMP/cc-results/owned-kr-driver.rc"
-      - name: Same-proof exact #845 standalone vs twelve-head KR threshold HOLD cost with unverified predecessor separate
+      - name: Same-proof exact #845 standalone vs thirteen-head KR threshold HOLD cost with unverified predecessor separate
         if: matrix.pg == '1'
         run: |
           set +e
           root="$RUNNER_TEMP/cc-results"
           cd "$RUNNER_TEMP/cc-union"
           rc=0
-          eleven=$(git rev-parse HEAD^1)
-          pin=$(git rev-parse HEAD^2)
+          twelve=$(git rev-parse HEAD^1)
+          guard=$(git rev-parse HEAD^2)
+          if [ "$guard" != "9a86b8f01b7d74fb0526e838b75d89bd102516c6" ] || [ "$(git rev-parse "$twelve^{tree}")" != "cff3d15faabf5bb0ec95bd3fba97a33fdc58b3d2" ]; then
+            echo "unexpected physical guard predecessor";exit 1
+          fi
+          eleven=$(git rev-parse "$twelve^1")
+          pin=$(git rev-parse "$twelve^2")
           tree=$(git rev-parse "$eleven^{tree}")
           if [ "$pin" != "b58ada3c3dc29b6f689017cf06669c72080b1a62" ] || [ "$tree" != "9e1f12d9818a1fe87c6c299ec625d1ae9df189b7" ]; then
             echo "Unexpected KR HOLD predecessor $tree / $pin"
@@ -375,7 +380,7 @@ jobs:
           PY
           if [ "$?" != 0 ];then rc=1;fi
           echo "$rc" > "$root/kr-hold-retry.rc"
-      - name: Same-safety nine-head predecessor vs twelve-head dedicated TQQQ native lifecycle and timing
+      - name: Same-safety nine-head predecessor vs thirteen-head dedicated TQQQ native lifecycle and timing
         if: matrix.pg == '1'
         run: |
           set +e
@@ -384,8 +389,13 @@ jobs:
           # Exact first parent of the preceding #842 validation merge is
           # the independently tested prior nine-head tree, not an older
           # unsafe checkout. No product source copied into that baseline.
-          eleven=$(git rev-parse HEAD^1)
-          hold=$(git rev-parse HEAD^2)
+          twelve=$(git rev-parse HEAD^1)
+          guard=$(git rev-parse HEAD^2)
+          if [ "$guard" != "9a86b8f01b7d74fb0526e838b75d89bd102516c6" ] || [ "$(git rev-parse "$twelve^{tree}")" != "cff3d15faabf5bb0ec95bd3fba97a33fdc58b3d2" ]; then
+            echo "unexpected physical guard predecessor";exit 1
+          fi
+          eleven=$(git rev-parse "$twelve^1")
+          hold=$(git rev-parse "$twelve^2")
           eleven_tree=$(git rev-parse "$eleven^{tree}")
           ten=$(git rev-parse "$eleven^1")
           kr=$(git rev-parse "$eleven^2")
@@ -462,7 +472,7 @@ jobs:
           for key in ("total_ms","writer_lock_to_precommit_ms"):
               for field,tolerance in (("mean",.10),("p95",.15)):
                   if rows["new"][key][field]>rows["old"][key][field]*(1+tolerance):failures.append((key,field))
-          result=dict(rows=rows,old_tree="0b95190f3f560cd7d5a79d2cd21faf8bfb12aeeb",new_heads=["43105ca33a8fe76a3bedc91c7ae89b3097480167","67a1a3c094711f593991592b198c383dc060df7b","b58ada3c3dc29b6f689017cf06669c72080b1a62"],
+          result=dict(rows=rows,old_tree="0b95190f3f560cd7d5a79d2cd21faf8bfb12aeeb",new_heads=["43105ca33a8fe76a3bedc91c7ae89b3097480167","67a1a3c094711f593991592b198c383dc060df7b","b58ada3c3dc29b6f689017cf06669c72080b1a62","9a86b8f01b7d74fb0526e838b75d89bd102516c6"],
               timing_material_regressions=failures)
           print("V4_TQQQ_OWNED_INTEGRATED="+json.dumps(result,sort_keys=True),flush=True)
           (root/"tqqq-report.json").write_text(json.dumps(result,indent=2))
@@ -533,6 +543,45 @@ jobs:
           parse_rc=$?
           if [ "$parse_rc" != 0 ]; then rc=1;fi
           echo "$rc" > "$root/tqqq-phase.rc"
+      - name: Exact composed shared physical account GET exclusion KR US 5/10/15, cleanup and cursor
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          root="$RUNNER_TEMP/cc-results";rc=0
+          for n in 5 10 15; do
+            log="$root/physical-$n.log"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" > "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;continue;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_BALANCE_CADENCE_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromNames(["test_owned_balance_physical_guard",
+              "test_recovery_scheduler.FairRecoveryContract.test_source_refusal_restores_original_cursor_for_multi_target_batch"])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==7 and not result.skipped and result.wasSuccessful()
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+            tail -n 40 "$log"
+            python - "$log" "$n" <<'PY'
+          import ast,sys,pathlib
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines()
+          def markers(name):
+              return [ast.literal_eval(l.split(name+" ",1)[1]) for l in lines if name+" {" in l]
+          rows=markers("OWNED_BALANCE_PHYSICAL_GUARD")
+          assert len(rows)==2 and {r["market"] for r in rows}=={"KR","US"}
+          assert all(r["load"]==int(sys.argv[2]) and r["max_concurrent_GET"]==1 for r in rows)
+          for name,key,value in (("OWNED_BALANCE_PHYSICAL_TERM_FENCE","new_GET_before_return",0),
+              ("OWNED_BALANCE_RETURNED_CLEANUP","backoff_GETs",0),
+              ("OWNED_BALANCE_RETURNED_SQL_FAULT","source_published",False),
+              ("OWNED_BALANCE_BOUNDARY_RELEASE_UNPROVEN","after_expiry_GETs",0)):
+              values=markers(name);assert len(values)==1 and values[0][key]==value
+          print("V4_PHYSICAL_GUARD_INTEGRATED",rows,flush=True)
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/physical.rc"
       - name: Adapt stale-entry regression fixture to actual native protection evidence (test-only)
         run: |
           set -euo pipefail
@@ -627,7 +676,7 @@ jobs:
           result={"pg":os.environ["PG"],"model":"High requested, actual model ID unavailable",
             "label":"isolated product-path fixtures with synthetic native sources, never operating KIS; safety work differs where old contract lacked evidence",
             "prior":"pre-833 843e5701","baseline":"post-833 d036adfe","union":"explicit proposed validation-only source",
-            "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),"ready_hold_integrated_rc":rc("ready-hold-integrated"),"owned_driver_rc":rc("owned-driver"),"owned_kr_driver_rc":rc("owned-kr-driver"),"kr_hold_rc":rc("kr-hold"),"kr_hold_retry_rc":rc("kr-hold-retry"),"tqqq_owned_rc":rc("tqqq-owned"),"tqqq_phase_rc":rc("tqqq-phase"),
+            "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),"ready_hold_integrated_rc":rc("ready-hold-integrated"),"owned_driver_rc":rc("owned-driver"),"owned_kr_driver_rc":rc("owned-kr-driver"),"kr_hold_rc":rc("kr-hold"),"kr_hold_retry_rc":rc("kr-hold-retry"),"tqqq_owned_rc":rc("tqqq-owned"),"tqqq_phase_rc":rc("tqqq-phase"),"physical_rc":rc("physical"),
             "merge":json.loads((root/"merge.json").read_text()) if (root/"merge.json").exists() else None,
             "missing_samples":absent,"normal_economic_mismatches":mismatches,"stale_contract_failures":changed,
             "duplicate_or_excess_rows":{a:len(rows[a])-len(ix[a]) for a in arms},"cases":{}}
@@ -640,7 +689,7 @@ jobs:
           root.mkdir(exist_ok=True)
           (root/"report.json").write_text(json.dumps(result,indent=2))
           assert not any(absent.values()) and not mismatches and not changed and not any(result["duplicate_or_excess_rows"].values()),"partial or non-parity fixture execution; not integrated acceptance"
-          assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or (result["supervisor_rc"]==0 and result["ready_hold_integrated_rc"]==0 and result["owned_driver_rc"]==0 and result["owned_kr_driver_rc"]==0 and result["kr_hold_rc"]==0 and result["kr_hold_retry_rc"]==0 and result["tqqq_owned_rc"]==0 and result["tqqq_phase_rc"]==0)),"raw regression or replay failed; do not merge"
+          assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or (result["supervisor_rc"]==0 and result["ready_hold_integrated_rc"]==0 and result["owned_driver_rc"]==0 and result["owned_kr_driver_rc"]==0 and result["kr_hold_rc"]==0 and result["kr_hold_retry_rc"]==0 and result["tqqq_owned_rc"]==0 and result["tqqq_phase_rc"]==0 and result["physical_rc"]==0)),"raw regression or replay failed; do not merge"
           assert result["merge"]["diff_check_rc"]==0,"source whitespace diagnostics remain; do not merge"
           # A proposed resolved tree is useful evidence but never says the
           # independent source heads currently merge cleanly.
