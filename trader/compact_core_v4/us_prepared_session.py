@@ -28,9 +28,10 @@ class IsolatedPreparedUSSessionRuntime(IsolatedUSSessionRuntime):
         frozen=None
         expected_fields={"expected_scope","expected_generation","expected_digest",
                          "expected_source_digest","expected_native_lock_digest"}
+        scoped_fields=expected_fields|{"expected_ranked_source_digest","expected_original_daily_digest"}
         if commitments is not None:
             try:
-                if (type(commitments) is not dict or set(commitments)!=expected_fields
+                if (type(commitments) is not dict or set(commitments) not in (expected_fields,scoped_fields)
                         or commitments["expected_scope"]!=window.scope):
                     raise ValueError("expected PREP commitments required")
                 frozen=prep_journal.restore(**commitments)
@@ -73,6 +74,19 @@ class IsolatedPreparedUSSessionRuntime(IsolatedUSSessionRuntime):
         if (("prep_lock" in policy and policy["prep_lock"]!=selection.entry_lock)
                 or ("atr_selection" in policy and policy["atr_selection"]!=selection)):
             return None
+        if self._prepared.ranked_source_digest is not None:
+            # Only the new exact scoped producer binds the actual original
+            # rank-score values; explicit legacy V1 paths remain separate.
+            candidate=policy.get("candidate")
+            contract=policy.get("prep_contract")
+            if type(candidate) is not dict or type(contract) is not dict:
+                return None
+            row=next((r for r in self._prepared.native_score_rows if r[0]==candidate.get("symbol")),None)
+            if (row is None or type(candidate.get("score_final")) not in (int,float)
+                    or type(candidate.get("trend_score")) not in (int,float)
+                    or (candidate.get("score_final"),candidate.get("trend_score"),candidate.get("theme_cluster"))!=row[1:]
+                    or contract.get("market_regime")!=self._prepared.native_market_regime):
+                return None
         return policy|{"prep_lock":selection.entry_lock,"atr_selection":selection}
 
     def reserve_verified_entry(self,claim,*,policy,**inputs):

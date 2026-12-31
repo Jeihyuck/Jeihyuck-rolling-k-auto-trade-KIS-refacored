@@ -44,6 +44,6 @@ jobs:
           assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
           exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
           sys.path.insert(0,"tests/compact_core_v4_db")
-          result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName("test_scoped_us_prep_producer.ScopedPrepBaseline"))
-          assert result.wasSuccessful() and not result.skipped and result.testsRun==3
+          result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(["test_scoped_us_prep_producer.ScopedPrepBaseline","test_scoped_us_prep_native_producer.ScopedPrepNative","test_scoped_us_prep_native_producer.ScopedPrepLifecycle"]))
+          assert result.wasSuccessful() and not result.skipped and result.testsRun==11
           PY
