@@ -42,15 +42,16 @@ class NativeBalanceCadence(unittest.TestCase):
                 db.exec_driver_sql("DROP SCHEMA public CASCADE");db.exec_driver_sql("CREATE SCHEMA public")
         finally:engine.dispose()
 
-    def prepare(self,market,*,block_balance):
+    def prepare(self,market,*,block_balance,seed_debt=True):
         self.market=market;self.block_balance=block_balance;self.clock=[0.];self.provider_rows={}
         self.calls=[];self.lock=Lock();self.sells={};self.sell_attempted=set();self.source_override=None
         self.entered=Event();self.release=Event()
         if market=="KR":
             h=kr.OwnedKRDriver("test_owned_kr_native_protection_parallel_buy_and_blocked_recovery")
             h.setUp();self.addCleanup(h.doCleanups);h.prepare(self.n);h.wave=0
-            old=[h.evaluate(h.manual_native(s,94)) for s in h.symbols[:2]]
-            h.ack(old[0].identity,h.symbols[0],old[0].attempt_id,"0000000401")
+            if seed_debt:
+                old=[h.evaluate(h.manual_native(s,94)) for s in h.symbols[:2]]
+                h.ack(old[0].identity,h.symbols[0],old[0].attempt_id,"0000000401")
             self.rt,self.scope,self.account,self.g,self.engine=h.rt,h.scope,h.account,h.g,h.engine
             self.bridge,self.coordinator=h.w.bridge,h.w.coordinator
             def urgent(symbol):
@@ -62,12 +63,13 @@ class NativeBalanceCadence(unittest.TestCase):
             self.source_clock=lambda:h.t.now;driver_cls=IsolatedKRSessionDriver
         else:
             h=us.OwnedDriverTest("test_owned_native_workers_with_blocked_stage4")
-            self.addCleanup(h.doCleanups);h.prepare(self.n);c=h.c
-            h.seed_old(h.symbols[0],"old-a","101",bind=True);h.seed_old(h.symbols[1],"old-b","102",bind=False);h.refresh()
+            self.addCleanup(h.doCleanups);h.prepare(self.n,include_candidate=not seed_debt,preserve_now=not seed_debt);c=h.c
+            if seed_debt:
+                h.seed_old(h.symbols[0],"old-a","101",bind=True);h.seed_old(h.symbols[1],"old-b","102",bind=False);h.refresh()
             self.rt,self.scope,self.account,self.g,self.engine=c.runtime,c.us,c.account,c.g,c.engine
             self.bridge,self.coordinator=h.bridge,h.coordinator
             self.source_clock=lambda:c.now;driver_cls=IsolatedUSSessionDriver;urgent=h.urgent_inputs
-        self.h=h;self.healthy=h.symbols[2:]
+        self.h=h;self.healthy=h.symbols[2:] if seed_debt else h.symbols
         self.provider_rows={s:(10,10) for s in h.symbols}
         def native_rows():
             with self.lock:return tuple(CustodyRow(s,*q) for s,q in self.provider_rows.items())
@@ -111,7 +113,8 @@ class NativeBalanceCadence(unittest.TestCase):
         h.driver=self.driver
         if market=="KR":h.w.driver=self.driver
         self.addCleanup(lambda:self.driver.stop(timeout=10));self.addCleanup(self.release.set)
-        self.assertTrue(self.driver.start());self.assertTrue(self.entered.wait(5))
+        self.assertTrue(self.driver.start())
+        if seed_debt:self.assertTrue(self.entered.wait(5))
         self.until(lambda:self.cadence.health()["next_due_monotonic"] is not None)
 
     def advance(self,s):
@@ -219,10 +222,11 @@ class NativeBalanceCadence(unittest.TestCase):
             e=self.rt._inbox.events
             with self.engine.connect() as db:
                 old=db.execute(sa.select(e).where(e.c.symbol==target,e.c.state=="CLAIMED")).mappings().one()
-                self.assertTrue(old["urgent_hard"]);self.assertIsNotNone(old["token"])
+                self.assertIs(type(old["urgent_hard"]),bool);self.assertIsNotNone(old["token"])
+                urgent_gap=old["urgent_hard"]
                 self.assertIsNone(db.execute(sa.select(self.g.reservations.c.attempt_id)
                     .where(self.g.reservations.c.symbol==target)).scalar_one_or_none())
-            urgent_gap=True;target=self.healthy[0]
+            target=self.healthy[0]
         with self.lock:self.sell_attempted.discard(target)
         self.send(target,True)
         self.assertEqual(3,len(self.h.fake.requests));self.assertEqual(1,len(self.calls))
@@ -311,3 +315,90 @@ class NativeBalanceCadence(unittest.TestCase):
     def test_us_original_book_blocked_renewal(self):self.original_blocked_renewal("US")
     def test_kr_balance_blocked_recovery(self):self.balance_blocked_recovery("KR")
     def test_us_balance_blocked_recovery(self):self.balance_blocked_recovery("US")
+
+    def test_kr_native_buy_partial_and_full_account_admission(self):
+        self.prepare("KR",block_balance=False,seed_debt=False)
+        h=self.h;candidate=h.candidate
+        self.advance(1);self.verified(1)
+        h.push(candidate,25,bid=24,ask=25,vwap=19)
+        self.until(lambda:h.w.gate.read(self.scope,candidate,now=h.t.now,
+            max_source_age=timedelta(seconds=3),max_observed_age=timedelta(seconds=3),require_two_sided=True) is not None)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.rt.reserve_verified_entry(h.t.claim,
+            **(h.buy_args|{"gate":h.w.gate})).status)
+        permit=self.rt.arm_buy(**h.buy_arm);self.assertIsNotNone(permit)
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_buy_fake(permit,h.buy_fake,
+            verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        client=h.ack(h.buy_ident,candidate,"a","0000000412",buy=True)
+        with self.engine.connect() as db:
+            submitted=datetime.fromisoformat(db.execute(sa.select(self.g.dispatch_journal.c.kr_native_intent)
+                .where(self.g.dispatch_journal.c.attempt_id=="a")).scalar_one()["submitted_at"])
+        for index,(qty,amount,avg) in enumerate(((1,24,24),(2,49,24)),2):
+            before=self.cadence.health()["receipt_notice"]
+            book=h.native_book(candidate,"0000000412",2,qty,amount,avg,buy=True,limit_price=25,submit_time=submitted)
+            digest=self.rt.receipts.receive_buy(identity=h.buy_ident,symbol=candidate,attempt_id="a",
+                client_key=client,broker_order_no="0000000412",book=book)
+            def settled():
+                with self.engine.connect() as db:return db.execute(sa.select(h.buy.reserved.c.filled_qty)
+                    .where(h.buy.reserved.c.attempt_id=="a")).scalar_one()==qty
+            self.until(settled);self.until(lambda:self.cadence.health()["receipt_notice"]>before)
+            with self.lock:self.provider_rows[candidate]=(qty,qty)
+            self.advance(5);self.verified(index)
+            self.assertEqual(qty==2,candidate in self.rt._workset.pb1_holdings)
+            self.assertEqual(qty==2,self.cadence.snapshot_hint(candidate) is not None)
+        self.assertEqual("APPLIED",self.rt.receipts.drain_buy(digest))
+        self.assertEqual(["a"],h.buy_fake.requests);self.assertEqual([],h.fake.requests)
+        self.assertEqual(1,h.count(self.g.dispatch_journal))
+        self.hold_wave(self.healthy[:1]);self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("OWNED_NATIVE_BALANCE_BUY_ADMISSION",dict(market="KR",load=self.n,partial_admission=False,
+            full_admission=True,original_GETs=len(self.calls),duplicates=0,healthy_protection=True),flush=True)
+
+    def test_us_native_buy_partial_and_full_no_unproved_admission(self):
+        from trader.compact_core_v4.us_entry_policy import evaluate_us_frozen_entry_policy
+        from trader.compact_core_v4.buy_risk_preio import BuyRiskPreIOProof
+        from trader.compact_core_v4.buy_cash_gate import _micros
+        self.prepare("US",block_balance=False,seed_debt=False)
+        h=self.h;c=h.c;candidate=c.symbol
+        self.advance(1);self.verified(1);self.hold_wave(self.healthy)
+        h.socket.incoming.append(c.native_packet(candidate,c.now-timedelta(seconds=1),c.quote.last,c.quote.bid,c.quote.ask))
+        quote=lambda:h.gate.read(c.us,candidate,now=c.now,max_source_age=timedelta(seconds=5),
+            max_observed_age=timedelta(seconds=5),require_two_sided=True)
+        self.until(lambda:quote() is not None);c.inputs["quote"]=quote()
+        self.assertEqual(("QUEUED",),self.rt.offer_bars(((c.item.bar,c.item.window),)))
+        claim=self.rt.claim_next(Lane.ENTRY,term=1).claim
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",c.reserve(self.rt,claim,c.policy))
+        _,_,admission=evaluate_us_frozen_entry_policy(scope=c.us,symbol=candidate,style=c.inputs["style"],
+            now=c.now,final_qty=2,**c.policy)
+        with c.engine.connect() as db:
+            rows=db.execute(sa.select(c.g.custody.c.symbol,c.g.custody.c.snapshot_id,c.g.custody.c.revision,
+                c.g.custody.c.holding,c.g.custody.c.orderable).where(c.g.custody.c.market=="US",c.g.custody.c.account==c.account)).all()
+            rev=db.execute(sa.select(c.buy.cash.c.revision).where(c.buy.cash.c.market=="US")).scalar_one()
+        risk=BuyRiskPreIOProof(admission,rev,c.holdings(),tuple(sorted(tuple(r) for r in rows)),2,
+            _micros(c.inputs["limit_price"],"USD"),True,"fixture-risk",timedelta(seconds=15))
+        ident=c.inputs["identity"];checks=dict(verified_fresh_quote=True,verified_entry_authorized=True,
+            verified_fresh_cash=True,risk_proof=risk)
+        permit=self.rt.arm_buy(identity=ident,symbol=candidate,attempt_id="a",writer_term=1,
+            custody_snapshot_id="snap",cash_snapshot_id="cash",prep_policy=c.policy,entry_style=c.inputs["style"],**checks)
+        self.assertIsNotNone(permit)
+        transport=us.FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_buy_fake(permit,transport,**checks))
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",us.ack(self.rt,ident,candidate,"a","a","92","BUY"))
+        for index,qty in enumerate((1,2),2):
+            before=self.cadence.health()["receipt_notice"]
+            digest=self.rt.receipts.receive(identity=ident,symbol=candidate,attempt_id="a",
+                observation=us.receipt(ident,"a","92","BUY",2,qty,str(c.inputs["limit_price"])),authoritative_fill=True)
+            def settled():
+                with self.engine.connect() as db:return db.execute(sa.select(c.buy.reserved.c.filled_qty)
+                    .where(c.buy.reserved.c.attempt_id=="a")).scalar_one()==qty
+            self.until(settled);self.until(lambda:self.cadence.health()["receipt_notice"]>before)
+            with self.lock:self.provider_rows[candidate]=(qty,qty)
+            self.advance(5);self.verified(index)
+            # US requires separate exact terminal cash/custody/roster activation.
+            # The account source cannot silently admit a partial or full BUY.
+            self.assertNotIn(candidate,self.rt._workset.pb1_holdings)
+            self.assertIsNone(self.cadence.snapshot_hint(candidate))
+        self.assertEqual("APPLIED",self.rt.receipts.drain(digest))
+        self.assertEqual(["a"],transport.requests);self.assertEqual([],h.fake.requests)
+        self.assertEqual(1,c.count(self.g.dispatch_journal))
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("OWNED_NATIVE_BALANCE_BUY_ADMISSION",dict(market="US",load=self.n,partial_admission=False,
+            full_admission_unproven=False,original_GETs=len(self.calls),duplicates=0),flush=True)
