@@ -18,7 +18,7 @@ from trader.compact_core_v4.recovery_sources import CustodyRow
 from trader.settlement.schema import applications
 
 class LegacyOwnedCandidate(LegacyOwnedBaseline):
-    def start_candidate(self,reader,*,n_override=None,setup_runtime=None):
+    def start_candidate(self,reader,*,n_override=None,setup_runtime=None,setup_observer=None,packet_source_age=None):
         n=int(os.environ.get("CC_V4_DRIVER_LOAD","5")) if n_override is None else n_override
         self.prepare_legacy(n);c=self.c;rt=c.runtime
         self.account_reads=[];self.history_reads=[]
@@ -36,6 +36,13 @@ class LegacyOwnedCandidate(LegacyOwnedBaseline):
             return reader(symbol)
         self.observer=IsolatedOwnedLegacyV2Observer(runtime=rt,balance_cadence=self.cadence,
             read_history_books=evidence,interval=5.)
+        if setup_observer is not None:setup_observer(self.observer)
+        if packet_source_age is not None:
+            prior=self.packet
+            def packet(symbol,mark):
+                if symbol!="DHR":return prior(symbol,mark)
+                return c.native_packet(symbol,c.now-timedelta(seconds=packet_source_age),mark).replace("DNAS"+symbol,"DNYS"+symbol,1)
+            p=patch.object(self,"packet",side_effect=packet);p.start();self.addCleanup(p.stop)
         def evaluate(claim):
             sym=claim.item.event.symbol
             hint=self.cadence.snapshot_hint(sym)
@@ -217,3 +224,50 @@ class LegacyOwnedCandidate(LegacyOwnedBaseline):
         self.assertEqual("STOPPED",second.stop(timeout=10).status)
         self.assertEqual(0,c.count(c.g.reservations));self.assertEqual(0,c.count(c.g.dispatch_journal))
         print("OWNED_LEGACY_ONLY_RESTART",dict(canonical=0,legacy=2,physical_gets_each=1,old_fenced=True,new_generation=2,orders=0),flush=True)
+
+    def test_native_replacement_after_final_read_before_publication(self):
+        injected=Event()
+        def setup(observer):
+            original=observer._publish_historical
+            def publish(owner,symbol,shared,q,result,now,*rest):
+                if symbol=="DHR" and not injected.is_set():
+                    c=self.c
+                    self.push("DHR",101)
+                    def latest():return self.s.gate.read(c.us,"DHR",now=c.now,
+                        max_source_age=timedelta(seconds=5),max_observed_age=timedelta(seconds=5),require_two_sided=False)
+                    self.until(lambda:latest() is not None and latest().event.sequence!=q.event.sequence)
+                    changed=latest()
+                    self.assertEqual((q.event.source_at,q.event.observed_at),(changed.event.source_at,changed.event.observed_at))
+                    self.assertNotEqual(q.bid,changed.bid);injected.set()
+                return original(owner,symbol,shared,q,result,now,*rest)
+            p=patch.object(observer,"_publish_historical",side_effect=publish);p.start();self.addCleanup(p.stop)
+        n=self.start_candidate(self.original,setup_observer=setup)
+        self.assertTrue(injected.wait(15))
+        old=os.environ.get("CC_V4_LEGACY_OLD_PUBLISH")=="1"
+        expected="HARD_STOP_OBSERVED" if old else "LEGACY_NATIVE_QUOTE_SUPERSEDED"
+        self.until(lambda:self.records().get("DHR",{}).get("status")==expected)
+        self.assertEqual(True if old else None,self.records()["DHR"]["hard_stop_touched"])
+        self.assert_no_legacy_order()
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("OWNED_LEGACY_FINAL_REPLACEMENT",dict(load=n,old=old,same_clocks=True,
+            changed_latest=True,discarded=not old,orders=0),flush=True)
+
+    def test_native_age_crosses_budget_after_final_read_before_publication(self):
+        injected=Event()
+        def setup(observer):
+            original=observer._publish_historical
+            def publish(owner,symbol,shared,q,result,now,*rest):
+                if symbol=="DHR" and not injected.is_set():
+                    self.assertGreaterEqual((now-q.event.source_at).total_seconds(),4.)
+                    sleep(1.2);injected.set()
+                return original(owner,symbol,shared,q,result,now,*rest)
+            p=patch.object(observer,"_publish_historical",side_effect=publish);p.start();self.addCleanup(p.stop)
+        n=self.start_candidate(self.original,setup_observer=setup,packet_source_age=4)
+        self.assertTrue(injected.wait(15))
+        old=os.environ.get("CC_V4_LEGACY_OLD_PUBLISH")=="1"
+        expected="HARD_STOP_OBSERVED" if old else "LEGACY_SOURCE_SUPERSEDED"
+        self.until(lambda:self.records().get("DHR",{}).get("status")==expected)
+        self.assertEqual(True if old else None,self.records()["DHR"]["hard_stop_touched"])
+        self.assert_no_legacy_order()
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("OWNED_LEGACY_FINAL_AGE",dict(load=n,old=old,actual_delay_s=1.2,discarded=not old,orders=0),flush=True)

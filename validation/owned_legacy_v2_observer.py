@@ -54,7 +54,7 @@ class IsolatedOwnedLegacyV2Observer:
     def _active_at(self,owner,*,started):
         # Exact active thread and local owner snapshot. One source clock read
         # before local locks; include actual elapsed in final expiry checks.
-        if owner is not self._owner:return None
+        if owner is not self._owner or owner._threads.get("legacy_v2_observer") is not current_thread():return None
         try:now=owner._source_clock()
         except Exception:return None
         if not isinstance(now,datetime) or now.tzinfo is None:return None
@@ -159,14 +159,15 @@ class IsolatedOwnedLegacyV2Observer:
             if (type(result) is not LegacyHardStopObservation or result.full_protection_assessed or result.order_authorized
                     or not self._missing_only(symbol) or not self._balance_current(owner,shared,symbol)):
                 return self._record(symbol,"LEGACY_SOURCE_SUPERSEDED")
-            now=self._active_at(owner,started=monotonic())
+            final_started=monotonic()
+            now=self._active_at(owner,started=final_started)
             q=self._quote(owner,symbol,now)
             if (result.status=="HARD_STOP_OBSERVED" and (q is None or q!=before_eval or result.quote_clock!="NATIVE_EXCHANGE"
                     or result.quote_source_at!=q.event.source_at or result.quote_observed_at!=q.event.observed_at
                     or owner._stop.is_set() or not sup.gate.is_event_current(sup.owner,q.event))):
                 return self._record(symbol,"LEGACY_NATIVE_QUOTE_SUPERSEDED")
             if result.status=="HARD_STOP_OBSERVED":
-                return self._publish_historical(owner,symbol,shared,q,result,now,evidence)
+                return self._publish_historical(owner,symbol,shared,q,result,now,evidence,final_started)
             return self._record(symbol,result.status)
         except Exception:
             return self._record(symbol,"LEGACY_HISTORY_BOOK_UNPROVEN")
@@ -176,12 +177,12 @@ class IsolatedOwnedLegacyV2Observer:
                 self._active_symbol=None
                 self._due[symbol]=max(self._due[symbol],end+self._interval) if type(end) in (int,float) and isfinite(end) else float("inf")
 
-    def _publish_historical(self,owner,symbol,shared,q,result,now,evidence):
+    def _publish_historical(self,owner,symbol,shared,q,result,now,evidence,final_started):
         # The durable account check just completed is a last-confirmed read
         # snapshot, not a cross-process atomic authority. Serialize only
         # local stop/owner, exact publisher event and cached raw source
         # publication; no external clock, DB, network or callback under locks.
-        started=monotonic();sup=owner._bridge._supervisor;gate=sup.gate
+        sup=owner._bridge._supervisor;gate=sup.gate
         with owner._guard:
             token=owner._driver_token
             if (owner._state!="ACTIVE_THREADS" or token is None or owner._stop.is_set()
@@ -195,14 +196,19 @@ class IsolatedOwnedLegacyV2Observer:
                     if not gate.is_event_current(sup.owner,q.event):return self._record(symbol,"LEGACY_NATIVE_QUOTE_SUPERSEDED")
                     with self._balance._guard:
                         if self._balance._legacy_balance is not shared:return self._record(symbol,"LEGACY_SOURCE_SUPERSEDED")
-                        final=now+timedelta(seconds=max(0.,monotonic()-started))
-                        if (owner._stop.is_set() or not self._rt._protection_gate.window.allows(self._rt._scope,Lane.PB1_PROTECTION,final)
-                                or not self._missing_only(symbol) or not shared[1].observed_at<=final<shared[1].observed_at+_BALANCE_AGE
-                                or not q.event.source_at<=q.event.observed_at<=final
-                                or any(not stamp<=final<=stamp+MAX_AGE for stamp in (evidence.history.captured_at,*(b.observed_at for b in evidence.books)))
-                                or final-q.event.source_at>MAX_QUOTE_AGE or final-q.event.observed_at>MAX_QUOTE_AGE):
-                            return self._record(symbol,"LEGACY_SOURCE_SUPERSEDED")
                         with self._guard:
+                            def denied(status):
+                                self._last[symbol]=(status,None,monotonic());return status
+                            final=now+timedelta(seconds=max(0.,monotonic()-final_started))
+                            if (owner._stop.is_set() or not self._rt._protection_gate.window.allows(self._rt._scope,Lane.PB1_PROTECTION,final)
+                                    or not self._missing_only(symbol) or not shared[1].observed_at<=final<shared[1].observed_at+_BALANCE_AGE
+                                    or not q.event.source_at<=q.event.observed_at<=final
+                                    or any(not stamp<=final<=stamp+MAX_AGE for stamp in (evidence.history.captured_at,*(b.observed_at for b in evidence.books)))
+                                    or final-q.event.source_at>MAX_QUOTE_AGE or final-q.event.observed_at>MAX_QUOTE_AGE):
+                                return denied("LEGACY_SOURCE_SUPERSEDED")
+                            latest=gate.read(self._rt._scope,symbol,now=final,max_source_age=MAX_QUOTE_AGE,
+                                max_observed_age=MAX_QUOTE_AGE,require_two_sided=False)
+                            if latest!=q:return denied("LEGACY_NATIVE_QUOTE_SUPERSEDED")
                             self._completed[symbol]=(q.event.generation,q.event.sequence,shared[0])
                             self._last[symbol]=(result.status,result,monotonic())
         return result.status

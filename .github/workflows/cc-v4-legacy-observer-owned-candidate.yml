@@ -11,7 +11,7 @@ env:
 jobs:
   current-composed-native:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -69,6 +69,35 @@ jobs:
           PY
           cd "$RUNNER_TEMP/cc-union"
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/zero_runner.py"
+      - name: Exact prior publication race controls (load 5)
+        if: matrix.load == 5
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/legacy-old-patch"
+          git show 0f6023b77ae5fec6318f1c4f76adfb26968874de:validation/cc_v4_legacy_owned_observer_patch.py > "$RUNNER_TEMP/legacy-old-patch/cc_v4_legacy_owned_observer_patch.py"
+          git show 0f6023b77ae5fec6318f1c4f76adfb26968874de:validation/owned_legacy_v2_observer.py > "$RUNNER_TEMP/legacy-old-patch/owned_legacy_v2_observer.py"
+          python "$RUNNER_TEMP/legacy-old-patch/cc_v4_legacy_owned_observer_patch.py" "$RUNNER_TEMP/cc-union"
+          cp validation/test_legacy_owned_observer_candidate.py "$RUNNER_TEMP/cc-union/tests/compact_core_v4_db/"
+          cat > "$RUNNER_TEMP/legacy_old_final_runner.py" <<'PY'
+          import ast,pathlib,sys,unittest
+          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          prefix=[]
+          for node in ast.parse(p.read_text(),filename=str(p)).body:
+              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):break
+              prefix.append(node)
+          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
+          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
+          sys.path.insert(0,"tests/compact_core_v4_db")
+          names=["test_legacy_owned_observer_candidate.LegacyOwnedCandidate."+n for n in ("test_native_replacement_after_final_read_before_publication","test_native_age_crosses_budget_after_final_read_before_publication")]
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
+          assert r.wasSuccessful() and r.testsRun==2 and not r.skipped
+          PY
+          cd "$RUNNER_TEMP/cc-union"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_DRIVER_LOAD=5 CC_V4_LEGACY_OLD_PUBLISH=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/legacy_old_final_runner.py"
+          git restore --source=HEAD -- trader/compact_core_v4/isolated_us_session_driver.py trader/compact_core_v4/owned_native_balance_cadence.py
+          rm trader/compact_core_v4/owned_legacy_v2_observer.py
+          git diff --exit-code HEAD -- trader migrations
+          test "$(git rev-parse HEAD^{tree})" = 69e5628fe45cf443c746ca440a638a226be782c6
       - name: Patch exact detached proposal only
         run: |
           set -euo pipefail
@@ -88,9 +117,19 @@ jobs:
           assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
           exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
           sys.path.insert(0,"tests/compact_core_v4_db")
-          names=["test_legacy_owned_observer_candidate.LegacyOwnedCandidate."+n for n in ("test_native_legacy_observation_owned_shared_account_and_canonical_sell","test_blocked_legacy_history_does_not_delay_canonical_sell_and_revoke","test_malformed_original_and_current_native_sibling","test_same_native_clocks_different_event_discards_historical_result","test_stale_missing_only_runtime_with_current_durable_binding_denied","test_zero_canonical_shared_poll_and_new_physical_owner_restart")]
+          names=["test_legacy_owned_observer_candidate.LegacyOwnedCandidate."+n for n in ("test_native_legacy_observation_owned_shared_account_and_canonical_sell","test_blocked_legacy_history_does_not_delay_canonical_sell_and_revoke","test_malformed_original_and_current_native_sibling","test_same_native_clocks_different_event_discards_historical_result","test_stale_missing_only_runtime_with_current_durable_binding_denied","test_zero_canonical_shared_poll_and_new_physical_owner_restart","test_native_replacement_after_final_read_before_publication","test_native_age_crosses_budget_after_final_read_before_publication")]
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
-          assert r.wasSuccessful() and r.testsRun==6 and not r.skipped
+          assert r.wasSuccessful() and r.testsRun==8 and not r.skipped
           PY
           cd "$RUNNER_TEMP/cc-union"
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_DRIVER_LOAD=${{ matrix.load }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/legacy_runner.py"
+      - name: Full original composed regression on patched source
+        if: matrix.load != 15
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cc-union"
+          rm tests/compact_core_v4_db/test_legacy_owned_observer_baseline.py tests/compact_core_v4_db/test_legacy_owned_observer_candidate.py
+          PG=0
+          if [ "${{ matrix.load }}" = 5 ];then PG=1;fi
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$PG" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$RUNNER_TEMP/legacy-full.log" 2>&1 || { tail -180 "$RUNNER_TEMP/legacy-full.log"; exit 1; }
+          tail -45 "$RUNNER_TEMP/legacy-full.log"
