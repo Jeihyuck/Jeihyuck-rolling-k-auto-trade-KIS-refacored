@@ -1,0 +1,108 @@
+"""Actual settled native BUY history narrow proof prototype after exact #853 lineage reuse.
+
+This is a branch-only proof prototype, not acceptance or new authority.
+"""
+from datetime import timedelta
+import os
+import sqlalchemy as sa
+from trader.compact_core_v4.decision_events import Lane
+from trader.compact_core_v4.native_ws_ingress import NativeSubscription
+from trader.compact_core_v4.recovery_sources import CustodyRow
+from test_balance_poll import witness
+import test_owned_terminal_cash as terminal
+
+
+class ResolvedBuyHistoryGap(terminal.NativeUSTerminalCash):
+    def test_exact_native_terminal_buy_history_can_retire_old_unstarted(self):
+        terminal.NativeUSTerminalCash.test_exact_native_terminal_cash_no_synthetic_or_stale_release(self)
+        c=self.h.c;h=self.h;symbol=c.symbol
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        c.restart(c.holdings(True),c.expected)
+        rt=c.runtime;self.rt=rt
+        hp=c.holdings(True)
+        # Re-read original complete account rows through the actual current
+        # source, never reuse the old balance timestamp or synthesize custody.
+        def refresh():
+            value=rt.refresh_pb1_balance_source(read_balance=lambda scope:witness(
+                scope,c.account,c.now,tuple(CustodyRow(p.symbol,p.quantity,p.orderable) for p in hp.proven)))
+            self.assertEqual("BALANCE_SOURCE_VERIFIED",value.source_status)
+            self.assertIn(symbol,dict(value.snapshots))
+            return dict(value.snapshots)
+        c.now+=timedelta(seconds=1);h.now=c.now
+        snaps=refresh()
+        marker=c.buy.native_us_terminal_cash
+        with c.engine.connect() as db:
+            m=db.execute(sa.select(marker).where(marker.c.attempt_id=="a")).mappings().one()
+            self.assertEqual(1,c.count(c.buy.cash_refreshes))
+        roster=dict(identity=c.inputs["identity"],symbol=symbol,attempt_id="a",client_key="a",
+            receipt_digest=m["receipt_digest"],custody_snapshot_id=snaps[symbol],
+            capacity_per_symbol=4,term=1)
+        self.assertEqual("US_PB1_ROSTER_ACTIVATED_NO_ORDER_AUTHORITY",rt.activate_settled_pb1_holding(**roster))
+        subs=[NativeSubscription(s,"NASDAQ") for s in c.held+(symbol,)]
+        h.wire_start(rt,subs,term=2,cap=4)
+        events=rt._inbox.events
+        for _ in range(4):
+            self.assertEqual(1,h.receive(h.packet(symbol,100)).queued)
+            self.assertEqual("QUEUED",h.bridge.dispatch_one(symbol))
+        self.assertTrue(h.s.stop())
+        c.now+=timedelta(seconds=1);h.now=c.now
+        h.wire_start(rt,subs,term=3,cap=4)
+        # Establish current original full custody and an exact native quote.
+        snaps=refresh()
+        self.assertEqual(1,h.receive(h.packet(symbol,100)).queued)
+        # Exact retained native terminal cash proof cannot be replaced
+        # by a valid partial receipt from the same attempt.
+        with c.engine.begin() as db:
+            partial=next(r for r in db.execute(sa.select(c.g.receipts).where(
+                c.g.receipts.c.attempt_id=="a")).mappings() if r["body"]["observation"]["cumulative_qty"]==1)
+            db.execute(marker.update().where(marker.c.attempt_id=="a").values(receipt_digest=partial["digest"]))
+        self.assertEqual("SYMBOL_BACKPRESSURE",h.bridge.dispatch_one(symbol))
+        with c.engine.begin() as db:
+            db.execute(marker.update().where(marker.c.attempt_id=="a").values(receipt_digest=m["receipt_digest"]))
+        # A historical physical binding with unproved action state is not
+        # released just because the current cycle has a valid full BUY.
+        from trader.execution_state import SemanticActionIdentity
+        old=SemanticActionIdentity("practice",c.account,"US","old-epoch-fixture","US_STANDARD","old-cycle-unknown","SELL:HARD_STOP_FULL_EXIT",c.us.trading_date)
+        with c.engine.begin() as db:
+            before=db.execute(sa.select(c.g.actions).where(c.g.actions.c.action_key==c.inputs["identity"].action_key)).mappings().one()
+            db.execute(c.g.binding.insert().values(market="US",account=c.account,symbol=symbol,epoch=old.trading_epoch_id,
+                owner="US_STANDARD",lifecycle=old.lifecycle_id))
+            db.execute(c.g.actions.insert().values(**(dict(before)|dict(action_key=old.action_key,action=old.action,lifecycle_id=old.lifecycle_id,trading_epoch_id=old.trading_epoch_id,
+                action_state="UNCERTAIN",active_attempt_id=None,cumulative_filled_qty=0,remaining_target_qty=2))))
+        self.assertEqual("SYMBOL_BACKPRESSURE",h.bridge.dispatch_one(symbol))
+        with c.engine.begin() as db:
+            db.execute(c.g.actions.delete().where(c.g.actions.c.action_key==old.action_key))
+            db.execute(c.g.binding.delete().where(c.g.binding.c.symbol==symbol,c.g.binding.c.lifecycle==old.lifecycle_id))
+        # Actual current durable native source + verified single BUY
+        # historical lineage, no SELL/uncertain/orphan authority.
+        status=h.bridge.dispatch_one(symbol)
+        self.assertEqual("QUEUED",status)
+        claimed=h.bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+        self.assertEqual(("CLAIMED",symbol),(claimed.status,claimed.claim.item.event.symbol))
+        from tests.compact_core_v4.test_us_hard_stop_protection import fixture as hard_fixture
+        _,a=hard_fixture(c.us,100,symbol=symbol,cycle="newAMGN",qty=2,orderable=2)
+        a.pop("now");a["holdings"]=hp
+        a["position"]["entry_price"]=float(c.inputs["limit_price"]);a["evidence"]["verified_entry_price"]=float(c.inputs["limit_price"])
+        risk=dict(scope=c.us,symbol=symbol,contract_sha=a["evidence"]["contract_sha"],verified_native_risk_row=True,pilot_enabled=False)
+        runner=a["evidence"]|dict(verified_high=max(100.,a["position"]["entry_price"]),high_verified=True,
+            trend_state="HEALTHY",trend_verified=True,partial_stage_status="NOT_TRIGGERED",final_stage_status="NOT_TRIGGERED",
+            atr_evidence={"valid":True,"atr14":1.,"two_completed_below_stop":False,"stop":90.})
+        self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",rt.complete_pb1_hold(claimed.claim,**a,
+            risk_witness=risk,runner_evidence=runner,custody_snapshot_id=snaps[symbol]))
+        with c.engine.connect() as db:
+            rows=db.execute(sa.select(events.c.state,events.c.no_order_reason).where(events.c.symbol==symbol,
+                events.c.state=="QUOTE_EXPIRED")).all()
+            self.assertEqual(4,len(rows));self.assertTrue(all(x[1]=="US_PB1_NATIVE_GENERATION_RETIRED_NOT_EVALUATED" for x in rows))
+            terminal_row=db.execute(sa.select(c.buy.reserved).where(c.buy.reserved.c.attempt_id=="a")).mappings().one()
+            self.assertEqual((True,2),(terminal_row["terminal"],terminal_row["filled_qty"]))
+            self.assertEqual(1,c.count(c.g.dispatch_journal));self.assertEqual(1,c.count(c.buy.native_us_terminal_cash))
+            self.assertEqual(0,c.count(c.g.reservations))
+        h.wire_end()
+        print("NATIVE_RESOLVED_BUY_STALE_GENERATION_PROOF",dict(load=self.n,
+            native_terminal_buy=1,current_full_custody=True,current_generation=True,
+            partial_marker_denied=True,foreign_cycle_denied=True,current_hold=True,explicit_retired=4,
+            original_fake_buy=1,new_sells=0,duplicates=0),flush=True)
+
+
+for _name in dir(terminal.NativeUSTerminalCash):
+    if _name.startswith("test_"):setattr(ResolvedBuyHistoryGap,_name,None)

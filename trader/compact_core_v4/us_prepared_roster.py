@@ -21,6 +21,82 @@ class _RosterUnproven(Exception):
     pass
 
 
+def verify_settled_buy_lineage(db,runtime,*,identity,symbol,attempt_id,client_key,receipt_digest,expected_qty,term,require_native):
+    """Read-only original BUY lineage; caller holds its existing writer fence.
+
+    Shared with roster admission. No membership, cash, custody, order or
+    historical source is changed by this helper.
+    """
+    scope=runtime._scope;g=runtime._gateway
+    account=dict(market="US",account=sha256(scope.account.encode()).hexdigest())
+    physical={**account,"symbol":symbol}
+    if require_native:
+        from .us_new_holding_admission import native_terminal_marker_current
+    runtime.receipts._linked(side="BUY",identity=identity,symbol=symbol,attempt_id=attempt_id,
+        client_key=client_key,_connection=db,_expected_qty=expected_qty)
+    br=runtime._cash_gate.reserved
+    reserve=db.execute(sa.select(br).where(br.c.attempt_id==attempt_id)).mappings().one()
+    if reserve["qty"]!=expected_qty or reserve["filled_qty"]!=expected_qty:raise _RosterUnproven()
+    a,t=g.actions,g.attempts
+    action=db.execute(sa.select(a).where(a.c.action_key==identity.action_key)).mappings().one()
+    attempt=db.execute(sa.select(t).where(t.c.attempt_id==attempt_id)).mappings().one()
+    if ((action["env"],action["account_id"],action["market"],action["trading_epoch_id"],
+            action["strategy_owner"],action["lifecycle_id"],action["action"],action["trade_date"])!= (
+            "practice",account["account"],"US",scope.epoch,"US_STANDARD",identity.lifecycle_id,"ENTRY",scope.trading_date)
+            or action["action_state"]!="SATISFIED" or action["active_attempt_id"] is not None
+            or (require_native and (action["action_instance"] is not None or action["remaining_target_qty"]!=0))
+            or action["target_qty"]!=expected_qty or action["cumulative_filled_qty"]!=expected_qty
+            or attempt["action_key"]!=identity.action_key or attempt["attempt_state"]!="FILLED"
+            or attempt["requested_qty"]!=expected_qty or attempt["client_order_key"]!=client_key
+            or attempt["authoritative"] is not True or attempt["cumulative_filled_qty"]!=expected_qty):raise _RosterUnproven()
+    k=g.ack_bindings
+    ack=db.execute(sa.select(k).where(k.c.attempt_id==attempt_id)).mappings().one()
+    if (ack["market"],ack["account"],ack["symbol"],ack["side"],ack["trade_date"],ack["client_key"])!=(
+            "US",account["account"],symbol,"BUY",scope.trading_date,client_key) or not ack["proof_digest"]:raise _RosterUnproven()
+    aliases=original_ack_aliases("US",ack["broker_order_no"])
+    if not aliases or db.execute(sa.select(k.c.attempt_id).where(k.c.market=="US",
+            k.c.account==account["account"],k.c.trade_date==scope.trading_date,k.c.exchange==ack["exchange"],
+            k.c.attempt_id!=attempt_id,k.c.broker_order_no.in_(aliases)).limit(1)).first():raise _RosterUnproven()
+    if require_native and not native_terminal_marker_current(db,runtime,identity,symbol,attempt_id,client_key,receipt_digest,reserve,term,ack):
+        raise _RosterUnproven()
+    rec=g.receipts
+    row=db.execute(sa.select(rec).where(rec.c.digest==receipt_digest)).mappings().one()
+    if (row["market"],row["account"],row["symbol"],row["attempt_id"],row["state"])!=(
+            "US",account["account"],symbol,attempt_id,"APPLIED") or _digest(row["body"])!=receipt_digest:raise _RosterUnproven()
+    body=row["body"];ident=dict(body["identity"]);ident["trade_date"]=date.fromisoformat(ident["trade_date"])
+    raw=dict(body["observation"]);raw["broker_trade_date"]=date.fromisoformat(raw["broker_trade_date"])
+    raw["execution_price"]=Decimal(raw["execution_price"]);obs=SettlementObservation(**raw)
+    if (SemanticActionIdentity(**ident)!=identity or body["symbol"]!=symbol or body["attempt_id"]!=attempt_id
+            or (obs.env,obs.market,obs.account_scope,obs.trading_epoch_id,obs.strategy_owner,obs.position_cycle_id,
+                obs.client_order_key,obs.side,obs.broker_trade_date,obs.exchange,obs.currency)!=(
+                "practice","US",account["account"],scope.epoch,"US_STANDARD",identity.lifecycle_id,
+                client_key,"BUY",scope.trading_date,ack["exchange"],"USD")
+            or obs.broker_order_no not in aliases
+            or obs.evidence_type!="KIS_ORDER_CUMULATIVE_ACTUAL"
+            or (obs.requested_qty,obs.cumulative_qty)!=(expected_qty,expected_qty)):raise _RosterUnproven()
+    sk=canonical_settlement_key(obs)
+    app=db.execute(sa.select(applications).where(applications.c.settlement_key==sk)).mappings().one()
+    ev=db.execute(sa.select(evidence).where(evidence.c.evidence_id==app["last_evidence_id"])).mappings().one()
+    scope_fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
+        "client_order_key","broker_trade_date","exchange","side","currency")
+    expected=("practice","US",account["account"],scope.epoch,"US_STANDARD",identity.lifecycle_id,
+        client_key,scope.trading_date,ack["exchange"],"BUY","USD")
+    if tuple(app[f] for f in scope_fields)!=expected or tuple(ev[f] for f in scope_fields)!=expected:
+        raise _RosterUnproven()
+    if (app["requested_qty"],app["applied_qty"],app["priced_qty"],app["price_status"],app["settlement_status"])!=(
+            expected_qty,expected_qty,expected_qty,"CONFIRMED","SETTLED") or (
+            _micros(app["applied_notional"],"USD")!=reserve["filled_cost_micros"]
+            or app["applied_notional"]!=obs.execution_price*Decimal(expected_qty)
+            or ev["evidence_id"]!=_evidence_id(obs) or ev["settlement_key"]!=sk
+            or ev["evidence_type"]!=obs.evidence_type or ev["evidence_digest"]!=obs.evidence_digest
+            or ev["broker_order_no"] not in aliases or ev["execution_price"]!=obs.execution_price
+            or ev["confirmed_cumulative_qty"]!=expected_qty
+            or (require_native and ev["execution_qty"]!=obs.execution_qty)):raise _RosterUnproven()
+    if db.execute(sa.select(rec.c.digest).where(g._where(rec,physical),
+            rec.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():raise _RosterUnproven()
+    return reserve,action,attempt,ack,obs,app,ev
+
+
 def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key,receipt_digest,
                                   custody_snapshot_id,capacity_per_symbol,term,_native_admission=None):
     """Verified terminal BUY/custody adds advisory membership, never execution authority.
@@ -86,68 +162,9 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
             b=g.binding
             if db.execute(sa.select(b.c.owner,b.c.lifecycle).where(g._where(b,{**physical,"epoch":scope.epoch}))).all()!=[("US_STANDARD",identity.lifecycle_id)]:
                 raise _RosterUnproven()
-            runtime.receipts._linked(side="BUY",identity=identity,symbol=symbol,attempt_id=attempt_id,
-                client_key=client_key,_connection=db,_expected_qty=p.quantity)
-            br=runtime._cash_gate.reserved
-            reserve=db.execute(sa.select(br).where(br.c.attempt_id==attempt_id)).mappings().one()
-            if reserve["qty"]!=p.quantity or reserve["filled_qty"]!=p.quantity:raise _RosterUnproven()
-            a,t=g.actions,g.attempts
-            action=db.execute(sa.select(a).where(a.c.action_key==identity.action_key)).mappings().one()
-            attempt=db.execute(sa.select(t).where(t.c.attempt_id==attempt_id)).mappings().one()
-            if ((action["env"],action["account_id"],action["market"],action["trading_epoch_id"],
-                    action["strategy_owner"],action["lifecycle_id"],action["action"],action["trade_date"])!= (
-                    "practice",account["account"],"US",scope.epoch,"US_STANDARD",identity.lifecycle_id,"ENTRY",scope.trading_date)
-                    or action["action_state"]!="SATISFIED" or action["active_attempt_id"] is not None
-                    or (automatic and (action["action_instance"] is not None or action["remaining_target_qty"]!=0))
-                    or action["target_qty"]!=p.quantity or action["cumulative_filled_qty"]!=p.quantity
-                    or attempt["action_key"]!=identity.action_key or attempt["attempt_state"]!="FILLED"
-                    or attempt["requested_qty"]!=p.quantity or attempt["client_order_key"]!=client_key
-                    or attempt["authoritative"] is not True or attempt["cumulative_filled_qty"]!=p.quantity):raise _RosterUnproven()
-            k=g.ack_bindings
-            ack=db.execute(sa.select(k).where(k.c.attempt_id==attempt_id)).mappings().one()
-            if (ack["market"],ack["account"],ack["symbol"],ack["side"],ack["trade_date"],ack["client_key"])!=(
-                    "US",account["account"],symbol,"BUY",scope.trading_date,client_key) or not ack["proof_digest"]:raise _RosterUnproven()
-            aliases=original_ack_aliases("US",ack["broker_order_no"])
-            if not aliases or db.execute(sa.select(k.c.attempt_id).where(k.c.market=="US",
-                    k.c.account==account["account"],k.c.trade_date==scope.trading_date,k.c.exchange==ack["exchange"],
-                    k.c.attempt_id!=attempt_id,k.c.broker_order_no.in_(aliases)).limit(1)).first():raise _RosterUnproven()
-            if automatic and not native_terminal_marker_current(db,runtime,identity,symbol,attempt_id,client_key,receipt_digest,reserve,term,ack):
-                raise _RosterUnproven()
-            rec=g.receipts
-            row=db.execute(sa.select(rec).where(rec.c.digest==receipt_digest)).mappings().one()
-            if (row["market"],row["account"],row["symbol"],row["attempt_id"],row["state"])!=(
-                    "US",account["account"],symbol,attempt_id,"APPLIED") or _digest(row["body"])!=receipt_digest:raise _RosterUnproven()
-            body=row["body"];ident=dict(body["identity"]);ident["trade_date"]=date.fromisoformat(ident["trade_date"])
-            raw=dict(body["observation"]);raw["broker_trade_date"]=date.fromisoformat(raw["broker_trade_date"])
-            raw["execution_price"]=Decimal(raw["execution_price"]);obs=SettlementObservation(**raw)
-            if (SemanticActionIdentity(**ident)!=identity or body["symbol"]!=symbol or body["attempt_id"]!=attempt_id
-                    or (obs.env,obs.market,obs.account_scope,obs.trading_epoch_id,obs.strategy_owner,obs.position_cycle_id,
-                        obs.client_order_key,obs.side,obs.broker_trade_date,obs.exchange,obs.currency)!=(
-                        "practice","US",account["account"],scope.epoch,"US_STANDARD",identity.lifecycle_id,
-                        client_key,"BUY",scope.trading_date,ack["exchange"],"USD")
-                    or obs.broker_order_no not in aliases
-                    or obs.evidence_type!="KIS_ORDER_CUMULATIVE_ACTUAL"
-                    or (obs.requested_qty,obs.cumulative_qty)!=(p.quantity,p.quantity)):raise _RosterUnproven()
-            sk=canonical_settlement_key(obs)
-            app=db.execute(sa.select(applications).where(applications.c.settlement_key==sk)).mappings().one()
-            ev=db.execute(sa.select(evidence).where(evidence.c.evidence_id==app["last_evidence_id"])).mappings().one()
-            scope_fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
-                "client_order_key","broker_trade_date","exchange","side","currency")
-            expected=("practice","US",account["account"],scope.epoch,"US_STANDARD",identity.lifecycle_id,
-                client_key,scope.trading_date,ack["exchange"],"BUY","USD")
-            if tuple(app[f] for f in scope_fields)!=expected or tuple(ev[f] for f in scope_fields)!=expected:
-                raise _RosterUnproven()
-            if (app["requested_qty"],app["applied_qty"],app["priced_qty"],app["price_status"],app["settlement_status"])!=(
-                    p.quantity,p.quantity,p.quantity,"CONFIRMED","SETTLED") or (
-                    _micros(app["applied_notional"],"USD")!=reserve["filled_cost_micros"]
-                    or app["applied_notional"]!=obs.execution_price*Decimal(p.quantity)
-                    or ev["evidence_id"]!=_evidence_id(obs) or ev["settlement_key"]!=sk
-                    or ev["evidence_type"]!=obs.evidence_type or ev["evidence_digest"]!=obs.evidence_digest
-                    or ev["broker_order_no"] not in aliases or ev["execution_price"]!=obs.execution_price
-                    or ev["confirmed_cumulative_qty"]!=p.quantity
-                    or (automatic and ev["execution_qty"]!=obs.execution_qty)):raise _RosterUnproven()
-            if db.execute(sa.select(rec.c.digest).where(g._where(rec,physical),
-                    rec.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():raise _RosterUnproven()
+            verify_settled_buy_lineage(db,runtime,identity=identity,symbol=symbol,attempt_id=attempt_id,
+                client_key=client_key,receipt_digest=receipt_digest,expected_qty=p.quantity,term=term,
+                require_native=automatic)
             symbols=inbox.symbols
             old=db.execute(sa.select(symbols.c.symbol).where(symbols.c.lane_key==key)).scalars().all()
             if owner["capacity"]!=capacity_per_symbol*max(1,len(old)):raise _RosterUnproven()
