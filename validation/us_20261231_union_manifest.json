@@ -27,9 +27,28 @@
       "base": "dual-agent"
     },
     {
-      "pr": 824,
-      "sha": "0372a06d986685a67a29322fab94277f26ca182f",
+      "pr": 818,
+      "sha": "6acd42c8420e9def940996c5f26ee489a13b7ebf",
       "base": "dual-agent"
+    },
+    {
+      "pr": 811,
+      "sha": "c3cda641f05463d4722510a16b3ed140ef2f0962",
+      "base": "dual-agent"
+    },
+    {
+      "pr": 821,
+      "sha": "43ee4d27043e21f92d6a8ba2f180549d193db2ee",
+      "base": "stacked #820"
+    },
+    {
+      "pr": "824+830 reviewed validation-only resolution",
+      "sha": "c3422d932cc45ecd0df57f4235525f5079877da0",
+      "base": "exact merge parents",
+      "expected_parents": [
+        "0372a06d986685a67a29322fab94277f26ca182f",
+        "0b0242ed9229b89ad97f612ca89caa419b44c508"
+      ]
     }
   ],
   "excluded": [
@@ -40,11 +59,7 @@
     826,
     827,
     819,
-    831,
-    811,
-    818,
-    821,
-    830
+    831
   ],
   "purpose": "VALIDATION_ONLY_NEVER_MERGE",
   "prior_validation_heads": [
@@ -54,7 +69,9 @@
     "645af12775f52f0dc978a078f7fda9091e80c036",
     "0d1e9786e2ee901b9437c786c1aff3080e2b62ed",
     "23acef99f636ad8e6b5b738dc4c9630252073349",
-    "014f1674898e7cfc7ac8512e1c8c9264d88cde87"
+    "014f1674898e7cfc7ac8512e1c8c9264d88cde87",
+    "87ad62eed844bdcf61e8cec5a0a9499d33f592cf",
+    "46732e310aefd0d8c155994b742956b9530c0484"
   ],
   "prior_validation_run_ids": [
     52873082724,
@@ -63,7 +80,9 @@
     52877948389,
     52881321647,
     52886896958,
-    52891936948
+    52891936948,
+    52897736126,
+    52898204930
   ],
   "actual_model": "High reasoning selected; inherited runtime model ID unavailable.",
   "fixture_patch": "fa60656d97182d3cb5085d62428aca27f33b7fe0",
@@ -77,8 +96,8 @@
     813
   ],
   "strategy_fixture_fix": "explicit real observer virtual market epoch; actual existing TTL expiry negative; log and return real strategy result, no synthetic signal assertion",
-  "scope": "FOCUSED_REAL_WS_STRATEGY_ONLY_SAME_EXACT_CORE5_D_TREE",
-  "excluded_conflict": "Sixth exact raw union conflict between #824 and #830 in execution_claims.py and repos.py; #824 held",
+  "scope": "FULL_DETACHED_INTEGRATION_ONLY: current raw PRs + independently reviewed C/D resolution, never merge this PR",
+  "excluded_conflict": "Sixth raw #824+#830 merge FAILED; now explicitly pin independently reviewed two-parent validation resolution c3422d93, both standalone heads unchanged.",
   "aux_variants": {
     "core5": [
       {
@@ -142,5 +161,9 @@
   },
   "main_held_candidate": 824,
   "auxiliary_held_candidate": 830,
-  "native_ws_fixture": "Production HDFSCNT0 parser/ACK + local Unix IPC collector and native proof, isolated synthetic no-rebound and positive pullback, real entry + order route"
+  "native_ws_fixture": "Production HDFSCNT0 parser/ACK + local Unix IPC collector and native proof, isolated synthetic no-rebound and positive pullback, real entry + order route",
+  "combined_resolution_ci": [
+    52892445177,
+    52892445176
+  ]
 }

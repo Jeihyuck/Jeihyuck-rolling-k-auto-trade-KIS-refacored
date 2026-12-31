@@ -11,14 +11,26 @@ concurrency:
   group: us-20261231-validation-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
   cancel-in-progress: false
 jobs:
+  preflight:
+    name: Raw immutable full union including reviewed C and D resolution
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python validation/us_20261231_prepare_union.py
   validate:
+    needs: preflight
     name: Exact validation ${{ matrix.kind }}
     timeout-minutes: 30
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        kind: [strategy_ws]
+        kind: [strategy_ws_guarded, coverage, simultaneous, starvation_ready, starvation_writer_loss, buy, partial, full, outage, stage4, components, lifecycle_exact, hwm_original]
     services:
       postgres:
         image: postgres:16
@@ -69,7 +81,7 @@ jobs:
         run: |
           export PGPASSWORD=postgres
           psql -h 127.0.0.1 -p "$PGPORT" -U postgres -d us_ci -v ON_ERROR_STOP=1 -c "CREATE ROLE fixture WITH LOGIN SUPERUSER PASSWORD 'fixture'"
-          for db in coverage_fixture us_stage4_health us_legacy_snapshot us_atomic_hwm us_claim_replay tp_http_proof tqqq_recovery us_lifecycle_noop; do
+          for db in coverage_fixture us_stage4_health us_legacy_snapshot us_atomic_hwm us_claim_replay tp_http_proof tqqq_recovery us_lifecycle_noop us_stage_scope; do
             psql -h 127.0.0.1 -p "$PGPORT" -U postgres -d us_ci -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db OWNER fixture"
           done
           mkdir -p "$RUNNER_TEMP/u1231-results"
@@ -155,6 +167,8 @@ jobs:
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_scheduled_buy_protection_boundary_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/current_buy_http.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          US_TP_RESERVE_PERFORMANCE=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_tp_stage_reserve_current_proof_20261231.py tests/us/test_us_combined_claim_proof_exclusivity_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/combined_c_d.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           exit "$RC"
       - name: Exact base and C-only lifecycle timing; original gate unchanged
         if: matrix.kind == 'lifecycle_exact'
@@ -176,7 +190,7 @@ jobs:
             [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           done
           exit "$RC"
-      - name: Original strict HWM gate on baseline and core plus D
+      - name: Original strict HWM baseline and candidate #818 controlled HWM/V3
         if: matrix.kind == 'hwm_original'
         shell: bash
         run: |
@@ -189,6 +203,8 @@ jobs:
             echo "US_20261231_ORIGINAL_HWM_EXIT arm=$arm code=$code"
             [[ "$code" = 0 ]] || RC=1
           done
+          (cd "$RUNNER_TEMP/u1231-candidate" && US_V3_STAGE_SCOPE_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_v3_fresh_stage_scope.py) 2>&1 | tee "$RUNNER_TEMP/u1231-results/v3_candidate.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           exit "$RC"
       - uses: actions/upload-artifact@v4
         if: always()

@@ -341,7 +341,7 @@ def row_hits(statement):
 
 @pytest.mark.parametrize("count",(5,10,15))
 @pytest.mark.parametrize("case_rep",(0,1,2,3))
-@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy","strategy_ws","starvation_ready","starvation_writer_loss"))
+@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy","strategy_ws","strategy_ws_guarded","starvation_ready","starvation_writer_loss"))
 def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_rep,case_kind,caplog):
     from trader.us.db import repos
     from trader.us.runner import trade_tick_runner
@@ -459,7 +459,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             opportunities=[(x.get("symbol"),x.get("state"),x.get("reason"),x.get("verified_bars")) for x in diagnostics.get("price_opportunity",[]) if isinstance(x,dict)],
             intents=[(x.get("symbol"),x.get("qty"),x.get("side")) for x in intents]))
         return intents
-    monkeypatch.setattr(USPb1Engine,"evaluate_entries",measured_real_entry if case_kind in {"strategy","strategy_ws"} else entries)
+    monkeypatch.setattr(USPb1Engine,"evaluate_entries",measured_real_entry if case_kind in {"strategy","strategy_ws","strategy_ws_guarded"} else entries)
     monkeypatch.setattr(trade_tick_runner,"_get_strategy_engine",lambda **kw:USPb1Engine(**kw))
     rows=[{"symbol":s,"exchange":"NASDAQ","score":.95-i*.003,"score_final":.95-i*.003,"trend_score":.9,
            "theme_cluster":"OTHER","rank_final30":i+1,"classification_source":"locked_final30_fixture",
@@ -469,7 +469,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
       "final30_trade_ready":True,"cluster_contract_ok":True,"cap_violations":[],"trade_block_reason":"",
       "rotation_regime":"BROAD_UP","allow_new_buy":True,"allow_ai_tech_buy":True,
       "capital_scale":1.,"max_new_positions":3,"effective_max_new_positions":3}}
-    if case_kind in {"strategy","strategy_ws"}:
+    if case_kind in {"strategy","strategy_ws","strategy_ws_guarded"}:
         from trader.us import path_contract
         from trader.us.entry_timing import opening_observer as observer
         from trader.us.prep_contract import _compute_final30_hash
@@ -484,7 +484,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
         monkeypatch.setenv("US_WS_COLLECTOR_ENABLED","1")
         from trader.marketdata import us_ws_collector as _collector_module
         original_collector_get_quote=_collector_module.get_quote
-        if case_kind!="strategy_ws":
+        if case_kind not in {"strategy_ws","strategy_ws_guarded"}:
             monkeypatch.setattr("trader.marketdata.us_ws_collector.get_quote",lambda *a,**kw:None)
         monkeypatch.setattr(observer,"_US_PROJECT_ROOT",tmp_path)
         verified_scope=observer.resolve_locked_scope(env="practice")
@@ -495,7 +495,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             row.update(strategy_owner="US_STANDARD",entry_style_selected="ENTRY_PULLBACK",
                        entry_reason="ENTRY_PULLBACK",entry_strategy="us_pb1",entry_signal_type="pullback")
             provider.quote_override[row["symbol"]]=100.0
-            if case_kind=="strategy_ws":
+            if case_kind in {"strategy_ws","strategy_ws_guarded"}:
                 row["exchange"]="NYSE" if row["symbol"] in {"GD","RTX"} else "NASDAQ"
                 # Synthetic PREP eligibility inputs, never an injected BUY
                 # intent. Actual opportunity and entry strategy still decide.
@@ -534,7 +534,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 for offset in range(50):
                     minute=first+timedelta(minutes=offset)
                     bars.append(dict(xymd=minute.strftime("%Y%m%d"),xhms=minute.strftime("%H%M%S"),
-                         open="100.00",high="105.00" if case_kind=="strategy_ws" and row["symbol"]=="GD" and offset<30 else "100.25",low="99.95",last="100.00",evol="1000",eamt="100000"))
+                         open="100.00",high="105.00" if case_kind in {"strategy_ws","strategy_ws_guarded"} and row["symbol"]=="GD" and offset<30 else "100.25",low="99.95",last="100.00",evol="1000",eamt="100000"))
                 assert observer.persist_bars(db,trade_date=TD,symbol=row["symbol"],owner="US_STANDARD",
                        native_rows=bars,now_et=at)==50
         finally:db.close()
@@ -633,13 +633,15 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
            locked_watchlist_cache=rows,prep_cache_source="test",watchlist_cache_source="test",
            entry_can_proceed=gates.pop("entry_can_proceed",True),exit_can_proceed=True,**gates)
     try:
-        if case_kind=="strategy_ws":
+        if case_kind in {"strategy_ws","strategy_ws_guarded"}:
             # Actual native HDFSCNT0 parser + subscription/ACK + collector
             # _handle/_reply and Unix socket client. No KIS connection or
             # invented market evidence; only transport is simulated.
             import asyncio,socket,threading,tempfile
             from trader.marketdata import kis_ws_price,us_ws_collector
             from trader.us.data_provider import USDataProvider as _ProductionProvider
+            guarded=case_kind=="strategy_ws_guarded"
+            if guarded: provider.native_source=True
             service=kis_ws_price.KisWebSocketPriceService()
             for k,v in {"KIS_WS_PRICE_TEST_ENABLE":"1","KIS_WS_PRICE_ENABLED":"1",
                     "KIS_HTTP_ENABLED":"1","US_KIS_HTTP_ENABLED":"1","STRATEGY_MODE":"LIVE",
@@ -711,6 +713,71 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                             frames.append(native_frame(symbol,exchange,last,stamp))
                         await service._handle_message(None,"0|"+service.US_TR_ID+"|"+str(len(frames))+"|"+"^".join(frames))
                     positive_call=None
+                    guard_monitor=None
+                    guard_admitted=None
+                    guard_prior=None
+                    has_current=False
+                    if guarded:
+                        import ast,inspect,logging
+                        from trader.us.runner import trade_session_runner
+                        from trader.us.runner.protection_coverage_store import PersistentProtectionCoverage
+                        from trader.us.utils.session_guard import _child_fence_scope
+                        guard_admitted=_child_fence_scope("practice")
+                        guard_monitor=PersistentProtectionCoverage(directory=tmp_path/"ws-coverage",
+                             scope={**guard_admitted,"trading_epoch_id":EPOCH},trade_date=TD,session="am",now=time.monotonic())
+                        tree=ast.parse(inspect.getsource(trade_session_runner))
+                        has_current="require_protection_coverage" in inspect.signature(trade_tick_runner.run_trade_tick).parameters
+                        if has_current:
+                            guard=next(n for n in ast.walk(tree) if isinstance(n,ast.If)
+                                and ast.unparse(n.test)=="_coverage_monitor is not None and (not target_is_injected)"
+                                and "prior_protection_balance_proof" in ast.unparse(n))
+                        else:
+                            guard=next(n for n in ast.walk(tree) if isinstance(n,ast.If)
+                                and ast.unparse(n.test)=="_coverage_at_submit and _coverage_at_submit.get('entry_blocked')"
+                                and "entry_can_proceed" in ast.unparse(n))
+                        compiled_guard=compile(ast.Module(body=[guard],type_ignores=[]),"<actual-native-ws-parent-dispatch>","exec")
+                    def exact_guarded_tick(i):
+                        nonlocal guard_prior
+                        if not guarded:return tick(i),None
+                        prep_result=prep["result"]
+                        allowed=bool(prep_result.get("entry_can_proceed") and prep_result.get("trade_can_proceed"))
+                        prior=guard_monitor.check(time.monotonic(),force=True)
+                        original=dict(entry_can_proceed=allowed,session_entry_allowed=allowed,
+                            tqqq_policy_override_allowed=False,entry_block_reason=str(prep_result.get("trade_block_reason") or ""))
+                        ns={"_coverage_monitor":guard_monitor,"target_is_injected":False,
+                            "_coverage_at_submit":prior,"tick_kwargs":original,"session_account_scope":guard_admitted,
+                            "logger":logging.getLogger("native_ws_parent"),"_coverage_prior_balance_proof":guard_prior}
+                        exec(compiled_guard,ns)
+                        proof_args=ns["tick_kwargs"]
+                        if has_current:
+                            assert proof_args.get("require_protection_coverage") is True and proof_args["entry_can_proceed"]==allowed
+                            proof_args["protection_progress"]=lambda evidence:guard_monitor.observe_progress(
+                                {"protection_coverage":evidence},time.monotonic())
+                        result=tick(i,session_run_id="native-ws-guarded",session_generation=1,
+                            tick_id="native-ws-guarded-"+str(i),**proof_args)
+                        guard_prior=result.get("_protection_balance_proof")
+                        snapshot=guard_monitor.observe_tick(result,time.monotonic())
+                        evidence=result.get("protection_coverage") or {}
+                        qualified=sum(row.get("status")=="VALID_EVALUATION" for row in evidence.get("evaluations",[]))
+                        summary=dict(current_proof_required=has_current,prior_blocked=bool(prior.get("entry_blocked")),
+                            entry_blocked=bool(snapshot.get("entry_blocked")),qualified=qualified,
+                            authoritative=bool(evidence.get("roster_authoritative")),
+                            full=bool(evidence.get("roster_full_snapshot")),status=snapshot.get("status"),
+                            max_gap_sec=snapshot.get("max_gap_sec"))
+                        return result,summary
+                    if guarded:
+                        # A real initial HOLD Tick opens baseline's prior gate.
+                        # This warmup precedes measured candidate bars; no
+                        # fabricated coverage, source or minute result.
+                        ready()
+                        provider.decision_now=NOW
+                        start_virtual=NOW.timestamp();start_real=time.monotonic()
+                        with monkeypatch.context() as local_clock:
+                            local_clock.setattr(time,"time",lambda:start_virtual+time.monotonic()-start_real)
+                            asyncio.run(publish(NOW,False))
+                            warm,coverage=exact_guarded_tick(0)
+                        print("US_P0_WS_GUARD_WARMUP="+json.dumps(coverage,sort_keys=True),flush=True)
+                        assert not broker.calls,coverage
                     for rep,i in enumerate((1,2,3,8)):
                         provider.decision_now=NOW+timedelta(seconds=65*i)
                         current=provider.decision_now.astimezone(ZoneInfo("America/New_York"))
@@ -751,12 +818,12 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                     bid=q["bid"],ask=q["ask"],age=q["age_sec"],native_clock_ok=native_clock_ok))
                             sa.event.listen(engine,"before_cursor_execute",sql_counter)
                             try:
-                                t=time.perf_counter();result=tick(i);elapsed=time.perf_counter()-t
+                                t=time.perf_counter();result,guard_summary=exact_guarded_tick(i);elapsed=time.perf_counter()-t
                             finally:sa.event.remove(engine,"before_cursor_execute",sql_counter)
                         obs=dict(count=count,case_rep=case_rep,replicate=rep,warmup=rep==0 or case_rep==0,
                                kind="positive" if rep==3 else "negative",candidate_symbols=sorted(set(seen)),
                                broker_calls=copy.deepcopy(broker.calls),entry_observations=copy.deepcopy(actual_entry_observations),
-                               ws_evidence=evidence,tick_wall_sec=elapsed,status=result.get("status"),reason=result.get("reason"),sql=dict(captured))
+                               ws_evidence=evidence,tick_wall_sec=elapsed,status=result.get("status"),reason=result.get("reason"),sql=dict(captured),parent_coverage=guard_summary)
                         print("US_P0_NATIVE_WS_STRATEGY="+json.dumps(obs,sort_keys=True),flush=True)
                         assert actual_entry_observations and set(actual_entry_observations[0]["phase2_symbols"])==set(CAND),obs
                         if rep!=3:
@@ -765,6 +832,8 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                             assert len(actual_entry_observations[0]["opportunities"])==8 and all(r[1:3]==("WAIT","reversal_not_confirmed") for r in actual_entry_observations[0]["opportunities"]),obs
                         else:
                             assert len(broker.calls)==1 and broker.calls[0][:2]==("BUY","GD"),obs
+                            if guarded and has_current:
+                                assert guard_summary["qualified"]==count and guard_summary["authoritative"],obs
                             assert any(t[0]=="GD" and t[2]=="BUY" for t in actual_entry_observations[0]["intents"]),obs
                             assert any(o[:3]==("GD","READY","confirmed_rebound_or_breakout_with_price_room") for o in actual_entry_observations[0]["opportunities"]),obs
                             positive_call=broker.calls[0]

@@ -25,7 +25,7 @@ arms=("baseline","candidate")
 out={"scope":"actual scheduled production Tick entrypoint + isolated PG + fake native broker; synthetic time/data, not KIS/home operation","kind":kind,"fixture_rc":fixture_rc,"overall_target_verified":False}
 passed=fixture_rc==0
 expected={(n,r) for n in (5,10,15) for r in (0,1,2,3)}
-if kind=="strategy_ws":
+if kind in ("strategy_ws","strategy_ws_guarded"):
     records={s:bykey(rows(s,"US_P0_NATIVE_WS_STRATEGY="),("count","case_rep","replicate")) for s in arms}
     fills={s:bykey(rows(s,"US_P0_NATIVE_WS_FILL="),("count","case_rep")) for s in arms}
     expected_ticks={(n,r,k) for n,r in expected for k in range(4)}
@@ -53,6 +53,9 @@ if kind=="strategy_ws":
         negative_control=complete and all(not x["broker_calls"] for s in arms for x in records[s].values() if x["kind"]=="negative"),
         timing={s:{str(n):{kind:dict(tick=stats([x["tick_wall_sec"] for x in records[s].values() if x["count"]==n and x["kind"]==kind and not x["warmup"]]),
                entry=stats([sum(q["elapsed"] for q in x["entry_observations"]) for x in records[s].values() if x["count"]==n and x["kind"]==kind and not x["warmup"]])) for kind in ("negative","positive")} for n in (5,10,15)} for s in arms})
+    if kind=="strategy_ws_guarded":
+        out["actual_current_parent_coverage"]=complete and all(x["parent_coverage"]["current_proof_required"] and x["parent_coverage"]["qualified"]==x["count"] and x["parent_coverage"]["authoritative"] for x in records["candidate"].values() if x["kind"]=="positive")
+        passed=passed and out["actual_current_parent_coverage"]
     passed=passed and complete and not mismatch and out["actual_native_ws_proof"] and out["positive_strategy_native_fill"] and out["negative_control"]
 elif kind=="strategy":
     records={a:bykey(rows(a,"US_P0_ACTUAL_STRATEGY="),("count","case_rep","replicate")) for a in arms}

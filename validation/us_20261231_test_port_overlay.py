@@ -10,6 +10,7 @@ assert PORT.isdigit() and 1<=int(PORT)<=65535
 paths=(
  "tests/us/test_us_pb1_recovery_hard_stop_20261230.py",
  "tests/us/test_us_atomic_hwm_noop.py",
+ "tests/us/test_us_v3_fresh_stage_scope.py",
  "tests/us/test_us_stage4_fresh_health_snapshot_20261231.py",
  "tests/us/test_us_legacy_snapshot_lineage_batch_20261231.py",
  "tests/us/test_us_stage4_completed_claim_replay_20261231.py",
