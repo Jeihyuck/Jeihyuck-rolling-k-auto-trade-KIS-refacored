@@ -1,0 +1,88 @@
+name: Compact Core V4 Runner scoped orphan stage safety
+on:
+  push:
+    branches: [cc-v4-runner-scoped-orphan-stage-0101]
+  pull_request:
+    branches: [compact-core]
+    paths:
+      - trader/compact_core_v4/us_runner_stage_ledger.py
+      - tests/compact_core_v4_db/test_us_runner_scoped_orphan.py
+      - tests/compact_core_v4_db/test_us_pb1_hold_balance_proof.py
+permissions:
+  contents: read
+jobs:
+  pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Actual exact predecessor orphan evidence vs candidate
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/runner-old" d232515e7375610fc4e94e9bcbdd788dbb818827
+          cp tests/compact_core_v4_db/test_us_runner_scoped_orphan.py "$RUNNER_TEMP/runner-old/tests/compact_core_v4_db/"
+          for arm in old new; do
+            if [ "$arm" = old ];then work="$RUNNER_TEMP/runner-old";baseline=1;else work="$PWD";baseline=0;fi
+            git -C "$work" diff --exit-code HEAD -- trader migrations
+            (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_RUNNER_ORPHAN_BASELINE="$baseline" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -) <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_us_runner_scoped_orphan")
+          r=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert r.wasSuccessful() and r.testsRun==10
+          PY
+          done
+          cd "$RUNNER_TEMP/runner-old"
+          git diff --exit-code HEAD -- trader migrations tests/compact_core_v4_db/test_us_pb1_hold_balance_proof.py
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_us_pb1_hold_balance_proof.USHoldBalanceProof.test_expired_snapshot_qty_owner_receipt_and_uncertain_order_never_hold")
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.wasSuccessful() and result.testsRun==1 and not result.skipped
+          print("RUNNER_OLD_APPLIED_EMPTY_HOLD_REPRODUCED",flush=True)
+          PY
+      - name: Unchanged native Runner and ordinary protection lifecycle
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromNames(("test_us_runner_stage_ledger","test_us_runner_quote_refresh","test_us_pb1_hold_runtime","test_us_pb1_hold_balance_proof.USHoldBalanceProof.test_expired_snapshot_qty_owner_receipt_and_uncertain_order_never_hold"))
+          sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
+          PY
+      - name: Full PG isolated lifecycle
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+  sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 websockets==15.0.1
+      - name: Full SQLite isolated lifecycle
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py

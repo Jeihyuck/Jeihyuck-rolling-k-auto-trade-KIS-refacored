@@ -173,11 +173,27 @@ class USHoldBalanceProof(unittest.TestCase):
                 db.execute(b.delete().where(b.c.lifecycle=="rebound"))
                 db.execute(rec.insert().values(market="US",account=self.account,symbol=sym,attempt_id="late",
                     digest="a"*64,body={},state="PENDING"))
-            self.assertEqual("US_PROTECTION_HOLD_UNPROVEN",self.hold(c,a,r,u,sid))
-            self.assertEqual("CLAIMED",self.state(c))
-            with self.engine.begin() as db:db.execute(rec.update().where(rec.c.digest=="a"*64).values(state="APPLIED"))
+            # Stage absence is now denied before the older generic HOLD
+            # guard. A bare APPLIED label on an empty orphan body never
+            # establishes any original action/attempt/receipt lineage.
+            self.assertEqual("US_RUNNER_EVIDENCE_UNPROVEN",self.hold(c,a,r,u,sid))
+            self.assertEqual("CLAIMED",self.state(c));self.no_orders()
+            with self.engine.begin() as db:
+                self.assertEqual(0,db.execute(sa.select(sa.func.count()).select_from(g.attempts).where(
+                    g.attempts.c.attempt_id=="late")).scalar_one())
+                self.assertEqual({},db.execute(sa.select(rec.c.body).where(rec.c.digest=="a"*64)).scalar_one())
+                self.assertEqual(1,db.execute(rec.update().where(rec.c.digest=="a"*64).values(state="APPLIED")).rowcount)
+            self.assertEqual("US_RUNNER_EVIDENCE_UNPROVEN",self.hold(c,a,r,u,sid))
+            self.assertEqual("CLAIMED",self.state(c));self.no_orders()
+            with self.engine.begin() as db:
+                # Remove only the synthetic fixture contradiction; no
+                # product cleanup or APPLIED-receipt release is introduced.
+                self.assertEqual(1,db.execute(rec.delete().where(rec.c.digest=="a"*64,
+                    rec.c.attempt_id=="late",rec.c.market=="US",rec.c.account==self.account,rec.c.symbol==sym)).rowcount)
             self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",self.hold(c,a,r,u,sid))
             self.no_orders()
+            print("RUNNER_EMPTY_APPLIED_ORPHAN_HOLD_DENIED",dict(pending_denied=True,applied_empty_denied=True,
+                original_attempt_absent=True,fixture_only_removed=True,valid_hold=True,duplicates=0),flush=True)
         finally:self.cleanup_case()
 
     def test_existing_unresolved_protective_attempt_never_becomes_hold(self):
