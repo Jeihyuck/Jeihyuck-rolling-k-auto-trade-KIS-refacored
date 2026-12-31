@@ -16,6 +16,7 @@ import multiprocessing as mp
 import os
 from pathlib import Path
 import signal
+import sys
 from threading import Lock
 import time
 from uuid import uuid4
@@ -85,12 +86,25 @@ class BoundaryProcessResult:
     oom_evidence: str = "UNPROVEN"
 
 
+def _contain_child_process(event,args):
+    # No descendant process may escape the exact worker's wait boundary via
+    # ordinary Python process creation or exec. Installed in the spawned
+    # child only; this is not an arbitrary-code sandbox. Trusted fixture
+    # adapters still must not delegate work outside this process.
+    if event in {"os.fork","os.forkpty","os.exec","os.posix_spawn",
+                 "subprocess.Popen","os.system","os.startfile","os.killpg"}:
+        raise RuntimeError("external process operation prohibited in recovery child")
+    if event=="os.kill" and args[0]!=os.getpid():
+        raise RuntimeError("external child signal prohibited")
+
+
 def _child_main(pipe, url, scope, nonce, read_balance, read_original, now):
     """Controlled spawn entry point: only exact bounded isolated worker."""
     engine = None
     try:
         os.setsid()
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        sys.addaudithook(_contain_child_process)
         identity = _process_identity(os.getpid())
         pipe.send(("IDENTITY", identity))
         request = pipe.recv()

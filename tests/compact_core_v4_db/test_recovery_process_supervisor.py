@@ -44,6 +44,13 @@ class ReadFixture:
         if self.mode=="term":os.kill(os.getpid(),signal.SIGTERM)
         if self.mode=="kill":os.kill(os.getpid(),signal.SIGKILL)
         if self.mode=="numeric124":raise SystemExit(124)
+        if self.mode=="fork":
+            # Candidate must reject before any descendant starts. If the
+            # containment guard regresses, this harmless child exits and
+            # is reaped locally, avoiding any stranded process.
+            child=os.fork()
+            if child==0:os._exit(0)
+            os.waitpid(child,0)
         if self.mode=="ignore_term":
             signal.signal(signal.SIGTERM,signal.SIG_IGN)
             time.sleep(20)
@@ -192,6 +199,15 @@ class RecoveryProcessContract(unittest.TestCase):
         self.assertEqual(lease.owner_generation,result.generation)
         self.assertEqual("RECOVERY_BATCH_ABANDONED_NO_SETTLEMENT",result.finalization)
         self.assertEqual("NO_OWNED_PROCESS",sup.poll_stopped().selection)
+        self.assertEqual(before,self.states())
+
+    def test_contained_child_rejects_descendant_launch(self):
+        self.make();before=self.states()
+        result=self.supervisor().run(read_balance=ReadFixture(mode="fork"),
+            read_original=ReadFixture(),now=FixedClock(self.fixed),limit=1)
+        self.assertEqual(("CHILD_EXIT_NONZERO","RECOVERY_BATCH_ABANDONED_NO_SETTLEMENT",1),
+                         (result.classification,result.finalization,result.returncode))
+        self.assertTrue(result.wait_observed and result.group_empty)
         self.assertEqual(before,self.states())
 
     def test_stopped_child_does_not_clear_replaced_owner_lease(self):
