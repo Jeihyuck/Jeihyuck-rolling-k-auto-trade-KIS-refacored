@@ -11,9 +11,12 @@ from trader.db.repos import FillsRepo
 from trader.db.schema import schema_for_engine
 from trader.kr import runtime_integrity_20260929 as fix
 from trader.kis_wrapper import KisTemporaryError
-from trader.time_utils import now_kst
 
 STRATEGY = "pb1_pullback_close"
+# These fixtures assume the order created two minutes earlier is on the same
+# trading date, and one day earlier is the previous date. A CI run around
+# KST midnight violates those preconditions. Keep synthetic business time fixed.
+_FIXTURE_NOW = datetime(2026, 9, 29, 10, 30, tzinfo=fix._KST)
 
 
 def _db():
@@ -229,7 +232,7 @@ def test_buy_submit_budget_gate_does_not_block_data_endpoint(monkeypatch):
 
 
 def test_daily_ccld_capture_rejects_diag_stub_and_incomplete_page():
-    day = now_kst().strftime("%Y%m%d")
+    day = _FIXTURE_NOW.strftime("%Y%m%d")
 
     def diag(_self, **_kwargs):
         return {"rt_cd": "0", "_diag_stub": True, "output1": []}
@@ -267,7 +270,7 @@ def test_same_day_unresolved_requires_two_distinct_negative_proofs(monkeypatch):
     engine = _db()
     schema = schema_for_engine(engine)
     order_id, cycle_id, epoch_id = str(uuid4()), str(uuid4()), str(uuid4())
-    now = now_kst()
+    now = _FIXTURE_NOW
     with engine.begin() as conn:
         _portfolio_epoch(conn, schema, epoch_id)
         conn.execute(
@@ -342,7 +345,7 @@ def test_prior_day_no_odno_day_order_without_fill_is_terminalized(monkeypatch):
     engine = _db()
     schema = schema_for_engine(engine)
     order_id, cycle_id, epoch_id = str(uuid4()), str(uuid4()), str(uuid4())
-    now = now_kst()
+    now = _FIXTURE_NOW
     with engine.begin() as conn:
         _portfolio_epoch(conn, schema, epoch_id)
         conn.execute(
@@ -390,7 +393,7 @@ def test_cross_day_acked_buy_restores_only_with_exact_execution_proof(monkeypatc
     source_cycle, imported_cycle, epoch_id, position_id = (
         str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4())
     )
-    now = now_kst()
+    now = _FIXTURE_NOW
     with engine.begin() as conn:
         _portfolio_epoch(conn, schema, epoch_id)
         _insert_source_order(
@@ -459,7 +462,7 @@ def test_cross_day_fill_without_execution_time_stays_policy_missing(monkeypatch)
     order_id, source_cycle, imported_cycle, epoch_id, position_id = (
         str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4())
     )
-    now = now_kst()
+    now = _FIXTURE_NOW
     with engine.begin() as conn:
         _portfolio_epoch(conn, schema, epoch_id)
         _insert_source_order(
@@ -503,7 +506,7 @@ def test_cross_day_acked_buy_without_execution_evidence_stays_policy_missing(mon
     order_id, source_cycle, imported_cycle, epoch_id, position_id = (
         str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4())
     )
-    now = now_kst()
+    now = _FIXTURE_NOW
     with engine.begin() as conn:
         _portfolio_epoch(conn, schema, epoch_id)
         _insert_source_order(
@@ -546,7 +549,7 @@ def test_cross_day_partial_fill_persists_only_missing_remainder(monkeypatch):
     order_id, source_cycle, imported_cycle, epoch_id, position_id = (
         str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4())
     )
-    now = now_kst()
+    now = _FIXTURE_NOW
     with engine.begin() as conn:
         _portfolio_epoch(conn, schema, epoch_id)
         _insert_source_order(
@@ -605,7 +608,7 @@ def test_cross_day_policy_recovery_refuses_symbol_only_ambiguity(monkeypatch):
     engine = _db()
     schema = schema_for_engine(engine)
     epoch_id = str(uuid4())
-    now = now_kst()
+    now = _FIXTURE_NOW
     order_ids = [str(uuid4()), str(uuid4())]
     with engine.begin() as conn:
         _portfolio_epoch(conn, schema, epoch_id)

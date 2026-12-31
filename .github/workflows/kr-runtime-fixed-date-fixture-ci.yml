@@ -1,0 +1,73 @@
+name: KR Runtime Integrity Fixed Trading-Date Fixtures
+on:
+  push:
+    branches: [test-kr-runtime-integrity-midnight-fixtures-20261231]
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'tests/kr/test_kr_runtime_integrity_20260929.py'
+      - '.github/workflows/kr-runtime-fixed-date-fixture-ci.yml'
+permissions:
+  contents: read
+jobs:
+  kr-fixed-date-fixtures:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install test dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Reproduce both exact baseline failures at KST midnight and pass in daytime
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/old" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          cd "$RUNNER_TEMP/old"
+          for scenario in midnight daytime; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 SCENARIO="$scenario" python - <<'PY'
+          import os
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          import pytest
+          names = ["test_same_day_unresolved_requires_two_distinct_negative_proofs",
+                   "test_cross_day_acked_buy_restores_only_with_exact_execution_proof"]
+          file = "tests/kr/test_kr_runtime_integrity_20260929.py"
+          scenario = os.environ["SCENARIO"]
+          fixed = datetime(2027, 1, 1, 0, 0, 30, tzinfo=ZoneInfo("Asia/Seoul")) if scenario == "midnight" else datetime(2026, 9, 29, 10, 30, tzinfo=ZoneInfo("Asia/Seoul"))
+          class Clock:
+              def __init__(self):
+                  self.failures = {}
+                  self.passed = set()
+              def pytest_collection_modifyitems(self, items):
+                  for item in items:
+                      item.module.now_kst = lambda: fixed
+              def pytest_runtest_logreport(self, report):
+                  if report.when != "call":
+                      return
+                  name = report.nodeid.rsplit("::", 1)[1]
+                  if report.failed:
+                      self.failures[name] = report.longreprtext
+                  elif report.passed:
+                      self.passed.add(name)
+          plugin = Clock()
+          code = pytest.main(["-q", *[file+"::"+name for name in names]], plugins=[plugin])
+          if scenario == "midnight":
+              assert code == pytest.ExitCode.TESTS_FAILED
+              assert set(plugin.failures) == set(names), plugin.failures
+              assert "['039030'] == []" in plugin.failures[names[0]]
+              assert "2026, 12, 30, 10, 15, 30" in plugin.failures[names[1]]
+              assert "2026, 12, 31, 10, 15, 30" in plugin.failures[names[1]]
+              print("BASELINE_MIDNIGHT_REPRODUCED both original assertions")
+          else:
+              assert code == pytest.ExitCode.OK
+              assert plugin.passed == set(names)
+              print("BASELINE_DAYTIME_PASSED both original assertions")
+          PY
+          done
+      - name: Same full file with corrected date-only fixtures, original assertions retained
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 python -m pytest -q tests/kr/test_kr_runtime_integrity_20260929.py
