@@ -1,0 +1,195 @@
+name: V4 #840 load5 tail attribution only
+on:
+  push:
+    branches: ['validation-cc-v4-ready-tail-attribution-1231']
+permissions:
+  contents: read
+env:
+  PRIOR: 843e570190e27df3f04a8183c17984a1834bb347
+  BASELINE: d036adfe8fb8c8f4e2631d2724860a0ef2def09d
+  CURRENT_APPROVED_BASE: 024862fdb3a163c448d7a8ad2bef0a1eb9453a81
+  # Keep original 24-head historical source chain as immutable proof; latest
+  # candidate runs on detached current approved base plus exact retargets.
+  HEADS: 'eab06da2d17aaf0ffe98ac2a903f3052f007efa7 cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5 1bcce2e1e951df88a1cfd55839308a784cc9eeb0 bf9f434ac40adada188dac3fef325737ab837e8d 4119b7a5bb00d52453fceb4104d85722655735e4 f32080d6fd448c9f68a70124a89a7bec65b4ccab 9355b3374ec7f2849636defa56240cdb65f121de 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f 4639dd2256f3eab7c129513039969d2385c2f2df 43105ca33a8fe76a3bedc91c7ae89b3097480167 67a1a3c094711f593991592b198c383dc060df7b b58ada3c3dc29b6f689017cf06669c72080b1a62 9a86b8f01b7d74fb0526e838b75d89bd102516c6 3fb67293bed9b76592540b640f0f52feb81eba39 f33b020b858d3591581a82a446cd402a8117a198 1a567322779334c970fca28e8691455c8ce220bb 23f069b9394dca2d09f2a7a877154c0269263fd4 81c7ad88b5d905f9b11415636e287262159d3873 c9b2a1adaf44712d074f7719caebc27125c022dc dda527c3ad470cc83643f68bdc4be58b78742a9f ca7ab4654ccad77d4c353645b3ebfed1d21203a3 05e8f1a9ffad10f5addf2536d5e31e1d960f3386 01c230fb0c7c70cfb7163ce293def26abf458840 a5a03941cf6c87b892cbe333b740b14583dab6ba'
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PG: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated fixture dependencies only
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Exact detached source union and explicit conflict diagnostics
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cc-results"
+          for pair in "prior:$PRIOR" "baseline:$BASELINE" "historical:$BASELINE" "union:$CURRENT_APPROVED_BASE"; do
+            arm=${pair%%:*}; sha=${pair#*:}
+            git worktree add --detach "$RUNNER_TEMP/cc-$arm" "$sha"
+          done
+          # #850 is an exact child of a disposable #836/#846 composition.
+          # Its temporary validation base ref is never merged or updated.
+          git merge-base --is-ancestor 9355b3374ec7f2849636defa56240cdb65f121de 1a567322779334c970fca28e8691455c8ce220bb
+          git merge-base --is-ancestor 9a86b8f01b7d74fb0526e838b75d89bd102516c6 1a567322779334c970fca28e8691455c8ce220bb
+          git merge-base --is-ancestor f33b020b858d3591581a82a446cd402a8117a198 23f069b9394dca2d09f2a7a877154c0269263fd4
+          # #856 exact candidate depends on a detached #854/#855 composition.
+          # Validate ancestor pins; never merge the temporary branch itself.
+          git merge-base --is-ancestor dda527c3ad470cc83643f68bdc4be58b78742a9f 05e8f1a9ffad10f5addf2536d5e31e1d960f3386
+          git merge-base --is-ancestor ca7ab4654ccad77d4c353645b3ebfed1d21203a3 05e8f1a9ffad10f5addf2536d5e31e1d960f3386
+          # #858 exact source depends on the prior #854/#850 two-parent
+          # validation base; do not merge that temporary branch itself.
+          git merge-base --is-ancestor dda527c3ad470cc83643f68bdc4be58b78742a9f a5a03941cf6c87b892cbe333b740b14583dab6ba
+          git merge-base --is-ancestor 1a567322779334c970fca28e8691455c8ce220bb a5a03941cf6c87b892cbe333b740b14583dab6ba
+          test "$(git rev-parse f8458a1f5c90dadc273dc59aee32662593c88b5f^{tree})" = "32e264676e1abd959d5e76dc0d414dc4c0e9cdc6"
+          python validation/cc_v4_incident_union_20261231.py "$RUNNER_TEMP/cc-historical" "$BASELINE" $HEADS --report "$RUNNER_TEMP/cc-results/merge.json"
+          HISTORICAL_HEAD="$(git -C "$RUNNER_TEMP/cc-historical" rev-parse HEAD)"
+          test "$(git -C "$RUNNER_TEMP/cc-historical" rev-parse HEAD^{tree})" = "4a70771a674eaa5448456a3326a68d5aca13a588"
+          echo "HISTORICAL_HEAD=$HISTORICAL_HEAD" >> "$GITHUB_ENV"
+          python validation/cc_v4_current_base_replay_20261231.py "$RUNNER_TEMP/cc-union" "$HISTORICAL_HEAD" "$RUNNER_TEMP/cc-results/current-merge.json"
+          for arm in prior baseline union; do
+            mkdir -p "$RUNNER_TEMP/cc-$arm/validation"
+            cp validation/cc_v4_incident_native_replay_20261231.py "$RUNNER_TEMP/cc-$arm/validation/"
+            sha256sum "$RUNNER_TEMP/cc-$arm/validation/cc_v4_incident_native_replay_20261231.py"
+          done
+          # Identical test-only KR benchmark methods for all arms; never copy
+          # production code into either baseline.
+          for arm in prior baseline; do
+            for f in test_kr_balance_generation.py test_kr_unarmed_tp_rearm.py; do
+              cp "$RUNNER_TEMP/cc-union/tests/compact_core_v4_db/$f" "$RUNNER_TEMP/cc-$arm/tests/compact_core_v4_db/$f"
+              sha256sum "$RUNNER_TEMP/cc-union/tests/compact_core_v4_db/$f" "$RUNNER_TEMP/cc-$arm/tests/compact_core_v4_db/$f"
+            done
+            git -C "$RUNNER_TEMP/cc-$arm" diff --exit-code HEAD -- trader migrations
+          done
+      - name: Preserve exact prior failed gate and extract unchanged method
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cc-union"
+          test "$(git rev-parse HEAD^{tree})" = "08f060d8638e0fbb9f863fb014c43de8eb32f782"
+          git show 1bcce2e1e951df88a1cfd55839308a784cc9eeb0:trader/compact_core_v4/us_session_runtime.py > "$RUNNER_TEMP/base_us_ready_hold_runtime.py"
+          echo 1 > "$RUNNER_TEMP/cc-results/ready-hold-integrated.rc"
+      - name: Conditional ready HOLD admission and PREP tail attribution (diagnostic only; never overrides strict result)
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results"
+          # Actual #83818 tail was native_ready before batch completion;
+          # #83820 moved to prepare/restart while completion improved.
+          # If the exact latest original gate passes, no repeat requested.
+          if [ "$(cat "$root/ready-hold-integrated.rc" 2>/dev/null)" = "0" ];then
+            echo "Exact original gate passes; prior failure retained, no blind repeat";exit 0
+          fi
+          cd "$RUNNER_TEMP/cc-union"
+          work="$RUNNER_TEMP/cc-ready-admission-diagnostic"
+          git worktree add --detach "$work" HEAD || { echo 1 > "$root/ready-admission-diagnostic.rc";exit 0; }
+          mkdir -p "$work/validation"
+          cp "$RUNNER_TEMP/cc-union/validation/cc_v4_incident_native_replay_20261231.py" "$work/validation/" || { echo 1 > "$root/ready-admission-diagnostic.rc";exit 0; }
+          cd "$work"
+          python - <<'PY'
+          import ast,pathlib,subprocess
+          p=pathlib.Path("tests/compact_core_v4_db/test_us_pb1_ready_hold_batch.py")
+          s=p.read_text()
+          assert s==subprocess.check_output(["git","show","d355f90ed0ad1304586368ad3aa010bc712c8a5c:"+str(p)],text=True)
+          def change(old,new):
+              global s
+              assert s.count(old)==1,(old,s.count(old))
+              s=s.replace(old,new,1)
+          change('q,native=life.hard_fixture(self.us,mark,symbol=p.symbol,cycle=p.cycle_id,qty=p.quantity,orderable=p.orderable)',
+                 'q,native=self._phase("admission.fixture_contract",life.hard_fixture,self.us,mark,symbol=p.symbol,cycle=p.cycle_id,qty=p.quantity,orderable=p.orderable)')
+          change('quote=self.native_quote(p.symbol,mark)','quote=self._phase("admission.native_quote",self.native_quote,p.symbol,mark)')
+          change('self.assertEqual(("QUEUED",),self.runtime.offer_quote(quote))','self.assertEqual(("QUEUED",),self._phase("admission.offer_quote",self.runtime.offer_quote,quote))')
+          change('claim=self.runtime.claim_next(Lane.PB1_PROTECTION,term=1).claim',
+                 'claim=self._phase("admission.claim_next",self.runtime.claim_next,Lane.PB1_PROTECTION,term=1).claim')
+          old=('            started=perf_counter()\n'
+               '            try:return fn(*a,**kw)\n'
+               '            finally:\n'
+               '                elapsed=(perf_counter()-started)*1000\n')
+          new=('            started=perf_counter()\n'
+               '            tracked=name.startswith(("admission.","prepare."))\n'
+               '            cpu=process_time() if tracked else 0.\n'
+               '            before=sum(x["collections"] for x in gc.get_stats()) if tracked else 0\n'
+               '            try:return fn(*a,**kw)\n'
+               '            finally:\n'
+               '                elapsed=(perf_counter()-started)*1000\n'
+               '                if tracked:\n'
+               '                    d=getattr(self,"native_admission_diagnostic",{})\n'
+               '                    d.setdefault(name,[]).append(dict(wall_ms=elapsed,cpu_ms=(process_time()-cpu)*1000,collections=sum(x["collections"] for x in gc.get_stats())-before))\n'
+               '                    self.native_admission_diagnostic=d\n')
+          change(old,new)
+          # Both arms use the same exact product source. Distinguish test
+          # fixture build/DDL and native PREP contract work from batch itself.
+          change('from contextlib import nullcontext','from contextlib import nullcontext,ExitStack')
+          old='            result=self._phase("prepare",super().prepare,*a,**kw)\n'
+          new=('            with ExitStack() as stack:\n'
+               '                for obj,name,label in ((self,"make","fixture_make"),(self,"open","runtime_open"),\n'
+               '                    (self,"holdings","holdings"),(life,"prep_fixture","prep_input"),\n'
+               '                    (life,"freeze_us_prep","freeze_prep"),(life,"commitments","commitments"),\n'
+               '                    (sa.MetaData,"create_all","schema_create"),(sa.MetaData,"drop_all","schema_drop"),\n'
+               '                    (life.IsolatedUSPrepJournal,"freeze","persist_prep")):\n'
+               '                    orig=getattr(obj,name)\n'
+               '                    def measured(*x,_orig=orig,_label=label,**kwargs):\n'
+               '                        return self._phase("prepare."+_label,_orig,*x,**kwargs)\n'
+               '                    stack.enter_context(patch.object(obj,name,measured))\n'
+               '                result=self._phase("prepare",super().prepare,*a,**kw)\n')
+          change(old,new)
+          change('        for n in (5,10,15):','        for n in (5,): # detached attribution of observed load5 tail only')
+          change('phase_inclusive_ms=t.phase_ms,phase_max_call_ms=t.phase_max_ms,',
+                 'phase_inclusive_ms=t.phase_ms,phase_max_call_ms=t.phase_max_ms,native_admission_diagnostic=t.native_admission_diagnostic,')
+          ast.parse(s);p.write_text(s)
+          PY
+          if [ "$?" != 0 ];then echo 1 > "$root/ready-admission-diagnostic.rc";exit 0;fi
+          git diff --exit-code HEAD -- trader migrations || { echo 1 > "$root/ready-admission-diagnostic.rc";exit 0; }
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" > "$root/ready-admission-diagnostic.log" 2>&1
+          if [ "$?" != 0 ];then echo 1 > "$root/ready-admission-diagnostic.rc";exit 0;fi
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_READY_HOLD_REPLAY=1 CC_V4_READY_HOLD_BASE_RUNTIME="$RUNNER_TEMP/base_us_ready_hold_runtime.py" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$root/ready-admission-diagnostic.log" 2>&1 <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_us_pb1_ready_hold_batch.ReadyHoldPerformance.test_exact_original_native_lifecycle_same_ready_input")
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          echo "$?" > "$root/ready-admission-diagnostic.rc"
+          tail -80 "$root/ready-admission-diagnostic.log"
+          # Do not replace original ready-hold-integrated.rc. Diagnostic
+          # timings, extra phase instrumentation and GC counts are inclusive.
+      - name: Retain diagnostic samples and prior failure
+        if: always()
+        run: |
+          root="$RUNNER_TEMP/cc-results"
+          test "$(cat "$root/ready-hold-integrated.rc")" = 1
+          echo "Original strict failed gate retained (run52972034388). Diagnostic only."
+          cat "$root/ready-admission-diagnostic.rc" || true
+          grep 'US_READY_HOLD_PHASE_SAMPLE=' "$root/ready-admission-diagnostic.log"
+          python - "$root/ready-admission-diagnostic.log" <<'PY'
+          import sys,json,math
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text()
+          rows=[json.loads(l.split('US_READY_HOLD_PHASE_SAMPLE=',1)[1]) for l in s.splitlines() if 'US_READY_HOLD_PHASE_SAMPLE={' in l]
+          assert len(rows)==20 and {(r['arm'],r['rep']) for r in rows}=={(a,i) for a in (0,1) for i in range(10)}
+          assert all(r['load']==5 and math.isfinite(r['whole_ms']) and r['whole_ms']>0 and r['native_admission_diagnostic'] for r in rows)
+          print('EXACT_LOAD5_DIAGNOSTIC_SAMPLES',len(rows))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ready-hold-tail-attribution-only
+          path: ${{ runner.temp }}/cc-results
