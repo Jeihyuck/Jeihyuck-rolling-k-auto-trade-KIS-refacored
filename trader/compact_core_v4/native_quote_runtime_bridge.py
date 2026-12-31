@@ -9,6 +9,8 @@ This bridge does not authorize orders and is not a live scheduler.
 from collections import deque
 from dataclasses import dataclass
 from threading import RLock
+import sqlalchemy as sa
+from .decision_payload import encode
 from .decision_events import Lane,route_event
 from .isolated_ws_supervisor import IsolatedNativeSocketSupervisor
 from .kr_session_runtime import IsolatedKRSessionRuntime,KRInfiniteJointOutcome
@@ -209,8 +211,35 @@ class IsolatedNativeQuoteRuntimeBridge:
                     or claim.item.event.symbol in symbols or not self._current(claim.item.event)):
                 return retry("US_READY_PROTECTION_CLAIM_FENCED")
             symbols.add(claim.item.event.symbol)
+        # A formerly urgent advisory can be requeued/taken over and claimed
+        # via the generic CLAIMED path. The wrapper status alone is not
+        # authoritative. Read all exact active rows in one indexed query;
+        # urgency promotion in the inbox requires PENDING and a fresh token,
+        # so any promotion after this read invalidates the old exact token.
+        # The existing single expiry/HOLD and batch writes all recheck token,
+        # term, state, identity, digest and payload under their own fences.
+        inbox=rt._inbox;e=inbox.events
+        try:
+            predicates=[]
+            for claim in claims:
+                payload,digest=encode(claim.item)
+                predicates.append(sa.and_(e.c.lane_key==inbox.key(claim.scope,claim.lane),
+                    e.c.identity==claim.identity,e.c.symbol==claim.item.event.symbol,
+                    e.c.token==claim.token,e.c.term==claim.term,e.c.state=="CLAIMED",
+                    e.c.digest==digest,e.c.payload==payload))
+            with inbox.engine.connect() as db:
+                rows=db.execute(sa.select(e.c.identity,e.c.urgent_hard).where(sa.or_(*predicates))).all()
+        except (ValueError,TypeError,KeyError,AttributeError,sa.exc.SQLAlchemyError):
+            return retry("US_READY_PROTECTION_CLAIM_UNPROVEN")
+        if (len(rows)!=len(claims) or {r.identity for r in rows}!={c.identity for c in claims}
+                or any(type(r.urgent_hard) is not bool for r in rows)):
+            return retry("US_READY_PROTECTION_CLAIM_UNPROVEN")
+        urgent={r.identity for r in rows if r.urgent_hard}
+        if urgent:
+            return tuple(BridgeClaim("US_READY_PROTECTION_URGENT_INDIVIDUAL_REQUIRED" if c.identity in urgent else RETRY,c)
+                for c in claims)
         # Always preserve the existing immediate single-item behavior; no
-        # extra reads/claims and no wait for a second candidate. Multi-item
+        # further claims and no wait for a second candidate. Multi-item
         # admission is opt-in for the exact prepared PG runtime only.
         if len(ready)==1:
             claim,args=claims[0],dict(ready[0][1])

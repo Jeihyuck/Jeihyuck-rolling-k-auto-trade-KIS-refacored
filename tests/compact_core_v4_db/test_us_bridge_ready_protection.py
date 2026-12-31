@@ -19,7 +19,7 @@ from test_balance_poll import witness
 import test_native_quote_runtime_bridge as wire
 
 
-def fixture(use_bridge_batch):
+def fixture(mode):
     class BridgeReadyFixture(wire.BridgeFixture,life.PreparedLifecycle):
         def prepare(self,*args,**kwargs):
             super().prepare(*args,**kwargs)
@@ -108,7 +108,7 @@ def fixture(use_bridge_batch):
             for i in range(0,len(members),4):
                 ready=self.ready_native(hp,members[i:i+4])
                 start=perf_counter()
-                if use_bridge_batch:
+                if mode=="batch":
                     results=self.bridge.complete_us_ready_protection(ready,enable_ready_hold_batch=True)
                     statuses=tuple(x.status for x in results)
                     if len(ready)>1:
@@ -125,9 +125,16 @@ def fixture(use_bridge_batch):
                         statuses=tuple(self.runtime.complete_pb1_hold(c.claim,**a) for c,a in ready)
                     else:
                         self.assertTrue(all(x.claim is None for x in results))
+                elif mode=="safe-single":
+                    # Same durable urgent-state fence as candidate, one
+                    # already-ready item at a time. No batching benefit.
+                    results=tuple(self.bridge.complete_us_ready_protection((pair,))[0] for pair in ready)
+                    statuses=tuple(x.status for x in results)
+                    self.assertTrue(all(x.claim is None for x in results))
                 else:
-                    # Exact existing #840 individual native path reached from
-                    # the very same accepted bridge claim and full source.
+                    # Exact existing #840 raw individual native route from
+                    # the same accepted bridge claim/full source. Healthy
+                    # reference only (requeued urgent boundary was missing).
                     statuses=tuple(self.runtime.complete_pb1_hold(c.claim,**a) for c,a in ready)
                 self.completion_ms=getattr(self,"completion_ms",0)+(perf_counter()-start)*1000
                 self.assertEqual((RECORDED,)*len(ready),statuses)
@@ -215,6 +222,50 @@ class BridgeReadyBoundary(unittest.TestCase):
         self.assertEqual("PERMIT_INVALID_OR_SPENT",t.runtime.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
         self.assertEqual(["sell"],fake.requests)
 
+    def test_actual_requeued_and_taken_over_native_urgent_generic_claim_never_ordinary_expires(self):
+        t=self.t;t.prepare(5);hp=t.holdings();t.ready_source(hp);sym=t.held[0]
+        self.assertEqual(1,t.receive(t.native_packet(sym,t.now,93)).queued)
+        _,args=life.hard_fixture(t.us,93,symbol=sym,cycle="cycle-"+sym)
+        args.pop("now");args["holdings"]=hp
+        urgent=t.bridge.claim_urgent_native_hard_stop(sym,term=1,**args)
+        self.assertEqual("CLAIMED_URGENT_HARD_STOP",urgent.status)
+        risk=dict(scope=t.us,symbol=sym,contract_sha=args["evidence"]["contract_sha"],
+            verified_native_risk_row=True,pilot_enabled=False)
+        runner=args["evidence"]|dict(verified_high=100.,high_verified=True,trend_state="HEALTHY",trend_verified=True,
+            partial_stage_status="NOT_TRIGGERED",final_stage_status="NOT_TRIGGERED",
+            atr_evidence={"valid":True,"atr14":1.,"two_completed_below_stop":False,"stop":90.})
+        native=args|dict(risk_witness=risk,runner_evidence=runner,custody_snapshot_id=t.protection_snaps[sym])
+        self.assertTrue(t.runtime._inbox.finish(urgent.claim,retry=True))
+        generic=t.bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+        self.assertEqual("CLAIMED",generic.status)
+        self.assertEqual(urgent.claim.identity,generic.claim.identity)
+        self.assertNotEqual(urgent.claim.token,generic.claim.token)
+        # Current native urgent requeued as generic still routes as urgent.
+        self.assertEqual((BridgeClaim("US_READY_PROTECTION_URGENT_INDIVIDUAL_REQUIRED",generic.claim),),
+            t.bridge.complete_us_ready_protection(((generic,native),)))
+        self.assertTrue(t.runtime.takeover_lane(Lane.PB1_PROTECTION,prior_term=1,new_term=2,isolated_owner_stopped=True))
+        takeover=t.bridge.claim_protection(Lane.PB1_PROTECTION,term=2)
+        self.assertEqual("CLAIMED",takeover.status)
+        self.assertEqual(generic.claim.identity,takeover.claim.identity)
+        self.assertNotEqual(generic.claim.token,takeover.claim.token)
+        # Expired original quote cannot be retired by this new ordinary
+        # adapter; existing independent urgent recovery owns it.
+        t.now+=timedelta(seconds=6)
+        self.assertEqual((BridgeClaim("US_READY_PROTECTION_URGENT_INDIVIDUAL_REQUIRED",takeover.claim),),
+            t.bridge.complete_us_ready_protection(((takeover,native),),enable_ready_hold_batch=True))
+        e=t.runtime._inbox.events
+        with t.engine.connect() as db:
+            row=db.execute(sa.select(e.c.state,e.c.urgent_hard,e.c.token).where(e.c.identity==takeover.claim.identity)).one()
+        self.assertEqual(("CLAIMED",True,takeover.claim.token),tuple(row))
+        # Reproduce the branch's original raw single route on the same
+        # disposable claim AFTER preservation was proven; old ordinary
+        # expiry behavior elsewhere is intentionally unchanged.
+        self.assertEqual("US_PB1_QUOTE_EXPIRED_NOT_EVALUATED",t.runtime.complete_pb1_hold(takeover.claim,**native))
+        with t.engine.connect() as db:
+            row=db.execute(sa.select(e.c.state,e.c.urgent_hard).where(e.c.identity==takeover.claim.identity)).one()
+        self.assertEqual(("QUOTE_EXPIRED",True),tuple(row))
+        self.assertEqual(0,t.count(t.g.reservations));self.assertEqual(0,t.count(t.g.dispatch_journal))
+
     def test_explicit_urgent_native_claim_cannot_be_consumed_as_hold(self):
         t=self.t;ready=self.ready(members=2);sym=t.held[-1]
         # Real bridge urgent path reads latest native frame; ordinary
@@ -238,11 +289,14 @@ class BridgeReadyPerformance(unittest.TestCase):
         def stats(xs):
             a=sorted(xs)
             return tuple(round(x,3) for x in (statistics.mean(a),statistics.median(a),a[math.ceil(.95*len(a))-1],a[-1]))
+        failures=[]
         for n in (5,10,15):
-            whole=[[],[]];completion=[[],[]];sql=[[],[]];retry=[];calls=[]
+            whole=[[],[],[]];completion=[[],[],[]];sql=[[],[],[]];retry=[];calls=[]
+            modes=("legacy-direct","safe-single","batch")
             for rep in range(10):
-                for arm in ((0,1) if rep%2==0 else (1,0)):
-                    t=fixture(bool(arm));t.setUp();count=[0]
+                order=((0,1,2),(2,0,1),(1,2,0))[rep%3]
+                for arm in order:
+                    t=fixture(modes[arm]);t.setUp();count=[0]
                     def statement(*a):count[0]+=1
                     sa.event.listen(t.engine,"before_cursor_execute",statement)
                     try:
@@ -251,12 +305,20 @@ class BridgeReadyPerformance(unittest.TestCase):
                         # receipts, cash/custody and Close, duplicate sends 0.
                         self.assertEqual(2*n+1,t.hold_members)
                         whole[arm].append(elapsed);completion[arm].append(t.completion_ms);sql[arm].append(count[0])
-                        if arm:retry.append(getattr(t,"batch_retries",0));calls.append(t.batch_calls)
+                        if arm==2:retry.append(getattr(t,"batch_retries",0));calls.append(t.batch_calls)
                     finally:sa.event.remove(t.engine,"before_cursor_execute",statement);t.tearDown()
-            print("US_READY_BRIDGE_SAME_SAFE",n,"pairs",10,"whole_old_new_ms",stats(whole[0]),stats(whole[1]),
-                "completion_old_new_ms",stats(completion[0]),stats(completion[1]),"SQL",sql,
+            print("US_READY_BRIDGE_SAME_SAFE",n,"pairs",10,"arms",modes,"whole_ms",*[stats(x) for x in whole],
+                "completion_ms",*[stats(x) for x in completion],"SQL",sql,
                 "batch_calls",calls,"batch_retries",retry,flush=True)
-            self.assertLess(statistics.mean(whole[1]),statistics.mean(whole[0]))
-            self.assertLessEqual(stats(whole[1])[2],stats(whole[0])[2])
-            self.assertLess(statistics.mean(completion[1]),statistics.mean(completion[0]))
-            self.assertLessEqual(sum(retry),sum(calls)*.1)
+            # Primary strict same-safety comparison includes identical urgent
+            # durable admission for single and batch; keep healthy old raw
+            # path as a second comparison, never claim old unsafe acceptance.
+            checks=dict(safe_whole_mean=statistics.mean(whole[2])<statistics.mean(whole[1]),
+                safe_whole_p95=stats(whole[2])[2]<=stats(whole[1])[2],
+                safe_completion_mean=statistics.mean(completion[2])<statistics.mean(completion[1]),
+                healthy_legacy_whole_mean=statistics.mean(whole[2])<statistics.mean(whole[0]),
+                healthy_legacy_whole_p95=stats(whole[2])[2]<=stats(whole[0])[2],
+                retry_rate=sum(retry)<=sum(calls)*.1)
+            if not all(checks.values()):failures.append((n,checks))
+        # Do not discard later loads when an earlier strict speed gate fails.
+        self.assertFalse(failures,failures)
