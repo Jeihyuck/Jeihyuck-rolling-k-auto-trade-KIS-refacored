@@ -119,9 +119,12 @@ class IsolatedBalancePoll:
                 started,stamp=observed,current_stamp
         return key,started,stamp,None
 
-    def poll(self, *, scope, writer_term, read_balance):
+    def poll(self, *, scope, writer_term, read_balance,_close_owner=None):
         if not isinstance(scope, Scope) or type(writer_term) is not int or writer_term < 1 or not callable(read_balance):
             raise ValueError("exact isolated account read required")
+        if _close_owner is not None:
+            from .owned_close_zero_custody import _CloseSourceOwner
+            if type(_close_owner) is not _CloseSourceOwner:return BalancePollResult("BALANCE_CLOSE_OWNER_UNPROVEN")
         started_mono=self._elapsed_clock()
         key,started,stamp,deferred=self._preview_read(scope,writer_term)
         if deferred is not None:return deferred
@@ -141,6 +144,8 @@ class IsolatedBalancePoll:
             # deadline expiry. Only actual callback completion releases it.
             deferred=self._deferred(row,stamp)
             if deferred is not None:return deferred
+            if _close_owner is not None and not _close_owner.locked(db,gateway=self.g,scope=scope,writer_term=writer_term):
+                return BalancePollResult("BALANCE_CLOSE_OWNER_UNPROVEN")
             db.execute(tbl.update().where(where).values(active_token=token,lease_until_ms=stamp+30_000,
                 physical_token=token,physical_epoch=scope.epoch,physical_term=writer_term,physical_kind="POLL"))
         # No DB lock is held across the isolated GET. Source failure must not
@@ -169,6 +174,21 @@ class IsolatedBalancePoll:
                     db.execute(tbl.update().where(where,tbl.c.physical_token==token).values(**self._physical_clear()))
                     return BalancePollResult("BALANCE_READ_SUPERSEDED")
                 current = writer and writer["epoch"] == scope.epoch and writer["term"] == writer_term
+                if _close_owner is not None:
+                    try:
+                        close_current=current and _close_owner.locked(db,gateway=self.g,scope=scope,
+                            writer_term=writer_term,account=candidate if verified else None)
+                    except RuntimeError as exc:
+                        raise ValueError("retired close owner completion unproven") from exc
+                else:close_current=True
+                if not close_current:
+                    # Known synchronous callback returned. This exact token
+                    # alone retires, preserving prior generation/failure
+                    # counters. A newer WS owner does not inherit old CLOSE
+                    # observation, even before an execution writer change.
+                    db.execute(tbl.update().where(where,tbl.c.active_token==token,tbl.c.physical_token==token)
+                        .values(active_token=None,lease_until_ms=None,**self._physical_clear()))
+                    return BalancePollResult("BALANCE_CLOSE_OWNER_UNPROVEN")
                 if verified and current:
                     # A complete new GET supersedes older KR/US symbol evidence,
                     # including an omitted symbol and a read at the same clock.
@@ -186,6 +206,14 @@ class IsolatedBalancePoll:
                                 rows=[[r.symbol,r.holding,r.orderable] for r in candidate.rows])
                     db.execute(tbl.update().where(where).values(active_token=None,lease_until_ms=None,failures=0,next_ms=0,
                         verified_token=source_token,verified_source_digest=source_digest,verified_roster=roster,**self._physical_clear()))
+                    if _close_owner is not None:
+                        try:close_current=_close_owner.current(candidate)
+                        except RuntimeError as exc:
+                            raise ValueError("retired close source completion unproven") from exc
+                        if not close_current:
+                            # Roll back the source publication if a caller clock
+                            # or elapsed wait consumes its TTL before commit.
+                            raise ValueError("retired close source expired before publication")
                     return BalancePollResult("BALANCE_SOURCE_VERIFIED", candidate,source_token=source_token)
                 if circuit_ms is not None and current:
                     # A valid local denial reports an already-existing horizon.
@@ -221,7 +249,12 @@ class IsolatedBalancePoll:
             except (ValueError,TypeError,ArithmeticError):
                 estimated=None
             known=[x for x in (end_ms,estimated) if type(x) is int and x>=stamp]
-            retry=self._retire_returned_poll(scope,writer_term,token,max(known)) if known else 1.
+            # Optional CLOSE source never changes the previous source or
+            # retry horizon when local completion/retired-owner proof fails.
+            # The synchronous callback has already returned; no TTL guess.
+            retry=(self._retire_returned_poll(scope,writer_term,token,max(known) if known else stamp,_close_only=True)
+                   if _close_owner is not None else
+                   self._retire_returned_poll(scope,writer_term,token,max(known)) if known else 1.)
             return BalancePollResult("BALANCE_SOURCE_COMPLETION_UNPROVEN",retry_after_seconds=retry)
 
 
@@ -238,7 +271,7 @@ class IsolatedBalancePoll:
     def _physical_clear():
         return dict(physical_token=None,physical_epoch=None,physical_term=None,physical_kind=None,physical_process_owner=None)
 
-    def _retire_returned_poll(self,scope,term,token,failed_at):
+    def _retire_returned_poll(self,scope,term,token,failed_at,*,_close_only=False):
         """Best effort exact cleanup only after synchronous callback return.
 
         Never clear a physically uncertain token, never reuse prior proof as
@@ -256,6 +289,10 @@ class IsolatedBalancePoll:
                 if not self._physical_matches(row,scope,term,token,"POLL"):return 1.
                 if row["active_token"]!=token:
                     db.execute(tbl.update().where(where,tbl.c.physical_token==token).values(**self._physical_clear()))
+                    return 1.
+                if _close_only:
+                    db.execute(tbl.update().where(where,tbl.c.physical_token==token,tbl.c.active_token==token)
+                        .values(active_token=None,lease_until_ms=None,**self._physical_clear()))
                     return 1.
                 failures=min(row["failures"]+1,5);delay=min(60,5*2**(failures-1))
                 retry_at=max(failed_at,row["next_ms"] or 0)+delay*1000

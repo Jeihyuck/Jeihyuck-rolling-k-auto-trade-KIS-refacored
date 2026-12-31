@@ -21,7 +21,7 @@ class IsolatedCustodyRefresh:
 
     def refresh(self,*,scope: Scope,symbol: str,writer_term: int,expected_revision: int,
                 previous_snapshot_id: str,new_snapshot_id: str,broker_holding: int,
-                broker_orderable: int,verified_fresh_custody: bool,_tqqq_witness=None,_tqqq_stage_tables=None,_balance_fence=None) -> str:
+                broker_orderable: int,verified_fresh_custody: bool,_tqqq_witness=None,_tqqq_stage_tables=None,_balance_fence=None,_close_zero=None) -> str:
         if (not isinstance(scope,Scope) or not isinstance(symbol,str) or not symbol
                 or not isinstance(previous_snapshot_id,str) or not previous_snapshot_id
                 or not isinstance(new_snapshot_id,str) or not new_snapshot_id or new_snapshot_id==previous_snapshot_id
@@ -29,6 +29,12 @@ class IsolatedCustodyRefresh:
                 or type(broker_holding) is not int or type(broker_orderable) is not int
                 or not 0<=broker_orderable<=broker_holding or verified_fresh_custody is not True):
             return "UNPROVEN_REFRESH_EVIDENCE"
+        if _close_zero is not None:
+            from .owned_close_zero_custody import _CloseZeroProof,_CloseZeroLost
+            if (type(_close_zero) is not _CloseZeroProof or not isinstance(_balance_fence,tuple)
+                    or len(_balance_fence)!=6 or broker_holding!=0 or broker_orderable!=0
+                    or _tqqq_witness is not None):
+                return "CLOSE_ZERO_PROOF_UNPROVEN"
         if _tqqq_witness is not None:
             from .tqqq_custody_activation import valid_balance
             if symbol!="TQQQ" or self._cash_gate is None or not valid_balance(_tqqq_witness,scope,previous_snapshot_id,new_snapshot_id,expected_revision,broker_holding,broker_orderable):
@@ -99,6 +105,9 @@ class IsolatedCustodyRefresh:
                 return "UNRESOLVED_CUSTODY_FENCE"
             if _balance_fence is not None and not observed<=clock()<observed+timedelta(seconds=30):
                 return "BALANCE_REFRESH_EVIDENCE_EXPIRED"
+            if _close_zero is not None and not _close_zero.locked(conn,g=self.g,cash=self._cash_gate,
+                    scope=scope,writer_term=writer_term,row=row,orderable=broker_orderable,balance_fence=_balance_fence):
+                return "CLOSE_ZERO_PROOF_UNPROVEN"
             if broker_holding!=row["holding"]:
                 conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="CUSTODY_MISMATCH"))
                 return "BROKER_LEDGER_HOLDING_MISMATCH"
@@ -118,4 +127,5 @@ class IsolatedCustodyRefresh:
             conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(
                 snapshot_id=new_snapshot_id,orderable=broker_orderable,uncertain=False,uncertain_reason=None,
                 revision=row["revision"]+1,account_source_proof=account_proof))
+            if _close_zero is not None and not _close_zero.current():raise _CloseZeroLost()
         return "CUSTODY_REFRESHED_NO_ORDER_AUTHORITY"
