@@ -13,6 +13,8 @@ from .decision_events import Lane
 from .settlement_inbox import _digest
 from .buy_cash_gate import _micros
 from .original_ack_identity import original_ack_aliases
+from .holding_ownership import ProvenHolding
+from dataclasses import replace
 
 
 class _RosterUnproven(Exception):
@@ -20,7 +22,7 @@ class _RosterUnproven(Exception):
 
 
 def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key,receipt_digest,
-                                  custody_snapshot_id,capacity_per_symbol,term):
+                                  custody_snapshot_id,capacity_per_symbol,term,_native_admission=None):
     """Verified terminal BUY/custody adds advisory membership, never execution authority.
 
     Never prune old members or mutate old events. A duplicate cannot consume
@@ -30,11 +32,18 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
     scope=runtime._scope;inbox=runtime._inbox;g=runtime._gateway
     account=dict(market="US",account=sha256(scope.account.encode()).hexdigest())
     physical={**account,"symbol":symbol}
+    automatic=_native_admission is not None
+    if automatic:
+        from .us_new_holding_admission import NativeAdmissionContext, current_native_holding, native_terminal_marker_current
+        if type(_native_admission) is not NativeAdmissionContext or not _native_admission.active():
+            return "US_PB1_ROSTER_EVIDENCE_UNPROVEN"
     if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
             or identity.market!="US" or identity.account_id!=account["account"]
             or identity.strategy_owner!="US_STANDARD" or identity.action!="ENTRY"
+            or (automatic and identity.action_instance is not None)
             or identity.trading_epoch_id!=scope.epoch or identity.trade_date!=scope.trading_date
-            or not isinstance(symbol,str) or symbol=="TQQQ" or symbol not in runtime._workset.pb1_holdings
+            or not isinstance(symbol,str) or symbol=="TQQQ" or (not automatic and symbol not in runtime._workset.pb1_holdings)
+            or (automatic and (symbol not in runtime._workset.entry_candidates or runtime._prepared is None))
             or any(not isinstance(x,str) or not x for x in (attempt_id,client_key,receipt_digest,custody_snapshot_id))
             or type(term) is not int or term!=runtime._writer_term
             or type(capacity_per_symbol) is not int or not 1<=capacity_per_symbol<=2_147_483_647):
@@ -42,19 +51,35 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
     holding=runtime.verified_workset.holding_proof
     if any(s in ("*",symbol) for s,_ in holding.blocked):return "US_PB1_ROSTER_EVIDENCE_UNPROVEN"
     matches=[p for p in holding.proven if (p.symbol,p.owner,p.cycle_id)==(symbol,"US_STANDARD",identity.lifecycle_id)]
-    if len(matches)!=1:return "US_PB1_ROSTER_EVIDENCE_UNPROVEN"
-    p=matches[0]
+    if not automatic and len(matches)!=1:return "US_PB1_ROSTER_EVIDENCE_UNPROVEN"
+    if automatic and (len(matches)>1 or any(p.symbol==symbol and p not in matches for p in holding.proven)):
+        return "US_PB1_ROSTER_EVIDENCE_UNPROVEN"
+    p=matches[0] if matches else None
     key=inbox.key(scope,Lane.PB1_PROTECTION)
     try:
         with inbox.engine.begin() as db:
+            if automatic and db.dialect.name=="postgresql":
+                # Automatic background admission never queues behind a busy
+                # protection lane/writer. A failed attempt rolls back; retry
+                # belongs to the next existing account cadence, not this lock.
+                db.exec_driver_sql("SET LOCAL lock_timeout = '10ms'")
+                db.exec_driver_sql("SET LOCAL statement_timeout = '100ms'")
             insert=sqlite.insert if db.dialect.name=="sqlite" else postgresql.insert
             db.execute(insert(inbox.lanes).values(key=key,term=term,capacity=capacity_per_symbol,
                 symbol_capacity=capacity_per_symbol).on_conflict_do_nothing(index_elements=["key"]))
-            owner=inbox._lock(db,key)
+            nonblocking=automatic and db.dialect.name=="postgresql"
+            owner=(db.execute(sa.select(inbox.lanes).where(inbox.lanes.c.key==key).with_for_update(nowait=True)).mappings().one_or_none()
+                if nonblocking else inbox._lock(db,key))
             if owner is None or owner["term"]!=term or owner["symbol_capacity"]!=capacity_per_symbol:raise _RosterUnproven()
-            writer=g._locked(db,g.writer,account,"term")
+            writer=(db.execute(sa.select(g.writer).where(g._where(g.writer,account)).with_for_update(nowait=True)).mappings().one_or_none()
+                if nonblocking else g._locked(db,g.writer,account,"term"))
             if writer is None or writer["term"]!=term or writer["epoch"]!=scope.epoch:raise _RosterUnproven()
-            custody=g._locked(db,g.custody,physical,"revision")
+            custody=(db.execute(sa.select(g.custody).where(g._where(g.custody,physical)).with_for_update(nowait=True)).mappings().one_or_none()
+                if nonblocking else g._locked(db,g.custody,physical,"revision"))
+            if automatic:
+                if (custody is None or not current_native_holding(db,runtime,identity,symbol,custody,_native_admission)):
+                    raise _RosterUnproven()
+                p=ProvenHolding(symbol,"US_STANDARD",identity.lifecycle_id,custody["holding"],custody["orderable"])
             if (custody is None or custody["uncertain"] or custody["snapshot_id"]!=custody_snapshot_id
                     or (custody["holding"],custody["orderable"])!=(p.quantity,p.orderable)
                     or p.quantity<=0 or not 0<p.orderable<=p.quantity):raise _RosterUnproven()
@@ -73,6 +98,7 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
                     action["strategy_owner"],action["lifecycle_id"],action["action"],action["trade_date"])!= (
                     "practice",account["account"],"US",scope.epoch,"US_STANDARD",identity.lifecycle_id,"ENTRY",scope.trading_date)
                     or action["action_state"]!="SATISFIED" or action["active_attempt_id"] is not None
+                    or (automatic and (action["action_instance"] is not None or action["remaining_target_qty"]!=0))
                     or action["target_qty"]!=p.quantity or action["cumulative_filled_qty"]!=p.quantity
                     or attempt["action_key"]!=identity.action_key or attempt["attempt_state"]!="FILLED"
                     or attempt["requested_qty"]!=p.quantity or attempt["client_order_key"]!=client_key
@@ -85,6 +111,8 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
             if not aliases or db.execute(sa.select(k.c.attempt_id).where(k.c.market=="US",
                     k.c.account==account["account"],k.c.trade_date==scope.trading_date,k.c.exchange==ack["exchange"],
                     k.c.attempt_id!=attempt_id,k.c.broker_order_no.in_(aliases)).limit(1)).first():raise _RosterUnproven()
+            if automatic and not native_terminal_marker_current(db,runtime,identity,symbol,attempt_id,client_key,receipt_digest,reserve,term,ack):
+                raise _RosterUnproven()
             rec=g.receipts
             row=db.execute(sa.select(rec).where(rec.c.digest==receipt_digest)).mappings().one()
             if (row["market"],row["account"],row["symbol"],row["attempt_id"],row["state"])!=(
@@ -116,17 +144,39 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
                     or ev["evidence_id"]!=_evidence_id(obs) or ev["settlement_key"]!=sk
                     or ev["evidence_type"]!=obs.evidence_type or ev["evidence_digest"]!=obs.evidence_digest
                     or ev["broker_order_no"] not in aliases or ev["execution_price"]!=obs.execution_price
-                    or ev["confirmed_cumulative_qty"]!=p.quantity):raise _RosterUnproven()
+                    or ev["confirmed_cumulative_qty"]!=p.quantity
+                    or (automatic and ev["execution_qty"]!=obs.execution_qty)):raise _RosterUnproven()
             if db.execute(sa.select(rec.c.digest).where(g._where(rec,physical),
                     rec.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():raise _RosterUnproven()
             symbols=inbox.symbols
             old=db.execute(sa.select(symbols.c.symbol).where(symbols.c.lane_key==key)).scalars().all()
             if owner["capacity"]!=capacity_per_symbol*max(1,len(old)):raise _RosterUnproven()
-            if symbol in old:return "US_PB1_ROSTER_ALREADY_ACTIVE"
-            capacity=capacity_per_symbol*(len(old)+1)
-            if capacity>2_147_483_647:raise _RosterUnproven()
-            db.execute(symbols.insert().values(lane_key=key,symbol=symbol))
-            db.execute(inbox.lanes.update().where(inbox.lanes.c.key==key).values(capacity=capacity))
-            return "US_PB1_ROSTER_ACTIVATED_NO_ORDER_AUTHORITY"
+            if automatic and not (runtime._workset.pb1_holdings-{symbol})<=set(old):raise _RosterUnproven()
+            already=symbol in old
+            if not already:
+                capacity=capacity_per_symbol*(len(old)+1)
+                if capacity>2_147_483_647:raise _RosterUnproven()
+                db.execute(symbols.insert().values(lane_key=key,symbol=symbol))
+                db.execute(inbox.lanes.update().where(inbox.lanes.c.key==key).values(capacity=capacity))
+            if automatic and not current_native_holding(db,runtime,identity,symbol,custody,_native_admission):
+                raise _RosterUnproven()
+        if automatic:
+            # The lane transaction is durable before either local routing
+            # snapshot changes. A revoked owner cannot publish a local hint;
+            # revalidation by its successor can reuse the same member.
+            if not _native_admission.fresh(_native_admission.observed):return "US_NEW_HOLDING_SOURCE_OR_OWNER_FENCED"
+            with runtime._new_holding_lock:
+                current=runtime._verified_workset
+                hp=current.holding_proof
+                if any(s in ("*",symbol) for s,_ in hp.blocked):return "US_PB1_ROSTER_EVIDENCE_UNPROVEN"
+                existing=[row for row in hp.proven if row.symbol==symbol]
+                if existing and existing!=[p]:return "US_PB1_ROSTER_EVIDENCE_UNPROVEN"
+                work=replace(runtime._workset,pb1_holdings=runtime._workset.pb1_holdings|{symbol})
+                hp=replace(hp,proven=tuple(sorted(set(hp.proven)|{p},key=lambda row:row.symbol)))
+                runtime._verified_workset=replace(current,holding_proof=hp,
+                    prep_result=replace(current.prep_result,workset=work))
+                runtime._workset=work
+            return "US_NEW_HOLDING_PROTECTION_ADMITTED"
+        return "US_PB1_ROSTER_ALREADY_ACTIVE" if already else "US_PB1_ROSTER_ACTIVATED_NO_ORDER_AUTHORITY"
     except (_RosterUnproven,SettlementConflict,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
         return "US_PB1_ROSTER_EVIDENCE_UNPROVEN"

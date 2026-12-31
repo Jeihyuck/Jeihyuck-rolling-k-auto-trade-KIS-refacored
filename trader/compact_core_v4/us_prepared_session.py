@@ -5,6 +5,7 @@ PREP commitments must be retained independently of the stored payload.
 """
 import sqlalchemy as sa
 from dataclasses import replace
+from threading import Lock
 from .decision_events import Lane
 from .us_session_runtime import ClaimOutcome
 
@@ -45,6 +46,7 @@ class IsolatedPreparedUSSessionRuntime(IsolatedUSSessionRuntime):
         verified=replace(verified,prep_result=replace(verified.prep_result,
             workset=replace(verified.prep_result.workset,infinite_entry_candidates=infinite_entry_candidates)))
         self._verified_workset=verified
+        self._new_holding_lock=Lock()
         super().__init__(gateway=gateway,cash_gate=cash_gate,window=window,
             workset=verified.prep_result.workset,clock=clock,writer_term=writer_term,
             protection_window=protection_window)
@@ -105,6 +107,15 @@ class IsolatedPreparedUSSessionRuntime(IsolatedUSSessionRuntime):
             except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
                 return None
         return super().arm_buy(**inputs)
+
+    def refresh_pb1_balance_source(self,*,read_balance,_owned_admission=None):
+        if _owned_admission is None:
+            return super().refresh_pb1_balance_source(read_balance=read_balance)
+        from .us_new_holding_admission import refresh_owned_us_holdings
+        if type(_owned_admission) is not tuple or len(_owned_admission)!=2:
+            from .balance_poll import AccountCustodyRefreshResult
+            return AccountCustodyRefreshResult("BALANCE_SESSION_FENCED")
+        return refresh_owned_us_holdings(self,read_balance=read_balance,cadence=_owned_admission[0],owner=_owned_admission[1])
 
     def activate_settled_pb1_holding(self,**inputs):
         from .us_prepared_roster import activate_settled_pb1_holding
