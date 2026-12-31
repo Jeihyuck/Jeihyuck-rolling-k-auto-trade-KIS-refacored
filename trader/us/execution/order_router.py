@@ -3192,9 +3192,12 @@ def route_order(
             "intent": intent,
         }
 
+    _native_tp_preio_conflict_code = None
     def _record_claim_observation(
         state: str, filled_qty: int | None, *, authoritative: bool,
     ) -> str | None:
+        nonlocal _native_tp_preio_conflict_code
+        _native_tp_created_boundary = False
         try:
             _native_tp_created_boundary = (
                 state == "SUBMITTED" and _native_kis and account_env == "practice"
@@ -3211,6 +3214,15 @@ def route_order(
             )
             return None
         except Exception as exc:
+            if (_native_tp_created_boundary and str(exc) in {
+                "US_TP_NATIVE_SUBMIT_ACTION_FENCED",
+                "US_TP_NATIVE_SUBMIT_ATTEMPT_FENCED",
+                "US_TP_NATIVE_SUBMIT_HISTORY_UNVERIFIED",
+                "US_TP_NATIVE_SUBMIT_PRIOR_HISTORY_FENCED",
+            }):
+                # Current callback has not issued HTTP. That does NOT prove
+                # the contradictory previous/foreign Attempt never reached KIS.
+                _native_tp_preio_conflict_code = str(exc)
             logger.exception(
                 "[US_ORDER][EXECUTION_CLAIM][OBSERVATION_FAILED] action_key=%s state=%s",
                 claim.action_key, state,
@@ -4068,7 +4080,8 @@ def route_order(
         if isinstance(exc, KisUSPreSubmitError):
             # Exception text may contain credentials/URLs: log only allowlisted
             # guard codes and exception classes, while preserving journal detail.
-            failure_code = classify_us_pre_http_failure_code(exc)
+            failure_code = (_native_tp_preio_conflict_code
+                            or classify_us_pre_http_failure_code(exc))
             logger.error(
                 "[US_ORDER][PRE_IO_FAILURE] symbol=%s side=%s attempt=%s "
                 "code=%s error_type=%s cause_type=%s broker_submit=0",
@@ -4095,9 +4108,15 @@ def route_order(
             abort_journal_ok = False
             try:
                 append_order_event(
-                    "BROKER_SUBMIT_ABORTED_PRE_IO", intent, context=context,
+                    # Conflict-specific marker deliberately is not the
+                    # ordinary proven-unsent release certificate. Recovery
+                    # must resolve all old/foreign evidence before retry.
+                    ("BROKER_SUBMIT_PRE_IO_AUTHORITY_CONFLICT" if _native_tp_preio_conflict_code
+                     else "BROKER_SUBMIT_ABORTED_PRE_IO"), intent, context=context,
                     broker_status=failure_code,
                     raw_response={"error_code": failure_code, "stage": "BEFORE_HTTP",
+                                  "current_http_sent":False,
+                                  "claim_release_authorized":not bool(_native_tp_preio_conflict_code),
                                   "authority_reason": _authority_reason,
                                   "source_exception_type": type(exc).__name__,
                                   "source_cause_type": (
@@ -4110,19 +4129,24 @@ def route_order(
             except Exception as journal_exc:
                 integrity_error = f"{integrity_error}; abort journal failed: {journal_exc}"
                 logger.exception("[US_ORDER][PRE_IO_ABORT_JOURNAL_FAILED] action_key=%s", claim.action_key)
-            requires_reconcile = not abort_journal_ok
-            try:
-                from trader.us.db.repos import release_execution_action_before_submit
-                release_execution_action_before_submit(
-                    claim_identity, attempt_id=intent["submit_attempt_id"],
-                )
-            except Exception as release_exc:
-                requires_reconcile = True
-                integrity_error = f"{integrity_error}; claim release failed: {release_exc}"
-                logger.exception(
-                    "[US_ORDER][EXECUTION_CLAIM][PRE_IO_RELEASE_FAILED] action_key=%s",
-                    claim.action_key,
-                )
+            requires_reconcile = not abort_journal_ok or bool(_native_tp_preio_conflict_code)
+            if _native_tp_preio_conflict_code:
+                logger.warning("[US_ORDER][EXECUTION_CLAIM][NATIVE_TP_PRE_IO_CONFLICT] "
+                    "code=%s action=PRESERVE_CLAIM_RECONCILE_ONLY",
+                    _native_tp_preio_conflict_code)
+            else:
+                try:
+                    from trader.us.db.repos import release_execution_action_before_submit
+                    release_execution_action_before_submit(
+                        claim_identity, attempt_id=intent["submit_attempt_id"],
+                    )
+                except Exception as release_exc:
+                    requires_reconcile = True
+                    integrity_error = f"{integrity_error}; claim release failed: {release_exc}"
+                    logger.exception(
+                        "[US_ORDER][EXECUTION_CLAIM][PRE_IO_RELEASE_FAILED] action_key=%s",
+                        claim.action_key,
+                    )
             terminal_pre_io_intent = False
             if (side == "BUY" and _native_kis and not requires_reconcile
                     and str(intent.get("strategy_owner") or "").upper() == "US_STANDARD"

@@ -318,6 +318,9 @@ def actual_router_case(e,m,arm,suffix,*,foreign_journal=False,submit_arm=None,su
     m.setattr(repos,"load_today_order_keys",lambda **_:set())
     m.setattr(repos,"save_order_intent",lambda *_a,**_kw:True)
     m.setattr(repos,"save_order_ack",lambda *_a,**_kw:True)
+    actual_release=repos.release_execution_action_before_submit
+    actual_stage_release=repos.release_us_profit_capture_pre_http_abort
+    releases=[];stage_releases=[]
     m.setattr(repos,"release_execution_action_before_submit",lambda *_a,**_kw:True)
     holder={};posts=[];journal=[];reserve_times=[]
     actual_reserve=repos.reserve_us_profit_capture_stage_after_claim
@@ -403,12 +406,26 @@ def actual_router_case(e,m,arm,suffix,*,foreign_journal=False,submit_arm=None,su
                           holder["params"])
     def append(kind,intent,**_kw):
         journal.append(kind)
-        if kind=="BROKER_SUBMIT_STARTED":
+        if kind=="BROKER_SUBMIT_STARTED" or (submit_arm is not None and kind in {
+            "BROKER_SUBMIT_ABORTED_PRE_IO","BROKER_SUBMIT_PRE_IO_AUTHORITY_CONFLICT"}):
             with e.begin() as c:insert_event(c,holder["params"],event_kind=kind)
+    def release_claim(*args,**kwargs):
+        releases.append(True)
+        with patch.object(repos,"_get_engine_or_none",return_value=e), \
+             patch.dict(os.environ,{"WSL_RUN_MARKET":"US"}):
+            return actual_release(*args,**kwargs)
+    def release_stage(*args,**kwargs):
+        stage_releases.append(True)
+        with patch.object(repos,"_get_engine_or_none",return_value=e), \
+             patch.dict(os.environ,{"WSL_RUN_MARKET":"US"}):
+            return actual_stage_release(*args,**kwargs)
     m.setattr(repos,"claim_execution_action",claim)
     m.setattr(repos,"reserve_us_profit_capture_stage_after_claim",reserve_wrapper)
     m.setattr(repos,"verify_us_tp_claim_stage_at_http_boundary",verify_wrapper)
     m.setattr(repos,"record_execution_action_observation",observe)
+    if submit_arm is not None:
+        m.setattr(repos,"release_execution_action_before_submit",release_claim)
+        m.setattr(repos,"release_us_profit_capture_pre_http_abort",release_stage)
     m.setattr(order_journal,"append_order_event",append)
     class FakeNativeBroker:
         _env="practice"
@@ -451,12 +468,33 @@ def actual_router_case(e,m,arm,suffix,*,foreign_journal=False,submit_arm=None,su
         assert "BROKER_SUBMIT_ABORTED_PRE_IO" in journal
     elif submit_fault:
         assert result.get("broker_submit") is False and not posts,result
-        assert "BROKER_SUBMIT_ABORTED_PRE_IO" in journal
         with e.connect() as c:
-            attempt=c.execute(text("SELECT attempt_state FROM us_execution_attempts WHERE attempt_id=:attempt"),holder["params"]).scalar_one()
-            # Existing recovery may leave the stage fenced; it must not claim
-            # that a wrong/latest/uncertain attempt newly reached SUBMITTED.
+            p=holder["params"]
+            attempt=c.execute(text("SELECT attempt_state FROM us_execution_attempts WHERE attempt_id=:attempt"),p).scalar_one()
+            claim_state=c.execute(text("SELECT action_state FROM us_execution_claims WHERE action_key=:action"),p).scalar_one()
+            intent_state=c.execute(text("SELECT status FROM us_order_intents WHERE client_order_key=:key"),p).scalar_one()
+        if submit_fault=="rollback":
+            # A benign local transition rollback has no contradictory older
+            # evidence. The exact durable current abort may safely release
+            # current Claim/stage and terminalize the intent for reevaluation.
+            assert attempt=="ABANDONED_PRE_SUBMIT" and claim_state=="OPEN"
+            assert releases==stage_releases==[True]
+            assert "BROKER_SUBMIT_ABORTED_PRE_IO" in journal
+            assert "BROKER_SUBMIT_PRE_IO_AUTHORITY_CONFLICT" not in journal
+            assert snapshot(e,p)["stage_status"]=="NOT_TRIGGERED" and intent_state=="BLOCKED"
+            assert result.get("fresh_signal_required") is True
+            assert result.get("retry_order") is False
+            assert result.get("requires_reconcile") is False
+        else:
+            assert result.get("requires_reconcile") is True and result.get("retry_order") is False
+            assert "BROKER_SUBMIT_PRE_IO_AUTHORITY_CONFLICT" in journal
+            assert "BROKER_SUBMIT_ABORTED_PRE_IO" not in journal
+            assert releases==stage_releases==[]
+            assert snapshot(e,p)["stage_status"]=="PENDING" and intent_state=="PENDING"
+            # Current callback has not sent; historical evidence still fences
+            # false release. No newer/foreign/uncertain row is rewritten.
             assert attempt==("UNRESOLVED" if submit_fault=="ambiguous_current" else "CREATED"),attempt
+            assert claim_state==("UNCERTAIN" if submit_fault=="ambiguous_current" else "IN_FLIGHT")
     else:
         assert result["status"]=="ACK",result
         assert posts==[("GILD",2,104.)]
@@ -555,3 +593,16 @@ def test_actual_callback_active_tp_submit_history_full_route(amgn_pg_engine,monk
     print("US_TP_SUBMITTED_FULL_CALLBACK_REAL_PG",{
         arm:{k:stats([r[k] for r in rows]) for k in rows[0]}
         for arm,rows in samples.items()})
+
+
+def test_native_tp_conflict_journal_is_not_unsent_release_certificate():
+    from trader.us.execution.order_journal import proven_unsent_attempts,broker_submission_possible_for_client_key
+    common={"client_order_key":"fixture-key","submit_attempt_id":"fixture-attempt"}
+    evidence=[{**common,"event_type":"BROKER_SUBMIT_STARTED"},
+              {**common,"event_type":"BROKER_SUBMIT_PRE_IO_AUTHORITY_CONFLICT"}]
+    assert proven_unsent_attempts(evidence)==set()
+    assert broker_submission_possible_for_client_key(evidence,"fixture-key") is True
+    benign=[{**common,"event_type":"BROKER_SUBMIT_STARTED"},
+            {**common,"event_type":"BROKER_SUBMIT_ABORTED_PRE_IO"}]
+    assert proven_unsent_attempts(benign)=={("fixture-key","fixture-attempt")}
+    assert broker_submission_possible_for_client_key(benign,"fixture-key") is False
