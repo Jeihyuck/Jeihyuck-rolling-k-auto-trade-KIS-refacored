@@ -25,8 +25,15 @@ import unittest
 
 
 class StaleEntryRecovery(unittest.TestCase):
-    setUp=lifecycle.PreparedLifecycle.setUp
-    tearDown=lifecycle.PreparedLifecycle.tearDown
+    def setUp(self):
+        # The paired benchmark owns sequential isolated fixtures itself.
+        # A second outer fixture collides on the same loopback PG account.
+        if self._testMethodName != "test_paired_healthy_and_recovery_timing":
+            lifecycle.PreparedLifecycle.setUp(self)
+
+    def tearDown(self):
+        if self._testMethodName != "test_paired_healthy_and_recovery_timing":
+            lifecycle.PreparedLifecycle.tearDown(self)
     count=lifecycle.PreparedLifecycle.count
     make=lifecycle.PreparedLifecycle.make
     holdings=lifecycle.PreparedLifecycle.holdings
