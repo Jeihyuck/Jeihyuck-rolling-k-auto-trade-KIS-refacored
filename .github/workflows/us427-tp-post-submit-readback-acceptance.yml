@@ -7,7 +7,13 @@ on:
       - '.github/workflows/us427-tp-post-submit-readback-acceptance.yml'
       - 'trader/us/execution/order_router.py'
       - 'trader/us/execution/kis_us_client.py'
+      - 'trader/us/db/repos.py'
+      - 'tests/us/test_us_20261231_tp_current_proof_pg.py'
+      - 'tests/us/test_us_buy_preclaim_fastpath_20261230.py'
+      - 'tests/us/test_us_scheduled_buy_protection_boundary_20261231.py'
       - 'tests/us/test_us_20261203_tp_late_quote_refresh.py'
+      - 'tests/us/test_us_20261231_tp_submitted_cache_bound.py'
+      - 'tests/us/test_cc_us_tp_expiry_native.py'
       - 'tests/us/test_us_tp_post_quote_authority_20261106.py'
 
 permissions:
@@ -35,6 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -45,5 +52,54 @@ jobs:
         run: |
           python -m pytest -q \
             tests/us/test_us_20261203_tp_late_quote_refresh.py \
+            tests/us/test_us_20261231_tp_submitted_cache_bound.py \
+            tests/us/test_cc_us_tp_expiry_native.py \
             tests/us/test_us_tp_post_quote_authority_20261106.py \
-            tests/us/test_us_20261117_all_symbols_review_p0.py
+            tests/us/test_us_20261117_all_symbols_review_p0.py \
+            -k 'not operating_43_result_partition_replay'
+      - name: Mandatory exact operating SHA 43-route synthetic replay
+        env:
+          US_TP_43_SYNTHETIC_REPLAY: '1'
+        run: python -m pytest -q -s tests/us/test_us_20261231_tp_submitted_cache_bound.py -k operating_43_result_partition_replay
+
+  native-tp-proof-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: tp_http_proof
+        ports: ['55438:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d tp_http_proof"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      PYTHONPATH: .
+      KIS_ENV: practice
+      DRY_RUN: '1'
+      US_ORDER_ARMED: '0'
+      US_KIS_ORDER_ALLOWED: '0'
+      ALLOW_REAL_ORDER: '0'
+      KIS_HTTP_BLOCK: '1'
+      US_TP_HTTP_PROOF_TEST_PG: '1'
+      PBCORE_TEST_POSTGRES_URL: 'postgresql+psycopg://fixture:fixture@127.0.0.1:55438/us_ci'
+      DATABASE_URL: ''
+      PBCORE_DB_URL: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt pytest 'psycopg[binary]'
+      - run: python -m pytest -q -s tests/us/test_us_20261231_tp_current_proof_pg.py
+      - run: >-
+          python -m pytest -q
+          tests/us/test_us_scheduled_buy_protection_boundary_20261231.py

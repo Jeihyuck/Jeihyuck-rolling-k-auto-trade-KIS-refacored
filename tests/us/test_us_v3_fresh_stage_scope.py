@@ -4,7 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
-import hashlib, os, statistics, time, uuid
+import hashlib, os, random, statistics, time, uuid
 from unittest.mock import patch
 
 import pytest
@@ -110,10 +110,14 @@ def stats(values):
     return {"mean_ms":statistics.mean(v),"p50_ms":statistics.median(v),
             "p95_ms":v[(95*len(v)+99)//100-1],"max_ms":max(v)}
 
-def replay(e,items,flag):
+def replay(e,items,flag,*,delay_sql=.002,delay_checkout=.001):
     counts={"cursor":0,"checkout":0}
-    def cursor(*a):counts["cursor"]+=1;time.sleep(.002)
-    def checkout(*a):counts["checkout"]+=1;time.sleep(.001)
+    def cursor(*a):
+        counts["cursor"]+=1
+        if delay_sql:time.sleep(delay_sql)
+    def checkout(*a):
+        counts["checkout"]+=1
+        if delay_checkout:time.sleep(delay_checkout)
     sa.event.listen(e,"before_cursor_execute",cursor);sa.event.listen(e,"checkout",checkout)
     try:
         with patch.dict(os.environ,{"US_V3_STAGE_SCOPE_ONE_QUERY_ENABLED":flag}):
@@ -140,24 +144,44 @@ def test_actual_two_v3_evaluations_5_10_15_same_sell_decisions():
             # sell V3 strategy evaluations, not a complete BUY evaluation.
             candidates=list(SYMS[:4])+["EXAA","EXBB","EXCC","EXDD"]
             assert len(candidates)==8
-            samples={"0":[],"1":[]};counts={}
-            for repeat in range(4):
-                pair={}
-                for flag in ("0","1"):
-                    seed(e,items);pair[flag]=replay(e,items,flag)
-                    if repeat:samples[flag].append(pair[flag][-1])
-                a,b=pair["0"],pair["1"]
-                assert a[0]==b[0]
-                assert len(a[0])==2*n and any(x["action"]=="SELL" for x in a[0])
-                assert a[1]["checkout"]==4*n and b[1]["checkout"]==2*n
-                assert a[1]["cursor"]==6*n and b[1]["cursor"]==2*n
-                counts={f:pair[f][1] for f in ("0","1")}
-            assert stats(samples["1"])["mean_ms"]<stats(samples["0"])["mean_ms"]
-            assert stats(samples["1"])["p95_ms"]<stats(samples["0"])["p95_ms"]
-            print("US_V3_STAGE_FRESH_ACTUAL_EVALUATOR_SYNTHETIC",{
-                "holdings":n,"unchanged_candidates":8,"repeats":3,
-                "delay_sql_ms":2,"delay_checkout_ms":1,"counts":counts,
-                "baseline":stats(samples["0"]),"optimized":stats(samples["1"])})
+            # The prior 3 fixed-order pairs make nearest-rank p95 the
+            # maximum, and always run the baseline before the optimized
+            # arm. Preserve the actual wall-time gate with balanced seeded
+            # pairs and no post-hoc retry, filtering, or trimming.
+            for delay_sql,delay_checkout,repeats in ((.002,.001,24),(0,0,12)):
+                samples={"0":[],"1":[]};counts={};deltas=[]
+                schedule=[("0","1"),("1","0")]*(repeats//2)
+                random.Random(20261231+n).shuffle(schedule)
+                # One predetermined warmup per orientation.
+                for repeat,order in enumerate([("0","1"),("1","0")]+schedule):
+                    pair={}
+                    for flag in order:
+                        seed(e,items)
+                        pair[flag]=replay(e,items,flag,delay_sql=delay_sql,
+                                          delay_checkout=delay_checkout)
+                        if repeat>=2:samples[flag].append(pair[flag][-1])
+                    a,b=pair["0"],pair["1"]
+                    assert a[0]==b[0]
+                    assert len(a[0])==2*n and any(x["action"]=="SELL" for x in a[0])
+                    assert a[1]["checkout"]==4*n and b[1]["checkout"]==2*n
+                    assert a[1]["cursor"]==6*n and b[1]["cursor"]==2*n
+                    actual={f:pair[f][1] for f in ("0","1")}
+                    if counts:assert actual==counts
+                    counts=actual
+                    if repeat>=2:deltas.append(a[-1]-b[-1])
+                baseline=stats(samples["0"]); optimized=stats(samples["1"])
+                print("US_V3_STAGE_FRESH_ACTUAL_EVALUATOR_SYNTHETIC",{
+                    "holdings":n,"unchanged_candidates":8,"repeats":repeats,
+                    "delay_sql_ms":delay_sql*1000,"delay_checkout_ms":delay_checkout*1000,
+                    "counts":counts,"baseline":baseline,"optimized":optimized,
+                    "paired_wins":sum(d>0 for d in deltas),
+                    "paired_delta_ms":stats(deltas),"raw_ms":samples})
+                # Zero-delay host timings are an additional observation.
+                # The original controlled mean AND p95 gate stays strict.
+                if delay_sql:
+                    assert optimized["mean_ms"]<baseline["mean_ms"]
+                    assert optimized["p95_ms"]<baseline["p95_ms"]
+
 
 def test_prior_epoch_precedence_and_changed_stage_between_checks():
     with fixture_db() as e:
