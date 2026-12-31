@@ -74,13 +74,18 @@
   "prior_validation_heads": [
     "e386e1c2df4c8b639e69236fadaee37e7d58b58b",
     "e5ac9024ae0f64d7811526d4dc8b45c364e05c13",
-    "f1595e256e4954b7ba99da6ed732bc119ab7a9e9"
+    "f1595e256e4954b7ba99da6ed732bc119ab7a9e9",
+    "645af12775f52f0dc978a078f7fda9091e80c036"
   ],
   "prior_validation_run_ids": [
     52873082724,
     52874260226,
-    52875146433
+    52875146433,
+    52877948389
   ],
   "actual_model": "High reasoning selected; inherited runtime model ID unavailable.",
-  "fixture_patch": "fa60656d97182d3cb5085d62428aca27f33b7fe0"
+  "fixture_patch": "fa60656d97182d3cb5085d62428aca27f33b7fe0",
+  "lifecycle_validation_source": "da36d8804703dd854cd324397565129716dd2747",
+  "port_overlay": "test-only localhost ports after immutable tree recording; every file hash logged",
+  "fixture_fix": "actual NativeProvider.get_current_price with raw synthetic REST response, native acquisition clock, explicit stale/unknown negatives; disposable PG clone URL"
 }

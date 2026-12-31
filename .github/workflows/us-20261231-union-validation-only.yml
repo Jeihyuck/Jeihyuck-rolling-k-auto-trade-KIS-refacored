@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [buy, partial, full, outage, coverage, simultaneous, strategy, starvation_ready, starvation_writer_loss, stage4, components]
+        kind: [buy, partial, full, outage, coverage, simultaneous, strategy, starvation_ready, starvation_writer_loss, stage4, components, lifecycle_exact]
     services:
       postgres:
         image: postgres:16
@@ -26,12 +26,13 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: us_ci
-        ports: [5432:5432, 55437:5432, 55438:5432, 55439:5432, 55440:5432, 55441:5432]
+        ports: [5432/tcp]
         options: >-
           --health-cmd "pg_isready -U postgres -d us_ci"
           --health-interval 5s --health-timeout 5s --health-retries 20
     env:
-      PBCORE_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/us_ci
+      PGPORT: ${{ job.services.postgres.ports[5432] }}
+      PBCORE_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/us_ci
       DRY_RUN: "1"
       KIS_ENV: practice
       STRATEGY_ENV: practice
@@ -61,9 +62,9 @@ jobs:
       - name: Local fake PostgreSQL fixtures only
         run: |
           export PGPASSWORD=postgres
-          psql -h 127.0.0.1 -U postgres -d us_ci -v ON_ERROR_STOP=1 -c "CREATE ROLE fixture WITH LOGIN SUPERUSER PASSWORD 'fixture'"
-          for db in coverage_fixture us_stage4_health us_legacy_snapshot us_atomic_hwm us_claim_replay tp_http_proof tqqq_recovery; do
-            psql -h 127.0.0.1 -U postgres -d us_ci -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db OWNER fixture"
+          psql -h 127.0.0.1 -p "$PGPORT" -U postgres -d us_ci -v ON_ERROR_STOP=1 -c "CREATE ROLE fixture WITH LOGIN SUPERUSER PASSWORD 'fixture'"
+          for db in coverage_fixture us_stage4_health us_legacy_snapshot us_atomic_hwm us_claim_replay tp_http_proof tqqq_recovery us_lifecycle_noop; do
+            psql -h 127.0.0.1 -p "$PGPORT" -U postgres -d us_ci -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db OWNER fixture"
           done
           mkdir -p "$RUNNER_TEMP/u1231-results"
           cat > "$RUNNER_TEMP/u1231_isolate.py" <<'PY'
@@ -77,8 +78,10 @@ jobs:
           import pytest
           raise SystemExit(pytest.main(sys.argv[1:]))
           PY
+      - name: Rebind test-only fixture URLs to assigned local port
+        run: python validation/us_20261231_test_port_overlay.py "$RUNNER_TEMP/u1231-base" "$RUNNER_TEMP/u1231-candidate"
       - name: Same-input real Tick and Stage4 fake transport
-        if: matrix.kind != 'components'
+        if: matrix.kind != 'components' && matrix.kind != 'lifecycle_exact'
         shell: bash
         run: |
           set +e
@@ -133,26 +136,46 @@ jobs:
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           US_TQQQ_RECOVERY_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_pb1_recovery_hard_stop_20261230.py tests/us/test_us_tqqq_recovery_watch_20261230.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/recovery_watch_pg.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
-          US_COVERAGE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:5432/coverage_fixture python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_legacy_coverage_postgres_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/legacy_coverage.log"
+          US_COVERAGE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/coverage_fixture python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_legacy_coverage_postgres_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/legacy_coverage.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           US_ATOMIC_HWM_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_native_exit_quote_refresh_20261231.py tests/us/test_us_atomic_hwm_noop.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/native_quote.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           US_STAGE4_HEALTH_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_stage4_fresh_health_snapshot_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/authority.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
-          US_LEGACY_SNAPSHOT_TEST_PG=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:55440/us_legacy_snapshot python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_legacy_snapshot_lineage_batch_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/legacy_snapshot.log"
+          US_LEGACY_SNAPSHOT_TEST_PG=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/us_legacy_snapshot python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_legacy_snapshot_lineage_batch_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/legacy_snapshot.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
-          US_COMPLETED_CLAIM_TEST_PG=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:55441/us_claim_replay python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_stage4_completed_claim_replay_20261231.py tests/us/test_us_stage4_terminal_witness_20261231.py tests/us/test_us_stage4_native_attribution_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/claim.log"
+          US_COMPLETED_CLAIM_TEST_PG=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/us_claim_replay python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_stage4_completed_claim_replay_20261231.py tests/us/test_us_stage4_terminal_witness_20261231.py tests/us/test_us_stage4_native_attribution_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/claim.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           US_TP_43_SYNTHETIC_REPLAY=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_20261231_tp_submitted_cache_bound.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/route_43.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           US_TP_HTTP_PROOF_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_20261231_tp_current_proof_pg.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/current_tp_http.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
-          US_SCOPED_PRECLAIM_PERF=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:55439/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_preclaim_scoped_worker_and_atomic_sell_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/preclaim_atomic.log"
+          US_SCOPED_PRECLAIM_PERF=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_preclaim_scoped_worker_and_atomic_sell_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/preclaim_atomic.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_buy_preclaim_fastpath_20261230.py -k scheduled_standard_buy_requires_current_protection 2>&1 | tee "$RUNNER_TEMP/u1231-results/current_buy_http.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
-          US_TP_RESERVE_PERFORMANCE=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:55437/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_tp_stage_reserve_current_proof_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/tp_reserve_current.log"
+          US_TP_RESERVE_PERFORMANCE=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_tp_stage_reserve_current_proof_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/tp_reserve_current.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          exit "$RC"
+      - name: Exact base and C-only lifecycle timing; original gate unchanged
+        if: matrix.kind == 'lifecycle_exact'
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          RC=0
+          git worktree add --detach "$RUNNER_TEMP/u1231-c-only" 5988b6f9dd0447db37d5818a161248f4a8dacdf2
+          [[ "$?" = 0 ]] || exit 1
+          for path in tests/us/test_us_lifecycle_exact_noop_read.py trader/us/position_lifecycle_state.py trader/us/pb1/us_exit_engine.py trader/us/position_contract_provenance.py trader/us/entry_exit_contract.py; do
+            test "$(git rev-parse 4b21e46253ae6ef0b6160c1f997172de3c5c6120:$path)" = "$(git rev-parse 5988b6f9dd0447db37d5818a161248f4a8dacdf2:$path)" || exit 1
+          done
+          python validation/us_20261231_test_port_overlay.py "$RUNNER_TEMP/u1231-c-only"
+          US_LIFECYCLE_EXACT_NOOP_TEST_PG=1 python validation/us_20261231_lifecycle_exact.py --base "$RUNNER_TEMP/u1231-base" --candidate "$RUNNER_TEMP/u1231-c-only" --pairs 40 2>&1 | tee "$RUNNER_TEMP/u1231-results/lifecycle_exact_pairs.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          for arm in base c-only candidate; do
+            (cd "$RUNNER_TEMP/u1231-$arm" && US_LIFECYCLE_EXACT_NOOP_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_lifecycle_exact_noop_read.py::test_actual_lifecycle_noop_scope_and_sell_parity_5_10_15) 2>&1 | tee "$RUNNER_TEMP/u1231-results/lifecycle_$arm.log"
+            [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          done
           exit "$RC"
       - uses: actions/upload-artifact@v4
         if: always()

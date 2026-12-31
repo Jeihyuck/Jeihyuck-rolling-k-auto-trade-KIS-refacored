@@ -81,7 +81,13 @@ elif kind in ("coverage","simultaneous"):
     if kind=="coverage":
         out["candidate_skip_recovered"]=exact and all(all(not t["entry_blocked_after"] for t in x["skipped_ticks"]) for x in raw["candidate"])
         out["candidate_buy_acceptor_reached"]=exact and all(x["recovered_buy_reached_acceptor"] for x in raw["candidate"])
-        out["candidate_max_gap_le_60"]=exact and all(x.get("max_gap_sec") is not None and float(x["max_gap_sec"])<=60 for x in raw["candidate"])
+        out["candidate_actual_native_quote_receipt"]=exact and all(any(t["native_price_receipts"]>0 and t["native_price_source_counts"].get("KIS_LIVE",0)>0 and t["qualified_evaluations"]==x["count"] for t in tick["candidate"] if t["count"]==x["count"] and t["case_rep"]==x["case_rep"]) for x in raw["candidate"])
+        passed=passed and out["candidate_actual_native_quote_receipt"]
+        out["candidate_max_gap_le_60"]=exact and all(x.get("max_gap_sec") is not None and float(x["max_gap_sec"])<=60 for x in raw["candidate"]) and all(x["qualified_evaluations"]==x["count"] for x in tick["candidate"] if x["full_roster"] and x["authoritative"] and x["tick"] not in {5,6,7}) and all(any(t["qualified_evaluations"]==x["count"] for t in tick["candidate"] if t["count"]==x["count"] and t["case_rep"]==x["case_rep"]) for x in raw["candidate"])
+        negatives={s:bykey(rows(s,"US_P0_NEGATIVE_QUOTE="),("count","case_rep","defect")) for s in arms}
+        expected_neg={(n,r,d) for n,r in expected for d in ("STALE","UNKNOWN_SOURCE")}
+        out["negative_quote_safety"]=all(set(negatives[s])==expected_neg and all(x["qualified"]==0 and x["entry_blocked"] and not any(o[0]=="BUY" for o in x["broker_calls"]) for x in negatives[s].values()) for s in arms)
+        passed=passed and out["negative_quote_safety"]
         # A valid signal should reach risk after real evidence; no BUY required
         # if independent safety/strategy checks deny execution.
         passed=passed and out["candidate_skip_recovered"] and out["candidate_buy_acceptor_reached"] and out["candidate_max_gap_le_60"]

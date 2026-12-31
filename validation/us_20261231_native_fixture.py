@@ -198,10 +198,18 @@ def seed(engine, account, count, case_key):
 class Broker:
     def __init__(self,positions,raw):
         self.positions=positions;self.raw=raw;self.calls=[];self.callback=None;self.boundary=None;self.sell_boundary=None;self.sell_posts=0
-        self._cano="00000000";self._acnt_prdt_cd="01";self._env="practice"
+        self._cano="00000000";self._acnt_prdt_cd="01";self._env="practice";self.quote_fixture=None;self.native_price_calls=[]
     def get_us_fills_today(self, **kw):
         return copy.deepcopy(self.raw)
     def get_orderable_cash(self, **kwargs): return 100000.
+    def get_us_price(self,symbol,exchange,**kwargs):
+        # Fake transport boundary: raw REST response and source time generated
+        # once at acquisition, never refreshed by the production consumer.
+        assert callable(self.quote_fixture)
+        time.sleep(.005)
+        raw=self.quote_fixture(symbol)
+        self.native_price_calls.append((symbol,exchange,raw["_quote_asof_epoch"],raw["_quote_source"]))
+        return raw
     def get_us_balance(self, **kwargs):
         # Synthetic but native-shaped full three-venue source, including
         # explicit empty venues and exact original rows. No invented
@@ -234,7 +242,10 @@ class Provider:
     get_fills_by_order_no=NativeProvider.get_fills_by_order_no
     get_order_lookup_provenance=NativeProvider.get_order_lookup_provenance
     def __init__(self,broker,offline=False):
-        self._offline=offline;self._env="practice";self._tick_context=None;self.broker=broker;self.balance_calls=0;self.quote_override={};self.decision_now=NOW;self.native_source=False;self.fail_balance=False;self.strategy_clock_source=False
+        self._offline=offline;self._env="practice";self._tick_context=None;self.broker=broker;self.balance_calls=0;self.quote_override={};self.decision_now=NOW;self.native_source=False;self.fail_balance=False;self.strategy_clock_source=False;self.native_quote_defect=None
+        self._cache_enabled=False;self._price_cache={};self._stage_cancel_event=None;self.stats={}
+        self.broker.quote_fixture=self._native_raw_quote
+    _stage_cancelled=NativeProvider._stage_cancelled
     def _get_client(self): return self.broker
     def get_balance(self,force_refresh=False,**kwargs):
         self.balance_calls+=1;time.sleep(.005)
@@ -262,7 +273,19 @@ class Provider:
             "holdings_market_value_usd":total,"account_equity_usd":150000.,
             "account_equity_source":"kis_broker_authoritative"}
     def get_orderable_cash(self,**kwargs): time.sleep(.005);return 100000.
+    def _native_raw_quote(self,symbol):
+        last=self.quote_override.get(symbol,100.0 if symbol in HOLD else 10.)
+        source_at=(self.decision_now if self.strategy_clock_source else datetime.now(timezone.utc))
+        source="KIS_LIVE"
+        if self.native_quote_defect=="STALE": source_at-=timedelta(seconds=122000)
+        if self.native_quote_defect=="UNKNOWN_SOURCE": source="WS_FIXTURE"
+        return {"rt_cd":"0","output":{"last":str(last),"open":str(last),"high":str(last),
+                    "low":str(last),"tvol":"100000","bid":str(last-.01),"ask":str(last+.01)},
+                "_quote_source":source,"_quote_quality":"FRESH",
+                "_quote_asof_epoch":source_at.timestamp(),"_quote_age_sec":122000.0 if self.native_quote_defect=="STALE" else 0.0}
     def get_current_price(self,symbol,exchange,**kwargs):
+        if self.native_source or self.strategy_clock_source:
+            return NativeProvider.get_current_price(self,symbol,exchange,**kwargs)
         time.sleep(.005)
         last=self.quote_override.get(symbol,100.0 if symbol in HOLD else 10.)
         return {"last":last,"bid":last-.01,"ask":last+.01,"asof":self.decision_now.isoformat(),
@@ -357,6 +380,11 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
     assert us_config.is_paper_order_allowed()
     account=get_account_key(env="practice")
     engine=amgn_pg_engine
+    # The actual PREP observer resolves its epoch through the global engine.
+    # Point it only at the asserted disposable native PG clone, never a
+    # configured operating URL. The fixture role is synthetic.
+    monkeypatch.setenv("PBCORE_DB_URL",engine.url.render_as_string(hide_password=False))
+    monkeypatch.setenv("DATABASE_URL",engine.url.render_as_string(hide_password=False))
     case_key=f"{case_kind}-{count}-{case_rep}"
     positions,raw=seed(engine,account,count,case_key)
     broker=Broker(positions,raw);provider=Provider(broker)
@@ -450,6 +478,10 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
         monkeypatch.setenv("US_ENTRY_OPPORTUNITY_LIVE_CLOCK","0")
         monkeypatch.setenv("US_WS_COLLECTOR_ENABLED","0")
         provider.strategy_clock_source=True
+        # Use the production provider REST fallback with a synthetic raw
+        # broker response; no network or invented collector generations.
+        monkeypatch.setenv("US_WS_COLLECTOR_ENABLED","1")
+        monkeypatch.setattr("trader.marketdata.us_ws_collector.get_quote",lambda *a,**kw:None)
         monkeypatch.setattr(observer,"_US_PROJECT_ROOT",tmp_path)
         verified_scope=observer.resolve_locked_scope(env="practice")
         monkeypatch.setenv("US_ENTRY_WINDOW_SCOPE",verified_scope)
@@ -587,7 +619,11 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             # code; fake transport does not claim real limiter throughput.
             monkeypatch.setenv("US_SHARED_KIS_LIMITER_ENABLED","1")
             from trader.us.execution import kis_us_client
-            monkeypatch.setattr(kis_us_client,"KisUSClient",lambda **_kwargs:broker)
+            class IsolatedNativeClientFactory:
+                def __new__(cls,*_args,**_kwargs): return broker
+            monkeypatch.setattr(kis_us_client,"KisUSClient",IsolatedNativeClientFactory)
+            monkeypatch.setenv("US_WS_COLLECTOR_ENABLED","1")
+            monkeypatch.setattr("trader.marketdata.us_ws_collector.get_quote",lambda *a,**kw:None)
             # Actual native-scope producer and persistent parent tracker;
             # same parent decision contract as trade_session_runner. No
             # synthetic coverage OK or forged quote timestamps/authority.
@@ -603,7 +639,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 ready(("cycle",broker.raw,broker.positions),allow_pending=True)
                 old=monitor.check(time.monotonic(),force=True)
                 blocked=bool(old.get("entry_blocked"))
-                before_calls=len(broker.calls); before_balance=provider.balance_calls
+                before_calls=len(broker.calls); before_balance=provider.balance_calls; before_native_prices=len(broker.native_price_calls)
                 seen.clear();passes.clear();sell_observed.clear();protection_callbacks.clear()
                 captured.clear();hits.clear()
                 sa.event.listen(engine,"before_cursor_execute",sql_counter)
@@ -676,6 +712,8 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                     tracked_active=snapshot.get("active_count",0),coverage_status=snapshot.get("status"),
                     entry_blocked_after=bool(snapshot.get("entry_blocked")),gap_sec=snapshot.get("max_gap_sec"),
                     max_confirmed_gap_sec=snapshot.get("max_confirmed_gap_sec"),balance_reads=provider.balance_calls-before_balance,
+                    native_price_receipts=len(broker.native_price_calls)-before_native_prices,
+                    native_price_source_counts=dict(Counter(x[3] for x in broker.native_price_calls[before_native_prices:])),
                     broker_calls=new_calls,tick_wall_sec=elapsed,sql=dict(captured),result_status=result.get("status"),
                     result_reason=result.get("reason"),handoff_status=snapshot.get("handoff_status"),
                     sell_signal_to_fake_prehttp_s=(broker.sell_boundary-sell_observed["AAPL"] if
@@ -813,21 +851,35 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             r,s=observed_tick(2,3,monitor)
             r,s=observed_tick(3,3,monitor)
             r,s=observed_tick(4,3,monitor)
+            # Adversarial source/time replay: genuine newly received quote
+            # cannot launder a stale original source timestamp or unknown
+            # source. The same candidate signal is requested, never forced.
+            positive["enabled"]=True
+            for i,defect in [(5,"STALE"),(6,"UNKNOWN_SOURCE")]:
+                provider.native_quote_defect=defect
+                r,s=observed_tick(i,1,monitor)
+                assert reports[-1]["qualified_evaluations"]==0 and s.get("entry_blocked"),(defect,reports[-1])
+                assert not any(x[0]=="BUY" for x in reports[-1]["broker_calls"]),(defect,reports[-1])
+                print("US_P0_NEGATIVE_QUOTE="+json.dumps(dict(count=count,case_rep=case_rep,defect=defect,qualified=reports[-1]["qualified_evaluations"],broker_calls=reports[-1]["broker_calls"],entry_blocked=s.get("entry_blocked")),sort_keys=True))
+            provider.native_quote_defect=None
+            positive["enabled"]=False
+            # Clear observation counters, not any broker/order history.
+            positive["acceptor_calls"]=0;positive["accepted"].clear();positive["acceptor_denials"].clear()
             provider.fail_balance=True
-            r,s=observed_tick(5,1,monitor)
+            r,s=observed_tick(7,1,monitor)
             assert s.get("entry_blocked"),("failed balance must remain fenced",reports[-1])
             provider.fail_balance=False
-            r,s=observed_tick(6,1,monitor)
+            r,s=observed_tick(8,1,monitor)
             # A resumed session must not inherit stale execution authority.
             monitor.end(time.monotonic())
             pm=PersistentProtectionCoverage(directory=tmp_path/"coverage",scope=monitor_scope,trade_date=TD,session="afternoon",now=time.monotonic())
             prior_protection_balance=None
             inherited=pm.check(time.monotonic(),force=True)
             assert inherited.get("entry_blocked"),("handoff inherited execution rights",inherited)
-            r,s=observed_tick(7,1,pm,"afternoon")
+            r,s=observed_tick(9,1,pm,"afternoon")
             provider.quote_override["GD"]=382.69
             positive["enabled"]=True
-            r,s=observed_tick(8,1,pm,"afternoon")
+            r,s=observed_tick(10,1,pm,"afternoon")
             assert len(broker.calls)<=1,broker.calls
             print("US_P0_COVERAGE_RESULT="+json.dumps(dict(count=count,case_rep=case_rep,
                 actual_entry_eval_count=sum(x["actual_entry_eval"] for x in reports),
