@@ -41,7 +41,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install isolated DB test dependencies
-        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 PyYAML==6.0.5
       - name: Paired exact-base native HOLD, prepared BUY and takeover fault
         run: |
           rm -f .env .env.local .env.price_limit
