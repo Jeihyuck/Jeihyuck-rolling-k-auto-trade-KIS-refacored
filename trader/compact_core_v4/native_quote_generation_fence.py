@@ -44,6 +44,19 @@ class NativeQuoteGenerationFence:
             gate,owner=self._bound
             return event.scope==self.scope and gate.is_event_current(owner,event)
 
+    def read_bound_observation(self,gate,owner,symbol,**freshness):
+        """Read exact current native source for an independent observer.
+
+        Matching generation/sequence alone cannot prove a packet was from
+        this runtime's bound publisher. No broker or order authority.
+        """
+        with self._guard:
+            if (self._bound is None or self._bound[0] is not gate
+                    or self._bound[1]!=owner or owner.scope!=self.scope):
+                return None
+            quote=gate.read(self.scope,symbol,**freshness)
+            return quote if quote is not None and self.current(quote.event) else None
+
     @staticmethod
     def deadline_digest(event_id,event_digest,action_key,attempt_id,deadline):
         return sha256(_dump([event_id,event_digest,action_key,attempt_id,deadline]).encode()).hexdigest()
