@@ -30,7 +30,7 @@ class DriverStop:
     pending: tuple[str,...]=()
 
 
-class IsolatedUSSessionDriver:
+class _IsolatedOwnedProtectionDriver:
     """One explicit, bounded isolated session owner; no TTL takeover.
 
     Receiver never runs a DB worker. A fixed worker per originally subscribed
@@ -40,13 +40,18 @@ class IsolatedUSSessionDriver:
     Current receipt, historical audit and boundary recovery each have their
     own worker. No lock is held during a callback or source read.
     """
+    _runtime_type=IsolatedPreparedUSSessionRuntime
+    _dedicated_symbol="TQQQ"
+    _market="US"
+    _urgent_expected=frozenset({"holdings","position","evidence","max_quote_age","native_price_field"})
+
     def __init__(self, *, coordinator, bridge, recovery, evaluate, urgent_inputs,
                  term, interval=.05, protection_workers=2):
         if (type(coordinator) is not IsolatedWSReconnectCoordinator or coordinator.bridge is not bridge
                 or type(bridge) is not IsolatedNativeQuoteRuntimeBridge or type(recovery) is not IsolatedRecoveryCadence):
             raise ValueError("exact isolated bridge and recovery cadence required")
         rt=bridge._runtime
-        if (type(rt) is not IsolatedPreparedUSSessionRuntime or rt._gateway.engine.dialect.name!="postgresql"
+        if (type(rt) is not self._runtime_type or rt._scope.market!=self._market or rt._gateway.engine.dialect.name!="postgresql"
                 or recovery._runtime is not rt.receipts
                 or recovery._scope!=rt._scope or type(term) is not int or term!=rt._writer_term
                 or not callable(evaluate) or not callable(urgent_inputs)
@@ -72,10 +77,14 @@ class IsolatedUSSessionDriver:
         wanted=bridge._supervisor.ingress._wanted
         return tuple(sorted({sub.symbol for sub in wanted.values()}))
 
+    def _protection_gate(self):return self._rt._protection_gate
+
+    def _source_clock(self):return self._rt._gate.clock()
+
     def _active(self):
-        rt=self._rt
-        return (not self._stop.is_set() and rt._protection_gate.window.allows(
-            rt._scope,Lane.PB1_PROTECTION,rt._protection_gate.clock()))
+        rt=self._rt;gate=self._protection_gate()
+        return (not self._stop.is_set() and gate.window.allows(
+            rt._scope,Lane.PB1_PROTECTION,gate.clock()))
 
     def _native_active(self):
         return self._active() and self._bridge._supervisor.gate.is_current(self._bridge._supervisor.owner)
@@ -92,14 +101,14 @@ class IsolatedUSSessionDriver:
         # one receiver lane now owns both paced requests and correlated ACKs.
         # No quote is eligible before the gate accepts an actual native ACK.
         self._bridge._supervisor.send_step(now_mono=monotonic())
-        outcome=self._bridge.receive_step(received_at=rt._gate.clock(),now_mono=monotonic())
+        outcome=self._bridge.receive_step(received_at=self._source_clock(),now_mono=monotonic())
         return outcome.ingress_status
 
     def _dispatch(self,symbol):
         if not self._native_active():return "NATIVE_OR_SESSION_FENCED"
         status=self._bridge.dispatch_one(symbol)
         if status in ("QUEUED","DUPLICATE"):
-            lane=Lane.INFINITE_PROTECTION if symbol=="TQQQ" else Lane.PB1_PROTECTION
+            lane=Lane.INFINITE_PROTECTION if symbol==self._dedicated_symbol else Lane.PB1_PROTECTION
             self._wake_lane(lane)
         return status
 
@@ -121,6 +130,9 @@ class IsolatedUSSessionDriver:
             # manufacture a retirement, retry or takeover on an exception.
             self._wake_lane(lane)
 
+    def _claim_urgent(self,symbol,inputs):
+        return self._bridge.claim_urgent_native_hard_stop(symbol,term=self._term,**inputs)
+
     def _urgent(self,symbol):
         if not self._native_active():return "NATIVE_OR_SESSION_FENCED"
         if symbol not in self._rt._workset.pb1_holdings:return "NOT_PB1_HOLDING"
@@ -128,16 +140,15 @@ class IsolatedUSSessionDriver:
         # not an independent quote, cash or order authorization.
         inputs=self._urgent_inputs(symbol)
         if inputs is None:return "URGENT_INPUT_UNPROVEN"
-        expected={"holdings","position","evidence","max_quote_age","native_price_field"}
-        if not isinstance(inputs,dict) or set(inputs)!=expected:return "URGENT_INPUT_UNPROVEN"
+        if not isinstance(inputs,dict) or set(inputs)!=self._urgent_expected:return "URGENT_INPUT_UNPROVEN"
         # Memory-only scheduling hint. A newly published event is checked
         # immediately; repeated busy/unproven checks on the same fresh event
         # are paced, not turned into cached authority. The actual bridge
         # independently rereads and validates the native source.
         gate=self._bridge._supervisor.gate;rt=self._rt
-        q=gate.read(rt._scope,symbol,now=rt._gate.clock(),max_source_age=inputs["max_quote_age"],
+        q=gate.read(rt._scope,symbol,now=self._source_clock(),max_source_age=inputs["max_quote_age"],
             max_observed_age=inputs["max_quote_age"],require_two_sided=False)
-        if q is None:return "US_URGENT_NATIVE_QUOTE_UNAVAILABLE"
+        if q is None:return self._market+"_URGENT_NATIVE_QUOTE_UNAVAILABLE"
         key=(q.event.generation,q.event.sequence);now=monotonic()
         with self._guard:
             old=self._urgent_schedule.get(symbol)
@@ -145,7 +156,7 @@ class IsolatedUSSessionDriver:
                 if old[2]:return "URGENT_EVENT_ALREADY_LINKED"
                 if now<old[1]:return "URGENT_RECHECK_NOT_DUE"
             self._urgent_schedule[symbol]=(key,now+max(.25,self._interval),False)
-        claim=self._bridge.claim_urgent_native_hard_stop(symbol,term=self._term,**inputs)
+        claim=self._claim_urgent(symbol,inputs)
         if claim.claim is None:return claim.status
         try:
             status=self._execute(claim.claim)
@@ -241,7 +252,7 @@ class IsolatedUSSessionDriver:
             if now<self._roster_due:return "ROSTER_NOT_DUE"
             self._roster_due=now+.5
         rt=self._rt;g=rt._gateway;w=g.writer;c=g.custody
-        key=dict(market="US",account=sha256(rt._scope.account.encode()).hexdigest())
+        key=dict(market=self._market,account=sha256(rt._scope.account.encode()).hexdigest())
         try:
             with g.engine.connect() as db:
                 rows=db.execute(sa.select(w.c.epoch,w.c.term,c.c.symbol).select_from(w.outerjoin(c,
@@ -339,7 +350,7 @@ class IsolatedUSSessionDriver:
 
     def _health_clock(self):
         """Diagnostic only; the runtime still owns all order-policy clocks."""
-        return self._rt._gate.clock()
+        return self._source_clock()
 
     def _feed_health(self):
         """Memory-only diagnostics; no caller clock under the publisher lock."""
@@ -392,7 +403,7 @@ class IsolatedUSSessionDriver:
         # the already observed clock with conservative elapsed time for the
         # pure session-window check and every captured quote age.
         conservative_now=post+timedelta(seconds=max(0.,end-clock_started))
-        session_active=not self._stop.is_set() and rt._protection_gate.window.allows(
+        session_active=not self._stop.is_set() and self._protection_gate().window.allows(
             rt._scope,Lane.PB1_PROTECTION,conservative_now)
         for symbol,q in sampled.items():
             if feed.get(symbol)=="FRESH_NATIVE_TWO_SIDED" and (
@@ -435,3 +446,7 @@ class IsolatedUSSessionDriver:
                 symbol_faults=dict(self._symbol_faults),
                 protection={k:dict(v,age_ms=(now-v["last"])*1000 if v["last"] is not None else None)
                     for k,v in self._coverage.items()})
+
+
+class IsolatedUSSessionDriver(_IsolatedOwnedProtectionDriver):
+    """Exact audited US owner; common pacing/ownership reused by KR only."""
