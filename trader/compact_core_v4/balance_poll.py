@@ -174,8 +174,14 @@ class IsolatedBalancePoll:
                     db.execute(tbl.update().where(where,tbl.c.physical_token==token).values(**self._physical_clear()))
                     return BalancePollResult("BALANCE_READ_SUPERSEDED")
                 current = writer and writer["epoch"] == scope.epoch and writer["term"] == writer_term
-                if _close_owner is not None and (not current or not _close_owner.locked(db,gateway=self.g,scope=scope,
-                        writer_term=writer_term,account=candidate if verified else None)):
+                if _close_owner is not None:
+                    try:
+                        close_current=current and _close_owner.locked(db,gateway=self.g,scope=scope,
+                            writer_term=writer_term,account=candidate if verified else None)
+                    except RuntimeError as exc:
+                        raise ValueError("retired close owner completion unproven") from exc
+                else:close_current=True
+                if not close_current:
                     # Known synchronous callback returned. This exact token
                     # alone retires, preserving prior generation/failure
                     # counters. A newer WS owner does not inherit old CLOSE
@@ -200,10 +206,14 @@ class IsolatedBalancePoll:
                                 rows=[[r.symbol,r.holding,r.orderable] for r in candidate.rows])
                     db.execute(tbl.update().where(where).values(active_token=None,lease_until_ms=None,failures=0,next_ms=0,
                         verified_token=source_token,verified_source_digest=source_digest,verified_roster=roster,**self._physical_clear()))
-                    if _close_owner is not None and not _close_owner.current(candidate):
-                        # Roll back the source publication if a caller clock
-                        # or elapsed wait consumes its TTL before commit.
-                        raise ValueError("retired close source expired before publication")
+                    if _close_owner is not None:
+                        try:close_current=_close_owner.current(candidate)
+                        except RuntimeError as exc:
+                            raise ValueError("retired close source completion unproven") from exc
+                        if not close_current:
+                            # Roll back the source publication if a caller clock
+                            # or elapsed wait consumes its TTL before commit.
+                            raise ValueError("retired close source expired before publication")
                     return BalancePollResult("BALANCE_SOURCE_VERIFIED", candidate,source_token=source_token)
                 if circuit_ms is not None and current:
                     # A valid local denial reports an already-existing horizon.

@@ -179,6 +179,11 @@ class CloseZeroCandidate(baseline.LateNativeCloseBaseline):
             result,counts=self.run_close(v)
         self.assertEqual([1,1],counts);self.assertEqual("BALANCE_SOURCE_COMPLETION_UNPROVEN",result.source_status)
         self.assertEqual(saved,poll_state());self.assertEqual(prior,self.state(v));tick()
+        saved=poll_state()
+        with patch.object(_CloseSourceOwner,"current",side_effect=RuntimeError("fixture final owner clock failure")):
+            result,counts=self.run_close(v)
+        self.assertEqual([1,1],counts);self.assertEqual("BALANCE_SOURCE_COMPLETION_UNPROVEN",result.source_status)
+        self.assertEqual(saved,poll_state());self.assertEqual(prior,self.state(v));tick()
         # Same-clock newer complete source invalidates earlier captured token.
         old=rt._custody_refresh.refresh
         def superseded(**kw):
@@ -200,8 +205,8 @@ class CloseZeroCandidate(baseline.LateNativeCloseBaseline):
         self.assertEqual([1,1],counts);self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",dict(result.outcomes)[symbol])
         self.assertEqual((False,prior["revision"]+1),(self.state(v)["uncertain"],self.state(v)["revision"]))
         self.assertEqual((["APPLIED","APPLIED"],[(10,v["price"]*10)]),self.states(v))
-        print("OWNED_CLOSE_ZERO_NEGATIVES",dict(market=v["market"],load=self.n,denied=16,late_rollback=True,
-            source_superseded=True,source_sql_rollback=True,source_expiry_rollback=True,fresh_once=True,duplicates=0),flush=True)
+        print("OWNED_CLOSE_ZERO_NEGATIVES",dict(market=v["market"],load=self.n,denied=17,late_rollback=True,
+            source_superseded=True,source_sql_rollback=True,source_expiry_rollback=True,source_runtime_rollback=True,fresh_once=True,duplicates=0),flush=True)
 
     def test_us_negative_original_and_stale(self):self.negatives(self.own_us(False))
     def test_kr_negative_original_and_stale(self):self.negatives(self.own_kr(False))
@@ -253,7 +258,8 @@ class CloseZeroCandidate(baseline.LateNativeCloseBaseline):
         original=baseline.kr.OwnedKRDriver.push
         def one_at_a_time(h,symbol,mark,**kw):
             original(h,symbol,mark,**kw)
-            h.until(lambda:h.driver.health()["protection"].get(symbol,{}).get("count",0)>=1)
+            if hasattr(h,"driver"):
+                h.until(lambda:h.driver.health()["protection"].get(symbol,{}).get("count",0)>=1)
         with patch.object(baseline.kr.OwnedKRDriver,"push",one_at_a_time):
             v=self.own_kr(False)
         self.owner_during_read(v)
