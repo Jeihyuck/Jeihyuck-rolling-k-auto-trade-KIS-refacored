@@ -516,6 +516,7 @@ def _write_us_schedule_health(payload: dict, session: str) -> None:
             "reconcile_liveness_status": payload.get("reconcile_liveness_status", "UNKNOWN"),
             "entry_degraded_reason": payload.get("entry_degraded_reason", ""),
             "entry_eval_status": payload.get("entry_eval_status", ""),
+            "minute_ack_partition": payload.get("minute_ack_partition"),
             "runtime_integrity_status": payload.get("runtime_integrity_status", "UNKNOWN"),
             "sell_liveness_status": payload.get("sell_liveness_status", "UNKNOWN"),
             "protection_coverage": payload.get("protection_coverage"),
@@ -1614,6 +1615,8 @@ def run_trade_session(
         _hot_focus=None
         _hot_not_before=0.0
         _minute_consumed={}  # session cache; SQLite journal survives restarts
+        from trader.us.entry_timing.hot_event_evaluator import MinuteSessionAudit
+        _minute_ack_audit = MinuteSessionAudit()
         _verified_minute_scope=""
         if (env == "practice" and not offline and not force_now
                 and os.getenv("WSL_RUN_MARKET","").upper()=="US"):
@@ -2472,6 +2475,7 @@ def run_trade_session(
                     _protective_tick_count += 1
                 tick_count += 1
                 tick_id = f"{session_run_id}:{tick_count}"
+                _minute_ack_audit.dispatch(tick_id, _focus_for_tick)
                 _write_active_session_state(
                     session_state_path, state="ACTIVE", session=session, session_run_id=session_run_id,
                     session_generation=session_generation, active_tick_id=tick_id, run_source=run_source,
@@ -2761,6 +2765,7 @@ def run_trade_session(
                             trade_date=trade_date,
                             session_run_id=session_run_id, tick_id=tick_id,
                             session_generation=session_generation,
+                            audit=_minute_ack_audit,
                         )
                     results.append(tick_result)
                     final_tick = tick_result
@@ -2883,6 +2888,9 @@ def run_trade_session(
                             env=env, scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
                                 or _verified_minute_scope,
                             trade_date=trade_date,
+                            session_run_id=session_run_id, tick_id=tick_id,
+                            session_generation=session_generation,
+                            audit=_minute_ack_audit,
                         )
                     logger.info("[US400_RUNTIME][FAILURE] payload=%s", json.dumps({
                         **_acceptance_scope, "error_type": type(timeout_exc).__name__,
@@ -3024,6 +3032,9 @@ def run_trade_session(
                             env=env, scope=str(os.getenv("US_ENTRY_WINDOW_SCOPE") or "").strip()
                                 or _verified_minute_scope,
                             trade_date=trade_date,
+                            session_run_id=session_run_id, tick_id=tick_id,
+                            session_generation=session_generation,
+                            audit=_minute_ack_audit,
                         )
                     consecutive_errors += 1
                     warn_count += 1
@@ -3982,6 +3993,7 @@ def run_trade_session(
                 "sold_today": entry_skip_sold_today,
             },
             "entry_skip_by_symbol": entry_skip_by_symbol,
+            "minute_ack_partition": _minute_ack_audit.report(),
         }
         if _coverage_failure:
             report_payload["entry_degraded"] = 1

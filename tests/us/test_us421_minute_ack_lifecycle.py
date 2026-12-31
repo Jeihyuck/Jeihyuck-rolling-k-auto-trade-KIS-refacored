@@ -371,6 +371,7 @@ def test_count_matched_synthetic_249_bundles_1913_members_never_reclassifies_wit
         scope = "fixture-" + mode
         with contextlib.closing(observer.open_store(observer.store_path(
                 env="practice", account_scope=scope, trade_date=td, base=tmp_path))) as db:
+            audit = hot.MinuteSessionAudit()
             for i in range(249):
                 minute = (at + timedelta(minutes=i)).isoformat()
                 pairs = [[f"S{j}","NYSE",minute] for j in range(8 if i<170 else 7)]
@@ -403,10 +404,178 @@ def test_count_matched_synthetic_249_bundles_1913_members_never_reclassifies_wit
                                   minute=p[2],status="SKIPPED_GUARD") for p in pairs],
                               "entry_intents":0,"orders":[{"side":"SELL","status":"ACK"}]}
                     expected = "SKIPPED_GUARD"
-                assert hot.acknowledge_locked_minute_slot(focus,state,result,**kw) == expected
+                audit.dispatch(kw["tick_id"], focus)
+                assert hot.acknowledge_locked_minute_slot(focus,state,result,audit=audit,**kw) == expected
                 assert all(r["state"] == expected for r in state.values())
+            report = audit.report()
+            partition_class = "SKIPPED_GUARD" if mode == "new_attested" else "SUBMIT_UNCERTAIN"
+            assert report["attempted_bundles"] == 249
+            assert report["input_members"] == report["distinct_members"] == 1913
+            assert report["counts"][partition_class] == 1913
+            assert sum(report["counts"].values()) == 1913
+            assert db.execute("SELECT classification,count(*) FROM minute_analysis_outcomes GROUP BY classification").fetchall() == [(partition_class,1913)]
             assert db.execute("SELECT state,count(*) FROM minute_analysis_ledger GROUP BY state").fetchall() == [(expected,1913)]
             count = db.execute("SELECT count(*) FROM minute_analysis_guard_skips").fetchone()[0]
             assert count == (1913 if mode=="new_attested" else 0)
             total += count
     assert total == 1913
+
+
+def _scoped_result(focus, *, statuses, attempts=(), orders=(),
+                   engine_called=True, **overrides):
+    kw = _guard_kwargs()
+    return {
+        "minute_focus_result_scope": hot.minute_result_scope_proof(
+            focus, trade_date=kw["trade_date"], session_run_id=kw["session_run_id"],
+            tick_id=kw["tick_id"], session_generation=kw["session_generation"],
+            entry_engine_called=engine_called, entry_engine_completed=engine_called,
+            ordinary_route_count=len(attempts),
+            attempted_buy_symbols=list(attempts)),
+        "minute_focus_symbol_results": [
+            dict(symbol=p[0], exchange=p[1], minute=p[2], status=status)
+            for p, status in zip(focus["pairs"], statuses)],
+        "orders": list(orders), "entry_intents": len(attempts),
+        **overrides,
+    }
+
+
+def test_scoped_ack_loss_cannot_be_evaluated_done_or_retried(tmp_path, monkeypatch):
+    clock, db, state, poll = _poll_case(tmp_path, monkeypatch)
+    try:
+        focus = poll()
+        audit = hot.MinuteSessionAudit()
+        audit.dispatch("fixture-tick", focus)
+        child = _scoped_result(focus, statuses=["EVALUATED_READY"], attempts=["AAA"],
+            orders=[{"status":"BROKER_SUBMIT_RESULT_UNKNOWN", "side":"BUY",
+                     "symbol":"AAA", "requires_reconcile":True}])
+        assert hot.acknowledge_locked_minute_slot(focus, state, child,
+                 base=tmp_path, audit=audit, **_guard_kwargs()) == "UNCERTAIN"
+        assert state[("AAA", "NYSE")]["state"] == "UNCERTAIN"
+        assert db.execute("SELECT state FROM minute_analysis_ledger").fetchone() == ("UNCERTAIN",)
+        assert db.execute("SELECT classification FROM minute_analysis_outcomes").fetchone() == (
+            "SUBMIT_UNCERTAIN",)
+        assert audit.report()["counts"]["SUBMIT_UNCERTAIN"] == 1
+        assert poll() is None
+    finally:
+        db.close()
+
+
+def test_exact_eight_member_partition_preserves_ack_and_missing_route(tmp_path):
+    focus = {"kind":"minute_slot", "generation":"locked",
+             "pairs":[[f"S{i}","NYSE","2026-12-01T10:05:00-05:00"] for i in range(8)]}
+    state = {(p[0],p[1]):{"minute":p[2],"state":"IN_FLIGHT"} for p in focus["pairs"]}
+    kw = _guard_kwargs()
+    db = observer.open_store(observer.store_path(
+        env=kw["env"], account_scope=kw["scope"],trade_date=kw["trade_date"],base=tmp_path))
+    try:
+        with db:
+            db.executemany("""INSERT INTO minute_analysis_ledger
+              (trade_date,generation,symbol,exchange,minute_et,state,dispatched_at_utc)
+              VALUES (?,?,?,?,?,'IN_FLIGHT','fixture')""",
+              [(kw["trade_date"],focus["generation"],*p) for p in focus["pairs"]])
+        child = _scoped_result(focus,
+            statuses=["EVALUATED_WAIT","EVALUATED_READY","EVALUATED_READY",
+                      "EVALUATED_BLOCKED","DATA_UNVERIFIED","EVALUATED_READY",
+                      "EVALUATED_WAIT","EVALUATED_BLOCKED"],
+            attempts=["S1","S2","S5","S6","S7"],
+            orders=[
+                {"side":"SELL","symbol":"HELD","status":"ACK"},
+                {"side":"BUY","symbol":"S1","status":"ACK","kis_ack":True,
+                 "ack_db_saved":True,"requires_reconcile":False,"order_no":"fixture-order"},
+                {"side":"BUY","symbol":"S2","status":"BROKER_SUBMIT_RESULT_UNKNOWN",
+                 "requires_reconcile":True},
+                {"side":"BUY","symbol":"S6","status":"ACK_DB_FAILED",
+                 "requires_reconcile":True},
+            ])
+        audit=hot.MinuteSessionAudit()
+        audit.dispatch("fixture-tick",focus)
+        assert hot.acknowledge_locked_minute_slot(focus,state,child,
+                     base=tmp_path,audit=audit,**kw) == "PARTIAL"
+        expected = {"STRATEGY_EVALUATED":2,"PRE_SEND_BLOCKED":1,
+                    "PRE_SEND_DEFERRED":0,"COLLECTED_ONLY":0,
+                    "SKIPPED_GUARD":0,"SUBMIT_UNCERTAIN":5}
+        report = audit.report()
+        assert report["input_members"] == report["distinct_members"] == 8
+        assert report["counts"] == expected
+        assert sum(report["counts"].values()) == 8
+        assert dict(db.execute("SELECT classification,count(*) FROM minute_analysis_outcomes GROUP BY classification")) == {
+            k:v for k,v in expected.items() if v}
+        assert db.execute("SELECT state,count(*) FROM minute_analysis_ledger GROUP BY state ORDER BY state").fetchall() == [
+            ("DONE",2),("PRE_SEND_BLOCKED",1),("UNCERTAIN",5)]
+        audit.acknowledge("fixture-tick",focus,["STRATEGY_EVALUATED"]*8)
+        assert audit.report()["counts"] == expected  # duplicate cannot overwrite
+        assert hot.acknowledge_locked_minute_slot(focus,state,child,
+                    base=tmp_path,audit=audit,**kw) == "IDENTITY_MISMATCH"
+        assert db.execute("SELECT count(*) FROM minute_analysis_outcomes").fetchone() == (8,)
+    finally:
+        db.close()
+
+
+def test_collected_only_and_child_loss_are_not_strategy_results(tmp_path,monkeypatch):
+    for mode in ("collected", "lost", "stale", "duplicate_member", "unknown_side"):
+        path=tmp_path/mode
+        path.mkdir()
+        clock,db,state,poll=_poll_case(path,monkeypatch)
+        try:
+            focus=poll()
+            audit=hot.MinuteSessionAudit()
+            audit.dispatch("fixture-tick",focus)
+            child=_scoped_result(focus,statuses=["DATA_UNVERIFIED"],engine_called=False,
+                    orders=[{"side":"SELL","status":"ACK"}])
+            if mode=="lost":
+                child=None
+            elif mode=="stale":
+                child["minute_focus_result_scope"]["tick_id"]="previous"
+            elif mode=="duplicate_member":
+                child["minute_focus_symbol_results"] *= 2
+            elif mode=="unknown_side":
+                child["orders"]=[{"status":"ACK"}]
+            cls="COLLECTED_ONLY" if mode=="collected" else "SUBMIT_UNCERTAIN"
+            expected="COLLECTED_ONLY" if mode=="collected" else "UNCERTAIN"
+            assert hot.acknowledge_locked_minute_slot(focus,state,child,
+                    base=path,audit=audit,**_guard_kwargs()) == expected
+            report=audit.report()
+            assert report["counts"][cls]==1 and report["counts"]["STRATEGY_EVALUATED"]==0
+            assert poll() is None
+        finally:
+            db.close()
+
+
+def test_scoped_pre_router_deferral_is_retryable_only_with_exact_current_proof(tmp_path,monkeypatch):
+    clock,db,state,poll=_poll_case(tmp_path,monkeypatch)
+    try:
+        focus=poll()
+        audit=hot.MinuteSessionAudit()
+        audit.dispatch("fixture-tick",focus)
+        child=_scoped_result(focus,statuses=["SAFE_RETRY"],engine_called=False,
+            entry_intents=0,exit_intents=0,orders_sent=0,orders_ack=0,
+            routing_intents_total=0,exit_route_reconcile_required=False,
+            minute_focus_pre_router_proof="NO_ENTRY_ENGINE_CALL_NO_ROUTER")
+        assert hot.acknowledge_locked_minute_slot(focus,state,child,base=tmp_path,
+                    audit=audit,**_guard_kwargs()) == "SAFE_RETRY"
+        assert state == {}
+        assert poll() == focus
+        # Same current minute new dispatch; old proof cannot release it again.
+        kw=_guard_kwargs();kw["tick_id"]="second-tick"
+        audit.dispatch("second-tick",focus)
+        assert hot.acknowledge_locked_minute_slot(focus,state,child,base=tmp_path,
+                    audit=audit,**kw) == "UNCERTAIN"
+        report=audit.report()
+        assert report["input_members"] == 2 and report["distinct_members"] == 1
+        assert report["counts"]["PRE_SEND_DEFERRED"] == 1
+        assert report["counts"]["SUBMIT_UNCERTAIN"] == 1
+        assert db.execute("SELECT count(*) FROM minute_analysis_outcomes").fetchone() == (2,)
+        assert poll() is None
+    finally:
+        db.close()
+
+
+def test_session_dispatch_missing_parent_ack_is_never_success():
+    focus={"kind":"minute_slot","generation":"gen","pairs":[["AAA","NYSE","m"]]}
+    audit=hot.MinuteSessionAudit()
+    audit.dispatch("tick",focus)
+    audit.dispatch("tick",focus)
+    report=audit.report()
+    assert report["input_members"] == report["distinct_members"] == report["missing_ack_members"] == 1
+    assert report["counts"]["SUBMIT_UNCERTAIN"] == 1
+    assert report["counts"]["STRATEGY_EVALUATED"] == 0

@@ -114,6 +114,16 @@ def open_store(path: Path) -> sqlite3.Connection:
         session_generation INTEGER NOT NULL, reason TEXT NOT NULL,
         PRIMARY KEY(trade_date,generation,symbol,exchange,minute_et)
     );
+    -- Append-only report evidence, never an order or replay certificate.
+    -- Old minute rows are not rewritten; a fresh dispatch is required.
+    CREATE TABLE IF NOT EXISTS minute_analysis_outcomes (
+        trade_date TEXT NOT NULL, generation TEXT NOT NULL,
+        symbol TEXT NOT NULL, exchange TEXT NOT NULL, minute_et TEXT NOT NULL,
+        session_run_id TEXT NOT NULL, tick_id TEXT NOT NULL,
+        session_generation INTEGER NOT NULL, classification TEXT NOT NULL,
+        PRIMARY KEY(trade_date,generation,symbol,exchange,minute_et,
+                    session_run_id,tick_id,session_generation)
+    );
     CREATE TABLE IF NOT EXISTS hot_retry_events (
         trade_date TEXT NOT NULL, symbol TEXT NOT NULL, exchange TEXT NOT NULL,
         manifest_generation TEXT NOT NULL, event_id TEXT NOT NULL,

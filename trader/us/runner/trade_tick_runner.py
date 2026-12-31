@@ -4347,6 +4347,7 @@ def run_trade_tick(
     _minute_guard_taken = False
     _minute_entry_engine_called = False
     _minute_ordinary_route_count = 0
+    _minute_attempted_buy_symbols = []
 
     # fills contract/temp error is degraded: block duplicate-sensitive BUYs, keep session alive.
     if fills_contract_error and os.getenv("US_REQUIRE_FILL_CONFIRM", "1") == "1":
@@ -5363,6 +5364,7 @@ def run_trade_tick(
     _order_route_started = time.monotonic()
     for intent in all_intents:
         _minute_ordinary_route_count += 1
+        _minute_attempted_buy_symbols.append(str(intent.get("symbol") or "").upper().strip())
         try:
             if str(intent.get("side") or "BUY").upper() == "BUY":
                 logger.info(
@@ -6182,6 +6184,8 @@ def run_trade_tick(
     _minute_focus_pre_router = bool(
         _minute_focus_checked
         and entry_degraded_reason == "NEXT_TICK_ENTRY_DEFER_INSUFFICIENT_BUDGET"
+        and not _minute_entry_engine_called
+        and _minute_ordinary_route_count == 0
         and not locals().get("_minute_focus_engine_returned")
         and int(routing_intents_total) == 0
         and not orders and int(orders_sent) == 0 and int(ack_cnt) == 0
@@ -6189,6 +6193,19 @@ def run_trade_tick(
         and not exit_route_reconcile_required
     )
     _minute_skip_proof = None
+    _minute_result_scope = None
+    if _minute_focus_checked:
+        from trader.us.entry_timing.hot_event_evaluator import minute_result_scope_proof
+        _minute_result_scope = minute_result_scope_proof(
+            hot_focus, trade_date=trade_date, session_run_id=session_run_id,
+            tick_id=tick_id, session_generation=session_generation,
+            entry_engine_called=_minute_entry_engine_called,
+            entry_engine_completed=bool(
+                locals().get("_minute_focus_engine_returned") and not entry_degraded
+                and entry_eval_error_count == 0 and runtime_integrity_status == "OK"),
+            ordinary_route_count=_minute_ordinary_route_count,
+            attempted_buy_symbols=_minute_attempted_buy_symbols,
+        )
     if (_minute_focus_checked and entry_degraded_reason == "PROTECTION_COVERAGE_UNVERIFIED"
             and entry_eval_error_count == 0 and not entry_intents and not all_intents):
         from trader.us.entry_timing.hot_event_evaluator import minute_guard_skip_proof
@@ -6250,6 +6267,7 @@ def run_trade_tick(
         "minute_focus_safe_retry": _minute_focus_safe_retry,
         "minute_focus_symbol_results": _minute_symbol_outcomes,
         "minute_focus_guard_skip_proof": _minute_skip_proof,
+        "minute_focus_result_scope": _minute_result_scope,
         "minute_focus_pre_router_proof": (
             "NO_ENTRY_ENGINE_CALL_NO_ROUTER"
             if _minute_focus_pre_router else "UNVERIFIED"
