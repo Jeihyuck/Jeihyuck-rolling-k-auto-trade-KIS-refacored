@@ -6,7 +6,7 @@ immediately before fake I/O, without another KIS request or order authority.
 An expired or changed-generation proof cannot release a prior cash claim.
 """
 from dataclasses import dataclass
-from datetime import datetime,timedelta
+from datetime import datetime,timedelta,timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 import hashlib
@@ -67,12 +67,18 @@ class IsolatedPreparedUSBuyQuoteGate:
         self.runtime=runtime
 
     def _current(self,symbol,max_age):
-        now=self.runtime._gate.clock()
-        native=self.runtime._native_quote_fence.read_current_bound_observation(symbol,now=now,
-            max_source_age=min(QUOTE_AGE,max_age),max_observed_age=min(QUOTE_AGE,max_age),
-            require_two_sided=True,require_exchange_clock=True)
+        started=self.runtime._gate.clock();age=min(QUOTE_AGE,max_age)
+        native=self.runtime._native_quote_fence.read_current_bound_observation(symbol,now=started,
+            max_source_age=age,max_observed_age=age,require_two_sided=True,require_exchange_clock=True)
         if native is None:return None
         owner,quote=native
+        # The publisher locks/read can take time. Its pre-read age check is not
+        # permission to reuse that old clock for the actual order boundary.
+        now=self.runtime._gate.clock()
+        if not all(_aware(x) for x in (started,now,quote.event.source_at,quote.event.observed_at)):return None
+        before,after,source,receipt=(x.astimezone(timezone.utc) for x in
+            (started,now,quote.event.source_at,quote.event.observed_at))
+        if after<before or not source<=receipt<=after or after-source>age or after-receipt>age:return None
         if (quote.event.source_id!="US_WS_COLLECTOR" or quote.event.clock_source is not ClockSource.NATIVE_EXCHANGE
                 or quote.last is None or not quote.has_two_sided_quote or quote.event.generation!=owner.generation):
             return None

@@ -134,6 +134,81 @@ class PreparedBuyQuote(unittest.TestCase):
             self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",rt.dispatch_buy_fake(p,fake,**checks))
         self.assertEqual([],fake.requests)
 
+    def test_last_publisher_read_delay_cannot_send_expired_source_or_receipt(self):
+        from unittest.mock import patch
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        fence=c.runtime._native_quote_fence
+        read=fence.read_current_bound_observation;calls=[]
+        def delayed(*args,**kw):
+            result=read(*args,**kw);calls.append(1)
+            if len(calls)==3:
+                c.now+=timedelta(seconds=6)
+            return result
+        fake=FakeTransport("lost_ack")
+        with patch.object(fence,"read_current_bound_observation",side_effect=delayed):
+            self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual(3,len(calls))
+        self.assertEqual([],fake.requests)
+        with c.engine.connect() as db:
+            self.assertEqual("POSSIBLE_SEND",db.execute(sa.select(c.g.dispatch_journal.c.status)).scalar_one())
+
+    def test_last_publisher_read_delay_cannot_send_expired_risk_with_fresh_quote(self):
+        from unittest.mock import patch
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        c.now+=timedelta(seconds=14)
+        c.native_quote(c.symbol,c.quote.last,bid=c.quote.bid,ask=c.quote.ask)
+        fence=c.runtime._native_quote_fence
+        read=fence.read_current_bound_observation;calls=[]
+        def delayed(*args,**kw):
+            result=read(*args,**kw);calls.append(1)
+            if len(calls)==3:
+                c.now+=timedelta(seconds=2)
+            return result
+        fake=FakeTransport("lost_ack")
+        with patch.object(fence,"read_current_bound_observation",side_effect=delayed):
+            self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual(3,len(calls));self.assertEqual([],fake.requests)
+
+    def test_short_publisher_read_delay_preserves_exact_fresh_quote_and_audit(self):
+        import json
+        from unittest.mock import patch
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        fence=c.runtime._native_quote_fence
+        read=fence.read_current_bound_observation;calls=[]
+        def delayed(*args,**kw):
+            result=read(*args,**kw);calls.append(1)
+            if len(calls)==3:
+                c.now+=timedelta(seconds=4)
+            return result
+        fake=FakeTransport("lost_ack")
+        with patch.object(fence,"read_current_bound_observation",side_effect=delayed):
+            self.assertEqual("FAKE_ACK_LOST",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual(3,len(calls));self.assertEqual(["a"],fake.requests)
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        with c.engine.connect() as db:
+            j=db.execute(sa.select(c.g.dispatch_journal.c.us_buy_final_evidence)).scalar_one()
+        d=json.loads(j)
+        self.assertEqual(c.now.isoformat(),d["checked_at"])
+        self.assertEqual(c.quote.event.source_at.isoformat(),d["quote"][0][6])
+
+    def test_last_publisher_read_delay_cannot_arm_expired_quote(self):
+        from unittest.mock import patch
+        c,_=self.ready()
+        fence=c.runtime._native_quote_fence
+        read=fence.read_current_bound_observation;calls=[]
+        def delayed(*args,**kw):
+            result=read(*args,**kw);calls.append(1)
+            if len(calls)==3:
+                c.now+=timedelta(seconds=6)
+            return result
+        with patch.object(fence,"read_current_bound_observation",side_effect=delayed):
+            p,_=self.arm()
+        self.assertEqual(3,len(calls));self.assertIsNone(p)
+        self.assertEqual(0,c.count(c.g.dispatch_journal))
+
     def test_armed_stale_failure_does_not_release_or_rearm_unknown(self):
         c,_=self.ready()
         p,checks=self.arm();self.assertIsNotNone(p)
