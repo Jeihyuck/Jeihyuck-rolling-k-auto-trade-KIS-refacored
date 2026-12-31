@@ -77,11 +77,13 @@ jobs:
           for pair in "prior:$PRIOR" "baseline:$BASELINE" "union:$BASELINE"; do
             arm=${pair%%:*}; sha=${pair#*:}
             git worktree add --detach "$RUNNER_TEMP/cc-$arm" "$sha"
+          done
+          python validation/cc_v4_incident_union_20261231.py "$RUNNER_TEMP/cc-union" "$BASELINE" $HEADS --report "$RUNNER_TEMP/cc-results/merge.json"
+          for arm in prior baseline union; do
             mkdir -p "$RUNNER_TEMP/cc-$arm/validation"
             cp validation/cc_v4_incident_native_replay_20261231.py "$RUNNER_TEMP/cc-$arm/validation/"
             sha256sum "$RUNNER_TEMP/cc-$arm/validation/cc_v4_incident_native_replay_20261231.py"
           done
-          python validation/cc_v4_incident_union_20261231.py "$RUNNER_TEMP/cc-union" "$BASELINE" $HEADS --report "$RUNNER_TEMP/cc-results/merge.json"
           # Identical test-only KR benchmark methods for all arms; never copy
           # production code into either baseline.
           for arm in prior baseline; do
