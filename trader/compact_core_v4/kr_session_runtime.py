@@ -589,12 +589,20 @@ class IsolatedKRSessionRuntime:
         return admit_committed_pb1_buy(self,digest=digest,read_balance=read_balance,
             capacity_per_symbol=capacity_per_symbol)
 
-    def refresh_buy_cash(self,*,identity,symbol,attempt_id,client_key,proof,source):
+    def refresh_buy_cash(self,*,identity,symbol,attempt_id,client_key,proof,source,_owned_context=None):
         self.receipts._linked_buy(identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
         if not isinstance(proof,TerminalBuyCashProof) or proof.writer_term!=self._writer_term or not isinstance(source,KRBuyCashSource):
             return "KR_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
-        return self._buy_cash_refresh.refresh(identity=identity,symbol=symbol,attempt_id=attempt_id,proof=proof,
-            _kr_source=source,_kr_scope=self._scope,_kr_clock=self._protection.clock,_kr_stage_tables=(self._sell.outcomes,self._inbox.events))
+        if _owned_context is None:
+            return self._buy_cash_refresh.refresh(identity=identity,symbol=symbol,attempt_id=attempt_id,proof=proof,
+                _kr_source=source,_kr_scope=self._scope,_kr_clock=self._protection.clock,_kr_stage_tables=(self._sell.outcomes,self._inbox.events))
+        from .owned_terminal_buy_cash import OwnedTerminalCashSourceFenced
+        try:
+            return self._buy_cash_refresh.refresh(identity=identity,symbol=symbol,attempt_id=attempt_id,proof=proof,
+                _kr_source=source,_kr_scope=self._scope,_kr_clock=self._protection.clock,
+                _kr_stage_tables=(self._sell.outcomes,self._inbox.events),_owned_context=_owned_context)
+        except OwnedTerminalCashSourceFenced:
+            return "OWNED_TERMINAL_CASH_SOURCE_FENCED"
 
     def refresh_custody(self,*,symbol,expected_revision,previous_snapshot_id,new_snapshot_id,
                         broker_holding,broker_orderable,verified_fresh_custody):

@@ -511,7 +511,7 @@ class IsolatedUSSessionRuntime:
         return self._cash_refresh.refresh(identity=identity,symbol=symbol,attempt_id=attempt_id,
                                           proof=proof,cancellation=cancellation)
 
-    def refresh_native_buy_cash(self, *, identity, symbol, attempt_id, client_key, proof, source):
+    def refresh_native_buy_cash(self, *, identity, symbol, attempt_id, client_key, proof, source,_owned_context=None):
         """Explicit verified original US PB1 source; no synthetic fallback or order authority."""
         from .us_buy_cash_source import USBuyCashSource,USBuyCashSourceExpired
         if type(source) is not USBuyCashSource:
@@ -520,11 +520,20 @@ class IsolatedUSSessionRuntime:
                               attempt_id=attempt_id,client_key=client_key)
         if not isinstance(proof,TerminalBuyCashProof) or proof.writer_term!=self._writer_term:
             return "US_RUNTIME_CASH_PROOF_FENCED"
+        if _owned_context is None:
+            try:
+                return self._cash_refresh.refresh(identity=identity,symbol=symbol,attempt_id=attempt_id,
+                    proof=proof,_us_source=source,_us_scope=self._scope,_us_clock=self._gate.clock)
+            except USBuyCashSourceExpired:
+                return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
+        from .owned_terminal_buy_cash import OwnedTerminalCashSourceFenced
         try:
             return self._cash_refresh.refresh(identity=identity,symbol=symbol,attempt_id=attempt_id,
-                proof=proof,_us_source=source,_us_scope=self._scope,_us_clock=self._gate.clock)
+                proof=proof,_us_source=source,_us_scope=self._scope,_us_clock=self._gate.clock,_owned_context=_owned_context)
         except USBuyCashSourceExpired:
             return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
+        except OwnedTerminalCashSourceFenced:
+            return "OWNED_TERMINAL_CASH_SOURCE_FENCED"
 
     def refresh_tqqq_custody(self,*,witness,writer_term):
         from .tqqq_custody_activation import TQQQBalanceWitness

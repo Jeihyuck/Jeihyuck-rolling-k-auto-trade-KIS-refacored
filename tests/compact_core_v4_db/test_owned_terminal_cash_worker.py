@@ -22,7 +22,7 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
         self.cash_clock=[0.]
         self.book_entered=Event();self.book_release=Event();self.cash_entered=Event();self.cash_release=Event()
         self.addCleanup(self.book_release.set);self.addCleanup(self.cash_release.set)
-        self.book_failed=False;self.full_book=None;self.source_reads=0;self.account_reads=0
+        self.book_failed=False;self.full_book=None;self.source_reads=0;self.account_reads=0;self.late_expiry=False
 
     def prepare(self,market,**kw):
         name="IsolatedKRSessionDriver" if market=="KR" else "IsolatedUSSessionDriver"
@@ -94,10 +94,31 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
         self.until(lambda:self.cadence.health()["status"]=="BALANCE_READ_ACTIVE")
         self.assertEqual(before,len(self.calls));self.assertEqual((2,False,0),state())
         self.hold_wave(self.healthy[:1])
-        self.cash_release.set()
-        self.until(lambda:self.cash_worker.health()["status"]=="CASH_REFRESHED")
+        if self.late_expiry:
+            self.assertEqual("KR",self.market)
+            seen=[];tick=self.h.t.now
+            def after_final_cash(conn,cursor,statement,parameters,ctx,many):
+                if (statement.lstrip().startswith("UPDATE "+buy.cash.name+" SET ")
+                        and "snapshot_id=" in statement and "spendable_micros=" in statement):
+                    self.h.t.now=tick+timedelta(seconds=31);seen.append(True)
+            sa.event.listen(self.engine,"after_cursor_execute",after_final_cash)
+            try:
+                self.cash_release.set()
+                self.until(lambda:self.cash_worker.health()["status"]=="OWNED_TERMINAL_CASH_SOURCE_FENCED")
+            finally:
+                sa.event.remove(self.engine,"after_cursor_execute",after_final_cash)
+            self.assertEqual([True],seen)
+            self.assertEqual((2,False,0),state());self.assertEqual(0,self.cash_worker.health()["terminal_cash_commits"])
+            self.cash_clock[0]+=10
+            self.until(lambda:self.cash_worker.health()["status"]=="CASH_REFRESHED")
+            self.assertEqual((3,2),(self.source_reads,self.account_reads))
+            print("OWNED_KR_CASH_LATE_UPDATE_ROLLBACK",dict(load=self.n,clock_advance=31,stale_commit=0,
+                original_gets=2,fresh_terminal_once=True),flush=True)
+        else:
+            self.cash_release.set()
+            self.until(lambda:self.cash_worker.health()["status"]=="CASH_REFRESHED")
+            self.assertEqual((2,1),(self.source_reads,self.account_reads))
         self.assertEqual((2,True,1),state())
-        self.assertEqual((2,1),(self.source_reads,self.account_reads))
         self.assertEqual(1,self.cash_worker.health()["terminal_cash_commits"])
         if self.market=="US":
             with self.engine.connect() as db:
@@ -210,6 +231,10 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
         self.hold_wave(self.healthy[:1]);self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         self.stopped_no_source()
         print("OWNED_TERMINAL_CASH_WORKER",dict(market="US",load=self.n,partial_callbacks=0,failed_book_cash=0,book_block_protection=True,physical_overlap=0,terminal_once=True,new_holding=False,duplicate=0),flush=True)
+
+    def test_kr_owned_source_expiry_after_final_cash_write_rolls_back(self):
+        self.late_expiry=True
+        self.test_kr_owned_terminal_cash_source_full_then_admit()
 
 # Keep native fixture helpers without duplicate inherited tests.
 for _name in dir(native.NativeBalanceCadence):

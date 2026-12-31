@@ -154,6 +154,42 @@ def _book_fee_current(native,c,scope,now):
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,SettlementConflict):return False
 
 
+class OwnedTerminalCashSourceFenced(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class OwnedTerminalCashCommitContext:
+    """Exact source instance and executing worker, never a generic allow callable."""
+    worker:object
+    owner:object
+    candidate:TerminalCashCandidate
+    native:OriginalTerminalBookFee
+    source:object
+    proof:TerminalBuyCashProof
+
+    def current(self,*,identity,symbol,attempt_id,proof,source):
+        try:
+            w=self.worker;c=self.candidate
+            if (type(w) is not IsolatedOwnedTerminalBuyCashCadence or not w._active(self.owner)
+                    or self.owner._rt is not w._rt or type(c) is not TerminalCashCandidate
+                    or source is not self.source or proof is not self.proof
+                    or identity!=c.identity or symbol!=c.symbol or attempt_id!=c.attempt_id
+                    or proof.writer_term!=w._rt._writer_term or self.native.scope!=w._rt._scope
+                    or source.book is not self.native.book or source.fee is not self.native.fee):
+                return False
+            now=self.owner._source_clock()
+            # The complete native source body was copied before its original
+            # verification. Recheck original physical clocks and exact live
+            # ownership after locks and after writes; never use callback return
+            # time or extend the original 30s window.
+            return (_clock(now) and _clock(self.native.observed_at)
+                and type(source.broker) is FinalBrokerSnapshot
+                and _clock(source.broker.observed_at)
+                and now-_AGE<=self.native.observed_at<=source.broker.observed_at<=now)
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
+
+
 class IsolatedOwnedTerminalBuyCashCadence:
     """One locally started driver, one synchronous book+fee and account source.
 
@@ -243,12 +279,13 @@ class IsolatedOwnedTerminalBuyCashCadence:
             c.broker_order_no,c.exchange,broker.currency,c.debit,native.fee.fee,broker.spendable,dg,True,True)
         if not self._active(owner):return "TERMINAL_CASH_OWNER_FENCED"
         method=rt.refresh_buy_cash if scope.market=="KR" else rt.refresh_native_buy_cash
+        context=OwnedTerminalCashCommitContext(self,owner,c,native,source,proof)
         result=method(identity=c.identity,symbol=c.symbol,attempt_id=c.attempt_id,client_key=c.client_key,
-            proof=proof,source=source)
+            proof=proof,source=source,_owned_context=context)
         if result=="CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY":
             with self._guard:self._success+=1
-            if self._active(owner) and owner._balance_cadence is not None:
-                owner._balance_cadence.note_current_receipt(owner)
+            if not self._active(owner):return "CASH_COMMITTED_OWNER_FENCED_AFTER_RETURN"
+            if owner._balance_cadence is not None:owner._balance_cadence.note_current_receipt(owner)
             return "CASH_REFRESHED"
         return result
 

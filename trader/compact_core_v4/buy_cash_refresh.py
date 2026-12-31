@@ -33,7 +33,7 @@ class TerminalBuyCashProof:
 
 
 class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
-    def refresh(self,*,identity,symbol,attempt_id,proof,cancellation=None,_kr_source=None,_kr_scope=None,_kr_clock=None,_kr_stage_tables=None,_us_source=None,_us_scope=None,_us_clock=None):
+    def refresh(self,*,identity,symbol,attempt_id,proof,cancellation=None,_kr_source=None,_kr_scope=None,_kr_clock=None,_kr_stage_tables=None,_us_source=None,_us_scope=None,_us_clock=None,_owned_context=None):
         if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
                 or not isinstance(proof,TerminalBuyCashProof) or proof.authoritative is not True
                 or proof.spendable_after_debit_before_local_reserves is not True
@@ -48,6 +48,17 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
             if (cancellation is not None or _kr_source is not None or not callable(_us_clock)
                     or not source_identity_current(_us_source,_us_scope,identity,proof,_us_clock())):
                 return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
+        owned=_owned_context is not None
+        if owned:
+            from .owned_terminal_buy_cash import OwnedTerminalCashCommitContext,OwnedTerminalCashSourceFenced
+            if type(_owned_context) is not OwnedTerminalCashCommitContext:
+                return "OWNED_TERMINAL_CASH_SOURCE_FENCED"
+            owned_source=_us_source if native_us else _kr_source
+            def owned_current():
+                return _owned_context.current(identity=identity,symbol=symbol,attempt_id=attempt_id,
+                    proof=proof,source=owned_source)
+            if cancellation is not None or not owned_current():
+                return "OWNED_TERMINAL_CASH_SOURCE_FENCED"
         if cancellation is not None and (not isinstance(cancellation,TerminalCancellationEvidence)
                 or not cancellation.valid() or cancellation.trade_date!=identity.trade_date
                 or cancellation.broker_order_no!=proof.broker_order_no or cancellation.exchange!=proof.exchange
@@ -60,6 +71,7 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
         digest=_digest(body)
         with self.engine.begin() as c:
             physical,r,custody,cash=self._lock(c,identity,symbol,attempt_id)
+            if owned and not owned_current():return "OWNED_TERMINAL_CASH_SOURCE_FENCED"
             key={k:v for k,v in physical.items() if k!="symbol"}
             writer=c.execute(sa.select(self.g.writer).where(self.g._where(self.g.writer,key))).mappings().one()
             if writer["term"]!=proof.writer_term:return "CASH_REFRESH_WRITER_STALE"
@@ -252,6 +264,7 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                     raise RuntimeError("native terminal BUY cancellation unproven")
                 c.execute(table.insert().values(**canonical,attempt_id=attempt_id))
                 c.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="TERMINAL_REQUIRES_FRESH_CUSTODY",revision=custody["revision"]+1))
+            if owned and not owned_current():return "OWNED_TERMINAL_CASH_SOURCE_FENCED"
             if native_us and not source_clock_current(_us_source,_us_scope,_us_clock()):
                 return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
             c.execute(journal.insert().values(**key,attempt_id=attempt_id,snapshot_id=proof.snapshot_id,previous_snapshot_id=proof.previous_snapshot_id,proof_digest=digest))
@@ -262,6 +275,7 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                     source_digest=proof.source_digest,receipt_digest=receipts[0]["digest"]))
             c.execute(self.buy.reserved.update().where(self.buy.reserved.c.attempt_id==attempt_id).values(terminal=True))
             c.execute(self.buy.cash.update().where(self.g._where(self.buy.cash,key)).values(snapshot_id=proof.snapshot_id,spendable_micros=spendable,uncertain=False,revision=cash["revision"]+1))
+            if owned and not owned_current():raise OwnedTerminalCashSourceFenced("owned source expired or fenced before commit")
             if native_us and not source_clock_current(_us_source,_us_scope,_us_clock()):
                 from .us_buy_cash_source import USBuyCashSourceExpired
                 raise USBuyCashSourceExpired("source expired before commit")
