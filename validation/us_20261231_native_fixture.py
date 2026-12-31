@@ -115,6 +115,13 @@ def seed(engine, account, count, case_key):
                 action="BUY",trade_date=date.fromisoformat(TD))
             attempt=str(uuid.uuid5(uuid.NAMESPACE_URL,key))
             assert repos.claim_execution_action(identity,attempt_id=attempt,requested_qty=quantity,client_order_key=key,_conn=conn).acquired
+            if case_key.startswith(("readonly_probe","bounded_balance_probe")):
+                # Seed is a synthetic original order; reproduce canonical
+                # router scope persistence, never inject missing authority
+                # into actual recovery evidence or loosen proof.
+                from trader.us.execution.recovery_identity import USRecoveryScope,persist_us_claim_scope
+                persist_us_claim_scope(conn,action_key=identity.action_key,
+                    scope=USRecoveryScope("practice",digest,EPOCH,PORTFOLIO,pos["position_cycle_id"],"US_STANDARD"))
             meta.update(execution_action_key=identity.action_key,submit_attempt_id=attempt,
                         requested_price_usd=100.,requested_notional_usd=quantity*100.)
             pos["meta"].update(meta)
@@ -341,7 +348,7 @@ def row_hits(statement):
 
 @pytest.mark.parametrize("count",(5,10,15))
 @pytest.mark.parametrize("case_rep",(0,1,2,3))
-@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy","strategy_ws","strategy_ws_guarded","starvation_ready","starvation_writer_loss"))
+@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy","strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe","starvation_ready","starvation_writer_loss"))
 def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_rep,case_kind,caplog):
     from trader.us.db import repos
     from trader.us.runner import trade_tick_runner
@@ -459,7 +466,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             opportunities=[(x.get("symbol"),x.get("state"),x.get("reason"),x.get("verified_bars")) for x in diagnostics.get("price_opportunity",[]) if isinstance(x,dict)],
             intents=[(x.get("symbol"),x.get("qty"),x.get("side")) for x in intents]))
         return intents
-    monkeypatch.setattr(USPb1Engine,"evaluate_entries",measured_real_entry if case_kind in {"strategy","strategy_ws","strategy_ws_guarded"} else entries)
+    monkeypatch.setattr(USPb1Engine,"evaluate_entries",measured_real_entry if case_kind in {"strategy","strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe"} else entries)
     monkeypatch.setattr(trade_tick_runner,"_get_strategy_engine",lambda **kw:USPb1Engine(**kw))
     rows=[{"symbol":s,"exchange":"NASDAQ","score":.95-i*.003,"score_final":.95-i*.003,"trend_score":.9,
            "theme_cluster":"OTHER","rank_final30":i+1,"classification_source":"locked_final30_fixture",
@@ -469,7 +476,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
       "final30_trade_ready":True,"cluster_contract_ok":True,"cap_violations":[],"trade_block_reason":"",
       "rotation_regime":"BROAD_UP","allow_new_buy":True,"allow_ai_tech_buy":True,
       "capital_scale":1.,"max_new_positions":3,"effective_max_new_positions":3}}
-    if case_kind in {"strategy","strategy_ws","strategy_ws_guarded"}:
+    if case_kind in {"strategy","strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe"}:
         from trader.us import path_contract
         from trader.us.entry_timing import opening_observer as observer
         from trader.us.prep_contract import _compute_final30_hash
@@ -484,7 +491,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
         monkeypatch.setenv("US_WS_COLLECTOR_ENABLED","1")
         from trader.marketdata import us_ws_collector as _collector_module
         original_collector_get_quote=_collector_module.get_quote
-        if case_kind not in {"strategy_ws","strategy_ws_guarded"}:
+        if case_kind not in {"strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe"}:
             monkeypatch.setattr("trader.marketdata.us_ws_collector.get_quote",lambda *a,**kw:None)
         monkeypatch.setattr(observer,"_US_PROJECT_ROOT",tmp_path)
         verified_scope=observer.resolve_locked_scope(env="practice")
@@ -495,7 +502,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             row.update(strategy_owner="US_STANDARD",entry_style_selected="ENTRY_PULLBACK",
                        entry_reason="ENTRY_PULLBACK",entry_strategy="us_pb1",entry_signal_type="pullback")
             provider.quote_override[row["symbol"]]=100.0
-            if case_kind in {"strategy_ws","strategy_ws_guarded"}:
+            if case_kind in {"strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe"}:
                 row["exchange"]="NYSE" if row["symbol"] in {"GD","RTX"} else "NASDAQ"
                 # Synthetic PREP eligibility inputs, never an injected BUY
                 # intent. Actual opportunity and entry strategy still decide.
@@ -534,7 +541,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 for offset in range(50):
                     minute=first+timedelta(minutes=offset)
                     bars.append(dict(xymd=minute.strftime("%Y%m%d"),xhms=minute.strftime("%H%M%S"),
-                         open="100.00",high="105.00" if case_kind in {"strategy_ws","strategy_ws_guarded"} and row["symbol"]=="GD" and offset<30 else "100.25",low="99.95",last="100.00",evol="1000",eamt="100000"))
+                         open="100.00",high="105.00" if case_kind in {"strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe"} and row["symbol"]=="GD" and offset<30 else "100.25",low="99.95",last="100.00",evol="1000",eamt="100000"))
                 assert observer.persist_bars(db,trade_date=TD,symbol=row["symbol"],owner="US_STANDARD",
                        native_rows=bars,now_et=at)==50
         finally:db.close()
@@ -633,14 +640,14 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
            locked_watchlist_cache=rows,prep_cache_source="test",watchlist_cache_source="test",
            entry_can_proceed=gates.pop("entry_can_proceed",True),exit_can_proceed=True,**gates)
     try:
-        if case_kind in {"strategy_ws","strategy_ws_guarded"}:
+        if case_kind in {"strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe"}:
             # Actual native HDFSCNT0 parser + subscription/ACK + collector
             # _handle/_reply and Unix socket client. No KIS connection or
             # invented market evidence; only transport is simulated.
             import asyncio,socket,threading,tempfile
             from trader.marketdata import kis_ws_price,us_ws_collector
             from trader.us.data_provider import USDataProvider as _ProductionProvider
-            guarded=case_kind=="strategy_ws_guarded"
+            guarded=case_kind in {"strategy_ws_guarded","readonly_probe","bounded_balance_probe"}
             if guarded: provider.native_source=True
             service=kis_ws_price.KisWebSocketPriceService()
             for k,v in {"KIS_WS_PRICE_TEST_ENABLE":"1","KIS_WS_PRICE_ENABLED":"1",
@@ -700,7 +707,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                            str(last),"2","0","0",f"{last-.01:.2f}",f"{last+.01:.2f}"]
                         fields+=["0"]*(25-len(fields))
                         return "^".join(fields)
-                    async def publish(stamp,positive_occurs):
+                    async def publish(stamp,positive_occurs,hard_probe=False):
                         # Real broker subscribe ACK and raw bundled quote.
                         frames=[]
                         for symbol,exchange in venue.items():
@@ -709,6 +716,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                             await service._handle_message(None,json.dumps({"header":{"tr_id":service.US_TR_ID,"tr_key":key},"body":{"rt_cd":"0"}}))
                             last=(pricebar(symbol,int((stamp.astimezone(ZoneInfo("America/New_York")).replace(second=0,microsecond=0)-first).total_seconds()//60)-1)[0]
                                   if symbol in CAND and positive_occurs else 100.)
+                            if hard_probe and symbol=="AAPL": last=90.
                             provider.quote_override[symbol]=last
                             frames.append(native_frame(symbol,exchange,last,stamp))
                         await service._handle_message(None,"0|"+service.US_TR_ID+"|"+str(len(frames))+"|"+"^".join(frames))
@@ -778,6 +786,264 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                             warm,coverage=exact_guarded_tick(0)
                         print("US_P0_WS_GUARD_WARMUP="+json.dumps(coverage,sort_keys=True),flush=True)
                         assert not broker.calls,coverage
+                    if case_kind=="bounded_balance_probe":
+                        from trader.us.runner import tick_process
+                        from trader.us.execution import kis_us_client
+                        proposed=os.getenv("US_READY_GAP_PROPOSED")=="1"
+                        unavailable=os.getenv("US_READY_GAP_SOURCE_UNAVAILABLE")=="1"
+                        clock0=time.monotonic;start=clock0();scale=5.
+                        def vc():return start+(clock0()-start)*scale
+                        def wall():return NOW.timestamp()+vc()-start
+                        fctx=mp.get_context("fork");raw_calls=fctx.Value("i",0);delay_started=fctx.Event()
+                        raw_get=broker.get_us_balance
+                        def controlled_native(**kw):
+                            with raw_calls.get_lock():
+                                raw_calls.value+=1;n=raw_calls.value
+                            if n==1:
+                                delay_started.set();deadline=vc()+65.
+                                while vc()<deadline:time.sleep(.05)
+                            if unavailable:return {"rt_cd":"1","balance_complete":False,"balance_authoritative":False}
+                            return raw_get(**kw)
+                        class NativeFactory:
+                            def __new__(cls,*a,**kw):return broker
+                        actual_tick=trade_tick_runner.run_trade_tick
+                        def actual_child(**kw):
+                            engine.dispose(close=False)
+                            result=actual_tick(**kw)
+                            return {**result,"_validation_native_fake_posts":copy.deepcopy(broker.calls),
+                                    "_validation_native_sell_mono":broker.sell_boundary}
+                        last_pub=-float("inf")
+                        def poll():
+                            nonlocal last_pub
+                            at=vc()
+                            if at-last_pub>=2.:
+                                last_pub=at
+                                asyncio.run(publish(NOW+timedelta(seconds=at-start),False,hard_probe=True))
+                            guard_monitor.check(vc())
+                        def kwargs(i,entry_allowed):
+                            return dict(session="am",env="practice",offline=False,tick_index=i,
+                                balance_reconcile_interval=1,kis_order_allowed=True,prep_status_cache=prep,locked_watchlist_cache=rows,
+                                prep_cache_source="test",watchlist_cache_source="test",exit_can_proceed=True,
+                                session_run_id="bounded-native",session_generation=1,tick_id="bounded-native-"+str(i),
+                                entry_can_proceed=entry_allowed,session_entry_allowed=entry_allowed,
+                                require_protection_coverage=True,protection_account_scope=guard_admitted)
+                        # Only the read-only transport child uses fork test
+                        # injection; default production spawn remains in
+                        # proposed helper and actual main Tick process reaped.
+                        with monkeypatch.context() as m:
+                            m.setattr(time,"monotonic",vc);m.setattr(time,"time",wall)
+                            m.setenv("US_SHARED_KIS_LIMITER_ENABLED","1")
+                            m.setattr(broker,"get_us_balance",controlled_native)
+                            m.setattr(kis_us_client,"KisUSClient",NativeFactory)
+                            if proposed:
+                                from trader.us.runner import bounded_native_balance
+                                m.setattr(bounded_native_balance,"_context",lambda:fctx)
+                            ready();poll();t=vc();real=time.perf_counter()
+                            first=tick_process.run_tick_in_process(actual_child,kwargs=kwargs(1,True),timeout_sec=360,
+                                observe_while_running=poll,observe_protection_progress=lambda e:guard_monitor.observe_progress(e,vc()),
+                                mp_context=fctx,fence_account_scope=guard_admitted)
+                            first_wall=vc()-t;first_real=time.perf_counter()-real;first_result=first.result
+                            guard_monitor.observe_tick(first_result,vc())
+                            first_posts=first_result.get("_validation_native_fake_posts",[])
+                            assert delay_started.is_set(),first_result
+                            next_result=None;next_wall=None
+                            if proposed:
+                                assert first_result["reason"]=="US_PRE_ROUTE_NATIVE_BALANCE_UNAVAILABLE" and first_result["reader_reaped"] is True and first_result["current_tick_no_submit_proven"] is True and not first_posts,first_result
+                                assert first_wall<22.,first_wall
+                                # Serial isolated recovery proof: test runs
+                                # next protective-only Tick after 5 virtual
+                                # seconds. Production scheduler is NOT yet
+                                # wired; no automatic claim/unknown release.
+                                end=vc()+5.
+                                while vc()<end:poll();time.sleep(.05)
+                                ready();poll()
+                                next_tick=tick_process.run_tick_in_process(actual_child,kwargs=kwargs(2,False),timeout_sec=360,
+                                    observe_while_running=poll,observe_protection_progress=lambda e:guard_monitor.observe_progress(e,vc()),
+                                    mp_context=fctx,fence_account_scope=guard_admitted)
+                                next_wall=vc()-t;next_result=next_tick.result
+                                guard_monitor.observe_tick(next_result,vc())
+                            posts=(next_result if next_result is not None else first_result).get("_validation_native_fake_posts",[])
+                            sell_boundary=(next_result if next_result is not None else first_result).get("_validation_native_sell_mono")
+                            report=dict(count=count,proposed=proposed,unavailable=unavailable,first_status=first_result.get("status"),
+                                first_reason=first_result.get("reason"),first_wall_virtual=first_wall,first_wall_actual=first_real,
+                                reader_reaped=first_result.get("reader_reaped"),first_posts=first_posts,next_wall_virtual=next_wall,
+                                native_calls=raw_calls.value,posts=posts,signal_to_fake_http_virtual=(sell_boundary-t if sell_boundary is not None else None),
+                                next_status=(next_result or {}).get("status"),scheduler_wired=False)
+                            print("US_BOUNDED_NATIVE_PROBE="+json.dumps(report,sort_keys=True),flush=True)
+                            assert not any(x[0]=="BUY" for x in posts) and len(set(tuple(x) for x in posts))==len(posts),report
+                            if unavailable:assert not posts,report
+                            else:
+                                assert len(posts)==1 and posts[0][:3]==("SELL","AAPL",6),report
+                                if proposed:assert report["signal_to_fake_http_virtual"]<60.,report
+                            if not proposed:assert first_wall>=65.,report
+                        return
+                    if case_kind=="readonly_probe":
+                        assert has_current and coverage["qualified"]==count and coverage["authoritative"],coverage
+                        from trader.us.runner import protection_health_watch,tick_process
+                        from trader.us.infinite.protection_runtime import TqqqRecoveryWatch
+                        from trader.us.runner.protection_readonly_handoff import summarize_observation
+                        from trader.us.execution.stage4_lifecycle import wait_for_stage4_ready as exact_wait
+                        class WorkerAdapter:
+                            def poll(self):return None if process.is_alive() else process.exitcode
+                        prior_full={key[5]:(key[6],row[1]) for key,row in guard_monitor.tracker._last.items() if key in guard_monitor.tracker._active}
+                        assert len(prior_full)==count and all(x[1] is not None for x in prior_full.values()),prior_full
+                        proposed=os.getenv("US_READY_GAP_PROPOSED")=="1"
+                        unavailable=os.getenv("US_READY_GAP_SOURCE_UNAVAILABLE")=="1"
+                        # Diagnostic real native roster/journal chain. Fail
+                        # with exact proof category rather than faking scope.
+                        from trader.us.runner.recovery_pb1_hard_stop import native_standard_holdings,read_pb1_native_roster,_prove_chain
+                        actual_scope=repos._us_execution_claim_scope()
+                        proof=read_pb1_native_roster(engine,actual_scope,TD)
+                        native,unknown=native_standard_holdings(broker.get_us_balance(force_refresh=True))
+                        assert not unknown
+                        chain_errors=[]
+                        for pos in proof["positions"]:
+                            try:_prove_chain(pos,[row for row in proof["fills"] if row.get("symbol")==pos["symbol"] and row.get("position_cycle_id")==pos["position_cycle_id"]],native[pos["symbol"]],actual_scope,account)
+                            except (ValueError,TypeError,KeyError,ArithmeticError) as exc:chain_errors.append((pos["symbol"],str(exc)))
+                        print("US_READY_NATIVE_CHAIN_PROBE="+json.dumps(dict(count=count,proof_positions=len(proof["positions"]),proof_fills=len(proof["fills"]),errors=chain_errors)),flush=True)
+                        assert len(proof["positions"])==count and not chain_errors,chain_errors
+                        if proposed:
+                            # Direct real batch IPC stale-event/fresh receipt,
+                            # unknown connection and mixed generation negative
+                            # controls. Raw HDFSCNT0 clocks are not invented by
+                            # consumer. Restore valid source before main delay.
+                            pairs=[(symbol,venue[symbol]) for symbol in HOLD[:count]]
+                            origin=time.monotonic()
+                            with monkeypatch.context() as clock_control:
+                                clock_control.setattr(time,"time",lambda:NOW.timestamp()+time.monotonic()-origin)
+                                asyncio.run(publish(NOW,False))
+                                fresh=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert len(fresh)==count and all(q["native_exchange_epoch"]>0 for q in fresh.values()),fresh
+                                asyncio.run(publish(NOW-timedelta(seconds=20),False))
+                                legacy=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5)
+                                stale=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert len(legacy)==count and not stale,(legacy,stale)
+                                service._connection_generation=""
+                                asyncio.run(publish(NOW,False))
+                                unknown_generation=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert not unknown_generation
+                                service._connection_generation=ws_gen
+                                asyncio.run(publish(NOW,False))
+                                native_read=service.get_us_quote_with_status
+                                calls=[0]
+                                def mixed_read(*a,**kw):
+                                    q=native_read(*a,**kw);calls[0]+=1
+                                    if calls[0]==2:service._connection_generation="fixture-mixed-generation"
+                                    return q
+                                with monkeypatch.context() as mixed_patch:
+                                    mixed_patch.setattr(service,"get_us_quote_with_status",mixed_read)
+                                    mixed=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert calls[0]>=2 and not mixed
+                                service._connection_generation=ws_gen
+                                asyncio.run(publish(NOW,False))
+                                print("US_READY_STRICT_NEGATIVES="+json.dumps(dict(count=count,valid_native=len(fresh),legacy_fresh_receipt_old_native=len(legacy),stale_native_rejected=count,unknown_generation_rejected=count,mixed_generation_rejected=count)),flush=True)
+                        realclock=time.monotonic;started=realclock()
+                        def vc():return started+5.*(realclock()-started)
+                        def wall():return NOW.timestamp()+vc()-started
+                        ctx=mp.get_context("fork");began=ctx.Event();done=ctx.Event()
+                        normal=provider.get_balance;raw_balance=broker.get_us_balance
+                        def independent(**kw):
+                            if unavailable and began.is_set() and not done.is_set():
+                                return {"rt_cd":"1","balance_complete":False,"balance_authoritative":False}
+                            return raw_balance(**kw)
+                        def delayed(*a,**kw):
+                            if not began.is_set():
+                                began.set();deadline=vc()+65.
+                                while vc()<deadline:time.sleep(.05)
+                                done.set()
+                            return normal(*a,**kw)
+                        actual_tick=trade_tick_runner.run_trade_tick
+                        def main_child(**kw):
+                            engine.dispose(close=False);provider.get_balance=delayed
+                            r=actual_tick(**kw)
+                            return {**r,"_validation_native_fake_posts":copy.deepcopy(broker.calls)}
+                        watch=None;observations=[];health=[];before=None;last_pub=-float("inf")
+                        def read_only(*,enabled,allow_wake=False,active_gap=False):
+                            nonlocal watch
+                            assert not allow_wake
+                            if watch is None and enabled:
+                                watch=TqqqRecoveryWatch(trade_date=TD,admitted_scope=guard_admitted,context=ctx,clock=vc,
+                                    **({"interval":35.,"timeout":15.} if active_gap else {}))
+                            if watch is None:return
+                            observed=watch.poll(enabled=enabled)
+                            if observed is None:return
+                            raw=watch.last_result
+                            summary=summarize_observation(raw,vc())
+                            with engine.connect() as c:
+                                orders=c.execute(text("SELECT count(*) FROM us_orders WHERE side='SELL' AND trade_date=:td"),{"td":TD}).scalar_one()
+                            observations.append(dict(hard_only=summary,main_delayed=began.is_set() and not done.is_set(),
+                                sell_orders_before=before,sell_orders_now=orders,
+                                rows=copy.deepcopy(raw.get("pb1_protection",{}).get("rows",[]))))
+                        def probe(child,**kw):
+                            current=exact_wait(child,**kw);health.append(current["worker_state"]);return current
+                        # Run actual nested parent callback with real Stage4
+                        # health and actual independent read-only subprocess;
+                        # only synthetic time/data transport is injected.
+                        fn=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_observe_running_child")
+                        factory=ast.parse("def factory():\n    _running_recovery_observer=False\n    return _observe_running_child\n")
+                        factory.body[0].body.insert(1,fn)
+                        ns={"_check_coverage":lambda:guard_monitor.check(vc()),"_verified_legacy_protection":lambda:False,
+                            "_running_health_watch":protection_health_watch.ActiveWriterReadOnlyWatch(vc),
+                            "wait_for_stage4_ready":probe,"_shadow_reconcile_child":WorkerAdapter(),
+                            "env":"practice","os":os,"logger":logging.getLogger("ready_parent"),
+                            "_poll_tqqq_recovery":read_only,"_active_watch":None}
+                        exec(compile(ast.fix_missing_locations(factory),"<exact-ready-parent>","exec"),ns)
+                        parent_cb=ns["factory"]()
+                        def poll():
+                            nonlocal last_pub
+                            current=vc()
+                            if current-last_pub>=2.:
+                                last_pub=current
+                                asyncio.run(publish(NOW+timedelta(seconds=current-started),False,hard_probe=True))
+                            parent_cb()
+                        prior=guard_monitor.check(started,force=True)
+                        ns={"_coverage_monitor":guard_monitor,"target_is_injected":False,"_coverage_at_submit":prior,
+                            "tick_kwargs":dict(entry_can_proceed=True,session_entry_allowed=True,tqqq_policy_override_allowed=False,entry_block_reason=""),
+                            "session_account_scope":guard_admitted,"_coverage_prior_balance_proof":guard_prior,
+                            "logger":logging.getLogger("ready_parent")}
+                        exec(compiled_guard,ns)
+                        with engine.connect() as c:
+                            before=c.execute(text("SELECT count(*) FROM us_orders WHERE side='SELL' AND trade_date=:td"),{"td":TD}).scalar_one()
+                        kwargs=dict(session="am",env="practice",offline=False,tick_index=1,balance_reconcile_interval=1,
+                            kis_order_allowed=True,prep_status_cache=prep,locked_watchlist_cache=rows,
+                            prep_cache_source="test",watchlist_cache_source="test",exit_can_proceed=True,
+                            session_run_id="ready-stall",session_generation=1,tick_id="ready-stall-1",**ns["tick_kwargs"])
+                        ready()
+                        with monkeypatch.context() as m:
+                            m.setattr(time,"monotonic",vc);m.setattr(time,"time",wall)
+                            m.setenv("US_SHARED_KIS_LIMITER_ENABLED","1");m.setattr(broker,"get_us_balance",independent)
+                            try:
+                                poll();t=time.perf_counter()
+                                result=tick_process.run_tick_in_process(main_child,kwargs=kwargs,timeout_sec=360,
+                                    observe_while_running=poll,observe_protection_progress=lambda e:guard_monitor.observe_progress(e,vc()),
+                                    mp_context=ctx,fence_account_scope=guard_admitted)
+                                elapsed=time.perf_counter()-t;snapshot=guard_monitor.observe_tick(result.result,vc())
+                            finally:
+                                if watch is not None:watch.close()
+                        assert began.is_set() and done.is_set(),"actual main native delay not exercised"
+                        assert health and all(x=="READY" for x in health),health
+                        valid=[x for x in observations if x["main_delayed"] and x["hard_only"]["all_readonly_lanes_observed"] and len(x["rows"])==count]
+                        gaps=[]
+                        for x in valid:
+                            assert x["sell_orders_now"]==x["sell_orders_before"],x
+                            for row in x["rows"]:
+                                assert row["order_authorized"] is False and row["lifecycle"]==prior_full[row["symbol"]][0],row
+                                gaps.append(row["evaluated_mono"]-prior_full[row["symbol"]][1])
+                        posts=result.result.get("_validation_native_fake_posts",[])
+                        assert len(set(tuple(x) for x in posts))==len(posts) and not any(x[0]=="BUY" for x in posts),posts
+                        report=dict(count=count,proposed=proposed,source_unavailable=unavailable,readonly=observations,
+                            completed_readonly=len(valid),hard_gap_sec=max(gaps) if gaps else None,
+                            main_status=result.result.get("status"),main_reason=result.result.get("reason"),
+                            full_observational_gap_sec=snapshot.get("max_gap_sec"),rows_covered=len(valid[0]["rows"]) if valid else 0,
+                            hard_only_full_strategy="NOT_ASSESSED",order_authorized=False,main_fake_posts=posts,
+                            elapsed_real_sec=elapsed,virtual_delay_sec=65,healthy_probes=len(health),read_attempts=watch.starts if watch else 0)
+                        print("US_READY_GAP_EXPERIMENT="+json.dumps(report,sort_keys=True),flush=True)
+                        if proposed and not unavailable:
+                            assert valid and max(gaps)<=60,report
+                            assert any(row["symbol"]=="AAPL" and row["decision"]=="HARD_STOP_SIGNAL" for x in valid for row in x["rows"]),report
+                        else:assert not valid,report
+                        assert report["full_observational_gap_sec"]>60,report
+                        return
                     for rep,i in enumerate((1,2,3,8)):
                         provider.decision_now=NOW+timedelta(seconds=65*i)
                         current=provider.decision_now.astimezone(ZoneInfo("America/New_York"))

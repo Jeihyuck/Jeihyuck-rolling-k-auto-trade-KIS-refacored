@@ -1,0 +1,112 @@
+name: US 20261231 bounded native GET prototype validation only
+on:
+  push:
+    branches: [validation-us-bounded-native-get-20261231]
+permissions:
+  contents: read
+concurrency:
+  group: us-bounded-get-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    name: Ready delay ${{ matrix.count }} holdings unavailable ${{ matrix.unavailable }}
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        count: [5, 10, 15]
+        unavailable: ['0', '1']
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_ci
+        ports: [5432/tcp]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DRY_RUN: "1"
+      KIS_ENV: practice
+      STRATEGY_ENV: practice
+      DISABLE_REAL_TRADING: "1"
+      LIVE_TRADING_ENABLED: "0"
+      ALLOW_REAL_ORDER: "0"
+      US_KIS_ORDER_ALLOWED: "0"
+      KIS_APP_KEY: ""
+      KIS_APP_SECRET: ""
+      CANO: ""
+      ACNT_PRDT_CD: ""
+      PYTHONPATH: "."
+      FIXTURE_COUNT: ${{ matrix.count }}
+      US_READY_GAP_SOURCE_UNAVAILABLE: ${{ matrix.unavailable }}
+    steps:
+      - name: Resolve allocated service port for following isolated steps
+        env:
+          ALLOCATED_PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+        shell: bash
+        run: |
+          [[ "$ALLOCATED_PG_PORT" =~ ^[0-9]+$ ]]
+          echo "PGPORT=$ALLOCATED_PG_PORT" >> "$GITHUB_ENV"
+          echo "PBCORE_TEST_POSTGRES_URL=postgresql+psycopg2://postgres:postgres@127.0.0.1:$ALLOCATED_PG_PORT/us_ci" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Create only detached exact union; conflict is failure
+        run: python validation/us_20261231_prepare_union.py
+      - name: Install exact baseline test dependencies
+        run: python -m pip install -r "$RUNNER_TEMP/u1231-base/requirements.txt" pytest psycopg[binary] psycopg2-binary
+      - name: Local fake PostgreSQL fixtures only
+        run: |
+          export PGPASSWORD=postgres
+          psql -h 127.0.0.1 -p "$PGPORT" -U postgres -d us_ci -v ON_ERROR_STOP=1 -c "CREATE ROLE fixture WITH LOGIN SUPERUSER PASSWORD 'fixture'"
+          for db in coverage_fixture us_stage4_health us_legacy_snapshot us_atomic_hwm us_claim_replay tp_http_proof tqqq_recovery us_lifecycle_noop us_stage_scope; do
+            psql -h 127.0.0.1 -p "$PGPORT" -U postgres -d us_ci -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db OWNER fixture"
+          done
+          mkdir -p "$RUNNER_TEMP/u1231-results"
+          cat > "$RUNNER_TEMP/u1231_isolate.py" <<'PY'
+          import sys
+          def guard(event,args):
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost","::1"}:
+                  raise RuntimeError("External resolution prohibited")
+              if event=="socket.connect" and isinstance(args[1],tuple) and args[1][0] not in {"127.0.0.1","localhost","::1"}:
+                  raise RuntimeError("External socket prohibited")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(sys.argv[1:]))
+          PY
+      - name: Apply explicit proposal only in extra disposable worktree
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/u1231-ready-proposed" "$(git -C "$RUNNER_TEMP/u1231-candidate" rev-parse HEAD)"
+          mkdir -p "$RUNNER_TEMP/u1231-ready-proposed/validation"
+          cp "$RUNNER_TEMP/u1231-candidate/validation/us_20261231_native_fixture.py" "$RUNNER_TEMP/u1231-ready-proposed/validation/"
+          python validation/us_20261231_bounded_native_get_prototype.py "$RUNNER_TEMP/u1231-ready-proposed"
+          git -C "$RUNNER_TEMP/u1231-ready-proposed" diff -- trader/us/runner
+          python validation/us_20261231_test_port_overlay.py "$RUNNER_TEMP/u1231-candidate" "$RUNNER_TEMP/u1231-ready-proposed"
+      - name: Actual native Tick and independent read-only observer
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          RC=0
+          for arm in 0 1; do
+            dir=candidate; [[ "$arm" = 0 ]] || dir=ready-proposed
+            (cd "$RUNNER_TEMP/u1231-$dir" && US_READY_GAP_PROPOSED=$arm python "$RUNNER_TEMP/u1231_isolate.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[bounded_balance_probe-0-$FIXTURE_COUNT]") 2>&1 | tee "$RUNNER_TEMP/u1231-results/ready_gap_$arm.log"
+            [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          done
+          exit "$RC"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: US-ready-gap-${{ matrix.count }}-${{ matrix.unavailable }}
+          path: |
+            ${{ runner.temp }}/union.json
+            ${{ runner.temp }}/u1231-results
