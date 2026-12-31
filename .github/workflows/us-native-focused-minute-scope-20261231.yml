@@ -1,0 +1,98 @@
+name: US actual native focused minute lifecycle diagnostic only
+on:
+  push:
+    branches: [validation-us-minute-native-scope-20261231]
+permissions:
+  contents: read
+concurrency:
+  group: native-minute-scope-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        count: [10]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_ci
+        ports: [5432/tcp]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DRY_RUN: "1"
+      KIS_ENV: practice
+      STRATEGY_ENV: practice
+      DISABLE_REAL_TRADING: "1"
+      LIVE_TRADING_ENABLED: "0"
+      ALLOW_REAL_ORDER: "0"
+      US_KIS_ORDER_ALLOWED: "0"
+      KIS_APP_KEY: ""
+      KIS_APP_SECRET: ""
+      CANO: ""
+      ACNT_PRDT_CD: ""
+      PYTHONPATH: "."
+      MINUTE_PROFILE_COUNT: ${{ matrix.count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Bind local fixture PG only
+        env:
+          ALLOCATED_PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          [[ "$ALLOCATED_PG_PORT" =~ ^[0-9]+$ ]]
+          echo "PBCORE_TEST_POSTGRES_URL=postgresql+psycopg2://postgres:postgres@127.0.0.1:$ALLOCATED_PG_PORT/us_ci" >> "$GITHUB_ENV"
+      - name: Exact original baseline and accepted prior integrated tree, no source edits
+        run: |
+          python validation/us_20261231_prepare_union.py
+          test "$(git -C "$RUNNER_TEMP/u1231-candidate" rev-parse HEAD^{tree})" = 970572670c05c15ce6ddb6466cb1f7163f0e2aa1
+          for wd in "$RUNNER_TEMP/u1231-base" "$RUNNER_TEMP/u1231-candidate"; do
+            git -C "$wd" diff --exit-code -- trader
+          done
+      - run: python -m pip install -r "$RUNNER_TEMP/u1231-base/requirements.txt" pytest psycopg[binary] psycopg2-binary
+      - name: Actual PREP lock native minute poll to WS8 scheduled Tick and durable ACK
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/forward"
+          cat > "$RUNNER_TEMP/forward_runner.py" <<'PY'
+          import sys
+          def guard(event,args):
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost","::1"}:raise RuntimeError("External resolution prohibited")
+              if event=="socket.connect" and isinstance(args[1],tuple) and args[1][0] not in {"127.0.0.1","localhost","::1"}:raise RuntimeError("External socket prohibited")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(sys.argv[1:]))
+          PY
+          set +e
+          set -o pipefail
+          rc=0
+          for rep in 0; do
+            order="base candidate"
+            if (( rep % 2 )); then order="candidate base"; fi
+            for arm in $order; do
+              wd="$RUNNER_TEMP/u1231-$arm"
+              (cd "$wd" && python "$RUNNER_TEMP/forward_runner.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[profit_callback-$rep-$FORWARD_PROFILE_COUNT]") 2>&1 | tee -a "$RUNNER_TEMP/forward/$arm.log"
+              [[ "${PIPESTATUS[0]}" = 0 ]] || rc=1
+            done
+          done
+          exit "$rc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-forward-diagnostic-${{ matrix.count }}
+          path: |
+            ${{ runner.temp }}/union.json
+            ${{ runner.temp }}/forward
