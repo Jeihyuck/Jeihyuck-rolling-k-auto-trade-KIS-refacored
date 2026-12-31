@@ -59,7 +59,7 @@ def select_us_prep(pool, ranked_rows, *, constraints, rotation_regime,
                 or any(type(original.get(k)) not in (int,float) or not math.isfinite(original[k]) or original[k]<=0
                        for k in ("agent_a_score","agent_b_score"))
                 or original.get("entry_style_selected") not in
-                   {"pb1_pullback","momentum","breakout","vcp","pullback","ENTRY_PULLBACK","ENTRY_MOMENTUM","ENTRY_BREAKOUT","ENTRY_VCP"}):
+                   {"pb1_pullback","momentum","momentum_pullback","breakout","vcp","pullback","ENTRY_PULLBACK","ENTRY_MOMENTUM","ENTRY_BREAKOUT","ENTRY_VCP"}):
             raise ValueError("unproven qualified native scoring row")
         seen.add(symbol)
         if original.get("blocked_by_cluster_cap") or original["theme_cluster"] in blocked_clusters:

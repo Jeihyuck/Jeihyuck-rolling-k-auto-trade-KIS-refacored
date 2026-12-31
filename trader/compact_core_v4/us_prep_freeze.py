@@ -15,6 +15,7 @@ from .us_atr_daily_source import DailyATRSource, freeze_daily_source
 from .us_atr_evidence import USATRSelection, build_us_atr_pool, _symbol, _value
 
 MAX_PAYLOAD = 2_000_000
+_EXPECTED_UNSET=object()
 
 
 def _hash(payload):
@@ -62,7 +63,7 @@ def _validate_lock(lock):
 
 def restore_us_prep(payload, *, expected_scope, expected_generation, expected_digest,
                     expected_source_digest, expected_native_lock_digest,
-                    expected_ranked_source_digest=None,expected_original_daily_digest=None):
+                    expected_ranked_source_digest=_EXPECTED_UNSET,expected_original_daily_digest=_EXPECTED_UNSET):
     """Recalculate native ATR from the recorded completed daily bars once at restart.
 
     All three commitments must come from the expected PREP generation, not
@@ -73,13 +74,15 @@ def restore_us_prep(payload, *, expected_scope, expected_generation, expected_di
     try:
         body=_parse(payload)
         if type(body) is list and body and body[0]=="US_SCOPED_PREP_FREEZE_V2":
+            if expected_ranked_source_digest is _EXPECTED_UNSET or expected_original_daily_digest is _EXPECTED_UNSET:
+                raise ValueError("both scoped PREP source commitments required")
             from .scoped_us_prep_producer import restore_scoped_us_prep
             return restore_scoped_us_prep(payload,body,expected_scope=expected_scope,
                 expected_generation=expected_generation,expected_digest=expected_digest,
                 expected_source_digest=expected_source_digest,expected_native_lock_digest=expected_native_lock_digest,
                 expected_ranked_source_digest=expected_ranked_source_digest,
                 expected_original_daily_digest=expected_original_daily_digest)
-        if expected_ranked_source_digest is not None or expected_original_daily_digest is not None:
+        if expected_ranked_source_digest is not _EXPECTED_UNSET or expected_original_daily_digest is not _EXPECTED_UNSET:
             raise ValueError("scoped PREP commitment cannot restore legacy envelope")
         version, daily, final, hot, warm, entry, lock_digest = body
         if version != "US_PREP_FREEZE_V1" or lock_digest != expected_native_lock_digest:
@@ -121,5 +124,5 @@ def restore_us_prep(payload, *, expected_scope, expected_generation, expected_di
         _validate_lock(lock)
         pool = build_us_atr_pool(expected_scope,rows,source_digest=expected_source_digest,verified_source=True)
         return FrozenUSPrep(USATRSelection(pool,tuple(final),lock),payload,expected_digest)
-    except (TypeError, KeyError, AttributeError, ArithmeticError, IndexError) as exc:
+    except (TypeError, KeyError, AttributeError, ArithmeticError, IndexError,RecursionError) as exc:
         raise ValueError("invalid PREP envelope") from exc

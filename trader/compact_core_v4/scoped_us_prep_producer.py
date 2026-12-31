@@ -19,6 +19,8 @@ from .decision_payload import _dump,_scope,_unique_object
 from .prep_workset import PrepLockEvidence
 from .us_atr_daily_source import DailyATRSource,freeze_daily_source
 from .us_prep_selector import select_us_prep,bind_selected_us_prep
+from .native_us_rotation import theme_cluster_for
+from trader.us.pb1.us_explain import validate_tradable_us_entry_style
 from .us_prep_freeze import FrozenUSPrep,MAX_PAYLOAD
 
 _RANK="US_NATIVE_RANKED_PREP_V1"
@@ -36,8 +38,19 @@ def _source(raw,expected,scope,generation,version,fields):
     if (type(raw) is not str or len(raw)>MAX_PAYLOAD or type(expected) is not str
             or not re.fullmatch(r"[0-9a-f]{64}",expected) or _sha(raw)!=expected):
         raise ValueError("original PREP source commitment unproven")
-    obj=json.loads(raw,object_pairs_hook=_unique_object,
-        parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite JSON")))
+    try:
+        obj=json.loads(raw,object_pairs_hook=_unique_object,
+            parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite JSON")))
+    except RecursionError as exc:
+        raise ValueError("original PREP source nesting unproven") from exc
+    # Bound malformed nested reason/metadata before deepcopy or other
+    # native helpers recurse. This is input integrity, not a risk rule.
+    todo=[(obj,0)]
+    while todo:
+        value,depth=todo.pop()
+        if depth>64:raise ValueError("original PREP source nesting unproven")
+        if isinstance(value,dict):todo.extend((v,depth+1) for v in value.values())
+        elif isinstance(value,list):todo.extend((v,depth+1) for v in value)
     common={"version","scope","generation","source_id","generated_at","captured_at"}
     if (type(obj) is not dict or set(obj)!=common|fields or obj["version"]!=version
             or obj["scope"]!=list(_scope(scope)) or obj["generation"]!=generation
@@ -93,6 +106,8 @@ def freeze_scoped_us_prep(*,scope,generation,ranked_payload,daily_payload,lock_p
     if any(type(row) is not dict or row.get("trade_date")!=scope.trading_date.isoformat() for row in rows):
         raise ValueError("original ranked PREP row trade date mismatch")
     symbols=_strict_symbols([row.get("symbol") for row in rows])
+    if any(row.get("theme_cluster")!=theme_cluster_for(row["symbol"],row) for row in rows):
+        raise ValueError("original PREP native cluster derivation mismatch")
     blocked=ranked["blocked_clusters"]
     if (type(blocked) is not list or any(type(x) is not str or not x for x in blocked)
             or blocked!=sorted(set(blocked))):
@@ -115,10 +130,11 @@ def freeze_scoped_us_prep(*,scope,generation,ranked_payload,daily_payload,lock_p
     scored=[]
     for r in roster.final30_scored:
         score=r["score_final"];trend=r.get("trend_score");theme=r["theme_cluster"]
+        style_ok,style=validate_tradable_us_entry_style(r["entry_style_selected"])
         if (type(score) not in (int,float) or not math.isfinite(score) or type(trend) not in (int,float)
-                or not math.isfinite(trend) or type(theme) is not str):
-            raise ValueError("original final PREP score fields unproven")
-        scored.append((r["symbol"],score,trend,theme))
+                or not math.isfinite(trend) or type(theme) is not str or not style_ok):
+            raise ValueError("original final PREP score/style fields unproven")
+        scored.append((r["symbol"],score,trend,theme,style))
     rows_tuple=tuple(scored)
     regime=ranked["constraints"]["market_regime"]
     payload=_dump([_VERSION,ranked_payload,daily_payload,lock_payload,list(final),

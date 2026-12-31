@@ -3,7 +3,9 @@
 No real source authentication, supervisor or broker transport is added here.
 PREP commitments must be retained independently of the stored payload.
 """
+import re
 import sqlalchemy as sa
+from trader.us.pb1.us_explain import normalize_us_entry_style
 from dataclasses import replace
 from .decision_events import Lane
 from .us_session_runtime import ClaimOutcome
@@ -34,6 +36,10 @@ class IsolatedPreparedUSSessionRuntime(IsolatedUSSessionRuntime):
                 if (type(commitments) is not dict or set(commitments) not in (expected_fields,scoped_fields)
                         or commitments["expected_scope"]!=window.scope):
                     raise ValueError("expected PREP commitments required")
+                if set(commitments)==scoped_fields and any(type(commitments[k]) is not str
+                        or not re.fullmatch(r"[0-9a-f]{64}",commitments[k])
+                        for k in ("expected_ranked_source_digest","expected_original_daily_digest")):
+                    raise ValueError("both scoped PREP source commitments required")
                 frozen=prep_journal.restore(**commitments)
             except (ValueError,TypeError,KeyError,sa.exc.SQLAlchemyError):
                 # No inferred entry workset on missing, stale or corrupt PREP.
@@ -84,7 +90,9 @@ class IsolatedPreparedUSSessionRuntime(IsolatedUSSessionRuntime):
             row=next((r for r in self._prepared.native_score_rows if r[0]==candidate.get("symbol")),None)
             if (row is None or type(candidate.get("score_final")) not in (int,float)
                     or type(candidate.get("trend_score")) not in (int,float)
-                    or (candidate.get("score_final"),candidate.get("trend_score"),candidate.get("theme_cluster"))!=row[1:]
+                    or (candidate.get("score_final"),candidate.get("trend_score"),candidate.get("theme_cluster"))!=row[1:4]
+                    or type(candidate.get("entry_style")) is not str
+                    or normalize_us_entry_style(candidate["entry_style"])!=row[4]
                     or contract.get("market_regime")!=self._prepared.native_market_regime):
                 return None
         return policy|{"prep_lock":selection.entry_lock,"atr_selection":selection}

@@ -127,12 +127,15 @@ class ScopedPrepNative(baseline.ScopedPrepBaseline):
             lambda d:d.update(scope=["US","wrong","2026-12-31","isolated-epoch"]),
             lambda d:d.update(captured_at="2026-12-31T09:31:00-05:00"),
             lambda d:d["rows"][0].pop("score_final"),
+            lambda d:d["rows"][0].update(theme_cluster="FINANCIAL"),
             lambda d:d.update(original_daily_digest="e"*64),
         ):
             data=json.loads(kwargs["ranked_payload"]);mut(data)
             with self.assertRaises(ValueError):freeze_scoped_us_prep(**rebind_rank(kwargs,raw(data)))
         broken=kwargs["ranked_payload"].replace('"version":','"version":"extra","version":',1)
         with self.assertRaises(ValueError):freeze_scoped_us_prep(**rebind_rank(kwargs,broken))
+        deep='{"nested":'+'['*1200+'0'+']'*1200+'}'
+        with self.assertRaises(ValueError):freeze_scoped_us_prep(**rebind_rank(kwargs,deep))
         lock=json.loads(kwargs["lock_payload"]);lock["final_symbols"].reverse();lp=raw(lock)
         with self.assertRaises(ValueError):freeze_scoped_us_prep(**(kwargs|dict(lock_payload=lp,expected_native_lock_digest=digest(lp))))
         with self.assertRaises(ValueError):freeze_scoped_us_prep(**(kwargs|dict(expected_source_digest="f"*64)))
@@ -140,7 +143,24 @@ class ScopedPrepNative(baseline.ScopedPrepBaseline):
         with self.assertRaises(ValueError):restore_us_prep(tamper,**(expected(snap,kwargs)|dict(expected_digest=digest(tamper))))
         self.assertEqual(snap,restore_us_prep(snap.payload,**expected(snap,kwargs)))
         print("SCOPED_PREP_SOURCE_NEGATIVES",dict(wrong_date=True,duplicate_rank=True,duplicate_raw=True,scope=True,
-            generation=True,late_source=True,missing_score=True,source_lineage=True,final_lock=True,rehashed_derived=True),flush=True)
+            generation=True,late_source=True,missing_score=True,source_lineage=True,final_lock=True,rehashed_derived=True,
+            malformed_nesting=True,false_theme=True),flush=True)
+
+    def test_native_211_raw_candidates_21_valid_retain_shortlist_and_no_invalid_refill(self):
+        source,syms,daily,rows=input_fixture(211)
+        rows[0]["entry_style_selected"]="momentum_pullback"
+        for sym in syms[21:]:
+            daily[sym][-1]["complete"]=False
+        kwargs,roster=source_documents(source,syms,daily,rows)
+        snap=freeze_scoped_us_prep(**kwargs)
+        self.assertEqual(21,len(snap.selection.pool.valid_symbols))
+        self.assertEqual(21,len(roster.final_symbols));self.assertTrue(roster.candidate_quality_ok)
+        self.assertEqual(8,len(snap.selection.entry_lock.entry_candidates))
+        self.assertTrue(set(snap.selection.final_symbols)<=set(snap.selection.pool.valid_symbols))
+        self.assertEqual("ENTRY_PULLBACK",next(r[4] for r in snap.native_score_rows if r[0]==syms[0]))
+        self.assertEqual("momentum_pullback",json.loads(json.loads(snap.payload)[1])["rows"][0]["entry_style_selected"])
+        self.assertEqual(snap,restore_us_prep(snap.payload,**expected(snap,kwargs)))
+        print("SCOPED_PREP_NATIVE_211",dict(original=211,eligible=21,final=21,invalid_refill=0,entry=8,restart=True),flush=True)
 
     def test_bad_daily_and_original_risk_off_preserve_observation_not_buy(self):
         source,syms,daily,rows=input_fixture(30)
@@ -185,6 +205,42 @@ class ScopedPrepLifecycle(lifecycle.PreparedLifecycle):
                 score_nonzero_count=len(roster.final_symbols)))
         self.runtime=self.open(self.holdings(),self.expected);self.inbox=self.runtime._inbox
 
+    def test_scoped_extended_null_commitments_cannot_downgrade_existing_legacy_runtime(self):
+        lifecycle.PreparedLifecycle.prepare(self,5)
+        self.assertEqual("PREP_VERIFIED",self.runtime.prep_state)
+        old_expected=self.expected
+        for changes in (dict(expected_ranked_source_digest=None,expected_original_daily_digest=None),
+                        dict(expected_ranked_source_digest="a"*64,expected_original_daily_digest=None)):
+            with self.assertRaises(ValueError):self.journal.restore(**(old_expected|changes))
+            self.restart(self.holdings(),old_expected|changes)
+            self.assertEqual("PREP_UNVERIFIED_OBSERVATION_EMPTY",self.runtime.prep_state)
+            self.assertEqual(frozenset(self.held),self.runtime.verified_workset.prep_result.workset.pb1_holdings)
+            self.assertEqual((),self.runtime.offer_bars(((self.item.bar,self.item.window),)))
+        self.restart(self.holdings(),old_expected)
+        self.assertEqual("PREP_VERIFIED",self.runtime.prep_state)
+        print("SCOPED_PREP_NULL_DOWNGRADE",dict(legacy_explicit_still_valid=True,scoped_null_denied=True,
+            partial_digest_denied=True,old_protected=5,entry=0),flush=True)
+
+    def test_scoped_deep_malformed_journal_keeps_existing_holding_protection(self):
+        self.prepare(5)
+        original=self.snapshot;body=json.loads(original.payload)
+        malformed='{"nested":'+'['*1200+'0'+']'*1200+'}'
+        lock=json.loads(body[3]);lock["ranked_source_digest"]=digest(malformed);lp=raw(lock)
+        body[1]=malformed;body[3]=lp;payload=_dump(body)
+        e=self.expected|dict(expected_digest=digest(payload),expected_ranked_source_digest=digest(malformed),
+            expected_native_lock_digest=digest(lp))
+        with self.engine.begin() as db:
+            db.execute(self.journal.snapshots.update().values(payload=payload,digest=e["expected_digest"]))
+        self.restart(self.holdings(),e)
+        self.assertEqual("PREP_UNVERIFIED_OBSERVATION_EMPTY",self.runtime.prep_state)
+        self.assertEqual(frozenset(self.held),self.runtime.verified_workset.prep_result.workset.pb1_holdings)
+        self.assertEqual((),self.runtime.offer_bars(((self.item.bar,self.item.window),)))
+        with self.engine.begin() as db:
+            db.execute(self.journal.snapshots.update().values(payload=original.payload,digest=original.digest))
+        self.restart(self.holdings(),self.expected)
+        self.assertEqual("PREP_VERIFIED",self.runtime.prep_state)
+        print("SCOPED_PREP_MALFORMED_RESTART",dict(deep_original_denied=True,old_protected=5,restored_exact=True,entry_from_malformed=0),flush=True)
+
     def test_scoped_underfilled_current_runtime_never_offers_entry(self):
         self.prepare(5,candidate_count=8);self.prove_current_protection()
         self.assertEqual("PREP_OBSERVATION_ONLY",self.runtime.prep_state)
@@ -210,10 +266,13 @@ class ScopedPrepLifecycle(lifecycle.PreparedLifecycle):
                 self.policy|dict(candidate=self.policy["candidate"]|dict(trend_score=self.policy["candidate"]["trend_score"]+.01)),
                 self.policy|dict(prep_contract=self.policy["prep_contract"]|dict(market_regime="RISK_ON"))):
             self.assertEqual("US_PREP_JOURNAL_COMMITMENT_UNPROVEN",self.reserve(self.runtime,claim,changed))
+        altered=self.policy|dict(candidate=self.policy["candidate"]|dict(entry_style="ENTRY_MOMENTUM"))
+        self.assertEqual("US_PREP_JOURNAL_COMMITMENT_UNPROVEN",self.runtime.reserve_verified_entry(claim,
+            policy=altered,**(self.inputs|dict(style="ENTRY_MOMENTUM"))).status)
         self.assertEqual(0,self.count(self.buy.reserved));self.assertEqual(0,self.count(self.g.dispatch_journal))
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(self.runtime,claim,self.policy))
         self.assertEqual(1,self.count(self.buy.reserved));self.assertEqual(0,self.count(self.g.dispatch_journal))
-        print("SCOPED_PREP_NATIVE_SCORE_BIND",dict(score=True,trend=True,regime=True,forged_reserved=0,valid_reserved=1,submitted=0),flush=True)
+        print("SCOPED_PREP_NATIVE_SCORE_BIND",dict(score=True,trend=True,regime=True,style=True,forged_reserved=0,valid_reserved=1,submitted=0),flush=True)
 
     def test_scoped_full_native_5(self):self.exercise(5)
     def test_scoped_full_native_10(self):self.exercise(10)
