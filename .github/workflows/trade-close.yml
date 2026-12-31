@@ -1,0 +1,730 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+# KR trade-close emergency liquidation backup
+# This workflow is a practice-account actual SELL liquidation backup.
+# It is close/exit-only and must not create BUY orders.
+# It may submit real KIS practice SELL orders when KIS holdings exist.
+# final30 may be empty in close/exit mode; liquidation uses KIS holdings as source of truth.
+name: "Trade Close Practice Actual Liquidation Backup"
+
+"on":
+  workflow_dispatch:
+    inputs:
+      STRATEGY_ENV:
+        description: Strategy environment
+        required: false
+        default: practice
+        type: choice
+        options:
+          - practice
+      CLOSE_MANUAL_MODE:
+        description: close manual execution mode
+        required: false
+        default: diag_replay
+        type: choice
+        options:
+          - live_close
+          - diag_replay
+          - compute_only
+      CONFIRM_MANUAL_CLOSE:
+        description: "Type RUN_CLOSE_MANUAL to run live close manually"
+        required: false
+        default: ""
+
+concurrency:
+  group: trade-close-practice-${{ github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  KR_FINAL30_SOURCE_OF_TRUTH: "db_roundtrip"
+  KR_TRADE_FINAL30_DB_FALLBACK: "1"
+  KR_BLOCK_EMPTY_FINAL30_ENGINE_BOOT: "1"
+  MODE: trade
+  PB1_SESSION_KIND: "close"
+  PB1_FORCE_TRADE_SESSION: "close"
+
+  FORCE_MARKET_WINDOW: "close"
+  FORCE_PB1_PHASE: "exit"
+  PB1_PHASE_DEFAULT: "exit"
+  PB1_ENTRY_ENABLED: "0"
+  ENTRY_ENABLED: "0"
+  PB1_EXIT_ENABLED: "1"
+  EXIT_ENABLED: "1"
+  PB1_CLOSE_ENABLED: "1"
+  CLOSE_ENABLED: "1"
+  PB1_CLOSE_LIQUIDATION_ENABLED: "1"
+  CLOSE_LIQUIDATION_ENABLED: "1"
+  PB1_CLOSE_ALLOW_KIS_HOLDINGS_WITHOUT_FINAL30: "1"
+
+  PB1_PREWARM_ENABLED: "1"
+  PB1_TARGET_START_TIME: "15:15"
+  PB1_START_ALLOW_UNTIL: "15:20"
+  PB1_LOOP_ENABLED: "1"
+  PB1_RUN_LOOP_MINUTES: "15"
+  PB1_LOOP_INTERVAL_SEC: "60"
+  PB1_CLOSE_SESSION_END: "15:30"
+  PB1_SESSION_EXIT_GRACE_SEC: "15"
+  PB1_TICK_HARD_TIMEOUT_SEC: "45"
+
+  STRATEGY_MODE: "LIVE"
+  FORCE_STRATEGY_MODE: "LIVE"
+  DRY_RUN: "0"
+  DISABLE_LIVE_TRADING: "0"
+  LIVE_TRADING_ENABLED: "1"
+  FORCE_BLOCK_LIVE: "0"
+  ALLOW_LIVE_GATE: "1"
+  KIS_HTTP_ENABLED: "1"
+  NO_TRADE: "0"
+
+  STRATEGY_ENV: practice
+  KIS_ENV: practice
+  FINAL30_SOURCE_MODE: "db_only"
+  WATCHLIST_FINAL_STRATEGY_KEY: "pb1_watchlist_final"
+  WATCHLIST_FINAL_SCORED_STRATEGY_KEY: "pb1_watchlist_final_scored"
+  PB1_REQUIRE_SCORED_FINAL30: "1"
+  PB1_DISABLE_RAW_FINAL30_FALLBACK: "1"
+  TRADE_REQUIRE_PREP_FINAL30_SCORED: "1"
+
+  PB1_REQUIRE_ENTRY_EXIT_PLAN: "1"
+  PB1_ALLOW_STYLE_MAPPED_ENTRY_EXIT_PLAN: "1"
+  PB1_EXIT_ROUTER_ENABLED: "1"
+  PB1_PLAN_DEFAULT_ATR_STOP_PCT: "3.0"
+  PB1_MOMENTUM_TP1_R: "1.5"
+  PB1_MOMENTUM_TP2_R: "2.5"
+  PB1_MOMENTUM_PROFIT_ACTIVATE_PCT: "5.0"
+  PB1_MOMENTUM_PROFIT_GIVEBACK_PCT: "2.0"
+  PB1_SWING_TP1_R: "2.0"
+  PB1_SWING_TP2_R: "3.0"
+  PB1_SWING_TP1_PROFIT_PCT: "12.0"
+  PB1_SWING_TP2_PROFIT_PCT: "18.0"
+  PB1_SWING_TP1_SELL_PCT: "0.33"
+  PB1_SWING_TP2_SELL_PCT: "0.33"
+  PB1_SWING_PROFIT_ACTIVATE_PCT: "8.0"
+  PB1_SWING_PROFIT_GIVEBACK_PCT: "3.0"
+  PB1_SWING_PROFIT_FLOOR_PCT: "5.0"
+  PB1_SWING_TIME_STOP_DAYS: "10"
+  PB1_CORE_TP1_PROFIT_PCT: "20.0"
+  PB1_CORE_TP2_PROFIT_PCT: "30.0"
+  PB1_CORE_TP1_SELL_PCT: "0.25"
+  PB1_CORE_TP2_SELL_PCT: "0.25"
+  PB1_CORE_TIME_STOP_DAYS: "20"
+  # [2026-04-29] Multi-Layer Exit Router (trade-close: exit only, same policy)
+  PB1_PERCENT_EXIT_ENABLED: "1"
+  PB1_EXIT_POLICY_MODE: "HYBRID_BY_ENTRY_STYLE"
+  PB1_EXIT_POLICY_PATH: "trader/exit_policy/optimized_exit_router_policy.json"
+  PAPER_MAX_CAPITAL_KRW: "100000000"
+  EXPECTED_PRACTICE_CAPITAL_KRW: "100000000"
+  PB1_EXISTING_POSITION_EFFECTIVE_EXIT_ENABLED: "1"
+  PB1_EFFECTIVE_STOP_CAP_ENABLED: "1"
+  PB1_EFFECTIVE_STOP_CAP_KOSPI_PCT: "7.0"
+  PB1_EFFECTIVE_STOP_CAP_KOSDAQ_PCT: "8.0"
+
+  # [2026-05-18] DB 타임아웃 — TickTimeoutError 방지
+  PB1_MARKET_SCOPE: "KRX"
+  MARKET: "KR"
+  EXCHANGE: "KRX"
+
+  DB_CONNECT_TIMEOUT: "15"
+  DB_LOCK_TIMEOUT_MS: "5000"
+  DB_STATEMENT_TIMEOUT_MS: "15000"
+  DB_IDLE_IN_TX_SESSION_TIMEOUT_MS: "15000"
+  DB_IDLE_IN_TX_TIMEOUT_MS: "15000"
+  DB_CONNECT_TIMEOUT_SEC: "5"
+  PB1_CURRENT_PRICE_CACHE_TTL_SEC: "30"
+  PB1_CURRENT_PRICE_MAX_AGE_SEC: "180"
+  PB1_FETCH_CURRENT_PRICE_MAX_PER_TICK: "30"
+  PB1_ENABLE_RELAX_BRIDGE: "1"
+  PB1_RELAX_BRIDGE_MAX_CANDIDATES: "3"
+  PB1_RELAX_BRIDGE_MIN_RS: "70"
+  PB1_RELAX_BRIDGE_MIN_SCORE: "70"
+  PB1_RELAX_BRIDGE_REQUIRE_CURRENT_PRICE: "1"
+  PB1_RELAX_BRIDGE_REQUIRE_MA20_RECLAIM: "1"
+  DB_READ_LOCK_TIMEOUT_MS: "5000"
+  DB_READ_STATEMENT_TIMEOUT_MS: "12000"
+
+  KRX_DB_READ_FAIL_OPEN: "1"
+  KRX_RECONCILE_FAIL_OPEN: "1"
+
+  PB1_FAIL_OPEN_ON_POSITION_LOOKUP_TIMEOUT: "1"
+  PB1_FAIL_OPEN_ON_FILL_LOOKUP_TIMEOUT: "1"
+  PB1_FAIL_OPEN_ON_LEDGER_LOOKUP_TIMEOUT: "1"
+
+  # [2026-05-18] PB1 KR-only adaptive entry filter (legacy close workflow)
+  PB1_KR_ADAPTIVE_ENTRY_FILTER: "1"
+  PB1_KR_PULLBACK_VOL_HARD_FAIL: "0"
+  PB1_KR_PULLBACK_VOLU_HARD_FAIL: "0"
+  PB1_KR_PULLBACK_VOL_PENALTY: "8"
+  PB1_KR_PULLBACK_VOLU_PENALTY: "5"
+  PB1_KR_MOMENTUM_ALLOW_VOL_EXPANSION: "1"
+  PB1_KR_BREAKOUT_ALLOW_VOL_EXPANSION: "1"
+  PB1_KR_SCORE_MODE: "ADAPTIVE_RANK"
+  PB1_KR_ADAPTIVE_RANK_TOPN: "5"
+  PB1_KR_ADAPTIVE_SCORE_MIN_FLOOR: "38"
+  PB1_KR_ENABLE_RESCUE_CANDIDATES: "1"
+  PB1_KR_RESCUE_TOPN: "3"
+  PB1_KR_RESCUE_SOURCE: "SCANNER_OR_MINERVINI"
+
+  # PR49 KR Market State Overlay v2
+  KR_MARKET_STATE_OVERLAY_ENABLE: "1"
+  KR_INDEX_KOSPI_SYMBOL: "KOSPI"
+  KR_INDEX_KOSDAQ_SYMBOL: "KOSDAQ"
+  KR_INDEX_KOSPI200_PROXY: "KOSPI200"
+  KR_INDEX_KOSDAQ150_PROXY: "229200"
+  KR_INDEX_KOSPI_FALLBACK_PROXY: ""
+  KR_INDEX_KOSDAQ_FALLBACK_PROXY: ""
+  KR_INDEX_KOSPI200_FALLBACK_PROXY: ""
+  KR_INDEX_KOSDAQ150_FALLBACK_PROXY: "229200"
+  KR_USE_229200_AS_PRIMARY_REGIME: "0"
+  KR_USE_229200_AS_GROWTH_PROXY: "1"
+  KR_LEGACY_REGIME_FALLBACK_ENABLE: "1"
+  KR_SECTOR_PROXY_CONFIG_PATH: "config/kr_sector_proxy_map.json"
+  KR_SECTOR_PROXY_REQUIRE_FOR_RISK_ON: "1"
+  KR_SECTOR_PROXY_MIN_VALID_SOURCES_FOR_RISK_ON: "1"
+  KR_SECTOR_PROXY_ALLOW_BASKET_FALLBACK: "1"
+  KR_SECTOR_PROXY_ALLOW_FINAL30_ONLY_FOR_RISK_ON: "0"
+  KR_DEFENSE_CRASH_MULT: "0.00"
+  KR_DEFENSE_RISK_OFF_MULT: "0.20"
+  KR_DEFENSE_CAUTION_MULT: "0.50"
+  KR_NORMAL_MULT: "1.00"
+  KR_RISK_ON_MULT: "1.10"
+  KR_STRONG_RISK_ON_MULT: "1.25"
+  KR_MAX_GROSS_EXPOSURE_PCT: "0.95"
+  KR_MAX_SINGLE_POSITION_PCT: "0.10"
+  KR_MAX_SECTOR_EXPOSURE_NORMAL: "0.35"
+  KR_MAX_SECTOR_EXPOSURE_RISK_ON: "0.45"
+  KR_MAX_SECTOR_EXPOSURE_RISK_OFF: "0.20"
+  KR_MAX_HIGH_BETA_EXPOSURE_NORMAL: "0.45"
+  KR_MAX_HIGH_BETA_EXPOSURE_RISK_ON: "0.55"
+  KR_MAX_HIGH_BETA_EXPOSURE_RISK_OFF: "0.15"
+  KR_MAX_HIGH_BETA_EXPOSURE_CAUTION: "0.25"
+  KR_MAX_UNKNOWN_SECTOR_EXPOSURE: "0.15"
+  KR_PROFIT_CAPTURE_ENABLE: "1"
+  KR_TP1_PCT: "0.03"
+  KR_TP1_SELL_PCT: "0.25"
+  KR_TP2_PCT: "0.05"
+  KR_TP2_SELL_PCT: "0.25"
+  KR_TP3_PCT: "0.08"
+  KR_TP3_SELL_PCT: "0.20"
+  KR_RUNNER_MIN_REMAIN_PCT: "0.40"
+  KR_TRAIL_CRASH_PCT: "0.008"
+  KR_TRAIL_RISK_OFF_PCT: "0.010"
+  KR_TRAIL_CAUTION_PCT: "0.015"
+  KR_TRAIL_NORMAL_PCT: "0.020"
+  KR_TRAIL_RISK_ON_PCT: "0.025"
+  KR_TRAIL_STRONG_RISK_ON_PCT: "0.030"
+  KR_DEFENSE_TRIM_PCT_RISK_OFF: "0.30"
+  KR_DEFENSE_TRIM_PCT_CRASH: "0.50"
+  KR_DEFENSE_MAX_TRIM_SYMBOLS_PER_TICK: "3"
+  KR_DEFENSE_MAX_TRIM_NOTIONAL_PER_TICK_PCT: "0.20"
+  KR_DEFENSE_DO_NOT_FULL_LIQUIDATE_INTRADAY: "1"
+  KR_ACCOUNT_CAUTION_LOSS_PCT: "-0.007"
+  KR_ACCOUNT_RISK_OFF_LOSS_PCT: "-0.010"
+  KR_ACCOUNT_CRASH_LOSS_PCT: "-0.018"
+  KR_ACCOUNT_5D_RISK_OFF_LOSS_PCT: "-0.030"
+  KR_ACCOUNT_5D_CRASH_LOSS_PCT: "-0.050"
+  KR_FORBIDDEN_HEDGE_SYMBOLS: ""
+  KR_FORBIDDEN_HEDGE_NAME_KEYWORDS: "인버스,선물인버스,2X인버스,곱버스,레버리지인버스,VIX,변동성,ELW"
+  PB1_KR_MARKET_STRESS_GUARD: "1"
+  PB1_KR_STRESS_VOL_FAIL_RATIO: "0.70"
+  PB1_KR_STRESS_MA20_FAIL_RATIO: "0.40"
+  PB1_KR_STRESS_MAX_NEW_POSITIONS: "1"
+  PB1_KR_STRESS_TICK_BUDGET_PCT: "0.15"
+  PB1_KR_STRESS_REQUIRE_STRONG_RS: "1"
+  PB1_KR_STRESS_MIN_RS_PCTILE: "0.85"
+  PB1_KR_LOG_FILTER_MATRIX: "1"
+  PB1_KR_LOG_RESCUE_DECISION: "1"
+  # [2026-05-21] KR vol filter
+  PB1_KR_VOL_MAX: "1.25"
+  PB1_KR_VOLU_MAX: "1.25"
+  PB1_KR_VOLU_MAX_INTRADAY: "1.25"
+  PB1_BOOTSTRAP_VOL_MAX: "1.25"
+  PB1_BOOTSTRAP_VOLU_MAX: "1.25"
+  BOOTSTRAP_PB1_VOL_MAX: "1.25"
+  BOOTSTRAP_PB1_VOLU_MAX: "1.25"
+  PB1_VOL_MAX: "1.25"
+  PB1_ENTRY_VOL_MAX: "1.25"
+  PB1_VOLU_MAX: "1.25"
+  PB1_VOLU_MAX_INTRADAY: "1.25"
+  PB1_ENTRY_VOLU_MAX: "1.25"
+  # [2026-05-21] SWING/DAY exit guard
+  PB1_SWING_MIN_HOLD_MINUTES: "60"
+  PB1_SWING_SAME_DAY_EXCEPTION_PROFIT_PCT: "5.0"
+  PB1_DAY_MIN_HOLD_MINUTES: "5"
+  PB1_DAY_ALLOW_SINGLE_SHARE_FULL_EXIT: "0"
+  # [2026-05-21] DB ACK soft-fail / reconcile
+  PB1_ORDER_DB_ACK_FAIL_SOFT: "1"
+  PB1_ORDER_ACK_PENDING_RECONCILE: "1"
+  PB1_RECONCILE_RESTORE_ENTRY_META: "1"
+  # [2026-05-21] Report aggregation
+  PB1_REPORT_AGGREGATE_SKIPS: "1"
+  PB1_REPORT_REQUIRE_REALIZED_PNL_FROM_FILLS: "1"
+  PB1_REPORT_SAVE_RAW_SKIP_EVENTS: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  trade_close:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+
+    env:
+      TZ: Asia/Seoul
+      PYTHONUNBUFFERED: "1"
+      PYTHONPATH: ${{ github.workspace }}/repo
+      PBCORE_DB_URL: ${{ secrets.PBCORE_DB_URL }}
+      SQLITE_DISABLED: "1"
+      BOTSTATE_DISABLED: "1"
+      KIS_APP_KEY: ${{ secrets.KIS_APP_KEY }}
+      KIS_APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
+      KIS_REST_URL: ${{ secrets.KIS_REST_URL }}
+      CANO: ${{ secrets.CANO }}
+      ACNT_PRDT_CD: ${{ secrets.ACNT_PRDT_CD }}
+      APP_KEY: ${{ secrets.KIS_APP_KEY }}
+      APP_SECRET: ${{ secrets.KIS_APP_SECRET }}
+      API_BASE_URL: ${{ secrets.KIS_REST_URL }}
+      STRATEGY_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.STRATEGY_ENV || 'practice' }}
+      KIS_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.STRATEGY_ENV || 'practice' }}
+
+    steps:
+      - name: Branch guard
+        run: |
+          set -euo pipefail
+          EXPECTED_BRANCH="dual-agent"
+          echo "[BRANCH_GUARD] event=${GITHUB_EVENT_NAME:-} actor=${GITHUB_ACTOR:-} ref_name=${GITHUB_REF_NAME:-} expected=${EXPECTED_BRANCH}"
+          if [ "${GITHUB_REF_NAME}" != "${EXPECTED_BRANCH}" ]; then
+            echo "::error::Wrong branch. expected=${EXPECTED_BRANCH}, actual=${GITHUB_REF_NAME}"
+            echo "[BRANCH_GUARD][FAIL] expected=${EXPECTED_BRANCH} actual=${GITHUB_REF_NAME}"
+            exit 1
+          fi
+          echo "[BRANCH_GUARD][OK] branch=${GITHUB_REF_NAME}"
+
+      - name: Resolve Close phase guard
+        id: phase_guard
+        working-directory: .
+        run: |
+          set -euo pipefail
+          now_h="$(TZ=Asia/Seoul date +%H)"
+          now_m="$(TZ=Asia/Seoul date +%M)"
+          now_min=$((10#$now_h * 60 + 10#$now_m))
+          now_hhmm="$(TZ=Asia/Seoul date +%H%M)"
+          event_name="${GITHUB_EVENT_NAME:-unknown}"
+          manual_mode="${{ inputs.CLOSE_MANUAL_MODE || 'live_close' }}"
+
+          prewarm_min=$((15 * 60))
+          target_start_min=$((15 * 60 + 15))
+          allow_until_min=$((15 * 60 + 20))
+          session_end_min=$((15 * 60 + 30))
+
+          should_run=1
+          skip_reason=""
+          wait_until_target=0
+          wait_seconds=0
+          execution_route="live_close"
+
+          if [[ "$event_name" == "schedule" ]]; then
+            if [[ "$now_min" -gt "$allow_until_min" ]]; then
+              should_run=0
+              skip_reason="skip_close_stale_start"
+            elif [[ "$now_min" -lt "$target_start_min" ]]; then
+              wait_until_target=1
+              wait_seconds=$(( (target_start_min - now_min) * 60 ))
+            fi
+          fi
+
+          if [[ "$event_name" == "workflow_dispatch" ]]; then
+            if [[ "$manual_mode" == "live_close" ]]; then
+              confirm="${{ inputs.CONFIRM_MANUAL_CLOSE || '' }}"
+              if [[ "$confirm" != "RUN_CLOSE_MANUAL" ]]; then
+                should_run=0
+                skip_reason="manual_close_not_confirmed"
+              elif [[ "$now_min" -gt $((15 * 60 + 30)) ]]; then
+                should_run=0
+                skip_reason="manual_close_after_1530_blocked"
+              fi
+            else
+              execution_route="manual_replay"
+            fi
+          fi
+
+          echo "[TRADE_CLOSE][PHASE_GUARD_DEBUG] now_min=${now_min} target_start_min=${target_start_min} allow_until_min=${allow_until_min} wait_seconds=${wait_seconds}"
+
+          echo "should_run=${should_run}" >> "$GITHUB_OUTPUT"
+          echo "skip_reason=${skip_reason}" >> "$GITHUB_OUTPUT"
+          echo "now_kst=${now_hhmm}" >> "$GITHUB_OUTPUT"
+          echo "now_min=${now_min}" >> "$GITHUB_OUTPUT"
+          echo "target_start_min=${target_start_min}" >> "$GITHUB_OUTPUT"
+          echo "allow_until_min=${allow_until_min}" >> "$GITHUB_OUTPUT"
+          echo "wait_until_target=${wait_until_target}" >> "$GITHUB_OUTPUT"
+          echo "wait_seconds=${wait_seconds}" >> "$GITHUB_OUTPUT"
+          echo "event_name=${event_name}" >> "$GITHUB_OUTPUT"
+          echo "valid_window=1515-1530" >> "$GITHUB_OUTPUT"
+          echo "start_allow_window=1515-1520" >> "$GITHUB_OUTPUT"
+          echo "session_end=1530" >> "$GITHUB_OUTPUT"
+          echo "manual_mode=${manual_mode}" >> "$GITHUB_OUTPUT"
+          echo "execution_route=${execution_route}" >> "$GITHUB_OUTPUT"
+
+      - name: Emit Close skip summary
+        if: steps.phase_guard.outputs.should_run != '1'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          mkdir -p repo/artifacts
+          {
+            echo "[TRADE_CLOSE][TRIGGER] event=${{ steps.phase_guard.outputs.event_name }} actor=${GITHUB_ACTOR} run_id=${GITHUB_RUN_ID} attempt=${GITHUB_RUN_ATTEMPT}"
+            echo "[TRADE_CLOSE][START_META] prewarm_start=1500 target_start=1515 actual_start=${{ steps.phase_guard.outputs.now_kst }} start_allow_until=1520 session_end=1530 wait_seconds=${{ steps.phase_guard.outputs.wait_seconds }}"
+            echo "[TRADE_CLOSE][PHASE_GUARD] should_run=0 skip_reason=${{ steps.phase_guard.outputs.skip_reason }}"
+            echo "[TRIGGER_META] workflow=${GITHUB_WORKFLOW} event=${GITHUB_EVENT_NAME} actor=${GITHUB_ACTOR} run_id=${GITHUB_RUN_ID} attempt=${GITHUB_RUN_ATTEMPT} ref=${GITHUB_REF_NAME} sha=${GITHUB_SHA}"
+            echo "[RUN_SUMMARY][RESULT] status=SKIP_PHASE_WINDOW reason=${{ steps.phase_guard.outputs.skip_reason }} session=close"
+            echo "[PB1][EXIT] reason=phase_guard_skip"
+          } | tee repo/artifacts/trade-close.log
+
+      - name: Check if trade-afternoon close already completed
+        id: close_done_check
+        if: steps.phase_guard.outputs.should_run == '1'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          already_done=0
+          skip_reason=""
+
+          # Check DB-side close_done marker written by trade-afternoon.yml
+          # If PBCORE_DB_URL is available, query the run_marker table
+          if [[ -n "${PBCORE_DB_URL:-}" ]]; then
+            today_kst="$(TZ=Asia/Seoul date +%Y-%m-%d)"
+            result="$(python3 - <<'PY' 2>/dev/null || echo "check_failed"
+          import os, sys
+          try:
+              import psycopg2
+              conn = psycopg2.connect(os.environ["PBCORE_DB_URL"])
+              cur = conn.cursor()
+              cur.execute(
+                  "SELECT 1 FROM trade_run_markers WHERE marker_key = %s AND trade_date = %s LIMIT 1",
+                  ("afternoon_close_done", os.environ.get("TODAY_KST", ""))
+              )
+              row = cur.fetchone()
+              conn.close()
+              print("found" if row else "not_found")
+          except Exception as e:
+              print(f"check_failed: {e}", file=sys.stderr)
+              print("not_found")
+          PY
+          )" || result="not_found"
+
+              if [[ "$result" == "found" ]]; then
+                already_done=1
+                skip_reason="afternoon_close_already_completed"
+              fi
+          fi
+
+          echo "already_done=${already_done}" >> "$GITHUB_OUTPUT"
+          echo "skip_reason=${skip_reason}" >> "$GITHUB_OUTPUT"
+          echo "[TRADE_CLOSE_BACKUP][CLOSE_DONE_CHECK] already_done=${already_done} skip_reason=${skip_reason}"
+        env:
+          PB1_ALLOW_STYLE_MAPPED_ENTRY_EXIT_PLAN: "1"
+          PB1_ADAPTIVE_ATR_BACKFILL_ENABLED: "1"
+          PB1_ADAPTIVE_ATR_BACKFILL_MAX_PCT: "11.5"
+          PB1_ADAPTIVE_ATR_BACKFILL_STEP_PCT: "0.5"
+          PB1_ADAPTIVE_ATR_BACKFILL_MIN_BUYABLE: "5"
+          PB1_CONCENTRATION_GUARD_ENABLED: "1"
+          PB1_CONCENTRATION_GUARD_BLOCK_REAL: "0"
+          PB1_HIGH_PRICE_SINGLE_BUDGET_MULT: "1.5"
+          PB1_HIGH_PRICE_SINGLE_BACKFILL_REQUIRED: "1"
+          DB_LOCK_TIMEOUT_MS: "5000"
+          DB_STATEMENT_TIMEOUT_MS: "15000"
+          DB_IDLE_IN_TX_SESSION_TIMEOUT_MS: "15000"
+          TODAY_KST: "$(TZ=Asia/Seoul date +%Y-%m-%d)"
+
+      - name: Emit close-already-done skip
+        if: steps.phase_guard.outputs.should_run == '1' && steps.close_done_check.outputs.already_done == '1'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          {
+            echo "[TRADE_CLOSE_BACKUP][SKIP] reason=afternoon_close_already_completed"
+            echo "[RUN_SUMMARY][RESULT] status=SKIP_CLOSE_BACKUP reason=afternoon_close_already_completed session=close"
+            echo "[PB1][EXIT] reason=close_done_by_afternoon"
+          } | tee -a repo/artifacts/trade-close.log
+
+      - name: Resolve trading-day guard
+        id: trading_day_guard
+        if: steps.phase_guard.outputs.should_run == '1'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          dow="$(TZ=Asia/Seoul date +%u)"  # 1=Mon ... 7=Sun
+          is_trading_day=1
+          reason=""
+
+          if [[ "$dow" -ge 6 ]]; then
+            is_trading_day=0
+            reason="weekend"
+          fi
+
+          echo "is_trading_day=${is_trading_day}" >> "$GITHUB_OUTPUT"
+          echo "reason=${reason}" >> "$GITHUB_OUTPUT"
+
+          echo "[TRADING_DAY_GUARD] is_trading_day=${is_trading_day} reason=${reason}"
+
+      - name: Resolve order mode guard
+        id: order_mode_guard
+        if: steps.phase_guard.outputs.should_run == '1'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          is_trading_day="${{ steps.trading_day_guard.outputs.is_trading_day }}"
+          if [[ "$is_trading_day" == "1" ]]; then
+            order_allowed=1
+            reason=""
+          else
+            order_allowed=0
+            reason="non_trading_day"
+          fi
+          echo "order_allowed=${order_allowed}" >> "$GITHUB_OUTPUT"
+          echo "reason=${reason}" >> "$GITHUB_OUTPUT"
+          echo "[TRADE_CLOSE][ORDER_MODE] order_allowed=${order_allowed} reason=${reason}"
+
+      - name: Wait until target start
+        if: steps.phase_guard.outputs.should_run == '1' && steps.phase_guard.outputs.wait_until_target == '1'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          wait_seconds="${{ steps.phase_guard.outputs.wait_seconds }}"
+          max_wait_seconds=1800
+
+          if [[ "$wait_seconds" -lt 0 ]]; then
+            wait_seconds=0
+          fi
+
+          if [[ "$wait_seconds" -gt "$max_wait_seconds" ]]; then
+            echo "::error::wait_seconds too large: ${wait_seconds}"
+            exit 1
+          fi
+
+          echo "[WAIT_UNTIL_TARGET][START] session=close wait_seconds=${wait_seconds}"
+          sleep "$wait_seconds"
+          echo "[WAIT_UNTIL_TARGET][DONE] session=close now_kst=$(TZ=Asia/Seoul date +%H%M%S)"
+
+      - name: Verify target time reached
+        id: target_time_check
+        if: steps.phase_guard.outputs.should_run == '1'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          now_h="$(TZ=Asia/Seoul date +%H)"
+          now_m="$(TZ=Asia/Seoul date +%M)"
+          now_min=$((10#$now_h * 60 + 10#$now_m))
+          target_min="${{ steps.phase_guard.outputs.target_start_min }}"
+
+          if [[ "$now_min" -lt "$target_min" ]]; then
+            echo "::error::target start time not reached after wait now_min=${now_min} target_min=${target_min}"
+            exit 1
+          fi
+
+          echo "[TARGET_TIME_CHECK][OK] session=close now_min=${now_min} target_min=${target_min}"
+
+      - name: Checkout
+        if: steps.phase_guard.outputs.should_run == '1'
+        uses: actions/checkout@v4
+        with:
+          path: repo
+          fetch-depth: 1
+
+      - name: Verify checkout path
+        if: steps.phase_guard.outputs.should_run == '1'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          test -d repo || { echo "::error::repo directory missing after checkout"; exit 1; }
+          test -f repo/requirements.txt || { echo "::error::repo/requirements.txt missing"; ls -la repo || true; exit 1; }
+          echo "[CHECKOUT][OK] repo path ready"
+
+      - name: Initialize Close trigger log
+        if: steps.phase_guard.outputs.should_run == '1'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          mkdir -p repo/artifacts
+          {
+            echo "[TRADE_CLOSE][TRIGGER] event=${{ steps.phase_guard.outputs.event_name }} actor=${GITHUB_ACTOR} run_id=${GITHUB_RUN_ID} attempt=${GITHUB_RUN_ATTEMPT}"
+            echo "[TRADE_CLOSE][START_META] prewarm_start=1500 target_start=1515 actual_start=${{ steps.phase_guard.outputs.now_kst }} start_allow_until=1520 session_end=1530 wait_seconds=${{ steps.phase_guard.outputs.wait_seconds }}"
+            echo "[TRADE_CLOSE][PHASE_GUARD] should_run=1 skip_reason= event=${{ steps.phase_guard.outputs.event_name }} valid_window=1515-1530"
+            echo "[TRADE_CLOSE][TRADING_DAY_GUARD] is_trading_day=${{ steps.trading_day_guard.outputs.is_trading_day }} reason=${{ steps.trading_day_guard.outputs.reason }}"
+            echo "[TRADE_CLOSE][ORDER_MODE] order_allowed=${{ steps.order_mode_guard.outputs.order_allowed }} reason=${{ steps.order_mode_guard.outputs.reason }}"
+            echo "[TRIGGER_META] workflow=${GITHUB_WORKFLOW} event=${GITHUB_EVENT_NAME} actor=${GITHUB_ACTOR} run_id=${GITHUB_RUN_ID} attempt=${GITHUB_RUN_ATTEMPT} ref=${GITHUB_REF_NAME} sha=${GITHUB_SHA}"
+          } | tee repo/artifacts/trade-close.log
+
+      - name: Emit non trading day summary
+        if: steps.phase_guard.outputs.should_run == '1' && steps.trading_day_guard.outputs.is_trading_day != '1'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          {
+            echo "[RUN_SUMMARY][RESULT] status=OK_COMPUTE_ONLY reason=NON_TRADING_DAY session=close"
+            echo "[PB1][EXIT] reason=non_trading_day_compute_only"
+          } | tee -a repo/artifacts/trade-close.log
+
+      - name: Apply diag replay env overrides
+        if: steps.phase_guard.outputs.should_run == '1' && steps.phase_guard.outputs.execution_route == 'manual_replay'
+        run: |
+          echo "FORCE_BLOCK_LIVE=1" >> "$GITHUB_ENV"
+          echo "DISABLE_LIVE_TRADING=1" >> "$GITHUB_ENV"
+          echo "LIVE_TRADING_ENABLED=0" >> "$GITHUB_ENV"
+          echo "DRY_RUN=1" >> "$GITHUB_ENV"
+          echo "STRATEGY_MODE=DIAG" >> "$GITHUB_ENV"
+          echo "FORCE_STRATEGY_MODE=DIAG" >> "$GITHUB_ENV"
+          echo "PB1_ENTRY_ENABLED=0" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        if: steps.phase_guard.outputs.should_run == '1'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: repo/requirements.txt
+
+      - name: Install deps
+        if: steps.phase_guard.outputs.should_run == '1'
+        working-directory: repo
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+
+      - name: Guard postgres-only
+        if: steps.phase_guard.outputs.should_run == '1'
+        working-directory: repo
+        run: |
+          set -euo pipefail
+          : "${PBCORE_DB_URL:?Missing PBCORE_DB_URL}"
+          if [[ ! "${PBCORE_DB_URL}" =~ ^postgres(ql)?(\+[^:]+)?:// ]]; then
+            echo "::error::PBCORE_DB_URL must be postgres-only."
+            exit 1
+          fi
+
+      - name: DB migrate
+        if: steps.phase_guard.outputs.should_run == '1'
+        working-directory: repo
+        run: |
+          set -euo pipefail
+          python -m trader.db.migrate 2>&1 | tee -a artifacts/trade-close.log
+
+      - name: Verify KIS env contract
+        if: steps.phase_guard.outputs.should_run == '1'
+        working-directory: repo
+        run: |
+          set -euo pipefail
+          echo "[ENV_CHECK] STRATEGY_ENV=${STRATEGY_ENV:-}"
+          echo "[ENV_CHECK] KIS_ENV=${KIS_ENV:-}"
+          echo "[ENV_CHECK] API_BASE_URL=${API_BASE_URL:-}"
+          test -n "${KIS_APP_KEY:-}" || { echo "::error::KIS_APP_KEY missing"; exit 1; }
+          test -n "${KIS_APP_SECRET:-}" || { echo "::error::KIS_APP_SECRET missing"; exit 1; }
+          test -n "${CANO:-}" || { echo "::error::CANO missing"; exit 1; }
+          test -n "${ACNT_PRDT_CD:-}" || { echo "::error::ACNT_PRDT_CD missing"; exit 1; }
+          test -n "${APP_KEY:-}" || { echo "::error::APP_KEY alias missing"; exit 1; }
+          test -n "${APP_SECRET:-}" || { echo "::error::APP_SECRET alias missing"; exit 1; }
+          test -n "${API_BASE_URL:-}" || { echo "::error::API_BASE_URL alias missing"; exit 1; }
+          [[ "${API_BASE_URL}" == *"openapi"* ]] || { echo "::error::API_BASE_URL invalid"; exit 1; }
+          echo "[ENV_CHECK][OK] KIS env contract satisfied"
+
+      - name: Verify exact scored final30 in DB
+        if: steps.phase_guard.outputs.should_run == '1'
+        working-directory: repo
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          from trader.db.engine import get_engine
+          from trader.db.repos import load_final30_scored_db_only
+          from trader.time_utils import now_kst, resolve_trade_context
+
+          env = os.getenv("STRATEGY_ENV", "practice")
+          ctx = resolve_trade_context(now=now_kst(), env=env)
+          df = load_final30_scored_db_only(
+              get_engine(),
+              env=env,
+              strategy=os.getenv("WATCHLIST_FINAL_SCORED_STRATEGY_KEY", "pb1_watchlist_final_scored"),
+              as_of=ctx["as_of"],
+              require_exact_rows=30,
+              fail_if_missing=True,
+          )
+          print(f"[TRADE][FINAL30][DB_EXACT_LOAD] rows={len(df)} as_of={ctx['as_of']} session=close")
+          PY
+
+      - name: Run close trade loop
+        if: steps.phase_guard.outputs.should_run == '1' && steps.close_done_check.outputs.already_done != '1'
+        working-directory: repo
+        env:
+          ORDER_ALLOWED: ${{ steps.order_mode_guard.outputs.order_allowed }}
+          PB1_COMPUTE_ONLY: ${{ steps.trading_day_guard.outputs.is_trading_day != '1' && '1' || '0' }}
+          PB1_ORDER_BLOCK_REASON: ${{ steps.order_mode_guard.outputs.reason }}
+          NO_TRADE: ${{ steps.trading_day_guard.outputs.is_trading_day != '1' && '1' || '0' }}
+          DISABLE_LIVE_TRADING: "0"
+          LIVE_TRADING_ENABLED: "1"
+          KIS_HTTP_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          echo "[PHASE][START] phase=close session_window=1515-1530" | tee -a artifacts/trade-close.log
+          python -m trader.trade_tick 2>&1 | tee -a artifacts/trade-close.log
+          echo "[PHASE][END] phase=close" | tee -a artifacts/trade-close.log
+
+      - name: Verify close log contract
+        if: steps.phase_guard.outputs.should_run == '1'
+        working-directory: repo
+        run: |
+          set -euo pipefail
+          missing=0
+          for pattern in \
+            "\[TRADE_CLOSE\]\[TRIGGER\]" \
+            "\[TRADE_CLOSE\]\[START_META\]" \
+            "\[TRADE_CLOSE\]\[PHASE_GUARD\]" \
+            "\[TRADE\]\[FINAL30\]\[DB_EXACT_LOAD\]" \
+            "\[TRADE\]\[READY\]\[OK\]" \
+            "\[RUN_SUMMARY\]\[RESULT\]"; do
+            if ! grep -E "$pattern" artifacts/trade-close.log >/dev/null; then
+              echo "::error::missing required log pattern: $pattern"
+              missing=1
+            fi
+          done
+          if ! grep -E "\[PB1\]\[EXIT\] reason=session_end|\[PB1\]\[LOOP\] session end reached -> exit" artifacts/trade-close.log >/dev/null; then
+            echo "::error::missing clean session_end exit log"
+            missing=1
+          fi
+          if grep -F "Traceback" artifacts/trade-close.log >/dev/null; then
+            echo "::error::Traceback detected in close log"
+            missing=1
+          fi
+          if grep -F "FATAL_RUNTIME" artifacts/trade-close.log >/dev/null; then
+            echo "::error::FATAL_RUNTIME detected in close log"
+            missing=1
+          fi
+          if grep -E "\[TRADE\]\[ORDER\]\[BUY\]|\[ORDER\]\[BUY\]" artifacts/trade-close.log >/dev/null; then
+            echo "::error::BUY order detected in close session (forbidden)"
+            missing=1
+          fi
+          test "$missing" -eq 0
+
+      - name: Scan for SQLite artifacts
+        if: always() && steps.phase_guard.outputs.should_run == '1'
+        working-directory: repo
+        run: |
+          set -euo pipefail
+          hits="$(find "$GITHUB_WORKSPACE" -type f \( -name "*.sqlite3*" -o -name "*.db" \) 2>/dev/null | head -n 50 || true)"
+          if [ -n "$hits" ]; then
+            echo "::error::SQLite artifacts detected (forbidden):"
+            echo "$hits"
+            exit 1
+          fi
+          echo "OK: no sqlite artifacts."
+
+      - name: Upload debug close logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-trade-close-logs
+          path: repo/artifacts/
+          if-no-files-found: ignore

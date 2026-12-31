@@ -1,0 +1,56 @@
+__pycache__/
+.runtime/
+**/__pycache__/
+.venv/
+.vscode/
+.idea/
+logs/
+watchlists/
+*.log
+*.json
+.env
+bot_state/state.json
+kis_token_cache.json
+fastapi.log
+_botstate/
+trader/state/
+trader/state/ohlcv_cache/
+runtime/
+bot_state/
+
+# Local/Runtime DB artifacts (NEVER COMMIT)
+**/*.sqlite3
+**/*.sqlite3-wal
+**/*.sqlite3-shm
+**/*.db
+**/*.db-wal
+**/*.db-shm
+
+# bot_state db files
+bot_state/db/**
+_botstate_worktree/**/bot_state/db/**
+bot_state/archive/**
+_botstate_worktree/**/bot_state/archive/**
+bot_state/runtime/ohlcv_cache/**
+_botstate_worktree/**/bot_state/runtime/ohlcv_cache/**
+
+# Allow tracking runtime universe outputs in bot_state
+!bot_state/
+!bot_state/runtime/
+!bot_state/runtime/state.json
+!bot_state/runtime/lot_state.json
+!bot_state/runtime/universe/
+!bot_state/runtime/universe/**
+!bot_state/runtime/diagnostics/
+!bot_state/runtime/diagnostics/*.flag
+bot_state/universe_lkg/**
+!bot_state/universe_lkg/**/latest.json
+
+# SSOT: bot_state must not live in repo
+/bot_state/
+
+!config/krx_holidays.json
+/reports/us_daily/latest_us_daily_report.md
+/reports/us_prep/latest_us_prep_summary.md
+/reports/us_prep/by_trade_date/
+/reports/us_daily/by_trade_date/

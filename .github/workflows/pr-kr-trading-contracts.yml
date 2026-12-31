@@ -1,0 +1,150 @@
+name: PR KR Trading Contracts
+
+on:
+  pull_request:
+    branches:
+      - dual-agent
+      - main
+      - master
+      - fix/kr-20261013-pr-a-protective-sell-deadline
+      - perf/kr-20261013-pr-b-ws-owner-first
+      - stabilize/02-us-broker-recovery-20261004
+      - stabilize/03-kr-broker-recovery-20261004
+      - stabilize/04-lifecycle-contract-recovery-20261004
+  workflow_dispatch:
+
+
+# Only superseded PR validation runs are cancellable; manual/push runs stay isolated.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  kr-contract-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kr_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d kr_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      STRATEGY_ENV: practice
+      KIS_ENV: practice
+      MARKET: KR
+      REGION: KR
+      PB1_MARKET_SCOPE: KRX
+      DRY_RUN: "1"
+      STRATEGY_MODE: LIVE
+      KR_PB1_VOL_MAX: "1.25"
+      KR_PB1_VOLU_MAX: "1.25"
+      KR_PB1_VOLU_MAX_INTRADAY: "1.25"
+      DB_LOCK_TIMEOUT_MS: "5000"
+      DB_STATEMENT_TIMEOUT_MS: "15000"
+      DB_IDLE_IN_TX_SESSION_TIMEOUT_MS: "15000"
+      KR_PREP_AUX_WATCHLIST_TIMEOUT_SEC: "20"
+      KR_PREP_AUX_REPORT_TIMEOUT_SEC: "30"
+      KR_PREP_AUX_DEFAULT_TIMEOUT_SEC: "20"
+      PBCORE_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/kr_ci
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install ripgrep
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
+          pip install pytest ruff psycopg2-binary
+
+      - name: Byte compile
+        run: python -m compileall trader
+
+      - name: Check KR prep undefined names
+        run: ruff check trader/prep_runner.py --select F821
+
+      - name: KR contract tests
+        run: |
+          pytest tests/test_kr_final30_contract.py -q
+          pytest tests/test_kis_ws_price.py -q
+
+      - name: KR Oct-13 and Oct-18 offline execution regressions
+        run: pytest tests/kr/test_kr_20261013_*.py tests/kr/test_kr_20261018_*.py -q
+
+      - name: KR Nov-05 migration 0062 SAVEPOINT/partial-retry regression
+        run: pytest tests/test_kr_20261105_migration_0062_guard.py -q
+
+      - name: Migration 0050 legacy schema hotfix tests
+        run: |
+          pytest tests/test_migration_0050_legacy_schema.py -q
+          pytest tests/test_pm_completed_marker_retryable.py -q
+          pytest tests/test_prep_core_marker.py -q
+          pytest tests/test_prep_aux_timeout.py -q
+          bash -n scripts/wsl/send-market-log-mail.sh
+          pytest tests/test_market_log_mail_e2e.py -q
+          pytest tests/test_kr_session_result_file.py -q
+          pytest tests/test_live_gate_refresh_order.py -q
+          pytest tests/test_pb1_volume_config_unified.py -q
+
+      - name: Sep-30 isolated liveness and freshness contracts
+        run: |
+          pytest tests/kr/test_kr_runtime_integrity_20260930.py -q
+          pytest tests/kr/test_kr_runtime_integrity_20260930_freshness_review.py -q
+          pytest tests/kr/test_kr_runtime_integrity_20260930_cli_session_budget.py -q
+
+      - name: KR AM 12:55 / PM 13:00 session-boundary regression (no broker I/O)
+        run: |
+          pytest tests/test_kr_am_pm_session_boundary_20261103.py -q
+          pytest tests/kr/test_kr_20261103_mico_neosem_integrity.py -q
+          pytest tests/kr/test_kr_20261103_broker_db_position_audit.py -q
+          pytest tests/kr/test_kr_20261103_mico_verified_buy_watermark.py -q
+          pytest tests/kr/test_kr_20261103_manual_sell_kis_price_upgrade.py -q
+          pytest tests/kr/test_kr_20261103_legacy_missing_sell_cycle_repair.py -q
+          pytest tests/kr/test_kr_20261103_manifest_and_close_status.py -q
+          pytest tests/kr/infinite/test_tp2_exit_lag_regression_20261103.py -q
+          pytest tests/kr/infinite/test_frozen_tp2_certification_20261103.py -q
+          python -m compileall -q trader/kr/infinite/frozen_exit_certification.py scripts/kr_infinite_certify_frozen_exit.py
+          python -m compileall -q trader/kr/legacy_missing_cycle_repair.py scripts/kr_restore_legacy_sell_cycle.py
+          python -m compileall -q scripts/kr_certify_buy_application.py trader/kr/verified_buy_watermark.py
+          python -m compileall -q scripts/kr_broker_db_position_audit.py trader/kr/broker_db_position_audit.py
+          pytest tests/kr/test_kr_cross_day_sell_auto_reconcile.py tests/test_reconcile_execution_claims.py -q
+          pytest tests/test_pb1_session_end_policy.py tests/test_trade_session_policy.py tests/test_recovery_control_plane_contracts.py -q
+
+      - name: New KR regime tests
+        run: |
+          pytest tests/kr/test_kr_regime.py -q
+          pytest tests/kr/test_kr_regime_runtime.py -q
+          pytest tests/kr/test_kr_regime_production_path.py -q
+          pytest tests/kr/test_kr_market_budget_allocation.py -q
+          pytest tests/kr/test_kr_market_local_entry_and_trim.py -q
+          pytest tests/kr/test_kr_final_order_invariants.py -q
+          pytest tests/test_watchlist_scored_roundtrip.py -q
+          pytest tests/test_kr_prep_market_benchmark_runtime.py -q
+          pytest tests/kr -q -rs --junitxml="$RUNNER_TEMP/kr-contract-full.xml"
+          python scripts/kr_assert_no_skips.py "$RUNNER_TEMP/kr-contract-full.xml"
+
+      - name: Check KR legacy regime removal
+        run: bash scripts/check_kr_legacy_regime.sh
+
+      - name: Existing entry and exit tests
+        run: |
+          pytest tests/test_entry_guard_final30.py tests/test_final30_load_required.py -q
+          pytest tests/test_pb1_exit_signature.py -q
+          pytest tests/test_reconcile_entry_exit_plan_restore.py tests/test_entry_horizon_classification.py tests/test_pb1_kr_kis_authoritative_empty.py tests/test_pb1_entry_plan_persistence.py tests/test_position_cycle_lifecycle.py -q

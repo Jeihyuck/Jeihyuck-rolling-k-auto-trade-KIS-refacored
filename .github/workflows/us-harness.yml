@@ -1,0 +1,162 @@
+name: US Harness (Offline QA)
+
+on:
+  pull_request:
+    branches: [dual-agent, fix/us-rebuild-04-features-performance-20261127, fix/us-20261126-hot-only-tp90-integrated, stabilize/01-execution-state-contract-20261004, stabilize/02-us-broker-recovery-20261004, stabilize/03-kr-broker-recovery-20261004, stabilize/04-lifecycle-contract-recovery-20261004]
+    paths:
+      - "trader/us/**"
+      - "tests/us/**"
+      - "trader/db/**"
+      - "trader/kis_wrapper.py"
+      - "trader/marketdata/**"
+      - "requirements.txt"
+      - "config/us_*.yaml"
+      - ".github/workflows/us-harness.yml"
+  workflow_dispatch:
+
+
+# Only superseded PR validation runs are cancellable; manual/push runs stay isolated.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  harness:
+    name: "US Offline Harness QA"
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      TRADING_REGION: "US"
+      KIS_ENV: "practice"
+      US_PAPER_TRADING_ENABLED: "1"
+      DRY_RUN: "1"
+      ALLOW_REAL_ORDER: "0"
+      PYTHONPATH: "."
+      PBCORE_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/us_ci
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install psycopg2-binary
+
+      - name: Byte compile critical US modules
+        run: |
+          python -m py_compile \
+            trader/us/execution/kis_us_client.py \
+            trader/us/execution/fills.py \
+            trader/us/execution/order_router.py \
+            trader/us/execution/order_journal.py \
+            trader/us/execution/reconcile.py \
+            trader/us/db/repos.py \
+            trader/us/runner/trade_tick_runner.py \
+            trader/us/runner/trade_close_runner.py \
+            scripts/repair_us_trade_integrity.py
+
+      - name: Run Nov19 residual flow and atomic TP boundary acceptance
+        shell: bash
+        run: |
+          test -n "$PBCORE_TEST_POSTGRES_URL"
+          python -m pytest -q tests/us/test_us_residual_flow_20261119.py
+
+      - name: Run US353 TP remainder and multi-symbol isolation acceptance
+        shell: bash
+        run: |
+          test -n "$PBCORE_TEST_POSTGRES_URL"
+          python -m pytest -q \
+            tests/us/test_us_20261030_live_risk_ws_tp_prehttp.py::test_pg_us353_standard_tp_native_partial_cancel_commits_claim_stage_together \
+            tests/us/test_us_postgres_integration_real.py::test_pg_ten_holdings_unresolved_peer_does_not_suppress_other_exit_decisions \
+            tests/us/test_us353_tp_partial_retry_proof.py \
+            tests/us/test_tp_pre_http_retry_proof_20261105.py
+
+      - name: Integrated original BUY to overnight SELL, exact reservation and restart acceptance
+        shell: bash
+        run: |
+          test -n "$PBCORE_TEST_POSTGRES_URL"
+          python -m pytest -q --junitxml=/tmp/us400-integrated-sst.xml \
+            tests/us/test_us_postgres_integration_real.py::test_pg_eight_families_actual_buy_route_to_overnight_protective_sell \
+            tests/us/test_us_postgres_integration_real.py::test_pg_original_signed_buy_contract_survives_raw_snapshot_upsert \
+            tests/us/test_us_postgres_integration_real.py::test_claim_reservation_outbox_triplet_rolls_back_as_one \
+            tests/us/test_us_postgres_integration_real.py::test_pg_ten_holdings_unresolved_peer_does_not_suppress_other_exit_decisions \
+            tests/us/test_us_sst_architecture_20261124.py
+          python -c 'import xml.etree.ElementTree as E; c=list(E.parse("/tmp/us400-integrated-sst.xml").iter("testcase")); assert len(c)>=17 and all(x.find("skipped") is None for x in c)'
+
+      - name: Run PostgreSQL broker recovery acceptance
+        shell: bash
+        run: |
+          test -n "$PBCORE_TEST_POSTGRES_URL"
+          python -m pytest -q \
+            tests/us/test_us_postgres_integration_real.py::test_real_postgres_rebounds_unique_submit_journal_candidate \
+            tests/us/test_us_postgres_integration_real.py::test_real_postgres_nvda_route_journal_recovery_fences_and_rebounds_after_restart \
+            tests/us/test_us_postgres_integration_real.py::test_real_postgres_ambiguous_candidates_persist_unattributed_fill \
+            tests/us/test_us_postgres_integration_real.py::test_real_postgres_imports_only_after_no_internal_candidate \
+            tests/us/test_us_postgres_integration_real.py::test_real_postgres_partial_fill_cancel_without_price_stays_unresolved
+
+      - name: Run pytest (tests/us, including real PostgreSQL integration)
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m pytest tests/test_kis_ws_price.py tests/us -q 2>&1 | tee /tmp/us-pytest.log
+
+      - name: Run US mail archive and Stage4 failure-report integration
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m pytest -q \
+            tests/test_pr121_mail_degraded_delivery.py \
+            tests/test_market_log_mail_e2e.py \
+            tests/test_market_log_mail_hardening.py \
+            2>&1 | tee /tmp/us-stage4-mail-e2e.log
+
+      - name: Measure controlled PB1 twelve-tick before-after IO
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m pytest -q -s tests/us/test_us_20261007_performance_acceptance.py 2>&1 | tee /tmp/us-pb1-controlled-benchmark.log
+
+      - name: Measure 10-tick SELL-first, BUY ACK and unresolved-order fence
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m pytest -q -s tests/us/test_us_20261007_sustained_real_buy_ack.py 2>&1 | tee /tmp/us-pb1-ten-tick-ack.log
+
+      - name: Run harness runner (offline, all scenarios)
+        run: python -m trader.us.harness.runner --scenario all --offline
+
+      - name: Verify KIS HTTP not called
+        run: |
+          python -c 'from trader.us.harness.log_parser import any_forbidden_marker_present; found, markers = any_forbidden_marker_present("", ["[KIS_HTTP_CALL]"]); assert not found, markers; print("[VERIFY][PASS] KIS HTTP marker absent in offline run")'
+
+      - name: Upload harness artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: us-harness-results-${{ github.run_id }}
+          path: |
+            /tmp/*.log
+          if-no-files-found: ignore
+          retention-days: 3
