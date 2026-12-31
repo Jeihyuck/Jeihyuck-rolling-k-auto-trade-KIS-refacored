@@ -1,5 +1,5 @@
 """Actual owned native account renewal, blocked physical source and receipts."""
-from datetime import timedelta
+from datetime import datetime,timedelta
 from dataclasses import replace
 from time import sleep
 from decimal import Decimal
@@ -146,7 +146,11 @@ class NativeBalanceCadence(unittest.TestCase):
         ident,attempt=self.sells[symbol];h=self.h
         if self.market=="KR":
             if qty==4:self.client=h.ack(ident,symbol,attempt,"0000000411")
-            book=h.native_book(symbol,"0000000411",10,qty,qty*94,94)
+            with self.engine.connect() as db:
+                intent=db.execute(sa.select(self.g.dispatch_journal.c.kr_native_intent).where(
+                    self.g.dispatch_journal.c.attempt_id==attempt)).scalar_one()
+            book=h.native_book(symbol,"0000000411",10,qty,qty*94,94,
+                submit_time=datetime.fromisoformat(intent["submitted_at"]))
             self.rt.receipts.receive_sell(identity=ident,symbol=symbol,attempt_id=attempt,
                 client_key=self.client,broker_order_no="0000000411",book=book)
         else:
@@ -232,13 +236,15 @@ class NativeBalanceCadence(unittest.TestCase):
         self.advance(1);self.verified(1);original=self.source_clock()
         with self.lock:self.source_override=lambda value:replace(value,observed_at=original)
         self.advance(10)
-        self.until(lambda:len(self.calls)==2 and self.source_status()=="BALANCE_SOURCE_UNVERIFIED")
+        self.until(lambda:len(self.calls)==2 and self.source_status()=="BALANCE_SOURCE_UNVERIFIED"
+            and self.cadence.health()["next_due_monotonic"]==self.clock[0]+5)
         self.assertTrue(all(self.cadence.snapshot_hint(s) is None for s in self.healthy))
         self.assertIsNone(self.cadence.health()["original_observed_at"])
         self.advance(4);sleep(.15);self.assertEqual(2,len(self.calls))
         with self.lock:self.source_override=lambda value:replace(value,complete=False)
         self.advance(1)
-        self.until(lambda:len(self.calls)==3 and self.source_status()=="BALANCE_SOURCE_UNVERIFIED")
+        self.until(lambda:len(self.calls)==3 and self.source_status()=="BALANCE_SOURCE_UNVERIFIED"
+            and self.cadence.health()["next_due_monotonic"]==self.clock[0]+10)
         self.advance(9);sleep(.15);self.assertEqual(3,len(self.calls))
         with self.lock:self.source_override=None
         self.advance(1);self.verified(4)
