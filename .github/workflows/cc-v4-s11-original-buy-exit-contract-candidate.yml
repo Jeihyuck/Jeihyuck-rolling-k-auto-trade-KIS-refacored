@@ -1,0 +1,142 @@
+name: S11 isolated original signed BUY contract prototype
+on:
+  push:
+    branches: ["validation-cc-v4-s11-original-buy-exit-contract-candidate-0101"]
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 PyYAML==6.0.5 websockets==15.0.1
+      - name: Exact held PM source composition on current zero and SELL cash shared-book tree
+        run: |
+          set -euo pipefail
+          SHARED=a18a0f40f6d14740c6f596bd222ce4a7b2fd2fca
+          HELD=cef7c403bb7e084f7d79ece4b023a6af6b4823a5
+          LEGACY=b93e00618fa79a755e8556f51bd6ca131fad1e1a
+          DRAIN=239def1592a2ea80c18d7d1027e6e54c419117d6
+          git merge-base --is-ancestor "$SHARED" HEAD
+          git worktree add --detach "$RUNNER_TEMP/pm-old" "$SHARED"
+          git worktree add --detach "$RUNNER_TEMP/pm-new" "$SHARED"
+          for file in cc_v4_legacy_pm_candidate_patch.py cc_v4_legacy_pm_pre_stop_drain_patch.py; do
+            git show "$HELD":validation/$file > "$RUNNER_TEMP/$file"
+          done
+          test "$(git rev-parse "$HELD":validation/cc_v4_legacy_pm_candidate_patch.py)" = "$(git rev-parse "$LEGACY":validation/cc_v4_legacy_pm_candidate_patch.py)"
+          test "$(git rev-parse "$HELD":validation/cc_v4_legacy_pm_pre_stop_drain_patch.py)" = "$(git rev-parse "$DRAIN":validation/cc_v4_legacy_pm_pre_stop_drain_patch.py)"
+          for arm in old new; do
+            python "$RUNNER_TEMP/cc_v4_legacy_pm_candidate_patch.py" "$RUNNER_TEMP/pm-$arm"
+            python "$RUNNER_TEMP/cc_v4_legacy_pm_pre_stop_drain_patch.py" "$RUNNER_TEMP/pm-$arm"
+            cd "$RUNNER_TEMP/pm-$arm"
+            test "$(git hash-object trader/compact_core_v4/owned_us_phase_handoff.py)" = 075027e0ce7ca7298b9369d4d35c9356f2be2ebc
+            test "$(git hash-object trader/compact_core_v4/owned_legacy_v2_observer.py)" = c2e3de11015fbe5ab057f8e9c6c6082e087c7a6b
+            test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 2
+            for file in test_legacy_owned_pm_baseline.py test_legacy_owned_pm_candidate.py test_legacy_pm_pre_stop_drain.py; do
+              git show "$HELD":validation/$file > tests/compact_core_v4_db/$file
+            done
+            cp validation/test_legacy_owned_observer_baseline.py validation/test_legacy_owned_observer_candidate.py tests/compact_core_v4_db/
+            cp "$GITHUB_WORKSPACE/validation/test_owned_pm_split_sell_book_baseline.py" tests/compact_core_v4_db/
+          done
+          for arm in old new; do
+            python "$GITHUB_WORKSPACE/validation/cc_v4_pm_split_book_prestop_patch.py" "$RUNNER_TEMP/pm-$arm"
+            cd "$RUNNER_TEMP/pm-$arm"
+            test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 5
+            git diff --check
+            cp "$GITHUB_WORKSPACE/validation/test_owned_pm_split_book_fixed.py" tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py
+            test "$(git hash-object tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py)" = 57619563db7fa8f9b129c42acef55fbe32891f1b
+            cp "$GITHUB_WORKSPACE/validation/test_pm_prior_am_cash_recovery.py" tests/compact_core_v4_db/
+            test "$(git hash-object tests/compact_core_v4_db/test_pm_prior_am_cash_recovery.py)" = 5ea27a04748ea65c1583bfdc42339863db3fec85
+          done
+          for arm in old new; do
+            python "$GITHUB_WORKSPACE/validation/cc_v4_pm_prior_am_cash_patch.py" "$RUNNER_TEMP/pm-$arm"
+            cd "$RUNNER_TEMP/pm-$arm"
+            test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 6
+            test "$(sha256sum trader/compact_core_v4/us_prepared_quantity_rebind.py | cut -d' ' -f1)" = 27b997ee9a5133ffaa114bc2bdceabbfbdceb625a558d5bad43e3c26e18b0ef6
+            cp "$GITHUB_WORKSPACE/validation/test_ws_generation_lifecycle.py" tests/compact_core_v4_db/
+            test "$(git hash-object tests/compact_core_v4_db/test_ws_generation_lifecycle.py)" = aa8e6b68638180adc23e8547af5319526129d250
+            git show "$SHARED":trader/compact_core_v4/durable_ws_owner.py > tests/compact_core_v4_db/ws_legacy_registry_fixture.py
+            test "$(git hash-object tests/compact_core_v4_db/ws_legacy_registry_fixture.py)" = c2acf7056997ea2e6f8a234368d0ca42b311b9ba
+          done
+          for arm in old new; do
+            python "$GITHUB_WORKSPACE/validation/cc_v4_ws_generation_provenance_patch.py" "$RUNNER_TEMP/pm-$arm"
+            cd "$RUNNER_TEMP/pm-$arm"
+            git add -N trader/compact_core_v4/ws_generation_provenance.py
+            test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 11
+            git diff --check
+          done
+      - name: Compose exact held validation source and verify selected module bytes
+        run: |
+          set -euo pipefail
+          APPROVED=d232515e7375610fc4e94e9bcbdd788dbb818827
+          DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          HELD=91a3a3ab130d15f48d7dcdf2fc618ee61d992585
+          git merge-base --is-ancestor "$HELD" HEAD
+          test "$(git hash-object validation/cc_v4_native_decision_witness_patch.py)" = "$(git rev-parse "$HELD":validation/cc_v4_native_decision_witness_patch.py)"
+          git worktree add --detach "$RUNNER_TEMP/approved" "$APPROVED"
+          git worktree add --detach "$RUNNER_TEMP/da" "$DA"
+          python validation/cc_v4_native_decision_witness_patch.py "$RUNNER_TEMP/pm-new"
+          cd "$RUNNER_TEMP/pm-new"
+          git add -N trader/compact_core_v4/native_decision_witness.py
+          test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 16
+          git diff --check
+          paths="trader/compact_core_v4/entry_comparison.py trader/compact_core_v4/kr_entry_advisory.py trader/compact_core_v4/us_entry_advisory.py trader/kr/opening_bar_contract.py trader/us/entry_timing/opportunity.py trader/us/pb1/us_exit_engine.py trader/compact_core_v4/us_hard_stop_protection.py trader/compact_core_v4/native_us_final30_quality.py trader/compact_core_v4/us_prep_selector.py tests/compact_core_v4/test_entry_comparison.py tests/compact_core_v4/test_us_hard_stop_protection.py tests/compact_core_v4/test_us_prep_selector.py"
+          for path in $paths; do
+            approved_blob=$(git -C "$RUNNER_TEMP/approved" rev-parse HEAD:$path)
+            actual_blob=$(git hash-object "$path")
+            test "$approved_blob" = "$actual_blob"
+            echo "S11_V4_APPROVED_COMPOSED_IDENTICAL $path $actual_blob"
+          done
+          test "$(git hash-object trader/compact_core_v4/native_us_final30_quality.py)" = "$(git -C "$RUNNER_TEMP/da" rev-parse HEAD:trader/us/final30_quality.py)"
+          for path in trader/kr/opening_bar_contract.py trader/us/pb1/us_exit_engine.py trader/us/final30_quality.py trader/us/entry_timing/opportunity.py trader/us/pb1/protective_stop_threshold.py; do
+            echo "S11_CURRENT_DA_SOURCE $path $(git -C "$RUNNER_TEMP/da" rev-parse HEAD:$path)"
+          done
+      - name: Exact existing test dependencies
+        run: python -m pip install -r "$RUNNER_TEMP/da/requirements.txt"
+      - name: Exact detached original-contract source patch and focused native baseline/fixed
+        run: |
+          set -euo pipefail
+          BASE=6ec9bf2247c6f8a110b1c01916c6299057b40caf
+          for file in cc_v4_s11_original_buy_exit_contract.py cc_v4_s11_native_receipt_lifecycle.py; do
+            test "$(git hash-object validation/$file)" = "$(git rev-parse "$BASE":validation/$file)"
+          done
+          SCRIPT="$GITHUB_WORKSPACE/validation/cc_v4_s11_original_buy_exit_contract.py"
+          cd "$RUNNER_TEMP/pm-new"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 KIS_HTTP_ENABLED=0 KIS_HTTP_BLOCK=1 OFFLINE_MODE=1 python -B "$SCRIPT" | tee "$RUNNER_TEMP/contract-old.log"
+          test "$(grep -c '^S11_ORIGINAL_BUY_EXIT_CONTRACT_BASELINE=' "$RUNNER_TEMP/contract-old.log")" = 1
+          git diff --name-only HEAD -- trader migrations > "$RUNNER_TEMP/old-source-paths"
+          for f in buy_decision_handoff buy_cash_gate reservation_gateway buy_preio_fence; do
+            sha256sum "trader/compact_core_v4/$f.py"
+          done > "$RUNNER_TEMP/old-contract-source-hashes"
+          python "$GITHUB_WORKSPACE/validation/cc_v4_original_buy_contract_patch.py" "$PWD"
+          git add -N trader/compact_core_v4/original_buy_contract.py
+          { cat "$RUNNER_TEMP/old-source-paths"; for f in original_buy_contract buy_decision_handoff buy_cash_gate reservation_gateway buy_preio_fence; do echo "trader/compact_core_v4/$f.py"; done; } | sort -u > "$RUNNER_TEMP/expected-source-paths"
+          git diff --name-only HEAD -- trader migrations | sort | diff - "$RUNNER_TEMP/expected-source-paths"
+          while read -r old f; do test "$(sha256sum "$f" | cut -d' ' -f1)" != "$old"; done < "$RUNNER_TEMP/old-contract-source-hashes"
+          git diff --check
+          for f in original_buy_contract buy_decision_handoff buy_cash_gate reservation_gateway buy_preio_fence; do
+            sha256sum "trader/compact_core_v4/$f.py"
+          done
+          SCRIPT="$GITHUB_WORKSPACE/validation/cc_v4_s11_original_buy_exit_contract_fixed.py"
+          for n in 5 10 15; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 KIS_HTTP_ENABLED=0 KIS_HTTP_BLOCK=1 OFFLINE_MODE=1 S11_CONTRACT_LOAD="$n" python -B "$SCRIPT" | tee "$RUNNER_TEMP/contract-fixed-$n.log"
+            test "$(grep -c '^S11_ORIGINAL_BUY_EXIT_CONTRACT_FIXED=' "$RUNNER_TEMP/contract-fixed-$n.log")" = 1
+          done

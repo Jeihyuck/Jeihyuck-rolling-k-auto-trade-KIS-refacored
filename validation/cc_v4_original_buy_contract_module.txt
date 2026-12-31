@@ -1,0 +1,292 @@
+"""Optional explicit original-entry policy commitment for isolated ordinary BUY.
+
+Route admission, cash, native receipt and order authority stay independent.
+Never reconstruct an older missing original; no DB/transport outside existing
+isolated caller. Read returns historical contract proof, not a SELL permit.
+"""
+from dataclasses import dataclass,asdict
+from datetime import date
+from decimal import Decimal
+from hashlib import sha256
+import json
+import sqlalchemy as sa
+from trader.execution_state import SemanticActionIdentity
+from trader.settlement.core import (SettlementObservation,ExactKRCumulativeBuyObservation,SettlementConflict,
+    canonical_settlement_key,_evidence_id)
+from trader.settlement.schema import applications,evidence
+from .decision_payload import _dump,encode,event_identity,decode
+from .decision_events import Lane
+from .settlement_inbox import _digest
+from .original_ack_identity import original_ack_aliases
+from .buy_cash_gate import _micros
+
+def canonical(v):return json.dumps(v,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False)
+def hash_body(v):return sha256(canonical(v).encode()).hexdigest()
+def valid_sha(v):return type(v) is str and len(v)==64 and all(c in "0123456789abcdef" for c in v)
+def nonempty(v):return type(v) is str and bool(v.strip()) and v==v.strip()
+def parse(raw):
+    if type(raw) is not str or not 0<len(raw)<=65536:raise ValueError("bounded original JSON")
+    def unique(pairs):
+        d={}
+        for k,v in pairs:
+            if k in d:raise ValueError("duplicate key")
+            d[k]=v
+        return d
+    v=json.loads(raw,object_pairs_hook=unique,parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
+    if type(v) is not dict or canonical(v)!=raw:raise ValueError("noncanonical original JSON")
+    return v
+
+@dataclass(frozen=True)
+class OriginalBuyContractInput:
+    """Exact original policy export supplied at verified native admission only."""
+    source_json:str
+    signed_json:str
+    @classmethod
+    def capture(cls,*,source,original_signed):
+        return cls(canonical(source),canonical(original_signed))
+
+@dataclass(frozen=True)
+class FrozenOriginalBuyContract:
+    envelope_json:str
+    digest:str
+
+def _identity(ident):
+    res=asdict(ident);res["trade_date"]=ident.trade_date.isoformat();return res
+
+def _contract(envelope,*,check_build=False,scope=None):
+    source=envelope["source"];signed=envelope["signed"];ident=envelope["identity"]
+    market=ident["market"];symbol=envelope["symbol"]
+    common=dict(symbol=symbol,account_scope=ident["account_id"],trading_epoch_id=ident["trading_epoch_id"],
+        position_cycle_id=ident["lifecycle_id"],strategy_owner=ident["strategy_owner"],trade_date=ident["trade_date"],
+        position_action="NEW_POSITION_BUY",requested_qty=envelope["qty"],client_order_key=envelope["client_key"],
+        balance_snapshot_id=envelope["custody_snapshot_id"],entry_style_selected=envelope["style"],
+        position_lifecycle_id=envelope["native_lifecycle"],portfolio_epoch_id=envelope["portfolio_epoch"],
+        original_setup_witness=envelope["setup_witness"],final_preflight_witness=envelope["preflight_witness"])
+    if any(source.get(k)!=v for k,v in common.items()):raise ValueError("original source identity")
+    if market=="KR":
+        from trader.db.repos import _assert_kr_buy_intent_readback
+        from trader.kr.us_standard_profit_parity import verified_contract,build_new_swing_parity_contract
+        _assert_kr_buy_intent_readback(signed,signed)
+        plan=signed["entry_exit_plan"];contract=signed["kr_us_profit_contract"]
+        if (source.get("entry_exit_plan")!=plan or plan.get("entry_style_selected")!=envelope["style"]
+                or plan.get("exit_policy_family")!="SWING_STAGED_EXIT" or plan.get("trade_horizon")!="SWING"
+                or not isinstance(plan.get("risk_plan"),dict)
+                or type(signed["requested_qty"]) is not int or type(signed["submitted_qty"]) is not int
+                or signed["requested_qty"]!=envelope["qty"] or signed["submitted_qty"]!=envelope["qty"]
+                or type(signed["pre_order_holding_qty"]) is not int or signed["pre_order_holding_qty"]!=0
+                or signed["client_order_key"]!=envelope["client_key"]
+                or signed["balance_snapshot_id"]!=envelope["custody_snapshot_id"]
+                or signed["position_cycle_id"]!=ident["lifecycle_id"]
+                or signed["portfolio_epoch_id"]!=envelope["portfolio_epoch"]
+                or signed["trading_epoch_id"]!=ident["trading_epoch_id"]
+                or signed.get("parent_entry_contract_sha256") or not verified_contract(contract)
+                or contract.get("position_action")!="NEW_POSITION_BUY"
+                or contract.get("strategy_owner")!="PB1" or contract.get("code")!=symbol
+                or contract.get("account_sha256")!=ident["account_id"]
+                or contract.get("trading_epoch_id")!=ident["trading_epoch_id"]
+                or contract.get("position_cycle_id")!=ident["lifecycle_id"]):
+            raise ValueError("KR original contract")
+        if check_build:
+            original=build_new_swing_parity_contract(strategy_owner="PB1",exit_policy_family="SWING_STAGED_EXIT",
+                trade_horizon="SWING",position_action="NEW_POSITION_BUY",account_id=scope.account,
+                trading_epoch_id=scope.epoch,position_cycle_id=ident["lifecycle_id"],
+                runner_version=contract["runner_version"],code=symbol)
+            if original!=contract:raise ValueError("KR original configured policy")
+        return contract
+    from trader.us.entry_exit_contract import verify_us_entry_exit_contract,build_us_entry_exit_contract
+    # Do not allow a raw source to smuggle in an existing signed contract or
+    # current SELL-side values. The original existing builder sees the source
+    # supplied by explicit setup, not a later position.
+    if (source.get("book")!="SWING_BOOK" or source.get("horizon")!="SWING_CARRY"
+            or source.get("entry_exit_contract") is not None or source.get("meta") is not None
+            or not verify_us_entry_exit_contract(signed)
+            or signed.get("strategy_owner")!="US_STANDARD"
+            or signed.get("entry_strategy_detail",{}).get("selected_style")!=envelope["style"]
+            or signed.get("management",{}).get("book")!="SWING_BOOK"
+            or signed.get("management",{}).get("horizon")!="SWING_CARRY"):
+        raise ValueError("US original contract")
+    if check_build and build_us_entry_exit_contract(source)!=signed:
+        raise ValueError("US original configured policy")
+    return signed
+
+def freeze_original(raw,claim,*,identity,attempt_id,client_order_key,qty,limit_price,fee_buffer,currency,
+                    writer_term,cash_snapshot_id,custody_snapshot_id,style,native_evidence,setup,preflight,kr_proof=None):
+    if type(raw) is not OriginalBuyContractInput or claim.lane is not Lane.ENTRY:
+        raise ValueError("explicit original typed source")
+    scope=claim.scope; source=parse(raw.source_json);signed=parse(raw.signed_json)
+    expected=("PB1","BUY_ENTRY:ENTRY","KRW") if scope.market=="KR" else ("US_STANDARD","ENTRY","USD")
+    if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
+            or identity.market!=scope.market or identity.account_id!=sha256(scope.account.encode()).hexdigest()
+            or identity.trading_epoch_id!=scope.epoch or identity.trade_date!=scope.trading_date
+            or identity.action_instance is not None or (identity.strategy_owner,identity.action,currency)!=expected
+            or claim.item.event.symbol in ("122630","TQQQ") or type(qty) is not int or qty<=0
+            or type(writer_term) is not int or not all(nonempty(k) for k in (style,setup,preflight,
+                source.get("position_lifecycle_id"),source.get("portfolio_epoch_id"),attempt_id,client_order_key,
+                cash_snapshot_id,custody_snapshot_id)) or not valid_sha(native_evidence)):
+        raise ValueError("ordinary original native BUY")
+    if scope.market=="KR" and (type(kr_proof) is not dict or kr_proof["portfolio_epoch_id"]!=source["portfolio_epoch_id"]):
+        raise ValueError("KR original portfolio")
+    body=dict(kind="V4_ORIGINAL_BUY_CONTRACT_V1",identity=_identity(identity),symbol=claim.item.event.symbol,
+        event_id=claim.identity,event_digest=encode(claim.item)[1],native_evidence=native_evidence,
+        attempt_id=attempt_id,client_key=client_order_key,qty=qty,price_micros=_micros(limit_price,currency),
+        fee_micros=_micros(fee_buffer,currency),currency=currency,writer_term=writer_term,
+        cash_snapshot_id=cash_snapshot_id,custody_snapshot_id=custody_snapshot_id,style=style,
+        native_lifecycle=source["position_lifecycle_id"],portfolio_epoch=source["portfolio_epoch_id"],
+        setup_witness=setup,preflight_witness=preflight,source=source,signed=signed)
+    _contract(body,check_build=True,scope=scope)
+    return FrozenOriginalBuyContract(canonical(body),hash_body(body))
+
+def validate_marker(body,dg,*,identity,symbol,outcome,reserve,event):
+    """Pure exact durable marker check; no clock/strategy recreation."""
+    if (type(body) is not dict or not valid_sha(dg) or hash_body(body)!=dg
+            or reserve["original_contract_digest"]!=dg or outcome["original_contract_digest"]!=dg
+            or outcome["original_contract_body"]!=body):raise ValueError("original marker")
+    expected=dict(kind="V4_ORIGINAL_BUY_CONTRACT_V1",identity=_identity(identity),symbol=symbol,
+        event_id=outcome["identity"],event_digest=outcome["digest"],native_evidence=outcome["native_evidence"],
+        attempt_id=outcome["attempt_id"],client_key=outcome["client_key"],qty=outcome["qty"],
+        price_micros=outcome["price_micros"],fee_micros=outcome["fee_micros"],currency=outcome["currency"],
+        writer_term=reserve["writer_term"])
+    bound=decode(event["payload"],event["digest"])
+    if (bound.lane is not Lane.ENTRY or event_identity(bound)!=outcome["identity"]
+            or any(body.get(k)!=v for k,v in expected.items())
+            or event["identity"]!=outcome["identity"] or event["digest"]!=outcome["digest"]
+            or event["symbol"]!=symbol or event["state"]!="DONE" or event["token"] is not None or event["term"] is not None
+            or bound.event.scope.market!=identity.market or sha256(bound.event.scope.account.encode()).hexdigest()!=identity.account_id
+            or bound.event.scope.epoch!=identity.trading_epoch_id or bound.event.scope.trading_date!=identity.trade_date
+            or bound.event.symbol!=symbol
+            or outcome["action_key"]!=identity.action_key or reserve["action_key"]!=identity.action_key
+            or reserve["market"]!=identity.market or reserve["account"]!=identity.account_id or reserve["symbol"]!=symbol
+            or reserve["epoch"]!=identity.trading_epoch_id or reserve["client_key"]!=outcome["client_key"]
+            or reserve["qty"]!=outcome["qty"] or reserve["price_micros"]!=outcome["price_micros"]
+            or reserve["currency"]!=outcome["currency"] or reserve["fee_micros"]!=outcome["fee_micros"]):
+        raise ValueError("original binding")
+    if identity.market=="KR":
+        p=outcome["native_kr_buy_proof"]
+        if (not isinstance(p,dict) or p["portfolio_epoch_id"]!=body["portfolio_epoch"]
+                or p["cash_snapshot_id"]!=body["cash_snapshot_id"] or p["custody_snapshot_id"]!=body["custody_snapshot_id"]):
+            raise ValueError("original native KR proof")
+    return _contract(body)
+
+def preio_marker(c,handoff,permit,reserve):
+    """Existing writer lock retained; marked original must be exact at arm/send."""
+    dg=reserve["original_contract_digest"]
+    if handoff is None:
+        if dg is not None:raise ValueError("original handoff missing")
+        return None
+    o,e=handoff.outcomes,handoff.inbox.events
+    # Only a marked reservation/outcome (including a partial marker) requires
+    # the full read. Old fixture route without source remains explicitly unproven.
+    if dg is None:
+        if c.execute(sa.select(o.c.attempt_id).where(o.c.attempt_id==permit.attempt_id,
+            sa.or_(o.c.original_contract_digest.is_not(None),o.c.original_contract_body.is_not(None)))).first():
+            raise ValueError("partial original marker")
+        return None
+    row=c.execute(sa.select(o).where(o.c.attempt_id==permit.attempt_id)).mappings().one()
+    event=c.execute(sa.select(e).where(e.c.identity==row["identity"])).mappings().one()
+    validate_marker(row["original_contract_body"],dg,identity=permit.identity,symbol=permit.symbol,outcome=row,reserve=reserve,event=event)
+    b=row["original_contract_body"]
+    if (b["cash_snapshot_id"],b["custody_snapshot_id"])!=(permit.cash_snapshot_id,permit.custody_snapshot_id):
+        raise ValueError("original preio snapshots")
+    return dg
+
+def read_original_terminal_contract(rt,*,identity,symbol,attempt_id,receipt_digest):
+    """Read exact first full native BUY and current same-cycle initial holding.
+
+    Deliberately no current SELL permission. No old/partial/multi-attempt,
+    reduced-position, separate epoch, missing contract, or unknown fallback.
+    """
+    g=rt._gateway;buy=rt._cash_gate;scope=rt._scope;o=rt._buy.outcomes;e=rt._inbox.events
+    try:
+        if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
+                or identity.market!=scope.market or identity.trading_epoch_id!=scope.epoch
+                or identity.trade_date!=scope.trading_date or identity.account_id!=sha256(scope.account.encode()).hexdigest()
+                or identity.action_instance is not None or symbol in ("122630","TQQQ")
+                or (identity.market,identity.strategy_owner,identity.action) not in (("KR","PB1","BUY_ENTRY:ENTRY"),("US","US_STANDARD","ENTRY"))
+                or not valid_sha(receipt_digest)):
+            return None
+        with g.engine.connect() as raw:
+            db=raw.execution_options(isolation_level="REPEATABLE READ") if raw.dialect.name=="postgresql" else raw
+            with db.begin():
+                if db.dialect.name=="postgresql":db.exec_driver_sql("SET TRANSACTION READ ONLY")
+                def one(t,**kw):return db.execute(sa.select(t).where(g._where(t,kw))).mappings().one()
+                physical=dict(market=identity.market,account=identity.account_id,symbol=symbol)
+                row=one(o,attempt_id=attempt_id);res=one(buy.reserved,attempt_id=attempt_id);event=one(e,identity=row["identity"])
+                marker=row["original_contract_body"];dg=row["original_contract_digest"]
+                contract=validate_marker(marker,dg,identity=identity,symbol=symbol,outcome=row,reserve=res,event=event)
+                w=one(g.writer,market=identity.market,account=identity.account_id)
+                c=one(g.custody,**physical);j=one(g.dispatch_journal,attempt_id=attempt_id)
+                a=one(g.actions,action_key=identity.action_key);t=one(g.attempts,attempt_id=attempt_id)
+                k=one(g.ack_bindings,attempt_id=attempt_id)
+                if (w["epoch"]!=scope.epoch or w["term"]!=rt._writer_term or res["writer_term"]!=w["term"]
+                        or c["uncertain"] or c["holding"]!=res["qty"] or not 0<c["orderable"]<=c["holding"]
+                        or not res["terminal"] or res["filled_qty"]!=res["qty"] or res["filled_cost_micros"]<=0
+                        or j["action_key"]!=identity.action_key or j["writer_term"]!=res["writer_term"]
+                        or j["original_contract_digest"]!=dg or j["status"] not in ("FAKE_ACK_LOST","FAKE_ACK_OBSERVED","POSSIBLE_SEND")
+                        or tuple(a[f] for f in ("env","market","account_id","trading_epoch_id","strategy_owner","lifecycle_id","action","trade_date"))!=(
+                            identity.env,identity.market,identity.account_id,identity.trading_epoch_id,identity.strategy_owner,identity.lifecycle_id,identity.action,identity.trade_date)
+                        or a["action_state"]!="SATISFIED" or a["active_attempt_id"] is not None or a["action_instance"] is not None
+                        or a["claim_conflicts"]!=0 or a["filled_qty_before_attempt"]!=0 or a["remaining_target_qty"]!=0
+                        or a["target_qty"]!=res["qty"] or a["cumulative_filled_qty"]!=res["qty"]
+                        or t["action_key"]!=identity.action_key or t["attempt_no"]!=1 or t["requested_qty"]!=res["qty"]
+                        or t["cumulative_filled_qty"]!=res["qty"] or t["authoritative"] is not True or t["attempt_state"]!="FILLED"
+                        or t["client_order_key"]!=row["client_key"]
+                        or tuple(k[f] for f in ("market","account","symbol","side","trade_date","client_key"))!=(
+                            identity.market,identity.account_id,symbol,"BUY",identity.trade_date,row["client_key"])):
+                    return None
+                if db.execute(sa.select(g.binding.c.owner,g.binding.c.lifecycle).where(g._where(g.binding,physical|{"epoch":scope.epoch}))).all()!=[(identity.strategy_owner,identity.lifecycle_id)]:return None
+                if db.execute(sa.select(g.actions.c.action_key).where(g.actions.c.market==identity.market,g.actions.c.account_id==identity.account_id,
+                        g.actions.c.trading_epoch_id==scope.epoch,g.actions.c.lifecycle_id==identity.lifecycle_id)).scalars().all()!=[identity.action_key]:return None
+                if db.execute(sa.select(g.attempts.c.attempt_id).where(g.attempts.c.action_key==identity.action_key)).scalars().all()!=[attempt_id]:return None
+                if any(db.execute(sa.select(x.c.attempt_id).where(x.c.attempt_id==attempt_id)).first() for x in (g.local_no_send,g.cancel_proofs)):
+                    return None
+                aliases=original_ack_aliases(identity.market,k["broker_order_no"])
+                if not aliases or not k["proof_digest"] or db.execute(sa.select(g.ack_bindings.c.attempt_id).where(
+                    g.ack_bindings.c.market==identity.market,g.ack_bindings.c.account==identity.account_id,
+                    g.ack_bindings.c.trade_date==identity.trade_date,g.ack_bindings.c.exchange==k["exchange"],
+                    g.ack_bindings.c.broker_order_no.in_(aliases),g.ack_bindings.c.attempt_id!=attempt_id)).first():return None
+                rr=g.receipts; receipts=db.execute(sa.select(rr).where(rr.c.attempt_id==attempt_id)).mappings().all()
+                completed=[]
+                for r in receipts:
+                    b=r["body"]
+                    if (r["state"]!="APPLIED" or _digest(b)!=r["digest"] or b["identity"]!=_identity(identity)
+                            or b["attempt_id"]!=attempt_id or b["symbol"]!=symbol
+                            or (r["market"],r["account"],r["symbol"])!=(identity.market,identity.account_id,symbol)):
+                        return None
+                    v=dict(b["observation"]);v["broker_trade_date"]=date.fromisoformat(v["broker_trade_date"])
+                    v["execution_price"]=Decimal(v["execution_price"])
+                    if identity.market=="KR":
+                        v["cumulative_notional"]=Decimal(v["cumulative_notional"])
+                        obs=ExactKRCumulativeBuyObservation(**v)
+                        from .kr_buy_native_amount import verify_linked_native_buy_book
+                        if not verify_linked_native_buy_book(r["native_kr_book_proof"],identity=identity,symbol=symbol,obs=obs,ack=k,intent=j["kr_native_intent"]):return None
+                        amount=obs.cumulative_notional
+                    else:
+                        obs=SettlementObservation(**v);amount=obs.execution_price*obs.cumulative_qty
+                        if r["native_kr_book_proof"] is not None or obs.execution_qty is not None:return None
+                    if (obs.env,obs.market,obs.account_scope,obs.trading_epoch_id,obs.strategy_owner,obs.position_cycle_id,
+                        obs.client_order_key,obs.side,obs.broker_trade_date,obs.exchange,obs.currency)!=(
+                            identity.env,identity.market,identity.account_id,scope.epoch,identity.strategy_owner,identity.lifecycle_id,
+                            row["client_key"],"BUY",identity.trade_date,k["exchange"],res["currency"]):return None
+                    if obs.broker_order_no not in aliases or obs.evidence_type!="KIS_ORDER_CUMULATIVE_ACTUAL" or obs.requested_qty!=res["qty"]:return None
+                    eid=_evidence_id(obs); ev=one(evidence,evidence_id=eid)
+                    scope_fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id","client_order_key","broker_trade_date","exchange","side","currency")
+                    if (ev["settlement_key"]!=canonical_settlement_key(obs) or ev["evidence_digest"]!=obs.evidence_digest
+                            or any(ev[f]!=getattr(obs,f) for f in scope_fields) or ev["confirmed_cumulative_qty"]!=obs.cumulative_qty
+                            or ev["evidence_type"]!=obs.evidence_type or ev["broker_order_no"]!=obs.broker_order_no
+                            or ev["execution_price"]!=obs.execution_price or ev["execution_qty"]!=obs.execution_qty):return None
+                    if obs.cumulative_qty==obs.requested_qty:completed.append((r,obs,amount,eid))
+                if len(completed)!=1:return None
+                r,obs,amount,eid=completed[0]
+                if r["digest"]!=receipt_digest or _micros(amount,res["currency"])!=res["filled_cost_micros"]:return None
+                app=one(applications,settlement_key=canonical_settlement_key(obs))
+                if (any(app[f]!=getattr(obs,f) for f in scope_fields) or app["last_evidence_id"]!=eid or app["applied_qty"]!=res["qty"] or app["requested_qty"]!=res["qty"]
+                        or app["applied_notional"]!=amount or app["priced_qty"]!=res["qty"] or app["price_status"]!="CONFIRMED"
+                        or app["settlement_status"]!="SETTLED"):return None
+                if identity.market=="US":rt.receipts._linked(side="BUY",identity=identity,symbol=symbol,attempt_id=attempt_id,
+                    client_key=row["client_key"],_connection=db,_expected_qty=res["qty"])
+                return dict(kind="HISTORICAL_ORIGINAL_BUY_POLICY_NOT_ORDER_AUTHORITY",contract=contract,
+                    marker_digest=dg,original_signed=marker["signed"],original_source=marker["source"],
+                    position_lifecycle_id=marker["native_lifecycle"],portfolio_epoch_id=marker["portfolio_epoch"],
+                    verified_original_entry_price=str(amount/Decimal(res["qty"])),quantity=res["qty"],receipt_digest=receipt_digest)
+    except (ValueError,RuntimeError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError,RecursionError):
+        return None
