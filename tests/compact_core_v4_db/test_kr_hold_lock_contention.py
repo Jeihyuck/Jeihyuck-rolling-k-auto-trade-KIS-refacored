@@ -16,6 +16,7 @@ from trader.compact_core_v4.isolated_kr_session_driver import exact_kr_completio
 BASELINE=os.getenv("CC_V4_KR_HOLD_RETRY_BASELINE")=="1"
 SHARED_BASELINE=os.getenv("CC_V4_KR_HOLD_SHARED_BASELINE")=="1"
 RACE_BASELINE=os.getenv("CC_V4_KR_HOLD_RACE_BASELINE")=="1"
+CROSS_BUY_BASELINE=os.getenv("CC_V4_KR_HOLD_CROSS_BUY_BASELINE")=="1"
 UNVERIFIED="KR_NO_ORDER_HEALTH_UNVERIFIED:KR_NATIVE_PROTECTION_NOT_TRIGGERED"
 CANONICAL="CANONICAL_KR_PB1_THRESHOLD_HOLD_RECORDED"
 
@@ -196,6 +197,10 @@ class KRHoldLockContention(unittest.TestCase):
         if RACE_BASELINE:self.skipTest("typed candidate only")
         self.same_claim_race(True)
 
+    def test_shared_hold_cross_buy_link_is_not_downgraded(self):
+        if RACE_BASELINE:self.skipTest("cross-BUY candidate comparison separate")
+        self.same_claim_race("buy")
+
     def same_claim_race(self,tamper):
         if BASELINE or SHARED_BASELINE:self.skipTest("candidate only")
         h=self.h;symbol=h.symbols[0];h.wave=1;claim=h.manual_native(symbol,100)
@@ -222,9 +227,17 @@ class KRHoldLockContention(unittest.TestCase):
                 # This SELECT is the typed post-rollback canonical check.
                 # Corrupt only the historical diagnostic in the disposable
                 # database, never the economic transaction or native clock.
-                tampered.append(h.event_row(claim)["coverage_digest"])
+                row=h.event_row(claim)
+                tampered.append(row["coverage_digest"])
                 with h.engine.begin() as db:
-                    db.execute(e.update().where(e.c.identity==claim.identity).values(coverage_digest="0"*64))
+                    if tamper=="buy":
+                        # Structurally valid but impossible cross-lane orphan.
+                        # No order, receipt or cash authority is created.
+                        db.execute(h.rt._buy.outcomes.insert().values(identity=claim.identity,digest=row["digest"],
+                            action_key="1"*64,attempt_id="impossible-buy-cross-link",client_key="impossible-buy-cross-link",
+                            qty=1,price_micros=100_000000,fee_micros=0,currency="KRW",native_evidence="2"*64))
+                    else:
+                        db.execute(e.update().where(e.c.identity==claim.identity).values(coverage_digest="0"*64))
         with ThreadPoolExecutor(max_workers=2) as pool:
             with patch.object(health,"read_stage_ledger",side_effect=held):
                 pending=pool.submit(h.evaluate,claim)
@@ -236,7 +249,7 @@ class KRHoldLockContention(unittest.TestCase):
                 finally:release.set()
                 try:
                     self.assertEqual("KR_NATIVE_PROTECTION_NOT_TRIGGERED",pending.result(timeout=5).status)
-                    if RACE_BASELINE or tamper:
+                    if RACE_BASELINE or (tamper and not CROSS_BUY_BASELINE):
                         with self.assertRaisesRegex(RuntimeError,"advisory acknowledgement lost"):
                             seller.result(timeout=5)
                     else:self.assertEqual("ADVISORY_CLAIM_STALE",seller.result(timeout=5).status)
@@ -245,11 +258,14 @@ class KRHoldLockContention(unittest.TestCase):
             self.assertEqual(1,len(tampered))
             e=h.rt._inbox.events
             with h.engine.begin() as db:
-                db.execute(e.update().where(e.c.identity==claim.identity).values(coverage_digest=tampered[0]))
+                if tamper=="buy":
+                    removed=db.execute(h.rt._buy.outcomes.delete().where(h.rt._buy.outcomes.c.identity==claim.identity))
+                    self.assertEqual(1,removed.rowcount)
+                else:db.execute(e.update().where(e.c.identity==claim.identity).values(coverage_digest=tampered[0]))
         self.assertEqual(CANONICAL,exact_kr_completion(h.rt,claim,1))
         self.assertEqual([],h.fake.requests)
         self.assertEqual(before_counts,(h.count(h.rt._sell.outcomes),h.count(h.g.reservations),h.count(h.g.dispatch_journal)))
-        h.t.now+=timedelta(seconds=1);h.wave=84535 if RACE_BASELINE else 84534 if tamper else 84533
+        h.t.now+=timedelta(seconds=1);h.wave=84537 if CROSS_BUY_BASELINE else 84536 if tamper=="buy" else 84535 if RACE_BASELINE else 84534 if tamper else 84533
         h.push(symbol,94);h.w.t+=.1
         self.assertEqual(1,h.w.bridge.receive_step(received_at=h.t.now,now_mono=h.w.t).queued)
         self.assertEqual("QUEUED",h.w.bridge.dispatch_one(symbol))
@@ -262,5 +278,5 @@ class KRHoldLockContention(unittest.TestCase):
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",h.evaluate(urgent.claim).status)
         self.assertEqual(1,len(h.fake.requests));self.assertEqual(before_counts[2]+1,h.count(h.g.dispatch_journal))
         self.assertEqual(CANONICAL,exact_kr_completion(h.rt,claim,1))
-        print("KR_NATIVE_SHARED_HOLD_RESERVATION_RACE",dict(baseline=RACE_BASELINE,tamper=tamper,
+        print("KR_NATIVE_SHARED_HOLD_RESERVATION_RACE",dict(baseline=RACE_BASELINE,cross_buy_baseline=CROSS_BUY_BASELINE,tamper=tamper,
             rolled_back=True,fresh_fake_sell=1,duplicate=0),flush=True)
