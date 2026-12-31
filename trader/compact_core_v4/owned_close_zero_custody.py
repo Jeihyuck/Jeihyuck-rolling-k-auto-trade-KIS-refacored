@@ -210,7 +210,8 @@ class _CloseZeroProof:
         try:
             for rec in rows:
                 body,ident,obs,attempt,_=_decode_sell_receipt(rec,rec["digest"])
-                if (rec["state"]!="APPLIED" or ident.action_key!=x["action_key"] or ident.lifecycle_id!=b.lifecycle
+                if (rec["state"]!="APPLIED" or ident.env!="practice" or ident.market!=scope.market
+                        or ident.account_id!=key["account"] or ident.action_key!=x["action_key"] or ident.lifecycle_id!=b.lifecycle
                         or ident.strategy_owner!=b.owner or ident.trading_epoch_id!=scope.epoch
                         or ident.trade_date!=scope.trading_date or obs.client_order_key!=x["client_key"]
                         or obs.env!=ident.env or obs.market!=ident.market or obs.account_scope!=ident.account_id
@@ -231,11 +232,26 @@ class _CloseZeroProof:
             amount=obs.cumulative_notional if scope.market=="KR" else obs.execution_price*Decimal(obs.cumulative_qty)
             if amount!=original.notional:return False
             econ=canonical_settlement_key(obs);eid=_evidence_id(obs)
-            app=conn.execute(sa.select(applications.c.settlement_key).where(
-                applications.c.settlement_key==econ,applications.c.last_evidence_id==eid,
-                applications.c.applied_qty==obs.cumulative_qty,applications.c.priced_qty==obs.cumulative_qty,
-                applications.c.applied_notional==amount,applications.c.price_status=="CONFIRMED",
-                applications.c.settlement_status=="SETTLED")).scalar_one_or_none()
+            fields=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
+                "client_order_key","broker_trade_date","exchange","side","currency")
+            economic_predicates=[applications.c.settlement_key==econ,applications.c.last_evidence_id==eid,
+                applications.c.requested_qty==obs.requested_qty,applications.c.applied_qty==obs.cumulative_qty,
+                applications.c.priced_qty==obs.cumulative_qty,applications.c.applied_notional==amount,
+                applications.c.price_status=="CONFIRMED",applications.c.settlement_status=="SETTLED",
+                evidence.c.evidence_id==eid,evidence.c.settlement_key==econ,
+                evidence.c.broker_order_no==obs.broker_order_no,evidence.c.confirmed_cumulative_qty==obs.cumulative_qty,
+                evidence.c.evidence_type=="KIS_ORDER_CUMULATIVE_ACTUAL",
+                *(applications.c[f]==getattr(obs,f) for f in fields),*(evidence.c[f]==getattr(obs,f) for f in fields)]
+            # Match the existing exact native replay contract: US cumulative
+            # stored evidence price/digest/qty are exact. KR raw retained book
+            # and cumulative original notional remain authoritative (no
+            # synthetic average-price equality for rounded KR display).
+            if scope.market=="US":
+                economic_predicates.extend([evidence.c.evidence_digest==obs.evidence_digest,
+                    evidence.c.execution_price==obs.execution_price,evidence.c.execution_qty.is_(None)])
+            app=conn.execute(sa.select(applications.c.settlement_key).select_from(applications.join(
+                evidence,evidence.c.evidence_id==applications.c.last_evidence_id)).where(
+                *economic_predicates)).scalar_one_or_none()
             if app is None:return False
         except (SettlementConflict,ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
         return self.current()
