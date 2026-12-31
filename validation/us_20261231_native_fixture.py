@@ -233,7 +233,7 @@ class Provider:
     get_fills_by_order_no=NativeProvider.get_fills_by_order_no
     get_order_lookup_provenance=NativeProvider.get_order_lookup_provenance
     def __init__(self,broker,offline=False):
-        self._offline=offline;self._env="practice";self._tick_context=None;self.broker=broker;self.balance_calls=0;self.quote_override={};self.decision_now=NOW;self.native_source=False;self.fail_balance=False
+        self._offline=offline;self._env="practice";self._tick_context=None;self.broker=broker;self.balance_calls=0;self.quote_override={};self.decision_now=NOW;self.native_source=False;self.fail_balance=False;self.strategy_clock_source=False
     def _get_client(self): return self.broker
     def get_balance(self,force_refresh=False,**kwargs):
         self.balance_calls+=1;time.sleep(.005)
@@ -444,6 +444,11 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
         from trader.us.entry_timing import opening_observer as observer
         from trader.us.prep_contract import _compute_final30_hash
         monkeypatch.setenv("US_LOCKED_PREP_UNIVERSE_ENABLED","1")
+        monkeypatch.setenv("US_ENTRY_OPPORTUNITY_MODE","ENFORCE")
+        monkeypatch.setenv("US_ENTRY_OPPORTUNITY_APPROVED","1")
+        monkeypatch.setenv("US_ENTRY_OPPORTUNITY_LIVE_CLOCK","0")
+        monkeypatch.setenv("US_WS_COLLECTOR_ENABLED","0")
+        provider.strategy_clock_source=True
         monkeypatch.setattr(observer,"_US_PROJECT_ROOT",tmp_path)
         verified_scope=observer.resolve_locked_scope(env="practice")
         monkeypatch.setenv("US_ENTRY_WINDOW_SCOPE",verified_scope)
@@ -523,24 +528,27 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
         coverage_cb=kw.get("on_protection_evaluated")
         if coverage_cb:
             def observe_coverage(pos,outcome,completed):
-                from trader.us.runner import protection_coverage as pc
-                from trader.us.entry_exit_contract import us_entry_exit_contract_integrity_state
-                quote=pos.get("exit_quote_evidence") or {}
-                # Synthetic fixture only; no account/raw identity logged.
-                key=pc._key(pos)
-                at=quote.get("asof_epoch")
-                if not isinstance(at,(int,float)):
-                    try:at=datetime.fromisoformat(str(quote.get("asof")).replace("Z","+00:00")).timestamp()
-                    except (ValueError,TypeError):at=None
-                protection_callbacks.append(dict(symbol=pos.get("symbol"),outcome=outcome,completed=completed,
-                     identity_token=hashlib.sha256(repr(key).encode()).hexdigest() if key else None,
-                     qty=pos.get("qty"),quote_source=quote.get("source"),quote_quality=quote.get("quality"),
-                     quote_age_seconds=time.time()-at if at is not None else None,
-                     quote_price=quote.get("price"),resolved_price=pos.get("resolved_current_price"),
-                     resolved_entry_price=pos.get("resolved_entry_price"),
-                     contract_state=us_entry_exit_contract_integrity_state(pos,pos.get("meta")),
-                     exit_resolution_failed=bool(pos.get("exit_resolution_failed")),
-                     visibility=pos.get("epoch_visibility_status")))
+                try:
+                    from trader.us.runner import protection_coverage as pc
+                    from trader.us.entry_exit_contract import us_entry_exit_contract_integrity_state
+                    quote=pos.get("exit_quote_evidence") or {}
+                    # Synthetic fixture only; no account/raw identity logged.
+                    key=pc._key(pos)
+                    at=quote.get("asof_epoch")
+                    if not isinstance(at,(int,float)):
+                        try:at=datetime.fromisoformat(str(quote.get("asof")).replace("Z","+00:00")).timestamp()
+                        except (ValueError,TypeError):at=None
+                    protection_callbacks.append(dict(symbol=pos.get("symbol"),outcome=outcome,completed=completed,
+                         identity_token=hashlib.sha256(repr(key).encode()).hexdigest() if key else None,
+                         qty=pos.get("qty"),quote_source=quote.get("source"),quote_quality=quote.get("quality"),
+                         quote_age_seconds=time.time()-at if at is not None else None,
+                         quote_price=quote.get("price"),resolved_price=pos.get("resolved_current_price"),
+                         resolved_entry_price=pos.get("resolved_entry_price"),
+                         contract_state=us_entry_exit_contract_integrity_state(pos,pos.get("meta")),
+                         exit_resolution_failed=bool(pos.get("exit_resolution_failed")),
+                         visibility=pos.get("epoch_visibility_status")))
+                except Exception as diagnostic_failure:
+                    protection_callbacks.append(dict(symbol=pos.get('symbol') if isinstance(pos,dict) else None,diagnostic_error=type(diagnostic_failure).__name__))
                 return coverage_cb(pos,outcome,completed)
             kw["on_protection_evaluated"]=observe_coverage
         result=orig_generate(*a,**kw)
@@ -572,6 +580,13 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
         if case_kind in {"coverage","simultaneous"}:
             from trader.us.runner.protection_coverage_store import PersistentProtectionCoverage
             provider.native_source=True
+            # Preserve the actual bounded read-only native proof algorithm;
+            # replace only the network I/O constructor with the same fake
+            # three-venue broker. Shared limiter flag is verified by source
+            # code; fake transport does not claim real limiter throughput.
+            monkeypatch.setenv("US_SHARED_KIS_LIMITER_ENABLED","1")
+            from trader.us.execution import kis_us_client
+            monkeypatch.setattr(kis_us_client,"KisUSClient",lambda **_kwargs:broker)
             # Actual native-scope producer and persistent parent tracker;
             # same parent decision contract as trade_session_runner. No
             # synthetic coverage OK or forged quote timestamps/authority.
@@ -613,7 +628,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 qualified=sum(e.get("status")=="VALID_EVALUATION" for e in evidence.get("evaluations",[]))
                 from collections import Counter
                 expected_keys={hashlib.sha256(repr(tuple(k)).encode()).hexdigest() for k in evidence.get("roster",[]) if isinstance(k,(list,tuple))}
-                callback_summary=[dict(d,roster_match=d["identity_token"] in expected_keys) for d in protection_callbacks]
+                callback_summary=[dict(d,roster_match=d.get("identity_token") in expected_keys) for d in protection_callbacks]
                 evaluation_reasons=dict(Counter((e.get("status") or "MISSING")+":"+(e.get("reason") or "MISSING") for e in evidence.get("evaluations",[])))
                 new_calls=broker.calls[before_calls:]
                 if blocked:

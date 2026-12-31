@@ -13,12 +13,12 @@
     },
     {
       "pr": 811,
-      "sha": "2d6b443f7133a17496feecb4873f6172d800eef3",
+      "sha": "62be9e16d4189ccffb59dbc96864a1efe861916f",
       "base": "dual-agent"
     },
     {
       "pr": 812,
-      "sha": "4bb488a10259c10964f19adaa0dd678730d84e51",
+      "sha": "5988b6f9dd0447db37d5818a161248f4a8dacdf2",
       "base": "dual-agent"
     },
     {
@@ -28,7 +28,7 @@
     },
     {
       "pr": 816,
-      "sha": "2c8ec85f9cd16eda7fc47bab4e92b0d52d871fe0",
+      "sha": "8ce4bf57f873fc70749c9a0a3b9378324372f057",
       "base": "dual-agent"
     },
     {
@@ -48,7 +48,7 @@
     },
     {
       "pr": 823,
-      "sha": "9046dead71a6967866e8925bd98c78a58fe9f3ef",
+      "sha": "80f6fd0e91baa7b10a2b965266ef4d3e0d465673",
       "base": "dual-agent"
     },
     {
@@ -66,7 +66,13 @@
     827
   ],
   "purpose": "VALIDATION_ONLY_NEVER_MERGE",
-  "prior_validation_head": "e386e1c2df4c8b639e69236fadaee37e7d58b58b",
-  "prior_validation_run_id": 52873082724,
-  "actual_model": "High reasoning selected for independent task; inherited runtime model ID unavailable."
+  "prior_validation_heads": [
+    "e386e1c2df4c8b639e69236fadaee37e7d58b58b",
+    "e5ac9024ae0f64d7811526d4dc8b45c364e05c13"
+  ],
+  "prior_validation_run_ids": [
+    52873082724,
+    52874260226
+  ],
+  "actual_model": "High reasoning selected; inherited runtime model ID unavailable."
 }
