@@ -27,32 +27,44 @@ def audit():
     source = evidence["source_head_before"]
     cutoff = datetime.fromisoformat(evidence["cutoff"].replace("Z", "+00:00"))
     prior = json.loads(git("show", evidence["previous_compact_commit"] + ":docs/compact_core_v4/dual_agent_pr_inventory.json"))
+    frozen = evidence["previous_frozen_census"]
+    require(frozen == snap["previous_frozen_census"] and frozen["commit"] == "43c5ce06b7fbe340b8fbdf7647f7a20a32b6c39f", "frozen prior witness")
+    previous = json.loads(git("show", frozen["commit"] + ":docs/compact_core_v4/dual_agent_pr_inventory.json"))
+    previous_witness = json.loads(git("show", frozen["commit"] + ":docs/compact_core_v4/dual_agent_census_20261231.json"))
+    require(previous_witness["source_head_before"] == frozen["source_head"] and previous_witness["cutoff"] == frozen["cutoff"] and len(previous_witness["rest_merged_records"]) == frozen["merged_count"] == 455, "frozen prior census")
     ids = tuple(r["pr"] for r in records)
-    require(source == evidence["source_head_after"] == "74d6555ef57b19a94a8f43363d7fa0d53b0253a6", "source head")
+    require(source == evidence["source_head_after"] == "206e2604104f1d5dd9d1e824fb200cf9ad9238f2", "source head")
     require(evidence["source_branch"] == "dual-agent" and evidence["repository"] == snap["repository"], "source scope")
-    require(sum(evidence["rest_closed_page_sizes"]) == evidence["rest_closed_count"] == 487 and evidence["rest_closed_unmerged_count"] == 32, "closed pages")
-    require(evidence["independent_search_incomplete"] is False and evidence["independent_search_count"] == len(ids) == 455, "search count")
+    require(sum(evidence["rest_closed_page_sizes"]) == evidence["rest_closed_count"] == 488 and evidence["rest_closed_unmerged_count"] == 32, "closed pages")
+    require(evidence["independent_search_incomplete"] is False and evidence["independent_search_count"] == len(ids) == 456, "search count")
     require(ids == tuple(sorted(set(ids))) == tuple(evidence["independent_search_ids"]), "independent exact ID equality")
     require(snap["checked_at"] == evidence["cutoff"], "cutoff")
-    require(snap["unmerged_examples_at_cutoff"] == evidence["unmerged_examples_at_cutoff"] == [811,844,830] and all(i not in ids for i in [811,844,830]), "pending source excluded")
+    require(snap["unmerged_examples_at_cutoff"] == evidence["unmerged_examples_at_cutoff"] == [830,844,863,864] and all(i not in ids for i in [830,844,863,864]), "pending source excluded")
     old = {r["pr"]:r for r in prior["rows"]}
     actual = {r["pr"]:r for r in data["rows"]}
+    previous_rows = {r["pr"]:r for r in previous["rows"]}
+    require(len(previous_rows) == 455 and all(actual.get(k) == v for k,v in previous_rows.items()) and set(actual) - set(previous_rows) == {811}, "previous frozen rows changed")
+    require(all(r in records for r in previous_witness["rest_merged_records"]), "previous source metadata changed")
     require(len(old) == 375 and all(actual.get(k) == v for k,v in old.items()), "previous rows changed")
     new = tuple(i for i in ids if i not in old)
-    require(len(new) == 80 and new == tuple(evidence["new_source_pr_ids"]) == tuple(snap["new_source_pr_ids_since_previous"]), "new sources")
+    require(len(new) == 81 and new == tuple(evidence["new_source_pr_ids"]) == tuple(snap["new_source_pr_ids_since_previous"]), "new sources")
     require(tuple(sorted(i for group in evidence["review_buckets"].values() for i in group)) == new, "bucket coverage")
     for record in records:
         row = actual[record["pr"]]
         require(row["title"] == record["title"] and row["merged_at"] == record["merged_at"], "source row metadata")
         require(datetime.fromisoformat(record["merged_at"].replace("Z", "+00:00")) <= cutoff, "source after cutoff")
         if record["pr"] in new:
-            require(row["status"] == "REVIEW_REQUIRED" and row["evidence"] == "" and "v4_pr" not in row and "practice_evidence" not in row, "new evidence inflated")
+            require("v4_pr" not in row and "practice_evidence" not in row, "new evidence inflated")
+            if record["pr"] == 811:
+                require(row["status"] == "PARTIAL_REVIEW" and row["evidence"].startswith("PARTIAL only: #822 is merged") and "automatic observer remains" in row["evidence"] and record["merge_commit_sha"] == source, "legacy observer partial only")
+            else:
+                require(row["status"] == "REVIEW_REQUIRED" and row["evidence"] == "", "new evidence inflated")
             bucket = row["review_bucket"]
             require(record["pr"] in evidence["review_buckets"][bucket] and row["candidate_review_prs"] == evidence["candidate_review_hints"][bucket], "review hint")
     report = review_inventory(data, expected_source_sha=source, expected_merged_pr_ids=tuple(evidence["independent_search_ids"]))
     counts = dict(Counter(r["status"] for r in data["rows"]))
-    require(counts == {"REVIEW_REQUIRED":423, "PARTIAL_REVIEW":30, "ISOLATED_VERIFIED":2}, "status totals")
-    require(report.source_pr_count == 455 and report.outstanding_prs == ids and len(report.isolated_prs) == 2 and not report.coverage_ready, "coverage gate")
+    require(counts == {"REVIEW_REQUIRED":423, "PARTIAL_REVIEW":31, "ISOLATED_VERIFIED":2}, "status totals")
+    require(report.source_pr_count == 456 and report.outstanding_prs == ids and len(report.isolated_prs) == 2 and not report.coverage_ready, "coverage gate")
     # Source ancestry is independent of this candidate branch's own commit history.
     missing = []
     for record in records:
@@ -64,7 +76,7 @@ def audit():
     known = evidence["ancestry_audit"]
     expected = [(r["pr"], r["merge_commit_sha"]) for r in known["unresolved"]]
     require([(pr, sha) for pr, sha, _ in missing] == expected, "unexpected source ancestry discrepancy")
-    require(known["complete"] is False and known["proven_count"] == len(ids)-len(missing) == 451, "ancestry truth")
+    require(known["complete"] is False and known["proven_count"] == len(ids)-len(missing) == 452, "ancestry truth")
     require(all(r["github_compare"]["status"] == "diverged" for r in known["unresolved"]), "independent compare evidence")
     require(all(rc == 1 or (pr == 49 and rc == 128) for pr, _, rc in missing), "unexpected ancestry execution error")
     require(snap["source_ancestry_complete"] is False and snap["source_ancestry_proven_count"] == known["proven_count"] and snap["source_ancestry_unproven_ids"] == [pr for pr, _ in expected], "inventory ancestry status")
@@ -72,8 +84,8 @@ def audit():
     require(equivalent["head"] == "9395f40e8524cc97f88e4bf7627705d72ab3f2ba" and equivalent["head_tree"] == equivalent["merge_tree"] == "bae4b1c96f9a3f3ec5ccafa083ec56a5b04ebfee" and equivalent["status"] == "ahead" and equivalent["behind_by"] == 0, "PR49 independent tree witness")
     git("merge-base", "--is-ancestor", equivalent["head"], source)
     require(git("rev-parse", equivalent["head"] + "^{tree}").strip() == equivalent["merge_tree"], "PR49 actual original tree")
-    require(known["historical_tree_lineage_proven_count"] == 452 and known["original_tree_lineage_unresolved_ids"] == [109,113,115] and all(r["original_pr_head_comparison"]["status"] == "diverged" for r in known["unresolved"][1:]), "unresolved original heads")
-    print("HISTORICAL_EQUIVALENT_TREE_LINEAGE", 452, "unresolved", [109,113,115])
+    require(known["historical_tree_lineage_proven_count"] == 453 and known["original_tree_lineage_unresolved_ids"] == [109,113,115] and all(r["original_pr_head_comparison"]["status"] == "diverged" for r in known["unresolved"][1:]), "unresolved original heads")
+    print("HISTORICAL_EQUIVALENT_TREE_LINEAGE", 453, "unresolved", [109,113,115])
     print("SOURCE_CENSUS_ANCESTRY_COMPLETE", not missing)
     if "--require-complete-ancestry" in sys.argv and missing:
         print("STRICT_SOURCE_ANCESTRY_BLOCKED", expected)

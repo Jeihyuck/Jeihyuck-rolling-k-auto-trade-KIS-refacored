@@ -1,5 +1,10 @@
 # Dual-Agent operational parity before replacement
 
+## Current frozen refresh (2027-01-01 00:45:18 KST)
+Source head `206e2604104f1d5dd9d1e824fb200cf9ad9238f2` was unchanged before and after the independent 456-ID REST and search census. 488 closed rows include 32 unmerged; sole added merged ID since prior455 is #811, merged 13:26:51 UTC. #830/#844/#863/#864 were not source-merged at cutoff. Prior455 rows and all prior375 rows remain exact. #811 is PARTIAL_REVIEW only: approved #822 V4 isolated read-only original-history native legacy hard-stop observation, missing-only/no invented portfolio scope, no BUY/full coverage/order authority; automatic legacy observer ownership/physical source/Stage4 cadence and actual practice equivalence remain unproven. No operating or formal acceptance credit.
+Current 423 review-required / 31 partial / 2 isolated / 0 practice / 456 outstanding. Current compare API independently confirms all four exact ancestry exceptions persist; expected exact source ancestry452/456 and historical tree-lineage453/456 await fresh hosted census execution. The prior actual hosted results and original witness are preserved at immutable #860 head `43c5ce06b7fbe340b8fbdf7647f7a20a32b6c39f`. This is evidence inventory only; no strategy or operating changes.
+
+## Prior frozen source census (preserved historical evidence)
 Source scope: all merged pull requests targeting `dual-agent` through the
 2026-12-31 12:46:03 UTC (21:46:03 KST) audited source head
 `74d6555ef57b19a94a8f43363d7fa0d53b0253a6`. The inventory contains 455

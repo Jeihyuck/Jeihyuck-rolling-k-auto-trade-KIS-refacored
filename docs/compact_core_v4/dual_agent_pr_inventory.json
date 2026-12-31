@@ -2,9 +2,9 @@
   "snapshot": {
     "repository": "Jeihyuck/Jeihyuck-rolling-k-auto-trade-KIS-refacored",
     "source_branch": "dual-agent",
-    "source_sha": "74d6555ef57b19a94a8f43363d7fa0d53b0253a6",
-    "checked_at": "2026-12-31T12:46:03Z",
-    "merged_pr_count": 455,
+    "source_sha": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+    "checked_at": "2026-12-31T15:45:18Z",
+    "merged_pr_count": 456,
     "scope": "All merged PRs targeting dual-agent, not all are defect fixes. No source PR is presumed irrelevant until reviewed.",
     "source_pr_ids": [
       3,
@@ -453,6 +453,7 @@
       790,
       791,
       793,
+      811,
       812,
       813,
       815,
@@ -558,6 +559,7 @@
       790,
       791,
       793,
+      811,
       812,
       813,
       815,
@@ -569,21 +571,34 @@
       831
     ],
     "unmerged_examples_at_cutoff": [
-      811,
+      830,
       844,
-      830
+      863,
+      864
     ],
     "closed_without_merge_observed": 32,
-    "open_source_prs_observed": 72,
     "independent_witness": "dual_agent_census_20261231.json",
     "source_ancestry_complete": false,
-    "source_ancestry_proven_count": 451,
+    "source_ancestry_proven_count": 452,
     "source_ancestry_unproven_ids": [
       49,
       109,
       113,
       115
-    ]
+    ],
+    "previous_frozen_census": {
+      "commit": "43c5ce06b7fbe340b8fbdf7647f7a20a32b6c39f",
+      "source_head": "74d6555ef57b19a94a8f43363d7fa0d53b0253a6",
+      "cutoff": "2026-12-31T12:46:03Z",
+      "merged_count": 455,
+      "status_counts": {
+        "REVIEW_REQUIRED": 423,
+        "PARTIAL_REVIEW": 30,
+        "ISOLATED_VERIFIED": 2
+      },
+      "exact_ancestry": 451,
+      "historical_tree_lineage": 452
+    }
   },
   "rows": [
     {
@@ -4493,6 +4508,24 @@
         841,
         843,
         850,
+        858,
+        859
+      ]
+    },
+    {
+      "pr": 811,
+      "title": "US protection coverage: observe verified legacy originals without invented portfolio scope",
+      "merged_at": "2026-12-31T13:26:51Z",
+      "status": "PARTIAL_REVIEW",
+      "evidence": "PARTIAL only: #822 is merged in compact-core d232515e and proves isolated read-only missing-only V2 original-history/book/current-balance legacy hard-stop observation without invented portfolio/cycle, BUY, full coverage or order authority. Synthetic DHR/TMO source-equivalent observations are not actual practice. #811 also adds owned automatic observation and Stage4 watcher/coverage health; V4 owned observer scheduling, shared physical account-read ownership, blocked-source isolation, native operating coverage and AM/PM ownership are not fully equivalent or practice-verified. Existing isolated candidates #841/#846/#849/#858/#859 are review pointers, not merged parity. Actual V4 automatic observer remains to be reproduced and developed.",
+      "review_bucket": "legacy_observer",
+      "candidate_review_prs": [
+        822,
+        832,
+        841,
+        846,
+        847,
+        849,
         858,
         859
       ]

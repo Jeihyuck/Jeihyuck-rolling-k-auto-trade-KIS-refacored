@@ -1,9 +1,9 @@
 {
   "repository": "Jeihyuck/Jeihyuck-rolling-k-auto-trade-KIS-refacored",
   "source_branch": "dual-agent",
-  "cutoff": "2026-12-31T12:46:03Z",
-  "source_head_before": "74d6555ef57b19a94a8f43363d7fa0d53b0253a6",
-  "source_head_after": "74d6555ef57b19a94a8f43363d7fa0d53b0253a6",
+  "cutoff": "2026-12-31T15:45:18Z",
+  "source_head_before": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+  "source_head_after": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
   "previous_compact_commit": "024862fdb3a163c448d7a8ad2bef0a1eb9453a81",
   "rest_closed_page_sizes": [
     30,
@@ -22,9 +22,9 @@
     30,
     30,
     30,
-    7
+    8
   ],
-  "rest_closed_count": 487,
+  "rest_closed_count": 488,
   "rest_closed_unmerged_count": 32,
   "rest_merged_records": [
     {
@@ -2704,6 +2704,12 @@
       "merge_commit_sha": "5c1f6cc99cbc4c01e633ca9c3239e3664bd3b3dd"
     },
     {
+      "pr": 811,
+      "title": "US protection coverage: observe verified legacy originals without invented portfolio scope",
+      "merged_at": "2026-12-31T13:26:51Z",
+      "merge_commit_sha": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2"
+    },
+    {
       "pr": 812,
       "title": "US TP: force bounded native freshness for late SUBMITTED quote refresh",
       "merged_at": "2026-12-31T11:53:45Z",
@@ -2758,7 +2764,7 @@
       "merge_commit_sha": "f5dad0b33a3ed1020c85755d575f6394612ca236"
     }
   ],
-  "independent_search_count": 455,
+  "independent_search_count": 456,
   "independent_search_incomplete": false,
   "independent_search_ids": [
     3,
@@ -3207,6 +3213,7 @@
     790,
     791,
     793,
+    811,
     812,
     813,
     815,
@@ -3289,6 +3296,7 @@
     790,
     791,
     793,
+    811,
     812,
     813,
     815,
@@ -3300,9 +3308,10 @@
     831
   ],
   "unmerged_examples_at_cutoff": [
-    811,
+    830,
     844,
-    830
+    863,
+    864
   ],
   "review_buckets": {
     "session_stop": [
@@ -3400,6 +3409,9 @@
       791,
       813,
       818
+    ],
+    "legacy_observer": [
+      811
     ]
   },
   "candidate_review_hints": {
@@ -3476,13 +3488,23 @@
     "test_only": [
       809,
       838
+    ],
+    "legacy_observer": [
+      822,
+      832,
+      841,
+      846,
+      847,
+      849,
+      858,
+      859
     ]
   },
-  "notice": "Candidate references are triage pointers, not reviewed mapping, exact CI or operational practice acceptance. GitHub metadata captured at fixed cutoff; subsequent merges require a fresh independently verified census.",
+  "notice": "Candidate references are triage pointers, not reviewed mapping, exact CI or operational practice acceptance. GitHub metadata captured at fixed cutoff; subsequent merges require a fresh independently verified census. Updated current cutoff adds only source #811; partial review is not practice or acceptance credit.",
   "ancestry_audit": {
     "original_run_id": 52968002931,
     "original_job_id": 163996765600,
-    "proven_count": 451,
+    "proven_count": 452,
     "complete": false,
     "unresolved": [
       {
@@ -3491,7 +3513,7 @@
         "first_host_returncode": 128,
         "github_compare": {
           "status": "diverged",
-          "ahead_by": 3910,
+          "ahead_by": 3925,
           "behind_by": 1,
           "merge_base": "d6bdc93242802c798c2fc99afb226e99dae7b1bd"
         },
@@ -3502,7 +3524,7 @@
           "merge_tree": "bae4b1c96f9a3f3ec5ccafa083ec56a5b04ebfee",
           "trees_equal": true,
           "status": "ahead",
-          "ahead_by": 3907,
+          "ahead_by": 3922,
           "behind_by": 0,
           "merge_base": "9395f40e8524cc97f88e4bf7627705d72ab3f2ba"
         }
@@ -3513,7 +3535,7 @@
         "first_host_returncode": 1,
         "github_compare": {
           "status": "diverged",
-          "ahead_by": 3823,
+          "ahead_by": 3838,
           "behind_by": 1,
           "merge_base": "7e671ec95838773e5c97131e9521f604f52ccadd"
         },
@@ -3524,7 +3546,7 @@
           "merge_tree": "340fc7127e93c597baf3271f27560a7bf643655c",
           "trees_equal": true,
           "status": "diverged",
-          "ahead_by": 3823,
+          "ahead_by": 3838,
           "behind_by": 10,
           "merge_base": "7e671ec95838773e5c97131e9521f604f52ccadd"
         }
@@ -3535,7 +3557,7 @@
         "first_host_returncode": 1,
         "github_compare": {
           "status": "diverged",
-          "ahead_by": 3822,
+          "ahead_by": 3837,
           "behind_by": 1,
           "merge_base": "40adf43b4fd53b360f701da2210053b7db831625"
         },
@@ -3546,7 +3568,7 @@
           "merge_tree": "d857d078753e091d4d2ba54c304d6c93261794d5",
           "trees_equal": true,
           "status": "diverged",
-          "ahead_by": 3822,
+          "ahead_by": 3837,
           "behind_by": 64,
           "merge_base": "40adf43b4fd53b360f701da2210053b7db831625"
         }
@@ -3557,7 +3579,7 @@
         "first_host_returncode": 1,
         "github_compare": {
           "status": "diverged",
-          "ahead_by": 3822,
+          "ahead_by": 3837,
           "behind_by": 60,
           "merge_base": "40adf43b4fd53b360f701da2210053b7db831625"
         },
@@ -3568,18 +3590,32 @@
           "merge_tree": "fcf4d23158cb97722ff1e93c74dd1763d6e9b80f",
           "trees_equal": true,
           "status": "diverged",
-          "ahead_by": 3822,
+          "ahead_by": 3837,
           "behind_by": 59,
           "merge_base": "40adf43b4fd53b360f701da2210053b7db831625"
         }
       }
     ],
-    "notice": "All 455 source metadata IDs remain required. Compare API independently confirms all four exact historical merge SHAs diverged. #49 original PR head is a verified source ancestor with identical full tree to its merged metadata SHA, a historical tree-equivalence proof (not current policy or practice verification). The other three original heads also diverged; equivalent later content remains unproven. Strict full-ancestry gate remains false.",
-    "historical_tree_lineage_proven_count": 452,
+    "notice": "All 456 source metadata IDs remain required. Compare API independently confirms all four exact historical merge SHAs diverged. #49 original PR head is a verified source ancestor with identical full tree to its merged metadata SHA, a historical tree-equivalence proof (not current policy or practice verification). The other three original heads also diverged; equivalent later content remains unproven. Strict full-ancestry gate remains false.",
+    "historical_tree_lineage_proven_count": 453,
     "original_tree_lineage_unresolved_ids": [
       109,
       113,
       115
-    ]
+    ],
+    "current_host_ancestry": "expected from prior exact hosted census plus new source tip; current CI pending"
+  },
+  "previous_frozen_census": {
+    "commit": "43c5ce06b7fbe340b8fbdf7647f7a20a32b6c39f",
+    "source_head": "74d6555ef57b19a94a8f43363d7fa0d53b0253a6",
+    "cutoff": "2026-12-31T12:46:03Z",
+    "merged_count": 455,
+    "status_counts": {
+      "REVIEW_REQUIRED": 423,
+      "PARTIAL_REVIEW": 30,
+      "ISOLATED_VERIFIED": 2
+    },
+    "exact_ancestry": 451,
+    "historical_tree_lineage": 452
   }
 }
