@@ -1,40 +1,28 @@
 {
-  "baseline": "f5dad0b33a3ed1020c85755d575f6394612ca236",
+  "baseline": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
   "pins": [
     {
-      "pr": 821,
-      "sha": "0ac5b68c68250f911ac7dcf8ec82aad69e8abac5",
+      "pr": 830,
+      "sha": "90690c2f42f16366dfaa65db16778a2576467761",
+      "frozen_stack_base": "f5dad0b33a3ed1020c85755d575f6394612ca236",
       "required_ancestors": [
-        "3f36212458aa2399ac03244a32df28e57f55017f",
         "f5dad0b33a3ed1020c85755d575f6394612ca236"
-      ],
-      "expected_parents": [
-        "3f36212458aa2399ac03244a32df28e57f55017f",
-        "f5dad0b33a3ed1020c85755d575f6394612ca236"
-      ]
-    },
-    {
-      "pr": 811,
-      "sha": "e64c567c36f6a5de4e30bdf02d6ece0a42c28aeb",
-      "frozen_stack_base": "3f36212458aa2399ac03244a32df28e57f55017f",
-      "required_ancestors": [
-        "3f36212458aa2399ac03244a32df28e57f55017f"
       ]
     },
     {
       "pr": 823,
       "sha": "1691aa2f93390b646172aaf7146fc6ad0c90aca1",
+      "frozen_stack_base": "f5dad0b33a3ed1020c85755d575f6394612ca236",
       "required_ancestors": [
-        "f5dad0b33a3ed1020c85755d575f6394612ca236",
         "df7d35f49a4e57fde59359f59e9809d92852e6ae"
       ]
     },
     {
       "pr": 844,
-      "sha": "031f651ffcd67e2a134d786fe459b5f2a597a69a",
-      "frozen_stack_base": "e64c567c36f6a5de4e30bdf02d6ece0a42c28aeb",
+      "sha": "6e4ebf212e584dfd934119772c4136872973909a",
       "required_ancestors": [
-        "e64c567c36f6a5de4e30bdf02d6ece0a42c28aeb"
+        "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+        "031f651ffcd67e2a134d786fe459b5f2a597a69a"
       ]
     }
   ],
@@ -46,23 +34,25 @@
     816,
     812,
     824,
-    831
+    831,
+    821,
+    811
   ],
   "excluded": [
     814,
     817,
     819,
     822,
-    830,
     848
   ],
   "purpose": "VALIDATION_ONLY_NEVER_MERGE",
-  "prior_validation_head": "484b01f2aefe700656ad9e9779c4377b53c0e894",
-  "prior_run": 52926343375,
-  "prior_full_tree": "970572670c05c15ce6ddb6466cb1f7163f0e2aa1",
-  "prior_failed_gates": [
+  "prior_validation_head": "504ca334e872a2d543beec937fc47ccf1b60a102",
+  "prior_run": 52961290163,
+  "prior_full_tree": "c43a0eab8c6de10c55aea59d7bab631bc2d69840",
+  "historical_older_run": 52926343375,
+  "historical_failures": [
     "pre-844 historical full 65s source stall ready/writer loss",
     "strict HWM nearest-rank P95"
   ],
-  "scope": "Latest approved actual merged base, unapproved stack #821/#811/#844 and revised #823. #830 held separately, no operating merge. Raw merge-tree only."
+  "scope": "Actual approved base #811 merged. Approved #830 source pinned but not merged; #823 revised pending and exact current #844 pending. Raw merge-tree only; targeted native current full path and C/D actual component regression. Previous 9/9 remains."
 }

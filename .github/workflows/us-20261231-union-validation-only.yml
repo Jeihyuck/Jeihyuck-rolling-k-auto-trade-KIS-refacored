@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   preflight:
-    name: Raw latest approved base plus exact unapproved stack and revised minute proof
+    name: Raw actual #811 merged base plus approved C and pending exact B/A
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [strategy_ws_guarded, coverage, simultaneous, bounded_available, bounded_unavailable, strategy_ws_guarded_844_pair, minute_native_current, components]
+        kind: [strategy_ws_guarded, bounded_available, bounded_unavailable, minute_native_current, components]
     services:
       postgres:
         image: postgres:16
@@ -209,7 +209,10 @@ jobs:
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           US_ATOMIC_HWM_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_native_exit_quote_refresh_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/native_strict_batch_pg.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
-          # #830 remains held/rebase after #824; #831 now on actual current base.
+          # Actual approved #830 candidate is pinned in validation only, not merged.
+          US_TP_RESERVE_PERFORMANCE=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_tp_stage_reserve_current_proof_20261231.py tests/us/test_us_combined_claim_proof_exclusivity_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/combined_c_d.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          # #831 actual approved base read-only preview.
           python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_historical_ack_boundary_evidence_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/historical_readonly.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_bounded_native_balance_20261231.py tests/us/test_stage4_pending_buy_refresh.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/bounded_native_source_tests.log"
