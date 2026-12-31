@@ -37,7 +37,13 @@ class StaleEntryRecovery(unittest.TestCase):
     count=lifecycle.PreparedLifecycle.count
     make=lifecycle.PreparedLifecycle.make
     holdings=lifecycle.PreparedLifecycle.holdings
-    prepare=lifecycle.PreparedLifecycle.prepare
+    native_packet=staticmethod(lifecycle.PreparedLifecycle.native_packet)
+    native_quote=lifecycle.PreparedLifecycle.native_quote
+    prove_current_protection=lifecycle.PreparedLifecycle.prove_current_protection
+
+    def prepare(self,*args,**kw):
+        lifecycle.PreparedLifecycle.prepare(self,*args,**kw)
+        self.prove_current_protection()
     open=lifecycle.PreparedLifecycle.open
     restart=lifecycle.PreparedLifecycle.restart
     reserve=lifecycle.PreparedLifecycle.reserve
@@ -48,6 +54,8 @@ class StaleEntryRecovery(unittest.TestCase):
         self.inputs=self.inputs|dict(quote=quote,limit_price=quote.ask)
         self.policy=self.policy|dict(snapshot_at=now,
             projected_risk=self.policy["projected_risk"]|dict(snapshot_at=now.isoformat()))
+        self.quote=quote
+        self.prove_current_protection()
         return item
 
     def offer(self,item):
@@ -314,7 +322,7 @@ class StaleEntryRecovery(unittest.TestCase):
             return maps
         old_rt=original_methods(os.environ["CC_V4_US_BASE_RUNTIME"],"c24857f22415ee11fbaafdec79bb002fabdb6dd5",
             "IsolatedUSSessionRuntime",("claim_next","reserve_verified_entry"),runtime_module)
-        old_buy=original_methods(os.environ["CC_V4_US_BASE_HANDOFF"],"e3a5fc8129964c18ce348ca3a6d61ea91ae7815e",
+        old_buy=original_methods(os.environ["CC_V4_US_BASE_HANDOFF"],"df9bac1888c3470d413657f44f86a1fbdf30c546",
             "IsolatedBuyDecisionHandoff",("reserve_then_complete",),handoff_module)
         def summary(v):
             v=sorted(v)
