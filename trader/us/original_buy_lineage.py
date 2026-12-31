@@ -13,6 +13,61 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# Snapshot-only current epoch authority. The token never leaves its live
+# PostgreSQL outer transaction and never caches any symbol's order/fill proof.
+from dataclasses import dataclass
+
+_SNAPSHOT_EPOCH_SENTINEL=object()
+
+@dataclass(frozen=True, slots=True)
+class _LockedSnapshotActiveEpoch:
+    _seal: Any
+    conn: Any
+    transaction: Any
+    epoch: str
+    raw_account: str
+
+
+def _lock_snapshot_active_epoch(conn: Any, trading_epoch_id: str) -> _LockedSnapshotActiveEpoch | None:
+    from sqlalchemy import text
+    from trader.account_state import get_account_key,resolve_env_name
+    if getattr(getattr(conn,"dialect",None),"name",None)!="postgresql" or resolve_env_name()!="practice":
+        return None
+    txn=conn.get_transaction()
+    account=str(get_account_key(env="practice") or "")
+    epoch=str(trading_epoch_id or "")
+    if not account or not epoch or epoch.startswith("legacy-unscoped-") or txn is None or not txn.is_active:
+        raise RuntimeError("US_SNAPSHOT_ACTIVE_EPOCH_UNVERIFIED")
+    # NOWAIT: never add an unbounded epoch rollover lock wait. This lock
+    # is acquired before per-symbol savepoints, retained until outer commit.
+    # Epoch status/account updates conflict with FOR SHARE, including the
+    # canonical operator's old-generation close. No raw account may drift.
+    rows=conn.execute(text("""
+        SELECT trading_epoch_id,account_id FROM trading_epochs
+        WHERE trading_epoch_id=:epoch AND env='practice' AND account_id=:account
+          AND status='ACTIVE' FOR SHARE NOWAIT
+    """),{"epoch":epoch,"account":account}).mappings().all()
+    if len(rows)!=1 or str(rows[0].get("account_id") or "")!=account or str(rows[0].get("trading_epoch_id") or "")!=epoch:
+        raise RuntimeError("US_SNAPSHOT_ACTIVE_EPOCH_CHANGED")
+    return _LockedSnapshotActiveEpoch(_SNAPSHOT_EPOCH_SENTINEL,conn,txn,epoch,account)
+
+
+def _locked_snapshot_epoch_account(proof: Any, conn: Any, epoch: str, *, expected_account: str | None=None) -> str | None:
+    from trader.account_state import get_account_key,resolve_env_name
+    try:
+        if (type(proof) is not _LockedSnapshotActiveEpoch or proof._seal is not _SNAPSHOT_EPOCH_SENTINEL
+                or proof.conn is not conn or conn.closed or conn.invalidated
+                or conn.get_transaction() is not proof.transaction or not proof.transaction.is_active
+                or proof.epoch!=str(epoch) or not proof.raw_account or resolve_env_name()!="practice"
+                or str(get_account_key(env="practice") or "")!=proof.raw_account
+                or (expected_account is not None and str(expected_account)!=proof.raw_account)):
+            return None
+        return proof.raw_account
+    except Exception:
+        return None
+
+
+
 
 
 
@@ -180,7 +235,7 @@ def select_verified_us_original_buy_scope(
 
 def load_verified_us_original_buy_scope(
     *, symbol: str, trade_date: str, qty: int | None, identity: dict[str, str],
-    conn: Any = None,
+    conn: Any = None, _snapshot_epoch_proof: Any = None,
 ) -> dict | None:
     """Read-only exact original BUY lookup, optionally within a snapshot transaction."""
     if not identity.get("trading_epoch_id") or not identity.get("account_id"):
@@ -189,6 +244,8 @@ def load_verified_us_original_buy_scope(
         from sqlalchemy import text
         from trader.us.db.repos import _active_us_epoch, _get_engine_or_none
         if conn is None:
+            if _snapshot_epoch_proof is not None:
+                return None
             engine = _get_engine_or_none()
             if engine is None:
                 return None
@@ -197,9 +254,14 @@ def load_verified_us_original_buy_scope(
                     symbol=symbol, trade_date=trade_date, qty=qty,
                     identity=identity, conn=scoped_connection,
                 )
-        active_epoch = str(_active_us_epoch(conn) or "")
-        if active_epoch != str(identity["trading_epoch_id"]):
-            return None
+        if _snapshot_epoch_proof is not None:
+            active_epoch=str(identity["trading_epoch_id"])
+            if _locked_snapshot_epoch_account(_snapshot_epoch_proof,conn,active_epoch,expected_account=identity["account_id"]) is None:
+                return None
+        else:
+            active_epoch = str(_active_us_epoch(conn) or "")
+            if active_epoch != str(identity["trading_epoch_id"]):
+                return None
         rows = conn.execute(text("""
                 SELECT o.symbol, o.trading_epoch_id, o.account_id,
                        o.portfolio_epoch_id, o.position_cycle_id,
@@ -259,7 +321,7 @@ def load_verified_us_original_buy_scope(
 
 def verified_new_buy_snapshot_identity(
     *, conn: Any, trade_date: str, position: dict,
-    trading_epoch_id: str,
+    trading_epoch_id: str, _snapshot_epoch_proof: Any = None,
 ) -> dict | None:
     """Attach original immutable BUY scope before first authoritative snapshot.
 
@@ -280,18 +342,24 @@ def verified_new_buy_snapshot_identity(
     qty = _exact_positive_shares(position.get("qty"))
     if qty is None or not trading_epoch_id:
         return None
-    accounts = conn.execute(text("""
-        SELECT account_id FROM trading_epochs
-        WHERE trading_epoch_id=:epoch AND env='practice' AND status='ACTIVE'
-    """), {"epoch": trading_epoch_id}).mappings().all()
-    if len(accounts) != 1 or not accounts[0].get("account_id"):
-        return None
+    if _snapshot_epoch_proof is not None:
+        raw_account=_locked_snapshot_epoch_account(_snapshot_epoch_proof,conn,trading_epoch_id)
+        if raw_account is None:return None
+    else:
+        accounts = conn.execute(text("""
+            SELECT account_id FROM trading_epochs
+            WHERE trading_epoch_id=:epoch AND env='practice' AND status='ACTIVE'
+        """), {"epoch": trading_epoch_id}).mappings().all()
+        if len(accounts) != 1 or not accounts[0].get("account_id"):
+            return None
+        raw_account=str(accounts[0]["account_id"])
     identity = {
-        "env": "practice", "account_id": str(accounts[0]["account_id"]),
+        "env": "practice", "account_id": raw_account,
         "trading_epoch_id": str(trading_epoch_id), "strategy_owner": "US_STANDARD",
     }
     proof = load_verified_us_original_buy_scope(
         symbol=symbol, trade_date=trade_date, qty=qty, identity=identity, conn=conn,
+        **({"_snapshot_epoch_proof":_snapshot_epoch_proof} if _snapshot_epoch_proof is not None else {}),
     )
     if proof is None:
         return None
@@ -510,7 +578,7 @@ def _verified_actual_cycle_fill_delta(
 
 def verified_carried_us_snapshot_identity(
     *, conn: Any, trade_date: str, position: dict,
-    trading_epoch_id: str,
+    trading_epoch_id: str, _snapshot_epoch_proof: Any = None,
 ) -> dict | None:
     """Conservative cross-session continuity for an already verified open cycle.
 
@@ -525,6 +593,8 @@ def verified_carried_us_snapshot_identity(
     from trader.us.entry_exit_contract import verify_us_entry_exit_contract
     from trader.us.strategy_ownership import owner_for_symbol, STANDARD_OWNER
 
+    if _snapshot_epoch_proof is not None and _locked_snapshot_epoch_account(_snapshot_epoch_proof,conn,trading_epoch_id) is None:
+        return None
     sym = str(position.get("symbol") or "").strip().upper()
     meta = position.get("meta") if isinstance(position.get("meta"), dict) else {}
     qty = _exact_positive_shares(position.get("qty"))
@@ -675,13 +745,17 @@ def verified_carried_us_snapshot_identity(
     ):
         return None
 
-    accounts = conn.execute(text("""
-        SELECT account_id FROM trading_epochs
-        WHERE trading_epoch_id=:epoch AND env='practice' AND status='ACTIVE'
-    """), {"epoch":trading_epoch_id}).mappings().all()
-    if len(accounts) != 1:
-        return None
-    raw_account = str(accounts[0].get("account_id") or "")
+    if _snapshot_epoch_proof is not None:
+        raw_account=_locked_snapshot_epoch_account(_snapshot_epoch_proof,conn,trading_epoch_id)
+        if raw_account is None:return None
+    else:
+        accounts = conn.execute(text("""
+            SELECT account_id FROM trading_epochs
+            WHERE trading_epoch_id=:epoch AND env='practice' AND status='ACTIVE'
+        """), {"epoch":trading_epoch_id}).mappings().all()
+        if len(accounts) != 1:
+            return None
+        raw_account = str(accounts[0].get("account_id") or "")
     if not raw_account or hashlib.sha256(raw_account.encode()).hexdigest() != broker_hash:
         return None
     supplied = {**meta, **{k: v for k, v in position.items() if v is not None}}

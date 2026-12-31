@@ -6134,7 +6134,34 @@ def save_position_snapshot(positions: list[dict], trade_date: str | None = None,
     try:
         with engine.begin() as conn:
             trading_epoch_id = _active_us_epoch(conn)
+            snapshot_epoch_proof = None
+            if (os.getenv("US_SNAPSHOT_LOCKED_ACTIVE_EPOCH_REUSE_ENABLED","0")=="1"
+                    and authoritative_positions and balance_fetch_status=="OK" and balance_parse_status=="OK"
+                    and positions
+                    and getattr(getattr(conn,"dialect",None),"name",None)=="postgresql"):
+                from trader.account_state import resolve_env_name
+                from trader.us.original_buy_lineage import _lock_snapshot_active_epoch
+                if resolve_env_name()=="practice" and not trading_epoch_id:
+                    raise RuntimeError("US_SNAPSHOT_ACTIVE_EPOCH_UNVERIFIED")
+                try:
+                    # Savepoint permits only known schema privilege/feature
+                    # compatibility fallback; lock is retained by outer txn
+                    # after RELEASE. NOWAIT rollover conflict fails closed.
+                    with conn.begin_nested():
+                        snapshot_epoch_proof=_lock_snapshot_active_epoch(conn,str(trading_epoch_id or ""))
+                except Exception as exc:
+                    sqlstate=getattr(getattr(exc,"orig",None),"sqlstate",None) or getattr(getattr(exc,"orig",None),"pgcode",None)
+                    if sqlstate not in {"42501","0A000"}:
+                        raise
+                    snapshot_epoch_proof=None
+                    logger.warning("[US_POSITIONS][SNAPSHOT_EPOCH_LOCK_UNAVAILABLE] type=%s action=EXACT_LEGACY_RECHECK",type(exc).__name__)
+            snapshot_epoch_kwargs = ({"_snapshot_epoch_proof":snapshot_epoch_proof}
+                                     if snapshot_epoch_proof is not None else {})
             for p in positions:
+                if snapshot_epoch_proof is not None:
+                    from trader.us.original_buy_lineage import _locked_snapshot_epoch_account
+                    if _locked_snapshot_epoch_account(snapshot_epoch_proof,conn,str(trading_epoch_id)) is None:
+                        raise RuntimeError("US_SNAPSHOT_ACTIVE_EPOCH_PROOF_INVALID")
                 runtime_position = p
                 # Proactively bind a NEW US_STANDARD BUY from the original,
                 # uniquely matching KIS fill/order/intent *before* writing
@@ -6157,13 +6184,13 @@ def save_position_snapshot(positions: list[dict], trade_date: str | None = None,
                             from trader.us.original_buy_lineage import verified_new_buy_snapshot_identity
                             verified_identity = verified_new_buy_snapshot_identity(
                                 conn=conn, trade_date=str(td), position=p,
-                                trading_epoch_id=trading_epoch_id,
+                                trading_epoch_id=trading_epoch_id, **snapshot_epoch_kwargs,
                             )
                             if not verified_identity:
                                 from trader.us.original_buy_lineage import verified_carried_us_snapshot_identity
                                 verified_identity = verified_carried_us_snapshot_identity(
                                     conn=conn, trade_date=str(td), position=p,
-                                    trading_epoch_id=trading_epoch_id,
+                                    trading_epoch_id=trading_epoch_id, **snapshot_epoch_kwargs,
                                 )
                             if not verified_identity:
                                 from trader.us.execution.us_legacy_nine_active_sell import verified_legacy_snapshot_context
@@ -6455,6 +6482,10 @@ def save_position_snapshot(positions: list[dict], trade_date: str | None = None,
                     params["trading_epoch_id"] = trading_epoch_id
                 sql += " AND NOT (UPPER(symbol) = ANY(CAST(:symbols AS text[])))"
                 conn.execute(text(sql), params)
+            if snapshot_epoch_proof is not None:
+                from trader.us.original_buy_lineage import _locked_snapshot_epoch_account
+                if _locked_snapshot_epoch_account(snapshot_epoch_proof,conn,str(trading_epoch_id)) is None:
+                    raise RuntimeError("US_SNAPSHOT_ACTIVE_EPOCH_PROOF_INVALID_BEFORE_COMMIT")
         # No mutation on rollback or conflicting RETURNING proof. Quantity,
         # price and orderability stay on the authoritative broker observation.
         for runtime_position, verified_context in verified_runtime_updates:
