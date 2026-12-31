@@ -50,6 +50,7 @@ class IsolatedNativeQuoteRuntimeBridge:
         self._overflow={}
         self._fenced={}
         self._blocked={}
+        self._stale_claims={}  # scheduling hints only; exact durable proof on each retry
         self._lock=RLock()
         # Single receiver lock preserves arrival order without covering DB work.
         self._receiver=RLock()
@@ -76,6 +77,23 @@ class IsolatedNativeQuoteRuntimeBridge:
                     buf.append(q);queued+=1
             return ReceiveOutcome(r.status,queued,unrouted,overflow,fenced)
 
+    def _try_retained_us_stale(self,symbol,quote):
+        from time import monotonic
+        with self._lock:
+            hint=self._stale_claims.get(symbol)
+            if hint is None:return
+            claim,previous,due=hint
+            current=(quote.event.generation,quote.event.sequence)
+            now=monotonic()
+            if previous==current or previous is not None and now<due:return
+            self._stale_claims[symbol]=(claim,current,now+.25)
+        from .us_stale_generation_advisory import retire_old_us_native
+        if retire_old_us_native(self,symbol,claim=claim):
+            with self._lock:
+                stored=self._stale_claims.get(symbol)
+                if stored is not None and stored[0].token==claim.token:
+                    self._stale_claims.pop(symbol,None)
+
     def dispatch_one(self,symbol):
         """One isolated worker step, no lock held during durable offer()."""
         with self._lock:
@@ -89,7 +107,14 @@ class IsolatedNativeQuoteRuntimeBridge:
                 return "GENERATION_OR_SUBSCRIPTION_FENCED"
             self._inflight.add(symbol)
         try:
+            if self._runtime._scope.market=="US" and symbol!="TQQQ":self._try_retained_us_stale(symbol,q)
             result=self._runtime.offer_quote(q)
+            if result==("SYMBOL_BACKPRESSURE",) and self._runtime._scope.market=="US" and symbol!="TQQQ":
+                from .us_stale_generation_advisory import retire_old_us_native
+                # Only an already-buffered current native successor can
+                # trigger bounded stale unstarted advisory cleanup.
+                if retire_old_us_native(self,symbol):
+                    result=self._runtime.offer_quote(q)
             if result not in (("QUEUED",),("DUPLICATE",)):
                 status=result[0] if len(result)==1 else "RUNTIME_REJECTED"
                 with self._lock:self._blocked[symbol]=status
@@ -158,13 +183,26 @@ class IsolatedNativeQuoteRuntimeBridge:
             except Exception:returned=False
             return BridgeClaim("NON_NATIVE_CLAIM_RETURNED" if returned else "NON_NATIVE_CLAIM_UNCERTAIN")
         if not self._current(result.claim.item.event):
-            # No order linked yet: retire only this advisory native decision.
-            # An uncertain write leaves the durable lane claimed, not authorized.
-            try:retired=rt._inbox.finish(result.claim,retry=False)
-            except Exception:retired=False
             symbol=result.claim.item.event.symbol
+            if rt._scope.market=="US" and result.claim.lane is Lane.PB1_PROTECTION:
+                from .us_stale_generation_advisory import retire_old_us_native
+                # A prior started, urgent or adversarially requeued advisory
+                # is not a proven never-sent event merely because the socket
+                # generation changed. Keep unknown claims fenced.
+                retired=bool(retire_old_us_native(self,symbol,claim=result.claim))
+                if not retired:
+                    with self._lock:self._stale_claims[symbol]=(result.claim,None,0.)
+            else:
+                # Existing independent KR/dedicated route is unchanged.
+                try:retired=rt._inbox.finish(result.claim,retry=False)
+                except Exception:retired=False
             with self._lock:self._fenced[symbol]=self._fenced.get(symbol,0)+1
             return BridgeClaim("STALE_NATIVE_CLAIM_RETIRED" if retired else "STALE_NATIVE_CLAIM_UNCERTAIN")
+        if rt._scope.market=="US" and result.claim.lane is Lane.PB1_PROTECTION:
+            with self._lock:
+                hint=self._stale_claims.get(result.claim.item.event.symbol)
+                if hint is not None and hint[0].token!=result.claim.token:
+                    self._stale_claims.pop(result.claim.item.event.symbol,None)
         return BridgeClaim(result.status,result.claim)
 
     def reserve_kr_infinite_joint(self,claim,*,attempt_id,client_order_key,writer_term,

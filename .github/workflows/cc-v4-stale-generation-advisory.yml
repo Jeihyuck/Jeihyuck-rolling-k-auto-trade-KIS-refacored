@@ -1,0 +1,124 @@
+name: V4 exact native stale advisory retirement (isolated candidate)
+on:
+  push:
+    branches: ['cc-v4-us-stale-native-advisory-proof-1231']
+permissions:
+  contents: read
+jobs:
+  paired-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Native exact scope/history/retained/urgent/owner/lock regression
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/stale_gen_runner.py" <<'PY'
+          import ast,pathlib,sys,unittest
+          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          prefix=[]
+          for node in ast.parse(p.read_text(),filename=str(p)).body:
+              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):break
+              prefix.append(node)
+          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
+          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
+          sys.path.insert(0,"tests/compact_core_v4_db")
+          result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName(sys.argv[1]))
+          assert result.wasSuccessful() and not result.skipped and result.testsRun==(6 if "Negatives" in sys.argv[1] else 3)
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_STALE_GEN_LOAD=${{ matrix.load }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/stale_gen_runner.py" test_stale_generation_advisory_parity.StaleGenerationNegatives
+      - name: Same actual generation native source and economic workload paired 5 each
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/stale-prior"
+          git worktree add --detach "$prior" f741c6b0829cbdb145fc0c96931be17b53310948
+          git -C "$prior" diff --exit-code 71d47daf8ea2bf83cbbf3ed0e4381127c300e694 HEAD -- trader migrations
+          cp tests/compact_core_v4_db/test_stale_generation_advisory_parity.py "$prior/tests/compact_core_v4_db/"
+          git -C "$prior" diff --exit-code HEAD -- trader migrations
+          current="$PWD"
+          for rep in $(seq 1 5);do
+            if [ $((rep%2)) = 0 ];then arms="new old";else arms="old new";fi
+            for arm in $arms;do
+              if [ "$arm" = old ];then work="$prior";flag=1;else work="$current";flag=0;fi
+              (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_STALE_GEN_LOAD=${{ matrix.load }} CC_V4_STALE_GEN_BASELINE="$flag" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/stale_gen_runner.py" test_stale_generation_advisory_parity.StaleGenerationParity) >> "$RUNNER_TEMP/stale-$arm.log" 2>&1
+            done
+          done
+          cat "$RUNNER_TEMP/stale-old.log" "$RUNNER_TEMP/stale-new.log"
+          python - <<'PY'
+          import ast,pathlib,os,statistics,math,json
+          root=pathlib.Path(os.environ["RUNNER_TEMP"]);rows={}
+          for arm in ("old","new"):
+              log=(root/f"stale-{arm}.log").read_text()
+              over=[ast.literal_eval(x.split("STALE_GENERATION_PAIRED_BACKLOG ",1)[1]) for x in log.splitlines() if "STALE_GENERATION_PAIRED_BACKLOG " in x]
+              start=[ast.literal_eval(x.split("STALE_GENERATION_PAIRED_STARTED_URGENT ",1)[1]) for x in log.splitlines() if "STALE_GENERATION_PAIRED_STARTED_URGENT " in x]
+              send=[ast.literal_eval(x.split("STALE_GENERATION_PAIRED_POSSIBLE_SEND ",1)[1]) for x in log.splitlines() if "STALE_GENERATION_PAIRED_POSSIBLE_SEND " in x]
+              assert len(over)==len(start)==len(send)==5
+              n=over[0]["load"];old=arm=="old"
+              assert all(x["load"]==n and x["baseline"] is old and x["old_rows"]==4*n and x["native_hold"]==n and x["duplicates"]==0 and x["first_current_after"]==(4*n if old else 0) and x["new_backpressure"]==(n if old else 0) and x["explicit_retired"]==(0 if old else 4*n) and 0<x["first_current_elapsed_ms"]<=x["elapsed_ms"] for x in over)
+              assert all(x["started_generic_done"] is old and x["urgent_generic_done"] is old and x["explicit_retired"] is (not old) and x["healthy_current"]==n and x["duplicates"]==0 for x in start)
+              assert all(x["actual_possible_send"] and x["generic_done"] is old and x["retained_claim"] is (not old) and x["linked_reservation_retained"] and x["other_native_hold"]==n-1 and x["fake_requests"]==1 and x["duplicates"]==0 for x in send)
+              rows[arm]=over
+          def stats(a):
+              a=sorted(a);return dict(mean=statistics.mean(a),p50=statistics.median(a),p95=a[math.ceil(.95*len(a))-1],max=a[-1])
+          result={arm:{k:stats([x[k] for x in rows[arm]]) for k in ("first_current_elapsed_ms","elapsed_ms")} for arm in rows}
+          print("V4_STALE_GENERATION_PAIRED="+json.dumps(result,sort_keys=True))
+          # Exact safety and first current native progress are mandatory.
+          # Wall timings are fully reported; old generic release is NOT same-safety.
+          PY
+  broad-pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+  broad-sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 websockets==15.0.1
+      - run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
