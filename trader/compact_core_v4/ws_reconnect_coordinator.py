@@ -73,24 +73,28 @@ class IsolatedWSReconnectCoordinator:
         self.retry_at=now+min(self.retry_cap,self.retry_base*2**(self.failures-1))
         return result
 
-    def step(self,*,phase,subscriber_enabled,native_network_allowed,verified_owner,now_mono):
+    def step(self,*,phase,subscriber_enabled,native_network_allowed,verified_owner,now_mono,expected_previous_term=None):
         with self._lock:
             return self._step(phase=phase,subscriber_enabled=subscriber_enabled,native_network_allowed=native_network_allowed,
-                verified_owner=verified_owner,now_mono=now_mono)
+                verified_owner=verified_owner,now_mono=now_mono,expected_previous_term=expected_previous_term)
 
     @staticmethod
     def _stop(supervisor):
         try:return supervisor.stop()
         except (sa.exc.SQLAlchemyError,OSError,RuntimeError):return False
 
-    def _step(self,*,phase,subscriber_enabled,native_network_allowed,verified_owner,now_mono):
+    def _step(self,*,phase,subscriber_enabled,native_network_allowed,verified_owner,now_mono,expected_previous_term=None):
         if (not isinstance(phase,WSPhase) or any(type(x) is not bool for x in
             (subscriber_enabled,native_network_allowed,verified_owner)) or type(now_mono) not in (int,float)
             or not isfinite(now_mono) or now_mono<0 or self.last_mono is not None and now_mono<self.last_mono):
             raise ValueError("explicit monotonic recovery decision required")
+        if expected_previous_term is not None and (type(expected_previous_term) is not int or expected_previous_term<0):
+            raise ValueError("explicit prior native owner term")
         self.last_mono=now_mono
         eligible=phase is not WSPhase.PREP_SCAN and subscriber_enabled and native_network_allowed and verified_owner
         s=self.supervisor
+        if expected_previous_term is not None and (self._driver_token is not None or s is not None and s._running):
+            return "EXPECTED_PREVIOUS_TERM_ACTIVE"
         # A running driver owns receiver/worker scheduling. Revocation still
         # fences native reads immediately, but only the actual joined driver
         # may close/retire its old socket. A valid AM/PM active transition can
@@ -135,6 +139,11 @@ class IsolatedWSReconnectCoordinator:
         try:status,term=self.registry.reconnect_admission(self.runtime._scope,credential_fingerprint=self.fingerprint)
         except (sa.exc.SQLAlchemyError,OSError,RuntimeError):return self._backoff(now_mono,"LEASE_READ_UNCERTAIN")
         if status!="RECONNECT_ELIGIBLE":return self._backoff(now_mono,status)
+        if expected_previous_term is not None and term!=expected_previous_term:
+            # The caller's exact retired owner must still be the latest
+            # durable generation. A competing acquire/retire between its
+            # precheck and this read must not open a new physical transport.
+            return "EXPECTED_PREVIOUS_TERM_MISMATCH"
         owner=WSOwner(self.runtime._scope,self.owner_id,uuid4().hex,term+1)
         try:transport=self.transport_factory()
         except (OSError,RuntimeError):return self._backoff(now_mono,"FIXTURE_TRANSPORT_UNAVAILABLE")
