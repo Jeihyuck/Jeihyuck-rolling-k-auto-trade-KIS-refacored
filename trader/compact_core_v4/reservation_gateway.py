@@ -136,7 +136,11 @@ class IsolatedReservationGateway:
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("token_digest",sa.String(64),nullable=False),
             sa.Column("action_key",sa.String(64),nullable=False),sa.Column("writer_term",sa.Integer,nullable=False),
             sa.Column("snapshot_id",sa.String,nullable=False),sa.Column("status",sa.String,nullable=False),
-            sa.Column("kr_native_intent",sa.JSON))
+            sa.Column("kr_native_intent",sa.JSON),
+            # Isolated US prepared BUY observation audit only. Existing
+            # possible-send journal and ambiguity rules remain unchanged.
+            sa.Column("us_buy_arm_evidence",sa.Text),sa.Column("us_buy_arm_digest",sa.String(64)),
+            sa.Column("us_buy_final_evidence",sa.Text),sa.Column("us_buy_final_digest",sa.String(64)))
 
         self.local_no_send = sa.Table("cc_v4_iso_local_no_send",self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),

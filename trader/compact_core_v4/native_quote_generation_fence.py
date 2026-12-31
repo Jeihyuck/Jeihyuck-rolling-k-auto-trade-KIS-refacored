@@ -57,6 +57,15 @@ class NativeQuoteGenerationFence:
             quote=gate.read(self.scope,symbol,**freshness)
             return quote if quote is not None and self.current(quote.event) else None
 
+    def read_current_bound_observation(self,symbol,**freshness):
+        """Independent quote reader for the publisher already bound here."""
+        with self._guard:
+            if self._bound is None:return None
+            gate,owner=self._bound
+            quote=gate.read_native_buy(owner,symbol,**freshness)
+            if quote is None or not gate.is_event_current(owner,quote.event):return None
+            return owner,quote
+
     @staticmethod
     def deadline_digest(event_id,event_digest,action_key,attempt_id,deadline):
         return sha256(_dump([event_id,event_digest,action_key,attempt_id,deadline]).encode()).hexdigest()

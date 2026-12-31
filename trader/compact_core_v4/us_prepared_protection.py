@@ -8,7 +8,7 @@ native policy/risk; its dedicated order path is not touched. Legacy unresolved
 ownership is never promoted to an executable position.
 """
 from dataclasses import dataclass
-from datetime import datetime,timedelta
+from datetime import datetime,timedelta,timezone
 from hashlib import sha256
 from types import SimpleNamespace
 
@@ -74,10 +74,17 @@ class _CoverageCurrent:
     protection_deadline:datetime
     events:tuple
     proof_rows:tuple
+    def deadlines_current(self,now):
+        # No lock or query: use the actual post-publisher-read clock.
+        if not _aware(now):return False
+        start,actual,balance,protection=(x.astimezone(timezone.utc) for x in
+            (self.checked_at,now,self.balance_deadline,self.protection_deadline))
+        return start<=actual<balance and actual<=protection
+
     def live(self,runtime,db=None):
-        now=runtime._protection_gate.clock()
-        if not (_aware(now) and self.checked_at<=now<self.balance_deadline and now<=self.protection_deadline
-                and all(runtime._native_quote_fence.current(e) for e in self.events)):
+        if not (self.deadlines_current(runtime._protection_gate.clock())
+                and all(runtime._native_quote_fence.current(e) for e in self.events)
+                and self.deadlines_current(runtime._protection_gate.clock())):
             return False
         if db is not None and self.events:
             # A later evaluation may start independently while the writer
