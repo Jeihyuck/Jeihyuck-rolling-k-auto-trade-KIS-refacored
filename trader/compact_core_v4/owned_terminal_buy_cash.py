@@ -171,17 +171,15 @@ class OwnedTerminalCashCommitContext:
     def current(self,*,identity,symbol,attempt_id,proof,source):
         try:
             w=self.worker;c=self.candidate
-            if (type(w) is not IsolatedOwnedTerminalBuyCashCadence or not w._owns_worker(self.owner)
+            if (type(w) is not IsolatedOwnedTerminalBuyCashCadence
                     or self.owner._rt is not w._rt or type(c) is not TerminalCashCandidate
                     or source is not self.source or proof is not self.proof
                     or identity!=c.identity or symbol!=c.symbol or attempt_id!=c.attempt_id
                     or proof.writer_term!=w._rt._writer_term or self.native.scope!=w._rt._scope
                     or source.book is not self.native.book or source.fee is not self.native.fee):
                 return False
-            start=monotonic();now=self.owner._source_clock()
-            elapsed=monotonic()-start
-            if not _clock(now) or not isfinite(elapsed) or elapsed<0:return False
-            now=now+timedelta(seconds=elapsed)
+            now=w._capture_current_time(self.owner)
+            if now is None:return False
             # The complete native source body was copied before its original
             # verification. Recheck original physical clocks and exact live
             # ownership after locks and after writes; never use callback return
@@ -190,7 +188,7 @@ class OwnedTerminalCashCommitContext:
                 and type(source.broker) is FinalBrokerSnapshot
                 and _clock(source.broker.observed_at)
                 and now-_AGE<=self.native.observed_at<=source.broker.observed_at<=now
-                and w._active_at(self.owner,now))
+                and not self.owner._stop.is_set())
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
 
 
@@ -232,19 +230,23 @@ class IsolatedOwnedTerminalBuyCashCadence:
         supervisor=owner._bridge._supervisor
         return exact and supervisor.gate.is_current(supervisor.owner) and not owner._stop.is_set()
 
-    def _active_at(self,owner,now):
-        # Local final owner/generation/session snapshot using the already
-        # captured conservative time. No arbitrary clock after this check.
-        return (_clock(now) and owner._protection_gate().window.allows(
-            self._rt._scope,Lane.PB1_PROTECTION,now) and self._owns_worker(owner))
-
-    def _active(self,owner):
-        if not self._owns_worker(owner):return False
+    def _capture_current_time(self,owner):
+        if not self._owns_worker(owner):return None
         try:
-            start=monotonic();now=owner._source_clock();elapsed=monotonic()-start
-            return (_clock(now) and isfinite(elapsed) and elapsed>=0
-                and self._active_at(owner,now+timedelta(seconds=elapsed)))
-        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
+            start=monotonic();stamp=owner._source_clock()
+            # Exact local owner/generation snapshot can itself wait on a
+            # short local lock. Include ALL elapsed after the captured clock
+            # before the pure session/age decision. No caller clock or further
+            # lock acquisition after the final timestamp.
+            exact=self._owns_worker(owner);end=monotonic()
+            elapsed=end-start
+            if not exact or not _clock(stamp) or not isfinite(elapsed) or elapsed<0:return None
+            now=stamp+timedelta(seconds=elapsed)
+            return now if (owner._protection_gate().window.allows(
+                self._rt._scope,Lane.PB1_PROTECTION,now) and not owner._stop.is_set()) else None
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return None
+
+    def _active(self,owner):return self._capture_current_time(owner) is not None
 
     def note_current_receipt(self,owner):
         with self._guard:

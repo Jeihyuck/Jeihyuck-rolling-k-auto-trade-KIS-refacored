@@ -40,7 +40,7 @@ jobs:
           exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
           suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_terminal_cash_worker.OwnedTerminalCashWorker")
           res=unittest.TextTestRunner(verbosity=2).run(suite)
-          assert res.testsRun==5 and not res.skipped and res.wasSuccessful()
+          assert res.testsRun==6 and not res.skipped and res.wasSuccessful()
           PY
   broad-pg:
     runs-on: ubuntu-latest

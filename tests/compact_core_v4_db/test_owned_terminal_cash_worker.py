@@ -22,7 +22,7 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
         self.cash_clock=[0.]
         self.book_entered=Event();self.book_release=Event();self.cash_entered=Event();self.cash_release=Event()
         self.addCleanup(self.book_release.set);self.addCleanup(self.cash_release.set)
-        self.book_failed=False;self.full_book=None;self.source_reads=0;self.account_reads=0;self.late_expiry=False;self.late_stop=False;self.historical_stop=False
+        self.book_failed=False;self.full_book=None;self.source_reads=0;self.account_reads=0;self.late_expiry=False;self.late_stop=False;self.historical_stop=False;self.late_lock=False;self.last_book_stamp=None
 
     def prepare(self,market,**kw):
         name="IsolatedKRSessionDriver" if market=="KR" else "IsolatedUSSessionDriver"
@@ -41,7 +41,7 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
         self.source_reads+=1
         if self.book_failed:
             self.book_entered.set();self.assertTrue(self.book_release.wait(30))
-        stamp=self.source_clock()
+        stamp=self.source_clock();self.last_book_stamp=stamp
         if self.market=="KR":
             self.assertIsNotNone(self.full_book)
             book=self.full_book
@@ -94,6 +94,39 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
         self.until(lambda:self.cadence.health()["status"]=="BALANCE_READ_ACTIVE")
         self.assertEqual(before,len(self.calls));self.assertEqual((2,False,0),state())
         self.hold_wave(self.healthy[:1])
+        if self.late_lock:
+            from time import sleep,monotonic
+            self.assertEqual("KR",self.market)
+            updated=Event();captured=Event();clock_return=Event();raw_clock=self.driver._source_clock
+            self.addCleanup(clock_return.set)
+            def final_cash(conn,cursor,statement,parameters,ctx,many):
+                if (statement.lstrip().startswith("UPDATE "+buy.cash.name+" SET ")
+                        and "snapshot_id=" in statement and "spendable_micros=" in statement):
+                    # Original source still valid at the final clock read;
+                    # a real local coordinator lock wait consumes its last .1s.
+                    self.h.t.now=self.last_book_stamp+timedelta(seconds=29.9);updated.set()
+            def capture_clock():
+                stamp=raw_clock()
+                if updated.is_set() and current_thread().name=="cc-v4-native_terminal_cash":
+                    captured.set();self.assertTrue(clock_return.wait(10))
+                return stamp
+            sa.event.listen(self.engine,"after_cursor_execute",final_cash)
+            try:
+                with patch.object(self.driver,"_source_clock",side_effect=capture_clock):
+                    self.cash_release.set();self.assertTrue(captured.wait(10))
+                    with self.driver._coordinator._lock:
+                        begin=monotonic();clock_return.set();sleep(.22);held=monotonic()-begin
+                    self.until(lambda:self.cash_worker.health()["status"]=="OWNED_TERMINAL_CASH_SOURCE_FENCED")
+            finally:
+                clock_return.set();sa.event.remove(self.engine,"after_cursor_execute",final_cash)
+            self.assertGreaterEqual(held,.2)
+            self.assertEqual((2,False,0),state());self.assertEqual(0,self.cash_worker.health()["terminal_cash_commits"])
+            self.cash_clock[0]+=10
+            self.until(lambda:self.cash_worker.health()["status"]=="CASH_REFRESHED")
+            self.assertEqual((2,True,1),state());self.assertEqual((3,2),(self.source_reads,self.account_reads))
+            print("OWNED_KR_CASH_FINAL_OWNER_LOCK_EXPIRY",dict(load=self.n,remaining_source_ms=100,
+                actual_lock_held_ms=held*1000,stale_commit=0,fresh_terminal_once=True),flush=True)
+            return True
         if self.late_stop:
             self.assertEqual("KR",self.market)
             updated=Event();clock_entered=Event();clock_release=Event();raw_clock=self.driver._source_clock
@@ -290,6 +323,10 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
 
     def test_kr_historical_committed_result_after_owner_stop(self):
         self.historical_stop=True
+        self.test_kr_owned_terminal_cash_source_full_then_admit()
+
+    def test_kr_final_owner_snapshot_lock_consumes_original_source_ttl(self):
+        self.late_lock=True
         self.test_kr_owned_terminal_cash_source_full_then_admit()
 
 # Keep native fixture helpers without duplicate inherited tests.
