@@ -631,6 +631,24 @@ def test_guard_recovery_only_latest_native_minute_reaches_real_buy_preflight(tmp
                 "US_MAX_POSITIONS":"30","US_MAX_POSITION_WEIGHT":"1",
                 "US_MIN_CASH_BUFFER_USD":"0","US_ORDER_ACCEPTED_IS_NOT_FILLED":"1"}
         for key,value in config.items():monkeypatch.setenv(key,value)
+        # US415 runs deliberately disarmed, whereas the older pure preflight
+        # fixture leaves US_ORDER_ARMED unset. First verify the real disarmed
+        # guard. Then use only its existing paper-unit input contract for the
+        # side-effect-free preflight (never route_order / broker transport).
+        monkeypatch.setenv("KIS_HTTP_BLOCK","1")
+        monkeypatch.setenv("ALLOW_REAL_ORDER","0")
+        monkeypatch.setenv("LIVE_TRADING_ENABLED","0")
+        monkeypatch.setenv("US_ORDER_ARMED","0")
+        def no_router(*_args,**_kwargs):
+            raise AssertionError("Risk preflight must not enter order transport")
+        monkeypatch.setattr("trader.us.execution.order_router.route_order",no_router)
+        disarmed_state=_state(count=5);disarmed_state["now"]=clock[0]
+        disarmed=BuyPreflightSession(target=1,projected_state=disarmed_state,
+                     allowed_symbols={row["symbol"] for row in eligible})
+        denied=disarmed.consider(_intent(eligible[0]["symbol"],
+                     exchange=eligible[0]["exchange"],trade_date=day))
+        assert not denied.allowed and denied.reason=="dry_run_enabled"
+        monkeypatch.delenv("US_ORDER_ARMED",raising=False)
         monkeypatch.setattr("trader.us.budget.resolve_us_order_budget",lambda cash:{
             "effective_order_budget_usd":cash,"capital_usd_cap":max(cash,1)})
         # Current risk gate deliberately uses strict persistent-state APIs,
