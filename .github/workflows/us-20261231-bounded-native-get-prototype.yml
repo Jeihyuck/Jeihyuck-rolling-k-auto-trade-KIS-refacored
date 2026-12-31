@@ -80,8 +80,9 @@ jobs:
               if event=="socket.connect" and isinstance(args[1],tuple) and args[1][0] not in {"127.0.0.1","localhost","::1"}:
                   raise RuntimeError("External socket prohibited")
           sys.addaudithook(guard)
-          import pytest
-          raise SystemExit(pytest.main(sys.argv[1:]))
+          if __name__ == "__main__":
+              import pytest
+              raise SystemExit(pytest.main(sys.argv[1:]))
           PY
       - name: Apply explicit proposal only in extra disposable worktree
         run: |

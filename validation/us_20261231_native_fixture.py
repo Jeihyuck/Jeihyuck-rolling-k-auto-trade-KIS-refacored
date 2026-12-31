@@ -924,10 +924,25 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                 assert admission.pending_slot==0
                                 end=vc()+5.
                                 while vc()<end:poll();time.sleep(.05)
-                                take=next(n for n in ast.walk(ast_tree) if isinstance(n,ast.Assign) and "_native_balance_retry.take()" in ast.unparse(n))
+                                take=next(n for n in ast.walk(ast_tree) if isinstance(n,ast.Assign) and "_native_balance_retry.take(" in ast.unparse(n))
+                                # Preserve native retry when an already scheduled
+                                # independent protective wake has priority.
+                                compiled_take=compile(ast.Module(body=[take],type_ignores=[]),"<actual-parent-retry-take>","exec")
+                                admission_env["_wakeup_for_tick"]="EXISTING_PROTECTIVE_WAKE"
+                                exec(compiled_take,admission_env)
+                                assert not admission_env["_native_recheck_for_tick"] and admission.pending_slot==0
                                 admission_env["_wakeup_for_tick"]=None
-                                exec(compile(ast.Module(body=[take],type_ignores=[]),"<actual-parent-retry-take>","exec"),admission_env)
-                                assert admission_env["_native_recheck_for_tick"] and not admission.take()
+                                exec(compiled_take,admission_env)
+                                assert admission_env["_native_recheck_for_tick"] and not admission.take(seconds_until_cutoff=200)
+                                late=RetryAdmission()
+                                assert late.offer(first_result,slot=0,isolated_child_reaped=True,seconds_until_cutoff=200)
+                                assert not late.take(seconds_until_cutoff=24.9) and late.pending_slot is None
+                                # Existing parent protective followups stay ahead
+                                # of native retry and neither is silently dropped.
+                                parent_source=inspect.getsource(trade_session_runner)
+                                sleep_branch=parent_source.index("if _native_balance_retry.pending_slot is not None:")
+                                assert parent_source.rfind("if _active_protective_followup is not None:",0,sleep_branch)>0
+                                assert parent_source.rfind("if (_entry_profit_followup is not None",0,sleep_branch)>0
                                 retry=cadence.begin(vc(),protective=True)
                                 assert not retry.consumed and cadence.next_index==1
                                 assert not admission.offer(first_result,slot=0,isolated_child_reaped=True,seconds_until_cutoff=200)
@@ -971,6 +986,10 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                     session_generation=1,tick_id=tick,deadline=time.monotonic()+50.)
                             with monkeypatch.context() as spawn_env:
                                 spawn_env.setenv("US_SHARED_KIS_LIMITER_ENABLED","1")
+                                # Restore genuine production spawn after fork-only
+                                # earlier deterministic main Tick warmup.
+                                spawn_env.setattr(bounded,"_context",lambda:mp.get_context("spawn"))
+                                assert bounded._context().get_start_method()=="spawn"
                                 context=new_context("spawn-1")
                                 real=bounded.read_bounded(env="practice",admitted_scope=guard_admitted,context=context,timeout=15.,
                                     _source_reader=spawn_synthetic_native_source)
