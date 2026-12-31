@@ -11,7 +11,7 @@ def patch(path,edit):
     ast.parse(new);require(new!=old,str(path));p.write_text(new)
     print("LEGACY_SOURCE_PATCH",str(path),hashlib.sha256(old.encode()).hexdigest(),hashlib.sha256(new.encode()).hexdigest(),flush=True)
 def cadence(s):
-    s=replace(s,'from .balance_poll import AccountCustodyRefreshResult','from .balance_poll import AccountCustodyRefreshResult\nfrom .recovery_sources import OriginalBalance')
+    s=replace(s,'from .balance_poll import AccountCustodyRefreshResult','from .balance_poll import AccountCustodyRefreshResult,IsolatedBalancePoll\nfrom .recovery_sources import OriginalBalance')
     s=replace(s,'        self._initial_pb1_capacity_per_symbol=initial_pb1_capacity_per_symbol','        self._initial_pb1_capacity_per_symbol=initial_pb1_capacity_per_symbol\n        self._legacy_observer=None;self._legacy_balance=None')
     s=replace(s,'    def _source_clock(self):','''    def _register_legacy_observer(self,observer,owner):
         from .owned_legacy_v2_observer import IsolatedOwnedLegacyV2Observer
@@ -36,6 +36,20 @@ def cadence(s):
                 with self._guard:
                     if self._legacy_observer is not None:raw.append(value)
                 return value''')
+    s=replace(s,'                    result=self._rt.refresh_pb1_balance_source(read_balance=read,_owned_admission=(self,owner))','''                    result=self._rt.refresh_pb1_balance_source(read_balance=read,_owned_admission=(self,owner))
+                    # Zero ordinary holdings never calls the original source
+                    # in the existing custody handoff. A registered missing-
+                    # only read-only observer uses that SAME physical poll
+                    # once, with no per-symbol custody installation.
+                    with self._guard:legacy=self._legacy_observer
+                    if (type(result) is AccountCustodyRefreshResult and result.source_status=="BALANCE_NO_ORDINARY_HOLDINGS"
+                            and not raw and legacy is not None and owner._owned_balance_active()
+                            and any(legacy._missing_only(s) for s in self._rt.verified_workset.holding_proof.legacy_unbound_symbols)):
+                        polled=IsolatedBalancePoll(self._rt._gateway,self._rt._gate.clock).poll(
+                            scope=self._rt._scope,writer_term=self._rt._writer_term,read_balance=read)
+                        result=AccountCustodyRefreshResult(polled.status,retry_after_seconds=polled.retry_after_seconds,
+                            new_holding_admissions=result.new_holding_admissions,source_observed_at=(polled.balance.observed_at if polled.balance is not None else None),
+                            source_token=polled.source_token)''')
     s=replace(s,'                if valid_source:\n                    self._hints=dict(result.snapshots);self._observed=result.source_observed_at;self._token=result.source_token','''                if valid_source:
                     self._hints=dict(result.snapshots);self._observed=result.source_observed_at;self._token=result.source_token
                     self._legacy_balance=((result.source_token,raw[0]) if self._notice==notice and len(raw)==1

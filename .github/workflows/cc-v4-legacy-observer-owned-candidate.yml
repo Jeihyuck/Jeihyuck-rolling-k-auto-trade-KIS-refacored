@@ -50,6 +50,28 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/cc-union" rev-parse HEAD^{tree})" = 69e5628fe45cf443c746ca440a638a226be782c6
           cp validation/test_legacy_owned_observer_baseline.py "$RUNNER_TEMP/cc-union/tests/compact_core_v4_db/"
           git -C "$RUNNER_TEMP/cc-union" diff --exit-code HEAD -- trader migrations
+      - name: Retain exact zero-canonical predecessor source control
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/zero_runner.py" <<'PY'
+          import ast,pathlib,sys,unittest
+          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          prefix=[]
+          for node in ast.parse(p.read_text(),filename=str(p)).body:
+              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):break
+              prefix.append(node)
+          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
+          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
+          sys.path.insert(0,"tests/compact_core_v4_db")
+          names=["test_legacy_owned_observer_baseline.LegacyOwnedBaseline.test_zero_canonical_existing_owned_cadence_does_not_get_balance"]
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
+          assert r.wasSuccessful() and r.testsRun==1 and not r.skipped
+          PY
+          cd "$RUNNER_TEMP/cc-union"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/zero_runner.py"
+      - name: Patch exact detached proposal only
+        run: |
+          set -euo pipefail
           python validation/cc_v4_legacy_owned_observer_patch.py "$RUNNER_TEMP/cc-union"
           cp validation/test_legacy_owned_observer_candidate.py "$RUNNER_TEMP/cc-union/tests/compact_core_v4_db/"
           git -C "$RUNNER_TEMP/cc-union" diff --check
@@ -66,9 +88,9 @@ jobs:
           assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
           exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
           sys.path.insert(0,"tests/compact_core_v4_db")
-          names=["test_legacy_owned_observer_candidate.LegacyOwnedCandidate."+n for n in ("test_native_legacy_observation_owned_shared_account_and_canonical_sell","test_blocked_legacy_history_does_not_delay_canonical_sell_and_revoke","test_malformed_original_and_current_native_sibling")]
+          names=["test_legacy_owned_observer_candidate.LegacyOwnedCandidate."+n for n in ("test_native_legacy_observation_owned_shared_account_and_canonical_sell","test_blocked_legacy_history_does_not_delay_canonical_sell_and_revoke","test_malformed_original_and_current_native_sibling","test_same_native_clocks_different_event_discards_historical_result","test_stale_missing_only_runtime_with_current_durable_binding_denied","test_zero_canonical_shared_poll_and_new_physical_owner_restart")]
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
-          assert r.wasSuccessful() and r.testsRun==3 and not r.skipped
+          assert r.wasSuccessful() and r.testsRun==6 and not r.skipped
           PY
           cd "$RUNNER_TEMP/cc-union"
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_DRIVER_LOAD=${{ matrix.load }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/legacy_runner.py"

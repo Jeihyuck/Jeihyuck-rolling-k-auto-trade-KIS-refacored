@@ -31,10 +31,16 @@ class LegacyOwnedBaseline(OwnedDriverTest):
         def read(scope):
             self.assertEqual(c.us,scope);calls.append(scope);return source
         result=c.runtime.refresh_pb1_balance_source(read_balance=read)
-        self.assertEqual([c.us],calls)
-        self.assertEqual("BALANCE_SOURCE_VERIFIED",result.source_status)
+        if c.held:
+            self.assertEqual([c.us],calls)
+            self.assertEqual("BALANCE_SOURCE_VERIFIED",result.source_status)
+        else:
+            self.assertEqual([],calls)
+            self.assertEqual("BALANCE_NO_ORDINARY_HOLDINGS",result.source_status)
         self.snaps=dict(result.snapshots)
         self.assertEqual(set(c.held),set(self.snaps))
+        # With no ordinary holding this is an unconsumed fixture source,
+        # never presented as successful native GET.
         self.balance=source
 
     def book(self,day,rows):
@@ -140,3 +146,17 @@ class LegacyOwnedBaseline(OwnedDriverTest):
             print("OWNED_LEGACY_OBSERVER_BASELINE",dict(load=n,legacy_quotes=2,automatic_calls=0,
                 manual_observed=2,touched=1,full_coverage=0,legacy_events=0,buy=0,canonical_sells=1,
                 duplicates=0,elapsed_ms=(monotonic()-start)*1000),flush=True)
+
+    def test_zero_canonical_existing_owned_cadence_does_not_get_balance(self):
+        from trader.compact_core_v4.owned_native_balance_cadence import IsolatedOwnedNativeBalanceCadence
+        self.prepare_legacy(0);c=self.c
+        calls=[];cadence=IsolatedOwnedNativeBalanceCadence(runtime=c.runtime,read_balance=lambda scope:calls.append(scope),initial_delay=0.)
+        driver=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,recovery=self.make_recovery(blocked=False),
+            evaluate=lambda claim:self.fail("no executable holding"),urgent_inputs=lambda symbol:None,term=1,interval=.05,balance_cadence=cadence)
+        self.driver=driver;self.addCleanup(lambda:driver.stop(timeout=10));self.addCleanup(self.boundary_release.set)
+        self.assertTrue(driver.start())
+        self.push("DHR",93);self.push("TMO",101)
+        self.until(lambda:cadence.health()["status"]=="BALANCE_NO_ORDINARY_HOLDINGS")
+        self.assertEqual([],calls);self.assertEqual(0,c.count(c.g.reservations))
+        self.assertEqual("STOPPED",driver.stop(timeout=10).status)
+        print("LEGACY_ONLY_BALANCE_BASELINE",dict(canonical=0,legacy=2,physical_gets=0,legacy_orders=0),flush=True)
