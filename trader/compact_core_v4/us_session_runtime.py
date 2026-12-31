@@ -241,7 +241,7 @@ class IsolatedUSSessionRuntime:
 
     def complete_pb1_ready_holds(self,ready):
         """Experimental bounded, already-ready native HOLDs only (no batch wait).
-        
+
         Non-HOLD, historical stage, stale or uncertain input remains on the
         independent path. This method never emits or reserves an order.
         """
