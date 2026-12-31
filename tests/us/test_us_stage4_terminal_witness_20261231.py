@@ -34,11 +34,14 @@ def cycle(e, rows, clock, *, delta=121, generation="fixture", delay=0):
         for data in (record, record["meta"]):
             data.update({"observed_at": observed, "broker_observed_at": observed,
                          "execution_received_at": observed})
-    counters = {"sql": 0, "economic_writes": 0}
+    counters = {"sql": 0, "economic_writes": 0, "attribution_reads": 0}
     def count(conn, cursor, stmt, *unused):
         counters["sql"] += 1
         if delay:
             time.sleep(delay/1000)
+        upper = " ".join(stmt.upper().split())
+        if "FROM US_ORDERS" in upper and "ORDER BY UPDATED_AT DESC NULLS LAST" in upper:
+            counters["attribution_reads"] += 1
         if stmt.strip().upper().startswith((
                 "UPDATE US_ORDERS", "UPDATE US_FILLS", "INSERT INTO US_FILLS",
                 "INSERT INTO US_PROFIT_CAPTURE_LIFECYCLE", "UPDATE US_EXECUTION_CLAIMS",
