@@ -19,6 +19,7 @@ from .decision_events import Lane, ClockSource
 from .decision_payload import encode
 from .native_quote_runtime_bridge import IsolatedNativeQuoteRuntimeBridge
 from .recovery_cadence import IsolatedRecoveryCadence
+from .owned_native_balance_cadence import IsolatedOwnedNativeBalanceCadence
 from .us_prepared_session import IsolatedPreparedUSSessionRuntime
 from .ws_reconnect_coordinator import IsolatedWSReconnectCoordinator
 from .us_prepared_protection import _digest
@@ -47,7 +48,7 @@ class _IsolatedOwnedProtectionDriver:
     _urgent_expected=frozenset({"holdings","position","evidence","max_quote_age","native_price_field"})
 
     def __init__(self, *, coordinator, bridge, recovery, evaluate, urgent_inputs,
-                 term, interval=.05, protection_workers=2):
+                 term, interval=.05, protection_workers=2,balance_cadence=None):
         if (type(coordinator) is not IsolatedWSReconnectCoordinator or coordinator.bridge is not bridge
                 or type(bridge) is not IsolatedNativeQuoteRuntimeBridge or type(recovery) is not IsolatedRecoveryCadence):
             raise ValueError("exact isolated bridge and recovery cadence required")
@@ -56,6 +57,8 @@ class _IsolatedOwnedProtectionDriver:
                 or recovery._runtime is not rt.receipts
                 or recovery._scope!=rt._scope or type(term) is not int or term!=rt._writer_term
                 or not callable(evaluate) or not callable(urgent_inputs)
+                or balance_cadence is not None and (type(balance_cadence) is not IsolatedOwnedNativeBalanceCadence
+                    or balance_cadence._rt is not rt)
                 or type(interval) not in (int,float) or not isfinite(interval) or not .01<=interval<=5
                 or type(protection_workers) is not int or not 1<=protection_workers<=4):
             raise ValueError("same exact session writer and bounded worker contract required")
@@ -63,7 +66,9 @@ class _IsolatedOwnedProtectionDriver:
         if not 1<=len(names)<=29:
             raise ValueError("bounded existing native subscription owner required")
         self._coordinator=coordinator;self._driver_token=None
-        self._bridge=bridge;self._rt=rt;self._recovery=recovery
+        self._bridge=bridge;self._rt=rt;self._recovery=recovery;self._balance_cadence=balance_cadence
+        if balance_cadence is not None and not balance_cadence._bind(self):
+            raise ValueError("one balance cadence per owned driver")
         self._evaluate=evaluate;self._urgent_inputs=urgent_inputs;self._term=term
         self._interval=interval;self._symbols=names;self._workers=protection_workers
         self._stop=Event();self._guard=Lock();self._stop_guard=Lock();self._threads={}
@@ -89,6 +94,21 @@ class _IsolatedOwnedProtectionDriver:
 
     def _native_active(self):
         return self._active() and self._bridge._supervisor.gate.is_current(self._bridge._supervisor.owner)
+
+    def _owned_balance_active(self):
+        """Native balance work requires this started exact driver lease.
+
+        _native_active is also used before start, so it alone is not
+        worker ownership. Snapshot guards release before any source call.
+        """
+        with self._guard:
+            token=self._driver_token
+            active=self._state=="ACTIVE_THREADS" and token is not None and not self._stop.is_set()
+        if not active:return False
+        with self._coordinator._lock:
+            owns=(token is self._coordinator._driver_token and self._coordinator.bridge is self._bridge
+                  and self._coordinator.supervisor is self._bridge._supervisor)
+        return owns and self._native_active()
 
     def _wake_lane(self,lane):
         with self._guard:
@@ -268,10 +288,13 @@ class _IsolatedOwnedProtectionDriver:
             self._durable_held=held;self._roster_checked=now  # conservative query-start age, not completion
         return "DURABLE_ROSTER_OBSERVED"
 
-    def _recovery_step(self,method):
+    def _recovery_step(self,method,*,current=False):
         result=method()
         if result.status!="RAN":return result.status
         detail=result.result
+        if (current and self._balance_cadence is not None and hasattr(detail,"attempts")
+                and any(getattr(a,"status",None)=="APPLIED" for a in detail.attempts)):
+            self._balance_cadence.note_current_receipt(self)
         if hasattr(detail,"finalization"):
             return "RAN_"+str(detail.finalization or detail.selection)
         if hasattr(detail,"attempts") and any(getattr(a,"status",None)!="APPLIED" for a in detail.attempts):
@@ -305,9 +328,11 @@ class _IsolatedOwnedProtectionDriver:
             self._driver_token=token
             steps={"receiver":self._receive,"durable_roster_health":self._monitor_roster,
                 "infinite":lambda:self._claim(Lane.INFINITE_PROTECTION),
-                "current_receipts":lambda:self._recovery_step(self._recovery.run_current),
+                "current_receipts":lambda:self._recovery_step(self._recovery.run_current,current=True),
                 "historical_audit":lambda:self._recovery_step(self._recovery.run_audit),
                 "boundary":lambda:self._recovery_step(self._recovery.run_boundary)}
+            if self._balance_cadence is not None:
+                steps["native_balance"]=lambda:self._balance_cadence.step(self)
             steps.update({f"dispatch:{s}":lambda s=s:self._dispatch(s) for s in self._symbols})
             steps.update({f"urgent:{s}":lambda s=s:self._urgent(s) for s in self._symbols})
             steps.update({f"pb1:{i}":lambda:self._claim(Lane.PB1_PROTECTION) for i in range(self._workers)})
@@ -426,6 +451,7 @@ class _IsolatedOwnedProtectionDriver:
             feed=dict(owner_current=False,subscription_ready=False,roster_current=False,roster_unchanged=False,
                 missing_required=(),required_symbols=(),durable_roster_current=False,durable_held=(),runtime_missing=(),
                 roster_checked_age_ms=None,feed_snapshot_age_ms=None,native_current=False,feed={})
+        balance=self._balance_cadence.health() if self._balance_cadence is not None else None
         with self._guard:
             now=monotonic();state=self._state
             if state=="ACTIVE_THREADS":
@@ -442,7 +468,7 @@ class _IsolatedOwnedProtectionDriver:
                 elif symbol in self._rt._workset.infinite_holdings and record is None:statuses[symbol]="DEDICATED_HEALTH_UNVERIFIED"
                 elif record is None:statuses[symbol]="NO_VERIFIED_COMPLETION"
                 else:statuses[symbol]="LAST_"+record["last_status"]
-            return dict(state=state,worker_state=self._state,**feed,protection_status=statuses,
+            return dict(state=state,worker_state=self._state,**feed,protection_status=statuses,balance_cadence=balance,
                 lanes={k:dict(v) for k,v in self._lanes.items()},
                 symbol_faults=dict(self._symbol_faults),
                 protection={k:dict(v,age_ms=(now-v["last"])*1000 if v["last"] is not None else None)
