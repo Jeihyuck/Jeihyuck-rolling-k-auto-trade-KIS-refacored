@@ -351,22 +351,60 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
     # Every cycle still fetches current authoritative KIS evidence. Skip only
     # identical, *previously persisted* cumulative fills for a bounded period.
     # This removes the repeated 18-22s DB write observed on 2026-10-27.
-    # A changed quantity/price, failed save, worker restart or TTL expiry
-    # always forces the original full persistence/reconciliation path.
+    # Changed quantity/price, failed save or worker restart always requires
+    # original persistence. TTL triggers either a fresh exact DB witness
+    # verification or the original full persistence path.
     from trader.us.execution.stage4_fill_memo import (
         VerifiedFillPersistenceMemo, fills_digest,
     )
     memo = _STAGE4_FILL_MEMOS.setdefault(trade_date, VerifiedFillPersistenceMemo())
+    memo.bind_owner((scope.get("env"), scope.get("account_id"),
+                     scope.get("trading_epoch_id"), writer_generation))
     broker_fills = fills.get("fills") or []
-    if memo.should_persist(broker_fills):
-        # DB persistence mutates these dictionaries to attach local-order
-        # attribution. Capture original KIS proof before the save; otherwise
-        # every subsequent fetch appears changed and repeats an expensive write.
-        broker_digest = fills_digest(broker_fills)
-        save = save_fills_with_result(broker_fills, trade_date=trade_date)
+    # Always read native KIS evidence above. The scoped terminal witness only
+    # replaces an identical full receipt write after a fresh database read of
+    # the SAME exact committed economics, claim history, stage and outbox.
+    # There is no extension of the age of the previous actual DB commit.
+    from trader.us.execution.stage4_terminal_fill_witness import (
+        capture_terminal_receipts, match_capture, native_identity, verify_current_receipts,
+    )
+    witness_enabled = (scope.get("env") == "practice" and scope.get("market") == "US"
+                       and os.getenv("US_STAGE4_TERMINAL_RECEIPT_WITNESS", "1") == "1")
+    broker_digest = fills_digest(broker_fills)
+    reason = memo.persist_reason(broker_fills, broker_digest)
+    prior_witness = memo.terminal_witnesses if witness_enabled and memo.matches_digest(broker_digest) else ()
+    prior_proved = bool(prior_witness and verify_current_receipts(
+        prior_witness, broker_fills, trade_date=trade_date, scope=scope,
+    ))
+    if prior_proved:
+        # This is current fresh verification, not a newly committed fill.
+        logger.info("[US_STAGE4][FILL_REVALIDATED_NO_WRITE] cycle_id=%s count=%d reason=%s generation=%s",
+                    _stage4_cycle_id.get(), len(broker_fills), reason, writer_generation)
+    elif prior_witness or reason != "BOUNDED_MEMO_HIT":
+        # Save mutates input dictionaries. Capture native proof before the
+        # save (the original hash must remain exactly the KIS observation).
+        receipt_copy = []
+        if witness_enabled and 0 < len(broker_fills) <= 64:
+            from copy import deepcopy
+            if all(native_identity(row, trade_date) is not None for row in broker_fills):
+                receipt_copy = deepcopy(broker_fills)
+        persist_started = time.monotonic()
+        try:
+            with capture_terminal_receipts(bool(receipt_copy)) as captured:
+                save = save_fills_with_result(broker_fills, trade_date=trade_date)
+        except Exception:
+            memo.invalidate()
+            raise
         memo.mark_persisted_digest(broker_digest, status=save.get("status", ""))
         if save.get("status") != "OK":
             raise RuntimeError("US_STAGE4_FILLS_PERSIST_UNVERIFIED")
+        if receipt_copy:
+            memo.terminal_witnesses = match_capture(captured, receipt_copy, trade_date)
+        logger.info("[US_STAGE4][FILL_PERSIST_REASON] cycle_id=%s generation=%s reason=%s requested=%d confirmed=%d witness_count=%d elapsed_ms=%.1f",
+                    _stage4_cycle_id.get(), writer_generation,
+                    "TERMINAL_DB_WITNESS_CHANGED" if prior_witness else reason,
+                    len(broker_fills), int(save.get("inserted_count") or 0),
+                    len(memo.terminal_witnesses), (time.monotonic()-persist_started)*1000)
         # This timestamp is AFTER save_fills_with_result's transaction has
         # returned, not a surrogate for broker execution time.
         from trader.us.execution.stage4_phase_latency import (
@@ -389,7 +427,13 @@ def run_reconcile_once(*, provider: Any, trade_date: str,
     from trader.us.runner.trade_tick_runner import (
         _mark_trend_stages_from_records,_mark_soft_stop_stages_from_records,
     )
-    if fills.get("fills"):
+    if prior_proved:
+        # The exact witness includes the current completed TP and original
+        # metadata without trend/soft-stop tokens. These two consumers are
+        # proven non-applicable to each receipt, not lazily marked DONE.
+        logger.info("[US_STAGE4][CURRENT_FILL_STAGE_REVALIDATED] cycle_id=%s count=%d action=NO_SECONDARY_STAGE",
+                    _stage4_cycle_id.get(), len(broker_fills))
+    elif fills.get("fills"):
         from trader.us.db.repos import stage4_current_fill_order_projection
         # Both native stage consumers resolve the same original order; share
         # only exact, fully persisted terminal current-fill metadata within

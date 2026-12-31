@@ -1,0 +1,359 @@
+"""Fresh, narrow terminal-receipt replay witness for the Stage4 practice writer.
+
+A witness can only be captured INSIDE the original atomic order/fill/TP/Claim
+transaction, after its normal outbox insertion. It is never authority to place
+orders. Every replay first fetches KIS again, then reads the entire previously
+proved economic/claim/stage scope in a fresh PostgreSQL statement. No cached
+DB row or timestamp grants READY. A changed/missing witness falls back to the
+same canonical write path. Only exact full native US_STANDARD TP with no
+trend/soft-stop stage marker is eligible; legacy/partial/conflicting receipts
+stay on the existing path.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass
+from decimal import Decimal, InvalidOperation
+import hashlib
+import json
+import logging
+from typing import Any
+
+from sqlalchemy import text
+from trader.us.execution.completed_claim_replay import (
+    USCompletedFillScope, claim_eligible, attempt_eligible, _prior_no_send, _stage_done,
+)
+from trader.us.utils.order_no import normalize_us_order_no
+
+logger = logging.getLogger(__name__)
+_capture: ContextVar[list | None] = ContextVar("stage4_terminal_fill_witness_capture", default=None)
+
+
+@dataclass(frozen=True)
+class TerminalReceiptWitness:
+    scope: USCompletedFillScope
+    action_key: str
+    price: str
+    state_digest: str
+
+
+@contextmanager
+def capture_terminal_receipts(enabled: bool):
+    """The worker only retains captures after the ENTIRE save returns OK."""
+    captured = []
+    token = _capture.set(captured if enabled else None)
+    try:
+        yield captured
+    finally:
+        _capture.reset(token)
+
+
+def _qty(value):
+    if type(value) is bool:
+        raise ValueError("US_STAGE4_BOOLEAN_QUANTITY")
+    d = Decimal(str(value))
+    if not d.is_finite() or d != d.to_integral_value():
+        raise ValueError("US_STAGE4_INVALID_QUANTITY")
+    return int(d)
+
+
+def _price(value):
+    d = Decimal(str(value))
+    if not d.is_finite() or d <= 0:
+        raise ValueError("US_STAGE4_INVALID_PRICE")
+    return d
+
+
+def _not_secondary_stage(record, meta):
+    """Only a proved TP (not a trend or soft-stop execution) is elidable."""
+    if not isinstance(meta, dict):
+        return False
+    if meta.get("trend_stage") or record.get("trend_stage"):
+        return False
+    tokens = [record.get(k) for k in ("exit_type", "exit_reason", "reason")]
+    tokens += [meta.get(k) for k in ("exit_type", "exit_reason", "stop_type", "reason")]
+    return not {"SOFT_STOP", "SOFT_STOP_LOSS"}.intersection(
+        str(v or "").strip().upper() for v in tokens
+    )
+
+
+def native_identity(row, trade_date):
+    """Exact, full cumulative receipt; omitted remaining is not manufactured.
+
+    KIS can omit remaining_qty even when requested==cumulative. This only
+    identifies a candidate for matching a *separately proved* terminal DB row;
+    no terminal state is inferred from an absent field. A positive or
+    contradictory remaining, quantity, source or order identity is not eligible.
+    """
+    if not isinstance(row, dict):
+        return None
+    m = row.get("meta")
+    if (not isinstance(m, dict) or not isinstance(row.get("raw"), dict)
+            or row.get("fill_evidence_type") != "KIS_ORDER_CUMULATIVE_ACTUAL"
+            or m.get("fill_evidence_type") != "KIS_ORDER_CUMULATIVE_ACTUAL"
+            or m.get("source_endpoint") != "KIS_INQUIRE_CCNL"
+            or m.get("is_synthetic") is not False
+            or str(row.get("side") or "").upper() != "SELL"
+            or str(row.get("status") or "").upper() in
+                {"CANCELLED", "CANCELED", "REJECTED", "FAILED", "EXPIRED", "PARTIALLY_FILLED", "OPEN"}
+            or not _not_secondary_stage(row, m)):
+        return None
+    no = str(row.get("order_no") or "")
+    sym = str(row.get("symbol") or "").upper()
+    if not sym or not no or not normalize_us_order_no(no):
+        return None
+    if any(v not in (None, "", no) for v in (row.get("order_no_raw"), m.get("order_no_raw"))):
+        return None
+    if any(v not in (None, "", str(trade_date)) for v in (row.get("trade_date"), m.get("trade_date"))):
+        return None
+    try:
+        qty = _qty(row.get("requested_qty"))
+        if not (qty > 0 and qty == _qty(row.get("cumulative_filled_qty"))
+                == _qty(row.get("qty")) == _qty(m.get("requested_qty"))
+                == _qty(m.get("cumulative_filled_qty"))):
+            return None
+        for remaining in (row.get("remaining_qty"), m.get("remaining_qty")):
+            if remaining is not None and _qty(remaining) != 0:
+                return None
+        px = _price(row.get("avg_price_usd"))
+        for value in (row.get("price"), row.get("price_usd"), m.get("avg_price_usd")):
+            if value is not None and _price(value) != px:
+                return None
+    except (ValueError, TypeError, InvalidOperation):
+        return None
+    return sym, no, qty, px
+
+
+# One indexed, coherent DB statement for the complete economic proof of each
+# candidate; compare the *entire* scoped rows, not a row count / old timestamp.
+# Query includes related previous-attempt keys even across epochs, so a new
+# contradictory durable ACK/fill invalidates the exact witness.
+_SNAPSHOT = text("""
+WITH input AS MATERIALIZED (
+  SELECT * FROM jsonb_to_recordset(CAST(:keys AS jsonb)) AS k(
+    action_key text, account_id text, trading_epoch_id text,
+    portfolio_epoch_id text, position_cycle_id text, client_order_key text,
+    attempt_id text, trade_date text, symbol text, stage text,
+    broker_order_no text, quantity integer)
+), active_epoch AS MATERIALIZED (
+  SELECT trading_epoch_id FROM trading_epochs
+   WHERE env='practice' AND account_id=:account_key AND status='ACTIVE'
+)
+SELECT k.client_order_key,
+ ARRAY(SELECT row_to_json(o)::text FROM (
+     SELECT * FROM us_orders
+      WHERE trading_epoch_id=k.trading_epoch_id
+        AND trade_date=CAST(k.trade_date AS date)
+        AND (order_no=k.broker_order_no OR client_order_key=k.client_order_key
+             OR (symbol=k.symbol AND
+                 COALESCE(NULLIF(ltrim(btrim(order_no),'0'),''),'0')=
+                 COALESCE(NULLIF(ltrim(btrim(k.broker_order_no),'0'),''),'0')))
+      ORDER BY id
+ ) o) AS orders,
+ ARRAY(SELECT row_to_json(f)::text FROM (
+     SELECT * FROM us_fills
+      WHERE trading_epoch_id=k.trading_epoch_id
+        AND trade_date=CAST(k.trade_date AS date)
+        AND (order_no=k.broker_order_no OR client_order_key=k.client_order_key)
+      ORDER BY id
+ ) f) AS fills,
+ ARRAY(SELECT row_to_json(c)::text FROM (
+     SELECT * FROM us_execution_claims WHERE action_key=k.action_key
+ ) c) AS claims,
+ ARRAY(SELECT row_to_json(a)::text FROM (
+     SELECT * FROM us_execution_attempts WHERE action_key=k.action_key ORDER BY attempt_no
+ ) a) AS attempts,
+ ARRAY(SELECT row_to_json(j)::text FROM (
+     SELECT * FROM us_order_events WHERE client_order_key IN
+         (SELECT client_order_key FROM us_execution_attempts WHERE action_key=k.action_key)
+         OR client_order_key=k.client_order_key
+         OR submit_attempt_id=k.attempt_id
+     ORDER BY event_id
+ ) j) AS events,
+ ARRAY(SELECT row_to_json(s)::text FROM (
+     SELECT * FROM us_profit_capture_lifecycle
+      WHERE trade_date=CAST(k.trade_date AS date) AND symbol=k.symbol
+        AND position_lifecycle_id=k.position_cycle_id AND stage=k.stage
+      ORDER BY stage
+ ) s) AS stages,
+ EXISTS(SELECT 1 FROM us_orders WHERE client_order_key IN
+     (SELECT client_order_key FROM us_execution_attempts WHERE action_key=k.action_key AND attempt_id<>k.attempt_id)) AS prior_order,
+ EXISTS(SELECT 1 FROM us_fills WHERE client_order_key IN
+     (SELECT client_order_key FROM us_execution_attempts WHERE action_key=k.action_key AND attempt_id<>k.attempt_id)) AS prior_fill
+FROM input k
+WHERE (SELECT COUNT(*) FROM active_epoch)=1
+  AND k.trading_epoch_id=(SELECT MIN(trading_epoch_id) FROM active_epoch)
+""")
+
+
+def _read(conn, items):
+    from trader.account_state import get_account_key, resolve_env_name
+    env = resolve_env_name()
+    account_key = get_account_key(env=env)
+    account = hashlib.sha256(account_key.encode()).hexdigest()
+    if env != "practice" or any(scope.account_id != account for scope, _, _ in items):
+        return {}
+    keys = [dict(asdict(scope), action_key=action) for scope, action, _ in items]
+    rows = conn.execute(_SNAPSHOT, {"keys": json.dumps(keys), "account_key": account_key}).mappings().all()
+    result = {str(row["client_order_key"]): dict(row) for row in rows}
+    if len(rows) != len(keys) or len(result) != len(keys):
+        return {}
+    return result
+
+
+def _digest(row):
+    return hashlib.sha256(json.dumps(row, sort_keys=True, separators=(",", ":"),
+                                     default=str, allow_nan=False).encode()).hexdigest()
+
+
+def _scope_matches(row, scope):
+    return all(str(row.get(key) or "") == str(value) for key, value in {
+        "account_id": scope.account_id, "trading_epoch_id": scope.trading_epoch_id,
+        "portfolio_epoch_id": scope.portfolio_epoch_id, "position_cycle_id": scope.position_cycle_id,
+    }.items())
+
+
+def _valid(row, scope, action, price):
+    """Require a complete independently durable canonical terminal transaction."""
+    if not row or row["prior_order"] or row["prior_fill"]:
+        return False
+    # Keep exact PostgreSQL JSON text in the stored digest (no lossy float
+    # round-trip for money); decode only for independent eligibility checks.
+    row = {**row, **{key: [json.loads(value, parse_float=Decimal) for value in row[key]]
+                     for key in ("orders", "fills", "claims", "attempts", "events", "stages")}}
+    orders = [r for r in row["orders"] if
+              r.get("client_order_key") == scope.client_order_key
+              or normalize_us_order_no(r.get("order_no")) == normalize_us_order_no(scope.broker_order_no)]
+    if len(orders) != 1:
+        return False
+    order = orders[0]
+    meta = order.get("meta")
+    if (not _scope_matches(order, scope) or order.get("env") != "practice"
+            or order.get("dry_run") is not False or order.get("symbol") != scope.symbol
+            or order.get("side") != "SELL" or order.get("status") != "FILLED"
+            or order.get("client_order_key") != scope.client_order_key
+            or order.get("order_no") != scope.broker_order_no
+            or order.get("trade_date") != scope.trade_date
+            or order.get("qty_requested") != scope.quantity
+            or order.get("qty_filled") != scope.quantity
+            or _price(order.get("avg_price_usd")) != price or not _not_secondary_stage(order, meta)):
+        return False
+    if (meta.get("strategy_owner") != "US_STANDARD" or meta.get("execution_action_key") != action
+            or meta.get("submit_attempt_id") != scope.attempt_id
+            or meta.get("profit_capture_stage") != scope.stage
+            or meta.get("position_lifecycle_id") != scope.position_cycle_id
+            or meta.get("source_endpoint") != "KIS_INQUIRE_CCNL"
+            or meta.get("is_synthetic") is not False):
+        return False
+    # Full fill accounting: no other active cumulative, synthetic or execution
+    # row may be hidden behind a max() aggregate. A partial or conflicting
+    # receipt cannot take this path.
+    active = [r for r in row["fills"] if (r.get("meta") or {}).get("accounting_active") is not False]
+    if len(active) != 1:
+        return False
+    f = active[0]; fm = f.get("meta") or {}
+    if (not _scope_matches(f, scope) or f.get("trade_date") != scope.trade_date
+            or f.get("symbol") != scope.symbol or f.get("side") != "SELL"
+            or f.get("client_order_key") != scope.client_order_key
+            or f.get("order_no") != scope.broker_order_no
+            or f.get("qty") != scope.quantity or _price(f.get("price_usd")) != price
+            or fm.get("fill_evidence_type") != "KIS_ORDER_CUMULATIVE_ACTUAL"
+            or fm.get("is_synthetic") is not False
+            or _qty(fm.get("cumulative_filled_qty")) != scope.quantity
+            or _qty(fm.get("requested_qty")) != scope.quantity
+            or _qty(fm.get("remaining_qty")) != 0):
+        return False
+    claims = row["claims"]; attempts = row["attempts"]
+    if (len(claims) != 1 or not attempts or
+            not claim_eligible(claims[0], scope, state="FILLED", observed_qty=scope.quantity, authoritative=True)
+            or not attempt_eligible(attempts[-1], scope)
+            or [a["attempt_no"] for a in attempts] != list(range(1, len(attempts)+1))
+            or not all(type(a.get("requested_qty")) is int and a["requested_qty"] > 0 for a in attempts)):
+        return False
+    prior_keys = {a["client_order_key"] for a in attempts[:-1]}
+    if not _prior_no_send(attempts[:-1], [e for e in row["events"] if e.get("client_order_key") in prior_keys], scope):
+        return False
+    stages = [s for s in row["stages"] if s.get("stage") == scope.stage]
+    if (not all(s.get("trading_epoch_id") == scope.trading_epoch_id for s in row["stages"])
+            or not _stage_done(stages, scope)):
+        return False
+    outbox = [e for e in row["events"] if e.get("client_order_key") == scope.client_order_key
+              and e.get("event_type") == "ORDER_FILLED"
+              and (e.get("payload") or {}).get("settlement_atomic") is True]
+    if len(outbox) != 1:
+        return False
+    e = outbox[0]
+    return bool(_scope_matches(e, scope)
+        and e.get("trade_date") == scope.trade_date and e.get("symbol") == scope.symbol
+        and e.get("side") == "SELL" and e.get("submit_attempt_id") == scope.attempt_id
+        and e.get("position_lifecycle_id") == scope.position_cycle_id
+        and e.get("raw_broker_order_no") == scope.broker_order_no
+        and normalize_us_order_no(e.get("canonical_broker_order_no")) == normalize_us_order_no(scope.broker_order_no)
+        and e.get("requested_qty") == e.get("cumulative_filled_qty") == scope.quantity
+        and e.get("profit_capture_stage") == scope.stage
+        and e["payload"].get("economic_state_committed_visibility") == "POSTGRES_TRANSACTION_COMMIT")
+
+
+def capture_after_atomic_settlement(conn, *, scope, action_key, price, order_meta):
+    """Called inside the exact settlement transaction, after the outbox append.
+
+    A failed optional capture uses a savepoint; it cannot roll back a valid
+    canonical economic settlement or turn a failed write into success.
+    """
+    captured = _capture.get()
+    if captured is None or not isinstance(scope, USCompletedFillScope):
+        return
+    if not action_key or not _not_secondary_stage({}, order_meta):
+        return
+    try:
+        with conn.begin_nested():
+            px = _price(price)
+            row = _read(conn, [(scope, action_key, px)]).get(scope.client_order_key)
+            if _valid(row, scope, action_key, px):
+                captured.append(TerminalReceiptWitness(scope, action_key, str(px), _digest(row)))
+    except Exception as exc:
+        logger.warning("[US_STAGE4][TERMINAL_CAPTURE_UNAVAILABLE] type=%s", type(exc).__name__)
+
+
+def match_capture(captured, rows, trade_date):
+    """Only a whole exact native batch with one committed witness per receipt."""
+    if not rows or len(rows) > 64 or len(captured) != len(rows):
+        return ()
+    identities = [native_identity(row, trade_date) for row in rows]
+    if any(i is None for i in identities) or len(set(identities)) != len(rows):
+        return ()
+    try:
+        by_identity = {(w.scope.symbol, w.scope.broker_order_no, w.scope.quantity, _price(w.price)): w
+                       for w in captured}
+        if len(by_identity) != len(rows) or set(by_identity) != set(identities):
+            return ()
+        return tuple(by_identity[i] for i in identities)
+    except (ValueError, TypeError, InvalidOperation):
+        return ()
+
+
+def verify_current_receipts(witnesses, rows, *, trade_date, scope):
+    """Never return OK from old cache: fresh current epoch plus full state read."""
+    if not match_capture(witnesses, rows, trade_date):
+        return False
+    if (scope.get("env") != "practice" or scope.get("market") != "US"
+            or any(w.scope.trade_date != trade_date
+                   or w.scope.account_id != scope.get("account_id")
+                   or w.scope.trading_epoch_id != scope.get("trading_epoch_id") for w in witnesses)):
+        return False
+    try:
+        from trader.us.db.repos import _get_engine_or_none
+        engine = _get_engine_or_none()
+        if engine is None:
+            return False
+        with engine.begin() as conn:
+            # The active account generation participates in this very same
+            # statement, avoiding a split epoch/proof snapshot.
+            current = _read(conn, [(w.scope, w.action_key, _price(w.price)) for w in witnesses])
+        # Exact same fully scoped rows, *including* immutable contract and
+        # economics, every prior attempt/event and durable current TP/outbox.
+        return all(_digest(current.get(w.scope.client_order_key)) == w.state_digest for w in witnesses)
+    except Exception as exc:
+        logger.warning("[US_STAGE4][TERMINAL_VERIFY_UNAVAILABLE] type=%s", type(exc).__name__)
+        return False

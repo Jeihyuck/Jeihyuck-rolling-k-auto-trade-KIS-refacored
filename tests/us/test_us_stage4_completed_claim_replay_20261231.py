@@ -63,7 +63,7 @@ def prepare(e,monkeypatch,tmp_path):
               ended_at TIMESTAMPTZ,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())
         """)
         c.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS uq_trading_epochs_active ON trading_epochs(env,account_id) WHERE status='ACTIVE'")
-        c.execute(sa.text("INSERT INTO trading_epochs(trading_epoch_id,env,account_id,status,reason) VALUES (:e,'practice',:a,'ACTIVE','ISOLATED')"),{"e":EPOCH,"a":ACCOUNT})
+        c.execute(sa.text("INSERT INTO trading_epochs(trading_epoch_id,env,account_id,status,reason) VALUES (:e,'practice',:a,'ACTIVE','ISOLATED') ON CONFLICT (trading_epoch_id) DO NOTHING"),{"e":EPOCH,"a":ACCOUNT})
         c.exec_driver_sql("ALTER TABLE us_orders ADD COLUMN IF NOT EXISTS env TEXT NOT NULL DEFAULT 'practice'")
         c.exec_driver_sql("ALTER TABLE us_order_intents ADD COLUMN IF NOT EXISTS env TEXT NOT NULL DEFAULT 'practice'")
 
@@ -209,6 +209,9 @@ def stats(v):
 
 def test_real_worker_repeated_terminal_claim_receipts(pg_engine,monkeypatch,tmp_path):
     prepare(pg_engine,monkeypatch,tmp_path)
+    # This test isolates the original per-claim delta, not the subsequent
+    # whole-receipt witness. The dedicated witness test exercises both arms.
+    monkeypatch.setenv("US_STAGE4_TERMINAL_RECEIPT_WITNESS","0")
     clock=[0.]
     monkeypatch.setattr(worker,"_STAGE4_FILL_MEMOS",{TD:VerifiedFillPersistenceMemo(clock=lambda:clock[0])})
     for holdings in (5,10,15):

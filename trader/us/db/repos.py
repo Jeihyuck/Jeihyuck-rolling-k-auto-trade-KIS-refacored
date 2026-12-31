@@ -7846,12 +7846,12 @@ def mark_order_filled_by_reconcile(
                 _conn=conn,
             )
         claim_error = None
+        completed_scope = None
         if not _skip_claim_update:
             # This optional witness is built ONLY after the native fill,
             # accounting invariant and exact TP synchronization in this
             # transaction. It permits no new authority and leaves all fee,
             # price, quantity corrections and outbox persistence untouched.
-            completed_scope = None
             stage = str(merged.get("profit_capture_stage") or "").lower()
             if (original_scope and side_u=="SELL" and evidence=="KIS_ORDER_CUMULATIVE_ACTUAL"
                     and os.getenv("WSL_RUN_MARKET","").upper()=="US"
@@ -7891,6 +7891,11 @@ def mark_order_filled_by_reconcile(
                 broker_order_no=on, quantity=cumulative,
                 requested=requested, order_meta=merged, source=source,
             )
+            if completed_scope is not None:
+                from trader.us.execution.stage4_terminal_fill_witness import capture_after_atomic_settlement
+                capture_after_atomic_settlement(conn, scope=completed_scope,
+                    action_key=str(merged.get("execution_action_key") or ""),
+                    price=price, order_meta=merged)
         return result
     except FillAccountingInvariantError as exc:
         if _conn is not None:
