@@ -295,6 +295,91 @@ class PreparedCoverage(unittest.TestCase):
         self.assertEqual("FAKE_ACK_LOST",rt.dispatch_buy_fake(permit,fake,**checks))
         self.assertEqual(["a"],fake.requests)
 
+    def ordinary_quote_claim(self,mark=93):
+        c=self.c;rt=c.runtime;sym=c.held[0]
+        item,args=lifecycle.hard_fixture(c.us,mark,symbol=sym,cycle="cycle-"+sym)
+        q=c.native_quote(sym,mark)
+        args.pop("now");args["holdings"]=c.holdings()
+        self.assertEqual(("QUEUED",),rt.offer_quote(q))
+        claim=rt.claim_next(Lane.PB1_PROTECTION,term=1).claim
+        self.assertEqual(sym,claim.item.event.symbol)
+        risk=dict(scope=c.us,symbol=sym,contract_sha=args["evidence"]["contract_sha"],
+            verified_native_risk_row=True,pilot_enabled=False)
+        runner=args["evidence"]|dict(verified_high=100.,high_verified=True,trend_state="HEALTHY",
+            trend_verified=True,partial_stage_status="NOT_TRIGGERED",final_stage_status="NOT_TRIGGERED",
+            atr_evidence=dict(valid=True,atr14=1.,two_completed_below_stop=False,stop=90.))
+        return claim,args,risk,runner
+
+    def test_ordinary_new_hard_stop_decision_cannot_reuse_prior_hold(self):
+        c=self.start();claim=self.claim();c.prove_current_protection()
+        held,args,risk,runner=self.ordinary_quote_claim()
+        self.assertEqual("US_HARD_STOP_REQUIRES_ORDER",c.runtime.complete_pb1_hold(held,**args,risk_witness=risk,
+            runner_evidence=runner,custody_snapshot_id=c.protection_snaps[c.held[0]]))
+        self.deny(claim)
+        self.assertTrue(c.inbox.finish(held,retry=True))
+        self.deny(claim) # a requeued, already-started evaluation isn't untouched data
+
+    def test_ordinary_unproven_evaluation_retries_and_valid_hold_restores_entry(self):
+        c=self.start();claim=self.claim();c.prove_current_protection()
+        held,args,risk,runner=self.ordinary_quote_claim(100)
+        self.assertEqual("US_SOFT_STOP_EVIDENCE_UNPROVEN",c.runtime.complete_pb1_hold(held,**args,
+            risk_witness=risk|{"verified_native_risk_row":False},runner_evidence=runner,
+            custody_snapshot_id=c.protection_snaps[c.held[0]]))
+        self.deny(claim)
+        self.assertTrue(c.inbox.finish(held,retry=True))
+        self.deny(claim)
+        c.restart(c.holdings(),c.expected)
+        retry=c.runtime.claim_next(Lane.PB1_PROTECTION,term=1).claim
+        self.assertEqual(held.identity,retry.identity)
+        self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",c.runtime.complete_pb1_hold(retry,**args,
+            risk_witness=risk,runner_evidence=runner,custody_snapshot_id=c.protection_snaps[c.held[0]]))
+        self.assertEqual(1,c.proof_source_calls)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+
+    def test_pending_unstarted_quote_is_not_unproven_evaluation(self):
+        c=self.start();claim=self.claim();c.prove_current_protection()
+        self.assertEqual(("QUEUED",),c.runtime.offer_quote(c.native_quote(c.held[0],100)))
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        buy,checks=self.arm();self.assertIsNotNone(buy)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",c.runtime.dispatch_buy_fake(buy,fake,**checks))
+        self.assertEqual(["a"],fake.requests)
+
+    def test_ordinary_claim_after_reserve_blocks_arm_then_fresh_hold_restores(self):
+        c=self.start();claim=self.claim();c.prove_current_protection()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        held,args,risk,runner=self.ordinary_quote_claim(100)
+        permit,_=self.arm();self.assertIsNone(permit)
+        self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",c.runtime.complete_pb1_hold(held,**args,
+            risk_witness=risk,runner_evidence=runner,custody_snapshot_id=c.protection_snaps[c.held[0]]))
+        permit,checks=self.arm();self.assertIsNotNone(permit)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",c.runtime.dispatch_buy_fake(permit,fake,**checks))
+        self.assertEqual(["a"],fake.requests)
+
+    def test_ordinary_sell_required_after_arm_fences_buy_and_sells_once(self):
+        c=self.start();claim=self.claim();c.prove_current_protection()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        buy,checks=self.arm();self.assertIsNotNone(buy)
+        held,args,risk,runner=self.ordinary_quote_claim()
+        rt=c.runtime;sym=c.held[0];snap=c.protection_snaps[sym]
+        self.assertEqual("US_HARD_STOP_REQUIRES_ORDER",rt.complete_pb1_hold(held,**args,risk_witness=risk,
+            runner_evidence=runner,custody_snapshot_id=snap))
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FINAL_PREIO_FENCED",rt.dispatch_buy_fake(buy,fake,**checks))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",rt.dispatch_buy_fake(buy,fake,**checks))
+        from trader.execution_state import SemanticActionIdentity
+        identity=SemanticActionIdentity("practice",c.account,"US",c.us.epoch,"US_STANDARD",
+            "cycle-"+sym,"SELL:HARD_STOP_FULL_EXIT",c.us.trading_date)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",rt.reserve_hard_stop(held,**args,
+            identity=identity,attempt_id="ordinary",client_order_key="ordinary",writer_term=1,
+            custody_snapshot_id=snap,verified_fresh_custody=True).status)
+        sell=rt.arm_sell(identity=identity,symbol=sym,attempt_id="ordinary",writer_term=1,custody_snapshot_id=snap,verified_fresh_quote=True)
+        self.assertIsNotNone(sell)
+        self.assertEqual("FAKE_ACK_LOST",rt.dispatch_sell_fake(sell,fake,verified_fresh_quote=True))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",rt.dispatch_sell_fake(sell,fake,verified_fresh_quote=True))
+        self.assertEqual(["ordinary"],fake.requests)
+
     def test_new_verified_urgent_hard_stop_not_hidden_by_older_hold(self):
         c=self.start();claim=self.claim();c.prove_current_protection()
         rt=c.runtime;sym=c.held[0]
@@ -431,6 +516,43 @@ class PreparedCoverage(unittest.TestCase):
         self.assertEqual([False],calls)
         self.assertTrue(c.inbox.takeover(c.us,Lane.PB1_PROTECTION,prior_term=1,new_term=2,isolated_owner_stopped=True))
         self.assertEqual(["a"],fake.requests)
+
+    @unittest.skipUnless(os.getenv("CC_V4_ISOLATED_PG")=="1","PostgreSQL independent claim race")
+    def test_new_ordinary_claim_between_preio_snapshot_and_final_read(self):
+        c=self.start();claim=self.claim();c.prove_current_protection()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        buy,checks=self.arm();self.assertIsNotNone(buy)
+        rt=c.runtime;ours=[];original=rt._buy_fence._prepared_protection_current
+        from concurrent.futures import ThreadPoolExecutor
+        def just_before_final(db,p,t):
+            # The pre-I/O snapshot already succeeded and writer is held.
+            # Ordinary protection inbox must remain available to a genuine
+            # new native claim on a separate DB connection.
+            def protection():
+                held,args,risk,runner=self.ordinary_quote_claim()
+                result=rt.complete_pb1_hold(held,**args,risk_witness=risk,runner_evidence=runner,
+                    custody_snapshot_id=c.protection_snaps[c.held[0]])
+                self.assertEqual("US_HARD_STOP_REQUIRES_ORDER",result)
+                return held,args
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                ours.append(pool.submit(protection).result(timeout=2))
+            return original(db,p,t)
+        fake=FakeTransport("lost_ack")
+        with patch.object(rt._buy_fence,"_prepared_protection_current",side_effect=just_before_final):
+            self.assertEqual("FINAL_PREIO_FENCED",rt.dispatch_buy_fake(buy,fake,**checks))
+        self.assertEqual(1,len(ours));self.assertEqual([],fake.requests)
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",rt.dispatch_buy_fake(buy,fake,**checks))
+        held,args=ours[0];sym=held.item.event.symbol;snap=c.protection_snaps[sym]
+        from trader.execution_state import SemanticActionIdentity
+        identity=SemanticActionIdentity("practice",c.account,"US",c.us.epoch,"US_STANDARD",
+            "cycle-"+sym,"SELL:HARD_STOP_FULL_EXIT",c.us.trading_date)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",rt.reserve_hard_stop(held,**args,
+            identity=identity,attempt_id="late-protection",client_order_key="late-protection",writer_term=1,
+            custody_snapshot_id=snap,verified_fresh_custody=True).status)
+        sell=rt.arm_sell(identity=identity,symbol=sym,attempt_id="late-protection",writer_term=1,custody_snapshot_id=snap,verified_fresh_quote=True)
+        self.assertEqual("FAKE_ACK_LOST",rt.dispatch_sell_fake(sell,fake,verified_fresh_quote=True))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",rt.dispatch_sell_fake(sell,fake,verified_fresh_quote=True))
+        self.assertEqual(["late-protection"],fake.requests)
 
     @unittest.skipUnless(os.getenv("CC_V4_US_COVERAGE_REPLAY")=="1","dedicated exact-base replay")
     def test_same_input_protection_and_buy(self):

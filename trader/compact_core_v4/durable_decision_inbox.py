@@ -57,6 +57,9 @@ class IsolatedDurableDecisionInbox:
           # Optional exact canonical US PB1 HOLD witness; a lower-level fixture
           # NO_ORDER alone does not satisfy the prepared BUY coverage gate.
           sa.Column("coverage_proof",sa.JSON),sa.Column("coverage_digest",sa.String(64)),
+          # Claim start is not a completed protection evaluation. Preserve
+          # the fact across retry/takeover; never count it as new HOLD proof.
+          sa.Column("us_protection_started",sa.Boolean,nullable=False,server_default=sa.false()),
           # One independent hard-stop scheduling slot per PB1 symbol. The
           # marker grants no order authority; old regular quotes are retained.
           sa.Column("urgent_hard",sa.Boolean,nullable=False,server_default=sa.false()),
@@ -282,10 +285,11 @@ class IsolatedDurableDecisionInbox:
             token=uuid4().hex
             if original is None:
                 db.execute(table.insert().values(lane_key=k,identity=ident,symbol=e.symbol,payload=payload,
-                    digest=digest,state="CLAIMED",term=term,token=token,urgent_hard=True))
+                    digest=digest,state="CLAIMED",term=term,token=token,urgent_hard=True,
+                    us_protection_started=scope.market=="US"))
             else:
                 if db.execute(table.update().where(table.c.id==original["id"],table.c.state=="PENDING").values(
-                    state="CLAIMED",term=term,token=token,urgent_hard=True)).rowcount!=1:
+                    state="CLAIMED",term=term,token=token,urgent_hard=True,us_protection_started=scope.market=="US")).rowcount!=1:
                     raise RuntimeError("urgent advisory changed under lane lock")
             if not eligible():raise ValueError("urgent native quote no longer current")
             return DurableDecisionClaim(scope,item.lane,term,ident,token,item)
@@ -324,8 +328,11 @@ class IsolatedDurableDecisionInbox:
             if row is None:return None
             item=self._verified_row(row,scope,lane)
             token=uuid4().hex
+            values=dict(state="CLAIMED",token=token,term=term)
+            if scope.market=="US" and lane is Lane.PB1_PROTECTION:
+                values["us_protection_started"]=True
             claim=self.events.update().where(self.events.c.id==row["id"],
-                self.events.c.state=="PENDING").values(state="CLAIMED",token=token,term=term)
+                self.events.c.state=="PENDING").values(**values)
             cursor_changed=per_symbol and cursor!=item.event.symbol
             if cursor_changed and c.dialect.name=="postgresql":
                 # Same account-independent lane lock and transaction; the

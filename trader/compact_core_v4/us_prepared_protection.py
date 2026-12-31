@@ -59,25 +59,36 @@ def build_hold_coverage(runtime,claim,position,custody,runner_evidence,reason,co
     except (ValueError,TypeError,KeyError,ArithmeticError):return None
 
 
+def _active_protection(table):
+    # Unstarted PENDING input is not a contradictory decision. A started
+    # or requeued ordinary evaluation, or a verified urgent claim, has not
+    # yet established that no protective order is required.
+    return sa.or_(table.c.state=="CLAIMED",sa.and_(table.c.state=="PENDING",
+        sa.or_(table.c.urgent_hard.is_(True),table.c.us_protection_started.is_(True))))
+
+
 @dataclass(frozen=True)
 class _CoverageCurrent:
     checked_at:datetime
     balance_deadline:datetime
     protection_deadline:datetime
     events:tuple
+    proof_rows:tuple
     def live(self,runtime,db=None):
         now=runtime._protection_gate.clock()
         if not (_aware(now) and self.checked_at<=now<self.balance_deadline and now<=self.protection_deadline
                 and all(runtime._native_quote_fence.current(e) for e in self.events)):
             return False
         if db is not None and self.events:
-            # New verified urgent SELL can be claimed independently while
-            # the account writer is held. Re-read just before the final
-            # decision boundary; don't lock or delay the protection inbox.
+            # A later evaluation may start independently while the writer
+            # is held. Re-read just before final decision; no inbox lock.
+            # A later generic completion also cannot hide an older proof.
             inbox=runtime._inbox;e=inbox.events
+            newer=sa.or_(*(sa.and_(e.c.symbol==symbol,e.c.id>rowid,
+                       e.c.state.in_(("NO_ORDER","DONE"))) for symbol,rowid in self.proof_rows))
             if db.execute(sa.select(e.c.id).where(e.c.lane_key==inbox.key(runtime._scope,Lane.PB1_PROTECTION),
-                    e.c.symbol.in_(tuple(x.symbol for x in self.events)),e.c.urgent_hard.is_(True),
-                    e.c.state.in_(("PENDING","CLAIMED"))).limit(1)).first() is not None:
+                    e.c.symbol.in_(tuple(x.symbol for x in self.events)),
+                    sa.or_(_active_protection(e),newer)).limit(1)).first() is not None:
                 return False
             # Do not authorize on a pre-query clock if SQL itself stalls.
             return self.live(runtime)
@@ -144,10 +155,10 @@ class IsolatedPreparedUSProtectionGate:
             phys=lambda t:sa.and_(t.c.market==inv.c.market,t.c.account==inv.c.account,t.c.symbol==inv.c.symbol)
             sell,buy,receipt,a=g.reservations,rt._cash_gate.reserved,g.receipts,g.actions
             rows=db.execute(sa.select(inv,b.c.owner.label("coverage_owner"),b.c.lifecycle.label("coverage_lifecycle"),
-                e.c.identity.label("coverage_event_id"),e.c.digest.label("coverage_event_digest"),
+                e.c.id.label("coverage_row_id"),e.c.identity.label("coverage_event_id"),e.c.digest.label("coverage_event_digest"),
                 e.c.payload.label("coverage_event_payload"),e.c.coverage_proof,e.c.coverage_digest,e.c.no_order_reason,
                 sa.exists(sa.select(urgent.c.id).where(urgent.c.lane_key==lane_key,urgent.c.symbol==inv.c.symbol,
-                    urgent.c.urgent_hard.is_(True),urgent.c.state.in_(("PENDING","CLAIMED")))).label("coverage_urgent_pending"),
+                    _active_protection(urgent))).label("coverage_evaluation_pending"),
                 sa.exists(sa.select(inbox.symbols.c.symbol).where(
                     inbox.symbols.c.lane_key==lane_key,inbox.symbols.c.symbol==inv.c.symbol)).label("coverage_member"),
                 sa.exists(sa.select(sell.c.attempt_id).where(phys(sell),sell.c.terminal.is_(False))).label("coverage_sell_pending"),
@@ -160,7 +171,7 @@ class IsolatedPreparedUSProtectionGate:
                 g._where(inv,account),inv.c.holding>0)).mappings().all()
             if len(rows)!=len(hp) or len({r["symbol"] for r in rows})!=len(rows):return None
             if set(r["symbol"] for r in rows)!=set(hp):return None
-            events=[];deadline=now+PROTECTION_AGE
+            events=[];proof_rows=[];deadline=now+PROTECTION_AGE
             for row in rows:
                 symbol=row["symbol"];p=hp[symbol]
                 if (row["uncertain"] or (row["holding"],row["orderable"],row["coverage_owner"],row["coverage_lifecycle"])!=
@@ -171,7 +182,7 @@ class IsolatedPreparedUSProtectionGate:
                     # for US_STANDARD. No claim about TQQQ protection state.
                     continue
                 if p.owner!="US_STANDARD" or symbol=="TQQQ" or symbol not in holdings.pb1_symbols:return None
-                if not row["coverage_member"] or any(row[k] for k in ("coverage_urgent_pending","coverage_sell_pending","coverage_buy_pending","coverage_receipt_pending","coverage_action_pending")):
+                if not row["coverage_member"] or any(row[k] for k in ("coverage_evaluation_pending","coverage_sell_pending","coverage_buy_pending","coverage_receipt_pending","coverage_action_pending")):
                     return None
                 csource=row["account_source_proof"]
                 if (not isinstance(row["snapshot_id"],str) or not row["snapshot_id"].startswith("account-balance-")
@@ -202,10 +213,11 @@ class IsolatedPreparedUSProtectionGate:
                         or completed-event.source_at>QUOTE_AGE or completed-event.observed_at>QUOTE_AGE
                         or now-completed>PROTECTION_AGE or not rt._native_quote_fence.current(event)):
                     return None
-                events.append(event)
+                if type(row["coverage_row_id"]) is not int:return None
+                events.append(event);proof_rows.append((symbol,row["coverage_row_id"]))
                 deadline=min(deadline,completed+PROTECTION_AGE)
             if len(events)!=len(holdings.pb1_symbols):return None
-            result=_CoverageCurrent(now,at+BALANCE_AGE,deadline,tuple(events))
+            result=_CoverageCurrent(now,at+BALANCE_AGE,deadline,tuple(events),tuple(proof_rows))
             return result if result.live(rt) else None
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
             return None
