@@ -352,6 +352,11 @@ class USHoldBalanceProof(unittest.TestCase):
             try:
                 case.prepare(n)
                 rt=case.runtime
+                # This existing exact-baseline test isolates the HOLD kernel.
+                # The new prepared coverage consumer has its own paired
+                # entry-point benchmark; neither arm here measures that gate.
+                rt._buy._prepared_protection=None
+                rt._buy_fence._prepared_protection=None
                 now=case.now
                 roster=rt.verified_workset.prep_result.workset
                 self.assertEqual(8,len(roster.entry_candidates))

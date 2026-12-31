@@ -14,6 +14,7 @@ from .loopback_ws_transport import LoopbackKISQuoteTransport
 from .native_quote_runtime_bridge import IsolatedNativeQuoteRuntimeBridge
 from .kr_session_runtime import IsolatedKRSessionRuntime
 from .us_session_runtime import IsolatedUSSessionRuntime
+from .us_prepared_session import IsolatedPreparedUSSessionRuntime
 from .ws_owner import ScopedWSOwner,WSOwner,WSPhase
 
 
@@ -21,7 +22,7 @@ class IsolatedWSReconnectCoordinator:
     def __init__(self,*,registry,gate,runtime,subscriptions,transport_factory,owner_id,
             credential_fingerprint,max_subscriptions,capacity_per_symbol,retry_base=1,retry_cap=15):
         if (type(registry) is not IsolatedWSLeaseRegistry or type(gate) is not ScopedWSOwner
-            or type(runtime) not in (IsolatedKRSessionRuntime,IsolatedUSSessionRuntime)
+            or type(runtime) not in (IsolatedKRSessionRuntime,IsolatedUSSessionRuntime,IsolatedPreparedUSSessionRuntime)
             or registry.engine is not runtime._gateway.engine or not callable(transport_factory)
             or not isinstance(owner_id,str) or not owner_id or type(max_subscriptions) is not int or max_subscriptions<=0
             or type(capacity_per_symbol) is not int or not 1<=capacity_per_symbol<=4096

@@ -115,12 +115,92 @@ class PreparedLifecycle(unittest.TestCase):
                 holdings=holdings,prep_journal=self.journal,commitments=expected,
                 clock=lambda:self.now,writer_term=1)
 
+    @staticmethod
+    def native_packet(symbol,source_at,mark,bid=None,ask=None,*,malformed=False):
+        from zoneinfo import ZoneInfo
+        from datetime import timedelta
+        local=source_at.astimezone(ZoneInfo("America/New_York"))
+        korean=source_at.astimezone(ZoneInfo("Asia/Seoul"))
+        if malformed:korean+=timedelta(hours=1)
+        day=local.strftime("%Y%m%d");mark=Decimal(str(mark))
+        bid=Decimal(str(bid)) if bid is not None else mark
+        ask=Decimal(str(ask)) if ask is not None else mark+Decimal(".01")
+        fields=["DNAS"+symbol,"4",day,day,local.strftime("%H%M%S"),
+            korean.strftime("%Y%m%d"),korean.strftime("%H%M%S"),"100","120","90",
+            str(mark),"2","1","0.5",str(bid),str(ask)]+["10"]*9
+        assert len(fields)==25
+        return "0|HDFSCNT0|1|"+"^".join(fields)
+
+    def native_quote(self,symbol,mark=100,*,bid=None,ask=None,source_age=0,malformed=False):
+        from trader.compact_core_v4.ws_owner import ScopedWSOwner,WSOwner,WSPhase
+        from trader.compact_core_v4.native_ws_ingress import NativeWSIngress,NativeSubscription
+        import test_isolated_ws_supervisor as wire
+        if not hasattr(self,"proof_ingress"):
+            self.proof_gate=ScopedWSOwner()
+            self.proof_owner=WSOwner(self.us,"fixture-proof-owner","fixture-proof-generation",1)
+            self.assertTrue(self.proof_gate.acquire(self.proof_owner,phase=WSPhase.TRADE_AM,
+                subscriber_enabled=True,native_network_allowed=True,verified_owner=True))
+            subs=tuple(NativeSubscription(sym,"NASDAQ") for sym in sorted(set(self.held)|set(self.runtime._workset.entry_candidates)|{self.symbol}))
+            self.proof_ingress=NativeWSIngress(self.proof_gate,self.proof_owner,subs)
+            for sub in subs:
+                key=sub.key("US")
+                self.assertTrue(self.proof_ingress.record_sent(self.proof_owner,*key))
+                self.assertEqual("ACK",self.proof_ingress.ingest(self.proof_owner,wire.ack(key),received_at=self.now).status)
+        self.assertTrue(self.runtime._native_quote_fence.bind(self.proof_gate,self.proof_owner))
+        frame=self.native_packet(symbol,self.now-timedelta(seconds=source_age),mark,bid,ask,malformed=malformed)
+        result=self.proof_ingress.ingest(self.proof_owner,frame,received_at=self.now)
+        self.assertEqual("TRADE",result.status)
+        self.assertEqual(1,len(result.quotes))
+        return result.quotes[0]
+
+    def prove_current_protection(self, *, symbols=None, refresh=True, holdings=None,source_age=0,malformed=False):
+        from trader.compact_core_v4.recovery_sources import CustodyRow
+        from test_balance_poll import witness
+        hp=holdings or self.holdings()
+        rt=self.runtime
+        if refresh:
+            def source(scope):
+                self.proof_source_calls=getattr(self,"proof_source_calls",0)+1
+                return witness(scope,self.account,self.now,tuple(CustodyRow(p.symbol,p.quantity,p.orderable) for p in hp.proven))
+            if hp.pb1_symbols:
+                result=rt.refresh_pb1_balance_source(read_balance=source)
+                self.assertEqual("BALANCE_SOURCE_VERIFIED",result.source_status)
+                self.protection_snaps=dict(result.snapshots)
+            else:
+                self.assertEqual("BALANCE_SOURCE_VERIFIED",rt.poll_balance_source(read_balance=source).status)
+                self.protection_snaps={}
+        if self.symbol not in hp.pb1_symbols:
+            self.inputs["quote"]=self.native_quote(self.symbol,self.quote.last,bid=self.quote.bid,ask=self.quote.ask)
+        for p in hp.proven:
+            if p.owner!="US_STANDARD" or (symbols is not None and p.symbol not in symbols):continue
+            self.proof_seq=getattr(self,"proof_seq",0)+1
+            q,args=hard_fixture(self.us,100,symbol=p.symbol,cycle=p.cycle_id,qty=p.quantity,orderable=p.orderable)
+            quote=self.native_quote(p.symbol,100,source_age=source_age,malformed=malformed)
+            args.pop("now");args["holdings"]=hp
+            if source_age:args["max_quote_age"]=timedelta(seconds=15)
+            if p.symbol==self.symbol:
+                # Actual synthetic terminal BUY cost from this lifecycle,
+                # not a generic cost from the pre-existing holding fixture.
+                args["position"]["entry_price"]=float(self.inputs["limit_price"])
+                args["evidence"]["verified_entry_price"]=float(self.inputs["limit_price"])
+            risk=dict(scope=self.us,symbol=p.symbol,contract_sha=args["evidence"]["contract_sha"],
+                      verified_native_risk_row=True,pilot_enabled=False)
+            runner=args["evidence"]|dict(verified_high=max(100.,args["position"]["entry_price"]),high_verified=True,trend_state="HEALTHY",
+                trend_verified=True,partial_stage_status="NOT_TRIGGERED",final_stage_status="NOT_TRIGGERED",
+                atr_evidence={"valid":True,"atr14":1.,"two_completed_below_stop":False,"stop":90.})
+            self.assertEqual(("QUEUED",),rt.offer_quote(quote))
+            claim=rt.claim_next(Lane.PB1_PROTECTION,term=1).claim
+            self.assertEqual(p.symbol,claim.item.event.symbol)
+            self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",rt.complete_pb1_hold(claim,**args,
+                risk_witness=risk,runner_evidence=runner,custody_snapshot_id=self.protection_snaps[p.symbol]))
     def reserve(self,rt,claim,policy):
         return rt.reserve_verified_entry(claim,policy=policy,**self.inputs).status
 
     def restart(self,holdings,expected):
         self.engine.dispose();self.g=IsolatedReservationGateway(self.engine);self.buy=IsolatedBuyCashGate(self.g)
         self.journal=IsolatedUSPrepJournal(self.engine);self.runtime=self.open(holdings,expected);self.inbox=self.runtime._inbox
+        if hasattr(self,"proof_gate"):
+            self.assertTrue(self.runtime._native_quote_fence.bind(self.proof_gate,self.proof_owner))
 
     def test_original_unbound_runtime_accepts_alternate_self_consistent_lock(self):
         self.prepare()
@@ -202,6 +282,7 @@ class PreparedLifecycle(unittest.TestCase):
         self.assertEqual(21,len(self.snapshot.selection.final_symbols))
         self.assertEqual("PREP_VERIFIED",self.runtime.prep_state)
         self.restart(self.holdings(),self.expected)
+        self.prove_current_protection()
         partial,_,_,_=build(self.us,38,symbol="S0")
         self.assertEqual((),self.runtime.offer_bars(((partial.bar,partial.window),)))
         self.assertEqual(("QUEUED",),self.runtime.offer_bars(((self.item.bar,self.item.window),)))
@@ -213,6 +294,7 @@ class PreparedLifecycle(unittest.TestCase):
 
     def exercise(self,n):
         start=perf_counter();self.prepare(n)
+        self.prove_current_protection()
         self.assertEqual("PREP_VERIFIED",self.runtime.prep_state)
         self.assertEqual(("QUEUED",),self.runtime.offer_bars(((self.item.bar,self.item.window),)))
         claim=self.runtime.claim_next(Lane.ENTRY,term=1).claim;self.assertIsNotNone(claim)
@@ -255,8 +337,8 @@ class PreparedLifecycle(unittest.TestCase):
         q,args=hard_fixture(self.us,93,qty=2,orderable=2,symbol=self.symbol,cycle="newAMGN")
         args.pop("now");args["holdings"]=self.holdings(True)
         args["position"]["entry_price"]=float(self.inputs["limit_price"]);args["evidence"]["verified_entry_price"]=float(self.inputs["limit_price"])
-        event=replace(q.event,source_at=self.now,observed_at=self.now)
-        quote=replace(q.quote,event=event)
+        quote=self.native_quote(self.symbol,93)
+        event=quote.event
         self.assertEqual(("LANE_UNPROVEN" if n==0 else "SYMBOL_UNPROVEN",),self.runtime.offer_quote(quote))
         roster=dict(identity=ident,symbol=self.symbol,attempt_id="a",client_key="a",receipt_digest=d,
                     custody_snapshot_id="postbuy-holding",capacity_per_symbol=4,term=1)
@@ -268,17 +350,33 @@ class PreparedLifecycle(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             result=list(pool.map(lambda _:self.runtime.activate_settled_pb1_holding(**roster),range(2)))
         self.assertCountEqual(["US_PB1_ROSTER_ACTIVATED_NO_ORDER_AUTHORITY","US_PB1_ROSTER_ALREADY_ACTIVE"],result)
+        # The actual terminal BUY/receipt and new runtime roster invalidate
+        # the prior full-account coverage; a newly activated member requires
+        # its own exact proof, not an inherited old aggregate.
+        hp=self.holdings(True)
+        def coverage_current():
+            with self.engine.begin() as db:
+                self.g._locked(db,self.g.writer,dict(market="US",account=self.account),"term")
+                return self.runtime._prepared_protection.current(db,hp,1)
+        self.assertIsNone(coverage_current())
+        self.prove_current_protection(symbols=self.held,holdings=hp)
+        self.assertIsNone(coverage_current())
+        self.prove_current_protection(symbols=(self.symbol,),refresh=False,holdings=hp)
+        self.assertIsNotNone(coverage_current())
+        quote=self.native_quote(self.symbol,93)
+        event=quote.event
+        sell_snapshot=self.protection_snaps[self.symbol]
         self.assertEqual(("QUEUED",),self.runtime.offer_quote(quote))
         c=self.runtime.claim_next(Lane.PB1_PROTECTION,term=1).claim
         sell=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"US_STANDARD","newAMGN","SELL:HARD_STOP_FULL_EXIT",self.us.trading_date)
-        res=dict(identity=sell,attempt_id="sell",client_order_key="sell",writer_term=1,custody_snapshot_id="postbuy-holding",verified_fresh_custody=True)
+        res=dict(identity=sell,attempt_id="sell",client_order_key="sell",writer_term=1,custody_snapshot_id=sell_snapshot,verified_fresh_custody=True)
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",self.runtime.reserve_hard_stop(c,**args,**res).status)
-        permit=self.runtime.arm_sell(identity=sell,symbol=self.symbol,attempt_id="sell",writer_term=1,custody_snapshot_id="postbuy-holding",verified_fresh_quote=True)
+        permit=self.runtime.arm_sell(identity=sell,symbol=self.symbol,attempt_id="sell",writer_term=1,custody_snapshot_id=sell_snapshot,verified_fresh_quote=True)
         fake_sell=FakeTransport("lost_ack")
         self.assertEqual("FAKE_ACK_LOST",self.runtime.dispatch_sell_fake(permit,fake_sell,verified_fresh_quote=True))
         self.assertEqual("PERMIT_INVALID_OR_SPENT",self.runtime.dispatch_sell_fake(permit,fake_sell,verified_fresh_quote=True))
         # Retain one pending advisory for the subsequently closed symbol.
-        pending=replace(quote,event=replace(event,sequence=event.sequence+1))
+        pending=self.native_quote(self.symbol,93)
         self.assertEqual(("QUEUED",),self.runtime.offer_quote(pending))
         self.assertEqual("ACK_BOUND_NO_DISPATCH",ack(self.runtime,sell,self.symbol,"sell","sell","93","SELL"))
         for q in (1,2):
@@ -290,12 +388,12 @@ class PreparedLifecycle(unittest.TestCase):
             rev=db.execute(sa.select(self.g.custody.c.revision).where(self.g.custody.c.market=="US",self.g.custody.c.symbol==self.symbol)).scalar_one()
             cashrev=db.execute(sa.select(self.buy.cash.c.revision).where(self.buy.cash.c.market=="US")).scalar_one()
         self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_custody(symbol=self.symbol,
-            expected_revision=rev,previous_snapshot_id="postbuy-holding",new_snapshot_id="postsell-holding",
+            expected_revision=rev,previous_snapshot_id=sell_snapshot,new_snapshot_id="postsell-holding",
             broker_holding=0,broker_orderable=0,verified_fresh_custody=True))
         self.restart(self.holdings(),self.expected)
         if n:
             other,_=hard_fixture(self.us,100,symbol=self.held[0],cycle="cycle-"+self.held[0])
-            other_quote=replace(other.quote,event=replace(other.event,source_at=self.now,observed_at=self.now))
+            other_quote=self.native_quote(self.held[0],100)
             self.assertEqual(("QUEUED",),self.runtime.offer_quote(other_quote))
             fresh=self.runtime.claim_next(Lane.PB1_PROTECTION,term=1).claim
             self.assertEqual(self.held[0],fresh.item.event.symbol)

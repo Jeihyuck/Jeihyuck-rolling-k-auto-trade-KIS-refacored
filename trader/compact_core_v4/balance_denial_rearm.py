@@ -24,10 +24,16 @@ class NativeHardStopRearm:
     quote_deadline: datetime
 
 
+@dataclass(frozen=True)
+class NativeKRTpRearm(NativeHardStopRearm):
+    """First exact unarmed TP1/2/3 retirement; never an armed TP retry."""
+
+
 def verify_balance_denial_rearm(conn,g,request,*,scope,identity,symbol,attempt_id,
                                 client_key,qty,writer_term,inventory,clock):
     """Return true only for the first exact retired, never-transported hard stop."""
-    if (type(request) is not NativeHardStopRearm or not isinstance(request.claim,DurableDecisionClaim)
+    is_tp=type(request) is NativeKRTpRearm
+    if (type(request) not in (NativeHardStopRearm,NativeKRTpRearm) or not isinstance(request.claim,DurableDecisionClaim)
             or type(request.inbox) is not IsolatedDurableDecisionInbox
             or request.inbox.engine is not g.engine or request.outcomes is not
                 request.inbox.metadata.tables.get("cc_v4_iso_advisory_reservation")
@@ -41,10 +47,21 @@ def verify_balance_denial_rearm(conn,g,request,*,scope,identity,symbol,attempt_i
             or claim.item.lane is not claim.lane or claim.item.quote is None
             or event.kind is not EventKind.QUOTE or event.clock_source is not ClockSource.NATIVE_EXCHANGE
             or event.symbol!=symbol or event_identity(claim.item)!=claim.identity
-            or identity.action_instance is not None or inventory["holding"]!=qty
-            or inventory["orderable"]!=qty or inventory["uncertain"]):
+            or identity.action_instance is not None or inventory["uncertain"]
+            or (not is_tp and (inventory["holding"]!=qty or inventory["orderable"]!=qty))):
         return False
-    if scope.market=="KR":
+    if is_tp:
+        if (scope.market!="KR" or identity.strategy_owner!="PB1" or symbol=="122630"
+                or type(native) is not KRProtectionProof or native.identity!=identity
+                or native.stage not in ("KR_US_TP1","KR_US_TP2","KR_US_TP3")
+                or native.reason!="KR_TAKE_PROFIT_"+native.stage.removeprefix("KR_US_")
+                or identity.action!=f"SELL:{native.reason}:{native.stage}"
+                or native.qty!=qty or native.holding!=inventory["holding"]
+                or native.orderable!=inventory["orderable"] or native.contract_sha is None
+                or native.stage_ledger_digest is None or native.event_id!=claim.identity
+                or native.symbol!=symbol or native.quote_deadline!=deadline.isoformat()):
+            return False
+    elif scope.market=="KR":
         if (identity.strategy_owner!="PB1" or symbol=="122630"
                 or identity.action!="SELL:HARD_STOP:FULL_EXIT"
                 or type(native) is not KRProtectionProof or native.identity!=identity
@@ -101,6 +118,7 @@ def verify_balance_denial_rearm(conn,g,request,*,scope,identity,symbol,attempt_i
     unarmed=(scope.market=="KR" and p is not None and j is None
         and p["reason"]=="KR_PB1_SELL_PRETRADE_DENIED")
     if (any(x is None for x in (p,r,t,a,old)) or (j is None and not unarmed)
+            or (is_tp and not unarmed)
             or any(p[k]!=v for k,v in physical.items())
             or any(r[k]!=v for k,v in physical.items())
             or p["epoch"]!=scope.epoch or p["lifecycle"]!=identity.lifecycle_id
@@ -156,14 +174,18 @@ def verify_balance_denial_rearm(conn,g,request,*,scope,identity,symbol,attempt_i
         if scope.market=="KR":
             old_proof=old["native_kr_proof"]
             if (not isinstance(old_proof,dict) or kr_proof_digest(old_proof)!=old["native_kr_proof_digest"]
-                    or old_proof.get("reason")!="EXIT_HARD_STOP" or old_proof.get("stage")!="FULL_EXIT"
+                    or old_proof.get("reason")!=("EXIT_HARD_STOP" if not is_tp else native.reason)
+                    or old_proof.get("stage")!=("FULL_EXIT" if not is_tp else native.stage)
                     or old_proof.get("action_key")!=identity.action_key or old_proof.get("cycle")!=identity.lifecycle_id
                     or old_proof.get("symbol")!=symbol or old_proof.get("qty")!=qty
-                    or old_proof.get("holding")!=qty or old_proof.get("orderable")!=qty
+                    or old_proof.get("holding")!=(qty if not is_tp else native.holding)
+                    or old_proof.get("orderable")!=(qty if not is_tp else native.orderable)
                     or old_proof.get("native_lifecycle")!=native.native_lifecycle_id
                     or old_proof.get("portfolio_epoch")!=native.portfolio_epoch_id
                     or old_proof.get("event_id")!=old["identity"] or old_proof.get("event_digest")!=old["digest"]
-                    or old_proof.get("contract_sha") is not None or old_proof.get("stage_ledger_digest") is not None):
+                    or old_proof.get("contract_sha")!=(None if not is_tp else native.contract_sha)
+                    or old_proof.get("stage_ledger_digest")!=(None if not is_tp else native.stage_ledger_digest)
+                    or (is_tp and old_proof.get("order_type")!=native.order_type)):
                 return False
             if unarmed:
                 from .local_no_send import pretrade_no_send_conflict

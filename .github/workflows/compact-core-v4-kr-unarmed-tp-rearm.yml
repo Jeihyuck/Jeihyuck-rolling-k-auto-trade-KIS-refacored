@@ -1,0 +1,66 @@
+name: Compact Core V4 KR Native Unarmed TP Replay
+on:
+  pull_request:
+    branches: [compact-core, cc-v4-kr-balance-source-generation-1231]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'trader/compact_core_v4/kr_tp_stage_ledger.py'
+      - 'tests/compact_core_v4_db/test_kr_unarmed_tp_rearm.py'
+      - '.github/workflows/compact-core-v4-kr-unarmed-tp-rearm.yml'
+permissions:
+  contents: read
+jobs:
+  same-input-native-kr-tp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated database dependencies
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Baseline and candidate actual PG TP fault recovery and normal TP fixture
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/kr-tp-base" 77b39fb6388c324a53a0d0b7e73f39cd83d0302a
+          cp tests/compact_core_v4_db/test_kr_unarmed_tp_rearm.py "$RUNNER_TEMP/kr-tp-base/tests/compact_core_v4_db/"
+          run_case() {
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_KR_TP_EXPECT_OLD="$1" CC_V4_KR_TP_BENCH=1 python - <<'PY'
+          import os
+          import sys
+          import unittest
+          def guard(event,args):
+              if event in {"subprocess.Popen","os.system","socket.sendto"}:
+                  raise RuntimeError("External process/transport prohibited")
+              if event in {"socket.connect","socket.connect_ex"}:
+                  if not (os.getenv("CC_V4_ISOLATED_PG")=="1" and isinstance(args[1],tuple) and args[1][:2]==("127.0.0.1",5432)):
+                      raise RuntimeError("Only dedicated local PG permitted")
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost"}:
+                  raise RuntimeError("No external DNS")
+          sys.addaudithook(guard)
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_kr_unarmed_tp_rearm")
+          raise SystemExit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
+          PY
+          }
+          (cd "$RUNNER_TEMP/kr-tp-base"; run_case 1)
+          run_case 0
+      - name: Integrated KR and US isolated PG regression
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py
