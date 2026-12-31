@@ -341,7 +341,7 @@ def row_hits(statement):
 
 @pytest.mark.parametrize("count",(5,10,15))
 @pytest.mark.parametrize("case_rep",(0,1,2,3))
-@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy","starvation_ready","starvation_writer_loss"))
+@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy","strategy_ws","starvation_ready","starvation_writer_loss"))
 def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_rep,case_kind,caplog):
     from trader.us.db import repos
     from trader.us.runner import trade_tick_runner
@@ -456,9 +456,10 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             elapsed=time.perf_counter()-entered,input_symbols=sorted(str(row["symbol"]) for row in viewed),
             phase2_symbols=sorted(set(diagnostics.get("phase2_started_symbols") or [])),
             blocked=[(x.get("symbol"),x.get("reason")) for x in diagnostics.get("blocked",[]) if isinstance(x,dict)],
+            opportunities=[(x.get("symbol"),x.get("state"),x.get("reason"),x.get("verified_bars")) for x in diagnostics.get("price_opportunity",[]) if isinstance(x,dict)],
             intents=[(x.get("symbol"),x.get("qty"),x.get("side")) for x in intents]))
         return intents
-    monkeypatch.setattr(USPb1Engine,"evaluate_entries",measured_real_entry if case_kind=="strategy" else entries)
+    monkeypatch.setattr(USPb1Engine,"evaluate_entries",measured_real_entry if case_kind in {"strategy","strategy_ws"} else entries)
     monkeypatch.setattr(trade_tick_runner,"_get_strategy_engine",lambda **kw:USPb1Engine(**kw))
     rows=[{"symbol":s,"exchange":"NASDAQ","score":.95-i*.003,"score_final":.95-i*.003,"trend_score":.9,
            "theme_cluster":"OTHER","rank_final30":i+1,"classification_source":"locked_final30_fixture",
@@ -468,7 +469,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
       "final30_trade_ready":True,"cluster_contract_ok":True,"cap_violations":[],"trade_block_reason":"",
       "rotation_regime":"BROAD_UP","allow_new_buy":True,"allow_ai_tech_buy":True,
       "capital_scale":1.,"max_new_positions":3,"effective_max_new_positions":3}}
-    if case_kind=="strategy":
+    if case_kind in {"strategy","strategy_ws"}:
         from trader.us import path_contract
         from trader.us.entry_timing import opening_observer as observer
         from trader.us.prep_contract import _compute_final30_hash
@@ -481,7 +482,10 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
         # Use the production provider REST fallback with a synthetic raw
         # broker response; no network or invented collector generations.
         monkeypatch.setenv("US_WS_COLLECTOR_ENABLED","1")
-        monkeypatch.setattr("trader.marketdata.us_ws_collector.get_quote",lambda *a,**kw:None)
+        from trader.marketdata import us_ws_collector as _collector_module
+        original_collector_get_quote=_collector_module.get_quote
+        if case_kind!="strategy_ws":
+            monkeypatch.setattr("trader.marketdata.us_ws_collector.get_quote",lambda *a,**kw:None)
         monkeypatch.setattr(observer,"_US_PROJECT_ROOT",tmp_path)
         verified_scope=observer.resolve_locked_scope(env="practice")
         monkeypatch.setenv("US_ENTRY_WINDOW_SCOPE",verified_scope)
@@ -491,6 +495,13 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             row.update(strategy_owner="US_STANDARD",entry_style_selected="ENTRY_PULLBACK",
                        entry_reason="ENTRY_PULLBACK",entry_strategy="us_pb1",entry_signal_type="pullback")
             provider.quote_override[row["symbol"]]=100.0
+            if case_kind=="strategy_ws":
+                row["exchange"]="NYSE" if row["symbol"] in {"GD","RTX"} else "NASDAQ"
+                # Synthetic PREP eligibility inputs, never an injected BUY
+                # intent. Actual opportunity and entry strategy still decide.
+                row.update(entry_component="pullback",pullback_score=row["score"],
+                    independent_entry_contract_v1=True,entry_signal_proof_source="completed_daily_ohlcv",
+                    pullback_pass=True,pullback_completed_close=100.0)
         contract={"market":"US","env":"practice","trade_date":TD,"contract_ok":True,
                   "entry_can_proceed":1,"run_revision":"a"*40,
                   "final30_hash":_compute_final30_hash({"final30_scored":rows})}
@@ -523,7 +534,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 for offset in range(50):
                     minute=first+timedelta(minutes=offset)
                     bars.append(dict(xymd=minute.strftime("%Y%m%d"),xhms=minute.strftime("%H%M%S"),
-                         open="100.00",high="100.25",low="99.95",last="100.00",evol="1000",eamt="100000"))
+                         open="100.00",high="105.00" if case_kind=="strategy_ws" and row["symbol"]=="GD" and offset<30 else "100.25",low="99.95",last="100.00",evol="1000",eamt="100000"))
                 assert observer.persist_bars(db,trade_date=TD,symbol=row["symbol"],owner="US_STANDARD",
                        native_rows=bars,now_et=at)==50
         finally:db.close()
@@ -622,6 +633,174 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
            locked_watchlist_cache=rows,prep_cache_source="test",watchlist_cache_source="test",
            entry_can_proceed=gates.pop("entry_can_proceed",True),exit_can_proceed=True,**gates)
     try:
+        if case_kind=="strategy_ws":
+            # Actual native HDFSCNT0 parser + subscription/ACK + collector
+            # _handle/_reply and Unix socket client. No KIS connection or
+            # invented market evidence; only transport is simulated.
+            import asyncio,socket,threading,tempfile
+            from trader.marketdata import kis_ws_price,us_ws_collector
+            from trader.us.data_provider import USDataProvider as _ProductionProvider
+            service=kis_ws_price.KisWebSocketPriceService()
+            for k,v in {"KIS_WS_PRICE_TEST_ENABLE":"1","KIS_WS_PRICE_ENABLED":"1",
+                    "KIS_HTTP_ENABLED":"1","US_KIS_HTTP_ENABLED":"1","STRATEGY_MODE":"LIVE",
+                    "US_WS_COLLECTOR_ENABLED":"1"}.items(): monkeypatch.setenv(k,v)
+            for k in ("KIS_EXPLICIT_OFFLINE","DIAG_KIS_CALLS_ENABLED","MINERVINI_ONLY",
+                      "US_PREP_SCAN_NO_WS"):monkeypatch.delenv(k,raising=False)
+            # Simulate connected transport only; production source parser and
+            # every identity/quote/age/ACK check stay real.
+            service._connected.set()
+            ws_gen="fixture-"+uuid.uuid4().hex
+            service._connection_generation=ws_gen
+            gen="fixture-collector-"+uuid.uuid4().hex
+            monkeypatch.setattr(service,"_ensure_started",lambda:None)
+            actual_get_quote=us_ws_collector.get_quote
+            # Remove previous fixture-only unavailable quote mock, not a
+            # production safety gate.
+            if getattr(actual_get_quote,"__module__","")!=us_ws_collector.__name__:
+                import importlib
+                # Recover the original implementation captured at module import
+                # below, before fixture-level REST-only override.
+                actual_get_quote=original_collector_get_quote
+            monkeypatch.setattr(us_ws_collector,"get_quote",actual_get_quote)
+            # Real local Unix domain socket, no address/credentials from host.
+            stopped=threading.Event()
+            with tempfile.TemporaryDirectory(prefix="usws-fixture-") as socket_dir:
+                path=Path(socket_dir)/"native.sock"
+                monkeypatch.setattr(us_ws_collector,"socket_path",lambda _env:path)
+                server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                server.bind(str(path));server.listen(8);server.settimeout(.1)
+                worker_errors=[]
+                def listener():
+                    while not stopped.is_set():
+                        try: conn,_=server.accept()
+                        except socket.timeout: continue
+                        except OSError: break
+                        try:
+                            with conn: us_ws_collector._handle(conn,env="practice",generation=gen,service=service)
+                        except Exception as exc: worker_errors.append(type(exc).__name__)
+                reader=threading.Thread(target=listener,daemon=True);reader.start()
+                try:
+                    venue={s:"NASDAQ" for s in HOLD[:count]}
+                    venue.update({r["symbol"]:r["exchange"] for r in rows})
+                    first=NOW.astimezone(ZoneInfo("America/New_York")).replace(hour=9,minute=30,second=0,microsecond=0)
+                    def pricebar(symbol,offset):
+                        close=100.
+                        if symbol=="GD" and offset>=54:
+                            close=round(99.+.1*(offset-54),4)
+                        low=round(close-.05,4)
+                        high=105. if symbol=="GD" and offset<30 else round(close+.25,4)
+                        return close,low,high
+                    def native_frame(symbol,exchange,last,stamp):
+                        ny=stamp.astimezone(ZoneInfo("America/New_York"));kst=stamp.astimezone(ZoneInfo("Asia/Seoul"))
+                        prefix=service.us_subscription_key(symbol,exchange)
+                        fields=[prefix,"4",ny.strftime("%Y%m%d"),ny.strftime("%Y%m%d"),ny.strftime("%H%M%S"),
+                           kst.strftime("%Y%m%d"),kst.strftime("%H%M%S"),str(last),str(last+.25),str(last-.05),
+                           str(last),"2","0","0",f"{last-.01:.2f}",f"{last+.01:.2f}"]
+                        fields+=["0"]*(25-len(fields))
+                        return "^".join(fields)
+                    async def publish(stamp,positive_occurs):
+                        # Real broker subscribe ACK and raw bundled quote.
+                        frames=[]
+                        for symbol,exchange in venue.items():
+                            assert service.subscribe_us(symbol,exchange)
+                            key=service.us_subscription_key(symbol,exchange)
+                            await service._handle_message(None,json.dumps({"header":{"tr_id":service.US_TR_ID,"tr_key":key},"body":{"rt_cd":"0"}}))
+                            last=(pricebar(symbol,int((stamp.astimezone(ZoneInfo("America/New_York")).replace(second=0,microsecond=0)-first).total_seconds()//60)-1)[0]
+                                  if symbol in CAND and positive_occurs else 100.)
+                            provider.quote_override[symbol]=last
+                            frames.append(native_frame(symbol,exchange,last,stamp))
+                        await service._handle_message(None,"0|"+service.US_TR_ID+"|"+str(len(frames))+"|"+"^".join(frames))
+                    positive_call=None
+                    for rep,i in enumerate((1,2,3,8)):
+                        provider.decision_now=NOW+timedelta(seconds=65*i)
+                        current=provider.decision_now.astimezone(ZoneInfo("America/New_York"))
+                        cutoff=current.replace(second=0,microsecond=0)
+                        db=observer.open_store(observer.store_path(env="practice",account_scope=verified_scope,trade_date=TD))
+                        try:
+                            for row in rows:
+                                bars=[]
+                                for offset in range(int((cutoff-first).total_seconds()//60)):
+                                    minute=first+timedelta(minutes=offset);close,low,high=pricebar(row["symbol"],offset)
+                                    bars.append(dict(xymd=minute.strftime("%Y%m%d"),xhms=minute.strftime("%H%M%S"),
+                                        open=str(close),high=str(high),low=str(low),last=str(close),evol="1000",eamt=str(int(close*1000))))
+                                observer.persist_bars(db,trade_date=TD,symbol=row["symbol"],owner="US_STANDARD",
+                                                      native_rows=bars,now_et=current)
+                        finally:db.close()
+                        ready();seen.clear();actual_entry_observations.clear();captured.clear();hits.clear();passes.clear()
+                        start_virtual=provider.decision_now.timestamp();start_real=time.monotonic()
+                        with monkeypatch.context() as local_clock:
+                            # Deterministic historical market wall clock;
+                            # elapsed/monotonic clocks and real PG unaffected.
+                            local_clock.setattr(time,"time",lambda:start_virtual+time.monotonic()-start_real)
+                            asyncio.run(publish(provider.decision_now,rep==3))
+                            evidence=[]
+                            for row in rows:
+                                q=actual_get_quote(row["symbol"],row["exchange"],env="practice",max_age_sec=5)
+                                assert q and q["symbol"]==row["symbol"] and q["exchange"]==row["exchange"],q
+                                assert q.get("source_identity")=="KIS_WS_PARSED_SYMBOL" and q.get("source")=="KIS_WEBSOCKET_COLLECTOR",q
+                                assert q["bid"]>0 and q["ask"]>=q["bid"] and q["collector_generation"]==gen,q
+                                native_clock_ok=None
+                                try:
+                                    from trader.marketdata.us_native_trade_clock import proven_native_us_collector_quote
+                                except ImportError:pass
+                                else:
+                                    native_clock_ok=proven_native_us_collector_quote(q,symbol=row["symbol"],exchange=row["exchange"],
+                                      expected_collector_generation=gen,expected_connection_generation=ws_gen,now_epoch=time.time())
+                                    assert native_clock_ok,q
+                                evidence.append(dict(symbol=row["symbol"],exchange=row["exchange"],last=q["last"],
+                                    bid=q["bid"],ask=q["ask"],age=q["age_sec"],native_clock_ok=native_clock_ok))
+                            sa.event.listen(engine,"before_cursor_execute",sql_counter)
+                            try:
+                                t=time.perf_counter();result=tick(i);elapsed=time.perf_counter()-t
+                            finally:sa.event.remove(engine,"before_cursor_execute",sql_counter)
+                        obs=dict(count=count,case_rep=case_rep,replicate=rep,warmup=rep==0 or case_rep==0,
+                               kind="positive" if rep==3 else "negative",candidate_symbols=sorted(set(seen)),
+                               broker_calls=copy.deepcopy(broker.calls),entry_observations=copy.deepcopy(actual_entry_observations),
+                               ws_evidence=evidence,tick_wall_sec=elapsed,status=result.get("status"),reason=result.get("reason"),sql=dict(captured))
+                        print("US_P0_NATIVE_WS_STRATEGY="+json.dumps(obs,sort_keys=True),flush=True)
+                        assert actual_entry_observations and set(actual_entry_observations[0]["phase2_symbols"])==set(CAND),obs
+                        if rep!=3:
+                            assert not broker.calls and not actual_entry_observations[0]["intents"],obs
+                            assert set(r[1] for r in actual_entry_observations[0]["blocked"])=={"ENTRY_TIMING_WAIT"},obs
+                            assert len(actual_entry_observations[0]["opportunities"])==8 and all(r[1:3]==("WAIT","reversal_not_confirmed") for r in actual_entry_observations[0]["opportunities"]),obs
+                        else:
+                            assert len(broker.calls)==1 and broker.calls[0][:2]==("BUY","GD"),obs
+                            assert any(t[0]=="GD" and t[2]=="BUY" for t in actual_entry_observations[0]["intents"]),obs
+                            assert any(o[:3]==("GD","READY","confirmed_rebound_or_breakout_with_price_room") for o in actual_entry_observations[0]["opportunities"]),obs
+                            positive_call=broker.calls[0]
+                    assert positive_call is not None and not worker_errors,worker_errors
+                    side,symbol,qty,price=positive_call
+                    # Exact same fake ACK and genuine native-shaped fill,
+                    # real Stage4 durable fill/order economic verification.
+                    ack=list(broker.calls)
+                    raw_plus=raw+[{"pdno":symbol,"ovrs_excg_cd":"NYSE","sll_buy_dvsn_cd":"02","odno":"990001",
+                        "ord_dt":TD.replace("-",""),"ord_tmd":"102840","ft_ord_qty":str(qty),
+                        "ft_ccld_qty":str(qty),"nccs_qty":"0","ft_ccld_unpr3":str(price),"status":"FILLED"}]
+                    broker.positions.append({"symbol":symbol,"exchange":"NYSE","qty":qty,"holding_qty":qty,
+                        "orderable_qty":qty,"sellable_qty":qty,"avg_cost":price,"current_px":price,"avg_price_usd":price,
+                        "current_price_usd":price,"market_value_usd":qty*price,"entry_price":price,"balance_source":"kis_balance_authoritative","meta":{}})
+                    broker.raw=raw_plus
+                    terminal=ready(("cycle",raw_plus,broker.positions),allow_pending=True)
+                    if terminal["unresolved_count"]:terminal=ready(("cycle",raw_plus,broker.positions),allow_pending=True)
+                    assert not terminal["unresolved_count"],terminal
+                    with engine.connect() as c:
+                        proof=c.execute(text("""SELECT o.status,o.qty_requested,o.qty_filled,f.qty AS fill_qty
+                            FROM us_orders o JOIN us_fills f ON f.client_order_key=o.client_order_key
+                            WHERE o.symbol=:s AND o.side='BUY' AND o.trade_date=:td"""),{"s":symbol,"td":TD}).mappings().one()
+                    assert proof["status"]=="FILLED" and int(proof["qty_requested"])==int(proof["qty_filled"])==int(proof["fill_qty"])==qty,proof
+                    # Replay the same native receipt independently in writer;
+                    # no duplicate order or fill economic mutation.
+                    ready(("cycle",raw_plus,broker.positions))
+                    with engine.connect() as c:
+                        again=c.execute(text("""SELECT count(*) AS n, sum(f.qty) AS qty
+                            FROM us_orders o JOIN us_fills f ON f.client_order_key=o.client_order_key
+                            WHERE o.symbol=:s AND o.side='BUY' AND o.trade_date=:td"""),{"s":symbol,"td":TD}).mappings().one()
+                    assert int(again["n"])==1 and int(again["qty"])==qty and broker.calls==ack,again
+                    print("US_P0_NATIVE_WS_FILL="+json.dumps(dict(count=count,case_rep=case_rep,broker_calls=ack,
+                          filled_qty=qty,order_count=1,duplicate_orders=0,duplicate_fill_count=0),sort_keys=True),flush=True)
+                finally:
+                    stopped.set();server.close();reader.join(2)
+            return
         if case_kind=="strategy":
             # Real strategy: no synthetic positive intent, no forced BUY.
             # Every measured Tick starts at a coherent market minute and sees

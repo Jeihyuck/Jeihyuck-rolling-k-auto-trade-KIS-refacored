@@ -25,7 +25,36 @@ arms=("baseline","candidate")
 out={"scope":"actual scheduled production Tick entrypoint + isolated PG + fake native broker; synthetic time/data, not KIS/home operation","kind":kind,"fixture_rc":fixture_rc,"overall_target_verified":False}
 passed=fixture_rc==0
 expected={(n,r) for n in (5,10,15) for r in (0,1,2,3)}
-if kind=="strategy":
+if kind=="strategy_ws":
+    records={s:bykey(rows(s,"US_P0_NATIVE_WS_STRATEGY="),("count","case_rep","replicate")) for s in arms}
+    fills={s:bykey(rows(s,"US_P0_NATIVE_WS_FILL="),("count","case_rep")) for s in arms}
+    expected_ticks={(n,r,k) for n,r in expected for k in range(4)}
+    complete=all(set(records[s])==expected_ticks and set(fills[s])==expected for s in arms)
+    mismatch=[]
+    def exact_decision(row):
+        return (row["candidate_symbols"],row["broker_calls"],
+            [(x["input_symbols"],x["phase2_symbols"],x["blocked"],x["opportunities"],x["intents"]) for x in row["entry_observations"]],
+            [(q["symbol"],q["exchange"],q["last"],q["bid"],q["ask"]) for q in row["ws_evidence"]])
+    for k in set(records["baseline"]) & set(records["candidate"]):
+        if exact_decision(records["baseline"][k])!=exact_decision(records["candidate"][k]):mismatch.append((k,"decision_or_quote"))
+    for k in set(fills["baseline"]) & set(fills["candidate"]):
+        if fills["baseline"][k]!=fills["candidate"][k]:mismatch.append((k,"native_fill"))
+    def proof_ok(x,arm):
+        evidence=x["ws_evidence"]
+        return (len(evidence)==8 and all(q["bid"]>0 and q["ask"]>=q["bid"] and 0<=q["age"]<=5 for q in evidence)
+            and len(x["entry_observations"])>=1
+            and len(x["entry_observations"][0]["phase2_symbols"])==8
+            and (arm=="baseline" or all(q["native_clock_ok"] is True for q in evidence)))
+    out.update(complete=complete,decision_economic_mismatch=mismatch,
+        raw={s:list(records[s].values()) for s in arms},fills={s:list(fills[s].values()) for s in arms},
+        actual_native_ws_proof=complete and all(proof_ok(x,s) for s in arms for x in records[s].values()),
+        positive_strategy_native_fill=complete and all(x["filled_qty"]>0 and x["order_count"]==1 and
+            x["duplicate_orders"]==0 and x["duplicate_fill_count"]==0 for s in arms for x in fills[s].values()),
+        negative_control=complete and all(not x["broker_calls"] for s in arms for x in records[s].values() if x["kind"]=="negative"),
+        timing={s:{str(n):{kind:dict(tick=stats([x["tick_wall_sec"] for x in records[s].values() if x["count"]==n and x["kind"]==kind and not x["warmup"]]),
+               entry=stats([sum(q["elapsed"] for q in x["entry_observations"]) for x in records[s].values() if x["count"]==n and x["kind"]==kind and not x["warmup"]])) for kind in ("negative","positive")} for n in (5,10,15)} for s in arms})
+    passed=passed and complete and not mismatch and out["actual_native_ws_proof"] and out["positive_strategy_native_fill"] and out["negative_control"]
+elif kind=="strategy":
     records={a:bykey(rows(a,"US_P0_ACTUAL_STRATEGY="),("count","case_rep","replicate")) for a in arms}
     expected_strategy={(n,r,k) for n,r in expected for k in range(4)}
     exact=all(set(records[a])==expected_strategy for a in arms)

@@ -11,43 +11,14 @@ concurrency:
   group: us-20261231-validation-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
   cancel-in-progress: false
 jobs:
-  preflight:
-    name: Raw immutable merge tree core5 plus D
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - run: python validation/us_20261231_prepare_union.py
-  auxiliary:
-    name: Raw compatibility ${{ matrix.variant }} only
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [core5, core5_830]
-    env:
-      UNION_VARIANT: ${{ matrix.variant }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - run: python validation/us_20261231_prepare_union.py
   validate:
-    needs: preflight
     name: Exact validation ${{ matrix.kind }}
     timeout-minutes: 30
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        kind: [buy, partial, full, outage, strategy, stage4, components, lifecycle_exact, hwm_original]
+        kind: [strategy_ws]
     services:
       postgres:
         image: postgres:16

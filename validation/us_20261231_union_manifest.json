@@ -53,7 +53,8 @@
     "f1595e256e4954b7ba99da6ed732bc119ab7a9e9",
     "645af12775f52f0dc978a078f7fda9091e80c036",
     "0d1e9786e2ee901b9437c786c1aff3080e2b62ed",
-    "23acef99f636ad8e6b5b738dc4c9630252073349"
+    "23acef99f636ad8e6b5b738dc4c9630252073349",
+    "014f1674898e7cfc7ac8512e1c8c9264d88cde87"
   ],
   "prior_validation_run_ids": [
     52873082724,
@@ -61,7 +62,8 @@
     52875146433,
     52877948389,
     52881321647,
-    52886896958
+    52886896958,
+    52891936948
   ],
   "actual_model": "High reasoning selected; inherited runtime model ID unavailable.",
   "fixture_patch": "fa60656d97182d3cb5085d62428aca27f33b7fe0",
@@ -75,7 +77,7 @@
     813
   ],
   "strategy_fixture_fix": "explicit real observer virtual market epoch; actual existing TTL expiry negative; log and return real strategy result, no synthetic signal assertion",
-  "scope": "CURRENT_CORE5_PLUS_D_DIAGNOSTIC_NOT_MERGE_AUTHORIZATION; auxiliary raw compatibility core5 and core5+830 only",
+  "scope": "FOCUSED_REAL_WS_STRATEGY_ONLY_SAME_EXACT_CORE5_D_TREE",
   "excluded_conflict": "Sixth exact raw union conflict between #824 and #830 in execution_claims.py and repos.py; #824 held",
   "aux_variants": {
     "core5": [
@@ -139,5 +141,6 @@
     ]
   },
   "main_held_candidate": 824,
-  "auxiliary_held_candidate": 830
+  "auxiliary_held_candidate": 830,
+  "native_ws_fixture": "Production HDFSCNT0 parser/ACK + local Unix IPC collector and native proof, isolated synthetic no-rebound and positive pullback, real entry + order route"
 }
