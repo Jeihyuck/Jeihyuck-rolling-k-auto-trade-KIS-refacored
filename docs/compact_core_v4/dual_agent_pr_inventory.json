@@ -4517,7 +4517,7 @@
       "title": "US protection coverage: observe verified legacy originals without invented portfolio scope",
       "merged_at": "2026-12-31T13:26:51Z",
       "status": "PARTIAL_REVIEW",
-      "evidence": "PARTIAL only: #822 is merged in compact-core d232515e and proves isolated read-only missing-only V2 original-history/book/current-balance legacy hard-stop observation without invented portfolio/cycle, BUY, full coverage or order authority. Synthetic DHR/TMO source-equivalent observations are not actual practice. #811 also adds owned automatic observation and Stage4 watcher/coverage health; V4 owned observer scheduling, shared physical account-read ownership, blocked-source isolation, native operating coverage and AM/PM ownership are not fully equivalent or practice-verified. Existing isolated candidates #841/#846/#849/#858/#859 are review pointers, not merged parity. Actual V4 automatic observer remains to be reproduced and developed.",
+      "evidence": "PARTIAL only: #822 is merged in compact-core d232515e and proves isolated read-only missing-only V2 original-history/book/current-balance legacy hard-stop observation without invented portfolio/cycle, BUY, full coverage or order authority. Frozen source census cut remains 15:45:18Z. Subsequent isolated evidence: dependent Draft #868 exact937c6c80 adds explicit owned native missing-only observer, actual 5/10/15 synthetic runtime and shared native account source, legacy-only restart, exact same-clock/late-age/old-owner fences, canonical independent fake SELL once, no legacy order authority/coverage. Hosted focused24 and full SQLite1025 + exact #838-adapted PG1025 pass, original raw fixture failure separately retained, independent source PASS. PM handoff prototype b93e0061 actual 5/10/15 isolated old auto0→new auto2, new owner/ACK and shared source, blocked old no new reads/socket, same policy, no order authority; full phase suite/registration pending. Actual operating automatic observer remains unverified: external authentic KIS source adapter/live scheduler/current deployed path, full Stage4/legacy equivalence and practice are not established. #841/#846/#849/#858/#859/#868 remain dependency/review pointers, no practice or formal acceptance credit.",
       "review_bucket": "legacy_observer",
       "candidate_review_prs": [
         822,
@@ -4527,7 +4527,8 @@
         847,
         849,
         858,
-        859
+        859,
+        868
       ]
     },
     {

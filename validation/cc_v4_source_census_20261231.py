@@ -61,6 +61,8 @@ def audit():
                 require(row["status"] == "REVIEW_REQUIRED" and row["evidence"] == "", "new evidence inflated")
             bucket = row["review_bucket"]
             require(record["pr"] in evidence["review_buckets"][bucket] and row["candidate_review_prs"] == evidence["candidate_review_hints"][bucket], "review hint")
+    update = evidence["review_evidence_update"]
+    require(update["source_pr"] == 811 and update["status"] == "PARTIAL_REVIEW" and update["observer_draft_pr"] == 868 and update["observer_exact_head"] == "937c6c8064a2d7229b9a8aa821bcca9755f887b6" and update["practice_verified"] is False and update["formal_acceptance_credit"] is False and update["operating_adapter_verified"] is False, "later partial source evidence only")
     report = review_inventory(data, expected_source_sha=source, expected_merged_pr_ids=tuple(evidence["independent_search_ids"]))
     counts = dict(Counter(r["status"] for r in data["rows"]))
     require(counts == {"REVIEW_REQUIRED":423, "PARTIAL_REVIEW":31, "ISOLATED_VERIFIED":2}, "status totals")

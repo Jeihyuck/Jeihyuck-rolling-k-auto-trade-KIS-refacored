@@ -3497,7 +3497,8 @@
       847,
       849,
       858,
-      859
+      859,
+      868
     ]
   },
   "notice": "Candidate references are triage pointers, not reviewed mapping, exact CI or operational practice acceptance. GitHub metadata captured at fixed cutoff; subsequent merges require a fresh independently verified census. Updated current cutoff adds only source #811; partial review is not practice or acceptance credit.",
@@ -3617,5 +3618,24 @@
     },
     "exact_ancestry": 451,
     "historical_tree_lineage": 452
+  },
+  "review_evidence_update": {
+    "prior_immutable_census": "a3730fc53621715e25663c211733123a33b40649",
+    "source_pr": 811,
+    "status": "PARTIAL_REVIEW",
+    "prior_evidence": "PARTIAL only: #822 is merged in compact-core d232515e and proves isolated read-only missing-only V2 original-history/book/current-balance legacy hard-stop observation without invented portfolio/cycle, BUY, full coverage or order authority. Synthetic DHR/TMO source-equivalent observations are not actual practice. #811 also adds owned automatic observation and Stage4 watcher/coverage health; V4 owned observer scheduling, shared physical account-read ownership, blocked-source isolation, native operating coverage and AM/PM ownership are not fully equivalent or practice-verified. Existing isolated candidates #841/#846/#849/#858/#859 are review pointers, not merged parity. Actual V4 automatic observer remains to be reproduced and developed.",
+    "observer_draft_pr": 868,
+    "observer_exact_head": "937c6c8064a2d7229b9a8aa821bcca9755f887b6",
+    "validation_runs": [
+      52993943375,
+      52995060455,
+      52995443625,
+      52997751987
+    ],
+    "pm_validation_only_head": "b93e00618fa79a755e8556f51bd6ca131fad1e1a",
+    "pm_validation_run": 52998510582,
+    "practice_verified": false,
+    "formal_acceptance_credit": false,
+    "operating_adapter_verified": false
   }
 }
