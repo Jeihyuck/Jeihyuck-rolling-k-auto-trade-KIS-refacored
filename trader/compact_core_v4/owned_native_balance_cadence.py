@@ -38,7 +38,7 @@ class IsolatedOwnedNativeBalanceCadence:
         self._next=None;self._last_end=None;self._notice=0
         self._last_success=False;self._last_status="NOT_STARTED"
         self._observed=None;self._token=None;self._hints={};self._calls=0
-        self._elapsed_ms=None
+        self._elapsed_ms=None;self._admissions=()
 
     def _bind(self,owner):
         with self._guard:
@@ -82,7 +82,11 @@ class IsolatedOwnedNativeBalanceCadence:
                 # existing durable original account physical ownership.
                 value=self._source(scope)
                 return value if owner._owned_balance_active() else None
-            try:result=self._rt.refresh_pb1_balance_source(read_balance=read)
+            try:
+                if self._rt._scope.market=="US":
+                    result=self._rt.refresh_pb1_balance_source(read_balance=read,_owned_admission_current=owner._owned_balance_active)
+                else:
+                    result=self._rt.refresh_pb1_balance_source(read_balance=read)
             except Exception:
                 result=AccountCustodyRefreshResult("BALANCE_CADENCE_SOURCE_UNPROVEN",retry_after_seconds=_MIN_INTERVAL)
             if type(result) is not AccountCustodyRefreshResult:
@@ -104,6 +108,7 @@ class IsolatedOwnedNativeBalanceCadence:
                     "BALANCE_SOURCE_VERIFIED_BUT_EXPIRED" if result.source_status=="BALANCE_SOURCE_VERIFIED" and not valid_source else result.source_status)
                 self._elapsed_ms=(end-start)*1000 if valid_clock else None
                 self._last_end=end if valid_clock else None
+                self._admissions=result.new_holding_admissions if owner_current else ()
                 # A newer complete source replaces hints, even when a held
                 # symbol is missing. Failed actual reads never refresh age.
                 if valid_source:
@@ -146,7 +151,7 @@ class IsolatedOwnedNativeBalanceCadence:
             owner=self._owner;observed=self._observed;symbols=tuple(sorted(self._hints))
             result=dict(status=self._last_status,native_callbacks=self._calls,
                 original_observed_at=observed.isoformat() if observed is not None else None,
-                snapshot_hint_symbols=symbols,elapsed_ms=self._elapsed_ms,
+                snapshot_hint_symbols=symbols,elapsed_ms=self._elapsed_ms,new_holding_admissions=self._admissions,
                 next_due_monotonic=self._next if self._finite(self._next) else None,receipt_notice=self._notice,
                 note="historical candidate snapshot hints only; final account/quote/order fences remain authoritative")
         try:
