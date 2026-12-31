@@ -140,6 +140,16 @@ class IsolatedBuyCashGate:
           sa.Column("account",sa.String,nullable=False),sa.Column("snapshot_id",sa.String,nullable=False),
           sa.Column("previous_snapshot_id",sa.String,nullable=False),sa.Column("proof_digest",sa.String(64),nullable=False),
           sa.UniqueConstraint("market","account","snapshot_id"))
+        # Explicit isolated original US terminal source lineage. Legacy
+        # synthetic fixture cash journals never become owned native proof.
+        self.native_us_terminal_cash=sa.Table("cc_v4_iso_native_us_terminal_cash",md,
+          sa.Column("attempt_id",sa.String,primary_key=True),
+          sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),
+          sa.Column("epoch",sa.String,nullable=False),sa.Column("symbol",sa.String,nullable=False),
+          sa.Column("action_key",sa.String,nullable=False),sa.Column("writer_term",sa.Integer,nullable=False),
+          sa.Column("snapshot_id",sa.String,nullable=False),sa.Column("proof_digest",sa.String(64),nullable=False),
+          sa.Column("source_digest",sa.String(64),nullable=False),sa.Column("receipt_digest",sa.String(64),nullable=False),
+          sa.UniqueConstraint("market","account","snapshot_id"))
         self.sell_cash_refreshes=sa.Table("cc_v4_iso_sell_cash_refresh",md,
           sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
           sa.Column("snapshot_id",sa.String,primary_key=True),

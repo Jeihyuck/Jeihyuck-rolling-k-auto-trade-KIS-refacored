@@ -54,10 +54,9 @@ jobs:
           import pathlib,unittest
           src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
           exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
-          suite=unittest.defaultTestLoader.loadTestsFromNames([
-            "test_owned_terminal_cash.NativeUSTerminalCash.test_exact_native_terminal_cash_no_synthetic_or_stale_release"])
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_terminal_cash.NativeUSTerminalCash")
           res=unittest.TextTestRunner(verbosity=2).run(suite)
-          assert res.testsRun==1 and not res.skipped and res.wasSuccessful()
+          assert res.testsRun==2 and not res.skipped and res.wasSuccessful()
           PY
   broad-pg:
     runs-on: ubuntu-latest

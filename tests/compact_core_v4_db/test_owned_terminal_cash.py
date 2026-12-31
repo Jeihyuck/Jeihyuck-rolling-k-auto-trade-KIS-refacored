@@ -107,11 +107,12 @@ class NativeUSTerminalCash(native.NativeBalanceCadence):
                 cash=db.execute(sa.select(c.buy.cash).where(c.buy.cash.c.market=="US")).mappings().one()
                 reservation=db.execute(sa.select(c.buy.reserved).where(c.buy.reserved.c.attempt_id=="a")).mappings().one()
                 n=db.execute(sa.select(sa.func.count()).select_from(c.buy.cash_refreshes)).scalar_one()
-                return cash["revision"],cash["snapshot_id"],cash["spendable_micros"],reservation["terminal"],n
+                native_n=db.execute(sa.select(sa.func.count()).select_from(c.buy.native_us_terminal_cash)).scalar_one()
+                return cash["revision"],cash["snapshot_id"],cash["spendable_micros"],reservation["terminal"],n,native_n
         def bind(s):
             return replace(proof,source_digest=us_buy_cash_source_digest(s))
         before=state()
-        self.assertEqual((2,"cash",False,0),(before[0],before[1],before[3],before[4]))
+        self.assertEqual((2,"cash",False,0,0),(before[0],before[1],before[3],before[4],before[5]))
         self.assertEqual("US_BUY_NATIVE_TERMINAL_CASH_REQUIRED",apply(
             replace(proof,source_digest="fixture-only-no-original-proof"),None))
         old=c.now-timedelta(seconds=31)
@@ -183,13 +184,29 @@ class NativeUSTerminalCash(native.NativeBalanceCadence):
         actual=apply(proof,source)
         elapsed=(perf_counter()-start)*1000
         self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",actual)
-        after=state();self.assertEqual((3,"native-terminal-buy-cash",True,1),(after[0],after[1],after[3],after[4]))
+        after=state();self.assertEqual((3,"native-terminal-buy-cash",True,1,1),(after[0],after[1],after[3],after[4],after[5]))
+        with c.engine.connect() as db:
+            marker=db.execute(sa.select(c.buy.native_us_terminal_cash)).mappings().one()
+            journal=db.execute(sa.select(c.buy.cash_refreshes)).mappings().one()
+            self.assertEqual((last["digest"],proof.source_digest,journal["proof_digest"]),(marker["receipt_digest"],marker["source_digest"],marker["proof_digest"]))
         self.assertEqual("CASH_REFRESH_ALREADY_APPLIED",apply(proof,source))
         self.assertEqual(after,state())
         self.assertEqual(1,c.count(c.g.dispatch_journal))
         self.assertNotIn(c.symbol,self.rt._workset.pb1_holdings)
         print("US_NATIVE_TERMINAL_BUY_CASH",dict(load=self.n,negative=len(bad)+5,original_source=True,post_write_expiry_rollback=True,
             full_receipt=True,terminal_once=True,duplicate0=True,source_ms=elapsed,owned_activation=False),flush=True)
+
+    def test_legacy_asserted_exact_digest_never_native_replay(self):
+        native.NativeBalanceCadence.test_us_native_buy_partial_and_full_no_unproved_admission(self)
+        c=self.h.c;proof,source=self.source(c)
+        args=dict(identity=c.inputs["identity"],symbol=c.symbol,attempt_id="a",client_key="a",proof=proof)
+        self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",self.rt.refresh_buy_cash(**args))
+        self.assertEqual("US_BUY_NATIVE_TERMINAL_CASH_REQUIRED",self.rt.refresh_native_buy_cash(**args,source=source))
+        with c.engine.connect() as db:
+            self.assertEqual(0,db.execute(sa.select(sa.func.count()).select_from(c.buy.native_us_terminal_cash)).scalar_one())
+            self.assertEqual(1,db.execute(sa.select(sa.func.count()).select_from(c.buy.cash_refreshes)).scalar_one())
+        self.assertEqual(1,c.count(c.g.dispatch_journal))
+        print("US_NATIVE_CASH_LEGACY_ONLY",dict(load=self.n,native_proof=False,synthetic_journal=1,duplicate0=True),flush=True)
 
 # Reuse the native fixture without duplicating its inherited full suite.
 for _name in dir(native.NativeBalanceCadence):

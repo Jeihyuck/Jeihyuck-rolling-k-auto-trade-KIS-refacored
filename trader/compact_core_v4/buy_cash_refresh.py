@@ -70,6 +70,22 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
             journal=self.buy.cash_refreshes
             old=c.execute(sa.select(journal).where(journal.c.attempt_id==attempt_id)).mappings().one_or_none()
             if old is not None:
+                if native_us:
+                    native_journal=self.buy.native_us_terminal_cash
+                    marker=c.execute(sa.select(native_journal).where(native_journal.c.attempt_id==attempt_id)).mappings().one_or_none()
+                    expected={**key,"epoch":identity.trading_epoch_id,"symbol":symbol,"action_key":identity.action_key,
+                        "writer_term":proof.writer_term,"snapshot_id":proof.snapshot_id,"proof_digest":digest,
+                        "source_digest":proof.source_digest}
+                    if (marker is None or any(marker[x]!=v for x,v in expected.items())
+                            or not isinstance(marker["receipt_digest"],str) or len(marker["receipt_digest"])!=64
+                            or any(x not in "0123456789abcdef" for x in marker["receipt_digest"])):
+                        return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
+                    rec=self.g.receipts
+                    retained=c.execute(sa.select(rec).where(rec.c.digest==marker["receipt_digest"],
+                        rec.c.attempt_id==attempt_id,rec.c.market=="US",rec.c.account==identity.account_id,
+                        rec.c.symbol==symbol,rec.c.state=="APPLIED")).mappings().one_or_none()
+                    if retained is None or _digest(retained["body"])!=marker["receipt_digest"]:
+                        return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
                 return "CASH_REFRESH_ALREADY_APPLIED" if old["proof_digest"]==digest and r["terminal"] else "CASH_REFRESH_TERMINAL_CONFLICT"
             if (cash["snapshot_id"]!=proof.previous_snapshot_id or cash["revision"]!=proof.revision
                     or cash["currency"]!=proof.currency):return "CASH_REFRESH_REVISION_STALE"
@@ -207,6 +223,11 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
             if native_us and not source_clock_current(_us_source,_us_scope,_us_clock()):
                 return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
             c.execute(journal.insert().values(**key,attempt_id=attempt_id,snapshot_id=proof.snapshot_id,previous_snapshot_id=proof.previous_snapshot_id,proof_digest=digest))
+            if native_us:
+                c.execute(self.buy.native_us_terminal_cash.insert().values(**key,attempt_id=attempt_id,
+                    epoch=identity.trading_epoch_id,symbol=symbol,action_key=identity.action_key,
+                    writer_term=proof.writer_term,snapshot_id=proof.snapshot_id,proof_digest=digest,
+                    source_digest=proof.source_digest,receipt_digest=receipts[0]["digest"]))
             c.execute(self.buy.reserved.update().where(self.buy.reserved.c.attempt_id==attempt_id).values(terminal=True))
             c.execute(self.buy.cash.update().where(self.g._where(self.buy.cash,key)).values(snapshot_id=proof.snapshot_id,spendable_micros=spendable,uncertain=False,revision=cash["revision"]+1))
             if native_us and not source_clock_current(_us_source,_us_scope,_us_clock()):
