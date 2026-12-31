@@ -155,8 +155,13 @@ class IsolatedBalancePoll:
                 # including an omitted symbol and a read at the same clock.
                 # No new token on intentional skip or failed/partial GET.
                 source_token=token if scope.market=="US" else None
+                source_digest=None
+                if source_token is not None:
+                    from .balance_custody_evidence import account_source_digest
+                    source_digest=account_source_digest(scope,writer_term,source_token,
+                        candidate.observed_at.isoformat(),candidate.rows_sha256)
                 db.execute(tbl.update().where(where).values(active_token=None,lease_until_ms=None,failures=0,next_ms=0,
-                                                            verified_token=source_token))
+                                                            verified_token=source_token,verified_source_digest=source_digest))
                 return BalancePollResult("BALANCE_SOURCE_VERIFIED", candidate,source_token=source_token)
             if circuit_ms is not None and current:
                 # A valid local denial reports an already-existing horizon.
@@ -242,7 +247,7 @@ def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_te
                 expected_revision=row.revision,previous_snapshot_id=row.snapshot_id,
                 new_snapshot_id=snapshot,broker_holding=native.holding,
                 broker_orderable=native.orderable,verified_fresh_custody=True,
-                _balance_fence=(clock,observed,owner,row.lifecycle,result.source_token))
+                _balance_fence=(clock,observed,owner,row.lifecycle,result.source_token,result.balance.rows_sha256))
             if status=="CUSTODY_REFRESHED_NO_ORDER_AUTHORITY":snapshots.append((symbol,snapshot))
         outcomes.append((symbol,status))
     return AccountCustodyRefreshResult(result.status,tuple(outcomes),tuple(snapshots))

@@ -7,7 +7,7 @@ import sqlalchemy as sa
 
 from .decision_payload import encode
 from .us_runner_stage_ledger import read_runner_stages
-from .balance_custody_evidence import account_balance_current
+from .balance_custody_evidence import account_balance_current,account_source_digest
 
 
 def _hold_guard_statement(runtime):
@@ -37,6 +37,7 @@ def _hold_guard_statement(runtime):
         sa.exists(sa.select(poll.c.account).where(poll_scope)).label("hold_poll_seen"),
         sa.exists(sa.select(poll.c.account).where(poll_scope,
             poll.c.verified_token==inv.c.account_source_proof["source_token"].as_string(),
+            poll.c.verified_source_digest==inv.c.account_source_proof["source_digest"].as_string(),
             poll.c.failures==0,poll.c.active_token.is_(None))).label("hold_poll_current")
     ).where(g._where(inv,physical)).with_for_update(of=inv)
     runtime._hold_current_custody_guard=stmt
@@ -113,10 +114,17 @@ def complete_verified_hold(runtime,claim,*,holdings,position,runner_evidence,
             token=proof.get("source_token") if isinstance(proof,dict) else None
             token_valid=(isinstance(token,str) and len(token)==32
                          and all(x in "0123456789abcdef" for x in token))
-            if original_snapshot and (not token_valid or not guard["hold_poll_current"]
-                    or any(type(proof.get(k)) is not int for k in ("revision","holding","orderable","term"))
-                    or not account_balance_current(custody,claim.scope,identity,runtime._writer_term,clock)):
-                return "US_PROTECTION_HOLD_UNPROVEN"
+            if original_snapshot:
+                if (not token_valid or not guard["hold_poll_current"]
+                        or any(type(proof.get(k)) is not int for k in ("revision","holding","orderable","term"))
+                        or not account_balance_current(custody,claim.scope,identity,runtime._writer_term,clock)):
+                    return "US_PROTECTION_HOLD_UNPROVEN"
+                # A token identifies a read, not an editable timestamp. The
+                # durable poll digest binds original scope, time and rows; a
+                # synthetically refreshed clock can never extend HOLD proof.
+                if proof.get("source_digest")!=account_source_digest(claim.scope,runtime._writer_term,
+                        token,proof["observed"],proof["rows_sha256"]):
+                    return "US_PROTECTION_HOLD_UNPROVEN"
             if not original_snapshot and (proof is not None or guard["hold_poll_seen"] or runtime._native_quote_fence.applies(event)):
                 # Generic isolated fixture tokens are not a broker account
                 # chronology and cannot satisfy native WS HOLD proof.

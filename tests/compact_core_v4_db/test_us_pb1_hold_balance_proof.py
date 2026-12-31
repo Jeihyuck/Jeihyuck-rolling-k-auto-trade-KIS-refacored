@@ -160,7 +160,8 @@ class USHoldBalanceProof(unittest.TestCase):
                             dict(revision=original["revision"]+1),
                             *(dict(account_source_proof=original["account_source_proof"]|{k:v})
                               for k,v in (("owner","OTHER"),("epoch","OTHER"),("date","2026-12-23"),
-                                  ("term",2),("source_token","f"*32),("revision",True),("holding",10.0),
+                                  ("term",2),("source_token","f"*32),("source_digest","f"*64),("rows_sha256","f"*64),
+                                  ("revision",True),("holding",10.0),
                                   ("orderable",10.0)))):
                 with self.engine.begin() as db:db.execute(inv.update().where(where).values(**changes))
                 self.assertEqual("US_PROTECTION_HOLD_UNPROVEN",self.hold(c,a,r,u,sid),changes)
@@ -208,6 +209,29 @@ class USHoldBalanceProof(unittest.TestCase):
             self.assertEqual(["pending-stop"],fake.requests)
             with self.engine.connect() as db:
                 self.assertEqual(1,db.execute(sa.select(sa.func.count()).select_from(self.g.reservations)).scalar_one())
+        finally:self.cleanup_case()
+
+    def test_cannot_refresh_expired_observation_by_rewriting_timestamp(self):
+        self.start()
+        try:
+            snapshots=dict(self.refresh().snapshots);sym=self.symbols[0]
+            self.now+=timedelta(seconds=30)
+            c,a,r,u=self.offer_claim(sym,100)
+            inv=self.g.custody;where=sa.and_(inv.c.market=="US",inv.c.account==self.account,inv.c.symbol==sym)
+            with self.engine.begin() as db:
+                proof=db.execute(sa.select(inv.c.account_source_proof).where(where)).scalar_one()
+                db.execute(inv.update().where(where).values(account_source_proof=proof|{"observed":self.now.isoformat()}))
+            self.assertEqual("US_PROTECTION_HOLD_UNPROVEN",self.hold(c,a,r,u,snapshots[sym]))
+            self.assertEqual("CLAIMED",self.state(c))
+            from trader.compact_core_v4.balance_custody_evidence import account_source_digest
+            fabricated=account_source_digest(self.s,1,proof["source_token"],self.now.isoformat(),proof["rows_sha256"])
+            with self.engine.begin() as db:
+                db.execute(inv.update().where(where).values(account_source_proof=proof|{"observed":self.now.isoformat(),"source_digest":fabricated}))
+            self.assertEqual("US_PROTECTION_HOLD_UNPROVEN",self.hold(c,a,r,u,snapshots[sym]))
+            self.assertEqual("CLAIMED",self.state(c))
+            fresh=dict(self.refresh().snapshots)
+            self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",self.hold(c,a,r,u,fresh[sym]))
+            self.no_orders()
         finally:self.cleanup_case()
 
     def test_successful_unapplied_source_fences_older_witness_even_same_observed_at(self):

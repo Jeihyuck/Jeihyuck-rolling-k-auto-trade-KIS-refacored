@@ -6,6 +6,7 @@ on:
     paths:
       - 'trader/compact_core_v4/us_pb1_hold_completion.py'
       - 'trader/compact_core_v4/balance_poll.py'
+      - 'trader/compact_core_v4/balance_custody_evidence.py'
       - 'trader/compact_core_v4/custody_refresh.py'
       - 'trader/compact_core_v4/reservation_gateway.py'
       - 'tests/compact_core_v4_db/test_us_pb1_hold_balance_proof.py'
