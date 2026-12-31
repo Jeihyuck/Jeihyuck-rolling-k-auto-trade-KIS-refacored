@@ -25,6 +25,45 @@ def resolve_validation_only(root,path):
     p=root/path
     body=p.read_text()
     chunks=conflict_parts(body)
+    if path=="trader/compact_core_v4/isolated_us_session_driver.py":
+        # Exact observed four additive conflicts #851/#854. Both source
+        # blob bodies independently checked. All optional lanes stay optional,
+        # preserve independent same-session type/ownership and startup.
+        expected=[
+            ("from .owned_native_minute_entry import IsolatedOwnedNativeMinuteEntry\n",
+             "from .owned_terminal_buy_cash import IsolatedOwnedTerminalBuyCashCadence\n",
+             "from .owned_native_minute_entry import IsolatedOwnedNativeMinuteEntry\nfrom .owned_terminal_buy_cash import IsolatedOwnedTerminalBuyCashCadence\n"),
+            ("                 term, interval=.05, protection_workers=2,balance_cadence=None,minute_entry=None):\n",
+             "                 term, interval=.05, protection_workers=2,balance_cadence=None,terminal_cash_cadence=None):\n",
+             "                 term, interval=.05, protection_workers=2,balance_cadence=None,minute_entry=None,terminal_cash_cadence=None):\n"),
+            ("                or minute_entry is not None and (type(minute_entry) is not IsolatedOwnedNativeMinuteEntry or minute_entry._rt is not rt)\n",
+             "                or terminal_cash_cadence is not None and (type(terminal_cash_cadence) is not IsolatedOwnedTerminalBuyCashCadence\n                    or terminal_cash_cadence._rt is not rt)\n",
+             "                or minute_entry is not None and (type(minute_entry) is not IsolatedOwnedNativeMinuteEntry or minute_entry._rt is not rt)\n                or terminal_cash_cadence is not None and (type(terminal_cash_cadence) is not IsolatedOwnedTerminalBuyCashCadence\n                    or terminal_cash_cadence._rt is not rt)\n"),
+            ("            if self._minute_entry is not None:\n                steps[\"entry\"]=self._claim_entry\n                steps.update({f\"minute:{i}\":lambda:self._minute_entry.step(self) for i in range(self._minute_entry._workers)})\n",
+             "            if self._terminal_cash_cadence is not None:\n                steps[\"native_terminal_cash\"]=lambda:self._terminal_cash_cadence.step(self)\n",
+             "            if self._minute_entry is not None:\n                steps[\"entry\"]=self._claim_entry\n                steps.update({f\"minute:{i}\":lambda:self._minute_entry.step(self) for i in range(self._minute_entry._workers)})\n            if self._terminal_cash_cadence is not None:\n                steps[\"native_terminal_cash\"]=lambda:self._terminal_cash_cadence.step(self)\n"),
+        ]
+        assert len(chunks)==len(expected),(path,len(chunks))
+        for m,(a,b,_) in zip(chunks,expected):
+            assert (m.group(1),m.group(2))==(a,b),(path,m.group(0))
+        for m,(_,_,both) in reversed(list(zip(chunks,expected))):
+            body=body[:m.start()]+both+body[m.end():]
+        assert not conflict_parts(body) and "<<<<<<<" not in body
+        # Both independent bindings and ENTRY wake setup must also survive
+        # Git's nonconflicting merge of the remaining constructor lines.
+        for required in (
+            "self._terminal_cash_cadence=terminal_cash_cadence",
+            "terminal_cash_cadence._bind(self)",
+            "self._minute_entry=minute_entry",
+            "minute_entry._bind(self)",
+            "if minute_entry is not None:self._wake[Lane.ENTRY]=Event()",
+            "def _claim_entry(self):",
+        ):
+            assert body.count(required)==1,(path,required)
+        ast.parse(body,filename=path)
+        p.write_text(body)
+        git(root,"add","--",path)
+        return
     if len(chunks)!=1:
         raise AssertionError(f"expected exactly one known conflict in {path}, actual {len(chunks)}")
     m=chunks[0]
