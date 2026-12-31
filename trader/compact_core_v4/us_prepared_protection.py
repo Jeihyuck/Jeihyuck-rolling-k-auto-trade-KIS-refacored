@@ -40,6 +40,8 @@ def build_hold_coverage(runtime,claim,position,custody,runner_evidence,reason,co
     """Only called inside exact canonical HOLD completion under writer/custody lock."""
     event=claim.item.event
     if (claim.lane is not Lane.PB1_PROTECTION or event.clock_source is not ClockSource.NATIVE_EXCHANGE
+            or event.source_id!="US_WS_COLLECTOR" or not runtime._native_quote_fence.current(event)
+            or not claim.item.quote.has_two_sided_quote
             or not _aware(completed) or not event.source_at<=event.observed_at<=completed
             or completed-event.source_at>QUOTE_AGE or completed-event.observed_at>QUOTE_AGE):
         return None
@@ -48,7 +50,7 @@ def build_hold_coverage(runtime,claim,position,custody,runner_evidence,reason,co
     try:
         body=dict(kind="US_STANDARD_HOLD_COVERAGE_V1",event_id=claim.identity,event_digest=encode(claim.item)[1],
             account=sha256(claim.scope.account.encode()).hexdigest(),epoch=claim.scope.epoch,date=claim.scope.trading_date.isoformat(),
-            symbol=event.symbol,lifecycle=position["position_cycle_id"],native_lifecycle=position["position_lifecycle_id"],
+            symbol=event.symbol,clock_source=event.clock_source.value,lifecycle=position["position_cycle_id"],native_lifecycle=position["position_lifecycle_id"],
             portfolio=position["portfolio_epoch_id"],contract=runner_evidence["contract_sha"],reason=reason,
             writer_term=runtime._writer_term,lane_term=claim.term,completed_at=completed.isoformat(),
             source_token=source["source_token"],source_digest=source["source_digest"],source_observed=source["observed"],
@@ -182,7 +184,7 @@ class IsolatedPreparedUSProtectionGate:
                 if not isinstance(body,dict) or _digest(body)!=row["coverage_digest"]:return None
                 expected_fields=dict(kind="US_STANDARD_HOLD_COVERAGE_V1",event_id=row["coverage_event_id"],
                     event_digest=row["coverage_event_digest"],account=account["account"],epoch=scope.epoch,date=scope.trading_date.isoformat(),
-                    symbol=symbol,lifecycle=p.cycle_id,reason=row["no_order_reason"],writer_term=term,
+                    symbol=symbol,clock_source=ClockSource.NATIVE_EXCHANGE.value,lifecycle=p.cycle_id,reason=row["no_order_reason"],writer_term=term,
                     lane_term=source["coverage_lane_term"],source_token=source["verified_token"],source_digest=source["verified_source_digest"],
                     source_observed=roster["observed"],snapshot=row["snapshot_id"],revision=row["revision"],holding=p.quantity,orderable=p.orderable)
                 if (any(body.get(k)!=v for k,v in expected_fields.items())
@@ -194,7 +196,8 @@ class IsolatedPreparedUSProtectionGate:
                 item=decode(row["coverage_event_payload"],row["coverage_event_digest"]);event=item.event
                 completed=datetime.fromisoformat(body["completed_at"])
                 if (item.lane is not Lane.PB1_PROTECTION or event_identity(item)!=body["event_id"]
-                        or event.scope!=scope or event.symbol!=symbol or event.clock_source is not ClockSource.NATIVE_EXCHANGE
+                        or event.scope!=scope or event.symbol!=symbol or event.source_id!="US_WS_COLLECTOR"
+                        or item.quote is None or not item.quote.has_two_sided_quote or event.clock_source is not ClockSource.NATIVE_EXCHANGE
                         or not _aware(completed) or not event.source_at<=event.observed_at<=completed<=now
                         or completed-event.source_at>QUOTE_AGE or completed-event.observed_at>QUOTE_AGE
                         or now-completed>PROTECTION_AGE or not rt._native_quote_fence.current(event)):

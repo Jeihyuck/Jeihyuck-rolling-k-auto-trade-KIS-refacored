@@ -87,7 +87,7 @@ class NativeTradeParser:
             exchange = "NYSE"
         elif exchange_probe.startswith("DAMS"):
             exchange = "AMEX"
-        return {
+        parsed = {
             "market": "US",
             "symbol": cls._normalize_symbol("US", symbol_field),
             "last": last,
@@ -96,3 +96,11 @@ class NativeTradeParser:
             "exchange": exchange,
         }
 
+        width=26 if legacy_layout else 25
+        if len(fields)==width or (len(fields)==width+1 and fields[-1]==""):
+            from .us_native_trade_clock import native_us_trade_clock
+            offset=4 if legacy_layout else 3
+            native=native_us_trade_clock(exchange=exchange,local_day=fields[offset],
+                local_time=fields[offset+1],kst_day=fields[offset+2],kst_time=fields[offset+3])
+            if native is not None:parsed["us_native_clock"]=native
+        return parsed

@@ -51,10 +51,12 @@ def evaluate_us_entry_advisory(item, *, quote, now, style, prep, thresholds,
     rows = native_us_rows(item, now)
     if (not isinstance(quote, QuoteSnapshot) or quote.event.scope != item.event.scope
             or quote.event.symbol != item.event.symbol or quote.event.source_id != "US_WS_COLLECTOR"
-            or quote.event.clock_source is not ClockSource.LOCAL_RECEIPT_PROXY
+            or quote.event.clock_source not in (ClockSource.LOCAL_RECEIPT_PROXY,ClockSource.NATIVE_EXCHANGE)
             or quote.last is None or not quote.has_two_sided_quote or verified_quote_owner is not True
             or not isinstance(max_quote_age, timedelta) or max_quote_age <= timedelta(0)
             or not timedelta(0) <= now-quote.event.observed_at <= max_quote_age
+            or (quote.event.clock_source is ClockSource.NATIVE_EXCHANGE and
+                not timedelta(0)<=now-quote.event.source_at<=max_quote_age)
             or not isinstance(prep,dict) or not isinstance(thresholds,dict)
             or set(thresholds) != {"min_opening_bars","min_rr","max_stop_distance","max_spread","max_chase"}):
         raise ValueError("native US quote or policy evidence unproven")

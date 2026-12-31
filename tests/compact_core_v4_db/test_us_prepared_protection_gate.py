@@ -67,6 +67,144 @@ class PreparedCoverage(unittest.TestCase):
             custody_snapshot_id="snap",cash_snapshot_id=c.inputs["cash_snapshot_id"],prep_policy=c.policy,entry_style=c.inputs["style"],**checks)
         return permit,checks
 
+    def test_native_source_clock_crosschecks_both_layouts_and_DST(self):
+        from datetime import datetime,timezone
+        from trader.compact_core_v4.us_native_trade_clock import native_us_trade_clock
+        from trader.compact_core_v4.native_ws_trade import NativeTradeParser
+        from trader.compact_core_v4.native_quote_adapter import adapt_native_quote
+        from trader.compact_core_v4.decision_events import ClockSource
+        c=self.start(0)
+        frame=c.native_packet(c.symbol,c.now,100)
+        fields=frame.split("|",3)[-1].split("^")
+        helper="^".join(fields);legacy="^".join(["DNAS",c.symbol]+fields[1:])
+        for raw in (helper,legacy,helper+"^"):
+            row=NativeTradeParser.parse_us_trade(raw)
+            proof=row["us_native_clock"]
+            self.assertEqual(c.now.timestamp(),proof["native_exchange_epoch"])
+            row.update(requested_symbol=c.symbol,source_identity="KIS_WS_PARSED_SYMBOL",
+                received_at=c.now.timestamp()+1,source="KIS_WEBSOCKET_COLLECTOR",collector_generation="g")
+            quote=adapt_native_quote(row,scope=c.us,symbol=c.symbol,expected_generation="g",local_sequence=1,expected_exchange="NASDAQ")
+            self.assertEqual(ClockSource.NATIVE_EXCHANGE,quote.event.clock_source)
+            self.assertEqual(1,(quote.event.observed_at-quote.event.source_at).total_seconds())
+            self.assertIsNone(adapt_native_quote(row|{"received_at":c.now.timestamp()-1},scope=c.us,symbol=c.symbol,
+                expected_generation="g",local_sequence=2,expected_exchange="NASDAQ"))
+            self.assertIsNone(adapt_native_quote(row|{"us_native_clock":proof|{"native_exchange_epoch":0}},scope=c.us,symbol=c.symbol,
+                expected_generation="g",local_sequence=2,expected_exchange="NASDAQ"))
+        malformed=NativeTradeParser.parse_us_trade(c.native_packet(c.symbol,c.now,100,malformed=True).split("|",3)[-1])
+        self.assertNotIn("us_native_clock",malformed)
+        self.assertNotIn("us_native_clock",NativeTradeParser.parse_us_trade("^".join(fields[:16])))
+        def clock(day,local,kday,kst):
+            return native_us_trade_clock(exchange="NASDAQ",local_day=day,local_time=local,kst_day=kday,kst_time=kst)
+        first=clock("20261101","013000","20261101","143000")
+        second=clock("20261101","013000","20261101","153000")
+        self.assertEqual(3600,second["native_exchange_epoch"]-first["native_exchange_epoch"])
+        self.assertIsNone(clock("20260308","023000","20260308","163000"))
+        self.assertIsNone(clock("20261224","100800","20261224","230800"))
+        wrong=NativeTradeParser.parse_us_trade(c.native_packet(c.symbol,c.now-timedelta(days=1),100).split("|",3)[-1])
+        wrong.update(requested_symbol=c.symbol,source_identity="KIS_WS_PARSED_SYMBOL",received_at=c.now.timestamp(),
+            source="KIS_WEBSOCKET_COLLECTOR",collector_generation="g")
+        self.assertIsNone(adapt_native_quote(wrong,scope=c.us,symbol=c.symbol,expected_generation="g",local_sequence=2,expected_exchange="NASDAQ"))
+
+    def test_actual_prepared_bridge_ACK_packet_and_reconnect_never_reuse_clock(self):
+        from hashlib import sha256
+        from trader.compact_core_v4.decision_events import ClockSource
+        from trader.compact_core_v4.durable_ws_owner import IsolatedWSLeaseRegistry
+        from trader.compact_core_v4.isolated_ws_supervisor import FixtureNativeSocket
+        from trader.compact_core_v4.native_ws_ingress import NativeSubscription
+        from trader.compact_core_v4.ws_owner import ScopedWSOwner,WSPhase
+        from trader.compact_core_v4.ws_reconnect_coordinator import IsolatedWSReconnectCoordinator
+        import test_isolated_ws_supervisor as wire
+        c=self.start();claim=self.claim(eight=True);rt=c.runtime
+        result=rt.refresh_pb1_balance_source(read_balance=lambda s:witness(s,c.account,c.now,
+            tuple(CustodyRow(x,10,10) for x in c.held)))
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",result.source_status)
+        snaps=dict(result.snapshots)
+        registry=IsolatedWSLeaseRegistry(c.engine,fixture_clock=lambda:1_800_000_000.)
+        registry.metadata.create_all(c.engine)
+        self.addCleanup(lambda:registry.metadata.drop_all(c.engine))
+        gate=ScopedWSOwner()
+        symbols=c.held+(c.symbol,)
+        # #829 exact base rejects this explicit prepared runtime class; the
+        # candidate permits only the concrete existing isolated subclass.
+        control=IsolatedWSReconnectCoordinator(registry=registry,gate=gate,runtime=rt,
+            subscriptions=tuple(NativeSubscription(x,"NASDAQ") for x in symbols),transport_factory=FixtureNativeSocket,
+            owner_id="fixture-prepared",credential_fingerprint=sha256(b"fixture-prepared").hexdigest(),
+            max_subscriptions=len(symbols),capacity_per_symbol=4)
+        self.addCleanup(lambda:control.supervisor.stop() if control.supervisor else None)
+        flags=dict(phase=WSPhase.TRADE_AM,subscriber_enabled=True,native_network_allowed=True,verified_owner=True)
+        self.assertEqual("STARTED",control.step(now_mono=0,**flags))
+        tick=0.
+        def ack_all():
+            nonlocal tick
+            for sym in symbols:
+                tick+=1
+                key=control.supervisor.send_step(now_mono=tick)
+                self.assertIsNotNone(key)
+                control.supervisor.transport.incoming.append(wire.ack(key))
+                self.assertEqual("ACK",control.bridge.receive_step(received_at=c.now,now_mono=tick+.1).ingress_status)
+        def feed(symbol,mark=100,*,malformed=False,bid=None,ask=None):
+            nonlocal tick
+            tick+=1
+            control.supervisor.transport.incoming.append(c.native_packet(symbol,c.now,mark,bid,ask,malformed=malformed))
+            return control.bridge.receive_step(received_at=c.now,now_mono=tick)
+        def hold(symbol,*,malformed=False):
+            self.assertEqual(1,feed(symbol,malformed=malformed).queued)
+            self.assertEqual("QUEUED",control.bridge.dispatch_one(symbol))
+            got=control.bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+            self.assertEqual("CLAIMED",got.status)
+            ev=got.claim.item.event
+            self.assertEqual(ClockSource.LOCAL_RECEIPT_PROXY if malformed else ClockSource.NATIVE_EXCHANGE,ev.clock_source)
+            item,args=lifecycle.hard_fixture(c.us,100,symbol=symbol,cycle="cycle-"+symbol)
+            args.pop("now");args["holdings"]=c.holdings()
+            risk=dict(scope=c.us,symbol=symbol,contract_sha=args["evidence"]["contract_sha"],
+                verified_native_risk_row=True,pilot_enabled=False)
+            runner=args["evidence"]|dict(verified_high=100.,high_verified=True,trend_state="HEALTHY",
+                trend_verified=True,partial_stage_status="NOT_TRIGGERED",final_stage_status="NOT_TRIGGERED",
+                atr_evidence=dict(valid=True,atr14=1.,two_completed_below_stop=False,stop=90.))
+            self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",rt.complete_pb1_hold(got.claim,**args,
+                risk_witness=risk,runner_evidence=runner,custody_snapshot_id=snaps[symbol]))
+            return ev
+        ack_all()
+        # Receipt fractional time must not become an exchange watermark
+        # that prevents the next genuine whole-second native trade.
+        c.now+=timedelta(milliseconds=200)
+        old=hold(c.held[0],malformed=True)
+        for sym in c.held[1:]:hold(sym)
+        self.deny(claim) # explicit receipt-only is not full native-clock coverage
+        # Same receipt instant, genuine original two clocks supersede proxy.
+        # Shared store's source clock ordering permits equal source instants.
+        genuine=hold(c.held[0])
+        self.assertNotEqual(old.sequence,genuine.sequence)
+        # A newer receipt-only packet cannot reset the last real exchange
+        # watermark and accept an actual older native packet.
+        tick+=1
+        control.supervisor.transport.incoming.append(c.native_packet(c.held[0],c.now,100,malformed=True))
+        self.assertEqual(1,control.bridge.receive_step(received_at=c.now,now_mono=tick).queued)
+        tick+=1
+        control.supervisor.transport.incoming.append(c.native_packet(c.held[0],c.now-timedelta(seconds=1),100))
+        self.assertEqual("NO_VERIFIED_TRADE",control.bridge.receive_step(received_at=c.now,now_mono=tick).ingress_status)
+        self.assertTrue(control.supervisor.stop())
+        self.deny(claim) # a full old generation cannot enter after disconnect
+        tick+=1
+        status=control.step(now_mono=tick,**flags)
+        if status=="RECONNECT_BACKOFF":
+            tick+=2;status=control.step(now_mono=tick,**flags)
+        self.assertEqual("RECONNECTED",status)
+        self.assertNotEqual(genuine.generation,control.supervisor.owner.generation)
+        ack_all()
+        for sym in c.held:hold(sym)
+        self.assertEqual(1,feed(c.symbol,c.quote.last,bid=c.quote.bid,ask=c.quote.ask).unrouted)
+        q=gate.read(c.us,c.symbol,now=c.now,max_source_age=timedelta(seconds=5),
+            max_observed_age=timedelta(seconds=5),require_two_sided=True,require_exchange_clock=True)
+        self.assertIsNotNone(q);self.assertEqual(ClockSource.NATIVE_EXCHANGE,q.event.clock_source)
+        c.inputs["quote"]=q
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        buy,checks=self.arm();self.assertIsNotNone(buy)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",rt.dispatch_buy_fake(buy,fake,**checks))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",rt.dispatch_buy_fake(buy,fake,**checks))
+        self.assertEqual(["a"],fake.requests)
+
     def test_unqualified_ordinary_roster_cannot_reserve_prepared_buy(self):
         c=self.start();claim=self.claim(eight=True)
         self.deny(claim)
@@ -161,7 +299,7 @@ class PreparedCoverage(unittest.TestCase):
         c=self.start();claim=self.claim();c.prove_current_protection()
         rt=c.runtime;sym=c.held[0]
         item,args=lifecycle.hard_fixture(c.us,93,symbol=sym,cycle="cycle-"+sym)
-        q=replace(item.quote,event=replace(item.event,source_at=c.now,observed_at=c.now,sequence=c.proof_seq+1))
+        q=c.native_quote(sym,93)
         args.pop("now");args["holdings"]=c.holdings()
         urgent=rt.claim_urgent_hard_stop(q,term=1,**args)
         self.assertEqual("CLAIMED_URGENT_HARD_STOP",urgent.status)
@@ -218,7 +356,7 @@ class PreparedCoverage(unittest.TestCase):
         permit,checks=self.arm();self.assertIsNotNone(permit)
         rt=c.runtime;sym=c.held[0]
         item,args=lifecycle.hard_fixture(c.us,93,symbol=sym,cycle="cycle-"+sym)
-        q=replace(item.quote,event=replace(item.event,source_at=c.now,observed_at=c.now,sequence=c.proof_seq+1))
+        q=c.native_quote(sym,93)
         args.pop("now");args["holdings"]=c.holdings()
         urgent=rt.claim_urgent_hard_stop(q,term=1,**args)
         self.assertEqual("CLAIMED_URGENT_HARD_STOP",urgent.status)
@@ -238,6 +376,19 @@ class PreparedCoverage(unittest.TestCase):
         self.assertEqual("FAKE_ACK_LOST",rt.dispatch_sell_fake(sell,fake,verified_fresh_quote=True))
         self.assertEqual(["urgent"],fake.requests)
         self.assertEqual("PERMIT_INVALID_OR_SPENT",rt.dispatch_sell_fake(sell,fake,verified_fresh_quote=True))
+
+    def test_receipt_only_latest_native_hold_after_arm_fences_preio(self):
+        c=self.start();claim=self.claim();c.prove_current_protection()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        permit,checks=self.arm();self.assertIsNotNone(permit)
+        # Existing compatible protection observation may still record HOLD,
+        # but the newly malformed wire clock must not count as native-clock
+        # coverage or silently expose the older complete proof.
+        c.prove_current_protection(symbols=(c.held[0],),refresh=False,malformed=True)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FINAL_PREIO_FENCED",c.runtime.dispatch_buy_fake(permit,fake,**checks))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",c.runtime.dispatch_buy_fake(permit,fake,**checks))
+        self.assertEqual([],fake.requests)
 
     def test_source_superseded_after_arm_fences_before_fake_transport(self):
         c=self.start();claim=self.claim();c.prove_current_protection()
@@ -270,7 +421,7 @@ class PreparedCoverage(unittest.TestCase):
                 changed=pool.submit(c.inbox.takeover,c.us,Lane.PB1_PROTECTION,
                     prior_term=1,new_term=2,isolated_owner_stopped=True).result(timeout=2)
                 item,_=lifecycle.hard_fixture(c.us,100,symbol=c.held[0],cycle="cycle-"+c.held[0])
-                quote=replace(item.quote,event=replace(item.event,source_at=c.now,observed_at=c.now,sequence=c.proof_seq+1))
+                quote=c.native_quote(c.held[0],100)
                 queued=pool.submit(c.runtime.offer_quote,quote).result(timeout=2)
             self.assertEqual(("QUEUED",),queued)
             calls.append(changed)
@@ -291,6 +442,9 @@ class PreparedCoverage(unittest.TestCase):
         from trader.compact_core_v4 import balance_poll as current_balance
         spec=importlib.util.spec_from_file_location("trader.compact_core_v4._base_coverage_balance",os.environ["CC_V4_BASELINE_COVERAGE_BALANCE"])
         base_balance=importlib.util.module_from_spec(spec);spec.loader.exec_module(base_balance)
+        from trader.compact_core_v4.native_ws_trade import NativeTradeParser
+        spec=importlib.util.spec_from_file_location("trader.compact_core_v4._base_coverage_native_parser",os.environ["CC_V4_BASELINE_COVERAGE_PARSER"])
+        base_parser=importlib.util.module_from_spec(spec);spec.loader.exec_module(base_parser)
         for n in (5,10,15):
             values=[[],[]];buyer=[[],[]];queries=[[],[]]
             rng=random.Random(902+n)
@@ -308,7 +462,7 @@ class PreparedCoverage(unittest.TestCase):
                         sa.event.listen(c.engine,"before_cursor_execute",count)
                         try:
                             start=perf_counter_ns()
-                            with patch.object(current,"complete_verified_hold",base.complete_verified_hold if arm==0 else current.complete_verified_hold),                                 patch.object(current_balance.IsolatedBalancePoll,"poll",base_balance.IsolatedBalancePoll.poll if arm==0 else current_balance.IsolatedBalancePoll.poll):
+                            with patch.object(current,"complete_verified_hold",base.complete_verified_hold if arm==0 else current.complete_verified_hold),                                 patch.object(current_balance.IsolatedBalancePoll,"poll",base_balance.IsolatedBalancePoll.poll if arm==0 else current_balance.IsolatedBalancePoll.poll),                                 patch.object(NativeTradeParser,"parse_us_trade",base_parser.NativeTradeParser.parse_us_trade if arm==0 else NativeTradeParser.parse_us_trade):
                                 c.prove_current_protection()
                             claim=self.claim(eight=True)
                             bs=perf_counter_ns()

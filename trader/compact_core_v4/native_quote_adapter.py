@@ -45,7 +45,21 @@ def adapt_native_quote(row:Mapping,*,scope:Scope,symbol:str,expected_generation:
             source=datetime.strptime(day+hour,"%Y%m%d%H%M%S").replace(tzinfo=ZoneInfo("Asia/Seoul"))
             provenance=ClockSource.NATIVE_EXCHANGE
         else:
-            source=observed;provenance=ClockSource.LOCAL_RECEIPT_PROXY
+            # The old compatibility route explicitly says receipt proxy.
+            # Never pretend that receipt is an exchange timestamp. Only one
+            # complete packet that cross-checks both raw clocks may upgrade.
+            proof=row.get("us_native_clock")
+            if proof is None:
+                source=observed;provenance=ClockSource.LOCAL_RECEIPT_PROXY
+            else:
+                from .us_native_trade_clock import native_us_trade_clock
+                if type(proof) is not dict:return None
+                verified=native_us_trade_clock(exchange=expected_exchange,
+                    local_day=proof.get("native_local_date"),local_time=proof.get("native_local_time"),
+                    kst_day=proof.get("native_kst_date"),kst_time=proof.get("native_kst_time"))
+                if verified is None or proof!=verified:return None
+                source=datetime.fromtimestamp(verified["native_exchange_epoch"],tz=timezone.utc)
+                provenance=ClockSource.NATIVE_EXCHANGE
         event=DecisionEvent(scope,symbol,EventKind.QUOTE,source_id,expected_generation,local_sequence,source,observed,provenance)
         if scope.market=="KR":
             volume=_pos(row.get("acml_vol"));average=_pos(row.get("wghn_avrg_stck_prc"))
