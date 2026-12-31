@@ -80,8 +80,8 @@ def _capture_local(g,scope,targets,budget,batch,*,preserve_source_time=False):
     try:
         # Optional diagnostics must not obtain another source deadline. Each
         # local projection is bounded and the first reserves source time.
-        left=budget.require("ack_supplement_connect",reserve=.25 if preserve_source_time else 0)
-        bounded=BoundaryRecoveryBudget(min(budget.deadline-(.25 if preserve_source_time else 0),
+        left=budget.require("ack_supplement_connect",reserve=1.0 if preserve_source_time else 0)
+        bounded=BoundaryRecoveryBudget(min(budget.deadline-(1.0 if preserve_source_time else 0),
             budget.clock()+min(left,.75)),budget.clock)
         budget=bounded
         with g.engine.connect() as db:
@@ -152,14 +152,27 @@ def _target_local(g,scope,account,target,read):
              sell_action["active_attempt_id"])==(0,0,0,st["attempt_id"])
         and (st["attempt_state"],st["cumulative_filled_qty"])==("ACKED",0)
         and 0<st["requested_qty"]<=qty and sell_action["target_qty"]==sell_action["remaining_target_qty"]==st["requested_qty"])
-    br=_one(read(table(_BUY,**phys)));sr=_one(read(table(g.reservations,**phys)))
+    attempt_ids=(bt["attempt_id"],st["attempt_id"]);action_keys=(bi.action_key,i.action_key)
+    client_keys=(bt["client_order_key"],st["client_order_key"])
+    no_send=g.local_no_send;cancel=g.cancel_proofs
+    need(not read(sa.select(no_send).where(sa.or_(
+        no_send.c.attempt_id.in_(attempt_ids),no_send.c.action_key.in_(action_keys),
+        sa.and_(no_send.c.market=="US",no_send.c.account==account,no_send.c.client_key.in_(client_keys)))))
+        and not read(sa.select(cancel).where(cancel.c.attempt_id.in_(attempt_ids))))
+    def linked_physical(t):
+        return sa.select(t).where(sa.or_(where(t,**phys),
+            t.c.attempt_id.in_(attempt_ids),t.c.action_key.in_(action_keys)))
+    br=_one(read(linked_physical(_BUY)));sr=_one(read(linked_physical(g.reservations)))
+    need(all((row["market"],row["account"],row["symbol"])==("US",account,target.symbol) for row in (br,sr)))
     need((br["attempt_id"],br["epoch"],br["action_key"],br["client_key"],br["qty"],br["filled_qty"],br["currency"])==
         (bt["attempt_id"],scope.epoch,bi.action_key,bt["client_order_key"],qty,qty,"USD")
         and (sr["attempt_id"],sr["action_key"],sr["client_key"],sr["requested"],sr["filled"],sr["terminal"])==
         (st["attempt_id"],i.action_key,st["client_order_key"],st["requested_qty"],0,False))
     # Local historical terminal BUY cash state is not a native cash proof.
     need(br["filled_cost_micros"]>0)
-    ackrows=read(table(g.ack_bindings,**phys))
+    ackrows=read(sa.select(g.ack_bindings).where(sa.or_(where(g.ack_bindings,**phys),
+        g.ack_bindings.c.attempt_id.in_(attempt_ids))))
+    need(all((row["market"],row["account"],row["symbol"])==("US",account,target.symbol) for row in ackrows))
     ba=_one([a for a in ackrows if a["attempt_id"]==bt["attempt_id"]])
     sla=_one([a for a in ackrows if a["attempt_id"]==st["attempt_id"]])
     need(len(ackrows)==2)
@@ -170,9 +183,11 @@ def _target_local(g,scope,account,target,read):
             g.ack_bindings.c.trade_date==a["trade_date"],g.ack_bindings.c.exchange==a["exchange"],
             g.ack_bindings.c.broker_order_no.in_(original_book_number_aliases("US",a["broker_order_no"]))))
         need(peers==[a])
-    journals=read(sa.select(g.dispatch_journal).where(g.dispatch_journal.c.attempt_id.in_((bt["attempt_id"],st["attempt_id"]))))
-    bo=_one(read(sa.select(_BO).where(sa.or_(_BO.c.attempt_id==bt["attempt_id"],_BO.c.action_key==bi.action_key))))
-    so=_one(read(sa.select(_SO).where(sa.or_(_SO.c.attempt_id==st["attempt_id"],_SO.c.action_key==i.action_key))))
+    def linked(t):
+        return sa.select(t).where(sa.or_(t.c.attempt_id.in_(attempt_ids),t.c.action_key.in_(action_keys)))
+    journals=read(linked(g.dispatch_journal))
+    bo=_one(read(linked(_BO)))
+    so=_one(read(linked(_SO)))
     need(len(journals)==2 and (bo["price_micros"],bo["fee_micros"],bo["currency"])==(br["price_micros"],br["fee_micros"],"USD"))
     event_rows=[]
     for t,r,o,ident,lane in ((bt,br,bo,bi,Lane.ENTRY),(st,sr,so,i,Lane.PB1_PROTECTION)):
@@ -188,7 +203,13 @@ def _target_local(g,scope,account,target,read):
             ("DONE",None,None,target.symbol,o["digest"],IsolatedDurableDecisionInbox.key(day_scope,lane))
             and item.event.scope==day_scope and item.event.symbol==target.symbol and event_identity(item)==event["identity"])
         event_rows.append(event)
-    recs=read(table(g.receipts,**phys),limit=32)
+    receipt=g.receipts
+    recs=read(sa.select(receipt).where(sa.or_(where(receipt,**phys),
+        receipt.c.attempt_id.in_(attempt_ids),receipt.c.body["attempt_id"].as_string().in_(attempt_ids),
+        sa.and_(receipt.c.body["observation"]["account_scope"].as_string()==account,
+            receipt.c.body["observation"]["market"].as_string()=="US",
+            receipt.c.body["observation"]["client_order_key"].as_string().in_(client_keys)))),limit=32)
+    need(all((row["market"],row["account"],row["symbol"])==("US",account,target.symbol) for row in recs))
     need(bool(recs))
     observations=[]
     for rec in recs:
@@ -253,6 +274,7 @@ class BoundaryOriginalAckCapture:
 
     def finish(self):
         if self.scope.market!="US":return ()
+        if not self.initial:return tuple(_label(t,"READONLY_EVIDENCE_INCOMPLETE") for t in self.targets)
         try:
             fresh=_capture_local(self.g,self.scope,self.targets,self.budget,self.batch)
             at=self.now()
