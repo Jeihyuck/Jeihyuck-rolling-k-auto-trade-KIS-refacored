@@ -4135,8 +4135,35 @@ def verify_us_tp_claim_stage_at_http_boundary(
             or epoch_params["stage"] not in {"tp1", "tp2", "tp3"}):
         return _deny("IDENTITY_OR_STAGE_INVALID")
     with engine.begin() as conn:
-        epoch = _active_us_epoch(conn, required=True)
-        scope = _us_execution_claim_scope()
+        # Native WSL practice only. Resolve the exact account identity once
+        # and preserve a fresh second ACTIVE epoch proof at the end of the
+        # locked stage/claim read. Do not cache mutable account/epoch state;
+        # offline, legacy and non-PG adapters keep the original route.
+        native_scope = (
+            getattr(getattr(conn, "dialect", None), "name", None) == "postgresql"
+            and os.getenv("WSL_RUN_MARKET", "").strip().upper() == "US"
+            and os.getenv("KIS_ENV") == "practice"
+            and os.getenv("US_TP_HTTP_FRESH_PROOF_JOIN", "1") == "1"
+        )
+        if native_scope:
+            from trader.account_state import get_account_key, resolve_env_name
+            from trader.db.trading_epoch import active_trading_epoch_id
+            scope_env = resolve_env_name()
+            if scope_env != "practice":
+                return _deny("ACCOUNT_OR_EPOCH_UNVERIFIED")
+            raw_account = get_account_key(env=scope_env)
+            if not raw_account:
+                return _deny("ACCOUNT_OR_EPOCH_UNVERIFIED")
+            epoch = active_trading_epoch_id(
+                conn, env=scope_env, account_id=raw_account, required=True,
+            )
+            scope = {
+                "env": scope_env, "trading_epoch_id": str(epoch),
+                "account_id": hashlib.sha256(raw_account.encode("utf-8")).hexdigest(),
+            }
+        else:
+            epoch = _active_us_epoch(conn, required=True)
+            scope = _us_execution_claim_scope()
         if (scope.get("env") != "practice" or not epoch
                 or scope.get("trading_epoch_id") != str(epoch)
                 or not scope.get("account_id")):
@@ -4187,18 +4214,60 @@ def verify_us_tp_claim_stage_at_http_boundary(
                 conn, params, stage_row, claim, _parse_json_meta(intent_meta),
             ):
                 return _deny("TP_PARTIAL_RETRY_UNVERIFIED")
-        if conn.execute(text("""
-            SELECT 1 FROM us_orders WHERE trade_date=:td
-               AND client_order_key=:key AND trading_epoch_id=:epoch LIMIT 1
-        """), params).scalar_one_or_none() is not None:
-            return _deny("BROKER_ORDER_ALREADY_PERSISTED")
-        events = conn.execute(text("""
-            SELECT event_type,submit_attempt_id,canonical_broker_order_no,
-                   raw_broker_order_no,cumulative_filled_qty,payload
-              FROM us_order_events
-             WHERE trade_date=:td AND client_order_key=:key
-               AND trading_epoch_id=:epoch
-        """), params).mappings().all()
+        if native_scope:
+            # The stage lock precedes the claim lock exactly as before.
+            # Recheck the live account identity and *current* unique epoch now
+            # rather than opening a second connection before lock wait. Read
+            # order absence and the entire exact journal in this SAME fresh
+            # PostgreSQL snapshot. No row is cached, filtered from the journal,
+            # or given authority by aggregation. The original validator below
+            # still rejects every conflicting or non-pre-HTTP event.
+            if resolve_env_name() != scope_env or get_account_key(env=scope_env) != raw_account:
+                return _deny("ACCOUNT_OR_EPOCH_UNVERIFIED")
+            proof_rows = conn.execute(text("""
+                WITH active AS MATERIALIZED (
+                    SELECT trading_epoch_id FROM trading_epochs
+                    WHERE env='practice' AND account_id=:raw_account AND status='ACTIVE'
+                    ORDER BY started_at DESC, created_at DESC LIMIT 2
+                ), header AS MATERIALIZED (
+                    SELECT (
+                        (SELECT COUNT(*) FROM active)=1
+                        AND EXISTS(SELECT 1 FROM active WHERE trading_epoch_id=:epoch)
+                    ) AS epoch_ok,
+                    EXISTS(
+                        SELECT 1 FROM us_orders WHERE trade_date=:td
+                           AND client_order_key=:key AND trading_epoch_id=:epoch
+                    ) AS broker_order_exists
+                )
+                SELECT header.epoch_ok, header.broker_order_exists, e.*
+                FROM header LEFT JOIN LATERAL (
+                    SELECT TRUE AS event_present,
+                           event_type, submit_attempt_id, canonical_broker_order_no,
+                           raw_broker_order_no, cumulative_filled_qty, payload
+                    FROM us_order_events WHERE trade_date=:td
+                      AND client_order_key=:key AND trading_epoch_id=:epoch
+                ) AS e ON TRUE
+            """), {**params, "raw_account": raw_account}).mappings().all()
+            if not proof_rows or any(r["epoch_ok"] is not True for r in proof_rows):
+                return _deny("ACCOUNT_OR_EPOCH_UNVERIFIED")
+            if any(r["broker_order_exists"] is not False for r in proof_rows):
+                return _deny("BROKER_ORDER_ALREADY_PERSISTED")
+            # Preserve native row and payload types; the LEFT JOIN sentinel is
+            # never an event and an empty event list still fails the old proof.
+            events = [r for r in proof_rows if r["event_present"] is True]
+        else:
+            if conn.execute(text("""
+                SELECT 1 FROM us_orders WHERE trade_date=:td
+                   AND client_order_key=:key AND trading_epoch_id=:epoch LIMIT 1
+            """), params).scalar_one_or_none() is not None:
+                return _deny("BROKER_ORDER_ALREADY_PERSISTED")
+            events = conn.execute(text("""
+                SELECT event_type,submit_attempt_id,canonical_broker_order_no,
+                       raw_broker_order_no,cumulative_filled_qty,payload
+                  FROM us_order_events
+                 WHERE trade_date=:td AND client_order_key=:key
+                   AND trading_epoch_id=:epoch
+            """), params).mappings().all()
         # P06 actual incident: the singleton Stage4 writer can add same-
         # Attempt read-only replay NO_MATCH between durable submit STARTED
         # and the broker HTTP boundary. Do not treat it as another order.

@@ -5,6 +5,9 @@ all broker transport and durable authority/persistence are isolated fixtures.
 No credentials, network, actual orders or operating database.
 """
 from datetime import datetime, timezone
+import ast
+import statistics
+import subprocess
 import time
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -29,6 +32,11 @@ from trader.us.execution.tick_context import TickExecutionContext
 ])
 def test_native_router_late_cache_refresh_reaches_only_exact_fake_http(
         monkeypatch, fault, delay, expected_gets, expected_posts, expected_reason):
+    _run_route_case(monkeypatch, fault, delay, expected_gets, expected_posts, expected_reason)
+
+
+def _run_route_case(monkeypatch, fault, delay, expected_gets, expected_posts, expected_reason,
+                    *, baseline=False, native_stage_proof=None):
     import requests
     from trader.us import market_calendar
     from trader.us.execution import authoritative_reconcile_worker as worker
@@ -70,6 +78,12 @@ def test_native_router_late_cache_refresh_reaches_only_exact_fake_http(
             return {"rt_cd":"0","output":{"last":"160" if fault=="below_threshold" else "163"}}
         return {"rt_cd":"0","output":{"last":"163"}}
     client._get = fake_get
+    if fault == "first_future":
+        native_reader = client.get_us_price
+        def future_quote(*args, **kwargs):
+            q = native_reader(*args, **kwargs)
+            return {**q, "_quote_asof_epoch": current[0]+1.4}
+        client.get_us_price = future_quote
     class Response:
         def raise_for_status(self): pass
         def json(self): return {"rt_cd":"0","output":{"ODNO":"0000000123"}}
@@ -103,12 +117,15 @@ def test_native_router_late_cache_refresh_reaches_only_exact_fake_http(
     monkeypatch.setattr(repos,"load_today_order_keys",lambda **_kw:set())
     monkeypatch.setattr(repos,"save_order_intent",lambda *_a, **_kw:True)
     monkeypatch.setattr(repos,"save_order_ack",lambda *_a, **_kw:True)
-    monkeypatch.setattr(repos,"claim_execution_action",lambda *_a, **_kw:SimpleNamespace(
-        acquired=True,action_key="claim-gild",reason=""))
+    def claim_action(*_args, **_kwargs):
+        if fault == "claim_failure":
+            raise RuntimeError("fixture durable authority unavailable")
+        return SimpleNamespace(acquired=True,action_key="claim-gild",reason="")
+    monkeypatch.setattr(repos,"claim_execution_action",claim_action)
     monkeypatch.setattr(repos,"reserve_us_profit_capture_stage_after_claim",lambda **_kw:True)
     def verify_stage(**kwargs):
         stage.append((len(calls),kwargs))
-        return True
+        return native_stage_proof(kwargs,states) if native_stage_proof is not None else True
     monkeypatch.setattr(repos,"verify_us_tp_claim_stage_at_http_boundary",verify_stage)
     def observe(*_a,**kw):
         states.append(kw.get("state"))
@@ -123,6 +140,8 @@ def test_native_router_late_cache_refresh_reaches_only_exact_fake_http(
         lambda kind,*_a,**_kw:journal.append(kind))
     def worker_health(**_kw):
         health.append(len(calls))
+        if fault=="writer_fenced_after_submit" and "SUBMITTED" in states:
+            raise RuntimeError("US_STAGE4_WRITER_NOT_READY")
         if len(calls)==1 and fault=="created_refresh_consumed" and health.count(1)==1:
             current[0]+=9
         if len(calls)==2 and fault=="worker_fenced":
@@ -144,12 +163,33 @@ def test_native_router_late_cache_refresh_reaches_only_exact_fake_http(
             "broker_avg_price":"157.43","tp_threshold_fraction":".03",
             "tp_pending_deferred_to_claim":True},
     }
+    route = order_router.route_order
+    if baseline:
+        # This commit is the exact deployed 12/30 operating router. Its
+        # dependencies are the same fixed-input fixtures used by the candidate.
+        source = subprocess.check_output([
+            "git","show","4b21e46253ae6ef0b6160c1f997172de3c5c6120:trader/us/execution/order_router.py"
+        ],text=True)
+        node = next(n for n in ast.parse(source).body
+                    if isinstance(n,ast.FunctionDef) and n.name=="route_order")
+        ns = dict(vars(order_router))
+        exec(compile(ast.Module([node],type_ignores=[]),"<operating-router>","exec"),ns)
+        route = ns["route_order"]
     started=time.perf_counter()
-    result=order_router.route_order(intent,kis_client=client,context=context)
+    result=route(intent,kis_client=client,context=context)
     elapsed_ms=(time.perf_counter()-started)*1000
     assert len(calls)==expected_gets,result
     assert len(http_posts)==expected_posts,result
-    assert "SUBMITTED" in states,result
+    if fault in ("first_future","claim_failure"):
+        assert "SUBMITTED" not in states,result
+    else:
+        assert "SUBMITTED" in states,result
+    if fault=="claim_failure":
+        assert result["status"]=="ORDER_DISABLED_DURABLE_LEDGER_UNAVAILABLE"
+        assert result.get("broker_submit") is False
+        assert "BROKER_ACK_RECEIVED" not in journal
+        repos.reset_memory_stores()
+        return elapsed_ms
     if expected_gets==2:
         # Exactly one bounded native HTTP GET; no default 20s cache replay
         # and no internal retry quota expansion.
@@ -171,3 +211,36 @@ def test_native_router_late_cache_refresh_reaches_only_exact_fake_http(
     print(f"TP_SUBMITTED_CACHE_FIXTURE fault={fault} gets={len(calls)} posts={len(http_posts)} "
           f"stage_checks={len(stage)} health_checks={len(health)} elapsed_ms={elapsed_ms:.3f}")
     repos.reset_memory_stores()
+    return elapsed_ms
+
+
+def test_operating_43_result_partition_replay_no_real_broker(monkeypatch):
+    """Original categories reproduced using synthetic quotes and authorities.
+
+    26 aged late cache returns + one future clock, six writer fences, five
+    unavailable claims, five successful ACKs. Outcomes on 26 valid replacement
+    quotes MAY change; every fake send still needs exactly one valid opportunity.
+    No inference about real fills, realized profit, or production latency.
+    """
+    scenarios = (
+        [("normal", .1, 1, 1, None, 1, 1, None)]*5
+        + [("stale_cache",10.369,1,0,"US_TP_LIVE_QUOTE_EXPIRED",2,1,None)]*26
+        + [("first_future",.1,1,0,"US_TP_LIVE_QUOTE_EXPIRED",1,0,"US_TP_LIVE_QUOTE_EXPIRED")]
+        + [("writer_fenced_after_submit",.1,1,0,"US_STAGE4_WRITER_FENCED_BEFORE_HTTP",1,0,"US_STAGE4_WRITER_FENCED_BEFORE_HTTP")]*6
+        + [("claim_failure",.1,0,0,None,0,0,None)]*5
+    )
+    timings = {}
+    for label,old in (("base",True),("candidate",False)):
+        per_case = {}
+        posts = 0
+        for fault,delay,og,op,oreason,ng,np,nreason in scenarios:
+            gets,sends,reason=(og,op,oreason) if old else (ng,np,nreason)
+            with monkeypatch.context() as m:
+                elapsed=_run_route_case(m,fault,delay,gets,sends,reason,baseline=old)
+            per_case.setdefault(fault,[]).append(elapsed)
+            posts += sends
+        timings[label] = {key: {"count":len(values),"mean_ms":statistics.mean(values),
+                                "p50_ms":statistics.median(values), "max_ms":max(values)}
+                          for key,values in per_case.items()}
+        assert posts == (5 if old else 31)
+    print("TP_43_RESULT_SYNTHETIC_REPLAY", timings)
