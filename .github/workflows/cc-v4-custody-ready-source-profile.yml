@@ -1,0 +1,55 @@
+name: V4 exact existing custody source profile (validation only)
+on:
+  push:
+    branches: ['validation-cc-v4-custody-ready-batch-baseline-1231']
+permissions:
+  contents: read
+jobs:
+  pg-source-profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Actual unchanged #861 source full native lifecycle and source phase
+        run: |
+          set -euo pipefail
+          git diff --exit-code 71d47daf8ea2bf83cbbf3ed0e4381127c300e694 HEAD -- trader migrations
+          for rep in 1 2 3 4 5;do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_CUSTODY_PROFILE_LOAD=${{ matrix.load }} CC_V4_CUSTODY_PROFILE_REP="$rep" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import ast,pathlib,sys,unittest
+          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          prefix=[]
+          for node in ast.parse(p.read_text(),filename=str(p)).body:
+              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):break
+              prefix.append(node)
+          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
+          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
+          sys.path.insert(0,"tests/compact_core_v4_db")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_custody_ready_source_profile.CustodyReadySourceProfile")
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.wasSuccessful() and result.testsRun==1 and not result.skipped
+          PY
+          done
+          git diff --exit-code 71d47daf8ea2bf83cbbf3ed0e4381127c300e694 HEAD -- trader migrations
