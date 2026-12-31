@@ -5364,7 +5364,8 @@ def run_trade_tick(
     _order_route_started = time.monotonic()
     for intent in all_intents:
         _minute_ordinary_route_count += 1
-        _minute_attempted_buy_symbols.append(str(intent.get("symbol") or "").upper().strip())
+        _minute_attempted_buy_symbols.append(
+            str(intent.get("symbol") or "").upper().strip() if isinstance(intent, dict) else "")
         try:
             if str(intent.get("side") or "BUY").upper() == "BUY":
                 logger.info(

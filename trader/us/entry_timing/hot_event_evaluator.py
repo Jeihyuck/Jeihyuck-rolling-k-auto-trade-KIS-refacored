@@ -738,7 +738,7 @@ def _partition_scoped_minute(status, symbol, proof, buys):
             and attempts == 1 and len(orders) == 1):
         row = orders[0]
         route_status = row.get("status")
-        if row.get("requires_reconcile") is False:
+        if isinstance(route_status, str) and row.get("requires_reconcile") is False:
             if (route_status == "ACK" and row.get("kis_ack") is True
                     and row.get("ack_db_saved") is True and row.get("order_no")):
                 return "DONE", "STRATEGY_EVALUATED"

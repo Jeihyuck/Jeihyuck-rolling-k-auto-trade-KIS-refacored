@@ -579,3 +579,78 @@ def test_session_dispatch_missing_parent_ack_is_never_success():
     assert report["input_members"] == report["distinct_members"] == report["missing_ack_members"] == 1
     assert report["counts"]["SUBMIT_UNCERTAIN"] == 1
     assert report["counts"]["STRATEGY_EVALUATED"] == 0
+
+
+def test_guard_recovery_only_latest_native_minute_reaches_real_buy_preflight(tmp_path, monkeypatch):
+    """Use original native bar selector and canonical risk preflight, no transport/DB authority."""
+    from tests.us.test_us_20261202_minute_to_canonical_entry import _case, _native_minute, NY
+    from tests.us.test_us_order_preflight_backfill import _intent, _state
+    from trader.us.execution.order_router import BuyPreflightSession
+    rows, scope, clock, db = _case(tmp_path, monkeypatch)
+    day = "2026-12-01"
+    try:
+        _native_minute(db,clock)
+        consumed={}
+        poll=hot.make_locked_minute_slot_poll(
+            env="practice",scope=scope,trade_date=day,base=tmp_path,
+            clock=lambda:clock[0].timestamp(),monotonic=lambda:50.0,consumed=consumed)
+        prior=poll()
+        kw=dict(env="practice",scope=scope,trade_date=day,
+                session_run_id="fixture-run",tick_id="guard-tick",session_generation=1)
+        proof=hot.minute_guard_skip_proof(
+            prior, trade_date=day,session_run_id="fixture-run",tick_id="guard-tick",
+            session_generation=1,reason="PROTECTION_COVERAGE_UNVERIFIED",
+            entry_guard_taken=True,entry_engine_called=False,ordinary_route_count=0)
+        child={"minute_focus_guard_skip_proof":proof,"entry_intents":0,
+                "orders":[{"side":"SELL","status":"ACK"}],
+                "minute_focus_symbol_results":[dict(symbol=p[0],exchange=p[1],
+                    minute=p[2],status="SKIPPED_GUARD") for p in prior["pairs"]]}
+        assert hot.acknowledge_locked_minute_slot(prior,consumed,child,
+                    base=tmp_path,**kw) == "SKIPPED_GUARD"
+        assert poll() is None
+        clock[0]=datetime(2026,12,1,10,2,8,tzinfo=NY)
+        for row in rows[:8]:
+            assert observer.persist_bars(
+                db,trade_date=day,symbol=row["symbol"],owner="US_STANDARD",
+                native_rows=[{"xymd":"20261201","xhms":"100100","open":"100",
+                  "high":"101","low":"99","last":"100.5","evol":"100","eamt":"10000"}],
+                now_et=clock[0])==1
+        later=poll()
+        assert len(later["pairs"])==8
+        assert all(p[2]!=prior["pairs"][0][2] for p in later["pairs"])
+        eligible=hot.select_focused_minute_rows(
+            rows,later,env="practice",scope=scope,trade_date=day,
+            now_epoch=clock[0].timestamp(),base=tmp_path)
+        assert len(eligible)==8
+
+        # Same canonical preflight policy/environment as existing risk fixture.
+        # All broker transport remains absent; only synthetic pending-order input.
+        config={"TRADING_REGION":"US","US_AGENT_ENABLED":"1","KIS_ENV":"practice",
+                "STRATEGY_ENV":"practice","US_PAPER_TRADING_ENABLED":"1","DRY_RUN":"1",
+                "US_MAX_ORDER_USD":"10000","US_MAX_DAILY_NOTIONAL_USD":"50000",
+                "US_MAX_POSITIONS":"30","US_MAX_POSITION_WEIGHT":"1",
+                "US_MIN_CASH_BUFFER_USD":"0","US_ORDER_ACCEPTED_IS_NOT_FILLED":"1"}
+        for key,value in config.items():monkeypatch.setenv(key,value)
+        monkeypatch.setattr("trader.us.budget.resolve_us_order_budget",lambda cash:{
+            "effective_order_budget_usd":cash,"capital_usd_cap":max(cash,1)})
+        monkeypatch.setattr("trader.us.db.repos.has_pending_order_for_symbol_side",
+                            lambda symbol,**_:symbol==eligible[0]["symbol"])
+        for holdings in (5,10,15):
+            projected=_state(count=holdings)
+            projected["now"]=clock[0]
+            positions=[{"symbol":f"H{i:02}"} for i in range(holdings)]
+            risk=BuyPreflightSession(target=1,projected_state=projected,
+                     allowed_symbols={row["symbol"] for row in eligible},
+                     current_positions=positions,available_new_symbol_slots=30-holdings)
+            for row in eligible:
+                intent=_intent(row["symbol"],exchange=row["exchange"],trade_date=day)
+                risk.consider(intent)
+            assert risk.diagnostics()["attempted"]==2
+            assert risk.rejected[0]["reason"]=="pending_order_exists"
+            assert [i["symbol"] for i in risk.accepted]==[eligible[1]["symbol"]]
+        assert db.execute("""SELECT state FROM minute_analysis_ledger
+                   WHERE minute_et=?""",(prior["pairs"][0][2],)).fetchone()==("SKIPPED_GUARD",)
+        assert db.execute("SELECT count(*) FROM minute_analysis_ledger WHERE state='IN_FLIGHT'").fetchone()==(8,)
+        assert poll() is None
+    finally:
+        db.close()
