@@ -66,7 +66,7 @@ jobs:
           git diff --name-only HEAD -- trader migrations
           git diff --check
           cp "$GITHUB_WORKSPACE/validation/test_owned_pm_split_book_fixed.py" tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py
-          test "$(git hash-object tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py)" = cb880681d2ef7234d2269c25e613e6eefb68476a
+          test "$(git hash-object tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py)" = 78a2b51d3216b03116bfe4f34db79ed1750f6439
           python - tests/compact_core_v4_db/test_legacy_owned_pm_candidate.py <<'PY'
           import pathlib,sys
           p=pathlib.Path(sys.argv[1]);s=p.read_text()

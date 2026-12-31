@@ -222,7 +222,8 @@ class PMBookFixed(PMBookBaseline):
         h.until(lambda:self.balance.health()["sell_book_due_monotonic"] is not None)
         # Native original times remain less than 30 seconds apart over the
         # legal immutable AM→PM transition; seal, not aged book, is tested.
-        c.now=self.pm_now-timedelta(seconds=12);self.legacy_clock[0]+=5
+        c.now=self.pm_now-timedelta(seconds=12)
+        self.legacy_clock[0]=self.balance.health()["next_due_monotonic"]
         h.until(lambda:self.balance.health()["original_observed_at"]==c.now.isoformat(),seconds=10)
         original=h.evaluate;out=[]
         def evaluation(claim):
