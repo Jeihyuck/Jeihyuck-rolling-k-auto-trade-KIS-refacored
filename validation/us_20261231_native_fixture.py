@@ -202,10 +202,19 @@ class Broker:
         return copy.deepcopy(self.raw)
     def get_orderable_cash(self, **kwargs): return 100000.
     def get_us_balance(self, **kwargs):
-        return {"rt_cd":"0","output1":[{"ovrs_pdno":p["symbol"],"ovrs_excg_cd":"NASD",
+        # Synthetic but native-shaped full three-venue source, including
+        # explicit empty venues and exact original rows. No invented
+        # position lifecycle/cycle, strategy, scope or timestamp.
+        rows=[{"ovrs_pdno":p["symbol"],"ovrs_excg_cd":{"NASDAQ":"NASD","NYSE":"NYSE","AMEX":"AMEX"}[p["exchange"]],
                 "ovrs_cblc_qty":str(p["qty"]),"ord_psbl_qty":str(p["orderable_qty"]),
-                "pchs_avg_pric":str(p["avg_cost"]),"ovrs_now_pric":str(p["current_px"])} for p in self.positions],
-                "output2":{},"balance_complete":True,"balance_authoritative":True}
+                "pchs_avg_pric":str(p["avg_cost"]),"ovrs_now_pric":str(p["current_px"]),
+                "ovrs_stck_evlu_amt":str(p["market_value_usd"])} for p in self.positions]
+        venues=["NASD","NYSE","AMEX"]
+        originals={venue:{"rt_cd":"0","output1":[dict(x) for x in rows if x["ovrs_excg_cd"]==venue]}
+                   for venue in venues}
+        return {"rt_cd":"0","output1":rows,"output2":{},"balance_complete":True,"balance_authoritative":True,
+                "failed_exchanges":{},"balance_conflicts":[],"queried_exchanges":venues,
+                "raw_by_exchange":originals,"exchange_result_counts":{v:len(r["output1"]) for v,r in originals.items()}}
     def set_before_order_http(self,callback): self.callback=callback
     def clear_before_order_http(self): self.callback=None
     def place_us_buy_order(self,sym,exchange,qty,price):
@@ -229,7 +238,21 @@ class Provider:
     def get_balance(self,force_refresh=False,**kwargs):
         self.balance_calls+=1;time.sleep(.005)
         if self.fail_balance:
+            if self._tick_context is not None:
+                self._tick_context.balance_snapshot={}
+                self._tick_context.balance_snapshot_at=None
             return {"positions":[],"balance_complete":False,"balance_authoritative":False,"balance_parse_status":"ERROR"}
+        if self.native_source:
+            # Use the real normalizer. A native broker row carries no
+            # invented canonical position identity; production original
+            # BUY + ledger binder must recover it from the durable DB.
+            from trader.us.data_provider import normalize_us_balance
+            normalized=normalize_us_balance(self.broker.get_us_balance(force_refresh=force_refresh))
+            normalized.update(account_equity_usd=150000., account_equity_source="synthetic_independent_account_equity_fixture")
+            if self._tick_context is not None:
+                self._tick_context.balance_snapshot=normalized
+                self._tick_context.balance_snapshot_at=time.monotonic()
+            return normalized
         p=copy.deepcopy(self.broker.positions);total=sum(x["market_value_usd"] for x in p)
         return {"positions":p,"balance_complete":True,"balance_authoritative":True,
             "balance_parse_status":"OK","raw_output1_count":len(p),"normalized_position_count":len(p),
@@ -243,6 +266,9 @@ class Provider:
         last=self.quote_override.get(symbol,100.0 if symbol in HOLD else 10.)
         return {"last":last,"bid":last-.01,"ask":last+.01,"asof":self.decision_now.isoformat(),
                 "quality":"OK","source":"WS_FIXTURE"}
+    def get_current_price_with_volume(self,symbol,exchange,**kwargs):
+        q=self.get_current_price(symbol,exchange,**kwargs)
+        return dict(q,volume=100000,trade_volume=100000)
     def get_daily_prices(self,*args,**kw):
         raise AssertionError("frozen synthetic daily history not supplied through broker")
 
@@ -291,7 +317,7 @@ def row_hits(statement):
 
 @pytest.mark.parametrize("count",(5,10,15))
 @pytest.mark.parametrize("case_rep",(0,1,2,3))
-@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous"))
+@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy"))
 def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_rep,case_kind,caplog):
     from trader.us.db import repos
     from trader.us.runner import trade_tick_runner
@@ -355,7 +381,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
     monkeypatch.setattr("trader.us.portfolio_cluster_guard.evaluate_portfolio_cluster_guard",lambda *a,**kw:{
        "portfolio_cluster_guard_status":"OK","portfolio_ai_tech_weight":0.,
        "portfolio_cluster_cap_violations":[],"cluster_guard_trim_intents":[],"cluster_guard_trim_notional":0.})
-    seen=[]; positive={"enabled":False,"accepted":[]}
+    seen=[]; positive={"enabled":False,"accepted":[],"acceptor_calls":0,"acceptor_denials":[]}
     def entries(self,*args,**kwargs):
         viewed=args[6];seen.extend(str(row["symbol"]) for row in viewed)
         self.last_entry_diagnostics={"blocked":[],"accepted":0}
@@ -380,6 +406,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 "position_state":"NEW","position_lifecycle_id":cycle,"position_cycle_id":cycle,
                 "portfolio_epoch_id":PORTFOLIO,"trading_epoch_id":EPOCH,"broker_account_hash":digest,"meta":meta,
                 "score_final":.95,"trend_score":.9,"rank_final30":1}
+        positive["acceptor_calls"]+=1
         accepted=kwargs["intent_acceptor"](intent)
         self.last_entry_diagnostics["accepted"]=int(accepted.allowed)
         if accepted.allowed:
@@ -387,8 +414,22 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             if "ready_at" not in positive: positive["ready_at"]=time.perf_counter()
             return [intent]
         self.last_entry_diagnostics["blocked"]=[{"symbol":symbol,"reason":str(getattr(accepted,"reason","UNKNOWN"))}]
+        positive["acceptor_denials"].append(str(getattr(accepted,"reason","UNKNOWN")))
         return []
-    monkeypatch.setattr(USPb1Engine,"evaluate_entries",entries)
+    original_entry_evaluation=USPb1Engine.evaluate_entries
+    actual_entry_observations=[]
+    def measured_real_entry(self,*args,**kwargs):
+        viewed=args[6];seen.extend(str(row["symbol"]) for row in viewed)
+        entered=time.perf_counter()
+        intents=original_entry_evaluation(self,*args,**kwargs)
+        diagnostics=self.last_entry_diagnostics or {}
+        actual_entry_observations.append(dict(
+            elapsed=time.perf_counter()-entered,input_symbols=sorted(str(row["symbol"]) for row in viewed),
+            phase2_symbols=sorted(set(diagnostics.get("phase2_started_symbols") or [])),
+            blocked=[(x.get("symbol"),x.get("reason")) for x in diagnostics.get("blocked",[]) if isinstance(x,dict)],
+            intents=[(x.get("symbol"),x.get("qty"),x.get("side")) for x in intents]))
+        return intents
+    monkeypatch.setattr(USPb1Engine,"evaluate_entries",measured_real_entry if case_kind=="strategy" else entries)
     monkeypatch.setattr(trade_tick_runner,"_get_strategy_engine",lambda **kw:USPb1Engine(**kw))
     rows=[{"symbol":s,"exchange":"NASDAQ","score":.95-i*.003,"score_final":.95-i*.003,"trend_score":.9,
            "theme_cluster":"OTHER","rank_final30":i+1,"classification_source":"locked_final30_fixture",
@@ -398,6 +439,43 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
       "final30_trade_ready":True,"cluster_contract_ok":True,"cap_violations":[],"trade_block_reason":"",
       "rotation_regime":"BROAD_UP","allow_new_buy":True,"allow_ai_tech_buy":True,
       "capital_scale":1.,"max_new_positions":3,"effective_max_new_positions":3}}
+    if case_kind=="strategy":
+        from trader.us import path_contract
+        from trader.us.entry_timing import opening_observer as observer
+        from trader.us.prep_contract import _compute_final30_hash
+        monkeypatch.setenv("US_LOCKED_PREP_UNIVERSE_ENABLED","1")
+        monkeypatch.setattr(observer,"_US_PROJECT_ROOT",tmp_path)
+        verified_scope=observer.resolve_locked_scope(env="practice")
+        monkeypatch.setenv("US_ENTRY_WINDOW_SCOPE",verified_scope)
+        # Exercise the real PREP lock admission + native minute persistence
+        # with a synthetic no-rebound market; actual entry engine not stubbed.
+        for row in rows:
+            row.update(strategy_owner="US_STANDARD",entry_style_selected="ENTRY_PULLBACK",
+                       entry_reason="ENTRY_PULLBACK",entry_strategy="us_pb1",entry_signal_type="pullback")
+            provider.quote_override[row["symbol"]]=100.0
+        contract={"market":"US","env":"practice","trade_date":TD,"contract_ok":True,
+                  "entry_can_proceed":1,"run_revision":"a"*40,
+                  "final30_hash":_compute_final30_hash({"final30_scored":rows})}
+        contract_path=tmp_path/"prep_contract.json";final_path=tmp_path/"final30_scored.json"
+        contract_path.write_text(json.dumps(contract));final_path.write_text(json.dumps({"env":"practice","trade_date":TD,"final30_scored":rows}))
+        monkeypatch.setattr(path_contract,"us_prep_contract_path",lambda *_:contract_path)
+        monkeypatch.setattr(path_contract,"us_final30_scored_path",lambda *_:final_path)
+        at=NOW.astimezone(ZoneInfo("America/New_York"))
+        lock_stats=observer.publish_prep_collection_priority(env="practice",scope=verified_scope,trade_date=TD,rows=rows,
+              contract=contract,now_epoch=at.replace(hour=8,minute=30).timestamp())
+        assert (lock_stats["hot"],lock_stats["warm"])==(4,4),lock_stats
+        db=observer.open_store(observer.store_path(env="practice",account_scope=verified_scope,trade_date=TD))
+        try:
+            first=at.replace(hour=9,minute=30,second=0,microsecond=0)
+            for row in rows:
+                bars=[]
+                for offset in range(50):
+                    minute=first+timedelta(minutes=offset)
+                    bars.append(dict(xymd=minute.strftime("%Y%m%d"),xhms=minute.strftime("%H%M%S"),
+                         open="100.00",high="100.25",low="99.95",last="100.00",evol="1000",eamt="100000"))
+                assert observer.persist_bars(db,trade_date=TD,symbol=row["symbol"],owner="US_STANDARD",
+                       native_rows=bars,now_et=at)==50
+        finally:db.close()
     scope=repos._us_execution_claim_scope();assert scope["trading_epoch_id"]==EPOCH
     generation=str(uuid.uuid4());monkeypatch.setenv("US_STAGE4_EXPECTED_GENERATION",generation)
     context=mp.get_context("fork")
@@ -431,7 +509,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
         try: module=importlib.import_module(mod);getattr(module,name)
         except (ModuleNotFoundError,AttributeError):continue
         instrument(module,name,key,success)
-    passes=[];sell_observed={}
+    passes=[];sell_observed={};protection_callbacks=[]
     orig_generate=us_exit_engine.generate_exit_intents
     from functools import wraps
     @wraps(orig_generate)
@@ -442,6 +520,29 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 if intent.get("side")=="SELL":sell_observed.setdefault(str(intent.get("symbol")),float(mono))
                 return callback(intent,mono)
             kw["on_sell_ready"]=observed
+        coverage_cb=kw.get("on_protection_evaluated")
+        if coverage_cb:
+            def observe_coverage(pos,outcome,completed):
+                from trader.us.runner import protection_coverage as pc
+                from trader.us.entry_exit_contract import us_entry_exit_contract_integrity_state
+                quote=pos.get("exit_quote_evidence") or {}
+                # Synthetic fixture only; no account/raw identity logged.
+                key=pc._key(pos)
+                at=quote.get("asof_epoch")
+                if not isinstance(at,(int,float)):
+                    try:at=datetime.fromisoformat(str(quote.get("asof")).replace("Z","+00:00")).timestamp()
+                    except (ValueError,TypeError):at=None
+                protection_callbacks.append(dict(symbol=pos.get("symbol"),outcome=outcome,completed=completed,
+                     identity_token=hashlib.sha256(repr(key).encode()).hexdigest() if key else None,
+                     qty=pos.get("qty"),quote_source=quote.get("source"),quote_quality=quote.get("quality"),
+                     quote_age_seconds=time.time()-at if at is not None else None,
+                     quote_price=quote.get("price"),resolved_price=pos.get("resolved_current_price"),
+                     resolved_entry_price=pos.get("resolved_entry_price"),
+                     contract_state=us_entry_exit_contract_integrity_state(pos,pos.get("meta")),
+                     exit_resolution_failed=bool(pos.get("exit_resolution_failed")),
+                     visibility=pos.get("epoch_visibility_status")))
+                return coverage_cb(pos,outcome,completed)
+            kw["on_protection_evaluated"]=observe_coverage
         result=orig_generate(*a,**kw)
         passes.append({"trend":bool(kw.get("include_trend_time",True)),
              "symbols":sorted(x["symbol"] for x in kw.get("prepared_snapshots",[])),
@@ -477,26 +578,43 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             monitor_scope={"env":"practice","account_digest":hashlib.sha256(account.encode()).hexdigest(),"trading_epoch_id":EPOCH}
             monitor=PersistentProtectionCoverage(directory=tmp_path/"coverage",scope=monitor_scope,trade_date=TD,session="am",now=time.monotonic())
             reports=[]
+            prior_protection_balance=None
             def observed_tick(i,interval,monitor,session="am"):
+                nonlocal prior_protection_balance
                 ready(("cycle",broker.raw,broker.positions),allow_pending=True)
                 old=monitor.check(time.monotonic(),force=True)
                 blocked=bool(old.get("entry_blocked"))
                 before_calls=len(broker.calls); before_balance=provider.balance_calls
-                seen.clear();passes.clear();sell_observed.clear()
+                seen.clear();passes.clear();sell_observed.clear();protection_callbacks.clear()
                 captured.clear();hits.clear()
                 sa.event.listen(engine,"before_cursor_execute",sql_counter)
                 try:
                     t=time.perf_counter()
+                    import inspect
+                    proof_args={}
+                    if "require_protection_coverage" in inspect.signature(trade_tick_runner.run_trade_tick).parameters:
+                        proof_args.update(require_protection_coverage=True,
+                            protection_account_scope={"env":"practice","account_digest":monitor_scope["account_digest"]},
+                            prior_protection_balance_proof=prior_protection_balance)
+                        if "protection_progress" in inspect.signature(trade_tick_runner.run_trade_tick).parameters and hasattr(monitor,"observe_progress"):
+                            proof_args["protection_progress"]=lambda evidence: monitor.observe_progress(
+                                {"protection_coverage":evidence},time.monotonic())
                     result=tick(i,interval=interval,session=session,entry_can_proceed=not blocked,
                        session_entry_allowed=not blocked,
                        entry_block_reason="PROTECTION_COVERAGE_UNVERIFIED" if blocked else "",
                        session_run_id="validation-"+session,session_generation=1 if session=="am" else 2,
-                       tick_id="validation-"+session+"-"+str(i))
+                       tick_id="validation-"+session+"-"+str(i),**proof_args)
+                    prior_protection_balance=result.get("_protection_balance_proof")
+
                     elapsed=time.perf_counter()-t
                 finally:sa.event.remove(engine,"before_cursor_execute",sql_counter)
                 snapshot=monitor.observe_tick(result,time.monotonic())
                 evidence=result.get("protection_coverage") or {}
                 qualified=sum(e.get("status")=="VALID_EVALUATION" for e in evidence.get("evaluations",[]))
+                from collections import Counter
+                expected_keys={hashlib.sha256(repr(tuple(k)).encode()).hexdigest() for k in evidence.get("roster",[]) if isinstance(k,(list,tuple))}
+                callback_summary=[dict(d,roster_match=d["identity_token"] in expected_keys) for d in protection_callbacks]
+                evaluation_reasons=dict(Counter((e.get("status") or "MISSING")+":"+(e.get("reason") or "MISSING") for e in evidence.get("evaluations",[])))
                 new_calls=broker.calls[before_calls:]
                 if blocked:
                     assert not any(x[0]=="BUY" for x in new_calls),("false BUY under parent fence",i,result)
@@ -506,7 +624,9 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 row=dict(count=count,case_rep=case_rep,case_kind=case_kind,tick=i,session=session,interval=interval,
                     entry_fenced=blocked,actual_entry_eval=bool(seen),seen=sorted(set(seen)),
                     full_roster=bool(evidence.get("roster_full_snapshot")),authoritative=bool(evidence.get("roster_authoritative")),
-                    qualified_evaluations=qualified,tracked_active=snapshot.get("active_count",0),coverage_status=snapshot.get("status"),
+                    qualified_evaluations=qualified,evaluation_reasons=evaluation_reasons,
+                    protection_callbacks=copy.deepcopy(callback_summary),
+                    tracked_active=snapshot.get("active_count",0),coverage_status=snapshot.get("status"),
                     entry_blocked_after=bool(snapshot.get("entry_blocked")),gap_sec=snapshot.get("max_gap_sec"),
                     max_confirmed_gap_sec=snapshot.get("max_confirmed_gap_sec"),balance_reads=provider.balance_calls-before_balance,
                     broker_calls=new_calls,tick_wall_sec=elapsed,sql=dict(captured),result_status=result.get("status"),
@@ -527,15 +647,61 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 # Full ordinary reconcile and protection signal with entry eligible
                 # only if the parent proof permits it.
                 r,s=observed_tick(2,1,monitor)
-                pending=broker.calls
+                pending=list(broker.calls)
                 assert sum(x[0]=="SELL" and x[1]=="AAPL" for x in pending)<=1,pending
                 assert sum(x[0]=="BUY" for x in pending)<=1,pending
                 assert all(x[2]>0 for x in pending)
+                signal_tick=dict(reports[-1]); initial_signals=dict(observed_signal=bool(sell_observed),
+                                      buy_reached_acceptor=bool(positive["acceptor_calls"]))
+                # A submitted protective SELL invalidates the coverage proof
+                # for BUY. A valid later fresh authoritative roster is required.
+                # Record real native-settlement evidence for each fake ACK.
+                native_rows=list(raw)
+                for side,symbol,qty,price in pending:
+                    if side=="SELL":
+                        assert symbol=="AAPL" and qty==6,pending
+                        positions[:]=[p for p in positions if p["symbol"]!="AAPL"]
+                        no="990002";venue="NASD";side_code="01"
+                    else:
+                        assert symbol=="GD" and qty==8,pending
+                        no="990001";venue="NYSE";side_code="02"
+                        positions.append({"symbol":symbol,"exchange":"NYSE","qty":qty,"holding_qty":qty,
+                           "orderable_qty":qty,"sellable_qty":qty,"avg_cost":price,"entry_price":price,
+                           "current_px":price,"current_price_usd":price,"avg_price_usd":price,
+                           "market_value_usd":qty*price,"balance_source":"kis_balance_authoritative","meta":{}})
+                    native_rows.append({"pdno":symbol,"ovrs_excg_cd":venue,"sll_buy_dvsn_cd":side_code,
+                        "odno":no,"ord_dt":TD.replace("-",""),"ord_tmd":"102000","ft_ord_qty":str(qty),
+                        "ft_ccld_qty":str(qty),"nccs_qty":"0","ft_ccld_unpr3":str(price),"status":"FILLED"})
+                broker.raw=native_rows
+                terminal=ready(("cycle",native_rows,positions),allow_pending=True)
+                if terminal["unresolved_count"]:
+                    terminal=ready(("cycle",native_rows,positions),allow_pending=True)
+                assert not terminal["unresolved_count"],terminal
+                for side,sym,qty,price in pending:
+                    with engine.connect() as c:
+                        proof=c.execute(text("""SELECT o.status,o.qty_requested,o.qty_filled,f.qty AS fill_qty
+                            FROM us_orders o JOIN us_fills f ON f.client_order_key=o.client_order_key
+                            WHERE o.symbol=:s AND o.side=:side AND o.trade_date=:td"""),
+                            {"s":sym,"side":side,"td":TD}).mappings().one()
+                    assert proof["status"]=="FILLED" and int(proof["qty_requested"])==int(proof["qty_filled"])==int(proof["fill_qty"])==qty,proof
+                positive["enabled"]=False
+                r,s=observed_tick(3,1,monitor)
+                assert broker.calls==pending,(r,broker.calls)
+                # Re-evaluate only current signal after exact new roster;
+                # not a blind resend of prior unattempted BUY.
+                if not any(x[0]=="BUY" for x in pending):
+                    positive["enabled"]=True
+                    r,s=observed_tick(4,1,monitor)
+                assert sum(x[0]=="SELL" and x[1]=="AAPL" for x in broker.calls)<=1,broker.calls
+                assert sum(x[0]=="BUY" for x in broker.calls)<=1,broker.calls
                 print("US_P0_SIMULTANEOUS_RESULT="+json.dumps(dict(count=count,case_rep=case_rep,
-                    attempted_positive_signal=True,buy_reached_acceptor=bool(positive["accepted"]),
+                    attempted_positive_signal=True,buy_reached_acceptor=initial_signals["buy_reached_acceptor"],
+                    buy_accepted_on_signal_tick=any(x[0]=="BUY" for x in pending),buy_denials=positive["acceptor_denials"],
                     protection_sell_calls=[x for x in pending if x[0]=="SELL"],buy_calls=[x for x in pending if x[0]=="BUY"],
-                    coverage_gate_passed=not reports[-1]["entry_fenced"],observed_signal=bool(sell_observed),
-                    duplicate_orders=0,tick_wall_sec=reports[-1]["tick_wall_sec"]),sort_keys=True))
+                    coverage_gate_passed=not signal_tick["entry_fenced"],observed_signal=initial_signals["observed_signal"],
+                    current_buy_acceptor_after_fresh_balance=bool(positive["acceptor_calls"]),
+                    final_buy_calls=[x for x in broker.calls if x[0]=="BUY"],
+                    native_economics_proven=len(pending),duplicate_orders=0,tick_wall_sec=signal_tick["tick_wall_sec"]),sort_keys=True))
                 return
             # One full and two regular skips (tick 2 and 4 on interval 3),
             # recovery after a failed complete-balance read and AM->PM restore.
@@ -550,6 +716,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             # A resumed session must not inherit stale execution authority.
             monitor.end(time.monotonic())
             pm=PersistentProtectionCoverage(directory=tmp_path/"coverage",scope=monitor_scope,trade_date=TD,session="afternoon",now=time.monotonic())
+            prior_protection_balance=None
             inherited=pm.check(time.monotonic(),force=True)
             assert inherited.get("entry_blocked"),("handoff inherited execution rights",inherited)
             r,s=observed_tick(7,1,pm,"afternoon")
@@ -560,7 +727,8 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             print("US_P0_COVERAGE_RESULT="+json.dumps(dict(count=count,case_rep=case_rep,
                 actual_entry_eval_count=sum(x["actual_entry_eval"] for x in reports),
                 skipped_ticks=[x for x in reports if x["tick"] in {2,4}],
-                recovered_buy_reached_acceptor=bool(positive["accepted"]),
+                recovered_buy_reached_acceptor=bool(positive["acceptor_calls"]),recovered_buy_accepted=bool(positive["accepted"]),
+                buy_denials=positive["acceptor_denials"],
                 buy_calls=broker.calls,duplicate_orders=0,
                 handoff_status=inherited.get("handoff_status"),
                 max_gap_sec=reports[-1]["gap_sec"],final_status=reports[-1]["coverage_status"]),sort_keys=True))

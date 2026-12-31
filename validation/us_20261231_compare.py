@@ -25,7 +25,24 @@ arms=("baseline","candidate")
 out={"scope":"actual scheduled production Tick entrypoint + isolated PG + fake native broker; synthetic time/data, not KIS/home operation","kind":kind,"fixture_rc":fixture_rc,"overall_target_verified":False}
 passed=fixture_rc==0
 expected={(n,r) for n in (5,10,15) for r in (0,1,2,3)}
-if kind in ("coverage","simultaneous"):
+if kind=="strategy":
+    records={a:bykey(rows(a,"US_P0_ACTUAL_STRATEGY="),("count","case_rep","replicate")) for a in arms}
+    expected_strategy={(n,r,k) for n,r in expected for k in range(4)}
+    exact=all(set(records[a])==expected_strategy for a in arms)
+    mismatch=[]
+    for k in set(records["baseline"]) & set(records["candidate"]):
+        a,b=(records[x][k] for x in arms)
+        def identity(r):
+            return (r["candidate_symbols"],r["broker_calls"],[(x["input_symbols"],x["phase2_symbols"],x["blocked"],x["intents"]) for x in r["entry_observations"]])
+        if identity(a)!=identity(b):mismatch.append(k)
+    out.update(complete=exact,decision_economic_mismatch=mismatch,
+         real_strategy=True,
+         phase2_covered={a:{str(n):[len(x["entry_observations"][0]["phase2_symbols"]) for k,x in records[a].items() if k[0]==n] for n in (5,10,15)} for a in arms},
+         timing={a:{str(n):dict(tick=stats([x["tick_wall_sec"] for x in records[a].values() if x["count"]==n and not x["warmup"]]),
+             entry=stats([sum(q["elapsed"] for q in x["entry_observations"]) for x in records[a].values() if x["count"]==n and not x["warmup"]])) for n in (5,10,15)} for a in arms})
+    passed=passed and exact and not mismatch and all(
+        len(x["entry_observations"][0]["phase2_symbols"])==8 for a in arms for x in records[a].values())
+elif kind in ("coverage","simultaneous"):
     marker="US_P0_COVERAGE_RESULT=" if kind=="coverage" else "US_P0_SIMULTANEOUS_RESULT="
     raw={s:rows(s,marker) for s in arms}
     tick={s:rows(s,"US_P0_COVERAGE_INTEGRATED=") for s in arms}
@@ -37,14 +54,15 @@ if kind in ("coverage","simultaneous"):
     if kind=="coverage":
         out["candidate_skip_recovered"]=exact and all(all(not t["entry_blocked_after"] for t in x["skipped_ticks"]) for x in raw["candidate"])
         out["candidate_buy_acceptor_reached"]=exact and all(x["recovered_buy_reached_acceptor"] for x in raw["candidate"])
-        out["candidate_max_gap_le_60"]=exact and all(float(x.get("max_gap_sec") or 1e99)<=60 for x in raw["candidate"])
+        out["candidate_max_gap_le_60"]=exact and all(x.get("max_gap_sec") is not None and float(x["max_gap_sec"])<=60 for x in raw["candidate"])
         # A valid signal should reach risk after real evidence; no BUY required
         # if independent safety/strategy checks deny execution.
         passed=passed and out["candidate_skip_recovered"] and out["candidate_buy_acceptor_reached"] and out["candidate_max_gap_le_60"]
     else:
-        out["candidate_buy_acceptor_reached"]=exact and all(x["buy_reached_acceptor"] for x in raw["candidate"])
+        out["candidate_buy_acceptor_reached"]=exact and all(x["current_buy_acceptor_after_fresh_balance"] for x in raw["candidate"])
+        out["candidate_initial_gate_valid"]=exact and all(x["coverage_gate_passed"] for x in raw["candidate"])
         out["candidate_protective_send"]=exact and all(len(x["protection_sell_calls"])==1 for x in raw["candidate"])
-        passed=passed and out["candidate_buy_acceptor_reached"] and out["candidate_protective_send"]
+        passed=passed and out["candidate_buy_acceptor_reached"] and out["candidate_initial_gate_valid"] and out["candidate_protective_send"]
     passed=passed and exact and out["safety_zero_duplicate"]
 else:
     stable={s:bykey(rows(s,"US_P0_SCHEDULED_NATIVE="),("count","case_rep","replicate")) for s in arms}
