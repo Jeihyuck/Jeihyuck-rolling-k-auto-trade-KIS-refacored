@@ -19,6 +19,7 @@ class IsolatedUSReceiptRuntime:
     def __init__(self, *, scope, gateway, cash_gate, sell_outcomes, buy_outcomes, native_events=None):
         self.scope, self.g, self.engine = scope, gateway, gateway.engine
         self.account = sha256(scope.account.encode()).hexdigest()
+        self._exact_receive_proof = None
         self.sell = IsolatedSettlementInbox(gateway,cash_gate=cash_gate,tqqq_stage_tables=(sell_outcomes,native_events) if native_events is not None else None)
         self.buy = IsolatedBuySettlementInbox(cash_gate,tqqq_stage_tables=(sell_outcomes,native_events) if native_events is not None else None)
         self.routes = {
@@ -33,13 +34,16 @@ class IsolatedUSReceiptRuntime:
         return discover_pending_receipts(self.g, self.scope, cursor=cursor,
             attempt_limit=attempt_limit, receipt_limit=receipt_limit, current_only=current_only)
 
-    def _linked(self, *, side, identity, symbol, attempt_id, client_key, _connection=None, _expected_qty=None):
+    def _validate_link_scope(self, *, side, identity, symbol, attempt_id, client_key):
         if (not isinstance(side, str) or side not in self.routes or not isinstance(identity, SemanticActionIdentity)
                 or identity.env != "practice" or identity.market != "US"
                 or identity.account_id != self.account or identity.trading_epoch_id != self.scope.epoch
                 or identity.trade_date != self.scope.trading_date
                 or any(not isinstance(v, str) or not v for v in (symbol, attempt_id, client_key))):
             raise SettlementConflict("US_RECEIPT_SCOPE_UNPROVEN")
+
+    def _linked(self, *, side, identity, symbol, attempt_id, client_key, _connection=None, _expected_qty=None):
+        self._validate_link_scope(side=side,identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
         inbox, outcome, reservation, qty = self.routes[side]
         journal = self.g.dispatch_journal
         # All three identities are durable and immutable across restart.
@@ -75,6 +79,17 @@ class IsolatedUSReceiptRuntime:
     def receive(self, *, identity, symbol, attempt_id, observation, authoritative_fill):
         if not isinstance(observation, SettlementObservation) or observation.currency != "USD":
             raise SettlementConflict("US_RECEIPT_NATIVE_ECONOMICS_UNPROVEN")
+        self._validate_link_scope(side=observation.side,identity=identity,symbol=symbol,attempt_id=attempt_id,
+                                  client_key=observation.client_order_key)
+        from .us_exact_receive_proof import ExactUSReceiveProof,eligible
+        if eligible(identity,observation,authoritative_fill):
+            if self._exact_receive_proof is None:self._exact_receive_proof=ExactUSReceiveProof(self.g,self.routes["SELL"][1])
+            digest=self._exact_receive_proof.read(identity,symbol,attempt_id,observation)
+            if digest is not None:return digest
+            # This snapshot proved the link but not the existing APPLIED
+            # optimization. The original locked receive remains authoritative.
+            return self.sell.receive(identity=identity,symbol=symbol,attempt_id=attempt_id,observation=observation,
+                                     authoritative_fill=authoritative_fill,_skip_us_exact_replay=True)
         inbox = self._linked(side=observation.side, identity=identity, symbol=symbol,
                              attempt_id=attempt_id, client_key=observation.client_order_key)
         return inbox.receive(identity=identity, symbol=symbol, attempt_id=attempt_id,
