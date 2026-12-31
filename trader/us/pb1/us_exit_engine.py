@@ -1361,6 +1361,7 @@ def prepare_exit_position_snapshots(
     *,
     on_snapshot_ready=None,
     advance_soft_confirmation: bool = True,
+    evaluation_only_callback: bool = False,
 ) -> list[dict]:
     from trader.us.symbols import normalize_us_exchange
     from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
@@ -1437,6 +1438,7 @@ def prepare_exit_position_snapshots(
     # caller callback may route; all risk writes stay on this same thread.
     _stream_ready = (
         _pool is not None and on_snapshot_ready is not None
+        and not evaluation_only_callback
         and os.getenv("WSL_RUN_MARKET", "").upper() == "US"
         and os.getenv("US_ORDER_ARMED", "0").lower() in {"1", "true", "yes", "on"}
         and os.getenv("US_EXIT_READY_FIRST_ENABLED", "1") == "1"
@@ -1461,6 +1463,12 @@ def prepare_exit_position_snapshots(
                 remaining.remove(i)
                 yield i, positions[i]
     _completed_snapshots = []
+    deferred_evaluations = []
+    def _flush_evaluation_only():
+        if on_snapshot_ready is not None:
+            for item in deferred_evaluations:
+                on_snapshot_ready(item)
+            deferred_evaluations.clear()
     try:
         for _position_index, original_pos in _position_order():
             _snapshot_start_mono = time.monotonic()
@@ -1759,7 +1767,15 @@ def prepare_exit_position_snapshots(
                 # Callback exceptions propagate to the caller, which must fail
                 # closed: it can no longer assume every snapshot was evaluated.
                 # Risk state has already been persisted once for this position.
-                on_snapshot_ready(pos)
+                if evaluation_only_callback:
+                    # Keep original portfolio ordering and quote deadline.
+                    # Do not spend evaluator time while another native quote
+                    # future is pending: that could change the quote cohort.
+                    deferred_evaluations.append(pos)
+                    if _pool is None or all(f.done() for f in _quote_futures.values()):
+                        _flush_evaluation_only()
+                else:
+                    on_snapshot_ready(pos)
     finally:
         if _pool is not None:
             # Never block exits on an already timed-out read-only quote.
@@ -1770,8 +1786,81 @@ def prepare_exit_position_snapshots(
                 if not _future.done():
                     _future.cancel()
             _pool.shutdown(wait=False, cancel_futures=True)
+    # A pending/timeout quote is already handled by the identical original
+    # read/cleanup path. Finish evaluation of only actually prepared rows.
+    if evaluation_only_callback:
+        _flush_evaluation_only()
     # Return historical portfolio order for downstream non-stream arbitration.
     return [pos for _, pos in sorted(_completed_snapshots)]
+
+
+class ExitEvaluationBatchReport:
+    """One invocation's aggregate diagnostics, never a source of order truth."""
+    def __init__(self):
+        self.positions_count = self.exit_intents_count = self.hold_count = 0
+        self.sell_explanations = []
+        self.hold_explanations = []
+        self.closed = False
+
+    def add(self, positions_count, exit_intents_count, hold_count,
+            sell_explanations, hold_explanations):
+        if self.closed:
+            raise RuntimeError("US_EXIT_REPORT_ALREADY_FINISHED")
+        self.positions_count += positions_count
+        self.exit_intents_count += exit_intents_count
+        self.hold_count += hold_count
+        self.sell_explanations.extend(sell_explanations)
+        self.hold_explanations.extend(hold_explanations)
+
+    def finish(self):
+        if self.closed:
+            raise RuntimeError("US_EXIT_REPORT_ALREADY_FINISHED")
+        self.closed = True
+        _emit_exit_evaluation_summary(self.positions_count, self.exit_intents_count,
+            self.hold_count, self.sell_explanations, self.hold_explanations)
+
+
+def _emit_exit_evaluation_summary(positions_count, exit_intents_count, hold_count,
+                                  sell_explanations, hold_explanations):
+    logger.info(
+        "[US_EXIT][SKIP_SUMMARY] "
+        "positions_total=%d evaluated=%d exit_intents=%d hold=%d "
+        "skipped_price_fetch_failed=%d skipped_price_nonpositive=%d",
+        positions_count,
+        positions_count,
+        exit_intents_count,
+        hold_count,
+        0,
+        0,
+    )
+    if exit_intents_count == 0:
+        logger.info("[US_EXIT][NO_SIGNAL] no exit intents generated positions=%d", positions_count)
+    logger.info("[US_EXIT][INTENTS] count=%d", exit_intents_count)
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # Explanation Quality Validation
+    # ─────────────────────────────────────────────────────────────────────────
+    all_explanations = sell_explanations + hold_explanations
+    if all_explanations:
+        quality_report = validate_explanations_batch(all_explanations)
+        logger.info(
+            "[US_EXIT][EXPLANATION_QUALITY] total=%d full=%d partial=%d minimal=%d missing=%d summary=%s warning=%s",
+            quality_report["total_count"],
+            quality_report["full_count"],
+            quality_report["partial_count"],
+            quality_report["minimal_count"],
+            quality_report["missing_count"],
+            quality_report["quality_summary"],
+            quality_report["quality_warning"],
+        )
+        
+        if quality_report["quality_warning"]:
+            logger.warning(
+                "[US_EXIT][EXPLANATION_QUALITY_WARNING] %s",
+                quality_report["quality_summary"],
+            )
+    else:
+        logger.warning("[US_EXIT][EXPLANATION_QUALITY] no explanations generated")
 
 
 def _evaluate_exit_intents_from_snapshots(
@@ -1781,6 +1870,7 @@ def _evaluate_exit_intents_from_snapshots(
     include_trend_time: bool = True,
     on_sell_ready=None,
     on_protection_evaluated=None,
+    batch_report=None,
 ) -> list[dict]:
     intents: list[dict] = []
     sell_explanations: list[dict] = []
@@ -2018,47 +2108,14 @@ def _evaluate_exit_intents_from_snapshots(
             except Exception:
                 logger.warning("[US_EXIT][COVERAGE_OBSERVATION_FAILED] symbol=%s", symbol)
 
-    exit_intents_count = len(intents)
-    logger.info(
-        "[US_EXIT][SKIP_SUMMARY] "
-        "positions_total=%d evaluated=%d exit_intents=%d hold=%d "
-        "skipped_price_fetch_failed=%d skipped_price_nonpositive=%d",
-        len(snapshots or []),
-        len(snapshots or []),
-        exit_intents_count,
-        hold_count,
-        0,
-        0,
-    )
-    if exit_intents_count == 0:
-        logger.info("[US_EXIT][NO_SIGNAL] no exit intents generated positions=%d", len(snapshots or []))
-    logger.info("[US_EXIT][INTENTS] count=%d", exit_intents_count)
-
-    # ─────────────────────────────────────────────────────────────────────────
-    # Explanation Quality Validation
-    # ─────────────────────────────────────────────────────────────────────────
-    all_explanations = sell_explanations + hold_explanations
-    if all_explanations:
-        quality_report = validate_explanations_batch(all_explanations)
-        logger.info(
-            "[US_EXIT][EXPLANATION_QUALITY] total=%d full=%d partial=%d minimal=%d missing=%d summary=%s warning=%s",
-            quality_report["total_count"],
-            quality_report["full_count"],
-            quality_report["partial_count"],
-            quality_report["minimal_count"],
-            quality_report["missing_count"],
-            quality_report["quality_summary"],
-            quality_report["quality_warning"],
-        )
-        
-        if quality_report["quality_warning"]:
-            logger.warning(
-                "[US_EXIT][EXPLANATION_QUALITY_WARNING] %s",
-                quality_report["quality_summary"],
-            )
-    else:
-        logger.warning("[US_EXIT][EXPLANATION_QUALITY] no explanations generated")
-
+    # A stream may evaluate one ordered symbol at a time but should emit
+    # the same one batch summary, not N independent log/quality reports.
+    # Per-symbol signal and coverage callbacks remain synchronous above.
+    report = batch_report if batch_report is not None else ExitEvaluationBatchReport()
+    report.add(len(snapshots or []), len(intents), hold_count,
+               sell_explanations, hold_explanations)
+    if batch_report is None:
+        report.finish()
     return intents
 
 
@@ -2071,8 +2128,21 @@ def generate_exit_intents(
     include_trend_time: bool = True,
     on_sell_ready=None,
     on_protection_evaluated=None,
+    batch_report: ExitEvaluationBatchReport | None = None,
 ) -> list[dict]:
     """보유 포지션 전체에 대해 청산 조건 평가."""
+    if batch_report is not None:
+        if positions or prepared_snapshots is None or include_trend_time:
+            raise ValueError("US_EXIT_REPORT_SAFETY_STREAM_ONLY")
+        # Actual stream invokes the known, same safety evaluator directly.
+        # Avoid repeated introspection and batch logging per symbol; all risk
+        # writes, policy decisions and per-position callbacks are unchanged.
+        return _evaluate_exit_intents_from_snapshots(
+            prepared_snapshots, now=now, include_trend_time=False,
+            on_sell_ready=on_sell_ready,
+            on_protection_evaluated=on_protection_evaluated,
+            batch_report=batch_report,
+        )
     if not positions and not prepared_snapshots:
         logger.info("[US_EXIT][NO_SIGNAL] positions=0")
         return []

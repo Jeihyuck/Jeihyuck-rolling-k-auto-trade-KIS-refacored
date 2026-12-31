@@ -3373,10 +3373,9 @@ def run_trade_tick(
         else:
             from trader.us.pb1.us_exit_engine import prepare_exit_position_snapshots, generate_exit_intents as _gen_exit_from_snapshots
             import inspect as _exit_inspect
-            _exit_observer_supported = (
-                "on_sell_ready" in _exit_inspect.signature(_gen_exit_from_snapshots).parameters
-            )
-            def _gen_pb1_observed(snapshots, *, include_trend_time, phase, evaluation_now=None):
+            _exit_parameters = _exit_inspect.signature(_gen_exit_from_snapshots).parameters
+            _exit_observer_supported = "on_sell_ready" in _exit_parameters
+            def _gen_pb1_observed(snapshots, *, include_trend_time, phase, evaluation_now=None, batch_report=None):
                 kwargs = dict(
                     prepared_snapshots=snapshots, include_trend_time=include_trend_time,
                 )
@@ -3386,8 +3385,10 @@ def run_trade_tick(
                     )
                 else:
                     logger.info("[US_EXIT][OBSERVATION_UNSUPPORTED] phase=%s", phase)
-                if "on_protection_evaluated" in _exit_inspect.signature(_gen_exit_from_snapshots).parameters:
+                if "on_protection_evaluated" in _exit_parameters:
                     kwargs["on_protection_evaluated"] = _observe_protection
+                if batch_report is not None:
+                    kwargs["batch_report"] = batch_report
                 return _gen_exit_from_snapshots([], provider=None, now=evaluation_now or now, **kwargs)
 
             _pb1_positions = exclude_non_standard(current_positions)
@@ -3433,6 +3434,28 @@ def run_trade_tick(
                 and _exit_observer_supported
             )
             _pilot_safety_intents: list[dict] = []
+            # Safe evaluation-only stream, not another early submit pilot.
+            # Preserve original fixed evaluation clock, quote cohort, state
+            # writes, owner separation and end-of-pass order arbitration.
+            _evaluation_only_stream = None
+            if (
+                not _early_pilot_enabled and not _profit_wakeup
+                and not offline and not force_now and not signal_only
+                and env == "practice" and os.getenv("KIS_ENV","practice").lower()=="practice"
+                and os.getenv("WSL_RUN_MARKET","").upper()=="US"
+                and os.getenv("US_STREAM_PB1_SAFETY_EVALUATION_ENABLED","1")=="1"
+                and _exit_observer_supported and "batch_report" in _exit_parameters
+                and "evaluation_only_callback" in _exit_inspect.signature(prepare_exit_position_snapshots).parameters
+                and all(_sym and _count==1 for _sym,_count in _pb1_symbol_counts.items())
+                and _pb1_positions
+            ):
+                from trader.us.runner.ordered_safety_decisions import OrderedSafetyDecisionStream
+                from trader.us.pb1.us_exit_engine import ExitEvaluationBatchReport
+                _safety_report = ExitEvaluationBatchReport()
+                _evaluation_only_stream = OrderedSafetyDecisionStream(
+                    lambda snapshots: _gen_pb1_observed(
+                        snapshots,include_trend_time=False,phase="safety",batch_report=_safety_report),
+                    on_finish=_safety_report.finish)
             if _early_pilot_enabled:
                 # Required for the *actual* winner-to-HTTP trace in the
                 # common router; still no trading fields added to the intent.
@@ -3577,7 +3600,10 @@ def run_trade_tick(
                 exit_snapshots = prepare_exit_position_snapshots(
                     _pb1_positions, provider, now,
                     **({"on_snapshot_ready": _on_snapshot_ready_for_pilot}
-                       if _early_pilot_enabled else {}),
+                       if _early_pilot_enabled else
+                       {"on_snapshot_ready": _evaluation_only_stream.observe,
+                        "evaluation_only_callback":True}
+                       if _evaluation_only_stream is not None else {}),
                     **({"advance_soft_confirmation":False} if _profit_wakeup else {}),
                 )
             except Exception as _snapshot_exc:
@@ -3593,11 +3619,21 @@ def run_trade_tick(
                         "[US_EXIT][EARLY_HARD_STOP_PILOT][FAIL_CLOSED] "
                         "reason=snapshot_stream_incomplete action=block_buy_retain_claims"
                     )
+                if _evaluation_only_stream is not None:
+                    # Evaluation-only callbacks never submit. Discard the
+                    # incomplete result and preserve the existing order gates.
+                    entry_can_proceed=False
+                    entry_block_reason="safety_evaluation_stream_incomplete"
+                    _coverage_evidence.authoritative=False
+                    _coverage_evidence.full_roster=False
+                    _evaluation_only_stream=None
                 exit_snapshots = []
             try:
                 safety_exit_intents = (
                     list(_pilot_safety_intents)
                     if _early_pilot_enabled
+                    else _evaluation_only_stream.finish(exit_snapshots)
+                    if _evaluation_only_stream is not None
                     else _gen_pb1_observed(
                         exit_snapshots, include_trend_time=False, phase="safety",
                     )
@@ -3605,6 +3641,11 @@ def run_trade_tick(
             except Exception as _safety_eval_exc:
                 _profit_eval_incomplete=True
                 logger.warning("[US_EXIT][SAFETY][EVAL_WARN] err=%s", _safety_eval_exc)
+                if _evaluation_only_stream is not None:
+                    entry_can_proceed=False
+                    entry_block_reason="safety_evaluation_stream_incomplete"
+                    _coverage_evidence.authoritative=False
+                    _coverage_evidence.full_roster=False
                 safety_exit_intents = []
             safety_sell_symbols = {str(i.get("symbol") or "").upper() for i in safety_exit_intents or [] if str(i.get("side") or "").upper() == "SELL"}
             trend_targets = [p for p in exit_snapshots if str(p.get("symbol") or "").upper() not in safety_sell_symbols]
