@@ -13,7 +13,7 @@ from .native_quote_generation_fence import NativeQuoteGenerationFence
 from .us_pb1_quote_expiry import retire_expired_pb1_quote, REASON as PB1_EXPIRED_QUOTE
 
 from .decision_events import Lane, DecisionWorkset, route_event
-from .durable_decision_inbox import IsolatedDurableDecisionInbox, DurableDecisionClaim
+from .durable_decision_inbox import IsolatedDurableDecisionInbox, DurableDecisionClaim, BusyUSEntryAdvisory
 from .reservation_gateway import IsolatedReservationGateway
 from .buy_cash_gate import IsolatedBuyCashGate
 from .decision_reservation_handoff import IsolatedDecisionReservationHandoff, HandoffResult
@@ -110,11 +110,21 @@ class IsolatedUSSessionRuntime:
         if not gate.window.allows(self._scope,lane,gate.clock()):
             return ClaimOutcome("SESSION_FENCED")
         claim=(self._inbox.claim_next_pb1_symbol(self._scope,term=term)
-               if lane is Lane.PB1_PROTECTION else self._inbox.claim_next(self._scope,lane,term=term))
+               if lane is Lane.PB1_PROTECTION else self._inbox.claim_next_us_entry(self._scope,term=term)
+               if lane is Lane.ENTRY else self._inbox.claim_next(self._scope,lane,term=term))
+        if isinstance(claim,BusyUSEntryAdvisory):
+            if claim.claim is None:return ClaimOutcome("US_ENTRY_MINUTE_EXPIRY_UNPROVEN")
+            from .us_entry_expiry import retire_expired_entry
+            retired=retire_expired_entry(self._buy,self._scope,term=term,writer_term=self._writer_term,claim=claim.claim)
+            return ClaimOutcome(retired or "EMPTY_OR_BUSY")
         if claim is None:return ClaimOutcome("EMPTY_OR_BUSY")
         if gate.prior_session_item(claim.item):
             retired=self._inbox.expire_prior_us_session(claim,gate)
             return ClaimOutcome("PRIOR_SESSION_EXPIRED" if retired else "STALE_CLAIM")
+        if lane is Lane.ENTRY:
+            from .us_entry_expiry import retire_expired_entry
+            retired=retire_expired_entry(self._buy,self._scope,term=term,writer_term=self._writer_term,claim=claim)
+            if retired is not None:return ClaimOutcome(retired)
         if not self._valid_claim(claim):
             # Do not silently mark uncertain work as handled.
             self._inbox.finish(claim,retry=True)
@@ -470,6 +480,10 @@ class IsolatedUSSessionRuntime:
     def reserve_verified_entry(self,claim,**inputs):
         if not self._valid_reservation(claim,inputs) or "now" in inputs:
             return HandoffResult("US_RUNTIME_FENCED",inputs.get("attempt_id"))
+        from .us_entry_expiry import retire_expired_entry
+        expired=retire_expired_entry(self._buy,self._scope,term=claim.term,
+            writer_term=self._writer_term,claim=claim,reservation=inputs)
+        if expired is not None:return HandoffResult(expired,inputs.get("attempt_id"))
         return self._buy.reserve_us_verified_policy(claim,now=self._gate.clock(),**inputs)
 
     def _linked(self,table,inputs):

@@ -26,6 +26,12 @@ class DurableDecisionClaim:
     item: BoundDecisionInput
 
 
+@dataclass(frozen=True)
+class BusyUSEntryAdvisory:
+    """Exact current active advisory or an explicitly corrupt projection."""
+    claim: DurableDecisionClaim | None
+
+
 class IsolatedDurableDecisionInbox:
     def __init__(self,engine):
         u=engine.url
@@ -183,6 +189,11 @@ class IsolatedDurableDecisionInbox:
             return tuple(results)
     def claim_next(self,scope,lane,*,term):
         return self._claim(scope,lane,term=term,per_symbol=False)
+    def claim_next_us_entry(self,scope,*,term):
+        """Runtime-only busy observation, same lane query/lock as FIFO claim."""
+        if not isinstance(scope,Scope) or scope.market!="US":return None
+        return self._claim(scope,Lane.ENTRY,term=term,per_symbol=False,report_busy_entry=True)
+
     def claim_next_pb1_symbol(self,scope,*,term,allowed_symbols=None):
         """Allow different PB1 symbols to progress while one needs recovery.
 
@@ -294,7 +305,7 @@ class IsolatedDurableDecisionInbox:
             if not eligible():raise ValueError("urgent native quote no longer current")
             return DurableDecisionClaim(scope,item.lane,term,ident,token,item)
 
-    def _claim(self,scope,lane,*,term,per_symbol,allowed_symbols=None):
+    def _claim(self,scope,lane,*,term,per_symbol,allowed_symbols=None,report_busy_entry=False):
         k=self.key(scope,lane)
         if type(term) is not int:return None
         with self.engine.begin() as c:
@@ -315,6 +326,18 @@ class IsolatedDurableDecisionInbox:
                         raise ValueError("claimed symbol/term conflict")
                     active.add(prior.event.symbol)
                 if active:q=q.where(self.events.c.symbol.not_in(active))
+            elif report_busy_entry:
+                active=c.execute(sa.select(self.events).where(self.events.c.lane_key==k,
+                    self.events.c.state=="CLAIMED").limit(2)).mappings().all()
+                if active:
+                    if len(active)!=1:return BusyUSEntryAdvisory(None)
+                    r=active[0]
+                    try:item=self._verified_row(r,scope,lane)
+                    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
+                        return BusyUSEntryAdvisory(None)
+                    if r["term"]!=term or not isinstance(r["token"],str) or not r["token"]:
+                        return BusyUSEntryAdvisory(None)
+                    return BusyUSEntryAdvisory(DurableDecisionClaim(scope,lane,term,r["identity"],r["token"],item))
             elif c.execute(sa.select(self.events.c.id).where(self.events.c.lane_key==k,self.events.c.state=="CLAIMED").limit(1)).first() is not None:return None
             order=[self.events.c.urgent_hard.desc()]
             cursor=owner["last_claimed_symbol"]
