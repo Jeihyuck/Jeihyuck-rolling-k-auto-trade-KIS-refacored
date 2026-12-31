@@ -68,6 +68,18 @@ def audit():
             [(824,870,"c01f10d6f89c49b8fcfd09f7619cc810d49da88c",53001072436,743,22,734,31),
              (831,869,"30316da86217bf83988391af709f9d3b671829e4",53001148224,739,19,730,28)], "actual draft registration witness")
     require(all(("Draft #"+str(r["draft_pr"])) in actual[r["source_pr"]]["evidence"] for r in registration["registrations"]), "draft evidence link")
+    supplement=additions["supplement_draft"]
+    require((supplement["prior_exact_review"],supplement["source_pr"],supplement["draft_pr"],supplement["head"],supplement["base"],supplement["run"])==
+        ("5a65ae71ff51fb13574da3d99f3bca88ae6caae1",831,871,"90603db53ae3bd859e672abe755f86847b7cc136",
+         "30316da86217bf83988391af709f9d3b671829e4",53005572350)
+        and supplement["default_enabled"] is False and supplement["merged"] is False
+        and supplement["practice_verified"] is False and supplement["formal_acceptance_credit"] is False, "dependent supplemental draft only")
+    prior_draft=json.loads(git("show",supplement["prior_exact_review"]+":docs/compact_core_v4/dual_agent_pr_inventory.json"))
+    prior_draft_rows={row["pr"]:row for row in prior_draft["rows"]}
+    require({k for k,v in prior_draft_rows.items() if actual[k]!=v}=={831}
+        and supplement["prior_row"]==prior_draft_rows[831]
+        and {k:v for k,v in actual[831].items() if k!="evidence"}=={k:v for k,v in prior_draft_rows[831].items() if k!="evidence"}
+        and "Dependent Draft #871" in actual[831]["evidence"], "only one supplemental partial row evidence")
     require(all(r in records for r in previous_witness["rest_merged_records"]), "previous source metadata changed")
     require(len(old) == 375 and all(actual.get(k) == v for k,v in old.items()), "previous rows changed")
     new = tuple(i for i in ids if i not in old)
