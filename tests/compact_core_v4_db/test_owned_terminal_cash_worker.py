@@ -126,6 +126,12 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
             self.assertEqual((2,True,1),state());self.assertEqual((3,2),(self.source_reads,self.account_reads))
             print("OWNED_KR_CASH_FINAL_OWNER_LOCK_EXPIRY",dict(load=self.n,remaining_source_ms=100,
                 actual_lock_held_ms=held*1000,stale_commit=0,fresh_terminal_once=True),flush=True)
+            # This targeted subsecond time is for the cash TTL test only.
+            # Advance (never rewind) to the next whole exchange second before
+            # generating a new native packet; KRX fixture source clock only
+            # has second precision, and its original 1s assertion stays exact.
+            if self.h.t.now.microsecond:
+                self.h.t.now=self.h.t.now.replace(microsecond=0)+timedelta(seconds=1)
             return True
         if self.late_stop:
             self.assertEqual("KR",self.market)
