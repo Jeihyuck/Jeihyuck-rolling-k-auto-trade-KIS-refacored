@@ -164,7 +164,7 @@ def replay(e,symbols,flag,*,price=99.5,delay_sql=.002,delay_checkout=.001):
     # Validation-only native timings. None of these measurements changes
     # the actual gate or removes a wall sample. Categories can overlap GC.
     diag={"injected_cursor_sleep_ms":[],"injected_checkout_sleep_ms":[],
-          "sql_ms":{},"commit_to_checkin_ms":[],"gc_ms":[]}
+          "sql_ms":{},"commit_to_checkin_ms":[],"driver_commit_ms":[],"driver_rollback_ms":[],"gc_ms":[]}
     pending_sql={}; pending_commit={}; pending_gc={}
     def ms(t):return (time.perf_counter_ns()-t)/1000000
     def sleep_record(delay,key):
@@ -200,12 +200,24 @@ def replay(e,symbols,flag,*,price=99.5,delay_sql=.002,delay_checkout=.001):
         if phase=="start":pending_gc[generation]=time.perf_counter_ns()
         elif generation in pending_gc:
             diag["gc_ms"].append({"generation":generation,"elapsed":ms(pending_gc.pop(generation))})
+    original_commit=e.dialect.do_commit
+    original_rollback=e.dialect.do_rollback
+    def driver_commit(conn):
+        start=time.perf_counter_ns()
+        try:return original_commit(conn)
+        finally:diag["driver_commit_ms"].append(ms(start))
+    def driver_rollback(conn):
+        start=time.perf_counter_ns()
+        try:return original_rollback(conn)
+        finally:diag["driver_rollback_ms"].append(ms(start))
     listeners=(("before_cursor_execute",count),("after_cursor_execute",after),
                ("checkout",checkout),("commit",commit),("checkin",checkin))
     for event,handler in listeners:sa.event.listen(e,event,handler)
     gc.callbacks.append(gc_event)
     try:
-        with patch.dict(os.environ,{"US_ATOMIC_HWM_NOOP_ENABLED":flag}):
+        with patch.dict(os.environ,{"US_ATOMIC_HWM_NOOP_ENABLED":flag}), \
+             patch.object(e.dialect,"do_commit",driver_commit), \
+             patch.object(e.dialect,"do_rollback",driver_rollback):
             ru0=resource.getrusage(resource.RUSAGE_THREAD)
             cpu0=time.thread_time_ns()
             p0=time.process_time_ns()
@@ -228,7 +240,7 @@ def replay(e,symbols,flag,*,price=99.5,delay_sql=.002,delay_checkout=.001):
     assert sum(map(len,diag["sql_ms"].values()))==calls["cursor"]
     def aggregate(values):
         return {"count":len(values),"sum":round(sum(values),4),"max":round(max(values,default=0),4)}
-    for key in ("injected_cursor_sleep_ms","injected_checkout_sleep_ms","commit_to_checkin_ms"):
+    for key in ("injected_cursor_sleep_ms","injected_checkout_sleep_ms","commit_to_checkin_ms","driver_commit_ms","driver_rollback_ms"):
         diag[key]=aggregate(diag[key])
     diag["sql_ms"]={key:aggregate(values) for key,values in diag["sql_ms"].items()}
     diag["gc_ms"]=[dict(generation=v["generation"],elapsed=round(v["elapsed"],4)) for v in diag["gc_ms"]]
