@@ -162,7 +162,10 @@ def test_no_active_epoch_cannot_launch_or_consume_native_balance(scope,amgn_pg_e
     # repository's historical compatibility fallback is not active authority.
     with amgn_pg_engine.begin() as conn:
         conn.execute(text("UPDATE trading_epochs SET status='CLOSED',ended_at=now() WHERE trading_epoch_id=:e"),{"e":EPOCH})
-    assert _us_execution_claim_scope()["trading_epoch_id"]=="legacy-unscoped-0052"
+    from trader.db.trading_epoch import TradingEpochError
+    # Canonical WSL US enforces active epoch and raises before fallback.
+    with pytest.raises(TradingEpochError,match="ACTIVE_TRADING_EPOCH_MISSING"):
+        _us_execution_claim_scope()
     with pytest.raises(b.NativeBalanceUnavailable) as denied:
         receipt.consume(provider)
     assert str(denied.value)=="NATIVE_BALANCE_RECEIPT_SCOPE_UNVERIFIED" and denied.value.reaped
@@ -173,6 +176,19 @@ def test_no_active_epoch_cannot_launch_or_consume_native_balance(scope,amgn_pg_e
         b.read_bounded(env="practice",admitted_scope=scope,context=_ctx("no-active-epoch"),
                        timeout=15.,_source_reader=_spawn_native)
     assert str(denied.value)=="NATIVE_BALANCE_SCOPE_UNVERIFIED" and denied.value.reaped and not launched
+    # Reproduce actual compatibility fallback in the same disposable DB
+    # with noncanonical test env. New bounded guard still denies it; the
+    # global legacy compatibility policy is untouched.
+    with monkeypatch.context() as compatibility:
+        compatibility.setenv("WSL_RUN_MARKET","")
+        compatibility.setenv("TRADING_EPOCH_ENFORCE","0")
+        assert _us_execution_claim_scope()["trading_epoch_id"]=="legacy-unscoped-0052"
+        with pytest.raises(b.NativeBalanceUnavailable) as denied:
+            b.read_bounded(env="practice",admitted_scope=scope,context=_ctx("legacy-fallback"),
+                           timeout=15.,_source_reader=_spawn_native)
+        assert str(denied.value)=="NATIVE_BALANCE_SCOPE_UNVERIFIED" and denied.value.reaped and not launched
+        with pytest.raises(b.NativeBalanceUnavailable):receipt.consume(provider)
+        assert ctx.balance_snapshot==before and not prewarm
 
 
 
