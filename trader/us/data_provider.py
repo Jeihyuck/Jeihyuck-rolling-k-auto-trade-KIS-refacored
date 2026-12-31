@@ -1023,6 +1023,19 @@ class USDataProvider:
                         "collector_generation": fresh.get("collector_generation"),
                         "bid": fresh.get("bid"), "ask": fresh.get("ask"),
                     }
+                    # Preserve native source-clock proof independently of
+                    # receipt age. Existing asof_epoch/fallback contract and
+                    # decision price semantics are intentionally unchanged.
+                    for field in ("native_exchange_epoch","native_exchange_time_source",
+                                  "native_local_date","native_local_time",
+                                  "native_kst_date","native_kst_time",
+                                  "ws_connection_generation"):
+                        if fresh.get(field) is not None:
+                            data[field]=fresh[field]
+                    if fresh.get("native_exchange_epoch") is not None:
+                        data["native_quote_symbol"]=fresh.get("symbol")
+                        data["native_quote_exchange"]=fresh.get("exchange")
+                        data["native_quote_source_identity"]=fresh.get("source_identity")
                     if ctx is not None:
                         ctx.price_cache[cache_key] = data
                         ctx.count("quote_ws_hits")
