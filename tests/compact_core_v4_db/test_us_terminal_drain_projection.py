@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import date,timedelta
 from decimal import Decimal
 from unittest.mock import patch
-import time,statistics,unittest,random
+import os,time,statistics,unittest,random
 import sqlalchemy as sa
 from trader.execution_state import SemanticActionIdentity
 from trader.settlement.core import SettlementConflict
@@ -123,8 +123,11 @@ class USDrainProjection(unittest.TestCase):
         def summary(v):
             return (round(statistics.median(v),3),round(sorted(v)[71],3),round(max(v),3))
         print(f"V4_US_DRAIN_TERMINAL_75 holdings={n} old_ms={summary(times['old'])} new_ms={summary(times['new'])} SQL={counts} checkouts={checkouts}")
+    @unittest.skipUnless(os.getenv("CC_V4_US_DRAIN_REPLAY")=="1","dedicated same-input benchmark")
     def test_ordinary5(self):self.run_benchmark(5)
+    @unittest.skipUnless(os.getenv("CC_V4_US_DRAIN_REPLAY")=="1","dedicated same-input benchmark")
     def test_ordinary10(self):self.run_benchmark(10)
+    @unittest.skipUnless(os.getenv("CC_V4_US_DRAIN_REPLAY")=="1","dedicated same-input benchmark")
     def test_ordinary15(self):self.run_benchmark(15)
     def test_guarded_fallback_and_changed_custody(self):
         rows=self.prepare(5);ident,symbol,attempt,part,full,pd,d=rows[0];rt=self.runtime.receipts
