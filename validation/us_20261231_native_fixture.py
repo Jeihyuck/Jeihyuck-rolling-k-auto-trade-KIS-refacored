@@ -375,7 +375,7 @@ def row_hits(statement):
 
 @pytest.mark.parametrize("count",(5,10,15))
 @pytest.mark.parametrize("case_rep",(0,1,2,3))
-@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy","strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe","starvation_ready","starvation_writer_loss"))
+@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy","strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe","starvation_ready","starvation_writer_loss","profit_callback"))
 def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_rep,case_kind,caplog):
     from trader.us.db import repos
     from trader.us.runner import trade_tick_runner
@@ -705,6 +705,96 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
            locked_watchlist_cache=rows,prep_cache_source="test",watchlist_cache_source="test",
            entry_can_proceed=gates.pop("entry_can_proceed",True),exit_can_proceed=True,**gates)
     try:
+        if case_kind=="profit_callback":
+            # Route-only diagnosis, not whole-Tick acceptance. Obtain current
+            # native balance proof and use genuine frozen TP strategy+exact
+            # production JIT callback. Market date is synthetic, acquisition
+            # and pre-HTTP freshness clocks are real; never forge receipt.
+            from trader.us.execution.reconcile import reconcile_positions
+            from trader.us.execution.tick_context import TickExecutionContext
+            from trader.us.market_state_overlay import build_profit_capture_intents
+            from trader.us.execution.tp_signal_quote_refresh import refresh_tp_source_quotes
+            from trader.us.decision_evidence_5w1h import attach_standard_sell_evidence
+            from validation.us_forward_path_profile_20261231 import ForwardProfiler
+            import ast,inspect
+            provider.native_source=True
+            p0=positions[0];assert p0["symbol"]=="AAPL"
+            p0.update(current_px=104.,current_price_usd=104.,market_value_usd=p0["qty"]*104.)
+            provider.quote_override["AAPL"]=104.
+            ready(("cycle",raw,positions))
+            # Same verified account and durable Stage4 worker as all existing
+            # full native fixtures; no fake account/worker/claim validators.
+            context=TickExecutionContext(TD,"am","scheduled-fixture",1,"forward-profile-"+case_key,
+                deadline=time.monotonic()+60.)
+            provider._tick_context=context
+            recon=reconcile_positions(provider=provider,trade_date=TD)
+            assert recon["status"]=="OK" and recon["position_count"]==count,recon.get("reason")
+            current_positions=list(recon["positions"])
+            context.positions_by_symbol={p["symbol"]:p for p in current_positions}
+            context.exchange_by_symbol={p["symbol"]:p["exchange"] for p in current_positions}
+            context.fills_snapshot=copy.deepcopy(raw)
+            now=datetime.now(timezone.utc);market={"market_state":"NORMAL","market_regime":"RISK_ON","profit_capture_enabled":True}
+            p0=next(p for p in current_positions if p["symbol"]=="AAPL")
+            assert p0.get("lineage_identity_status")=="VERIFIED_ORIGINAL_KIS_BUY",p0
+            def refresh(p):
+                return refresh_tp_source_quotes([p],provider,budget_sec=3.,max_reads=1)[0]
+            intents=build_profit_capture_intents([p0],market,set(),now=now,trade_date=TD,
+                defer_pending_until_claim=True,decision_clock=lambda:datetime.now(timezone.utc),quote_refresh=refresh)
+            assert len(intents)==1,{"intents":intents,"source":p0.get("broker_avg_price_source"),"raw_qty":p0.get("qty"),
+                "actual_quote_reads":len(broker.native_price_calls)}
+            intent=intents[0];mt=intent["meta"]
+            assert intent["symbol"]=="AAPL" and intent["side"]=="SELL" and mt["profit_capture_stage"]=="tp1"
+            assert intent["qty"]==1 and mt["tp_pending_deferred_to_claim"] is True and mt["decision_quote_source_at"]
+            attach_standard_sell_evidence(intent,p0,decision_at=mt["last_profit_capture_at"],code_sha="isolated-native-route-profile")
+            # Call the exact production nested JIT function on the same actual
+            # context. No rewritten safety gate, synthetic intent or injected
+            # decision.
+            tree=ast.parse(inspect.getsource(trade_tick_runner.run_trade_tick))
+            jit=next(x for x in ast.walk(tree) if isinstance(x,ast.FunctionDef) and x.name=="_tp_jit_callback")
+            jit_ns={**vars(trade_tick_runner),"current_positions":current_positions,"tick_context":context,
+                "provider":provider,"market_state_overlay":market,"now":now,"trade_date":TD,"env":"practice"}
+            exec(compile(ast.fix_missing_locations(ast.Module(body=[jit],type_ignores=[])),"<exact-production-tp-jit>","exec"),jit_ns)
+            with ForwardProfiler(engine) as profiler:
+                result=trade_tick_runner.route_exit_orders_immediately(intents,buy_daily_notional=0.,
+                    position_count=count,effective_budget=100000.,signal_only=False,kis_order_allowed=True,
+                    current_position_symbols=set(context.positions_by_symbol),context=context,kis_client=broker,
+                    tp_revalidate=jit_ns["_tp_jit_callback"])
+            report=profiler.result()
+            print("US_NATIVE_FORWARD_PROFILE="+json.dumps(dict(count=count,case_rep=case_rep,delay_ms=int(os.getenv("FORWARD_PROFILE_DELAY_MS","0")),
+                      profile=report,decision=intent["reason"],orders=[{"status":o.get("status"),"reason":o.get("reason"),"broker_submit":o.get("broker_submit")}
+                          for o in result["orders"]],posts=copy.deepcopy(broker.calls)),sort_keys=True),flush=True)
+            assert len(broker.calls)==1 and broker.calls[0][:3]==("SELL","AAPL",1),(result,report)
+            assert len(result["orders"])==1 and result["orders"][0]["status"]=="ACK",result
+            assert report["callback_to_submitted_ms"] is not None and report["submitted_to_boundary_ms"] is not None
+            assert report["methods"]["pre_http_callback_started"].get("Account.assert_reserved_submit_authority")
+            assert report["methods"]["claim_submitted"].get("Account.assert_submitted_http_authority")
+            with engine.connect() as c:
+                order=c.execute(text("SELECT status,qty_requested,meta FROM us_orders WHERE symbol='AAPL' AND side='SELL' AND trade_date=:d"),{"d":TD}).mappings().one()
+                assert order["status"]=="ACK" and int(order["qty_requested"])==1
+                claim=c.execute(text("SELECT action_state,target_qty FROM us_execution_claims WHERE action_key=:k"),
+                    {"k":order["meta"]["execution_action_key"]}).mappings().one()
+                assert claim["action_state"]=="IN_FLIGHT" and claim["target_qty"]==1
+            # Genuine native cumulative fill of the exact fake ACK and
+            # idempotent receipt replay. No second order.
+            p0=positions[0];p0.update(qty=5,holding_qty=5,orderable_qty=5,sellable_qty=5,market_value_usd=520.)
+            price=broker.calls[0][3]
+            native=raw+[{"pdno":"AAPL","ovrs_excg_cd":"NASD","sll_buy_dvsn_cd":"01","odno":"990002",
+                "ord_dt":TD.replace("-",""),"ord_tmd":"104500","ft_ord_qty":"1","ft_ccld_qty":"1",
+                "nccs_qty":"0","ft_ccld_unpr3":str(price),"status":"FILLED"}]
+            broker.raw=native
+            terminal=ready(("cycle",native,positions),allow_pending=True)
+            if terminal["unresolved_count"]:terminal=ready(("cycle",native,positions),allow_pending=True)
+            assert not terminal["unresolved_count"],terminal
+            ready(("cycle",native,positions),allow_pending=True)
+            with engine.connect() as c:
+                value=c.execute(text("""SELECT count(*) AS n,sum(f.qty) AS qty FROM us_orders o
+                   JOIN us_fills f ON f.client_order_key=o.client_order_key
+                   WHERE o.symbol='AAPL' AND o.side='SELL' AND o.trade_date=:d"""),{"d":TD}).mappings().one()
+                assert int(value["n"])==int(value["qty"])==1
+            print("US_NATIVE_FORWARD_ECONOMICS="+json.dumps(dict(count=count,case_rep=case_rep,posts=broker.calls,qty=1,
+                  remaining=5,duplicate_orders=0,duplicate_fills=0),sort_keys=True),flush=True)
+            return
+
         if case_kind in {"strategy_ws","strategy_ws_guarded","readonly_probe","bounded_balance_probe"}:
             # Actual native HDFSCNT0 parser + subscription/ACK + collector
             # _handle/_reply and Unix socket client. No KIS connection or
