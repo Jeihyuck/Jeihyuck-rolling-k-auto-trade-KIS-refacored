@@ -128,24 +128,103 @@ import contextvars
 _stage4_cycle_id = contextvars.ContextVar("us_stage4_cycle_id", default="unassigned")
 
 
-def read_worker_health(*, env: str="practice", max_age_seconds: float=30.) -> dict:
+def _read_current_practice_worker_health(engine, *, account_key: str) -> dict | None:
+    """One fresh account/active-generation/health read, never a cached proof."""
+    from sqlalchemy import inspect
+    from trader.db.trading_epoch import TradingEpochError
+    from trader.db.engine import (
+        _is_connection_poison_error, _is_runner_tick_timeout, dispose_engine_safely,
+    )
+    fingerprint=hashlib.sha256(account_key.encode("utf-8")).hexdigest()
+    try:
+        with engine.connect() as conn:
+            # Keep the existing strict epoch schema error. The actual epoch
+            # lookup and health row now share the same PostgreSQL snapshot.
+            if not inspect(conn).has_table("trading_epochs"):
+                raise TradingEpochError(
+                    "ACTIVE_TRADING_EPOCH_TABLE_MISSING"
+                )
+            row=conn.execute(text("""
+                WITH active AS MATERIALIZED (
+                    SELECT trading_epoch_id FROM trading_epochs
+                    WHERE env='practice' AND account_id=:raw_account AND status='ACTIVE'
+                    ORDER BY started_at DESC, created_at DESC LIMIT 2
+                ), current_epoch AS (
+                    SELECT COUNT(*) AS active_count, MIN(trading_epoch_id) AS epoch
+                    FROM active
+                )
+                SELECT current_epoch.active_count, current_epoch.epoch AS proof_epoch,
+                       h.evidence_at,h.worker_state,
+                       h.reconcile_status,h.replay_status,h.pending_count,
+                       h.unresolved_count,h.filled_rows,h.writer_generation
+                FROM current_epoch
+                LEFT JOIN us_stage4_reconcile_health AS h
+                  ON current_epoch.active_count=1 AND h.env='practice'
+                 AND h.account_fingerprint=:fingerprint
+                 AND h.trading_epoch_id=current_epoch.epoch
+            """),{"raw_account":account_key,"fingerprint":fingerprint}).mappings().one()
+    except Exception as exc:
+        # Same poisoned-connection handling as the standalone strict epoch
+        # lookup. A database failure is never a reason to reuse old health.
+        if _is_connection_poison_error(exc) or _is_runner_tick_timeout(exc):
+            dispose_engine_safely(engine, reason=f"stage4_health:{type(exc).__name__}")
+        raise
+    result=dict(row)
+    count=result.pop("active_count")
+    if count!=1:
+        raise TradingEpochError(
+            "ACTIVE_TRADING_EPOCH_MISSING" if count==0
+            else "ACTIVE_TRADING_EPOCH_MULTIPLE_ACTIVE"
+        )
+    if result.get("worker_state") is None:
+        return None
+    result["proof_account_fingerprint"] = fingerprint
+    return result
+
+
+def read_worker_health(*, env: str="practice", max_age_seconds: float=30.,
+                       include_scope: bool=False) -> dict:
     """Fail closed on stale, wrong-account, wrong-epoch or unready writer."""
     from trader.us.db.repos import _get_engine_or_none, _us_execution_claim_scope
-    scope=_us_execution_claim_scope()
-    assert_stage4_worker_process_alive()
-    if env!="practice" or scope.get("env")!="practice":
-        raise RuntimeError("US_STAGE4_WRITER_PRACTICE_ONLY")
-    engine=_get_engine_or_none()
-    if engine is None:
-        raise RuntimeError("US_STAGE4_WRITER_DATABASE_UNAVAILABLE")
-    with engine.connect() as conn:
-        row=conn.execute(text("""
-            SELECT evidence_at,worker_state,reconcile_status,replay_status,
-                   pending_count,unresolved_count,filled_rows,writer_generation
-            FROM us_stage4_reconcile_health
-            WHERE env=:env AND account_fingerprint=:account AND trading_epoch_id=:epoch
-        """),{"env":scope["env"],"account":scope["account_id"],
-              "epoch":scope["trading_epoch_id"]}).mappings().first()
+    # Only the native, process-proven US practice worker has strict account
+    # generation enforcement. Keep standalone/legacy/offline adapters intact.
+    exact_native = (
+        str(os.getenv("WSL_RUN_MARKET") or "").upper()=="US"
+        and os.getenv("KIS_ENV")=="practice"
+        and os.getenv("US_RECONCILE_WORKER_MODE")=="WORKER"
+        and os.getenv("US_STAGE4_PROCESS_PROOF_REQUIRED")=="1"
+        and env=="practice"
+    )
+    if exact_native:
+        from trader.account_state import get_account_key, resolve_env_name
+        account_env=resolve_env_name()
+        if account_env!="practice":
+            raise RuntimeError("US_STAGE4_WRITER_PRACTICE_ONLY")
+        engine=_get_engine_or_none()
+        if engine is None:
+            raise RuntimeError("US_STAGE4_WRITER_DATABASE_UNAVAILABLE")
+        if getattr(getattr(engine,"dialect",None),"name",None)=="postgresql":
+            assert_stage4_worker_process_alive()
+            row=_read_current_practice_worker_health(
+                engine,account_key=get_account_key(env=account_env))
+        else:
+            exact_native=False
+    if not exact_native:
+        scope=_us_execution_claim_scope()
+        assert_stage4_worker_process_alive()
+        if env!="practice" or scope.get("env")!="practice":
+            raise RuntimeError("US_STAGE4_WRITER_PRACTICE_ONLY")
+        engine=_get_engine_or_none()
+        if engine is None:
+            raise RuntimeError("US_STAGE4_WRITER_DATABASE_UNAVAILABLE")
+        with engine.connect() as conn:
+            row=conn.execute(text("""
+                SELECT evidence_at,worker_state,reconcile_status,replay_status,
+                       pending_count,unresolved_count,filled_rows,writer_generation
+                FROM us_stage4_reconcile_health
+                WHERE env=:env AND account_fingerprint=:account AND trading_epoch_id=:epoch
+            """),{"env":scope["env"],"account":scope["account_id"],
+                  "epoch":scope["trading_epoch_id"]}).mappings().first()
     if os.getenv("US_STAGE4_WORKER_ALIVE") == "0":
         raise RuntimeError("US_STAGE4_WORKER_PROCESS_DEAD")
     if not row or str(row["worker_state"])!="READY":
@@ -176,7 +255,21 @@ def read_worker_health(*, env: str="practice", max_age_seconds: float=30.) -> di
         raise RuntimeError("US_STAGE4_WRITER_STALE")
     # The worker may die during the DB query; check the real PID again.
     assert_stage4_worker_process_alive()
-    return dict(row)
+    result = dict(row)
+    proof_epoch = result.pop("proof_epoch", None)
+    proof_account = result.pop("proof_account_fingerprint", None)
+    if include_scope:
+        # Only the exact process-proven native PostgreSQL path has the
+        # current unique epoch and writer evidence in one snapshot. The
+        # returned scope is for immediate preclaim reservation construction,
+        # NOT reusable authority at the later native HTTP boundaries.
+        if not exact_native or not proof_epoch or not proof_account:
+            raise RuntimeError("US_STAGE4_WRITER_SCOPED_PROOF_UNAVAILABLE")
+        result["reservation_scope"] = {
+            "env": "practice", "account_id": proof_account,
+            "trading_epoch_id": str(proof_epoch), "market": "US",
+        }
+    return result
 
 
 
