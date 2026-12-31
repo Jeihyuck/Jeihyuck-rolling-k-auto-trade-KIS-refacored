@@ -72,7 +72,8 @@ class IsolatedBalancePoll:
 
     @staticmethod
     def _deferred(row, stamp):
-        if row["active_token"] is not None or row["physical_token"] is not None:
+        if (row["active_token"] is not None or row["physical_token"] is not None
+                or row["physical_process_owner"] is not None):
             # An expired logical deadline does not prove the physical GET
             # stopped. It still blocks another account source callback.
             until=row["lease_until_ms"]
@@ -93,7 +94,7 @@ class IsolatedBalancePoll:
         w,t=self.g.writer,self.g.balance_poll_state
         with self.g.engine.connect() as db:
             return db.execute(sa.select(w.c.epoch,w.c.term,t.c.active_token,
-                t.c.lease_until_ms,t.c.next_ms,t.c.physical_token).select_from(w.outerjoin(t,
+                t.c.lease_until_ms,t.c.next_ms,t.c.physical_token,t.c.physical_process_owner).select_from(w.outerjoin(t,
                     sa.and_(w.c.market==t.c.market,w.c.account==t.c.account)))
                 .where(self.g._where(w,key))).mappings().one_or_none()
 
@@ -222,13 +223,14 @@ class IsolatedBalancePoll:
 
 
     @staticmethod
-    def _physical_matches(row,scope,term,token,kind):
+    def _physical_matches(row,scope,term,token,kind,_process_owner=None):
         return (row is not None and row["physical_token"]==token and row["physical_epoch"]==scope.epoch
-            and row["physical_term"]==term and row["physical_kind"]==kind)
+            and row["physical_term"]==term and row["physical_kind"]==kind
+            and row["physical_process_owner"]==(None if _process_owner is None else _process_owner.metadata()))
 
     @staticmethod
     def _physical_clear():
-        return dict(physical_token=None,physical_epoch=None,physical_term=None,physical_kind=None)
+        return dict(physical_token=None,physical_epoch=None,physical_term=None,physical_kind=None,physical_process_owner=None)
 
     def _retire_returned_poll(self,scope,term,token,failed_at):
         """Best effort exact cleanup only after synchronous callback return.
@@ -259,7 +261,7 @@ class IsolatedBalancePoll:
         except (RecoveryBudgetExpired,ValueError,TypeError,ArithmeticError,sa.exc.SQLAlchemyError):
             return 1.
 
-    def _begin_boundary_balance(self,*,scope,writer_term,budget):
+    def _begin_boundary_balance(self,*,scope,writer_term,budget,_process_owner=None):
         """Same physical account arbiter for Stage4's independent balance GET.
 
         Boundary proof is not a periodic custody refresh and never publishes
@@ -270,6 +272,12 @@ class IsolatedBalancePoll:
             return "BALANCE_WRITER_FENCED",None
         key=dict(market=scope.market,account=sha256(scope.account.encode()).hexdigest())
         tbl=self.g.balance_poll_state;where=self.g._where(tbl,key);token=uuid4().hex
+        if _process_owner is not None:
+            from .recovery_process_binding import _OwnedChildBalance
+            if (type(_process_owner) is not _OwnedChildBalance or not _process_owner.current_child()
+                    or _process_owner.scope!=scope or _process_owner.writer_term!=writer_term):
+                return "BALANCE_PHYSICAL_PROCESS_UNPROVEN",None
+            token=_process_owner.physical_token
         with self.g.engine.begin() as db:
             budget.prepare(db,"boundary_physical_balance_claim")
             writer=self.g._locked(db,self.g.writer,key,"term")
@@ -282,12 +290,18 @@ class IsolatedBalancePoll:
                 row=self.g._locked(db,tbl,key,"failures")
             deferred=self._deferred(row,self._ms(self.clock()))
             if deferred is not None:return deferred.status,None
+            if _process_owner is not None:
+                budget.prepare(db,"boundary_physical_process_cursor")
+                cursor=self.g._locked(db,self.g.recovery_cursor,key,"market")
+                if not _process_owner.matches_cursor(cursor) or not _process_owner.current_child():
+                    return "BALANCE_PHYSICAL_PROCESS_UNPROVEN",None
             budget.require("boundary_physical_balance_claimed")
             db.execute(tbl.update().where(where).values(physical_token=token,physical_epoch=scope.epoch,
-                physical_term=writer_term,physical_kind="BOUNDARY"))
+                physical_term=writer_term,physical_kind="BOUNDARY",
+                physical_process_owner=None if _process_owner is None else _process_owner.metadata()))
         return "BALANCE_PHYSICAL_READ_OWNED",token
 
-    def _end_boundary_balance(self,*,scope,writer_term,token):
+    def _end_boundary_balance(self,*,scope,writer_term,token,_process_owner=None):
         """Only the exact now-returned callback releases physical ownership.
 
         A new writer term cannot steal an in-flight token. After actual
@@ -303,21 +317,21 @@ class IsolatedBalancePoll:
                 budget.prepare(db,"boundary_physical_balance_release")
                 if self.g._locked(db,self.g.writer,key,"term") is None:return False
                 row=self.g._locked(db,tbl,key,"failures")
-                if not self._physical_matches(row,scope,writer_term,token,"BOUNDARY"):return False
+                if not self._physical_matches(row,scope,writer_term,token,"BOUNDARY",_process_owner):return False
                 return db.execute(tbl.update().where(self.g._where(tbl,key),tbl.c.physical_token==token)
                     .values(**self._physical_clear())).rowcount==1
         except (RecoveryBudgetExpired,sa.exc.SQLAlchemyError):return False
 
 
-    def run_boundary_balance(self,*,scope,writer_term,budget,read):
+    def run_boundary_balance(self,*,scope,writer_term,budget,read,_process_owner=None):
         """Own the synchronous callback; never expose a force-release API."""
         if not callable(read):raise ValueError("exact boundary balance callback required")
-        status,token=self._begin_boundary_balance(scope=scope,writer_term=writer_term,budget=budget)
+        status,token=self._begin_boundary_balance(scope=scope,writer_term=writer_term,budget=budget,_process_owner=_process_owner)
         if token is None:return status,None
         try:
             value=read()
         finally:
-            released=self._end_boundary_balance(scope=scope,writer_term=writer_term,token=token)
+            released=self._end_boundary_balance(scope=scope,writer_term=writer_term,token=token,_process_owner=_process_owner)
         return ("BALANCE_PHYSICAL_READ_RETURNED",value) if released else ("BALANCE_PHYSICAL_RELEASE_UNPROVEN",None)
 
 

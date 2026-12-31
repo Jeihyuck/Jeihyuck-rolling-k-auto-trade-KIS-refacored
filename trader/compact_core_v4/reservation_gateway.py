@@ -104,6 +104,9 @@ class IsolatedReservationGateway:
             # the logical result deadline. No TTL/process guess releases it.
             sa.Column("physical_token",sa.String),sa.Column("physical_epoch",sa.String),
             sa.Column("physical_term",sa.Integer),sa.Column("physical_kind",sa.String),
+            # Exact owned process context only for supervised boundary callbacks.
+            # Ordinary synchronous polls/boundary calls never set this binding.
+            sa.Column("physical_process_owner",sa.JSON),
             # Source read generation, never a quantity or order permission.
             # Only successful complete KR/US GETs advance it; old evidence from
             # a same-clock earlier read cannot masquerade as the latest book.

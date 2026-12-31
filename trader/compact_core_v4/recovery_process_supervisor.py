@@ -11,11 +11,10 @@ Unproved ownership/closure retains the lease; a restarted parent without
 the original process handle cannot reconstruct stop proof from a PID.
 """
 from dataclasses import dataclass
-from hashlib import sha256
 import multiprocessing as mp
 import os
-from pathlib import Path
 import signal
+import select
 import sys
 from threading import Lock
 import time
@@ -28,24 +27,24 @@ from .decision_events import Scope
 from .recovery_budget import BoundaryRecoveryBudget
 from .recovery_scheduler import IsolatedRecoveryScheduler, RecoveryBatch
 from .reservation_gateway import IsolatedReservationGateway
+from .recovery_process_binding import (_OwnedChildBalance,_boot_id,_process_identity,_generation)
+from .balance_poll import IsolatedBalancePoll
 
 
-def _boot_id():
-    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+def _pidfd_matches(fd,pid):
+    # At the live handshake the kernel confirms the exact original target.
+    # Do not rediscover a dead/reused numeric PID during finalization.
+    try:
+        with open(f"/proc/self/fdinfo/{fd}",encoding="ascii") as f:
+            values=[int(line.split(":",1)[1]) for line in f if line.startswith("Pid:")]
+        return values==[pid]
+    except (OSError,ValueError):return False
 
 
-def _process_identity(pid):
-    # /proc/<pid>/stat field 22 is process start ticks since boot. The comm
-    # field can contain spaces and parentheses; take the final closing one.
-    raw = Path(f"/proc/{pid}/stat").read_text()
-    start_ticks = int(raw.rsplit(")", 1)[1].split()[19])
-    return pid, os.getpgid(pid), start_ticks, _boot_id()
-
-
-def _generation(scope, identity, nonce):
-    fields = (scope.market, sha256(scope.account.encode()).hexdigest(),
-              scope.epoch, scope.trading_date.isoformat(), *map(str, identity), nonce)
-    return sha256("".join(f"{len(x)}:{x}" for x in fields).encode()).hexdigest()
+def _pidfd_wait_ready(fd):
+    if fd is None:return False
+    try:return bool(select.select([fd],[],[],0)[0])
+    except (OSError,ValueError):return False
 
 
 def _clocks():
@@ -110,9 +109,11 @@ def _child_main(pipe, url, scope, nonce, read_balance, read_original, now):
         request = pipe.recv()
         if request is None:
             return
-        batch, deadline = request
+        batch, deadline, owner = request
         if (type(batch) is not RecoveryBatch or batch.scope != scope
-                or batch.owner_generation != _generation(scope, identity, nonce)):
+                or batch.owner_generation != _generation(scope, identity, nonce)
+                or type(owner) is not _OwnedChildBalance or not owner.matches_batch(batch)
+                or owner.child_identity!=identity or owner.nonce!=nonce or not owner.current_child()):
             raise ValueError("exact process-bound recovery batch required")
         # A spawned worker never inherits the parent's pool, production
         # DATABASE_URL, or another account's engine.
@@ -121,7 +122,7 @@ def _child_main(pipe, url, scope, nonce, read_balance, read_original, now):
         worker = IsolatedBoundaryRecovery(gateway,read_balance=read_balance,
             read_original=read_original,now=now)
         outcomes = worker.recover(scope=scope,targets=batch.targets,
-                                  budget=BoundaryRecoveryBudget(deadline))
+                                  budget=BoundaryRecoveryBudget(deadline),_process_owner=owner)
         pipe.send(("RESULT", outcomes))
     except EOFError:
         # Parent stopped before/while issuing the single bounded request.
@@ -190,7 +191,9 @@ class IsolatedRecoveryProcessSupervisor:
                 self.scope,nonce,read_balance,read_original,now),daemon=True)
             active=dict(proc=proc,pipe=parent,pidfd=None,identity=None,generation=None,
                         batch=None,selection="PROCESS_IDENTITY_UNPROVEN",deadline=budget.deadline,
-                        started=started,requested=None,result=None)
+                        started=started,requested=None,result=None,nonce=nonce,
+                        parent_identity=_process_identity(os.getpid()),pidfd_confirmed=False,
+                        wait_observed=False,process_owner=None)
             try:
                 proc.start()
             except Exception:
@@ -206,13 +209,39 @@ class IsolatedRecoveryProcessSupervisor:
                     message=parent.recv()
                     if (type(message) is tuple and len(message)==2 and message[0]=="IDENTITY"
                             and message[1][0]==proc.pid and message[1][1]==proc.pid
-                            and message[1]==_process_identity(proc.pid)):
+                            and message[1]==_process_identity(proc.pid)
+                            and _pidfd_matches(active["pidfd"],proc.pid)):
                         active["identity"]=message[1]
+                        active["pidfd_confirmed"]=True
                         active["generation"]=_generation(self.scope,message[1],nonce)
                         selected=self.scheduler.select(scope=self.scope,owner_generation=active["generation"],
                             budget=budget,limit=limit)
                         active["selection"]=selected.status;active["batch"]=selected.batch
-                        parent.send(None if selected.batch is None else (selected.batch,budget.deadline))
+                        if selected.batch is None:
+                            parent.send(None)
+                        else:
+                            # Capture the exact original writer term before the child
+                            # can acquire a physical token. A term change before
+                            # the child's claim fences that read; after actual
+                            # termination the old token can be retired by identity.
+                            g=self.scheduler.g;key=self.scheduler._key(self.scope)
+                            budget.require("child_balance_writer_snapshot")
+                            with g.engine.connect() as db:
+                                budget.prepare(db,"child_balance_writer_snapshot")
+                                writer=db.execute(sa.select(g.writer).where(g._where(g.writer,key))).mappings().one_or_none()
+                                budget.require("child_balance_writer_snapshot_done")
+                            if (writer is None or writer["epoch"]!=self.scope.epoch
+                                    or type(writer["term"]) is not int or writer["term"]<1):
+                                parent.send(None)
+                            else:
+                                owner=_OwnedChildBalance(self.scope,selected.batch.token,selected.batch.owner_generation,
+                                    selected.batch.lease.attempt_ids,message[1],active["parent_identity"],nonce,
+                                    uuid4().hex,writer["term"])
+                                if not owner.valid() or not owner.current_parent():
+                                    parent.send(None)
+                                else:
+                                    active["process_owner"]=owner
+                                    parent.send((selected.batch,budget.deadline,owner))
                     else:parent.send(None)
             except Exception:
                 # A selection may have committed before its response was
@@ -233,13 +262,27 @@ class IsolatedRecoveryProcessSupervisor:
         active["requested"]=sig
         return True
 
+    @staticmethod
+    def _join_owned(active,timeout):
+        proc=active["proc"];proc.join(timeout)
+        # Readiness on the original, previously confirmed pidfd and actual
+        # original Process.join (same parent) are independent of exit-code
+        # classification. A missing handle or reused PID cannot prove stop.
+        try:
+            active["wait_observed"]=(active["pidfd_confirmed"] and proc.exitcode is not None
+                and active["identity"] is not None and proc.pid==active["identity"][0]
+                and _process_identity(os.getpid())==active["parent_identity"]
+                and _pidfd_wait_ready(active["pidfd"]))
+        except (OSError,ValueError,IndexError):
+            active["wait_observed"]=False
+
     def _await_owned(self,active):
         proc=active["proc"]
-        proc.join(max(0,active["deadline"]-time.monotonic()))
+        self._join_owned(active,max(0,active["deadline"]-time.monotonic()))
         if proc.exitcode is None and self._send(active,signal.SIGTERM):
-            proc.join(self.grace)
+            self._join_owned(active,self.grace)
             if proc.exitcode is None and self._send(active,signal.SIGKILL):
-                proc.join(self.grace)
+                self._join_owned(active,self.grace)
         return self._finalize(active)
 
     def poll_stopped(self):
@@ -247,15 +290,75 @@ class IsolatedRecoveryProcessSupervisor:
         if not self._lock.acquire(blocking=False):return BoundaryProcessResult("PROCESS_LANE_BUSY")
         try:
             if self._active is None:return BoundaryProcessResult("NO_OWNED_PROCESS")
-            self._active["proc"].join(0)
+            self._join_owned(self._active,0)
             return self._finalize(self._active)
         finally:self._lock.release()
+
+    def _retire_stopped_child_balance(self,active):
+        """Exact metadata only, under writer -> balance -> selected cursor.
+
+        Called only with the original supervisor's owned wait evidence.
+        No public force-release, no TTL, no change to verified sources,
+        logical POLL lease, failure pacing, reservations or settlement.
+        """
+        owner=active["process_owner"]
+        if owner is None:return "NO_CHILD_BALANCE_BINDING"
+        if (active is not self._active or not active["wait_observed"] or active["proc"].exitcode is None
+                or not active["pidfd_confirmed"] or not _pidfd_wait_ready(active["pidfd"])
+                or not owner.current_parent()
+                or owner.child_identity!=active["identity"] or owner.nonce!=active["nonce"]
+                or owner.generation!=active["generation"] or active["batch"] is None
+                or not owner.matches_batch(active["batch"])):
+            return "BOOKKEEPING_UNPROVEN"
+        g=self.scheduler.g;key=self.scheduler._key(owner.scope);t=g.balance_poll_state
+        budget=self._bookkeeping()
+        with g.engine.begin() as db:
+            budget.prepare(db,"stopped_child_balance_writer")
+            writer=g._locked(db,g.writer,key,"term")
+            # Same account/epoch only. A newer writer term cannot create a
+            # stop proof, but can coexist with the exact old proved token.
+            if writer is None or writer["epoch"]!=owner.scope.epoch:return "BOOKKEEPING_UNPROVEN"
+            budget.prepare(db,"stopped_child_balance_lock")
+            row=g._locked(db,t,key,"failures")
+            if row is None:return "NO_CHILD_BALANCE_TOKEN"
+            token=row["physical_token"];binding=row["physical_process_owner"]
+            if token is None:
+                if (binding is not None or row["physical_epoch"] is not None or row["physical_term"] is not None
+                        or row["physical_kind"] is not None):return "BOOKKEEPING_UNPROVEN"
+                return "NO_CHILD_BALANCE_TOKEN"
+            if token!=owner.physical_token:
+                # Never infer or clear another physical read. Any partially
+                # matching process binding is ambiguous, not foreign proof.
+                if binding is not None and (not isinstance(binding,dict)
+                        or binding.get("generation")==owner.generation
+                        or binding.get("lease_token")==owner.lease_token
+                        or binding.get("physical_token")==owner.physical_token):
+                    return "BOOKKEEPING_UNPROVEN"
+                return "NO_CHILD_BALANCE_TOKEN"
+            if (not IsolatedBalancePoll._physical_matches(row,owner.scope,owner.writer_term,
+                        owner.physical_token,"BOUNDARY",owner)
+                    or row["active_token"] is not None or row["lease_until_ms"] is not None):
+                return "BOOKKEEPING_UNPROVEN"
+            budget.prepare(db,"stopped_child_balance_cursor")
+            cursor=g._locked(db,g.recovery_cursor,key,"market")
+            if not owner.matches_cursor(cursor):return "RECOVERY_BATCH_IDENTITY_UNPROVEN"
+            budget.require("stopped_child_balance_retire")
+            if not (_boot_id()==owner.child_identity[3] and _group_empty(owner.child_identity[1])
+                    and _pidfd_wait_ready(active["pidfd"]) and owner.current_parent()):
+                return "BOOKKEEPING_UNPROVEN"
+            changed=db.execute(t.update().where(g._where(t,key),t.c.physical_token==owner.physical_token,
+                t.c.physical_epoch==owner.scope.epoch,t.c.physical_term==owner.writer_term,
+                t.c.physical_kind=="BOUNDARY",t.c.active_token.is_(None))
+                .values(**IsolatedBalancePoll._physical_clear()))
+            if changed.rowcount!=1:raise RuntimeError("exact stopped child balance release unproven")
+            budget.require("stopped_child_balance_retired")
+        return "CHILD_BALANCE_TOKEN_RETIRED_METADATA_ONLY"
 
     def _finalize(self,active):
         proc=active["proc"];identity=active["identity"];batch=active["batch"];rc=proc.exitcode
         generation=active["generation"];requested=active["requested"]
         try:
-            exact_group=(rc is not None and identity is not None and _boot_id()==identity[3]
+            exact_group=(active["wait_observed"] and rc is not None and identity is not None and _boot_id()==identity[3]
                          and _group_empty(identity[1]))
         except OSError:
             exact_group=False
@@ -280,13 +383,16 @@ class IsolatedRecoveryProcessSupervisor:
         elif outcomes:classification="NORMAL_RETURN"
         elif batch is not None:classification="RESULT_UNPROVEN"
         else:classification="NO_BATCH_RETURN"
-        final=None
+        final=None;physical_blocked=False
         if rc is not None and (exact_group or generation is None):
             try:
                 if batch is not None:
                     # Even a known dead recovery process does not establish
                     # nonexecution. Release scheduling metadata only.
-                    if requested is None and rc==0 and outcomes:
+                    physical=self._retire_stopped_child_balance(active)
+                    if physical in ("BOOKKEEPING_UNPROVEN","RECOVERY_BATCH_IDENTITY_UNPROVEN"):
+                        physical_blocked=True;final=physical
+                    elif requested is None and rc==0 and outcomes:
                         final=self.scheduler.complete(batch=batch,outcomes=outcomes,budget=self._bookkeeping())
                     else:
                         final=self.scheduler.abandon_stopped(lease=batch.lease,verified_owner_stopped=True,
@@ -297,7 +403,7 @@ class IsolatedRecoveryProcessSupervisor:
                         final=self.scheduler.abandon_stopped(lease=lease,verified_owner_stopped=True,budget=self._bookkeeping())
             except Exception:
                 final="BOOKKEEPING_UNPROVEN"
-            if final not in ("DEFERRED_BUDGET","BOOKKEEPING_UNPROVEN"):
+            if not physical_blocked and final not in ("DEFERRED_BUDGET","BOOKKEEPING_UNPROVEN"):
                 active["pipe"].close()
                 if active["pidfd"] is not None:os.close(active["pidfd"])
                 proc.close();self._active=None
@@ -305,4 +411,4 @@ class IsolatedRecoveryProcessSupervisor:
             final="RECOVERY_OWNER_STOP_UNPROVEN"
         mono,wall,boot=_elapsed(active["started"])
         return BoundaryProcessResult(active["selection"],final,outcomes,generation,rc,
-            classification,rc is not None,exact_group,mono,wall,boot)
+            classification,active["wait_observed"],exact_group,mono,wall,boot)
