@@ -33,7 +33,7 @@ class TerminalBuyCashProof:
 
 
 class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
-    def refresh(self,*,identity,symbol,attempt_id,proof,cancellation=None,_kr_source=None,_kr_scope=None,_kr_clock=None,_kr_stage_tables=None):
+    def refresh(self,*,identity,symbol,attempt_id,proof,cancellation=None,_kr_source=None,_kr_scope=None,_kr_clock=None,_kr_stage_tables=None,_us_source=None,_us_scope=None,_us_clock=None):
         if (not isinstance(identity,SemanticActionIdentity) or identity.env!="practice"
                 or not isinstance(proof,TerminalBuyCashProof) or proof.authoritative is not True
                 or proof.spendable_after_debit_before_local_reserves is not True
@@ -42,6 +42,12 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                 or any(not isinstance(v,str) or not v for v in (symbol,attempt_id,proof.previous_snapshot_id,proof.snapshot_id,proof.source_digest,proof.broker_order_no,proof.exchange))
                 or proof.previous_snapshot_id==proof.snapshot_id):
             return "CASH_REFRESH_EVIDENCE_UNPROVEN"
+        native_us=_us_source is not None or _us_scope is not None or _us_clock is not None
+        if native_us:
+            from .us_buy_cash_source import source_identity_current
+            if (cancellation is not None or _kr_source is not None or not callable(_us_clock)
+                    or not source_identity_current(_us_source,_us_scope,identity,proof,_us_clock())):
+                return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
         if cancellation is not None and (not isinstance(cancellation,TerminalCancellationEvidence)
                 or not cancellation.valid() or cancellation.trade_date!=identity.trade_date
                 or cancellation.broker_order_no!=proof.broker_order_no or cancellation.exchange!=proof.exchange
@@ -116,6 +122,31 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                 if identity.strategy_owner=="TQQQ_INFINITE":
                     from .tqqq_cycle_settlement import verified_tqqq_fill_state
                     if not verified_tqqq_fill_state(c,self.buy,identity=identity,res=r):return "TQQQ_CYCLE_FILL_ACCOUNTING_UNPROVEN"
+                if native_us:
+                    from .us_buy_cash_source import verify_us_terminal_cash_source
+                    from .original_ack_identity import original_ack_aliases
+                    # Scope, exact durable ACK and last economic evidence identify
+                    # one actual applied native receipt, not any historical fill.
+                    rr=self.g.receipts
+                    # Preserve original decimal spelling from the retained receipt.
+                    # Exact last-evidence identity and receipt body are checked by
+                    # the independent verifier; ambiguous matching rows fail closed.
+                    receipt_rows=c.execute(sa.select(rr).where(rr.c.attempt_id==attempt_id,
+                        rr.c.state=="APPLIED")).mappings().all()
+                    receipts=[x for x in receipt_rows if verify_us_terminal_cash_source(
+                        _us_source,scope=_us_scope,identity=identity,symbol=symbol,attempt_id=attempt_id,
+                        proof=proof,now=_us_clock(),ack=ack,reservation=r,ledger=ledger,economic=e,receipt=x)]
+                    aliases=original_ack_aliases("US",ack["broker_order_no"])
+                    if len(receipts)!=1 or c.execute(sa.select(self.g.ack_bindings.c.attempt_id).where(
+                            self.g._where(self.g.ack_bindings,{k:ack[k] for k in ("market","account","trade_date","exchange")}),
+                            self.g.ack_bindings.c.broker_order_no.in_(aliases),
+                            self.g.ack_bindings.c.attempt_id!=attempt_id)).first():
+                        return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
+                    local={x["symbol"]:x["holding"] for x in c.execute(sa.select(self.g.custody).where(
+                        self.g._where(self.g.custody,key))).mappings()}
+                    remote={x.symbol:x.holding for x in _us_source.broker.holdings}
+                    if any(local.get(s,0)!=remote.get(s,0) for s in set(local)|set(remote)):
+                        return "US_BUY_NATIVE_CASH_CUSTODY_MISMATCH"
                 if r["native_kr_order_required"]:
                     if identity.strategy_owner=="KR_INFINITE":
                         from .kr_infinite_unit_state import verified_terminal_unit
@@ -173,7 +204,12 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                     raise RuntimeError("native terminal BUY cancellation unproven")
                 c.execute(table.insert().values(**canonical,attempt_id=attempt_id))
                 c.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="TERMINAL_REQUIRES_FRESH_CUSTODY",revision=custody["revision"]+1))
+            if native_us and not source_identity_current(_us_source,_us_scope,identity,proof,_us_clock()):
+                return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
             c.execute(journal.insert().values(**key,attempt_id=attempt_id,snapshot_id=proof.snapshot_id,previous_snapshot_id=proof.previous_snapshot_id,proof_digest=digest))
             c.execute(self.buy.reserved.update().where(self.buy.reserved.c.attempt_id==attempt_id).values(terminal=True))
             c.execute(self.buy.cash.update().where(self.g._where(self.buy.cash,key)).values(snapshot_id=proof.snapshot_id,spendable_micros=spendable,uncertain=False,revision=cash["revision"]+1))
+            if native_us and not source_identity_current(_us_source,_us_scope,identity,proof,_us_clock()):
+                from .us_buy_cash_source import USBuyCashSourceExpired
+                raise USBuyCashSourceExpired("source expired before commit")
         return "CASH_REFRESHED_CANCELLED_BUY_NO_ORDER_AUTHORITY" if cancellation is not None else "CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY"

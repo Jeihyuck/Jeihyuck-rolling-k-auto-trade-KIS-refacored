@@ -68,3 +68,101 @@ class TerminalCashBaseline(native.NativeBalanceCadence):
         self.assertEqual(1,self.cash_calls)
         print("US_TERMINAL_CASH_EXISTING_FIXTURE_ASSERTION",dict(load=self.n,
             synthetic_proof_accepted=True,original_source_proven=False,order_authority=False),flush=True)
+
+
+class NativeUSTerminalCash(native.NativeBalanceCadence):
+    def setUp(self):
+        if BASELINE:self.skipTest("candidate only")
+        super().setUp()
+
+    def source(self,c):
+        from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+        from trader.compact_core_v4.recovery_sources import OriginalBook,OriginalOrder,order_rows_digest
+        from trader.compact_core_v4.us_buy_cash_source import USBuyCashSource,USBuyFeeWitness,us_buy_cash_source_digest
+        cost=c.inputs["limit_price"]*2;fee=Decimal("0.25");cash=Decimal(500)-cost-fee
+        rows=(OriginalOrder(c.symbol,"NASD","92","BUY",2,2,0,0,cost),)
+        book=OriginalBook("US",c.account,c.us.trading_date,c.now,"kis_authenticated_order_book",True,
+            "terminal-buy-native-book",2,True,True,True,True,True,rows,order_rows_digest(rows))
+        holdings=tuple(FinalBrokerHolding(s,q,o) for s,(q,o) in self.provider_rows.items())
+        broker=FinalBrokerSnapshot(c.us,c.now,"b"*64,True,True,"USD",cash,holdings)
+        fw=USBuyFeeWitness(c.account,c.us.epoch,c.us.trading_date,"NASD","92",fee,c.now,
+            "kis_authenticated_order_fee","f"*64,True)
+        source=USBuyCashSource(broker,book,fw)
+        proof=TerminalBuyCashProof("cash","native-terminal-buy-cash",2,1,"92","NASD","USD",cost,fee,cash,
+            us_buy_cash_source_digest(source),True,True)
+        return proof,source
+
+    def test_exact_native_terminal_cash_no_synthetic_or_stale_release(self):
+        from dataclasses import replace
+        from datetime import timedelta
+        from trader.compact_core_v4.recovery_sources import order_rows_digest
+        from trader.compact_core_v4.us_buy_cash_source import us_buy_cash_source_digest
+        native.NativeBalanceCadence.test_us_native_buy_partial_and_full_no_unproved_admission(self)
+        c=self.h.c;proof,source=self.source(c)
+        def apply(proof,source):
+            return self.rt.refresh_native_buy_cash(identity=c.inputs["identity"],symbol=c.symbol,
+                attempt_id="a",client_key="a",proof=proof,source=source)
+        def state():
+            with c.engine.connect() as db:
+                cash=db.execute(sa.select(c.buy.cash).where(c.buy.cash.c.market=="US")).mappings().one()
+                reservation=db.execute(sa.select(c.buy.reserved).where(c.buy.reserved.c.attempt_id=="a")).mappings().one()
+                n=db.execute(sa.select(sa.func.count()).select_from(c.buy.cash_refreshes)).scalar_one()
+                return cash["revision"],cash["snapshot_id"],cash["spendable_micros"],reservation["terminal"],n
+        def bind(s):
+            return replace(proof,source_digest=us_buy_cash_source_digest(s))
+        before=state()
+        self.assertEqual((2,"cash",False,0),(before[0],before[1],before[3],before[4]))
+        self.assertEqual("US_BUY_NATIVE_TERMINAL_CASH_REQUIRED",apply(
+            replace(proof,source_digest="fixture-only-no-original-proof"),None))
+        old=c.now-timedelta(seconds=31)
+        row=source.book.rows[0]
+        partial=(replace(row,filled=1,open_qty=1,notional=row.notional/2),)
+        wrong=(replace(row,notional=row.notional+1),)
+        wrong_cash=replace(source,broker=replace(source.broker,spendable=proof.spendable+1))
+        bad=[
+            replace(source,book=replace(source.book,complete=False)),
+            replace(source,book=replace(source.book,all_exchanges=False)),
+            replace(source,book=replace(source.book,rows=partial,rows_sha256=order_rows_digest(partial))),
+            replace(source,book=replace(source.book,rows=wrong,rows_sha256=order_rows_digest(wrong))),
+            replace(source,book=replace(source.book,observed_at=old)),
+            replace(source,fee=replace(source.fee,observed_at=old)),
+            replace(source,fee=replace(source.fee,account_scope="foreign")),
+            replace(source,fee=replace(source.fee,fee=proof.fee+1)),
+            replace(source,fee=replace(source.fee,source_digest="not-original")),
+            replace(source,fee=replace(source.fee,authoritative=False)),
+            replace(source,broker=replace(source.broker,complete_pages=False)),
+            wrong_cash,
+        ]
+        for s in bad:
+            self.assertEqual("US_BUY_NATIVE_TERMINAL_CASH_REQUIRED",apply(bind(s),s))
+            self.assertEqual(before,state())
+        wrong_hold=replace(source,broker=replace(source.broker,holdings=tuple(
+            replace(h,holding=h.holding-1,orderable=min(h.orderable,h.holding-1)) if h.symbol==c.symbol else h
+            for h in source.broker.holdings)))
+        self.assertEqual("US_BUY_NATIVE_CASH_CUSTODY_MISMATCH",apply(bind(wrong_hold),wrong_hold))
+        self.assertEqual(before,state())
+        rr=c.g.receipts
+        with c.engine.begin() as db:
+            rows=db.execute(sa.select(rr).where(rr.c.attempt_id=="a")).mappings().all()
+            last=next(r for r in rows if r["body"]["observation"]["cumulative_qty"]==2)
+            db.execute(rr.update().where(rr.c.digest==last["digest"]).values(state="CONFLICT"))
+        self.assertEqual("CASH_REFRESH_PENDING_ACCOUNT_RECEIPT",apply(proof,source))
+        self.assertEqual(before,state())
+        with c.engine.begin() as db:
+            db.execute(rr.update().where(rr.c.digest==last["digest"]).values(state="APPLIED"))
+        from time import perf_counter
+        start=perf_counter()
+        actual=apply(proof,source)
+        elapsed=(perf_counter()-start)*1000
+        self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",actual)
+        after=state();self.assertEqual((3,"native-terminal-buy-cash",True,1),(after[0],after[1],after[3],after[4]))
+        self.assertEqual("CASH_REFRESH_ALREADY_APPLIED",apply(proof,source))
+        self.assertEqual(after,state())
+        self.assertEqual(1,c.count(c.g.dispatch_journal))
+        self.assertNotIn(c.symbol,self.rt._workset.pb1_holdings)
+        print("US_NATIVE_TERMINAL_BUY_CASH",dict(load=self.n,negative=14,original_source=True,
+            full_receipt=True,terminal_once=True,duplicate0=True,source_ms=elapsed,owned_activation=False),flush=True)
+
+# Reuse the native fixture without duplicating its inherited full suite.
+for _name in dir(native.NativeBalanceCadence):
+    if _name.startswith("test_"):setattr(NativeUSTerminalCash,_name,None)
