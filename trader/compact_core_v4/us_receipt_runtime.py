@@ -19,6 +19,8 @@ class IsolatedUSReceiptRuntime:
     def __init__(self, *, scope, gateway, cash_gate, sell_outcomes, buy_outcomes, native_events=None):
         self.scope, self.g, self.engine = scope, gateway, gateway.engine
         self.account = sha256(scope.account.encode()).hexdigest()
+        self._terminal_drain_proof = None
+        self._cash_gate = cash_gate
         self.sell = IsolatedSettlementInbox(gateway,cash_gate=cash_gate,tqqq_stage_tables=(sell_outcomes,native_events) if native_events is not None else None)
         self.buy = IsolatedBuySettlementInbox(cash_gate,tqqq_stage_tables=(sell_outcomes,native_events) if native_events is not None else None)
         self.routes = {
@@ -33,13 +35,16 @@ class IsolatedUSReceiptRuntime:
         return discover_pending_receipts(self.g, self.scope, cursor=cursor,
             attempt_limit=attempt_limit, receipt_limit=receipt_limit, current_only=current_only)
 
-    def _linked(self, *, side, identity, symbol, attempt_id, client_key, _connection=None, _expected_qty=None):
+    def _validate_link_scope(self, *, side, identity, symbol, attempt_id, client_key):
         if (not isinstance(side, str) or side not in self.routes or not isinstance(identity, SemanticActionIdentity)
                 or identity.env != "practice" or identity.market != "US"
                 or identity.account_id != self.account or identity.trading_epoch_id != self.scope.epoch
                 or identity.trade_date != self.scope.trading_date
                 or any(not isinstance(v, str) or not v for v in (symbol, attempt_id, client_key))):
             raise SettlementConflict("US_RECEIPT_SCOPE_UNPROVEN")
+
+    def _linked(self, *, side, identity, symbol, attempt_id, client_key, _connection=None, _expected_qty=None):
+        self._validate_link_scope(side=side,identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_key)
         inbox, outcome, reservation, qty = self.routes[side]
         journal = self.g.dispatch_journal
         # All three identities are durable and immutable across restart.
@@ -108,6 +113,19 @@ class IsolatedUSReceiptRuntime:
                 raise ValueError("invalid receipt")
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise SettlementConflict("US_RECEIPT_DIGEST_SCOPE_UNPROVEN") from exc
+        if obs["side"]=="SELL" and row["state"]=="APPLIED" and identity.strategy_owner=="US_STANDARD":
+            from .settlement_inbox import _decode_sell_receipt
+            from .recovery_budget import receipt_lock_config
+            self._validate_link_scope(side="SELL",identity=identity,symbol=row["symbol"],
+                attempt_id=row["attempt_id"],client_key=obs["client_order_key"])
+            receipt_lock_config(lock_timeout_ms)
+            decoded,ident,native,attempt,physical=_decode_sell_receipt(row,digest)
+            if native.cumulative_qty==native.requested_qty:
+                if self._terminal_drain_proof is None:
+                    from .us_terminal_drain_exists import ExactTerminalUSDrainExists
+                    self._terminal_drain_proof=ExactTerminalUSDrainExists(self.g,self._cash_gate,self.routes["SELL"][1])
+                if self._terminal_drain_proof.exact(identity=ident,physical=physical,attempt=attempt,obs=native,body=decoded,digest=digest):
+                    return "APPLIED"
         inbox = self._linked(side=obs["side"], identity=identity, symbol=row["symbol"],
                              attempt_id=row["attempt_id"], client_key=obs["client_order_key"])
         return inbox.drain(digest,lock_timeout_ms=lock_timeout_ms)
