@@ -4,6 +4,8 @@ All HTTP is mocked; no credentials, orders, exchange calls, or DB activity.
 """
 from __future__ import annotations
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import logging
 import re
 from types import SimpleNamespace
@@ -14,7 +16,14 @@ import pytest
 from trader import kis_wrapper as kw
 
 
+KST = ZoneInfo("Asia/Seoul")
+REGULAR_HTTP_TIME = datetime(2026, 7, 7, 10, 0, tzinfo=KST)
+
+
 def _api(monkeypatch, *, body):
+    # All POST and GET transport here is fake. Pin the order-session clock so
+    # the actual KRX holiday guard does not mask the admission/retry contract.
+    monkeypatch.setattr(kw, "now_kst", lambda: REGULAR_HTTP_TIME)
     monkeypatch.setenv("KR_KIS_NATIVE_HTTP_AUDIT", "1")
     monkeypatch.setenv("STRATEGY_MODE", "")
     monkeypatch.setenv("DIAG_KIS_CALLS_ENABLED", "1")
@@ -192,3 +201,18 @@ def test_domestic_practice_500_exact_quota_reject_vs_uncertain_no_retry(monkeypa
             api._safe_request("POST",url,json={"PDNO":"012750"})
         assert kw.is_kr_order_submit_outcome_ambiguous(caught.value)
     assert api.session.request.call_count == 1
+
+
+def test_year_end_guard_blocks_fake_order_before_shared_admission(monkeypatch):
+    from trader.kr import kis_shared_http_budget as shared
+    api = _api(monkeypatch, body={"rt_cd": "0"})
+    monkeypatch.setenv("KR_SHARED_HTTP_BUDGET_ENABLED", "1")
+    monkeypatch.setattr(kw, "now_kst",
+        lambda: datetime(2026, 12, 31, 10, 0, tzinfo=KST))
+    admission = MagicMock(return_value=(True, "GRANTED", 0.0))
+    monkeypatch.setattr(shared, "acquire", admission)
+    url = "https://example.invalid/uapi/domestic-stock/v1/trading/order-cash"
+    with pytest.raises(kw.OrderBlockedError, match="KRX_YEAR_END_NO_REGULAR_SESSION"):
+        api._safe_request("POST", url, json={"PDNO": "003490"})
+    assert admission.call_count == 0
+    assert api.session.request.call_count == 0
