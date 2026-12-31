@@ -718,6 +718,23 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             from validation.us_forward_path_profile_20261231 import ForwardProfiler
             import ast,inspect
             provider.native_source=True
+            # Production isolated getter expects a distinct provider/client
+            # and an enabled shared-limiter policy. Bind the actual methods
+            # and replace only the constructor at the fake transport edge.
+            from types import MethodType
+            provider.get_isolated_tp_quote=MethodType(NativeProvider.get_isolated_tp_quote,provider)
+            provider.get_isolated_exit_quote=MethodType(NativeProvider.get_isolated_exit_quote,provider)
+            monkeypatch.setenv("US_SHARED_KIS_LIMITER_ENABLED","1")
+            fresh_quote_clients=[]
+            def isolated_provider_factory(*,offline=False,cache_enabled=False,env="practice"):
+                assert not offline and not cache_enabled and env=="practice"
+                transport=Broker(copy.deepcopy(positions),copy.deepcopy(raw))
+                isolated=Provider(transport);isolated.native_source=True
+                isolated.quote_override=dict(provider.quote_override)
+                assert isolated._tick_context is None
+                fresh_quote_clients.append(transport)
+                return isolated
+            monkeypatch.setattr("trader.us.data_provider.USDataProvider",isolated_provider_factory)
             p0=positions[0];assert p0["symbol"]=="AAPL"
             p0.update(current_px=104.,current_price_usd=104.,market_value_usd=p0["qty"]*104.)
             provider.quote_override["AAPL"]=104.
@@ -749,6 +766,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             intent=intents[0];mt=intent["meta"]
             assert intent["symbol"]=="AAPL" and intent["side"]=="SELL" and mt["profit_capture_stage"]=="tp1"
             assert intent["qty"]==1 and mt["tp_pending_deferred_to_claim"] is True and mt["decision_quote_source_at"]
+            assert fresh_quote_clients and fresh_quote_clients[0].native_price_calls and fresh_quote_clients[0].native_price_calls[0][3]=="KIS_LIVE"
             attach_standard_sell_evidence(intent,p0,decision_at=mt["last_profit_capture_at"],code_sha="isolated-native-route-profile")
             # Call the exact production nested JIT function on the same actual
             # context. No rewritten safety gate, synthetic intent or injected
