@@ -70,6 +70,9 @@ class SharedQuoteStore:
         self._generation = {}
         self._seen_generations = {}
         self._quotes = {}
+        # Native exchange and receive-proxy clocks are separate domains.
+        # Native US timestamps commonly have only whole-second precision.
+        self._us_exchange_watermark = {}
 
     def activate(self, scope: Scope, source_id: str, generation: str, term: int) -> bool:
         if not isinstance(scope, Scope) or not isinstance(source_id, str) or not source_id or not isinstance(generation, str) or not generation or type(term) is not int or term < 0:
@@ -89,6 +92,7 @@ class SharedQuoteStore:
             for quote_key in tuple(self._quotes):
                 if quote_key[:2] == key:
                     del self._quotes[quote_key]
+                    self._us_exchange_watermark.pop(quote_key,None)
             return True
 
     def publish(self, snapshot: QuoteSnapshot) -> bool:
@@ -105,10 +109,14 @@ class SharedQuoteStore:
             if prior is not None:
                 if snapshot == prior:
                     return True  # exact duplicate observation; no replacement
-                if (event.sequence <= prior.event.sequence
-                        or event.source_at < prior.event.source_at
-                        or event.observed_at < prior.event.observed_at):
+                if (event.sequence <= prior.event.sequence or event.observed_at < prior.event.observed_at):
                     return False
+                mixed_us=(event.scope.market=="US" and event.source_id=="US_WS_COLLECTOR")
+                if not mixed_us and event.source_at < prior.event.source_at:return False
+            if event.scope.market=="US" and event.source_id=="US_WS_COLLECTOR" and event.clock_source is ClockSource.NATIVE_EXCHANGE:
+                prior_native=self._us_exchange_watermark.get(key)
+                if prior_native is not None and event.source_at<prior_native:return False
+                self._us_exchange_watermark[key]=event.source_at
             self._quotes[key] = snapshot
             return True
 

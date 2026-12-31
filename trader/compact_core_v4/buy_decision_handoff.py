@@ -9,6 +9,7 @@ from decimal import Decimal
 import hashlib
 import sqlalchemy as sa
 from .us_session_gate import SessionReservationExpired
+from .us_prepared_protection import PreparedProtectionUnproven
 from .native_quote_generation_fence import NativeQuoteGenerationFence,NativeGenerationExpired
 from .kr_session_gate import select_isolated_session_gate, advisory_fence_status
 from trader.execution_state import SemanticActionIdentity
@@ -183,7 +184,7 @@ class IsolatedBuyDecisionHandoff:
         if (not isinstance(claim,DurableDecisionClaim) or claim.scope.market!="US"
                 or not isinstance(policy,dict)
                 or any(k in policy for k in ("scope","symbol","style","now","final_qty"))
-                or any(k in reservation for k in ("verified_entry_authorized","policy_witness","_native_evidence","_slot_admission"))):
+                or any(k in reservation for k in ("verified_entry_authorized","policy_witness","_native_evidence","_slot_admission","_protection_holdings"))):
             return result("US_POLICY_EVIDENCE_UNPROVEN")
         try:
             reason,digest,admission=evaluate_us_frozen_entry_policy(scope=claim.scope,
@@ -193,7 +194,7 @@ class IsolatedBuyDecisionHandoff:
             return result("US_POLICY_EVIDENCE_UNPROVEN")
         if digest is None:return result(reason)
         return self.reserve_us_native_advisory(claim,policy_witness=digest,
-            verified_entry_authorized=True,_slot_admission=admission,**reservation)
+            verified_entry_authorized=True,_slot_admission=admission,_protection_holdings=policy.get("holdings"),**reservation)
 
     def reserve_us_native_advisory(self, claim, *, quote, now, style, prep,
                                    thresholds, verified_quote_owner, max_quote_age,
@@ -236,7 +237,7 @@ class IsolatedBuyDecisionHandoff:
     def reserve_then_complete(self, claim, *, identity, attempt_id, client_order_key,
                               qty, limit_price, fee_buffer, currency, writer_term,
                               cash_snapshot_id, custody_snapshot_id,
-                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None, _kr_buy_proof=None,_kr_infinite_add=None,_tqqq_buy=None,_tqqq_close_tables=None,_kr_close_tables=None):
+                              verified_fresh_cash, verified_entry_authorized, _native_evidence="fixture-only", _slot_admission=None, _kr_buy_proof=None,_kr_infinite_add=None,_tqqq_buy=None,_tqqq_close_tables=None,_kr_close_tables=None,_protection_holdings=None):
         result = lambda status: HandoffResult(status, attempt_id)
         if (not isinstance(claim, DurableDecisionClaim) or claim.scope != claim.item.event.scope
                 or event_identity(claim.item) != claim.identity or not isinstance(identity, SemanticActionIdentity)):
@@ -331,6 +332,14 @@ class IsolatedBuyDecisionHandoff:
                     verified_fresh_cash=verified_fresh_cash, verified_entry_authorized=verified_entry_authorized, _conn=c, _slot_admission=_slot_admission,_kr_infinite_add=_kr_infinite_add,_tqqq_buy=_tqqq_buy,_tqqq_close_tables=_tqqq_close_tables,_kr_close_tables=_kr_close_tables)
                 if reserve.status != "CASH_RESERVED_NOT_DISPATCH_AUTHORIZED":
                     return result(reserve.status)
+                coverage=None
+                gate=getattr(self,"_prepared_protection",None)
+                if gate is not None and identity.strategy_owner=="US_STANDARD":
+                    # reserve_initial_buy already holds the account writer.
+                    # Reject with rollback, never commit an unqualified cash
+                    # reservation; pre-I/O will independently re-read proof.
+                    coverage=gate.current(c,_protection_holdings,writer_term)
+                    if coverage is None:raise PreparedProtectionUnproven()
                 if not native_current():raise NativeGenerationExpired()
                 if not allowed_now():raise SessionReservationExpired()
                 if _kr_buy_proof is not None:
@@ -343,7 +352,12 @@ class IsolatedBuyDecisionHandoff:
                     raise RuntimeError("entry acknowledgement lost; roll back native claim and cash")
                 if not native_current():raise NativeGenerationExpired()
                 if not allowed_now():raise SessionReservationExpired()
+                if coverage is not None:
+                    if not coverage.live(gate.runtime,c):raise PreparedProtectionUnproven()
+                    if not allowed_now():raise SessionReservationExpired()
                 return result("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED")
+        except PreparedProtectionUnproven:
+            return result("US_PROTECTION_COVERAGE_UNPROVEN")
         except NativeGenerationExpired:
             return result("NATIVE_QUOTE_GENERATION_FENCED")
         except SessionReservationExpired:

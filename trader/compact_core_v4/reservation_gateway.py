@@ -100,7 +100,9 @@ class IsolatedReservationGateway:
             # Source read generation, never a quantity or order permission.
             # Only successful complete KR/US GETs advance it; old evidence from
             # a same-clock earlier read cannot masquerade as the latest book.
-            sa.Column("verified_token",sa.String),sa.Column("verified_source_digest",sa.String(64)))
+            sa.Column("verified_token",sa.String),sa.Column("verified_source_digest",sa.String(64)),
+            # Exact isolated verified full native US source roster; not order authority.
+            sa.Column("verified_roster",sa.JSON))
 
         self.ack_bindings = sa.Table("cc_v4_iso_ack", self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),
@@ -390,9 +392,10 @@ class IsolatedReservationGateway:
                     return blocked("LOCAL_NO_SEND_RETRY_UNPROVEN")
                 fresh_no_send=True
             if _balance_denial_rearm is not None:
-                from .balance_denial_rearm import verify_balance_denial_rearm
+                from .balance_denial_rearm import verify_balance_denial_rearm,NativeKRTpRearm
                 if (_conn is None or _prior_no_send is not None or _prior_soft_fill is not None
-                        or _kr_stage_guard is not None or native_runner or native_infinite or _tqqq_exit_proof is not None
+                        or ((type(_balance_denial_rearm) is NativeKRTpRearm) != (_kr_stage_guard is not None))
+                        or native_runner or native_infinite or _tqqq_exit_proof is not None
                         or not verify_balance_denial_rearm(conn,self,_balance_denial_rearm,scope=scope,
                             identity=identity,symbol=symbol,attempt_id=attempt_id,client_key=client_order_key,
                             qty=qty,writer_term=writer_term,inventory=inventory,clock=_account_balance_clock)):
