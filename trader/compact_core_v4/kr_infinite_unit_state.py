@@ -101,7 +101,7 @@ def advance_kr_infinite_unit(conn,buy,*,identity,res,obs,total,delta_qty,delta_c
         raise SettlementConflict("KR_INF_NATIVE_UNIT_ACCOUNTING_UNPROVEN") from exc
 
 
-def verified_terminal_unit(conn,buy,identity,res,kr_stage_tables=None):
+def verified_terminal_unit(conn,buy,identity,res,kr_stage_tables=None,*,lock=True):
     try:
         payload=res["native_infinite_buy_proof"];data=payload["data"]
         if data.get("completed_cycle") is not None:
@@ -113,7 +113,8 @@ def verified_terminal_unit(conn,buy,identity,res,kr_stage_tables=None):
                     data=data,outcomes=kr_stage_tables[0],events=kr_stage_tables[1])):return False
         key=dict(market="KR",account=identity.account_id,epoch=identity.trading_epoch_id,cycle=identity.lifecycle_id)
         table=buy.kr_infinite_units
-        row=conn.execute(sa.select(table).where(buy.g._where(table,key)).with_for_update()).mappings().one_or_none()
+        stmt=sa.select(table).where(buy.g._where(table,key))
+        row=conn.execute(stmt.with_for_update() if lock else stmt).mappings().one_or_none()
         state=_decode_state(row["state"]);baseline=_decode_state(data["native_state"])
         total=Decimal(res["filled_cost_micros"])/1_000_000;reserve=data["unit_no"]>30
         return (state.cycle_id==baseline.cycle_id==identity.lifecycle_id and state.status is Status.ACTIVE
