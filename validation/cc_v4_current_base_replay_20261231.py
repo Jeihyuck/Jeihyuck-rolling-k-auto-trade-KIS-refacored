@@ -117,16 +117,48 @@ def run():
     log.append({"pin":PHASE,"raw_rc":r.returncode,"raw_log":r.stdout})
     print("V4_CURRENT_BASE_RAW_STEP="+json.dumps(log[-1]),flush=True)
     if r.returncode:
+        path="trader/compact_core_v4/isolated_us_session_driver.py"
         unresolved=text(root,"diff","--name-only","--diff-filter=U")
-        print("V4_PHASE_UNRESOLVED="+unresolved,flush=True)
-        for path in unresolved.splitlines():
-            print("V4_PHASE_STAGE_BLOBS="+json.dumps({"path":path,"index":text(root,"ls-files","-u","--",path)}),flush=True)
-            before=git(root,"show",":2:"+path).stdout
-            incoming=git(root,"show",":3:"+path).stdout
-            import difflib
-            print("V4_PHASE_DRIVER_DIFF=\n"+"".join(difflib.unified_diff(before.splitlines(keepends=True),incoming.splitlines(keepends=True),fromfile="existing",tofile="incoming")),flush=True)
-            print("V4_PHASE_RAW_CONFLICT="+json.dumps({"path":path,"chunks":__import__("re").findall(r"(?ms)^<<<<<<< [^\n]*\n.*?^>>>>>>> [^\n]*\n",(root/path).read_text())}),flush=True)
-    assert r.returncode==0 and not text(root,"diff","--name-only","--diff-filter=U")
+        assert unresolved==path
+        stages=text(root,"ls-files","-u","--",path)
+        assert stages.splitlines()==[
+            "100644 0e90cf8ea62a9195ffafaea08b85181c3a7f8e39 1\t"+path,
+            "100644 ea0b02af4dc3a982f24e89374c2beac552a73f8d 2\t"+path,
+            "100644 a39864f371ac07d1e937a6512fcc675a617cd31a 3\t"+path]
+        before=git(root,"show",":2:"+path).stdout
+        incoming=git(root,"show",":3:"+path).stdout
+        # #859's cumulative product delta does not edit this driver. Its
+        # temporary dependency resolved the same workers with different
+        # import, keyword-only argument, pure short-circuit validation,
+        # and thread-start order. Preserve the exact previously integrated
+        # driver bytes; verify no other differences before doing so.
+        transformed=before
+        pairs=(
+            ("from .owned_native_minute_entry import IsolatedOwnedNativeMinuteEntry\nfrom .owned_terminal_buy_cash import IsolatedOwnedTerminalBuyCashCadence\n",
+             "from .owned_terminal_buy_cash import IsolatedOwnedTerminalBuyCashCadence\nfrom .owned_native_minute_entry import IsolatedOwnedNativeMinuteEntry\n"),
+            ("                 term, interval=.05, protection_workers=2,balance_cadence=None,minute_entry=None,terminal_cash_cadence=None,tqqq_terminal_cash_cadence=None,\n                 kodex_terminal_cash_cadence=None):\n",
+             "                 term, interval=.05, protection_workers=2,balance_cadence=None,terminal_cash_cadence=None,tqqq_terminal_cash_cadence=None,\n                 kodex_terminal_cash_cadence=None,minute_entry=None):\n"),
+            ("                or minute_entry is not None and (type(minute_entry) is not IsolatedOwnedNativeMinuteEntry or minute_entry._rt is not rt)\n",""),
+            ("                or type(interval) not in (int,float) or not isfinite(interval) or not .01<=interval<=5\n",
+             "                or minute_entry is not None and (type(minute_entry) is not IsolatedOwnedNativeMinuteEntry or minute_entry._rt is not rt)\n                or type(interval) not in (int,float) or not isfinite(interval) or not .01<=interval<=5\n"),
+            ('            if self._minute_entry is not None:\n                steps["entry"]=self._claim_entry\n                steps.update({f"minute:{i}":lambda:self._minute_entry.step(self) for i in range(self._minute_entry._workers)})\n            if self._terminal_cash_cadence is not None:\n                steps["native_terminal_cash"]=lambda:self._terminal_cash_cadence.step(self)\n',
+             '            if self._terminal_cash_cadence is not None:\n                steps["native_terminal_cash"]=lambda:self._terminal_cash_cadence.step(self)\n            if self._minute_entry is not None:\n                steps["entry"]=self._claim_entry\n                steps.update({f"minute:{i}":lambda:self._minute_entry.step(self) for i in range(self._minute_entry._workers)})\n'))
+        for a,b in pairs:
+            assert transformed.count(a)==1
+            transformed=transformed.replace(a,b,1)
+        assert transformed==incoming
+        p=root/path
+        import re
+        chunks=re.findall(r"(?ms)^<<<<<<< [^\n]*\n.*?^>>>>>>> [^\n]*\n",p.read_text())
+        assert len(chunks)==5 and all(x.endswith(">>>>>>> "+PHASE+"\n") for x in chunks)
+        compile(before,str(p),"exec")
+        p.write_text(before)
+        git(root,"add","--",path)
+        git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid","commit","--no-edit")
+        assert text(root,"rev-parse","HEAD:"+path)=="ea0b02af4dc3a982f24e89374c2beac552a73f8d"
+        log[-1]["preserved_prior_driver_blob"]="ea0b02af4dc3a982f24e89374c2beac552a73f8d"
+        print("V4_PHASE_DETACHED_EQUIVALENT_ORDER_RESOLUTION="+json.dumps(log[-1]),flush=True)
+    assert not text(root,"diff","--name-only","--diff-filter=U")
     assert set(text(root,"diff","--name-only",old,"HEAD").splitlines())==set(PHASE_FILES)
     for path in PHASE_FILES:assert_blob(root,path,PHASE)
     assert git(root,"merge-base","--is-ancestor",CLOSE_BASE,CLOSE,check=False).returncode==0
