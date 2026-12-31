@@ -1,0 +1,141 @@
+"""Actual composed owned legacy observer candidate: original account source reused.
+Synthetic native NYSE history/books, source evidence, no external KIS/DB/order.
+"""
+from dataclasses import replace
+from datetime import timedelta
+from threading import Event,current_thread
+from time import monotonic,sleep
+import os
+import sqlalchemy as sa
+from test_legacy_owned_observer_baseline import LegacyOwnedBaseline
+from test_balance_poll import witness
+from trader.compact_core_v4.owned_native_balance_cadence import IsolatedOwnedNativeBalanceCadence
+from trader.compact_core_v4.owned_legacy_v2_observer import IsolatedOwnedLegacyV2Observer,LegacyOriginalHistoryBooks
+from trader.compact_core_v4.isolated_us_session_driver import IsolatedUSSessionDriver
+from trader.compact_core_v4.recovery_sources import CustodyRow
+from trader.settlement.schema import applications
+
+class LegacyOwnedCandidate(LegacyOwnedBaseline):
+    def start_candidate(self,reader):
+        n=int(os.environ.get("CC_V4_DRIVER_LOAD","5"))
+        self.prepare_legacy(n);c=self.c;rt=c.runtime
+        self.account_reads=[];self.history_reads=[]
+        def source(scope):
+            self.assertEqual(c.us,scope);self.account_reads.append(current_thread().name)
+            # Keep the complete native physical account, including unbound
+            # legacy quantities; no reconstructed balance from local position.
+            rows=tuple(CustodyRow(p.symbol,p.quantity,p.orderable) for p in self.physical_rows)
+            return witness(c.us,c.account,c.now,rows)
+        self.cadence=IsolatedOwnedNativeBalanceCadence(runtime=rt,read_balance=source,interval=15.,initial_delay=0.)
+        def evidence(scope,symbol):
+            self.assertEqual(c.us,scope)
+            self.history_reads.append((symbol,current_thread().name))
+            return reader(symbol)
+        self.observer=IsolatedOwnedLegacyV2Observer(runtime=rt,balance_cadence=self.cadence,
+            read_history_books=evidence,interval=5.)
+        def evaluate(claim):
+            sym=claim.item.event.symbol
+            hint=self.cadence.snapshot_hint(sym)
+            if hint is not None:self.snaps[sym]=hint
+            return self.evaluate(claim)
+        def urgent(symbol):
+            hint=self.cadence.snapshot_hint(symbol)
+            if hint is not None:self.snaps[symbol]=hint
+            return self.urgent_inputs(symbol)
+        self.driver=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,
+            recovery=self.make_recovery(blocked=False),evaluate=evaluate,urgent_inputs=urgent,
+            term=1,interval=.05,protection_workers=1,balance_cadence=self.cadence,legacy_observer=self.observer)
+        self.addCleanup(lambda:self.driver.stop(timeout=10));self.addCleanup(self.boundary_release.set)
+        self.assertEqual("LEGACY_OWNER_FENCED",self.observer.step(self.driver))
+        self.assertEqual([],self.history_reads)
+        self.assertTrue(self.driver.start())
+        self.until(lambda:all(self.cadence.snapshot_hint(s) is not None for s in c.held),seconds=15)
+        self.assertEqual("LEGACY_OWNER_FENCED",self.observer.step(self.driver))
+        for s,m in (("DHR",93),("TMO",101)):self.push(s,m)
+        for s in c.held:self.push(s,100)
+        self.until(lambda:all(any(x==s for x,_ in self.results) for s in c.held),seconds=20)
+        self.assertTrue(all(s not in rt._workset.pb1_holdings for s in ("DHR","TMO")))
+        return n
+
+    def original(self,symbol):
+        return LegacyOriginalHistoryBooks(self.histories[symbol],self.books)
+
+    def legacy_count(self):
+        c=self.c;t=c.runtime._inbox.events
+        with c.engine.connect() as db:
+            return db.execute(sa.select(sa.func.count()).select_from(t)
+                .where(t.c.symbol.in_(("DHR","TMO")))).scalar_one()
+
+    def records(self):
+        return self.observer.health()["observations"]
+
+    def assert_no_legacy_order(self):
+        c=self.c
+        self.assertEqual(0,self.legacy_count());self.assertEqual(0,c.count(c.buy.reserved))
+        h=self.observer.health()
+        self.assertFalse(h["full_protection_assessed"] or h["order_authorized"])
+        self.assertNotIn("DHR",self.driver.health()["protection"])
+        self.assertNotIn("TMO",self.driver.health()["protection"])
+
+    def test_native_legacy_observation_owned_shared_account_and_canonical_sell(self):
+        start=monotonic()
+        n=self.start_candidate(self.original);c=self.c
+        self.until(lambda:all(self.records().get(s,{}).get("status")=="HARD_STOP_OBSERVED" for s in ("DHR","TMO")),seconds=20)
+        h=self.records()
+        self.assertEqual((True,False),(h["DHR"]["hard_stop_touched"],h["TMO"]["hard_stop_touched"]))
+        self.assertEqual(["cc-v4-native_balance"],self.account_reads)
+        self.assertCountEqual(self.history_reads,[("DHR","cc-v4-legacy_v2_observer"),("TMO","cc-v4-legacy_v2_observer")])
+        self.assert_no_legacy_order()
+        self.assertEqual(0,c.count(c.g.reservations))
+        self.push(c.held[0],93)
+        self.until(lambda:len(self.digests)==2,seconds=20)
+        self.until(lambda:c.count(applications)==1,seconds=20)
+        self.assertEqual(1,len(self.fake.requests));self.assertEqual(1,c.count(c.g.dispatch_journal))
+        self.assert_no_legacy_order()
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        self.assertEqual("LEGACY_OWNER_FENCED",self.observer.step(self.driver))
+        print("OWNED_LEGACY_OBSERVER_CANDIDATE",dict(load=n,automatic_observed=2,touched=1,
+            shared_native_gets=1,extra_observer_gets=0,canonical_sells=1,duplicate0=True,legacy_events=0,
+            full_coverage=0,buy=0,elapsed_ms=(monotonic()-start)*1000),flush=True)
+
+    def test_blocked_legacy_history_does_not_delay_canonical_sell_and_revoke(self):
+        blocked=Event();release=Event()
+        self.addCleanup(release.set)
+        def read(symbol):
+            if symbol=="DHR":
+                blocked.set();self.assertTrue(release.wait(25))
+            return self.original(symbol)
+        n=self.start_candidate(read);c=self.c
+        self.assertTrue(blocked.wait(15))
+        self.assertEqual("DHR",self.observer.health()["active_symbol"])
+        self.push(c.held[0],93)
+        self.until(lambda:len(self.digests)==2,seconds=20)
+        self.until(lambda:c.count(applications)==1,seconds=20)
+        self.assertEqual(1,len(self.fake.requests));self.assertEqual(1,c.count(c.g.dispatch_journal))
+        self.assert_no_legacy_order()
+        stop=self.driver.stop(timeout=.05)
+        self.assertEqual("STOP_PENDING",stop.status);self.assertIn("legacy_v2_observer",stop.pending)
+        release.set()
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        self.assertEqual("LEGACY_SOURCE_SUPERSEDED",self.records()["DHR"]["status"])
+        self.assertIsNone(self.records()["DHR"]["hard_stop_touched"])
+        self.assert_no_legacy_order()
+        self.assertEqual("LEGACY_OWNER_FENCED",self.observer.step(self.driver))
+        print("OWNED_LEGACY_OBSERVER_BLOCKED",dict(load=n,canonical_sells=1,duplicate0=True,
+            blocked_history=True,stop_pending=True,discarded=True,legacy_events=0),flush=True)
+
+    def test_malformed_original_and_current_native_sibling(self):
+        def read(symbol):
+            h=self.histories[symbol]
+            if symbol=="DHR":h=replace(h,digest="a"*64)
+            return LegacyOriginalHistoryBooks(h,self.books)
+        n=self.start_candidate(read)
+        self.until(lambda:self.records().get("DHR",{}).get("status")=="UNKNOWN_INPUT"
+            and self.records().get("TMO",{}).get("status")=="HARD_STOP_OBSERVED",seconds=20)
+        self.assertEqual(False,self.records()["TMO"]["hard_stop_touched"])
+        self.assertIsNone(self.records()["DHR"]["hard_stop_touched"])
+        self.assertEqual(["cc-v4-native_balance"],self.account_reads)
+        self.assertEqual(0,self.c.count(self.c.g.reservations));self.assert_no_legacy_order()
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("OWNED_LEGACY_OBSERVER_INVALID",dict(load=n,bad_unknown=True,sibling_observed=True,
+            account_gets=1,legacy_events=0),flush=True)
