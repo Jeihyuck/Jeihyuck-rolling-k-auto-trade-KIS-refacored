@@ -71,14 +71,18 @@ def verify_reduction(db,runtime,before,after,current_row,current_body,current_ev
     except (_Unproven,SettlementConflict,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
         return False
 
-def _verify(db,rt,before,after,current_row,current_body,current_event,current_completed,*,terminal_only=False):
+def _verify(db,rt,before,after,current_row,current_body,current_event,current_completed,*,terminal_only=False,zero_book=None,zero_discovery=False):
     g=rt._gateway;scope=rt._scope;term=rt._writer_term;inbox=rt._inbox
     symbol=before.symbol;account=sha256(scope.account.encode()).hexdigest()
     lane_key=inbox.key(scope,Lane.PB1_PROTECTION);qty=before.quantity-after.quantity
-    need(before.owner==after.owner=="US_STANDARD" and before.cycle_id==after.cycle_id and before.symbol==after.symbol
-        and type(qty) is int and 0<qty<before.quantity and before.orderable==before.quantity
-        and after.orderable==after.quantity and after.quantity>0
-        and (terminal_only or current_row["coverage_lifecycle"]==before.cycle_id and current_body["holding"]==after.quantity))
+    closed=zero_book is not None or zero_discovery
+    need(not (zero_book is not None and zero_discovery) and (not zero_discovery or terminal_only)
+        and before.owner==after.owner=="US_STANDARD" and before.cycle_id==after.cycle_id and before.symbol==after.symbol
+        and type(qty) is int and 0<qty<=before.quantity and before.orderable==before.quantity
+        and after.orderable==after.quantity and after.quantity>=0
+        and (closed and after.quantity==0 or not closed and after.quantity>0)
+        and (terminal_only or current_body["holding"]==after.quantity
+            and (closed or current_row["coverage_lifecycle"]==before.cycle_id)))
     phys=dict(market="US",account=account,symbol=symbol)
     def where(t,**kwargs):return sa.and_(*(t.c[k]==v for k,v in kwargs.items()))
     def read(q,cap=2):
@@ -87,7 +91,7 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
     def find(t,**kwargs):return sa.select(t).where(where(t,**kwargs))
     a,t,r,k,j,e,o=(g.actions,g.attempts,g.reservations,g.ack_bindings,g.dispatch_journal,inbox.events,rt._sell.outcomes)
     ident=SemanticActionIdentity("practice",account,"US",scope.epoch,"US_STANDARD",before.cycle_id,
-        "SELL:SOFT_STOP_LOSS",scope.trading_date)
+        "SELL:HARD_STOP_FULL_EXIT" if closed else "SELL:SOFT_STOP_LOSS",scope.trading_date)
     # Narrow one current-day SELL action and one initial attempt. More
     # complicated economic chains remain blocked instead of inferred.
     action=one(read(sa.select(a).where(a.c.market=="US",a.c.account_id==account,a.c.env=="practice",
@@ -129,7 +133,7 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
         and journal["status"] in ("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")
         and _hex(journal["token_digest"],64) and isinstance(journal["snapshot_id"],str)
         and journal["snapshot_id"].startswith("account-balance-")
-        and (terminal_only or journal["snapshot_id"]!=current_row["snapshot_id"]))
+        and (terminal_only or closed or journal["snapshot_id"]!=current_row["snapshot_id"]))
     def outcome_scope(table,own_lane):
         event=e.alias("rebind_linked_event_"+own_lane.value.lower())
         return sa.select(table).select_from(table.outerjoin(event,event.c.identity==table.c.identity)).where(sa.or_(
@@ -146,6 +150,8 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
     need(type(sellrow["id"]) is int)
     if terminal_only:
         need(_aware(current_completed) and sell_event.observed_at<=current_completed)
+    elif closed:
+        need(sell_event.observed_at<=zero_book.observed_at<=current_completed)
     else:
         need(sellrow["id"]<current_row["coverage_row_id"] and sell_event.observed_at<=current_event.observed_at<=current_completed)
     # The immediately preceding completed decision must actually be the
@@ -161,11 +167,14 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
         fields=dict(kind="US_STANDARD_HOLD_COVERAGE_V1",event_id=prior["identity"],event_digest=prior["digest"],
             account=account,epoch=scope.epoch,date=scope.trading_date.isoformat(),symbol=symbol,
             clock_source=ClockSource.NATIVE_EXCHANGE.value,lifecycle=before.cycle_id,
-            native_lifecycle=current_body["native_lifecycle"],portfolio=current_body["portfolio"],contract=current_body["contract"],
+            native_lifecycle=proof.get("native_lifecycle") if closed else current_body["native_lifecycle"],
+            portfolio=proof.get("portfolio") if closed else current_body["portfolio"],
+            contract=proof.get("contract") if closed else current_body["contract"],
             reason=prior["no_order_reason"],writer_term=term,lane_term=current_body["lane_term"],
             snapshot=journal["snapshot_id"],holding=before.quantity,orderable=before.orderable)
         need(all(proof.get(name)==value for name,value in fields.items())
             and all(type(proof.get(name)) is int for name in ("writer_term","lane_term","revision","holding","orderable"))
+            and all(isinstance(proof.get(x),str) and proof[x] for x in ("native_lifecycle","portfolio","contract"))
             and proof["revision"]<current_body["revision"] and proof["revision"]>=0
             and proof["reason"] in ("US_NATIVE_PROTECTION_HOLD","US_NATIVE_PROTECTION_ONE_SHARE")
             and _hex(proof.get("source_token"),32) and _hex(proof.get("source_digest"),64)
@@ -220,6 +229,14 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
             and ev["execution_qty"] is None
             and (ev["evidence_type"],ev["evidence_digest"],ev["confirmed_cumulative_qty"],ev["execution_price"])==
             (obs.evidence_type,obs.evidence_digest,obs.cumulative_qty,obs.execution_price))
+    if zero_discovery:
+        return attempt_id,ack["broker_order_no"],ack["exchange"],qty,app["applied_notional"]
+    if zero_book is not None:
+        exact=[o for o in zero_book.rows if o.symbol==symbol]
+        need(len(exact)==1)
+        o=exact[0]
+        need(o.side=="SELL" and o.exchange==ack["exchange"] and o.order_no in aliases
+            and o.requested==o.filled==qty and o.cancelled==o.open_qty==0 and o.notional==app["applied_notional"])
     return True
 
 def verify_cash_terminal(db,rt,symbol):

@@ -1,0 +1,24 @@
+{
+  "base": "cd5da39cde79fd5a30bbdf5c06067eb32e001802",
+  "zero_parent": "c40266fbf3884ab85e59c8939b800508a8353edd",
+  "purpose": "Validation-only additive composition, not source branch merges or operating acceptance",
+  "exact_zero_files": [
+    "balance_poll.py",
+    "us_new_holding_admission.py",
+    "custody_refresh.py",
+    "us_prepared_protection.py"
+  ],
+  "shared_exact": [
+    "durable_ws_owner.py"
+  ],
+  "reviewed_additive": [
+    "us_prepared_quantity_rebind.py",
+    "owned_native_balance_cadence.py",
+    "us_owned_zero_custody.py"
+  ],
+  "historical_failures": [
+    "53017400644 old paired book held physical lease and blocked canonical sibling",
+    "53018758286 new independent book fixed sibling but test expected fresh account after expired actual lease"
+  ],
+  "prior_source_gates": "zero c402 and cash cd5 isolated only; #868 mixed/#840 P95 unresolved; no merges"
+}

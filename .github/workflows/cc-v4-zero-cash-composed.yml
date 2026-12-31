@@ -1,0 +1,84 @@
+name: V4 exact shared original book zero custody + positive SELL cash composition
+on:
+  push:
+    branches: ["validation-cc-v4-zero-cash-shared-book-0101"]
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 PyYAML==6.0.5 websockets==15.0.1
+      - name: Exact source composition and detached predecessor
+        run: |
+          set -euo pipefail
+          BASE=cd5da39cde79fd5a30bbdf5c06067eb32e001802
+          ZERO=c40266fbf3884ab85e59c8939b800508a8353edd
+          git merge-base --is-ancestor "$BASE" HEAD
+          test "$(git rev-parse HEAD:trader/compact_core_v4/durable_ws_owner.py)" = "$(git rev-parse "$ZERO":trader/compact_core_v4/durable_ws_owner.py)"
+          test "$(git rev-parse HEAD:trader/compact_core_v4/durable_ws_owner.py)" = "$(git rev-parse "$BASE":trader/compact_core_v4/durable_ws_owner.py)"
+          for file in balance_poll.py us_new_holding_admission.py custody_refresh.py us_prepared_protection.py; do
+            test "$(git rev-parse HEAD:trader/compact_core_v4/$file)" = "$(git rev-parse "$ZERO":trader/compact_core_v4/$file)"
+          done
+          test "$(git diff --name-only "$BASE" HEAD -- trader migrations | wc -l)" = 7
+          git diff --name-only "$BASE" HEAD -- trader migrations
+          git worktree add --detach "$RUNNER_TEMP/z-old" "$ZERO"
+          git worktree add --detach "$RUNNER_TEMP/z-new" HEAD
+          cp validation/test_owned_intraday_sell_cash_baseline.py validation/test_owned_zero_paired_prior.py "$RUNNER_TEMP/z-old/tests/compact_core_v4_db/"
+          cp validation/test_owned_intraday_sell_cash_baseline.py validation/test_owned_zero_cash_composed.py validation/test_owned_intraday_sell_cash_worker.py "$RUNNER_TEMP/z-new/tests/compact_core_v4_db/"
+          git show ee2d1212755cdd375d1f1ab3b0601904a56531f2:trader/compact_core_v4/us_prepared_protection.py > "$RUNNER_TEMP/z-new/trader/compact_core_v4/_zero_old_gate.py"
+          git -C "$RUNNER_TEMP/z-old" diff --exit-code HEAD -- trader migrations
+          git -C "$RUNNER_TEMP/z-new" diff --exit-code HEAD -- trader migrations
+      - name: Actual original zero paired baseline, shared zero and prior cash worker
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/z_runner.py" <<'PY'
+          import ast,pathlib,sys,unittest
+          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          prefix=[]
+          for node in ast.parse(p.read_text(),filename=str(p)).body:
+              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):break
+              prefix.append(node)
+          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
+          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
+          sys.path.insert(0,"tests/compact_core_v4_db")
+          if sys.argv[1]=="old":
+              names=["test_owned_zero_paired_prior.OldPairedZeroBaseline.test_old_zero_book_blocks_protection"]
+          else:
+              names=["test_owned_zero_cash_composed.ComposedZeroTombstone."+n for n in
+                  ("test_current_owned_explicit_zero_composed","test_zero_book_blocked_keeps_protection_receipts","test_zero_stop_after_actual_update_composed")]
+              names += ["test_owned_intraday_sell_cash_worker.IntradaySellCashWorkerCandidate."+n for n in
+                  ("test_actual_owned_sell_cash","test_source_failure_and_stop_rollback","test_contradictory_terminal_cash_history",
+                  "test_blocked_original_book_keeps_custody_protection_and_receipts","test_physical_account_overlap_and_original_book_expiry",
+                  "test_old_book_expiry_with_fresh_account_inside_lease","test_dedicated_native_terminal_sell_never_ordinary_cash_trigger",
+                  "test_durable_credential_mismatch_rolls_back_cash","test_slow_book_discovery_never_holds_physical_balance")]
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
+          assert r.wasSuccessful() and r.testsRun==(12 if sys.argv[1]=="new" else 1) and not r.skipped
+          PY
+          for arm in old new; do
+            cd "$RUNNER_TEMP/z-$arm"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_BALANCE_CADENCE_LOAD=${{ matrix.load }} V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/z_runner.py" "$arm"
+          done

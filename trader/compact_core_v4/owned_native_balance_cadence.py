@@ -27,13 +27,15 @@ class IsolatedOwnedNativeBalanceCadence:
     writer or newer balance generation may invalidate them before use.
     The existing runtime/gateway/pre-I/O checks remain sole authority.
     """
-    def __init__(self,*,runtime,read_balance,interval=10.,initial_delay=1.,clock=monotonic,initial_pb1_capacity_per_symbol=None,read_sell_book=None,read_sell_cash=None):
+    def __init__(self,*,runtime,read_balance,interval=10.,initial_delay=1.,clock=monotonic,initial_pb1_capacity_per_symbol=None,read_sell_book=None,read_sell_cash=None,zero_source_enabled=False):
         if (type(runtime) not in (IsolatedKRSessionRuntime,IsolatedPreparedUSSessionRuntime)
                 or runtime._gateway.engine.dialect.name!="postgresql" or not callable(read_balance) or not callable(clock)
                 or type(interval) not in (int,float) or not isfinite(interval) or not _MIN_INTERVAL<=interval<=_MAX_INTERVAL
                 or type(initial_delay) not in (int,float) or not isfinite(initial_delay) or not 0<=initial_delay<=5
-                or (read_sell_book is None)!=(read_sell_cash is None)
-                or read_sell_book is not None and (runtime._scope.market!="US" or not callable(read_sell_book) or not callable(read_sell_cash))
+                or type(zero_source_enabled) is not bool
+                or zero_source_enabled and (runtime._scope.market!="US" or not callable(read_sell_book))
+                or read_sell_cash is not None and (runtime._scope.market!="US" or not callable(read_sell_book) or not callable(read_sell_cash))
+                or read_sell_book is not None and not (zero_source_enabled or read_sell_cash is not None)
                 or initial_pb1_capacity_per_symbol is not None and (type(initial_pb1_capacity_per_symbol) is not int or not 1<=initial_pb1_capacity_per_symbol<=2_147_483_647)):
             raise ValueError("exact isolated native balance source and bounded cadence required")
         self._rt=runtime;self._source=read_balance;self._clock=clock;self._interval=float(interval)
@@ -49,6 +51,7 @@ class IsolatedOwnedNativeBalanceCadence:
         self._sell_cash_status="DISABLED" if read_sell_cash is None else "NOT_STARTED"
         self._sell_cash_calls=0;self._sell_book_calls=0;self._sell_book_status="DISABLED" if read_sell_book is None else "NOT_STARTED"
         self._sell_book_due=None;self._sell_book_last=None;self._sell_book_ready=None;self._sell_account_active=False
+        self._zero_source_enabled=zero_source_enabled;self._zero_status="NOT_STARTED" if zero_source_enabled else "DISABLED"
 
     def _bind(self,owner):
         with self._guard:
@@ -126,7 +129,12 @@ class IsolatedOwnedNativeBalanceCadence:
             if old is not None and old.receipt_notice==notice and self._source_clock()<old.book.observed_at+_TTL:
                 ready=old;status="SELL_BOOK_READY"
             else:
-                candidate,status=discover(self._rt)
+                candidate=None
+                if self._zero_source_enabled:
+                    from .us_owned_zero_custody import discover_zero
+                    candidate=discover_zero(self._rt)
+                    if candidate is not None:status="TERMINAL_ZERO_BOOK_DUE"
+                if candidate is None and self._sell_cash_source is not None:candidate,status=discover(self._rt)
                 if candidate is not None:
                     if not self._book_durable_owner(owner):status="SELL_BOOK_DURABLE_OWNER_UNPROVEN"
                     else:
@@ -184,33 +192,48 @@ class IsolatedOwnedNativeBalanceCadence:
                 if start<self._next:return "BALANCE_CADENCE_NOT_DUE"
                 notice=self._notice;before=self._calls
             if not owner._owned_balance_active():return "BALANCE_SESSION_FENCED"
-            raw=[];sell_capture=[];sell_status=["DISABLED" if self._sell_cash_source is None else "NOT_ELIGIBLE"]
+            raw=[];sell_capture=[];zero_capture=[];sell_status=["DISABLED" if self._sell_cash_source is None else "NOT_ELIGIBLE"]
             def read(scope):
                 if scope!=self._rt._scope or not owner._owned_balance_active():return None
                 with self._guard:self._calls+=1
                 # This is the only native source invocation, guarded by
                 # existing durable original account physical ownership.
-                ready=self._take_sell_book(owner) if self._sell_cash_source is not None else None
+                ready=self._take_sell_book(owner) if self._sell_book_source is not None else None
                 if ready is None:
                     if self._sell_cash_source is not None:
                         with self._guard:sell_status[0]=self._sell_book_status
                     value=self._source(scope)
+                    if self._zero_source_enabled:
+                        from .us_owned_zero_custody import OwnedUSZeroBalance
+                        # External adapter cannot inject an internal ready
+                        # zero bundle; only this owned worker may construct it.
+                        if type(value) is OwnedUSZeroBalance:return None
                 else:
-                    # One alternate ACCOUNT callback only, after independently
-                    # captured original book. No physical lease during book.
-                    if not owner._owned_balance_active():return None
-                    from .owned_intraday_sell_cash import OwnedIntradaySellCashAccount,OwnedIntradaySellCashSource
-                    begun=self._source_clock()
-                    with self._guard:self._sell_cash_calls+=1
-                    sell_status[0]="SELL_CASH_ORIGINAL_SOURCE_UNPROVEN"
-                    pair=self._sell_cash_source(scope)
-                    ended=self._source_clock()
-                    if type(pair) is not OwnedIntradaySellCashAccount:return None
-                    sell_capture.append((ready,OwnedIntradaySellCashSource(ready.book,pair.balance,pair.broker),begun,ended))
-                    value=pair.balance
+                    from .us_owned_zero_custody import _ZeroCandidate,OwnedUSZeroBalance
+                    if type(ready.candidate) is _ZeroCandidate:
+                        if not self._zero_source_enabled or not owner._owned_balance_active():return None
+                        begun=self._source_clock();account=self._source(scope);ended=self._source_clock()
+                        if type(account) is not OriginalBalance:return None
+                        value=OwnedUSZeroBalance(account,ready.book,ready,begun,ended)
+                        zero_capture.append(ready)
+                    else:
+                        # One alternate ACCOUNT callback only, after independently
+                        # captured original book. No physical lease during book.
+                        if self._sell_cash_source is None or not owner._owned_balance_active():return None
+                        from .owned_intraday_sell_cash import OwnedIntradaySellCashAccount,OwnedIntradaySellCashSource
+                        begun=self._source_clock()
+                        with self._guard:self._sell_cash_calls+=1
+                        sell_status[0]="SELL_CASH_ORIGINAL_SOURCE_UNPROVEN"
+                        pair=self._sell_cash_source(scope)
+                        ended=self._source_clock()
+                        if type(pair) is not OwnedIntradaySellCashAccount:return None
+                        sell_capture.append((ready,OwnedIntradaySellCashSource(ready.book,pair.balance,pair.broker),begun,ended))
+                        value=pair.balance
                 if not owner._owned_balance_active():return None
                 with self._guard:
-                    if self._legacy_observer is not None:raw.append(value)
+                    if self._legacy_observer is not None:
+                        if self._zero_source_enabled and zero_capture:raw.append(value.account)
+                        else:raw.append(value)
                 return value
             self._admission_thread=current_thread()
             try:
@@ -253,6 +276,9 @@ class IsolatedOwnedNativeBalanceCadence:
                 and all(x in "0123456789abcdef" for x in result.source_token))
             except (ValueError,TypeError,AttributeError,ArithmeticError):valid_source=False
             with self._guard:
+                if self._zero_source_enabled:
+                    self._zero_status=(dict(result.outcomes).get(zero_capture[0].candidate.symbol,result.source_status)
+                        if zero_capture and owner_current else "ZERO_OWNER_FENCED" if not owner_current else "NO_READY_ZERO_BOOK")
                 if self._sell_cash_source is not None:
                     self._sell_cash_status=("SELL_CASH_COMMITTED_OWNER_FENCED" if sell_status[0]=="SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY"
                         and not owner_current else sell_status[0])
@@ -314,6 +340,7 @@ class IsolatedOwnedNativeBalanceCadence:
                 sell_cash_status=self._sell_cash_status,sell_cash_source_callbacks=self._sell_cash_calls,
                 sell_book_status=self._sell_book_status,sell_book_source_callbacks=self._sell_book_calls,
                 sell_book_due_monotonic=self._sell_book_due if self._finite(self._sell_book_due) else None,
+                zero_custody_status=self._zero_status,
                 note="historical candidate snapshot hints only; final account/quote/order fences remain authoritative")
         try:
             current=(owner is not None and owner._owned_balance_active() and observed is not None

@@ -252,7 +252,7 @@ def refresh_owned_us_holdings(rt,*,read_balance,cadence,owner):
             if denied is not None:return AccountCustodyRefreshResult(denied.status,retry_after_seconds=denied.retry_after_seconds)
             work=replace(work,pb1_holdings=discover())
     result=refresh_pb1_custody_from_account(gateway=rt._gateway,custody_refresh=rt._custody_refresh,workset=work,
-        writer_term=rt._writer_term,clock=clock,read_balance=read_balance,_additional_symbols=additional)
+        writer_term=rt._writer_term,clock=clock,read_balance=read_balance,_additional_symbols=additional,_owned_zero=(rt,cadence,owner) if cadence._zero_source_enabled else None)
     snapshots=dict(result.snapshots);outcomes=dict(result.outcomes)
     ctx=NativeAdmissionContext(result.source_token,result.source_observed_at,rt,cadence,owner)
     for symbol,proof in sorted(proofs.items()):
