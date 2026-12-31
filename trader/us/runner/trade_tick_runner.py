@@ -2362,7 +2362,19 @@ def run_trade_tick(
     try:
         if should_reconcile_balance:
             from trader.us.execution.reconcile import reconcile_positions
-            recon = reconcile_positions(provider=provider, trade_date=trade_date)
+            if require_protection_coverage and env=='practice' and not offline and os.getenv('US_RECONCILE_WORKER_MODE','LEGACY').upper()=='WORKER':
+                from trader.us.runner.bounded_native_balance import read_bounded,NativeBalanceUnavailable
+                try:
+                    receipt=read_bounded(env=env,admitted_scope=protection_account_scope,context=tick_context,timeout=15.)
+                    recon=reconcile_positions(provider=provider,trade_date=trade_date,bounded_native_receipt=receipt)
+                except NativeBalanceUnavailable as exc:
+                    return {'status':('WARN_KIS_TEMPORARY_ERROR' if exc.reaped else 'FAILED'),'severity':('RECOVERABLE' if exc.reaped else 'FATAL'),
+                            'reason':'US_PRE_ROUTE_NATIVE_BALANCE_UNAVAILABLE','native_reason':str(exc),
+                            'current_tick_no_submit_proven':True,'reader_reaped':exc.reaped,'native_reader_reap_unverified':not exc.reaped,'balance_fetch_failed':True,
+                            'entry_can_proceed':False,'exit_can_proceed':False,'block_new_entry':True,
+                            'runtime_integrity_status':'LIVENESS_DEGRADED','sell_liveness_status':'UNVERIFIED',
+                            'orders':[],'orders_sent':0,'orders_ack':0,'trade_date':trade_date,'session':session}
+            else:recon = reconcile_positions(provider=provider, trade_date=trade_date)
         else:
             from trader.us.db.repos import load_positions as _load_positions_for_reconcile_skip
             _positions = _load_positions_for_reconcile_skip(

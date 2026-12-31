@@ -1667,6 +1667,8 @@ def run_trade_session(
                     and max_ticks == 0 and not resolved_signal_only
                     and _scheduled_window is not None and interval_sec > 0
                     else None)
+        from trader.us.runner.bounded_native_balance import RetryAdmission
+        _native_balance_retry=RetryAdmission()
         _coverage_monitor = None
         _coverage_prior_balance_proof = None
         _readonly_handoff_report = {}
@@ -2466,18 +2468,19 @@ def run_trade_session(
                     _hot_focus = None
                     logger.info("[US_SESSION][PROTECTION_ONLY_TAIL] session=%s buy_allowed=0 tqqq_buy_allowed=0", session)
                 _wakeup_for_tick = _protective_wakeup
+                _native_recheck_for_tick=bool(_cadence is not None and _wakeup_for_tick is None and _native_balance_retry.take(seconds_until_cutoff=(graceful_deadline-_now_ny(None)).total_seconds()))
                 # A protective SELL preemption must not discard a previously
                 # reserved native-minute BUY evaluation. Keep it for the next
                 # ordinary serial child after the SELL has been evaluated.
-                _focus_for_tick = _hot_focus if _wakeup_for_tick is None else None
-                if _wakeup_for_tick is None:
+                _focus_for_tick = _hot_focus if _wakeup_for_tick is None and not _native_recheck_for_tick else None
+                if _wakeup_for_tick is None and not _native_recheck_for_tick:
                     _hot_focus = None
                 _protective_wakeup = None
                 _idle_watch = []
                 _entry_profit_followup=None
                 _active_protective_followup = None
                 _prior_protective_watch = _remaining_protective_watch
-                if _wakeup_for_tick is None:
+                if _wakeup_for_tick is None and not _native_recheck_for_tick:
                     _normal_tick_count += 1
                     _protective_slot_deadline = None
                     _remaining_protective_watch = []
@@ -2512,7 +2515,7 @@ def run_trade_session(
                     "run_id": str(session_run_id), "tick_id": str(tick_id),
                     "code_sha": _verified_code_sha or "",
                     "account_digest": session_account_scope.get("account_digest"),
-                    "tick_kind": "protective_wakeup" if _wakeup_for_tick is not None else "normal",
+                    "tick_kind": "native_balance_protective_recheck" if _native_recheck_for_tick else "protective_wakeup" if _wakeup_for_tick is not None else "normal",
                     "native_practice": bool(env == "practice" and not offline
                         and not force_now and not resolved_signal_only and kis_order_allowed),
                 }
@@ -2583,6 +2586,8 @@ def run_trade_session(
                             protective_wakeup_kind=_wake_kind,
                             entry_can_proceed=False,tqqq_policy_override_allowed=False,
                             session_entry_allowed=False,entry_block_reason="PROTECTIVE_WAKEUP")
+                    if _native_recheck_for_tick:
+                        tick_kwargs.update(entry_can_proceed=False,tqqq_policy_override_allowed=False,session_entry_allowed=False,balance_reconcile_interval=1,entry_block_reason="NATIVE_BALANCE_PROTECTION_RECHECK")
                     if _focus_for_tick is not None and _wakeup_for_tick is None:
                         tick_kwargs['hot_focus']=_focus_for_tick
                     if _stage4_exit_only_fallback:
@@ -2657,7 +2662,7 @@ def run_trade_session(
                     if _cadence is not None:
                         _slot = _cadence.begin(time_mod.monotonic(),
                             focused=_focus_for_tick is not None,
-                            protective=_wakeup_for_tick is not None)
+                            protective=_wakeup_for_tick is not None or _native_recheck_for_tick)
                         skipped_slot_count += _slot.skipped
                         logger.info("[US_TICK_LOOP][CADENCE] regular=%d skipped=%d focused=%d protective=%d slot=%s next_index=%d",
                             int(_slot.consumed), _slot.skipped,
@@ -2748,6 +2753,17 @@ def run_trade_session(
                             final_reason = "tick_child_unreaped"
                             raise
                         tick_result = process_result.result
+                        if tick_result.get("native_reader_reap_unverified") is True:
+                            _unreaped_child_seen=True
+                            try:
+                                from trader.us.utils.session_guard import mark_us_session_child_unverified_fence
+                                mark_us_session_child_unverified_fence(trade_date,session,run_id=session_run_id,pid=0,reason="NATIVE_READ_CHILD_REAP_UNVERIFIED",env=env,account_scope=session_account_scope)
+                            except Exception:
+                                logger.exception("[US_SESSION][NATIVE_READER_FENCE_PERSIST_FAILED]")
+                            final_status="FAILED_CHILD_UNVERIFIED";final_reason="native_reader_reap_unverified"
+                            break
+                        if _cadence is not None and _scheduled_window is not None and _reconcile_mode=="WORKER" and not _native_recheck_for_tick:
+                            _native_balance_retry.offer(tick_result,slot=_cadence.next_index-1,isolated_child_reaped=True,seconds_until_cutoff=(graceful_deadline-_now_ny(None)).total_seconds())
                         if _active_watch is not None:
                             _active_protective_followup = _active_watch.followup(
                                 tick_result, tick_result.get("_protective_idle_watch") or [],
@@ -3191,6 +3207,12 @@ def run_trade_session(
                             _hot_idle_wait=None
                             logger.info("[US_EXIT][ENTRY_PROFIT_FOLLOWUP] action=SERIAL_SELL_ONLY")
                             continue
+                    if _native_balance_retry.pending_slot is not None:
+                        # Current reaped pre-route no-submit proof permits
+                        # one serial protective-only fresh acquisition per
+                        # elapsed regular slot. Existing protective wakes stay first.
+                        time_mod.sleep(min(5.,max(0.,(graceful_deadline-_now_ny(None)).total_seconds())))
+                        continue
                     _idle_poll=None
                     if (sleep_sec>5 and not offline and max_ticks==0
                             and not resolved_signal_only and kis_order_allowed and env=="practice"
