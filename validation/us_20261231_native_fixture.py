@@ -1013,6 +1013,56 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                              context=new_context("process-unknown"),timeout=15.,_source_reader=spawn_synthetic_native_source)
                                     assert failed.value.reaped is False
                                 print("US_BOUNDED_TYPED_FAULTS="+json.dumps(dict(typed_scope=True,typed_socketpair=True,typed_context=True,typed_reconcile=True,unverified_process_fences=True)),flush=True)
+                                # Native age and acquisition deadline include real
+                                # synchronous canonical scope DB proof time. No stale
+                                # cache install after a slow exact DB recheck.
+                                original_scope=bounded._scope
+                                def scope_delay(seconds):
+                                    def delayed(scope):
+                                        result=original_scope(scope);time.sleep(seconds);return result
+                                    return delayed
+                                age_ctx=new_context("delayed-receipt")
+                                age_receipt=bounded.read_bounded(env="practice",admitted_scope=guard_admitted,
+                                    context=age_ctx,timeout=15.,_source_reader=spawn_synthetic_native_source)
+                                provider._tick_context=age_ctx
+                                try:
+                                    with monkeypatch.context() as delay:
+                                        delay.setattr(bounded,"_scope",scope_delay(5.10))
+                                        with pytest.raises(bounded.NativeBalanceUnavailable) as expired:
+                                            age_receipt.consume(provider)
+                                        assert expired.value.reaped and age_ctx.balance_snapshot is None
+                                finally:provider._tick_context=oldctx
+                                with monkeypatch.context() as delay:
+                                    delay.setattr(bounded,"_scope",scope_delay(15.10))
+                                    delay.setattr(bounded,"_context",lambda:(_ for _ in ()).throw(AssertionError("must not launch after expired scope")))
+                                    with pytest.raises(bounded.NativeBalanceUnavailable) as expired:
+                                        bounded.read_bounded(env="practice",admitted_scope=guard_admitted,
+                                            context=new_context("delayed-initial-scope"),timeout=15.,_source_reader=spawn_synthetic_native_source)
+                                    assert str(expired.value)=="NATIVE_BALANCE_SCOPE_DEADLINE" and expired.value.reaped
+                                parent_scope_reads=0
+                                def delayed_final_scope(scope):
+                                    nonlocal parent_scope_reads
+                                    result=original_scope(scope);parent_scope_reads+=1
+                                    if parent_scope_reads==2:time.sleep(15.10)
+                                    return result
+                                with monkeypatch.context() as delay:
+                                    delay.setattr(bounded,"_scope",delayed_final_scope)
+                                    with pytest.raises(bounded.NativeBalanceUnavailable) as expired:
+                                        bounded.read_bounded(env="practice",admitted_scope=guard_admitted,
+                                             context=new_context("delayed-final-scope"),timeout=15.,_source_reader=spawn_synthetic_native_source)
+                                    assert str(expired.value)=="NATIVE_BALANCE_FINAL_SCOPE_DEADLINE" and expired.value.reaped and parent_scope_reads==2
+                                prewarm_ctx=new_context("delayed-prewarm")
+                                prewarm_receipt=bounded.read_bounded(env="practice",admitted_scope=guard_admitted,
+                                    context=prewarm_ctx,timeout=15.,_source_reader=spawn_synthetic_native_source)
+                                provider._tick_context=prewarm_ctx
+                                try:
+                                    with monkeypatch.context() as delay:
+                                        delay.setattr(provider,"_prewarm_verified_us_holdings",lambda *a:time.sleep(5.10))
+                                        with pytest.raises(bounded.NativeBalanceUnavailable) as expired:
+                                            prewarm_receipt.consume(provider)
+                                        assert str(expired.value)=="NATIVE_BALANCE_RECEIPT_STALE_AFTER_PREWARM" and prewarm_ctx.balance_snapshot is None
+                                finally:provider._tick_context=oldctx
+                                print("US_BOUNDED_SCOPE_CLOCK="+json.dumps(dict(initial_scope_15s_denied=True,final_scope_15s_denied=True,receipt_scope_5s_denied=True,prewarm_5s_denied=True,stale_cache_install=False)),flush=True)
                                 # Spawned read-only worker ignores TERM. Hard
                                 # deadline escalates and verified reap.
                                 pidpath=tmp_path/"spawn-reader-pid"
@@ -1024,6 +1074,24 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                 assert fail.value.reaped and pidpath.exists() and time.monotonic()-began_real<9
                                 pid=int(pidpath.read_text());assert not Path(f"/proc/{pid}").exists(),"reader not reaped"
                                 pidpath.unlink()
+                                # Immediate cancellation on actual running spawn
+                                # reader; do not spend remainder of 20s budget.
+                                import threading
+                                cancel_ctx=new_context("cancel-active")
+                                def cancel_on_native_start():
+                                    deadline=time.monotonic()+10.
+                                    while not pidpath.exists() and time.monotonic()<deadline:time.sleep(.02)
+                                    cancel_ctx.cancellation_token.set()
+                                thread=threading.Thread(target=cancel_on_native_start,daemon=True);thread.start()
+                                began_real=time.monotonic()
+                                with pytest.raises(bounded.NativeBalanceUnavailable) as cancelled:
+                                    bounded.read_bounded(env="practice",admitted_scope=guard_admitted,context=cancel_ctx,
+                                        timeout=20.,_source_reader=spawn_kill_resistant_native_source)
+                                thread.join(1.)
+                                assert str(cancelled.value)=="NATIVE_BALANCE_READ_CANCELLED" and cancelled.value.reaped and pidpath.exists() and time.monotonic()-began_real<12
+                                pid=int(pidpath.read_text());assert not Path(f"/proc/{pid}").exists(),"cancelled reader not reaped"
+                                pidpath.unlink()
+                                print("US_BOUNDED_IMMEDIATE_CANCEL="+json.dumps(dict(spawn=True,reaped=True,remaining_read_budget_not_used=True,wall=time.monotonic()-began_real)),flush=True)
                                 # Outer actual Tick process-group timeout.
                                 # Set only test runner as child subreaper so
                                 # orphan PID can be reaped/verified in CI.
