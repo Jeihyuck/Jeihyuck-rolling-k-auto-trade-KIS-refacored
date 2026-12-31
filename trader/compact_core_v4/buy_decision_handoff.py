@@ -53,6 +53,9 @@ class IsolatedBuyDecisionHandoff:
             sa.Column("native_quote_deadline",sa.String),
             sa.Column("native_quote_deadline_digest",sa.String(64)))
 
+        from .us_entry_expiry import expiry_table
+        self.expiries=expiry_table(inbox.metadata)
+
     def reserve_kr_native_advisory(self, claim, *, quote, **inputs):
         """Legacy isolated non-WS evidence route; native WS must use its gate."""
         if isinstance(quote, QuoteSnapshot) and quote.event.source_id == "KR_WS_SHARED":
@@ -285,6 +288,9 @@ class IsolatedBuyDecisionHandoff:
         def allowed_now():
             if self._session is None:return _kr_infinite_add is None and _tqqq_buy is None
             if not self._session.allows_item(claim.item):return False
+            if claim.scope.market=="US" and claim.lane is Lane.ENTRY:
+                from .us_entry_expiry import native_entry_expired
+                if native_entry_expired(claim.item,self._session.clock()):return False
             if _tqqq_buy is not None:
                 now=self._session.clock()
                 return (self._session.allows_buy(claim.scope,infinite=True)
