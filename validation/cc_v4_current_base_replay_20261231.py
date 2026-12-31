@@ -102,13 +102,15 @@ def run():
         assert_blob(root,exact,pin)
         assert compare(root,old,"HEAD",["trader","migrations"])
     assert text(root,"rev-parse","HEAD^{tree}")=="198bd99839f8df60a2adbb6f2972d52548449885"
-    assert text(root,"rev-parse",PHASE+"^1")==PHASE_BASE
+    assert text(root,"rev-parse",PHASE+"^1")=="73bd353ed1472ad118e2147f90b2c80c6f867c4b"
+    assert git(root,"merge-base","--is-ancestor",PHASE_BASE,PHASE,check=False).returncode==0
+    assert text(root,"rev-parse",PHASE+"^{tree}")=="ab016035b6c08fa9798e421ca211c92540bce5ee"
     assert text(root,"rev-parse",PHASE_BASE+"^{tree}")=="d3a468fc7813d926c84adb4e0905727c842865d4"
     for parent in ("a5a03941cf6c87b892cbe333b740b14583dab6ba","23f069b9394dca2d09f2a7a877154c0269263fd4",
                    "01c230fb0c7c70cfb7163ce293def26abf458840","c9b2a1adaf44712d074f7719caebc27125c022dc"):
         assert git(root,"merge-base","--is-ancestor",parent,PHASE,check=False).returncode==0
         assert git(root,"merge-base","--is-ancestor",parent,"HEAD",check=False).returncode==0
-    assert set(text(root,"diff","--name-only",PHASE+"^1",PHASE).splitlines())==set(PHASE_FILES)
+    assert set(text(root,"diff","--name-only",PHASE_BASE,PHASE).splitlines())==set(PHASE_FILES)
     old=text(root,"rev-parse","HEAD")
     r=git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid",
         "merge","--no-ff","--no-edit",PHASE,check=False)
