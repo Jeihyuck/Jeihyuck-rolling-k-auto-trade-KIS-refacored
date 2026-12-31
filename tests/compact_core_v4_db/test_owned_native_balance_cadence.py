@@ -319,6 +319,11 @@ class NativeBalanceCadence(unittest.TestCase):
     def test_kr_native_buy_partial_and_full_account_admission(self):
         self.prepare("KR",block_balance=False,seed_debt=False)
         h=self.h;candidate=h.candidate
+        # The reused BUY fixture seeds a separate synthetic binding for other tests;
+        # remove it before this newly traded scenario just as #803 fixture does.
+        with self.engine.begin() as db:
+            db.execute(self.g.binding.delete().where(self.g.binding.c.market=="KR",self.g.binding.c.symbol==candidate,
+                self.g.binding.c.lifecycle!="newA"))
         self.advance(1);self.verified(1)
         h.push(candidate,25,bid=24,ask=25,vwap=19)
         self.until(lambda:h.w.gate.read(self.scope,candidate,now=h.t.now,
@@ -343,8 +348,27 @@ class NativeBalanceCadence(unittest.TestCase):
             self.until(settled);self.until(lambda:self.cadence.health()["receipt_notice"]>before)
             with self.lock:self.provider_rows[candidate]=(qty,qty)
             self.advance(5);self.verified(index)
-            self.assertEqual(qty==2,candidate in self.rt._workset.pb1_holdings)
-            self.assertEqual(qty==2,self.cadence.snapshot_hint(candidate) is not None)
+            # A fully executed BUY is not yet terminal cash; neither partial
+            # nor full fill alone may become a custody/admission proof.
+            self.assertNotIn(candidate,self.rt._workset.pb1_holdings)
+            self.assertIsNone(self.cadence.snapshot_hint(candidate))
+        from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+        from trader.compact_core_v4.kr_buy_cash_source import KRBuyCashSource,KRBuyFeeWitness,kr_buy_cash_source_digest
+        from trader.compact_core_v4.buy_cash_refresh import TerminalBuyCashProof
+        h.t.now+=timedelta(seconds=1);self.clock[0]+=1
+        with self.engine.connect() as db:
+            cash=db.execute(sa.select(h.buy.cash).where(h.buy.cash.c.market=="KR",h.buy.cash.c.account==self.account)).mappings().one()
+        with self.lock:native=tuple(FinalBrokerHolding(s,*q) for s,q in self.provider_rows.items())
+        broker=FinalBrokerSnapshot(self.scope,h.t.now,"b"*64,True,True,"KRW",Decimal(49),native)
+        source=KRBuyCashSource(broker,book,KRBuyFeeWitness(self.account,self.scope.epoch,"0000000412",
+            self.scope.trading_date,Decimal(1),"f"*64,True))
+        proof=TerminalBuyCashProof("cash","cash-new",cash["revision"],1,"0000000412","KRX","KRW",
+            Decimal(49),Decimal(1),Decimal(49),kr_buy_cash_source_digest(source),True,True)
+        self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",self.rt.refresh_buy_cash(
+            identity=h.buy_ident,symbol=candidate,attempt_id="a",client_key=client,proof=proof,source=source))
+        self.advance(9);self.verified(4)
+        self.assertIn(candidate,self.rt._workset.pb1_holdings)
+        self.assertIsNotNone(self.cadence.snapshot_hint(candidate))
         self.assertEqual("APPLIED",self.rt.receipts.drain_buy(digest))
         self.assertEqual(["a"],h.buy_fake.requests);self.assertEqual([],h.fake.requests)
         self.assertEqual(1,h.count(self.g.dispatch_journal))
