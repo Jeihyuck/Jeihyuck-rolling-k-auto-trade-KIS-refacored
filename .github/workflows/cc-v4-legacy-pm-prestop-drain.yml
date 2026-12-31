@@ -1,4 +1,4 @@
-name: V4 exact legacy PM blocked-history availability baseline
+name: V4 exact legacy PM blocked-history availability before and after
 on:
   push:
     branches: ["validation-cc-v4-legacy-pm-prestop-drain-0101"]
@@ -53,8 +53,28 @@ jobs:
           exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
           sys.path.insert(0,"tests/compact_core_v4_db")
           names=["test_legacy_pm_pre_stop_drain.LegacyPMDrainAvailability.test_native_old_protection_and_current_receipt_during_history_block"]
+          if sys.argv[1]=="fixed":
+              names+=["test_legacy_owned_pm_candidate.LegacyOwnedPMCandidate."+n for n in ("test_am_owned_legacy_preserved_in_actual_pm_successor","test_pending_old_legacy_retained_and_fresh_pm_observer","test_missing_or_substituted_legacy_source_cannot_start_handoff")]
+              names+=["test_owned_phase_handoff_baseline.OwnedPhaseHandoffCandidate."+n for n in ("test_am_reuse_has_no_legal_pm_entry_until_explicit_new_owner","test_pending_old_boundary_keeps_protection_and_latest_native_holdings","test_early_close_and_explicit_kr_pm_disabled_contract")]
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
-          assert r.wasSuccessful() and r.testsRun==1 and not r.skipped
+          assert r.wasSuccessful() and r.testsRun==len(names) and not r.skipped
           PY
           cd "$RUNNER_TEMP/cc-union"
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_PM_LOAD=${{ matrix.load }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/legacy_pm_drain_runner.py"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_PM_LOAD=${{ matrix.load }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/legacy_pm_drain_runner.py" old
+      - name: Exact narrow seal and current receipt/protection plus unchanged controls
+        run: |
+          set -euo pipefail
+          python validation/cc_v4_legacy_pm_pre_stop_drain_patch.py "$RUNNER_TEMP/cc-union"
+          python - "$RUNNER_TEMP/cc-union/tests/compact_core_v4_db/test_legacy_owned_pm_candidate.py" <<'PY'
+          import pathlib,sys
+          p=pathlib.Path(sys.argv[1]);s=p.read_text()
+          a='self.assertEqual("PM_OLD_STOP_PENDING",status)'
+          b='self.assertTrue(h.gate.is_current(self.old_owner));self.assertEqual("STOP_PENDING",old._state)'
+          assert s.count(a)==s.count(b)==1
+          s=s.replace(a,'self.assertEqual("PM_OLD_LEGACY_DRAIN_PENDING",status)')
+          s=s.replace(b,'self.assertTrue(h.gate.is_current(self.old_owner));self.assertEqual("ACTIVE_THREADS",old._state);self.assertFalse(old._stop.is_set());self.assertTrue(observer.health()["phase_sealed"])')
+          p.write_text(s)
+          PY
+          git -C "$RUNNER_TEMP/cc-union" diff --check
+          cd "$RUNNER_TEMP/cc-union"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_PM_LOAD=${{ matrix.load }} CC_V4_LEGACY_PM_DRAIN_FIXED=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/legacy_pm_drain_runner.py" fixed
