@@ -16,7 +16,7 @@ concurrency:
 env:
   PRIOR: 843e570190e27df3f04a8183c17984a1834bb347
   BASELINE: d036adfe8fb8c8f4e2631d2724860a0ef2def09d
-  HEADS: 'eab06da2d17aaf0ffe98ac2a903f3052f007efa7 cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5 1bcce2e1e951df88a1cfd55839308a784cc9eeb0 bf9f434ac40adada188dac3fef325737ab837e8d 4119b7a5bb00d52453fceb4104d85722655735e4 f32080d6fd448c9f68a70124a89a7bec65b4ccab 9355b3374ec7f2849636defa56240cdb65f121de 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f 4639dd2256f3eab7c129513039969d2385c2f2df 43105ca33a8fe76a3bedc91c7ae89b3097480167 67a1a3c094711f593991592b198c383dc060df7b b58ada3c3dc29b6f689017cf06669c72080b1a62 9a86b8f01b7d74fb0526e838b75d89bd102516c6'
+  HEADS: 'eab06da2d17aaf0ffe98ac2a903f3052f007efa7 cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5 1bcce2e1e951df88a1cfd55839308a784cc9eeb0 bf9f434ac40adada188dac3fef325737ab837e8d 4119b7a5bb00d52453fceb4104d85722655735e4 f32080d6fd448c9f68a70124a89a7bec65b4ccab 9355b3374ec7f2849636defa56240cdb65f121de 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f 4639dd2256f3eab7c129513039969d2385c2f2df 43105ca33a8fe76a3bedc91c7ae89b3097480167 67a1a3c094711f593991592b198c383dc060df7b b58ada3c3dc29b6f689017cf06669c72080b1a62 9a86b8f01b7d74fb0526e838b75d89bd102516c6 3fb67293bed9b76592540b640f0f52feb81eba39 f33b020b858d3591581a82a446cd402a8117a198'
 jobs:
   raw-exact-merge:
     name: Raw source merge (must be conflict-free for merge readiness)
@@ -252,15 +252,22 @@ jobs:
             cat "$log"
           done
           echo "$rc" > "$RUNNER_TEMP/cc-results/owned-kr-driver.rc"
-      - name: Same-proof exact #845 standalone vs thirteen-head KR threshold HOLD cost with unverified predecessor separate
+      - name: Same-proof exact #845 standalone vs fifteen-head KR threshold HOLD cost with unverified predecessor separate
         if: matrix.pg == '1'
         run: |
           set +e
           root="$RUNNER_TEMP/cc-results"
           cd "$RUNNER_TEMP/cc-union"
           rc=0
-          twelve=$(git rev-parse HEAD^1)
-          guard=$(git rev-parse HEAD^2)
+          fourteen=$(git rev-parse HEAD^1)
+          cadence=$(git rev-parse HEAD^2)
+          thirteen=$(git rev-parse "$fourteen^1")
+          urgent=$(git rev-parse "$fourteen^2")
+          if [ "$cadence" != "f33b020b858d3591581a82a446cd402a8117a198" ] || [ "$urgent" != "3fb67293bed9b76592540b640f0f52feb81eba39" ] || [ "$(git rev-parse "$thirteen^{tree}")" != "e9b694bacaaddefad78298f5268638bb3bc735d4" ];then
+            echo "Unexpected exact cadence/urgent predecessor";exit 1
+          fi
+          twelve=$(git rev-parse "$thirteen^1")
+          guard=$(git rev-parse "$thirteen^2")
           if [ "$guard" != "9a86b8f01b7d74fb0526e838b75d89bd102516c6" ] || [ "$(git rev-parse "$twelve^{tree}")" != "cff3d15faabf5bb0ec95bd3fba97a33fdc58b3d2" ]; then
             echo "unexpected physical guard predecessor";exit 1
           fi
@@ -389,8 +396,15 @@ jobs:
           # Exact first parent of the preceding #842 validation merge is
           # the independently tested prior nine-head tree, not an older
           # unsafe checkout. No product source copied into that baseline.
-          twelve=$(git rev-parse HEAD^1)
-          guard=$(git rev-parse HEAD^2)
+          fourteen=$(git rev-parse HEAD^1)
+          cadence=$(git rev-parse HEAD^2)
+          thirteen=$(git rev-parse "$fourteen^1")
+          urgent=$(git rev-parse "$fourteen^2")
+          if [ "$cadence" != "f33b020b858d3591581a82a446cd402a8117a198" ] || [ "$urgent" != "3fb67293bed9b76592540b640f0f52feb81eba39" ] || [ "$(git rev-parse "$thirteen^{tree}")" != "e9b694bacaaddefad78298f5268638bb3bc735d4" ];then
+            echo "Unexpected exact cadence/urgent predecessor";exit 1
+          fi
+          twelve=$(git rev-parse "$thirteen^1")
+          guard=$(git rev-parse "$thirteen^2")
           if [ "$guard" != "9a86b8f01b7d74fb0526e838b75d89bd102516c6" ] || [ "$(git rev-parse "$twelve^{tree}")" != "cff3d15faabf5bb0ec95bd3fba97a33fdc58b3d2" ]; then
             echo "unexpected physical guard predecessor";exit 1
           fi
@@ -472,7 +486,7 @@ jobs:
           for key in ("total_ms","writer_lock_to_precommit_ms"):
               for field,tolerance in (("mean",.10),("p95",.15)):
                   if rows["new"][key][field]>rows["old"][key][field]*(1+tolerance):failures.append((key,field))
-          result=dict(rows=rows,old_tree="0b95190f3f560cd7d5a79d2cd21faf8bfb12aeeb",new_heads=["43105ca33a8fe76a3bedc91c7ae89b3097480167","67a1a3c094711f593991592b198c383dc060df7b","b58ada3c3dc29b6f689017cf06669c72080b1a62","9a86b8f01b7d74fb0526e838b75d89bd102516c6"],
+          result=dict(rows=rows,old_tree="0b95190f3f560cd7d5a79d2cd21faf8bfb12aeeb",new_heads=["43105ca33a8fe76a3bedc91c7ae89b3097480167","67a1a3c094711f593991592b198c383dc060df7b","b58ada3c3dc29b6f689017cf06669c72080b1a62","9a86b8f01b7d74fb0526e838b75d89bd102516c6","3fb67293bed9b76592540b640f0f52feb81eba39","f33b020b858d3591581a82a446cd402a8117a198"],
               timing_material_regressions=failures)
           print("V4_TQQQ_OWNED_INTEGRATED="+json.dumps(result,sort_keys=True),flush=True)
           (root/"tqqq-report.json").write_text(json.dumps(result,indent=2))
@@ -582,6 +596,102 @@ jobs:
             if [ "$?" != 0 ];then rc=1;fi
           done
           echo "$rc" > "$root/physical.rc"
+      - name: Adapt exact #849 true-unavailable US case to #847 native same-symbol proof (validation only)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cc-union"
+          python - <<'PY'
+          import pathlib,subprocess
+          p=pathlib.Path("tests/compact_core_v4_db/test_owned_native_balance_cadence.py")
+          body=p.read_text()
+          exact=subprocess.check_output(["git","show","f33b020b858d3591581a82a446cd402a8117a198:"+str(p)],text=True)
+          assert body==exact,"unexpected cadence fixture divergence"
+          old='        target=self.healthy[1];self.send(target,False)\n'
+          new=("        target=self.healthy[1]\n"
+               "        if market==\"US\":\n"
+               "            from unittest.mock import patch\n"
+               "            original=self.driver._claim\n"
+               "            with patch.object(self.driver,\"_claim\",side_effect=lambda lane:\n"
+               "                    \"FIXTURE_ORDINARY_PB1_PAUSED\" if lane is Lane.PB1_PROTECTION else original(lane)):\n"
+               "                self.send(target,False)\n"
+               "        else:self.send(target,False)\n")
+          assert body.count(old)==1;body=body.replace(old,new,1)
+          old=("        # Cadence owns freshness, not unrelated advisory lifecycle. KR can\n"
+               "        # re-evaluate the same symbol. US has a separately reproduced old\n"
+               "        # urgent CLAIMED pre-reservation stale-custody gap; keep that symbol\n"
+               "        # explicitly fenced here and verify another fresh-sourced symbol.\n"
+               "        urgent_gap=False\n"
+               "        if market==\"US\":\n"
+               "            e=self.rt._inbox.events\n"
+               "            with self.engine.connect() as db:\n"
+               "                old=db.execute(sa.select(e).where(e.c.symbol==target,e.c.state==\"CLAIMED\")).mappings().one()\n"
+               "                self.assertIs(type(old[\"urgent_hard\"]),bool);self.assertIsNotNone(old[\"token\"])\n"
+               "                urgent_gap=old[\"urgent_hard\"]\n"
+               "                self.assertIsNone(db.execute(sa.select(self.g.reservations.c.attempt_id)\n"
+               "                    .where(self.g.reservations.c.symbol==target)).scalar_one_or_none())\n"
+               "            target=self.healthy[0]\n")
+          new=("        urgent_gap=False;exact_urgent_retired=False\n"
+               "        if market==\"US\":\n"
+               "            e=self.rt._inbox.events\n"
+               "            with self.engine.connect() as db:\n"
+               "                old=db.execute(sa.select(e).where(e.c.symbol==target,e.c.urgent_hard.is_(True))).mappings().one()\n"
+               "                self.assertEqual((\"NO_ORDER\",\"US_NATIVE_HARD_STOP_EXPIRED_BALANCE_NO_RESERVATION\",None,None),\n"
+               "                    (old[\"state\"],old[\"no_order_reason\"],old[\"token\"],old[\"term\"]))\n"
+               "                self.assertIsNone(db.execute(sa.select(self.g.reservations.c.attempt_id)\n"
+               "                    .where(self.g.reservations.c.symbol==target)).scalar_one_or_none())\n"
+               "            exact_urgent_retired=True\n")
+          assert body.count(old)==1;body=body.replace(old,new,1)
+          old="            US_same_symbol_urgent_gap=urgent_gap),flush=True)"
+          new="            US_same_symbol_urgent_gap=urgent_gap,US_exact_stale_urgent_retired=exact_urgent_retired),flush=True)"
+          assert body.count(old)==1;body=body.replace(old,new,1)
+          compile(body,str(p),"exec");p.write_text(body)
+          PY
+          git diff --exit-code HEAD -- trader migrations
+      - name: Actual composed urgent expiry and owned native balance cadence 5/10/15
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          root="$RUNNER_TEMP/cc-results";rc=0
+          for n in 5 10 15; do
+            log="$root/urgent-cadence-$n.log"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" > "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;continue;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_BALANCE_CADENCE_LOAD="$n" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromNames(["test_us_urgent_expired_custody","test_owned_native_balance_cadence"])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==16 and not result.skipped and result.wasSuccessful()
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+            tail -n 60 "$log"
+            python - "$log" "$n" <<'PY'
+          import ast,sys,pathlib
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines()
+          def markers(name):
+              return [ast.literal_eval(l.split(name+" ",1)[1]) for l in lines if name+" {" in l]
+          u=markers("US_URGENT_EXPIRED_BALANCE_NATIVE_REPLAY")
+          assert len(u)==1 and u[0]==dict(baseline=False,old_state="NO_ORDER",stale_no_attempt=True,restart=True,fresh_claim=True,fake_sells=1,duplicate=0)
+          rows=markers("OWNED_NATIVE_BALANCE_TRUE_UNAVAILABLE")
+          assert len(rows)==2 and {r["market"] for r in rows}=={"KR","US"}
+          assert all(r["load"]==int(sys.argv[2]) and r["blocked_expired_GETs"]==0 and r["stale_fake_orders"]==0
+              and r["recovered_GETs"]==1 and r["recovered_fake_sells"]==1 and r["duplicates"]==0
+              and r["US_same_symbol_urgent_gap"] is False for r in rows)
+          assert next(r for r in rows if r["market"]=="US")["US_exact_stale_urgent_retired"] is True
+          renewal=markers("OWNED_NATIVE_BALANCE_RENEWAL")
+          assert len(renewal)==2 and all(r["partial_full"] and r["healthy_protection"] and r["duplicates"]==0
+              and r["periodic_GETs"]==4 and r["after_stop_GETs"]==0 for r in renewal)
+          buys=markers("OWNED_NATIVE_BALANCE_BUY_ADMISSION")
+          assert len(buys)==2 and all(r["partial_admission"] is False and r["duplicates"]==0 for r in buys)
+          assert next(r for r in buys if r["market"]=="KR")["full_admission"] is True
+          assert next(r for r in buys if r["market"]=="US")["full_admission_unproven"] is False
+          print("V4_URGENT_CADENCE_INTEGRATED",rows,renewal,buys,flush=True)
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/urgent-cadence.rc"
       - name: Adapt stale-entry regression fixture to actual native protection evidence (test-only)
         run: |
           set -euo pipefail
@@ -621,7 +731,7 @@ jobs:
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$PG" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()"
           reset_rc=$?
           if [ "$reset_rc" != 0 ]; then echo "$reset_rc" > "$RUNNER_TEMP/cc-results/raw-suite.rc";exit 0;fi
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$PG" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$RUNNER_TEMP/cc-results/raw-suite.log" 2>&1
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$PG" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$RUNNER_TEMP/cc-results/raw-suite.log" 2>&1
           rc=$?
           echo "$rc" > "$RUNNER_TEMP/cc-results/raw-suite.rc"
           tail -200 "$RUNNER_TEMP/cc-results/raw-suite.log"
@@ -676,7 +786,7 @@ jobs:
           result={"pg":os.environ["PG"],"model":"High requested, actual model ID unavailable",
             "label":"isolated product-path fixtures with synthetic native sources, never operating KIS; safety work differs where old contract lacked evidence",
             "prior":"pre-833 843e5701","baseline":"post-833 d036adfe","union":"explicit proposed validation-only source",
-            "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),"ready_hold_integrated_rc":rc("ready-hold-integrated"),"owned_driver_rc":rc("owned-driver"),"owned_kr_driver_rc":rc("owned-kr-driver"),"kr_hold_rc":rc("kr-hold"),"kr_hold_retry_rc":rc("kr-hold-retry"),"tqqq_owned_rc":rc("tqqq-owned"),"tqqq_phase_rc":rc("tqqq-phase"),"physical_rc":rc("physical"),
+            "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),"ready_hold_integrated_rc":rc("ready-hold-integrated"),"owned_driver_rc":rc("owned-driver"),"owned_kr_driver_rc":rc("owned-kr-driver"),"kr_hold_rc":rc("kr-hold"),"kr_hold_retry_rc":rc("kr-hold-retry"),"tqqq_owned_rc":rc("tqqq-owned"),"tqqq_phase_rc":rc("tqqq-phase"),"physical_rc":rc("physical"),"urgent_cadence_rc":rc("urgent-cadence"),
             "merge":json.loads((root/"merge.json").read_text()) if (root/"merge.json").exists() else None,
             "missing_samples":absent,"normal_economic_mismatches":mismatches,"stale_contract_failures":changed,
             "duplicate_or_excess_rows":{a:len(rows[a])-len(ix[a]) for a in arms},"cases":{}}
@@ -689,7 +799,7 @@ jobs:
           root.mkdir(exist_ok=True)
           (root/"report.json").write_text(json.dumps(result,indent=2))
           assert not any(absent.values()) and not mismatches and not changed and not any(result["duplicate_or_excess_rows"].values()),"partial or non-parity fixture execution; not integrated acceptance"
-          assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or (result["supervisor_rc"]==0 and result["ready_hold_integrated_rc"]==0 and result["owned_driver_rc"]==0 and result["owned_kr_driver_rc"]==0 and result["kr_hold_rc"]==0 and result["kr_hold_retry_rc"]==0 and result["tqqq_owned_rc"]==0 and result["tqqq_phase_rc"]==0 and result["physical_rc"]==0)),"raw regression or replay failed; do not merge"
+          assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or (result["supervisor_rc"]==0 and result["ready_hold_integrated_rc"]==0 and result["owned_driver_rc"]==0 and result["owned_kr_driver_rc"]==0 and result["kr_hold_rc"]==0 and result["kr_hold_retry_rc"]==0 and result["tqqq_owned_rc"]==0 and result["tqqq_phase_rc"]==0 and result["physical_rc"]==0 and result["urgent_cadence_rc"]==0)),"raw regression or replay failed; do not merge"
           assert result["merge"]["diff_check_rc"]==0,"source whitespace diagnostics remain; do not merge"
           # A proposed resolved tree is useful evidence but never says the
           # independent source heads currently merge cleanly.
