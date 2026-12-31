@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [strategy_ws_guarded, coverage, simultaneous, starvation_ready, starvation_writer_loss, buy, partial, full, outage, stage4, components, lifecycle_exact, hwm_original, readonly_probe_available, readonly_probe_unavailable]
+        kind: [strategy_ws_guarded, coverage, simultaneous, starvation_ready, starvation_writer_loss, buy, partial, full, outage, stage4, components, lifecycle_exact, hwm_original, readonly_probe_available, readonly_probe_unavailable, bounded_available, bounded_unavailable, strategy_ws_guarded_844_pair]
     services:
       postgres:
         image: postgres:16
@@ -93,21 +93,37 @@ jobs:
               if event=="socket.connect" and isinstance(args[1],tuple) and args[1][0] not in {"127.0.0.1","localhost","::1"}:
                   raise RuntimeError("External socket prohibited")
           sys.addaudithook(guard)
-          import pytest
-          raise SystemExit(pytest.main(sys.argv[1:]))
+          if __name__ == "__main__":
+              import pytest
+              raise SystemExit(pytest.main(sys.argv[1:]))
           PY
       - name: Rebind test-only fixture URLs to assigned local port
-        run: python validation/us_20261231_test_port_overlay.py "$RUNNER_TEMP/u1231-base" "$RUNNER_TEMP/u1231-candidate"
+        run: python validation/us_20261231_test_port_overlay.py "$RUNNER_TEMP/u1231-base" "$RUNNER_TEMP/u1231-candidate" "$RUNNER_TEMP/u1231-prior"
       - name: Same-input real Tick and Stage4 fake transport
         if: matrix.kind != 'components' && matrix.kind != 'lifecycle_exact' && matrix.kind != 'hwm_original'
         shell: bash
         run: |
           set +e
           RC=0
-          if [[ "$MATRIX_KIND" = readonly_probe_available || "$MATRIX_KIND" = readonly_probe_unavailable ]]; then
+          if [[ "$MATRIX_KIND" = bounded_available || "$MATRIX_KIND" = bounded_unavailable ]]; then
+            unavailable=0; [[ "$MATRIX_KIND" = bounded_available ]] || unavailable=1
+            for rep in 0 1 2 3; do
+              for count in 5 10 15; do
+                if ((rep%2==0)); then arms="prior candidate"; else arms="candidate prior"; fi
+                for arm in $arms; do
+                  proposed=0; [[ "$arm" = candidate ]] && proposed=1
+                  (cd "$RUNNER_TEMP/u1231-$arm" && US_READY_GAP_PROPOSED=$proposed US_READY_GAP_SOURCE_UNAVAILABLE=$unavailable python "$RUNNER_TEMP/u1231_isolate.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[bounded_balance_probe-$rep-$count]") 2>&1 | tee -a "$RUNNER_TEMP/u1231-results/$arm.log"
+                  [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+                done
+              done
+            done
+            python validation/us_20261231_compare_bounded.py "$RUNNER_TEMP/u1231-results" "$unavailable" "$RC" | tee "$RUNNER_TEMP/u1231-results/bounded_comparison.json"
+            [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          elif [[ "$MATRIX_KIND" = readonly_probe_available || "$MATRIX_KIND" = readonly_probe_unavailable ]]; then
+            echo "HISTORICAL_GATE: exact prior union before #844; independent hard-only monitor behavior remains preserved."
             available=0; [[ "$MATRIX_KIND" = readonly_probe_available ]] || available=1
             for count in 5 10 15; do
-              (cd "$RUNNER_TEMP/u1231-candidate" && US_READY_GAP_PROPOSED=1 US_READY_GAP_SOURCE_UNAVAILABLE=$available python "$RUNNER_TEMP/u1231_isolate.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[readonly_probe-0-$count]") 2>&1 | tee -a "$RUNNER_TEMP/u1231-results/readonly_actual_source.log"
+              (cd "$RUNNER_TEMP/u1231-prior" && US_READY_GAP_PROPOSED=1 US_READY_GAP_SOURCE_UNAVAILABLE=$available python "$RUNNER_TEMP/u1231_isolate.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[readonly_probe-0-$count]") 2>&1 | tee -a "$RUNNER_TEMP/u1231-results/readonly_actual_source.log"
               [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
             done
           elif [[ "$MATRIX_KIND" = stage4 ]]; then
@@ -126,13 +142,22 @@ jobs:
                 if ((rep%2==0)); then arms="baseline candidate"; else arms="candidate baseline"; fi
                 for arm in $arms; do
                   dir=base; [[ "$arm" = baseline ]] || dir=candidate
-                  testcase="$MATRIX_KIND-$rep-$count"
+                  compare_kind="$MATRIX_KIND"
+                  if [[ "$MATRIX_KIND" = starvation_ready || "$MATRIX_KIND" = starvation_writer_loss ]]; then
+                    # Retain exact previous native 65s full-coverage guard reproductions, separate from new bounded cases.
+                    [[ "$arm" = candidate ]] && dir=prior
+                  elif [[ "$MATRIX_KIND" = strategy_ws_guarded_844_pair ]]; then
+                    compare_kind=strategy_ws_guarded
+                    [[ "$arm" = baseline ]] && dir=prior
+                  fi
+                  testcase="$compare_kind-$rep-$count"
                   (cd "$RUNNER_TEMP/u1231-$dir" && python "$RUNNER_TEMP/u1231_isolate.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[$testcase]") 2>&1 | tee -a "$RUNNER_TEMP/u1231-results/$arm.log"
                   [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
                 done
               done
             done
-            python validation/us_20261231_compare.py "$RUNNER_TEMP/u1231-results" "$MATRIX_KIND" "$RC" | tee "$RUNNER_TEMP/u1231-results/comparison.log"
+            compare_kind="$MATRIX_KIND"; [[ "$MATRIX_KIND" = strategy_ws_guarded_844_pair ]] && compare_kind=strategy_ws_guarded
+            python validation/us_20261231_compare.py "$RUNNER_TEMP/u1231-results" "$compare_kind" "$RC" | tee "$RUNNER_TEMP/u1231-results/comparison.log"
             [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           fi
           exit "$RC"
@@ -176,6 +201,8 @@ jobs:
           US_ATOMIC_HWM_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_native_exit_quote_refresh_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/native_strict_batch_pg.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           US_TP_RESERVE_PERFORMANCE=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_tp_stage_reserve_current_proof_20261231.py tests/us/test_us_combined_claim_proof_exclusivity_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/combined_c_d.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_bounded_native_balance_20261231.py tests/us/test_stage4_pending_buy_refresh.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/bounded_native_source_tests.log"
           [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
           exit "$RC"
       - name: Exact base and C-only lifecycle timing; original gate unchanged

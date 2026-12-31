@@ -21,7 +21,7 @@ def prepare():
     a=OUT/"u1231-base"; b=OUT/"u1231-candidate"
     for folder in (a,b):
         display(git(ROOT,"worktree","add","--detach",str(folder),BASE))
-    merges=[]
+    merges=[]; prior_commit=None; prior_tree=None
     for p in PINS:
         sha=p["sha"]
         assert len(sha)==40 and git(ROOT,"cat-file","-t",sha).stdout.strip()=="commit"
@@ -32,6 +32,10 @@ def prepare():
         ancestor=git(b,"merge-base","--is-ancestor",BASE,sha,check=False)
         if ancestor.returncode!=0:
             raise RuntimeError("PR no longer descends from frozen operating SHA: "+str(p))
+        if p["pr"]==844:
+            prior_commit=git(b,"rev-parse","HEAD").stdout.strip()
+            prior_tree=git(b,"rev-parse","HEAD^{tree}").stdout.strip()
+            assert prior_tree==MANIFEST["prior_full_tree"],(prior_tree,MANIFEST["prior_full_tree"])
         result=git(b,"-c","user.email=validation@example.invalid","-c","user.name=isolated validation",
                    "merge","--no-ff","--no-edit",sha,check=False)
         display(result)
@@ -44,11 +48,16 @@ def prepare():
     for p in PINS:
         assert git(b,"merge-base","--is-ancestor",p["sha"],"HEAD",check=False).returncode==0
     st=git(b,"status","--porcelain").stdout.strip(); assert not st,st
+    folders=[a,b]
+    if prior_commit:
+        prior=OUT/"u1231-prior";display(git(ROOT,"worktree","add","--detach",str(prior),prior_commit));folders.append(prior)
+        assert prior_tree==git(prior,"rev-parse","HEAD^{tree}").stdout.strip()
     data=dict(variant=VARIANT,base=BASE,baseline_tree=git(a,"rev-parse","HEAD^{tree}").stdout.strip(),
+            prior_union_commit=prior_commit,prior_union_tree=prior_tree,
             union_commit=git(b,"rev-parse","HEAD").stdout.strip(),union_tree=git(b,"rev-parse","HEAD^{tree}").stdout.strip(),merge_steps=merges)
     print("US_20261231_UNION="+json.dumps(data),flush=True)
     (OUT/"union.json").write_text(json.dumps(data,indent=2))
-    for folder in (a,b):
+    for folder in folders:
         dst=folder/"validation";dst.mkdir(exist_ok=True)
         for name in ("us_20261231_native_fixture.py","us_20261231_stage4_fixture.py","us_20261231_compare.py","us_20261231_compare_stage4.py"):
             (dst/name).write_bytes((ROOT/"validation"/name).read_bytes())

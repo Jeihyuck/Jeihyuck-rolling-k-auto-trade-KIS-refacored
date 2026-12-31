@@ -53,6 +53,15 @@
         "0372a06d986685a67a29322fab94277f26ca182f",
         "0b0242ed9229b89ad97f612ca89caa419b44c508"
       ]
+    },
+    {
+      "pr": 844,
+      "sha": "031f651ffcd67e2a134d786fe459b5f2a597a69a",
+      "base": "stacked #811 exacte64c567c",
+      "required_ancestors": [
+        "e64c567c36f6a5de4e30bdf02d6ece0a42c28aeb",
+        "d5b46df87b025b41e1903b34cbb2607271a8fce9"
+      ]
     }
   ],
   "excluded": [
@@ -78,7 +87,8 @@
     "46732e310aefd0d8c155994b742956b9530c0484",
     "f448b36049c79257599d2ee269d0e404640b9eb9",
     "e711c42d02e35441a1400b9410f869be26e76895",
-    "daeff1197b7227806f3f705da1bb6aa2acb7b7f5"
+    "daeff1197b7227806f3f705da1bb6aa2acb7b7f5",
+    "9438a5050b66ef739c2e3140f9100d97b7b9df08"
   ],
   "prior_validation_run_ids": [
     52873082724,
@@ -92,7 +102,8 @@
     52898204930,
     52915268818,
     52916104800,
-    52920328648
+    52920328648,
+    52921713671
   ],
   "actual_model": "High reasoning selected; inherited runtime model ID unavailable.",
   "fixture_patch": "fa60656d97182d3cb5085d62428aca27f33b7fe0",
@@ -106,7 +117,7 @@
     813
   ],
   "strategy_fixture_fix": "explicit real observer virtual market epoch; actual existing TTL expiry negative; log and return real strategy result, no synthetic signal assertion",
-  "scope": "Full current exact union after legacy transport compatibility and ancillary test workflow corrections; prior daeff 14/16 PASS, two actual full 65s gates FAIL. Bounded GET prototype remains excluded. Never merge.",
+  "scope": "Full exact prior source tree plus #844 separately pinned. Historical starvation/readonly monitor gates run exact prior source, latest healthy/unavailable bounded acquisition, normal guarded strategy, 5/10/15 same input measured separately. Never merge.",
   "excluded_conflict": "Sixth raw #824+#830 merge FAILED; now explicitly pin independently reviewed two-parent validation resolution c3422d93, both standalone heads unchanged.",
   "aux_variants": {
     "core5": [
@@ -179,5 +190,11 @@
   "readonly_prototype": {
     "head": "8d5bf61bede51d5979011298a18cc56fd01ac20a",
     "run": 52919419776
+  },
+  "prior_full_tree": "4781e3e81c399b5456120e66ddda64cd3cc2e584",
+  "bounded_prototype": {
+    "head": "d0cd542ca8243bd886c97eb3c867716f0c8a4cee",
+    "run": 52923595980,
+    "result": "6/6; true spawn corrected, independent peer source PASS; actual same input fake source 65s scenario; current source #844 exact PG/broad all pass 52925227762"
   }
 }
