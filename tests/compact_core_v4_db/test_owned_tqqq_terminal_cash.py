@@ -200,9 +200,20 @@ class OwnedTQQQCash(native.TQQQRuntime):
         s=claim.item.event.symbol
         self.assertEqual(ClockSource.NATIVE_EXCHANGE,claim.item.event.clock_source)
         if s=="TQQQ":return None # no dedicated custody authorization from cash
-        from tests.compact_core_v4.test_us_hard_stop_protection import fixture as hard_fixture
-        _,a=hard_fixture(self.us,100,symbol=s,cycle="cycle" if s=="A" else "owner-"+s,qty=10,orderable=10)
-        a.pop("now");a["holdings"]=self.hp
+        # The generic hard-stop fixture embeds a 12/24 advisory timestamp;
+        # this dedicated lifecycle is 12/23. Construct the same original
+        # contract/evidence without its unrelated future synthetic event.
+        from trader.us.entry_exit_contract import build_us_entry_exit_contract
+        with patch.dict("os.environ",{"US_SWING_EXIT_MODE":"V3_ACTIVE_PRACTICE","US_SWING_V3_DEPLOY_APPROVED":"1",
+                "KIS_ENV":"practice","US_HARD_STOP_PCT":"0.06"}):
+            contract=build_us_entry_exit_contract(dict(symbol=s,strategy_owner="US_STANDARD",position_action="NEW_POSITION_BUY"))
+        cycle="cycle" if s=="A" else "owner-"+s
+        position=dict(symbol=s,strategy_owner="US_STANDARD",position_cycle_id=cycle,position_lifecycle_id="life",
+            portfolio_epoch_id="portfolio",trading_epoch_id=self.us.epoch,qty=10,orderable_qty=10,entry_price=100.,entry_exit_contract=contract)
+        evidence=dict(scope=self.us,symbol=s,position_cycle_id=cycle,position_lifecycle_id="life",portfolio_epoch_id="portfolio",
+            contract_sha=contract["sha256"],verified_original_snapshot=True,verified_no_stop_revision=True,
+            verified_entry_price=100.,verified_quote_owner=True,native_price_field="bid")
+        a=dict(holdings=self.hp,position=position,evidence=evidence,max_quote_age=timedelta(seconds=5),native_price_field="bid")
         risk=dict(scope=self.us,symbol=s,contract_sha=a["evidence"]["contract_sha"],verified_native_risk_row=True,pilot_enabled=False)
         runner=a["evidence"]|dict(verified_high=100.,high_verified=True,trend_state="HEALTHY",trend_verified=True,
             partial_stage_status="NOT_TRIGGERED",final_stage_status="NOT_TRIGGERED",
