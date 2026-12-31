@@ -764,18 +764,19 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                         low=round(close-.05,4)
                         high=105. if symbol=="GD" and offset<30 else round(close+.25,4)
                         return close,low,high
-                    def native_frame(symbol,exchange,last,stamp):
+                    def native_frame(symbol,exchange,last,stamp,spread=.01):
                         ny=stamp.astimezone(ZoneInfo("America/New_York"));kst=stamp.astimezone(ZoneInfo("Asia/Seoul"))
                         prefix=service.us_subscription_key(symbol,exchange)
                         fields=[prefix,"4",ny.strftime("%Y%m%d"),ny.strftime("%Y%m%d"),ny.strftime("%H%M%S"),
                            kst.strftime("%Y%m%d"),kst.strftime("%H%M%S"),str(last),str(last+.25),str(last-.05),
-                           str(last),"2","0","0",f"{last-.01:.2f}",f"{last+.01:.2f}"]
+                           str(last),"2","0","0",f"{last-spread:.2f}",f"{last+spread:.2f}"]
                         fields+=["0"]*(25-len(fields))
                         return "^".join(fields)
-                    async def publish(stamp,positive_occurs,hard_probe=False):
+                    async def publish(stamp,positive_occurs,hard_probe=False,wide_symbol=None,omit_hold=False):
                         # Real broker subscribe ACK and raw bundled quote.
                         frames=[]
                         for symbol,exchange in venue.items():
+                            if omit_hold and symbol in HOLD:continue
                             assert service.subscribe_us(symbol,exchange)
                             key=service.us_subscription_key(symbol,exchange)
                             await service._handle_message(None,json.dumps({"header":{"tr_id":service.US_TR_ID,"tr_key":key},"body":{"rt_cd":"0"}}))
@@ -783,7 +784,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                   if symbol in CAND and positive_occurs else 100.)
                             if hard_probe and symbol=="AAPL": last=90.
                             provider.quote_override[symbol]=last
-                            frames.append(native_frame(symbol,exchange,last,stamp))
+                            frames.append(native_frame(symbol,exchange,last,stamp,spread=(1. if symbol==wide_symbol else .01)))
                         await service._handle_message(None,"0|"+service.US_TR_ID+"|"+str(len(frames))+"|"+"^".join(frames))
                     positive_call=None
                     guard_monitor=None
@@ -1541,6 +1542,50 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                         def dispatch_minute(focus,i):
                             if minute_audit is not None:
                                 minute_audit.dispatch("native-ws-guarded-"+str(i),focus)
+                        def extra_minute(i,subset,scenario,*,lost=False,wrong_generation=False,wide_symbol=None,coverage_fault=False):
+                            nonlocal minute_consumed,minute_poll
+                            provider.decision_now=NOW+timedelta(seconds=65*i)
+                            current=provider.decision_now.astimezone(ZoneInfo("America/New_York"))
+                            cutoff=current.replace(second=0,microsecond=0)
+                            db=observer.open_store(observer.store_path(env="practice",account_scope=verified_scope,trade_date=TD))
+                            try:
+                                for row in rows:
+                                    if row["symbol"] not in subset:continue
+                                    bars=[]
+                                    for offset in range(int((cutoff-first).total_seconds()//60)):
+                                        minute=first+timedelta(minutes=offset);close,low,high=pricebar(row["symbol"],offset)
+                                        bars.append(dict(xymd=minute.strftime("%Y%m%d"),xhms=minute.strftime("%H%M%S"),
+                                            open=str(close),high=str(high),low=str(low),last=str(close),evol="1000",eamt=str(int(close*1000))))
+                                    observer.persist_bars(db,trade_date=TD,symbol=row["symbol"],owner="US_STANDARD",
+                                                          native_rows=bars,now_et=current)
+                            finally:db.close()
+                            ready();seen.clear();actual_entry_observations.clear();captured.clear();hits.clear();passes.clear()
+                            start_virtual=provider.decision_now.timestamp();start_real=time.monotonic()
+                            with monkeypatch.context() as local_clock:
+                                local_clock.setattr(time,"time",lambda:start_virtual+time.monotonic()-start_real)
+                                asyncio.run(publish(provider.decision_now,False,wide_symbol=wide_symbol,omit_hold=coverage_fault))
+                                focus=minute_poll()
+                                assert focus and set(p[0] for p in focus["pairs"])==set(subset),focus
+                                dispatch_minute(focus,i)
+                                if lost:
+                                    result=None
+                                else:
+                                    dispatch={**focus,"generation":"wrong-locked-generation"} if wrong_generation else focus
+                                    prior=provider.native_quote_defect
+                                    try:
+                                        if coverage_fault:provider.native_quote_defect="UNKNOWN_SOURCE"
+                                        result,_=exact_guarded_tick(i,dispatch)
+                                    finally:provider.native_quote_defect=prior
+                                outcome,durable=ack_minute(focus,result,i,scenario)
+                                assert not broker.calls,(scenario,broker.calls)
+                                if (lost or wrong_generation) and minute_audit is not None:
+                                    assert all(x["state"]=="UNCERTAIN" and x["classification"]=="SUBMIT_UNCERTAIN" for x in durable.values()),(scenario,durable)
+                                if coverage_fault and minute_audit is not None:
+                                    assert result and not actual_entry_observations
+                                    assert result.get("minute_focus_guard_skip_proof"),(result.get("status"),result.get("reason"),result.get("minute_focus_symbol_results"))
+                                    assert all(x["classification"]=="SKIPPED_GUARD" for x in durable.values()),durable
+                                minute_consumed={};minute_poll=make_minute_poll()
+                                assert minute_poll() is None,(scenario,"durable restart replayed old focus")
                     for rep,i in enumerate((1,2,3,8)):
                         provider.decision_now=NOW+timedelta(seconds=65*i)
                         current=provider.decision_now.astimezone(ZoneInfo("America/New_York"))
@@ -1607,6 +1652,16 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                             assert not broker.calls and not actual_entry_observations[0]["intents"],obs
                             assert set(r[1] for r in actual_entry_observations[0]["blocked"])=={"reversal_not_confirmed"},obs
                             assert len(actual_entry_observations[0]["opportunities"])==8 and all(r[1:3]==("WAIT","reversal_not_confirmed") for r in actual_entry_observations[0]["opportunities"]),obs
+                            if minute_case and rep==2 and os.getenv("MINUTE_FOCUSED_EXTRA","0")=="1":
+                                # New native bars for six only; the omitted
+                                # members retain their already-consumed old
+                                # minutes. One real wide book is policy blocked,
+                                # while five verified no-rebound candidates wait.
+                                partial=set(CAND)-{"GD","RTX"}
+                                extra_minute(4,partial,"partial-wide-book",wide_symbol="APP")
+                                extra_minute(5,set(CAND),"lost-child",lost=True)
+                                extra_minute(6,set(CAND),"wrong-generation",wrong_generation=True)
+                                extra_minute(7,set(CAND),"coverage-guard",coverage_fault=True)
                         else:
                             assert len(broker.calls)==1 and broker.calls[0][:2]==("BUY","GD"),obs
                             if guarded and has_current:
