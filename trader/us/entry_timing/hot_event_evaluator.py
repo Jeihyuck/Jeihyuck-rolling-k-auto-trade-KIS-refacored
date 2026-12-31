@@ -728,7 +728,27 @@ def _partition_scoped_minute(status, symbol, proof, buys):
         return "UNCERTAIN", "SUBMIT_UNCERTAIN"
     symbol = symbol.upper()
     orders = buys.get(symbol, [])
+    # This counter records ordinary loop membership, NOT a broker or router
+    # invocation. A same-tick protective expiry can block locally after the
+    # engine returned and before route_order. Only the exact local certificate
+    # is accepted; generic BLOCKED, missing/ambiguous side, or ACK do not qualify.
     attempts = proof["attempted_buy_symbols"].count(symbol)
+    if (status in {"NOT_EVALUATED", "EVALUATED_READY"}
+            and proof["entry_engine_called"] and attempts == 1 and len(orders) == 1):
+        order = orders[0]
+        intent = order.get("intent")
+        if (order.get("minute_local_pre_route_guard") is True
+                and order.get("status") == "BLOCKED"
+                and order.get("reason") == "PROTECTION_COVERAGE_UNVERIFIED"
+                and order.get("side") == "BUY"
+                and order.get("symbol") == symbol
+                and isinstance(intent, dict)
+                and str(intent.get("side") or "").upper() == "BUY"
+                and str(intent.get("symbol") or "").upper().strip() == symbol
+                and order.get("broker_submit") is False
+                and order.get("kis_ack") is False
+                and order.get("requires_reconcile") is False):
+            return "PRE_SEND_BLOCKED", "PRE_SEND_BLOCKED"
     if (status == "EVALUATED_WAIT" and proof["entry_engine_completed"]
             and attempts == 0 and not orders):
         return "DONE", "STRATEGY_EVALUATED"

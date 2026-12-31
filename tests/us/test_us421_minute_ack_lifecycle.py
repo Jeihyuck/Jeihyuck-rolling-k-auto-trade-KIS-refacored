@@ -654,3 +654,38 @@ def test_guard_recovery_only_latest_native_minute_reaches_real_buy_preflight(tmp
         assert poll() is None
     finally:
         db.close()
+
+
+def test_late_local_protection_guard_not_confused_with_attempted_broker_submit(tmp_path,monkeypatch):
+    # Exact #811 local block certificate (one ordinary-loop visit, no router).
+    # A generic BLOCKED or a possible-send row is deliberately insufficient.
+    for mode in ("exact", "missing_flag", "missing_broker_submit",
+                 "possible_send", "wrong_reason", "wrong_intent"):
+        path=tmp_path/mode;path.mkdir()
+        clock,db,state,poll=_poll_case(path,monkeypatch)
+        try:
+            focus=poll()
+            row={"status":"BLOCKED","reason":"PROTECTION_COVERAGE_UNVERIFIED",
+                 "intent":{"symbol":"AAA","side":"BUY"},"symbol":"AAA","side":"BUY",
+                 "broker_submit":False,"kis_ack":False,"requires_reconcile":False,
+                 "minute_local_pre_route_guard":True}
+            if mode=="missing_flag":row.pop("minute_local_pre_route_guard")
+            elif mode=="missing_broker_submit":row.pop("broker_submit")
+            elif mode=="possible_send":row["broker_submit"]=True
+            elif mode=="wrong_reason":row["reason"]="unknown_guard"
+            elif mode=="wrong_intent":row["intent"]["symbol"]="OTHER"
+            child=_scoped_result(focus,statuses=["NOT_EVALUATED"],
+                        attempts=["AAA"],orders=[row])
+            # Late coverage degradation means the aggregate engine completion
+            # flag is false, despite the genuine local non-submission evidence.
+            child["minute_focus_result_scope"]["entry_engine_completed"]=False
+            audit=hot.MinuteSessionAudit();audit.dispatch("fixture-tick",focus)
+            expected="PRE_SEND_BLOCKED" if mode=="exact" else "UNCERTAIN"
+            assert hot.acknowledge_locked_minute_slot(focus,state,child,
+                     base=path,audit=audit,**_guard_kwargs())==expected,mode
+            assert audit.report()["counts"]["PRE_SEND_BLOCKED"]==int(mode=="exact")
+            assert audit.report()["counts"]["SUBMIT_UNCERTAIN"]==int(mode!="exact")
+            assert db.execute("SELECT state FROM minute_analysis_ledger").fetchone()==(expected,)
+            assert poll() is None  # never releases same bar for retry
+        finally:
+            db.close()
