@@ -7,7 +7,7 @@ its physical holding remains in the original full account roster checked by
 native policy/risk; its dedicated order path is not touched. Legacy unresolved
 ownership is never promoted to an executable position.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from datetime import datetime,timedelta,timezone
 from hashlib import sha256
 from types import SimpleNamespace
@@ -74,6 +74,7 @@ class _CoverageCurrent:
     protection_deadline:datetime
     events:tuple
     proof_rows:tuple
+    closed_symbols:tuple=()
     def deadlines_current(self,now):
         # No lock or query: use the actual post-publisher-read clock.
         if not _aware(now):return False
@@ -86,15 +87,15 @@ class _CoverageCurrent:
                 and all(runtime._native_quote_fence.current(e) for e in self.events)
                 and self.deadlines_current(runtime._protection_gate.clock())):
             return False
-        if db is not None and self.events:
+        if db is not None and (self.events or self.closed_symbols):
             # A later evaluation may start independently while the writer
             # is held. Re-read just before final decision; no inbox lock.
             # A later generic completion also cannot hide an older proof.
             inbox=runtime._inbox;e=inbox.events
-            newer=sa.or_(*(sa.and_(e.c.symbol==symbol,e.c.id>rowid,
+            newer=sa.or_(sa.false(),*(sa.and_(e.c.symbol==symbol,e.c.id>rowid,
                        e.c.state.in_(("NO_ORDER","DONE"))) for symbol,rowid in self.proof_rows))
             if db.execute(sa.select(e.c.id).where(e.c.lane_key==inbox.key(runtime._scope,Lane.PB1_PROTECTION),
-                    e.c.symbol.in_(tuple(x.symbol for x in self.events)),
+                    e.c.symbol.in_(tuple(x.symbol for x in self.events)+self.closed_symbols),
                     sa.or_(_active_protection(e),newer)).limit(1)).first() is not None:
                 return False
             # Do not authorize on a pre-query clock if SQL itself stalls.
@@ -121,14 +122,16 @@ class IsolatedPreparedUSProtectionGate:
         if (not _aware(now) or type(term) is not int or term!=rt._writer_term
                 or not isinstance(holdings,HoldingProof) or holdings.scope!=scope or not holdings.account_proven or holdings.blocked
                 or expected.blocked
-                or holdings.pb1_symbols!=rt._workset.pb1_holdings):
+                or not holdings.pb1_symbols<=rt._workset.pb1_holdings):
             return None
-        changes=changed_quantities(expected,holdings)
+        closed=rt._workset.pb1_holdings-holdings.pb1_symbols
+        if any(s=="TQQQ" for s in closed) or expected.pb1_symbols!=rt._workset.pb1_holdings:return None
+        changes=changed_quantities(replace(expected,proven=tuple(p for p in expected.proven if p.symbol not in closed)),holdings)
         if changes is None:return None
         account=dict(market="US",account=sha256(scope.account.encode()).hexdigest())
         poll=g.balance_poll_state;lane_key=inbox.key(scope,Lane.PB1_PROTECTION)
         try:
-            if holdings.pb1_symbols and not inbox.us_pb1_term_guard(db,lane_key,shared=True):return None
+            if (holdings.pb1_symbols or closed) and not inbox.us_pb1_term_guard(db,lane_key,shared=True):return None
             source=db.execute(sa.select(poll,sa.select(inbox.lanes.c.term).where(
                 inbox.lanes.c.key==lane_key).scalar_subquery().label("coverage_lane_term")).where(
                 g._where(poll,account))).mappings().one_or_none()
@@ -152,6 +155,13 @@ class IsolatedPreparedUSProtectionGate:
             if len(hp)!=len(holdings.proven) or sorted((x.symbol,x.holding,x.orderable) for x in native if x.holding>0)!=sorted(
                     (p.symbol,p.quantity,p.orderable) for p in hp.values()):
                 return None
+            # Closed startup members stay in the immutable workset and
+            # entry exclusions. Only a verified terminal tombstone plus the
+            # exact fresh explicit zero row can remove the HOLD requirement.
+            if closed:
+                from .us_owned_zero_custody import verify_closed_member
+                if not all(verify_closed_member(db,rt,p,source,native) for p in expected.proven if p.symbol in closed):
+                    return None
             # Bounded positive custody rows. The correlated top-one indexed
             # proof query never scans all historical events or trusts an old
             # caller/parent aggregate. Duplicate owners become duplicate rows
@@ -230,7 +240,7 @@ class IsolatedPreparedUSProtectionGate:
                 events.append(event);proof_rows.append((symbol,row["coverage_row_id"]))
                 deadline=min(deadline,completed+PROTECTION_AGE)
             if len(events)!=len(holdings.pb1_symbols):return None
-            result=_CoverageCurrent(now,at+BALANCE_AGE,deadline,tuple(events),tuple(proof_rows))
+            result=_CoverageCurrent(now,at+BALANCE_AGE,deadline,tuple(events),tuple(proof_rows),tuple(sorted(closed)))
             return result if result.live(rt) else None
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
             return None

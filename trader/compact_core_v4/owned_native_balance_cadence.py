@@ -27,11 +27,12 @@ class IsolatedOwnedNativeBalanceCadence:
     writer or newer balance generation may invalidate them before use.
     The existing runtime/gateway/pre-I/O checks remain sole authority.
     """
-    def __init__(self,*,runtime,read_balance,interval=10.,initial_delay=1.,clock=monotonic,initial_pb1_capacity_per_symbol=None):
+    def __init__(self,*,runtime,read_balance,interval=10.,initial_delay=1.,clock=monotonic,initial_pb1_capacity_per_symbol=None,zero_source_enabled=False):
         if (type(runtime) not in (IsolatedKRSessionRuntime,IsolatedPreparedUSSessionRuntime)
                 or runtime._gateway.engine.dialect.name!="postgresql" or not callable(read_balance) or not callable(clock)
                 or type(interval) not in (int,float) or not isfinite(interval) or not _MIN_INTERVAL<=interval<=_MAX_INTERVAL
                 or type(initial_delay) not in (int,float) or not isfinite(initial_delay) or not 0<=initial_delay<=5
+                or type(zero_source_enabled) is not bool or zero_source_enabled and runtime._scope.market!="US"
                 or initial_pb1_capacity_per_symbol is not None and (type(initial_pb1_capacity_per_symbol) is not int or not 1<=initial_pb1_capacity_per_symbol<=2_147_483_647)):
             raise ValueError("exact isolated native balance source and bounded cadence required")
         self._rt=runtime;self._source=read_balance;self._clock=clock;self._interval=float(interval)
@@ -42,6 +43,7 @@ class IsolatedOwnedNativeBalanceCadence:
         self._observed=None;self._token=None;self._hints={};self._calls=0
         self._elapsed_ms=None;self._admissions=();self._admission_thread=None
         self._initial_pb1_capacity_per_symbol=initial_pb1_capacity_per_symbol
+        self._zero_source_enabled=zero_source_enabled
         self._legacy_observer=None;self._legacy_balance=None
 
     def _bind(self,owner):
@@ -106,7 +108,11 @@ class IsolatedOwnedNativeBalanceCadence:
                 value=self._source(scope)
                 if not owner._owned_balance_active():return None
                 with self._guard:
-                    if self._legacy_observer is not None:raw.append(value)
+                    if self._legacy_observer is not None:
+                        if self._zero_source_enabled:
+                            from .us_owned_zero_custody import OwnedUSZeroBalance
+                            raw.append(value.account if type(value) is OwnedUSZeroBalance else value)
+                        else:raw.append(value)
                 return value
             self._admission_thread=current_thread()
             try:

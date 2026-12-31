@@ -391,7 +391,7 @@ class AccountCustodyRefreshResult:
     source_token: str | None = None
 
 
-def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_term,clock,read_balance,_additional_symbols=None):
+def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_term,clock,read_balance,_additional_symbols=None,_owned_zero=None):
     """One original account GET, revision-fenced ordinary-position handoff.
 
     Dedicated Infinite holdings retain their own native receipt/cycle route.
@@ -408,7 +408,7 @@ def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_te
     # Take the exact revision BEFORE the network read and release DB locks.
     # The refresh kernel rechecks revision, binding, writer and pending orders.
     c,b=gateway.custody,gateway.binding
-    by_symbol={}
+    by_symbol={};zero_rows={};zero_source=[]
     def read_with_revision(read_scope):
         nonlocal symbols
         # The KR runtime may prove newly settled ordinary holdings while
@@ -425,8 +425,21 @@ def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_te
             rows=db.execute(sa.select(c.c.symbol,c.c.revision,c.c.snapshot_id,b.c.owner,b.c.lifecycle)
                 .select_from(c.join(b,sa.and_(c.c.market==b.c.market,c.c.account==b.c.account,c.c.symbol==b.c.symbol)))
                 .where(gateway._where(c,key),b.c.epoch==scope.epoch,c.c.symbol.in_(symbols),c.c.holding>0)).all()
+            if _owned_zero is not None and scope.market=="US":
+                for row in db.execute(sa.select(c.c.symbol,c.c.revision,c.c.snapshot_id,b.c.owner,b.c.lifecycle)
+                    .select_from(c.join(b,sa.and_(c.c.market==b.c.market,c.c.account==b.c.account,c.c.symbol==b.c.symbol)))
+                    .where(gateway._where(c,key),b.c.epoch==scope.epoch,c.c.symbol.in_(symbols),c.c.holding==0,
+                        c.c.orderable==0,c.c.uncertain.is_(True))).all():
+                    zero_rows.setdefault(row.symbol,[]).append(row)
         for row in rows:by_symbol.setdefault(row.symbol,[]).append(row)
-        return read_balance(read_scope)
+        start=clock() if _owned_zero is not None else None
+        value=read_balance(read_scope)
+        if _owned_zero is not None and scope.market=="US":
+            from .us_owned_zero_custody import OwnedUSZeroBalance
+            if type(value) is OwnedUSZeroBalance:
+                zero_source.append((value,start,clock()))
+                return value.account
+        return value
     if not callable(read_balance):
         raise ValueError("exact isolated account read required")
     result=IsolatedBalancePoll(gateway,clock).poll(scope=scope,writer_term=writer_term,read_balance=read_with_revision)
@@ -438,7 +451,22 @@ def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_te
     for symbol in symbols:
         before=by_symbol.get(symbol,())
         native=by_native.get(symbol)
-        if len(before)!=1 or before[0].owner!=owner:
+        zeros=zero_rows.get(symbol,())
+        if (not before and len(zeros)==1 and zeros[0].owner==owner and len(zero_source)==1
+                and native is not None and native.holding==native.orderable==0 and _owned_zero is not None):
+            from .us_owned_zero_custody import _OwnedZeroProof,_ZeroLost
+            from .us_new_holding_admission import NativeAdmissionContext
+            runtime,cadence,driver=_owned_zero
+            row=zeros[0];proof=_OwnedZeroProof(NativeAdmissionContext(result.source_token,observed,runtime,cadence,driver),zero_source[0][0],row,zero_source[0][1],zero_source[0][2])
+            snapshot="account-balance-"+uuid4().hex
+            try:
+                status=custody_refresh.refresh(scope=scope,symbol=symbol,writer_term=writer_term,
+                    expected_revision=row.revision,previous_snapshot_id=row.snapshot_id,new_snapshot_id=snapshot,
+                    broker_holding=0,broker_orderable=0,verified_fresh_custody=True,
+                    _balance_fence=(clock,observed,owner,row.lifecycle,result.source_token,result.balance.rows_sha256),_owned_zero=proof)
+            except _ZeroLost:status="US_OWNED_ZERO_PROOF_UNPROVEN"
+            # Zero is never a protection/order snapshot hint.
+        elif len(before)!=1 or before[0].owner!=owner:
             status="BALANCE_OWNER_UNPROVEN"
         elif native is None:
             status="BALANCE_SYMBOL_MISSING"
