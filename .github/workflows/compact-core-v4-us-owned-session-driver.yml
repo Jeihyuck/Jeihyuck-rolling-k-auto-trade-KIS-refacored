@@ -38,8 +38,13 @@ jobs:
       - name: Exact old source runtime callsite audit
         run: |
           git grep -n -E 'IsolatedRecoveryCadence|IsolatedNativeQuoteRuntimeBridge' eab06da2d17aaf0ffe98ac2a903f3052f007efa7 -- trader scripts || true
-          if git grep -n -E 'IsolatedRecoveryCadence[[:space:]]*\(|IsolatedNativeQuoteRuntimeBridge[[:space:]]*\(' eab06da2d17aaf0ffe98ac2a903f3052f007efa7 -- trader scripts; then
+          if git grep -n -E 'IsolatedRecoveryCadence[[:space:]]*\(|IsolatedWSReconnectCoordinator[[:space:]]*\(' eab06da2d17aaf0ffe98ac2a903f3052f007efa7 -- trader scripts; then
             echo "Unexpected deployed/callsite found; review exact source before driver"
+            exit 1
+          fi
+          git grep -n -E "self.bridge=IsolatedNativeQuoteRuntimeBridge" eab06da2d17aaf0ffe98ac2a903f3052f007efa7 -- trader/compact_core_v4/ws_reconnect_coordinator.py
+          if git grep -n -E "\.(receive_step|dispatch_one|claim_protection|run_current|run_boundary)[[:space:]]*\(" eab06da2d17aaf0ffe98ac2a903f3052f007efa7 -- trader/compact_core_v4/ws_reconnect_coordinator.py; then
+            echo "Coordinator already invokes worker loop, review overlap"
             exit 1
           fi
       - name: Baseline absence or exact candidate native workers

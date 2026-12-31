@@ -12,7 +12,13 @@ import unittest
 
 import sqlalchemy as sa
 
+from hashlib import sha256
 import test_us_prepared_lifecycle as lifecycle
+import test_isolated_ws_supervisor as wire
+from trader.compact_core_v4.durable_ws_owner import IsolatedWSLeaseRegistry
+from trader.compact_core_v4.isolated_ws_supervisor import FixtureNativeSocket
+from trader.compact_core_v4.ws_owner import ScopedWSOwner,WSPhase
+from trader.compact_core_v4.ws_reconnect_coordinator import IsolatedWSReconnectCoordinator
 from test_native_quote_runtime_bridge import BridgeFixture
 from test_balance_poll import witness
 from test_us_session_runtime import at,ack,receipt
@@ -29,6 +35,30 @@ from trader.settlement.schema import applications
 
 
 class OwnedDriverTest(BridgeFixture,unittest.TestCase):
+    def wire_start(self,rt,subs,*,term=1,cap=4):
+        # Existing reconnect coordinator owns actual socket construction and
+        # durable generation admission. The candidate only owns its active
+        # bridge worker lifecycle; no competing socket or implicit takeover.
+        if not hasattr(self,"registry"):
+            self.registry=IsolatedWSLeaseRegistry(self.engine,fixture_clock=lambda:1_800_000_000.)
+            self.registry.metadata.drop_all(self.engine);self.registry.metadata.create_all(self.engine)
+            self.gate=ScopedWSOwner()
+        self.socket=FixtureNativeSocket()
+        self.coordinator=IsolatedWSReconnectCoordinator(registry=self.registry,gate=self.gate,runtime=rt,
+            subscriptions=subs,transport_factory=lambda:self.socket,owner_id="owned-driver-fixture",
+            credential_fingerprint=sha256(b"fixture-driver").hexdigest(),max_subscriptions=len(subs),capacity_per_symbol=cap)
+        status=self.coordinator.step(phase=WSPhase.TRADE_AM,subscriber_enabled=True,native_network_allowed=True,
+            verified_owner=True,now_mono=0.)
+        self.assertEqual("STARTED" if term==1 else "RECONNECTED",status)
+        self.s,self.bridge=self.coordinator.supervisor,self.coordinator.bridge
+        self.assertEqual(term,self.s.owner.term)
+        for i,sub in enumerate(subs):
+            key=self.s.send_step(now_mono=float(i))
+            self.assertEqual(sub.key(rt._scope.market),key)
+            self.socket.incoming.append(wire.ack(key))
+            self.assertEqual("ACK",self.bridge.receive_step(received_at=self.now,now_mono=i+.1).ingress_status)
+        self.t=len(subs)+1
+
     def prepare(self,n):
         c=lifecycle.PreparedLifecycle("test_full_lifecycle_5")
         c.setUp();self.addCleanup(c.tearDown);c.prepare(n)
