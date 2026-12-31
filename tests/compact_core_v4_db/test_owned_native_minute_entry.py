@@ -427,7 +427,7 @@ class ExactComposedExpiredEntry(unittest.TestCase):
         c.quote=quote
         if orphan:
             with c.engine.begin() as db:
-                db.execute(c.g.dispatch_journal.insert().values(attempt_id="unattributable",token_digest="f"*64",
+                db.execute(c.g.dispatch_journal.insert().values(attempt_id="unattributable",token_digest="f"*64,
                     action_key="e"*64,writer_term=1,snapshot_id="missing",status="POSSIBLE_SEND"))
         h.refresh();self.assertTrue(self.driver.start());self.assertTrue(self.entered.wait(5))
         for s in h.symbols:h.push(s,100)
