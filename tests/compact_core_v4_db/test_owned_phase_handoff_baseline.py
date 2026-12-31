@@ -137,7 +137,8 @@ class OwnedPhaseHandoffBaseline(unittest.TestCase):
         h.refresh();h.results=[]
         for symbol in healthy:h.push(symbol,100)
         h.until(lambda:len(h.results)==len(healthy),seconds=30)
-        h.until(lambda:all(self.driver.health()["protection"].get(s,{}).get("last_status")=="CANONICAL_HOLD_RECORDED" for s in healthy),seconds=30)
+        h.until(lambda:all(self.driver.health()["protection"].get(s,{}).get("last_status")=="CANONICAL_HOLD_RECORDED"
+            and self.driver.health()["protection"].get(s,{}).get("last",0)>=h.starts[s] for s in healthy),seconds=30)
         last={s:self.driver.health()["protection"][s]["last"] for s in healthy}
         self.assertTrue(all(last[s]>=h.starts[s] for s in healthy));return last
 
@@ -171,7 +172,7 @@ class OwnedPhaseHandoffBaseline(unittest.TestCase):
             _micros(c.inputs["limit_price"],"USD"),True,"fixture-risk",timedelta(seconds=15))
         checks=dict(verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True,risk_proof=risk)
         permit=c.runtime.arm_buy(identity=c.inputs["identity"],symbol=c.symbol,attempt_id="a",writer_term=1,
-            custody_snapshot_id="snap",cash_snapshot_id="cash",prep_policy=c.policy,entry_style=c.inputs["style"],**checks)
+            custody_snapshot_id=c.inputs["custody_snapshot_id"],cash_snapshot_id=c.inputs["cash_snapshot_id"],prep_policy=c.policy,entry_style=c.inputs["style"],**checks)
         self.assertIsNotNone(permit)
         self.assertEqual("FAKE_ACK_LOST",c.runtime.dispatch_buy_fake(permit,self.transport,**checks))
         self.assertEqual("PERMIT_INVALID_OR_SPENT",c.runtime.dispatch_buy_fake(permit,self.transport,**checks))
@@ -363,7 +364,7 @@ class OwnedPhaseHandoffCandidate(OwnedPhaseHandoffBaseline):
         self.assertEqual(self.work.entry_candidates,c.runtime._workset.entry_candidates)
         self.wave(healthy)
         self.assertEqual([],self.transport.requests)
-        self.assertEqual(["old-phase-unknown","stop-01"],h.fake.requests)
+        self.assertEqual(["a-old-phase-bound","b-old-phase-unknown","stop-02"],h.fake.requests)
         with c.engine.connect() as db:
             old=db.execute(sa.select(c.g.dispatch_journal.c.status).where(c.g.dispatch_journal.c.attempt_id=="b-old-phase-unknown")).scalar_one()
         self.assertIn(old,("POSSIBLE_SEND","FAKE_ACK_LOST"))
@@ -401,10 +402,10 @@ class OwnedPhaseHandoffCandidate(OwnedPhaseHandoffBaseline):
             unclosed_exact_socket_retained=True,second_socket_before_close=0,fresh_after_verified_close=True,
             new_generation=h.s.owner.term,duplicates=0),flush=True)
 
-    def unadmitted_buy(self,full):
+    def unadmitted_buy(self,full,prior_closed=False):
         from test_us_session_runtime import ack,receipt
         from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
-        h=self.h;c=self.c;old=c.runtime
+        h=self.h;c=self.c;prior=self.close_prior_amgn() if prior_closed else None;old=c.runtime
         original_pm=self.records
         _,q,am_now,rows=build(self.scope,38,symbol=self.symbol)
         self.records=tuple(NativeMinuteRecord(json.dumps(row,sort_keys=True),i,
@@ -433,6 +434,13 @@ class OwnedPhaseHandoffCandidate(OwnedPhaseHandoffBaseline):
         h.hp=verify_holdings(scope=c.us,broker_rows=tuple(BrokerHolding(c.us,s,n,n) for s,_,n in physical),
             ledger_rows=tuple(OwnershipWitness(c.us,s,"US_STANDARD",cy,n) for s,cy,n in physical),
             broker_snapshot_complete=True,ledger_scope_verified=True)
+        if prior is not None:
+            # Stale cached membership fault from the real prior closed native
+            # cycle, while current BUY belongs to a different lifecycle.
+            verified=old._verified_workset;work=replace(old._workset,pb1_holdings=old._workset.pb1_holdings|{self.symbol})
+            stale=replace(verified.holding_proof,proven=verified.holding_proof.proven+(prior,))
+            old._verified_workset=replace(verified,holding_proof=stale,prep_result=replace(verified.prep_result,workset=work))
+            old._workset=work
         self.provide=False;self.am_buy=False;self.records=original_pm;self.switch_clock()
         handoff=self.create_handoff();self.advance_handoff(handoff)
         self.assertNotIn(self.symbol,c.runtime._workset.pb1_holdings)
@@ -445,8 +453,85 @@ class OwnedPhaseHandoffCandidate(OwnedPhaseHandoffBaseline):
         self.assertEqual(before,after);self.assertEqual(["a"],self.transport.requests)
         self.assertEqual("APPLIED",c.runtime.receipts.drain(d))
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
-        print("OWNED_PHASE_UNADMITTED_BUY",dict(load=self.load,full_without_cash=full,actual_native_qty=qty,
+        print("OWNED_PHASE_UNADMITTED_BUY",dict(load=self.load,full_without_cash=full,actual_native_qty=qty,prior_closed_cycle=prior_closed,
             pm_new_holding_not_admitted=True,terminal_cash_unproved=True,healthy=len(h.symbols),duplicate=0),flush=True)
+
+    def close_prior_amgn(self):
+        from test_us_session_runtime import ack,receipt
+        from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
+        from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+        from trader.compact_core_v4.close_order_review import FinalOrderSnapshot,FinalOrder
+        from trader.compact_core_v4.us_sell_cash_refresh import USSellCashProof
+        from trader.settlement.schema import applications
+        h=self.h;c=self.c;s=self.symbol
+        self.assertTrue(h.s.stop());old_symbols=h.symbols
+        with c.engine.begin() as db:
+            db.execute(c.g.custody.update().where(c.g.custody.c.market=="US",c.g.custody.c.symbol==s).values(holding=2,orderable=2))
+            db.execute(c.g.binding.delete().where(c.g.binding.c.market=="US",c.g.binding.c.symbol==s))
+            db.execute(c.g.binding.insert().values(market="US",account=c.account,epoch=c.us.epoch,owner="US_STANDARD",lifecycle="oldAMGN",symbol=s))
+            lane=c.runtime._inbox.key(c.us,Lane.PB1_PROTECTION)
+            db.execute(c.runtime._inbox.symbols.insert().values(lane_key=lane,symbol=s))
+            db.execute(c.runtime._inbox.lanes.update().where(c.runtime._inbox.lanes.c.key==lane).values(capacity=4*(self.load+1)))
+        physical=tuple((x,"cycle-"+x,10) for x in old_symbols)+((s,"oldAMGN",2),)
+        oldhp=verify_holdings(scope=c.us,broker_rows=tuple(BrokerHolding(c.us,x,n,n) for x,_,n in physical),
+            ledger_rows=tuple(OwnershipWitness(c.us,x,"US_STANDARD",cy,n) for x,cy,n in physical),
+            broker_snapshot_complete=True,ledger_scope_verified=True)
+        prior=next(p for p in oldhp.proven if p.symbol==s)
+        c.runtime=self.runtime(c,oldhp,c.expected,"am");c.inbox=c.runtime._inbox
+        h.hp=oldhp;h.wire_start(c.runtime,[NativeSubscription(x,"NASDAQ") for x in old_symbols+(s,)],term=2)
+        h.now=c.now;h.refresh()
+        _,args=owned.hard_fixture(replace(c.us,trading_date=date(2026,12,24)),93,qty=2,orderable=2,symbol=s,cycle="oldAMGN")
+        args.pop("now");args["holdings"]=oldhp;args["evidence"]=args["evidence"]|dict(scope=c.us)
+        self.assertEqual(1,h.receive(h.packet(s,93)).queued)
+        self.assertEqual("QUEUED",h.bridge.dispatch_one(s))
+        claim=h.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).claim;self.assertIsNotNone(claim)
+        self.assertEqual(s,claim.item.event.symbol)
+        ident=SemanticActionIdentity("practice",c.account,"US",c.us.epoch,"US_STANDARD","oldAMGN","SELL:HARD_STOP_FULL_EXIT",c.us.trading_date)
+        rt=c.runtime
+        out=rt.reserve_hard_stop(claim,**args,identity=ident,attempt_id="old-amgn-close",client_order_key="old-amgn-close",
+            writer_term=1,custody_snapshot_id=h.snaps[s],verified_fresh_custody=True)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+        permit=rt.arm_sell(identity=ident,symbol=s,attempt_id="old-amgn-close",writer_term=1,
+            custody_snapshot_id=h.snaps[s],verified_fresh_quote=True);self.assertIsNotNone(permit)
+        oldfake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",rt.dispatch_sell_fake(permit,oldfake,verified_fresh_quote=True))
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",ack(rt,ident,s,"old-amgn-close","old-amgn-close","000091","SELL"))
+        for qty in (1,2):
+            d=rt.receipts.receive(identity=ident,symbol=s,attempt_id="old-amgn-close",
+                observation=receipt(ident,"old-amgn-close","000091","SELL",2,qty,"93.00"),authoritative_fill=True)
+            self.assertEqual("APPLIED",rt.receipts.drain(d))
+        with c.engine.connect() as db:
+            row=db.execute(sa.select(c.g.custody).where(c.g.custody.c.market=="US",c.g.custody.c.symbol==s)).mappings().one()
+            self.assertEqual(0,row["holding"])
+            cash=db.execute(sa.select(c.buy.cash).where(c.buy.cash.c.market=="US")).mappings().one()
+            app=db.execute(sa.select(applications)).mappings().one()
+            self.assertEqual((2,Decimal(186)),(app["applied_qty"],app["applied_notional"]))
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",rt.refresh_custody(symbol=s,
+            expected_revision=row["revision"],previous_snapshot_id=row["snapshot_id"],new_snapshot_id="closed-old-amgn",
+            broker_holding=0,broker_orderable=0,verified_fresh_custody=True))
+        broker=FinalBrokerSnapshot(c.us,c.now,"c"*64,True,True,"USD",Decimal(686),
+            tuple(FinalBrokerHolding(x,10,10) for x in old_symbols))
+        orders=FinalOrderSnapshot(c.us,c.now,"d"*64,True,(FinalOrder(s,"NASD","000091","SELL",2,2,0,0,Decimal(186)),))
+        self.assertEqual("SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY",rt.refresh_sell_cash(
+            USSellCashProof(c.us,cash["snapshot_id"],"after-old-amgn-close",cash["revision"],1,orders,broker)))
+        self.assertEqual(["old-amgn-close"],oldfake.requests)
+        # Isolated fixture reconstructs newly active ownership after actual
+        # prior full close. No production ledger deletion or migration.
+        with c.engine.begin() as db:
+            db.execute(c.g.binding.delete().where(c.g.binding.c.market=="US",c.g.binding.c.symbol==s,c.g.binding.c.lifecycle=="oldAMGN"))
+            db.execute(c.g.binding.insert().values(market="US",account=c.account,epoch=c.us.epoch,owner="US_STANDARD",lifecycle="newAMGN",symbol=s))
+            lane=rt._inbox.key(c.us,Lane.PB1_PROTECTION)
+            db.execute(rt._inbox.symbols.delete().where(rt._inbox.symbols.c.lane_key==lane,rt._inbox.symbols.c.symbol==s))
+            db.execute(rt._inbox.lanes.update().where(rt._inbox.lanes.c.key==lane).values(capacity=4*self.load))
+        self.assertTrue(h.s.stop());h.hp=c.holdings()
+        c.runtime=self.runtime(c,h.hp,c.expected,"am");c.inbox=c.runtime._inbox
+        h.wire_start(c.runtime,[NativeSubscription(x,"NASDAQ") for x in old_symbols+(s,)],term=3)
+        c.inputs["cash_snapshot_id"]="after-old-amgn-close";c.inputs["custody_snapshot_id"]="closed-old-amgn"
+        h.refresh()
+        return prior
+
+    def test_same_symbol_closed_old_cycle_then_partial_new_unadmitted(self):self.unadmitted_buy(False,True)
+    def test_same_symbol_closed_old_cycle_then_full_new_unadmitted(self):self.unadmitted_buy(True,True)
 
     def test_partial_am_buy_not_admitted_by_pm_reopen(self):self.unadmitted_buy(False)
     def test_full_am_buy_without_cash_not_admitted_by_pm_reopen(self):self.unadmitted_buy(True)

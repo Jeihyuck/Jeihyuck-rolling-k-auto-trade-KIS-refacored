@@ -58,7 +58,7 @@ class IsolatedUSPhaseHandoff:
                     evaluate,urgent_inputs,read_boundary_balance,read_original))
                 or (old._terminal_cash_cadence is not None)!=(callable(terminal_book) and callable(terminal_cash))
                 or (old._tqqq_terminal_cash_cadence is not None)!=(callable(tqqq_book) and callable(tqqq_cash))
-                or old._kodex_terminal_cash_cadence is not None):
+                or old._kodex_terminal_cash_cadence is not None or not old._owned_balance_active()):
             raise ValueError("exact isolated lawful AM to PM handoff required")
         self._old=old;self._target=target;self._journal=prep_journal;self._commitments=dict(commitments)
         self._subs=subscriptions;self._balance=read_balance;self._transport=transport_factory;self._minutes=read_minutes
@@ -69,7 +69,7 @@ class IsolatedUSPhaseHandoff:
         self._lock=Lock()
         self._candidate=None;self._coordinator=None;self._successor=None;self._stopped=False
         self._result=None;self._holding=None;self._result_started=None
-        self._old_owner=old._bridge._supervisor.owner
+        self._old_owner=old._bridge._supervisor.owner;self._last_retired_term=self._old_owner.term
 
     @property
     def successor(self):return self._successor
@@ -147,8 +147,11 @@ class IsolatedUSPhaseHandoff:
         # subscribed/visible and explicitly unadmitted; #853 must prove
         # actual terminal cash and then a fresh native admission separately.
         admitted=rt._workset.pb1_holdings|rt._workset.infinite_holdings
-        newcomers=tuple((p.symbol,"PM_NEW_HOLDING_ADMISSION_UNPROVEN") for p in proof.proven if p.symbol not in admitted)
-        proof=replace(proof,proven=tuple(p for p in proof.proven if p.symbol in admitted),blocked=proof.blocked+newcomers)
+        prior={(p.symbol,p.owner,p.cycle_id) for p in rt.verified_workset.holding_proof.proven if p.symbol in admitted}
+        newcomers=tuple((p.symbol,"PM_NEW_HOLDING_ADMISSION_UNPROVEN") for p in proof.proven
+            if (p.symbol,p.owner,p.cycle_id) not in prior)
+        proof=replace(proof,proven=tuple(p for p in proof.proven if (p.symbol,p.owner,p.cycle_id) in prior),
+            blocked=proof.blocked+newcomers)
         elapsed=monotonic()-started
         return proof if isfinite(elapsed) and 0<=elapsed<30 else None
 
@@ -186,13 +189,16 @@ class IsolatedUSPhaseHandoff:
         try:
             if d is not None and d._state!="NEW":
                 if d.stop(timeout=max(0.,min(30.,deadline-monotonic()))).status!="STOPPED":return False
+                term=d._bridge._supervisor.owner.term
+                if term==self._last_retired_term+1:self._last_retired_term=term
             elif c is not None and c.supervisor is not None:
                 if c._driver_token is not None:return False
                 s=c.supervisor
-                if not ((not s._claimed and s._terminated and not c.gate.is_current(s.owner)) or s.stop()):return False
+                if not ((not s._claimed and not s._running and not c.gate.is_current(s.owner)) or s.stop()):return False
+                if s._terminated and s.owner.term==self._last_retired_term+1:self._last_retired_term=s.owner.term
         except (ValueError,TypeError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError,RuntimeError,OSError):
             return False
-        self._candidate=None;self._coordinator=None;self._successor=None;self._result=None;self._holding=None
+        self._candidate=None;self._coordinator=None;self._successor=None;self._result=None;self._holding=None;self._result_started=None
         return True
 
     def _start_successor(self):
@@ -257,14 +263,19 @@ class IsolatedUSPhaseHandoff:
             c=self._coordinator
             # Recheck current original holding proof before physical open
             # and before starting a new order worker after ACK.
-            if c.supervisor is None or not c.supervisor._running:
+            if c.supervisor is not None and not c.supervisor._running:
+                return "PM_NEW_SOURCE_RETRY" if self._retire_failed(deadline) else "PM_NEW_STOP_PENDING"
+            if c.supervisor is None:
                 if not self._prep_current() or self._holding_proof(self._result)!=self._holding:
                     return "PM_NEW_SOURCE_RETRY" if self._retire_failed(deadline) else "PM_NEW_STOP_PENDING"
+                eligible,last=c.registry.reconnect_admission(self._target.scope,credential_fingerprint=c.fingerprint)
+                if eligible!="RECONNECT_ELIGIBLE" or last!=self._last_retired_term:
+                    return "PM_INTERVENING_OWNER_FENCED"
                 status=c.step(phase=WSPhase.TRADE_PM,subscriber_enabled=True,native_network_allowed=True,
                     verified_owner=True,now_mono=monotonic())
                 if status!="RECONNECTED":return "PM_NEW_OWNER_PENDING:"+status
             s=c.supervisor
-            if (s.owner.term<=self._old_owner.term or s.owner.generation==self._old_owner.generation
+            if (s.owner.term!=self._last_retired_term+1 or s.owner.generation==self._old_owner.generation
                     or not c.gate.is_current(s.owner)):
                 return "PM_NEW_OWNER_UNPROVEN" if self._retire_failed(deadline) else "PM_NEW_STOP_PENDING"
             s.send_step(now_mono=monotonic())
