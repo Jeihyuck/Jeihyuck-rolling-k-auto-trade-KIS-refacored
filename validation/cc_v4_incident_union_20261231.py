@@ -45,6 +45,7 @@ def resolve_validation_only(root,path):
         ]
         dedicated=len(chunks)==1 and chunks[0].group(0).endswith(">>>>>>> 05e8f1a9ffad10f5addf2536d5e31e1d960f3386\n")
         kodex=len(chunks)==1 and chunks[0].group(0).endswith(">>>>>>> 01c230fb0c7c70cfb7163ce293def26abf458840\n")
+        stopping=len(chunks)==1 and chunks[0].group(0).endswith(">>>>>>> a5a03941cf6c87b892cbe333b740b14583dab6ba\n")
         if dedicated:
             # Exact #856 adds one separate TQQQ source worker to already
             # resolved prior20 minute + ordinary terminal constructor.
@@ -57,6 +58,12 @@ def resolve_validation_only(root,path):
             expected=[("                 term, interval=.05, protection_workers=2,balance_cadence=None,minute_entry=None,terminal_cash_cadence=None,tqqq_terminal_cash_cadence=None):\n",
                        "                 term, interval=.05, protection_workers=2,balance_cadence=None,terminal_cash_cadence=None,tqqq_terminal_cash_cadence=None,\n                 kodex_terminal_cash_cadence=None):\n",
                        "                 term, interval=.05, protection_workers=2,balance_cadence=None,minute_entry=None,terminal_cash_cadence=None,tqqq_terminal_cash_cadence=None,\n                 kodex_terminal_cash_cadence=None):\n")]
+        elif stopping:
+            # Exact prior23 minute health and #858 owner-stop diagnostic
+            # are independent output fields, not competing authority.
+            expected=[("            return dict(state=state,worker_state=self._state,**feed,protection_status=statuses,balance_cadence=balance,minute_entry=minutes,\n",
+                       "            return dict(state=state,worker_state=self._state,**feed,protection_status=statuses,balance_cadence=balance,\n                recovery_stop_bookkeeping=self._stop_bookkeeping_status,\n",
+                       "            return dict(state=state,worker_state=self._state,**feed,protection_status=statuses,balance_cadence=balance,minute_entry=minutes,\n                recovery_stop_bookkeeping=self._stop_bookkeeping_status,\n")]
         assert len(chunks)==len(expected),(path,len(chunks))
         for m,(a,b,_) in zip(chunks,expected):
             assert (m.group(1),m.group(2))==(a,b),(path,m.group(0))
@@ -76,7 +83,7 @@ def resolve_validation_only(root,path):
             assert body.count(required)==1,(path,required)
         if dedicated:
             assert body.count("or terminal_cash_cadence._rt is not rt or terminal_cash_cadence._dedicated_tqqq)")==1
-        if dedicated or kodex:
+        if dedicated or kodex or stopping:
             for required in (
                 'or tqqq_terminal_cash_cadence is not None and (self._market!="US"',
                 'or tqqq_terminal_cash_cadence._rt is not rt or not tqqq_terminal_cash_cadence._dedicated_tqqq',
@@ -87,7 +94,7 @@ def resolve_validation_only(root,path):
                 'steps["native_tqqq_terminal_cash"]=lambda:self._tqqq_terminal_cash_cadence.step(self)',
             ):
                 assert body.count(required)==1,(path,required)
-        if kodex:
+        if kodex or stopping:
             for required in (
                 'or terminal_cash_cadence._rt is not rt or terminal_cash_cadence._dedicated_tqqq or terminal_cash_cadence._dedicated_kodex)',
                 'or kodex_terminal_cash_cadence is not None and (self._market!="KR"',
@@ -100,6 +107,18 @@ def resolve_validation_only(root,path):
                 'steps["native_kodex_terminal_cash"]=lambda:self._kodex_terminal_cash_cadence.step(self)',
             ):
                 assert body.count(required)==1,(path,required)
+        if stopping:
+            for required in (
+                'if not self._recovery._claim_driver(self):return False',
+                'if not self._recovery.request_stop(self):',
+                'if not self._finish_stop_bookkeeping(deadline):',
+                'def _finish_stop_bookkeeping(self,deadline):',
+                'self._recovery.finalize_stop_bookkeeping(self).status',
+                'minute_entry=minutes,',
+                'recovery_stop_bookkeeping=self._stop_bookkeeping_status,',
+            ):
+                assert body.count(required)==1,(path,required)
+            assert body.count('self._recovery._release_unstarted_driver(self)')==2
         ast.parse(body,filename=path)
         p.write_text(body)
         git(root,"add","--",path)
