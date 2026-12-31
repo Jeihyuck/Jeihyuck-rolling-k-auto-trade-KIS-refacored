@@ -20,6 +20,7 @@ from .decision_payload import encode
 from .native_quote_runtime_bridge import IsolatedNativeQuoteRuntimeBridge
 from .recovery_cadence import IsolatedRecoveryCadence
 from .owned_native_balance_cadence import IsolatedOwnedNativeBalanceCadence
+from .owned_legacy_v2_observer import IsolatedOwnedLegacyV2Observer
 from .owned_native_minute_entry import IsolatedOwnedNativeMinuteEntry
 from .owned_terminal_buy_cash import IsolatedOwnedTerminalBuyCashCadence
 from .us_prepared_session import IsolatedPreparedUSSessionRuntime
@@ -51,7 +52,7 @@ class _IsolatedOwnedProtectionDriver:
 
     def __init__(self, *, coordinator, bridge, recovery, evaluate, urgent_inputs,
                  term, interval=.05, protection_workers=2,balance_cadence=None,minute_entry=None,terminal_cash_cadence=None,tqqq_terminal_cash_cadence=None,
-                 kodex_terminal_cash_cadence=None):
+                 kodex_terminal_cash_cadence=None,legacy_observer=None):
         if (type(coordinator) is not IsolatedWSReconnectCoordinator or coordinator.bridge is not bridge
                 or type(bridge) is not IsolatedNativeQuoteRuntimeBridge or type(recovery) is not IsolatedRecoveryCadence):
             raise ValueError("exact isolated bridge and recovery cadence required")
@@ -73,6 +74,8 @@ class _IsolatedOwnedProtectionDriver:
                     or type(kodex_terminal_cash_cadence) is not IsolatedOwnedTerminalBuyCashCadence
                     or kodex_terminal_cash_cadence._rt is not rt or not kodex_terminal_cash_cadence._dedicated_kodex
                     or kodex_terminal_cash_cadence is terminal_cash_cadence)
+                or legacy_observer is not None and (self._market!="US" or type(legacy_observer) is not IsolatedOwnedLegacyV2Observer
+                    or legacy_observer._rt is not rt or legacy_observer._balance is not balance_cadence)
                 or type(interval) not in (int,float) or not isfinite(interval) or not .01<=interval<=5
                 or type(protection_workers) is not int or not 1<=protection_workers<=4):
             raise ValueError("same exact session writer and bounded worker contract required")
@@ -91,6 +94,9 @@ class _IsolatedOwnedProtectionDriver:
             raise ValueError("one dedicated KODEX terminal cash cadence per owned driver")
         if balance_cadence is not None and not balance_cadence._bind(self):
             raise ValueError("one balance cadence per owned driver")
+        self._legacy_observer=legacy_observer
+        if legacy_observer is not None and not legacy_observer._bind(self):
+            raise ValueError("one US missing-only legacy observer per owned driver")
         self._minute_entry=minute_entry;self._entry_wait_status="ENTRY_WAIT_NATIVE_SOURCE"
         if minute_entry is not None and not minute_entry._bind(self):raise ValueError("one minute producer per owned driver")
         self._evaluate=evaluate;self._urgent_inputs=urgent_inputs;self._term=term
@@ -398,6 +404,8 @@ class _IsolatedOwnedProtectionDriver:
                 "boundary":lambda:self._recovery_step(self._recovery.run_boundary)}
             if self._balance_cadence is not None:
                 steps["native_balance"]=lambda:self._balance_cadence.step(self)
+            if self._legacy_observer is not None:
+                steps["legacy_v2_observer"]=lambda:self._legacy_observer.step(self)
             if self._minute_entry is not None:
                 steps["entry"]=self._claim_entry
                 steps.update({f"minute:{i}":lambda:self._minute_entry.step(self) for i in range(self._minute_entry._workers)})
@@ -562,6 +570,7 @@ class _IsolatedOwnedProtectionDriver:
                 missing_required=(),required_symbols=(),durable_roster_current=False,durable_held=(),runtime_missing=(),
                 roster_checked_age_ms=None,feed_snapshot_age_ms=None,native_current=False,feed={})
         balance=self._balance_cadence.health() if self._balance_cadence is not None else None
+        legacy=self._legacy_observer.health() if self._legacy_observer is not None else None
         minutes=self._minute_entry.health() if self._minute_entry is not None else None
         with self._guard:
             now=monotonic();state=self._state
@@ -579,7 +588,7 @@ class _IsolatedOwnedProtectionDriver:
                 elif symbol in self._rt._workset.infinite_holdings and record is None:statuses[symbol]="DEDICATED_HEALTH_UNVERIFIED"
                 elif record is None:statuses[symbol]="NO_VERIFIED_COMPLETION"
                 else:statuses[symbol]="LAST_"+record["last_status"]
-            return dict(state=state,worker_state=self._state,**feed,protection_status=statuses,balance_cadence=balance,minute_entry=minutes,
+            return dict(state=state,worker_state=self._state,**feed,protection_status=statuses,balance_cadence=balance,legacy_v2_observer=legacy,minute_entry=minutes,
                 recovery_stop_bookkeeping=self._stop_bookkeeping_status,
                 lanes={k:dict(v) for k,v in self._lanes.items()},
                 symbol_faults=dict(self._symbol_faults),
