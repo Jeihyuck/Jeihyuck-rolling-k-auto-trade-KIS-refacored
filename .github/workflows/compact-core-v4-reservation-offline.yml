@@ -42,7 +42,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install isolated DB test dependencies
-        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
       - name: Test temporary SQLite and dedicated loopback PostgreSQL
         run: |
           rm -f .env .env.local .env.price_limit
