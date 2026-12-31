@@ -1,0 +1,86 @@
+name: V4 scoped PREP exact current composition diagnostic only
+on:
+  push:
+    branches: ["validation-cc-v4-scoped-prep-current-composition-0101"]
+permissions:
+  contents: read
+env:
+  BASELINE: d036adfe8fb8c8f4e2631d2724860a0ef2def09d
+  CURRENT_APPROVED_BASE: 024862fdb3a163c448d7a8ad2bef0a1eb9453a81
+  HEADS: 'eab06da2d17aaf0ffe98ac2a903f3052f007efa7 cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5 1bcce2e1e951df88a1cfd55839308a784cc9eeb0 bf9f434ac40adada188dac3fef325737ab837e8d 4119b7a5bb00d52453fceb4104d85722655735e4 f32080d6fd448c9f68a70124a89a7bec65b4ccab 9355b3374ec7f2849636defa56240cdb65f121de 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f 4639dd2256f3eab7c129513039969d2385c2f2df 43105ca33a8fe76a3bedc91c7ae89b3097480167 67a1a3c094711f593991592b198c383dc060df7b b58ada3c3dc29b6f689017cf06669c72080b1a62 9a86b8f01b7d74fb0526e838b75d89bd102516c6 3fb67293bed9b76592540b640f0f52feb81eba39 f33b020b858d3591581a82a446cd402a8117a198 1a567322779334c970fca28e8691455c8ce220bb 23f069b9394dca2d09f2a7a877154c0269263fd4 81c7ad88b5d905f9b11415636e287262159d3873 c9b2a1adaf44712d074f7719caebc27125c022dc dda527c3ad470cc83643f68bdc4be58b78742a9f ca7ab4654ccad77d4c353645b3ebfed1d21203a3 05e8f1a9ffad10f5addf2536d5e31e1d960f3386 01c230fb0c7c70cfb7163ce293def26abf458840 a5a03941cf6c87b892cbe333b740b14583dab6ba'
+jobs:
+  current-composed-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact current proposed predecessor and independently checked raw scoped PREP composition
+        run: |
+          set -euo pipefail
+          for pair in "historical:$BASELINE" "union:$CURRENT_APPROVED_BASE";do
+            arm=${pair%%:*};sha=${pair#*:}
+            git worktree add --detach "$RUNNER_TEMP/cc-$arm" "$sha"
+          done
+          python validation/cc_v4_incident_union_20261231.py "$RUNNER_TEMP/cc-historical" "$BASELINE" $HEADS --report "$RUNNER_TEMP/historical.json"
+          HISTORY="$(git -C "$RUNNER_TEMP/cc-historical" rev-parse HEAD)"
+          test "$(git -C "$RUNNER_TEMP/cc-historical" rev-parse HEAD^{tree})" = 4a70771a674eaa5448456a3326a68d5aca13a588
+          python validation/cc_v4_current_base_replay_20261231.py "$RUNNER_TEMP/cc-union" "$HISTORY" "$RUNNER_TEMP/current.json"
+          test "$(git -C "$RUNNER_TEMP/cc-union" rev-parse HEAD^{tree})" = 69e5628fe45cf443c746ca440a638a226be782c6
+          python validation/cc_v4_scoped_prep_compose_0101.py "$RUNNER_TEMP/cc-union" "$RUNNER_TEMP/prep-composition.json"
+          cp validation/test_scoped_v2_owned_phase_integration.py "$RUNNER_TEMP/cc-union/tests/compact_core_v4_db/"
+          git -C "$RUNNER_TEMP/cc-union" diff --exit-code HEAD -- trader migrations
+      - name: Current composed V2 exact source and native owned AM→PM independent generation
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/scoped_runner.py" <<'PY'
+          import ast,pathlib,sys,unittest
+          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          prefix=[]
+          for node in ast.parse(p.read_text(),filename=str(p)).body:
+              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):break
+              prefix.append(node)
+          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
+          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
+          sys.path.insert(0,"tests/compact_core_v4_db")
+          if sys.argv[1]=="focused":
+              names=["test_scoped_us_prep_producer.ScopedPrepBaseline","test_scoped_us_prep_native_producer.ScopedPrepNative",
+                  "test_scoped_us_prep_native_producer.ScopedPrepLifecycle","test_scoped_us_prep_alias_pair.NativeStyleAliasPair"]
+              count=16
+          else:
+              names=["test_scoped_v2_owned_phase_integration.ScopedV2OwnedPhase"]
+              count=1
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
+          assert r.wasSuccessful() and r.testsRun==count and not r.skipped
+          PY
+          cd "$RUNNER_TEMP/cc-union"
+          if [ "${{ matrix.load }}" = 5 ];then
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/scoped_runner.py" focused
+          fi
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_PM_LOAD=${{ matrix.load }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/scoped_runner.py" phase
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scoped-prep-composition-${{ matrix.load }}
+          path: "${{ runner.temp }}/prep-composition.json"
