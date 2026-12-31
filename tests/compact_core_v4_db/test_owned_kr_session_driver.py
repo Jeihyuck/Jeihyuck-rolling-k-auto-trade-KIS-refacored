@@ -209,8 +209,8 @@ class OwnedKRDriver(unittest.TestCase):
         def held(wave):
             with self.lock:return {s for k,s,c,o in self.results if k==wave and o.status=="KR_NATIVE_PROTECTION_NOT_TRIGGERED"}
         self.until(lambda:held(1)==set(healthy))
-        self.until(lambda:all(driver.health()["symbol_faults"].get(s)=="KR_NO_ORDER_HEALTH_UNVERIFIED:KR_NATIVE_PROTECTION_NOT_TRIGGERED" for s in healthy))
-        self.assertTrue(all(s not in driver.health()["protection"] for s in healthy))
+        self.until(lambda:all(driver.health()["protection"].get(s,{}).get("last_status")=="CANONICAL_KR_PB1_THRESHOLD_HOLD_RECORDED" for s in healthy))
+        self.assertTrue(all(s not in driver.health()["symbol_faults"] for s in healthy))
         self.t.now+=timedelta(seconds=2);self.wave=2
         for symbol in healthy:self.push(symbol,100)
         self.until(lambda:held(2)==set(healthy))

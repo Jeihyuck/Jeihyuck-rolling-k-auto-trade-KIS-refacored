@@ -123,8 +123,8 @@ def exact_kr_completion(rt,claim,term):
     """Read-only exact linked native reservation diagnostic, never new authority.
 
     Current KR no-order rows also store blocked/unproven reasons and do not
-    carry canonical native evaluation evidence. They must remain unverified
-    rather than be counted as healthy HOLD completion.
+    carry no canonical native evidence except a separately sealed ordinary
+    PB1 threshold HOLD. Unverified outcomes remain explicitly unknown.
     """
     event=claim.item.event
     if (claim.scope!=rt._scope or claim.scope.market!="KR" or event.scope!=claim.scope
@@ -137,6 +137,7 @@ def exact_kr_completion(rt,claim,term):
     body,digest=encode(claim.item)
     with ib.engine.connect() as db:
         row=db.execute(sa.select(e.c.state,e.c.no_order_reason,
+            e.c.coverage_proof,e.c.coverage_digest,
             s.c.identity.label("sell_event"),s.c.digest.label("sell_digest"),s.c.action_key.label("sell_action"),
             s.c.qty.label("sell_qty"),s.c.attempt_id.label("sell_attempt"),s.c.client_key.label("sell_client"),
             s.c.native_kr_proof.label("sell_proof"),s.c.native_kr_proof_digest.label("sell_proof_digest"),
@@ -164,6 +165,9 @@ def exact_kr_completion(rt,claim,term):
     if row["state"]=="NO_ORDER":
         if row["sell_event"] is not None or row["buy_event"] is not None:return "KR_CONFLICTING_DECISION_HEALTH_UNVERIFIED"
         reason=row["no_order_reason"]
+        if claim.lane is Lane.PB1_PROTECTION:
+            from .kr_native_hold_health import valid_native_threshold_hold,HEALTH
+            if valid_native_threshold_hold(row["coverage_proof"],row["coverage_digest"],claim,term,reason,digest):return HEALTH
         if reason in ("KR_NATIVE_PROTECTION_NOT_TRIGGERED","KR_INF_NATIVE_PROTECTION_NOT_TRIGGERED","KR_INF_NATIVE_PRICE_WAIT_BOTH"):
             return "KR_NO_ORDER_HEALTH_UNVERIFIED:"+reason
         return "KR_BLOCKED_OR_UNPROVEN_DECISION"
@@ -187,6 +191,7 @@ class IsolatedKRSessionDriver(_IsolatedOwnedProtectionDriver):
     _runtime_type=IsolatedKRSessionRuntime
     _market="KR"
     _dedicated_symbol="122630"
+    _additional_completion_health=frozenset({"CANONICAL_KR_PB1_THRESHOLD_HOLD_RECORDED"})
     _urgent_expected=frozenset({"holdings","position","native_tick_id","native_price_field",
         "max_quote_age","verified_quote_owner","verified_native_policy","order_type"})
 
