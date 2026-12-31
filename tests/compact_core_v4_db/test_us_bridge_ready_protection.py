@@ -1,9 +1,10 @@
 """Actual accepted native WS fixture → bridge → ready completion boundary."""
 from datetime import timedelta
 from dataclasses import replace
-from time import perf_counter
+from time import perf_counter,process_time
+from threading import Lock
 from unittest.mock import patch
-import math,os,statistics,sys,unittest
+import math,os,statistics,sys,unittest,gc,json
 import sqlalchemy as sa
 
 from trader.compact_core_v4.decision_events import Lane
@@ -21,11 +22,34 @@ import test_native_quote_runtime_bridge as wire
 
 def fixture(mode):
     class BridgeReadyFixture(wire.BridgeFixture,life.PreparedLifecycle):
+        def _phase(self,name,fn,*a,**kw):
+            started=perf_counter()
+            try:return fn(*a,**kw)
+            finally:
+                wall=(perf_counter()-started)*1000
+                with self.phase_lock:
+                    self.phase_ms[name]=self.phase_ms.get(name,0.)+wall
+                    self.phase_max[name]=max(self.phase_max.get(name,0.),wall)
+
+        def _instrument_runtime(self):
+            rt=self.runtime
+            names=("offer_bars","reserve_verified_entry","arm_buy","dispatch_buy_fake",
+                   "refresh_buy_cash","refresh_custody","activate_settled_pb1_holding",
+                   "reserve_hard_stop","arm_sell","dispatch_sell_fake","refresh_sell_cash","review_close")
+            for obj,methods,prefix in ((rt,names,""),(rt.receipts,("receive","drain"),"receipt.")):
+                for name in methods:
+                    original=getattr(obj,name)
+                    def measured(*a,_original=original,_name=prefix+name,**kw):
+                        return self._phase(_name,_original,*a,**kw)
+                    setattr(obj,name,measured)
+
         def prepare(self,*args,**kwargs):
-            super().prepare(*args,**kwargs)
+            self.phase_lock=Lock();self.phase_ms={};self.phase_max={}
+            self._phase("prepare",super().prepare,*args,**kwargs)
             subs=tuple(NativeSubscription(s,"NASDAQ") for s in sorted(
                 set(self.held)|set(self.runtime._workset.entry_candidates)|{self.symbol}))
-            self.wire_start(self.runtime,subs,cap=4)
+            self._phase("native_wire_start",self.wire_start,self.runtime,subs,cap=4)
+            self._instrument_runtime()
             # Preserve the actual same source on the existing lifecycle's
             # restart. No second native publisher or fabricated quote token.
             self.proof_gate=self.gate;self.proof_owner=self.s.owner
@@ -43,8 +67,9 @@ def fixture(mode):
             return accepted.quotes[0]
 
         def restart(self,*args,**kwargs):
-            super().restart(*args,**kwargs)
+            self._phase("restart",super().restart,*args,**kwargs)
             self.bridge=IsolatedNativeQuoteRuntimeBridge(self.s,self.runtime,capacity_per_symbol=4)
+            self._instrument_runtime()
 
         def tearDown(self):
             self.wire_end()
@@ -99,14 +124,17 @@ def fixture(mode):
                 return db.execute(sa.select(e.c.state,e.c.coverage_proof,e.c.no_order_reason).where(
                     e.c.identity.in_([c.claim.identity for c,a in ready])).order_by(e.c.symbol)).all()
 
-        def prove_current_protection(self,*,symbols=None,refresh=True,holdings=None,**unused):
+        def prove_current_protection(self,**kw):
+            return self._phase("protection_total",self._prove_current_protection,**kw)
+
+        def _prove_current_protection(self,*,symbols=None,refresh=True,holdings=None,**unused):
             hp=holdings or self.holdings()
-            if refresh:self.ready_source(hp)
+            if refresh:self._phase("protection_source",self.ready_source,hp)
             if self.symbol not in hp.pb1_symbols:
                 self.inputs["quote"]=self.native_quote(self.symbol,self.quote.last,bid=self.quote.bid,ask=self.quote.ask)
             members=sorted(p.symbol for p in hp.proven if p.owner=="US_STANDARD" and (symbols is None or p.symbol in symbols))
             for i in range(0,len(members),4):
-                ready=self.ready_native(hp,members[i:i+4])
+                ready=self._phase("bridge_native_admission",self.ready_native,hp,members[i:i+4])
                 start=perf_counter()
                 if mode=="batch":
                     results=self.bridge.complete_us_ready_protection(ready,enable_ready_hold_batch=True)
@@ -291,22 +319,45 @@ class BridgeReadyPerformance(unittest.TestCase):
             return tuple(round(x,3) for x in (statistics.mean(a),statistics.median(a),a[math.ceil(.95*len(a))-1],a[-1]))
         failures=[]
         for n in (5,10,15):
-            whole=[[],[],[]];completion=[[],[],[]];sql=[[],[],[]];retry=[];calls=[]
+            whole=[[],[],[]];completion=[[],[],[]];sql=[[],[],[]];retry=[];calls=[];sample_rows=[]
             modes=("legacy-direct","safe-single","batch")
             for rep in range(10):
                 order=((0,1,2),(2,0,1),(1,2,0))[rep%3]
                 for arm in order:
                     t=fixture(modes[arm]);t.setUp();count=[0]
-                    def statement(*a):count[0]+=1
+                    sql_sum=[0.];sql_max=[0.];gc_sum=[0.];gc_count=[0];gc_started=[];measure_lock=Lock()
+                    def statement(conn,cursor,stmt,params,ctx,many):
+                        ctx._v4_bridge_ready_diag_started=perf_counter()
+                        with measure_lock:count[0]+=1
+                    def after(conn,cursor,stmt,params,ctx,many):
+                        began=getattr(ctx,"_v4_bridge_ready_diag_started",None)
+                        if began is None:return
+                        wall=(perf_counter()-began)*1000
+                        with measure_lock:
+                            sql_sum[0]+=wall;sql_max[0]=max(sql_max[0],wall)
+                    def collection(phase,info):
+                        if phase=="start":gc_started.append(perf_counter())
+                        elif phase=="stop" and gc_started:
+                            gc_sum[0]+=(perf_counter()-gc_started.pop())*1000;gc_count[0]+=1
                     sa.event.listen(t.engine,"before_cursor_execute",statement)
+                    sa.event.listen(t.engine,"after_cursor_execute",after)
+                    gc.callbacks.append(collection)
                     try:
-                        start=perf_counter();t.exercise(n);elapsed=(perf_counter()-start)*1000
+                        cpu=process_time();start=perf_counter();t.exercise(n);elapsed=(perf_counter()-start)*1000
+                        cpu_ms=(process_time()-cpu)*1000
                         # Same real native lifecycle asserts BUY/SELL cumulative
                         # receipts, cash/custody and Close, duplicate sends 0.
                         self.assertEqual(2*n+1,t.hold_members)
                         whole[arm].append(elapsed);completion[arm].append(t.completion_ms);sql[arm].append(count[0])
                         if arm==2:retry.append(getattr(t,"batch_retries",0));calls.append(t.batch_calls)
-                    finally:sa.event.remove(t.engine,"before_cursor_execute",statement);t.tearDown()
+                        sample=dict(load=n,rep=rep,arm=modes[arm],whole_ms=elapsed,completion_ms=t.completion_ms,
+                            cpu_ms=cpu_ms,sql_count=count[0],sql_inclusive_ms=sql_sum[0],sql_max_ms=sql_max[0],
+                            gc_ms=gc_sum[0],gc_collections=gc_count[0],phase_inclusive_ms=t.phase_ms,
+                            phase_max_call_ms=t.phase_max,batch_retries=getattr(t,"batch_retries",0))
+                        sample_rows.append(sample);print("US_READY_BRIDGE_SAMPLE="+json.dumps(sample,sort_keys=True),flush=True)
+                    finally:
+                        gc.callbacks.remove(collection);sa.event.remove(t.engine,"before_cursor_execute",statement)
+                        sa.event.remove(t.engine,"after_cursor_execute",after);t.tearDown()
             print("US_READY_BRIDGE_SAME_SAFE",n,"pairs",10,"arms",modes,"whole_ms",*[stats(x) for x in whole],
                 "completion_ms",*[stats(x) for x in completion],"SQL",sql,
                 "batch_calls",calls,"batch_retries",retry,flush=True)
@@ -320,5 +371,9 @@ class BridgeReadyPerformance(unittest.TestCase):
                 healthy_legacy_whole_p95=stats(whole[2])[2]<=stats(whole[0])[2],
                 retry_rate=sum(retry)<=sum(calls)*.1)
             if not all(checks.values()):failures.append((n,checks))
+            for mode in modes:
+                worst=max((r for r in sample_rows if r["arm"]==mode),key=lambda r:r["whole_ms"])
+                matched=[r for r in sample_rows if r["rep"]==worst["rep"] and r["arm"]!=mode]
+                print("US_READY_BRIDGE_TAIL_PAIR="+json.dumps(dict(worst=worst,matched=matched),sort_keys=True),flush=True)
         # Do not discard later loads when an earlier strict speed gate fails.
         self.assertFalse(failures,failures)
