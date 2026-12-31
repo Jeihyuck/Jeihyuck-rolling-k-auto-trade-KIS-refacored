@@ -564,9 +564,274 @@ def make_locked_minute_slot_poll(*, env, scope, trade_date,
 
 
 
+def minute_guard_skip_proof(focus, *, trade_date, session_run_id, tick_id,
+                            session_generation, reason, entry_guard_taken,
+                            entry_engine_called, ordinary_route_count):
+    """Attest an actual ordinary-BUY pre-evaluation branch, not order safety.
+
+    This proof can close only an analysis reservation; it grants no route,
+    replay, or broker claim authority. A protective SELL is independent.
+    """
+    if (entry_guard_taken is not True or entry_engine_called is not False
+            or ordinary_route_count != 0
+            or reason != "PROTECTION_COVERAGE_UNVERIFIED"
+            or not isinstance(focus, dict) or focus.get("kind") != "minute_slot"
+            or not all(isinstance(x, str) and x for x in
+                       (trade_date, session_run_id, tick_id, focus.get("generation")))
+            or type(session_generation) is not int or session_generation < 1):
+        return None
+    pairs = focus.get("pairs")
+    if (not isinstance(pairs, list) or not pairs
+            or any(not isinstance(p, list) or len(p) != 3
+                   or not all(isinstance(x, str) and x for x in p) for p in pairs)
+            or len({tuple(p) for p in pairs}) != len(pairs)):
+        return None
+    return {"schema": "US_MINUTE_ENTRY_GUARD_SKIP_V1",
+            "trade_date": trade_date, "generation": focus["generation"],
+            "session_run_id": session_run_id, "tick_id": tick_id,
+            "session_generation": session_generation, "reason": reason,
+            "pairs": [list(p) for p in pairs]}
+
+
+def _verified_guard_skip(focus, child_result, *, trade_date, session_run_id,
+                         tick_id, session_generation):
+    if not isinstance(child_result, dict):
+        return None
+    proof = child_result.get("minute_focus_guard_skip_proof")
+    expected = minute_guard_skip_proof(
+        focus, trade_date=trade_date, session_run_id=session_run_id, tick_id=tick_id,
+        session_generation=session_generation, reason="PROTECTION_COVERAGE_UNVERIFIED",
+        entry_guard_taken=True, entry_engine_called=False, ordinary_route_count=0)
+    # Explicit producer evidence is mandatory. Empty order summaries alone
+    # cannot prove a skip. Unexpected BUY or unknown-side result stays fenced.
+    orders = child_result.get("orders")
+    def known_sell(order):
+        if not isinstance(order, dict):
+            return False
+        intent = order.get("intent")
+        if intent is not None and not isinstance(intent, dict):
+            return False
+        sides = [value for value in
+                 (order.get("side"), (intent or {}).get("side")) if value is not None]
+        return bool(sides) and all(isinstance(value, str) and value.upper() == "SELL"
+                                   for value in sides)
+    if (not expected or not isinstance(proof, dict)
+            or type(proof.get("session_generation")) is not int or proof != expected
+            or type(child_result.get("entry_intents")) is not int
+            or child_result["entry_intents"] != 0 or not isinstance(orders, list)
+            or any(not known_sell(o) for o in orders)):
+        return None
+    return expected
+
+
+
+MINUTE_ACK_CLASSES = (
+    "STRATEGY_EVALUATED", "PRE_SEND_BLOCKED", "PRE_SEND_DEFERRED",
+    "COLLECTED_ONLY", "SKIPPED_GUARD", "SUBMIT_UNCERTAIN",
+)
+
+
+def minute_result_scope_proof(focus, *, trade_date, session_run_id, tick_id,
+                              session_generation, entry_engine_called,
+                              entry_engine_completed, ordinary_route_count,
+                              attempted_buy_symbols):
+    """Bind actual completed-child analysis evidence to one parent dispatch.
+
+    Neither this receipt nor the analysis ledger authorizes an order.
+    """
+    if (not isinstance(focus, dict) or focus.get("kind") != "minute_slot"
+            or not all(isinstance(x, str) and x for x in (
+                trade_date, session_run_id, tick_id, focus.get("generation")))
+            or type(session_generation) is not int or session_generation < 1
+            or type(entry_engine_called) is not bool
+            or type(entry_engine_completed) is not bool
+            or (entry_engine_completed and not entry_engine_called)
+            or type(ordinary_route_count) is not int or ordinary_route_count < 0
+            or not isinstance(attempted_buy_symbols, list)
+            or len(attempted_buy_symbols) != ordinary_route_count
+            or not all(isinstance(x, str) and x and x == x.upper().strip()
+                       for x in attempted_buy_symbols)):
+        return None
+    pairs = focus.get("pairs")
+    if (not isinstance(pairs, list) or not 1 <= len(pairs) <= 8
+            or any(not isinstance(p, list) or len(p) != 3
+                   or not all(isinstance(x, str) and x for x in p) for p in pairs)
+            or len({tuple(p) for p in pairs}) != len(pairs)
+            or len({p[0] for p in pairs}) != len(pairs)
+            or not set(attempted_buy_symbols).issubset({p[0] for p in pairs})):
+        return None
+    return {
+        "schema": "US_MINUTE_RESULT_SCOPE_V1", "trade_date": trade_date,
+        "generation": focus["generation"], "session_run_id": session_run_id,
+        "tick_id": tick_id, "session_generation": session_generation,
+        "pairs": [list(p) for p in pairs], "entry_engine_called": entry_engine_called,
+        "entry_engine_completed": entry_engine_completed,
+        "ordinary_route_count": ordinary_route_count,
+        "attempted_buy_symbols": list(attempted_buy_symbols),
+    }
+
+
+def _verified_minute_result_scope(focus, child_result, *, trade_date,
+                                  session_run_id, tick_id, session_generation):
+    if not isinstance(child_result, dict):
+        return None
+    proof = child_result.get("minute_focus_result_scope")
+    if not isinstance(proof, dict):
+        return None
+    expected = minute_result_scope_proof(
+        focus, trade_date=trade_date, session_run_id=session_run_id,
+        tick_id=tick_id, session_generation=session_generation,
+        entry_engine_called=proof.get("entry_engine_called"),
+        entry_engine_completed=proof.get("entry_engine_completed"),
+        ordinary_route_count=proof.get("ordinary_route_count"),
+        attempted_buy_symbols=proof.get("attempted_buy_symbols"))
+    if (expected and proof == expected and type(proof.get("session_generation")) is int
+            and type(child_result.get("entry_intents")) is int
+            and child_result["entry_intents"] >= expected["ordinary_route_count"]
+            and (expected["entry_engine_called"] or child_result["entry_intents"] == 0)):
+        return expected
+    return None
+
+
+def _minute_buy_results(child_result):
+    """Return symbol-scoped BUY outcomes; an unknown/contradictory side fails closed."""
+    orders = child_result.get("orders")
+    if not isinstance(orders, list):
+        return None
+    buys = {}
+    for order in orders:
+        if not isinstance(order, dict):
+            return None
+        intent = order.get("intent")
+        if intent is not None and not isinstance(intent, dict):
+            return None
+        sides = [x for x in (order.get("side"), (intent or {}).get("side")) if x is not None]
+        if (not sides or any(not isinstance(x, str) for x in sides)
+                or len({x.upper() for x in sides}) != 1):
+            return None
+        side = sides[0].upper()
+        if side == "SELL":
+            continue
+        if side != "BUY":
+            return None
+        symbols = [x for x in (order.get("symbol"), (intent or {}).get("symbol")) if x is not None]
+        if (not symbols or any(not isinstance(x, str) or not x.strip() for x in symbols)
+                or len({x.upper().strip() for x in symbols}) != 1):
+            return None
+        buys.setdefault(symbols[0].upper().strip(), []).append(order)
+    return buys
+
+
+def _partition_scoped_minute(status, symbol, proof, buys):
+    """Return terminal analysis state and one mutually exclusive report class."""
+    if proof is None or buys is None:
+        return "UNCERTAIN", "SUBMIT_UNCERTAIN"
+    symbol = symbol.upper()
+    orders = buys.get(symbol, [])
+    # This counter records ordinary loop membership, NOT a broker or router
+    # invocation. A same-tick protective expiry can block locally after the
+    # engine returned and before route_order. Only the exact local certificate
+    # is accepted; generic BLOCKED, missing/ambiguous side, or ACK do not qualify.
+    attempts = proof["attempted_buy_symbols"].count(symbol)
+    if (status in {"NOT_EVALUATED", "EVALUATED_READY"}
+            and proof["entry_engine_called"] and attempts == 1 and len(orders) == 1):
+        order = orders[0]
+        intent = order.get("intent")
+        if (order.get("minute_local_pre_route_guard") is True
+                and order.get("status") == "BLOCKED"
+                and order.get("reason") == "PROTECTION_COVERAGE_UNVERIFIED"
+                and order.get("side") == "BUY"
+                and order.get("symbol") == symbol
+                and isinstance(intent, dict)
+                and str(intent.get("side") or "").upper() == "BUY"
+                and str(intent.get("symbol") or "").upper().strip() == symbol
+                and order.get("broker_submit") is False
+                and order.get("kis_ack") is False
+                and order.get("requires_reconcile") is False):
+            return "PRE_SEND_BLOCKED", "PRE_SEND_BLOCKED"
+    if (status == "EVALUATED_WAIT" and proof["entry_engine_completed"]
+            and attempts == 0 and not orders):
+        return "DONE", "STRATEGY_EVALUATED"
+    if status == "EVALUATED_BLOCKED" and attempts == 0 and not orders:
+        return "PRE_SEND_BLOCKED", "PRE_SEND_BLOCKED"
+    if (status == "EVALUATED_READY" and proof["entry_engine_completed"]
+            and attempts == 1 and len(orders) == 1):
+        row = orders[0]
+        route_status = row.get("status")
+        if isinstance(route_status, str) and row.get("requires_reconcile") is False:
+            if (route_status == "ACK" and row.get("kis_ack") is True
+                    and row.get("ack_db_saved") is True and row.get("order_no")):
+                return "DONE", "STRATEGY_EVALUATED"
+            if route_status == "REJECT" and row.get("kis_ack") is False:
+                return "DONE", "STRATEGY_EVALUATED"
+            if (route_status in {"BLOCKED", "ORDER_DISABLED", "INVALID_ORDER_IDENTITY"}
+                    and row.get("broker_submit") is False and row.get("kis_ack") is False):
+                return "PRE_SEND_BLOCKED", "PRE_SEND_BLOCKED"
+    # When child proves no ordinary entry or route, data collection alone is
+    # not strategy success. Ambiguous BUY outcomes and interrupted child stay uncertain.
+    if (status in {"DATA_UNVERIFIED", "NOT_EVALUATED"}
+            and not proof["entry_engine_called"] and proof["ordinary_route_count"] == 0
+            and not buys):
+        return "COLLECTED_ONLY", "COLLECTED_ONLY"
+    return "UNCERTAIN", "SUBMIT_UNCERTAIN"
+
+
+class MinuteSessionAudit:
+    """Report attempted member dispatches (not orders or unique minutes).
+
+    One real dispatch is recorded before child execution. An absent, lost,
+    malformed or unpersisted acknowledgement is counted as uncertain.
+    Same-minute pre-send retry is a new attempt, never a new unique member.
+    """
+    def __init__(self):
+        self._attempts = {}
+
+    def dispatch(self, tick_id, focus):
+        if (not isinstance(focus, dict) or focus.get("kind") != "minute_slot"
+                or not isinstance(tick_id, str) or not tick_id):
+            return
+        pairs = focus.get("pairs")
+        if (not isinstance(pairs, list)
+                or not all(isinstance(p, list) and len(p) == 3
+                           and all(isinstance(x, str) for x in p) for p in pairs)):
+            return
+        members = tuple((focus.get("generation"), *p) for p in pairs)
+        if tick_id not in self._attempts:
+            self._attempts[tick_id] = (members, None)
+
+    def acknowledge(self, tick_id, focus, classes):
+        self.dispatch(tick_id, focus)
+        if tick_id not in self._attempts:
+            return
+        members, prior = self._attempts[tick_id]
+        expected = tuple((focus.get("generation"), *p) for p in focus["pairs"])
+        if (prior is None and members == expected and len(classes) == len(members)
+                and all(x in MINUTE_ACK_CLASSES for x in classes)):
+            self._attempts[tick_id] = (members, tuple(classes))
+
+    def report(self):
+        counts = dict.fromkeys(MINUTE_ACK_CLASSES, 0)
+        members = set()
+        missing = 0
+        for pairs, classes in self._attempts.values():
+            members.update(pairs)
+            if classes is None:
+                classes = ("SUBMIT_UNCERTAIN",) * len(pairs)
+                missing += len(pairs)
+            for key in classes:
+                counts[key] += 1
+        return {"schema": "US_MINUTE_SESSION_PARTITION_V1",
+                "unit": "MEMBER_DISPATCH_ATTEMPT_NOT_ORDER",
+                "attempted_bundles": len(self._attempts),
+                "input_members": sum(counts.values()),
+                "distinct_members": len(members),
+                "missing_ack_members": missing, "counts": counts}
+
+
 def acknowledge_locked_minute_slot(
     focus, consumed, child_result=None, *, env=None, scope=None,
-    trade_date=None, base="runtime/private",
+    trade_date=None, base="runtime/private", session_run_id=None,
+    tick_id=None, session_generation=None, audit=None,
 ):
     """Per-symbol canonical decision ACK; never infer evaluation from event type.
 
@@ -582,7 +847,13 @@ def acknowledge_locked_minute_slot(
     if not isinstance(pairs, list) or not pairs:
         return "INVALID_FOCUS"
     valid = {"EVALUATED_WAIT", "EVALUATED_READY", "EVALUATED_BLOCKED"}
+    strict_scope = any(x is not None for x in (session_run_id, tick_id, session_generation))
+    scoped_result = (_verified_minute_result_scope(
+        focus, child_result, trade_date=trade_date, session_run_id=session_run_id,
+        tick_id=tick_id, session_generation=session_generation) if strict_scope else None)
+    scoped_buys = _minute_buy_results(child_result) if scoped_result else None
     mapped = {}
+    malformed = False
     if isinstance(child_result, dict):
         raw = child_result.get("minute_focus_symbol_results")
         if isinstance(raw, list):
@@ -590,11 +861,30 @@ def acknowledge_locked_minute_slot(
                 if (not isinstance(row, dict)
                         or not all(isinstance(row.get(k), str)
                                    for k in ("symbol", "exchange", "minute", "status"))):
-                    return "INVALID_CHILD_OUTCOMES"
+                    malformed = True
+                    break
                 key = (row["symbol"], row["exchange"], row["minute"])
                 if key in mapped:
-                    return "INVALID_CHILD_OUTCOMES"
+                    malformed = True
+                    break
                 mapped[key] = row["status"]
+    if malformed or (strict_scope and set(mapped) - {tuple(p) for p in pairs
+                                                       if isinstance(p, list)
+                                                       and len(p) == 3
+                                                       and all(isinstance(x, str) for x in p)}):
+        if not strict_scope:
+            return "INVALID_CHILD_OUTCOMES"
+        mapped = {}
+        scoped_result = None
+        scoped_buys = None
+    guard_skip = (_verified_guard_skip(
+        focus, child_result, trade_date=trade_date, session_run_id=session_run_id,
+        tick_id=tick_id, session_generation=session_generation)
+        if env == "practice" and scope and trade_date else None)
+    # A full guard-attested bundle must have every exact member, no extras or
+    # mixed evaluation claims. Never promote a partial/malformed proof.
+    if guard_skip and (mapped != {tuple(p): "SKIPPED_GUARD" for p in pairs}):
+        guard_skip = None
     updates = []
     for pair in pairs:
         if (not isinstance(pair, list) or len(pair) != 3
@@ -607,7 +897,17 @@ def acknowledge_locked_minute_slot(
                 or record.get("state") != "IN_FLIGHT"):
             return "IDENTITY_MISMATCH"
         status = mapped.get(tuple(pair), "SUBMIT_UNCERTAIN")
-        outcome = "DONE" if status in valid else "UNCERTAIN"
+        if strict_scope:
+            outcome, classification = _partition_scoped_minute(
+                status, pair[0], scoped_result, scoped_buys)
+        else:
+            # Compatibility for unscoped diagnostic callers only. Real parent
+            # always passes its run/tick/generation independently.
+            outcome = "DONE" if status in valid else "UNCERTAIN"
+            classification = ("STRATEGY_EVALUATED" if outcome == "DONE"
+                              else "SUBMIT_UNCERTAIN")
+        if status == "SKIPPED_GUARD" and guard_skip:
+            outcome, classification = "SKIPPED_GUARD", "SKIPPED_GUARD"
         if status == "SAFE_RETRY":
             proof = child_result.get("minute_focus_pre_router_proof")
             # Explicit child-generated pre-routing attestation, not simply
@@ -618,10 +918,17 @@ def acknowledge_locked_minute_slot(
                     and not child_result.get("exit_intents")
                     and not child_result.get("orders_sent")
                     and not child_result.get("orders_ack")
-                    and int(child_result.get("routing_intents_total") or 0) == 0
-                    and child_result.get("exit_route_reconcile_required") is False):
-                outcome = "SAFE_RETRY"
-        updates.append((key, pair[2], status, outcome))
+                    and child_result.get("routing_intents_total", 0) == 0
+                    and child_result.get("exit_route_reconcile_required") is False
+                    and (not strict_scope or (
+                        scoped_result and scoped_buys == {}
+                        and scoped_result["entry_engine_called"] is False
+                        and scoped_result["ordinary_route_count"] == 0
+                        and all(type(child_result.get(k)) is int and child_result[k] == 0
+                                for k in ("entry_intents", "exit_intents", "orders_sent",
+                                          "orders_ack", "routing_intents_total"))))):
+                outcome, classification = "SAFE_RETRY", "PRE_SEND_DEFERRED"
+        updates.append((key, pair[2], status, outcome, classification))
     if env or scope or trade_date:
         if not (env == "practice" and scope and trade_date):
             return "INVALID_DURABLE_SCOPE"
@@ -635,7 +942,7 @@ def acknowledge_locked_minute_slot(
                 return "DURABLE_STORE_MISSING"
             with closing(open_store(path)) as db:
                 with db:
-                    for (symbol, exchange), minute, status, outcome in updates:
+                    for (symbol, exchange), minute, status, outcome, classification in updates:
                         args = (trade_date, focus.get("generation"),
                                 symbol, exchange, minute)
                         proof = db.execute("""
@@ -645,6 +952,19 @@ def acknowledge_locked_minute_slot(
                         """, args).fetchone()
                         if not proof or proof[0] != "IN_FLIGHT":
                             raise ValueError("ANALYSIS_ACK_IDENTITY_OR_STATE_MISMATCH")
+                        if strict_scope and all(
+                            isinstance(x, str) and x for x in (session_run_id, tick_id)
+                        ) and type(session_generation) is int and session_generation >= 1:
+                            # Analysis-only append, including the uncertain case.
+                            # Distinct tick identities allow proven current-minute
+                            # retry without double-counting unique members.
+                            db.execute("""
+                                INSERT INTO minute_analysis_outcomes
+                                (trade_date,generation,symbol,exchange,minute_et,
+                                 session_run_id,tick_id,session_generation,classification)
+                                VALUES (?,?,?,?,?,?,?,?,?)
+                            """, (*args, session_run_id, tick_id, session_generation,
+                                   classification))
                         if outcome == "SAFE_RETRY":
                             db.execute("""
                                 DELETE FROM minute_analysis_ledger
@@ -652,6 +972,15 @@ def acknowledge_locked_minute_slot(
                                   AND exchange=? AND minute_et=? AND state='IN_FLIGHT'
                             """, args)
                         else:
+                            if outcome == "SKIPPED_GUARD":
+                                db.execute("""
+                                    INSERT INTO minute_analysis_guard_skips
+                                    (trade_date,generation,symbol,exchange,minute_et,
+                                     session_run_id,tick_id,session_generation,reason)
+                                    VALUES (?,?,?,?,?,?,?,?,?)
+                                """, (*args, guard_skip["session_run_id"],
+                                      guard_skip["tick_id"], guard_skip["session_generation"],
+                                      guard_skip["reason"]))
                             db.execute("""
                                 UPDATE minute_analysis_ledger
                                    SET state=?, acknowledged_at_utc=?
@@ -662,31 +991,47 @@ def acknowledge_locked_minute_slot(
             LOG.error("[US_1M][ACK_PERSIST_FAILED] type=%s no_replay=1",
                       type(exc).__name__)
             return "PERSIST_FAILED"
-    for (symbol, exchange), minute, status, outcome in updates:
+    for (symbol, exchange), minute, status, outcome, classification in updates:
         if outcome == "SAFE_RETRY":
             consumed.pop((symbol, exchange), None)
         else:
             consumed[(symbol, exchange)] = {"minute": minute, "state": outcome}
-    counts = {k: sum(outcome == k for _, _, _, outcome in updates)
-              for k in ("DONE", "SAFE_RETRY", "UNCERTAIN")}
+    counts = {k: sum(outcome == k for _, _, _, outcome, _ in updates)
+              for k in ("DONE", "SAFE_RETRY", "UNCERTAIN", "SKIPPED_GUARD",
+                        "PRE_SEND_BLOCKED", "COLLECTED_ONLY")}
+    classes = [classification for _, _, _, _, classification in updates]
+    partition = {k: classes.count(k) for k in MINUTE_ACK_CLASSES}
     LOG.info("[US_1M][MINUTE_ACK] outcomes=%s", counts)
+    LOG.info("[US_1M][MINUTE_ACK_PARTITION] input_members=%d classes=%s",
+             len(updates), partition)
+    if audit is not None and strict_scope:
+        audit.acknowledge(tick_id, focus, classes)
     if counts["DONE"] == len(updates):
         return "COMPLETED"
     if counts["SAFE_RETRY"] == len(updates):
         return "SAFE_RETRY"
+    if counts["SKIPPED_GUARD"] == len(updates):
+        return "SKIPPED_GUARD"
     if counts["UNCERTAIN"] == len(updates):
         return "UNCERTAIN"
+    if counts["PRE_SEND_BLOCKED"] == len(updates):
+        return "PRE_SEND_BLOCKED"
+    if counts["COLLECTED_ONLY"] == len(updates):
+        return "COLLECTED_ONLY"
     return "PARTIAL"
 
 
 def classify_locked_minute_symbol_results(
     focus, *, eligible_rows=(), blocked_rows=(), entry_intents=(),
     evaluated_symbols=(), engine_completed=False, pre_router_failure=False,
+    opportunity_rows=(),
 ):
     """Report actual per-member evaluation, never infer it from a wakeup.
 
     EVALUATED_WAIT means this verified member was passed into the canonical
-    strategy evaluator which RETURNED normally with no BUY signal.
+    strategy evaluator which RETURNED normally with no BUY signal. A typed
+    native no-confirmation WAIT is distinct from a permission/risk/data
+    blocker and must prove the same completed minute, not merely a reason.
     Preblocked members are explicit EVALUATED_BLOCKED, never false READY.
     NOT_EVALUATED/DATA_UNVERIFIED do not authorize BUY or a same-minute
     unsafe retry. Every identity must be a member of the original frozen
@@ -713,13 +1058,86 @@ def classify_locked_minute_symbol_results(
         for symbol in (evaluated_symbols or ())
         if isinstance(symbol, str) and str(symbol).strip()
     }
+    # Only known terminal strategy no-confirmation outcomes qualify. A
+    # generic WAIT includes stale/missing/native quote, data and risk blocks.
+    # The actual strategy track_skip includes state, reason and block_stage;
+    # require exactly one matching record rather than trusting a label alone.
+    normal_wait_families = {
+        "reversal_not_confirmed": {"ENTRY_PULLBACK", "ENTRY_MOMENTUM"},
+        "breakout_not_confirmed": {"ENTRY_BREAKOUT"},
+    }
+    def records_for(items, symbol):
+        if not isinstance(items, (list, tuple)):
+            return []
+        return [r for r in items if isinstance(r, dict)
+                and str(r.get("symbol") or r.get("code") or "").upper() == symbol]
+
+    def exact_normal_wait(symbol, minute, member_blocks, member_opportunities):
+        import math
+        from datetime import datetime
+        if (not engine_completed or symbol not in eligible or symbol not in evaluated
+                or symbol in ready or len(member_blocks) != 1
+                or len(member_opportunities) != 1):
+            return False
+        b, o = member_blocks[0], member_opportunities[0]
+        reason = o.get("reason")
+        if (not isinstance(reason, str) or reason not in normal_wait_families
+                or not isinstance(o.get("family"), str)
+                or o.get("family") not in normal_wait_families[reason]
+                or o.get("state") != "WAIT"
+                or b.get("state") != "WAIT" or b.get("reason") != reason
+                or b.get("block_stage") != "intent_generation"
+                or type(o.get("verified_bars")) is not int or o["verified_bars"] < 30):
+            return False
+        opening = o.get("opening_coverage")
+        age = o.get("last_completed_bar_age_sec")
+        if (not isinstance(opening, dict)
+                or type(opening.get("observed_1m")) is not int or opening["observed_1m"] < 30
+                or type(age) not in (int, float) or not math.isfinite(age)
+                or not 60 <= age <= 180):
+            return False
+        try:
+            from zoneinfo import ZoneInfo
+            expected = datetime.fromisoformat(minute)
+            observed = datetime.fromisoformat(o["last_completed_bar_et"])
+            evaluated_at = datetime.fromisoformat(o["observed_at_et"])
+            if (expected.utcoffset() is None or observed.utcoffset() is None
+                    or evaluated_at.utcoffset() is None or expected != observed):
+                return False
+            ny = ZoneInfo("America/New_York")
+            # Require an internally consistent decision timestamp on this
+            # exact native trade date, not a free-standing freshness number.
+            computed_age = (evaluated_at - observed).total_seconds()
+            return (expected.astimezone(ny).date() == evaluated_at.astimezone(ny).date()
+                    and 60 <= computed_age <= 180
+                    and abs(computed_age - age) <= 0.001)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+
     outcomes = []
     for pair in pairs:
         if (not isinstance(pair, list) or len(pair) != 3
                 or not all(isinstance(x, str) for x in pair)):
             return []
         symbol, exchange, minute = pair
-        if symbol in blocked:
+        member_blocks = records_for(blocked_rows, symbol)
+        member_opportunities = records_for(opportunity_rows, symbol)
+        def claims_wait(row):
+            reason = row.get("reason")
+            return isinstance(reason, str) and reason in normal_wait_families
+        normal_wait_claimed = any(claims_wait(r) for r in member_blocks + member_opportunities)
+        if normal_wait_claimed:
+            if exact_normal_wait(symbol, minute, member_blocks, member_opportunities):
+                status = "EVALUATED_WAIT"
+            elif member_blocks and any(isinstance(r.get("reason"), str) and r.get("reason") not in normal_wait_families for r in member_blocks):
+                # An actual distinct pre-send blocker is not overridden by
+                # a simultaneous observed strategy WAIT.
+                status = "EVALUATED_BLOCKED"
+            else:
+                # A claimed normal WAIT without exact matching completed
+                # member proof is not a terminal strategy result.
+                status = "NOT_EVALUATED"
+        elif symbol in blocked:
             status = "EVALUATED_BLOCKED"
         elif symbol not in eligible:
             status = "DATA_UNVERIFIED"
