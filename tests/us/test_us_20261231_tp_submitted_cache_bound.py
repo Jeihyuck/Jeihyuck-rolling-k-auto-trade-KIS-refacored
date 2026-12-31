@@ -6,6 +6,7 @@ No credentials, network, actual orders or operating database.
 """
 from datetime import datetime, timezone
 import ast
+import os
 import statistics
 import subprocess
 import time
@@ -214,6 +215,8 @@ def _run_route_case(monkeypatch, fault, delay, expected_gets, expected_posts, ex
     return elapsed_ms
 
 
+@pytest.mark.skipif(os.getenv("US_TP_43_SYNTHETIC_REPLAY") != "1",
+                    reason="exact baseline SHA replay is mandatory in dedicated full-history CI")
 def test_operating_43_result_partition_replay_no_real_broker(monkeypatch):
     """Original categories reproduced using synthetic quotes and authorities.
 

@@ -56,7 +56,10 @@ jobs:
             tests/us/test_us_tp_post_quote_authority_20261106.py \
             tests/us/test_us_20261117_all_symbols_review_p0.py \
             -k 'not operating_43_result_partition_replay'
-      - run: python -m pytest -q -s tests/us/test_us_20261231_tp_submitted_cache_bound.py -k operating_43_result_partition_replay
+      - name: Mandatory exact operating SHA 43-route synthetic replay
+        env:
+          US_TP_43_SYNTHETIC_REPLAY: '1'
+        run: python -m pytest -q -s tests/us/test_us_20261231_tp_submitted_cache_bound.py -k operating_43_result_partition_replay
 
   native-tp-proof-postgres:
     runs-on: ubuntu-latest
