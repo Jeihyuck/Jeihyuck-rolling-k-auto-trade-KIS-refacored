@@ -26,12 +26,17 @@ from test_us_session_runtime import receipt
 from test_balance_poll import witness
 import test_owned_us_session_driver as us
 import test_owned_kr_session_driver as kr
+import test_owned_native_balance_cadence as native
 
 
 @unittest.skipUnless(os.getenv("CC_V4_ISOLATED_PG")=="1" and os.getenv("CC_V4_CLOSE_BASELINE")=="1",
     "dedicated isolated PG native close baseline only")
 class LateNativeCloseBaseline(unittest.TestCase):
-    def setUp(self):self.n=int(os.getenv("CC_V4_CLOSE_LOAD","5"))
+    def setUp(self):
+        # Existing exact disposable CI loopback schema fixture; never reset
+        # a local/shared or external account. Separate synthetic case IDs.
+        native.NativeBalanceCadence.setUp(self)
+        self.n=int(os.getenv("CC_V4_CLOSE_LOAD","5"))
 
     def own_us(self,unknown):
         h=us.OwnedDriverTest("test_owned_native_workers_with_blocked_stage4")
@@ -116,8 +121,10 @@ class LateNativeCloseBaseline(unittest.TestCase):
         rows=tuple(CustodyRow(s,0 if s==v["sold"] else 10,0 if s==v["sold"] else 10) for s in v["symbols"])
         account=witness(scope,v["account"],now,rows)
         original=(OriginalOrder(v["sold"],v["exchange"],v["broker"],"SELL",10,10,0,0,v["price"]*10),)
-        book=OriginalBook(scope.market,v["account"],scope.trading_date,now,"kis_authenticated_order_book",
-            True,"native-close-original-page",1,True,True,True,True,original,order_rows_digest(original))
+        book=OriginalBook(market=scope.market,account_scope=v["account"],query_date=scope.trading_date,
+            observed_at=now,source="kis_authenticated_order_book",authoritative=True,query_id="native-close-original-page",
+            pages=1,complete=True,all_symbols=True,all_sides=True,all_statuses=True,all_exchanges=True,
+            rows=original,rows_sha256=order_rows_digest(original))
         self.assertTrue(account.verified(market=scope.market,account_scope=v["account"],epoch=scope.epoch,
             trade_date=scope.trading_date,started=now,ended=now))
         self.assertTrue(book.verified(market=scope.market,account_scope=v["account"],query_date=scope.trading_date,
