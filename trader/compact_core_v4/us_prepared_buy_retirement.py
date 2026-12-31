@@ -50,24 +50,60 @@ def _external_conflict(c,g,ident,symbol,attempt_id,client_key):
     scoped=lambda table:sa.and_(table.c.market==ident.market,table.c.account==ident.account_id)
     buy_res=g.metadata.tables.get("cc_v4_iso_buy_cash_reservation")
     if buy_res is None:return True
-    def physical_reservation(table,r):
-        clauses=[r.c.attempt_id==table.c.attempt_id,r.c.market==table.c.market,r.c.account==table.c.account]
+    def number_matches(left,right):
+        # The existing US_STANDARD native receipt accepts only bounded ASCII
+        # positive numeric presentation aliases. Opaque identifiers stay exact.
+        def digits(value):
+            rest=value
+            for digit in "0123456789":rest=sa.func.replace(rest,digit,"")
+            return sa.and_(sa.func.length(value).between(1,20),rest=="",sa.func.ltrim(value,"0")!="")
+        return sa.or_(left==right,sa.and_(a.c.strategy_owner=="US_STANDARD",digits(left),digits(right),
+            sa.func.ltrim(left,"0")==sa.func.ltrim(right,"0")))
+
+    def associated(table,r,side):
+        requested=r.c.qty if side=="BUY" else r.c.requested
+        source=t.join(a,t.c.action_key==a.c.action_key).join(r,sa.and_(r.c.attempt_id==t.c.attempt_id,
+            r.c.action_key==t.c.action_key,r.c.client_key==t.c.client_order_key,r.c.market==a.c.market,
+            r.c.account==a.c.account_id,requested==t.c.requested_qty))
+        clauses=[t.c.attempt_id==table.c.attempt_id,a.c.env==ident.env,a.c.market==ident.market,
+            a.c.account_id==ident.account_id,r.c.market==table.c.market,r.c.account==table.c.account]
+        if "epoch" in r.c:clauses.append(r.c.epoch==a.c.trading_epoch_id)
         if "symbol" in table.c:clauses.append(r.c.symbol==table.c.symbol)
-        return sa.exists(sa.select(r.c.attempt_id).where(*clauses))
-    def orphan(table):
-        # Scope/identity/physical reservation absence is itself ambiguity,
-        # not no-send evidence. For cancellation without a symbol, an
-        # unbound account/day record cannot safely be declared irrelevant.
-        br=physical_reservation(table,buy_res);sr=physical_reservation(table,g.reservations)
-        if table is ack:associated=sa.or_(sa.and_(table.c.side=="BUY",br),sa.and_(table.c.side=="SELL",sr))
-        elif table is receipt:
-            side=table.c.body["observation"]["side"].as_string()
-            associated=sa.or_(sa.and_(side=="BUY",br),sa.and_(side=="SELL",sr))
-        else:associated=sa.or_(br,sr)
-        clauses=[t.c.attempt_id==table.c.attempt_id,a.c.env==ident.env,a.c.market==ident.market,a.c.account_id==ident.account_id]
         if "trade_date" in table.c:clauses.append(a.c.trade_date==table.c.trade_date)
-        action=sa.exists(sa.select(t.c.attempt_id).select_from(t.join(a,t.c.action_key==a.c.action_key)).where(*clauses))
-        return ~sa.and_(action,sa.func.coalesce(associated,False))
+        if table is ack:
+            clauses.extend((table.c.side==side,table.c.client_key==t.c.client_order_key))
+        else:
+            # A relevant receipt/cancel must be associated with the exact
+            # original scoped attempt ACK, not any other action's client.
+            original=ack.alias("retire_associated_ack_"+side.lower())
+            source=source.join(original,sa.and_(original.c.attempt_id==t.c.attempt_id,
+                original.c.market==r.c.market,original.c.account==r.c.account,original.c.symbol==r.c.symbol,
+                original.c.client_key==t.c.client_order_key,original.c.trade_date==a.c.trade_date,
+                original.c.side==side))
+            if table is receipt:
+                i,o=table.c.body["identity"],table.c.body["observation"]
+                clauses.extend((table.c.body["attempt_id"].as_string()==t.c.attempt_id,
+                    table.c.body["symbol"].as_string()==r.c.symbol,
+                    i["env"].as_string()==a.c.env,i["market"].as_string()==a.c.market,
+                    i["account_id"].as_string()==a.c.account_id,i["trading_epoch_id"].as_string()==a.c.trading_epoch_id,
+                    i["strategy_owner"].as_string()==a.c.strategy_owner,i["lifecycle_id"].as_string()==a.c.lifecycle_id,
+                    i["action"].as_string()==a.c.action,
+                    i["action_instance"].as_string().is_not_distinct_from(a.c.action_instance),
+                    i["trade_date"].as_string()==sa.cast(a.c.trade_date,sa.String),
+                    o["env"].as_string()==a.c.env,o["market"].as_string()==a.c.market,
+                    o["account_scope"].as_string()==a.c.account_id,o["trading_epoch_id"].as_string()==a.c.trading_epoch_id,
+                    o["strategy_owner"].as_string()==a.c.strategy_owner,o["position_cycle_id"].as_string()==a.c.lifecycle_id,
+                    o["client_order_key"].as_string()==t.c.client_order_key,o["side"].as_string()==side,
+                    o["requested_qty"].as_integer()==requested,o["broker_trade_date"].as_string()==sa.cast(a.c.trade_date,sa.String),
+                    o["exchange"].as_string()==original.c.exchange,
+                    number_matches(o["broker_order_no"].as_string(),original.c.broker_order_no)))
+            else:clauses.append(original.c.exchange==table.c.exchange)
+        return sa.exists(sa.select(t.c.attempt_id).select_from(source).where(*clauses))
+    def orphan(table):
+        # All identity, physical reservation and original client links must
+        # belong to the same attempt/action. A separate scoped action and an
+        # independently associated reservation are not sufficient proof.
+        return ~sa.or_(associated(table,buy_res,"BUY"),associated(table,g.reservations,"SELL"))
     checks=(
         sa.exists(sa.select(dispatch.c.attempt_id).where(dispatch.c.action_key==ident.action_key)),
         sa.exists(sa.select(ack.c.attempt_id).where(scoped(ack),sa.or_(
@@ -347,7 +383,9 @@ def recover_prepared_buy(c,gate,claim,proof,admission,holdings,policy_deadline,*
                     or link["attempt_id"]==lineage.latest["attempt_id"] or link["client_key"]==lineage.reservation["client_key"]):
                 return None
             body=audit["us_buy_no_send_proof"]
-            if body["slot"]["digest"]==admission.digest:return RISK_REFRESH_REQUIRED
+            budget=c.execute(sa.select(buy.slot_budget.c.digest).where(
+                g._where(buy.slot_budget,_scope_key(claim.scope,ident)))).scalar_one_or_none()
+            if body["slot"]["digest"]==admission.digest or budget!=admission.digest:return RISK_REFRESH_REQUIRED
             if not _risk_chain(c,buy,claim.scope,term,body,admission,rt._gate.clock()):
                 return RISK_REFRESH_UNPROVEN
             return PreparedUSBuyRetry(gate,claim,proof,lineage.latest["attempt_id"],audit["us_buy_no_send_digest"],link,policy_deadline)

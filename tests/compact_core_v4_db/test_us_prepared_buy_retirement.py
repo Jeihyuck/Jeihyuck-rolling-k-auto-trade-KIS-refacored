@@ -341,6 +341,91 @@ class PreparedRetirement(unittest.TestCase):
             proof_digest="fixture-unlinked-local-evidence",filled=0,cancelled=2))
         self.assertNotEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_not_retired(c)
 
+    def historical_same_symbol(self,c,*,mismatch_action=False,mismatch_client=False,mismatch_ack=False,mismatch_receipt=False,kind="receipt",side="BUY",numeric_alias=False):
+        from dataclasses import asdict,replace
+        from test_us_session_runtime import receipt
+        ident=replace(c.inputs["identity"],lifecycle_id="historical-other-cycle",action="ENTRY" if side=="BUY" else "SELL:HARD_STOP")
+        client="historical-foreign-client";aid="historical-attempt"
+        with c.engine.begin() as db:
+            acquired=c.g.claims.acquire(ident,attempt_id=aid,requested_qty=1,client_order_key=client,_conn=db)
+            self.assertTrue(acquired.acquired)
+            c.g.claims.record_observation(ident,attempt_id=aid,
+                state="CANCELLED_ZERO_FILL" if kind=="cancel" else "FILLED",
+                cumulative_filled_qty=0 if kind=="cancel" else 1,authoritative=True,_conn=db)
+            common=dict(attempt_id=aid,market="US",account=c.account,symbol=c.symbol,
+                action_key="f"*64 if mismatch_action else ident.action_key,
+                client_key="incorrect-other-key" if mismatch_client else client,writer_term=1,terminal=True)
+            if side=="BUY":
+                db.execute(c.buy.reserved.insert().values(**common,epoch=c.us.epoch,qty=1,
+                    price_micros=100_000_000,fee_micros=0,reserved_micros=100_000_000,currency="USD",
+                    filled_qty=0 if kind=="cancel" else 1,filled_cost_micros=0 if kind=="cancel" else 100_000_000))
+            else:
+                db.execute(c.g.reservations.insert().values(**common,requested=1,filled=0 if kind=="cancel" else 1))
+            db.execute(c.g.dispatch_journal.insert().values(attempt_id=aid,action_key=ident.action_key,
+                token_digest="e"*64,writer_term=1,snapshot_id="historical",status="FAKE_ACK_OBSERVED"))
+            db.execute(c.g.ack_bindings.insert().values(attempt_id=aid,market="US",account=c.account,symbol=c.symbol,
+                side=side,trade_date=c.us.trading_date,exchange="NASD",broker_order_no="92" if numeric_alias else "historical-92",
+                client_key="wrong-foreign-ack-key" if mismatch_ack else client,proof_digest="fixture-linked-historical"))
+            if kind=="receipt":
+                i=asdict(ident);i["trade_date"]=ident.trade_date.isoformat()
+                native=receipt(ident,"wrong-receipt-key" if mismatch_receipt else client,"00092" if numeric_alias else "historical-92",side,1,1,"100")
+                o=asdict(native);o["broker_trade_date"]=native.broker_trade_date.isoformat();o["execution_price"]=str(native.execution_price)
+                db.execute(c.g.receipts.insert().values(digest="a"*64,market="US",account=c.account,symbol=c.symbol,
+                    attempt_id=aid,body=dict(identity=i,symbol=c.symbol,attempt_id=aid,observation=o),state="APPLIED"))
+            elif kind=="cancel":
+                db.execute(c.g.cancel_proofs.insert().values(attempt_id=aid,market="US",account=c.account,
+                    trade_date=c.us.trading_date,exchange="NASD",cancel_order_no="historical-cancel",
+                    proof_digest="fixture-linked-historical",filled=0,cancelled=1))
+
+    def test_mismatched_action_historical_ack_cannot_retire(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        self.historical_same_symbol(c,mismatch_action=True,kind="ack")
+        self.assertNotEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_not_retired(c)
+
+    def test_mismatched_action_historical_applied_receipt_cannot_retire(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        self.historical_same_symbol(c,mismatch_action=True,kind="receipt")
+        self.assertNotEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_not_retired(c)
+
+    def test_mismatched_client_historical_cancel_cannot_retire(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        self.historical_same_symbol(c,mismatch_client=True,kind="cancel")
+        self.assertNotEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_not_retired(c)
+
+    def test_mismatched_ack_client_on_associated_attempt_cannot_retire(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        self.historical_same_symbol(c,mismatch_ack=True,kind="ack")
+        self.assertNotEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_not_retired(c)
+
+    def test_mismatched_receipt_client_on_associated_attempt_cannot_retire(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        self.historical_same_symbol(c,mismatch_receipt=True,kind="receipt")
+        self.assertNotEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_not_retired(c)
+
+    def test_correct_numeric_original_ack_alias_not_false_block(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        self.historical_same_symbol(c,numeric_alias=True,kind="receipt")
+        self.assertEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_retired(c,"a")
+
+    def test_correct_unrelated_sell_receipt_not_false_block(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        self.historical_same_symbol(c,side="SELL",kind="receipt")
+        self.assertEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_retired(c,"a")
+
+    def test_correct_unrelated_same_symbol_ack_receipt_does_not_block_retire(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        self.historical_same_symbol(c,kind="receipt")
+        self.assertEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_retired(c,"a")
+        with c.engine.connect() as db:
+            self.assertEqual("APPLIED",db.execute(sa.select(c.g.receipts.c.state).where(c.g.receipts.c.attempt_id=="historical-attempt")).scalar_one())
+            self.assertEqual("FILLED",db.execute(sa.select(c.g.attempts.c.attempt_state).where(c.g.attempts.c.attempt_id=="historical-attempt")).scalar_one())
+
+    def test_correct_unrelated_same_symbol_cancel_does_not_block_retire(self):
+        c,_=self.initial();claim=self.new_claim(c)
+        self.historical_same_symbol(c,kind="cancel")
+        self.assertEqual("US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED",self.reserve(claim));self.assert_retired(c,"a")
+        self.assertEqual(1,c.count(c.g.cancel_proofs))
+
     def test_value_error_after_abandon_rolls_back_entire_transaction(self):
         from unittest.mock import patch
         c,_=self.initial();claim=self.new_claim(c)
@@ -417,7 +502,7 @@ class PreparedRetirement(unittest.TestCase):
         c,_=self.initial();claim=self.new_claim(c)
         with ThreadPoolExecutor(max_workers=2) as p:
             results=list(p.map(lambda _:self.reserve(claim),range(2)))
-        self.assertCountEqual(["US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED","SLOT_SNAPSHOT_REFRESH_REQUIRED"],results)
+        self.assertCountEqual(["US_PREPARED_BUY_RETIRED_RISK_REFRESH_REQUIRED","US_PREPARED_BUY_RISK_REFRESH_REQUIRED"],results)
         self.assert_retired(c,"a");self.assertEqual(1,c.count(c.g.local_no_send));self.assertEqual(0,c.count(c.g.dispatch_journal))
 
     @unittest.skipUnless(__import__("os").getenv("CC_V4_US_BUY_RETIRE_REPLAY")=="1","dedicated identical-input benchmark")
