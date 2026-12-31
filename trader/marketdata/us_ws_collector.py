@@ -23,6 +23,8 @@ import uuid
 logger = logging.getLogger(__name__)
 _MAX_MESSAGE_BYTES = 4096
 _MAX_REPLY_BYTES = 8192
+_MAX_NATIVE_BATCH_REPLY_BYTES = 16384
+_MAX_NATIVE_GENERATION_LEN = 128
 _LAST_START_REQUEST: subprocess.Popen | None = None
 
 
@@ -59,24 +61,25 @@ def socket_path(env: str) -> Path:
     return path
 
 
-def _send_request(env: str, payload: dict, *, timeout_sec: float) -> dict | None:
+def _send_request(env: str, payload: dict, *, timeout_sec: float,
+                  total_budget: bool = False) -> dict | None:
     path = socket_path(env)
     if not path.exists():
         return None
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         timeout = max(0.01, min(float(timeout_sec), 1.0))
-        # The optional priority hint must not keep a balance caller waiting
-        # across multiple slow partial reads. Preserve ordinary quote IPC's
-        # existing behavior; only this best-effort command uses a total budget.
+        # Optional best-effort reads must not keep a caller waiting across
+        # multiple slow partial reads. Preserve ordinary quote IPC's
+        # existing behavior unless the caller explicitly requests a total budget.
         deadline = (time.monotonic() + timeout
-                    if payload.get("cmd") == "PRIORITIZE_HOLDINGS" else None)
+                    if total_budget or payload.get("cmd") == "PRIORITIZE_HOLDINGS" else None)
         def set_timeout():
             if deadline is None:
                 conn.settimeout(timeout)
                 return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError("holding priority IPC deadline")
+                raise TimeoutError("bounded collector IPC deadline")
             conn.settimeout(remaining)
         set_timeout()
         conn.connect(str(path))
@@ -88,10 +91,11 @@ def _send_request(env: str, payload: dict, *, timeout_sec: float) -> dict | None
             set_timeout()
         conn.sendall(data + b"\n")
         chunks = bytearray()
-        while len(chunks) < _MAX_REPLY_BYTES:
+        reply_limit = (_MAX_NATIVE_BATCH_REPLY_BYTES if payload.get('cmd')=='QUOTE_MANY' and payload.get('require_native_clock') is True else _MAX_REPLY_BYTES)
+        while len(chunks) < reply_limit:
             if deadline is not None:
                 set_timeout()
-            part = conn.recv(min(1024, _MAX_REPLY_BYTES - len(chunks)))
+            part = conn.recv(min(1024, reply_limit - len(chunks)))
             if not part:
                 break
             chunks.extend(part)
@@ -113,7 +117,8 @@ _MISS_REASONS = frozenset({
 
 
 def get_quote(symbol: str, exchange: str, *, env: str, max_age_sec: float = 15,
-              timeout_sec: float = 0.18, diagnostics: dict | None = None) -> dict | None:
+              timeout_sec: float = 0.18, diagnostics: dict | None = None,
+              total_budget: bool = False) -> dict | None:
     """Return a fresh collector quote; optional per-call miss evidence is not price truth.
 
     The diagnostic result uses this same bounded IPC reply. No new network
@@ -130,7 +135,7 @@ def get_quote(symbol: str, exchange: str, *, env: str, max_age_sec: float = 15,
         result = _send_request(env, {
             "cmd": "QUOTE", "symbol": str(symbol).upper(), "exchange": str(exchange).upper(),
             "max_age_sec": min(30.0, max(0.05, float(max_age_sec))),
-        }, timeout_sec=timeout_sec)
+        }, timeout_sec=timeout_sec, **({"total_budget": True} if total_budget else {}))
         if not result:
             return miss("COLLECTOR_UNAVAILABLE")
         if result.get("status") != "OK":
@@ -162,7 +167,7 @@ def get_quote(symbol: str, exchange: str, *, env: str, max_age_sec: float = 15,
 
 
 def get_quotes_many(pairs: list[tuple[str, str]], *, env: str, max_age_sec: float = 5,
-                    timeout_sec: float = .2) -> dict:
+                    timeout_sec: float = .2, require_native_clock: bool = False) -> dict:
     """One bounded read-only IPC round trip for up to 16 requested pairs.
 
     Never invent quotes or combine generations. A partial response is usable
@@ -177,8 +182,11 @@ def get_quotes_many(pairs: list[tuple[str, str]], *, env: str, max_age_sec: floa
             return {}
         reply = _send_request(env, {"cmd":"QUOTE_MANY",
             "pairs":[{"symbol":s,"exchange":e} for s,e in normalized],
-            "max_age_sec":min(30.,max(.05,float(max_age_sec)))},timeout_sec=timeout_sec)
+            "max_age_sec":min(30.,max(.05,float(max_age_sec))),**({"require_native_clock":True} if require_native_clock else {})},timeout_sec=timeout_sec,total_budget=require_native_clock)
         if not reply or reply.get("status")!="OK" or not reply.get("generation"):
+            return {}
+        connection=reply.get("ws_connection_generation")
+        if require_native_clock and (not isinstance(connection,str) or not 1<=len(connection)<=_MAX_NATIVE_GENERATION_LEN or not connection.strip() or connection.upper()=="UNVERIFIED" or not isinstance(reply["generation"],str) or len(reply["generation"])>_MAX_NATIVE_GENERATION_LEN):
             return {}
         rows=reply.get("quotes")
         if not isinstance(rows,list) or len(rows)>len(normalized):
@@ -199,7 +207,13 @@ def get_quotes_many(pairs: list[tuple[str, str]], *, env: str, max_age_sec: floa
             if (not math.isfinite(last) or last<=0 or not 0<=time.time()-received<=max_age_sec
                     or q.get("stale") or q.get("suspect")):
                 continue
-            result[pair]={**q,"source":"KIS_WEBSOCKET_COLLECTOR","collector_generation":reply["generation"]}
+            normalized_quote={**q,"source":"KIS_WEBSOCKET_COLLECTOR","collector_generation":reply["generation"]}
+            if require_native_clock:
+                from trader.marketdata.us_native_trade_clock import proven_native_us_collector_quote
+                if not proven_native_us_collector_quote(normalized_quote,symbol=pair[0],exchange=pair[1],
+                    expected_collector_generation=reply["generation"],expected_connection_generation=connection,
+                    max_age_sec=max_age_sec):continue
+            result[pair]=normalized_quote
         return result
     except (OSError,ValueError,RuntimeError,TypeError,AttributeError,OverflowError):
         return {}
@@ -358,6 +372,11 @@ def _reply(request: dict, *, env: str, generation: str, service) -> dict:
             normalized.append((s,e))
         age=max(.05,min(float(request.get("max_age_sec") or 5),30.))
         quotes=[]
+        strict=request.get("require_native_clock",False)
+        if type(strict) is not bool:return {"status":"BAD_REQUEST"}
+        connection=getattr(service,"_connection_generation",None) if strict else None
+        if strict and (not isinstance(connection,str) or not 1<=len(connection)<=_MAX_NATIVE_GENERATION_LEN or not connection.strip() or connection.upper()=="UNVERIFIED" or not isinstance(generation,str) or not 1<=len(generation)<=_MAX_NATIVE_GENERATION_LEN):
+            return {"status":"MISS","generation":generation,"quotes":[]}
         for s,e in normalized:
             if service.subscribe_us(s,e) is False:
                 continue
@@ -366,9 +385,24 @@ def _reply(request: dict, *, env: str, generation: str, service) -> dict:
                      else service.get_fresh_quote("US", s, max_age_sec=age))
             if isinstance(quote,dict):
                 # Bound response size; never return arbitrary provider metadata.
-                quotes.append({"symbol":s,"exchange":e,"quote":{
-                    k:quote.get(k) for k in ("last","received_at","stale","suspect")}})
-        return {"status":"OK","generation":generation,"quotes":quotes,"collector":"READ_ONLY"}
+                if strict:
+                    from trader.marketdata.us_native_trade_clock import proven_native_us_collector_quote
+                    native={**quote,"source":"KIS_WEBSOCKET_COLLECTOR","collector_generation":generation}
+                    if not proven_native_us_collector_quote(native,symbol=s,exchange=e,expected_collector_generation=generation,
+                        expected_connection_generation=connection,max_age_sec=age):continue
+                    keys=("last","bid","ask","received_at","stale","suspect","market","symbol","exchange","quality",
+                          "source_identity","ws_connection_generation","native_exchange_epoch","native_exchange_time_source",
+                          "native_local_date","native_local_time","native_kst_date","native_kst_time")
+                    allowed={k:quote.get(k) for k in keys}
+                    for n in ("last","bid","ask","received_at","native_exchange_epoch"):allowed[n]=float(allowed[n])
+                    for n in ("stale","suspect"):allowed[n]=bool(allowed[n])
+                    if any(isinstance(v,str) and len(v)>_MAX_NATIVE_GENERATION_LEN for v in allowed.values()):continue
+                else:allowed={k:quote.get(k) for k in ("last","received_at","stale","suspect")}
+                quotes.append({"symbol":s,"exchange":e,"quote":allowed})
+        if strict and getattr(service,"_connection_generation",None)!=connection:
+            return {"status":"MISS","generation":generation,"quotes":[]}
+        return {"status":"OK","generation":generation,"quotes":quotes,"collector":"READ_ONLY",
+                **({"ws_connection_generation":connection} if strict else {})}
     if request.get("cmd") != "QUOTE":
         return {"status": "BAD_REQUEST"}
     symbol = str(request.get("symbol") or "").strip().upper()
@@ -413,13 +447,15 @@ def _handle(conn: socket.socket, *, env: str, generation: str, service) -> None:
             break
     if b"\n" not in data:
         return
+    request={}
     try:
         request = json.loads(bytes(data).split(b"\n", 1)[0])
         reply = _reply(request, env=env, generation=generation, service=service)
     except (ValueError, TypeError, RuntimeError) as exc:
         reply = {"status": "ERROR", "reason": type(exc).__name__}
     message = json.dumps(reply, separators=(",", ":"), default=str).encode()
-    if len(message) <= _MAX_REPLY_BYTES - 1:
+    reply_limit=(_MAX_NATIVE_BATCH_REPLY_BYTES if isinstance(request,dict) and request.get("cmd")=="QUOTE_MANY" and request.get("require_native_clock") is True else _MAX_REPLY_BYTES)
+    if len(message) <= reply_limit - 1:
         conn.sendall(message + b"\n")
 
 

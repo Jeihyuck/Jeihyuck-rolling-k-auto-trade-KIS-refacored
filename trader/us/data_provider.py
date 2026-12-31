@@ -791,6 +791,65 @@ class USDataProvider:
         client._stage_max_attempts = 1
         return fork
 
+    def refresh_native_exit_quote(self, original: dict, symbol: str, exchange: str,
+                                  *, monotonic_deadline: float) -> tuple[dict, dict | None]:
+        """WS-only, native-event verified quote refresh. Existing fallback is untouched.
+
+        Return the chosen policy quote and its independently usable native proof
+        (or None). A collector generation change cannot carry an old proof
+        into a new observation. No KIS client, REST, cache or risk writes.
+        """
+        import time as _time
+        from trader.marketdata.us_native_trade_clock import proven_native_us_collector_quote
+        if (not isinstance(original, dict) or self._offline or self._env != "practice"
+                or original.get("source") != "KIS_WEBSOCKET_COLLECTOR"):
+            return original,None
+        raw = {
+            **{k: original.get(k) for k in (
+                "source","quality","stale","suspect","last","bid","ask",
+                "collector_generation","ws_connection_generation",
+                "native_exchange_epoch","native_exchange_time_source",
+                "native_local_date","native_local_time","native_kst_date","native_kst_time")},
+            "market":"US","symbol":original.get("native_quote_symbol"),
+            "exchange":original.get("native_quote_exchange"),
+            "source_identity":original.get("native_quote_source_identity"),
+            "received_at":original.get("asof_epoch"),
+        }
+        def proven(q, now):
+            return proven_native_us_collector_quote(q, symbol=symbol, exchange=exchange,
+                expected_collector_generation=raw["collector_generation"],
+                expected_connection_generation=raw["ws_connection_generation"],
+                now_epoch=now)
+        now = _time.time()
+        if not proven(raw,raw["received_at"]):
+            return original,None
+        if proven(raw,now):
+            return original,raw
+        try:
+            if float(raw["received_at"]) > now:
+                return original,None
+            remaining = monotonic_deadline-_time.monotonic()
+            if remaining < .01:
+                return original,None
+            from trader.marketdata.us_ws_collector import get_quote
+            refreshed = get_quote(symbol,exchange,env=self._env,max_age_sec=5.0,
+                                  timeout_sec=min(.05,remaining),total_budget=True)
+            now = _time.time()
+            if (_time.monotonic() > monotonic_deadline or not proven(refreshed,now)
+                    or refreshed["native_exchange_epoch"] <= raw["native_exchange_epoch"]):
+                return original,None
+            # Keep receipt timestamp distinct from native exchange clock,
+            # updating the actual price inputs used by the existing policy.
+            chosen = dict(original,last=str(refreshed["last"]),bid=refreshed["bid"],
+                          ask=refreshed["ask"],asof_epoch=refreshed["received_at"],
+                          age_sec=now-refreshed["received_at"])
+            for field in ("native_exchange_epoch","native_exchange_time_source",
+                          "native_local_date","native_local_time","native_kst_date","native_kst_time"):
+                chosen[field]=refreshed[field]
+            return chosen,refreshed
+        except (OSError,RuntimeError,ValueError,TypeError,KeyError,OverflowError):
+            return original,None
+
     def get_isolated_exit_quote(
         self, symbol: str, exchange: str, *, stage_deadline: float,
         max_quote_age_sec: float | None = None,
@@ -1023,6 +1082,19 @@ class USDataProvider:
                         "collector_generation": fresh.get("collector_generation"),
                         "bid": fresh.get("bid"), "ask": fresh.get("ask"),
                     }
+                    # Preserve native source-clock proof independently of
+                    # receipt age. Existing asof_epoch/fallback contract and
+                    # decision price semantics are intentionally unchanged.
+                    for field in ("native_exchange_epoch","native_exchange_time_source",
+                                  "native_local_date","native_local_time",
+                                  "native_kst_date","native_kst_time",
+                                  "ws_connection_generation"):
+                        if fresh.get(field) is not None:
+                            data[field]=fresh[field]
+                    if fresh.get("native_exchange_epoch") is not None:
+                        data["native_quote_symbol"]=fresh.get("symbol")
+                        data["native_quote_exchange"]=fresh.get("exchange")
+                        data["native_quote_source_identity"]=fresh.get("source_identity")
                     if ctx is not None:
                         ctx.price_cache[cache_key] = data
                         ctx.count("quote_ws_hits")

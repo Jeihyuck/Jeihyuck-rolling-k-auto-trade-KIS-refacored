@@ -172,6 +172,23 @@ class ProtectionCoverageEvidence:
             and quality in {"FRESH", "FRESH_CACHE"}
             and source in {"KIS_LIVE", "KIS_CACHE", "KIS_WEBSOCKET", "KIS_WEBSOCKET_COLLECTOR"}
         )
+        if evidence.get("native_clock_required") is True:
+            # Native clock proof is optional for legacy paths, but never
+            # count a retained receipt-only quote as fresh native coverage.
+            from trader.marketdata.us_native_trade_clock import proven_native_us_collector_quote
+            from trader.us.symbols import normalize_us_exchange
+            native=evidence.get("native_clock_proof")
+            try:
+                exchange=normalize_us_exchange(position.get("exchange"))
+                quote_valid=(quote_valid and isinstance(native,dict)
+                    and _positive(native.get("last"))==price
+                    and proven_native_us_collector_quote(native,
+                        symbol=str(position.get("symbol") or ""),exchange=exchange,
+                        expected_collector_generation=native.get("collector_generation"),
+                        expected_connection_generation=native.get("ws_connection_generation"),
+                        now_epoch=now_epoch))
+            except (ValueError,TypeError):
+                quote_valid=False
         if key is None or self._quantities.get(key) != qty:
             self.unmatched_evaluations += 1
             return
