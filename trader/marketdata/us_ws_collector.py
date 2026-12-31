@@ -182,7 +182,7 @@ def get_quotes_many(pairs: list[tuple[str, str]], *, env: str, max_age_sec: floa
             return {}
         reply = _send_request(env, {"cmd":"QUOTE_MANY",
             "pairs":[{"symbol":s,"exchange":e} for s,e in normalized],
-            "max_age_sec":min(30.,max(.05,float(max_age_sec))),**({"require_native_clock":True} if require_native_clock else {})},timeout_sec=timeout_sec,total_budget=require_native_clock)
+            "max_age_sec":min(30.,max(.05,float(max_age_sec))),**({"require_native_clock":True} if require_native_clock else {})},timeout_sec=timeout_sec,**({"total_budget":True} if require_native_clock else {}))
         if not reply or reply.get("status")!="OK" or not reply.get("generation"):
             return {}
         connection=reply.get("ws_connection_generation")
