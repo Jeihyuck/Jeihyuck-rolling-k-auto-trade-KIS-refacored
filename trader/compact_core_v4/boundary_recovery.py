@@ -115,11 +115,26 @@ class IsolatedBoundaryRecovery:
                 results[i]="FILL_EVIDENCE_PENDING";continue
             eligible.append((i,t,r));results[i]="NOT_ATTEMPTED_BUDGET"
         if not eligible:return tuple(results)
+        from .balance_poll import IsolatedBalancePoll
+        arbiter=IsolatedBalancePoll(self.g,self.now)
+        term=eligible[0][2]["term"]
+        if any(r["term"]!=term for _,_,r in eligible):
+            for i,_,_ in eligible:results[i]="BALANCE_WRITER_FENCED"
+            return tuple(results)
         try:
-            bal,start,end=self._read(self.read_balance,"balance",budget,market=scope.market,account_scope=account,
-                                     epoch=scope.epoch,trade_date=scope.trading_date)
+            physical,value=arbiter.run_boundary_balance(scope=scope,writer_term=term,budget=budget,
+                read=lambda:self._read(self.read_balance,"balance",budget,market=scope.market,account_scope=account,
+                                       epoch=scope.epoch,trade_date=scope.trading_date))
+            if physical!="BALANCE_PHYSICAL_READ_RETURNED":
+                for i,_,_ in eligible:results[i]=physical
+                return tuple(results)
+            bal,start,end=value
         except RecoveryBudgetExpired:
             results[eligible[0][0]]="DEFERRED_BUDGET";return tuple(results)
+        except sa.exc.DBAPIError as exc:
+            if is_native_budget_timeout(exc):
+                results[eligible[0][0]]="DEFERRED_BUDGET";return tuple(results)
+            raise
         if not isinstance(bal,OriginalBalance) or not bal.verified(market=scope.market,account_scope=account,
                 epoch=scope.epoch,trade_date=scope.trading_date,started=start,ended=end):
             for i,_,_ in eligible:results[i]="BALANCE_SOURCE_UNPROVEN"
