@@ -2436,8 +2436,8 @@ def run_trade_tick(
     finally:
         _coverage_balance_observed_mono = time.monotonic()
         # Capture actual source receipt before subsequent context rebinding.
-        _coverage_native_balance = tick_context.balance_snapshot
-        _coverage_native_received = tick_context.balance_snapshot_at
+        _coverage_native_balance = getattr(tick_context, "balance_snapshot", None)
+        _coverage_native_received = getattr(tick_context, "balance_snapshot_at", None)
         tick_context.metrics["position_reconcile_ms"] = (_coverage_balance_observed_mono - _position_reconcile_started) * 1000.0
     
     # A malformed reconcile result cannot safely identify holdings.  A normal

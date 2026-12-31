@@ -17,21 +17,37 @@ def execute(node, ns):
 
 
 class TestCoverageEntryFence(unittest.TestCase):
-    def test_parent_protection_failure_dominates_existing_prep_block(self):
+    def test_parent_current_proof_required_preserves_existing_prep_policy(self):
         guard=next(n for n in nodes("trade_session_runner.py") if isinstance(n,ast.If)
-                   and ast.unparse(n.test)=="_coverage_at_submit and _coverage_at_submit.get('entry_blocked')")
-        for ready,override,prior in [(True,True,""),(False,False,"risk_off_entry_block"),
-                                     (False,False,"force_entry_block"),(False,False,"DEFENSE_CRASH_ENTRY_BLOCKED")]:
-            with self.subTest(prior=prior):
-                ns={"_coverage_at_submit":{"entry_blocked":True},
-                    "tick_kwargs":dict(entry_can_proceed=ready,session_entry_allowed=ready,
-                                       tqqq_policy_override_allowed=override,entry_block_reason=prior),
-                    "logger":logging.getLogger("fixture")}
-                execute(guard,ns)
-                self.assertEqual(REASON,ns["tick_kwargs"]["entry_block_reason"])
-                self.assertFalse(ns["tick_kwargs"]["entry_can_proceed"])
-                self.assertFalse(ns["tick_kwargs"]["tqqq_policy_override_allowed"])
-                self.assertFalse(ns["tick_kwargs"]["session_entry_allowed"])
+                   and ast.unparse(n.test)=="_coverage_monitor is not None and (not target_is_injected)"
+                   and "prior_protection_balance_proof" in ast.unparse(n))
+        for native in (True,False):
+            for ready,override,prior in [(True,True,""),(False,False,"risk_off_entry_block"),
+                                        (False,False,"force_entry_block"),(False,False,"DEFENSE_CRASH_ENTRY_BLOCKED")]:
+                with self.subTest(native=native,prior=prior):
+                    original=dict(entry_can_proceed=ready,session_entry_allowed=ready,
+                                  tqqq_policy_override_allowed=override,entry_block_reason=prior)
+                    prior_proof={"original_clock":1}
+                    ns={"_coverage_at_submit":{"entry_blocked":True},
+                        "_coverage_monitor":object(),"target_is_injected":not native,
+                        "session_account_scope":{"account_digest":"fixture"},
+                        "_coverage_prior_balance_proof":prior_proof,
+                        "tick_kwargs":dict(original)}
+                    execute(guard,ns)
+                    if native:
+                        # Parent failure is not a perpetual latch. The actual
+                        # child must prove current coverage before BUY, while
+                        # preserving existing PREP/timeout/tail restrictions.
+                        for k,v in original.items():
+                            self.assertEqual(v,ns["tick_kwargs"][k])
+                        self.assertIs(ns["tick_kwargs"]["require_protection_coverage"],True)
+                        self.assertIs(ns["tick_kwargs"]["prior_protection_balance_proof"],prior_proof)
+                        self.assertIsNone(ns["_coverage_prior_balance_proof"])
+                    else:
+                        self.assertEqual(REASON,ns["tick_kwargs"]["entry_block_reason"])
+                        self.assertFalse(ns["tick_kwargs"]["entry_can_proceed"])
+                        self.assertFalse(ns["tick_kwargs"]["tqqq_policy_override_allowed"])
+                        self.assertFalse(ns["tick_kwargs"]["session_entry_allowed"])
 
     def test_rebound_cannot_reenable_buy_when_coverage_unknown(self):
         guard=next(n for n in nodes("trade_tick_runner.py") if isinstance(n,ast.If)
@@ -50,10 +66,10 @@ class TestCoverageEntryFence(unittest.TestCase):
 
     def test_reapply_after_overlay_and_preserve_tqqq_hard_gate(self):
         all_nodes=list(nodes("trade_tick_runner.py"))
-        guard=next((n for n in all_nodes if isinstance(n,ast.If) and ast.unparse(n.test)=="_coverage_entry_fenced"
+        guard=next((n for n in all_nodes if isinstance(n,ast.If) and ast.unparse(n.test)=="_coverage_entry_fenced or _current_coverage_fence()"
                     and "allow_add_to_existing" in ast.unparse(n)),None)
         self.assertIsNotNone(guard)
-        ns={"_coverage_entry_fenced":True,"entry_can_proceed":True,"allow_new_symbols":True,"allow_add_to_existing":True,
+        ns={"_coverage_entry_fenced":False,"_current_coverage_fence":lambda:True,"entry_can_proceed":True,"allow_new_symbols":True,"allow_add_to_existing":True,
             "tqqq_policy_override_allowed":True,"entry_block_reason":"risk_off_entry_block","exit_can_proceed":True,
             "logger":logging.getLogger("fixture")}
         execute(guard,ns)
