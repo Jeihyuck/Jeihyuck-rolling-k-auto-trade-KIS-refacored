@@ -34,7 +34,28 @@ jobs:
             if [ "$rc" != 0 ]; then
               git diff --name-only --diff-filter=U
               git diff --cc
-              exit 3
+              test "$pin" = "e7da212a2ec041441b3c299acda124739b1811d3"
+              test "$(git diff --name-only --diff-filter=U)" = tests/compact_core_v4_db/run_isolated.py
+              python - <<'PY'
+          import pathlib,re
+          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          body=p.read_text()
+          expected=('<<<<<<< HEAD\n'
+                    '    ("CC_V4_US_BUY_QUOTE_REPLAY","test_us_prepared_buy_quote.py"),\n'
+                    '    ("CC_V4_US_BUY_RETIRE_REPLAY","test_us_prepared_buy_retirement.py"),\n'
+                    '    ("CC_V4_READY_HOLD_REPLAY","test_us_pb1_ready_hold_batch.py"),\n'
+                    '=======\n>>>>>>> e7da212a2ec041441b3c299acda124739b1811d3\n')
+          assert body.count(expected)==1 and body.count("<<<<<<< ")==1
+          resolved=body.replace(expected,expected.split("<<<<<<< HEAD\n",1)[1].split("=======\n",1)[0],1)
+          assert "<<<<<<<" not in resolved
+          compile(resolved,str(p),"exec")
+          p.write_text(resolved)
+          PY
+              git add tests/compact_core_v4_db/run_isolated.py
+              test "$(git write-tree)" != "$(git rev-parse HEAD^{tree})"
+              git commit --no-edit
+              git diff --exit-code "$historic" HEAD -- tests/compact_core_v4_db/run_isolated.py
+              echo "CURRENT_BASE_REVIEWED_TEST_SELECTOR_ONLY raw_rc=$rc"
             fi
           done
           for sha in 024862fdb3a163c448d7a8ad2bef0a1eb9453a81 d616c92808510b22ad98763004697abef32ce31b 9c9a51493579352fae7fd695dd908cbbeec6323a e7da212a2ec041441b3c299acda124739b1811d3; do git merge-base --is-ancestor "$sha" HEAD;done
@@ -43,4 +64,4 @@ jobs:
           git diff --exit-code "$historic" HEAD -- . ':(exclude)tests/compact_core_v4_db/test_us_stale_entry_retirement.py' ':(exclude).github/workflows/compact-core-v4-us-stale-entry.yml'
           test "$(git rev-parse HEAD:tests/compact_core_v4_db/test_us_stale_entry_retirement.py)" = "$(git rev-parse e7da212a2ec041441b3c299acda124739b1811d3:tests/compact_core_v4_db/test_us_stale_entry_retirement.py)"
           test "$(git rev-parse HEAD:.github/workflows/compact-core-v4-us-stale-entry.yml)" = "$(git rev-parse e7da212a2ec041441b3c299acda124739b1811d3:.github/workflows/compact-core-v4-us-stale-entry.yml)"
-          echo "CURRENT_APPROVED_COMPOSED_TREE=$(git rev-parse HEAD^{tree}) RAW_CURRENT_ADDITIVE_CLEAN PRODUCT_SOURCE_IDENTICAL"
+          echo "CURRENT_APPROVED_COMPOSED_TREE=$(git rev-parse HEAD^{tree}) CURRENT_TEST_SELECTOR_RESOLVED PRODUCT_SOURCE_IDENTICAL"
