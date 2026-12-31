@@ -11,6 +11,16 @@ from trader.compact_core_v4.ws_owner import ScopedWSOwner,WSOwner,WSPhase
 from trader.compact_core_v4.isolated_ws_supervisor import FixtureNativeSocket
 from trader.compact_core_v4.native_ws_ingress import NativeSubscription
 
+from trader.compact_core_v4.decision_events import ClockSource
+from test_us_prepared_lifecycle import PreparedLifecycle
+from datetime import timedelta
+
+
+def genuine_native(key,now,malformed=False):
+    symbol=key[1][4:]
+    frame=PreparedLifecycle.native_packet(symbol,now-timedelta(seconds=1),203.5,malformed=malformed)
+    return frame.replace("DNAS"+symbol,key[1],1)
+
 
 class WSGenerationLifecycle(SupervisorTest):
     def rows(self):
@@ -42,13 +52,14 @@ class WSGenerationLifecycle(SupervisorTest):
         key=s.send_step(now_mono=1);self.assertIsNotNone(key)
         self.assertEqual("ACK",self.feed(s,ack(key),1.1).status)
         if malformed:
-            from trader.compact_core_v4.decision_events import ClockSource
-            rejected=self.feed(s,trade(key).replace("20261223","20261224"),1.15).quotes
+            rejected=self.feed(s,genuine_native(key,self.now,malformed=True),1.15).quotes
             self.assertTrue(all(v.event.clock_source is not ClockSource.NATIVE_EXCHANGE for v in rejected))
         result=[]
         for n in range(count):
-            res=self.feed(s,trade(key),1.2+n*.01)
+            res=self.feed(s,genuine_native(key,self.now),1.2+n*.01)
             self.assertEqual(1,len(res.quotes),res.status)
+            self.assertEqual(ClockSource.NATIVE_EXCHANGE,res.quotes[0].event.clock_source)
+            self.assertEqual(1,(res.quotes[0].event.observed_at-res.quotes[0].event.source_at).total_seconds())
             result.append(res.quotes[0])
         return result
 
@@ -64,6 +75,14 @@ class WSGenerationLifecycle(SupervisorTest):
         self.assertTrue(s.start(**self.flags));self.assertFalse(s.start(**self.flags))
         acq=self.registry.read_generation_lifecycle(self.scope,self.owner.generation)
         self.assertIsNotNone(acq);self.assertIsNone(acq["retired"]);self.assertIsNone(acq["acquired"]["runtime"])
+        from trader.compact_core_v4.ws_generation_provenance import digest
+        self.assertEqual(s._acquired_provenance_digest,digest(acq["acquired"]))
+        credential=self.registry.credentials;c_where=credential.c.fingerprint==self.fingerprint
+        with self.engine.begin() as db:db.execute(credential.update().where(c_where).values(token="foreign-fixture-token"))
+        self.assertIsNone(self.registry.read_generation_lifecycle(self.scope,self.owner.generation))
+        with self.engine.begin() as db:db.execute(credential.update().where(c_where).values(token=self.registry.token(self.owner)))
+        self.assertEqual(acq,self.registry.read_generation_lifecycle(self.scope,self.owner.generation))
+
         q=self.native(s,malformed=True)[0]
         self.wall+=1
         with patch.object(s.transport,"close",wraps=s.transport.close) as closer:
@@ -80,6 +99,11 @@ class WSGenerationLifecycle(SupervisorTest):
         lifecycle=self.registry.read_generation_lifecycle(self.scope,self.owner.generation)
         self.assertEqual(acq["acquired"],lifecycle["acquired"])
         r=lifecycle["retired"];self.assertTrue(r["verified_disconnect"]);self.assertTrue(r["registry_chronology_qualified"])
+        self.assertTrue(r["acquired_digest_matches_supervisor"]);self.assertFalse(r["runtime_binding_verified"])
+        with self.engine.begin() as db:db.execute(credential.update().where(c_where).values(token=self.registry.token(self.owner)))
+        self.assertIsNone(self.registry.read_generation_lifecycle(self.scope,self.owner.generation))
+        with self.engine.begin() as db:db.execute(credential.update().where(c_where).values(token=None))
+        self.assertEqual(lifecycle,self.registry.read_generation_lifecycle(self.scope,self.owner.generation))
         envelope=r["native_envelope"];self.assertTrue(envelope["complete"])
         self.assertEqual(1,len(envelope["symbols"]));row=envelope["symbols"][0]
         self.assertEqual(1,row["count"])
@@ -106,6 +130,11 @@ class WSGenerationLifecycle(SupervisorTest):
             self.assertEqual(1,closer.call_count);self.assertTrue(self.registry.is_current(self.owner,credential_fingerprint=self.fingerprint))
             contender=self.successor();self.assertFalse(contender.start(**self.flags));self.assertEqual(0,contender.transport.open_calls)
             self.assertEqual(1,len(self.rows()));captured=s._retirement_envelope
+            for field,value in (("phase","TRADE_PM"),("registry_clock",dict(original["body"]["registry_clock"],observed_us=1))):
+                coherent=deepcopy(original["body"]);coherent[field]=value
+                with self.engine.begin() as db:db.execute(t.update().where(t.c.event_kind=="ACQUIRED").values(body=coherent,digest=digest(coherent)))
+                self.assertFalse(s.stop());self.assertEqual(1,closer.call_count)
+                self.assertTrue(self.registry.is_current(self.owner,credential_fingerprint=self.fingerprint));self.assertEqual(1,len(self.rows()))
             with self.engine.begin() as db:
                 db.execute(t.update().where(t.c.event_kind=="ACQUIRED").values(body=original["body"],digest=original["digest"]))
             self.assertTrue(s.stop());self.assertEqual(1,closer.call_count)
@@ -122,7 +151,7 @@ class WSGenerationLifecycle(SupervisorTest):
         self.assertEqual(life,self.registry.read_generation_lifecycle(self.scope,self.owner.generation))
         self.assertTrue(contender.start(**self.flags));self.assertTrue(contender.stop())
         print("V4_WS_LIFECYCLE_CORRUPT",dict(backend=self.engine.dialect.name,corrupt_matching_acquisition_stop_pending=True,
-            actual_physical_stop=True,wrong_new_owner_open0=True,exact_retry_same_envelope=True,coherent_retired_fault_denied=True),flush=True)
+            actual_physical_stop=True,wrong_new_owner_open0=True,exact_retry_same_envelope=True,coherent_acquired_phase_and_clock_hold=True,coherent_retired_fault_denied=True),flush=True)
 
     def test_unverified_stop_overflow_and_invalid_registry_clock(self):
         from trader.compact_core_v4.ws_owner import NATIVE_PROVENANCE_PER_SYMBOL,native_quote_witness_digest
@@ -171,6 +200,23 @@ class WSGenerationLifecycle(SupervisorTest):
         print("V4_WS_LIFECYCLE_LEGACY",dict(backend=self.engine.dialect.name,old_generation_no_backfill=True,
             legacy_physical_retire_preserved=True,caller_constructed_envelope_denied=True,new_generic_unqualified=True),flush=True)
 
+    def test_fixture_clock_domain_reopen_unqualified(self):
+        from trader.compact_core_v4.durable_ws_owner import IsolatedWSLeaseRegistry
+        self.assertTrue(self.registry.acquire_fresh(self.owner,credential_fingerprint=self.fingerprint,**self.flags))
+        acq=self.registry.read_generation_lifecycle(self.scope,self.owner.generation)
+        other=IsolatedWSLeaseRegistry(self.engine,fixture_clock=lambda:self.wall)
+        self.assertTrue(other.retire(self.owner,verified_disconnect=True,credential_fingerprint=self.fingerprint))
+        life=other.read_generation_lifecycle(self.scope,self.owner.generation)
+        self.assertIsNotNone(life);self.assertEqual(acq["acquired"],life["acquired"])
+        before,after=life["acquired"]["registry_clock"],life["retired"]["registry_clock"]
+        self.assertEqual(before["kind"],after["kind"]);self.assertEqual(before["observed_us"],after["observed_us"])
+        self.assertNotEqual(before["domain"],after["domain"])
+        self.assertFalse(life["retired"]["registry_chronology_qualified"])
+        self.assertFalse(life["retired"]["acquired_digest_matches_supervisor"])
+        self.assertFalse(life["retired"]["runtime_binding_verified"]);self.assertIsNone(life["retired"]["native_envelope"])
+        print("V4_WS_LIFECYCLE_CLOCK_DOMAIN",dict(backend=self.engine.dialect.name,same_fixture_value=True,distinct_clock_domains=True,
+            chronology_unqualified=True,direct_retirement_no_runtime_credit=True),flush=True)
+
     def test_competing_acquisition_append_only_and_bad_clock(self):
         s=self.make();self.wall=float("nan")
         with self.assertRaises(ValueError):s.start(**self.flags)
@@ -208,7 +254,9 @@ class WSGenerationNativeCost(SupervisorTest):
             for rep in range(20):
                 start=perf_counter()
                 for i,key in enumerate(keys):
-                    self.assertEqual(1,len(self.feed(s,trade(key),n+2+rep+i*.01).quotes))
+                    quotes=self.feed(s,genuine_native(key,self.now),n+2+rep+i*.01).quotes
+                    self.assertEqual(1,len(quotes));self.assertEqual(ClockSource.NATIVE_EXCHANGE,quotes[0].event.clock_source)
+                    self.assertEqual(1,(quotes[0].event.observed_at-quotes[0].event.source_at).total_seconds())
                 values.append((perf_counter()-start)*1000)
         finally:sa.event.remove(self.engine,"before_cursor_execute",statement)
         self.assertEqual(0,sql[0]);self.assertTrue(s.stop())
