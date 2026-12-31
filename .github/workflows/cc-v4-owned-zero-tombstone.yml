@@ -58,9 +58,10 @@ jobs:
           if sys.argv[1]=="old":
               names=["test_owned_intraday_sell_cash_baseline.IntradaySellCashBaseline.test_full_terminal_sell_zero_custody_separate_gap"]
           else:
-              names=["test_owned_us_zero_tombstone.ZeroTombstoneCandidate.test_current_owned_explicit_zero"]
+              names=["test_owned_us_zero_tombstone.ZeroTombstoneCandidate."+n for n in
+                  ("test_current_owned_explicit_zero","test_zero_stop_after_actual_update")]
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
-          assert r.wasSuccessful() and r.testsRun==1 and not r.skipped
+          assert r.wasSuccessful() and r.testsRun==(1 if sys.argv[1]=="old" else 2) and not r.skipped
           PY
           for arm in old new; do
             cd "$RUNNER_TEMP/q-$arm"

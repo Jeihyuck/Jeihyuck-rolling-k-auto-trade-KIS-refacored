@@ -46,16 +46,33 @@ class ZeroTombstoneCandidate(IntradaySellCashBaseline):
             self.assertIsNone(self.cadence.snapshot_hint(symbol))
         wave(2,lambda a:paired(a,missing=True));self.assertEqual((0,0,True),self.position_state(symbol))
         wave(3,lambda a:paired(a,wrong=True));self.assertEqual((0,0,True),self.position_state(symbol))
-        wave(4,paired);self.assertEqual((0,0,False),self.position_state(symbol))
+        reg=self.coordinator.registry;sup=self.bridge._supervisor
+        key=reg.key(sup.owner.scope);q=sa.select(reg.owners).where(reg.owners.c.key==key)
+        # Actual durable row contention causes only zero update rollback;
+        # the source read and healthy sibling custody still complete.
+        with self.engine.begin() as lock:
+            original=dict(lock.execute(q.with_for_update()).mappings().one())
+            wave(4,paired);self.assertEqual((0,0,True),self.position_state(symbol))
+            self.assertIsNotNone(self.cadence.snapshot_hint(h.symbols[1]))
+        # A same-process current quote owner is insufficient when the actual
+        # durable registry no longer carries its exact token.
+        with self.engine.begin() as db:
+            db.execute(reg.owners.update().where(reg.owners.c.key==key).values(token="foreign-synthetic-token"))
+        try:
+            wave(5,paired);self.assertEqual((0,0,True),self.position_state(symbol))
+        finally:
+            with self.engine.begin() as db:
+                db.execute(reg.owners.update().where(reg.owners.c.key==key).values(token=original["token"]))
+        wave(6,paired);self.assertEqual((0,0,False),self.position_state(symbol))
         # Return to ordinary native balance, no historical original-book
         # read again, current explicit zero still mandatory for the gate.
-        wave(5,None);self.assertEqual(3,count[0])
+        wave(7,None);self.assertEqual(5,count[0])
         # A later complete account missing the symbol cannot be interpreted
         # as zero, even with the retained exact historical tombstone.
         def omitted(a):
             rows=tuple(r for r in a.rows if r.symbol!=symbol)
             return replace(a,rows=rows,rows_sha256=balance_rows_digest(rows))
-        wave(6,omitted)
+        wave(8,omitted)
         from trader.compact_core_v4.us_owned_zero_custody import verify_closed_member
         with self.engine.begin() as db:
             self.g._locked(db,self.g.writer,dict(market="US",account=self.account),"term")
@@ -65,7 +82,7 @@ class ZeroTombstoneCandidate(IntradaySellCashBaseline):
             native=tuple(CustodyRow(*r) for r in source["verified_roster"]["rows"])
             before=next(p for p in frozen.holding_proof.proven if p.symbol==symbol)
             self.assertFalse(verify_closed_member(db,self.rt,before,source,native))
-        wave(7,None);self.assertEqual(3,count[0])
+        wave(9,None);self.assertEqual(5,count[0])
         current=verify_holdings(scope=c.us,
             broker_rows=tuple(BrokerHolding(c.us,s,0 if s==symbol else 10,0 if s==symbol else 10) for s in h.symbols),
             ledger_rows=tuple(OwnershipWitness(c.us,s,"US_STANDARD","cycle-"+s,10) for s in h.symbols if s!=symbol),
@@ -152,4 +169,37 @@ class ZeroTombstoneCandidate(IntradaySellCashBaseline):
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("V4_OWNED_ZERO_TOMBSTONE",dict(load=self.n,full_native_receipt=True,missing_zero_denied=True,
             incomplete_book_denied=True,zero_proven=True,old_membership_unchanged=True,periodic_GETs=len(self.calls),
-            original_book_reads=count[0],ordinary_next_read=True,later_missing_denied=True,manual_cash_once=True,negative_cases=13,buy_fake_once=True,duplicate=0),flush=True)
+            original_book_reads=count[0],registry_contention_and_mismatch_denied=True,ordinary_next_read=True,later_missing_denied=True,manual_cash_once=True,negative_cases=13,buy_fake_once=True,duplicate=0),flush=True)
+
+    def test_zero_stop_after_actual_update(self):
+        from threading import Event
+        init=IsolatedOwnedNativeBalanceCadence.__init__
+        def configured(obj,**kw):init(obj,**kw,zero_source_enabled=True)
+        with patch.object(IsolatedOwnedNativeBalanceCadence,"__init__",configured):
+            self.prepare("US",block_balance=False,seed_debt=False)
+        h=self.h;symbol=h.symbols[0];self.advance(1);self.verified(1);self.hold_wave(self.healthy)
+        self.send(symbol,True);self.receipt(symbol,4);self.receipt(symbol,10)
+        with self.lock:self.provider_rows[symbol]=(0,0)
+        e=(OriginalOrder(symbol,"NASD","200","SELL",10,10,0,0,Decimal("930.00")),)
+        def pair(a):
+            return OwnedUSZeroBalance(a,OriginalBook("US",self.account,self.scope.trading_date,self.source_clock(),
+                "kis_authenticated_order_book",True,"owned-zero-stop",1,True,True,True,True,True,e,order_rows_digest(e)))
+        self.source_override=pair
+        entered=Event();release=Event()
+        def hook(conn,cursor,statement,params,context,many):
+            if statement.lstrip().lower().startswith("update") and self.g.custody.name.lower() in statement.lower() and "closed_member" in str(params):
+                entered.set()
+                if not release.wait(10):raise RuntimeError("fixture release timeout")
+        sa.event.listen(self.engine,"after_cursor_execute",hook)
+        try:
+            self.advance(5);self.assertTrue(entered.wait(10))
+            self.assertEqual("STOP_PENDING",self.driver.stop(timeout=.1).status)
+        finally:
+            release.set();sa.event.remove(self.engine,"after_cursor_execute",hook)
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        self.assertEqual((0,0,True),self.position_state(symbol))
+        cash,j=self.cash_state();self.assertTrue(cash["uncertain"]);self.assertEqual(0,j)
+        self.assertEqual(1,len(h.fake.requests))
+        self.assertEqual(0,h.c.count(h.c.buy.reserved))
+        print("V4_ZERO_STOP_AFTER_UPDATE_ROLLBACK",dict(load=self.n,actual_update=True,stop_pending=True,zero_unverified=True,
+            cash_unverified=True,buy_reservations=0,duplicate=0),flush=True)
