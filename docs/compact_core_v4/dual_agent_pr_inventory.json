@@ -575,7 +575,15 @@
     ],
     "closed_without_merge_observed": 32,
     "open_source_prs_observed": 72,
-    "independent_witness": "dual_agent_census_20261231.json"
+    "independent_witness": "dual_agent_census_20261231.json",
+    "source_ancestry_complete": false,
+    "source_ancestry_proven_count": 451,
+    "source_ancestry_unproven_ids": [
+      49,
+      109,
+      113,
+      115
+    ]
   },
   "rows": [
     {

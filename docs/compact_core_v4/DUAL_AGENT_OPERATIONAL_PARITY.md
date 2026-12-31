@@ -18,6 +18,16 @@ are triage labels, not completed mappings (including any listed V4 Drafts).
 The following historical design sections report evidence at their own cutoffs;
 this census does not upgrade any status or formal V4 acceptance gate.
 
+Actual full-history CI [52968002931](https://github.com/Jeihyuck/Jeihyuck-rolling-k-auto-trade-KIS-refacored/actions/runs/52968002931) confirmed 451 of 455 exact source merge SHAs are ancestors.
+Four historically merged PRs remain ancestry-unproven: #49 (commit not present
+in full refs checkout), #109, #113 and #115 (not ancestors). The independent
+GitHub compare API also reports all four exact SHAs diverged. This is not
+proof their behavior is absent: equivalent later patches require separate
+source review. Do not omit these source IDs, infer practice parity, or call
+source completeness verified. The strict full-ancestry audit remains false;
+read-only census validation now separately checks the exact known exceptions
+and fails on any newly unexplained discrepancy.
+
 ## Workflow
 1. Compare the GitHub source head and all merged PR IDs with the frozen inventory
    each development cycle; append new merged IDs and update the snapshot.

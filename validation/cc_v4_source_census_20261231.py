@@ -4,6 +4,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import subprocess
+import sys
 from trader.compact_core_v4.operational_parity import review_inventory
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,7 +61,18 @@ def audit():
         if result.returncode:
             missing.append((record["pr"], sha, result.returncode))
     print("SOURCE_CENSUS", {"count": len(ids), "added": len(new), "ancestry": len(ids)-len(missing), "unproven": missing, "statuses": counts, "outstanding": len(report.outstanding_prs), "coverage_ready": report.coverage_ready})
-    require(not missing, "source merge ancestry missing")
+    known = evidence["ancestry_audit"]
+    expected = [(r["pr"], r["merge_commit_sha"]) for r in known["unresolved"]]
+    require([(pr, sha) for pr, sha, _ in missing] == expected, "unexpected source ancestry discrepancy")
+    require(known["complete"] is False and known["proven_count"] == len(ids)-len(missing) == 451, "ancestry truth")
+    require(all(r["github_compare"]["status"] == "diverged" for r in known["unresolved"]), "independent compare evidence")
+    require(all(rc == 1 or (pr == 49 and rc == 128) for pr, _, rc in missing), "unexpected ancestry execution error")
+    require(snap["source_ancestry_complete"] is False and snap["source_ancestry_proven_count"] == known["proven_count"] and snap["source_ancestry_unproven_ids"] == [pr for pr, _ in expected], "inventory ancestry status")
+    print("SOURCE_CENSUS_ANCESTRY_COMPLETE", not missing)
+    if "--require-complete-ancestry" in sys.argv and missing:
+        print("STRICT_SOURCE_ANCESTRY_BLOCKED", expected)
+        return 3
+    return 0
 
 if __name__ == "__main__":
-    audit()
+    raise SystemExit(audit())

@@ -26,4 +26,9 @@ jobs:
         run: |
           git cat-file -e 74d6555ef57b19a94a8f43363d7fa0d53b0253a6^{commit}
           PYTHONPATH=. python validation/cc_v4_source_census_20261231.py
+          set +e
+          PYTHONPATH=. python validation/cc_v4_source_census_20261231.py --require-complete-ancestry
+          strict_rc=$?
+          set -e
+          test "$strict_rc" = 3
           PYTHONPATH=. python -m unittest discover -s tests/compact_core_v4 -p 'test_operational_parity_inventory.py' -v
