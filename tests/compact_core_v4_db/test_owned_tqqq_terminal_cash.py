@@ -115,12 +115,13 @@ class OwnedTQQQCash(native.TQQQRuntime):
         rows=tuple((s,"US_STANDARD","cycle" if s=="A" else "owner-"+s,10) for s in self.symbols)
         if self.held:rows+=(("TQQQ","TQQQ_INFINITE","tqqq-life",29),)
         hp=verify_holdings(scope=self.us,broker_rows=tuple(BrokerHolding(self.us,s,q,q) for s,_,_,q in rows),
-            ledger_rows=tuple(OwnershipWitness(self.us,s,o,c,q) for s,o,c,q in rows),
+            ledger_rows=tuple(OwnershipWitness(self.us,s,o,c,q) for s,o,c,q in rows)+(OwnershipWitness(self.us,"A","US_STANDARD","newA",10),),
             broker_snapshot_complete=True,ledger_scope_verified=True)
         self.runtime=IsolatedPreparedUSSessionRuntime(gateway=self.g,cash_gate=self.buy,window=us.plan(self.us),
             holdings=hp,prep_journal=self.prep_journal,commitments=None,clock=lambda:self.now,writer_term=1,
             infinite_entry_candidates=frozenset({"TQQQ"}) if not self.held else frozenset())
-        self.hp=hp;self.socket=FixtureNativeSocket()
+        self.hp=hp;self.healthy=self.extra[0];self.socket=FixtureNativeSocket()
+        self.assertTrue(any(s=="A" for s,_ in hp.blocked));self.assertNotIn("A",hp.pb1_symbols)
         subs=tuple(NativeSubscription(s,"NASDAQ") for s in self.symbols+("TQQQ",))
         self.coordinator=IsolatedWSReconnectCoordinator(registry=self.registry,gate=self.gate,runtime=self.runtime,
             subscriptions=subs,transport_factory=lambda:self.socket,owner_id="owned-dedicated-cash-fixture",
@@ -212,8 +213,8 @@ class OwnedTQQQCash(native.TQQQRuntime):
 
     def hold_wave(self):
         before=len(self.hold_results)
-        self.socket.incoming.append(prepared.PreparedLifecycle.native_packet("A",self.now-timedelta(seconds=1),100))
-        self.until(lambda:len(self.hold_results)>before and self.hold_results[-1]==("A","CANONICAL_HOLD_RECORDED"))
+        self.socket.incoming.append(prepared.PreparedLifecycle.native_packet(self.healthy,self.now-timedelta(seconds=1),100))
+        self.until(lambda:len(self.hold_results)>before and self.hold_results[-1]==(self.healthy,"CANONICAL_HOLD_RECORDED"))
 
     def advance(self,seconds,*,cash=True,balance=True):
         self.now+=timedelta(seconds=seconds)
@@ -224,7 +225,8 @@ class OwnedTQQQCash(native.TQQQRuntime):
         self.advance(1)
         self.until(lambda:self.ordinary.health()["status"]=="NO_TERMINAL_BUY")
         if self.dedicated is not None:self.until(lambda:self.dedicated.health()["status"]=="NO_TERMINAL_BUY")
-        self.until(lambda:self.balance_cadence.snapshot_hint("A") is not None)
+        self.until(lambda:self.balance_cadence.snapshot_hint(self.healthy) is not None)
+        self.assertIsNone(self.balance_cadence.snapshot_hint("A"))
         self.assertEqual((0,0,0),(self.book_reads,self.cash_reads,self.ordinary_reads))
         self.hold_wave()
 
