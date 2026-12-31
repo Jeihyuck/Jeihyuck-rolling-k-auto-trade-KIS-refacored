@@ -23,14 +23,22 @@ from trader.compact_core_v4.decision_events import Lane
 class NativeBalanceCadence(unittest.TestCase):
     def setUp(self):
         if os.getenv("CC_V4_ISOLATED_PG")!="1":self.skipTest("actual native PG cadence")
+        if not (os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("V4_DISPOSABLE_CI_SCHEMA")=="1"
+                and os.getenv("DRY_RUN")=="1" and os.getenv("KIS_ENV")=="practice"
+                and os.getenv("LIVE_TRADING_ENABLED")=="0" and os.getenv("ALLOW_REAL_ORDER")=="0"):
+            self.skipTest("explicit disposable isolated CI database required")
         self.n=int(os.getenv("CC_V4_BALANCE_CADENCE_LOAD","5"))
-        # Several exact native helpers otherwise reuse the same synthetic
-        # attempt IDs in the fixed *disposable loopback* fixture database.
+        # Same disposable reset contract as the validation-only union.
+        # Multiple exact native helpers reuse synthetic attempt IDs.
+        # No reset on a local/shared database or a configured external URL.
         engine=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
         try:
+            url=engine.url
+            self.assertEqual(("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres"),
+                (url.get_backend_name(),url.host,url.port,url.database,url.username))
             with engine.begin() as db:
-                self.assertEqual("cc_v4_isolated",db.exec_driver_sql("SELECT current_database()").scalar_one())
-                self.assertTrue(db.exec_driver_sql("SELECT inet_server_addr() IS NOT NULL").scalar_one())
+                self.assertEqual(("cc_v4_isolated","postgres",5432),tuple(db.exec_driver_sql(
+                    "SELECT current_database(),current_user,inet_server_port()").one()))
                 db.exec_driver_sql("DROP SCHEMA public CASCADE");db.exec_driver_sql("CREATE SCHEMA public")
         finally:engine.dispose()
 
