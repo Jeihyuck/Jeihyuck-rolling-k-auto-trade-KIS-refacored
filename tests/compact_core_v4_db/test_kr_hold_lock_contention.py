@@ -1,6 +1,7 @@
 """Genuine native KR HOLD under exact PostgreSQL lane contention."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from hashlib import sha256
 from threading import Event
 from time import perf_counter_ns
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from trader.compact_core_v4.decision_events import Lane
 from trader.compact_core_v4.isolated_kr_session_driver import exact_kr_completion
 
 BASELINE=os.getenv("CC_V4_KR_HOLD_RETRY_BASELINE")=="1"
+SHARED_BASELINE=os.getenv("CC_V4_KR_HOLD_SHARED_BASELINE")=="1"
 UNVERIFIED="KR_NO_ORDER_HEALTH_UNVERIFIED:KR_NATIVE_PROTECTION_NOT_TRIGGERED"
 CANONICAL="CANONICAL_KR_PB1_THRESHOLD_HOLD_RECORDED"
 
@@ -23,22 +25,27 @@ class KRHoldLockContention(unittest.TestCase):
         h=fixture.OwnedKRDriver("test_owned_kr_native_protection_parallel_buy_and_blocked_recovery")
         h.setUp();self.addCleanup(h.doCleanups);h.prepare(5);self.h=h
 
-    def contest(self,*,release_after=1,on_release=None,clock=None):
+    def contest(self,*,release_after=1,on_release=None,clock=None,physical_lane=None):
         h=self.h;symbol=h.symbols[0];h.wave=1
         claim=h.manual_native(symbol,100)
         inbox=h.rt._inbox;lanes=inbox.lanes;key=inbox.key(h.scope,Lane.PB1_PROTECTION)
+        physical_lane=(BASELINE or SHARED_BASELINE) if physical_lane is None else physical_lane
         locked=Event();release=Event();done=Event();errors=[]
         def holder():
             try:
                 with h.engine.begin() as db:
-                    db.execute(sa.select(lanes).where(lanes.c.key==key).with_for_update()).one()
+                    if physical_lane:
+                        db.execute(sa.select(lanes).where(lanes.c.key==key).with_for_update()).one()
+                    else:
+                        db.execute(sa.select(h.g.writer).where(h.g._where(h.g.writer,dict(
+                            market="KR",account=sha256(h.scope.account.encode()).hexdigest()))).with_for_update()).one()
                     locked.set();self.assertTrue(release.wait(5))
             finally:done.set()
         def handle(ctx):
             orig=ctx.original_exception
             state=getattr(orig,"pgcode",None) or getattr(orig,"sqlstate",None)
             if state=="55P03":
-                self.assertIn("cc_v4_iso_decision_lane",ctx.statement)
+                self.assertIn(lanes.name if physical_lane else h.g.writer.name,ctx.statement)
                 errors.append(state)
                 if len(errors)==release_after:
                     release.set();self.assertTrue(done.wait(5))
@@ -113,3 +120,70 @@ class KRHoldLockContention(unittest.TestCase):
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
         self.assertEqual(1,len(h.fake.requests));self.assertEqual(1,h.count(h.g.dispatch_journal))
         print("KR_NATIVE_HOLD_LOCK_RETRY_URGENT",dict(old_state=row["state"],fake_sells=1,duplicate=0),flush=True)
+
+    def test_shared_term_read_ignores_unrelated_exclusive_lane(self):
+        if BASELINE:self.skipTest("shared predecessor comparison separate")
+        h=self.h
+        clock=[0.,0.,0.,0.,0.] if SHARED_BASELINE else None
+        c,out,errors,elapsed=self.contest(physical_lane=True,release_after=3,clock=clock)
+        self.assertEqual(["55P03"]*3 if SHARED_BASELINE else [],errors)
+        self.assertEqual("KR_NATIVE_PROTECTION_NOT_TRIGGERED",out.status)
+        self.assertEqual(UNVERIFIED if SHARED_BASELINE else CANONICAL,exact_kr_completion(h.rt,c,1))
+        self.assertEqual([],h.fake.requests);self.assertEqual(0,h.count(h.g.dispatch_journal))
+        print("KR_NATIVE_HOLD_SHARED_TERM_LANE",dict(baseline=SHARED_BASELINE,
+            errors=len(errors),status=exact_kr_completion(h.rt,c,1),elapsed_ms=elapsed,duplicate=0),flush=True)
+
+    def test_shared_term_takeover_and_urgent_still_exact(self):
+        if BASELINE or SHARED_BASELINE:self.skipTest("candidate only")
+        h=self.h;symbol=h.symbols[0];h.wave=1
+        claim=h.manual_native(symbol,100);inbox=h.rt._inbox
+        entered=Event();release=Event()
+        from trader.compact_core_v4 import kr_native_hold_health as health
+        real=health.read_stage_ledger
+        def held(*a,**kw):
+            entered.set();self.assertTrue(release.wait(5));return real(*a,**kw)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with patch.object(health,"read_stage_ledger",side_effect=held):
+                pending=pool.submit(h.evaluate,claim)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    self.assertFalse(inbox.takeover(h.scope,Lane.PB1_PROTECTION,prior_term=1,new_term=2,isolated_owner_stopped=True))
+                    h.t.now+=timedelta(seconds=1);h.wave=2
+                    h.push(symbol,94);h.w.t+=.1
+                    self.assertEqual(1,h.w.bridge.receive_step(received_at=h.t.now,now_mono=h.w.t).queued)
+                    self.assertEqual("QUEUED",h.w.bridge.dispatch_one(symbol))
+                    p=h.witnesses[symbol]
+                    urgency=h.w.bridge.claim_urgent_native_kr_hard_stop(symbol,term=1,
+                        holdings=p["holdings"],position=p["position"],native_tick_id="new-urgent",
+                        native_price_field="bid",max_quote_age=p["max_quote_age"],verified_quote_owner=True,
+                        verified_native_policy=True,order_type="MARKET")
+                    self.assertIsNotNone(urgency.claim)
+                finally:release.set()
+                self.assertEqual("KR_ADVISORY_CLAIM_STALE",pending.result(timeout=5).status)
+        old=h.event_row(claim);self.assertEqual("PENDING",old["state"]);self.assertIsNone(old["coverage_proof"])
+        out=h.evaluate(urgency.claim)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)
+        self.assertEqual(1,len(h.fake.requests));self.assertEqual(1,h.count(h.g.dispatch_journal))
+        self.assertTrue(inbox.takeover(h.scope,Lane.PB1_PROTECTION,prior_term=1,new_term=2,isolated_owner_stopped=True))
+        print("KR_NATIVE_HOLD_SHARED_TERM_URGENT",dict(old_state=old["state"],fake_sells=1,duplicate=0),flush=True)
+
+    def test_completed_hold_then_current_urgent_keeps_exact_history(self):
+        if BASELINE or SHARED_BASELINE:self.skipTest("candidate only")
+        h=self.h;symbol=h.symbols[0];h.wave=1
+        claim=h.manual_native(symbol,100)
+        self.assertEqual("KR_NATIVE_PROTECTION_NOT_TRIGGERED",h.evaluate(claim).status)
+        self.assertEqual(CANONICAL,exact_kr_completion(h.rt,claim,1))
+        before=h.event_row(claim)
+        h.t.now+=timedelta(seconds=1);h.wave=2
+        h.push(symbol,94);h.w.t+=.1
+        self.assertEqual(1,h.w.bridge.receive_step(received_at=h.t.now,now_mono=h.w.t).queued)
+        self.assertEqual("QUEUED",h.w.bridge.dispatch_one(symbol))
+        p=h.witnesses[symbol]
+        urgency=h.w.bridge.claim_urgent_native_kr_hard_stop(symbol,term=1,
+            holdings=p["holdings"],position=p["position"],native_tick_id="new-urgent",
+            native_price_field="bid",max_quote_age=p["max_quote_age"],verified_quote_owner=True,
+            verified_native_policy=True,order_type="MARKET")
+        self.assertIsNotNone(urgency.claim)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",h.evaluate(urgency.claim).status)
+        self.assertEqual(dict(before),dict(h.event_row(claim)))
+        self.assertEqual(1,len(h.fake.requests));self.assertEqual(1,h.count(h.g.dispatch_journal))
