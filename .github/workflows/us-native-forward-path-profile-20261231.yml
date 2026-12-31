@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        count: [10]
+        count: [5, 10, 15]
     services:
       postgres:
         image: postgres:16
@@ -80,16 +80,25 @@ jobs:
           set +e
           set -o pipefail
           rc=0
-          for rep in 0; do
+          for delay in 0 20; do
+          for rep in 0 1 2 3; do
             order="base candidate"
             if (( rep % 2 )); then order="candidate base"; fi
             for arm in $order; do
               wd="$RUNNER_TEMP/u1231-$arm"
-              (cd "$wd" && python "$RUNNER_TEMP/forward_runner.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[profit_callback-$rep-$FORWARD_PROFILE_COUNT]") 2>&1 | tee -a "$RUNNER_TEMP/forward/$arm.log"
+              (cd "$wd" && FORWARD_PROFILE_DELAY_MS=$delay python "$RUNNER_TEMP/forward_runner.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[profit_callback-$rep-$FORWARD_PROFILE_COUNT]") 2>&1 | tee -a "$RUNNER_TEMP/forward/$arm.log"
               [[ "${PIPESTATUS[0]}" = 0 ]] || rc=1
             done
           done
+          done
+          echo "$rc" > "$RUNNER_TEMP/forward/status.rc"
           exit "$rc"
+      - name: Same input parity and all route phases
+        if: always()
+        run: |
+          rc=1
+          if [[ -f "$RUNNER_TEMP/forward/status.rc" ]]; then rc="$(cat "$RUNNER_TEMP/forward/status.rc")"; fi
+          python validation/us_forward_path_compare_20261231.py "$RUNNER_TEMP/forward" "$FORWARD_PROFILE_COUNT" "$rc"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

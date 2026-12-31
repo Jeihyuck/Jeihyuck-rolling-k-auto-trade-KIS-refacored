@@ -15,6 +15,7 @@ def ms():return time.perf_counter_ns()/1_000_000
 
 def kind(sql):
     s=sql.lower();verb=s.lstrip().split(maxsplit=1)[0].upper()
+    if "pg_catalog.pg_class" in s and ("pg_catalog.pg_namespace" in s or "pg_table_is_visible" in s):return "SCHEMA_HAS_TABLE_PROBE"
     if "pg_advisory_xact_lock" in s:return "ACCOUNT_ADVISORY_LOCK" if "us_account_reserve:" in s else "OTHER_ADVISORY_LOCK"
     if "us_stage4_reconcile_health" in s:return "STAGE4_CURRENT"
     if "trading_epochs" in s:return "CURRENT_EPOCH"

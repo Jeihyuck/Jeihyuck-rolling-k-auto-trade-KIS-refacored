@@ -813,7 +813,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                    JOIN us_fills f ON f.client_order_key=o.client_order_key
                    WHERE o.symbol='AAPL' AND o.side='SELL' AND o.trade_date=:d"""),{"d":TD}).mappings().one()
                 assert int(value["n"])==int(value["qty"])==1
-            print("US_NATIVE_FORWARD_ECONOMICS="+json.dumps(dict(count=count,case_rep=case_rep,posts=broker.calls,qty=1,
+            print("US_NATIVE_FORWARD_ECONOMICS="+json.dumps(dict(count=count,case_rep=case_rep,delay_ms=int(os.getenv("FORWARD_PROFILE_DELAY_MS","0")),posts=broker.calls,qty=1,
                   remaining=5,duplicate_orders=0,duplicate_fills=0),sort_keys=True),flush=True)
             return
 
