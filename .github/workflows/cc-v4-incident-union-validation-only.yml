@@ -16,7 +16,7 @@ concurrency:
 env:
   PRIOR: 843e570190e27df3f04a8183c17984a1834bb347
   BASELINE: d036adfe8fb8c8f4e2631d2724860a0ef2def09d
-  HEADS: 'eab06da2d17aaf0ffe98ac2a903f3052f007efa7 cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5 1bcce2e1e951df88a1cfd55839308a784cc9eeb0 bf9f434ac40adada188dac3fef325737ab837e8d 4119b7a5bb00d52453fceb4104d85722655735e4 f32080d6fd448c9f68a70124a89a7bec65b4ccab 9355b3374ec7f2849636defa56240cdb65f121de 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f 4639dd2256f3eab7c129513039969d2385c2f2df 43105ca33a8fe76a3bedc91c7ae89b3097480167 67a1a3c094711f593991592b198c383dc060df7b b58ada3c3dc29b6f689017cf06669c72080b1a62 9a86b8f01b7d74fb0526e838b75d89bd102516c6 3fb67293bed9b76592540b640f0f52feb81eba39 f33b020b858d3591581a82a446cd402a8117a198 1a567322779334c970fca28e8691455c8ce220bb 23f069b9394dca2d09f2a7a877154c0269263fd4 81c7ad88b5d905f9b11415636e287262159d3873 c9b2a1adaf44712d074f7719caebc27125c022dc dda527c3ad470cc83643f68bdc4be58b78742a9f'
+  HEADS: 'eab06da2d17aaf0ffe98ac2a903f3052f007efa7 cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5 1bcce2e1e951df88a1cfd55839308a784cc9eeb0 bf9f434ac40adada188dac3fef325737ab837e8d 4119b7a5bb00d52453fceb4104d85722655735e4 f32080d6fd448c9f68a70124a89a7bec65b4ccab 9355b3374ec7f2849636defa56240cdb65f121de 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f 4639dd2256f3eab7c129513039969d2385c2f2df 43105ca33a8fe76a3bedc91c7ae89b3097480167 67a1a3c094711f593991592b198c383dc060df7b b58ada3c3dc29b6f689017cf06669c72080b1a62 9a86b8f01b7d74fb0526e838b75d89bd102516c6 3fb67293bed9b76592540b640f0f52feb81eba39 f33b020b858d3591581a82a446cd402a8117a198 1a567322779334c970fca28e8691455c8ce220bb 23f069b9394dca2d09f2a7a877154c0269263fd4 81c7ad88b5d905f9b11415636e287262159d3873 c9b2a1adaf44712d074f7719caebc27125c022dc dda527c3ad470cc83643f68bdc4be58b78742a9f ca7ab4654ccad77d4c353645b3ebfed1d21203a3 05e8f1a9ffad10f5addf2536d5e31e1d960f3386'
 jobs:
   raw-exact-merge:
     name: Raw source merge (must be conflict-free for merge readiness)
@@ -84,6 +84,10 @@ jobs:
           git merge-base --is-ancestor 9355b3374ec7f2849636defa56240cdb65f121de 1a567322779334c970fca28e8691455c8ce220bb
           git merge-base --is-ancestor 9a86b8f01b7d74fb0526e838b75d89bd102516c6 1a567322779334c970fca28e8691455c8ce220bb
           git merge-base --is-ancestor f33b020b858d3591581a82a446cd402a8117a198 23f069b9394dca2d09f2a7a877154c0269263fd4
+          # #856 exact candidate depends on a detached #854/#855 composition.
+          # Validate ancestor pins; never merge the temporary branch itself.
+          git merge-base --is-ancestor dda527c3ad470cc83643f68bdc4be58b78742a9f 05e8f1a9ffad10f5addf2536d5e31e1d960f3386
+          git merge-base --is-ancestor ca7ab4654ccad77d4c353645b3ebfed1d21203a3 05e8f1a9ffad10f5addf2536d5e31e1d960f3386
           python validation/cc_v4_incident_union_20261231.py "$RUNNER_TEMP/cc-union" "$BASELINE" $HEADS --report "$RUNNER_TEMP/cc-results/merge.json"
           for arm in prior baseline union; do
             mkdir -p "$RUNNER_TEMP/cc-$arm/validation"
@@ -145,12 +149,13 @@ jobs:
           rc=$?
           echo "$rc" > "$RUNNER_TEMP/cc-results/ready-hold-integrated.rc"
           tail -200 "$RUNNER_TEMP/cc-results/ready-hold-integrated.log"
-      - name: Conditional ready HOLD admission tail attribution (diagnostic only; never overrides strict result)
+      - name: Conditional ready HOLD admission and PREP tail attribution (diagnostic only; never overrides strict result)
         if: matrix.pg == '1'
         run: |
           set +e
           root="$RUNNER_TEMP/cc-results"
-          # Actual #83818 tail was native_ready before batch completion.
+          # Actual #83818 tail was native_ready before batch completion;
+          # #83820 moved to prepare/restart while completion improved.
           # If the exact latest original gate passes, no repeat requested.
           if [ "$(cat "$root/ready-hold-integrated.rc" 2>/dev/null)" = "0" ];then
             echo "Exact original gate passes; prior failure retained, no blind repeat";exit 0
@@ -181,7 +186,7 @@ jobs:
                '            finally:\n'
                '                elapsed=(perf_counter()-started)*1000\n')
           new=('            started=perf_counter()\n'
-               '            tracked=name.startswith("admission.")\n'
+               '            tracked=name.startswith(("admission.","prepare."))\n'
                '            cpu=process_time() if tracked else 0.\n'
                '            before=sum(x["collections"] for x in gc.get_stats()) if tracked else 0\n'
                '            try:return fn(*a,**kw)\n'
@@ -192,6 +197,22 @@ jobs:
                '                    d.setdefault(name,[]).append(dict(wall_ms=elapsed,cpu_ms=(process_time()-cpu)*1000,collections=sum(x["collections"] for x in gc.get_stats())-before))\n'
                '                    self.native_admission_diagnostic=d\n')
           change(old,new)
+          # Both arms use the same exact product source. Distinguish test
+          # fixture build/DDL and native PREP contract work from batch itself.
+          change('from contextlib import nullcontext','from contextlib import nullcontext,ExitStack')
+          old='            result=self._phase("prepare",super().prepare,*a,**kw)\n'
+          new=('            with ExitStack() as stack:\n'
+               '                for obj,name,label in ((self,"make","fixture_make"),(self,"open","runtime_open"),\n'
+               '                    (self,"holdings","holdings"),(life,"prep_fixture","prep_input"),\n'
+               '                    (life,"freeze_us_prep","freeze_prep"),(life,"commitments","commitments"),\n'
+               '                    (sa.MetaData,"create_all","schema_create"),(sa.MetaData,"drop_all","schema_drop"),\n'
+               '                    (life.IsolatedUSPrepJournal,"freeze","persist_prep")):\n'
+               '                    orig=getattr(obj,name)\n'
+               '                    def measured(*x,_orig=orig,_label=label,**kwargs):\n'
+               '                        return self._phase("prepare."+_label,_orig,*x,**kwargs)\n'
+               '                    stack.enter_context(patch.object(obj,name,measured))\n'
+               '                result=self._phase("prepare",super().prepare,*a,**kw)\n')
+          change(old,new)
           change('        for n in (5,10,15):','        for n in (5,): # detached attribution of observed load5 tail only')
           change('phase_inclusive_ms=t.phase_ms,phase_max_call_ms=t.phase_max_ms,',
                  'phase_inclusive_ms=t.phase_ms,phase_max_call_ms=t.phase_max_ms,native_admission_diagnostic=t.native_admission_diagnostic,')
@@ -201,7 +222,7 @@ jobs:
           git diff --exit-code HEAD -- trader migrations || { echo 1 > "$root/ready-admission-diagnostic.rc";exit 0; }
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" > "$root/ready-admission-diagnostic.log" 2>&1
           if [ "$?" != 0 ];then echo 1 > "$root/ready-admission-diagnostic.rc";exit 0;fi
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_READY_HOLD_BASE_RUNTIME="$RUNNER_TEMP/base_us_ready_hold_runtime.py" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$root/ready-admission-diagnostic.log" 2>&1 <<'PY'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_READY_HOLD_REPLAY=1 CC_V4_READY_HOLD_BASE_RUNTIME="$RUNNER_TEMP/base_us_ready_hold_runtime.py" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$root/ready-admission-diagnostic.log" 2>&1 <<'PY'
           import pathlib,unittest
           src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
           exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
@@ -332,8 +353,8 @@ jobs:
           root="$RUNNER_TEMP/cc-results"
           cd "$RUNNER_TEMP/cc-union"
           rc=0
-          nineteen=$(git rev-parse HEAD^1)
-          worker=$(git rev-parse HEAD^2)
+          nineteen=$(git rev-parse HEAD^1^1^1)
+          worker=$(git rev-parse HEAD^1^1^2)
           eighteen=$(git rev-parse "$nineteen^1")
           admission=$(git rev-parse "$nineteen^2")
           if [ "$worker" != "dda527c3ad470cc83643f68bdc4be58b78742a9f" ] || [ "$admission" != "c9b2a1adaf44712d074f7719caebc27125c022dc" ] || [ "$(git rev-parse "$eighteen^{tree}")" != "db4f13db29fa669428ab0243ac2d1d03777385d3" ];then
@@ -488,8 +509,8 @@ jobs:
           # Exact first parent of the preceding #842 validation merge is
           # the independently tested prior nine-head tree, not an older
           # unsafe checkout. No product source copied into that baseline.
-          nineteen=$(git rev-parse HEAD^1)
-          worker=$(git rev-parse HEAD^2)
+          nineteen=$(git rev-parse HEAD^1^1^1)
+          worker=$(git rev-parse HEAD^1^1^2)
           eighteen=$(git rev-parse "$nineteen^1")
           admission=$(git rev-parse "$nineteen^2")
           if [ "$worker" != "dda527c3ad470cc83643f68bdc4be58b78742a9f" ] || [ "$admission" != "c9b2a1adaf44712d074f7719caebc27125c022dc" ] || [ "$(git rev-parse "$eighteen^{tree}")" != "db4f13db29fa669428ab0243ac2d1d03777385d3" ];then
@@ -853,7 +874,7 @@ jobs:
           set +e
           cd "$RUNNER_TEMP/cc-union"
           root="$RUNNER_TEMP/cc-results";rc=0
-          nineteen=$(git rev-parse HEAD^1)
+          nineteen=$(git rev-parse HEAD^1^1^1)
           eighteen=$(git rev-parse "$nineteen^1")
           prior=$(git rev-parse "$eighteen^1")
           if [ "$(git rev-parse "$prior^{tree}")" != "5d2e879554d867d98b04327b58a513c59a9b9e75" ] || [ "$(git rev-parse "$eighteen^2")" != "81c7ad88b5d905f9b11415636e287262159d3873" ]; then echo 1 > "$root/native-terminal-cash.rc";exit 0;fi
@@ -937,8 +958,8 @@ jobs:
           set +e
           cd "$RUNNER_TEMP/cc-union"
           root="$RUNNER_TEMP/cc-results";rc=0
-          nineteen=$(git rev-parse HEAD^1);prior=$(git rev-parse "$nineteen^1")
-          if [ "$(git rev-parse "$prior^{tree}")" != "db4f13db29fa669428ab0243ac2d1d03777385d3" ] || [ "$(git rev-parse "$nineteen^2")" != "c9b2a1adaf44712d074f7719caebc27125c022dc" ] || [ "$(git rev-parse HEAD^2)" != "dda527c3ad470cc83643f68bdc4be58b78742a9f" ]; then echo 1 > "$root/owned-newcomer-cash.rc";exit 0;fi
+          nineteen=$(git rev-parse HEAD^1^1^1);prior=$(git rev-parse "$nineteen^1")
+          if [ "$(git rev-parse "$prior^{tree}")" != "db4f13db29fa669428ab0243ac2d1d03777385d3" ] || [ "$(git rev-parse "$nineteen^2")" != "c9b2a1adaf44712d074f7719caebc27125c022dc" ] || [ "$(git rev-parse HEAD^1^1^2)" != "dda527c3ad470cc83643f68bdc4be58b78742a9f" ]; then echo 1 > "$root/owned-newcomer-cash.rc";exit 0;fi
           old="$RUNNER_TEMP/cc-newcomer-old"
           git worktree add --detach "$old" "$prior" || { echo 1 > "$root/owned-newcomer-cash.rc";exit 0; }
           cp tests/compact_core_v4_db/test_owned_settled_us_holding.py "$old/tests/compact_core_v4_db/"
@@ -1010,6 +1031,103 @@ jobs:
             if [ "$?" != 0 ];then rc=1;fi
           done
           echo "$rc" > "$root/owned-newcomer-cash.rc"
+      - name: Exact composed TQQQ native terminal cash and independent owned source 5/10/15
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          cd "$RUNNER_TEMP/cc-union"
+          root="$RUNNER_TEMP/cc-results";rc=0
+          twentyone=$(git rev-parse HEAD^1);prior=$(git rev-parse "$twentyone^1")
+          if [ "$(git rev-parse "$prior^{tree}")" != "116195f3f0e85d491b3d98512571397913c300d8" ] || [ "$(git rev-parse "$twentyone^2")" != "ca7ab4654ccad77d4c353645b3ebfed1d21203a3" ] || [ "$(git rev-parse HEAD^2)" != "05e8f1a9ffad10f5addf2536d5e31e1d960f3386" ];then echo 1 > "$root/dedicated-terminal-cash.rc";exit 0;fi
+          # Exact already-reviewed common kernel and source context must
+          # survive the added composition; other earlier runtime methods
+          # remain untouched and covered by their preceding full gates.
+          python - <<'PY'
+          import ast,subprocess
+          from pathlib import Path
+          ref="05e8f1a9ffad10f5addf2536d5e31e1d960f3386"
+          def original(p):return subprocess.check_output(["git","show",ref+":"+p],text=True)
+          def method(src,cls,name):
+              c=[n for n in ast.parse(src).body if isinstance(n,ast.ClassDef) and n.name==cls]
+              assert len(c)==1
+              f=[n for n in c[0].body if isinstance(n,ast.FunctionDef) and n.name==name]
+              assert len(f)==1
+              return ast.dump(f[0],include_attributes=False)
+          for suffix in ("owned_terminal_buy_cash.py","us_buy_cash_source.py","buy_cash_refresh.py"):
+              p="trader/compact_core_v4/"+suffix
+              assert Path(p).read_text()==original(p),p
+          p="trader/compact_core_v4/us_session_runtime.py"
+          for name in ("refresh_native_buy_cash","refresh_native_tqqq_buy_cash","refresh_tqqq_custody"):
+              assert method(Path(p).read_text(),"IsolatedUSSessionRuntime",name)==method(original(p),"IsolatedUSSessionRuntime",name),name
+          print("V4_DEDICATED_NATIVE_SOURCE_EXACT_COMPOSED_EQUIVALENT",flush=True)
+          PY
+          if [ "$?" != 0 ];then echo 1 > "$root/dedicated-terminal-cash.rc";exit 0;fi
+          old="$RUNNER_TEMP/cc-dedicated-terminal-old"
+          git worktree add --detach "$old" "$prior" || { echo 1 > "$root/dedicated-terminal-cash.rc";exit 0; }
+          mkdir -p "$old/validation";cp validation/cc_v4_incident_native_replay_20261231.py "$old/validation/"
+          for f in test_tqqq_native_terminal_cash.py test_owned_tqqq_terminal_cash.py;do cp "tests/compact_core_v4_db/$f" "$old/tests/compact_core_v4_db/";done
+          git -C "$old" diff --exit-code HEAD -- trader migrations || { echo 1 > "$root/dedicated-terminal-cash.rc";exit 0; }
+          for n in 5 10 15;do
+            log="$root/dedicated-terminal-cash-$n.log"
+            (
+              cd "$old"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" || exit 1
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_TQQQ_NATIVE_CASH_BASELINE=1 CC_V4_OWNED_TQQQ_CASH_BASELINE=1 CC_V4_TQQQ_CASH_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromNames([
+              "test_tqqq_native_terminal_cash.DedicatedCashBaseline.test_existing_cycle_terminal_source_gap",
+              "test_tqqq_native_terminal_cash.DedicatedCashBaseline.test_initial_cycle_terminal_source_gap",
+              "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_existing_cycle_terminal_source_gap",
+              "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_initial_cycle_terminal_source_gap"])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==4 and not result.skipped and result.wasSuccessful()
+          PY
+            ) > "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()" >> "$log" 2>&1
+            if [ "$?" != 0 ];then rc=1;continue;fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_TQQQ_CASH_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - >> "$log" 2>&1 <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromNames([
+              "test_tqqq_native_terminal_cash.DedicatedCashCandidate",
+              "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_existing_cycle_cash_then_next_native_unit",
+              "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_initial_cycle_cash_no_inferred_custody",
+              "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_dedicated_late_owner_revocation_rolls_back",
+              "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_dedicated_post_clock_wait_expiry_rolls_back",
+              "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_dedicated_discovery_db_fault_truthful"])
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==9 and not result.skipped and result.wasSuccessful()
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+            tail -130 "$log"
+            python - "$log" "$n" <<'PY'
+          import ast,sys,pathlib,math
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines();n=int(sys.argv[2])
+          def rows(name,count):
+              values=[ast.literal_eval(x.split(name+" ",1)[1]) for x in lines if name+" {" in x]
+              assert len(values)==count,(name,len(values));assert all(v["load"]==n for v in values);return values
+          pre=rows("TQQQ_TERMINAL_CASH_PREDECESSOR",2)
+          assert {r["initial"] for r in pre}=={True,False} and all(r["partial_full"] and r["ordinary_native_refused"] and not r["dedicated_native_endpoint"] and r["legacy_assertion_released"] and r["original_native_marker"]==0 and r["restart"] and r["duplicate0"] for r in pre)
+          pre_owned=rows("OWNED_TQQQ_CASH_PREDECESSOR",2)
+          assert {r["initial"] for r in pre_owned}=={True,False} and all(r["partial_full"] and r["full_native_cash_reserved"] and r["owned_book"]==r["owned_account"]==r["duplicates"]==0 and r["custody_unproved"] for r in pre_owned)
+          native=rows("TQQQ_NATIVE_TERMINAL_CASH",2)
+          assert {r["initial"] for r in native}=={True,False} and all(r["partial_denied"] and r["exact_raw"] and r["native_terminal_once"] and r["cycle_unchanged"] and r["restart"] and r["duplicate0"] and math.isfinite(r["source_ms"]) and 0<r["source_ms"]<=60000 and r["negatives"]==14 for r in native)
+          legacy=rows("TQQQ_NATIVE_LEGACY_DENIED",1)[0];assert not legacy["legacy_marker"] and legacy["duplicate0"]
+          next_unit=rows("TQQQ_NATIVE_TERMINAL_NEXT_UNIT",1)[0];assert all(next_unit[k] for k in ("first_native_terminal","prior_cycle_digest_preserved","next_native_buy","duplicate0"))
+          owned=rows("OWNED_TQQQ_NATIVE_CASH",2)
+          assert {r["initial"] for r in owned}=={True,False} and all(r["native_partial_full"] and r["raw_alias_denied"] and r["book_block_protection"] and r["ordinary_blocked_source_get0"] and r["physical_overlap"]==r["duplicates"]==0 and r["terminal_once"] and r["custody_unchanged_until_original"] and r["restart"] and r["next_unit"]!=r["initial"] and math.isfinite(r["final_cash_ms"]) and 0<r["final_cash_ms"]<=60000 for r in owned)
+          late=rows("OWNED_TQQQ_NATIVE_CASH_LATE",2)
+          assert {r["owner_revoked"] for r in late}=={True,False} and all(r["late_ttl"]!=r["owner_revoked"] and r["rollback"] and r["fresh_retry_terminal_once"] and r["duplicates"]==0 for r in late)
+          fault=rows("OWNED_TQQQ_LINK_DB_FAULT",1)[0];assert not fault["old_false_empty"] and fault["actual_sqlstate22012"] and fault["source_reads_on_error"]==fault["duplicates"]==0 and fault["fresh_terminal_once"]
+          print("V4_DEDICATED_TERMINAL_CASH_INTEGRATED",native,owned,late,fault,flush=True)
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/dedicated-terminal-cash.rc"
       - name: Adapt stale-entry regression fixture to actual native protection evidence (test-only)
         run: |
           set -euo pipefail
@@ -1120,7 +1238,7 @@ jobs:
           result={"pg":os.environ["PG"],"model":"High requested, actual model ID unavailable",
             "label":"isolated product-path fixtures with synthetic native sources, never operating KIS; safety work differs where old contract lacked evidence",
             "prior":"pre-833 843e5701","baseline":"post-833 d036adfe","union":"explicit proposed validation-only source",
-            "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),"ready_hold_integrated_rc":rc("ready-hold-integrated"),"owned_driver_rc":rc("owned-driver"),"owned_kr_driver_rc":rc("owned-kr-driver"),"kr_hold_rc":rc("kr-hold"),"kr_hold_retry_rc":rc("kr-hold-retry"),"tqqq_owned_rc":rc("tqqq-owned"),"tqqq_phase_rc":rc("tqqq-phase"),"physical_rc":rc("physical"),"urgent_cadence_rc":rc("urgent-cadence"),"owned_minute_rc":rc("owned-minute"),"native_terminal_cash_rc":rc("native-terminal-cash"),"owned_newcomer_cash_rc":rc("owned-newcomer-cash"),"ready_admission_diagnostic_rc":rc("ready-admission-diagnostic"),
+            "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),"ready_hold_integrated_rc":rc("ready-hold-integrated"),"owned_driver_rc":rc("owned-driver"),"owned_kr_driver_rc":rc("owned-kr-driver"),"kr_hold_rc":rc("kr-hold"),"kr_hold_retry_rc":rc("kr-hold-retry"),"tqqq_owned_rc":rc("tqqq-owned"),"tqqq_phase_rc":rc("tqqq-phase"),"physical_rc":rc("physical"),"urgent_cadence_rc":rc("urgent-cadence"),"owned_minute_rc":rc("owned-minute"),"native_terminal_cash_rc":rc("native-terminal-cash"),"owned_newcomer_cash_rc":rc("owned-newcomer-cash"),"dedicated_terminal_cash_rc":rc("dedicated-terminal-cash"),"ready_admission_diagnostic_rc":rc("ready-admission-diagnostic"),
             "merge":json.loads((root/"merge.json").read_text()) if (root/"merge.json").exists() else None,
             "missing_samples":absent,"normal_economic_mismatches":mismatches,"stale_contract_failures":changed,
             "duplicate_or_excess_rows":{a:len(rows[a])-len(ix[a]) for a in arms},"cases":{}}
@@ -1133,7 +1251,7 @@ jobs:
           root.mkdir(exist_ok=True)
           (root/"report.json").write_text(json.dumps(result,indent=2))
           assert not any(absent.values()) and not mismatches and not changed and not any(result["duplicate_or_excess_rows"].values()),"partial or non-parity fixture execution; not integrated acceptance"
-          assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or (result["supervisor_rc"]==0 and result["ready_hold_integrated_rc"]==0 and result["owned_driver_rc"]==0 and result["owned_kr_driver_rc"]==0 and result["kr_hold_rc"]==0 and result["kr_hold_retry_rc"]==0 and result["tqqq_owned_rc"]==0 and result["tqqq_phase_rc"]==0 and result["physical_rc"]==0 and result["urgent_cadence_rc"]==0 and result["owned_minute_rc"]==0 and result["native_terminal_cash_rc"]==0 and result["owned_newcomer_cash_rc"]==0)),"raw regression or replay failed; do not merge"
+          assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or (result["supervisor_rc"]==0 and result["ready_hold_integrated_rc"]==0 and result["owned_driver_rc"]==0 and result["owned_kr_driver_rc"]==0 and result["kr_hold_rc"]==0 and result["kr_hold_retry_rc"]==0 and result["tqqq_owned_rc"]==0 and result["tqqq_phase_rc"]==0 and result["physical_rc"]==0 and result["urgent_cadence_rc"]==0 and result["owned_minute_rc"]==0 and result["native_terminal_cash_rc"]==0 and result["owned_newcomer_cash_rc"]==0 and result["dedicated_terminal_cash_rc"]==0)),"raw regression or replay failed; do not merge"
           assert result["merge"]["diff_check_rc"]==0,"source whitespace diagnostics remain; do not merge"
           # A proposed resolved tree is useful evidence but never says the
           # independent source heads currently merge cleanly.
