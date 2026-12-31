@@ -44,7 +44,7 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
             return "CASH_REFRESH_EVIDENCE_UNPROVEN"
         native_us=_us_source is not None or _us_scope is not None or _us_clock is not None
         if native_us:
-            from .us_buy_cash_source import source_identity_current,source_clock_current
+            from .us_buy_cash_source import source_identity_current,source_clock_current,native_us_cash_domain,native_us_cash_aliases,USBuyCashSource
             if (cancellation is not None or _kr_source is not None or not callable(_us_clock)
                     or not source_identity_current(_us_source,_us_scope,identity,proof,_us_clock())):
                 return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
@@ -67,7 +67,8 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
         try: debit,fee,spendable=(_micros(x,proof.currency) for x in (proof.debit,proof.fee,proof.spendable))
         except ValueError:return "CASH_REFRESH_AMOUNT_UNPROVEN"
         body=dict(action=identity.action_key,symbol=symbol,attempt_id=attempt_id,proof={k:str(v) if isinstance(v,Decimal) else v for k,v in asdict(proof).items()})
-        if native_us:body["native_us_terminal"]="US_NATIVE_TERMINAL_BUY_CASH_V1"
+        if native_us:body["native_us_terminal"]=native_us_cash_domain(_us_source)
+        native_standard=native_us and type(_us_source) is USBuyCashSource
         if cancellation is not None:body["cancellation"]={k:v.isoformat() if k=="trade_date" else v for k,v in asdict(cancellation).items()}
         digest=_digest(body)
         with self.engine.begin() as c:
@@ -116,7 +117,7 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                     replay_e=c.execute(sa.select(evidence).where(
                         evidence.c.evidence_id==replay_app["last_evidence_id"])).mappings().one_or_none()
                     from .original_ack_identity import original_ack_aliases
-                    aliases=original_ack_aliases("US",ak["broker_order_no"])
+                    aliases=native_us_cash_aliases(_us_source,ak["broker_order_no"])
                     if (replay_e is None or not all(ak[x]==v for x,v in {**physical,
                             "side":"BUY","trade_date":identity.trade_date,"exchange":proof.exchange,
                             "client_key":r["client_key"]}.items())
@@ -152,9 +153,9 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
             t=c.execute(sa.select(self.g.attempts).where(self.g.attempts.c.attempt_id==attempt_id)).mappings().one_or_none()
             from .original_ack_identity import original_ack_aliases
             ack_fields={**physical,"side":"BUY","trade_date":identity.trade_date,"exchange":proof.exchange,"client_key":r["client_key"]}
-            if not native_us:ack_fields["broker_order_no"]=proof.broker_order_no
+            if not native_standard:ack_fields["broker_order_no"]=proof.broker_order_no
             if (ack is None or any(ack[k]!=v for k,v in ack_fields.items())
-                    or native_us and proof.broker_order_no not in original_ack_aliases("US",ack["broker_order_no"])
+                    or native_standard and proof.broker_order_no not in original_ack_aliases("US",ack["broker_order_no"])
                     or a is None or a["target_qty"]!=r["qty"] or a["cumulative_filled_qty"]!=filled
                     or t is None or t["action_key"]!=identity.action_key or not t["authoritative"]
                     or t["client_order_key"]!=r["client_key"] or t["requested_qty"]!=r["qty"] or t["cumulative_filled_qty"]!=filled):
@@ -178,7 +179,7 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                 if ledger["applied_qty"]!=filled or ledger["priced_qty"]!=filled or _micros(ledger["applied_notional"],proof.currency)!=debit:
                     return "CASH_REFRESH_LEDGER_UNPROVEN"
                 e=c.execute(sa.select(evidence).where(evidence.c.evidence_id==ledger["last_evidence_id"])).mappings().one_or_none()
-                if (e is None or (e["broker_order_no"] not in original_ack_aliases("US",ack["broker_order_no"]) if native_us
+                if (e is None or (e["broker_order_no"] not in original_ack_aliases("US",ack["broker_order_no"]) if native_standard
                         else e["broker_order_no"]!=proof.broker_order_no) or e["settlement_key"]!=ledger["settlement_key"]
                         or e["side"]!="BUY" or e["confirmed_cumulative_qty"]!=filled or e["evidence_type"]!="KIS_ORDER_CUMULATIVE_ACTUAL"):
                     return "CASH_REFRESH_LEDGER_UNPROVEN"
@@ -198,7 +199,7 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                     receipts=[x for x in receipt_rows if verify_us_terminal_cash_source(
                         _us_source,scope=_us_scope,identity=identity,symbol=symbol,attempt_id=attempt_id,
                         proof=proof,now=_us_clock(),ack=ack,reservation=r,ledger=ledger,economic=e,receipt=x)]
-                    aliases=original_ack_aliases("US",ack["broker_order_no"])
+                    aliases=native_us_cash_aliases(_us_source,ack["broker_order_no"])
                     if len(receipts)!=1 or c.execute(sa.select(self.g.ack_bindings.c.attempt_id).where(
                             self.g._where(self.g.ack_bindings,{k:ack[k] for k in ("market","account","trade_date","exchange")}),
                             self.g.ack_bindings.c.broker_order_no.in_(aliases),
