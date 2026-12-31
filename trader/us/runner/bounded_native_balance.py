@@ -14,11 +14,12 @@ def _scope(scope):
     from trader.us.db.repos import _us_execution_claim_scope
     from trader.us.utils.session_guard import _child_fence_scope
     exact=_us_execution_claim_scope()
+    epoch=str(exact.get("trading_epoch_id") or "").strip()
     if (_child_fence_scope("practice")!=scope or exact.get("env")!="practice"
             or exact.get("market")!="US" or exact.get("account_id")!=scope["account_digest"]
-            or not exact.get("trading_epoch_id")):
-        raise ValueError("native scope changed")
-    return str(exact["trading_epoch_id"])
+            or not epoch or epoch.startswith("legacy-unscoped-")):
+        raise ValueError("native active scope changed or unavailable")
+    return epoch
 
 def _identity(scope,context,nonce):
     d=dict(scope=scope,epoch=_scope(scope),trade_date=str(context.trade_date),

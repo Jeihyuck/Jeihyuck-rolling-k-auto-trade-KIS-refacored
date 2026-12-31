@@ -147,3 +147,29 @@ def test_serial_retry_policy_and_parent_priority():
     at=source.index("if _native_balance_retry.pending_slot is not None:")
     assert source.rfind("if _active_protective_followup is not None:",0,at)>0
     assert source.rfind("if (_entry_profit_followup is not None",0,at)>0
+
+
+
+def test_no_active_epoch_cannot_launch_or_consume_native_balance(scope,amgn_pg_engine,monkeypatch):
+    from trader.us.runner import bounded_native_balance as b
+    from trader.us.db.repos import _us_execution_claim_scope
+    ctx=_ctx("epoch-still-active")
+    receipt=b.read_bounded(env="practice",admitted_scope=scope,context=ctx,timeout=15.,_source_reader=_spawn_native)
+    assert receipt.identity["epoch"]==EPOCH
+    before=copy.deepcopy(ctx.balance_snapshot);prewarm=[]
+    provider=SimpleNamespace(_tick_context=ctx,_prewarm_verified_us_holdings=lambda *a:prewarm.append(a))
+    # Close only the isolated disposable fixture epoch. The production
+    # repository's historical compatibility fallback is not active authority.
+    with amgn_pg_engine.begin() as conn:
+        conn.execute(text("UPDATE trading_epochs SET status='CLOSED',ended_at=now() WHERE trading_epoch_id=:e"),{"e":EPOCH})
+    assert _us_execution_claim_scope()["trading_epoch_id"]=="legacy-unscoped-0052"
+    with pytest.raises(b.NativeBalanceUnavailable) as denied:
+        receipt.consume(provider)
+    assert str(denied.value)=="NATIVE_BALANCE_RECEIPT_SCOPE_UNVERIFIED" and denied.value.reaped
+    assert ctx.balance_snapshot==before and not prewarm
+    launched=[]
+    monkeypatch.setattr(b,"_context",lambda:launched.append(True))
+    with pytest.raises(b.NativeBalanceUnavailable) as denied:
+        b.read_bounded(env="practice",admitted_scope=scope,context=_ctx("no-active-epoch"),
+                       timeout=15.,_source_reader=_spawn_native)
+    assert str(denied.value)=="NATIVE_BALANCE_SCOPE_UNVERIFIED" and denied.value.reaped and not launched
