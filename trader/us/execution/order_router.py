@@ -3196,10 +3196,18 @@ def route_order(
         state: str, filled_qty: int | None, *, authoritative: bool,
     ) -> str | None:
         try:
+            _native_tp_created_boundary = (
+                state == "SUBMITTED" and _native_kis and account_env == "practice"
+                and side == "SELL"
+                and str(intent.get("strategy_owner") or lifecycle_meta.get("strategy_owner") or "").upper()=="US_STANDARD"
+                and (intent.get("meta") or {}).get("tp_pending_deferred_to_claim") is True
+            )
             record_execution_action_observation(
                 claim_identity, attempt_id=intent["submit_attempt_id"],
                 state=state, cumulative_filled_qty=filled_qty,
                 authoritative=authoritative,
+                **({"_native_us_tp_pre_io":{"client_order_key":str(order_key or ""),
+                                           "requested_qty":int(qty)}} if _native_tp_created_boundary else {}),
             )
             return None
         except Exception as exc:

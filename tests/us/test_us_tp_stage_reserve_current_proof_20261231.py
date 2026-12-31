@@ -84,10 +84,11 @@ def seed(e,p,*,partial=False,blocked=False):
         c.execute(text("""
           INSERT INTO us_execution_claims(action_key,env,account_id,market,trading_epoch_id,
           strategy_owner,lifecycle_id,action,target_qty,filled_qty_before_attempt,
-          action_state,active_attempt_id,trade_date)
+          action_state,active_attempt_id,trade_date,action_instance)
           VALUES (:action,'practice',:account,'US',:epoch,'US_STANDARD',:cycle,'tp1',
-                  :target,:filled,'IN_FLIGHT',:attempt,:td)
-        """),{**p,"target":3 if partial else 2,"filled":1 if partial else 0})
+                  :target,:filled,'IN_FLIGHT',:attempt,:td,:instance)
+        """),{**p,"target":3 if partial else 2,"filled":1 if partial else 0,
+               "instance":p.get("action_instance")})
         c.execute(text("""
           INSERT INTO us_execution_attempts(attempt_id,action_key,attempt_no,
           requested_qty,client_order_key,attempt_state,authoritative)
@@ -287,7 +288,7 @@ def test_epoch_rotated_during_lock_wait_prevents_stage_write(amgn_pg_engine,monk
     assert changed[0] and snapshot(e,p) is None
 
 
-def actual_router_case(e,m,arm,suffix,*,foreign_journal=False):
+def actual_router_case(e,m,arm,suffix,*,foreign_journal=False,submit_arm=None,submit_fault=None):
     from unittest.mock import patch
     from trader.us.execution import order_router, order_journal
     from trader.us.execution.tick_context import TickExecutionContext
@@ -321,12 +322,16 @@ def actual_router_case(e,m,arm,suffix,*,foreign_journal=False):
     holder={};posts=[];journal=[];reserve_times=[]
     actual_reserve=repos.reserve_us_profit_capture_stage_after_claim
     actual_verify=repos.verify_us_tp_claim_stage_at_http_boundary
+    actual_observe=repos.record_execution_action_observation
+    submit_times=[];submit_counts=[];callback_times=[]
+    if submit_arm is not None:m.setenv("US_TP_SUBMITTED_HISTORY_PROJECTION",submit_arm)
     cycle="route-stage-cycle-"+suffix
     key="US_PC_route_reserve_tp1_"+suffix
-    def claim(*_args,attempt_id,client_order_key,**_kw):
+    def claim(identity,*_args,attempt_id,client_order_key,**_kw):
         assert client_order_key==key
         p=ids(suffix,symbol="GILD",attempt=attempt_id,key=key,cycle=cycle,
-              action="route-stage-claim-"+suffix)
+              action=identity.action_key if submit_arm is not None else "route-stage-claim-"+suffix)
+        p["action_instance"]=identity.action_instance
         holder["params"]=p
         seed(e,p)
         if foreign_journal:
@@ -343,7 +348,55 @@ def actual_router_case(e,m,arm,suffix,*,foreign_journal=False):
         with patch.object(repos,"_get_engine_or_none",return_value=e), \
              patch.dict(os.environ,{"WSL_RUN_MARKET":"US"}):
             return actual_verify(**kwargs)
-    def observe(*_args,**kwargs):
+    def observe(*args,**kwargs):
+        if submit_arm is not None:
+            if kwargs.get("state")!="SUBMITTED":
+                with patch.object(repos,"_get_engine_or_none",return_value=e), \
+                     patch.dict(os.environ,{"WSL_RUN_MARKET":"US"}):
+                    return actual_observe(*args,**kwargs)
+            assert kwargs.get("_native_us_tp_pre_io")=={"client_order_key":key,"requested_qty":2}
+            p=holder["params"];thrown=[False]
+            def rollback_after_update(conn,cursor,sql,params,ctx,many):
+                if "UPDATE us_execution_attempts SET" in sql and not thrown[0]:
+                    thrown[0]=True
+                    raise RuntimeError("fixture post attempted-state write failure")
+            if submit_fault in ("ambiguous_current","prior_ambiguous","superseded","foreign_account","changed_key","changed_qty"):
+                with e.begin() as c:
+                    if submit_fault=="ambiguous_current":
+                        c.execute(text("UPDATE us_execution_claims SET action_state='UNCERTAIN' WHERE action_key=:action"),p)
+                        c.execute(text("UPDATE us_execution_attempts SET attempt_state='UNRESOLVED' WHERE attempt_id=:attempt"),p)
+                    elif submit_fault=="foreign_account":
+                        c.execute(text("UPDATE us_execution_claims SET account_id='foreign' WHERE action_key=:action"),p)
+                    elif submit_fault=="changed_key":
+                        c.execute(text("UPDATE us_execution_attempts SET client_order_key='foreign' WHERE attempt_id=:attempt"),p)
+                    elif submit_fault=="changed_qty":
+                        c.execute(text("UPDATE us_execution_attempts SET requested_qty=3 WHERE attempt_id=:attempt"),p)
+                    else:
+                        c.execute(text("""
+                            INSERT INTO us_execution_attempts(attempt_id,action_key,attempt_no,
+                                requested_qty,client_order_key,attempt_state,authoritative)
+                            VALUES (:other,:action,:num,2,:other_key,'UNRESOLVED',FALSE)
+                        """),{**p,"other":p["attempt"]+"-foreign","other_key":p["key"]+"-foreign",
+                               "num":0 if submit_fault=="prior_ambiguous" else 2})
+            if submit_fault=="rollback":event.listen(e,"after_cursor_execute",rollback_after_update)
+            count={"sql":0,"checkout":0}
+            def count_sql(*_):count["sql"]+=1
+            def count_checkout(*_):count["checkout"]+=1
+            event.listen(e,"before_cursor_execute",count_sql)
+            event.listen(e.pool,"checkout",count_checkout)
+            try:
+                with patch.object(repos,"_get_engine_or_none",return_value=e), \
+                     patch.dict(os.environ,{"WSL_RUN_MARKET":"US"}):
+                    started=time.perf_counter()
+                    return actual_observe(*args,**kwargs)
+            finally:
+                submit_times.append(1000*(time.perf_counter()-started))
+                submit_counts.append(count)
+                event.remove(e,"before_cursor_execute",count_sql)
+                event.remove(e.pool,"checkout",count_checkout)
+                if submit_fault=="rollback":
+                    event.remove(e,"after_cursor_execute",rollback_after_update)
+                    assert thrown[0]
         if kwargs.get("state")=="SUBMITTED":
             with e.begin() as c:
                 c.execute(text("UPDATE us_execution_attempts SET attempt_state='SUBMITTED' WHERE attempt_id=:attempt"),
@@ -368,7 +421,9 @@ def actual_router_case(e,m,arm,suffix,*,foreign_journal=False):
                     "_quote_asof_epoch":time.time(),"output":{"last":"104"}}
         def place_us_sell_order(self,symbol,exchange,qty,price):
             assert self.callback is not None
-            self.callback()
+            started=time.perf_counter()
+            try:self.callback()
+            finally:callback_times.append(1000*(time.perf_counter()-started))
             posts.append((symbol,qty,price))
             return {"ok":True,"order_no":"fixture-fake-"+suffix}
     m.setattr(order_router,"NativeKisUSClient",FakeNativeBroker)
@@ -394,13 +449,35 @@ def actual_router_case(e,m,arm,suffix,*,foreign_journal=False):
         assert result.get("broker_submit") is False and not posts,result
         assert snapshot(e,holder["params"]) is None
         assert "BROKER_SUBMIT_ABORTED_PRE_IO" in journal
+    elif submit_fault:
+        assert result.get("broker_submit") is False and not posts,result
+        assert "BROKER_SUBMIT_ABORTED_PRE_IO" in journal
+        with e.connect() as c:
+            attempt=c.execute(text("SELECT attempt_state FROM us_execution_attempts WHERE attempt_id=:attempt"),holder["params"]).scalar_one()
+            # Existing recovery may leave the stage fenced; it must not claim
+            # that a wrong/latest/uncertain attempt newly reached SUBMITTED.
+            assert attempt==("UNRESOLVED" if submit_fault=="ambiguous_current" else "CREATED"),attempt
     else:
         assert result["status"]=="ACK",result
         assert posts==[("GILD",2,104.)]
         row=snapshot(e,holder["params"])
         assert row["stage_status"]=="PENDING" and row["requested_qty"]==2
         assert "BROKER_ACK_RECEIVED" in journal
-    return dict(route_ms=elapsed,reserve_ms=reserve_times[0])
+    result_times=dict(route_ms=elapsed,reserve_ms=reserve_times[0])
+    if submit_arm is not None:
+        assert len(submit_times)==len(submit_counts)==len(callback_times)==1
+        result_times["submit_claim_ms"]=submit_times[0]
+        result_times["callback_ms"]=callback_times[0]
+        result_times["submit_sql"]=submit_counts[0]["sql"]
+        result_times["submit_checkout"]=submit_counts[0]["checkout"]
+        if not submit_fault:
+            with e.connect() as c:
+                row=c.execute(text("""SELECT c.action_state,a.attempt_state,c.target_qty,a.requested_qty
+                    FROM us_execution_claims c JOIN us_execution_attempts a ON a.action_key=c.action_key
+                    WHERE a.attempt_id=:attempt"""),holder["params"]).mappings().one()
+                assert row["action_state"]=="IN_FLIGHT" and row["attempt_state"]=="ACKED"
+                assert row["target_qty"]==row["requested_qty"]==2
+    return result_times
 
 @pytest.mark.skipif(os.getenv("US_TP_RESERVE_PERFORMANCE")!="1",
                     reason="mandatory dedicated full router synthetic performance replay")
@@ -422,3 +499,59 @@ def test_actual_router_rejects_foreign_journal_before_fake_http(amgn_pg_engine,m
     e=amgn_pg_engine;init(e,monkeypatch)
     with monkeypatch.context() as m:
         actual_router_case(e,m,"1","foreign",foreign_journal=True)
+
+
+@pytest.mark.parametrize("arm",["0","1"])
+def test_locked_active_tp_submit_native_partial_retry_economics(amgn_pg_engine,monkeypatch,arm):
+    from trader.execution_state import SemanticActionIdentity
+    from datetime import date
+    e=amgn_pg_engine;init(e,monkeypatch)
+    monkeypatch.setenv("US_TP_SUBMITTED_HISTORY_PROJECTION",arm)
+    identity=SemanticActionIdentity("practice",HASH,"US",EPOCH,"US_STANDARD",
+             "submit-proof-partial","tp1",date.fromisoformat(TD))
+    p=ids(0,cycle=identity.lifecycle_id,action=identity.action_key)
+    seed(e,p,partial=True)
+    assert reserve(p)
+    transition=lambda:repos.record_execution_action_observation(identity,attempt_id=p["attempt"],
+        state="SUBMITTED",cumulative_filled_qty=None,authoritative=False,_native_us_tp_pre_io={"client_order_key":p["key"],"requested_qty":p["qty"]})
+    transition()
+    with e.connect() as c:
+        row=c.execute(text("""
+            SELECT c.action_state,c.active_attempt_id,c.filled_qty_before_attempt,c.target_qty,
+                   a.attempt_state,a.requested_qty,a.authoritative
+              FROM us_execution_claims c JOIN us_execution_attempts a ON a.action_key=c.action_key
+             WHERE a.attempt_id=:attempt
+        """),p).mappings().one()
+        assert row["action_state"]=="IN_FLIGHT" and row["active_attempt_id"]==p["attempt"]
+        assert row["filled_qty_before_attempt"]==1 and row["target_qty"]==3
+        assert row["attempt_state"]=="SUBMITTED" and row["requested_qty"]==2 and row["authoritative"] is False
+    with pytest.raises(RuntimeError,match="US_TP_NATIVE_SUBMIT_ATTEMPT_FENCED"):
+        transition()  # cannot re-arm a possibly-sent attempt by repeating SUBMITTED
+    assert snapshot(e,p)["cumulative_filled_qty"]==1
+
+@pytest.mark.parametrize("fault",["ambiguous_current","prior_ambiguous","superseded","foreign_account","changed_key","changed_qty","rollback"])
+@pytest.mark.parametrize("arm",["0","1"])
+def test_native_tp_active_claim_changed_or_rolled_back_never_reaches_http(amgn_pg_engine,monkeypatch,fault,arm):
+    e=amgn_pg_engine;init(e,monkeypatch)
+    with monkeypatch.context() as m:
+        actual_router_case(e,m,"1",fault+arm,submit_arm=arm,submit_fault=fault)
+
+@pytest.mark.skipif(os.getenv("US_TP_RESERVE_PERFORMANCE")!="1",
+                    reason="mandatory dedicated actual callback native PG benchmark")
+def test_actual_callback_active_tp_submit_history_full_route(amgn_pg_engine,monkeypatch):
+    e=amgn_pg_engine;init(e,monkeypatch)
+    rng=random.Random(872)
+    samples={"0":[],"1":[]}
+    arms=[["0","1"],["1","0"]]*15;rng.shuffle(arms)
+    for n,pair in enumerate([["0","1"]]+arms):
+        results={}
+        for arm in pair:
+            with monkeypatch.context() as m:
+                result=actual_router_case(e,m,"1",f"submit-{n}-{arm}",submit_arm=arm)
+            results[arm]=result
+            if n:samples[arm].append(result)
+        assert results["0"]["submit_sql"]-results["1"]["submit_sql"]==2
+        assert results["0"]["submit_checkout"]==results["1"]["submit_checkout"]==1
+    print("US_TP_SUBMITTED_FULL_CALLBACK_REAL_PG",{
+        arm:{k:stats([r[k] for r in rows]) for k in rows[0]}
+        for arm,rows in samples.items()})

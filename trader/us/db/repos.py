@@ -404,11 +404,13 @@ def claim_execution_action(identity: Any, *, attempt_id: str, requested_qty: int
 
 def record_execution_action_observation(identity: Any, *, attempt_id: str, state: str,
                                         cumulative_filled_qty: int | None,
-                                        authoritative: bool, _conn: Any = None):
+                                        authoritative: bool, _conn: Any = None,
+                                        _native_us_tp_pre_io: dict | None = None):
     return _execution_claim_repo().record_observation(
         identity, attempt_id=attempt_id, state=state,
         cumulative_filled_qty=cumulative_filled_qty,
         authoritative=authoritative, _conn=_conn,
+        **({"_native_us_tp_pre_io":_native_us_tp_pre_io} if _native_us_tp_pre_io is not None else {}),
     )
 
 
