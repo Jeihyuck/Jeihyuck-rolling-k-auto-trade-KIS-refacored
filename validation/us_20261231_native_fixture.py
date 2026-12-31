@@ -983,6 +983,36 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                     result=real.consume(provider);assert result["balance_authoritative"] is True
                                     with pytest.raises(bounded.NativeBalanceUnavailable):real.consume(provider)
                                 finally:provider._tick_context=oldctx
+                                # Real reconcile boundary must propagate typed receipt
+                                # failure rather than return a fallback TEMP_ERROR.
+                                from trader.us.execution.reconcile import reconcile_positions
+                                provider._tick_context=new_context("wrong-reconcile-tick")
+                                try:
+                                    with pytest.raises(bounded.NativeBalanceUnavailable):
+                                        reconcile_positions(provider=provider,trade_date=TD,bounded_native_receipt=real)
+                                finally:provider._tick_context=oldctx
+                                def generic_failure(*a,**kw):
+                                    raise RuntimeError("fixture unclassified source failure")
+                                for owner,key in ((bounded,"_scope"),(bounded.socket,"socketpair"),(bounded,"_context")):
+                                    with monkeypatch.context() as fault:
+                                        fault.setattr(owner,key,generic_failure)
+                                        with pytest.raises(bounded.NativeBalanceUnavailable) as failed:
+                                            bounded.read_bounded(env="practice",admitted_scope=guard_admitted,
+                                                context=new_context("construction-failure"),timeout=15.,
+                                                _source_reader=spawn_synthetic_native_source)
+                                        assert failed.value.reaped, key
+                                class AmbiguousProcess:
+                                    def start(self):raise RuntimeError("fixture process creation ambiguity")
+                                    def is_alive(self):raise RuntimeError("fixture process state unknown")
+                                class AmbiguousContext:
+                                    def Process(self,*a,**kw):return AmbiguousProcess()
+                                with monkeypatch.context() as fault:
+                                    fault.setattr(bounded,"_context",lambda:AmbiguousContext())
+                                    with pytest.raises(bounded.NativeBalanceUnavailable) as failed:
+                                        bounded.read_bounded(env="practice",admitted_scope=guard_admitted,
+                                             context=new_context("process-unknown"),timeout=15.,_source_reader=spawn_synthetic_native_source)
+                                    assert failed.value.reaped is False
+                                print("US_BOUNDED_TYPED_FAULTS="+json.dumps(dict(typed_scope=True,typed_socketpair=True,typed_context=True,typed_reconcile=True,unverified_process_fences=True)),flush=True)
                                 # Spawned read-only worker ignores TERM. Hard
                                 # deadline escalates and verified reap.
                                 pidpath=tmp_path/"spawn-reader-pid"
