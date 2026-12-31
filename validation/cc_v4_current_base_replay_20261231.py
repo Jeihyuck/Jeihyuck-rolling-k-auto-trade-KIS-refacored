@@ -243,11 +243,44 @@ def run():
     assert set(text(root,"diff","--name-only",pre_kr,"HEAD").splitlines())==set(kr_files)
     assert git(root,"merge-base","--is-ancestor",kr_latest,"HEAD",check=False).returncode==0
     assert text(root,"status","--porcelain")==""
+    # Exact #862 dependent Draft source; its temporary composite BASE is
+    # never a merge target. Check its own eight-file delta only.
+    close_controller_base="b64cdd2798093b82fb491d0134065ace86e8c59e"
+    close_controller="0c4b5df61c24022144654ad648a15476dac48331"
+    close_controller_files=[".github/workflows/cc-v4-owned-automatic-close-controller.yml","tests/compact_core_v4_db/owned_close_controller_fixture.py","tests/compact_core_v4_db/test_owned_close_controller.py","trader/compact_core_v4/boundary_recovery.py","trader/compact_core_v4/cancel_recovery.py","trader/compact_core_v4/isolated_us_session_driver.py","trader/compact_core_v4/owned_close_controller.py","trader/compact_core_v4/us_sell_cash_refresh.py"]
+    assert git(root,"merge-base","--is-ancestor",CLOSE,close_controller_base,check=False).returncode==0
+    assert git(root,"merge-base","--is-ancestor",close_controller_base,close_controller,check=False).returncode==0
+    assert text(root,"diff","--name-only",close_controller,"ccaa0ce560830b36709066674f49da2d9637d854")==""
+    assert set(text(root,"diff","--name-only",close_controller_base,close_controller).splitlines())==set(close_controller_files)
+    for path in kr_files:assert text(root,"rev-parse",close_controller_base+":"+path)==text(root,"rev-parse",kr_latest+":"+path)
+    pre_controller=text(root,"rev-parse","HEAD")
+    pre_controller_tree=text(root,"rev-parse","HEAD^{tree}")
+    assert pre_controller_tree=="14e6720999ee5cc2dce39ed82c36decf04dc426c"
+    with tempfile.TemporaryDirectory(prefix="exact-owned-close-patch-") as tmp:
+        other=pathlib.Path(tmp)/"expected"
+        git(root,"worktree","add","--detach",str(other),pre_controller)
+        try:
+            patch=git(root,"diff","--binary","--full-index",close_controller_base,close_controller).stdout
+            patch_path=pathlib.Path(tmp)/"exact.patch";patch_path.write_text(patch)
+            git(other,"apply","--check",str(patch_path))
+            git(other,"apply","--index",str(patch_path))
+            expected_controller_tree=text(other,"write-tree")
+        finally:
+            git(root,"worktree","remove","--force",str(other))
+    result=git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid",
+        "merge","--no-ff","--no-edit",close_controller,check=False)
+    log.append({"pin":close_controller,"raw_rc":result.returncode,"raw_log":result.stdout})
+    print("V4_LATEST_OWNED_CLOSE_RAW_STEP="+json.dumps(log[-1]),flush=True)
+    assert result.returncode==0 and not text(root,"diff","--name-only","--diff-filter=U")
+    assert text(root,"rev-parse","HEAD^{tree}")==expected_controller_tree
+    assert set(text(root,"diff","--name-only",pre_controller,"HEAD").splitlines())==set(close_controller_files)
+    assert git(root,"merge-base","--is-ancestor",close_controller,"HEAD",check=False).returncode==0
+    assert text(root,"status","--porcelain")==""
     report={"historical_tree":HISTORICAL_TREE,"historical_head":historical,"approved_base":BASE,
         "retargets":RETARGETS,"retarget_tree":retarget_tree,"admission":ADMISSION,
         "prior_current_tree":prior_current,"ci_caps":CI_CAPS,"scope_diag":SCOPE_DIAG,"phase":PHASE,"phase_base":PHASE_BASE,"close":CLOSE,"close_base":CLOSE_BASE,
         "current_tree":text(root,"rev-parse","HEAD^{tree}"),"current_head":text(root,"rev-parse","HEAD"),
-        "previous_proposed_tree":previous_tree,"latest_approved_base":latest,"latest_retarget_837":current_837,"latest_retarget_834":current_834,"kr_hold_latest":kr_latest,"kr_hold_prior":kr_prior,"pre_kr_tree":pre_kr_tree,"expected_kr_tree":expected_kr_tree,"raw_steps":log,"production_delta_from_historical":[ADMISSION_SOURCE,*PHASE_FILES[2:],*CLOSE_FILES[3:]],"test_delta_from_historical":[STALE_TEST,STALE_WORKFLOW,ADMISSION_TEST,CI_PATH,SCOPE_TEST,*PHASE_FILES[:2],*CLOSE_FILES[:3]]}
+        "previous_proposed_tree":previous_tree,"latest_approved_base":latest,"latest_retarget_837":current_837,"latest_retarget_834":current_834,"kr_hold_latest":kr_latest,"kr_hold_prior":kr_prior,"pre_kr_tree":pre_kr_tree,"expected_kr_tree":expected_kr_tree,"close_controller":close_controller,"close_controller_base":close_controller_base,"pre_controller_tree":pre_controller_tree,"expected_controller_tree":expected_controller_tree,"raw_steps":log,"production_delta_from_historical":[ADMISSION_SOURCE,*PHASE_FILES[2:],*CLOSE_FILES[3:]],"test_delta_from_historical":[STALE_TEST,STALE_WORKFLOW,ADMISSION_TEST,CI_PATH,SCOPE_TEST,*PHASE_FILES[:2],*CLOSE_FILES[:3]]}
     pathlib.Path(args.report).write_text(json.dumps(report,indent=2))
     print("V4_CURRENT_BASE_UNION="+json.dumps(report),flush=True)
 
