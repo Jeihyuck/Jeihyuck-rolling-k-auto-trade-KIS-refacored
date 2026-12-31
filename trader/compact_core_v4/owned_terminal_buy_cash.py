@@ -158,7 +158,7 @@ def _discover(rt,*,dedicated_tqqq=False):
             out.append(TerminalCashCandidate(identity,row["symbol"],row["attempt_id"],row["client_key"],
                 row["qty"],Decimal(row["filled_cost_micros"])/1_000_000,row["fee_micros"],row["exchange"],
                 row["broker_order_no"],cash.snapshot_id,cash.revision,rt._writer_term,row["digest"]))
-        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,SettlementConflict,sa.exc.SQLAlchemyError):continue
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,SettlementConflict):continue
     return tuple(out)
 
 

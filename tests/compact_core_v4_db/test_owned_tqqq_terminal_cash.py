@@ -37,6 +37,7 @@ from trader.compact_core_v4.tqqq_custody_activation import TQQQBalanceWitness,ba
 from test_balance_poll import witness
 
 BASELINE=os.getenv("CC_V4_OWNED_TQQQ_CASH_BASELINE")=="1"
+FAULT_BASELINE=os.getenv("CC_V4_OWNED_TQQQ_LINK_FAULT_BASELINE")=="1"
 
 class OwnedTQQQCash(native.TQQQRuntime):
     def setUp(self):
@@ -236,6 +237,12 @@ class OwnedTQQQCash(native.TQQQRuntime):
         if cash:self.cash_clock[0]+=seconds
         if balance:self.balance_clock[0]+=seconds
 
+    def advance_cash_due(self):
+        from math import ceil
+        due=self.dedicated.health()["next_due_monotonic"]
+        self.assertIsNotNone(due)
+        self.advance(max(1,ceil(due-self.cash_clock[0])),balance=False)
+
     def partial_no_source(self):
         self.advance(1)
         self.until(lambda:self.ordinary.health()["status"]=="NO_TERMINAL_BUY")
@@ -364,10 +371,10 @@ class OwnedTQQQCash(native.TQQQRuntime):
         self.assertEqual((0,0),(self.book_reads,self.cash_reads));self.assertEqual(before,self.state())
         self.block_balance=False;self.balance_release.set()
         self.until(lambda:self.balance_cadence.health()["original_observed_at"]==self.now.isoformat())
-        self.bad_book=True;self.advance(10,balance=False)
+        self.bad_book=True;self.advance_cash_due()
         self.until(lambda:self.dedicated.health()["status"]=="TERMINAL_BOOK_FEE_UNPROVEN")
         self.assertEqual((1,0),(self.book_reads,self.cash_reads));self.assertEqual(before,self.state())
-        self.bad_book=False;self.block_book=True;self.advance(10,balance=False)
+        self.bad_book=False;self.block_book=True;self.advance_cash_due()
         self.assertTrue(self.book_entered.wait(10))
         self.assertEqual("TERMINAL_CASH_OWNER_FENCED",self.dedicated.step(self.driver))
         prior_reads=self.balance_reads;self.advance(10,cash=False)
@@ -443,6 +450,35 @@ class OwnedTQQQCash(native.TQQQRuntime):
     def test_owned_dedicated_post_clock_wait_expiry_rolls_back(self):
         if BASELINE:self.skipTest("candidate only")
         self.late_source(False)
+
+    def test_owned_dedicated_discovery_db_fault_truthful(self):
+        if BASELINE:self.skipTest("dedicated candidate only")
+        self.prepare_partial(True);self.partial_no_source();before=self.full_receipt()
+        from threading import current_thread
+        hits=[];codes=[]
+        names=(self.g.dispatch_journal.name,self.runtime._buy.outcomes.name,self.buy.reserved.name)
+        def fault(conn,cursor,statement,parameters,ctx,many):
+            if current_thread().name=="cc-v4-native_tqqq_terminal_cash" and not hits and all(n in statement for n in names):
+                hits.append(1)
+                # Real deterministic PG failure on the exact read-only
+                # linked possible-send proof, not a mocked success/error flag.
+                return "SELECT 1/0",()
+            return statement,parameters
+        def report(ctx):
+            code=getattr(ctx.original_exception,"pgcode",None)
+            if code:codes.append(code)
+        sa.event.listen(self.engine,"before_cursor_execute",fault,retval=True)
+        sa.event.listen(self.engine,"handle_error",report)
+        try:
+            self.advance_cash_due()
+            expected="NO_TERMINAL_BUY" if FAULT_BASELINE else "TERMINAL_CASH_SOURCE_UNPROVEN"
+            self.until(lambda:hits==[1] and "22012" in codes and self.dedicated.health()["status"]==expected)
+        finally:
+            sa.event.remove(self.engine,"handle_error",report);sa.event.remove(self.engine,"before_cursor_execute",fault)
+        self.assertEqual(before,self.state());self.assertEqual((0,0),(self.book_reads,self.cash_reads))
+        self.advance_cash_due();self.verify_terminal_owned(before)
+        print("OWNED_TQQQ_LINK_DB_FAULT",dict(load=self.load,old_false_empty=FAULT_BASELINE,actual_sqlstate22012=True,
+            source_reads_on_error=0,fresh_terminal_once=True,duplicates=0),flush=True)
 
 for _n in dir(native.TQQQRuntime):
     if _n.startswith("test_"):setattr(OwnedTQQQCash,_n,None)

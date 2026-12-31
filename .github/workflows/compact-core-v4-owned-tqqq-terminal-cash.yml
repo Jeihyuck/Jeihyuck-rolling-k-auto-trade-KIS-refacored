@@ -60,6 +60,20 @@ jobs:
           r=unittest.TextTestRunner(verbosity=2).run(suite)
           assert r.testsRun==12 and not r.skipped and r.wasSuccessful()
           PY
+      - name: Exact prior dedicated worker transient DB proof failure diagnosis
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/tqqq-fault-old" dbe6c78daf5c119a56a6f99c874f431a943216e9
+          cp tests/compact_core_v4_db/test_owned_tqqq_terminal_cash.py "$RUNNER_TEMP/tqqq-fault-old/tests/compact_core_v4_db/"
+          cd "$RUNNER_TEMP/tqqq-fault-old"
+          git diff --exit-code HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_OWNED_TQQQ_LINK_FAULT_BASELINE=1 CC_V4_TQQQ_CASH_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_dedicated_discovery_db_fault_truthful")
+          r=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert r.testsRun==1 and not r.skipped and r.wasSuccessful()
+          PY
       - name: Actual dedicated ownership full lifecycle, shared physical guard and final clock/owner rollback
         run: |
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_TQQQ_CASH_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
@@ -70,9 +84,10 @@ jobs:
             "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_existing_cycle_cash_then_next_native_unit",
             "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_initial_cycle_cash_no_inferred_custody",
             "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_dedicated_late_owner_revocation_rolls_back",
-            "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_dedicated_post_clock_wait_expiry_rolls_back"])
+            "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_dedicated_post_clock_wait_expiry_rolls_back",
+            "test_owned_tqqq_terminal_cash.OwnedTQQQCash.test_owned_dedicated_discovery_db_fault_truthful"])
           r=unittest.TextTestRunner(verbosity=2).run(suite)
-          assert r.testsRun==4 and not r.skipped and r.wasSuccessful()
+          assert r.testsRun==5 and not r.skipped and r.wasSuccessful()
           PY
   broad-pg:
     runs-on: ubuntu-latest
