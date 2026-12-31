@@ -86,7 +86,12 @@ class OwnedCloseFixture(prior.LateNativeCloseBaseline):
         self.assertIsNotNone(submitted.tzinfo)
         h.wave=1;driver=h.create_driver(h.evaluate,blocked=blocked);self.assertTrue(driver.start())
         healthy=h.symbols[2:] if unknown else h.symbols[1:]
-        for s in healthy:h.push(s,100)
+        # Paired CLOSE-specific setup (not an intraday throughput test).
+        # Keep every actual native symbol and unchanged canonical HOLD
+        # requirement, but do not force unrelated known pre-CLOSE contention.
+        for s in healthy:
+            h.push(s,100)
+            h.until(lambda s=s:driver.health()["protection"].get(s,{}).get("count",0)>=1)
         h.until(lambda:all(driver.health()["protection"].get(s,{}).get("count",0)>=1 for s in healthy))
         if blocked:self.assertTrue(h.boundary_entered.wait(10))
         cutoff=rt._protection.window.market_close
