@@ -148,7 +148,7 @@ class KRHoldLockContention(unittest.TestCase):
                 try:
                     self.assertTrue(entered.wait(5))
                     self.assertFalse(inbox.takeover(h.scope,Lane.PB1_PROTECTION,prior_term=1,new_term=2,isolated_owner_stopped=True))
-                    h.t.now+=timedelta(seconds=1);h.wave=2
+                    h.t.now+=timedelta(seconds=1);h.wave=84531
                     h.push(symbol,94);h.w.t+=.1
                     self.assertEqual(1,h.w.bridge.receive_step(received_at=h.t.now,now_mono=h.w.t).queued)
                     self.assertEqual("QUEUED",h.w.bridge.dispatch_one(symbol))
@@ -174,7 +174,7 @@ class KRHoldLockContention(unittest.TestCase):
         self.assertEqual("KR_NATIVE_PROTECTION_NOT_TRIGGERED",h.evaluate(claim).status)
         self.assertEqual(CANONICAL,exact_kr_completion(h.rt,claim,1))
         before=h.event_row(claim)
-        h.t.now+=timedelta(seconds=1);h.wave=2
+        h.t.now+=timedelta(seconds=1);h.wave=84532
         h.push(symbol,94);h.w.t+=.1
         self.assertEqual(1,h.w.bridge.receive_step(received_at=h.t.now,now_mono=h.w.t).queued)
         self.assertEqual("QUEUED",h.w.bridge.dispatch_one(symbol))
