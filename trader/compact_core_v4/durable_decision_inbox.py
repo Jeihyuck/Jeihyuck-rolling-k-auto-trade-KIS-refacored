@@ -54,11 +54,18 @@ class IsolatedDurableDecisionInbox:
           sa.Column("state",sa.String,nullable=False),
           sa.Column("token",sa.String),sa.Column("term",sa.Integer),
           sa.Column("no_order_reason",sa.String(120)),
+          # Optional exact canonical US PB1 HOLD witness; a lower-level fixture
+          # NO_ORDER alone does not satisfy the prepared BUY coverage gate.
+          sa.Column("coverage_proof",sa.JSON),sa.Column("coverage_digest",sa.String(64)),
+          # Claim start is not a completed protection evaluation. Preserve
+          # the fact across retry/takeover; never count it as new HOLD proof.
+          sa.Column("us_protection_started",sa.Boolean,nullable=False,server_default=sa.false()),
           # One independent hard-stop scheduling slot per PB1 symbol. The
           # marker grants no order authority; old regular quotes are retained.
           sa.Column("urgent_hard",sa.Boolean,nullable=False,server_default=sa.false()),
           sa.Index("cc_v4_iso_decision_pending","lane_key","state","id"))
         sa.Index("cc_v4_iso_symbol_pending",self.events.c.lane_key,self.events.c.symbol,self.events.c.state)
+        sa.Index("cc_v4_iso_recent_symbol_proof",self.events.c.lane_key,self.events.c.symbol,self.events.c.state,self.events.c.id)
         claimed=self.events.c.state=="CLAIMED"
         sa.Index("cc_v4_iso_one_claim_per_symbol",self.events.c.lane_key,self.events.c.symbol,
                  unique=True,sqlite_where=claimed,postgresql_where=claimed)
@@ -278,10 +285,11 @@ class IsolatedDurableDecisionInbox:
             token=uuid4().hex
             if original is None:
                 db.execute(table.insert().values(lane_key=k,identity=ident,symbol=e.symbol,payload=payload,
-                    digest=digest,state="CLAIMED",term=term,token=token,urgent_hard=True))
+                    digest=digest,state="CLAIMED",term=term,token=token,urgent_hard=True,
+                    us_protection_started=scope.market=="US"))
             else:
                 if db.execute(table.update().where(table.c.id==original["id"],table.c.state=="PENDING").values(
-                    state="CLAIMED",term=term,token=token,urgent_hard=True)).rowcount!=1:
+                    state="CLAIMED",term=term,token=token,urgent_hard=True,us_protection_started=scope.market=="US")).rowcount!=1:
                     raise RuntimeError("urgent advisory changed under lane lock")
             if not eligible():raise ValueError("urgent native quote no longer current")
             return DurableDecisionClaim(scope,item.lane,term,ident,token,item)
@@ -320,8 +328,11 @@ class IsolatedDurableDecisionInbox:
             if row is None:return None
             item=self._verified_row(row,scope,lane)
             token=uuid4().hex
+            values=dict(state="CLAIMED",token=token,term=term)
+            if scope.market=="US" and lane is Lane.PB1_PROTECTION:
+                values["us_protection_started"]=True
             claim=self.events.update().where(self.events.c.id==row["id"],
-                self.events.c.state=="PENDING").values(state="CLAIMED",token=token,term=term)
+                self.events.c.state=="PENDING").values(**values)
             cursor_changed=per_symbol and cursor!=item.event.symbol
             if cursor_changed and c.dialect.name=="postgresql":
                 # Same account-independent lane lock and transaction; the
@@ -393,12 +404,27 @@ class IsolatedDurableDecisionInbox:
                 state="NO_ORDER",no_order_reason=reason,token=None,term=None))
             return result.rowcount==1
 
+    @staticmethod
+    def us_pb1_term_guard(c,key,*,shared):
+        """Serialize only coverage reads vs term takeover, not quote lanes.
+
+        The prepared BUY already holds the account writer. A PG try-lock
+        never waits behind takeover/claim; SQLite already serializes writers.
+        No lane lock is held by this added guard. A failed takeover can retry.
+        """
+        if c.dialect.name=="sqlite":return True
+        if c.dialect.name!="postgresql":return False
+        k=int.from_bytes(sha256(("CC_V4_US_PB1_TERM:"+key).encode()).digest()[:8],"big",signed=True)
+        fn=sa.func.pg_try_advisory_xact_lock_shared if shared else sa.func.pg_try_advisory_xact_lock
+        return c.execute(sa.select(fn(sa.literal(k,type_=sa.BigInteger)))).scalar_one() is True
+
     def takeover(self,scope,lane,*,prior_term,new_term,isolated_owner_stopped):
         # This explicit input is *not* real process ownership proof. Production
         # takeover needs the real writer/worker authority contract separately.
         if isolated_owner_stopped is not True or type(prior_term) is not int or type(new_term) is not int or new_term<=prior_term:return False
         k=self.key(scope,lane)
         with self.engine.begin() as c:
+            if scope.market=="US" and lane is Lane.PB1_PROTECTION and not self.us_pb1_term_guard(c,k,shared=False):return False
             row=self._lock(c,k)
             if row is None or row["term"]!=prior_term:return False
             c.execute(self.lanes.update().where(self.lanes.c.key==k).values(term=new_term))

@@ -133,7 +133,12 @@ def complete_verified_hold(runtime,claim,*,holdings,position,runner_evidence,
                 return current() and (not original_snapshot or account_balance_current(
                     custody,claim.scope,identity,runtime._writer_term,clock))
             if not current_proof():return "US_PROTECTION_HOLD_UNPROVEN"
-            result=db.execute(e.update().where(*exact).values(state="NO_ORDER",no_order_reason=reason,token=None,term=None))
+            coverage=None
+            if original_snapshot:
+                from .us_prepared_protection import build_hold_coverage
+                coverage=build_hold_coverage(runtime,claim,position,custody,runner_evidence,reason,clock())
+            extra={} if coverage is None else dict(coverage_proof=coverage[0],coverage_digest=coverage[1])
+            result=db.execute(e.update().where(*exact).values(state="NO_ORDER",no_order_reason=reason,token=None,term=None,**extra))
             if not current_proof():raise _HoldFenceChanged()
             return "US_NATIVE_PROTECTION_HOLD_RECORDED" if result.rowcount==1 else "US_ADVISORY_CLAIM_STALE"
     except (_HoldFenceChanged,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):

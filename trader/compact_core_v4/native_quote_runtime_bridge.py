@@ -15,6 +15,7 @@ from .kr_session_runtime import IsolatedKRSessionRuntime,KRInfiniteJointOutcome
 from .durable_decision_inbox import DurableDecisionClaim
 from .decision_inputs import BoundDecisionInput
 from .us_session_runtime import IsolatedUSSessionRuntime
+from .us_prepared_session import IsolatedPreparedUSSessionRuntime
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,7 @@ class BridgeClaim:
 class IsolatedNativeQuoteRuntimeBridge:
     def __init__(self,supervisor,runtime,*,capacity_per_symbol):
         if (type(supervisor) is not IsolatedNativeSocketSupervisor or
-            type(runtime) not in (IsolatedKRSessionRuntime,IsolatedUSSessionRuntime) or
+            type(runtime) not in (IsolatedKRSessionRuntime,IsolatedUSSessionRuntime,IsolatedPreparedUSSessionRuntime) or
             supervisor.owner.scope!=runtime._scope or
             type(capacity_per_symbol) is not int or not 1<=capacity_per_symbol<=4096):
             raise ValueError("one isolated native feed and same-scope runtime required")
@@ -114,7 +115,7 @@ class IsolatedNativeQuoteRuntimeBridge:
         safety remain enforced by the runtime and common gateway.
         """
         rt=self._runtime
-        if type(rt) is not IsolatedUSSessionRuntime or symbol not in rt._workset.pb1_holdings:
+        if type(rt) not in (IsolatedUSSessionRuntime,IsolatedPreparedUSSessionRuntime) or symbol not in rt._workset.pb1_holdings:
             return BridgeClaim("US_URGENT_SCOPE_FENCED")
         if not self._supervisor.gate.is_current(self._supervisor.owner):
             return BridgeClaim("GENERATION_FENCED")
