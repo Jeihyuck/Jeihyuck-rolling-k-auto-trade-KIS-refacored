@@ -331,6 +331,10 @@ class IsolatedUSSessionDriver:
             self._state="STOPPED" if retired else "STOP_UNPROVEN"
             return DriverStop(self._state)
 
+    def _health_clock(self):
+        """Diagnostic only; the runtime still owns all order-policy clocks."""
+        return self._rt._gate.clock()
+
     def _feed_health(self):
         """Memory-only diagnostics; no caller clock under the publisher lock."""
         rt=self._rt;s=self._bridge._supervisor;gate=s.gate
@@ -342,10 +346,10 @@ class IsolatedUSSessionDriver:
         # delay before the final snapshot in the diagnostic age.
         sampled={}
         for symbol in sorted(set(expected)&workers):
-            sampled[symbol]=gate.read(rt._scope,symbol,now=rt._gate.clock(),max_source_age=timedelta(seconds=5),
+            sampled[symbol]=gate.read(rt._scope,symbol,now=self._health_clock(),max_source_age=timedelta(seconds=5),
                 max_observed_age=timedelta(seconds=5),require_two_sided=True)
         clock_started=monotonic()
-        post=rt._gate.clock()
+        post=self._health_clock()
         with gate._lock:
             owner_current=gate._active.get(s.owner.scope)==s.owner
             acks=dict(gate._acks.get(s.owner.scope,{})) if owner_current else {}
@@ -378,7 +382,18 @@ class IsolatedUSSessionDriver:
         end=monotonic();durable_current=checked is not None and end-checked<=2.
         snapshot_recent=end-gate_snapshot<=1.
         roster_current=durable_current and unchanged and not missing and not runtime_missing and required<=set(final_expected)
-        ready=owner_current and self._native_active() and ack_ready and roster_current and snapshot_recent and all(v=="FRESH_NATIVE_TWO_SIDED" for v in feed.values())
+        # No second caller-clock invocation after final measurement. Use
+        # the already observed clock with conservative elapsed time for the
+        # pure session-window check and every captured quote age.
+        conservative_now=post+timedelta(seconds=max(0.,end-clock_started))
+        session_active=not self._stop.is_set() and rt._protection_gate.window.allows(
+            rt._scope,Lane.PB1_PROTECTION,conservative_now)
+        for symbol,q in sampled.items():
+            if feed.get(symbol)=="FRESH_NATIVE_TWO_SIDED" and (
+                    conservative_now-q.event.source_at>timedelta(seconds=5)
+                    or conservative_now-q.event.observed_at>timedelta(seconds=5)):
+                feed[symbol]="FRESH_NATIVE_UNPROVEN"
+        ready=owner_current and session_active and ack_ready and roster_current and snapshot_recent and all(v=="FRESH_NATIVE_TWO_SIDED" for v in feed.values())
         return dict(owner_current=owner_current,subscription_ready=ack_ready,roster_current=roster_current,
             roster_unchanged=unchanged,missing_required=missing,required_symbols=tuple(sorted(required)),
             durable_roster_current=durable_current,durable_held=tuple(sorted(durable)),runtime_missing=runtime_missing,

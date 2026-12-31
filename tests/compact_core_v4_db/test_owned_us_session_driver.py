@@ -326,7 +326,7 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         # local publisher lock or stall another genuine native decision.
         from unittest.mock import patch
         clock_entered=Event();clock_release=Event();clock_calls=[]
-        original_clock=self.c.runtime._gate.clock
+        original_clock=driver._health_clock
         def slow_health_clock():
             if current_thread().name.startswith("health-clock"):
                 clock_calls.append(1)
@@ -334,7 +334,7 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
                     clock_entered.set();self.assertTrue(clock_release.wait(10))
             return original_clock()
         prior=driver.health()["protection"][self.symbols[0]]["count"]
-        with patch.object(self.c.runtime._gate,"clock",side_effect=slow_health_clock),ThreadPoolExecutor(max_workers=1,
+        with patch.object(driver,"_health_clock",side_effect=slow_health_clock),ThreadPoolExecutor(max_workers=1,
                 thread_name_prefix="health-clock") as pool:
             future=pool.submit(driver.health)
             try:
