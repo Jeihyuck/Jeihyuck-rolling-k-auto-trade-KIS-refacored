@@ -133,6 +133,37 @@ class KRBalanceGeneration(unittest.TestCase):
         # simultaneous decision; no DB lock is held across the source read.
         self.assertEqual("BALANCE_SOURCE_VERIFIED",self.refresh(current).source_status)
 
+    def test_new_failure_before_arm_never_creates_possible_send(self):
+        snap=self.old();out=self.reserve_old(snap,"before-arm")
+        self.now+=timedelta(seconds=1)
+        self.assertEqual("BALANCE_SOURCE_UNVERIFIED",self.refresh(self.time_out).source_status)
+        permit=self.arm(out,snap)
+        if os.getenv("CC_V4_KR_BALANCE_EXPECT_OLD")=="1":
+            self.assertIsNotNone(permit)
+            self.assertEqual(1,self.count(self.g.dispatch_journal))
+            return
+        self.assertIsNone(permit)
+        self.assertEqual(0,self.count(self.g.dispatch_journal))
+        self.restart()
+        self.assertIsNone(self.arm(out,snap))
+        with self.engine.connect() as db:
+            self.assertEqual("CREATED",db.execute(sa.select(self.g.attempts.c.attempt_state)).scalar_one())
+
+    def test_complete_omission_after_arm_never_transports(self):
+        snap=self.old();out=self.reserve_old(snap,"omitted")
+        permit=self.arm(out,snap)
+        result=self.refresh(lambda scope:witness(scope,self.account,self.now,(CustodyRow("086280",10,10),)))
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",result.source_status)
+        fake=FakeTransport()
+        status=self.rt.dispatch_sell_fake(permit,fake,verified_fresh_quote=True)
+        if os.getenv("CC_V4_KR_BALANCE_EXPECT_OLD")=="1":
+            self.assertEqual(("FAKE_ACK_OBSERVED",["omitted"]),(status,fake.requests))
+            return
+        self.assertEqual(("FINAL_BALANCE_NO_TRANSPORT_RECORDED",[]),(status,fake.requests))
+        self.restart()
+        self.assertEqual("BALANCE_NO_SEND_RETIRED_NEEDS_REFRESH",self.rt.retire_balance_no_send(
+            identity=out.identity,symbol="005930",attempt_id="omitted",client_key="client-omitted"))
+
     def test_failure_after_arm_records_exact_no_transport_and_recovery_once(self):
         snap=self.old();out=self.reserve_old(snap,"armed")
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",out.status)

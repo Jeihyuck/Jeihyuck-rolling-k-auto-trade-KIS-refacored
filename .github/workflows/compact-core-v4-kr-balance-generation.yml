@@ -61,3 +61,6 @@ jobs:
           }
           (cd "$RUNNER_TEMP/kr-balance-base"; run_case 1)
           run_case 0
+      - name: Integrated KR and US isolated PG regression
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py
