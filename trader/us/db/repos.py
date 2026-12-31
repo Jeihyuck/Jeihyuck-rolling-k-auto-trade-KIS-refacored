@@ -404,21 +404,27 @@ def claim_execution_action(identity: Any, *, attempt_id: str, requested_qty: int
 
 def record_execution_action_observation(identity: Any, *, attempt_id: str, state: str,
                                         cumulative_filled_qty: int | None,
-                                        authoritative: bool, _conn: Any = None):
+                                        authoritative: bool, _conn: Any = None,
+                                        _verified_us_terminal_sell_scope: Any = None):
+    optional_scope = ({"_verified_us_terminal_sell_scope":_verified_us_terminal_sell_scope}
+                      if _verified_us_terminal_sell_scope is not None else {})
     return _execution_claim_repo().record_observation(
         identity, attempt_id=attempt_id, state=state,
         cumulative_filled_qty=cumulative_filled_qty,
-        authoritative=authoritative, _conn=_conn,
+        authoritative=authoritative, _conn=_conn, **optional_scope,
     )
 
 
 def record_execution_action_observation_by_key(action_key: str, *, attempt_id: str, state: str,
                                               cumulative_filled_qty: int | None,
-                                              authoritative: bool, _conn: Any = None):
+                                              authoritative: bool, _conn: Any = None,
+                                              _verified_us_terminal_sell_scope: Any = None):
+    optional_scope = ({"_verified_us_terminal_sell_scope":_verified_us_terminal_sell_scope}
+                      if _verified_us_terminal_sell_scope is not None else {})
     return record_execution_action_observation(
         action_key, attempt_id=attempt_id, state=state,
         cumulative_filled_qty=cumulative_filled_qty,
-        authoritative=authoritative, _conn=_conn,
+        authoritative=authoritative, _conn=_conn, **optional_scope,
     )
 
 
@@ -5290,6 +5296,79 @@ def _mark_unattributed_broker_fill(fill: dict, *, trade_date: str, reason: str, 
     fill["save_status"] = "UNATTRIBUTED_BROKER_FILL"
 
 
+def _native_fill_attribution_reuse_safe(fill, order, incoming_meta, *, original_client_key,
+                                        trade_date, account, aliases_unique):
+    """Exact first attribution may feed the later native write preparation.
+
+    This is not settlement authorization: mark_order_filled_by_reconcile
+    still locks and freshly checks the original order, scope, active epoch,
+    quantity/accounting, claim, TP and outbox. No read is shared across
+    receipts, aliases, ticks or transactions.
+    """
+    if (not aliases_unique or not account or not isinstance(order, dict)
+            or not isinstance(incoming_meta, dict)):
+        return False
+    order_meta = _parse_json_meta(order.get("meta"))
+    if (fill.get("fill_evidence_type") != "KIS_ORDER_CUMULATIVE_ACTUAL"
+            or incoming_meta.get("fill_evidence_type") != "KIS_ORDER_CUMULATIVE_ACTUAL"
+            or incoming_meta.get("source_endpoint") != "KIS_INQUIRE_CCNL"
+            or incoming_meta.get("is_synthetic") is not False
+            or not isinstance(fill.get("raw"), dict)
+            or str(fill.get("side") or "").upper() != "SELL"
+            or order.get("side") != "SELL"
+            or order.get("status") not in {"ACK", "OPEN", "PARTIALLY_FILLED", "FILLED"}
+            or order_meta.get("strategy_owner") != "US_STANDARD"
+            or str(order.get("trade_date")) != trade_date
+            or str(order.get("symbol") or "").upper() != str(fill.get("symbol") or "").upper()):
+        return False
+    on = str(fill.get("order_no") or "")
+    key = str(order.get("client_order_key") or "")
+    if (not on or not normalize_us_order_no(on) or not key
+            or str(order.get("order_no") or "") != on
+            or fill.get("client_order_key") != key
+            or original_client_key not in ("", key)
+            or any(v not in (None, "", on) for v in (fill.get("order_no_raw"), incoming_meta.get("order_no_raw")))):
+        return False
+    # Typed original account/portfolio/cycle/epoch plus retained lifecycle
+    # metadata must agree exactly. Never use inferred current holdings or a
+    # normalized-only alias to suppress the second original-order lookup.
+    typed = {k: str(order.get(k) or "") for k in (
+        "account_id", "trading_epoch_id", "portfolio_epoch_id", "position_cycle_id",
+    )}
+    if (typed["account_id"] != account or not all(typed.values())
+            or any(str(order_meta.get(m) or "") != typed[k] for m,k in (
+                ("broker_account_hash","account_id"), ("trading_epoch_id","trading_epoch_id"),
+                ("portfolio_epoch_id","portfolio_epoch_id"), ("position_cycle_id","position_cycle_id"),
+                ("position_lifecycle_id","position_cycle_id"),
+            ))
+            or not order_meta.get("execution_action_key")
+            or not order_meta.get("submit_attempt_id")
+            or str(order_meta.get("profit_capture_stage") or "").lower() not in {"tp1","tp2","tp3"}):
+        return False
+    try:
+        def quantity(value):
+            if type(value) is bool:
+                raise ValueError("boolean quantity")
+            d=Decimal(str(value))
+            if not d.is_finite() or d != d.to_integral_value():
+                raise ValueError("invalid quantity")
+            return int(d)
+        requested=quantity(fill.get("requested_qty"))
+        observed=quantity(fill.get("cumulative_filled_qty"))
+        if (not 0<observed<=requested
+                or requested!=quantity(incoming_meta.get("requested_qty"))
+                or requested!=quantity(order.get("qty_requested"))
+                or observed!=quantity(incoming_meta.get("cumulative_filled_qty"))
+                or observed!=quantity(fill.get("qty"))):
+            return False
+        if any(v is not None and quantity(v)!=requested-observed for v in
+               (fill.get("remaining_qty"),incoming_meta.get("remaining_qty"))):
+            return False
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+    return True
+
+
 def save_fills(fills: list[dict], trade_date: str | None = None) -> int:
     """us_fills 저장."""
     global _LAST_SAVE_FILLS_ERROR
@@ -5305,7 +5384,27 @@ def save_fills(fills: list[dict], trade_date: str | None = None) -> int:
     # resolver (including normalized-order recovery) in those cases.
     _batched_orders: dict[tuple[str, str, str], dict] = {}
     _identity_counts: dict[tuple[str, str, str], int] = {}
+    _native_alias_counts: dict[tuple[str, str, str], int] = {}
+    _exact_attributions: dict[int, dict] = {}
+    _reuse_account = None
+    if (os.getenv("WSL_RUN_MARKET","").upper()=="US"
+            and os.getenv("KIS_ENV")=="practice"
+            and os.getenv("US_RECONCILE_NATIVE_ATTRIBUTION_REUSE","1")=="1"):
+        try:
+            from trader.account_state import get_account_key, resolve_env_name
+            if resolve_env_name() == "practice":
+                _raw_account = get_account_key(env="practice")
+                if _raw_account:
+                    _reuse_account = hashlib.sha256(_raw_account.encode()).hexdigest()
+        except Exception:
+            _reuse_account = None
+    def _native_alias(fill):
+        return (str(fill.get("symbol") or "").upper(),
+                str(fill.get("side") or "").upper(),
+                normalize_us_order_no(fill.get("order_no")))
     for _fill in fills:
+        alias = _native_alias(_fill)
+        _native_alias_counts[alias] = _native_alias_counts.get(alias, 0) + 1
         _id = (
             str(_fill.get("symbol") or "").upper(),
             str(_fill.get("side") or "").upper(),
@@ -5320,9 +5419,15 @@ def save_fills(fills: list[dict], trade_date: str | None = None) -> int:
                 _symbols = sorted({str(f.get("symbol") or "").upper() for f in fills if f.get("symbol")})
                 with _batch_engine.begin() as _conn:
                     _epoch = _active_us_epoch(_conn)
+                    # Missing typed columns on an older schema force the
+                    # existing batch fallback. Do not serialize each whole
+                    # order just to recover the four migrated scope columns.
+                    _scope_cols = (",account_id,trading_epoch_id,portfolio_epoch_id,position_cycle_id"
+                                   if _reuse_account and _epoch else "")
                     _sql = """
                         SELECT trade_date, client_order_key, symbol, exchange, side,
                                qty_requested, qty_filled, avg_price_usd, order_no, status, meta
+                    """ + _scope_cols + """
                         FROM us_orders WHERE trade_date=:td AND symbol=ANY(:symbols)
                     """
                     _params = {"td": td, "symbols": _symbols}
@@ -5354,7 +5459,7 @@ def save_fills(fills: list[dict], trade_date: str | None = None) -> int:
             _batched_orders = {}
             logger.warning("[US_FILLS][BATCH_ORDER_LOOKUP][FALLBACK] err=%s", exc)
 
-    def _order_for_record(fill: dict) -> dict:
+    def _order_for_record(fill: dict, *, initial: bool = False) -> dict:
         _key = (
             str(fill.get("symbol") or "").upper(),
             str(fill.get("side") or "").upper(),
@@ -5363,10 +5468,17 @@ def save_fills(fills: list[dict], trade_date: str | None = None) -> int:
         )
         if _key in _batched_orders:
             return dict(_batched_orders[_key])
-        return load_us_order_for_fill(
-            order_no=fill.get("order_no"), client_order_key=fill.get("client_order_key"),
-            symbol=str(fill.get("symbol") or ""), trade_date=td,
-        )
+        args = dict(order_no=fill.get("order_no"), client_order_key=fill.get("client_order_key"),
+                    symbol=str(fill.get("symbol") or ""), trade_date=td)
+        if (initial and _reuse_account
+                and fill.get("fill_evidence_type")=="KIS_ORDER_CUMULATIVE_ACTUAL"
+                and str(fill.get("side") or "").upper()=="SELL"
+                and isinstance(fill.get("raw"),dict)
+                and _parse_json_meta(fill.get("meta")).get("source_endpoint")=="KIS_INQUIRE_CCNL"):
+            # Same exact/normalized identity query as the original loader,
+            # only with typed scope projected. No extra proof round trip.
+            return load_us_order_for_fill(**args, _include_original_scope=True)
+        return load_us_order_for_fill(**args)
 
     for f in fills:
         fill_meta = _parse_json_meta(f.get("meta"))
@@ -5375,7 +5487,9 @@ def save_fills(fills: list[dict], trade_date: str | None = None) -> int:
         if fill_meta.get("attribution_status") == "UNATTRIBUTED":
             f["meta"] = fill_meta
             continue
-        order = _order_for_record(f)
+        original_client_key = str(f.get("client_order_key") or "")
+        order = _order_for_record(f, initial=True)
+        first_direct_order = bool(order)
         if order and (
             str(order.get("symbol") or "").upper() != str(f.get("symbol") or "").upper()
             or str(order.get("side") or "").upper() != str(f.get("side") or "").upper()
@@ -5466,6 +5580,13 @@ def save_fills(fills: list[dict], trade_date: str | None = None) -> int:
         evidence = str(fill_meta.get("fill_evidence_type") or f.get("fill_evidence_type") or "")
         if _is_actual_evidence(evidence) and not valid_identity(f.get("client_order_key")):
             _mark_unattributed_broker_fill(f, trade_date=td, reason="LOCAL_ORDER_IDENTITY_UNAVAILABLE", candidate_count=0)
+        elif first_direct_order and _native_fill_attribution_reuse_safe(
+                f, order, supplied_fill_meta, original_client_key=original_client_key,
+                trade_date=td, account=_reuse_account,
+                aliases_unique=(_native_alias_counts.get(_native_alias(f))==1)):
+            # Exact original attribution only. The later transaction still
+            # establishes current locked identity and all economic evidence.
+            _exact_attributions[id(f)] = dict(order)
     invalid = [
         f for f in fills
         if str((f.get("meta") or {}).get("fill_evidence_type") or f.get("fill_evidence_type") or "") in {"KIS_ACTUAL", "KIS_EXECUTION_ACTUAL", "KIS_ORDER_DETAIL_ACTUAL", "KIS_ORDER_CUMULATIVE_ACTUAL"}
@@ -5494,7 +5615,7 @@ def save_fills(fills: list[dict], trade_date: str | None = None) -> int:
                 remaining_fills.append(f)
                 continue
             try:
-                order = _order_for_record(f)
+                order = _exact_attributions.get(id(f)) or _order_for_record(f)
                 if not order:
                     f["save_status"] = "FILL_ORDER_NOT_FOUND"
                     logger.error("[US_FILLS][ATOMIC_ACTUAL][ORDER_NOT_FOUND] trade_date=%s order_no=%s symbol=%s side=%s", td, f.get("order_no"), f.get("symbol"), f.get("side"))
@@ -5859,6 +5980,9 @@ def save_fills_with_result(fills: list[dict], trade_date: str | None = None) -> 
         "FILL_ORDER_NOT_FOUND",
         "FILL_ORIGINAL_ORDER_NOT_FOUND",
         "FILL_ORIGINAL_SCOPE_UNVERIFIED",
+        "FILL_ORIGINAL_SCOPE_CONFLICT",
+        "FILL_ORIGINAL_CONTRACT_CONFLICT",
+        "FILL_EXECUTION_CLAIM_IDENTITY_CONFLICT",
         "RECONCILE_ORDER_IDENTITY_REQUIRED",
         "RECONCILE_TRADE_DATE_REQUIRED",
         "RECONCILE_QTY_EVIDENCE_MISSING",
@@ -5868,8 +5992,19 @@ def save_fills_with_result(fills: list[dict], trade_date: str | None = None) -> 
     status_counts: dict[str, int] = {}
     for f in fills or []:
         status = str(f.get("save_status") or "")
+        # A native atomic reconciliation result is authoritative about
+        # whether this receipt actually committed. A newly introduced
+        # invariant/identity status (e.g. FILL_ORIGINAL_SCOPE_CONFLICT)
+        # must never slip through a fixed enum and become false OK/READY.
+        atomic = f.get("atomic_reconcile_result")
+        atomic_status = str(atomic.get("status") or "") if isinstance(atomic,dict) else ""
         if status in terminal_statuses:
-            status_counts[status] = status_counts.get(status, 0) + 1
+            failure = status
+        elif isinstance(atomic,dict) and atomic_status!="OK":
+            failure = atomic_status or status or "RECONCILE_UPDATE_FAILED"
+        else:
+            continue
+        status_counts[failure] = status_counts.get(failure, 0) + 1
     regression_count = status_counts.get("EVIDENCE_QUANTITY_REGRESSION", 0)
     if _LAST_SAVE_FILLS_ERROR:
         return {"status": "DB_ERROR", "inserted_count": int(inserted or 0), "updated_count": 0,
@@ -7051,6 +7186,7 @@ def load_us_order_for_fill(
     client_order_key: str | None,
     symbol: str,
     trade_date: str,
+    _include_original_scope: bool = False,
 ) -> dict:
     """Resolve original us_orders row for a KIS fill using order_no/client key."""
     sym = str(symbol or "").strip().upper()
@@ -7061,7 +7197,7 @@ def load_us_order_for_fill(
     projected = _STAGE4_FILL_ORDER_PROJECTION.get()
     if projected:
         cached = projected.get(_stage4_fill_lookup_key(on, cok, sym, td))
-        if cached is not None:
+        if cached is not None and not _include_original_scope:
             return deepcopy(cached)
     engine = _get_engine_or_none()
     if engine is None:
@@ -7088,6 +7224,11 @@ def load_us_order_for_fill(
             epoch_clause = " AND trading_epoch_id=:epoch_id" if epoch_id else ""
             epoch_params = {"epoch_id": epoch_id} if epoch_id else {}
             epoch_select = ", trading_epoch_id" if epoch_id else ""
+            if _include_original_scope and epoch_id:
+                epoch_select += """
+                    ,to_jsonb(us_orders)->>'account_id' AS account_id
+                    ,to_jsonb(us_orders)->>'portfolio_epoch_id' AS portfolio_epoch_id
+                    ,to_jsonb(us_orders)->>'position_cycle_id' AS position_cycle_id"""
             rows = conn.execute(text("""
                 SELECT trade_date, client_order_key, symbol, exchange, side,
                        qty_requested, qty_filled, avg_price_usd, order_no, status""" + epoch_select + """, meta
@@ -7252,6 +7393,7 @@ def _active_fill_cumulatives_for_order(
 def _record_actual_fill_execution_claim(
     order_meta: dict, *, cumulative_qty: int, requested_qty: int, evidence: str,
     _conn: Any = None,
+    _verified_us_terminal_sell_scope: Any = None,
 ) -> str | None:
     if not _is_kis_order_cumulative_evidence(evidence):
         return None
@@ -7260,13 +7402,15 @@ def _record_actual_fill_execution_claim(
     if not action_key or not attempt_id:
         return None
     try:
+        optional_scope = ({"_verified_us_terminal_sell_scope":_verified_us_terminal_sell_scope}
+                          if _verified_us_terminal_sell_scope is not None else {})
         record_execution_action_observation_by_key(
             action_key,
             attempt_id=attempt_id,
             state="FILLED" if cumulative_qty >= requested_qty else "PARTIALLY_FILLED",
             cumulative_filled_qty=cumulative_qty,
             authoritative=True,
-            _conn=_conn,
+            _conn=_conn, **optional_scope,
         )
         return None
     except Exception as exc:
@@ -7615,7 +7759,16 @@ def mark_order_filled_by_reconcile(
         # Validate immutable original BUY scope before modifying order/fill.
         source_meta = _parse_json_meta(order.get("meta"))
         original_scope = {}
-        if (order_epoch_id and order.get("portfolio_epoch_id")
+        # Current native standard receipts whose original metadata declares
+        # portfolio/cycle are scoped facts. A missing typed portfolio must
+        # not disable the original-scope test. Truly unscoped historical
+        # legacy evidence retains its existing separately fenced path.
+        native_declares_scope = (source == "save_fills_kis_actual"
+            and _is_kis_order_cumulative_evidence(evidence)
+            and os.getenv("WSL_RUN_MARKET", "").upper() == "US"
+            and os.getenv("KIS_ENV") == "practice"
+            and (source_meta.get("portfolio_epoch_id") or source_meta.get("position_cycle_id")))
+        if (order_epoch_id and (order.get("portfolio_epoch_id") or native_declares_scope)
                 and str(source_meta.get("strategy_owner") or "").upper() == "US_STANDARD"):
             original_scope = {
                 "account_id": str(order.get("account_id") or ""),
@@ -7906,10 +8059,35 @@ def mark_order_filled_by_reconcile(
                 _conn=conn,
             )
         claim_error = None
+        completed_scope = None
         if not _skip_claim_update:
+            # This optional witness is built ONLY after the native fill,
+            # accounting invariant and exact TP synchronization in this
+            # transaction. It permits no new authority and leaves all fee,
+            # price, quantity corrections and outbox persistence untouched.
+            stage = str(merged.get("profit_capture_stage") or "").lower()
+            if (original_scope and side_u=="SELL" and evidence=="KIS_ORDER_CUMULATIVE_ACTUAL"
+                    and os.getenv("WSL_RUN_MARKET","").upper()=="US"
+                    and os.getenv("KIS_ENV")=="practice"
+                    and os.getenv("US_RECONCILE_COMPLETED_CLAIM_NOOP","1")=="1"
+                    and source=="save_fills_kis_actual" and merged.get("source_endpoint")=="KIS_INQUIRE_CCNL"
+                    and merged.get("is_synthetic") is False
+                    and status=="FILLED" and observed_cumulative==cumulative==requested==int(order.get("qty_requested") or 0)
+                    and stage in {"tp1","tp2","tp3"}
+                    and merged.get("forward_management_not_original_buy") is not True
+                    and str(merged.get("position_lifecycle_id") or "")==original_scope["position_cycle_id"]
+                    and resolved_client_order_key and merged.get("submit_attempt_id") and on):
+                from trader.us.execution.completed_claim_replay import USCompletedFillScope
+                completed_scope = USCompletedFillScope(
+                    **original_scope,client_order_key=resolved_client_order_key,
+                    attempt_id=str(merged["submit_attempt_id"]),trade_date=td,
+                    symbol=sym,stage=stage,broker_order_no=on,quantity=cumulative,
+                )
+            optional_scope = ({"_verified_us_terminal_sell_scope":completed_scope}
+                              if completed_scope is not None else {})
             claim_error = _record_actual_fill_execution_claim(
                 merged, cumulative_qty=cumulative, requested_qty=requested,
-                evidence=evidence, _conn=conn,
+                evidence=evidence, _conn=conn, **optional_scope,
             )
         if claim_error:
             # Never return an error from inside engine.begin(): the context
@@ -7926,6 +8104,11 @@ def mark_order_filled_by_reconcile(
                 broker_order_no=on, quantity=cumulative,
                 requested=requested, order_meta=merged, source=source,
             )
+            if completed_scope is not None:
+                from trader.us.execution.stage4_terminal_fill_witness import capture_after_atomic_settlement
+                capture_after_atomic_settlement(conn, scope=completed_scope,
+                    action_key=str(merged.get("execution_action_key") or ""),
+                    price=price, order_meta=merged)
         return result
     except FillAccountingInvariantError as exc:
         if _conn is not None:
