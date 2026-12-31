@@ -92,8 +92,8 @@ class NativePreclaimProof(fair.FairDispatch):
             with self.engine.begin() as db:
                 t=self.registry.generations
                 db.execute(t.delete().where(t.c.key==self.registry.key(self.scope),t.c.generation_key==sha256(gen.encode()).hexdigest()))
-            self.assertEqual("STALE_NATIVE_CLAIM_UNCERTAIN",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
-            row=self.stale_row(symbol)[0];self.assertEqual("CLAIMED",row["state"]);self.assertIsNone(row["no_order_reason"])
+            self.assertEqual("STALE_NATIVE_UNSTARTED_DEFERRED:GENERATION_UNKNOWN",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
+            row=self.stale_row(symbol)[0];self.assertEqual(("PENDING",False,None,None),(row["state"],row["us_protection_started"],row["token"],row["no_order_reason"]))
             self.healthy_sibling(self.symbols[1])
             print("UNKNOWN_GENERATION_PRECLAIM_FENCED",dict(history_missing=True,old_claim_retained=True,healthy_fake=1,duplicate=0),flush=True)
         finally:self.end()
@@ -107,12 +107,59 @@ class NativePreclaimProof(fair.FairDispatch):
                 db.execute(t.insert().values(attempt_id="orphan-native-marker",market="US",account=account,epoch=self.scope.epoch,
                     symbol=symbol,action_key="a"*64,writer_term=1,snapshot_id="bad-marker",proof_digest="b"*64,
                     source_digest="c"*64,receipt_digest="d"*64,proof_body={"orphan":True}))
-            self.assertEqual("STALE_NATIVE_CLAIM_UNCERTAIN",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
-            row=self.stale_row(symbol)[0];self.assertEqual("CLAIMED",row["state"]);self.assertIsNone(row["no_order_reason"])
+            self.assertEqual("STALE_NATIVE_UNSTARTED_DEFERRED:ECONOMIC_OR_MARKER_UNKNOWN",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
+            row=self.stale_row(symbol)[0];self.assertEqual(("PENDING",False,None,None),(row["state"],row["us_protection_started"],row["token"],row["no_order_reason"]))
+            # Immediate same old identity is paced without repeated writer proof.
+            seen=[]
+            def saw(conn,cursor,statement,parameters,context,many):
+                if statement.lstrip().upper().startswith("SELECT") and "cc_v4_iso_writer" in statement:seen.append(statement)
+            sa.event.listen(self.engine,"before_cursor_execute",saw)
+            try:self.assertEqual("STALE_NATIVE_UNSTARTED_DEFERRED:ECONOMIC_OR_MARKER_UNKNOWN",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
+            finally:sa.event.remove(self.engine,"before_cursor_execute",saw)
+            self.assertEqual([],seen)
             self.healthy_sibling(self.symbols[1])
             print("ORPHAN_NATIVE_MARKER_PRECLAIM_FENCED",dict(orphan=True,old_claim_retained=True,healthy_fake=1,duplicate=0),flush=True)
         finally:self.end()
 
+
+    def _proof_deferred_then_exact_expired(self,kind):
+        if self.engine.dialect.name!="postgresql":self.skipTest("actual PostgreSQL lock/budget")
+        symbol=self.symbols[0];self.native_quote(symbol,"100");self.next_owner()
+        if kind=="writer":
+            with self.engine.begin() as db:
+                db.execute(sa.select(self.g.writer).where(self.g.writer.c.market=="US",self.g.writer.c.account==
+                    sha256(self.scope.account.encode()).hexdigest()).with_for_update()).one()
+                result=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+            self.assertEqual("STALE_NATIVE_UNSTARTED_DEFERRED:SQLSTATE_55P03",result.status)
+        else:
+            from time import sleep
+            seen=[]
+            def delay(conn,cursor,statement,parameters,context,many):
+                if not seen and statement.lstrip().upper().startswith("SELECT") and "cc_v4_iso_writer" in statement:
+                    seen.append(True);sleep(.125)
+            sa.event.listen(self.engine,"after_cursor_execute",delay)
+            try:result=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+            finally:sa.event.remove(self.engine,"after_cursor_execute",delay)
+            self.assertEqual([True],seen)
+            self.assertEqual("STALE_NATIVE_UNSTARTED_DEFERRED:BUDGET",result.status)
+        row=self.stale_row(symbol)[0]
+        self.assertEqual(("PENDING",False,None,None,None),(row["state"],row["us_protection_started"],row["token"],row["no_order_reason"],row["coverage_proof"]))
+        self.healthy_sibling(self.symbols[1])
+        self.assertEqual("STALE_NATIVE_CLAIM_RETIRED",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
+        row=self.stale_row(symbol)[0]
+        self.assertEqual(("QUOTE_EXPIRED",False,None,"US_PB1_NATIVE_GENERATION_RETIRED_NOT_EVALUATED",None),(row["state"],row["us_protection_started"],row["token"],row["no_order_reason"],row["coverage_proof"]))
+        print("UNTOUCHED_PRECLAIM_TRANSIENT_PROOF",dict(kind=kind,actual_reason=result.status,preserved_pending=True,
+            healthy_fake=1,fresh_exact_expiry_once=True,duplicate=0),flush=True)
+
+    def test_actual_writer_lock_deferral_keeps_untouched_then_exact(self):
+        self.start(5)
+        try:self._proof_deferred_then_exact_expired("writer")
+        finally:self.end()
+
+    def test_actual_budget_deferral_keeps_untouched_then_exact(self):
+        self.start(5)
+        try:self._proof_deferred_then_exact_expired("budget")
+        finally:self.end()
 
 for _name in dir(fair.FairDispatch):
     if _name.startswith("test_"):setattr(NativePreclaimProof,_name,None)

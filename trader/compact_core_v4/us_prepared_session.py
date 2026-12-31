@@ -133,7 +133,7 @@ class IsolatedPreparedUSSessionRuntime(IsolatedUSSessionRuntime):
             claim=self._inbox.claim_next_pb1_symbol(self._scope,term=term,allowed_symbols=self._workset.pb1_holdings,
                 _preclaim=_native_preclaim)
         from .durable_decision_inbox import DurableUnstartedExpiry
-        if isinstance(claim,DurableUnstartedExpiry):return ClaimOutcome("STALE_NATIVE_UNSTARTED_EXPIRED",retired_symbol=claim.symbol)
+        if isinstance(claim,DurableUnstartedExpiry):return ClaimOutcome("STALE_NATIVE_UNSTARTED_EXPIRED" if claim.retired else "STALE_NATIVE_UNSTARTED_DEFERRED",retired_symbol=claim.symbol,retirement_reason=claim.reason)
         if claim is None:return ClaimOutcome("EMPTY_OR_BUSY")
         if gate.prior_session_item(claim.item):
             retired=self._inbox.expire_prior_us_session(claim,gate)

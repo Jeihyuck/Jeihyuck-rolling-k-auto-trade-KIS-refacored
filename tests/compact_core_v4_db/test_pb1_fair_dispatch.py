@@ -58,8 +58,10 @@ def legacy_global_claim(self,scope,lane,*,term,per_symbol,allowed_symbols=None,_
         item=self._verified_row(row,scope,lane)
         # Same exact new safety classifier in both compared selectors;
         # only old global vs rotating selection order differs.
-        if _preclaim is not None and _preclaim.retire_locked(c,owner,row,item):
-            return DurableUnstartedExpiry(item.event.symbol,row["identity"])
+        if _preclaim is not None:
+            disposition=_preclaim.retire_locked(c,owner,row,item)
+            if disposition is True:return DurableUnstartedExpiry(item.event.symbol,row["identity"])
+            if isinstance(disposition,str):return DurableUnstartedExpiry(item.event.symbol,row["identity"],False,disposition)
         token=uuid4().hex
         values=dict(state="CLAIMED",token=token,term=term)
         if scope.market=="US" and lane is Lane.PB1_PROTECTION:values["us_protection_started"]=True
@@ -209,14 +211,16 @@ class FairDispatch(bridge.BridgeFixture,unittest.TestCase):
             self.wire_start(self.rt,self.subs,term=2,cap=64)
             self.entry_burst()
             for sym in self.symbols[1:]:self.native_quote(sym,"93")
-            counts=[];statements=[];fake=FakeTransport("lost_ack");times=[]
+            counts=[];statements=[];fake=FakeTransport("lost_ack");times=[];deferred=[]
             def counted(conn,cursor,stmt,params,context,executemany):statements.append(stmt)
             sa.event.listen(self.engine,"before_cursor_execute",counted)
             start=perf_counter_ns();first=None;retired=0
             try:
-                for i in range(depth+n):
+                for i in range(2*(depth+n)):
                     r=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
                     if r.status=="STALE_NATIVE_CLAIM_RETIRED":retired+=1
+                    elif r.status.startswith("STALE_NATIVE_UNSTARTED_DEFERRED:"):
+                        deferred.append((i+1,r.status));continue
                     else:
                         self.assertEqual("CLAIMED",r.status)
                         self.hard(r.claim,fake)
@@ -236,8 +240,14 @@ class FairDispatch(bridge.BridgeFixture,unittest.TestCase):
             # never replays a protective order or releases a possible-send.
             sql_protect=len(statements);sa.event.listen(self.engine,"before_cursor_execute",counted);cleanup=perf_counter_ns()
             try:
-                for _ in range(debt):
-                    self.assertEqual("STALE_NATIVE_CLAIM_RETIRED",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
+                remaining=debt
+                for j in range(2*debt+1):
+                    if not remaining:break
+                    status=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status
+                    if status.startswith("STALE_NATIVE_UNSTARTED_DEFERRED:"):
+                        deferred.append((counts[-1]+j+1,status));continue
+                    self.assertEqual("STALE_NATIVE_CLAIM_RETIRED",status);remaining-=1
+                self.assertEqual(0,remaining)
             finally:sa.event.remove(self.engine,"before_cursor_execute",counted)
             cleanup_ms=(perf_counter_ns()-cleanup)/1e6
             self.assertEqual("EMPTY_OR_BUSY",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
@@ -252,7 +262,7 @@ class FairDispatch(bridge.BridgeFixture,unittest.TestCase):
                     e.c.token.is_(None),e.c.term.is_(None))).scalar_one())
                 self.assertEqual(n-1,db.execute(sa.select(sa.func.count()).select_from(self.g.reservations)).scalar_one())
             return dict(holdings=n,depth=depth,first=first,retired=retired,debt=debt,
-                completed=len(times),last_claim=counts[-1],sql_protect=sql_protect,sql_total=len(statements),elapsed_ms=times[-1],
+                completed=len(times),last_claim=counts[-1],sql_protect=sql_protect,sql_total=len(statements),elapsed_ms=times[-1],deferred=deferred,
                 first_ms=times[0],cleanup_ms=cleanup_ms,total_ms=times[-1]+cleanup_ms)
         finally:self.end()
 
@@ -262,13 +272,14 @@ class FairDispatch(bridge.BridgeFixture,unittest.TestCase):
             print("FAIR_NATIVE_BACKLOG",r)
             self.assertLessEqual(r["first"],2)
             self.assertLessEqual(r["last_claim"],n)
-            self.assertEqual(1,r["retired"]);self.assertEqual(31,r["debt"])
+            self.assertEqual(1,r["retired"]);self.assertEqual(31,r["debt"]);self.assertEqual([],r["deferred"])
 
 
     @unittest.skipUnless(os.getenv("CC_V4_ISOLATED_PG")=="1","dedicated loopback PostgreSQL benchmark")
     def test_native_pg_paired_selector_benchmark(self):
         # Measure the same real entrypoint with only the original selector
         # substituted, alternating order to reduce hosted-runner noise.
+        failures=[]
         for depth in (0,32):
             for n in (5,10,15):
                 old=[];new=[]
@@ -280,14 +291,14 @@ class FairDispatch(bridge.BridgeFixture,unittest.TestCase):
                         new.append(self.backlog(n,depth=depth));baseline()
                     else:
                         baseline();new.append(self.backlog(n,depth=depth))
-                for batch in (old,new):
-                    self.assertEqual([n-1]*5,[r["completed"] for r in batch])
-                self.assertEqual([depth+1]*5,[r["first"] for r in old])
-                self.assertEqual([2 if depth else 1]*5,[r["first"] for r in new])
-                # One PG modifying CTE replaces the original event mutation,
-                # not two separate SQL round trips. All debt is eventually
-                # serviced; total counts match despite earlier protection.
-                self.assertEqual([r["sql_total"] for r in old],[r["sql_total"] for r in new])
+                checks=dict(completed=all([n-1]*5==[r["completed"] for r in batch] for batch in (old,new)),
+                    old_first=[depth+1]*5==[r["first"] for r in old],
+                    new_first=[2 if depth else 1]*5==[r["first"] for r in new],
+                    sql_equality=[r["sql_total"] for r in old]==[r["sql_total"] for r in new],
+                    no_defer=all(not r["deferred"] for batch in (old,new) for r in batch))
+                if not all(checks.values()):failures.append((n,depth,checks))
+                print("FAIR_PG_PRECLAIM_PROOF",dict(load=n,depth=depth,checks=checks,
+                    old_deferred=[r["deferred"] for r in old],new_deferred=[r["deferred"] for r in new]),flush=True)
                 def stats(data,key):
                     v=sorted(r[key] for r in data)
                     return tuple(round(x,3) for x in (statistics.mean(v),statistics.median(v),
@@ -297,3 +308,5 @@ class FairDispatch(bridge.BridgeFixture,unittest.TestCase):
                       f"first_ms={stats(old,'first_ms')}->{stats(new,'first_ms')} "
                       f"all_protection_ms={stats(old,'elapsed_ms')}->{stats(new,'elapsed_ms')} "
                       f"total_ms={stats(old,'total_ms')}->{stats(new,'total_ms')}")
+
+        self.assertFalse(failures,failures)

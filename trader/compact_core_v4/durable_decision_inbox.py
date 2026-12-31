@@ -30,6 +30,8 @@ class DurableDecisionClaim:
 class DurableUnstartedExpiry:
     symbol: str
     identity: str
+    retired: bool = True
+    reason: str | None = None
 
 
 class IsolatedDurableDecisionInbox:
@@ -340,12 +342,24 @@ class IsolatedDurableDecisionInbox:
             row=c.execute(q.order_by(*order).limit(1)).mappings().one_or_none()
             if row is None:return None
             item=self._verified_row(row,scope,lane)
-            if _preclaim is not None and _preclaim.retire_locked(c,owner,row,item,
-                    advance_cursor=per_symbol and cursor!=item.event.symbol):
-                # One exact untouched stale advisory consumes the same
-                # fairness turn as an ordinary claim. No token or started
-                # marker was ever issued. Cursor failure rolls back both.
-                return DurableUnstartedExpiry(item.event.symbol,row["identity"])
+            if _preclaim is not None:
+                changed=per_symbol and cursor!=item.event.symbol
+                disposition=_preclaim.retire_locked(c,owner,row,item,advance_cursor=changed)
+                if disposition is True:
+                    # Exact untouched expiry consumed this fairness turn
+                    # atomically in its proof. No claim token was issued.
+                    return DurableUnstartedExpiry(item.event.symbol,row["identity"])
+                if isinstance(disposition,str):
+                    # Proof was attempted but remained uncertain. Keep the
+                    # exact PENDING row untouched for later fresh proof and
+                    # advance only the rotating scheduler cursor. Never
+                    # convert an unstarted advisory into a started claim.
+                    if changed:
+                        advanced=c.execute(self.lanes.update().where(self.lanes.c.key==k,self.lanes.c.term==term)
+                            .values(last_claimed_symbol=item.event.symbol)).rowcount
+                        if advanced!=1:raise RuntimeError("advisory deferral/cursor changed under lane lock")
+                    return DurableUnstartedExpiry(item.event.symbol,row["identity"],False,disposition)
+
             token=uuid4().hex
             values=dict(state="CLAIMED",token=token,term=term)
             if scope.market=="US" and lane is Lane.PB1_PROTECTION:

@@ -90,5 +90,5 @@ jobs:
           sys.path.insert(0,"tests/compact_core_v4_db")
           exact=["test_pb1_fair_dispatch.FairDispatch","test_us_native_preclaim_proof.NativePreclaimProof"]
           result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(exact))
-          assert result.wasSuccessful() and result.testsRun==9 and len(result.skipped)==(0 if os.environ["CC_V4_ISOLATED_PG"]=="1" else 1)
+          assert result.wasSuccessful() and result.testsRun==11 and len(result.skipped)==(0 if os.environ["CC_V4_ISOLATED_PG"]=="1" else 3)
           PY

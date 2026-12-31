@@ -33,6 +33,7 @@ class ClaimOutcome:
     status: str
     claim: DurableDecisionClaim | None = None
     retired_symbol: str | None = None
+    retirement_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -116,7 +117,7 @@ class IsolatedUSSessionRuntime:
         else:
             claim=(self._inbox.claim_next_pb1_symbol(self._scope,term=term)
                    if lane is Lane.PB1_PROTECTION else self._inbox.claim_next(self._scope,lane,term=term))
-        if isinstance(claim,DurableUnstartedExpiry):return ClaimOutcome("STALE_NATIVE_UNSTARTED_EXPIRED",retired_symbol=claim.symbol)
+        if isinstance(claim,DurableUnstartedExpiry):return ClaimOutcome("STALE_NATIVE_UNSTARTED_EXPIRED" if claim.retired else "STALE_NATIVE_UNSTARTED_DEFERRED",retired_symbol=claim.symbol,retirement_reason=claim.reason)
         if claim is None:return ClaimOutcome("EMPTY_OR_BUSY")
         if gate.prior_session_item(claim.item):
             retired=self._inbox.expire_prior_us_session(claim,gate)

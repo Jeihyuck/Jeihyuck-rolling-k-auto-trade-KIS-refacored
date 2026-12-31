@@ -319,6 +319,10 @@ def _no_economic_link(db,rt,symbol,account,life,qty,ids,*,allow_settled_history=
     return allow_settled_history and _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,acks,receipts,actions,apps,evs,markers)
 
 
+class _UntouchedPreclaimUnproven(Exception):
+    pass
+
+
 class IsolatedUSNativePreclaim:
     """Classify exact untouched retired-generation advisory before claim.
 
@@ -346,8 +350,19 @@ class IsolatedUSNativePreclaim:
                 or row["urgent_hard"] is not False or row["us_protection_started"] is not False
                 or row["no_order_reason"] is not None or row["coverage_proof"] is not None or row["coverage_digest"] is not None
                 or item.quote is None or not item.quote.has_two_sided_quote):
-            return False
-        started=monotonic();inbox=rt._inbox;e=inbox.events;key=inbox.key(scope,Lane.PB1_PROTECTION)
+            return None
+        started=monotonic()
+        # Local pacing hint only. Unknown evidence must not cause a full
+        # SQL proof attempt every worker cadence; no wait and no proof reuse.
+        with b._lock:
+            previous=b._stale_preclaim_backoff.get(symbol)
+            if previous is not None and previous[:2]==(row["identity"],s.owner.generation) and started<previous[2]:
+                return previous[3]
+        def deferred(reason):
+            if reason not in ("BUDGET","SQLSTATE_55P03","SQLSTATE_57014","SQLSTATE_40001","SQLSTATE_40P01"):
+                with b._lock:b._stale_preclaim_backoff[symbol]=(row["identity"],s.owner.generation,monotonic()+1.,reason)
+            return reason
+        inbox=rt._inbox;e=inbox.events;key=inbox.key(scope,Lane.PB1_PROTECTION)
         account=dict(market="US",account=sha256(scope.account.encode()).hexdigest())
         def local_current():
             start=monotonic();now=rt._protection_gate.clock()
@@ -356,34 +371,40 @@ class IsolatedUSNativePreclaim:
                 and old.generation!=s.owner.generation and symbol in rt._workset.pb1_holdings)
             effective=now+timedelta(seconds=max(0.,monotonic()-start))
             return exact and rt._protection_gate.window.allows(scope,Lane.PB1_PROTECTION,effective)
+        def need(value,reason):
+            if not value:raise _UntouchedPreclaimUnproven(reason)
+        def within_budget():
+            need(monotonic()-started<=CRITICAL_BUDGET,"BUDGET")
         try:
             # Failed/busy proof rolls back only the optional nested work.
-            # Original lane claim can then proceed; no stale retirement is
-            # inferred from a failed lock or partial transaction.
+            # Keep a truly untouched candidate PENDING on uncertainty;
+            # do not issue a started token just because a proof was busy.
             with db.begin_nested():
                 if db.dialect.name=="postgresql":
                     db.execute(sa.select(sa.func.set_config("lock_timeout","10ms",True),
                                          sa.func.set_config("statement_timeout","50ms",True)))
                     writer=db.execute(sa.select(g.writer).where(g._where(g.writer,account)).with_for_update(nowait=True)).mappings().one_or_none()
                 else:writer=g._locked(db,g.writer,account,"term")
-                _require(owner["key"]==key and type(owner["term"]) is int and owner["term"]>0
+                need(owner["key"]==key and type(owner["term"]) is int and owner["term"]>0
                     and writer is not None and writer["term"]==rt._writer_term and writer["epoch"]==scope.epoch
-                    and row["lane_key"]==key and event_identity(item)==row["identity"] and local_current())
-                _require(_locked_owner(db,b))
+                    and row["lane_key"]==key and event_identity(item)==row["identity"] and local_current(),"OWNER_OR_SCOPE")
+                within_budget()
+                need(_locked_owner(db,b),"DURABLE_OWNER")
+                within_budget()
                 reg=s.registry
-                _require(db.execute(sa.select(reg.generations.c.generation_key).where(
+                need(db.execute(sa.select(reg.generations.c.generation_key).where(
                     reg.generations.c.key==reg.key(scope),
-                    reg.generations.c.generation_key==sha256(old.generation.encode()).hexdigest())).scalar_one_or_none() is not None)
+                    reg.generations.c.generation_key==sha256(old.generation.encode()).hexdigest())).scalar_one_or_none() is not None,"GENERATION_UNKNOWN")
                 binding=db.execute(sa.select(g.binding.c.owner,g.binding.c.lifecycle).where(
                     g._where(g.binding,{**account,"symbol":symbol,"epoch":scope.epoch}))).all()
-                _require(len(binding)==1 and binding[0].owner=="US_STANDARD"
-                    and isinstance(binding[0].lifecycle,str) and binding[0].lifecycle)
+                need(len(binding)==1 and binding[0].owner=="US_STANDARD"
+                    and isinstance(binding[0].lifecycle,str) and binding[0].lifecycle,"BINDING_UNKNOWN")
                 physical=db.execute(sa.select(g.balance_poll_state).where(g._where(g.balance_poll_state,account))).mappings().one_or_none()
-                _require(physical is None or all(physical.get(k) is None for k in (
-                    "active_token","lease_until_ms","physical_token","physical_epoch","physical_term","physical_kind","physical_process_owner")))
-                _require(_no_economic_link(db,rt,symbol,account,binding[0].lifecycle,-1,(row["identity"],),
-                    allow_settled_history=False))
-                _require(local_current() and monotonic()-started<=CRITICAL_BUDGET)
+                need(physical is None or all(physical.get(k) is None for k in (
+                    "active_token","lease_until_ms","physical_token","physical_epoch","physical_term","physical_kind","physical_process_owner")),"PHYSICAL_SOURCE_ACTIVE")
+                need(_no_economic_link(db,rt,symbol,account,binding[0].lifecycle,-1,(row["identity"],),
+                    allow_settled_history=False),"ECONOMIC_OR_MARKER_UNKNOWN")
+                need(local_current(),"OWNER_OR_SCOPE");within_budget()
                 update=e.update().where(e.c.id==row["id"],e.c.lane_key==key,e.c.symbol==symbol,
                     e.c.identity==row["identity"],e.c.payload==row["payload"],e.c.digest==row["digest"],
                     e.c.state=="PENDING",e.c.token.is_(None),e.c.term.is_(None),
@@ -398,16 +419,21 @@ class IsolatedUSNativePreclaim:
                     advanced=db.execute(lane.update().where(lane.c.key==key,lane.c.term==owner["term"],
                         sa.exists(sa.select(retired.c.id))).values(last_claimed_symbol=symbol)
                         .returning(lane.c.key)).scalar_one_or_none()
-                    _require(advanced==key)
+                    need(advanced==key,"EVENT_OR_CURSOR_CAS")
                 else:
-                    _require(db.execute(update).rowcount==1)
+                    need(db.execute(update).rowcount==1,"EVENT_OR_CURSOR_CAS")
                     if advance_cursor:
-                        _require(db.execute(lane.update().where(lane.c.key==key,lane.c.term==owner["term"])
-                            .values(last_claimed_symbol=symbol)).rowcount==1)
-                _require(local_current() and monotonic()-started<=CRITICAL_BUDGET)
+                        need(db.execute(lane.update().where(lane.c.key==key,lane.c.term==owner["term"])
+                            .values(last_claimed_symbol=symbol)).rowcount==1,"EVENT_OR_CURSOR_CAS")
+                need(local_current(),"OWNER_OR_SCOPE");within_budget()
+            with b._lock:b._stale_preclaim_backoff.pop(symbol,None)
             return True
+        except _UntouchedPreclaimUnproven as exc:return deferred(str(exc))
+        except sa.exc.DBAPIError as exc:
+            code=getattr(exc.orig,"sqlstate",None) or getattr(exc.orig,"pgcode",None)
+            return deferred("SQLSTATE_"+code if code in ("55P03","57014","40001","40P01") else "DB_UNPROVEN")
         except (_RetirementUnproven,_RosterUnproven,SettlementConflict,ValueError,TypeError,AttributeError,KeyError,ArithmeticError,sa.exc.SQLAlchemyError):
-            return False
+            return deferred("PROOF_UNPROVEN")
 
 
 def retire_old_us_native(bridge,symbol,claim=None):

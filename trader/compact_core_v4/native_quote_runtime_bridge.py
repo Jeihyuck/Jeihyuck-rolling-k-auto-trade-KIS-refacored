@@ -51,6 +51,7 @@ class IsolatedNativeQuoteRuntimeBridge:
         self._fenced={}
         self._blocked={}
         self._stale_claims={}  # scheduling hints only; exact durable proof on each retry
+        self._stale_preclaim_backoff={} # per-symbol structural unknown pacing only, no authority
         self._lock=RLock()
         # Single receiver lock preserves arrival order without covering DB work.
         self._receiver=RLock()
@@ -184,6 +185,8 @@ class IsolatedNativeQuoteRuntimeBridge:
         if result.status=="STALE_NATIVE_UNSTARTED_EXPIRED":
             with self._lock:self._fenced[result.retired_symbol]=self._fenced.get(result.retired_symbol,0)+1
             return BridgeClaim("STALE_NATIVE_CLAIM_RETIRED")
+        if result.status=="STALE_NATIVE_UNSTARTED_DEFERRED":
+            return BridgeClaim(result.status+":"+result.retirement_reason)
         if result.claim is None:return BridgeClaim(result.status)
         if result.claim.item.event.source_id!=self._supervisor.owner.source_id:
             try:returned=rt._inbox.finish(result.claim,retry=True)
