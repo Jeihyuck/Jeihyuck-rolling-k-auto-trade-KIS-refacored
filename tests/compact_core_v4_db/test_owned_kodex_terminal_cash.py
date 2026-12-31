@@ -329,7 +329,7 @@ class OwnedKODEXCash(unittest.TestCase):
         self.partial_no_source();before=self.full_receipt();t=self.t;table=t.buy.kr_infinite_units
         with self.engine.begin() as db:db.execute(table.update().where(table.c.attempt_id=="add").values(state_digest="0"*64))
         try:
-            self.due(self.dedicated);self.assertEqual("NO_TERMINAL_BUY",self.dedicated.health()["status"])
+            self.due(self.dedicated);self.assertEqual("TERMINAL_CASH_SOURCE_UNPROVEN",self.dedicated.health()["status"])
             self.assertEqual((0,0),(self.book_reads,self.cash_reads))
         finally:
             with self.engine.begin() as db:db.execute(table.update().where(table.c.attempt_id=="add").values(state_digest=before["unit"]["state_digest"]))
@@ -350,7 +350,7 @@ class OwnedKODEXCash(unittest.TestCase):
             sa.event.remove(self.engine,"before_cursor_execute",fault);sa.event.remove(self.engine,"handle_error",report)
         self.assertEqual(before,self.cash_state());self.assertEqual((0,0),(self.book_reads,self.cash_reads))
         self.due(self.dedicated);self.verify_terminal(before)
-        print("OWNED_KODEX_NATIVE_CASH_FAULT",dict(load=self.load,malformed_unit_denied=True,sqlstate22012=True,
+        print("OWNED_KODEX_NATIVE_CASH_FAULT",dict(load=self.load,malformed_unit_denied=True,malformed_full_status="TERMINAL_CASH_SOURCE_UNPROVEN",sqlstate22012=True,
             no_source_reads=True,fresh_retry_once=True,duplicate=0),flush=True)
 
     def test_locked_kernel_rechecks_after_read_only_discovery(self):

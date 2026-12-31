@@ -124,7 +124,9 @@ def _discover(rt,*,dedicated_tqqq=False,dedicated_kodex=False):
             tqqq=b.tqqq_cycle_state
             cycles=db.execute(sa.select(tqqq).where(g._where(tqqq,{**key,"epoch":scope.epoch}),
                 tqqq.c.attempt_id.in_(tuple(row["attempt_id"] for row in rows))).limit(41)).mappings().all()
-    if len(rows)>40 or len(cycles)>40:return ()
+    if len(rows)>40 or len(cycles)>40:
+        if dedicated_kodex:raise SettlementConflict("KR_INF_TERMINAL_CANDIDATE_AMBIGUOUS")
+        return ()
     out=[];seen={}
     for row in rows:seen[row["symbol"]]=seen.get(row["symbol"],0)+1
     for row in rows:
@@ -181,6 +183,10 @@ def _discover(rt,*,dedicated_tqqq=False,dedicated_kodex=False):
                 row["qty"],Decimal(row["filled_cost_micros"])/1_000_000,row["fee_micros"],row["exchange"],
                 row["broker_order_no"],cash.snapshot_id,cash.revision,rt._writer_term,row["digest"]))
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,SettlementConflict):continue
+    if dedicated_kodex and rows and not out:
+        # Existing full row was found but its exact native lineage failed.
+        # Do not misreport this as absence of a terminal candidate.
+        raise SettlementConflict("KR_INF_TERMINAL_CANDIDATE_UNPROVEN")
     return tuple(out)
 
 
