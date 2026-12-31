@@ -1,2 +1,0 @@
-"""Minervini screening utilities."""
-
