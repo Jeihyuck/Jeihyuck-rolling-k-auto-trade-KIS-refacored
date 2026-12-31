@@ -9,7 +9,7 @@ import pytest
 import sqlalchemy as sa
 
 from trader.us.runner.ordered_safety_decisions import OrderedSafetyDecisionStream
-from trader.us.pb1.us_exit_engine import prepare_exit_position_snapshots,generate_exit_intents
+from trader.us.pb1.us_exit_engine import prepare_exit_position_snapshots,generate_exit_intents,ExitEvaluationBatchReport
 from trader.us.runner.protection_coverage import ProtectionCoverageEvidence
 from trader.us.strategy_ownership import exclude_non_standard
 from tests.us.test_us_atomic_hwm_noop import (
@@ -117,14 +117,18 @@ def replay(e,symbols,prices,*,enabled,prefetch):
             def on_protection(row,outcome,when):
                 observed.append((row["symbol"],outcome,when))
                 coverage.evaluated(row,outcome=outcome,completed_mono=when,now_epoch=time.time())
+            report=ExitEvaluationBatchReport() if enabled else None
             def evaluate(snapshots):
                 return generate_exit_intents([],provider=None,now=NOW,prepared_snapshots=snapshots,
-                    include_trend_time=False,on_sell_ready=lambda *a:None,on_protection_evaluated=on_protection)
-            stream=OrderedSafetyDecisionStream(evaluate) if enabled else None
+                    include_trend_time=False,on_sell_ready=lambda *a:None,on_protection_evaluated=on_protection,
+                    **({"batch_report":report} if report else {}))
+            stream=OrderedSafetyDecisionStream(evaluate,on_finish=report.finish) if enabled else None
             snaps=prepare_exit_position_snapshots(standard,provider,NOW,
                 **({"on_snapshot_ready":stream.observe,"evaluation_only_callback":True} if stream else {}))
             assert not route  # no early order route
             intents=stream.finish(snaps) if stream else evaluate(snaps)
+            if report:
+                assert report.closed and report.positions_count==len(symbols)
             # Exact legacy late arbitration order: first safety SELL per
             # symbol, canonical route still called only after full pass.
             for intent in intents:
@@ -186,3 +190,22 @@ def test_actual_pg_same_input_safety_stream_timing_and_order_parity():
                          "first_decision_quote_age_ms":distribution([r["first_age_ms"] for r in recs]),
                          "last_decision_quote_age_ms":distribution([r["last_age_ms"] for r in recs]),
                          "snapshot_decision_late_fake_route_ms":distribution([r["elapsed_ms"] for r in recs])})
+
+
+def test_stream_aggregate_quality_report_once_and_partial_never_publishes():
+    a,b={"symbol":"AAA"},{"symbol":"BBB"}
+    report=ExitEvaluationBatchReport()
+    def evaluate(rows):
+        report.add(len(rows),0,len(rows),[],[{"symbol":row["symbol"]} for row in rows])
+        return []
+    stream=OrderedSafetyDecisionStream(evaluate,on_finish=report.finish)
+    with patch("trader.us.pb1.us_exit_engine._emit_exit_evaluation_summary") as emit:
+        stream.observe(a)
+        with pytest.raises(RuntimeError,match="INCOMPLETE"):
+            stream.finish([a,b])
+        emit.assert_not_called()
+        stream.observe(b)
+        assert stream.finish([a,b])==[]
+        emit.assert_called_once_with(2,0,2,[],[a,b])
+        with pytest.raises(RuntimeError,match="FINISHED"):
+            report.finish()

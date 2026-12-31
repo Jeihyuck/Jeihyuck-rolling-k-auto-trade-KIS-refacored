@@ -9,8 +9,9 @@ class OrderedSafetyDecisionStream:
     A duplicate/missing/reordered/partial callback cannot produce an
     apparently complete batch. Keep an object reference until finish.
     """
-    def __init__(self,evaluate):
+    def __init__(self,evaluate,on_finish=None):
         self._evaluate=evaluate
+        self._on_finish=on_finish
         self._items=[]
         self._ids=set()
         self._complete=False
@@ -29,4 +30,6 @@ class OrderedSafetyDecisionStream:
                 observed is not actual for (observed,_),actual in zip(self._items,snapshots)):
             raise RuntimeError("US_SAFETY_STREAM_INCOMPLETE_OR_REORDERED")
         self._complete=True
+        if self._on_finish is not None:
+            self._on_finish()
         return [intent for _,decisions in self._items for intent in decisions]

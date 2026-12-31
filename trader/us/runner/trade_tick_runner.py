@@ -3373,10 +3373,9 @@ def run_trade_tick(
         else:
             from trader.us.pb1.us_exit_engine import prepare_exit_position_snapshots, generate_exit_intents as _gen_exit_from_snapshots
             import inspect as _exit_inspect
-            _exit_observer_supported = (
-                "on_sell_ready" in _exit_inspect.signature(_gen_exit_from_snapshots).parameters
-            )
-            def _gen_pb1_observed(snapshots, *, include_trend_time, phase, evaluation_now=None):
+            _exit_parameters = _exit_inspect.signature(_gen_exit_from_snapshots).parameters
+            _exit_observer_supported = "on_sell_ready" in _exit_parameters
+            def _gen_pb1_observed(snapshots, *, include_trend_time, phase, evaluation_now=None, batch_report=None):
                 kwargs = dict(
                     prepared_snapshots=snapshots, include_trend_time=include_trend_time,
                 )
@@ -3386,8 +3385,10 @@ def run_trade_tick(
                     )
                 else:
                     logger.info("[US_EXIT][OBSERVATION_UNSUPPORTED] phase=%s", phase)
-                if "on_protection_evaluated" in _exit_inspect.signature(_gen_exit_from_snapshots).parameters:
+                if "on_protection_evaluated" in _exit_parameters:
                     kwargs["on_protection_evaluated"] = _observe_protection
+                if batch_report is not None:
+                    kwargs["batch_report"] = batch_report
                 return _gen_exit_from_snapshots([], provider=None, now=evaluation_now or now, **kwargs)
 
             _pb1_positions = exclude_non_standard(current_positions)
@@ -3443,15 +3444,18 @@ def run_trade_tick(
                 and env == "practice" and os.getenv("KIS_ENV","practice").lower()=="practice"
                 and os.getenv("WSL_RUN_MARKET","").upper()=="US"
                 and os.getenv("US_STREAM_PB1_SAFETY_EVALUATION_ENABLED","1")=="1"
-                and _exit_observer_supported
+                and _exit_observer_supported and "batch_report" in _exit_parameters
                 and "evaluation_only_callback" in _exit_inspect.signature(prepare_exit_position_snapshots).parameters
                 and all(_sym and _count==1 for _sym,_count in _pb1_symbol_counts.items())
                 and _pb1_positions
             ):
                 from trader.us.runner.ordered_safety_decisions import OrderedSafetyDecisionStream
+                from trader.us.pb1.us_exit_engine import ExitEvaluationBatchReport
+                _safety_report = ExitEvaluationBatchReport()
                 _evaluation_only_stream = OrderedSafetyDecisionStream(
                     lambda snapshots: _gen_pb1_observed(
-                        snapshots,include_trend_time=False,phase="safety"))
+                        snapshots,include_trend_time=False,phase="safety",batch_report=_safety_report),
+                    on_finish=_safety_report.finish)
             if _early_pilot_enabled:
                 # Required for the *actual* winner-to-HTTP trace in the
                 # common router; still no trading fields added to the intent.
