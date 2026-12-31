@@ -146,8 +146,9 @@ class OriginalAckSupplementCandidate(ExactOriginalAckSupplementBaseline):
         print("V4_ORIGINAL_ACK_SUPPLEMENT_OWNED",dict(competing_GETs=0,ordinary_source_GETs=2,process_opt_in_denied=True,
             additional_orders=0))
 
-    def test_paired_existing_owned_boundary_cost(self):
-        self.setup_lineage(5);before=self.snap()
+    def paired_existing_owned_boundary_cost(self,n):
+        self.setup_lineage(n);before=self.snap()
+        n_holdings=n
         costs=[[],[]]
         for n in range(11):
             for new in ((False,True) if n%2==0 else (True,False)):
@@ -160,8 +161,12 @@ class OriginalAckSupplementCandidate(ExactOriginalAckSupplementBaseline):
                 if n:costs[int(new)].append(elapsed)
         self.assertEqual(before,self.snap())
         stats=lambda xs:dict(mean=mean(xs),p50=median(xs),p95=sorted(xs)[ceil(.95*len(xs))-1],max=max(xs))
-        print("V4_ORIGINAL_ACK_SUPPLEMENT_COST",dict(pairs=10,holdings=5,source_GETs_both=2,
+        print("V4_ORIGINAL_ACK_SUPPLEMENT_COST",dict(pairs=10,holdings=n_holdings,source_GETs_both=2,
             old=stats(costs[0]),new=stats(costs[1]),economic_writes=0))
+
+    def test_paired_existing_owned_boundary_cost5(self):self.paired_existing_owned_boundary_cost(5)
+    def test_paired_existing_owned_boundary_cost10(self):self.paired_existing_owned_boundary_cost(10)
+    def test_paired_existing_owned_boundary_cost15(self):self.paired_existing_owned_boundary_cost(15)
 
     def test_linked_contradictory_markers_and_wrong_physical_receipt_before_after(self):
         self.setup_lineage(5)

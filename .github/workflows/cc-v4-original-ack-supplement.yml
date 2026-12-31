@@ -58,7 +58,7 @@ jobs:
           if sys.argv[1]=="old":
               names=["test_original_ack_supplement_baseline.ExactOriginalAckSupplementBaseline.test_baseline"+str(n) for n in (5,10,15)]
           else:
-              names=["test_original_ack_supplement_candidate.OriginalAckSupplementCandidate."+n for n in ("test_fixed5","test_fixed10","test_fixed15","test_native_original_buy_economic_and_sell_conflicts","test_current_balance_missing_mismatch_and_incomplete","test_local_ack_economics_and_clock_change_during_owned_read","test_preexisting_ambiguous_original_buy_lineage","test_existing_owner_excludes_second_boundary_and_process_opt_in_denied","test_paired_existing_owned_boundary_cost","test_linked_contradictory_markers_and_wrong_physical_receipt_before_after","test_low_remaining_budget_existing_cancel_baseline","test_low_remaining_budget_skips_optional_report_preserves_real_existing_cancel")]
+              names=["test_original_ack_supplement_candidate.OriginalAckSupplementCandidate."+n for n in ("test_fixed5","test_fixed10","test_fixed15","test_native_original_buy_economic_and_sell_conflicts","test_current_balance_missing_mismatch_and_incomplete","test_local_ack_economics_and_clock_change_during_owned_read","test_preexisting_ambiguous_original_buy_lineage","test_existing_owner_excludes_second_boundary_and_process_opt_in_denied","test_paired_existing_owned_boundary_cost5","test_paired_existing_owned_boundary_cost10","test_paired_existing_owned_boundary_cost15","test_linked_contradictory_markers_and_wrong_physical_receipt_before_after","test_low_remaining_budget_existing_cancel_baseline","test_low_remaining_budget_skips_optional_report_preserves_real_existing_cancel")]
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
           assert r.wasSuccessful() and r.testsRun==len(names) and not r.skipped
           PY
@@ -66,3 +66,11 @@ jobs:
             cd "$RUNNER_TEMP/ack-supp-$arm"
             env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=${{ matrix.pg }} V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/ack_supp_runner.py" "$arm"
           done
+      - name: Full exact candidate original regression (no test-only adapters)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ack-supp-new"
+          rm tests/compact_core_v4_db/test_original_ack_supplement_baseline.py tests/compact_core_v4_db/test_original_ack_supplement_candidate.py trader/compact_core_v4/_ack_supp_prior.py
+          git diff --exit-code HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=${{ matrix.pg }} V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$RUNNER_TEMP/ack-supp-full.log" 2>&1 || { tail -180 "$RUNNER_TEMP/ack-supp-full.log"; exit 1; }
+          tail -40 "$RUNNER_TEMP/ack-supp-full.log"
