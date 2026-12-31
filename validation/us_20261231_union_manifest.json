@@ -71,7 +71,8 @@
     "23acef99f636ad8e6b5b738dc4c9630252073349",
     "014f1674898e7cfc7ac8512e1c8c9264d88cde87",
     "87ad62eed844bdcf61e8cec5a0a9499d33f592cf",
-    "46732e310aefd0d8c155994b742956b9530c0484"
+    "46732e310aefd0d8c155994b742956b9530c0484",
+    "f448b36049c79257599d2ee269d0e404640b9eb9"
   ],
   "prior_validation_run_ids": [
     52873082724,
@@ -82,7 +83,8 @@
     52886896958,
     52891936948,
     52897736126,
-    52898204930
+    52898204930,
+    52915268818
   ],
   "actual_model": "High reasoning selected; inherited runtime model ID unavailable.",
   "fixture_patch": "fa60656d97182d3cb5085d62428aca27f33b7fe0",
@@ -96,7 +98,7 @@
     813
   ],
   "strategy_fixture_fix": "explicit real observer virtual market epoch; actual existing TTL expiry negative; log and return real strategy result, no synthetic signal assertion",
-  "scope": "FULL_DETACHED_INTEGRATION_ONLY: current raw PRs + independently reviewed C/D resolution, never merge this PR",
+  "scope": "FULL_DETACHED_SAME_EXACT_TREE_TARGETED_RERUN: fixture import shadow fix only; preserve tenth actual guarded WS, Stage4, HWM/V3 outcomes",
   "excluded_conflict": "Sixth raw #824+#830 merge FAILED; now explicitly pin independently reviewed two-parent validation resolution c3422d93, both standalone heads unchanged.",
   "aux_variants": {
     "core5": [

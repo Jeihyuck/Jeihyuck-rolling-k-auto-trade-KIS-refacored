@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [strategy_ws_guarded, coverage, simultaneous, starvation_ready, starvation_writer_loss, buy, partial, full, outage, stage4, components, lifecycle_exact, hwm_original]
+        kind: [coverage, simultaneous, starvation_ready, starvation_writer_loss]
     services:
       postgres:
         image: postgres:16

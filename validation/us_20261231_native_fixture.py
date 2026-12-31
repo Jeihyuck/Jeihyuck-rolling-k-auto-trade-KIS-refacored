@@ -718,7 +718,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                     guard_prior=None
                     has_current=False
                     if guarded:
-                        import ast,inspect,logging
+                        import ast,inspect
                         from trader.us.runner import trade_session_runner
                         from trader.us.runner.protection_coverage_store import PersistentProtectionCoverage
                         from trader.us.utils.session_guard import _child_fence_scope
