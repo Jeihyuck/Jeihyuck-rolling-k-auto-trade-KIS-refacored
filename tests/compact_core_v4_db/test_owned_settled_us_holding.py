@@ -8,7 +8,7 @@ import os
 import sqlalchemy as sa
 import test_owned_native_balance_cadence as native
 import test_owned_us_session_driver as us
-from test_owned_terminal_cash import NativeUSTerminalCash
+import test_owned_terminal_cash as terminal_cash
 from trader.execution_state import SemanticActionIdentity
 from trader.compact_core_v4.decision_events import Lane
 from trader.compact_core_v4.native_ws_ingress import NativeSubscription
@@ -102,7 +102,7 @@ class OwnedSettledUSHolding(native.NativeBalanceCadence):
         return set(rows),tuple(lane)
 
     def terminal(self):
-        c=self.h.c;proof,source=NativeUSTerminalCash.source(self,c)
+        c=self.h.c;proof,source=terminal_cash.NativeUSTerminalCash.source(self,c)
         self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",
             self.rt.refresh_native_buy_cash(identity=c.inputs["identity"],symbol=c.symbol,attempt_id="a",client_key="a",proof=proof,source=source))
         self.assertEqual("CASH_REFRESH_ALREADY_APPLIED",
@@ -366,12 +366,24 @@ class OwnedSettledUSHolding(native.NativeBalanceCadence):
             self.step_balance()
         self.assertEqual(1,len(superseded));self.assertNotIn(s,self.rt._workset.pb1_holdings)
         self.assertEqual(before,self.members());self.assertIsNone(self.cadence.snapshot_hint(s))
-        now=admission.current_native_holding;checks=[]
-        def expire(*args,**kwargs):
+        fresh=admission.NativeAdmissionContext.fresh;local=admission.NativeAdmissionContext._local_current
+        wall=admission.monotonic;checks=[];offset=[0.]
+        def expire(ctx,observed):
             checks.append(1)
-            if len(checks)==2:self.advance(31)
-            return now(*args,**kwargs)
-        with patch.object(admission,"current_native_holding",side_effect=expire):
+            if len(checks)==2:
+                # Actual lane mutation is uncommitted. Delay the final
+                # local ownership check AFTER its arbitrary clock sample,
+                # conservatively advance monotonic elapsed and source age.
+                local_calls=[]
+                def blocked_local(current):
+                    local_calls.append(1)
+                    if len(local_calls)==2:self.advance(31);offset[0]=31.
+                    return local(current)
+                with patch.object(admission.NativeAdmissionContext,"_local_current",blocked_local),patch.object(
+                        admission,"monotonic",lambda:wall()+offset[0]):
+                    return fresh(ctx,observed)
+            return fresh(ctx,observed)
+        with patch.object(admission.NativeAdmissionContext,"fresh",expire):
             self.advance(10)
             self.until(lambda:self.source_status()=="BALANCE_SOURCE_VERIFIED_BUT_EXPIRED")
         self.assertEqual(2,len(checks));self.assertNotIn(s,self.rt._workset.pb1_holdings)

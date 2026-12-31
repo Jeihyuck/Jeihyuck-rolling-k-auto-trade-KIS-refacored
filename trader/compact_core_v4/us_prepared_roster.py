@@ -164,7 +164,7 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
             # The lane transaction is durable before either local routing
             # snapshot changes. A revoked owner cannot publish a local hint;
             # revalidation by its successor can reuse the same member.
-            if not _native_admission.active():return "US_NEW_HOLDING_OWNER_FENCED"
+            if not _native_admission.fresh(_native_admission.observed):return "US_NEW_HOLDING_SOURCE_OR_OWNER_FENCED"
             with runtime._new_holding_lock:
                 current=runtime._verified_workset
                 hp=current.holding_proof

@@ -3,6 +3,8 @@ from dataclasses import dataclass,replace
 from datetime import date,datetime,timedelta
 from decimal import Decimal
 from threading import current_thread
+from time import monotonic
+from math import isfinite
 import sqlalchemy as sa
 
 from trader.execution_state import SemanticActionIdentity
@@ -24,18 +26,53 @@ class NativeAdmissionContext:
     rt:object
     cadence:object
     owner:object
-    def active(self):
-        # Exact current cadence thread, not a caller-supplied permission.
+    def _exact_worker(self):
         from .owned_native_balance_cadence import IsolatedOwnedNativeBalanceCadence
         from .isolated_us_session_driver import IsolatedUSSessionDriver
-        try:
-            return (type(self.cadence) is IsolatedOwnedNativeBalanceCadence
-                and type(self.owner) is IsolatedUSSessionDriver and self.owner._rt is self.rt
-                and self.owner._balance_cadence is self.cadence and self.cadence._rt is self.rt
-                and self.cadence._owner is self.owner and self.cadence._admission_thread is current_thread()
-                and self.owner._threads.get("native_balance") is current_thread()
-                and self.cadence._active.locked() and self.owner._owned_balance_active())
+        return (type(self.cadence) is IsolatedOwnedNativeBalanceCadence
+            and type(self.owner) is IsolatedUSSessionDriver and self.owner._rt is self.rt
+            and self.owner._balance_cadence is self.cadence and self.cadence._rt is self.rt
+            and self.cadence._owner is self.owner and self.cadence._admission_thread is current_thread()
+            and self.owner._threads.get("native_balance") is current_thread() and self.cadence._active.locked())
+
+    def active(self):
+        # Exact current cadence thread, not a caller-supplied permission.
+        try:return self._exact_worker() and self.owner._owned_balance_active()
         except Exception:return False
+
+    def _local_current(self):
+        """Final local owner/worker snapshot, deliberately no caller clock."""
+        if not self._exact_worker():return False
+        owner=self.owner
+        with owner._guard:
+            token=owner._driver_token
+            if owner._state!="ACTIVE_THREADS" or token is None or owner._stop.is_set():return False
+        with owner._coordinator._lock:
+            if (token is not owner._coordinator._driver_token or owner._coordinator.bridge is not owner._bridge
+                    or owner._coordinator.supervisor is not owner._bridge._supervisor):return False
+        supervisor=owner._bridge._supervisor
+        return not owner._stop.is_set() and supervisor.gate.is_current(supervisor.owner)
+
+    def fresh(self,observed):
+        """Conservatively include elapsed local-lock/caller-clock time.
+
+        Last arbitrary source clock precedes final local ownership checks;
+        no new caller clock following the measured effective timestamp.
+        This is a local linearization, not a global atomic socket/DB claim.
+        """
+        try:
+            if not self._local_current():return False
+            started=monotonic()
+            sampled=self.owner._source_clock()
+            exact=self._local_current()
+            end=monotonic();elapsed=end-started
+            if (not exact or not isinstance(sampled,datetime) or sampled.tzinfo is None or sampled.utcoffset() is None
+                    or not isfinite(elapsed) or elapsed<0):return False
+            effective=sampled+timedelta(seconds=elapsed)
+            return (observed<=effective<observed+timedelta(seconds=30)
+                and self.owner._protection_gate().window.allows(self.rt._scope,Lane.PB1_PROTECTION,effective)
+                and not self.owner._stop.is_set())
+        except (ValueError,TypeError,AttributeError,ArithmeticError):return False
 
 def _candidate_query(rt,symbols):
     g=rt._gateway;scope=rt._scope;account=rt.receipts.account
@@ -166,7 +203,7 @@ def current_native_holding(db,rt,ident,symbol,custody,ctx):
     if len({x.symbol for x in native})!=len(native) or balance_rows_digest(native)!=roster["rows_sha256"]:return False
     matches=[x for x in native if x.symbol==symbol]
     return (len(matches)==1 and (matches[0].holding,matches[0].orderable)==(custody["holding"],custody["orderable"])
-        and observed<=clock()<observed+timedelta(seconds=30) and ctx.active())
+        and ctx.fresh(observed))
 
 def _admit(rt,proof,snapshot,capacity,ctx):
     from .us_prepared_roster import activate_settled_pb1_holding
