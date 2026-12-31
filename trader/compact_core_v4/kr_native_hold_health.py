@@ -192,8 +192,9 @@ def complete_native_threshold_hold(rt,claim,*,native,writer_term,custody_snapsho
     # are separate from the existing 10ms lock / 50ms statement limits.
     started=monotonic()
     for index in range(_MAX_LOCK_ATTEMPTS):
-        if index and (monotonic()-started>=_RETRY_BUDGET_SECONDS or native!=frozen or not current()):
-            return False
+        if index:
+            if (monotonic()-started>=_RETRY_BUDGET_SECONDS or native!=frozen or not current()
+                    or monotonic()-started>=_RETRY_BUDGET_SECONDS):return False
         result=attempt()
         if result is not _LOCK_CONTENDED:return result
     return False

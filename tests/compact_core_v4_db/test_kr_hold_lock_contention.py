@@ -72,14 +72,14 @@ class KRHoldLockContention(unittest.TestCase):
         if BASELINE:self.skipTest("candidate only")
         # Freeze only retry-budget measurement to exercise the independent
         # hard attempt limit; all PostgreSQL lock timeouts remain real.
-        h=self.h;c,out,errors,elapsed=self.contest(release_after=3,clock=[0.,0.,0.])
+        h=self.h;c,out,errors,elapsed=self.contest(release_after=3,clock=[0.,0.,0.,0.,0.])
         self.assertEqual(["55P03"]*3,errors);self.assertEqual(UNVERIFIED,exact_kr_completion(h.rt,c,1))
         self.assertEqual([],h.fake.requests);self.assertEqual(0,h.count(h.g.dispatch_journal))
         print("KR_NATIVE_HOLD_LOCK_RETRY_PERSISTENT",dict(errors=len(errors),elapsed_ms=elapsed,unknown=True),flush=True)
 
     def test_actual_timeout_retry_start_budget_no_retry(self):
         if BASELINE:self.skipTest("candidate only")
-        h=self.h;c,out,errors,elapsed=self.contest(clock=[0.,.051])
+        h=self.h;c,out,errors,elapsed=self.contest(clock=[0.,.010,.051])
         self.assertEqual(["55P03"],errors);self.assertEqual(UNVERIFIED,exact_kr_completion(h.rt,c,1))
         self.assertEqual([],h.fake.requests)
 
