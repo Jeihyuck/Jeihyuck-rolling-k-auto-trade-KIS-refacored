@@ -43,7 +43,16 @@ class OwnedPhaseHandoffBaseline(unittest.TestCase):
             orig(c);c.scope=replace(c.scope,trading_date=date(2026,12,23))
         def open_am(c,holdings,expected):
             return self.runtime(c,holdings,expected,"am")
-        with patch.object(lifecycle.PreparedLifecycle,"setUp",normal),patch.object(lifecycle.PreparedLifecycle,"open",open_am):
+        original_hard=owned.hard_fixture
+        def scoped_witness(scope,*args,**kw):
+            # Existing helper hard-codes the early-close date for its discarded
+            # quote. Re-use its native policy contract/position, but bind the
+            # independent witness to the actual normal-day test scope.
+            _,proof=original_hard(replace(scope,trading_date=date(2026,12,24)),*args,**kw)
+            proof["evidence"]=proof["evidence"]|dict(scope=scope)
+            proof["now"]=at(10,0,day=scope.trading_date)
+            return None,proof
+        with patch.object(lifecycle.PreparedLifecycle,"setUp",normal),patch.object(lifecycle.PreparedLifecycle,"open",open_am),patch.object(owned,"hard_fixture",scoped_witness):
             self.h.prepare(self.load,include_candidate=True,preserve_now=True)
         c=self.c=self.h.c
         self.scope=c.us;self.symbol=c.symbol
@@ -195,3 +204,39 @@ class OwnedPhaseHandoffBaseline(unittest.TestCase):
         self.assertTrue(w.allows(k,Lane.PB1_PROTECTION,kat(13,5,day=k.trading_date)))
         self.assertFalse(w.allows(k,Lane.ENTRY,kat(13,5,day=k.trading_date)))
         print("OWNED_PHASE_NEGATIVE_POLICY",dict(early_close_pm_denied=True,kr_pm_entry_disabled=True,kr_protection_preserved=True),flush=True)
+
+    def test_unknown_and_armed_old_sell_permits_do_not_cross_generation(self):
+        h=self.h;c=self.c;rt=c.runtime
+        c.now=at(12,18,day=self.scope.trading_date);h.refresh()
+        unknown,armed=h.symbols[:2]
+        h.seed_old(unknown,"unknown-am","901",bind=False)
+        h.refresh()
+        self.assertEqual(1,h.receive(h.packet(armed,93)).queued)
+        self.assertEqual("QUEUED",h.bridge.dispatch_one(armed))
+        claim=h.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).claim
+        self.assertIsNotNone(claim);self.assertEqual(armed,claim.item.event.symbol)
+        a,_,_=h.witnesses[armed]
+        ident=SemanticActionIdentity("practice",c.account,"US",c.us.epoch,"US_STANDARD","cycle-"+armed,
+            "SELL:HARD_STOP_FULL_EXIT",c.us.trading_date)
+        outcome=rt.reserve_hard_stop(claim,**a,identity=ident,attempt_id="armed-am",client_order_key="armed-am",
+            writer_term=1,custody_snapshot_id=h.snaps[armed],verified_fresh_custody=True)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",outcome.status)
+        permit=rt.arm_sell(identity=ident,symbol=armed,attempt_id="armed-am",writer_term=1,
+            custody_snapshot_id=h.snaps[armed],verified_fresh_quote=True);self.assertIsNotNone(permit)
+        j=c.g.dispatch_journal
+        def journal():
+            with c.engine.connect() as db:return {r["attempt_id"]:dict(r) for r in db.execute(sa.select(j)).mappings()}
+        old=journal();self.assertIn("unknown-am",old);self.assertEqual(["unknown-am"],h.fake.requests)
+        self.assertIn(old["unknown-am"]["status"],("POSSIBLE_SEND","FAKE_ACK_LOST"))
+        self.launch("am");self.wave(h.symbols[2:])
+        self.switch_clock();self.manual_pm();self.wave(h.symbols[2:])
+        fresh=FakeTransport("lost_ack")
+        for owner_rt in (rt,c.runtime):
+            result=owner_rt.dispatch_sell_fake(permit,fresh,verified_fresh_quote=True)
+            self.assertNotIn(result,("FAKE_ACK_OBSERVED","FAKE_ACK_LOST"))
+        self.assertEqual([],fresh.requests);self.assertEqual(["unknown-am"],h.fake.requests)
+        after=journal();self.assertEqual(old["unknown-am"],after["unknown-am"])
+        self.assertEqual([],self.transport.requests)
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("OWNED_PHASE_OLD_PERMIT_FENCE",dict(load=self.load,old_possible_send_retained=True,
+            old_armed_permit_denied=True,fake_after_transition=0,healthy_protection=self.load-2,duplicate=0),flush=True)

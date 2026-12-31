@@ -40,5 +40,5 @@ jobs:
           exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
           suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_phase_handoff_baseline.OwnedPhaseHandoffBaseline")
           r=unittest.TextTestRunner(verbosity=2).run(suite)
-          assert r.testsRun==2 and not r.skipped and r.wasSuccessful()
+          assert r.testsRun==3 and not r.skipped and r.wasSuccessful()
           PY
