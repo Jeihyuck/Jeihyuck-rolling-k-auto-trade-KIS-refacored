@@ -1,12 +1,14 @@
 """Actual historical source/local recheck safety and paired read-only cost."""
 from dataclasses import replace
 from decimal import Decimal
+from datetime import timedelta
 from time import perf_counter
 import math,statistics
 import sqlalchemy as sa
 from test_ack_review_race_baseline import AckPreviewStateBaseline
 from trader.compact_core_v4.original_ack_review import review_original_acks
 from trader.compact_core_v4._ack_review_previous import review_original_acks as previous
+from trader.compact_core_v4._ack_review_prior_recheck import review_original_acks as prior_recheck
 from trader.compact_core_v4.boundary_recovery import RecoveryTarget
 from trader.compact_core_v4.recovery_budget import BoundaryRecoveryBudget
 from trader.compact_core_v4.recovery_sources import OriginalOrder
@@ -103,3 +105,47 @@ class AckPreviewRecheckCandidate(AckPreviewStateBaseline):
         self.assertEqual(0,self.count(applications));self.assertEqual(0,self.count(self.g.cancel_proofs))
         print("V4_ACK_REVIEW_PAIRED_LOCAL_COST",dict(pairs=20,targets=2,source_GETs_each=1,old_evidence_SQL=2,new_evidence_SQL=3,old_total_SQL=counts["old"][0],new_total_SQL=counts["new"][0],
             old=stats(values["old"]),new=stats(values["new"]),same_source_facts=True,economic_writes=0),flush=True)
+
+    def test_native_ack_metadata_changes_same_original_identity_before_after(self):
+        rows,targets=self.numeric_pair();book=self.book(rows);a=self.g.ack_bindings
+        with self.engine.connect() as db:
+            original=dict(db.execute(sa.select(a).where(a.c.attempt_id=="a")).mappings().one())
+        def run(fn):
+            def source(**kw):
+                with self.engine.begin() as db:
+                    db.execute(a.update().where(a.c.attempt_id=="a").values(native_receipt_digest="f"*64,native_received_at=self.now.isoformat()))
+                return book
+            return fn(self.g,scope=self.scope,targets=targets,read_original=source,now=lambda:self.now,
+                budget=BoundaryRecoveryBudget.start("AM_START",clock=lambda:self.vclock[0]))
+        old=run(prior_recheck)
+        self.assertEqual(("BROKER_FULL_FILL_REVIEW","BROKER_OPEN_REVIEW"),tuple(x.status for x in old))
+        self.assertTrue(old[0].local_state_rechecked)
+        with self.engine.begin() as db:
+            db.execute(a.update().where(a.c.attempt_id=="a").values(native_receipt_digest=original["native_receipt_digest"],
+                native_received_at=original["native_received_at"]))
+        new=run(review_original_acks)
+        self.assertEqual(("LOCAL_ACK_STATE_CHANGED","BROKER_OPEN_REVIEW"),tuple(x.status for x in new))
+        self.assertFalse(new[0].local_state_rechecked);self.assertTrue(new[1].local_state_rechecked)
+        self.assertEqual(0,self.count(applications));self.assertEqual(0,self.count(self.g.cancel_proofs))
+        print("V4_ACK_REVIEW_NATIVE_METADATA_BEFORE_AFTER",dict(old=old[0].status,new=new[0].status,sibling=new[1].status,writes=0),flush=True)
+
+    def test_final_query_wall_rollover_or_backward_time_before_after(self):
+        row=self.business_start();book=self.book((row,));initial=self.now
+        def run(fn,delta):
+            self.now=initial;changed=[]
+            def fault(c,cursor,statement,parameters,ctx,multi):
+                if "recheck_alias_conflict" in statement:
+                    self.now+=delta;changed.append(True)
+            sa.event.listen(self.engine,"before_cursor_execute",fault)
+            try:got=fn(self.g,scope=self.scope,targets=(self.target,),read_original=lambda **kw:book,
+                now=lambda:self.now,budget=BoundaryRecoveryBudget.start("AM_START",clock=lambda:self.vclock[0]))[0]
+            finally:sa.event.remove(self.engine,"before_cursor_execute",fault)
+            self.assertEqual([True],changed)
+            return got
+        for delta in (timedelta(days=1),timedelta(seconds=-1)):
+            old=run(prior_recheck,delta)
+            self.assertEqual("BROKER_OPEN_REVIEW",old.status);self.assertTrue(old.local_state_rechecked)
+            new=run(review_original_acks,delta)
+            self.assertEqual("LOCAL_ACK_RECHECK_UNPROVEN",new.status);self.assertFalse(new.local_state_rechecked)
+        self.assertEqual(0,self.count(applications));self.assertEqual(0,self.count(self.g.cancel_proofs))
+        print("V4_ACK_REVIEW_FINAL_CLOCK_BEFORE_AFTER",dict(rollover_denied=True,backward_denied=True,old_matched=2,writes=0),flush=True)

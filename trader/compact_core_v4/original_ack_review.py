@@ -80,7 +80,8 @@ def review_original_acks(gateway, *, scope, targets, read_original, now, budget)
         q=q.add_columns(a.c.action_state,a.c.target_qty,a.c.cumulative_filled_qty.label("action_filled"),
             a.c.remaining_target_qty,a.c.filled_qty_before_attempt,a.c.active_attempt_id,a.c.claim_conflicts,
             a.c.updated_at.label("action_updated_at"),t.c.attempt_no,t.c.attempt_state,t.c.authoritative,
-            t.c.updated_at.label("attempt_updated_at"),r.c.writer_term,r.c.native_economics_mode)
+            t.c.created_at.label("attempt_created_at"),t.c.updated_at.label("attempt_updated_at"),
+            r.c.writer_term,r.c.native_economics_mode,k.c.native_receipt_digest,k.c.native_received_at)
     def status(target,label):return OriginalAckReview(target.attempt_id,label,target.identity.trade_date)
     try:
         budget.require("ack_preview_connect")
@@ -174,17 +175,26 @@ def review_original_acks(gateway, *, scope, targets, read_original, now, budget)
     def downgrade(label):
         for i in matched:results[i]=status(targets[i],label)
         return tuple(results)
+    def check_clock(previous):
+        try:
+            value=now()
+            if (not isinstance(value,datetime) or value.tzinfo is None or value.utcoffset() is None
+                    or value.astimezone(zone).date()!=scope.trading_date or value<previous
+                    or any(value<books[targets[i].identity.trade_date].observed_at for i in matched)):
+                return None
+            return value
+        except Exception:
+            return None
     try:
-        checked=now()
-        if (not isinstance(checked,datetime) or checked.tzinfo is None or checked.utcoffset() is None
-                or checked.astimezone(zone).date()!=scope.trading_date or checked<at
-                or any(checked<books[targets[i].identity.trade_date].observed_at for i in matched)):
-            return downgrade("LOCAL_ACK_RECHECK_UNPROVEN")
+        checked=check_clock(at)
+        if checked is None:return downgrade("LOCAL_ACK_RECHECK_UNPROVEN")
         budget.require("ack_preview_recheck_connect")
         with gateway.engine.connect() as c:
             budget.prepare(c,"ack_preview_recheck")
             fresh={row["attempt_id"]:dict(row) for row in c.execute(recheck).mappings().all()}
             budget.require("ack_preview_recheck_done")
+        if check_clock(checked) is None:return downgrade("LOCAL_ACK_RECHECK_UNPROVEN")
+        budget.require("ack_preview_recheck_clock_done")
     except RecoveryBudgetExpired:
         return downgrade("DEFERRED_BUDGET")
     except sa.exc.DBAPIError as exc:

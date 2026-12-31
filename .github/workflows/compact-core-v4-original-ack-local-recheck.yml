@@ -50,6 +50,7 @@ jobs:
           cp validation/test_ack_review_race_baseline.py "$RUNNER_TEMP/cc-ack-old/tests/compact_core_v4_db/"
           cp validation/test_ack_review_race_baseline.py validation/test_ack_review_recheck_candidate.py "$RUNNER_TEMP/cc-ack-new/tests/compact_core_v4_db/"
           git show d232515e7375610fc4e94e9bcbdd788dbb818827:trader/compact_core_v4/original_ack_review.py > "$RUNNER_TEMP/cc-ack-new/trader/compact_core_v4/_ack_review_previous.py"
+          git show bd81be498cfc00258d7e62d75da56156e26f38ae:trader/compact_core_v4/original_ack_review.py > "$RUNNER_TEMP/cc-ack-new/trader/compact_core_v4/_ack_review_prior_recheck.py"
           git -C "$RUNNER_TEMP/cc-ack-old" diff --exit-code HEAD -- trader migrations
           git -C "$RUNNER_TEMP/cc-ack-new" diff --exit-code HEAD -- trader migrations
       - name: Actual old/fixed local race, same source cost and existing review regressions
@@ -69,9 +70,9 @@ jobs:
               names=["test_ack_review_race_baseline.AckPreviewStateBaseline."+n for n in ("test_exact_native_ack_local_authority_changes_during_source","test_exact_numeric_peer_appears_during_source_and_sibling_control")]
               count=2
           else:
-              names=["test_ack_review_recheck_candidate.AckPreviewRecheckCandidate."+n for n in ("test_post_source_local_authority_changed_no_stale_diagnostic","test_post_source_numeric_peer_collision_only_affected_target_denied","test_current_writer_change_does_not_invent_historical_scope_requirement","test_final_local_query_budget_expired_never_returns_matched_source","test_paired_actual_local_snapshot_cost_two_targets")]
+              names=["test_ack_review_recheck_candidate.AckPreviewRecheckCandidate."+n for n in ("test_post_source_local_authority_changed_no_stale_diagnostic","test_post_source_numeric_peer_collision_only_affected_target_denied","test_current_writer_change_does_not_invent_historical_scope_requirement","test_final_local_query_budget_expired_never_returns_matched_source","test_paired_actual_local_snapshot_cost_two_targets","test_native_ack_metadata_changes_same_original_identity_before_after","test_final_query_wall_rollover_or_backward_time_before_after")]
               names+=["test_original_ack_review.OriginalAckReviewTest"]
-              count=15
+              count=17
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
           assert r.wasSuccessful() and r.testsRun==count and not r.skipped
           PY
@@ -83,6 +84,6 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/cc-ack-new"
-          rm tests/compact_core_v4_db/test_ack_review_race_baseline.py tests/compact_core_v4_db/test_ack_review_recheck_candidate.py trader/compact_core_v4/_ack_review_previous.py
+          rm tests/compact_core_v4_db/test_ack_review_race_baseline.py tests/compact_core_v4_db/test_ack_review_recheck_candidate.py trader/compact_core_v4/_ack_review_previous.py trader/compact_core_v4/_ack_review_prior_recheck.py
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=${{ matrix.pg }} V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$RUNNER_TEMP/ack-full.log" 2>&1 || { tail -180 "$RUNNER_TEMP/ack-full.log"; exit 1; }
           tail -40 "$RUNNER_TEMP/ack-full.log"
