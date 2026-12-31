@@ -58,14 +58,24 @@ def activate_settled_pb1_holding(runtime,*,identity,symbol,attempt_id,client_key
     key=inbox.key(scope,Lane.PB1_PROTECTION)
     try:
         with inbox.engine.begin() as db:
+            if automatic and db.dialect.name=="postgresql":
+                # Automatic background admission never queues behind a busy
+                # protection lane/writer. A failed attempt rolls back; retry
+                # belongs to the next existing account cadence, not this lock.
+                db.exec_driver_sql("SET LOCAL lock_timeout = '10ms'")
+                db.exec_driver_sql("SET LOCAL statement_timeout = '100ms'")
             insert=sqlite.insert if db.dialect.name=="sqlite" else postgresql.insert
             db.execute(insert(inbox.lanes).values(key=key,term=term,capacity=capacity_per_symbol,
                 symbol_capacity=capacity_per_symbol).on_conflict_do_nothing(index_elements=["key"]))
-            owner=inbox._lock(db,key)
+            nonblocking=automatic and db.dialect.name=="postgresql"
+            owner=(db.execute(sa.select(inbox.lanes).where(inbox.lanes.c.key==key).with_for_update(nowait=True)).mappings().one_or_none()
+                if nonblocking else inbox._lock(db,key))
             if owner is None or owner["term"]!=term or owner["symbol_capacity"]!=capacity_per_symbol:raise _RosterUnproven()
-            writer=g._locked(db,g.writer,account,"term")
+            writer=(db.execute(sa.select(g.writer).where(g._where(g.writer,account)).with_for_update(nowait=True)).mappings().one_or_none()
+                if nonblocking else g._locked(db,g.writer,account,"term"))
             if writer is None or writer["term"]!=term or writer["epoch"]!=scope.epoch:raise _RosterUnproven()
-            custody=g._locked(db,g.custody,physical,"revision")
+            custody=(db.execute(sa.select(g.custody).where(g._where(g.custody,physical)).with_for_update(nowait=True)).mappings().one_or_none()
+                if nonblocking else g._locked(db,g.custody,physical,"revision"))
             if automatic:
                 if (custody is None or not current_native_holding(db,runtime,identity,symbol,custody,_native_admission)):
                     raise _RosterUnproven()

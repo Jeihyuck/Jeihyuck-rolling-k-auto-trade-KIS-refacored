@@ -267,6 +267,42 @@ class OwnedSettledUSHolding(native.NativeBalanceCadence):
         print("US_OWNED_HOLDING_REVOKED",dict(load=self.n,revoked_after_lane_mutation=True,
             rollback=True,new_owner_admission=True,duplicates=0),flush=True)
 
+    def test_contended_writer_no_lane_wait_or_partial_activation(self):
+        if BASELINE:self.skipTest("candidate only")
+        self.native_buy();c=self.h.c;s=c.symbol;before=self.members();self.terminal();self.witness_new()
+        import trader.compact_core_v4.us_new_holding_admission as admission
+        original=admission._admit;codes=[];timings=[];lane_free=[];attempted=[]
+        def error(ctx):
+            code=getattr(ctx.original_exception,"pgcode",None)
+            if code is not None:codes.append(code)
+        def contend(*args,**kwargs):
+            attempted.append(1)
+            with self.engine.begin() as blocker:
+                self.g._locked(blocker,self.g.writer,dict(market="US",account=c.account),"term")
+                started=monotonic();status=original(*args,**kwargs);timings.append(monotonic()-started)
+                with self.engine.begin() as probe:
+                    key=self.rt._inbox.key(self.scope,Lane.PB1_PROTECTION)
+                    row=probe.execute(sa.select(self.rt._inbox.lanes.c.capacity).where(
+                        self.rt._inbox.lanes.c.key==key).with_for_update(nowait=True)).scalar_one()
+                    lane_free.append(row==before[1][0])
+                return status
+        sa.event.listen(self.engine,"handle_error",error)
+        try:
+            with patch.object(admission,"_admit",side_effect=contend):
+                self.step_balance()
+        finally:sa.event.remove(self.engine,"handle_error",error)
+        self.assertEqual([1],attempted);self.assertEqual([True],lane_free);self.assertIn("55P03",codes)
+        self.assertLess(timings[0],1.)
+        self.assertNotIn(s,self.rt._workset.pb1_holdings);self.assertEqual(before,self.members())
+        self.assertIsNone(self.cadence.snapshot_hint(s))
+        self.hold_wave((c.held[0],))
+        self.step_balance()
+        self.until(lambda:s in self.rt._workset.pb1_holdings)
+        self.assertEqual((set(c.held)|{s},(4*(self.n+1),4)),self.members())
+        self.assertEqual(1,c.count(self.g.dispatch_journal))
+        print("US_OWNED_HOLDING_BUSY_WRITER",dict(load=self.n,sqlstate55P03=True,lane_available=True,
+            elapsed_ms=timings[0]*1000,healthy_sibling=True,retry_admitted=True,duplicates=0),flush=True)
+
 # Avoid repeating inherited cadence tests in this dedicated suite.
 for _name in dir(native.NativeBalanceCadence):
     if _name.startswith("test_"):setattr(OwnedSettledUSHolding,_name,None)
