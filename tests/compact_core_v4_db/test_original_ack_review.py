@@ -157,7 +157,7 @@ class OriginalAckReviewTest(unittest.TestCase):
         other=replace(row,order_no="0000000123",exchange="NYSE",symbol="B")
         self.assertEqual("BROKER_FULL_FILL_REVIEW",self.run_review(self.book((row,other)))[0].status)
 
-    def test_numeric_batch_uses_one_book_and_two_local_selects(self):
+    def test_numeric_batch_uses_one_book_and_three_local_selects_including_recheck(self):
         row=self.use_numeric_ack()
         original=replace(self.scope,trading_date=self.ident.trade_date)
         other=self.identity(life="life3",scope=original)
@@ -174,5 +174,6 @@ class OriginalAckReviewTest(unittest.TestCase):
             sa.event.remove(self.engine,"before_cursor_execute",capture)
         self.assertEqual(["BROKER_FULL_FILL_REVIEW","BROKER_OPEN_REVIEW"],[x.status for x in res])
         self.assertEqual(1,len(self.calls))
-        self.assertEqual(2,sum(s.startswith("SELECT") and "CC_V4_ISO_ACK" in s for s in statements))
+        self.assertTrue(all(r.local_state_rechecked for r in res))
+        self.assertEqual(3,sum(s.startswith("SELECT") and "CC_V4_ISO_ACK" in s for s in statements))
         self.assertFalse(any(s.startswith(("INSERT","UPDATE","DELETE")) for s in statements))
