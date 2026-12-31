@@ -1,0 +1,38 @@
+name: Compact Core V4 exact shared cadence stop seal predecessor
+on:
+  push:
+    branches: [cc-v4-owned-stop-shared-cadence-baseline-1231]
+permissions:
+  contents: read
+jobs:
+  exact:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        holdings: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Actual predecessor shared cadence across physical WS disconnect and successor
+        run: |
+          git diff --exit-code 4e996dc48792e153f904323a3581afe5ddf90029 -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_OWNED_STOP_REPLAY=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_STOP_SHARED_PREDECESSOR=1 CC_V4_STOP_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py

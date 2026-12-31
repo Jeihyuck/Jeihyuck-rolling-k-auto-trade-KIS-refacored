@@ -25,7 +25,9 @@ if __name__=="__main__":
             and os.getenv("ALLOW_REAL_ORDER")=="0"):
         raise RuntimeError("explicit disposable isolated child replay required")
     names=["test_owned_driver_stop_bookkeeping.OwnedDriverStopBookkeeping.test_real_child_stop_bookkeeping_pending"]
-    if os.getenv("CC_V4_OWNED_STOP_BASELINE")!="1":
+    if os.getenv("CC_V4_STOP_SHARED_PREDECESSOR")=="1":
+        names=["test_owned_driver_stop_bookkeeping.OwnedDriverStopBookkeeping.test_distinct_new_coordinator_cannot_reuse_old_started_cadence"]
+    elif os.getenv("CC_V4_OWNED_STOP_BASELINE")!="1":
         names.append("test_owned_driver_stop_bookkeeping.OwnedDriverStopBookkeeping.test_returned_sync_deferred_bookkeeping_stop_never_reopens_source")
     suite=unittest.defaultTestLoader.loadTestsFromNames(names)
     result=unittest.TextTestRunner(verbosity=2).run(suite)

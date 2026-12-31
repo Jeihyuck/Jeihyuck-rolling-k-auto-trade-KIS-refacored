@@ -20,6 +20,7 @@ from test_balance_poll import witness
 from trader.settlement.schema import applications,evidence
 
 BASELINE=os.getenv("CC_V4_OWNED_STOP_BASELINE")=="1"
+SHARED_PREDECESSOR=os.getenv("CC_V4_STOP_SHARED_PREDECESSOR")=="1"
 
 
 class OwnedDriverStopBookkeeping(unittest.TestCase):
@@ -209,3 +210,55 @@ class OwnedDriverStopBookkeeping(unittest.TestCase):
         self.assertEqual(["old-ack","old-unknown"],h.fake.requests)
         print("OWNED_DRIVER_STOP_SYNC_EXACT",dict(load=self.n,source_calls=1,old_metadata_only=True,
             duplicate0=True,no_economic_change=True),flush=True)
+
+    def test_distinct_new_coordinator_cannot_reuse_old_started_cadence(self):
+        from trader.compact_core_v4.ws_owner import WSPhase
+        h=self.h;c=self.c;before=self.economics()
+        shared=self.recovery(c.runtime,kill=False)
+        old=IsolatedUSSessionDriver(coordinator=h.coordinator,bridge=h.bridge,recovery=shared,
+            evaluate=h.evaluate,urgent_inputs=lambda s:None,term=1);self.driver=old;h.driver=old
+        self.assertTrue(old.start())
+        h.until(lambda:old.health()["lanes"]["boundary"]["last_status"]=="RAN_RECOVERY_BATCH_RECORDED")
+        # A failed same-coordinator start must not consume its unused cadence.
+        unused=self.recovery(c.runtime,kill=False)
+        competitor=IsolatedUSSessionDriver(coordinator=h.coordinator,bridge=h.bridge,recovery=unused,
+            evaluate=h.evaluate,urgent_inputs=lambda s:None,term=1)
+        self.assertFalse(competitor.start());self.assertEqual("NOT_STARTED",competitor.stop().status)
+        if not SHARED_PREDECESSOR:self.assertIsNone(unused._driver_owner)
+        prior_socket=h.socket;prior_supervisor=h.s
+        with patch.object(prior_socket,"receive",side_effect=OSError("actual isolated verified close")):
+            h.until(lambda:prior_socket.closed and not prior_supervisor._claimed)
+        self.assertFalse(prior_supervisor.gate.is_current(prior_supervisor.owner))
+        admission,term=h.registry.reconnect_admission(c.us,credential_fingerprint=prior_supervisor.credential_fingerprint)
+        self.assertEqual(("RECONNECT_ELIGIBLE",1),(admission,term))
+        c.now+=timedelta(seconds=1);h.now=c.now
+        h.wire_start(c.runtime,[NativeSubscription(s,"NASDAQ") for s in h.symbols],term=2)
+        reused=IsolatedUSSessionDriver(coordinator=h.coordinator,bridge=h.bridge,recovery=shared,
+            evaluate=h.evaluate,urgent_inputs=lambda s:None,term=1)
+        if SHARED_PREDECESSOR:
+            self.assertTrue(reused.start());self.newer=reused
+        else:
+            self.assertFalse(reused.start())
+            self.assertEqual("NOT_STARTED",reused.stop().status)
+            self.newer=IsolatedUSSessionDriver(coordinator=h.coordinator,bridge=h.bridge,recovery=unused,
+                evaluate=h.evaluate,urgent_inputs=lambda s:None,term=1)
+            self.assertTrue(self.newer.start())
+        h.driver=self.newer
+        self.assertEqual("STOPPED",old.stop(timeout=10).status)
+        self.assertTrue(h.s.gate.is_current(h.s.owner))
+        if SHARED_PREDECESSOR:
+            h.until(lambda:self.newer.health()["lanes"]["boundary"]["last_status"]=="STOP_REQUESTED")
+        else:
+            # The exact unused cadence survived the failed prior start and
+            # old driver's stop sealed only its own instance.
+            self.assertFalse(unused.stop_requested);self.assertTrue(shared.stop_requested)
+            h.until(lambda:self.newer.health()["lanes"]["boundary"]["last_status"]=="RAN_RECOVERY_BATCH_RECORDED")
+        for symbol in h.symbols[2:]:h.push(symbol,100)
+        h.until(lambda:all(self.newer.health()["protection"].get(s,{}).get("last_status")=="CANONICAL_HOLD_RECORDED"
+            for s in h.symbols[2:]),seconds=15)
+        self.assertEqual(before,self.economics());self.assertEqual(["old-ack","old-unknown"],h.fake.requests)
+        self.assertEqual("STOPPED",self.newer.stop(timeout=10).status)
+        print("OWNED_DRIVER_SHARED_CADENCE",dict(load=self.n,predecessor=SHARED_PREDECESSOR,
+            actual_disconnect=True,new_ws_term=2,shared_start_accepted=SHARED_PREDECESSOR,
+            successor_stage4_sealed=SHARED_PREDECESSOR,failed_competitor_reusable=not SHARED_PREDECESSOR,
+            healthy=len(h.symbols)-2,duplicate0=True),flush=True)
