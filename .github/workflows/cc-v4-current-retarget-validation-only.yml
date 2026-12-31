@@ -1,0 +1,43 @@
+name: Compact Core exact current base retarget source validation only
+on:
+  push:
+    branches: [validation-cc-current-base-retarget-1231]
+permissions:
+  contents: read
+jobs:
+  raw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: 837
+            head: cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5
+          - pr: 834
+            head: 4119b7a5bb00d52453fceb4104d85722655735e4
+          - pr: 822
+            head: 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact actual detached Git merge with no source edits
+        run: |
+          set +e
+          work="$RUNNER_TEMP/current-base-${{ matrix.pr }}"
+          git worktree add --detach "$work" 024862fdb3a163c448d7a8ad2bef0a1eb9453a81 || exit 1
+          cd "$work"
+          test "$(git branch --show-current)" = "" || exit 1
+          git -c user.name=validation -c user.email=validation@example.invalid merge --no-ff --no-edit "${{ matrix.head }}"
+          rc=$?
+          echo "CURRENT_BASE_MERGE_RESULT pr=${{ matrix.pr }} rc=$rc"
+          if [ "$rc" = 0 ];then
+            echo "CURRENT_BASE_MERGE_TREE=$(git rev-parse HEAD^{tree})"
+            git diff --check 024862fdb3a163c448d7a8ad2bef0a1eb9453a81 HEAD || exit 1
+          else
+            git diff --name-only --diff-filter=U
+            git diff --cc
+          fi
+          exit "$rc"
