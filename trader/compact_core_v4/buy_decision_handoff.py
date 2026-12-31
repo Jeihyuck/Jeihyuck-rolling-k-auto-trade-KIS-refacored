@@ -346,7 +346,9 @@ class IsolatedBuyDecisionHandoff:
                     raise RuntimeError("entry acknowledgement lost; roll back native claim and cash")
                 if not native_current():raise NativeGenerationExpired()
                 if not allowed_now():raise SessionReservationExpired()
-                if coverage is not None and not coverage.live(gate.runtime,c):raise PreparedProtectionUnproven()
+                if coverage is not None:
+                    if not coverage.live(gate.runtime,c):raise PreparedProtectionUnproven()
+                    if not allowed_now():raise SessionReservationExpired()
                 return result("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED")
         except PreparedProtectionUnproven:
             return result("US_PROTECTION_COVERAGE_UNPROVEN")

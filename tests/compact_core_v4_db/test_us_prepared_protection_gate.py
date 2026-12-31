@@ -67,6 +67,49 @@ class PreparedCoverage(unittest.TestCase):
             custody_snapshot_id="snap",cash_snapshot_id=c.inputs["cash_snapshot_id"],prep_policy=c.policy,entry_style=c.inputs["style"],**checks)
         return permit,checks
 
+    def cutoff_fixture(self):
+        from unittest.mock import patch
+        from test_us_session_gate import at,plan
+        with patch.object(lifecycle,"plan",side_effect=lambda scope:plan(scope,cutoff=at(10,8,1,day=scope.trading_date))):
+            c=self.start()
+        claim=self.claim();c.prove_current_protection()
+        self.assertTrue(c.runtime._gate.allows_buy(c.us,infinite=False))
+        return c,claim
+
+    def crossing_cutoff_in_final_coverage_read(self,c,work):
+        calls=[]
+        def elapsed(conn,cursor,stmt,parameters,context,executemany):
+            # Actual last coverage proof SQL, not an earlier clock call.
+            if (stmt.lower().startswith("select cc_v4_iso_decision_event.id ")
+                    or stmt.lower().startswith("select cc_v4_iso_decision_event.id\n")) and "us_protection_started" in stmt:
+                calls.append(stmt);c.now+=timedelta(seconds=2)
+        sa.event.listen(c.engine,"after_cursor_execute",elapsed)
+        try:return work()
+        finally:
+            sa.event.remove(c.engine,"after_cursor_execute",elapsed)
+            self.assertEqual(1,len(calls))
+
+    def test_session_cutoff_during_final_coverage_sql_rolls_back_reservation(self):
+        c,claim=self.cutoff_fixture()
+        self.assertEqual("US_SESSION_ADVISORY_FENCED",self.crossing_cutoff_in_final_coverage_read(c,lambda:self.reserve(claim)))
+        self.assertEqual(0,c.count(c.buy.reserved))
+
+    def test_session_cutoff_during_final_coverage_sql_cannot_arm(self):
+        c,claim=self.cutoff_fixture()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        p,_=self.crossing_cutoff_in_final_coverage_read(c,self.arm)
+        self.assertIsNone(p);self.assertEqual(0,c.count(c.g.dispatch_journal))
+
+    def test_session_cutoff_during_final_coverage_sql_cannot_send(self):
+        from trader.compact_core_v4.preio_fence import FakeTransport
+        c,claim=self.cutoff_fixture()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        p,checks=self.arm();self.assertIsNotNone(p)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FINAL_US_SESSION_FENCED",self.crossing_cutoff_in_final_coverage_read(c,
+            lambda:c.runtime.dispatch_buy_fake(p,fake,**checks)))
+        self.assertEqual([],fake.requests)
+
     def test_native_source_clock_crosschecks_both_layouts_and_DST(self):
         from datetime import datetime,timezone
         from trader.compact_core_v4.us_native_trade_clock import native_us_trade_clock

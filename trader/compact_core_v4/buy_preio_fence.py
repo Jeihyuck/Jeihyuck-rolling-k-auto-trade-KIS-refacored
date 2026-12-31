@@ -229,6 +229,7 @@ class IsolatedBuyPreIOFence:
             if identity.strategy_owner=="TQQQ_INFINITE":p=replace(p,tqqq_proof_digest=t.get("tqqq_proof_digest"))
             if not self._native_generation_current(c,p,t):return None
             if not self._prepared_protection_current(c,p,t):return None
+            if t.get("prepared_coverage") is not None and not self._allows_buy_session(scope,identity):return None
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="UNRESOLVED",cumulative_filled_qty=None,authoritative=False,_conn=c)
             c.execute(j.insert().values(attempt_id=attempt_id,token_digest=p.token_digest(),action_key=identity.action_key,writer_term=writer_term,snapshot_id=custody_snapshot_id,status="POSSIBLE_SEND",kr_native_intent=p.kr_native_intent))
         with self._lock:self._issued[p.token]=p
@@ -257,6 +258,7 @@ class IsolatedBuyPreIOFence:
             if not self._allows_buy_session(p.scope,p.identity):return session_fence_status(self._session,"FINAL")
             if not self._native_generation_current(c,p,t):return "FINAL_NATIVE_QUOTE_FENCED"
             if not self._prepared_protection_current(c,p,t):return "FINAL_PREIO_FENCED"
+            if t.get("prepared_coverage") is not None and not self._allows_buy_session(p.scope,p.identity):return session_fence_status(self._session,"FINAL")
             result=transport._send(p.attempt_id)
             c.execute(j.update().where(j.c.attempt_id==p.attempt_id).values(status=result))
         return result
