@@ -52,6 +52,22 @@ def audit():
             and previous_rows[k]["status"]=="REVIEW_REQUIRED" and previous_rows[k]["evidence"]=="" for k in allowed_review_updates)
         and set(actual) - set(previous_rows) == {811}, "previous frozen rows changed outside exact partial updates")
     require({r["pr"]:r for r in additions["original_rows"]} == {k:previous_rows[k] for k in allowed_review_updates}, "original partial rows preserved")
+    registration = additions["registered_draft_evidence"]
+    require(registration["prior_exact_review"] == "57dc4a8a9aec58a4da8c1a8d99f9f0e9bf5d0fd4"
+        and registration["approved_compact_base"] == "d232515e7375610fc4e94e9bcbdd788dbb818827"
+        and registration["merged"] is False and registration["practice_verified"] is False
+        and registration["formal_acceptance_credit"] is False, "registered drafts only")
+    recent = json.loads(git("show", registration["prior_exact_review"] + ":docs/compact_core_v4/dual_agent_pr_inventory.json"))
+    recent_rows = {r["pr"]:r for r in recent["rows"]}
+    require({k for k,v in recent_rows.items() if actual[k]!=v} == allowed_review_updates
+        and {r["pr"]:r for r in registration["prior_rows"]} == {k:recent_rows[k] for k in allowed_review_updates}
+        and all({a:b for a,b in actual[k].items() if a!="evidence"} ==
+                {a:b for a,b in recent_rows[k].items() if a!="evidence"} for k in allowed_review_updates), "prior partial draft evidence only")
+    require([(r["source_pr"],r["draft_pr"],r["head"],r["run"],r["postgres_pass"],r["postgres_skipped"],r["sqlite_pass"],r["sqlite_skipped"])
+             for r in registration["registrations"]] ==
+            [(824,870,"c01f10d6f89c49b8fcfd09f7619cc810d49da88c",53001072436,743,22,734,31),
+             (831,869,"30316da86217bf83988391af709f9d3b671829e4",53001148224,739,19,730,28)], "actual draft registration witness")
+    require(all(("Draft #"+str(r["draft_pr"])) in actual[r["source_pr"]]["evidence"] for r in registration["registrations"]), "draft evidence link")
     require(all(r in records for r in previous_witness["rest_merged_records"]), "previous source metadata changed")
     require(len(old) == 375 and all(actual.get(k) == v for k,v in old.items()), "previous rows changed")
     new = tuple(i for i in ids if i not in old)
