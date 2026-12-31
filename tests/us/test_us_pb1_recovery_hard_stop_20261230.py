@@ -51,6 +51,19 @@ def fixture():
                 balance_observed_mono=10,now_mono=11,now_epoch=1001,revision_reader=lambda _:{})
 
 
+def strict_native_test_quote(symbol,price,when,*,generation,connection,receive):
+    from datetime import datetime,timezone
+    from zoneinfo import ZoneInfo
+    from trader.marketdata.us_native_trade_clock import native_us_trade_clock
+    utc=datetime.fromtimestamp(when,timezone.utc)
+    ny=utc.astimezone(ZoneInfo("America/New_York"));kst=utc.astimezone(ZoneInfo("Asia/Seoul"))
+    proof=native_us_trade_clock(exchange="NASDAQ",local_day=ny.strftime("%Y%m%d"),
+        local_time=ny.strftime("%H%M%S"),kst_day=kst.strftime("%Y%m%d"),kst_time=kst.strftime("%H%M%S"))
+    return dict(proof,market="US",symbol=symbol,exchange="NASDAQ",source="KIS_WEBSOCKET_COLLECTOR",
+         source_identity="KIS_WS_PARSED_SYMBOL",quality="fresh",last=price,bid=price-.01,ask=price+.01,
+         collector_generation=generation,ws_connection_generation=connection,received_at=receive)
+
+
 class HardRecovery(unittest.TestCase):
     def test_canonical_exact_boundary_qty_and_readonly_no_ledger(self):
         args=fixture();before=deepcopy(args["proof"])
@@ -138,13 +151,20 @@ class HardRecovery(unittest.TestCase):
         tqqq["state"]["trading_epoch_id"]="e"
         tqqq["state"]["metadata"]["trading_epoch_id"]="e"
         for row in tqqq["rows"]:row.update(claim_account=ACCOUNT,claim_epoch="e")
-        raw={"rt_cd":"0","balance_complete":True,"balance_authoritative":True,"output1":[
-            {"symbol":"ABC","exchange":"NASDAQ","qty":10,"orderable_qty":8,"avg_price_usd":100},
-            {"symbol":"TQQQ","exchange":"NASDAQ","qty":9,"orderable_qty":9,"avg_price_usd":50}]}
+        native_rows=[
+            {"ovrs_pdno":"ABC","ovrs_excg_cd":"NASD","ovrs_cblc_qty":"10","ord_psbl_qty":"8","pchs_avg_pric":"100"},
+            {"ovrs_pdno":"TQQQ","ovrs_excg_cd":"NASD","ovrs_cblc_qty":"9","ord_psbl_qty":"9","pchs_avg_pric":"50"}]
+        raw={"rt_cd":"0","balance_complete":True,"balance_authoritative":True,
+             "failed_exchanges":{},"balance_conflicts":[],"queried_exchanges":["NASD","NYSE","AMEX"],
+             "exchange_result_counts":{"NASD":2,"NYSE":0,"AMEX":0},
+             "raw_by_exchange":{"NASD":{"rt_cd":"0","output1":native_rows},
+                                "NYSE":{"rt_cd":"0","output1":[]},"AMEX":{"rt_cd":"0","output1":[]}},
+             "output1":native_rows}
+        from trader.us.data_provider import normalize_us_balance
         from types import SimpleNamespace
         client=SimpleNamespace(get_us_balance=Mock(return_value=raw))
-        quote=Mock(return_value={("ABC","NASDAQ"):{"last":94,"received_at":1000,"source":"KIS_WEBSOCKET_COLLECTOR","collector_generation":"g"},
-                                ("TQQQ","NASDAQ"):{"last":56,"received_at":1000,"source":"KIS_WEBSOCKET_COLLECTOR","collector_generation":"g"}})
+        quote=Mock(return_value={("ABC","NASDAQ"):strict_native_test_quote("ABC",94,1000,generation="g",connection="w",receive=1000),
+                                ("TQQQ","NASDAQ"):strict_native_test_quote("TQQQ",56,1000,generation="g",connection="w",receive=1000)})
         def module(name,**values):
             m=ModuleType(name);m.__dict__.update(values);return m
         modules={
@@ -152,7 +172,7 @@ class HardRecovery(unittest.TestCase):
             "trader.us.utils.session_guard":module("trader.us.utils.session_guard",_child_fence_scope=lambda _:account),
             "trader.us.db.repos":module("trader.us.db.repos",_us_execution_claim_scope=lambda:dict(SCOPE),_get_engine_or_none=lambda:"isolated"),
             "trader.us.market_calendar":module("trader.us.market_calendar",now_ny=lambda:datetime(2026,12,29,15,tzinfo=timezone.utc),is_us_regular_market_open=lambda _:True),
-            "trader.us.data_provider":module("trader.us.data_provider",USDataProvider=lambda offline:SimpleNamespace(_get_client=lambda:client)),
+            "trader.us.data_provider":module("trader.us.data_provider",USDataProvider=lambda offline:SimpleNamespace(_get_client=lambda:client),normalize_us_balance=normalize_us_balance),
             "trader.marketdata.us_ws_collector":module("trader.marketdata.us_ws_collector",get_quotes_many=quote),
         }
         with patch.dict(sys.modules,modules),patch.dict(os.environ,ENV|{"WSL_RUN_MARKET":"US","US_SHARED_KIS_LIMITER_ENABLED":"1"}),patch.object(rt,"read_native_cycle",return_value=tqqq),patch("trader.us.runner.recovery_pb1_hard_stop.read_pb1_native_roster",return_value=args["proof"]),patch("trader.us.stop_policy_revision.load_approved_revisions",return_value={}),patch.object(rt.time,"monotonic",return_value=10),patch.object(rt.time,"time",return_value=1001):
@@ -160,8 +180,64 @@ class HardRecovery(unittest.TestCase):
         self.assertEqual(result["decision"],"SELL_SIGNAL")
         self.assertEqual(result["pb1_protection"]["rows"][0]["decision"],"HARD_STOP_SIGNAL")
         self.assertFalse(result["pb1_protection"]["order_authorized"])
+        from trader.us.runner.protection_readonly_handoff import summarize_observation
+        handoff=summarize_observation(result,10)
+        self.assertTrue(handoff["all_readonly_lanes_observed"])
+        self.assertEqual(handoff["full_protection"],"NOT_ASSESSED")
         client.get_us_balance.assert_called_once_with(force_refresh=True)
-        quote.assert_called_once_with([("TQQQ","NASDAQ"),("ABC","NASDAQ")],env="practice",max_age_sec=5,timeout_sec=.2)
+        quote.assert_called_once_with([("TQQQ","NASDAQ"),("ABC","NASDAQ")],env="practice",max_age_sec=5,timeout_sec=.2,require_native_clock=True)
+
+    def test_exact_legacy_v2_observation_is_hard_only_never_order_authority(self):
+        args=fixture()
+        with patch.dict(os.environ,ENV|{"US_SWING_EXIT_MODE":"LEGACY_V2"}):
+            contract=build_us_entry_exit_contract({"symbol":"ABC","strategy_owner":"US_STANDARD",
+                "book":"SWING_BOOK","horizon":"SWING_CARRY"})
+        digest=contract["sha256"]
+        original={"symbol":"ABC","qty":10,"avg_cost":100,"trading_epoch_id":"e",
+                  "account_id":ACCOUNT,"position_cycle_id":None,"portfolio_epoch_id":None}
+        restored={**original,"account_id":RAW,"env":"practice","strategy_owner":"US_STANDARD",
+            "position_lifecycle_id":"original-v2","legacy_nine_decision_only_provisional":True,
+            "lifecycle_identity_status":"VERIFIED_LEGACY_ORIGINAL",
+            "meta":{"entry_exit_contract":contract,"entry_exit_contract_sha256":digest,
+                    "position_lifecycle_id":"original-v2"},
+            "_verified_legacy_runtime_lifecycle":{"env":"practice","account_id":RAW,
+                    "trading_epoch_id":"e","strategy_owner":"US_STANDARD","lifecycle_id":"original-v2",
+                    "opened_trade_date":"2026-10-30","is_open":True},
+            "_legacy_nine_db_original_provenance":{"symbol":"ABC","epoch":"e","account_hash":ACCOUNT,
+                    "original_cycle":"original-v2","v2_sha":digest,"source_buy_day":"2026-10-30",
+                    "verified_holding_qty":10}}
+        args["proof"]["positions"]=[original]
+        args["proof"]["fills"]=[]
+        with patch.dict(os.environ,ENV):
+            self.assertEqual(observe_pb1_hard_stop(**args)["status"],"UNKNOWN_INPUT")
+            exact=observe_pb1_hard_stop(**args,legacy_reader=lambda p:deepcopy(restored))
+            self.assertEqual(exact["status"],"HARD_STOP_ONLY_EVALUATED")
+            self.assertEqual(exact["rows"][0]["decision"],"HARD_STOP_SIGNAL")
+            self.assertEqual(exact["rows"][0]["order_state"],"LEGACY_ORIGINAL_READONLY_ORDER_RECHECK_REQUIRED")
+            self.assertFalse(exact["order_authorized"])
+            self.assertEqual(exact["full_protection"],"NOT_ASSESSED")
+            corrupt=deepcopy(restored)
+            corrupt["_legacy_nine_db_original_provenance"]["verified_holding_qty"]=9
+            self.assertEqual(observe_pb1_hard_stop(**args,legacy_reader=lambda p:corrupt)["status"],"UNKNOWN_INPUT")
+            self.assertNotIn("portfolio_epoch_id",exact["rows"][0])
+
+    def test_mid_child_health_probe_starts_readonly_only_after_actual_loss(self):
+        from trader.us.runner.protection_health_watch import ActiveWriterReadOnlyWatch
+        clock=[0.0];healthy=Mock();worker=Mock()
+        worker.poll.return_value=None
+        watch=ActiveWriterReadOnlyWatch(lambda:clock[0])
+        self.assertFalse(watch.needs_observer(worker,healthy))
+        healthy.assert_not_called()
+        clock[0]=15;healthy.side_effect=RuntimeError("READY expired")
+        self.assertTrue(watch.needs_observer(worker,healthy))
+        clock[0]=16
+        self.assertTrue(watch.needs_observer(worker,healthy))
+        healthy.assert_called_once()
+        clock[0]=30;healthy.side_effect=None
+        self.assertFalse(watch.needs_observer(worker,healthy))
+        worker.poll.return_value=1
+        self.assertTrue(watch.needs_observer(worker,healthy))
+        self.assertEqual(healthy.call_count,2)
 
     def test_actual_readonly_roster_sql(self):
         import json,sqlite3

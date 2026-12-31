@@ -79,8 +79,15 @@ def _runtime_observe(trade_date, admitted_scope):
     )
     from trader.us.stop_policy_revision import load_approved_revisions
     client=USDataProvider(offline=False)._get_client()
+    observed=time.monotonic()  # conservative age includes all-venue read
     raw=client.get_us_balance(force_refresh=True)
-    observed=time.monotonic()
+    balance_received=time.monotonic()
+    from trader.us.data_provider import normalize_us_balance
+    from trader.us.runner.protection_balance_observation import native_quantities
+    # A configured subset is NOT a full current account observation.
+    quantities=native_quantities(normalize_us_balance(raw))
+    if quantities is None:
+        return _unknown("RECOVERY_NATIVE_ALL_VENUES_UNVERIFIED")
     balance=_one_native_balance(raw,scope)
     roster=native_standard_holdings(raw)
     pb1_proof=None
@@ -103,31 +110,57 @@ def _runtime_observe(trade_date, admitted_scope):
         pairs.extend((p["symbol"],p["exchange"]) for p in roster[0].values())
     quotes={}
     # Bounded collector IPC, no REST quote or additional broker call.
-    for i in range(0,min(len(pairs),32),16):
-        quotes.update(get_quotes_many(pairs[i:i+16],env="practice",max_age_sec=5,timeout_sec=.2))
+    try:
+        from trader.marketdata.us_native_trade_clock import proven_native_us_collector_quote
+        strict_native=True
+    except ImportError:
+        return _unknown("RECOVERY_NATIVE_CLOCK_DEPENDENCY_UNAVAILABLE")
+    native_pair=None
+    collected=False
+    def collect_current():
+        nonlocal quotes,native_pair,collected
+        if collected:return quotes,native_pair
+        collected=True
+        if _child_fence_scope("practice")!=admitted_scope:return {},None
+        for i in range(0,min(len(pairs),32),16):
+            quotes.update(get_quotes_many(pairs[i:i+16],env="practice",max_age_sec=5,timeout_sec=.2,require_native_clock=True))
+        generations={(q.get("collector_generation"),q.get("ws_connection_generation")) for q in quotes.values()}
+        if len(generations)!=1 or any(not all(g) for g in generations) or _child_fence_scope("practice")!=admitted_scope:
+            quotes={}
+        else:native_pair=next(iter(generations))
+        return quotes,native_pair
     pb1={"scope":"PB1_HARD_STOP_ONLY","full_protection":"NOT_ASSESSED",
          "status":"UNKNOWN_INPUT","rows":[],"order_authorized":False,"wake_requested":False}
     if pb1_proof is not None:
         try:
             # Revision query is existing read-only batch. Resolve it before
             # timestamping the evidence so quote expiry includes DB delay.
+            from trader.us.execution.us_legacy_nine_active_sell import enrich_legacy_nine_v2_decision_position
             pb1=observe_pb1_hard_stop(proof=pb1_proof,native_roster=roster,
                 scope=scope,raw_account=get_account_key(env="practice"),quotes=quotes,
                 balance_observed_mono=observed,now_mono=time.monotonic(),now_epoch=time.time(),
                 revision_reader=lambda positions:load_approved_revisions(positions,env="practice"),
-                monotonic=time.monotonic,epoch_clock=time.time)
+                monotonic=time.monotonic,epoch_clock=time.time,native_quote_reader=collect_current,
+                legacy_reader=lambda p:enrich_legacy_nine_v2_decision_position(p,trade_date=trade_date))
         except Exception:
             pass
+    quotes,native_pair=collect_current()
     quote=quotes.get(pair)
+    tqqq_epoch=time.time();tqqq_mono=time.monotonic()
     result=_unknown("TQQQ_NATIVE_OR_QUOTE_UNAVAILABLE")
-    if tqqq_proof is not None and isinstance(quote,dict) and quote.get("collector_generation"):
+    if tqqq_proof is not None and isinstance(quote,dict) and quote.get("collector_generation") and (not strict_native or (native_pair is not None and proven_native_us_collector_quote(quote,symbol=pair[0],exchange=pair[1],expected_collector_generation=native_pair[0],expected_connection_generation=native_pair[1],now_epoch=tqqq_epoch))):
         native={**quote,"symbol":pair[0],"exchange":pair[1],
                 "asof_epoch":quote.get("received_at"),"quality":"FRESH"}
         result=observe_tqqq_protection(scope=scope,proof=tqqq_proof,balance=balance,
             balance_observed_mono=observed,quote=native,overlay={},
             trading_date=date.fromisoformat(str(trade_date)),
-            now_mono=time.monotonic(),now_epoch=time.time())
-    return {**result,"pb1_protection":pb1}
+            now_mono=tqqq_mono,now_epoch=tqqq_epoch)
+    return {**result,"pb1_protection":pb1,"native_all_venues_complete":True,
+            "native_balance_observed_mono":observed,"native_balance_received_mono":balance_received,
+            "native_tqqq_held":quantities.get("TQQQ",0)>0,
+            "native_standard_held_count":len(set(quantities)-{"TQQQ"}),
+            "native_standard_empty_and_db_empty":bool(not (set(quantities)-{"TQQQ"})
+                and pb1_proof is not None and not pb1_proof.get("positions"))}
 
 
 def _worker(sender, trade_date, admitted_scope):
@@ -146,6 +179,8 @@ class TqqqRecoveryWatch:
         self.trade_date=str(trade_date);self.scope=dict(admitted_scope)
         self.ctx=context or multiprocessing.get_context("spawn")
         self.clock=clock;self.interval=max(30.,float(interval));self.timeout=min(20.,max(1.,float(timeout)))
+        self._base_interval=self.interval;self._base_timeout=self.timeout
+        self.last_attempt=None
         self.child=None;self.receiver=None;self.started=None;self.next_due=clock()
         self.last_valid=None;self.first=clock();self.last_result=None
         self.max_gap=0.;self.violations=[];self.open_gap=None;self.starts=0
@@ -160,6 +195,16 @@ class TqqqRecoveryWatch:
         self.pb1_open={}
         self.pb1_max_gap=0.0
         self.pb1_max_confirmed_gap=0.0
+
+    def configure_gap_mode(self,enabled):
+        """Tighten even an existing worker without extending a live deadline."""
+        if enabled:
+            self.interval=min(self.interval,35.)
+            self.timeout=min(self.timeout,15.)
+            if self.active and self.last_attempt is not None:
+                self.next_due=min(self.next_due,self.last_attempt+self.interval)
+        elif not self.active and self.child is None:
+            self.interval=self._base_interval;self.timeout=self._base_timeout
 
     def _measure_pb1(self,now):
         for symbol,start in self.pb1_started.items():
@@ -334,6 +379,7 @@ class TqqqRecoveryWatch:
                 self._observe(_unknown("READ_ONLY_DEADLINE_OR_EXIT"),now)
                 self._reap(terminate=True)
         if enabled and self.child is None and now>=self.next_due:
+            self.last_attempt=now
             self.next_due=now+self.interval
             receiver,sender=self.ctx.Pipe(duplex=False)
             child=self.ctx.Process(target=_worker,args=(sender,self.trade_date,self.scope),daemon=True)

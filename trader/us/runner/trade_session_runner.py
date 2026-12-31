@@ -1667,7 +1667,12 @@ def run_trade_session(
                     and max_ticks == 0 and not resolved_signal_only
                     and _scheduled_window is not None and interval_sec > 0
                     else None)
+        from trader.us.runner.bounded_native_balance import RetryAdmission
+        _native_balance_retry=RetryAdmission()
         _coverage_monitor = None
+        _coverage_prior_balance_proof = None
+        _readonly_handoff_report = {}
+        _readonly_handoff_ack = False
         _tqqq_recovery_watch = None
         _tqqq_recovery_wake_pending = False
         if _cadence is not None:
@@ -1676,6 +1681,15 @@ def run_trade_session(
                 directory=session_state_path.parent/"protection_coverage",
                 trade_date=trade_date,scope=session_account_scope,session=session,
                 now=session_anchor_monotonic)
+            if session=="afternoon" and _verified_code_sha:
+                try:
+                    from trader.us.runner.protection_readonly_handoff import inspect_handoff
+                    _readonly_handoff_report["arrival"] = inspect_handoff(
+                        _coverage_monitor.directory,session_account_scope,trade_date,_verified_code_sha)
+                    logger.info("[US_PROTECTION_COVERAGE][PM_READONLY_HANDOFF] status=%s order_authorized=0",
+                                _readonly_handoff_report["arrival"]["status"])
+                except Exception:
+                    _readonly_handoff_report["arrival"]={"status":"READONLY_HANDOFF_UNVERIFIED"}
         def _check_coverage():
             return (_coverage_monitor.check(time_mod.monotonic())
                     if _coverage_monitor is not None else None)
@@ -1924,7 +1938,7 @@ def run_trade_session(
             _paused_protective_watch_id = None
             _paused_advisory_last = {}
 
-            def _poll_tqqq_recovery(*, enabled, allow_wake=False):
+            def _poll_tqqq_recovery(*, enabled, allow_wake=False, active_gap=False):
                 nonlocal _tqqq_recovery_watch, _tqqq_recovery_wake_pending
                 if _cadence is None:
                     return None
@@ -1935,6 +1949,7 @@ def run_trade_session(
                             trade_date=trade_date,admitted_scope=session_account_scope)
                     if _tqqq_recovery_watch is None:
                         return None
+                    _tqqq_recovery_watch.configure_gap_mode(active_gap)
                     result=_tqqq_recovery_watch.poll(enabled=enabled)
                     if not enabled:
                         _tqqq_recovery_wake_pending=False
@@ -2453,18 +2468,19 @@ def run_trade_session(
                     _hot_focus = None
                     logger.info("[US_SESSION][PROTECTION_ONLY_TAIL] session=%s buy_allowed=0 tqqq_buy_allowed=0", session)
                 _wakeup_for_tick = _protective_wakeup
+                _native_recheck_for_tick=bool(_cadence is not None and _wakeup_for_tick is None and _native_balance_retry.take(seconds_until_cutoff=(graceful_deadline-_now_ny(None)).total_seconds()))
                 # A protective SELL preemption must not discard a previously
                 # reserved native-minute BUY evaluation. Keep it for the next
                 # ordinary serial child after the SELL has been evaluated.
-                _focus_for_tick = _hot_focus if _wakeup_for_tick is None else None
-                if _wakeup_for_tick is None:
+                _focus_for_tick = _hot_focus if _wakeup_for_tick is None and not _native_recheck_for_tick else None
+                if _wakeup_for_tick is None and not _native_recheck_for_tick:
                     _hot_focus = None
                 _protective_wakeup = None
                 _idle_watch = []
                 _entry_profit_followup=None
                 _active_protective_followup = None
                 _prior_protective_watch = _remaining_protective_watch
-                if _wakeup_for_tick is None:
+                if _wakeup_for_tick is None and not _native_recheck_for_tick:
                     _normal_tick_count += 1
                     _protective_slot_deadline = None
                     _remaining_protective_watch = []
@@ -2499,7 +2515,7 @@ def run_trade_session(
                     "run_id": str(session_run_id), "tick_id": str(tick_id),
                     "code_sha": _verified_code_sha or "",
                     "account_digest": session_account_scope.get("account_digest"),
-                    "tick_kind": "protective_wakeup" if _wakeup_for_tick is not None else "normal",
+                    "tick_kind": "native_balance_protective_recheck" if _native_recheck_for_tick else "protective_wakeup" if _wakeup_for_tick is not None else "normal",
                     "native_practice": bool(env == "practice" and not offline
                         and not force_now and not resolved_signal_only and kis_order_allowed),
                 }
@@ -2570,6 +2586,8 @@ def run_trade_session(
                             protective_wakeup_kind=_wake_kind,
                             entry_can_proceed=False,tqqq_policy_override_allowed=False,
                             session_entry_allowed=False,entry_block_reason="PROTECTIVE_WAKEUP")
+                    if _native_recheck_for_tick:
+                        tick_kwargs.update(entry_can_proceed=False,tqqq_policy_override_allowed=False,session_entry_allowed=False,balance_reconcile_interval=1,entry_block_reason="NATIVE_BALANCE_PROTECTION_RECHECK")
                     if _focus_for_tick is not None and _wakeup_for_tick is None:
                         tick_kwargs['hot_focus']=_focus_for_tick
                     if _stage4_exit_only_fallback:
@@ -2621,22 +2639,30 @@ def run_trade_session(
                     # force. The running child is never cancelled just to
                     # manufacture a liveness success or duplicate an order.
                     _coverage_at_submit=_check_coverage()
-                    if _coverage_at_submit and _coverage_at_submit.get("entry_blocked"):
-                        # PREP may already have blocked BUY for a policy that a
-                        # live rebound can relax. The coverage fence dominates it.
-                        if tick_kwargs.get("entry_block_reason")!="PROTECTION_COVERAGE_UNVERIFIED":
-                            logger.warning("[US_PROTECTION_COVERAGE][ENTRY_FENCE] prior_reason=%s",
-                                           tick_kwargs.get("entry_block_reason"))
+                    target_is_injected = getattr(run_trade_tick, "__module__", "") != "trader.us.runner.trade_tick_runner"
+                    if _coverage_monitor is not None and not target_is_injected:
+                        # The actual child must prove current coverage before
+                        # BUY; keep its original PREP/timeout/tail restrictions.
+                        tick_kwargs.update(require_protection_coverage=True,
+                            protection_account_scope=session_account_scope,
+                            prior_protection_balance_proof=_coverage_prior_balance_proof)
+                        # Incomplete/dead child never resurrects a prior proof.
+                        _coverage_prior_balance_proof=None
+                    elif _coverage_at_submit and _coverage_at_submit.get("entry_blocked"):
+                        # Legacy/injected target lacks the new current gate.
                         tick_kwargs["entry_block_reason"]="PROTECTION_COVERAGE_UNVERIFIED"
                         tick_kwargs["entry_can_proceed"]=False
                         tick_kwargs["session_entry_allowed"]=False
                         tick_kwargs["tqqq_policy_override_allowed"]=False
+                    if _coverage_at_submit and _coverage_at_submit.get("entry_blocked"):
+                        logger.warning("[US_PROTECTION_COVERAGE][ENTRY_FENCE] prior_reason=%s current_proof_required=1",
+                                       tick_kwargs.get("entry_block_reason"))
                     # Count only genuine elapsed regular slots. Focused native
                     # minutes may evaluate early; they never borrow future slots.
                     if _cadence is not None:
                         _slot = _cadence.begin(time_mod.monotonic(),
                             focused=_focus_for_tick is not None,
-                            protective=_wakeup_for_tick is not None)
+                            protective=_wakeup_for_tick is not None or _native_recheck_for_tick)
                         skipped_slot_count += _slot.skipped
                         logger.info("[US_TICK_LOOP][CADENCE] regular=%d skipped=%d focused=%d protective=%d slot=%s next_index=%d",
                             int(_slot.consumed), _slot.skipped,
@@ -2644,7 +2670,6 @@ def run_trade_session(
                             _slot.slot_index, _cadence.next_index)
                     # Legacy marker retained for deploy-diff scanners; hard timeout
                     # no longer uses: pool.shutdown(wait=False, cancel_futures=True)
-                    target_is_injected = getattr(run_trade_tick, "__module__", "") != "trader.us.runner.trade_tick_runner"
                     if offline or target_is_injected or os.getenv("US_DISABLE_TICK_PROCESS_ISOLATION") == "1":
                         # Offline fixtures have no broker side effect and often rely on
                         # in-process mocks; production/practice always uses isolation.
@@ -2671,10 +2696,36 @@ def run_trade_session(
                             )
                             if _active_poll is not None:
                                 _active_watch = ActiveProtectiveWatch(_active_poll)
+                        _running_recovery_observer = False
+                        _running_health_watch = None
+                        if _coverage_monitor is not None and _reconcile_mode == "WORKER":
+                            from trader.us.runner.protection_health_watch import ActiveWriterReadOnlyWatch
+                            _running_health_watch = ActiveWriterReadOnlyWatch(time_mod.monotonic)
                         def _observe_running_child():
-                            _check_coverage()
-                            if _verified_legacy_protection():
-                                _poll_tqqq_recovery(enabled=True,allow_wake=False)
+                            nonlocal _running_recovery_observer
+                            current_coverage = _check_coverage()
+                            active_gap = False
+                            need_readonly = _verified_legacy_protection()
+                            if _running_health_watch is not None:
+                                # A Stage4 failure can occur AFTER dispatch.
+                                # While the sole order-capable child remains
+                                # alive, start only the independent read-only
+                                # recovery observer. No new writer/SELL rights.
+                                def _probe_running_writer():
+                                    wait_for_stage4_ready(
+                                        _shadow_reconcile_child,env=env,
+                                        timeout_sec=0.1,poll_sec=0.05,
+                                        health_max_age_seconds=float(os.getenv(
+                                            "US_STAGE4_HEALTH_MAX_AGE_SEC","30")))
+                                active_gap = _running_health_watch.current_coverage_due(current_coverage)
+                                writer_unverified = _running_health_watch.needs_observer(_shadow_reconcile_child,_probe_running_writer)
+                                need_readonly = need_readonly or writer_unverified or active_gap
+                            if need_readonly != _running_recovery_observer:
+                                logger.warning("[US_PROTECTION_COVERAGE][ACTIVE_CHILD_READONLY] enabled=%d order_authorized=0",
+                                               int(need_readonly))
+                            if need_readonly or _running_recovery_observer:
+                                _poll_tqqq_recovery(enabled=need_readonly,allow_wake=False,active_gap=active_gap)
+                            _running_recovery_observer = need_readonly
                             if _active_watch is not None:_active_watch()
                         try:
                             process_result = run_tick_in_process(
@@ -2683,6 +2734,9 @@ def run_trade_session(
                                 fence_account_scope=session_account_scope,
                                 **({"observe_while_running": _observe_running_child}
                                    if _active_watch is not None or _coverage_monitor is not None else {}),
+                                **({"observe_protection_progress": lambda result:
+                                    _coverage_monitor.observe_progress(result, time_mod.monotonic())}
+                                   if _coverage_monitor is not None else {}),
                             )
                         except TickChildUnverifiedError as exc:
                             _unreaped_child_seen = True
@@ -2699,6 +2753,17 @@ def run_trade_session(
                             final_reason = "tick_child_unreaped"
                             raise
                         tick_result = process_result.result
+                        if tick_result.get("native_reader_reap_unverified") is True:
+                            _unreaped_child_seen=True
+                            try:
+                                from trader.us.utils.session_guard import mark_us_session_child_unverified_fence
+                                mark_us_session_child_unverified_fence(trade_date,session,run_id=session_run_id,pid=0,reason="NATIVE_READ_CHILD_REAP_UNVERIFIED",env=env,account_scope=session_account_scope)
+                            except Exception:
+                                logger.exception("[US_SESSION][NATIVE_READER_FENCE_PERSIST_FAILED]")
+                            final_status="FAILED_CHILD_UNVERIFIED";final_reason="native_reader_reap_unverified"
+                            break
+                        if _cadence is not None and _scheduled_window is not None and _reconcile_mode=="WORKER" and not _native_recheck_for_tick:
+                            _native_balance_retry.offer(tick_result,slot=_cadence.next_index-1,isolated_child_reaped=True,seconds_until_cutoff=(graceful_deadline-_now_ny(None)).total_seconds())
                         if _active_watch is not None:
                             _active_protective_followup = _active_watch.followup(
                                 tick_result, tick_result.get("_protective_idle_watch") or [],
@@ -2706,7 +2771,21 @@ def run_trade_session(
                         tick_result.setdefault("child_pid", process_result.child_pid)
                         tick_result.setdefault("total_tick_sec", process_result.duration_sec)
                     if _coverage_monitor is not None:
-                        _coverage_monitor.observe_tick(tick_result,time_mod.monotonic())
+                        _current_monitor = _coverage_monitor.observe_tick(tick_result,time_mod.monotonic())
+                        _coverage_prior_balance_proof = tick_result.pop("_protection_balance_proof", None)
+                        _current_handoff_proof = tick_result.pop("_protection_handoff_current",False)
+                        if (session=="afternoon" and _verified_code_sha and not _readonly_handoff_ack
+                                and _current_handoff_proof is True and not _current_monitor.get("entry_blocked",True)):
+                            try:
+                                from trader.us.runner.protection_readonly_handoff import acknowledge_pm
+                                _readonly_handoff_report["takeover"]=acknowledge_pm(
+                                    _coverage_monitor.directory,session_account_scope,trade_date,_verified_code_sha,
+                                    native_current_proven=True)
+                                _readonly_handoff_ack=(_readonly_handoff_report["takeover"]["status"]=="PM_TAKEOVER_ACKNOWLEDGED")
+                                logger.info("[US_PROTECTION_COVERAGE][PM_READONLY_TAKEOVER] status=%s order_authorized=0",
+                                            _readonly_handoff_report["takeover"]["status"])
+                            except Exception:
+                                _readonly_handoff_report["takeover"]={"status":"READONLY_HANDOFF_ACK_UNVERIFIED"}
                     _idle_watch = tick_result.pop("_protective_idle_watch", [])
                     _returned_hot_wait=tick_result.pop("_hot_idle_wait",None)
                     _entry_profit_followup=tick_result.pop("_entry_profit_followup",None)
@@ -3128,6 +3207,12 @@ def run_trade_session(
                             _hot_idle_wait=None
                             logger.info("[US_EXIT][ENTRY_PROFIT_FOLLOWUP] action=SERIAL_SELL_ONLY")
                             continue
+                    if _native_balance_retry.pending_slot is not None:
+                        # Current reaped pre-route no-submit proof permits
+                        # one serial protective-only fresh acquisition per
+                        # elapsed regular slot. Existing protective wakes stay first.
+                        time_mod.sleep(min(5.,max(0.,(graceful_deadline-_now_ny(None)).total_seconds())))
+                        continue
                     _idle_poll=None
                     if (sleep_sec>5 and not offline and max_ticks==0
                             and not resolved_signal_only and kis_order_allowed and env=="practice"
@@ -3339,8 +3424,25 @@ def run_trade_session(
             _tqqq_recovery_watch.close() if _tqqq_recovery_watch is not None
             else {"scope":"TQQQ_RECOVERY_ONLY","status":"NOT_ASSESSED","order_authorized":False}
         )
+        if (session=="am" and _coverage_monitor is not None and _verified_code_sha
+                and _scheduled_window is not None and not _unreaped_child_seen):
+            try:
+                from trader.us.runner.protection_readonly_handoff import start_am_handoff
+                # The old trading child has ended. Leave the existing order
+                # cleanup deadline untouched; the detached reader owns no
+                # order writer, claim or permission, and has its own PM cap.
+                _handoff_wait=min(20.,max(0.,(deadline-_now_ny(None)).total_seconds()-120.))
+                _readonly_handoff_report["departure"]=start_am_handoff(
+                    _coverage_monitor.directory,session_account_scope,trade_date,_verified_code_sha,
+                    wait_sec=_handoff_wait)
+                logger.info("[US_PROTECTION_COVERAGE][AM_READONLY_HANDOFF] status=%s order_authorized=0 full_protection=NOT_ASSESSED",
+                            _readonly_handoff_report["departure"]["status"])
+            except Exception:
+                _readonly_handoff_report["departure"]={"status":"READONLY_HANDOFF_START_UNVERIFIED"}
         _coverage_report = (_coverage_monitor.end(time_mod.monotonic())
                             if _coverage_monitor is not None else None)
+        if _coverage_report is not None:
+            _coverage_report["readonly_am_pm_handoff"]=_readonly_handoff_report
         _coverage_failure = bool(_coverage_report and (
             _coverage_report.get("entry_blocked")
             or _coverage_report.get("active_violations")

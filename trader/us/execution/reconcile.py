@@ -169,7 +169,7 @@ def _ny_trade_date() -> str:
     return now_ny().strftime("%Y-%m-%d")
 
 
-def reconcile_positions(provider: Any | None = None, *, trade_date: str | None = None,stop_settlement_budget=None) -> dict:
+def reconcile_positions(provider: Any | None = None, *, trade_date: str | None = None,stop_settlement_budget=None, bounded_native_receipt=None) -> dict:
     """잔고 조회 및 reconcile.
 
     Args:
@@ -198,8 +198,9 @@ def reconcile_positions(provider: Any | None = None, *, trade_date: str | None =
 
     if stop_settlement_budget is not None:stop_settlement_budget.require("balance_http")
     try:
-        balance = _get_balance_force_refresh(provider)
+        balance = (bounded_native_receipt.consume(provider) if bounded_native_receipt is not None else _get_balance_force_refresh(provider))
     except Exception as exc:
+        if bounded_native_receipt is not None:raise
         logger.error("[US_RECONCILE][ERROR] balance fetch failed: %s", exc)
         return {
             "status": "TEMP_ERROR",

@@ -891,6 +891,10 @@ def enrich_legacy_nine_v2_decision_position(
             "account_hash":hashlib.sha256(raw_account.encode()).hexdigest(),
             "original_cycle":old_life,"v2_sha":evidence["v2_sha"],
             "source_buy_day":evidence["source_buy_day"],
+            # For coverage observations only; exact DB net holding and current
+            # position quantity were matched above. A changed quantity must
+            # obtain fresh proof instead of inheriting the old observation.
+            "verified_holding_qty":evidence["holding"],
         }
         return out
     except Exception:
