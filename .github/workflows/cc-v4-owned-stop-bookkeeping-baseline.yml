@@ -41,14 +41,7 @@ jobs:
           test "$(git -C "$work" rev-parse HEAD^1)" = "dda527c3ad470cc83643f68bdc4be58b78742a9f"
           test "$(git -C "$work" rev-parse HEAD^2)" = "1a567322779334c970fca28e8691455c8ce220bb"
           echo "V4_STOP_OWNED_EXACT_BASE_TREE=$(git -C "$work" rev-parse HEAD^{tree})"
-          cp tests/compact_core_v4_db/test_owned_driver_stop_bookkeeping.py "$work/tests/compact_core_v4_db/"
+          cp tests/compact_core_v4_db/test_owned_driver_stop_bookkeeping.py tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py "$work/tests/compact_core_v4_db/"
           cd "$work"
           git diff --exit-code HEAD -- trader migrations
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_OWNED_STOP_BASELINE=1 CC_V4_STOP_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
-          import pathlib,unittest
-          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
-          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
-          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_driver_stop_bookkeeping.OwnedDriverStopBookkeeping.test_real_child_stop_bookkeeping_pending")
-          result=unittest.TextTestRunner(verbosity=2).run(suite)
-          assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
-          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_OWNED_STOP_BASELINE=1 CC_V4_STOP_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_owned_driver_stop_bookkeeping.py
