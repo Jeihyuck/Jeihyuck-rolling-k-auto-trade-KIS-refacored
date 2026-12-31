@@ -10,6 +10,7 @@ from contextlib import ExitStack
 from copy import deepcopy
 from datetime import timedelta
 from decimal import Decimal
+from hashlib import sha256
 from unittest.mock import patch
 import os
 from trader.settlement.schema import applications,evidence
@@ -27,7 +28,7 @@ from test_kr_session_gate import quote
 from trader.kr.us_standard_profit_parity import build_new_swing_parity_contract
 
 def rows(c,t,where):
-    return plain([dict(x) for x in c.execute(sa.select(t).where(where)).mappings()])
+    return plain([dict(x) for x in c.execute(sa.select(t).where(where).order_by(*t.primary_key.columns)).mappings()])
 def exact_snapshot(rt,symbol,original_contract_sha):
     g=rt._gateway
     b=rt._buy; cash=b.cash_gate
@@ -35,6 +36,14 @@ def exact_snapshot(rt,symbol,original_contract_sha):
         out=rows(c,b.outcomes,b.outcomes.c.attempt_id=="a")
         assert len(out)==1
         o=out[0];key=o["action_key"];client=o["client_key"]
+        account=sha256(rt._scope.account.encode()).hexdigest()
+        owner="PB1" if rt._scope.market=="KR" else "US_STANDARD"
+        cycle="newA" if rt._scope.market=="KR" else "newAMGN"
+        def economics(table):
+            return sa.and_(table.c.market==rt._scope.market,table.c.account_scope==account,
+                table.c.trading_epoch_id==rt._scope.epoch,table.c.strategy_owner==owner,
+                table.c.position_cycle_id==cycle,table.c.broker_trade_date==rt._scope.trading_date,
+                table.c.client_order_key==client,table.c.side=="BUY")
         tables={
             "original_buy_outcome":out,
             "original_entry_event":rows(c,rt._inbox.events,rt._inbox.events.c.identity==o["identity"]),
@@ -44,10 +53,10 @@ def exact_snapshot(rt,symbol,original_contract_sha):
             "dispatch_journal":rows(c,g.dispatch_journal,g.dispatch_journal.c.attempt_id=="a"),
             "ack":rows(c,g.ack_bindings,g.ack_bindings.c.attempt_id=="a"),
             "native_receipts":rows(c,g.receipts,g.receipts.c.attempt_id=="a"),
-            "current_custody":rows(c,g.custody,sa.and_(g.custody.c.market==rt._scope.market,g.custody.c.account==rt._scope.account,g.custody.c.symbol==symbol)),
-            "physical_binding":rows(c,g.binding,sa.and_(g.binding.c.market==rt._scope.market,g.binding.c.account==rt._scope.account,g.binding.c.epoch==rt._scope.epoch,g.binding.c.symbol==symbol)),
-            "economic_application":rows(c,applications,sa.and_(applications.c.market==rt._scope.market,applications.c.client_order_key==client,applications.c.side=="BUY")),
-            "economic_evidence":rows(c,evidence,sa.and_(evidence.c.market==rt._scope.market,evidence.c.client_order_key==client,evidence.c.side=="BUY")),
+            "current_custody":rows(c,g.custody,sa.and_(g.custody.c.market==rt._scope.market,g.custody.c.account==account,g.custody.c.symbol==symbol)),
+            "physical_binding":rows(c,g.binding,sa.and_(g.binding.c.market==rt._scope.market,g.binding.c.account==account,g.binding.c.epoch==rt._scope.epoch,g.binding.c.symbol==symbol)),
+            "economic_application":rows(c,applications,economics(applications)),
+            "economic_evidence":rows(c,evidence,economics(evidence)),
         }
         assert c.execute(sa.select(sa.func.count()).select_from(g.reservations)).scalar_one()==0
         assert c.execute(sa.select(sa.func.count()).select_from(g.dispatch_journal)).scalar_one()==1
@@ -55,14 +64,19 @@ def exact_snapshot(rt,symbol,original_contract_sha):
     assert len(tables["native_receipts"])==len(tables["economic_evidence"])==2
     assert all(r["state"]=="APPLIED" for r in tables["native_receipts"])
     assert tables["original_entry_event"][0]["state"]=="DONE"
-    assert tables["semantic_action"][0]["action_state"]=="SATISFIED"
+    a=tables["semantic_action"][0]; attempt=tables["semantic_attempt"][0]
+    assert a["action_state"]=="SATISFIED" and a["account_id"]==account and a["market"]==rt._scope.market
+    assert a["trading_epoch_id"]==rt._scope.epoch and a["strategy_owner"]==owner and a["lifecycle_id"]==cycle
+    assert a["trade_date"]==rt._scope.trading_date.isoformat() and attempt["client_order_key"]==client
+    assert tables["physical_binding"][0]["owner"]==owner and tables["physical_binding"][0]["lifecycle"]==cycle
     assert tables["economic_application"][0]["applied_qty"]==2
     assert tables["current_custody"][0]["holding"]==tables["current_custody"][0]["orderable"]==2
     assert tables["current_custody"][0]["uncertain"] is False
-    assert not contains_key(tables,"entry_exit_contract") and not contains_key(tables,"entry_exit_contract_sha256")
+    contract_keys=("entry_exit_contract","entry_exit_contract_sha256","entry_contract_sha256","kr_us_profit_contract")
+    assert not any(contains_key(tables,k) for k in contract_keys)
     assert not contains_value(tables,original_contract_sha)
     return dict(tables=tables,summary=dict(record_counts={k:len(v) for k,v in tables.items()},
-        original_exit_contract_key=False,original_later_sell_contract_sha=False,
+        original_exit_contract_key=False,original_kr_outer_entry_and_nested_profit_contract_key=False,original_later_sell_contract_sha=False,
         native_fill_qty=2,native_cost=tables["economic_application"][0]["applied_notional"],
         linked_contract_not_available=True,original_row_snapshot_digest=digest(tables)))
 
