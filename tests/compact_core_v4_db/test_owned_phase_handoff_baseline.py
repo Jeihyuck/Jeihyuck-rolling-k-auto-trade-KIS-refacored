@@ -521,7 +521,27 @@ class OwnedPhaseHandoffCandidate(OwnedPhaseHandoffBaseline):
             partial_stage_status="NOT_TRIGGERED",final_stage_status="NOT_TRIGGERED",
             atr_evidence={"valid":True,"atr14":1.,"two_completed_below_stop":False,"stop":90.})
         h.witnesses[symbol]=(args,risk,runner);h.snaps[symbol]=cadence.snapshot_hint(symbol)
-        h.push(symbol,100)
+        h.results=[];h.push(symbol,100)
+        h.until(lambda:any(s==symbol for s,_ in h.results),seconds=30)
+        status=next(v for s,v in h.results if s==symbol)
+        if status!="US_NATIVE_PROTECTION_HOLD_RECORDED":
+            from trader.compact_core_v4.us_pb1_hold_completion import _hold_guard_statement
+            from trader.compact_core_v4.us_runner_stage_ledger import read_runner_stages
+            ev=rt._inbox.events
+            with c.engine.begin() as db:
+                row=db.execute(sa.select(ev).where(ev.c.symbol==symbol,ev.c.state=="CLAIMED").order_by(ev.c.id.desc())).mappings().first()
+                guard=None;st=None
+                if row is not None:
+                    g=db.execute(_hold_guard_statement(rt),dict(hold_market="US",hold_account=c.account,
+                        hold_symbol=symbol,hold_epoch=c.us.epoch,hold_cycle="newAMGN",hold_event_identity=row["identity"])).mappings().one_or_none()
+                    if g is not None:guard={k:g[k] for k in g if k.startswith("hold_") or k in ("holding","orderable","uncertain")}
+                    if g is not None:guard["snapshot_matches"]=g["snapshot_id"]==h.snaps[symbol]
+                    st=read_runner_stages(db,c.g,scope=c.us,symbol=symbol,cycle="newAMGN",
+                        native_lifecycle=args["position"]["position_lifecycle_id"],portfolio_epoch=args["position"]["portfolio_epoch_id"],
+                        contract_sha=args["evidence"]["contract_sha"],outcomes=rt._sell.outcomes,events=ev)
+            print("OWNED_PHASE_HOLD_DIAGNOSTIC",dict(load=self.load,full=full,status=status,guard=guard,
+                stage=None if st is None else (st.partial,st.final)),flush=True)
+        self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",status)
         h.until(lambda:self.driver.health()["protection"].get(symbol,{}).get("last_status")=="CANONICAL_HOLD_RECORDED",seconds=30)
         self.assertEqual(["a"],self.transport.requests);self.assertEqual([],h.fake.requests)
         c.now+=timedelta(seconds=1);advance()
