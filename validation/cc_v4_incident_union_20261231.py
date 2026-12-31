@@ -58,6 +58,13 @@ def resolve_validation_only(root,path):
             '    ("CC_V4_US_BUY_RETIRE_REPLAY","test_us_prepared_buy_retirement.py"),\n'
             '    ("CC_V4_US_STALE_ENTRY_REPLAY","test_us_stale_entry_retirement.py")) if os.getenv(flag)=="1"]\n'
         )+body[m.end():]
+    elif path=="trader/compact_core_v4/native_quote_generation_fence.py":
+        # #822 is read-only observer, #837 added stricter independent BUY
+        # source reader. Complete pinned files differ only by this method.
+        # Preserve it and the existing observer method (outside marker).
+        method="    def read_current_bound_observation(self,symbol,**freshness):\n        \"\"\"Independent quote reader for the publisher already bound here.\"\"\"\n        with self._guard:\n            if self._bound is None:return None\n            gate,owner=self._bound\n            quote=gate.read_native_buy(owner,symbol,**freshness)\n            if quote is None or not gate.is_event_current(owner,quote.event):return None\n            return owner,quote\n\n"
+        assert {a,b}=={method,""},(a,b)
+        body=body[:m.start()]+method+body[m.end():]
     else:
         raise AssertionError("unexpected conflict; validation must stop, no automatic resolution: "+path)
     if conflict_parts(body) or "<<<<<<<" in body:
