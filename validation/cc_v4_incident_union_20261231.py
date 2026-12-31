@@ -60,6 +60,23 @@ def resolve_validation_only(root,path):
             '    ("CC_V4_READY_HOLD_REPLAY","test_us_pb1_ready_hold_batch.py"),\n'
             '    ("CC_V4_US_STALE_ENTRY_REPLAY","test_us_stale_entry_retirement.py")) if os.getenv(flag)=="1"]\n'
         )+body[m.end():]
+    elif path=="trader/compact_core_v4/us_prepared_session.py":
+        # Exact observed additive conflict #822 read-only V2 observation
+        # and #853 native ordinary roster admission; no source branch writes.
+        observe=('    def observe_legacy_pb1_hard_stop(self,**inputs):\n'
+                 '        """Read-only V2 carry input, separate from executable PB1 roster."""\n'
+                 '        from .us_legacy_v2_observation import observe_legacy_hard_stop\n'
+                 '        return observe_legacy_hard_stop(self,**inputs)\n')
+        admission=('    def refresh_pb1_balance_source(self,*,read_balance,_owned_admission=None):\n'
+                   '        if _owned_admission is None:\n'
+                   '            return super().refresh_pb1_balance_source(read_balance=read_balance)\n'
+                   '        from .us_new_holding_admission import refresh_owned_us_holdings\n'
+                   '        if type(_owned_admission) is not tuple or len(_owned_admission)!=2:\n'
+                   '            from .balance_poll import AccountCustodyRefreshResult\n'
+                   '            return AccountCustodyRefreshResult("BALANCE_SESSION_FENCED")\n'
+                   '        return refresh_owned_us_holdings(self,read_balance=read_balance,cadence=_owned_admission[0],owner=_owned_admission[1])\n')
+        assert {a,b}=={observe,admission},(a,b)
+        body=body[:m.start()]+observe+"\n"+admission+body[m.end():]
     elif path=="trader/compact_core_v4/native_quote_generation_fence.py":
         # #822 is read-only observer, #837 added stricter independent BUY
         # source reader. Complete pinned files differ only by this method.
