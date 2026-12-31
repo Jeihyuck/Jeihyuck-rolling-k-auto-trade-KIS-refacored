@@ -519,6 +519,7 @@ def _write_us_schedule_health(payload: dict, session: str) -> None:
             "runtime_integrity_status": payload.get("runtime_integrity_status", "UNKNOWN"),
             "sell_liveness_status": payload.get("sell_liveness_status", "UNKNOWN"),
             "protection_coverage": payload.get("protection_coverage"),
+            "schedule_termination_evidence": payload.get("schedule_termination_evidence"),
             "exit_route_liveness_failure": bool(payload.get("exit_route_liveness_failure", False)),
             "entry_watchlist_source": payload.get("entry_watchlist_source", ""),
             "watchlist_fallback_used": payload.get("watchlist_fallback_used", 0),
@@ -3359,6 +3360,10 @@ def run_trade_session(
                 session, tick_count, warn_count, final_status, final_reason,
             )
 
+        # Capture the real loop outcome before coverage/report classification
+        # can replace graceful_shutdown with FAILED_PROTECTION_COVERAGE.
+        _pre_coverage_end_reason = str(final_reason)
+        _observed_loop_end_et = now_et_iso()
         # ── Tick loop 종료 후 최종 처리 ────────────────────────────────────────────
         session_wall_elapsed_sec = time_mod.time() - session_start_time
         if session_execution_mode == "SAFE_DEGRADED" and final_status not in {"FAILED", "SKIP"}:
@@ -3435,12 +3440,13 @@ def run_trade_session(
         expected_to_trade = not (force_now or max_ticks > 0 or offline or resolved_signal_only)
         _observed_regular_ticks = (_cadence.regular_started
                                    if _cadence is not None else _normal_tick_count)
-        if scheduled_session_coverage_breach(
+        _schedule_coverage_breached = scheduled_session_coverage_breach(
             real_schedule=expected_to_trade,
             observed_normal_ticks=_observed_regular_ticks,
             expected_normal_ticks=expected_min_ticks,
             final_reason=str(final_reason),
-        ):
+        )
+        if _schedule_coverage_breached:
             if str(final_status).startswith("FAILED"):
                 surface_reason = "early_termination_min_ticks_not_met"
                 logger.error("[US_SESSION][EARLY_TERMINATION] root_cause=%s surface_reason=%s ticks=%d expected_min_ticks=%d", root_cause or final_reason, surface_reason, tick_count, expected_min_ticks)
@@ -3788,6 +3794,18 @@ def run_trade_session(
             or final_tick.get("entry_degraded_reason")
             or (final_reason if (str(final_status).startswith("FAILED") or final_status == "SKIP") else "")
         )
+        from trader.us.runner.session_termination_evidence import termination_evidence
+        _schedule_termination_evidence = termination_evidence(
+            expected=(expected_to_trade and actual_is_trading_day
+                      and session in {"am","afternoon"}),
+            planned_stop=graceful_deadline.isoformat(),
+            observed_end=_observed_loop_end_et,
+            original_reason=_pre_coverage_end_reason,
+            received_signal=_signal_name(_received_signal),
+            observed_slots=_observed_regular_ticks,
+            expected_slots=expected_min_ticks,
+            early_breach=_schedule_coverage_breached,
+        )
         report_payload = {
             "session_run_id": session_run_id,
             "session_generation": session_generation,
@@ -4025,6 +4043,7 @@ def run_trade_session(
             "unrecovered_count": kis_temp_error_unrecovered_sequence_count,
             "endpoint_breakdown": kis_temp_errors_by_api,
             # 추가 필드
+            "schedule_termination_evidence": _schedule_termination_evidence,
             "expected_min_ticks": expected_min_ticks,
             "normal_tick_count": _normal_tick_count,
             "regular_slot_count": _observed_regular_ticks,
