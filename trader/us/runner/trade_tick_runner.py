@@ -6244,6 +6244,7 @@ def run_trade_tick(
                 and runtime_integrity_status == "OK"
             ),
             pre_router_failure=_minute_focus_pre_router,
+            opportunity_rows=(locals().get("entry_generation_diagnostics") or {}).get("price_opportunity") or [],
         )
     else:
         _minute_symbol_outcomes = []

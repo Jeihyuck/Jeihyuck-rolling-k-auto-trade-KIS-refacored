@@ -1024,11 +1024,14 @@ def acknowledge_locked_minute_slot(
 def classify_locked_minute_symbol_results(
     focus, *, eligible_rows=(), blocked_rows=(), entry_intents=(),
     evaluated_symbols=(), engine_completed=False, pre_router_failure=False,
+    opportunity_rows=(),
 ):
     """Report actual per-member evaluation, never infer it from a wakeup.
 
     EVALUATED_WAIT means this verified member was passed into the canonical
-    strategy evaluator which RETURNED normally with no BUY signal.
+    strategy evaluator which RETURNED normally with no BUY signal. A typed
+    native no-confirmation WAIT is distinct from a permission/risk/data
+    blocker and must prove the same completed minute, not merely a reason.
     Preblocked members are explicit EVALUATED_BLOCKED, never false READY.
     NOT_EVALUATED/DATA_UNVERIFIED do not authorize BUY or a same-minute
     unsafe retry. Every identity must be a member of the original frozen
@@ -1055,13 +1058,86 @@ def classify_locked_minute_symbol_results(
         for symbol in (evaluated_symbols or ())
         if isinstance(symbol, str) and str(symbol).strip()
     }
+    # Only known terminal strategy no-confirmation outcomes qualify. A
+    # generic WAIT includes stale/missing/native quote, data and risk blocks.
+    # The actual strategy track_skip includes state, reason and block_stage;
+    # require exactly one matching record rather than trusting a label alone.
+    normal_wait_families = {
+        "reversal_not_confirmed": {"ENTRY_PULLBACK", "ENTRY_MOMENTUM"},
+        "breakout_not_confirmed": {"ENTRY_BREAKOUT"},
+    }
+    def records_for(items, symbol):
+        if not isinstance(items, (list, tuple)):
+            return []
+        return [r for r in items if isinstance(r, dict)
+                and str(r.get("symbol") or r.get("code") or "").upper() == symbol]
+
+    def exact_normal_wait(symbol, minute, member_blocks, member_opportunities):
+        import math
+        from datetime import datetime
+        if (not engine_completed or symbol not in eligible or symbol not in evaluated
+                or symbol in ready or len(member_blocks) != 1
+                or len(member_opportunities) != 1):
+            return False
+        b, o = member_blocks[0], member_opportunities[0]
+        reason = o.get("reason")
+        if (not isinstance(reason, str) or reason not in normal_wait_families
+                or not isinstance(o.get("family"), str)
+                or o.get("family") not in normal_wait_families[reason]
+                or o.get("state") != "WAIT"
+                or b.get("state") != "WAIT" or b.get("reason") != reason
+                or b.get("block_stage") != "intent_generation"
+                or type(o.get("verified_bars")) is not int or o["verified_bars"] < 30):
+            return False
+        opening = o.get("opening_coverage")
+        age = o.get("last_completed_bar_age_sec")
+        if (not isinstance(opening, dict)
+                or type(opening.get("observed_1m")) is not int or opening["observed_1m"] < 30
+                or type(age) not in (int, float) or not math.isfinite(age)
+                or not 60 <= age <= 180):
+            return False
+        try:
+            from zoneinfo import ZoneInfo
+            expected = datetime.fromisoformat(minute)
+            observed = datetime.fromisoformat(o["last_completed_bar_et"])
+            evaluated_at = datetime.fromisoformat(o["observed_at_et"])
+            if (expected.utcoffset() is None or observed.utcoffset() is None
+                    or evaluated_at.utcoffset() is None or expected != observed):
+                return False
+            ny = ZoneInfo("America/New_York")
+            # Require an internally consistent decision timestamp on this
+            # exact native trade date, not a free-standing freshness number.
+            computed_age = (evaluated_at - observed).total_seconds()
+            return (expected.astimezone(ny).date() == evaluated_at.astimezone(ny).date()
+                    and 60 <= computed_age <= 180
+                    and abs(computed_age - age) <= 0.001)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+
     outcomes = []
     for pair in pairs:
         if (not isinstance(pair, list) or len(pair) != 3
                 or not all(isinstance(x, str) for x in pair)):
             return []
         symbol, exchange, minute = pair
-        if symbol in blocked:
+        member_blocks = records_for(blocked_rows, symbol)
+        member_opportunities = records_for(opportunity_rows, symbol)
+        def claims_wait(row):
+            reason = row.get("reason")
+            return isinstance(reason, str) and reason in normal_wait_families
+        normal_wait_claimed = any(claims_wait(r) for r in member_blocks + member_opportunities)
+        if normal_wait_claimed:
+            if exact_normal_wait(symbol, minute, member_blocks, member_opportunities):
+                status = "EVALUATED_WAIT"
+            elif member_blocks and any(isinstance(r.get("reason"), str) and r.get("reason") not in normal_wait_families for r in member_blocks):
+                # An actual distinct pre-send blocker is not overridden by
+                # a simultaneous observed strategy WAIT.
+                status = "EVALUATED_BLOCKED"
+            else:
+                # A claimed normal WAIT without exact matching completed
+                # member proof is not a terminal strategy result.
+                status = "NOT_EVALUATED"
+        elif symbol in blocked:
             status = "EVALUATED_BLOCKED"
         elif symbol not in eligible:
             status = "DATA_UNVERIFIED"
