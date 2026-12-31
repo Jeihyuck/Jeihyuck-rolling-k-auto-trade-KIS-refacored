@@ -55,6 +55,19 @@ class FakeContext:
         p=FakeProcess(**kwargs);self.children.append(p);return p
 
 
+def strict_native_test_quote(symbol,price,when,*,generation,connection,receive):
+    from datetime import datetime,timezone
+    from zoneinfo import ZoneInfo
+    from trader.marketdata.us_native_trade_clock import native_us_trade_clock
+    utc=datetime.fromtimestamp(when,timezone.utc)
+    ny=utc.astimezone(ZoneInfo("America/New_York"));kst=utc.astimezone(ZoneInfo("Asia/Seoul"))
+    proof=native_us_trade_clock(exchange="NASDAQ",local_day=ny.strftime("%Y%m%d"),
+        local_time=ny.strftime("%H%M%S"),kst_day=kst.strftime("%Y%m%d"),kst_time=kst.strftime("%H%M%S"))
+    return dict(proof,market="US",symbol=symbol,exchange="NASDAQ",source="KIS_WEBSOCKET_COLLECTOR",
+         source_identity="KIS_WS_PARSED_SYMBOL",quality="fresh",last=price,bid=price-.01,ask=price+.01,
+         collector_generation=generation,ws_connection_generation=connection,received_at=receive)
+
+
 class TestRecoveryWatch(unittest.TestCase):
     def test_explicit_native_sellable_not_normalized_fallback(self):
         raw=raw_balance()
@@ -67,8 +80,7 @@ class TestRecoveryWatch(unittest.TestCase):
     def test_actual_runtime_readonly_adapter(self):
         account={"env":"practice","account_digest":SCOPE["account_id"]}
         client=SimpleNamespace(get_us_balance=Mock(return_value=raw_balance()))
-        from tests.us.test_us_native_exit_quote_refresh_20261231 import native_wire
-        quotes=Mock(return_value={("TQQQ","NASDAQ"):native_wire("TQQQ",56,1000,generation="fixture",connection="w",receive=1000)})
+        quotes=Mock(return_value={("TQQQ","NASDAQ"):strict_native_test_quote("TQQQ",56,1000,generation="fixture",connection="w",receive=1000)})
         from trader.marketdata.us_native_trade_clock import proven_native_us_collector_quote
         from trader.us.infinite.protection_runtime import observe_tqqq_protection
         clock=[1001.]

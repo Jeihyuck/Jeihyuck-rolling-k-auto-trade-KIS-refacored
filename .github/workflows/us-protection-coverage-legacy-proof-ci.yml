@@ -54,6 +54,8 @@ jobs:
         run: |
           raw="$(git merge-tree --write-tree c3cda641f05463d4722510a16b3ed140ef2f0962 4edea8c161820f41a4ab40d693ae6357b0cafe6b)"
           test "$raw" = "$(git rev-parse 9e266182a7ed50aaafd06ccfcec1331011fb19f7^{tree})"
+          sync="$(git merge-tree --write-tree 451cf013bca1c5676bfa16f9c02fde030e4e5146 3f36212458aa2399ac03244a32df28e57f55017f)"
+          test "$sync" = "$(git rev-parse 8dccdb15de554e2d742198802f86bd49b4556824^{tree})"
       - name: Verified original bridge to production coverage producer
         run: |
           python -m pytest -q tests/us/test_us_protection_coverage_20261230.py tests/us/test_us_protection_coverage_store_20261230.py tests/us/test_us_legacy_nine_active_sell_20261111.py tests/us/test_us_legacy_coverage_postgres_20261231.py

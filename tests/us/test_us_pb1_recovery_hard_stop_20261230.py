@@ -51,6 +51,19 @@ def fixture():
                 balance_observed_mono=10,now_mono=11,now_epoch=1001,revision_reader=lambda _:{})
 
 
+def strict_native_test_quote(symbol,price,when,*,generation,connection,receive):
+    from datetime import datetime,timezone
+    from zoneinfo import ZoneInfo
+    from trader.marketdata.us_native_trade_clock import native_us_trade_clock
+    utc=datetime.fromtimestamp(when,timezone.utc)
+    ny=utc.astimezone(ZoneInfo("America/New_York"));kst=utc.astimezone(ZoneInfo("Asia/Seoul"))
+    proof=native_us_trade_clock(exchange="NASDAQ",local_day=ny.strftime("%Y%m%d"),
+        local_time=ny.strftime("%H%M%S"),kst_day=kst.strftime("%Y%m%d"),kst_time=kst.strftime("%H%M%S"))
+    return dict(proof,market="US",symbol=symbol,exchange="NASDAQ",source="KIS_WEBSOCKET_COLLECTOR",
+         source_identity="KIS_WS_PARSED_SYMBOL",quality="fresh",last=price,bid=price-.01,ask=price+.01,
+         collector_generation=generation,ws_connection_generation=connection,received_at=receive)
+
+
 class HardRecovery(unittest.TestCase):
     def test_canonical_exact_boundary_qty_and_readonly_no_ledger(self):
         args=fixture();before=deepcopy(args["proof"])
@@ -150,9 +163,8 @@ class HardRecovery(unittest.TestCase):
         from trader.us.data_provider import normalize_us_balance
         from types import SimpleNamespace
         client=SimpleNamespace(get_us_balance=Mock(return_value=raw))
-        from tests.us.test_us_native_exit_quote_refresh_20261231 import native_wire
-        quote=Mock(return_value={("ABC","NASDAQ"):native_wire("ABC",94,1000,generation="g",connection="w",receive=1000),
-                                ("TQQQ","NASDAQ"):native_wire("TQQQ",56,1000,generation="g",connection="w",receive=1000)})
+        quote=Mock(return_value={("ABC","NASDAQ"):strict_native_test_quote("ABC",94,1000,generation="g",connection="w",receive=1000),
+                                ("TQQQ","NASDAQ"):strict_native_test_quote("TQQQ",56,1000,generation="g",connection="w",receive=1000)})
         def module(name,**values):
             m=ModuleType(name);m.__dict__.update(values);return m
         modules={
