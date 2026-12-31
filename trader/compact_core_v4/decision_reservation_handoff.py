@@ -181,16 +181,18 @@ class IsolatedDecisionReservationHandoff:
                     or _kr_stage_guard.outcomes is not self.outcomes or _kr_stage_guard.events is not self.inbox.events):
                 return blocked("KR_NATIVE_ADVISORY_PROOF_MISMATCH")
         if _kr_balance_denial_prior is not None:
-            from .balance_denial_rearm import NativeHardStopRearm
+            from .balance_denial_rearm import NativeHardStopRearm,NativeKRTpRearm
             if _balance_denial_rearm is not None or type(_kr_native_proof) is not KRProtectionProof:
                 return blocked("BALANCE_REARM_PROOF_UNPROVEN")
             try:
-                _balance_denial_rearm=NativeHardStopRearm(_kr_balance_denial_prior,claim,self.inbox,self.outcomes,
+                rearm_type=NativeKRTpRearm if _kr_stage_guard is not None else NativeHardStopRearm
+                _balance_denial_rearm=rearm_type(_kr_balance_denial_prior,claim,self.inbox,self.outcomes,
                     _kr_native_proof,datetime.fromisoformat(_kr_native_proof.quote_deadline))
             except (ValueError,TypeError,AttributeError):return blocked("BALANCE_REARM_PROOF_UNPROVEN")
         if _balance_denial_rearm is not None:
-            from .balance_denial_rearm import NativeHardStopRearm
-            if (type(_balance_denial_rearm) is not NativeHardStopRearm
+            from .balance_denial_rearm import NativeHardStopRearm,NativeKRTpRearm
+            if (type(_balance_denial_rearm) not in (NativeHardStopRearm,NativeKRTpRearm)
+                    or ((type(_balance_denial_rearm) is NativeKRTpRearm) != (_kr_stage_guard is not None))
                     or _balance_denial_rearm.claim!=claim or _balance_denial_rearm.inbox is not self.inbox
                     or _balance_denial_rearm.outcomes is not self.outcomes or self._session is None
                     or claim.scope.market=="KR" and _balance_denial_rearm.native_proof!=_kr_native_proof
