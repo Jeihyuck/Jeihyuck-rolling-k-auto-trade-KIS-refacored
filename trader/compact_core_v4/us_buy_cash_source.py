@@ -134,7 +134,11 @@ def verify_us_terminal_cash_source(source,*,scope,identity,symbol,attempt_id,pro
                 or canonical_settlement_key(obs)!=ledger["settlement_key"]
                 or economic["evidence_id"]!=_evidence_id(obs) or economic["evidence_digest"]!=obs.evidence_digest
                 or economic["confirmed_cumulative_qty"]!=qty or economic["broker_order_no"] not in aliases
-                or economic["settlement_key"]!=ledger["settlement_key"] or economic["side"]!="BUY"
-                or economic["execution_price"]!=obs.execution_price):return False
+                or economic["settlement_key"]!=ledger["settlement_key"]
+                or any(economic[k]!=getattr(obs,k) for k in (
+                    "env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
+                    "client_order_key","broker_trade_date","exchange","side","currency","evidence_type","execution_qty"))
+                or economic["execution_price"]!=obs.execution_price
+                or type(obs.requested_qty) is not int or type(obs.cumulative_qty) is not int):return False
         return _micros(proof.debit,"USD")==reservation["filled_cost_micros"]
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,SettlementConflict):return False

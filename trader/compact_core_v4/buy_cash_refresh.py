@@ -44,7 +44,7 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
             return "CASH_REFRESH_EVIDENCE_UNPROVEN"
         native_us=_us_source is not None or _us_scope is not None or _us_clock is not None
         if native_us:
-            from .us_buy_cash_source import source_identity_current
+            from .us_buy_cash_source import source_identity_current,source_clock_current
             if (cancellation is not None or _kr_source is not None or not callable(_us_clock)
                     or not source_identity_current(_us_source,_us_scope,identity,proof,_us_clock())):
                 return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
@@ -132,7 +132,7 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                     # Exact last-evidence identity and receipt body are checked by
                     # the independent verifier; ambiguous matching rows fail closed.
                     receipt_rows=c.execute(sa.select(rr).where(rr.c.attempt_id==attempt_id,
-                        rr.c.state=="APPLIED")).mappings().all()
+                        rr.c.state=="APPLIED",rr.c.body["observation"]["evidence_digest"].as_string()==e["evidence_digest"])).mappings().all()
                     receipts=[x for x in receipt_rows if verify_us_terminal_cash_source(
                         _us_source,scope=_us_scope,identity=identity,symbol=symbol,attempt_id=attempt_id,
                         proof=proof,now=_us_clock(),ack=ack,reservation=r,ledger=ledger,economic=e,receipt=x)]
@@ -204,12 +204,12 @@ class IsolatedBuyCashRefresh(IsolatedBuyAckInbox):
                     raise RuntimeError("native terminal BUY cancellation unproven")
                 c.execute(table.insert().values(**canonical,attempt_id=attempt_id))
                 c.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(uncertain=True,uncertain_reason="TERMINAL_REQUIRES_FRESH_CUSTODY",revision=custody["revision"]+1))
-            if native_us and not source_identity_current(_us_source,_us_scope,identity,proof,_us_clock()):
+            if native_us and not source_clock_current(_us_source,_us_scope,_us_clock()):
                 return "US_BUY_NATIVE_TERMINAL_CASH_REQUIRED"
             c.execute(journal.insert().values(**key,attempt_id=attempt_id,snapshot_id=proof.snapshot_id,previous_snapshot_id=proof.previous_snapshot_id,proof_digest=digest))
             c.execute(self.buy.reserved.update().where(self.buy.reserved.c.attempt_id==attempt_id).values(terminal=True))
             c.execute(self.buy.cash.update().where(self.g._where(self.buy.cash,key)).values(snapshot_id=proof.snapshot_id,spendable_micros=spendable,uncertain=False,revision=cash["revision"]+1))
-            if native_us and not source_identity_current(_us_source,_us_scope,identity,proof,_us_clock()):
+            if native_us and not source_clock_current(_us_source,_us_scope,_us_clock()):
                 from .us_buy_cash_source import USBuyCashSourceExpired
                 raise USBuyCashSourceExpired("source expired before commit")
         return "CASH_REFRESHED_CANCELLED_BUY_NO_ORDER_AUTHORITY" if cancellation is not None else "CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY"

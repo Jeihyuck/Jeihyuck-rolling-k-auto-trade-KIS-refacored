@@ -150,6 +150,33 @@ class NativeUSTerminalCash(native.NativeBalanceCadence):
         self.assertEqual(before,state())
         with c.engine.begin() as db:
             db.execute(rr.update().where(rr.c.digest==last["digest"]).values(state="APPLIED"))
+        # A coherent but foreign economic row may retain the same evidence
+        # digest and key. It is not the original BUY evidence.
+        from trader.settlement.schema import evidence
+        with c.engine.begin() as db:
+            ek=db.execute(sa.select(evidence.c.evidence_id,evidence.c.strategy_owner).where(
+                evidence.c.confirmed_cumulative_qty==2,evidence.c.side=="BUY")).one()
+            db.execute(evidence.update().where(evidence.c.evidence_id==ek.evidence_id).values(strategy_owner="FOREIGN"))
+        self.assertEqual("US_BUY_NATIVE_TERMINAL_CASH_REQUIRED",apply(proof,source))
+        self.assertEqual(before,state())
+        with c.engine.begin() as db:
+            db.execute(evidence.update().where(evidence.c.evidence_id==ek.evidence_id).values(strategy_owner=ek.strategy_owner))
+        # Actual post-write source expiration must roll back journal, reservation
+        # and cash together. SQLAlchemy hook changes only the fixture clock.
+        tick=c.now;seen=[]
+        def expire_after_cash(conn,cursor,statement,parameters,ctx,many):
+            if statement.lstrip().upper().startswith("UPDATE ") and c.buy.cash.name in statement:
+                c.now=tick+timedelta(seconds=31);self.h.now=c.now;seen.append(True)
+        sa.event.listen(c.engine,"after_cursor_execute",expire_after_cash)
+        try:
+            self.assertEqual("US_BUY_NATIVE_TERMINAL_CASH_REQUIRED",apply(proof,source))
+        finally:
+            sa.event.remove(c.engine,"after_cursor_execute",expire_after_cash)
+        self.assertEqual([True],seen)
+        self.assertEqual(before,state());self.assertEqual(1,c.count(c.g.dispatch_journal))
+        # Acquire a distinct fresh complete source at the new clock; do not
+        # rewind the original expired witness or its timestamp.
+        proof,source=self.source(c)
         from time import perf_counter
         start=perf_counter()
         actual=apply(proof,source)
@@ -160,7 +187,7 @@ class NativeUSTerminalCash(native.NativeBalanceCadence):
         self.assertEqual(after,state())
         self.assertEqual(1,c.count(c.g.dispatch_journal))
         self.assertNotIn(c.symbol,self.rt._workset.pb1_holdings)
-        print("US_NATIVE_TERMINAL_BUY_CASH",dict(load=self.n,negative=14,original_source=True,
+        print("US_NATIVE_TERMINAL_BUY_CASH",dict(load=self.n,negative=len(bad)+5,original_source=True,post_write_expiry_rollback=True,
             full_receipt=True,terminal_once=True,duplicate0=True,source_ms=elapsed,owned_activation=False),flush=True)
 
 # Reuse the native fixture without duplicating its inherited full suite.
