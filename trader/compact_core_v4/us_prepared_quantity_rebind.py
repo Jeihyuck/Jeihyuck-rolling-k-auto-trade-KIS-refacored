@@ -76,7 +76,7 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
     symbol=before.symbol;account=sha256(scope.account.encode()).hexdigest()
     lane_key=inbox.key(scope,Lane.PB1_PROTECTION);qty=before.quantity-after.quantity
     closed=zero_book is not None or zero_discovery
-    need(not (zero_book is not None and zero_discovery) and (not zero_discovery or terminal_only)
+    need(not (zero_book is not None and (zero_discovery or terminal_only)) and (not zero_discovery or terminal_only)
         and before.owner==after.owner=="US_STANDARD" and before.cycle_id==after.cycle_id and before.symbol==after.symbol
         and type(qty) is int and 0<qty<=before.quantity and before.orderable==before.quantity
         and after.orderable==after.quantity and after.quantity>=0
@@ -229,14 +229,13 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
             and ev["execution_qty"] is None
             and (ev["evidence_type"],ev["evidence_digest"],ev["confirmed_cumulative_qty"],ev["execution_price"])==
             (obs.evidence_type,obs.evidence_digest,obs.cumulative_qty,obs.execution_price))
-    if zero_discovery:
-        return attempt_id,ack["broker_order_no"],ack["exchange"],qty,app["applied_notional"]
     if zero_book is not None:
         exact=[o for o in zero_book.rows if o.symbol==symbol]
         need(len(exact)==1)
         o=exact[0]
         need(o.side=="SELL" and o.exchange==ack["exchange"] and o.order_no in aliases
             and o.requested==o.filled==qty and o.cancelled==o.open_qty==0 and o.notional==app["applied_notional"])
+    if zero_discovery or zero_book is not None:return attempt_id,ack["broker_order_no"],ack["exchange"],qty,app["applied_notional"]
     return True
 
 def verify_cash_terminal(db,rt,symbol):

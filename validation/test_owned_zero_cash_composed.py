@@ -148,7 +148,9 @@ class ComposedZeroTombstone(IntradaySellCashBaseline):
                     fn();self.assertIsNone(check());sp.rollback()
                 self.assertIsNotNone(check())
             for change in (dict(initial_qty=9),dict(cycle="new-cycle"),dict(book=dict(marker["book"],complete=False)),
-                    dict(book=dict(marker["book"],observed_at=(self.source_clock()-timedelta(seconds=60)).isoformat()))):
+                    dict(book=dict(marker["book"],observed_at=(self.source_clock()-timedelta(seconds=60)).isoformat())),
+                    dict(terminal_attempt="different-terminal-attempt"),dict(terminal_broker="wrong-broker"),
+                    dict(terminal_notional="931.00")):
                 bad=dict(marker,**change);data=dict(source,closed_member=bad,closed_member_digest=_digest(bad))
                 denied(lambda:db.execute(g.custody.update().where(where).values(account_source_proof=data)))
             for field,value in (("symbol","WRONG"),("owner","TQQQ_INFINITE"),("term",2),("epoch","other"),("lifecycle","other-cycle")):
@@ -196,7 +198,7 @@ class ComposedZeroTombstone(IntradaySellCashBaseline):
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("V4_COMPOSED_ZERO_TOMBSTONE",dict(load=self.n,full_native_receipt=True,missing_zero_denied=True,
             incomplete_book_denied=True,zero_proven=True,old_membership_unchanged=True,periodic_GETs=len(self.calls),
-            original_book_reads=self.zero_book_calls,registry_contention_and_mismatch_denied=True,credential_mismatch_denied=True,ordinary_next_read=True,later_missing_denied=True,manual_cash_once=True,negative_cases=13,buy_fake_once=True,duplicate=0),flush=True)
+            original_book_reads=self.zero_book_calls,registry_contention_and_mismatch_denied=True,credential_mismatch_denied=True,ordinary_next_read=True,later_missing_denied=True,manual_cash_once=True,negative_cases=16,buy_fake_once=True,duplicate=0),flush=True)
 
 
     def test_zero_book_blocked_keeps_protection_receipts(self):
@@ -211,9 +213,30 @@ class ComposedZeroTombstone(IntradaySellCashBaseline):
         h.hp=hp
         for held,(a,risk,runner) in h.witnesses.items():
             if held!=symbol:a["holdings"]=hp
-        sibling=h.symbols[1];self.hold_wave((sibling,));self.send(sibling,True)
-        notice=self.cadence.health()["receipt_notice"];self.receipt(sibling,4)
+        sibling=h.symbols[1];self.hold_wave((sibling,))
+        # Original fixture hard-codes broker number 200 for every hard
+        # stop. Initial terminal zero already owns it. Use distinct actual
+        # synthetic original broker identity for this independent SELL.
+        with self.engine.connect() as db:
+            self.assertEqual("200",db.execute(sa.select(self.g.ack_bindings.c.broker_order_no).where(
+                self.g.ack_bindings.c.attempt_id=="cad-stop-"+symbol)).scalar_one())
+        reserve=h.reserve_send
+        def distinct(claim,attempt,broker,**inputs):
+            self.assertEqual("200",broker)
+            return reserve(claim,attempt,"201" if claim.item.event.symbol==sibling else broker,**inputs)
+        h.reserve_send=distinct
+        self.send(sibling,True);ident,attempt=self.sells[sibling]
+        with self.engine.connect() as db:
+            self.assertEqual("201",db.execute(sa.select(self.g.ack_bindings.c.broker_order_no).where(
+                self.g.ack_bindings.c.attempt_id==attempt)).scalar_one())
+        notice=self.cadence.health()["receipt_notice"]
+        digest=self.rt.receipts.receive(identity=ident,symbol=sibling,attempt_id=attempt,
+            observation=us.receipt(ident,attempt,"201","SELL",10,4,"93.00"),authoritative_fill=True)
         self.until(lambda:self.cadence.health()["receipt_notice"]>notice)
+        self.assertEqual("APPLIED",self.rt.receipts.drain(digest))
+        with self.engine.connect() as db:
+            self.assertEqual(4,db.execute(sa.select(self.g.reservations.c.filled).where(
+                self.g.reservations.c.attempt_id==attempt)).scalar_one())
         self.assertFalse(self.book_release.is_set())
         with self.lock:self.provider_rows[sibling]=(6,0)
         self.advance(31)
@@ -248,3 +271,31 @@ class ComposedZeroTombstone(IntradaySellCashBaseline):
         self.assertEqual(1,len(h.fake.requests));self.assertEqual(0,h.c.count(h.c.buy.reserved))
         print("V4_COMPOSED_ZERO_STOP_AFTER_UPDATE",dict(load=self.n,actual_update=True,stop_pending=True,zero_unverified=True,
             cash_unverified=True,buy0=True,duplicate=0),flush=True)
+
+    def test_ready_exact_terminal_and_external_pair_denied(self):
+        from trader.compact_core_v4.us_owned_zero_custody import OwnedUSZeroBalance
+        self.configured_zero();symbol=self.full_zero();self.book_due("SELL_BOOK_READY")
+        with self.cadence._guard:
+            ready=self.cadence._sell_book_ready
+            self.cadence._sell_book_ready=replace(ready,candidate=replace(ready.candidate,attempt="mutated-ready-attempt"))
+        self.advance(5)
+        self.until(lambda:len(self.calls)==2 and self.cadence.health()["original_observed_at"]==self.source_clock().isoformat())
+        self.assertEqual((0,0,True),self.position_state(symbol))
+        self.book_due("SELL_BOOK_READY",10)
+        with self.cadence._guard:
+            ready=self.cadence._sell_book_ready
+            self.cadence._sell_book_ready=None
+        # Even an actual captured source object cannot be resubmitted as
+        # an external zero bundle: no current owned ready handoff.
+        def forged(account):
+            return OwnedUSZeroBalance(account,ready.book,ready,self.source_clock(),self.source_clock())
+        self.source_override=forged;self.advance(10)
+        self.until(lambda:len(self.calls)==3 and self.source_status()=="BALANCE_SOURCE_UNVERIFIED")
+        self.assertEqual((0,0,True),self.position_state(symbol))
+        self.source_override=None;self.book_due("SELL_BOOK_READY",10);self.advance(10)
+        self.until(lambda:len(self.calls)==4 and self.cadence.health()["zero_custody_status"]=="CUSTODY_REFRESHED_NO_ORDER_AUTHORITY")
+        self.assertEqual((0,0,False),self.position_state(symbol))
+        self.assertTrue(self.cash_state()[0]["uncertain"]);self.assertEqual(0,self.cash_state()[1])
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("V4_ZERO_READY_EXACT_BIND_AND_EXTERNAL_PAIR",dict(load=self.n,changed_ready_attempt_denied=True,external_internal_bundle_denied=True,
+            fresh_zero_once=True,manual_cash_still_required=True,duplicate=0),flush=True)

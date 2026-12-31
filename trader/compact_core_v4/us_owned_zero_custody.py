@@ -125,8 +125,10 @@ def _lineage(db,rt,row,before,marker,book):
     observed=datetime.fromisoformat(marker["source_observed"])
     source_body=dict(holding=0,revision=marker["revision"],source_token=marker["source_token"],
         source_observed=marker["source_observed"],lane_term=marker["lane_term"])
-    return (_no_pending(db,rt,before.symbol,before.cycle_id)
-        and _verify(db,rt,before,after,row,source_body,None,observed,zero_book=book))
+    if not _no_pending(db,rt,before.symbol,before.cycle_id):return False
+    actual=_verify(db,rt,before,after,row,source_body,None,observed,zero_book=book)
+    return (isinstance(actual,tuple) and actual==(marker["terminal_attempt"],marker["terminal_broker"],marker["terminal_exchange"],
+        marker["terminal_qty"],Decimal(marker["terminal_notional"])))
 
 @dataclass(frozen=True)
 class _OwnedZeroProof:
@@ -202,7 +204,9 @@ class _OwnedZeroProof:
                 market="US",account=key["account"],epoch=scope.epoch,date=scope.trading_date.isoformat(),term=writer_term,
                 revision=row["revision"]+1,initial_qty=before.quantity,lane_term=lane,source_token=self.ctx.token,
                 source_observed=account.observed_at.isoformat(),balance_rows_sha256=account.rows_sha256,
-                book=_book_body(book))
+                terminal_attempt=self.pair.ready.candidate.attempt,terminal_broker=self.pair.ready.candidate.broker_order_no,
+                terminal_exchange=self.pair.ready.candidate.exchange,terminal_qty=self.pair.ready.candidate.qty,
+                terminal_notional=str(self.pair.ready.candidate.notional),book=_book_body(book))
             if not _lineage(db,rt,row,before,marker,book) or not self.current():return None
             return marker
         except (_Unproven,SettlementConflict,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return None
@@ -224,8 +228,12 @@ def verify_closed_member(db,rt,before,source,native):
         if not isinstance(proof,dict) or not isinstance(proof.get("closed_member"),dict):return False
         marker=proof["closed_member"]
         if (_digest(marker)!=proof.get("closed_member_digest") or set(marker)!={"kind","symbol","cycle","market","account","epoch",
-                "date","term","revision","initial_qty","lane_term","source_token","source_observed","balance_rows_sha256","book"}
-                or any(type(marker[k]) is not int for k in ("term","revision","initial_qty","lane_term"))
+                "date","term","revision","initial_qty","lane_term","source_token","source_observed","balance_rows_sha256","book",
+                "terminal_attempt","terminal_broker","terminal_exchange","terminal_qty","terminal_notional"}
+                or any(type(marker[k]) is not int for k in ("term","revision","initial_qty","lane_term","terminal_qty"))
+                or any(not isinstance(marker[k],str) or not marker[k] for k in ("terminal_attempt","terminal_broker","terminal_exchange","terminal_notional"))
+                or marker["terminal_qty"]!=before.quantity
+                or not Decimal(marker["terminal_notional"]).is_finite() or Decimal(marker["terminal_notional"])<=0
                 or (marker["kind"],marker["symbol"],marker["cycle"],marker["market"],marker["account"],marker["epoch"],marker["date"],
                     marker["term"],marker["revision"],marker["initial_qty"])!=("US_CLOSED_MEMBER_V1",before.symbol,before.cycle_id,
                     "US",physical["account"],scope.epoch,scope.trading_date.isoformat(),term,row["revision"],before.quantity)
