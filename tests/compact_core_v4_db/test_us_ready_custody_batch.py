@@ -11,7 +11,7 @@ from trader.execution_state import SemanticActionIdentity
 from trader.compact_core_v4.recovery_sources import CustodyRow
 from trader.compact_core_v4.preio_fence import FakeTransport
 from trader.compact_core_v4.custody_refresh import IsolatedCustodyRefresh
-from test_us_prepared_lifecycle import PreparedLifecycle
+import test_us_prepared_lifecycle as prepared_fixture
 from test_balance_poll import witness
 from tests.compact_core_v4.test_us_hard_stop_protection import fixture as hard_fixture
 
@@ -20,7 +20,7 @@ from tests.compact_core_v4.test_us_hard_stop_protection import fixture as hard_f
 class ReadyCustodyBatchSafety(TestCase):
     def setUp(self):
         self.n=int(os.getenv("CC_V4_CUSTODY_PROFILE_LOAD","5"))
-        self.f=PreparedLifecycle("test_full_lifecycle_"+str(self.n))
+        self.f=prepared_fixture.PreparedLifecycle("test_full_lifecycle_"+str(self.n))
         self.f.setUp();self.f.prepare(self.n)
         self.rt=self.f.runtime;self.g=self.f.g;self.c=self.rt._custody_refresh
         self.scope=self.f.us;self.symbols=self.f.held;self.calls=0

@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
-from test_us_prepared_lifecycle import PreparedLifecycle
+import test_us_prepared_lifecycle as prepared_fixture
 from trader.compact_core_v4 import balance_poll
 from trader.compact_core_v4.custody_refresh import IsolatedCustodyRefresh
 
@@ -21,7 +21,7 @@ class CustodyReadySourceProfile(unittest.TestCase):
         n=int(os.environ["CC_V4_CUSTODY_PROFILE_LOAD"])
         rep=int(os.environ["CC_V4_CUSTODY_PROFILE_REP"])
         self.assertIn(n,(5,10,15))
-        fixture=PreparedLifecycle("test_full_lifecycle_"+str(n))
+        fixture=prepared_fixture.PreparedLifecycle("test_full_lifecycle_"+str(n))
         original=balance_poll.refresh_pb1_custody_from_account
         refresh=IsolatedCustodyRefresh.refresh
         batch_original=getattr(IsolatedCustodyRefresh,"_ready_account_batch",None)
