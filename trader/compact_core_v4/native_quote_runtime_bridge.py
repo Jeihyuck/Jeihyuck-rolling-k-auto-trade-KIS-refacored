@@ -167,6 +167,68 @@ class IsolatedNativeQuoteRuntimeBridge:
             return BridgeClaim("STALE_NATIVE_CLAIM_RETIRED" if retired else "STALE_NATIVE_CLAIM_UNCERTAIN")
         return BridgeClaim(result.status,result.claim)
 
+    def complete_us_ready_protection(self,ready,*,enable_ready_hold_batch=False):
+        """Finish already-ready ordinary native US PB1 HOLD evaluations.
+
+        This is a completion boundary, not a claim/receive loop or a
+        batching timer. The caller supplies only work already ready now,
+        never waits for another item, and owns SELL routing. Incomplete
+        results retain the original exact claim; no reservation/dispatch
+        or automatic independent retry is created by this method.
+        """
+        from collections.abc import Mapping
+        from .us_pb1_ready_hold_batch import RETRY,RECORDED,MAX_READY
+        from .us_pb1_quote_expiry import REASON as EXPIRED
+        if (type(enable_ready_hold_batch) is not bool or not isinstance(ready,(tuple,list))
+                or not 1<=len(ready)<=MAX_READY):
+            raise ValueError("one bounded already-ready US PB1 completion input required")
+        if any(not isinstance(pair,(tuple,list)) or len(pair)!=2 or type(pair[0]) is not BridgeClaim
+                or not isinstance(pair[1],Mapping) for pair in ready):
+            raise ValueError("bridge claim and native witness mapping required")
+        rt=self._runtime
+        claims=[result.claim for result,args in ready]
+        def retry(status):
+            return tuple(BridgeClaim(status,c) for c in claims)
+        if type(rt) not in (IsolatedUSSessionRuntime,IsolatedPreparedUSSessionRuntime):
+            return retry("US_READY_PROTECTION_SCOPE_FENCED")
+        # Preserve explicit urgent work for the existing urgent SELL path;
+        # never consume it as an ordinary batch or resolve other members first.
+        if any(result.status=="CLAIMED_URGENT_HARD_STOP" for result,args in ready):
+            return tuple(BridgeClaim("US_READY_PROTECTION_URGENT_INDIVIDUAL_REQUIRED" if result.status=="CLAIMED_URGENT_HARD_STOP"
+                else RETRY,result.claim) for result,args in ready)
+        if not self._supervisor.gate.is_current(self._supervisor.owner):
+            return retry("GENERATION_FENCED")
+        symbols=set()
+        for result,args in ready:
+            claim=result.claim
+            if (result.status!="CLAIMED" or type(claim) is not DurableDecisionClaim
+                    or claim.lane is not Lane.PB1_PROTECTION or claim.scope!=rt._scope
+                    or not isinstance(claim.item,BoundDecisionInput)
+                    or claim.item.event.source_id!=self._supervisor.owner.source_id
+                    or claim.item.event.symbol not in rt._workset.pb1_holdings
+                    or claim.item.event.symbol in symbols or not self._current(claim.item.event)):
+                return retry("US_READY_PROTECTION_CLAIM_FENCED")
+            symbols.add(claim.item.event.symbol)
+        # Always preserve the existing immediate single-item behavior; no
+        # extra reads/claims and no wait for a second candidate. Multi-item
+        # admission is opt-in for the exact prepared PG runtime only.
+        if len(ready)==1:
+            claim,args=claims[0],dict(ready[0][1])
+            try:status=rt.complete_pb1_hold(claim,**args)
+            except (ValueError,TypeError,KeyError,AttributeError):
+                status="US_READY_PROTECTION_INPUT_UNPROVEN"
+            return (BridgeClaim(status,None if status in (RECORDED,EXPIRED) else claim),)
+        if (not enable_ready_hold_batch or type(rt) is not IsolatedPreparedUSSessionRuntime
+                or rt._inbox.engine.dialect.name!="postgresql"):
+            return retry("US_READY_PROTECTION_INDIVIDUAL_REQUIRED")
+        # Exact runtime evaluates every native hard/soft/runner rule and
+        # fails closed for mixed SELL/unknown/urgent/current-source changes.
+        # Preserve the returned statuses, including any required SELL.
+        statuses=rt.complete_pb1_ready_holds(tuple((result.claim,dict(args)) for result,args in ready))
+        if not isinstance(statuses,tuple) or len(statuses)!=len(ready):
+            return retry("US_READY_PROTECTION_OUTCOME_UNPROVEN")
+        return tuple(BridgeClaim(status,None if status==RECORDED else c) for status,c in zip(statuses,claims))
+
     def reserve_kr_infinite_joint(self,claim,*,attempt_id,client_order_key,writer_term,
             holdings,witness,config,market_state,max_quote_age,
             custody_snapshot_id,verified_fresh_custody,verified_entry_authorized,

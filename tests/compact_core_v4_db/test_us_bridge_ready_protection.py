@@ -1,0 +1,262 @@
+"""Actual accepted native WS fixture → bridge → ready completion boundary."""
+from datetime import timedelta
+from dataclasses import replace
+from time import perf_counter
+from unittest.mock import patch
+import math,os,statistics,sys,unittest
+import sqlalchemy as sa
+
+from trader.compact_core_v4.decision_events import Lane
+from trader.compact_core_v4.native_ws_ingress import NativeSubscription
+from trader.compact_core_v4.native_quote_runtime_bridge import IsolatedNativeQuoteRuntimeBridge,BridgeClaim
+from trader.compact_core_v4.us_pb1_ready_hold_batch import RETRY,RECORDED
+import trader.compact_core_v4.us_pb1_ready_hold_batch as batchmod
+from trader.compact_core_v4.preio_fence import FakeTransport
+from trader.compact_core_v4.recovery_sources import CustodyRow
+from trader.execution_state import SemanticActionIdentity
+import test_us_prepared_lifecycle as life
+from test_balance_poll import witness
+import test_native_quote_runtime_bridge as wire
+
+
+def fixture(use_bridge_batch):
+    class BridgeReadyFixture(wire.BridgeFixture,life.PreparedLifecycle):
+        def prepare(self,*args,**kwargs):
+            super().prepare(*args,**kwargs)
+            subs=tuple(NativeSubscription(s,"NASDAQ") for s in sorted(
+                set(self.held)|set(self.runtime._workset.entry_candidates)|{self.symbol}))
+            self.wire_start(self.runtime,subs,cap=4)
+            # Preserve the actual same source on the existing lifecycle's
+            # restart. No second native publisher or fabricated quote token.
+            self.proof_gate=self.gate;self.proof_owner=self.s.owner
+
+        def native_quote(self,symbol,mark=100,*,bid=None,ask=None,source_age=0,malformed=False):
+            # The pre-existing full-lifecycle's non-HOLD callsites still
+            # use the actual supervisor/parser; only HOLD travels through
+            # the completion bridge adapter under test.
+            self.socket.incoming.append(self.native_packet(symbol,self.now-timedelta(seconds=source_age),
+                mark,bid,ask,malformed=malformed))
+            self.t+=.1
+            accepted=self.s.receive_step(received_at=self.now,now_mono=self.t)
+            self.assertEqual("TRADE",accepted.status)
+            self.assertEqual(1,len(accepted.quotes))
+            return accepted.quotes[0]
+
+        def restart(self,*args,**kwargs):
+            super().restart(*args,**kwargs)
+            self.bridge=IsolatedNativeQuoteRuntimeBridge(self.s,self.runtime,capacity_per_symbol=4)
+
+        def tearDown(self):
+            self.wire_end()
+            super().tearDown()
+
+        def ready_source(self,hp):
+            def source(scope):
+                self.source_calls=getattr(self,"source_calls",0)+1
+                return witness(scope,self.account,self.now,tuple(CustodyRow(p.symbol,p.quantity,p.orderable) for p in hp.proven))
+            if hp.pb1_symbols:
+                result=self.runtime.refresh_pb1_balance_source(read_balance=source)
+                self.assertEqual("BALANCE_SOURCE_VERIFIED",result.source_status)
+                self.protection_snaps=dict(result.snapshots)
+            else:
+                self.assertEqual("BALANCE_SOURCE_VERIFIED",self.runtime.poll_balance_source(read_balance=source).status)
+                self.protection_snaps={}
+
+        def ready_native(self,hp,symbols,marks=None):
+            marks=marks or {};args_by={}
+            for p in hp.proven:
+                if p.owner!="US_STANDARD" or p.symbol not in symbols:continue
+                mark=marks.get(p.symbol,100)
+                _,args=life.hard_fixture(self.us,mark,symbol=p.symbol,cycle=p.cycle_id,qty=p.quantity,orderable=p.orderable)
+                args.pop("now");args["holdings"]=hp
+                if p.symbol==self.symbol:
+                    args["position"]["entry_price"]=float(self.inputs["limit_price"])
+                    args["evidence"]["verified_entry_price"]=float(self.inputs["limit_price"])
+                risk=dict(scope=self.us,symbol=p.symbol,contract_sha=args["evidence"]["contract_sha"],
+                    verified_native_risk_row=True,pilot_enabled=False)
+                runner=args["evidence"]|dict(verified_high=max(100.,args["position"]["entry_price"]),high_verified=True,
+                    trend_state="HEALTHY",trend_verified=True,partial_stage_status="NOT_TRIGGERED",
+                    final_stage_status="NOT_TRIGGERED",atr_evidence={"valid":True,"atr14":1.,"two_completed_below_stop":False,"stop":90.})
+                # Actual native frame -> live fixture socket supervisor ->
+                # bridge receiver -> per-symbol queue -> durable inbox.
+                frame=self.native_packet(p.symbol,self.now,mark)
+                self.assertEqual(1,self.receive(frame).queued)
+                self.assertEqual("QUEUED",self.bridge.dispatch_one(p.symbol))
+                args_by[p.symbol]=args|dict(risk_witness=risk,runner_evidence=runner,
+                    custody_snapshot_id=self.protection_snaps[p.symbol])
+            ready=[]
+            for _ in range(len(args_by)):
+                claimed=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
+                self.assertEqual("CLAIMED",claimed.status)
+                self.assertIn(claimed.claim.item.event.symbol,args_by)
+                ready.append((claimed,args_by.pop(claimed.claim.item.event.symbol)))
+            self.assertFalse(args_by)
+            return tuple(ready)
+
+        def rows(self,ready):
+            e=self.runtime._inbox.events
+            with self.engine.connect() as db:
+                return db.execute(sa.select(e.c.state,e.c.coverage_proof,e.c.no_order_reason).where(
+                    e.c.identity.in_([c.claim.identity for c,a in ready])).order_by(e.c.symbol)).all()
+
+        def prove_current_protection(self,*,symbols=None,refresh=True,holdings=None,**unused):
+            hp=holdings or self.holdings()
+            if refresh:self.ready_source(hp)
+            if self.symbol not in hp.pb1_symbols:
+                self.inputs["quote"]=self.native_quote(self.symbol,self.quote.last,bid=self.quote.bid,ask=self.quote.ask)
+            members=sorted(p.symbol for p in hp.proven if p.owner=="US_STANDARD" and (symbols is None or p.symbol in symbols))
+            for i in range(0,len(members),4):
+                ready=self.ready_native(hp,members[i:i+4])
+                start=perf_counter()
+                if use_bridge_batch:
+                    results=self.bridge.complete_us_ready_protection(ready,enable_ready_hold_batch=True)
+                    statuses=tuple(x.status for x in results)
+                    if len(ready)>1:
+                        self.batch_calls=getattr(self,"batch_calls",0)+1
+                    if statuses==(RETRY,)*len(ready):
+                        # Explicit no-urgent fallback is part of the isolated
+                        # benchmark cost, not hidden product retries.
+                        self.batch_retries=getattr(self,"batch_retries",0)+1
+                        self.assertTrue(all(x.state=="CLAIMED" for x in self.rows(ready)))
+                        e=self.runtime._inbox.events
+                        with self.engine.connect() as db:
+                            self.assertEqual(0,db.execute(sa.select(sa.func.count()).select_from(e).where(
+                                e.c.urgent_hard.is_(True),e.c.state.in_(("PENDING","CLAIMED")))).scalar_one())
+                        statuses=tuple(self.runtime.complete_pb1_hold(c.claim,**a) for c,a in ready)
+                    else:
+                        self.assertTrue(all(x.claim is None for x in results))
+                else:
+                    # Exact existing #840 individual native path reached from
+                    # the very same accepted bridge claim and full source.
+                    statuses=tuple(self.runtime.complete_pb1_hold(c.claim,**a) for c,a in ready)
+                self.completion_ms=getattr(self,"completion_ms",0)+(perf_counter()-start)*1000
+                self.assertEqual((RECORDED,)*len(ready),statuses)
+                self.hold_members=getattr(self,"hold_members",0)+len(ready)
+    return BridgeReadyFixture("test_full_lifecycle_5")
+
+
+class BridgeReadyBoundary(unittest.TestCase):
+    def setUp(self):
+        self.t=fixture(False);self.t.setUp()
+    def tearDown(self):self.t.tearDown()
+    def ready(self,marks=None,n=5,members=4):
+        t=self.t;t.prepare(n);hp=t.holdings();t.ready_source(hp)
+        return t.ready_native(hp,t.held[:members],marks)
+
+    def test_single_is_immediate_and_multi_opt_in_required_no_claim_or_receive(self):
+        t=self.t;ready=self.ready(members=2)
+        with patch.object(t.bridge,"claim_protection",side_effect=AssertionError("no new claim")),\
+             patch.object(t.bridge,"receive_step",side_effect=AssertionError("no receive wait")),\
+             patch.object(t.runtime,"complete_pb1_ready_holds",side_effect=AssertionError("no opt-in batch")):
+            disabled=t.bridge.complete_us_ready_protection(ready)
+            self.assertEqual(("US_READY_PROTECTION_INDIVIDUAL_REQUIRED",)*2,tuple(x.status for x in disabled))
+            self.assertEqual(tuple(c.claim for c,a in ready),tuple(x.claim for x in disabled))
+            if t.engine.dialect.name=="sqlite":
+                self.assertEqual(("US_READY_PROTECTION_INDIVIDUAL_REQUIRED",)*2,tuple(x.status for x in
+                    t.bridge.complete_us_ready_protection(ready,enable_ready_hold_batch=True)))
+            bad=BridgeClaim("CLAIMED",replace(ready[0][0].claim,lane=Lane.INFINITE_PROTECTION))
+            self.assertEqual(("US_READY_PROTECTION_CLAIM_FENCED",),tuple(x.status for x in
+                t.bridge.complete_us_ready_protection(((bad,ready[0][1]),),enable_ready_hold_batch=True)))
+            self.assertEqual(("US_READY_PROTECTION_CLAIM_FENCED",)*2,tuple(x.status for x in
+                t.bridge.complete_us_ready_protection((ready[0],ready[0]),enable_ready_hold_batch=True)))
+            self.assertTrue(all(x.state=="CLAIMED" for x in t.rows(ready)))
+            for pair in ready:
+                done=t.bridge.complete_us_ready_protection((pair,),enable_ready_hold_batch=True)
+                self.assertEqual((BridgeClaim(RECORDED),),done)
+        self.assertTrue(all(x.state=="NO_ORDER" and x.coverage_proof for x in t.rows(ready)))
+        self.assertEqual(0,t.count(t.g.reservations))
+
+    def test_generation_loss_after_claim_preserves_advisory_no_hold(self):
+        t=self.t;ready=self.ready(members=2)
+        t.s.gate.quarantine(t.s.owner)
+        denied=t.bridge.complete_us_ready_protection(ready,enable_ready_hold_batch=True)
+        self.assertEqual(("GENERATION_FENCED",)*2,tuple(x.status for x in denied))
+        self.assertEqual(tuple(c.claim for c,a in ready),tuple(x.claim for x in denied))
+        self.assertTrue(all(x.state=="CLAIMED" and x.coverage_proof is None for x in t.rows(ready)))
+
+    @unittest.skipUnless(os.getenv("CC_V4_ISOLATED_PG")=="1","PG native ready batch")
+    def test_actual_native_bridge_batch_without_new_claim_or_receive(self):
+        t=self.t;ready=self.ready()
+        with patch.object(t.bridge,"claim_protection",side_effect=AssertionError("no new claim")),\
+             patch.object(t.bridge,"receive_step",side_effect=AssertionError("no receive wait")):
+            results=t.bridge.complete_us_ready_protection(ready,enable_ready_hold_batch=True)
+        self.assertEqual((BridgeClaim(RECORDED),)*4,results)
+        self.assertTrue(all(x.state=="NO_ORDER" and x.coverage_proof for x in t.rows(ready)))
+        self.assertEqual(0,t.count(t.g.reservations));self.assertEqual(0,t.count(t.buy.reserved))
+        again=t.bridge.complete_us_ready_protection(ready,enable_ready_hold_batch=True)
+        self.assertTrue(all(x.status!=RECORDED for x in again))
+
+    @unittest.skipUnless(os.getenv("CC_V4_ISOLATED_PG")=="1","PG native ready batch")
+    def test_mixed_ordinary_native_sell_returned_for_existing_order_route_once(self):
+        t=self.t;t.prepare(5);hp=t.holdings();t.ready_source(hp);sym=t.held[0]
+        ready=t.ready_native(hp,t.held[:4],{sym:93})
+        results=t.bridge.complete_us_ready_protection(ready,enable_ready_hold_batch=True)
+        need=next(x for x in results if x.claim.item.event.symbol==sym)
+        self.assertEqual("US_HARD_STOP_REQUIRES_ORDER",need.status)
+        self.assertTrue(all(x.status==RETRY for x in results if x is not need))
+        self.assertTrue(all(x.state=="CLAIMED" and x.coverage_proof is None for x in t.rows(ready)))
+        evidence=next(a for c,a in ready if c.claim==need.claim)
+        self.sell_once(sym,need.claim,evidence)
+
+    def sell_once(self,symbol,claim,evidence):
+        t=self.t
+        args={k:v for k,v in evidence.items() if k not in ("risk_witness","runner_evidence","custody_snapshot_id")}
+        ident=SemanticActionIdentity("practice",t.account,"US",t.us.epoch,"US_STANDARD",
+            "cycle-"+symbol,"SELL:HARD_STOP_FULL_EXIT",t.us.trading_date)
+        snap=t.protection_snaps[symbol]
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",t.runtime.reserve_hard_stop(claim,**args,
+            identity=ident,attempt_id="sell",client_order_key="sell",writer_term=1,
+            custody_snapshot_id=snap,verified_fresh_custody=True).status)
+        permit=t.runtime.arm_sell(identity=ident,symbol=symbol,attempt_id="sell",writer_term=1,
+            custody_snapshot_id=snap,verified_fresh_quote=True)
+        self.assertIsNotNone(permit)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",t.runtime.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",t.runtime.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.assertEqual(["sell"],fake.requests)
+
+    def test_explicit_urgent_native_claim_cannot_be_consumed_as_hold(self):
+        t=self.t;ready=self.ready(members=2);sym=t.held[-1]
+        # Real bridge urgent path reads latest native frame; ordinary
+        # receiver/worker queue does not have to drain.
+        self.assertEqual(1,t.receive(t.native_packet(sym,t.now,93)).queued)
+        _,args=life.hard_fixture(t.us,93,symbol=sym,cycle="cycle-"+sym)
+        args.pop("now");args["holdings"]=t.holdings()
+        urgent=t.bridge.claim_urgent_native_hard_stop(sym,term=1,**args)
+        self.assertEqual("CLAIMED_URGENT_HARD_STOP",urgent.status)
+        out=t.bridge.complete_us_ready_protection(tuple(ready)+((urgent,args),),enable_ready_hold_batch=True)
+        self.assertEqual((RETRY,RETRY,"US_READY_PROTECTION_URGENT_INDIVIDUAL_REQUIRED"),tuple(x.status for x in out))
+        self.assertEqual(urgent.claim,out[-1].claim)
+        self.assertTrue(all(x.state=="CLAIMED" for x in t.rows(ready)))
+        self.sell_once(sym,urgent.claim,args)
+
+
+@unittest.skipUnless(os.getenv("CC_V4_ISOLATED_PG")=="1" and os.getenv("CC_V4_BRIDGE_READY_REPLAY")=="1",
+    "dedicated same safety native bridge performance")
+class BridgeReadyPerformance(unittest.TestCase):
+    def test_same_actual_bridge_ingress_and_full_lifecycle(self):
+        def stats(xs):
+            a=sorted(xs)
+            return tuple(round(x,3) for x in (statistics.mean(a),statistics.median(a),a[math.ceil(.95*len(a))-1],a[-1]))
+        for n in (5,10,15):
+            whole=[[],[]];completion=[[],[]];sql=[[],[]];retry=[];calls=[]
+            for rep in range(10):
+                for arm in ((0,1) if rep%2==0 else (1,0)):
+                    t=fixture(bool(arm));t.setUp();count=[0]
+                    def statement(*a):count[0]+=1
+                    sa.event.listen(t.engine,"before_cursor_execute",statement)
+                    try:
+                        start=perf_counter();t.exercise(n);elapsed=(perf_counter()-start)*1000
+                        # Same real native lifecycle asserts BUY/SELL cumulative
+                        # receipts, cash/custody and Close, duplicate sends 0.
+                        self.assertEqual(2*n+1,t.hold_members)
+                        whole[arm].append(elapsed);completion[arm].append(t.completion_ms);sql[arm].append(count[0])
+                        if arm:retry.append(getattr(t,"batch_retries",0));calls.append(t.batch_calls)
+                    finally:sa.event.remove(t.engine,"before_cursor_execute",statement);t.tearDown()
+            print("US_READY_BRIDGE_SAME_SAFE",n,"pairs",10,"whole_old_new_ms",stats(whole[0]),stats(whole[1]),
+                "completion_old_new_ms",stats(completion[0]),stats(completion[1]),"SQL",sql,
+                "batch_calls",calls,"batch_retries",retry,flush=True)
+            self.assertLess(statistics.mean(whole[1]),statistics.mean(whole[0]))
+            self.assertLessEqual(stats(whole[1])[2],stats(whole[0])[2])
+            self.assertLess(statistics.mean(completion[1]),statistics.mean(completion[0]))
+            self.assertLessEqual(sum(retry),sum(calls)*.1)

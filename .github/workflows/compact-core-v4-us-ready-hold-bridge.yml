@@ -1,0 +1,64 @@
+name: Compact Core V4 Native Bridge Ready Protection Validation
+on:
+  push:
+    branches: [cc-v4-us-ready-hold-bridge-1231]
+    paths:
+      - 'trader/compact_core_v4/native_quote_runtime_bridge.py'
+      - 'tests/compact_core_v4_db/test_us_bridge_ready_protection.py'
+      - 'tests/compact_core_v4_db/run_isolated.py'
+      - '.github/workflows/compact-core-v4-us-ready-hold-bridge.yml'
+  pull_request:
+    branches: [compact-core, cc-v4-us-ready-hold-batch-prototype-1231]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'trader/compact_core_v4/native_quote_runtime_bridge.py'
+      - 'tests/compact_core_v4_db/test_us_bridge_ready_protection.py'
+      - 'tests/compact_core_v4_db/run_isolated.py'
+      - '.github/workflows/compact-core-v4-us-ready-hold-bridge.yml'
+permissions:
+  contents: read
+jobs:
+  exact-bridge-native-pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated fixture dependencies
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Exact native WS supervisor bridge same-safe full lifecycle and fault regression
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_BRIDGE_READY_REPLAY=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+      - name: Entire guarded isolated PostgreSQL regression
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
+  exact-bridge-sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated fixture dependencies
+        run: python -m pip install SQLAlchemy==2.0.44 websockets==15.0.1
+      - name: Entire guarded isolated SQLite regression (batch remains off)
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=0 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py

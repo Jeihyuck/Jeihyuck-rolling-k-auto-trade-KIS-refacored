@@ -26,7 +26,8 @@ benchmarks=[pattern for flag,pattern in (
     ("CC_V4_US_COVERAGE_REPLAY","test_us_prepared_protection_gate.py"),
     ("CC_V4_US_BUY_QUOTE_REPLAY","test_us_prepared_buy_quote.py"),
     ("CC_V4_US_BUY_RETIRE_REPLAY","test_us_prepared_buy_retirement.py"),
-    ("CC_V4_READY_HOLD_REPLAY","test_us_pb1_ready_hold_batch.py")) if os.getenv(flag)=="1"]
+    ("CC_V4_READY_HOLD_REPLAY","test_us_pb1_ready_hold_batch.py"),
+    ("CC_V4_BRIDGE_READY_REPLAY","test_us_bridge_ready_protection.py")) if os.getenv(flag)=="1"]
 if len(benchmarks)>1:raise ValueError("single isolated benchmark required")
 pattern=benchmarks[0] if benchmarks else "test*.py"
 suite=unittest.defaultTestLoader.discover("tests/compact_core_v4_db",pattern=pattern)
