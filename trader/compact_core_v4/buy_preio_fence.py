@@ -35,8 +35,13 @@ class _BuyPermit:
     armed_at: datetime|None=None
     kr_native_intent: dict|None=None
     tqqq_proof_digest: str|None=None
+    us_buy_quote_digest: str|None=None
+    us_buy_arm_quote_digest: str|None=None
 
     def token_digest(self):
+        if self.us_buy_quote_digest is not None:
+            risk=self.risk_proof.digest() if self.risk_proof is not None else ""
+            return sha256((self.token+":"+risk+":"+self.us_buy_quote_digest+":"+str(self.us_buy_arm_quote_digest)).encode()).hexdigest()
         if self.tqqq_proof_digest is not None:return sha256((self.token+":"+self.tqqq_proof_digest).encode()).hexdigest()
         if self.risk_proof is None:return sha256(self.token.encode()).hexdigest()
         return sha256((self.token+":"+self.risk_proof.digest()).encode()).hexdigest()
@@ -191,7 +196,12 @@ class IsolatedBuyPreIOFence:
         if gate is not None and ident.strategy_owner=="US_STANDARD":
             coverage=gate.current(c,p.risk_proof.holdings if isinstance(p.risk_proof,BuyRiskPreIOProof) else None,p.writer_term)
             if coverage is None:return None
-            return dict(t)|{"prepared_coverage":coverage}
+            t=dict(t)|{"prepared_coverage":coverage}
+        quote_guard=getattr(self,"_prepared_buy_quote",None)
+        if quote_guard is not None and ident.strategy_owner=="US_STANDARD":
+            proof=quote_guard.linked(c,p,r)
+            if proof is None:return None
+            t=dict(t)|{"prepared_buy_quote":proof}
         return t
 
     def _prepared_protection_current(self,c,p,t):
@@ -199,6 +209,12 @@ class IsolatedBuyPreIOFence:
         if gate is None or p.identity.strategy_owner!="US_STANDARD":return True
         proof=t.get("prepared_coverage")
         return proof is not None and proof.live(gate.runtime,c)
+
+    def _prepared_buy_quote_current(self,p,t):
+        guard=getattr(self,"_prepared_buy_quote",None)
+        if guard is None or p.identity.strategy_owner!="US_STANDARD":return True
+        proof=t.get("prepared_buy_quote")
+        return proof is not None and guard.live(proof,p.risk_proof,p.armed_at)
 
     def _native_generation_current(self,c,p,t):
         if self._native_quote_fence is None or p.identity.strategy_owner not in ("KR_INFINITE","TQQQ_INFINITE"):return True
@@ -229,8 +245,14 @@ class IsolatedBuyPreIOFence:
             if identity.strategy_owner=="TQQQ_INFINITE":p=replace(p,tqqq_proof_digest=t.get("tqqq_proof_digest"))
             if not self._native_generation_current(c,p,t):return None
             if not self._prepared_protection_current(c,p,t):return None
+            check=self._prepared_buy_quote_current(p,t)
+            if not check:return None
+            audit={}
+            if t.get("prepared_buy_quote") is not None:
+                p=replace(p,us_buy_quote_digest=t["prepared_buy_quote"].digest,us_buy_arm_quote_digest=check.digest)
+                audit=dict(us_buy_arm_evidence=check.payload,us_buy_arm_digest=check.digest)
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="UNRESOLVED",cumulative_filled_qty=None,authoritative=False,_conn=c)
-            c.execute(j.insert().values(attempt_id=attempt_id,token_digest=p.token_digest(),action_key=identity.action_key,writer_term=writer_term,snapshot_id=custody_snapshot_id,status="POSSIBLE_SEND",kr_native_intent=p.kr_native_intent))
+            c.execute(j.insert().values(attempt_id=attempt_id,token_digest=p.token_digest(),action_key=identity.action_key,writer_term=writer_term,snapshot_id=custody_snapshot_id,status="POSSIBLE_SEND",kr_native_intent=p.kr_native_intent,**audit))
         with self._lock:self._issued[p.token]=p
         return p
 
@@ -254,9 +276,15 @@ class IsolatedBuyPreIOFence:
             if (row is None or row["status"]!="POSSIBLE_SEND" or row["token_digest"]!=p.token_digest()
                     or row["action_key"]!=p.identity.action_key or row["writer_term"]!=p.writer_term
                     or row["snapshot_id"]!=p.custody_snapshot_id or row["kr_native_intent"]!=p.kr_native_intent):return "FINAL_PREIO_FENCED"
+            quote_guard=getattr(self,"_prepared_buy_quote",None)
+            if p.us_buy_quote_digest is not None and (quote_guard is None or not quote_guard.valid_arm_check(p,row)):
+                return "FINAL_PREIO_FENCED"
             if not self._allows_buy_session(p.scope,p.identity):return session_fence_status(self._session,"FINAL")
             if not self._native_generation_current(c,p,t):return "FINAL_NATIVE_QUOTE_FENCED"
             if not self._prepared_protection_current(c,p,t):return "FINAL_PREIO_FENCED"
+            check=self._prepared_buy_quote_current(p,t)
+            if not check:return "FINAL_NATIVE_QUOTE_FENCED"
             result=transport._send(p.attempt_id)
-            c.execute(j.update().where(j.c.attempt_id==p.attempt_id).values(status=result))
+            audit={} if p.us_buy_quote_digest is None else dict(us_buy_final_evidence=check.payload,us_buy_final_digest=check.digest)
+            c.execute(j.update().where(j.c.attempt_id==p.attempt_id).values(status=result,**audit))
         return result

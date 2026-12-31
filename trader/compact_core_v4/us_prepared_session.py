@@ -52,6 +52,10 @@ class IsolatedPreparedUSSessionRuntime(IsolatedUSSessionRuntime):
         self._prepared_protection=IsolatedPreparedUSProtectionGate(self)
         self._buy._prepared_protection=self._prepared_protection
         self._buy_fence._prepared_protection=self._prepared_protection
+        from .us_prepared_buy_quote import IsolatedPreparedUSBuyQuoteGate
+        self._prepared_buy_quote=IsolatedPreparedUSBuyQuoteGate(self)
+        self._buy._prepared_buy_quote=self._prepared_buy_quote
+        self._buy_fence._prepared_buy_quote=self._prepared_buy_quote
 
     @property
     def prep_state(self):

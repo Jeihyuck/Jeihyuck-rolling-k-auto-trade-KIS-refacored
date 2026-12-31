@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from enum import Enum
 from threading import RLock
 
-from .decision_events import Scope, DecisionEvent, EventKind
+from .decision_events import Scope, DecisionEvent, EventKind, ClockSource
 from .native_quote_adapter import adapt_native_quote
 from .shared_quotes import SharedQuoteStore
 
@@ -56,6 +56,10 @@ class ScopedWSOwner:
         self._awaiting_trade = {}
         self._sequence_floor = {}
         self._sequence_ceiling = {}
+        # BUY-specific latest native observation quality. Retain compatible
+        # earlier prices for existing protection/observation, but a rejected
+        # newer native packet must not silently qualify a new order.
+        self._native_buy_latest = {}
         self._quotes = SharedQuoteStore()
 
     def acquire(self, owner: WSOwner, *, phase: WSPhase, subscriber_enabled: bool,
@@ -82,6 +86,7 @@ class ScopedWSOwner:
             self._awaiting_trade[scope] = set()
             self._sequence_floor[scope] = {}
             self._sequence_ceiling[scope] = {}
+            self._native_buy_latest[scope] = {}
             return True
 
     def is_current(self, owner: WSOwner) -> bool:
@@ -115,6 +120,7 @@ class ScopedWSOwner:
             self._awaiting_trade[owner.scope].add(symbol)
             self._sequence_floor[owner.scope].pop(symbol,None)
             self._sequence_ceiling[owner.scope].pop(symbol,None)
+            self._native_buy_latest[owner.scope].pop(symbol,None)
             return True
 
     def publish_native(self, owner: WSOwner, symbol: str, row, *, local_sequence: int):
@@ -125,11 +131,19 @@ class ScopedWSOwner:
         with self._lock:
             if self._active.get(owner.scope) != owner or symbol not in self._acks[owner.scope]:
                 return None
+            latest=self._native_buy_latest[owner.scope]
+            prior=latest.get(symbol)
+            new_us=(owner.scope.market=="US" and type(local_sequence) is int and local_sequence>=0
+                    and (prior is None or local_sequence>prior[0]))
+            if new_us:latest[symbol]=(local_sequence,False)
             quote = adapt_native_quote(row, scope=owner.scope, symbol=symbol,
                                        expected_generation=owner.generation, local_sequence=local_sequence,
                                        expected_exchange=self._acks[owner.scope][symbol])
             if quote is None or not self._quotes.publish(quote):
                 return None
+            if new_us:
+                latest[symbol]=(local_sequence,quote.event.clock_source is ClockSource.NATIVE_EXCHANGE
+                    and quote.last is not None and quote.has_two_sided_quote)
             self._sequence_floor[owner.scope].setdefault(symbol,quote.event.sequence)
             self._sequence_ceiling[owner.scope][symbol]=quote.event.sequence
             self._awaiting_trade[owner.scope].discard(symbol)
@@ -152,6 +166,15 @@ class ScopedWSOwner:
                 return None
             return self._quotes.read(scope, current.source_id, symbol, **freshness)
 
+    def read_native_buy(self,owner:WSOwner,symbol:str,**freshness):
+        """Latest acknowledged native order quote only, not protected fallback."""
+        with self._lock:
+            if owner.scope.market!="US" or self._active.get(owner.scope)!=owner:return None
+            quote=self.read(owner.scope,symbol,**freshness)
+            if quote is None:return None
+            if self._native_buy_latest[owner.scope].get(symbol)!=(quote.event.sequence,True):return None
+            return quote
+
     def retire(self, owner: WSOwner, *, verified_disconnect: bool) -> bool:
         if not isinstance(owner, WSOwner) or type(verified_disconnect) is not bool:
             raise ValueError("explicit disconnect evidence required")
@@ -169,6 +192,7 @@ class ScopedWSOwner:
             del self._awaiting_trade[owner.scope]
             del self._sequence_floor[owner.scope]
             del self._sequence_ceiling[owner.scope]
+            del self._native_buy_latest[owner.scope]
             # Quotes are inaccessible immediately; next generation invalidates
             # them at activation. No read can race retirement inside this gate.
             return True

@@ -1,0 +1,275 @@
+"""Actual prepared native BUY quote authority; isolated fake broker only."""
+from datetime import timedelta
+import unittest
+import sqlalchemy as sa
+from trader.compact_core_v4.preio_fence import FakeTransport
+import test_us_prepared_protection_gate as coverage
+
+
+class PreparedBuyQuote(unittest.TestCase):
+    start=coverage.PreparedCoverage.start
+    claim=coverage.PreparedCoverage.claim
+    reserve=coverage.PreparedCoverage.reserve
+    arm=coverage.PreparedCoverage.arm
+
+    def ready(self,n=5):
+        c=self.start(n);claim=self.claim(eight=True);c.prove_current_protection()
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        return c,claim
+
+    def test_stale_candidate_quote_after_reserve_cannot_arm(self):
+        c,_=self.ready()
+        c.now+=timedelta(seconds=6)
+        permit,_=self.arm()
+        self.assertIsNone(permit)
+        self.assertEqual(0,c.count(c.g.dispatch_journal))
+
+    def test_stale_candidate_quote_after_arm_cannot_send(self):
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        c.now+=timedelta(seconds=6)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual([],fake.requests)
+
+    def test_malformed_latest_candidate_after_arm_cannot_send(self):
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        c.native_quote(c.symbol,c.quote.last,bid=c.quote.bid,ask=c.quote.ask,malformed=True)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual([],fake.requests)
+
+    def test_disconnect_empty_roster_cannot_arm_prior_quote(self):
+        c,_=self.ready(0)
+        self.assertTrue(c.proof_gate.retire(c.proof_owner,verified_disconnect=True))
+        p,_=self.arm()
+        self.assertIsNone(p)
+        self.assertEqual(0,c.count(c.g.dispatch_journal))
+
+
+    def test_future_native_packet_invalidates_prior_buy_quote_not_protection_cache(self):
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        frame=c.native_packet(c.symbol,c.now+timedelta(seconds=1),c.quote.last,c.quote.bid,c.quote.ask)
+        result=c.proof_ingress.ingest(c.proof_owner,frame,received_at=c.now)
+        self.assertEqual("NO_VERIFIED_TRADE",result.status)
+        # Existing observation/protection cache keeps its last accepted
+        # observation; independent BUY reader must refuse this fallback.
+        self.assertIsNotNone(c.proof_gate.read(c.us,c.symbol,now=c.now,max_source_age=timedelta(seconds=5),
+            max_observed_age=timedelta(seconds=5),require_two_sided=True))
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual([],fake.requests)
+
+    def test_native_geometry_changed_after_reserve_cannot_arm(self):
+        c,_=self.ready()
+        c.native_quote(c.symbol,107,bid=106.99,ask=107.01)
+        p,_=self.arm()
+        self.assertIsNone(p)
+        self.assertEqual(0,c.count(c.g.dispatch_journal))
+
+    def test_same_original_limit_valid_fresh_quote_after_expiry_can_arm_once(self):
+        c,_=self.ready()
+        c.now+=timedelta(seconds=6)
+        p,_=self.arm();self.assertIsNone(p)
+        c.restart(c.holdings(),c.expected)
+        c.native_quote(c.symbol,c.quote.last,bid=c.quote.bid,ask=c.quote.ask)
+        p,checks=self.arm();self.assertIsNotNone(p)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual(["a"],fake.requests)
+        self.assertEqual(1,c.count(c.buy.reserved))
+
+    def test_actual_same_geometry_new_native_quote_after_arm_can_send_once(self):
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        c.now+=timedelta(seconds=6)
+        c.native_quote(c.symbol,c.quote.last,bid=c.quote.bid,ask=c.quote.ask)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual(["a"],fake.requests)
+        # The independent arm and final observations are durably
+        # distinguishable even though reserved price/qty remain identical.
+        import json,hashlib
+        with c.engine.connect() as db:
+            j=dict(db.execute(sa.select(c.g.dispatch_journal)).mappings().one())
+        self.assertEqual(p.us_buy_arm_quote_digest,j["us_buy_arm_digest"])
+        for phase in ("arm","final"):
+            self.assertEqual(j["us_buy_"+phase+"_digest"],hashlib.sha256(j["us_buy_"+phase+"_evidence"].encode()).hexdigest())
+        arm=json.loads(j["us_buy_arm_evidence"]);final=json.loads(j["us_buy_final_evidence"])
+        self.assertNotEqual(arm["quote"][0][5],final["quote"][0][5])
+        self.assertNotEqual(arm["quote"][0][6],final["quote"][0][6])
+        self.assertEqual(arm["limit_micros"],final["limit_micros"])
+        self.assertEqual(p.us_buy_quote_digest,final["original_proof"])
+
+    def test_forged_caller_quote_does_not_replace_bound_actual_quote(self):
+        from dataclasses import replace
+        from decimal import Decimal
+        c=self.start();claim=self.claim();c.prove_current_protection()
+        actual=c.inputs["quote"]
+        # Same native event identity and same executable ask, but not the
+        # actual publisher's immutable price observation.
+        c.inputs["quote"]=replace(actual,last=actual.last+Decimal(".001"))
+        self.assertNotEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+        self.assertEqual(0,c.count(c.buy.reserved))
+        c.inputs["quote"]=actual
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+
+    def test_candidate_quote_and_risk_rechecked_after_preio_snapshot_delay(self):
+        from unittest.mock import patch
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        rt=c.runtime;original=rt._buy_fence._prepared_protection_current
+        def delayed(*args):
+            # Exact account risk was checked under writer before this; now
+            # the valid new candidate quote alone must not renew risk.
+            c.now+=timedelta(seconds=16)
+            c.native_quote(c.symbol,c.quote.last,bid=c.quote.bid,ask=c.quote.ask)
+            return original(*args)
+        fake=FakeTransport("lost_ack")
+        with patch.object(rt._buy_fence,"_prepared_protection_current",side_effect=delayed):
+            self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",rt.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual([],fake.requests)
+
+    def test_armed_stale_failure_does_not_release_or_rearm_unknown(self):
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        c.now+=timedelta(seconds=6)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        c.native_quote(c.symbol,c.quote.last,bid=c.quote.bid,ask=c.quote.ask)
+        c.restart(c.holdings(),c.expected)
+        again,_=self.arm();self.assertIsNone(again)
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual([],fake.requests)
+        with c.engine.connect() as db:
+            self.assertEqual("POSSIBLE_SEND",db.execute(sa.select(c.g.dispatch_journal.c.status)).scalar_one())
+            self.assertEqual(False,db.execute(sa.select(c.buy.reserved.c.terminal)).scalar_one())
+            self.assertEqual("UNRESOLVED",db.execute(sa.select(c.g.attempts.c.attempt_state)).scalar_one())
+
+    def test_native_geometry_changed_after_arm_cannot_send(self):
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        c.native_quote(c.symbol,107,bid=106.99,ask=107.01)
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual([],fake.requests)
+
+    def test_new_generation_fresh_same_price_does_not_authorize_armed_old_buy(self):
+        from trader.compact_core_v4.ws_owner import WSOwner,WSPhase
+        from trader.compact_core_v4.native_ws_ingress import NativeWSIngress,NativeSubscription
+        import test_isolated_ws_supervisor as wire
+        c,_=self.ready(0) # account-empty proof remains valid independently
+        p,checks=self.arm();self.assertIsNotNone(p)
+        old=c.proof_owner
+        self.assertTrue(c.proof_gate.retire(old,verified_disconnect=True))
+        owner=WSOwner(c.us,"replacement-fixture","generation-2",old.term+1)
+        self.assertTrue(c.proof_gate.acquire(owner,phase=WSPhase.TRADE_PM,subscriber_enabled=True,
+            native_network_allowed=True,verified_owner=True))
+        sub=NativeSubscription(c.symbol,"NASDAQ");key=sub.key("US")
+        ingress=NativeWSIngress(c.proof_gate,owner,(sub,))
+        self.assertTrue(ingress.record_sent(owner,*key))
+        self.assertEqual("ACK",ingress.ingest(owner,wire.ack(key),received_at=c.now).status)
+        self.assertTrue(c.runtime._native_quote_fence.bind(c.proof_gate,owner))
+        c.proof_owner=owner;c.proof_ingress=ingress
+        q=c.native_quote(c.symbol,c.quote.last,bid=c.quote.bid,ask=c.quote.ask)
+        self.assertEqual("generation-2",q.event.generation)
+        self.assertIsNotNone(c.runtime._native_quote_fence.read_current_bound_observation(c.symbol,now=c.now,
+            max_source_age=timedelta(seconds=5),max_observed_age=timedelta(seconds=5),require_two_sided=True,require_exchange_clock=True))
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual([],fake.requests)
+
+    def test_linked_original_proof_mutation_fences_arm_and_armed_token(self):
+        import hashlib,json
+        from trader.compact_core_v4.decision_payload import _dump
+        c,_=self.ready()
+        o=c.runtime._buy.outcomes
+        with c.engine.begin() as db:
+            row=dict(db.execute(sa.select(o)).mappings().one())
+            data=json.loads(row["native_us_buy_proof"])
+            changed=_dump(data|{"link":data["link"]|{"qty":3}})
+            db.execute(o.update().values(native_us_buy_proof=changed,native_us_buy_digest=hashlib.sha256(changed.encode()).hexdigest()))
+        p,_=self.arm();self.assertIsNone(p)
+        with c.engine.begin() as db:
+            db.execute(o.update().values(native_us_buy_proof=row["native_us_buy_proof"],native_us_buy_digest=row["native_us_buy_digest"]))
+        p,checks=self.arm();self.assertIsNotNone(p)
+        with c.engine.begin() as db:
+            # Equivalent persisted original policy with a changed digest is
+            # not the immutable evidence committed by this permit.
+            changed=_dump(data|{"owner":data["owner"]|{"term":2}})
+            db.execute(o.update().values(native_us_buy_proof=changed,native_us_buy_digest=hashlib.sha256(changed.encode()).hexdigest()))
+        fake=FakeTransport("lost_ack")
+        self.assertEqual("FINAL_PREIO_FENCED",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual([],fake.requests)
+
+    def test_current_quote_changes_during_geometry_recheck_fails_final_boundary(self):
+        from unittest.mock import patch
+        from trader.compact_core_v4 import us_prepared_buy_quote as module
+        c,_=self.ready()
+        p,checks=self.arm();self.assertIsNotNone(p)
+        evaluate=module.evaluate_us_entry_advisory
+        def race(*args,**kw):
+            decision=evaluate(*args,**kw)
+            c.native_quote(c.symbol,107,bid=106.99,ask=107.01)
+            return decision
+        fake=FakeTransport("lost_ack")
+        with patch.object(module,"evaluate_us_entry_advisory",side_effect=race):
+            self.assertEqual("FINAL_NATIVE_QUOTE_FENCED",c.runtime.dispatch_buy_fake(p,fake,**checks))
+        self.assertEqual([],fake.requests)
+
+    @unittest.skipUnless(__import__("os").getenv("CC_V4_US_BUY_QUOTE_REPLAY")=="1","dedicated actual prepared BUY replay")
+    def test_same_input_native_quote_and_preio(self):
+        from unittest.mock import patch
+        import random,statistics,importlib.util,os
+        from time import perf_counter_ns
+        import test_us_prepared_lifecycle as lifecycle
+        from trader.compact_core_v4.ws_owner import ScopedWSOwner
+        spec=importlib.util.spec_from_file_location("trader.compact_core_v4._base_buy_quote_owner",os.environ["CC_V4_BASELINE_BUY_QUOTE_OWNER"])
+        old=importlib.util.module_from_spec(spec);spec.loader.exec_module(old)
+        for n in (5,10,15):
+            values=[[],[]];buyer=[[],[]];queries=[[],[]]
+            rng=random.Random(736+n)
+            for _ in range(5):
+                order=[0,1];rng.shuffle(order);pair={}
+                for arm in order:
+                    c=lifecycle.PreparedLifecycle("test_full_lifecycle_5");c.setUp()
+                    try:
+                        c.prepare(n);self.c=c;rt=c.runtime
+                        if arm==0:
+                            # The C-free control uses the unchanged #832
+                            # protection gate and exact old quote publisher,
+                            # with current schema containing unused nullable
+                            # C proof columns. Identical raw packet input.
+                            rt._buy._prepared_buy_quote=None
+                            rt._buy_fence._prepared_buy_quote=None
+                        statements=[]
+                        def count(*args):statements.append(1)
+                        sa.event.listen(c.engine,"before_cursor_execute",count)
+                        try:
+                            start=perf_counter_ns()
+                            with patch.object(ScopedWSOwner,"publish_native_snapshot",
+                                old.ScopedWSOwner.publish_native_snapshot if arm==0 else ScopedWSOwner.publish_native_snapshot):
+                                c.prove_current_protection()
+                                claim=self.claim(eight=True)
+                                bs=perf_counter_ns()
+                                self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim))
+                                permit,checks=self.arm();self.assertIsNotNone(permit)
+                                c.native_quote(c.symbol,c.quote.last,bid=c.quote.bid,ask=c.quote.ask)
+                                fake=FakeTransport("lost_ack")
+                                self.assertEqual("FAKE_ACK_LOST",rt.dispatch_buy_fake(permit,fake,**checks))
+                                self.assertEqual("PERMIT_INVALID_OR_SPENT",rt.dispatch_buy_fake(permit,fake,**checks))
+                                end=perf_counter_ns()
+                        finally:sa.event.remove(c.engine,"before_cursor_execute",count)
+                        self.assertEqual(["a"],fake.requests)
+                        with c.engine.connect() as db:
+                            r=db.execute(sa.select(c.buy.reserved)).mappings().one()
+                            pair[arm]=(r["qty"],r["reserved_micros"],r["currency"],r["terminal"])
+                        values[arm].append((end-start)/1e6);buyer[arm].append((end-bs)/1e6);queries[arm].append(len(statements))
+                    finally:c.tearDown()
+                self.assertEqual(pair[0],pair[1])
+            def stats(xs):return tuple(round(x,3) for x in (statistics.mean(xs),statistics.median(xs),max(xs),max(xs)))
+            print(f"V4_US_INDEPENDENT_BUY_QUOTE holdings={n} candidates=8 pairs=5 full_mean_p50_p95_max_ms={stats(values[0])}->{stats(values[1])} BUY_to_fake_native_ms={stats(buyer[0])}->{stats(buyer[1])} SQL={queries} same_economics=1 duplicate=0")

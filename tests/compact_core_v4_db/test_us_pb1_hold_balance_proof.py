@@ -357,6 +357,8 @@ class USHoldBalanceProof(unittest.TestCase):
                 # entry-point benchmark; neither arm here measures that gate.
                 rt._buy._prepared_protection=None
                 rt._buy_fence._prepared_protection=None
+                rt._buy._prepared_buy_quote=None
+                rt._buy_fence._prepared_buy_quote=None
                 now=case.now
                 roster=rt.verified_workset.prep_result.workset
                 self.assertEqual(8,len(roster.entry_candidates))

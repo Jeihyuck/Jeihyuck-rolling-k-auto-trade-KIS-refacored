@@ -576,6 +576,10 @@ class PreparedCoverage(unittest.TestCase):
                     c=lifecycle.PreparedLifecycle("test_full_lifecycle_5");c.setUp()
                     try:
                         c.prepare(n);self.c=c;rt=c.runtime
+                        # This benchmark isolates the prior protection/native
+                        # ingress change, not the separate C final BUY gate.
+                        rt._buy._prepared_buy_quote=None
+                        rt._buy_fence._prepared_buy_quote=None
                         if arm==0:
                             rt._buy._prepared_protection=None
                             rt._buy_fence._prepared_protection=None
