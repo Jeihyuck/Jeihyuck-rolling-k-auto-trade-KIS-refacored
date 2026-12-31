@@ -40,6 +40,7 @@ jobs:
           cp validation/test_owned_intraday_sell_cash_baseline.py "$RUNNER_TEMP/q-old/tests/compact_core_v4_db/"
           cp validation/test_owned_intraday_sell_cash_baseline.py validation/test_owned_us_partial_quantity_rebind.py "$RUNNER_TEMP/q-new/tests/compact_core_v4_db/"
           git show 937c6c8064a2d7229b9a8aa821bcca9755f887b6:trader/compact_core_v4/us_prepared_protection.py > "$RUNNER_TEMP/q-new/trader/compact_core_v4/_quantity_rebind_prior.py"
+          git show 64ad23378f67ce3eda62b532349e1e3632ded666:trader/compact_core_v4/us_prepared_quantity_rebind.py > "$RUNNER_TEMP/q-new/trader/compact_core_v4/_quantity_rebind_prior_lineage.py"
           git -C "$RUNNER_TEMP/q-old" diff --exit-code HEAD -- trader migrations
           git -C "$RUNNER_TEMP/q-new" diff --exit-code HEAD -- trader migrations
       - name: Actual baseline and new original same-cycle native reduction

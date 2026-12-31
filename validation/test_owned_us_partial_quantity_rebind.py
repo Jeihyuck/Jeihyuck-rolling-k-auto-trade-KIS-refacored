@@ -88,6 +88,32 @@ class QuantityRebindCandidate(IntradaySellCashBaseline):
             # local contradiction, not simply a missing native source.
             partial=db.execute(sa.select(g.receipts).where(g.receipts.c.attempt_id=="sell-partial").limit(1)).mappings().one()
             denied(lambda:db.execute(g.receipts.insert().values(**(dict(partial)|{"digest":"e"*64,"symbol":"OTHER"}))))
+            from trader.compact_core_v4 import us_prepared_quantity_rebind as current_lineage
+            from trader.compact_core_v4._quantity_rebind_prior_lineage import verify_reduction as prior_lineage
+            def old_false_new_deny(action):
+                with db.begin_nested() as sp:
+                    action()
+                    with patch.object(current_lineage,"verify_reduction",prior_lineage):
+                        self.assertIsNotNone(current(db))
+                    self.assertIsNone(current(db))
+                    sp.rollback()
+                self.assertIsNotNone(current(db))
+            old_false_new_deny(lambda:db.execute(g.reservations.update().where(g.reservations.c.attempt_id=="sell-partial").values(native_economics_mode="KR_WRONG_MODE")))
+            from trader.settlement.schema import evidence
+            old_false_new_deny(lambda:db.execute(evidence.update().where(evidence.c.client_order_key=="sell-partial").values(execution_qty=5)))
+            old_false_new_deny(lambda:db.execute(g.ack_bindings.insert().values(attempt_id="orphan-current-sell-ack",market="US",
+                account=self.account,symbol=symbol,side="SELL",trade_date=self.scope.trading_date,exchange="NASD",
+                broker_order_no="orphan-current-other",client_key="orphan-current-client",proof_digest="f"*64)))
+            original_out=dict(db.execute(sa.select(self.rt._sell.outcomes).where(self.rt._sell.outcomes.c.attempt_id=="sell-partial")).mappings().one())
+            cross_buy=dict(identity=original_out["identity"],digest=original_out["digest"],action_key=identity.action_key,
+                attempt_id="sell-partial",client_key="sell-partial",qty=5,price_micros=96_000_000,
+                fee_micros=1_000_000,currency="USD",native_evidence="b"*64)
+            old_false_new_deny(lambda:db.execute(self.rt._buy.outcomes.insert().values(**cross_buy)))
+            other_event=db.execute(sa.select(events).where(events.c.symbol==h.symbols[1],events.c.state=="NO_ORDER").order_by(events.c.id.desc()).limit(1)).mappings().one()
+            orphan=dict(identity=other_event["identity"],digest=other_event["digest"],action_key="b"*64,
+                attempt_id="orphan-sell",client_key="sell-partial",qty=5)
+            old_false_new_deny(lambda:db.execute(self.rt._sell.outcomes.insert().values(**orphan)))
+            print("V4_QUANTITY_REBIND_STORED_CONTRADICTIONS",dict(load=self.n,prior_wrong_admission=5,new_denied=5,restored=True),flush=True)
             wrong_qty=replace(hp,proven=tuple(replace(p,quantity=6,orderable=6) if p.symbol==symbol else p for p in hp.proven))
             wrong_cycle=replace(hp,proven=tuple(replace(p,cycle_id="other-cycle") if p.symbol==symbol else p for p in hp.proven))
             extra=replace(hp,proven=hp.proven+(replace(hp.proven[0],symbol="EXTRA"),))
@@ -108,7 +134,7 @@ class QuantityRebindCandidate(IntradaySellCashBaseline):
                     if index:cost[int(new)].append(elapsed)
             stat=lambda xs:dict(mean=mean(xs),p50=median(xs),p95=sorted(xs)[ceil(.95*len(xs))-1],max=max(xs))
             print("V4_QUANTITY_REBIND_GATE_COST",dict(load=self.n,old_denial=stat(cost[0]),new_exact=stat(cost[1]),pairs=10,
-                different_proof_depth=True,negative_cases=9),flush=True)
+                different_proof_depth=True,negative_cases=14),flush=True)
         self.assertEqual(original,self.rt.verified_workset)
         self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",c.reserve(self.rt,claim,c.policy))
         _,_,admission=evaluate_us_frozen_entry_policy(scope=c.us,symbol=c.symbol,style=c.inputs["style"],

@@ -105,7 +105,7 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
     res=one(read(sa.select(r).where(sa.or_(r.c.action_key==ident.action_key,r.c.attempt_id==attempt_id))))
     need(all(res[name]==value for name,value in phys.items())
         and (res["attempt_id"],res["client_key"],res["action_key"],res["requested"],res["filled"],res["terminal"],res["writer_term"])==
-            (attempt_id,client,ident.action_key,qty,qty,True,term))
+            (attempt_id,client,ident.action_key,qty,qty,True,term) and res["native_economics_mode"] is None)
     # A physical orphan or another same-day SELL reservation is not hidden
     # merely because the selected action join is exact.
     need(not read(sa.select(r.c.attempt_id).select_from(r.outerjoin(a,r.c.action_key==a.c.action_key)).where(
@@ -114,7 +114,10 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
     need(not read(sa.select(no.c.attempt_id).where(sa.or_(no.c.attempt_id==attempt_id,no.c.action_key==ident.action_key,
         sa.and_(no.c.market=="US",no.c.account==account,no.c.client_key==client))),cap=1)
         and not read(find(can,attempt_id=attempt_id),cap=1))
-    ack=one(read(find(k,attempt_id=attempt_id)))
+    ack=one(read(sa.select(k).where(sa.or_(k.c.attempt_id==attempt_id,
+        sa.and_(where(k,**phys),k.c.side=="SELL",k.c.trade_date==scope.trading_date),
+        sa.and_(k.c.market=="US",k.c.account==account,k.c.client_key==client)))))
+    need(ack["attempt_id"]==attempt_id)
     need(all(ack[name]==value for name,value in phys.items()) and
         (ack["client_key"],ack["side"],ack["trade_date"])==(client,"SELL",scope.trading_date)
         and all(isinstance(ack[name],str) and ack[name] for name in ("exchange","broker_order_no","proof_digest")))
@@ -127,7 +130,16 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
         and _hex(journal["token_digest"],64) and isinstance(journal["snapshot_id"],str)
         and journal["snapshot_id"].startswith("account-balance-")
         and journal["snapshot_id"]!=current_row["snapshot_id"])
-    out=one(read(sa.select(o).where(sa.or_(o.c.attempt_id==attempt_id,o.c.action_key==ident.action_key))))
+    def outcome_scope(table,own_lane):
+        event=e.alias("rebind_linked_event_"+own_lane.value.lower())
+        return sa.select(table).select_from(table.outerjoin(event,event.c.identity==table.c.identity)).where(sa.or_(
+            table.c.attempt_id==attempt_id,table.c.action_key==ident.action_key,
+            sa.and_(table.c.client_key==client,sa.or_(event.c.identity.is_(None),
+                event.c.lane_key==inbox.key(scope,own_lane)))))
+    # A same-attempt/action or exact current scoped client cannot own
+    # another outcome, particularly a contradictory BUY.
+    need(not read(outcome_scope(rt._buy.outcomes,Lane.ENTRY),cap=1))
+    out=one(read(outcome_scope(o,Lane.PB1_PROTECTION)))
     need((out["action_key"],out["attempt_id"],out["client_key"],out["qty"])==(ident.action_key,attempt_id,client,qty))
     sellrow=one(read(find(e,identity=out["identity"])))
     sell_event=_event(sellrow,scope,lane_key,symbol,state="DONE",digest=out["digest"])
@@ -200,6 +212,7 @@ def _verify(db,rt,before,after,current_row,current_body,current_event,current_co
     for obs in observations:
         ev=one([v for v in evs if v["evidence_id"]==_evidence_id(obs)])
         need(ev["settlement_key"]==sk and tuple(ev[name] for name in scope_fields)==exp and ev["broker_order_no"] in aliases
+            and ev["execution_qty"] is None
             and (ev["evidence_type"],ev["evidence_digest"],ev["confirmed_cumulative_qty"],ev["execution_price"])==
             (obs.evidence_type,obs.evidence_digest,obs.cumulative_qty,obs.execution_price))
     return True
