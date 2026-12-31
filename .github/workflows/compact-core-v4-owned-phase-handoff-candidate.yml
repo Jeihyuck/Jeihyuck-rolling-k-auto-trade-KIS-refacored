@@ -47,6 +47,21 @@ jobs:
           r=unittest.TextTestRunner(verbosity=2).run(suite)
           assert r.testsRun==3 and not r.skipped and r.wasSuccessful()
           PY
+      - name: Exact phase predecessor intervening owner physically opens stale generation
+        run: |
+          work="$RUNNER_TEMP/cc-phase-term-old"
+          git worktree add --detach "$work" fae7b5f0bb25d1573f819c69993fc5330bde28a5
+          cp tests/compact_core_v4_db/test_owned_phase_handoff_baseline.py "$work/tests/compact_core_v4_db/"
+          cd "$work"
+          git diff --exit-code HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_PHASE_TERM_BASELINE=1 CC_V4_PM_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_phase_handoff_baseline.OwnedPhaseHandoffCandidate.test_competing_generation_between_precheck_and_coordinator_read")
+          r=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert r.testsRun==1 and not r.skipped and r.wasSuccessful()
+          PY
       - name: Actual candidate immutable PM owner transition, pending boundary, new socket closure
         run: |
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_PM_LOAD=${{ matrix.holdings }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
@@ -55,7 +70,7 @@ jobs:
           exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
           suite=unittest.defaultTestLoader.loadTestsFromNames(["test_owned_phase_handoff_baseline.OwnedPhaseHandoffCandidate","test_owned_phase_handoff_baseline.OwnedPhaseZeroQuota"])
           r=unittest.TextTestRunner(verbosity=2).run(suite)
-          assert r.testsRun==11 and not r.skipped and r.wasSuccessful()
+          assert r.testsRun==12 and not r.skipped and r.wasSuccessful()
           PY
       - name: Prior actual stop ownership and original minute producer
         run: |

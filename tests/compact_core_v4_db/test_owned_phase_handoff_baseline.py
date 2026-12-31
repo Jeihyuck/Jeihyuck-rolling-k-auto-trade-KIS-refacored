@@ -100,16 +100,16 @@ class OwnedPhaseHandoffBaseline(unittest.TestCase):
             from trader.compact_core_v4.owned_terminal_buy_cash import IsolatedOwnedTerminalBuyCashCadence
             from test_balance_poll import witness
             from trader.compact_core_v4.recovery_sources import CustodyRow
-            self.optional_clock=[0.]
+            self.optional_clock=[0.];self.terminal_clock=[0.]
             def bal(scope):return witness(scope,c.account,c.now,tuple(CustodyRow(p.symbol,p.quantity,p.orderable) for p in h.hp.proven))
             def no_terminal(*args):self.fail("no terminal source in empty phase quota control")
             self.no_terminal=no_terminal
             optional=dict(balance_cadence=IsolatedOwnedNativeBalanceCadence(runtime=c.runtime,read_balance=bal,
                 initial_delay=5,clock=lambda:self.optional_clock[0],initial_pb1_capacity_per_symbol=4),
                 terminal_cash_cadence=IsolatedOwnedTerminalBuyCashCadence(runtime=c.runtime,read_book_fee=no_terminal,
-                    read_cash_account=no_terminal,initial_delay=5,clock=lambda:self.optional_clock[0]),
+                    read_cash_account=no_terminal,initial_delay=5,clock=lambda:self.terminal_clock[0]),
                 tqqq_terminal_cash_cadence=IsolatedOwnedTerminalBuyCashCadence(runtime=c.runtime,read_book_fee=no_terminal,
-                    read_cash_account=no_terminal,initial_delay=5,clock=lambda:self.optional_clock[0],dedicated_tqqq=True))
+                    read_cash_account=no_terminal,initial_delay=5,clock=lambda:self.terminal_clock[0],dedicated_tqqq=True))
         self.driver=IsolatedUSSessionDriver(coordinator=h.coordinator,bridge=h.bridge,recovery=recovery,
             evaluate=h.evaluate,urgent_inputs=h.urgent_inputs,term=1,interval=.05,minute_entry=self.source,**optional)
         h.driver=self.driver;self.assertTrue(self.driver.start())
@@ -406,6 +406,7 @@ class OwnedPhaseHandoffCandidate(OwnedPhaseHandoffBaseline):
         from test_us_session_runtime import ack,receipt
         from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
         h=self.h;c=self.c;prior=self.close_prior_amgn() if prior_closed else None;old=c.runtime
+        if prior_closed:self.optional_cadences=True
         original_pm=self.records
         _,q,am_now,rows=build(self.scope,38,symbol=self.symbol)
         self.records=tuple(NativeMinuteRecord(json.dumps(row,sort_keys=True),i,
@@ -444,7 +445,8 @@ class OwnedPhaseHandoffCandidate(OwnedPhaseHandoffBaseline):
         self.provide=False;self.am_buy=False;self.records=original_pm;self.switch_clock()
         handoff=self.create_handoff();self.advance_handoff(handoff)
         self.assertNotIn(self.symbol,c.runtime._workset.pb1_holdings)
-        self.assertIn((self.symbol,"PM_NEW_HOLDING_ADMISSION_UNPROVEN"),c.runtime.verified_workset.holding_proof.blocked)
+        self.assertFalse(any(x==self.symbol for x,_ in c.runtime.verified_workset.holding_proof.blocked))
+        h.until(lambda:self.driver.health()["protection_status"].get(self.symbol)=="UNADMITTED_DURABLE_HOLDING")
         self.assertEqual(frozenset(h.symbols),c.runtime._workset.pb1_holdings)
         self.wave()
         with c.engine.connect() as db:
@@ -452,9 +454,84 @@ class OwnedPhaseHandoffCandidate(OwnedPhaseHandoffBaseline):
             self.assertEqual(0,db.execute(sa.select(sa.func.count()).select_from(c.buy.cash_refreshes)).scalar_one())
         self.assertEqual(before,after);self.assertEqual(["a"],self.transport.requests)
         self.assertEqual("APPLIED",c.runtime.receipts.drain(d))
+        if prior_closed:self.complete_and_admit(full,q)
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("OWNED_PHASE_UNADMITTED_BUY",dict(load=self.load,full_without_cash=full,actual_native_qty=qty,prior_closed_cycle=prior_closed,
             pm_new_holding_not_admitted=True,terminal_cash_unproved=True,healthy=len(h.symbols),duplicate=0),flush=True)
+
+    def complete_and_admit(self,full,q):
+        from test_us_session_runtime import receipt
+        from trader.compact_core_v4.holding_ownership import BrokerHolding,OwnershipWitness,verify_holdings
+        from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+        from trader.compact_core_v4.recovery_sources import OriginalBook,OriginalOrder,order_rows_digest
+        from trader.compact_core_v4.us_buy_cash_source import USBuyCashSource,USBuyFeeWitness,us_buy_cash_source_digest
+        from trader.compact_core_v4.buy_cash_refresh import TerminalBuyCashProof
+        h=self.h;c=self.c;rt=c.runtime;symbol=self.symbol;ident=c.inputs["identity"]
+        c.now+=timedelta(seconds=1)
+        if not full:
+            d=rt.receipts.receive(identity=ident,symbol=symbol,attempt_id="a",
+                observation=receipt(ident,"a","000123","BUY",2,2,str(q.last)),authoritative_fill=True)
+            def complete():
+                with c.engine.connect() as db:return db.execute(sa.select(c.buy.reserved.c.filled_qty).where(c.buy.reserved.c.attempt_id=="a")).scalar_one()==2
+            h.until(complete);self.assertEqual("APPLIED",rt.receipts.drain(d))
+        physical=tuple((s,"cycle-"+s,10) for s in h.symbols)+((symbol,"newAMGN",2),)
+        h.hp=verify_holdings(scope=c.us,broker_rows=tuple(BrokerHolding(c.us,s,n,n) for s,_,n in physical),
+            ledger_rows=tuple(OwnershipWitness(c.us,s,"US_STANDARD",cy,n) for s,cy,n in physical),
+            broker_snapshot_complete=True,ledger_scope_verified=True)
+        self.assertNotIn(symbol,rt._workset.pb1_holdings)
+        # First current owned balance pass before terminal cash must not admit.
+        cadence=self.driver._balance_cadence
+        def advance():
+            due=cadence.health()["next_due_monotonic"];self.assertIsNotNone(due)
+            self.optional_clock[0]=max(self.optional_clock[0]+1,due)
+            h.until(lambda:cadence.health()["next_due_monotonic"]>self.optional_clock[0])
+        advance();self.assertNotIn(symbol,rt._workset.pb1_holdings);self.assertIsNone(cadence.snapshot_hint(symbol))
+        with c.engine.connect() as db:
+            cash=db.execute(sa.select(c.buy.cash).where(c.buy.cash.c.market=="US")).mappings().one()
+        cost=Decimal(str(q.last))*2;fee=Decimal(".25")
+        spendable=Decimal(cash["spendable_micros"])/1_000_000-cost-fee
+        rows=(OriginalOrder(symbol,"NASD","000091","SELL",2,2,0,0,Decimal(186)),
+            OriginalOrder(symbol,"NASD","000123","BUY",2,2,0,0,cost))
+        book=OriginalBook("US",c.account,c.us.trading_date,c.now,"kis_authenticated_order_book",True,
+            "pm-terminal-native-book",2,True,True,True,True,True,rows,order_rows_digest(rows))
+        broker=FinalBrokerSnapshot(c.us,c.now,"b"*64,True,True,"USD",spendable,
+            tuple(FinalBrokerHolding(s,n,n) for s,_,n in physical))
+        fw=USBuyFeeWitness(c.account,c.us.epoch,c.us.trading_date,"NASD","000123",fee,c.now,
+            "kis_authenticated_order_fee","f"*64,True)
+        source=USBuyCashSource(broker,book,fw)
+        proof=TerminalBuyCashProof(cash["snapshot_id"],"pm-native-terminal-cash",cash["revision"],1,
+            "000123","NASD","USD",cost,fee,spendable,us_buy_cash_source_digest(source),True,True)
+        self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",rt.refresh_native_buy_cash(
+            identity=ident,symbol=symbol,attempt_id="a",client_key="a",proof=proof,source=source))
+        self.assertNotIn(symbol,rt._workset.pb1_holdings)
+        c.now+=timedelta(seconds=1);advance()
+        h.until(lambda:symbol in rt._workset.pb1_holdings and cadence.snapshot_hint(symbol) is not None)
+        member=next(x for x in rt.verified_workset.holding_proof.proven if x.symbol==symbol)
+        self.assertEqual(("newAMGN","US_STANDARD",2),(member.cycle_id,member.owner,member.quantity))
+        ib=rt._inbox;key=ib.key(c.us,Lane.PB1_PROTECTION)
+        with c.engine.connect() as db:
+            roster=db.execute(sa.select(ib.symbols.c.symbol).where(ib.symbols.c.lane_key==key)).scalars().all()
+            quota=db.execute(sa.select(ib.lanes.c.capacity,ib.lanes.c.symbol_capacity).where(ib.lanes.c.key==key)).one()
+        self.assertEqual(set(h.symbols)|{symbol},set(roster));self.assertEqual((4*(self.load+1),4),tuple(quota))
+        _,args=owned.hard_fixture(replace(c.us,trading_date=date(2026,12,24)),100,qty=2,orderable=2,symbol=symbol,cycle="newAMGN")
+        args.pop("now");args["holdings"]=h.hp
+        args["position"]["entry_price"]=float(q.last);args["evidence"]=args["evidence"]|dict(scope=c.us,verified_entry_price=float(q.last))
+        risk=dict(scope=c.us,symbol=symbol,contract_sha=args["evidence"]["contract_sha"],verified_native_risk_row=True,pilot_enabled=False)
+        runner=args["evidence"]|dict(verified_high=max(100.,float(q.last)),high_verified=True,trend_state="HEALTHY",
+            partial_stage_status="NOT_TRIGGERED",final_stage_status="NOT_TRIGGERED",
+            atr_evidence={"valid":True,"atr14":1.,"two_completed_below_stop":False,"stop":90.})
+        h.witnesses[symbol]=(args,risk,runner);h.snaps[symbol]=cadence.snapshot_hint(symbol)
+        h.push(symbol,100)
+        h.until(lambda:self.driver.health()["protection"].get(symbol,{}).get("last_status")=="CANONICAL_HOLD_RECORDED",seconds=30)
+        self.assertEqual(["a"],self.transport.requests);self.assertEqual([],h.fake.requests)
+        c.now+=timedelta(seconds=1);advance()
+        with c.engine.connect() as db:
+            self.assertEqual(1,db.execute(sa.select(sa.func.count()).select_from(ib.symbols).where(
+                ib.symbols.c.lane_key==key,ib.symbols.c.symbol==symbol)).scalar_one())
+            self.assertEqual(1,db.execute(sa.select(sa.func.count()).select_from(c.buy.native_us_terminal_cash)).scalar_one())
+        print("OWNED_PHASE_PENDING_NATIVE_ADMITTED",dict(load=self.load,prior_closed_cycle=True,full=full,
+            partial_full_before_cash_unadmitted=True,terminal_original_cash=True,fresh_owned_admission=True,
+            exact_new_cycle=True,quota_once=4*(self.load+1),native_hold=True,duplicates=0),flush=True)
 
     def close_prior_amgn(self):
         from test_us_session_runtime import ack,receipt
@@ -535,6 +612,37 @@ class OwnedPhaseHandoffCandidate(OwnedPhaseHandoffBaseline):
 
     def test_partial_am_buy_not_admitted_by_pm_reopen(self):self.unadmitted_buy(False)
     def test_full_am_buy_without_cash_not_admitted_by_pm_reopen(self):self.unadmitted_buy(True)
+
+    def test_competing_generation_between_precheck_and_coordinator_read(self):
+        from trader.compact_core_v4.ws_owner import WSOwner
+        from trader.compact_core_v4.isolated_ws_supervisor import IsolatedNativeSocketSupervisor
+        h=self.h;c=self.c;c.now=at(12,55,day=self.scope.trading_date)
+        self.launch("am");self.wave();self.switch_clock();handoff=self.create_handoff()
+        original=h.registry.reconnect_admission;foreign=[]
+        def race(*args,**kw):
+            result=original(*args,**kw)
+            if not foreign and result[0]=="RECONNECT_ELIGIBLE":
+                owner=WSOwner(c.us,"competing-pm","competitor-after-precheck",result[1]+1)
+                socket=FixtureNativeSocket()
+                supervisor=IsolatedNativeSocketSupervisor(h.registry,h.gate,owner,socket,h.coordinator.subscriptions,
+                    max_subscriptions=h.coordinator.max_subscriptions,credential_fingerprint=h.coordinator.fingerprint)
+                self.assertTrue(supervisor.start(phase=WSPhase.TRADE_PM,subscriber_enabled=True,native_network_allowed=True,verified_owner=True))
+                self.assertTrue(supervisor.stop());foreign.append(socket)
+            return result
+        with patch.object(h.registry,"reconnect_admission",side_effect=race),patch("trader.compact_core_v4.us_atr_daily_source.us_calendar_load_error",return_value=None):
+            status=handoff.step(timeout=2.)
+        self.assertEqual(1,len(foreign));self.assertEqual(1,foreign[0].open_calls);self.assertTrue(foreign[0].closed)
+        predecessor=os.getenv("CC_V4_PHASE_TERM_BASELINE")=="1"
+        if predecessor:
+            self.assertEqual("PM_NEW_OWNER_UNPROVEN",status)
+            self.assertEqual(1,len(self.new_sockets));self.assertEqual(1,self.new_sockets[0].open_calls)
+            self.assertTrue(self.new_sockets[0].closed)
+        else:
+            self.assertEqual("PM_INTERVENING_OWNER_FENCED",status)
+            self.assertEqual([],self.new_sockets)
+        self.assertIsNone(handoff.successor);self.assertEqual([],self.transport.requests)
+        print("OWNED_PHASE_INTERVENING_TERM",dict(load=self.load,old_stale_open=predecessor,
+            competing_open_close=True,phase_socket_opens=len(self.new_sockets),new_fake=0),flush=True)
 
     def test_final_prep_restore_consumes_source_ttl_before_start(self):
         h=self.h;c=self.c;c.now=at(12,55,day=self.scope.trading_date)

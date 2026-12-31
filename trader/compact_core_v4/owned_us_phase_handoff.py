@@ -148,10 +148,14 @@ class IsolatedUSPhaseHandoff:
         # actual terminal cash and then a fresh native admission separately.
         admitted=rt._workset.pb1_holdings|rt._workset.infinite_holdings
         prior={(p.symbol,p.owner,p.cycle_id) for p in rt.verified_workset.holding_proof.proven if p.symbol in admitted}
-        newcomers=tuple((p.symbol,"PM_NEW_HOLDING_ADMISSION_UNPROVEN") for p in proof.proven
-            if (p.symbol,p.owner,p.cycle_id) not in prior)
-        proof=replace(proof,proven=tuple(p for p in proof.proven if (p.symbol,p.owner,p.cycle_id) in prior),
-            blocked=proof.blocked+newcomers)
+        # Provisional unmatched but otherwise verified holdings are not hard
+        # ownership conflicts. Leave them absent from the admitted proof;
+        # the existing driver durable roster health labels them
+        # UNADMITTED_DURABLE_HOLDING. Only #853's exact native terminal
+        # cash+fresh owned admission may later enroll them. Genuine
+        # verify_holdings.blocked reasons remain untouched and cannot be
+        # bypassed by the existing automatic source.
+        proof=replace(proof,proven=tuple(p for p in proof.proven if (p.symbol,p.owner,p.cycle_id) in prior))
         elapsed=monotonic()-started
         return proof if isfinite(elapsed) and 0<=elapsed<30 else None
 
@@ -269,10 +273,11 @@ class IsolatedUSPhaseHandoff:
                 if not self._prep_current() or self._holding_proof(self._result)!=self._holding:
                     return "PM_NEW_SOURCE_RETRY" if self._retire_failed(deadline) else "PM_NEW_STOP_PENDING"
                 eligible,last=c.registry.reconnect_admission(self._target.scope,credential_fingerprint=c.fingerprint)
-                if eligible!="RECONNECT_ELIGIBLE" or last!=self._last_retired_term:
-                    return "PM_INTERVENING_OWNER_FENCED"
+                if eligible!="RECONNECT_ELIGIBLE":return "PM_NEW_OWNER_PENDING:"+eligible
+                if last!=self._last_retired_term:return "PM_INTERVENING_OWNER_FENCED"
                 status=c.step(phase=WSPhase.TRADE_PM,subscriber_enabled=True,native_network_allowed=True,
-                    verified_owner=True,now_mono=monotonic())
+                    verified_owner=True,now_mono=monotonic(),expected_previous_term=self._last_retired_term)
+                if status=="EXPECTED_PREVIOUS_TERM_MISMATCH":return "PM_INTERVENING_OWNER_FENCED"
                 if status!="RECONNECTED":return "PM_NEW_OWNER_PENDING:"+status
             s=c.supervisor
             if (s.owner.term!=self._last_retired_term+1 or s.owner.generation==self._old_owner.generation
