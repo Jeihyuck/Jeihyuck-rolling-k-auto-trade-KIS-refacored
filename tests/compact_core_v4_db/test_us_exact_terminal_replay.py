@@ -45,6 +45,7 @@ class USExactTerminalReplay(unittest.TestCase):
             with self.engine.connect() as db:
                 return tuple(db.execute(sa.select(t)).mappings().all() for t in
                     (self.g.receipts,self.g.reservations,self.g.custody,self.buy.cash,applications,evidence))
+        self.assertEqual(d,receive(full)) # build immutable statement, no state cache
         before=snapshot()
         self.assertEqual(Decimal("932.50000000"),before[4][0]["applied_notional"])
         queries=[];writes=[]
@@ -57,7 +58,12 @@ class USExactTerminalReplay(unittest.TestCase):
                 self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
         sa.event.listen(self.engine,"before_cursor_execute",count)
         try:
-            with patch.object(self.runtime.receipts.sell,"_exact_terminal_us_standard_replay",return_value=False):
+            # Bypass the combined exact replay only; its miss still enters the
+            # original guarded locked receive. Compare against that path.
+            def guarded_miss(identity,symbol,attempt,obs):
+                self.runtime.receipts._linked(side=obs.side,identity=identity,symbol=symbol,attempt_id=attempt,client_key=obs.client_order_key)
+                return None
+            with patch.object(self.runtime.receipts._exact_receive_proof,"read",side_effect=guarded_miss):
                 replay()
             old,old_writes=len(queries),len(writes);queries.clear();writes.clear()
             replay()
