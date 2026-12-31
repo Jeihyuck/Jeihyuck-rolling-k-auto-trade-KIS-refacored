@@ -116,6 +116,16 @@ def run():
         "merge","--no-ff","--no-edit",PHASE,check=False)
     log.append({"pin":PHASE,"raw_rc":r.returncode,"raw_log":r.stdout})
     print("V4_CURRENT_BASE_RAW_STEP="+json.dumps(log[-1]),flush=True)
+    if r.returncode:
+        unresolved=text(root,"diff","--name-only","--diff-filter=U")
+        print("V4_PHASE_UNRESOLVED="+unresolved,flush=True)
+        for path in unresolved.splitlines():
+            print("V4_PHASE_STAGE_BLOBS="+json.dumps({"path":path,"index":text(root,"ls-files","-u","--",path)}),flush=True)
+            before=git(root,"show",":2:"+path).stdout
+            incoming=git(root,"show",":3:"+path).stdout
+            import difflib
+            print("V4_PHASE_DRIVER_DIFF=\n"+"".join(difflib.unified_diff(before.splitlines(keepends=True),incoming.splitlines(keepends=True),fromfile="existing",tofile="incoming")),flush=True)
+            print("V4_PHASE_RAW_CONFLICT="+json.dumps({"path":path,"chunks":__import__("re").findall(r"(?ms)^<<<<<<< [^\n]*\n.*?^>>>>>>> [^\n]*\n",(root/path).read_text())}),flush=True)
     assert r.returncode==0 and not text(root,"diff","--name-only","--diff-filter=U")
     assert set(text(root,"diff","--name-only",old,"HEAD").splitlines())==set(PHASE_FILES)
     for path in PHASE_FILES:assert_blob(root,path,PHASE)
