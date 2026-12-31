@@ -55,7 +55,7 @@ class IsolatedUSSellCashRefresh:
             raise ValueError("isolated cash gate required")
         self.buy,self.g=cash_gate,cash_gate.g
 
-    def refresh(self, *, scope, writer_term, now, proof,_close_context=None):
+    def refresh(self, *, scope, writer_term, now, proof,_close_context=None,_owned_context=None):
         if (not isinstance(scope,Scope) or scope.market!=self.market or type(proof) is not self.proof_type
                 or proof.scope!=scope or type(writer_term) is not int or writer_term<1
                 or type(proof.writer_term) is not int or proof.writer_term!=writer_term
@@ -68,6 +68,10 @@ class IsolatedUSSellCashRefresh:
         if _close_context is not None:
             from .owned_close_controller import _CloseCashContext
             if type(_close_context) is not _CloseCashContext:return "SELL_CASH_CLOSE_OWNER_UNPROVEN"
+        if _owned_context is not None:
+            from .owned_intraday_sell_cash import _OwnedSellCashContext
+            if self.market!="US" or _close_context is not None or type(_owned_context) is not _OwnedSellCashContext:
+                return "SELL_CASH_OWNED_PROOF_UNPROVEN"
         clock=now if callable(now) else None
         now=clock() if clock is not None else now
         orders,broker=proof.original_orders,proof.broker_snapshot
@@ -103,6 +107,8 @@ class IsolatedUSSellCashRefresh:
                 if _close_context is not None and not _close_context.locked(c,gateway=g,cash=b,scope=scope,
                         writer_term=writer_term,proof=proof):
                     return "SELL_CASH_CLOSE_OWNER_UNPROVEN"
+                if _owned_context is not None and not _owned_context.locked(c,gateway=g,cash=b,scope=scope,
+                        writer_term=writer_term,proof=proof):return "SELL_CASH_OWNED_PROOF_UNPROVEN"
                 now=checked_at
                 old=c.execute(sa.select(journal).where(g._where(journal,key),journal.c.snapshot_id==proof.snapshot_id)).mappings().one_or_none()
                 if old is not None:
@@ -166,6 +172,7 @@ class IsolatedUSSellCashRefresh:
                 # final local ownership/freshness proof. Registry row remains
                 # locked in this same writer/cash transaction.
                 if _close_context is not None and not _close_context.current(proof):raise _SellCashEvidenceExpired()
+                if _owned_context is not None and not _owned_context.current_locked(c,proof):raise _SellCashEvidenceExpired()
         except _SellCashEvidenceExpired:
             return "SELL_CASH_ORIGINAL_EVIDENCE_UNPROVEN"
         return "SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY"

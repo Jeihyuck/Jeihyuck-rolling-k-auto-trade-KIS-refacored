@@ -1,0 +1,131 @@
+"""Actual terminal partial SELL → independent owned native cash source."""
+from dataclasses import replace
+from decimal import Decimal
+from hashlib import sha256
+from datetime import timedelta
+from unittest.mock import patch
+from threading import Event
+import sqlalchemy as sa
+from test_owned_intraday_sell_cash_baseline import IntradaySellCashBaseline
+from test_owned_native_balance_cadence import us
+from trader.compact_core_v4.owned_native_balance_cadence import IsolatedOwnedNativeBalanceCadence
+from trader.compact_core_v4.owned_intraday_sell_cash import OwnedIntradaySellCashSource
+from trader.compact_core_v4.recovery_sources import OriginalBook,OriginalOrder,order_rows_digest
+from trader.compact_core_v4.close_review import FinalBrokerSnapshot,FinalBrokerHolding
+from trader.compact_core_v4.decision_events import Lane
+from trader.compact_core_v4.us_entry_policy import evaluate_us_frozen_entry_policy
+from trader.compact_core_v4.buy_risk_preio import BuyRiskPreIOProof
+from trader.compact_core_v4.buy_cash_gate import _micros
+
+
+class IntradaySellCashWorkerCandidate(IntradaySellCashBaseline):
+    def configured(self):
+        init=IsolatedOwnedNativeBalanceCadence.__init__;self.sell_cash_book_calls=0;self.mode="valid"
+        def configured(obj,**kw):
+            actual_balance=kw["read_balance"]
+            def source(scope):
+                self.sell_cash_book_calls+=1
+                # Original book source first; same one independent account
+                # callback includes original native spendable, not settlement math.
+                stamp=self.source_clock()
+                rows=(OriginalOrder(self.h.symbols[0],"NASD","299","SELL",5,5,0,0,Decimal("480.00")),)
+                book=OriginalBook("US",self.account,self.scope.trading_date,stamp,"kis_authenticated_order_book",True,
+                    "owned-intraday-sell-book",2,True,True,True,True,True,rows,order_rows_digest(rows))
+                if self.mode=="unavailable":raise RuntimeError("native book unavailable")
+                balance=actual_balance(scope)
+                spendable=Decimal("979.25")
+                digest=sha256((balance.rows_sha256+"|USD|"+str(spendable)).encode()).hexdigest()
+                broker=FinalBrokerSnapshot(scope,balance.observed_at,digest,True,True,"USD",spendable,
+                    tuple(FinalBrokerHolding(r.symbol,r.holding,r.orderable) for r in balance.rows))
+                if self.mode=="bad_cash":broker=replace(broker,source_digest="c"*64)
+                return OwnedIntradaySellCashSource(book,balance,broker)
+            init(obj,**kw,read_sell_cash=source)
+        with patch.object(IsolatedOwnedNativeBalanceCadence,"__init__",configured):
+            self.prepare("US",block_balance=False,seed_debt=False)
+
+    def full_partial(self):
+        h=self.h;symbol=h.symbols[0]
+        self.advance(1);self.verified(1);self.hold_wave(self.healthy)
+        identity=self.native_soft_sell(symbol)
+        self.receipt_partial_sell(identity,symbol,2)
+        with self.lock:self.provider_rows[symbol]=(8,0)
+        self.advance(5)
+        self.until(lambda:len(self.calls)==2 and self.cadence.health()["original_observed_at"]==self.source_clock().isoformat())
+        self.assertEqual(0,self.sell_cash_book_calls);self.assertTrue(self.cash_state()[0]["uncertain"])
+        self.receipt_partial_sell(identity,symbol,5)
+        with self.lock:self.provider_rows[symbol]=(5,5)
+        return symbol
+
+    def test_actual_owned_sell_cash(self):
+        self.configured();h=self.h;c=h.c;original=self.rt.verified_workset
+        symbol=self.full_partial();self.mode="bad_cash";self.advance(5)
+        self.until(lambda:len(self.calls)==3 and self.cadence.health()["sell_cash_status"]=="SELL_CASH_ORIGINAL_SOURCE_UNPROVEN"
+            and self.cadence.health()["original_observed_at"]==self.source_clock().isoformat())
+        self.assertEqual(1,self.sell_cash_book_calls);self.assertEqual((5,5,False),self.position_state(symbol))
+        cash,j=self.cash_state();self.assertTrue(cash["uncertain"]);self.assertEqual(0,j)
+        self.assertEqual(0,c.count(c.buy.reserved));self.assertEqual(1,len(h.fake.requests))
+        self.mode="valid";self.advance(10)
+        self.until(lambda:len(self.calls)==4 and self.cadence.health()["sell_cash_status"]=="SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY")
+        fresh,j=self.cash_state();self.assertEqual((False,1,979250000),(fresh["uncertain"],j,fresh["spendable_micros"]))
+        self.assertEqual(2,self.sell_cash_book_calls)
+        # Next ordinary source has no terminal uncertain cash and does not
+        # re-fetch old order book. Same native cash revision and journal once.
+        self.advance(10);self.until(lambda:len(self.calls)==5 and self.cadence.health()["original_observed_at"]==self.source_clock().isoformat())
+        self.assertEqual(2,self.sell_cash_book_calls);self.assertEqual((fresh,j),self.cash_state())
+        self.assertEqual(5,self.cadence.health()["native_callbacks"])
+        hp=self.update_holdings(symbol);self.hold_wave(self.healthy)
+        h.socket.incoming.append(c.native_packet(c.symbol,c.now-timedelta(seconds=1),c.quote.last,c.quote.bid,c.quote.ask))
+        quote=lambda:h.gate.read(c.us,c.symbol,now=c.now,max_source_age=timedelta(seconds=5),
+            max_observed_age=timedelta(seconds=5),require_two_sided=True)
+        self.until(lambda:quote() is not None);c.inputs["quote"]=quote();c.inputs["cash_snapshot_id"]=fresh["snapshot_id"]
+        self.assertEqual(("QUEUED",),self.rt.offer_bars(((c.item.bar,c.item.window),)))
+        claim=self.rt.claim_next(Lane.ENTRY,term=1).claim;self.assertIsNotNone(claim)
+        self.assertEqual(original,self.rt.verified_workset)
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",c.reserve(self.rt,claim,c.policy))
+        _,_,admission=evaluate_us_frozen_entry_policy(scope=c.us,symbol=c.symbol,style=c.inputs["style"],
+            now=c.now,final_qty=2,**c.policy)
+        with c.engine.connect() as db:
+            rows=db.execute(sa.select(c.g.custody.c.symbol,c.g.custody.c.snapshot_id,c.g.custody.c.revision,
+                c.g.custody.c.holding,c.g.custody.c.orderable).where(c.g.custody.c.market=="US",c.g.custody.c.account==c.account)).all()
+        risk=BuyRiskPreIOProof(admission,fresh["revision"],hp,tuple(sorted(tuple(r) for r in rows)),2,
+            _micros(c.inputs["limit_price"],"USD"),True,"fixture-risk",timedelta(seconds=15))
+        ident=c.inputs["identity"];checks=dict(verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True,risk_proof=risk)
+        permit=self.rt.arm_buy(identity=ident,symbol=c.symbol,attempt_id="a",writer_term=1,
+            custody_snapshot_id="snap",cash_snapshot_id=fresh["snapshot_id"],prep_policy=c.policy,entry_style=c.inputs["style"],**checks)
+        self.assertIsNotNone(permit)
+        transport=us.FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_buy_fake(permit,transport,**checks))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_buy_fake(permit,transport,**checks))
+        self.assertEqual(["a"],transport.requests)
+        self.assertEqual(1,len(h.fake.requests))
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+
+        print("V4_OWNED_INTRADAY_SELL_CASH",dict(load=self.n,partial_no_book=True,wrong_original_cash_denied=True,
+            fresh_native_custody=True,automatic_cash_once=True,original_book_calls=2,account_GETs=5,ordinary_next_poll=True,
+            old_membership_unchanged=True,confirmed_native_buy_once=True,duplicate=0),flush=True)
+
+    def test_source_failure_and_stop_rollback(self):
+        self.configured();h=self.h;c=h.c;symbol=self.full_partial();self.mode="unavailable";self.advance(5)
+        self.until(lambda:self.cadence.health()["sell_cash_status"]=="SELL_CASH_ORIGINAL_SOURCE_UNPROVEN"
+            and self.cadence.health()["status"]!="BALANCE_SOURCE_VERIFIED")
+        self.assertEqual(2,len(self.calls));self.assertEqual(1,self.sell_cash_book_calls)
+        self.assertTrue(self.cash_state()[0]["uncertain"])
+        # Next fresh source actual valid, hold real SQL cash UPDATE until
+        # the exact driver has entered STOP_PENDING. Nothing may commit.
+        self.mode="valid";entered=Event();release=Event()
+        def hook(conn,cursor,statement,params,context,many):
+            if statement.lstrip().lower().startswith("update") and c.buy.cash.name.lower() in statement.lower() and "owned-sell-cash-" in str(params):
+                entered.set()
+                if not release.wait(10):raise RuntimeError("fixture release timeout")
+        sa.event.listen(self.engine,"after_cursor_execute",hook)
+        try:
+            self.advance(10);self.assertTrue(entered.wait(10))
+            self.assertEqual("STOP_PENDING",self.driver.stop(timeout=.1).status)
+        finally:
+            release.set();sa.event.remove(self.engine,"after_cursor_execute",hook)
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        cash,j=self.cash_state();self.assertTrue(cash["uncertain"]);self.assertEqual(0,j)
+        self.assertEqual(0,c.count(c.buy.reserved));self.assertEqual(1,len(h.fake.requests))
+        self.assertEqual(2,self.sell_cash_book_calls);self.assertEqual(3,len(self.calls))
+        print("V4_OWNED_SELL_CASH_STOP",dict(load=self.n,failed_book_no_account_retry=True,actual_update=True,
+            stop_pending=True,cash_uncertain=True,journal0=True,BUY0=True,duplicates=0),flush=True)

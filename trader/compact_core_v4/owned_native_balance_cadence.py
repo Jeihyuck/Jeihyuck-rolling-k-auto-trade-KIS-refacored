@@ -27,11 +27,12 @@ class IsolatedOwnedNativeBalanceCadence:
     writer or newer balance generation may invalidate them before use.
     The existing runtime/gateway/pre-I/O checks remain sole authority.
     """
-    def __init__(self,*,runtime,read_balance,interval=10.,initial_delay=1.,clock=monotonic,initial_pb1_capacity_per_symbol=None):
+    def __init__(self,*,runtime,read_balance,interval=10.,initial_delay=1.,clock=monotonic,initial_pb1_capacity_per_symbol=None,read_sell_cash=None):
         if (type(runtime) not in (IsolatedKRSessionRuntime,IsolatedPreparedUSSessionRuntime)
                 or runtime._gateway.engine.dialect.name!="postgresql" or not callable(read_balance) or not callable(clock)
                 or type(interval) not in (int,float) or not isfinite(interval) or not _MIN_INTERVAL<=interval<=_MAX_INTERVAL
                 or type(initial_delay) not in (int,float) or not isfinite(initial_delay) or not 0<=initial_delay<=5
+                or read_sell_cash is not None and (runtime._scope.market!="US" or not callable(read_sell_cash))
                 or initial_pb1_capacity_per_symbol is not None and (type(initial_pb1_capacity_per_symbol) is not int or not 1<=initial_pb1_capacity_per_symbol<=2_147_483_647)):
             raise ValueError("exact isolated native balance source and bounded cadence required")
         self._rt=runtime;self._source=read_balance;self._clock=clock;self._interval=float(interval)
@@ -43,6 +44,8 @@ class IsolatedOwnedNativeBalanceCadence:
         self._elapsed_ms=None;self._admissions=();self._admission_thread=None
         self._initial_pb1_capacity_per_symbol=initial_pb1_capacity_per_symbol
         self._legacy_observer=None;self._legacy_balance=None
+        self._sell_cash_source=read_sell_cash;self._sell_cash_status="DISABLED" if read_sell_cash is None else "NOT_STARTED"
+        self._sell_cash_calls=0
 
     def _bind(self,owner):
         with self._guard:
@@ -97,13 +100,30 @@ class IsolatedOwnedNativeBalanceCadence:
                 if start<self._next:return "BALANCE_CADENCE_NOT_DUE"
                 notice=self._notice;before=self._calls
             if not owner._owned_balance_active():return "BALANCE_SESSION_FENCED"
-            raw=[]
+            raw=[];sell_capture=[];sell_status=["DISABLED" if self._sell_cash_source is None else "NOT_ELIGIBLE"]
             def read(scope):
                 if scope!=self._rt._scope or not owner._owned_balance_active():return None
                 with self._guard:self._calls+=1
                 # This is the only native source invocation, guarded by
                 # existing durable original account physical ownership.
-                value=self._source(scope)
+                candidate=None
+                if self._sell_cash_source is not None:
+                    from .owned_intraday_sell_cash import discover,OwnedIntradaySellCashSource
+                    candidate,sell_status[0]=discover(self._rt)
+                if candidate is None:
+                    value=self._source(scope)
+                else:
+                    # Exactly one alternate original callback under SAME
+                    # physical balance ownership. No fallback second GET.
+                    if not owner._owned_balance_active():return None
+                    begun=self._source_clock()
+                    with self._guard:self._sell_cash_calls+=1
+                    sell_status[0]="SELL_CASH_ORIGINAL_SOURCE_UNPROVEN"
+                    pair=self._sell_cash_source(scope)
+                    ended=self._source_clock()
+                    if type(pair) is not OwnedIntradaySellCashSource:return None
+                    sell_capture.append((candidate,pair,begun,ended))
+                    value=pair.balance
                 if not owner._owned_balance_active():return None
                 with self._guard:
                     if self._legacy_observer is not None:raw.append(value)
@@ -131,6 +151,11 @@ class IsolatedOwnedNativeBalanceCadence:
                 result=AccountCustodyRefreshResult("BALANCE_CADENCE_SOURCE_UNPROVEN",retry_after_seconds=_MIN_INTERVAL)
             if type(result) is not AccountCustodyRefreshResult:
                 result=AccountCustodyRefreshResult("BALANCE_CADENCE_SOURCE_UNPROVEN",retry_after_seconds=_MIN_INTERVAL)
+            if len(sell_capture)==1:
+                from .owned_intraday_sell_cash import commit
+                if owner._owned_balance_active():
+                    sell_status[0]=commit(self,owner,result,*sell_capture[0])
+                else:sell_status[0]="SELL_CASH_OWNER_FENCED"
             end=self._clock()
             try:now=self._source_clock()
             except Exception:now=None
@@ -144,6 +169,9 @@ class IsolatedOwnedNativeBalanceCadence:
                 and all(x in "0123456789abcdef" for x in result.source_token))
             except (ValueError,TypeError,AttributeError,ArithmeticError):valid_source=False
             with self._guard:
+                if self._sell_cash_source is not None:
+                    self._sell_cash_status=("SELL_CASH_COMMITTED_OWNER_FENCED" if sell_status[0]=="SELL_CASH_REFRESHED_NO_ORDER_AUTHORITY"
+                        and not owner_current else sell_status[0])
                 self._last_status=("BALANCE_OWNER_FENCED_AFTER_RETURN" if not owner_current else
                     "BALANCE_SOURCE_VERIFIED_BUT_EXPIRED" if result.source_status=="BALANCE_SOURCE_VERIFIED" and not valid_source else result.source_status)
                 self._elapsed_ms=(end-start)*1000 if valid_clock else None
@@ -197,6 +225,7 @@ class IsolatedOwnedNativeBalanceCadence:
                 original_observed_at=observed.isoformat() if observed is not None else None,
                 snapshot_hint_symbols=symbols,elapsed_ms=self._elapsed_ms,new_holding_admissions=self._admissions,
                 next_due_monotonic=self._next if self._finite(self._next) else None,receipt_notice=self._notice,
+                sell_cash_status=self._sell_cash_status,sell_cash_source_callbacks=self._sell_cash_calls,
                 note="historical candidate snapshot hints only; final account/quote/order fences remain authoritative")
         try:
             current=(owner is not None and owner._owned_balance_active() and observed is not None
