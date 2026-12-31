@@ -46,7 +46,7 @@ class IsolatedCustodyRefresh:
                 # Only the independent PB1 account-read handoff uses this
                 # boundary. A queued/active order keeps its old proof and is
                 # never disturbed by an unrelated periodic refresh.
-                clock,observed,owner,lifecycle=_balance_fence
+                clock,observed,owner,lifecycle,source_token,rows_sha256=_balance_fence
                 if self._cash_gate is None:
                     return "BALANCE_OWNER_UNPROVEN"
                 # The existing same-account writer/custody locks fence all
@@ -56,14 +56,30 @@ class IsolatedCustodyRefresh:
                 # receipt precedence; do not share a proof across symbols.
                 binding=self.g.binding
                 sell,buy,receipt=self.g.reservations,self._cash_gate.reserved,self.g.receipts
+                # Same-account writer lock serializes the source generation
+                # with custody. A new full read arriving between GET return
+                # and per-symbol handoff must not install the earlier proof.
+                poll=self.g.balance_poll_state
+                source_digest=None
+                if scope.market=="US":
+                    from .balance_custody_evidence import account_source_digest
+                    try:source_digest=account_source_digest(scope,writer_term,source_token,observed.isoformat(),rows_sha256)
+                    except (ValueError,TypeError,AttributeError,OverflowError):return "BALANCE_SOURCE_SUPERSEDED"
+                source_current=(sa.exists(sa.select(poll.c.verified_token).where(self.g._where(poll,key),
+                    poll.c.verified_token==source_token,poll.c.verified_source_digest==source_digest,
+                    poll.c.failures==0,poll.c.active_token.is_(None)))
+                    if source_digest is not None else sa.literal(scope.market!="US"))
                 guard=conn.execute(sa.select(
                     sa.func.count(),
                     sa.func.count(sa.case((sa.and_(binding.c.owner==owner,binding.c.lifecycle==lifecycle),1))),
                     sa.exists(sa.select(sell.c.attempt_id).where(self.g._where(sell,physical),sell.c.terminal.is_(False))),
                     sa.exists(sa.select(buy.c.attempt_id).where(self.g._where(buy,physical),buy.c.terminal.is_(False))),
-                    sa.exists(sa.select(receipt.c.digest).where(self.g._where(receipt,physical),receipt.c.state.in_(("PENDING","CONFLICT"))))
+                    sa.exists(sa.select(receipt.c.digest).where(self.g._where(receipt,physical),receipt.c.state.in_(("PENDING","CONFLICT")))),
+                    source_current
                 ).select_from(binding).where(self.g._where(binding,{**physical,"epoch":scope.epoch}))).one()
-                owner_count,exact_owner_count,active_sell,active_buy,pending=guard
+                owner_count,exact_owner_count,active_sell,active_buy,pending,source_current=guard
+                if not source_current:
+                    return "BALANCE_SOURCE_SUPERSEDED"
                 if owner_count!=1 or exact_owner_count!=1:
                     return "BALANCE_OWNER_UNPROVEN"
                 if active_sell or active_buy:
@@ -98,6 +114,7 @@ class IsolatedCustodyRefresh:
                     owner=owner,lifecycle=lifecycle,epoch=scope.epoch,date=scope.trading_date.isoformat(),
                     term=writer_term,revision=row["revision"]+1,holding=broker_holding,orderable=broker_orderable,
                     observed=observed.isoformat())
+                if scope.market=="US":account_proof.update(source_token=source_token,source_digest=source_digest,rows_sha256=rows_sha256)
             conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(
                 snapshot_id=new_snapshot_id,orderable=broker_orderable,uncertain=False,uncertain_reason=None,
                 revision=row["revision"]+1,account_source_proof=account_proof))

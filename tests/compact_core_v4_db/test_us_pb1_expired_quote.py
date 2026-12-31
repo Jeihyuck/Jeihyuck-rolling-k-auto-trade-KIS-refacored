@@ -100,10 +100,16 @@ class ExpiredPB1(source.BridgeFixture,unittest.TestCase):
         self.assertEqual("EMPTY_OR_BUSY",self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).status)
 
     def test_exact_age_boundary_fresh_hold_not_expired(self):
-        self.init();old=self.quote("100")
+        self.init()
+        from trader.compact_core_v4.recovery_sources import CustodyRow
+        from test_balance_poll import witness
+        refresh=self.runtime.refresh_pb1_balance_source(read_balance=lambda scope:
+            witness(scope,self.account,self.now,(CustodyRow("A",10,10),)))
+        snapshot=dict(refresh.snapshots)["A"]
+        old=self.quote("100")
         args,_,_=self.inputs()
         self.now=old.item.event.source_at+args["max_quote_age"]
-        self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",self.retire(old))
+        self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",self.retire(old,custody_snapshot_id=snapshot))
         self.assertEqual("NO_ORDER",self.row(old)["state"])
 
     def test_clock_rollback_wrong_token_or_source_never_expires(self):

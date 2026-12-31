@@ -22,6 +22,7 @@ benchmarks=[pattern for flag,pattern in (
     ("CC_V4_SELL_GUARD_REPLAY","test_native_sell_guard_projection.py"),
     ("CC_V4_KR_RECEIPT_REPLAY","test_kr_receipt_projection.py"),
     ("CC_V4_US_RECEIVE_REPLAY","test_us_exact_receive_projection.py"),
+    ("CC_V4_US_HOLD_REPLAY","test_us_pb1_hold_balance_proof.py"),
     ("CC_V4_US_STALE_ENTRY_REPLAY","test_us_stale_entry_retirement.py")) if os.getenv(flag)=="1"]
 if len(benchmarks)>1:raise ValueError("single isolated benchmark required")
 pattern=benchmarks[0] if benchmarks else "test*.py"
