@@ -232,7 +232,7 @@ class PMCashLineageRecovery(PMBookFixed):
                     self.assertEqual(2,len({x[4] for x in old_decisions}))
                     original_event_columns=set(e.c.keys())
                     self.assertTrue({"native_decision_witness","native_decision_witness_digest","native_decision_witness_conflict"}<=original_event_columns)
-                    self.assertTrue(all(r["native_decision_witness"] and r["native_decision_witness_digest"] and r["native_decision_witness_conflict"] is False for r in (original_hold,sold)))
+                    self.assertTrue(all(r["native_decision_witness"] and r["native_decision_witness_digest"] and r["native_decision_witness_conflict"] is False and r["native_decision_witness_committed"] is True for r in (original_hold,sold)))
                     provenance_tables=tuple(sa.inspect(db).get_table_names())
 
 
@@ -390,7 +390,7 @@ class PMCashLineageRecovery(PMBookFixed):
                     try:self.assertIsNone(verify(hold_id),label)
                     finally:
                         with c.engine.begin() as db:db.execute(e.update().where(e.c.identity==hold_id).values(
-                            native_decision_witness=original_value,native_decision_witness_digest=digest(original_value),native_decision_witness_conflict=False))
+                            native_decision_witness=original_value,native_decision_witness_digest=digest(original_value),native_decision_witness_conflict=False,native_decision_witness_committed=True))
                     self.assertEqual(original_value,verify(hold_id))
                 for label,field,changed in (("foreign_scope","owner",dict(original_value["accepted"]["owner"],scope_digest="0"*64)),
                     ("wrong_acq","acquisition_digest","0"*64),("wrong_quote","quote_digest","0"*64),
@@ -400,6 +400,7 @@ class PMCashLineageRecovery(PMBookFixed):
                 probe("missing_digest",dict(native_decision_witness_digest=None))
                 probe("missing_body",dict(native_decision_witness=None))
                 probe("conflict",dict(native_decision_witness_conflict=True))
+                probe("no_independent_commit",dict(native_decision_witness_committed=False))
                 damaged=deepcopy(original_value);damaged["lane_term"]+=1
                 probe("lane_term",dict(native_decision_witness=damaged,native_decision_witness_digest=digest(damaged)))
                 sell_id=old_decisions[1][1]
@@ -428,7 +429,7 @@ class PMCashLineageRecovery(PMBookFixed):
                     self.assertIsNotNone(verify(key))
                 print("V4_DECISION_NATIVE_WITNESS_FIXED",dict(load=self.load,native_packets_after_decisions=count,
                     original_decision_payload_exact=2,old_native_accepted_ring_matches=0,retained_ring=16,overflow=True,
-                    decision_specific_durable_witness=2,malformed_foreign_conflict_denials=17,old_hold_no_order=True,old_sell_done=True,
+                    decision_specific_durable_witness=2,malformed_foreign_conflict_denials=18,old_hold_no_order=True,old_sell_done=True,
                     original_sell_requests=1,no_consumer=True,authority_unchanged=True,duplicate=0),flush=True)
             provenance=dict(load=self.load,actual_late_am_event=True,
                 local_am_owner_protection=True,transient_pm_phase_reused_old_am=True,
@@ -642,7 +643,7 @@ class DecisionWitnessAtomicity(OwnedPhaseHandoffCandidate):
         def no_marker(cl):
             r=row(cl)
             self.assertIsNone(r["native_decision_witness"]);self.assertIsNone(r["native_decision_witness_digest"])
-            self.assertFalse(r["native_decision_witness_conflict"])
+            self.assertFalse(r["native_decision_witness_conflict"]);self.assertFalse(r["native_decision_witness_committed"])
             return r
         def fail_after_terminal(state,exception):
             hits=[]
@@ -667,7 +668,7 @@ class DecisionWitnessAtomicity(OwnedPhaseHandoffCandidate):
         with c.engine.begin() as db:db.execute(e.update().where(e.c.identity==partial.identity).values(native_decision_witness={"synthetic":"partial"}))
         self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",hold(partial))
         marker=row(partial);self.assertEqual({"synthetic":"partial"},marker["native_decision_witness"])
-        self.assertIsNone(marker["native_decision_witness_digest"]);self.assertTrue(marker["native_decision_witness_conflict"])
+        self.assertIsNone(marker["native_decision_witness_digest"]);self.assertTrue(marker["native_decision_witness_conflict"]);self.assertFalse(marker["native_decision_witness_committed"])
         # Genuine accepted quote can be evicted before completion; diagnostic
         # stays absent, original HOLD still records, no additional SQL writes
         # for accepted but not durably offered packets.
@@ -696,7 +697,7 @@ class DecisionWitnessAtomicity(OwnedPhaseHandoffCandidate):
         self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",hold(seeded))
         seed_row=row(seeded)
         self.assertEqual(pre,seed_row["native_decision_witness"]);self.assertEqual(digest(pre),seed_row["native_decision_witness_digest"])
-        self.assertEqual(cov[1],seed_row["coverage_digest"]);self.assertTrue(seed_row["native_decision_witness_conflict"])
+        self.assertEqual(cov[1],seed_row["coverage_digest"]);self.assertTrue(seed_row["native_decision_witness_conflict"]);self.assertFalse(seed_row["native_decision_witness_committed"])
         # SELL terminal event and exact economic linkage roll back together.
         selling=claim(s3,93);before_sell=no_marker(selling);a,_,_=h.witnesses[s3]
         ident=SemanticActionIdentity("practice",c.account,"US",c.us.epoch,"US_STANDARD","cycle-"+s3,"SELL:HARD_STOP_FULL_EXIT",c.us.trading_date)
@@ -726,3 +727,45 @@ class DecisionWitnessAtomicity(OwnedPhaseHandoffCandidate):
             exact_terminal_replay_unchanged=True,payload_forgery_denied=True,partial_marker_preserved=True,unavailable_capture_preseed_conflict=True,
             precommit_eviction_no_witness=True,unoffered_native_packets20_no_db_rows=True,
             retired_exact_witnesses=2,live_read_unqualified=True,fake_requests0=True,duplicate=0),flush=True)
+
+class DecisionWitnessCost(OwnedPhaseHandoffCandidate):
+    def test_same_native_independent_hold_cost(self):
+        import os,math,statistics
+        from time import perf_counter
+        from trader.compact_core_v4.decision_events import Lane
+        fixed=os.getenv("CC_V4_DECISION_WITNESS_FIXED")=="1"
+        h=self.h;c=self.c;rt=c.runtime;e=rt._inbox.events
+        samples=[];counts=[];ids=[]
+        for wave in range(11):
+            calls=[]
+            def listener(conn,cur,stmt,params,ctx,multiple):
+                calls.append(stmt.split()[0].upper())
+            sa.event.listen(c.engine,"after_cursor_execute",listener)
+            t0=perf_counter()
+            try:
+                for symbol in h.symbols:
+                    self.assertEqual(1,h.receive(h.packet(symbol,100)).queued)
+                    self.assertEqual("QUEUED",h.bridge.dispatch_one(symbol))
+                    cl=h.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).claim
+                    self.assertIsNotNone(cl);self.assertEqual(symbol,cl.item.event.symbol)
+                    a,risk,runner=h.witnesses[symbol]
+                    self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",rt.complete_pb1_hold(cl,**a,
+                        risk_witness=risk,runner_evidence=runner,custody_snapshot_id=h.snaps[symbol]))
+                    ids.append(cl.identity)
+            finally:
+                elapsed=(perf_counter()-t0)*1000
+                sa.event.remove(c.engine,"after_cursor_execute",listener)
+            if wave:
+                samples.append(elapsed);counts.append(len(calls))
+        self.assertEqual(self.load*11,len(set(ids)));self.assertEqual(self.load*11,len(ids))
+        with c.engine.connect() as db:
+            rows=db.execute(sa.select(e).where(e.c.identity.in_(ids))).mappings().all()
+        self.assertEqual(len(ids),len(rows));self.assertTrue(all(r["state"]=="NO_ORDER" and r["coverage_digest"] for r in rows))
+        if fixed:self.assertTrue(all(r["native_decision_witness_committed"] and r["native_decision_witness_digest"] and not r["native_decision_witness_conflict"] for r in rows))
+        else:self.assertNotIn("native_decision_witness",e.c.keys())
+        self.assertEqual(0,len(h.fake.requests));self.assertEqual(0,c.count(c.g.reservations))
+        self.assertTrue(all(x>0 and math.isfinite(x) for x in samples))
+        v=sorted(samples)
+        print("V4_DECISION_WITNESS_COST",dict(load=self.load,arm="fixed" if fixed else "old",samples=10,held_per_wave=self.load,
+            all_actual_holds=len(ids),witnesses=len(ids) if fixed else 0,sql_counts=counts,mean_ms=statistics.mean(v),
+            p50_ms=statistics.median(v),p95_ms=v[math.ceil(.95*len(v))-1],max_ms=v[-1],fake_requests=0,duplicate=0),flush=True)

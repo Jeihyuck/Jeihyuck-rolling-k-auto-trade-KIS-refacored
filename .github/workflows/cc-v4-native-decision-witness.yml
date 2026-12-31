@@ -80,12 +80,13 @@ jobs:
             git show "$SHARED":trader/compact_core_v4/durable_ws_owner.py > tests/compact_core_v4_db/ws_legacy_registry_fixture.py
             test "$(git hash-object tests/compact_core_v4_db/ws_legacy_registry_fixture.py)" = c2acf7056997ea2e6f8a234368d0ca42b311b9ba
           done
-          python "$GITHUB_WORKSPACE/validation/cc_v4_ws_generation_provenance_patch.py" "$RUNNER_TEMP/pm-new"
-          cd "$RUNNER_TEMP/pm-new"
-          git add -N trader/compact_core_v4/ws_generation_provenance.py
-          test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 11
-          git diff --check
-          git diff --name-only HEAD -- trader migrations
+          for arm in old new; do
+            python "$GITHUB_WORKSPACE/validation/cc_v4_ws_generation_provenance_patch.py" "$RUNNER_TEMP/pm-$arm"
+            cd "$RUNNER_TEMP/pm-$arm"
+            git add -N trader/compact_core_v4/ws_generation_provenance.py
+            test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 11
+            git diff --check
+          done
       - name: Existing canonical HOLD and SELL payload vs high-volume accepted ring
         run: |
           set -euo pipefail
@@ -93,6 +94,7 @@ jobs:
           python "$GITHUB_WORKSPACE/validation/cc_v4_native_decision_witness_patch.py" "$PWD"
           git add -N trader/compact_core_v4/native_decision_witness.py
           git diff --check
+          sha256sum $(git diff --name-only HEAD -- trader migrations) > "$RUNNER_TEMP/decision-source-manifest"
           cp "$GITHUB_WORKSPACE/validation/test_native_decision_witness_candidate.py" tests/compact_core_v4_db/test_native_decision_witness_candidate.py
           cat > "$RUNNER_TEMP/decision_runner.py" <<'PY'
           import ast,pathlib,sys,unittest
@@ -104,10 +106,50 @@ jobs:
           assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
           exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
           sys.path.insert(0,"tests/compact_core_v4_db")
-          r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames((
+          names=("test_native_decision_witness_candidate.DecisionWitnessCost.test_same_native_independent_hold_cost",) if sys.argv[1]=="cost" else (
               "test_native_decision_witness_candidate.PMCashLateSource.test_actual_pm_prior_am_cash",
-              "test_native_decision_witness_candidate.DecisionWitnessAtomicity.test_atomic_terminal_witness_and_missing_proof")))
-          assert r.wasSuccessful() and r.testsRun==2 and not r.skipped
+              "test_native_decision_witness_candidate.DecisionWitnessAtomicity.test_atomic_terminal_witness_and_missing_proof")
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
+          assert r.wasSuccessful() and r.testsRun==len(names) and not r.skipped
           PY
           test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 16
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_PM_LOAD=${{ matrix.load }} CC_V4_DRIVER_LOAD=${{ matrix.load }} CC_V4_LEGACY_PM_DRAIN_FIXED=1 CC_V4_PM_PRIOR_CASH_FIXED=1 CC_V4_WS_LINEAGE_FIXED=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/decision_runner.py"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_PM_LOAD=${{ matrix.load }} CC_V4_DRIVER_LOAD=${{ matrix.load }} CC_V4_LEGACY_PM_DRAIN_FIXED=1 CC_V4_PM_PRIOR_CASH_FIXED=1 CC_V4_WS_LINEAGE_FIXED=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/decision_runner.py" focused
+      - name: Same native independent-HOLD functional cost old vs candidate
+        run: |
+          set -euo pipefail
+          order="old new"
+          if [ "${{ matrix.load }}" = 10 ]; then order="new old"; fi
+          for arm in $order; do
+            cd "$RUNNER_TEMP/pm-$arm"
+            cp "$GITHUB_WORKSPACE/validation/test_native_decision_witness_candidate.py" tests/compact_core_v4_db/
+            fixed=0; if [ "$arm" = new ]; then fixed=1; fi
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_PM_LOAD=${{ matrix.load }} CC_V4_DRIVER_LOAD=${{ matrix.load }} CC_V4_LEGACY_PM_DRAIN_FIXED=1 CC_V4_PM_PRIOR_CASH_FIXED=1 CC_V4_WS_LINEAGE_FIXED=1 CC_V4_DECISION_WITNESS_FIXED="$fixed" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/decision_runner.py" cost
+          done
+      - name: Original whole PG/SQLite regression including #840 (no waiver)
+        if: matrix.load == 5 || matrix.load == 10
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pm-new"
+          for f in test_legacy_owned_pm_baseline.py test_legacy_owned_pm_candidate.py test_legacy_pm_pre_stop_drain.py test_legacy_owned_observer_baseline.py test_legacy_owned_observer_candidate.py test_owned_pm_split_sell_book_baseline.py test_owned_pm_split_sell_book_fixed.py test_pm_prior_am_cash_recovery.py test_ws_generation_lifecycle.py ws_legacy_registry_fixture.py test_native_decision_witness_candidate.py; do
+            file=tests/compact_core_v4_db/$f
+            test -f "$file"
+            test -z "$(git ls-files "$file")"
+            rm "$file"
+          done
+          test "$(git hash-object validation/cc_v4_legacy_cadence_exact_adapter.py)" = d2a90158b110be0c9aaef75935d062514a56fb7a
+          python validation/cc_v4_legacy_cadence_exact_adapter.py
+          test "$(git diff --name-only HEAD -- tests/compact_core_v4_db)" = tests/compact_core_v4_db/test_owned_native_balance_cadence.py
+          test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 16
+          sha256sum -c "$RUNNER_TEMP/decision-source-manifest"
+          git diff --check
+          pg=0
+          if [ "${{ matrix.load }}" = 5 ]; then pg=1; fi
+          LOG="$RUNNER_TEMP/ws-provenance-full.log"
+          set +e
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="$pg" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$LOG" 2>&1
+          RC=$?
+          set -e
+          grep -F 'US_READY_HOLD_SCOPE_REPLAY_DIAGNOSTIC=' "$LOG" || true
+          tail -180 "$LOG"
+          grep -E '^Ran 1025 tests in ' "$LOG"
+          exit "$RC"
