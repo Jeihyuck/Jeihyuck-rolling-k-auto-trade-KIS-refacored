@@ -118,6 +118,52 @@ def _custody_cycle(db,rt,symbol,account):
     return life,row
 
 
+def _foreign_outcome_bound(db,rt,row,event,side):
+    """An unrelated client-key collision is not evidence of current debt.
+
+    The other account must be established by the exact event, semantic
+    action, attempt, physical reservation and possible-send journal, not by
+    a self-consistent foreign-looking event alone. Never touch these rows.
+    """
+    from .decision_payload import decode
+    g=rt._gateway;actual=rt._scope
+    item=decode(event["payload"],event["digest"]);scope=item.event.scope
+    lane=Lane.ENTRY if side=="BUY" else Lane.PB1_PROTECTION
+    kind=EventKind.MINUTE_COMPLETED if side=="BUY" else EventKind.QUOTE
+    if not (scope.market=="US" and scope.account!=actual.account and item.lane is lane and item.event.kind is kind
+            and event_identity(item)==row["identity"] and event["symbol"]==item.event.symbol
+            and event["lane_key"]==rt._inbox.key(scope,lane) and event["digest"]==row["digest"]
+            and event["state"]=="DONE" and event["token"] is None and event["term"] is None):
+        return False
+    account=sha256(scope.account.encode()).hexdigest()
+    action=db.execute(sa.select(g.actions).where(g.actions.c.action_key==row["action_key"])).mappings().one_or_none()
+    attempt=db.execute(sa.select(g.attempts).where(g.attempts.c.attempt_id==row["attempt_id"])).mappings().one_or_none()
+    table=rt._cash_gate.reserved if side=="BUY" else g.reservations
+    reserve=db.execute(sa.select(table).where(table.c.attempt_id==row["attempt_id"])).mappings().one_or_none()
+    journal=db.execute(sa.select(g.dispatch_journal).where(g.dispatch_journal.c.attempt_id==row["attempt_id"])).mappings().one_or_none()
+    if action is None or attempt is None or reserve is None or journal is None:return False
+    if not (action["env"]=="practice" and action["market"]=="US" and action["account_id"]==account
+            and action["trading_epoch_id"]==scope.epoch and action["trade_date"]==scope.trading_date
+            and action["strategy_owner"]=="US_STANDARD" and isinstance(action["lifecycle_id"],str) and action["lifecycle_id"]
+            and (action["action"]=="ENTRY" if side=="BUY" else isinstance(action["action"],str) and action["action"].startswith("SELL:"))):
+        return False
+    ident=SemanticActionIdentity(action["env"],account,action["market"],scope.epoch,action["strategy_owner"],
+        action["lifecycle_id"],action["action"],scope.trading_date,action_instance=action["action_instance"])
+    qty=reserve["qty"] if side=="BUY" else reserve["requested"]
+    if not (ident.action_key==row["action_key"]==attempt["action_key"]==reserve["action_key"]==journal["action_key"]
+            and attempt["client_order_key"]==row["client_key"]==reserve["client_key"]
+            and type(qty) is int and qty>0 and qty==attempt["requested_qty"]==row["qty"]
+            and (reserve["market"],reserve["account"],reserve["symbol"])==("US",account,item.event.symbol)
+            and (side!="BUY" or reserve["epoch"]==scope.epoch and reserve["currency"]==row["currency"]=="USD"
+                and reserve["price_micros"]==row["price_micros"] and reserve["fee_micros"]==row["fee_micros"])
+            and type(reserve["writer_term"]) is int and reserve["writer_term"]==journal["writer_term"]
+            and journal["status"] in ("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")):
+        return False
+    bound=db.execute(sa.select(g.binding.c.symbol).where(g._where(g.binding,
+        dict(market="US",account=account,epoch=scope.epoch,owner=action["strategy_owner"],lifecycle=action["lifecycle_id"])))).all()
+    return bound==[(item.event.symbol,)]
+
+
 def _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,acks,receipts,actions,apps,evs,markers):
     """Narrow proof: one unchanged current ordinary full native BUY only.
 
@@ -153,17 +199,19 @@ def _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,ac
         _require(event is not None)
         if (row["action_key"],row["attempt_id"])==(ident.action_key,attempt_id):
             ours.append((row,event));continue
-        # A genuine foreign-account advisory with a coincident client key
-        # is independent; unknown or same-account cross-action remains debt.
-        from .decision_payload import decode
-        item=decode(event["payload"],event["digest"])
         _require(row["action_key"]!=ident.action_key and row["attempt_id"]!=attempt_id
-            and row["client_key"]==reserve["client_key"] and item.event.scope.account!=scope.account
-            and item.event.scope.market==scope.market and item.lane is Lane.ENTRY
-            and item.event.kind is EventKind.MINUTE_COMPLETED and event_identity(item)==row["identity"]
-            and event["lane_key"]==rt._inbox.key(item.event.scope,Lane.ENTRY) and event["digest"]==row["digest"] and event["state"]=="DONE")
+            and row["client_key"]==reserve["client_key"] and _foreign_outcome_bound(db,rt,row,event,"BUY"))
     _require(len(ours)==1)
     row,event=ours[0]
+    sell=rt._sell.outcomes
+    related=db.execute(sa.select(sell).where(sa.or_(sell.c.action_key==ident.action_key,
+        sell.c.attempt_id==attempt_id,sell.c.client_key==reserve["client_key"])).limit(17)).mappings().all()
+    _require(len(related)<=16)
+    for other in related:
+        _require(other["action_key"]!=ident.action_key and other["attempt_id"]!=attempt_id
+            and other["client_key"]==reserve["client_key"])
+        foreign=db.execute(sa.select(events).where(events.c.identity==other["identity"])).mappings().one_or_none()
+        _require(foreign is not None and _foreign_outcome_bound(db,rt,other,foreign,"SELL"))
     item=rt._inbox._verified_row(event,scope,Lane.ENTRY)
     _require(event["lane_key"]==rt._inbox.key(scope,Lane.ENTRY) and event["state"]=="DONE"
         and event["token"] is None and event["term"] is None and event["digest"]==row["digest"]
@@ -258,6 +306,15 @@ def _no_economic_link(db,rt,symbol,account,life,qty,ids):
     acks=db.execute(sa.select(g.ack_bindings).where(g._where(g.ack_bindings,physical)).limit(2)).mappings().all()
     receipts=db.execute(sa.select(g.receipts).where(g._where(g.receipts,physical)).limit(17)).mappings().all()
     markers=db.execute(sa.select(cash.native_us_terminal_cash).where(g._where(cash.native_us_terminal_cash,physical)).limit(2)).mappings().all()
+    events=rt._inbox.events
+    entry,protect=(rt._inbox.key(rt._scope,lane) for lane in (Lane.ENTRY,Lane.PB1_PROTECTION))
+    current_buy=db.execute(sa.select(rt._buy.outcomes.c.attempt_id).select_from(
+        rt._buy.outcomes.join(events,rt._buy.outcomes.c.identity==events.c.identity)).where(
+        events.c.lane_key==entry,events.c.symbol==symbol).limit(2)).scalars().all()
+    current_sell=db.execute(sa.select(rt._sell.outcomes.c.attempt_id).select_from(
+        rt._sell.outcomes.join(events,rt._sell.outcomes.c.identity==events.c.identity)).where(
+        events.c.lane_key==protect,events.c.symbol==symbol).limit(1)).scalars().all()
+    _require(not current_sell and current_buy==[row["attempt_id"] for row in reserves])
     if not (actions or apps or evs or reserves or acks or receipts or markers):return True
     return _exact_single_settled_buy(db,rt,symbol,account,life,qty,bindings,reserves,acks,receipts,actions,apps,evs,markers)
 

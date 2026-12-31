@@ -131,10 +131,74 @@ class ResolvedBuyHistoryGap(terminal.NativeUSTerminalCash):
                 self.assertTrue(entered.wait(3));retained()
             finally:release.set()
             self.assertEqual(("BALANCE_PHYSICAL_READ_RETURNED",None),future.result(timeout=5))
+        # Same exact known BUY action/attempt in the SELL outcome table is
+        # contradictory, not an unrelated history.
+        sellout=rt._sell.outcomes
+        with c.engine.begin() as db:
+            db.execute(sellout.insert().values(identity="f"*64,digest=out["digest"],action_key=out["action_key"],
+                attempt_id="a",client_key=out["client_key"],qty=out["qty"]))
+        retained()
+        with c.engine.begin() as db:db.execute(sellout.delete().where(sellout.c.identity=="f"*64))
+        # Isolated cross-account structural control: exact foreign scope,
+        # same client key, a fully bound action/reservation/dispatch lineage.
+        # First insert only the valid-looking foreign event+orphan outcome;
+        # it must not be inferred unrelated. Then bind all actual rows.
+        from dataclasses import replace
+        from hashlib import sha256
+        import json
+        from trader.compact_core_v4.decision_payload import _dump,decode,event_identity
+        foreign_scope=replace(c.us,account="foreign-fixture-account")
+        foreign_account=sha256(foreign_scope.account.encode()).hexdigest()
+        foreign_ident=SemanticActionIdentity("practice",foreign_account,"US",foreign_scope.epoch,
+            "US_STANDARD","foreign-fixture-cycle","ENTRY",foreign_scope.trading_date)
+        foreign_attempt="foreign-fixture-attempt"
+        raw=json.loads(original_event["payload"])
+        def scope_event(e):
+            e[0][1]=foreign_scope.account
+        scope_event(raw["event"]);scope_event(raw["bar"][0])
+        for rows in raw["window"][:2]:
+            for b in rows:scope_event(b[0])
+        payload=_dump(raw);digest=sha256(payload.encode()).hexdigest()
+        item=decode(payload,digest);foreign_event_id=event_identity(item)
+        rt._inbox.initialize(foreign_scope,Lane.ENTRY,capacity=8,term=1)
+        foreign_lane=rt._inbox.key(foreign_scope,Lane.ENTRY)
+        with c.engine.begin() as db:
+            er=dict(original_event);er.pop("id")
+            db.execute(events.insert().values(**(er|dict(lane_key=foreign_lane,identity=foreign_event_id,payload=payload,digest=digest))))
+            db.execute(buyout.insert().values(**(dict(out)|dict(identity=foreign_event_id,digest=digest,
+                action_key=foreign_ident.action_key,attempt_id=foreign_attempt))))
+        retained()
+        with c.engine.begin() as db:
+            a0=db.execute(sa.select(c.g.actions).where(c.g.actions.c.action_key==out["action_key"])).mappings().one()
+            t0=db.execute(sa.select(c.g.attempts).where(c.g.attempts.c.attempt_id=="a")).mappings().one()
+            r0=db.execute(sa.select(c.buy.reserved).where(c.buy.reserved.c.attempt_id=="a")).mappings().one()
+            j0=db.execute(sa.select(c.g.dispatch_journal).where(c.g.dispatch_journal.c.attempt_id=="a")).mappings().one()
+            db.execute(c.g.binding.insert().values(market="US",account=foreign_account,epoch=foreign_scope.epoch,
+                owner="US_STANDARD",lifecycle=foreign_ident.lifecycle_id,symbol=symbol))
+            db.execute(c.g.actions.insert().values(**(dict(a0)|dict(action_key=foreign_ident.action_key,
+                account_id=foreign_account,lifecycle_id=foreign_ident.lifecycle_id))))
+            db.execute(c.g.attempts.insert().values(**(dict(t0)|dict(action_key=foreign_ident.action_key,attempt_id=foreign_attempt))))
+            db.execute(c.buy.reserved.insert().values(**(dict(r0)|dict(account=foreign_account,
+                action_key=foreign_ident.action_key,attempt_id=foreign_attempt))))
+            db.execute(c.g.dispatch_journal.insert().values(**(dict(j0)|dict(action_key=foreign_ident.action_key,
+                attempt_id=foreign_attempt,token_digest="b"*64))))
+        with c.engine.connect() as db:
+            foreign_before=tuple(db.execute(sa.select(table).where(table.c.attempt_id==foreign_attempt)).mappings().one()
+                for table in (buyout,c.buy.reserved,c.g.attempts,c.g.dispatch_journal))
         # Actual current durable native source + verified single BUY
         # historical lineage, no SELL/uncertain/orphan authority.
-        status=h.bridge.dispatch_one(symbol)
+        from time import perf_counter
+        started=perf_counter();status=h.bridge.dispatch_one(symbol);retire_elapsed_ms=(perf_counter()-started)*1000
         self.assertEqual("QUEUED",status)
+        with c.engine.begin() as db:
+            foreign_after=tuple(db.execute(sa.select(table).where(table.c.attempt_id==foreign_attempt)).mappings().one()
+                for table in (buyout,c.buy.reserved,c.g.attempts,c.g.dispatch_journal))
+            self.assertEqual(foreign_before,foreign_after)
+            for table in (buyout,c.buy.reserved,c.g.dispatch_journal,c.g.attempts):
+                db.execute(table.delete().where(table.c.attempt_id==foreign_attempt))
+            db.execute(c.g.actions.delete().where(c.g.actions.c.action_key==foreign_ident.action_key))
+            db.execute(c.g.binding.delete().where(c.g.binding.c.account==foreign_account))
+            db.execute(events.delete().where(events.c.identity==foreign_event_id))
         claimed=h.bridge.claim_protection(Lane.PB1_PROTECTION,term=1)
         self.assertEqual(("CLAIMED",symbol),(claimed.status,claimed.claim.item.event.symbol))
         from tests.compact_core_v4.test_us_hard_stop_protection import fixture as hard_fixture
@@ -158,7 +222,7 @@ class ResolvedBuyHistoryGap(terminal.NativeUSTerminalCash):
         h.wire_end()
         print("NATIVE_RESOLVED_BUY_STALE_GENERATION_PROOF",dict(load=self.n,
             native_terminal_buy=1,current_full_custody=True,current_generation=True,
-            partial_marker_denied=True,foreign_cycle_denied=True,orphan_marker_event_outcome_economic_journal_slot_denied=True,physical_read_denied=True,current_hold=True,explicit_retired=4,
+            partial_marker_denied=True,foreign_cycle_denied=True,orphan_marker_event_outcome_economic_journal_slot_denied=True,physical_read_denied=True,cross_side_denied=True,foreign_orphan_denied=True,foreign_bound_untouched=True,current_hold=True,explicit_retired=4,retire_elapsed_ms=retire_elapsed_ms,
             original_fake_buy=1,new_sells=0,duplicates=0),flush=True)
 
 
