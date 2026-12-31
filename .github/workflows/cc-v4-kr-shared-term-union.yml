@@ -57,7 +57,13 @@ jobs:
             "test_owned_close_controller_baseline.AutomaticCloseBaseline.test_kr_regular_unknown_gap",
             "test_owned_close_controller_baseline.AutomaticCloseBaseline.test_us_early_known_gap",
             "test_owned_close_controller_baseline.AutomaticCloseBaseline.test_us_normal_unknown_gap")
-          if sys.argv[1]=="native":names=("test_owned_kr_session_driver.OwnedKRDriver.test_owned_kr_native_protection_parallel_buy_and_blocked_recovery",)
+          if sys.argv[1]=="native":
+              # Native driver fixture itself reuses synthetic globally unique
+              # attempt IDs; invoke the exact existing disposable-CI reset
+              # already used by every CLOSE test, equally for both arms.
+              from test_owned_native_balance_cadence import NativeBalanceCadence
+              NativeBalanceCadence.setUp(unittest.TestCase())
+              names=("test_owned_kr_session_driver.OwnedKRDriver.test_owned_kr_native_protection_parallel_buy_and_blocked_recovery",)
           result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
           assert result.wasSuccessful() and result.testsRun==len(names) and not result.skipped
           PY
