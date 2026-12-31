@@ -61,7 +61,7 @@ def resolve_validation_only(root,path):
         # Git's nonconflicting merge of the remaining constructor lines.
         for required in (
             "self._terminal_cash_cadence=terminal_cash_cadence",
-            "terminal_cash_cadence._bind(self)",
+            "if terminal_cash_cadence is not None and not terminal_cash_cadence._bind(self):",
             "self._minute_entry=minute_entry",
             "minute_entry._bind(self)",
             "if minute_entry is not None:self._wake[Lane.ENTRY]=Event()",
@@ -75,7 +75,7 @@ def resolve_validation_only(root,path):
                 'or tqqq_terminal_cash_cadence._rt is not rt or not tqqq_terminal_cash_cadence._dedicated_tqqq',
                 'or tqqq_terminal_cash_cadence is terminal_cash_cadence)',
                 'self._tqqq_terminal_cash_cadence=tqqq_terminal_cash_cadence',
-                'tqqq_terminal_cash_cadence._bind(self)',
+                'if tqqq_terminal_cash_cadence is not None and not tqqq_terminal_cash_cadence._bind(self):',
                 'self._tqqq_terminal_cash_cadence.note_current_receipt(self)',
                 'steps["native_tqqq_terminal_cash"]=lambda:self._tqqq_terminal_cash_cadence.step(self)',
             ):
