@@ -76,6 +76,17 @@ class OwnedTQQQHealth(unittest.TestCase):
         w.socket.incoming.append(prepared_fixture.PreparedLifecycle.native_packet("TQQQ",t.now-timedelta(seconds=1),price,
             bid=Decimal(price)-Decimal(".005"),ask=Decimal(price)+Decimal(".005")))
 
+    def native_claim(self,t,price):
+        p=Decimal(price)
+        packet=prepared_fixture.PreparedLifecycle.native_packet("TQQQ",t.now-timedelta(seconds=1),p,
+            bid=p-Decimal(".005"),ask=p+Decimal(".005"))
+        self.assertEqual(1,t.receive(packet).queued);self.assertEqual("QUEUED",t.bridge.dispatch_one("TQQQ"))
+        claim=t.bridge.claim_protection(Lane.INFINITE_PROTECTION,term=1).claim
+        self.assertIsNotNone(claim)
+        self.assertEqual(ClockSource.NATIVE_EXCHANGE,claim.item.event.clock_source)
+        self.assertEqual(1,(claim.item.event.observed_at-claim.item.event.source_at).total_seconds())
+        return claim
+
     def wait_status(self,w,expected):
         def reached():
             h=w.driver.health()
@@ -207,6 +218,8 @@ class OwnedTQQQHealth(unittest.TestCase):
         from test_tqqq_joint_hold_runtime import JointHold
         t=JointHold("test_joint_wait_releases_claim_and_later_native_tp14_once_after_restart")
         t.setUp();self.addCleanup(t.doCleanups);self.addCleanup(t.tearDown)
+        # Older direct fixture hardcodes KST trade date; this test requires actual dual-clock native evidence.
+        t.quote=lambda p:self.native_claim(t,p)
         c=t.prepare();w=t.witness("50.70")
         self.assertEqual("TQQQ_PROTECTION_NOT_TRIGGERED",t.joint(c,"50.70").status)
         self.assertEqual("CLAIMED",t.event(c)["state"])
@@ -243,7 +256,7 @@ class OwnedTQQQHealth(unittest.TestCase):
         try:
             for i in range(21):
                 t.now+=timedelta(seconds=1)
-                c=t.quote("50.70")
+                c=self.native_claim(t,"50.70")
                 current["sql"]=0;start=monotonic()
                 self.assertEqual("TQQQ_NATIVE_PROTECTION_HOLD_RECORDED",t.reserve(c,"50.70",attempt=f"timed-{i}").status)
                 elapsed=(monotonic()-start)*1000
@@ -261,3 +274,15 @@ class OwnedTQQQHealth(unittest.TestCase):
             return [mean(xs),median(xs),xs[ceil(.95*len(xs))-1],xs[-1]]
         print("TQQQ_SAME_INPUT_HOLD_TIMING",dict(baseline=BASELINE,samples=samples,
             total_ms=stats("total_ms"),writer_lock_to_precommit_ms=stats("critical_ms")),flush=True)
+
+    def test_unverified_legacy_receipt_proxy_hold_never_proves_native_health(self):
+        t=hold_fixture.TQQQProtectionHold("test_gap_hold_releases_exact_claim_next_quote_sells_once")
+        t.setUp();self.addCleanup(t.doCleanups);self.addCleanup(t.tearDown);t.init()
+        # The legacy fixture's uncorrected Korean date intentionally
+        # demonstrates receipt-proxy compatibility, not native exchange time.
+        c=t.quote("50.70")
+        self.assertEqual(ClockSource.LOCAL_RECEIPT_PROXY,c.item.event.clock_source)
+        self.assertEqual("TQQQ_NATIVE_PROTECTION_HOLD_RECORDED",t.reserve(c,"50.70").status)
+        self.assertEqual("NO_ORDER",t.event(c)["state"])
+        self.assertIsNone(t.event(c)["coverage_proof"])
+        self.assertEqual(0,t.count(t.g.reservations))
