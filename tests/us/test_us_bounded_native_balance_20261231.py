@@ -57,6 +57,14 @@ def scope(monkeypatch,amgn_pg_engine):
                 "PBCORE_DB_URL":amgn_pg_engine.url.render_as_string(hide_password=False),
                 "DATABASE_URL":amgn_pg_engine.url.render_as_string(hide_password=False)}.items():
         monkeypatch.setenv(k,v)
+    # Parent config may already have been imported by broader regression.
+    # Align only synthetic broker configuration; leave canonical scope gate
+    # intact. Spawn child independently imports the same synthetic env.
+    from trader.us import config as us_cfg
+    for field,value in {"CANO":"00000000","ACNT_PRDT_CD":"01","KIS_ENV":"practice"}.items():
+        monkeypatch.setattr(us_cfg,field,value)
+    monkeypatch.setenv("CANO_US","00000000")
+    monkeypatch.setenv("ACNT_PRDT_CD_US","01")
     account=get_account_key(env="practice")
     schema_for_engine(amgn_pg_engine).trading_epochs.create(amgn_pg_engine,checkfirst=True)
     with amgn_pg_engine.begin() as conn:
