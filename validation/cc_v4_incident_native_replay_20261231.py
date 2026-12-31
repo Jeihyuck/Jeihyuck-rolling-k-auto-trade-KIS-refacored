@@ -153,11 +153,19 @@ def stale_union_case(n,arm):
             inputs=[build(t.us,38,symbol=s)[0] for s in syms]
             t.assertEqual(("QUEUED",)*8,t.runtime.offer_bars(tuple((x.bar,x.window) for x in inputs)))
             t.assertIsNotNone(t.runtime.claim_next(Lane.ENTRY,term=1).claim)
-            new,_,t.now,_=build(t.us,46,symbol=t.symbol)
-            x=t.runtime.claim_next(Lane.ENTRY,term=1)
-            t.assertEqual("EMPTY_OR_BUSY",x.status)
+            _,_,t.now,_=build(t.us,46,symbol=t.symbol)
+            # Same eight retirement checks and fresh candidate inputs as the
+            # union arm. Preserve old backpressure, do not force admission.
+            statuses=[t.runtime.claim_next(Lane.ENTRY,term=1).status for _ in syms]
+            t.assertEqual(["EMPTY_OR_BUSY"]*8,statuses)
+            t.assertEqual(("DUPLICATE",)*8,t.runtime.offer_bars(tuple((i.bar,i.window) for i in inputs)))
+            fresh=[build(t.us,46,symbol=s)[0] for s in syms]
+            fresh_status=t.runtime.offer_bars(tuple((i.bar,i.window) for i in fresh))
+            t.assertEqual(("BACKPRESSURE",)*8,fresh_status)
+            t.assertEqual("EMPTY_OR_BUSY",t.runtime.claim_next(Lane.ENTRY,term=1).status)
             t.assertEqual(0,t.count(t.buy.reserved))
-            return {"recovered":False,"blocked":"EMPTY_OR_BUSY","fake_requests":0,"expired_no_order":0}
+            return {"recovered":False,"blocked":"EMPTY_OR_BUSY","fake_requests":0,"expired_no_order":0,
+                    "fresh_input_statuses":fresh_status,"retirement_statuses":statuses}
         return t,run
     from test_us_stale_entry_retirement import StaleEntryRecovery
     class IntegratedStale(StaleEntryRecovery):
