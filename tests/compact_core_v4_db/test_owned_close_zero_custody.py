@@ -18,6 +18,11 @@ class CloseZeroCandidate(baseline.LateNativeCloseBaseline):
         self.assertEqual((["APPLIED","APPLIED"],[(10,v["price"]*10)]),self.states(v))
         v["set_clock"](v["cutoff"]+timedelta(seconds=3))
 
+    def positive(self,v):
+        g=v["g"];c=g.custody
+        with g.engine.connect() as db:
+            return [dict(r) for r in db.execute(sa.select(c).where(c.c.market==v["market"],c.c.account==v["account"],
+                c.c.holding>0).order_by(c.c.symbol)).mappings()]
     def state(self,v):
         g=v["g"];c=g.custody
         with g.engine.connect() as db:
@@ -41,7 +46,7 @@ class CloseZeroCandidate(baseline.LateNativeCloseBaseline):
         self.assertEqual("STOPPED",v["driver"].health()["worker_state"])
         self.assertEqual((["PENDING","PENDING"],[]),self.states(v))
         dispatch=len(v["fake"].requests);self.drain(v)
-        prior=self.state(v);self.assertEqual((0,0,True),(prior["holding"],prior["orderable"],prior["uncertain"]))
+        prior=self.state(v);positive=self.positive(v);self.assertEqual((0,0,True),(prior["holding"],prior["orderable"],prior["uncertain"]))
         out,counts=self.run_close(v)
         self.assertEqual([1,1],counts)
         self.assertEqual("BALANCE_SOURCE_VERIFIED",out.source_status)
@@ -49,13 +54,14 @@ class CloseZeroCandidate(baseline.LateNativeCloseBaseline):
         final=self.state(v)
         self.assertEqual((0,0,False,prior["revision"]+1),(final["holding"],final["orderable"],final["uncertain"],final["revision"]))
         self.assertEqual(out.source_token,final["account_source_proof"]["source_token"])
+        self.assertEqual(positive,self.positive(v))
         self.assertEqual(1,len([s for s,_ in out.snapshots if s==v["sold"]]))
-        # Repeated same-source request has no second zero mutation. Positive
-        # holdings can still refresh via their existing independent route.
+        # Repeated terminal zero no longer launches a source; positive
+        # holdings retain their independent existing refresh path.
         again,again_counts=self.run_close(v)
-        self.assertEqual([1,0],again_counts)
+        self.assertEqual([0,0],again_counts)
         self.assertEqual(final,self.state(v))
-        self.assertEqual("BALANCE_OWNER_UNPROVEN",dict(again.outcomes)[v["sold"]])
+        self.assertEqual("CLOSE_NO_ZERO_CANDIDATES",again.source_status)
         with g.engine.connect() as db:
             cash=db.execute(sa.select(buy.cash).where(buy.cash.c.market==scope.market,buy.cash.c.account==v["account"])).mappings().one()
         v["set_clock"](v["cutoff"]+timedelta(seconds=4))
@@ -97,6 +103,16 @@ class CloseZeroCandidate(baseline.LateNativeCloseBaseline):
             rows=tuple(replace(r,notional=r.notional+1) for r in b.rows)
             return replace(b,rows=rows,rows_sha256=order_rows_digest(rows))
         denied(change_book=book_mismatch)
+        def book_fault(_):raise RuntimeError('fixture original-book unavailable')
+        denied(change_book=book_fault)
+        # Wrong current cycle cannot inherit a terminal order's proof.
+        b=g.binding
+        with g.engine.begin() as db:
+            row=dict(db.execute(sa.select(b).where(b.c.market==v['market'],b.c.account==v['account'],b.c.symbol==symbol,b.c.epoch==v['scope'].epoch)).mappings().one())
+            db.execute(b.update().where(b.c.market==v['market'],b.c.account==v['account'],b.c.symbol==symbol,b.c.epoch==v['scope'].epoch).values(lifecycle='close-wrong-cycle'))
+        try:denied()
+        finally:
+            with g.engine.begin() as db:db.execute(b.update().where(b.c.market==v['market'],b.c.account==v['account'],b.c.symbol==symbol,b.c.epoch==v['scope'].epoch).values(lifecycle=row['lifecycle']))
         # Actual missing ACK and source scope/identity not interpreted as a
         # cancellation or clearing authorization; restore only fixture row.
         with g.engine.begin() as db:
@@ -114,6 +130,30 @@ class CloseZeroCandidate(baseline.LateNativeCloseBaseline):
         try:denied()
         finally:
             with g.engine.begin() as db:db.execute(g.receipts.delete().where(g.receipts.c.digest==orphan["digest"]))
+        # A filled attempt with action target still open is not a terminal
+        # position/cycle proof. Actual DB action fields corrupted then restored.
+        with g.engine.begin() as db:
+            action=dict(db.execute(sa.select(g.actions).where(g.actions.c.action_key==
+                sa.select(g.reservations.c.action_key).where(g.reservations.c.attempt_id==v["attempt"]).scalar_subquery())).mappings().one())
+            db.execute(g.actions.update().where(g.actions.c.action_key==action["action_key"]).values(
+                action_state="PARTIALLY_SATISFIED",target_qty=action["target_qty"]+1,remaining_target_qty=1))
+        try:denied()
+        finally:
+            with g.engine.begin() as db:db.execute(g.actions.update().where(g.actions.c.action_key==action["action_key"]).values(
+                action_state=action["action_state"],target_qty=action["target_qty"],remaining_target_qty=action["remaining_target_qty"]))
+        # Orphan physical-process metadata alone is a real guard, not an
+        # inactive lease. Inject after one successful original source.
+        poll=g.balance_poll_state;original_refresh=rt._custody_refresh.refresh
+        def residual_process(**kw):
+            if kw.get("_close_zero") is not None:
+                with g.engine.begin() as db:db.execute(poll.update().where(poll.c.market==v["market"],poll.c.account==v["account"])
+                    .values(physical_process_owner={"orphan":"unknown"}))
+            return original_refresh(**kw)
+        try:
+            with patch.object(rt._custody_refresh,"refresh",side_effect=residual_process):denied()
+        finally:
+            with g.engine.begin() as db:db.execute(poll.update().where(poll.c.market==v["market"],poll.c.account==v["account"])
+                .values(physical_process_owner=None))
         # Same-clock newer complete source invalidates earlier captured token.
         old=rt._custody_refresh.refresh
         def superseded(**kw):
@@ -135,8 +175,49 @@ class CloseZeroCandidate(baseline.LateNativeCloseBaseline):
         self.assertEqual([1,1],counts);self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",dict(result.outcomes)[symbol])
         self.assertEqual((False,prior["revision"]+1),(self.state(v)["uncertain"],self.state(v)["revision"]))
         self.assertEqual((["APPLIED","APPLIED"],[(10,v["price"]*10)]),self.states(v))
-        print("OWNED_CLOSE_ZERO_NEGATIVES",dict(market=v["market"],load=self.n,denied=10,late_rollback=True,
+        print("OWNED_CLOSE_ZERO_NEGATIVES",dict(market=v["market"],load=self.n,denied=14,late_rollback=True,
             source_superseded=True,fresh_once=True,duplicates=0),flush=True)
 
     def test_us_negative_original_and_stale(self):self.negatives(self.own_us(False))
     def test_kr_negative_original_and_stale(self):self.negatives(self.own_kr(False))
+
+    def superseded_owner(self,v):
+        from trader.compact_core_v4.ws_owner import WSOwner,WSPhase
+        self.drain(v);prior=self.state(v);d=v["driver"];c=d._coordinator;r=c.registry
+        old=d._bridge._supervisor.owner
+        new=WSOwner(old.scope,"close-competing-owner","close-competing-generation",old.term+1)
+        self.assertTrue(r.acquire_fresh(new,phase=WSPhase.TRADE_PM,subscriber_enabled=True,
+            native_network_allowed=True,verified_owner=True,credential_fingerprint=c.fingerprint))
+        try:
+            out,counts=self.run_close(v)
+            self.assertEqual(("CLOSE_OWNER_UNPROVEN",[0,0]),(out.source_status,counts))
+        finally:self.assertTrue(r.retire(new,verified_disconnect=True,credential_fingerprint=c.fingerprint))
+        out,counts=self.run_close(v)
+        self.assertEqual(("CLOSE_OWNER_UNPROVEN",[0,0]),(out.source_status,counts))
+        self.assertEqual(prior,self.state(v))
+        print("OWNED_CLOSE_ZERO_NEWER_OWNER",dict(market=v["market"],load=self.n,active0=True,retired_newer0=True,zero_unchanged=True),flush=True)
+
+    def test_kr_retired_old_owner_cannot_read(self):self.superseded_owner(self.own_kr(False))
+    def test_us_retired_old_owner_cannot_read(self):self.superseded_owner(self.own_us(False))
+
+    def owner_during_read(self,v):
+        from trader.compact_core_v4.ws_owner import WSOwner,WSPhase
+        self.drain(v);prior=self.state(v);positive=self.positive(v);d=v["driver"];c=d._coordinator;r=c.registry;g=v["g"]
+        old=d._bridge._supervisor.owner;new=WSOwner(old.scope,"close-read-competing","close-read-generation",old.term+1)
+        poll=g.balance_poll_state
+        def state():
+            with g.engine.connect() as db:return dict(db.execute(sa.select(poll).where(poll.c.market==v["market"],poll.c.account==v["account"])).mappings().one())
+        old_source=state()
+        def change(a):
+            self.assertTrue(r.acquire_fresh(new,phase=WSPhase.TRADE_PM,subscriber_enabled=True,native_network_allowed=True,
+                verified_owner=True,credential_fingerprint=c.fingerprint))
+            self.assertTrue(r.retire(new,verified_disconnect=True,credential_fingerprint=c.fingerprint))
+            return a
+        result,counts=self.run_close(v,change_account=change)
+        self.assertEqual([1,1],counts);self.assertEqual("BALANCE_CLOSE_OWNER_UNPROVEN",result.source_status)
+        self.assertEqual(old_source,state());self.assertEqual(prior,self.state(v));self.assertEqual(positive,self.positive(v))
+        print("OWNED_CLOSE_ZERO_OWNER_DURING_READ",dict(market=v["market"],load=self.n,source_unchanged=True,
+            positive_unchanged=True,zero_unchanged=True,returned_token_retired=True,duplicates=0),flush=True)
+
+    def test_kr_owner_during_original_read(self):self.owner_during_read(self.own_kr(False))
+    def test_us_owner_during_original_read(self):self.owner_during_read(self.own_us(False))

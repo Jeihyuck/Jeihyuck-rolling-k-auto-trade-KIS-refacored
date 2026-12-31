@@ -119,9 +119,12 @@ class IsolatedBalancePoll:
                 started,stamp=observed,current_stamp
         return key,started,stamp,None
 
-    def poll(self, *, scope, writer_term, read_balance):
+    def poll(self, *, scope, writer_term, read_balance,_close_owner=None):
         if not isinstance(scope, Scope) or type(writer_term) is not int or writer_term < 1 or not callable(read_balance):
             raise ValueError("exact isolated account read required")
+        if _close_owner is not None:
+            from .owned_close_zero_custody import _CloseSourceOwner
+            if type(_close_owner) is not _CloseSourceOwner:return BalancePollResult("BALANCE_CLOSE_OWNER_UNPROVEN")
         started_mono=self._elapsed_clock()
         key,started,stamp,deferred=self._preview_read(scope,writer_term)
         if deferred is not None:return deferred
@@ -141,6 +144,8 @@ class IsolatedBalancePoll:
             # deadline expiry. Only actual callback completion releases it.
             deferred=self._deferred(row,stamp)
             if deferred is not None:return deferred
+            if _close_owner is not None and not _close_owner.locked(db,gateway=self.g,scope=scope,writer_term=writer_term):
+                return BalancePollResult("BALANCE_CLOSE_OWNER_UNPROVEN")
             db.execute(tbl.update().where(where).values(active_token=token,lease_until_ms=stamp+30_000,
                 physical_token=token,physical_epoch=scope.epoch,physical_term=writer_term,physical_kind="POLL"))
         # No DB lock is held across the isolated GET. Source failure must not
@@ -169,6 +174,15 @@ class IsolatedBalancePoll:
                     db.execute(tbl.update().where(where,tbl.c.physical_token==token).values(**self._physical_clear()))
                     return BalancePollResult("BALANCE_READ_SUPERSEDED")
                 current = writer and writer["epoch"] == scope.epoch and writer["term"] == writer_term
+                if _close_owner is not None and (not current or not _close_owner.locked(db,gateway=self.g,scope=scope,
+                        writer_term=writer_term,account=candidate if verified else None)):
+                    # Known synchronous callback returned. This exact token
+                    # alone retires, preserving prior generation/failure
+                    # counters. A newer WS owner does not inherit old CLOSE
+                    # observation, even before an execution writer change.
+                    db.execute(tbl.update().where(where,tbl.c.active_token==token,tbl.c.physical_token==token)
+                        .values(active_token=None,lease_until_ms=None,**self._physical_clear()))
+                    return BalancePollResult("BALANCE_CLOSE_OWNER_UNPROVEN")
                 if verified and current:
                     # A complete new GET supersedes older KR/US symbol evidence,
                     # including an omitted symbol and a read at the same clock.

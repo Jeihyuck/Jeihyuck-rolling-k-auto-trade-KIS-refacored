@@ -15,7 +15,7 @@ import sqlalchemy as sa
 
 from trader.settlement.core import SettlementConflict, canonical_settlement_key, _evidence_id
 from trader.settlement.schema import applications, evidence
-from .balance_poll import AccountCustodyRefreshResult, refresh_pb1_custody_from_account
+from .balance_poll import AccountCustodyRefreshResult, IsolatedBalancePoll
 from .recovery_sources import OriginalBook, OriginalBalance
 from .close_order_review import FinalOrderSnapshot, FinalOrder, compare_orders
 from .settlement_inbox import _decode_sell_receipt, _digest
@@ -74,6 +74,18 @@ def _current(driver,book=None,account=None):
     return effective
 
 
+@dataclass(frozen=True)
+class _CloseSourceOwner:
+    driver:object
+    def locked(self,conn,*,gateway,scope,writer_term,account=None):
+        d=self.driver
+        if not _stopped(d):return False
+        rt=d._rt
+        if rt._gateway is not gateway or rt._scope!=scope or rt._writer_term!=writer_term:return False
+        if not _retired(conn,d,lock=True):return False
+        return _current(d,account=account) is not None
+
+
 def _physical(g,scope,symbol):
     return dict(market=scope.market,account=sha256(scope.account.encode()).hexdigest(),symbol=symbol)
 
@@ -99,10 +111,15 @@ class _CloseZeroProof:
     book_ended:datetime
 
     def current(self):
-        return _current(self.driver,self.book,self.account) is not None
+        return (_stopped(self.driver) and type(self.before) is _BeforeZero
+                and type(self.book) is OriginalBook and type(self.account) is OriginalBalance
+                and _current(self.driver,self.book,self.account) is not None)
 
     def locked(self,conn,*,g,cash,scope,writer_term,row,orderable,balance_fence):
-        d=self.driver;rt=d._rt;b=self.before;now=_current(d,self.book,self.account)
+        d=self.driver;b=self.before
+        if (not _stopped(d) or type(b) is not _BeforeZero or type(self.book) is not OriginalBook
+                or type(self.account) is not OriginalBalance):return False
+        rt=d._rt;now=_current(d,self.book,self.account)
         if (now is None or rt._gateway is not g or rt._cash_gate is not cash or rt._scope!=scope
                 or rt._writer_term!=writer_term or row["symbol"]!=b.symbol or row["revision"]!=b.revision
                 or row["snapshot_id"]!=b.snapshot_id or row["holding"]!=0 or row["orderable"]!=0
@@ -126,7 +143,7 @@ class _CloseZeroProof:
         poll=g.balance_poll_state
         current_source=conn.execute(sa.select(poll).where(g._where(poll,key))).mappings().one_or_none()
         if current_source is None or any(current_source[name] is not None for name in (
-                "active_token","lease_until_ms","physical_token","physical_epoch","physical_term","physical_kind")):
+                "active_token","lease_until_ms","physical_token","physical_process_owner","physical_epoch","physical_term","physical_kind")):
             return False
         if scope.market=="US":
             roster=dict(observed=self.account.observed_at.isoformat(),rows_sha256=self.account.rows_sha256,
@@ -168,7 +185,8 @@ class _CloseZeroProof:
             .where(g._where(r,physical),r.c.terminal.is_(True),r.c.filled==r.c.requested,
                 a.c.env=="practice",a.c.market==scope.market,a.c.account_id==key["account"],
                 a.c.trading_epoch_id==scope.epoch,a.c.strategy_owner==b.owner,a.c.lifecycle_id==b.lifecycle,
-                a.c.trade_date==scope.trading_date,a.c.active_attempt_id.is_(None),
+                a.c.trade_date==scope.trading_date,a.c.active_attempt_id.is_(None),a.c.action_state=="SATISFIED",
+                a.c.target_qty==r.c.requested,a.c.cumulative_filled_qty==r.c.filled,a.c.remaining_target_qty==0,
                 t.c.action_key==r.c.action_key,t.c.authoritative.is_(True),t.c.attempt_state=="FILLED",
                 g._where(k,physical),k.c.side=="SELL",k.c.trade_date==scope.trading_date,
                 k.c.client_key==r.c.client_key)).mappings().all()
@@ -177,8 +195,10 @@ class _CloseZeroProof:
         # stay unresolved rather than inferring which event made custody flat.
         if len(candidates)!=1:return False
         x=candidates[0]
-        if (not isinstance(x["ack_digest"],str) or len(x["ack_digest"])!=64
-                or any(ch not in "0123456789abcdef" for ch in x["ack_digest"])):return False
+        # Existing ACK binding treats this proof ID as opaque; it is not a
+        # digest of fetched broker pages. Exact raw ACK/receipt/original order
+        # and priced economic linkage below supply the stronger evidence.
+        if not isinstance(x["ack_digest"],str) or not x["ack_digest"]:return False
         exact=[o for o in self.book.rows if o.symbol==b.symbol and o.side=="SELL" and o.exchange==x["exchange"]
             and receipt_order_identity(scope.market,b.owner,o.order_no)==receipt_order_identity(scope.market,b.owner,x["broker_order_no"])
             and o.requested==o.filled==x["requested"] and not o.cancelled and not o.open_qty]
@@ -230,29 +250,41 @@ def refresh_owned_close_zero(driver,*,read_balance,read_original):
     key={k:v for k,v in _physical(g,scope,"").items() if k!="symbol"}
     c,b=g.custody,g.binding
     symbols=rt._workset.pb1_holdings-rt._workset.infinite_holdings-{"TQQQ","122630"}
+    def pending_zero(db):
+        return db.execute(sa.select(c.c.symbol,c.c.revision,c.c.snapshot_id,c.c.uncertain_reason,b.c.owner,b.c.lifecycle)
+            .select_from(c.join(b,sa.and_(c.c.market==b.c.market,c.c.account==b.c.account,c.c.symbol==b.c.symbol)))
+            .where(g._where(c,key),b.c.epoch==scope.epoch,c.c.symbol.in_(symbols),c.c.holding==0,c.c.orderable==0,
+                c.c.uncertain.is_(True),c.c.uncertain_reason.in_(("FILL_REQUIRES_FRESH_CUSTODY","TERMINAL_REQUIRES_FRESH_CUSTODY")))).all()
+    with g.engine.connect() as db:
+        if not pending_zero(db):return AccountCustodyRefreshResult("CLOSE_NO_ZERO_CANDIDATES")
+    def owner_current():
+        if _current(driver) is None:return False
+        with g.engine.connect() as db:return _retired(db,driver,lock=False)
     def original(read_scope):
-        if read_scope!=scope or _current(driver) is None:raise ValueError("close scope lost")
-        # Captured within the actual one-account poll lease BEFORE original
-        # callbacks. Positive route's original revision capture is unchanged.
+        if read_scope!=scope or not owner_current():raise ValueError("retired close scope lost")
+        # Revisions are captured within the actual one-account poll lease,
+        # BEFORE source callbacks. This close-only primitive never touches
+        # positive sibling custody; the existing intraday route is unchanged.
         with g.engine.connect() as db:
-            rows=db.execute(sa.select(c.c.symbol,c.c.revision,c.c.snapshot_id,c.c.uncertain_reason,b.c.owner,b.c.lifecycle)
-                .select_from(c.join(b,sa.and_(c.c.market==b.c.market,c.c.account==b.c.account,c.c.symbol==b.c.symbol)))
-                .where(g._where(c,key),b.c.epoch==scope.epoch,c.c.symbol.in_(symbols),c.c.holding==0,c.c.orderable==0,
-                    c.c.uncertain.is_(True),c.c.uncertain_reason.in_(("FILL_REQUIRES_FRESH_CUSTODY","TERMINAL_REQUIRES_FRESH_CUSTODY")))).all()
+            rows=pending_zero(db)
         for r in rows:candidates.setdefault(r.symbol,[]).append(_BeforeZero(r.symbol,r.revision,r.snapshot_id,r.owner,r.lifecycle,r.uncertain_reason))
+        if not owner_current():raise ValueError("retired close ownership lost")
         if candidates:
             captured["book_started"]=gate.clock()
-            captured["book"]=read_original(read_scope)
+            try:captured["book"]=read_original(read_scope)
+            except Exception:captured["book"]=None
             captured["book_ended"]=gate.clock()
+        if not owner_current():raise ValueError("retired close ownership lost")
         account=read_balance(read_scope);captured["account"]=account
         return account
-    result=refresh_pb1_custody_from_account(gateway=g,custody_refresh=rt._custody_refresh,
-        workset=rt._workset,writer_term=rt._writer_term,clock=gate.clock,read_balance=original)
+    polled=IsolatedBalancePoll(g,gate.clock).poll(scope=scope,writer_term=rt._writer_term,read_balance=original,
+        _close_owner=_CloseSourceOwner(driver))
+    result=AccountCustodyRefreshResult(polled.status,retry_after_seconds=polled.retry_after_seconds,
+        source_observed_at=polled.balance.observed_at if polled.balance is not None else None,source_token=polled.source_token)
     if result.source_status!="BALANCE_SOURCE_VERIFIED":return result
-    outcomes=dict(result.outcomes);snapshots=list(result.snapshots)
+    outcomes={};snapshots=[]
     book=captured.get("book");account=captured.get("account")
     for symbol,rows in sorted(candidates.items()):
-        if outcomes.get(symbol)!="BALANCE_OWNER_UNPROVEN":continue
         outcomes[symbol]="CLOSE_ZERO_PROOF_UNPROVEN"
         if (len(rows)!=1 or rows[0].owner!=_owner(scope.market)
                 or type(book) is not OriginalBook or type(account) is not OriginalBalance):continue
