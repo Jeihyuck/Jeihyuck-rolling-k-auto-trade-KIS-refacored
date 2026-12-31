@@ -338,7 +338,10 @@ class DurableExecutionClaimRepo:
         authoritative: bool,
         _conn: Any = None,
         _native_us_tp_pre_io: dict | None = None,
+        _verified_us_terminal_sell_scope: Any = None,
     ) -> ExecutionClaimSnapshot:
+        if _native_us_tp_pre_io is not None and _verified_us_terminal_sell_scope is not None:
+            raise ValueError("US_CLAIM_MUTUALLY_EXCLUSIVE_OBSERVATION_PROOFS")
         state = str(state or "").strip().upper()
         if state not in {
             "CREATED", "SUBMITTED", "ACKED", "UNRESOLVED", "PARTIALLY_FILLED",
@@ -358,11 +361,26 @@ class DurableExecutionClaimRepo:
                     cumulative_filled_qty=cumulative_filled_qty,
                     authoritative=authoritative, _conn=conn,
                     _native_us_tp_pre_io=_native_us_tp_pre_io,
+                    _verified_us_terminal_sell_scope=_verified_us_terminal_sell_scope,
                 )
         conn = _conn
         action_row = conn.execute(
             sa.select(actions).where(actions.c.action_key == key).with_for_update()
         ).mappings().one_or_none()
+        us_terminal_replay = False
+        if (
+            _verified_us_terminal_sell_scope is not None
+            and conn.dialect.name=="postgresql"
+            and actions.name=="us_execution_claims"
+            and os.getenv("WSL_RUN_MARKET","").upper()=="US"
+            and os.getenv("KIS_ENV")=="practice"
+            and os.getenv("US_RECONCILE_COMPLETED_CLAIM_NOOP","1")=="1"
+        ):
+            from trader.us.execution.completed_claim_replay import claim_eligible
+            us_terminal_replay = claim_eligible(
+                action_row,_verified_us_terminal_sell_scope,state=state,
+                observed_qty=observed_qty,authoritative=authoritative,
+            )
         # The action row is already locked. For exact completed KR practice
         # PB1 SELL replay, obtain the previously separate latest-attempt and
         # other-attempt history reads from the same PostgreSQL statement that
@@ -481,12 +499,22 @@ class DurableExecutionClaimRepo:
             if native_tp:
                 raise RuntimeError("US_TP_NATIVE_SUBMIT_ATTEMPT_FENCED")
             raise RuntimeError("execution action or submit attempt not found")
+        us_history = None
+        if us_terminal_replay:
+            from trader.us.execution.completed_claim_replay import attempt_eligible, fresh_history
+            us_terminal_replay = attempt_eligible(attempt_row,_verified_us_terminal_sell_scope)
+            if us_terminal_replay:
+                us_history = fresh_history(
+                    conn,action_key=key,scope=_verified_us_terminal_sell_scope,
+                )
         if native_tp_compact:
             native_history = attempt_row["_us_tp_submit_history"]
             if (not isinstance(native_history,(list,tuple)) or len(native_history)!=5
                     or native_history[0] is None or native_history[4] is None):
                 raise RuntimeError("US_TP_NATIVE_SUBMIT_HISTORY_UNVERIFIED")
             superseded = int(native_history[0]) != int(attempt_row["attempt_no"])
+        elif us_history is not None:
+            superseded = us_history[0] != str(attempt_id)
         elif compact_history:
             history_projection = attempt_row["_kr_attempt_history"]
             if (not isinstance(history_projection, (list, tuple))
@@ -598,6 +626,8 @@ class DurableExecutionClaimRepo:
             prior_ordinals=sorted(int(p["attempt_no"]) for p in previous_rows)
             native_history_contiguous = (len(prior_ordinals)==int(attempt_row["attempt_no"])-1
                     and all(no==index for index,no in enumerate(prior_ordinals,1)))
+        elif us_history is not None:
+            has_other_attempts, known_other = us_history[1], us_history[2]
         elif compact_history:
             has_other_attempts = int(history_projection[1]) != 0
             known_other = int(history_projection[2])
@@ -682,6 +712,24 @@ class DurableExecutionClaimRepo:
             and str(action_row["strategy_owner"]) == "PB1"
             and str(action_row["action"]).startswith("SELL:")
             and not superseded and not has_other_attempts and not overfilled
+            and state == attempt_state == str(attempt_row["attempt_state"]) == "FILLED"
+            and authoritative and bool(attempt_row["authoritative"])
+            and cumulative_filled_qty is not None
+            and int(cumulative_filled_qty) == observed_qty == previous == requested == target
+            and total == action_row["cumulative_filled_qty"] == target
+            and remaining == action_row["remaining_target_qty"] == 0
+            and action_state == action_row["action_state"] == "SATISFIED"
+            and active_attempt_id is None and action_row["active_attempt_id"] is None
+        ):
+            return self._snapshot(action_row)
+
+        # Native US TP replay may retain prior durable claim state only after
+        # the actual fill/TP transaction has verified same receipt scope, and
+        # all earlier attempts have exact no-HTTP evidence. Do not use the
+        # generic history SUM(NULL)=0 as no-send proof.
+        if (
+            us_history is not None and us_history[3]
+            and not superseded and not overfilled
             and state == attempt_state == str(attempt_row["attempt_state"]) == "FILLED"
             and authoritative and bool(attempt_row["authoritative"])
             and cumulative_filled_qty is not None

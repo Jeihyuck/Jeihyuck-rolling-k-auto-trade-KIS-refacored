@@ -52,6 +52,7 @@ class RealtimeQuote:
     stck_cntg_hour: str | None = None
     wghn_avrg_stck_prc: float | None = None
     stck_bsop_date: str | None = None
+    us_native_clock: dict | None = None
 
     def as_dict(self) -> dict[str, Any]:
         age = max(0.0, time.time() - self.received_at)
@@ -79,6 +80,8 @@ class RealtimeQuote:
                 "age_sec": age,
             },
         }
+        if self.market == "US" and self.us_native_clock:
+            result.update(self.us_native_clock)
         if self.market == "KR":
             if self.acml_vol is not None:
                 result["acml_vol"] = self.acml_vol
@@ -369,6 +372,10 @@ class KisWebSocketPriceService:
                 return None, "QUOTE_STALE"
             out = quote.as_dict()
             out["age_sec"] = age
+            # Connection identity comes from this exact locked read, not
+            # the collector process lifetime (which can survive reconnect).
+            if self._connection_generation:
+                out["ws_connection_generation"] = self._connection_generation
             return out, "OK"
 
     def wait_for_fresh_quote(
@@ -404,10 +411,19 @@ class KisWebSocketPriceService:
         stck_cntg_hour: str | None = None,
         wghn_avrg_stck_prc: float | None = None,
         stck_bsop_date: str | None = None,
+        us_native_clock: dict | None = None,
     ) -> None:
         if not last or float(last) <= 0:
             return
         normalized = self._normalize_symbol(market, symbol)
+        verified_native_clock = None
+        if str(market).upper()=="US" and isinstance(us_native_clock,dict):
+            from trader.marketdata.us_native_trade_clock import native_us_trade_clock
+            verified_native_clock=native_us_trade_clock(
+                exchange=exchange, local_day=us_native_clock.get("native_local_date"),
+                local_time=us_native_clock.get("native_local_time"),
+                kst_day=us_native_clock.get("native_kst_date"),
+                kst_time=us_native_clock.get("native_kst_time"))
         quote = RealtimeQuote(
             market=str(market).upper(),
             symbol=normalized,
@@ -427,6 +443,7 @@ class KisWebSocketPriceService:
                 if stck_bsop_date and len(str(stck_bsop_date)) == 8
                 and str(stck_bsop_date).isdigit() else None
             ),
+            us_native_clock=verified_native_clock,
         )
         with self._lock:
             self._quotes[(quote.market, quote.symbol)] = quote
@@ -1108,7 +1125,7 @@ class KisWebSocketPriceService:
             exchange = "NYSE"
         elif exchange_probe.startswith("DAMS"):
             exchange = "AMEX"
-        return {
+        parsed = {
             "market": "US",
             "symbol": cls._normalize_symbol("US", symbol_field),
             "last": last,
@@ -1116,6 +1133,23 @@ class KisWebSocketPriceService:
             "ask": cls._number(fields[ask_idx]),
             "exchange": exchange,
         }
+        # Only a complete known native layout may supply an exchange event
+        # clock. Price-only compatibility frames still work as before, but
+        # receipt timestamps never become an invented exchange timestamp.
+        expected_width = 26 if legacy_layout else 25
+        exact_fields = (len(fields)==expected_width
+                        or (len(fields)==expected_width+1 and fields[-1]==""))
+        if exact_fields:
+            from trader.marketdata.us_native_trade_clock import native_us_trade_clock
+            offset=4 if legacy_layout else 3
+            native=native_us_trade_clock(
+                exchange=exchange,
+                local_day=fields[offset],local_time=fields[offset+1],
+                kst_day=fields[offset+2],kst_time=fields[offset+3],
+            )
+            if native is not None:
+                parsed["us_native_clock"]=native
+        return parsed
 
 
 _service = KisWebSocketPriceService()

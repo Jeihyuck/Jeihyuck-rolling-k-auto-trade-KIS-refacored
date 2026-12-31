@@ -739,7 +739,8 @@ def replay_order_journal(trade_date: str, session_run_id: str | None = None,
                          active_claims_only: bool = False,
                          deadline_monotonic: float | None = None,
                          active_claim_offset: int = 0,
-                         active_claim_date_scope: str = "all") -> dict:
+                         active_claim_date_scope: str = "all",
+                         historical_ack_boundary_phase: str | None = None) -> dict:
     """Restore broker truth without resubmission.
 
     An optional pre-route deadline defers work, never resolves a claim. Full
@@ -748,6 +749,11 @@ def replay_order_journal(trade_date: str, session_run_id: str | None = None,
     def budget_available() -> bool:
         return deadline_monotonic is None or time.monotonic() < deadline_monotonic
 
+    if historical_ack_boundary_phase is not None and (
+            historical_ack_boundary_phase not in {"AM_START", "CLOSE"}
+            or active_claim_date_scope != "historical" or not active_claims_only
+            or not include_active_claims or deadline_monotonic is None):
+        raise ValueError("historical_ack_evidence_requires_a_bounded_session_boundary")
     if active_claim_date_scope not in {"all", "current", "historical"}:
         raise ValueError("invalid_active_claim_date_scope")
     if active_claim_date_scope == "historical" and not active_claims_only:
@@ -766,6 +772,7 @@ def replay_order_journal(trade_date: str, session_run_id: str | None = None,
     active_attempt_keys: set[tuple[str, str]] = set()
     active_claim_by_attempt: dict[tuple[str, str], dict | None] = {}
     historical_ack_observations: list[dict] = []
+    historical_ack_boundary_contexts: list[tuple] = []
     if include_active_claims:
         try:
             from trader.us.db.repos import load_active_execution_claim_attempts
@@ -1098,6 +1105,8 @@ def replay_order_journal(trade_date: str, session_run_id: str | None = None,
                     if observation is not None:
                         historical_ack_observations.append(observation)
                         logger.info("[US_ORDER_JOURNAL][HISTORICAL_ACK_PREVIEW] evidence=%s", observation)
+                        if historical_ack_boundary_phase is not None:
+                            historical_ack_boundary_contexts.append((observation, claim, submitted, order_events))
                 logger.error(
                     "[US_ORDER_JOURNAL][ORIGINAL_SCOPE_UNVERIFIED] symbol=%s "
                     "side=%s type=%s action=KEEP_CLAIM_FENCED_NO_REBIND",
@@ -1508,6 +1517,23 @@ def replay_order_journal(trade_date: str, session_run_id: str | None = None,
             )
             counts["failed_count"]+=1; unresolved_symbol_sides.append([symbol,side])
             append_order_event("JOURNAL_REPLAY_FAILED",latest,raw_response={"error":str(exc)})
+    # Supplemental custody/BUY diagnostics may use only the *remaining* old
+    # claim replay budget, after every existing replay candidate was handled.
+    # Neither a native observation nor a quantity match clears the original
+    # identity fence. This cache lives only within one boundary replay.
+    if historical_ack_boundary_contexts:
+        from trader.us.execution.historical_ack_boundary_evidence import collect_boundary_evidence
+        custody_cache = {}
+        for obs, claim, submitted, attempt_events in historical_ack_boundary_contexts:
+            evidence = collect_boundary_evidence(
+                observation=obs, claim=claim, submitted=submitted, events=attempt_events,
+                today=trade_date, provider=provider, snapshots_by_day=original_ack_snapshots_by_day,
+                custody_cache=custody_cache, deadline=deadline_monotonic,
+            )
+            obs["boundary_evidence"] = evidence
+            logger.info("[US_ORDER_JOURNAL][HISTORICAL_ACK_BOUNDARY_EVIDENCE] "
+                        "phase=%s symbol=%s evidence=%s", historical_ack_boundary_phase,
+                        obs.get("symbol"), evidence)
     confirmed=sum(counts[k] for k in ("broker_full_fill_count","broker_partial_fill_count","broker_unfilled_ack_count","broker_rejected_count"))
     unresolved=counts["broker_unknown_count"]+counts["identity_mismatch_count"]+counts["failed_count"]
     status="ERROR" if counts["failed_count"] else "UNRESOLVED" if unresolved or (counts["db_ack_restored_count"] and not confirmed) else "OK"
@@ -1533,6 +1559,7 @@ def report_historical_order_recovery(*, provider: Any, trade_date: str, phase: s
             active_claims_only=True,
             active_claim_date_scope="historical",
             deadline_monotonic=deadline,
+            historical_ack_boundary_phase=phase if phase in {"AM_START", "CLOSE"} else None,
         )
     except Exception as exc:
         result = {"status": "ERROR", "unresolved_count": 1, "error": type(exc).__name__}

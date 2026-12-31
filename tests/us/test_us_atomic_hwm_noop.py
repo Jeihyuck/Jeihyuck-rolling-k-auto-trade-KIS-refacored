@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import os
 import statistics
+import random
 import time
 import uuid
 from unittest.mock import patch
@@ -155,10 +156,14 @@ def stats(values):
             "p95_ms":v[(95*len(v)+99)//100-1],"max_ms":max(v)}
 
 
-def replay(e,symbols,flag,*,price=99.5):
+def replay(e,symbols,flag,*,price=99.5,delay_sql=.002,delay_checkout=.001):
     calls={"cursor":0,"checkout":0};callbacks=[]
-    def count(*a):calls["cursor"]+=1;time.sleep(.002)
-    def checkout(*a):calls["checkout"]+=1;time.sleep(.001)
+    def count(*a):
+        calls["cursor"]+=1
+        if delay_sql:time.sleep(delay_sql)
+    def checkout(*a):
+        calls["checkout"]+=1
+        if delay_checkout:time.sleep(delay_checkout)
     sa.event.listen(e,"before_cursor_execute",count);sa.event.listen(e,"checkout",checkout)
     try:
         with patch.dict(os.environ,{"US_ATOMIC_HWM_NOOP_ENABLED":flag}):
@@ -175,28 +180,49 @@ def replay(e,symbols,flag,*,price=99.5):
 def test_native_snapshot_same_read_only_hwm_same_risk_and_exit_decisions_5_10_15():
     with fixture_db() as (e,_):
         for n in (5,10,15):
-            symbols=SYMS[:n]; samples={"0":[],"1":[]}; counts={}
+            symbols=SYMS[:n]
             # Fixed 8 candidate workload remains unchanged; this benchmark only
             # times the actual snapshot preparation, not their BUY evaluations.
             candidates=[{"symbol":s,"side":"BUY"} for s in
                         list(symbols[:4])+["EXAA","EXBB","EXCC","EXDD"]]
             assert len(candidates)==8
-            for repeat in range(4):
-                pair={}
-                for flag in ("0","1"):
-                    seed(e,symbols);pair[flag]=replay(e,symbols,flag)
-                    if repeat:samples[flag].append(pair[flag][-1])
-                a,b=pair["0"],pair["1"]
-                assert a[:3]==b[:3]
-                assert a[3]["checkout"]==2*n and b[3]["checkout"]==n
-                assert b[3]["cursor"]<a[3]["cursor"]
-                counts={f:pair[f][3] for f in ("0","1")}
-            assert stats(samples["1"])["mean_ms"] < stats(samples["0"])["mean_ms"]
-            assert stats(samples["1"])["p95_ms"] < stats(samples["0"])["p95_ms"]
-            print("US_ATOMIC_HWM_ACTUAL_SNAPSHOT_SYNTHETIC",{
-                "holdings":n,"unchanged_candidates":8,"repeats":3,
-                "delay_sql_ms":2,"delay_checkout_ms":1,"counts":counts,
-                "baseline":stats(samples["0"]),"optimized":stats(samples["1"])})
+            # Keep the original real elapsed-time gate with its exact delay
+            # model. Three repeats made nearest-rank P95 the single worst
+            # sample. Balanced reproducible random ordering removes the
+            # fixed baseline-first bias; no retry, trimming or outlier removal.
+            for delay_sql,delay_checkout,repeats in ((.002,.001,24),(0,0,12)):
+                samples={"0":[],"1":[]}; counts={}; deltas=[]
+                schedule=[("0","1"),("1","0")]*(repeats//2)
+                random.Random(20261231+n).shuffle(schedule)
+                # One warmup for each orientation, excluded a priori.
+                for repeat,order in enumerate([("0","1"),("1","0")]+schedule):
+                    pair={}
+                    for flag in order:
+                        seed(e,symbols)
+                        pair[flag]=replay(e,symbols,flag,delay_sql=delay_sql,
+                                          delay_checkout=delay_checkout)
+                        if repeat>=2:samples[flag].append(pair[flag][-1])
+                    a,b=pair["0"],pair["1"]
+                    assert a[:3]==b[:3]
+                    assert a[3]["checkout"]==2*n and b[3]["checkout"]==n
+                    assert b[3]["cursor"]<a[3]["cursor"]
+                    actual={f:pair[f][3] for f in ("0","1")}
+                    if counts:assert counts==actual
+                    counts=actual
+                    if repeat>=2:deltas.append(a[-1]-b[-1])
+                baseline=stats(samples["0"]); optimized=stats(samples["1"])
+                print("US_ATOMIC_HWM_ACTUAL_SNAPSHOT_SYNTHETIC",{
+                    "holdings":n,"unchanged_candidates":8,"repeats":repeats,
+                    "delay_sql_ms":delay_sql*1000,"delay_checkout_ms":delay_checkout*1000,
+                    "counts":counts,"baseline":baseline,"optimized":optimized,
+                    "paired_wins":sum(d>0 for d in deltas),
+                    "paired_delta_ms":stats(deltas),"raw_ms":samples})
+                # Zero-delay local host data is a separate observation; the
+                # original controlled-delay gate remains strict on measured
+                # wall mean AND nearest-rank P95, not synthetic arithmetic.
+                if delay_sql:
+                    assert optimized["mean_ms"] < baseline["mean_ms"]
+                    assert optimized["p95_ms"] < baseline["p95_ms"]
 
 
 def test_new_high_and_confirmed_soft_breach_still_same_after_atomic_path():

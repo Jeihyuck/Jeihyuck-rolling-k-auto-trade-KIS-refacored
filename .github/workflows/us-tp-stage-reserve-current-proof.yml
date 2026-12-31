@@ -5,6 +5,7 @@ on:
     paths:
       - 'trader/us/db/repos.py'
       - 'tests/us/test_us_tp_stage_reserve_current_proof_20261231.py'
+      - 'tests/us/test_us_combined_claim_proof_exclusivity_20261231.py'
       - '.github/workflows/us-tp-stage-reserve-current-proof.yml'
 permissions:
   contents: read
@@ -48,5 +49,5 @@ jobs:
                       raise RuntimeError("External socket blocked in isolated TP reservation test")
           sys.addaudithook(guard)
           import pytest
-          raise SystemExit(pytest.main(["-q","-s","tests/us/test_us_tp_stage_reserve_current_proof_20261231.py"]))
+          raise SystemExit(pytest.main(["-q","-s","tests/us/test_us_tp_stage_reserve_current_proof_20261231.py","tests/us/test_us_combined_claim_proof_exclusivity_20261231.py"]))
           PY
