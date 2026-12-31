@@ -108,7 +108,7 @@ def _admit_refreshed_pb1_buy(runtime,*,proof,snapshot,capacity_per_symbol,requir
                     or writer is None or writer["term"]!=term or writer["epoch"]!=scope.epoch
                     or custody is None or custody["snapshot_id"]!=snapshot or custody["uncertain"] is not False
                     or not 0<custody["holding"]<=obs.cumulative_qty or not 0<=custody["orderable"]<=custody["holding"]
-                    or not account_balance_current(custody,scope,ident,term,clock)):
+                    or not account_balance_current(custody,scope,ident,term,clock,conn=c,gateway=g)):
                 raise _Denied()
             if require_unique:
                 # Recheck the exact discovery candidate under the same
@@ -150,7 +150,7 @@ def _admit_refreshed_pb1_buy(runtime,*,proof,snapshot,capacity_per_symbol,requir
                 c.execute(inbox.symbols.insert().values(lane_key=key,symbol=symbol))
                 c.execute(inbox.lanes.update().where(inbox.lanes.c.key==key).values(capacity=capacity))
             if (not runtime._protection.window.allows(scope,Lane.PB1_PROTECTION,clock())
-                    or not account_balance_current(custody,scope,ident,term,clock)):raise _Denied()
+                    or not account_balance_current(custody,scope,ident,term,clock,conn=c,gateway=g)):raise _Denied()
         # Only after durable registration. Do not prune other held symbols,
         # modify the PREP candidates, or reclassify the dedicated sleeve.
         with runtime._new_holding_lock:

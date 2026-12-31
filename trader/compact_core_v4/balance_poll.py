@@ -24,6 +24,7 @@ class BalancePollResult:
     status: str
     balance: OriginalBalance | None = None
     retry_after_seconds: float = 0.0
+    source_token: str | None = None
 
 
 @dataclass(frozen=True)
@@ -150,8 +151,18 @@ class IsolatedBalancePoll:
                 return BalancePollResult("BALANCE_READ_SUPERSEDED")
             current = writer and writer["epoch"] == scope.epoch and writer["term"] == writer_term
             if verified and current:
-                db.execute(tbl.update().where(where).values(active_token=None,lease_until_ms=None,failures=0,next_ms=0))
-                return BalancePollResult("BALANCE_SOURCE_VERIFIED", candidate)
+                # A complete new GET supersedes older KR/US symbol evidence,
+                # including an omitted symbol and a read at the same clock.
+                # No new token on intentional skip or failed/partial GET.
+                source_token=token
+                source_digest=None
+                if source_token is not None:
+                    from .balance_custody_evidence import account_source_digest
+                    source_digest=account_source_digest(scope,writer_term,source_token,
+                        candidate.observed_at.isoformat(),candidate.rows_sha256)
+                db.execute(tbl.update().where(where).values(active_token=None,lease_until_ms=None,failures=0,next_ms=0,
+                                                            verified_token=source_token,verified_source_digest=source_digest))
+                return BalancePollResult("BALANCE_SOURCE_VERIFIED", candidate,source_token=source_token)
             if circuit_ms is not None and current:
                 # A valid local denial reports an already-existing horizon.
                 # This lease could only be acquired after earlier pacing
@@ -163,8 +174,13 @@ class IsolatedBalancePoll:
                 failures = min(row["failures"]+1,5)
                 delay = min(60,5*2**(failures-1))
                 next_ms=max(stamp,end_ms)+delay*1000
+            # A newly attempted KR read, failed/partial or exact circuit
+            # refusal, invalidates old account-derived authority. Deferral
+            # returns above without changing the source generation.
+            invalidated=(dict(verified_token=None,verified_source_digest=None)
+                         if scope.market=="KR" else {})
             db.execute(tbl.update().where(where).values(active_token=None,lease_until_ms=None,failures=failures,
-                                                        next_ms=next_ms))
+                                                        next_ms=next_ms,**invalidated))
         return BalancePollResult("BALANCE_SOURCE_CIRCUIT_OPEN" if circuit_ms is not None and current
             else "BALANCE_SOURCE_UNVERIFIED",retry_after_seconds=(next_ms-end_ms)/1000)
 
@@ -236,7 +252,7 @@ def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_te
                 expected_revision=row.revision,previous_snapshot_id=row.snapshot_id,
                 new_snapshot_id=snapshot,broker_holding=native.holding,
                 broker_orderable=native.orderable,verified_fresh_custody=True,
-                _balance_fence=(clock,observed,owner,row.lifecycle))
+                _balance_fence=(clock,observed,owner,row.lifecycle,result.source_token,result.balance.rows_sha256))
             if status=="CUSTODY_REFRESHED_NO_ORDER_AUTHORITY":snapshots.append((symbol,snapshot))
         outcomes.append((symbol,status))
     return AccountCustodyRefreshResult(result.status,tuple(outcomes),tuple(snapshots))

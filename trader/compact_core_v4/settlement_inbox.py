@@ -317,7 +317,7 @@ class IsolatedSettlementInbox:
         return True
 
     def receive(self, *, identity: SemanticActionIdentity, symbol: str, attempt_id: str,
-                observation: SettlementObservation, authoritative_fill: bool, _native_kr_book_proof=None) -> str:
+                observation: SettlementObservation, authoritative_fill: bool, _native_kr_book_proof=None, _skip_us_exact_replay=False) -> str:
         if authoritative_fill is not True or not isinstance(observation,SettlementObservation):
             raise SettlementConflict("ISOLATED_NATIVE_FILL_UNPROVEN")
         physical=self._physical(identity,symbol)
@@ -331,7 +331,7 @@ class IsolatedSettlementInbox:
             if not isinstance(observation,ExactKRCumulativeSellObservation) or not verify_native_kr_book_proof(_native_kr_book_proof,body=body):
                 raise SettlementConflict("ISOLATED_KR_BOOK_PROOF_UNPROVEN")
             if self._exact_terminal_kr_pb1_replay(identity,physical,attempt_id,observation,body,digest):return digest
-        elif self._exact_terminal_us_standard_replay(identity,physical,attempt_id,observation,body,digest):return digest
+        elif not _skip_us_exact_replay and self._exact_terminal_us_standard_replay(identity,physical,attempt_id,observation,body,digest):return digest
         with self.engine.begin() as conn:
             self._locked_scope(conn,physical,identity.trading_epoch_id)
             self._check_observation(conn,identity,physical,attempt_id,observation,receiving=True,native_proof=_native_kr_book_proof,body=body)
