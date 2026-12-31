@@ -47,7 +47,7 @@ jobs:
           sys.path.insert(0,"tests/compact_core_v4_db")
           suite=unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:])
           result=unittest.TextTestRunner(verbosity=2).run(suite)
-          assert result.wasSuccessful() and not result.skipped
+          assert result.wasSuccessful() and not result.skipped and result.testsRun==(7 if "test_us_ready_custody_batch" in sys.argv[1] else 1)
           PY
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true CC_V4_CUSTODY_PROFILE_LOAD=${{ matrix.load }} DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/ready_custody_runner.py" test_us_ready_custody_batch.ReadyCustodyBatchSafety
       - name: Same-input full native lifecycle, reversed paired 10 repeats each
