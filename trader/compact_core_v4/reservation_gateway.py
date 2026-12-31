@@ -98,10 +98,10 @@ class IsolatedReservationGateway:
             sa.Column("failures",sa.Integer,nullable=False),sa.Column("next_ms",sa.BigInteger,nullable=False),
             sa.Column("active_token",sa.String),sa.Column("lease_until_ms",sa.BigInteger),
             # Source read generation, never a quantity or order permission.
-            # Only successful complete US GETs advance it; old evidence from
+            # Only successful complete KR/US GETs advance it; old evidence from
             # a same-clock earlier read cannot masquerade as the latest book.
             sa.Column("verified_token",sa.String),sa.Column("verified_source_digest",sa.String(64)),
-            # Exact isolated verified full native source roster; not order authority.
+            # Exact isolated verified full native US source roster; not order authority.
             sa.Column("verified_roster",sa.JSON))
 
         self.ack_bindings = sa.Table("cc_v4_iso_ack", self.metadata,
@@ -293,7 +293,7 @@ class IsolatedReservationGateway:
             if inventory is None or inventory["uncertain"] or inventory["snapshot_id"] != custody_snapshot_id:
                 return blocked("CUSTODY_UNPROVEN")
             from .balance_custody_evidence import account_balance_current
-            if not account_balance_current(inventory,scope,identity,writer_term,_account_balance_clock):
+            if not account_balance_current(inventory,scope,identity,writer_term,_account_balance_clock,conn=conn,gateway=self):
                 return blocked("CUSTODY_UNPROVEN")
             if _kr_expected_custody is not None:
                 if (scope.market!="KR" or not ((identity.strategy_owner=="PB1" and symbol!="122630")

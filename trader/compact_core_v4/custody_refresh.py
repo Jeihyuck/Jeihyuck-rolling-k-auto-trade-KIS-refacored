@@ -61,14 +61,14 @@ class IsolatedCustodyRefresh:
                 # and per-symbol handoff must not install the earlier proof.
                 poll=self.g.balance_poll_state
                 source_digest=None
-                if scope.market=="US":
+                if scope.market in ("KR","US"):
                     from .balance_custody_evidence import account_source_digest
                     try:source_digest=account_source_digest(scope,writer_term,source_token,observed.isoformat(),rows_sha256)
                     except (ValueError,TypeError,AttributeError,OverflowError):return "BALANCE_SOURCE_SUPERSEDED"
                 source_current=(sa.exists(sa.select(poll.c.verified_token).where(self.g._where(poll,key),
                     poll.c.verified_token==source_token,poll.c.verified_source_digest==source_digest,
                     poll.c.failures==0,poll.c.active_token.is_(None)))
-                    if source_digest is not None else sa.literal(scope.market!="US"))
+                    if source_digest is not None else sa.literal(False))
                 guard=conn.execute(sa.select(
                     sa.func.count(),
                     sa.func.count(sa.case((sa.and_(binding.c.owner==owner,binding.c.lifecycle==lifecycle),1))),
@@ -114,7 +114,7 @@ class IsolatedCustodyRefresh:
                     owner=owner,lifecycle=lifecycle,epoch=scope.epoch,date=scope.trading_date.isoformat(),
                     term=writer_term,revision=row["revision"]+1,holding=broker_holding,orderable=broker_orderable,
                     observed=observed.isoformat())
-                if scope.market=="US":account_proof.update(source_token=source_token,source_digest=source_digest,rows_sha256=rows_sha256)
+                if scope.market in ("KR","US"):account_proof.update(source_token=source_token,source_digest=source_digest,rows_sha256=rows_sha256)
             conn.execute(self.g.custody.update().where(self.g._where(self.g.custody,physical)).values(
                 snapshot_id=new_snapshot_id,orderable=broker_orderable,uncertain=False,uncertain_reason=None,
                 revision=row["revision"]+1,account_source_proof=account_proof))
