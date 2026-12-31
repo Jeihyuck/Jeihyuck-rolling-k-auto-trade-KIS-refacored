@@ -215,7 +215,7 @@ def _prove_legacy_original(pos, native, *, scope, raw_account, legacy_reader):
 
 def observe_pb1_hard_stop(*, proof, native_roster, scope, raw_account, quotes,
                          balance_observed_mono, now_mono, now_epoch, revision_reader,
-                         monotonic=None, epoch_clock=None, legacy_reader=None):
+                         monotonic=None, epoch_clock=None, legacy_reader=None, native_generation_pair=None, native_quote_reader=None):
     """Return hard-only per-lifecycle evidence and wake hints; never an intent."""
     from trader.us.entry_exit_contract import contract_exit_config
     from trader.us.stop_policy_revision import scope_for_position, validated_revision
@@ -251,6 +251,10 @@ def observe_pb1_hard_stop(*, proof, native_roster, scope, raw_account, quotes,
         if not isinstance(revisions,dict):raise ValueError("revision proof")
     except Exception:
         return {**result,"status":"UNKNOWN_INPUT","unknown_symbols":sorted(set(unknown)|set(holdings))}
+    if native_quote_reader is not None:
+        try:quotes,native_generation_pair=native_quote_reader()
+        except Exception:quotes={};native_generation_pair=None
+        if native_generation_pair is None:quotes={}
     for pos in prepared:
         symbol=pos["symbol"]
         try:
@@ -262,6 +266,11 @@ def observe_pb1_hard_stop(*, proof, native_roster, scope, raw_account, quotes,
             evaluated_mono=monotonic() if monotonic is not None else now_mono
             evaluated_epoch=epoch_clock() if epoch_clock is not None else now_epoch
             q=quotes.get((symbol,pos["exchange"]))
+            if native_generation_pair is not None:
+                from trader.marketdata.us_native_trade_clock import proven_native_us_collector_quote
+                if not proven_native_us_collector_quote(q,symbol=symbol,exchange=pos["exchange"],
+                    expected_collector_generation=native_generation_pair[0],expected_connection_generation=native_generation_pair[1],now_epoch=evaluated_epoch):
+                    raise ValueError("native quote proof")
             price=float(q["last"]);asof=float(q["received_at"])
             if (not 0<=evaluated_mono-balance_observed_mono<=30 or not q.get("collector_generation") or q.get("source")!="KIS_WEBSOCKET_COLLECTOR"
                     or not math.isfinite(price) or price<=0 or not 0<=evaluated_epoch-asof<=5

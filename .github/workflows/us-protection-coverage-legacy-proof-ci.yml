@@ -1,8 +1,13 @@
 name: US Protection Coverage Legacy Original Proof
 on:
   pull_request:
-    branches: [dual-agent]
+    branches: [dual-agent, fix-us-native-protective-quote-refresh-1231]
     paths:
+      - trader/us/infinite/protection_runtime.py
+      - trader/us/runner/recovery_pb1_hard_stop.py
+      - trader/us/runner/trade_session_runner.py
+      - tests/us/test_us_pb1_recovery_hard_stop_20261230.py
+      - tests/us/test_us_tqqq_recovery_watch_20261230.py
       - trader/us/runner/protection_coverage.py
       - trader/us/runner/protection_coverage_store.py
       - trader/us/execution/us_legacy_nine_active_sell.py
@@ -40,10 +45,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - run: python -m pip install -r requirements.txt pytest
+      - name: Verify exact development stack intermediate raw tree
+        run: |
+          raw="$(git merge-tree --write-tree c3cda641f05463d4722510a16b3ed140ef2f0962 4edea8c161820f41a4ab40d693ae6357b0cafe6b)"
+          test "$raw" = "$(git rev-parse 9e266182a7ed50aaafd06ccfcec1331011fb19f7^{tree})"
       - name: Verified original bridge to production coverage producer
         run: |
           python -m pytest -q tests/us/test_us_protection_coverage_20261230.py tests/us/test_us_protection_coverage_store_20261230.py tests/us/test_us_legacy_nine_active_sell_20261111.py tests/us/test_us_legacy_coverage_postgres_20261231.py
+      - name: Independent hard-only recovery runtime and watcher
+        run: |
+          python -m pytest -q tests/us/test_us_pb1_recovery_hard_stop_20261230.py tests/us/test_us_tqqq_recovery_watch_20261230.py
+          PGPASSWORD=fixture psql -h localhost -U fixture -d coverage_fixture -v ON_ERROR_STOP=1 -c "CREATE ROLE postgres LOGIN SUPERUSER PASSWORD 'postgres'"
+          PGPASSWORD=fixture psql -h localhost -U fixture -d coverage_fixture -v ON_ERROR_STOP=1 -c "CREATE DATABASE tqqq_recovery OWNER postgres"
+          US_TQQQ_RECOVERY_TEST_PG=1 python -m pytest -q tests/us/test_us_pb1_recovery_hard_stop_20261230.py tests/us/test_us_tqqq_recovery_watch_20261230.py

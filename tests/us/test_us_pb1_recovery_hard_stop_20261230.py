@@ -150,8 +150,9 @@ class HardRecovery(unittest.TestCase):
         from trader.us.data_provider import normalize_us_balance
         from types import SimpleNamespace
         client=SimpleNamespace(get_us_balance=Mock(return_value=raw))
-        quote=Mock(return_value={("ABC","NASDAQ"):{"last":94,"received_at":1000,"source":"KIS_WEBSOCKET_COLLECTOR","collector_generation":"g"},
-                                ("TQQQ","NASDAQ"):{"last":56,"received_at":1000,"source":"KIS_WEBSOCKET_COLLECTOR","collector_generation":"g"}})
+        from tests.us.test_us_native_exit_quote_refresh_20261231 import native_wire
+        quote=Mock(return_value={("ABC","NASDAQ"):native_wire("ABC",94,1000,generation="g",connection="w",receive=1000),
+                                ("TQQQ","NASDAQ"):native_wire("TQQQ",56,1000,generation="g",connection="w",receive=1000)})
         def module(name,**values):
             m=ModuleType(name);m.__dict__.update(values);return m
         modules={
@@ -172,7 +173,7 @@ class HardRecovery(unittest.TestCase):
         self.assertTrue(handoff["all_readonly_lanes_observed"])
         self.assertEqual(handoff["full_protection"],"NOT_ASSESSED")
         client.get_us_balance.assert_called_once_with(force_refresh=True)
-        quote.assert_called_once_with([("TQQQ","NASDAQ"),("ABC","NASDAQ")],env="practice",max_age_sec=5,timeout_sec=.2)
+        quote.assert_called_once_with([("TQQQ","NASDAQ"),("ABC","NASDAQ")],env="practice",max_age_sec=5,timeout_sec=.2,require_native_clock=True)
 
     def test_exact_legacy_v2_observation_is_hard_only_never_order_authority(self):
         args=fixture()

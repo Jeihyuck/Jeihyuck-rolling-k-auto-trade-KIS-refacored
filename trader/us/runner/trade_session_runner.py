@@ -1935,7 +1935,7 @@ def run_trade_session(
             _paused_protective_watch_id = None
             _paused_advisory_last = {}
 
-            def _poll_tqqq_recovery(*, enabled, allow_wake=False):
+            def _poll_tqqq_recovery(*, enabled, allow_wake=False, active_gap=False):
                 nonlocal _tqqq_recovery_watch, _tqqq_recovery_wake_pending
                 if _cadence is None:
                     return None
@@ -1946,6 +1946,7 @@ def run_trade_session(
                             trade_date=trade_date,admitted_scope=session_account_scope)
                     if _tqqq_recovery_watch is None:
                         return None
+                    _tqqq_recovery_watch.configure_gap_mode(active_gap)
                     result=_tqqq_recovery_watch.poll(enabled=enabled)
                     if not enabled:
                         _tqqq_recovery_wake_pending=False
@@ -2696,7 +2697,8 @@ def run_trade_session(
                             _running_health_watch = ActiveWriterReadOnlyWatch(time_mod.monotonic)
                         def _observe_running_child():
                             nonlocal _running_recovery_observer
-                            _check_coverage()
+                            current_coverage = _check_coverage()
+                            active_gap = False
                             need_readonly = _verified_legacy_protection()
                             if _running_health_watch is not None:
                                 # A Stage4 failure can occur AFTER dispatch.
@@ -2709,13 +2711,14 @@ def run_trade_session(
                                         timeout_sec=0.1,poll_sec=0.05,
                                         health_max_age_seconds=float(os.getenv(
                                             "US_STAGE4_HEALTH_MAX_AGE_SEC","30")))
-                                need_readonly = need_readonly or _running_health_watch.needs_observer(
-                                    _shadow_reconcile_child,_probe_running_writer)
+                                active_gap = _running_health_watch.current_coverage_due(current_coverage)
+                                writer_unverified = _running_health_watch.needs_observer(_shadow_reconcile_child,_probe_running_writer)
+                                need_readonly = need_readonly or writer_unverified or active_gap
                             if need_readonly != _running_recovery_observer:
                                 logger.warning("[US_PROTECTION_COVERAGE][ACTIVE_CHILD_READONLY] enabled=%d order_authorized=0",
                                                int(need_readonly))
                             if need_readonly or _running_recovery_observer:
-                                _poll_tqqq_recovery(enabled=need_readonly,allow_wake=False)
+                                _poll_tqqq_recovery(enabled=need_readonly,allow_wake=False,active_gap=active_gap)
                             _running_recovery_observer = need_readonly
                             if _active_watch is not None:_active_watch()
                         try:

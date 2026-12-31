@@ -67,8 +67,14 @@ class TestRecoveryWatch(unittest.TestCase):
     def test_actual_runtime_readonly_adapter(self):
         account={"env":"practice","account_digest":SCOPE["account_id"]}
         client=SimpleNamespace(get_us_balance=Mock(return_value=raw_balance()))
-        quotes=Mock(return_value={("TQQQ","NASDAQ"):{"last":56,"received_at":1000,
-            "source":"KIS_WEBSOCKET_COLLECTOR","collector_generation":"fixture"}})
+        from tests.us.test_us_native_exit_quote_refresh_20261231 import native_wire
+        quotes=Mock(return_value={("TQQQ","NASDAQ"):native_wire("TQQQ",56,1000,generation="fixture",connection="w",receive=1000)})
+        from trader.marketdata.us_native_trade_clock import proven_native_us_collector_quote
+        from trader.us.infinite.protection_runtime import observe_tqqq_protection
+        clock=[1001.]
+        def wallclock():
+            clock[0]+=.01
+            return clock[0]
         from trader.us.data_provider import normalize_us_balance
         modules={
             "trader.account_state":mod("trader.account_state",get_account_key=lambda **kw:"fixture-raw"),
@@ -79,14 +85,31 @@ class TestRecoveryWatch(unittest.TestCase):
             "trader.us.data_provider":mod("trader.us.data_provider",USDataProvider=lambda offline:SimpleNamespace(_get_client=lambda:client),normalize_us_balance=normalize_us_balance),
             "trader.marketdata.us_ws_collector":mod("trader.marketdata.us_ws_collector",get_quotes_many=quotes),
         }
-        with patch.dict(sys.modules,modules), patch.dict(os.environ,{"KIS_ENV":"practice","WSL_RUN_MARKET":"US","US_SHARED_KIS_LIMITER_ENABLED":"1"}),patch.object(runtime,"read_native_cycle",return_value=fixture()["proof"]) as read,patch("trader.us.runner.recovery_pb1_hard_stop.read_pb1_native_roster",return_value={"scope":SCOPE,"positions":[],"fills":[],"pending":[]}),patch.object(runtime.time,"monotonic",return_value=10),patch.object(runtime.time,"time",return_value=1001):
+        with patch.dict(sys.modules,modules), patch.dict(os.environ,{"KIS_ENV":"practice","WSL_RUN_MARKET":"US","US_SHARED_KIS_LIMITER_ENABLED":"1"}),patch.object(runtime,"read_native_cycle",return_value=fixture()["proof"]) as read,patch("trader.us.runner.recovery_pb1_hard_stop.read_pb1_native_roster",return_value={"scope":SCOPE,"positions":[],"fills":[],"pending":[]}),patch.object(runtime.time,"monotonic",return_value=10),patch.object(runtime.time,"time",side_effect=wallclock),patch("trader.marketdata.us_native_trade_clock.proven_native_us_collector_quote",wraps=proven_native_us_collector_quote) as checked,patch.object(runtime,"observe_tqqq_protection",wraps=observe_tqqq_protection) as evaluated:
             decision=runtime._runtime_observe("2026-12-29",account)
+        self.assertEqual(checked.call_args.kwargs["now_epoch"],evaluated.call_args.kwargs["now_epoch"])
         self.assertEqual(decision["decision"],"SELL_SIGNAL")
         self.assertEqual(decision["proposed_qty"],9)
         self.assertFalse(decision["order_authorized"])
         client.get_us_balance.assert_called_once_with(force_refresh=True)
         read.assert_called_once()
-        quotes.assert_called_once_with([("TQQQ","NASDAQ")],env="practice",max_age_sec=5,timeout_sec=.2)
+        quotes.assert_called_once_with([("TQQQ","NASDAQ")],env="practice",max_age_sec=5,timeout_sec=.2,require_native_clock=True)
+
+    def test_existing_watcher_tightens_without_restart_or_late_overlap(self):
+        clock=[0.];ctx=FakeContext()
+        watch=runtime.TqqqRecoveryWatch(trade_date="2026-12-29",admitted_scope={"env":"practice"},context=ctx,clock=lambda:clock[0])
+        watch.poll(enabled=True)
+        self.assertEqual((watch.starts,watch.interval,watch.timeout,watch.next_due),(1,45.,20.,45.))
+        old=watch.child
+        clock[0]=16.;watch.configure_gap_mode(True)
+        self.assertEqual((watch.interval,watch.timeout,watch.next_due),(35.,15.,35.))
+        watch.poll(enabled=True)
+        self.assertFalse(old.is_alive());self.assertIsNone(watch.child);self.assertEqual(watch.starts,1)
+        clock[0]=34.;watch.poll(enabled=True);self.assertEqual(watch.starts,1)
+        clock[0]=35.;watch.poll(enabled=True);self.assertEqual(watch.starts,2)
+        watch.configure_gap_mode(False);self.assertEqual(watch.timeout,15.)
+        watch.close();watch.configure_gap_mode(False)
+        self.assertEqual((watch.interval,watch.timeout),(45.,20.))
 
     def test_deadline_late_payload_discard_and_gap(self):
         clock=[0.];ctx=FakeContext();watch=runtime.TqqqRecoveryWatch(

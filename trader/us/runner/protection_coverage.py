@@ -430,6 +430,7 @@ class ProtectionCoverageTracker:
                 "entry_blocked": bool(breached or initial_unknown or self._unverified),
                 "max_gap_sec": self.max_gap_sec,
                 "max_confirmed_gap_sec": self.max_confirmed_gap_sec,
+                "current_max_gap_sec": max(current.values(),default=0.0),
                 "active_count":len(self._active), "scope":"US_STANDARD_ONLY", "dedicated_protection":"NOT_ASSESSED",
                 "order_state": self._order_state, "unknown_input_gap_sec": (now-self._unknown_since if self._unknown_since is not None else 0.0),
                 "active_violations":[dict(v) for v in self._open_gaps.values()] + ([dict(self._unknown_gap)] if self._unknown_gap else []),
