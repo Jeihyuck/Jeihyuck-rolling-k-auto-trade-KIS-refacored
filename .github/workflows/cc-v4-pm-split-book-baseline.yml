@@ -68,7 +68,7 @@ jobs:
             cp "$GITHUB_WORKSPACE/validation/test_owned_pm_split_book_fixed.py" tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py
             test "$(git hash-object tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py)" = 57619563db7fa8f9b129c42acef55fbe32891f1b
             cp "$GITHUB_WORKSPACE/validation/test_pm_prior_am_cash_recovery.py" tests/compact_core_v4_db/
-            test "$(git hash-object tests/compact_core_v4_db/test_pm_prior_am_cash_recovery.py)" = f97997963acf45d2e2df3f611f6a2eb90248150a
+            test "$(git hash-object tests/compact_core_v4_db/test_pm_prior_am_cash_recovery.py)" = 8dde9802867f84541e48055c1573502e9b89b8c5
           done
           python "$GITHUB_WORKSPACE/validation/cc_v4_pm_prior_am_cash_patch.py" "$RUNNER_TEMP/pm-new"
           cd "$RUNNER_TEMP/pm-new"

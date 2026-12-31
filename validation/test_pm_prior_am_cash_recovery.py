@@ -184,6 +184,7 @@ class PMCashLineageRecovery(PMBookFixed):
             if self.LATE:
                 from trader.compact_core_v4.decision_payload import decode
                 from trader.compact_core_v4.ws_owner import WSPhase
+                from trader.compact_core_v4.decision_events import Lane
                 before_owner=h.s.owner;registry=old._coordinator.registry
                 late_event=decode(sold["payload"],sold["digest"]).event
                 previous_event=decode(original_hold["payload"],original_hold["digest"]).event
