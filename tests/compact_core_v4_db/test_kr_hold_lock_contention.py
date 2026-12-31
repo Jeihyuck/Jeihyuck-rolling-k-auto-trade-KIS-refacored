@@ -187,3 +187,43 @@ class KRHoldLockContention(unittest.TestCase):
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",h.evaluate(urgency.claim).status)
         self.assertEqual(dict(before),dict(h.event_row(claim)))
         self.assertEqual(1,len(h.fake.requests));self.assertEqual(1,h.count(h.g.dispatch_journal))
+
+    def test_shared_hold_same_claim_concurrent_reservation_rollback(self):
+        if BASELINE or SHARED_BASELINE:self.skipTest("candidate only")
+        h=self.h;symbol=h.symbols[0];h.wave=1;claim=h.manual_native(symbol,100)
+        original=h.witnesses[symbol]
+        # Deliberately inconsistent strategy witness on the same exact
+        # already-claimed event. Both evaluate native policy; actual gateway
+        # must not create a reservation after HOLD won the event's CAS.
+        other=original|dict(position=original["position"]|dict(avg_buy_price=110.,stop_price_at_entry=101.,
+            entry_exit_plan_json={"exit_policy_family":"SWING_STAGED_EXIT","risk_plan":{"risk_R":9.0,"initial_stop":101.0}}),
+            native_mark=100.,native_tick_id="same-event-conflicting-stop",
+            attempt_id="hold-same-event-race",client_order_key="hold-same-event-race",
+            custody_snapshot_id=h.snaps[symbol])
+        entered=Event();release=Event();wait_writer=Event()
+        from trader.compact_core_v4 import kr_native_hold_health as health
+        real=health.read_stage_ledger
+        def held(*a,**kw):
+            entered.set();self.assertTrue(release.wait(5));return real(*a,**kw)
+        def before(conn,cursor,statement,parameters,context,executemany):
+            if h.g.writer.name in statement and "FOR UPDATE" in statement:wait_writer.set()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with patch.object(health,"read_stage_ledger",side_effect=held):
+                pending=pool.submit(h.evaluate,claim)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    sa.event.listen(h.engine,"before_cursor_execute",before)
+                    seller=pool.submit(h.rt.reserve_pb1_protection,claim,**other)
+                    self.assertTrue(wait_writer.wait(5),"actual SELL did not reach writer lock")
+                finally:
+                    release.set()
+                    sa.event.remove(h.engine,"before_cursor_execute",before)
+                self.assertEqual("KR_NATIVE_PROTECTION_NOT_TRIGGERED",pending.result(timeout=5).status)
+                with self.assertRaisesRegex(RuntimeError,"advisory acknowledgement lost"):
+                    seller.result(timeout=5)
+        self.assertEqual(CANONICAL,exact_kr_completion(h.rt,claim,1))
+        self.assertEqual([],h.fake.requests)
+        self.assertEqual(0,h.count(h.g.dispatch_journal))
+        self.assertEqual(0,h.count(h.rt._sell.outcomes))
+        self.assertEqual(0,h.count(h.g.reservations))
+        print("KR_NATIVE_SHARED_HOLD_RESERVATION_RACE_BASELINE",dict(rolled_back=True,duplicate=0),flush=True)
