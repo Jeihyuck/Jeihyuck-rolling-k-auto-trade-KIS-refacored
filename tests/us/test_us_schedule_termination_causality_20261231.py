@@ -102,3 +102,67 @@ def test_real_schedule_health_writer_carries_distinct_termination_evidence(tmp_p
     assert all(row["schedule_end_classification"]=="BOUNDARY_REACHED" for row in causes)
     assert report["report_consistency"]=="FAILED"
     assert report["close_integrity_status"]=="RECONCILE_REQUIRED"
+
+
+def test_close_keeps_native_phase_success_and_protection_failure_separate():
+    from trader.us.runner.daily_report_runner import (
+        _native_close_phase_diagnostics,_session_phase_diagnostics,
+    )
+    counts={"STRATEGY_EVALUATED":0,"PRE_SEND_BLOCKED":0,
+            "PRE_SEND_DEFERRED":0,"COLLECTED_ONLY":0,
+            "SKIPPED_GUARD":1913,"SUBMIT_UNCERTAIN":0}
+    am=session_row()
+    am.update(
+        protection_coverage={"status":"UNKNOWN_INPUT","entry_blocked":True,
+                             "max_confirmed_gap_sec":0,"scope":"US_STANDARD_ONLY"},
+        entry_degraded=True,entry_degraded_reason="PROTECTION_COVERAGE_UNVERIFIED",
+        minute_ack_partition={"schema":"US_MINUTE_SESSION_PARTITION_V1",
+            "unit":"MEMBER_DISPATCH_ATTEMPT_NOT_ORDER",
+            "attempted_bundles":249,"input_members":1913,
+            "distinct_members":1913,"missing_ack_members":0,"counts":counts})
+    phase=_native_close_phase_diagnostics({
+        "fills_status":"OK","reconcile_status":"OK","ack_reconcile_status":"OK",
+        "ack_failed_count":0,"ack_unresolved_count":0,
+        "position_snapshot_error":False,"offline":False})
+    assert phase["status"] == "REPORTED_PHASES_OK_NOT_FULL_SETTLEMENT_PROOF"
+    assert phase["fills_status"] == phase["reconcile_status"] == "OK"
+    report={"errors":[],"report_consistency":"OK","close_integrity_status":"OK"}
+    breakdown=_apply_runtime_liveness_failures(report,{"am":am},session="close")
+    sessions=_session_phase_diagnostics({"am":am})
+    assert sessions["am"]["schedule_end_classification"] == "BOUNDARY_REACHED"
+    assert sessions["am"]["protection_coverage"]["entry_blocked"] is True
+    assert sessions["am"]["minute_ack_partition"]["counts"]["SKIPPED_GUARD"] == 1913
+    assert sessions["am"]["reconcile_liveness_status"] == "OK"
+    assert sessions["afternoon"]["minute_ack_partition"]["status"] == "NOT_RECORDED"
+    assert "reconcile_liveness_failure" not in breakdown[0]["all_failed_dimensions"]
+    assert report["close_integrity_status"] == "INTEGRITY_DEGRADED"
+    assert report["report_consistency"] == "FAILED"
+    # A distinct failure discovered by current-day accounting must not be
+    # downgraded merely because the runtime failure was coverage-only.
+    report["close_integrity_status"]="RECONCILE_REQUIRED"
+    _apply_runtime_liveness_failures(report,{"am":am},session="close")
+    assert report["close_integrity_status"] == "RECONCILE_REQUIRED"
+
+
+def test_partition_rejects_bad_totals_old_payload_and_missing_native_ack_counts():
+    from trader.us.runner.daily_report_runner import (
+        _validated_minute_partition,_native_close_phase_diagnostics,
+    )
+    assert _validated_minute_partition(None) == {"status":"NOT_RECORDED"}
+    assert _validated_minute_partition({"counts":{"DONE":0}}) == {"status":"UNVERIFIED"}
+    partition={"schema":"US_MINUTE_SESSION_PARTITION_V1",
+        "unit":"MEMBER_DISPATCH_ATTEMPT_NOT_ORDER",
+        "attempted_bundles":1,"input_members":8,"distinct_members":8,
+        "missing_ack_members":0,"counts":{
+            "STRATEGY_EVALUATED":3,"PRE_SEND_BLOCKED":0,"PRE_SEND_DEFERRED":0,
+            "COLLECTED_ONLY":0,"SKIPPED_GUARD":0,"SUBMIT_UNCERTAIN":4}}
+    assert _validated_minute_partition(partition)=={"status":"UNVERIFIED"}
+    partition["counts"]["SUBMIT_UNCERTAIN"]=5
+    partition["missing_ack_members"]=6
+    assert _validated_minute_partition(partition)=={"status":"UNVERIFIED"}
+    value={"fills_status":"OK","reconcile_status":"OK","ack_reconcile_status":"OK",
+           "position_snapshot_error":False,"offline":False}
+    missing=_native_close_phase_diagnostics(value)
+    assert missing["status"]=="UNVERIFIED" and missing["fills_status"]=="OK"
+    value.update(ack_failed_count=0,ack_unresolved_count=1)
+    assert _native_close_phase_diagnostics(value)["status"]=="REPORTED_PHASES_NOT_ALL_OK"
