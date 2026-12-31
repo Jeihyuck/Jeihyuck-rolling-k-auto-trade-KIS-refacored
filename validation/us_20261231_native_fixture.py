@@ -304,6 +304,33 @@ class Provider:
         raise AssertionError("frozen synthetic daily history not supplied through broker")
 
 
+def spawn_synthetic_native_source(*,env,admitted_scope,deadline):
+    """Importable spawn transport fixture; real raw read/account scope."""
+    from unittest.mock import patch
+    from trader.us.runner.protection_balance_observation import refresh_readonly
+    class FakeNative:
+        def __init__(self,**kw):
+            self._cano="00000000";self._acnt_prdt_cd="01";self._env="practice"
+        def get_us_balance(self,force_refresh=False):
+            assert force_refresh
+            row={"ovrs_pdno":"AAPL","ovrs_excg_cd":"NASD","ovrs_cblc_qty":"6","ord_psbl_qty":"6","pchs_avg_pric":"100","ovrs_now_pric":"90","ovrs_stck_evlu_amt":"540"}
+            return {"rt_cd":"0","balance_complete":True,"balance_authoritative":True,"failed_exchanges":{},"balance_conflicts":[],
+                "queried_exchanges":["NASD","NYSE","AMEX"],"exchange_result_counts":{"NASD":1,"NYSE":0,"AMEX":0},
+                "raw_by_exchange":{"NASD":{"rt_cd":"0","output1":[row]},"NYSE":{"rt_cd":"0","output1":[]},"AMEX":{"rt_cd":"0","output1":[]}},
+                "output1":[row],"output2":{}}
+    with patch("trader.us.execution.kis_us_client.KisUSClient",FakeNative):
+        return refresh_readonly(env=env,admitted_scope=admitted_scope,deadline=deadline)
+
+
+def spawn_kill_resistant_native_source(*,env,admitted_scope,deadline):
+    """Test-only native GET hangs and ignores TERM; PID marker has no account data."""
+    import signal
+    signal.signal(signal.SIGTERM,signal.SIG_IGN)
+    Path(os.environ["US_FIXTURE_SPAWN_PID_FILE"]).write_text(str(os.getpid()))
+    time.sleep(60.)
+    raise RuntimeError("should never return")
+
+
 def worker_child(engine, provider, scope, generation, channel):
     from trader.us.execution import authoritative_reconcile_worker as worker
     try:
@@ -805,6 +832,18 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                         def wall():return NOW.timestamp()+vc()-start
                         fctx=mp.get_context("fork");raw_calls=fctx.Value("i",0);delay_started=fctx.Event()
                         raw_get=broker.get_us_balance
+                        warm_calls=fctx.Value("i",0)
+                        def prewarm(raw,normalized):
+                            if normalized.get("balance_complete") is True:
+                                with warm_calls.get_lock():warm_calls.value+=1
+                            return NativeProvider._prewarm_verified_us_holdings(provider,raw,normalized)
+                        provider._prewarm_verified_us_holdings=prewarm
+                        original_get=provider.get_balance
+                        def canonical_legacy_balance(*a,**kw):
+                            result=original_get(*a,**kw)
+                            if result.get("balance_complete") is True:prewarm(result["raw_balance"],result)
+                            return result
+                        if not proposed:provider.get_balance=canonical_legacy_balance
                         def controlled_native(**kw):
                             with raw_calls.get_lock():
                                 raw_calls.value+=1;n=raw_calls.value
@@ -863,10 +902,45 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                 # next protective-only Tick after 5 virtual
                                 # seconds. Production scheduler is NOT yet
                                 # wired; no automatic claim/unknown release.
+                                from trader.us.runner.session_cadence import SessionCadence
+                                from trader.us.runner.bounded_native_balance import RetryAdmission
+                                cadence=SessionCadence(t,300.)
+                                regular=cadence.begin(t);assert regular.consumed and regular.slot_index==0
+                                admission=RetryAdmission()
+                                # Extract actual parent production offer/take and
+                                # entry-permission update from same patched tree.
+                                ast_tree=ast.parse(inspect.getsource(trade_session_runner))
+                                offer=next(n for n in ast.walk(ast_tree) if isinstance(n,ast.If)
+                                    and "_native_balance_retry.offer" in ast.unparse(n)
+                                    and "_scheduled_window is not None" in ast.unparse(n)
+                                    and not any(isinstance(x,ast.Try) for x in ast.walk(n)))
+                                from types import SimpleNamespace
+                                nowdt=NOW
+                                admission_env={"_cadence":cadence,"_scheduled_window":True,"_reconcile_mode":"WORKER",
+                                    "_native_recheck_for_tick":False,"_native_balance_retry":admission,
+                                    "tick_result":first_result,"graceful_deadline":nowdt+timedelta(seconds=300),
+                                    "_now_ny":lambda _:nowdt}
+                                exec(compile(ast.Module(body=[offer],type_ignores=[]),"<actual-parent-retry-admission>","exec"),admission_env)
+                                assert admission.pending_slot==0
                                 end=vc()+5.
                                 while vc()<end:poll();time.sleep(.05)
+                                take=next(n for n in ast.walk(ast_tree) if isinstance(n,ast.Assign) and "_native_balance_retry.take()" in ast.unparse(n))
+                                admission_env["_wakeup_for_tick"]=None
+                                exec(compile(ast.Module(body=[take],type_ignores=[]),"<actual-parent-retry-take>","exec"),admission_env)
+                                assert admission_env["_native_recheck_for_tick"] and not admission.take()
+                                retry=cadence.begin(vc(),protective=True)
+                                assert not retry.consumed and cadence.next_index==1
+                                assert not admission.offer(first_result,slot=0,isolated_child_reaped=True,seconds_until_cutoff=200)
+                                assert not RetryAdmission().offer(dict(first_result,reader_reaped=False),slot=0,isolated_child_reaped=True,seconds_until_cutoff=200)
+                                assert not RetryAdmission().offer(dict(first_result,orders_sent=1),slot=0,isolated_child_reaped=True,seconds_until_cutoff=200)
+                                flags=next(n for n in ast.walk(ast_tree) if isinstance(n,ast.If) and ast.unparse(n.test)=="_native_recheck_for_tick" and "balance_reconcile_interval=1" in ast.unparse(n))
+                                admission_env["tick_kwargs"]={}
+                                exec(compile(ast.Module(body=[flags],type_ignores=[]),"<actual-parent-retry-flags>","exec"),admission_env)
+                                assert admission_env["tick_kwargs"]==dict(entry_can_proceed=False,tqqq_policy_override_allowed=False,session_entry_allowed=False,balance_reconcile_interval=1,entry_block_reason="NATIVE_BALANCE_PROTECTION_RECHECK")
+                                print("US_BOUNDED_RETRY_ADMISSION="+json.dumps(dict(slot=0,next_index=cadence.next_index,one_retry=True,unknown_or_unreaped_denied=True,buy=False)),flush=True)
                                 ready();poll()
-                                next_tick=tick_process.run_tick_in_process(actual_child,kwargs=kwargs(2,False),timeout_sec=360,
+                                retry_kwargs=kwargs(2,False);retry_kwargs.update(admission_env["tick_kwargs"])
+                                next_tick=tick_process.run_tick_in_process(actual_child,kwargs=retry_kwargs,timeout_sec=360,
                                     observe_while_running=poll,observe_protection_progress=lambda e:guard_monitor.observe_progress(e,vc()),
                                     mp_context=fctx,fence_account_scope=guard_admitted)
                                 next_wall=vc()-t;next_result=next_tick.result
@@ -876,15 +950,70 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                             report=dict(count=count,proposed=proposed,unavailable=unavailable,first_status=first_result.get("status"),
                                 first_reason=first_result.get("reason"),first_wall_virtual=first_wall,first_wall_actual=first_real,
                                 reader_reaped=first_result.get("reader_reaped"),first_posts=first_posts,next_wall_virtual=next_wall,
-                                native_calls=raw_calls.value,posts=posts,signal_to_fake_http_virtual=(sell_boundary-t if sell_boundary is not None else None),
-                                next_status=(next_result or {}).get("status"),scheduler_wired=False)
+                                native_calls=raw_calls.value,prewarm_calls=warm_calls.value,posts=posts,signal_to_fake_http_virtual=(sell_boundary-t if sell_boundary is not None else None),
+                                next_status=(next_result or {}).get("status"),scheduler_wired=proposed,scheduler_parent_ast_tested=proposed)
                             print("US_BOUNDED_NATIVE_PROBE="+json.dumps(report,sort_keys=True),flush=True)
                             assert not any(x[0]=="BUY" for x in posts) and len(set(tuple(x) for x in posts))==len(posts),report
-                            if unavailable:assert not posts,report
+                            if unavailable:assert not posts and warm_calls.value==0,report
                             else:
+                                assert warm_calls.value>=1,report
                                 assert len(posts)==1 and posts[0][:3]==("SELL","AAPL",6),report
                                 if proposed:assert report["signal_to_fake_http_virtual"]<60.,report
                             if not proposed:assert first_wall>=65.,report
+                        if proposed and count==5 and not unavailable:
+                            # Real spawn bootstrap with importable synthetic
+                            # authorized native factory, no fork monkeypatch.
+                            import ctypes
+                            from trader.us.execution.tick_context import TickExecutionContext
+                            from trader.us.runner import bounded_native_balance as bounded
+                            def new_context(tick):
+                                return TickExecutionContext(trade_date=TD,session="am",session_run_id="spawn-fixture",
+                                    session_generation=1,tick_id=tick,deadline=time.monotonic()+50.)
+                            with monkeypatch.context() as spawn_env:
+                                spawn_env.setenv("US_SHARED_KIS_LIMITER_ENABLED","1")
+                                context=new_context("spawn-1")
+                                real=bounded.read_bounded(env="practice",admitted_scope=guard_admitted,context=context,timeout=15.,
+                                    _source_reader=spawn_synthetic_native_source)
+                                assert real.identity["tick_id"]=="spawn-1"
+                                oldctx=provider._tick_context
+                                provider._tick_context=new_context("wrong-tick")
+                                try:
+                                    with pytest.raises(bounded.NativeBalanceUnavailable):real.consume(provider)
+                                    provider._tick_context=context
+                                    result=real.consume(provider);assert result["balance_authoritative"] is True
+                                    with pytest.raises(bounded.NativeBalanceUnavailable):real.consume(provider)
+                                finally:provider._tick_context=oldctx
+                                # Spawned read-only worker ignores TERM. Hard
+                                # deadline escalates and verified reap.
+                                pidpath=tmp_path/"spawn-reader-pid"
+                                spawn_env.setenv("US_FIXTURE_SPAWN_PID_FILE",str(pidpath))
+                                began_real=time.monotonic()
+                                with pytest.raises(bounded.NativeBalanceUnavailable) as fail:
+                                    bounded.read_bounded(env="practice",admitted_scope=guard_admitted,context=new_context("spawn-timeout"),
+                                        timeout=7.,_source_reader=spawn_kill_resistant_native_source)
+                                assert fail.value.reaped and pidpath.exists() and time.monotonic()-began_real<9
+                                pid=int(pidpath.read_text());assert not Path(f"/proc/{pid}").exists(),"reader not reaped"
+                                pidpath.unlink()
+                                # Outer actual Tick process-group timeout.
+                                # Set only test runner as child subreaper so
+                                # orphan PID can be reaped/verified in CI.
+                                assert ctypes.CDLL(None).prctl(36,1,0,0,0)==0
+                                def outer_target(**kw):
+                                    bounded.read_bounded(env="practice",admitted_scope=guard_admitted,context=new_context("outer-timeout"),
+                                        timeout=20.,_source_reader=spawn_kill_resistant_native_source)
+                                    return {}
+                                with pytest.raises(tick_process.TickProcessTimeout):
+                                    tick_process.run_tick_in_process(outer_target,kwargs={},timeout_sec=6.,terminate_grace_sec=.2,mp_context=fctx)
+                                assert pidpath.exists()
+                                pid=int(pidpath.read_text());deadline=time.monotonic()+3.
+                                while time.monotonic()<deadline:
+                                    try:
+                                        if os.waitpid(pid,os.WNOHANG)[0]==pid:break
+                                    except ChildProcessError:
+                                        if not Path(f"/proc/{pid}").exists():break
+                                    time.sleep(.05)
+                                assert not Path(f"/proc/{pid}").exists(),"outer reader active/unreaped"
+                                print("US_BOUNDED_SPAWN_AND_OUTER_KILL="+json.dumps(dict(scoped=True,one_use=True,wrong_tick_denied=True,kill_resistant_reaped=True,outer_group_reader_reaped=True)),flush=True)
                         return
                     if case_kind=="readonly_probe":
                         assert has_current and coverage["qualified"]==count and coverage["authoritative"],coverage
