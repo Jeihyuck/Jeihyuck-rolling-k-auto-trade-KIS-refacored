@@ -24,6 +24,15 @@ class NativeBalanceCadence(unittest.TestCase):
     def setUp(self):
         if os.getenv("CC_V4_ISOLATED_PG")!="1":self.skipTest("actual native PG cadence")
         self.n=int(os.getenv("CC_V4_BALANCE_CADENCE_LOAD","5"))
+        # Several exact native helpers otherwise reuse the same synthetic
+        # attempt IDs in the fixed *disposable loopback* fixture database.
+        engine=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+        try:
+            with engine.begin() as db:
+                self.assertEqual("cc_v4_isolated",db.exec_driver_sql("SELECT current_database()").scalar_one())
+                self.assertTrue(db.exec_driver_sql("SELECT inet_server_addr() IS NOT NULL").scalar_one())
+                db.exec_driver_sql("DROP SCHEMA public CASCADE");db.exec_driver_sql("CREATE SCHEMA public")
+        finally:engine.dispose()
 
     def prepare(self,market,*,block_balance):
         self.market=market;self.block_balance=block_balance;self.clock=[0.];self.provider_rows={}
@@ -95,6 +104,7 @@ class NativeBalanceCadence(unittest.TestCase):
         if market=="KR":h.w.driver=self.driver
         self.addCleanup(lambda:self.driver.stop(timeout=10));self.addCleanup(self.release.set)
         self.assertTrue(self.driver.start());self.assertTrue(self.entered.wait(5))
+        self.until(lambda:self.cadence.health()["next_due_monotonic"] is not None)
 
     def advance(self,s):
         h=self.h
@@ -108,6 +118,7 @@ class NativeBalanceCadence(unittest.TestCase):
 
     def verified(self,n):
         self.until(lambda:len(self.calls)==n and self.source_status()=="BALANCE_SOURCE_VERIFIED"
+            and self.cadence.health()["original_observed_at"]==self.source_clock().isoformat()
             and all(self.cadence.snapshot_hint(s) is not None for s in self.healthy))
 
     def hold_wave(self,symbols):
@@ -157,13 +168,15 @@ class NativeBalanceCadence(unittest.TestCase):
         self.until(lambda:self.cadence.health()["receipt_notice"]>before)
         with self.lock:self.provider_rows[target]=(6,0)
         self.advance(5)
-        self.until(lambda:len(self.calls)==3 and self.source_status()=="BALANCE_SOURCE_VERIFIED")
+        self.until(lambda:len(self.calls)==3 and self.source_status()=="BALANCE_SOURCE_VERIFIED"
+            and self.cadence.health()["original_observed_at"]==self.source_clock().isoformat())
         self.assertIsNone(self.cadence.snapshot_hint(target));self.assertIsNotNone(self.cadence.snapshot_hint(self.healthy[0]))
         before=self.cadence.health()["receipt_notice"];self.receipt(target,10)
         self.until(lambda:self.cadence.health()["receipt_notice"]>before)
         with self.lock:self.provider_rows[target]=(0,0)
         self.advance(5)
-        self.until(lambda:len(self.calls)==4 and self.source_status()=="BALANCE_SOURCE_VERIFIED")
+        self.until(lambda:len(self.calls)==4 and self.source_status()=="BALANCE_SOURCE_VERIFIED"
+            and self.cadence.health()["original_observed_at"]==self.source_clock().isoformat())
         self.assertIsNone(self.cadence.snapshot_hint(target));self.assertIsNotNone(self.cadence.snapshot_hint(self.healthy[0]))
         self.assertEqual(3,len(set(self.h.fake.requests)))
         self.release.set();self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
@@ -185,13 +198,26 @@ class NativeBalanceCadence(unittest.TestCase):
         self.release.set()
         self.until(lambda:not self.driver.health()["lanes"]["boundary"]["active"])
         self.advance(5);self.verified(1)
-        # Re-evaluate exact new current quote; no stale old order can be sent.
+        # Cadence owns freshness, not unrelated advisory lifecycle. KR can
+        # re-evaluate the same symbol. US has a separately reproduced old
+        # urgent CLAIMED pre-reservation stale-custody gap; keep that symbol
+        # explicitly fenced here and verify another fresh-sourced symbol.
+        urgent_gap=False
+        if market=="US":
+            e=self.rt._inbox.events
+            with self.engine.connect() as db:
+                old=db.execute(sa.select(e).where(e.c.symbol==target,e.c.state=="CLAIMED")).mappings().one()
+                self.assertTrue(old["urgent_hard"]);self.assertIsNotNone(old["token"])
+                self.assertIsNone(db.execute(sa.select(self.g.reservations.c.attempt_id)
+                    .where(self.g.reservations.c.symbol==target)).scalar_one_or_none())
+            urgent_gap=True;target=self.healthy[0]
         with self.lock:self.sell_attempted.discard(target)
         self.send(target,True)
         self.assertEqual(3,len(self.h.fake.requests));self.assertEqual(1,len(self.calls))
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("OWNED_NATIVE_BALANCE_TRUE_UNAVAILABLE",dict(market=market,load=self.n,blocked_expired_GETs=0,
-            stale_fake_orders=0,recovered_GETs=1,recovered_fake_sells=1,duplicates=0),flush=True)
+            stale_fake_orders=0,recovered_GETs=1,recovered_fake_sells=1,duplicates=0,
+            US_same_symbol_urgent_gap=urgent_gap),flush=True)
 
     def failed_source_backoff(self,market):
         self.prepare(market,block_balance=False)
@@ -215,6 +241,58 @@ class NativeBalanceCadence(unittest.TestCase):
 
     def test_kr_native_failed_source_backoff(self):self.failed_source_backoff("KR")
     def test_us_native_failed_source_backoff(self):self.failed_source_backoff("US")
+    def test_never_started_or_failed_competitor_cannot_invoke_balance(self):
+        self.prepare("KR",block_balance=False)
+        unexpected=[];clock=[0.]
+        def source(scope):
+            unexpected.append(scope)
+            return balance.witness(scope,self.account,self.source_clock(),())
+        other=IsolatedOwnedNativeBalanceCadence(runtime=self.rt,read_balance=source,initial_delay=0,clock=lambda:clock[0])
+        competitor=IsolatedKRSessionDriver(coordinator=self.coordinator,bridge=self.bridge,recovery=self.driver._recovery,
+            evaluate=lambda c:None,urgent_inputs=lambda s:None,term=1,balance_cadence=other)
+        self.assertEqual("BALANCE_SESSION_FENCED",other.step(competitor));clock[0]+=31
+        self.assertEqual("BALANCE_SESSION_FENCED",other.step(competitor))
+        self.assertFalse(competitor.start())
+        self.assertEqual("BALANCE_SESSION_FENCED",other.step(competitor))
+        self.assertEqual([],unexpected);self.assertEqual([],self.calls)
+        self.assertEqual(0,other.health()["native_callbacks"])
+        self.assertFalse(other.health()["hint_scope_current"])
+        self.release.set();self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+
+    def test_actual_stop_during_source_discards_returned_hint(self):
+        self.prepare("KR",block_balance=False);self.release.set()
+        self.until(lambda:not self.driver.health()["lanes"]["boundary"]["active"])
+        entered=Event();returned=Event();self.addCleanup(returned.set)
+        def hold(value):
+            entered.set();self.assertTrue(returned.wait(10));return value
+        with self.lock:self.source_override=hold
+        self.advance(1);self.assertTrue(entered.wait(5))
+        stopped=self.driver.stop(timeout=.05)
+        self.assertEqual("STOP_PENDING",stopped.status);self.assertIn("native_balance",stopped.pending)
+        self.assertEqual("BALANCE_SESSION_FENCED",self.cadence.step(self.driver));self.assertEqual(1,len(self.calls))
+        returned.set();self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        self.assertEqual("BALANCE_OWNER_FENCED_AFTER_RETURN",self.source_status())
+        self.assertIsNone(self.cadence.snapshot_hint(self.healthy[0]))
+        self.assertFalse(self.cadence.health()["hint_scope_current"])
+
+    def test_actual_stop_during_post_source_result_discards_hint(self):
+        self.prepare("US",block_balance=False);self.release.set()
+        self.until(lambda:not self.driver.health()["lanes"]["boundary"]["active"])
+        entered=Event();returned=Event();self.addCleanup(returned.set)
+        original=self.rt.refresh_pb1_balance_source
+        def hold(**kw):
+            result=original(**kw)
+            self.assertEqual("BALANCE_SOURCE_VERIFIED",result.source_status)
+            entered.set();self.assertTrue(returned.wait(10));return result
+        from unittest.mock import patch
+        with patch.object(self.rt,"refresh_pb1_balance_source",side_effect=hold):
+            self.advance(1);self.assertTrue(entered.wait(5))
+            self.assertEqual("STOP_PENDING",self.driver.stop(timeout=.05).status)
+            returned.set();self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        self.assertEqual("BALANCE_OWNER_FENCED_AFTER_RETURN",self.source_status())
+        self.assertIsNone(self.cadence.snapshot_hint(self.healthy[0]))
+        self.assertFalse(self.cadence.health()["hint_scope_current"])
+
     def test_kr_original_book_blocked_renewal(self):self.original_blocked_renewal("KR")
     def test_us_original_book_blocked_renewal(self):self.original_blocked_renewal("US")
     def test_kr_balance_blocked_recovery(self):self.balance_blocked_recovery("KR")

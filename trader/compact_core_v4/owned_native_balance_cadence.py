@@ -65,7 +65,7 @@ class IsolatedOwnedNativeBalanceCadence:
                 self._next=min(self._next,self._last_end+_MIN_INTERVAL)
 
     def step(self,owner):
-        if owner is not self._owner or not owner._native_active():return "BALANCE_SESSION_FENCED"
+        if owner is not self._owner or not owner._owned_balance_active():return "BALANCE_SESSION_FENCED"
         if not self._active.acquire(blocking=False):return "BALANCE_CADENCE_BUSY"
         try:
             start=self._clock()
@@ -74,14 +74,14 @@ class IsolatedOwnedNativeBalanceCadence:
                 if self._next is None:self._next=start+self._initial_delay
                 if start<self._next:return "BALANCE_CADENCE_NOT_DUE"
                 notice=self._notice;before=self._calls
-            if not owner._native_active():return "BALANCE_SESSION_FENCED"
+            if not owner._owned_balance_active():return "BALANCE_SESSION_FENCED"
             def read(scope):
-                if scope!=self._rt._scope or not owner._native_active():return None
+                if scope!=self._rt._scope or not owner._owned_balance_active():return None
                 with self._guard:self._calls+=1
                 # This is the only native source invocation, guarded by
                 # existing durable original account physical ownership.
                 value=self._source(scope)
-                return value if owner._native_active() else None
+                return value if owner._owned_balance_active() else None
             try:result=self._rt.refresh_pb1_balance_source(read_balance=read)
             except Exception:
                 result=AccountCustodyRefreshResult("BALANCE_CADENCE_SOURCE_UNPROVEN",retry_after_seconds=_MIN_INTERVAL)
@@ -91,7 +91,8 @@ class IsolatedOwnedNativeBalanceCadence:
             try:now=self._source_clock()
             except Exception:now=None
             valid_clock=self._finite(end) and end>=start
-            try:valid_source=(type(result) is AccountCustodyRefreshResult and result.source_status=="BALANCE_SOURCE_VERIFIED"
+            owner_current=owner._owned_balance_active()
+            try:valid_source=(owner_current and type(result) is AccountCustodyRefreshResult and result.source_status=="BALANCE_SOURCE_VERIFIED"
                 and isinstance(result.source_observed_at,datetime) and isinstance(now,datetime)
                 and result.source_observed_at.tzinfo is not None and now.tzinfo is not None
                 and result.source_observed_at<=now<result.source_observed_at+_TTL
@@ -99,16 +100,17 @@ class IsolatedOwnedNativeBalanceCadence:
                 and all(x in "0123456789abcdef" for x in result.source_token))
             except (ValueError,TypeError,AttributeError,ArithmeticError):valid_source=False
             with self._guard:
-                self._last_status=result.source_status
+                self._last_status=("BALANCE_OWNER_FENCED_AFTER_RETURN" if not owner_current else
+                    "BALANCE_SOURCE_VERIFIED_BUT_EXPIRED" if result.source_status=="BALANCE_SOURCE_VERIFIED" and not valid_source else result.source_status)
                 self._elapsed_ms=(end-start)*1000 if valid_clock else None
                 self._last_end=end if valid_clock else None
                 # A newer complete source replaces hints, even when a held
                 # symbol is missing. Failed actual reads never refresh age.
                 if valid_source:
                     self._hints=dict(result.snapshots);self._observed=result.source_observed_at;self._token=result.source_token
-                elif result.source_status not in ("BALANCE_READ_ACTIVE","BALANCE_RETRY_DEFERRED") or self._calls!=before:
+                elif not owner_current or result.source_status not in ("BALANCE_READ_ACTIVE","BALANCE_RETRY_DEFERRED") or self._calls!=before:
                     self._hints={};self._observed=None;self._token=None
-                self._last_success=valid_source or result.source_status=="BALANCE_NO_ORDINARY_HOLDINGS"
+                self._last_success=owner_current and (valid_source or result.source_status=="BALANCE_NO_ORDINARY_HOLDINGS")
                 if not valid_clock:self._next=float("inf")
                 elif self._last_success:
                     self._next=end+(_MIN_INTERVAL if self._notice!=notice else self._interval)
@@ -132,7 +134,7 @@ class IsolatedOwnedNativeBalanceCadence:
         """
         with self._guard:
             owner=self._owner;observed=self._observed;hint=self._hints.get(symbol)
-        if owner is None or hint is None or observed is None or not owner._native_active():return None
+        if owner is None or hint is None or observed is None or not owner._owned_balance_active():return None
         try:
             now=self._source_clock()
             if not observed<=now<observed+_TTL:return None
@@ -141,8 +143,16 @@ class IsolatedOwnedNativeBalanceCadence:
 
     def health(self):
         with self._guard:
-            return dict(status=self._last_status,native_callbacks=self._calls,
-                original_observed_at=self._observed.isoformat() if self._observed is not None else None,
-                snapshot_hint_symbols=tuple(sorted(self._hints)),elapsed_ms=self._elapsed_ms,
+            owner=self._owner;observed=self._observed;symbols=tuple(sorted(self._hints))
+            result=dict(status=self._last_status,native_callbacks=self._calls,
+                original_observed_at=observed.isoformat() if observed is not None else None,
+                snapshot_hint_symbols=symbols,elapsed_ms=self._elapsed_ms,
                 next_due_monotonic=self._next if self._finite(self._next) else None,receipt_notice=self._notice,
-                note="snapshot hints only; final account/quote/order fences remain authoritative")
+                note="historical candidate snapshot hints only; final account/quote/order fences remain authoritative")
+        try:
+            current=(owner is not None and owner._owned_balance_active() and observed is not None
+                and observed<=self._source_clock()<observed+_TTL)
+        except (ValueError,TypeError,AttributeError,ArithmeticError):current=False
+        result["hint_scope_current"]=current
+        result["usable_hint_symbols"]=symbols if current else ()
+        return result

@@ -95,6 +95,21 @@ class _IsolatedOwnedProtectionDriver:
     def _native_active(self):
         return self._active() and self._bridge._supervisor.gate.is_current(self._bridge._supervisor.owner)
 
+    def _owned_balance_active(self):
+        """Native balance work requires this started exact driver lease.
+
+        _native_active is also used before start, so it alone is not
+        worker ownership. Snapshot guards release before any source call.
+        """
+        with self._guard:
+            token=self._driver_token
+            active=self._state=="ACTIVE_THREADS" and token is not None and not self._stop.is_set()
+        if not active:return False
+        with self._coordinator._lock:
+            owns=(token is self._coordinator._driver_token and self._coordinator.bridge is self._bridge
+                  and self._coordinator.supervisor is self._bridge._supervisor)
+        return owns and self._native_active()
+
     def _wake_lane(self,lane):
         with self._guard:
             self._versions[lane]+=1
