@@ -35,7 +35,7 @@ from trader.settlement.schema import applications
 
 
 class OwnedDriverTest(BridgeFixture,unittest.TestCase):
-    def wire_start(self,rt,subs,*,term=1,cap=4):
+    def wire_start(self,rt,subs,*,term=1,cap=4,acknowledge=True):
         # Existing reconnect coordinator owns actual socket construction and
         # durable generation admission. The candidate only owns its active
         # bridge worker lifecycle; no competing socket or implicit takeover.
@@ -52,18 +52,21 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         self.assertEqual("STARTED" if term==1 else "RECONNECTED",status)
         self.s,self.bridge=self.coordinator.supervisor,self.coordinator.bridge
         self.assertEqual(term,self.s.owner.term)
-        for i,sub in enumerate(subs):
+        for i,sub in enumerate(subs if acknowledge else ()):
             key=self.s.send_step(now_mono=float(i))
             self.assertEqual(sub.key(rt._scope.market),key)
             self.socket.incoming.append(wire.ack(key))
             self.assertEqual("ACK",self.bridge.receive_step(received_at=self.now,now_mono=i+.1).ingress_status)
         self.t=len(subs)+1
 
-    def prepare(self,n):
+    def prepare(self,n,*,acknowledge=True,include_candidate=False,preserve_now=False):
         c=lifecycle.PreparedLifecycle("test_full_lifecycle_5")
         c.setUp();self.addCleanup(c.tearDown);c.prepare(n)
-        self.c=c;self.engine=c.engine;self.now=c.now=at(10,25,day=c.us.trading_date)
-        self.wire_start(c.runtime,[NativeSubscription(s,"NASDAQ") for s in c.held],cap=4)
+        self.c=c;self.engine=c.engine
+        if not preserve_now:c.now=at(10,25,day=c.us.trading_date)
+        self.now=c.now
+        subs=c.held+((c.symbol,) if include_candidate else ())
+        self.wire_start(c.runtime,[NativeSubscription(s,"NASDAQ") for s in subs],cap=4,acknowledge=acknowledge)
         self.addCleanup(self.wire_end)
         self.hp=c.holdings();self.symbols=c.held;self.fake=FakeTransport("lost_ack")
         self.results=[];self.digests=[];self.signal_ms=[];self.lock=Lock();self.starts={}
@@ -149,7 +152,7 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
             self.reserve_send(claim,f"stop-{i:02d}",str(200+i),bind=True,fill=True)
         with self.lock:self.results.append((symbol,status))
 
-    def make_recovery(self,*,blocked):
+    def make_recovery(self,*,blocked,owner="owned-session-driver"):
         c=self.c;self.boundary_entered=Event();self.boundary_release=Event()
         def source(**kw):
             self.boundary_entered.set()
@@ -158,7 +161,7 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         worker=IsolatedBoundaryRecovery(c.g,read_balance=source,
             read_original=lambda **kw:self.fail("unproven boundary balance"),now=lambda:c.now)
         return IsolatedRecoveryCadence(receipt_runtime=c.runtime.receipts,boundary_worker=worker,
-            owner_generation="owned-session-driver",phase="AM_START",current_interval=.05,
+            owner_generation=owner,phase="AM_START",current_interval=.05,
             audit_interval=.2,boundary_interval=60)
 
     def test_exact_baseline_absence(self):
@@ -249,6 +252,10 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         if os.getenv("CC_V4_DRIVER_EXPECT_BASELINE")=="1":self.skipTest("candidate driver only")
         from trader.compact_core_v4.isolated_us_session_driver import IsolatedUSSessionDriver
         self.prepare(5);c=self.c
+        if os.getenv("CC_V4_ISOLATED_PG")!="1":
+            with self.assertRaises(ValueError):IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,
+                recovery=self.make_recovery(blocked=False),urgent_inputs=lambda s:None,evaluate=lambda claim:None,term=1)
+            return
         bad,other=self.symbols[:2];self.driver=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,
             recovery=self.make_recovery(blocked=False),urgent_inputs=lambda s:None,
             evaluate=lambda claim: (_ for _ in ()).throw(RuntimeError("injected evaluation")) if claim.item.event.symbol==bad
@@ -267,3 +274,187 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
             subscriber_enabled=False,native_network_allowed=True,verified_owner=False,now_mono=monotonic()))
         self.assertFalse(self.s.gate.is_current(self.s.owner))
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+
+    def auto_ack(self,driver,expected):
+        for i in range(len(expected)):
+            self.until(lambda:len(self.socket.submitted)>i,seconds=5)
+            key=self.socket.submitted[i]
+            self.socket.incoming.append(wire.ack(key))
+        self.until(lambda:driver.health()["subscription_ready"],seconds=5)
+
+    def test_owned_send_ack_and_fresh_readiness(self):
+        if os.getenv("CC_V4_DRIVER_EXPECT_BASELINE")=="1" or os.getenv("CC_V4_ISOLATED_PG")!="1":
+            self.skipTest("isolated PG candidate driver only")
+        from trader.compact_core_v4.isolated_us_session_driver import IsolatedUSSessionDriver
+        self.prepare(5,acknowledge=False)
+        self.assertEqual([],self.socket.submitted)
+        driver=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,recovery=self.make_recovery(blocked=False),
+            evaluate=self.evaluate,urgent_inputs=self.urgent_inputs,term=1,interval=.05)
+        self.driver=driver;self.addCleanup(lambda:driver.stop(timeout=10))
+        self.assertTrue(driver.start())
+        self.until(lambda:driver.health()["durable_roster_current"])
+        h=driver.health();self.assertFalse(h["native_current"]);self.assertEqual("ACK_PENDING",h["state"])
+        self.assertTrue(h["owner_current"])
+        self.auto_ack(driver,self.symbols)
+        h=driver.health();self.assertFalse(h["native_current"]);self.assertEqual("WAIT_FRESH_NATIVE",h["state"])
+        for symbol in self.symbols:self.push(symbol,100)
+        self.until(lambda:driver.health()["native_current"])
+        self.until(lambda:all(driver.health()["protection"].get(s,{}).get("count",0)>=1 for s in self.symbols))
+        self.assertEqual("RUNNING",driver.health()["state"])
+        self.assertEqual(5,len(self.socket.submitted))
+        self.assertEqual("STOPPED",driver.stop(timeout=10).status)
+
+    def test_independent_coordinator_after_verified_disconnect_old_permit_fenced(self):
+        if os.getenv("CC_V4_DRIVER_EXPECT_BASELINE")=="1" or os.getenv("CC_V4_ISOLATED_PG")!="1":
+            self.skipTest("isolated PG candidate driver only")
+        from unittest.mock import patch
+        from trader.compact_core_v4.isolated_us_session_driver import IsolatedUSSessionDriver
+        self.prepare(5);c=self.c
+        self.seed_old(self.symbols[0],"a-old","101",bind=True)
+        self.refresh()
+        old_recovery=self.make_recovery(blocked=True,owner="old-driver")
+        old_entered=self.boundary_entered;old_release=self.boundary_release
+        armed=Event();release=Event();outcomes=[];target=self.symbols[2]
+        def delayed(claim):
+            if claim.item.event.symbol!=target:return
+            a,_,_=self.witnesses[target]
+            ident=SemanticActionIdentity("practice",c.account,"US",c.us.epoch,"US_STANDARD","cycle-"+target,
+                "SELL:HARD_STOP_FULL_EXIT",c.us.trading_date)
+            result=c.runtime.reserve_hard_stop(claim,**a,identity=ident,attempt_id="old-armed",client_order_key="old-armed",
+                writer_term=1,custody_snapshot_id=self.snaps[target],verified_fresh_custody=True)
+            if result.status!="LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED":return
+            permit=c.runtime.arm_sell(identity=ident,symbol=target,attempt_id="old-armed",writer_term=1,
+                custody_snapshot_id=self.snaps[target],verified_fresh_quote=True)
+            if permit is None:return
+            armed.set();self.assertTrue(release.wait(15))
+            outcomes.append(c.runtime.dispatch_sell_fake(permit,self.fake,verified_fresh_quote=True))
+        old=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,recovery=old_recovery,
+            evaluate=delayed,urgent_inputs=self.urgent_inputs,term=1,interval=.05)
+        self.driver=old;self.addCleanup(lambda:old.stop(timeout=10));self.addCleanup(old_release.set);self.addCleanup(release.set)
+        self.assertTrue(old.start());self.assertTrue(old_entered.wait(5))
+        self.push(target,93);self.assertTrue(armed.wait(8))
+        old_socket=self.socket;old_supervisor=self.s
+        with patch.object(old_socket,"receive",side_effect=OSError("actual isolated verified close")):
+            self.until(lambda:old_socket.closed and not old_supervisor.gate.is_current(old_supervisor.owner))
+        self.assertFalse(old.health()["owner_current"])
+        # Verified physical closure, not local driver token, permits a second
+        # independent coordinator to reconnect. Old Stage4 lease persists.
+        self.wire_start(c.runtime,[NativeSubscription(s,"NASDAQ") for s in self.symbols],term=2,acknowledge=False)
+        new_recovery=self.make_recovery(blocked=False,owner="new-driver")
+        new_entered=self.boundary_entered
+        newer=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,recovery=new_recovery,
+            evaluate=lambda claim:self.fail("no new native trade yet"),urgent_inputs=lambda s:None,term=1,interval=.05)
+        self.addCleanup(lambda:newer.stop(timeout=10))
+        self.assertTrue(newer.start())
+        self.until(lambda:newer.health()["lanes"]["boundary"]["last_status"]=="RAN_RECOVERY_BATCH_ACTIVE")
+        self.assertFalse(new_entered.is_set())
+        release.set();self.until(lambda:bool(outcomes))
+        self.assertNotIn(outcomes[0],("FAKE_ACK_LOST","FAKE_ACK_OBSERVED"))
+        self.assertEqual(["a-old"],self.fake.requests)
+        self.assertEqual("STOP_PENDING",old.stop(timeout=.05).status)
+        old_release.set();self.assertEqual("STOPPED",old.stop(timeout=10).status)
+        self.assertTrue(self.s.gate.is_current(self.s.owner))
+        self.assertEqual("STOPPED",newer.stop(timeout=10).status)
+        self.assertEqual(["a-old"],self.fake.requests)
+        print("INDEPENDENT_COORDINATOR_OLD_NATIVE_PERMIT_FENCED",outcomes[0],flush=True)
+
+    def test_actual_buy_settlement_missing_new_subscription_degrades_without_stopping_other(self):
+        if os.getenv("CC_V4_DRIVER_EXPECT_BASELINE")=="1" or os.getenv("CC_V4_ISOLATED_PG")!="1":
+            self.skipTest("isolated PG candidate driver only")
+        from trader.compact_core_v4.isolated_us_session_driver import IsolatedUSSessionDriver
+        from trader.compact_core_v4.us_entry_policy import evaluate_us_frozen_entry_policy
+        from trader.compact_core_v4.buy_risk_preio import BuyRiskPreIOProof
+        from trader.compact_core_v4.buy_cash_gate import _micros
+        from trader.compact_core_v4.buy_cash_refresh import TerminalBuyCashProof
+        self.prepare(5,include_candidate=True,preserve_now=True);c=self.c
+        # Actual full old protection proof and actual fresh candidate quote
+        # on the original connected generation, not a fabricated BUY.
+        for symbol in self.symbols:
+            self.assertEqual(1,self.receive(self.packet(symbol,100)).queued)
+            self.assertEqual("QUEUED",self.bridge.dispatch_one(symbol))
+            claim=self.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).claim
+            a,risk,runner=self.witnesses[symbol]
+            self.assertEqual("US_NATIVE_PROTECTION_HOLD_RECORDED",c.runtime.complete_pb1_hold(claim,**a,
+                risk_witness=risk,runner_evidence=runner,custody_snapshot_id=self.snaps[symbol]))
+        self.receive(c.native_packet(c.symbol,c.now-timedelta(seconds=1),c.quote.last,c.quote.bid,c.quote.ask))
+        quote=self.gate.read(c.us,c.symbol,now=c.now,max_source_age=timedelta(seconds=5),
+            max_observed_age=timedelta(seconds=5),require_two_sided=True)
+        self.assertIsNotNone(quote);self.assertEqual(ClockSource.NATIVE_EXCHANGE,quote.event.clock_source)
+        c.inputs["quote"]=quote
+        self.assertEqual(("QUEUED",),c.runtime.offer_bars(((c.item.bar,c.item.window),)))
+        claim=c.runtime.claim_next(Lane.ENTRY,term=1).claim
+        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",c.reserve(c.runtime,claim,c.policy))
+        _,_,admission=evaluate_us_frozen_entry_policy(scope=c.us,symbol=c.symbol,style=c.inputs["style"],
+            now=c.now,final_qty=2,**c.policy)
+        with c.engine.connect() as db:
+            rows=db.execute(sa.select(c.g.custody.c.symbol,c.g.custody.c.snapshot_id,c.g.custody.c.revision,
+                c.g.custody.c.holding,c.g.custody.c.orderable).where(c.g.custody.c.market=="US",c.g.custody.c.account==c.account)).all()
+            rev=db.execute(sa.select(c.buy.cash.c.revision).where(c.buy.cash.c.market=="US")).scalar_one()
+        risk=BuyRiskPreIOProof(admission,rev,c.holdings(),tuple(sorted(tuple(r) for r in rows)),2,
+            _micros(c.inputs["limit_price"],"USD"),True,"fixture-risk",timedelta(seconds=15))
+        ident=c.inputs["identity"];checks=dict(verified_fresh_quote=True,verified_entry_authorized=True,
+            verified_fresh_cash=True,risk_proof=risk)
+        permit=c.runtime.arm_buy(identity=ident,symbol=c.symbol,attempt_id="a",writer_term=1,
+            custody_snapshot_id="snap",cash_snapshot_id="cash",prep_policy=c.policy,entry_style=c.inputs["style"],**checks)
+        self.assertIsNotNone(permit)
+        buy=FakeTransport("lost_ack")
+        self.assertEqual("FAKE_ACK_LOST",c.runtime.dispatch_buy_fake(permit,buy,**checks))
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",ack(c.runtime,ident,c.symbol,"a","a","92","BUY"))
+        self.assertEqual(["a"],buy.requests)
+        self.assertTrue(self.s.stop())
+        # The next generation lacks the pending BUY's symbol. At this moment
+        # it is not a positive holding; the driver must detect the real later
+        # fill without trusting its stale prepared workset or inventing a
+        # subscription/policy authorization.
+        self.wire_start(c.runtime,[NativeSubscription(s,"NASDAQ") for s in self.symbols],term=2)
+        driver=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,recovery=self.make_recovery(blocked=False),
+            evaluate=self.evaluate,urgent_inputs=self.urgent_inputs,term=1,interval=.05)
+        self.driver=driver;self.addCleanup(lambda:driver.stop(timeout=10))
+        self.assertTrue(driver.start())
+        self.until(lambda:driver.health()["roster_current"])
+        self.assertNotIn(c.symbol,driver.health()["required_symbols"])
+        for qty in (1,2):
+            d=c.runtime.receipts.receive(identity=ident,symbol=c.symbol,attempt_id="a",
+                observation=receipt(ident,"a","92","BUY",2,qty,str(c.inputs["limit_price"])),authoritative_fill=True)
+        def bought():
+            with c.engine.connect() as db:
+                return db.execute(sa.select(applications.c.applied_qty)).scalar_one_or_none()==2
+        self.until(bought)
+        cost=c.inputs["limit_price"]*2
+        cashproof=TerminalBuyCashProof("cash","postbuy",2,1,"92","NASD","USD",cost,Decimal("0.25"),
+            Decimal(500)-cost-Decimal("0.25"),"buy-cash-proof",True,True)
+        self.assertEqual("CASH_REFRESHED_FULL_BUY_NO_ORDER_AUTHORITY",c.runtime.refresh_buy_cash(identity=ident,
+            symbol=c.symbol,attempt_id="a",client_key="a",proof=cashproof))
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",c.runtime.refresh_custody(symbol=c.symbol,
+            expected_revision=2,previous_snapshot_id="snap",new_snapshot_id="postbuy-holding",
+            broker_holding=2,broker_orderable=2,verified_fresh_custody=True))
+        self.until(lambda:c.symbol in driver.health()["missing_required"])
+        h=driver.health();self.assertEqual("DEGRADED_REQUIRED_ROSTER",h["state"])
+        self.assertFalse(h["roster_current"]);self.assertFalse(h["native_current"])
+        self.assertIn(c.symbol,h["runtime_missing"]);self.assertEqual("MISSING_SUBSCRIPTION_WORKER",h["feed"][c.symbol])
+        # Existing healthy protection does not depend on that missing symbol.
+        self.hp=c.holdings(True)
+        for a,_,_ in self.witnesses.values():a["holdings"]=self.hp
+        c.now=self.now=c.now+timedelta(seconds=2);self.refresh()
+        self.push(self.symbols[0],100)
+        self.until(lambda:driver.health()["protection"].get(self.symbols[0],{}).get("count",0)>=1)
+        self.assertEqual("STOPPED",driver.stop(timeout=10).status)
+        # Exact holding admission after fresh native workset restart still
+        # cannot manufacture a subscription/worker.
+        c.restart(self.hp,c.expected)
+        self.assertEqual("US_PB1_ROSTER_ACTIVATED_NO_ORDER_AUTHORITY",c.runtime.activate_settled_pb1_holding(
+            identity=ident,symbol=c.symbol,attempt_id="a",client_key="a",receipt_digest=d,
+            custody_snapshot_id="postbuy-holding",capacity_per_symbol=4,term=1))
+        self.wire_start(c.runtime,[NativeSubscription(s,"NASDAQ") for s in self.symbols],term=3)
+        newer=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,recovery=self.make_recovery(blocked=False,owner="postbuy-driver"),
+            evaluate=self.evaluate,urgent_inputs=self.urgent_inputs,term=1,interval=.05)
+        self.addCleanup(lambda:newer.stop(timeout=10))
+        self.assertTrue(newer.start());self.until(lambda:newer.health()["durable_roster_current"])
+        h=newer.health();self.assertIn(c.symbol,h["missing_required"]);self.assertNotIn(c.symbol,h["runtime_missing"])
+        self.assertFalse(h["native_current"]);self.assertEqual("DEGRADED_REQUIRED_ROSTER",h["state"])
+        self.refresh();self.push(self.symbols[0],100)
+        self.until(lambda:newer.health()["protection"].get(self.symbols[0],{}).get("count",0)>=1)
+        self.assertEqual("STOPPED",newer.stop(timeout=10).status)
+        self.assertEqual(["a"],buy.requests);self.assertEqual([],self.fake.requests)
+        self.assertEqual(1,c.count(c.g.dispatch_journal));self.assertEqual(1,c.count(applications))
+        print("ACTUAL_NATIVE_BUY_MISSING_SUBSCRIPTION_DEGRADED",c.symbol,flush=True)

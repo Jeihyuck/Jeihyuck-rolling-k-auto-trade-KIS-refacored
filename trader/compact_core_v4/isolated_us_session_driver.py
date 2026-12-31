@@ -7,6 +7,7 @@ verified native policy witnesses and an isolated decision executor; a return
 value from that executor is never treated as a fill or successful evaluation.
 """
 from dataclasses import dataclass
+from datetime import timedelta
 from math import isfinite
 from threading import Event, Lock, Thread, current_thread
 from time import monotonic
@@ -14,7 +15,7 @@ from hashlib import sha256
 
 import sqlalchemy as sa
 
-from .decision_events import Lane
+from .decision_events import Lane, ClockSource
 from .decision_payload import encode
 from .native_quote_runtime_bridge import IsolatedNativeQuoteRuntimeBridge
 from .recovery_cadence import IsolatedRecoveryCadence
@@ -61,6 +62,7 @@ class IsolatedUSSessionDriver:
         self._interval=interval;self._symbols=names;self._workers=protection_workers
         self._stop=Event();self._guard=Lock();self._stop_guard=Lock();self._threads={}
         self._state="NEW";self._lanes={};self._coverage={};self._symbol_faults={};self._urgent_schedule={}
+        self._roster_checked=None;self._roster_due=0.;self._durable_held=()
         self._wake={lane:Event() for lane in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION)}
         self._versions={lane:0 for lane in self._wake}
         for ev in self._wake.values():ev.set()
@@ -76,8 +78,7 @@ class IsolatedUSSessionDriver:
             rt._scope,Lane.PB1_PROTECTION,rt._protection_gate.clock()))
 
     def _native_active(self):
-        return (self._active() and self._bridge._supervisor.gate.is_current(self._bridge._supervisor.owner)
-                and self._subscription_symbols(self._bridge)==self._symbols)
+        return self._active() and self._bridge._supervisor.gate.is_current(self._bridge._supervisor.owner)
 
     def _wake_lane(self,lane):
         with self._guard:
@@ -87,6 +88,10 @@ class IsolatedUSSessionDriver:
     def _receive(self):
         if not self._native_active():return "NATIVE_OR_SESSION_FENCED"
         rt=self._rt
+        # Existing native subscription pump owns send pacing and retry. This
+        # one receiver lane now owns both paced requests and correlated ACKs.
+        # No quote is eligible before the gate accepts an actual native ACK.
+        self._bridge._supervisor.send_step(now_mono=monotonic())
         outcome=self._bridge.receive_step(received_at=rt._gate.clock(),now_mono=monotonic())
         return outcome.ingress_status
 
@@ -181,6 +186,8 @@ class IsolatedUSSessionDriver:
                     return "CANONICAL_HOLD_RECORDED"
             except (TypeError,ValueError,KeyError):pass
             return "NO_ORDER_WITHOUT_CANONICAL_COVERAGE"
+        if row["state"]=="NO_ORDER" and claim.lane is Lane.INFINITE_PROTECTION:
+            return "DEDICATED_NO_ORDER_HEALTH_UNVERIFIED"
         if row["state"]=="DONE":
             if (row["outcome_digest"]==digest and row["reservation_attempt"] is not None
                     and row["outcome_attempt"]==row["reservation_attempt"] and row["outcome_client"]==row["reservation_client"]
@@ -188,7 +195,8 @@ class IsolatedUSSessionDriver:
                     and row["reservation_market"]=="US" and row["reservation_account"]==account
                     and row["reservation_symbol"]==symbol and row["reservation_term"]==self._term):
                 return "EXACT_SELL_RESERVATION_LINK"
-            return "DONE_WITHOUT_EXACT_SELL_LINK"
+            return ("DEDICATED_BUY_OR_OTHER_HEALTH_UNVERIFIED" if claim.lane is Lane.INFINITE_PROTECTION
+                    else "DONE_WITHOUT_EXACT_SELL_LINK")
         return "CLAIM_UNRESOLVED"
 
     def _execute(self,claim):
@@ -219,6 +227,28 @@ class IsolatedUSSessionDriver:
         else:
             with self._guard:self._symbol_faults[symbol]=status
         return status
+
+    def _monitor_roster(self):
+        """Independent read-only health, never an economic/entry proof."""
+        now=monotonic()
+        with self._guard:
+            if now<self._roster_due:return "ROSTER_NOT_DUE"
+            self._roster_due=now+.5
+        rt=self._rt;g=rt._gateway;w=g.writer;c=g.custody
+        key=dict(market="US",account=sha256(rt._scope.account.encode()).hexdigest())
+        try:
+            with g.engine.connect() as db:
+                rows=db.execute(sa.select(w.c.epoch,w.c.term,c.c.symbol).select_from(w.outerjoin(c,
+                    sa.and_(w.c.market==c.c.market,w.c.account==c.c.account,c.c.holding>0))).where(g._where(w,key))).all()
+            if not rows or any(x.epoch!=rt._scope.epoch or x.term!=self._term for x in rows):
+                raise ValueError("roster writer unproven")
+            held=tuple(sorted({x.symbol for x in rows if x.symbol is not None}))
+        except Exception:
+            with self._guard:self._roster_checked=None
+            raise
+        with self._guard:
+            self._durable_held=held;self._roster_checked=monotonic()
+        return "DURABLE_ROSTER_OBSERVED"
 
     def _recovery_step(self,method):
         result=method()
@@ -255,7 +285,8 @@ class IsolatedUSSessionDriver:
             token=self._coordinator._claim_driver_bridge(self._bridge)
             if token is None:return False
             self._driver_token=token
-            steps={"receiver":self._receive,"infinite":lambda:self._claim(Lane.INFINITE_PROTECTION),
+            steps={"receiver":self._receive,"durable_roster_health":self._monitor_roster,
+                "infinite":lambda:self._claim(Lane.INFINITE_PROTECTION),
                 "current_receipts":lambda:self._recovery_step(self._recovery.run_current),
                 "historical_audit":lambda:self._recovery_step(self._recovery.run_audit),
                 "boundary":lambda:self._recovery_step(self._recovery.run_boundary)}
@@ -300,15 +331,55 @@ class IsolatedUSSessionDriver:
             self._state="STOPPED" if retired else "STOP_UNPROVEN"
             return DriverStop(self._state)
 
+    def _feed_health(self):
+        """Memory-only diagnostics; does not hold the receiver/DB worker lock."""
+        rt=self._rt;s=self._bridge._supervisor;gate=s.gate
+        expected={x.symbol:x.exchange for x in s.ingress._wanted.values()}
+        runtime_required=set(rt._workset.pb1_holdings)|set(rt._workset.infinite_holdings)
+        with self._guard:
+            durable=set(self._durable_held);checked=self._roster_checked
+        durable_current=checked is not None and monotonic()-checked<=2.
+        required=runtime_required|durable
+        runtime_missing=tuple(sorted(durable-runtime_required))
+        workers=set(self._symbols);missing=tuple(sorted(required-(workers&set(expected))))
+        unchanged=set(expected)==workers
+        with gate._lock:
+            owner_current=gate._active.get(s.owner.scope)==s.owner
+            acks=dict(gate._acks.get(s.owner.scope,{})) if owner_current else {}
+        ack_ready=owner_current and unchanged and all(acks.get(k)==v and k in acks for k,v in expected.items())
+        feed={}
+        for symbol in sorted(set(expected)|required):
+            if symbol not in workers or symbol not in expected:feed[symbol]="MISSING_SUBSCRIPTION_WORKER";continue
+            if symbol not in acks or acks[symbol]!=expected[symbol]:feed[symbol]="ACK_PENDING";continue
+            q=gate.read(rt._scope,symbol,now=rt._gate.clock(),max_source_age=timedelta(seconds=5),
+                max_observed_age=timedelta(seconds=5),require_two_sided=True)
+            feed[symbol]=("FRESH_NATIVE_TWO_SIDED" if q is not None and q.event.clock_source is ClockSource.NATIVE_EXCHANGE
+                and gate.is_event_current(s.owner,q.event) else "FRESH_NATIVE_UNPROVEN")
+        owner_current=owner_current and gate.is_current(s.owner)
+        ack_ready=ack_ready and owner_current
+        roster_current=durable_current and unchanged and not missing and not runtime_missing and required<=set(expected)
+        ready=owner_current and self._native_active() and ack_ready and roster_current and all(v=="FRESH_NATIVE_TWO_SIDED" for v in feed.values())
+        return dict(owner_current=owner_current,subscription_ready=ack_ready,roster_current=roster_current,
+            roster_unchanged=unchanged,missing_required=missing,required_symbols=tuple(sorted(required)),
+            durable_roster_current=durable_current,durable_held=tuple(sorted(durable)),runtime_missing=runtime_missing,
+            roster_checked_age_ms=(monotonic()-checked)*1000 if checked is not None else None,
+            native_current=ready,feed=feed)
+
     def health(self):
         now=monotonic()
-        try:
-            native=self._native_active();roster=self._subscription_symbols(self._bridge)==self._symbols
+        try:feed=self._feed_health()
         except Exception:
-            native=False;roster=False
+            feed=dict(owner_current=False,subscription_ready=False,roster_current=False,roster_unchanged=False,
+                missing_required=(),required_symbols=(),durable_roster_current=False,durable_held=(),runtime_missing=(),
+                roster_checked_age_ms=None,native_current=False,feed={})
         with self._guard:
-            return dict(state=self._state,native_current=native,
-                roster_current=roster,
+            state=self._state
+            if state=="RUNNING" and not feed["native_current"]:
+                state=("NATIVE_OR_SESSION_FENCED" if not feed["owner_current"] else
+                    "ROSTER_UNPROVEN" if not feed["durable_roster_current"] else
+                    "DEGRADED_REQUIRED_ROSTER" if not feed["roster_current"] else
+                    "ACK_PENDING" if not feed["subscription_ready"] else "WAIT_FRESH_NATIVE")
+            return dict(state=state,worker_state=self._state,**feed,
                 lanes={k:dict(v) for k,v in self._lanes.items()},
                 symbol_faults=dict(self._symbol_faults),
                 protection={k:dict(v,age_ms=(now-v["last"])*1000 if v["last"] is not None else None)
