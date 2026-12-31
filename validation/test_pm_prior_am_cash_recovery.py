@@ -181,6 +181,31 @@ class PMCashLineageRecovery(PMBookFixed):
             self.assertEqual("NO_ORDER",original_hold["state"])
             self.assertEqual(retained[3]["snapshot_id"],original_hold["coverage_proof"]["snapshot"])
             self.assertEqual((10,10),(original_hold["coverage_proof"]["holding"],original_hold["coverage_proof"]["orderable"]))
+            if self.LATE:
+                from trader.compact_core_v4.decision_payload import decode
+                from trader.compact_core_v4.ws_owner import WSPhase
+                before_owner=h.s.owner;registry=old._coordinator.registry
+                late_event=decode(sold["payload"],sold["digest"]).event
+                previous_event=decode(original_hold["payload"],original_hold["digest"]).event
+                self.assertEqual("am",rt._gate.window.owner)
+                self.assertEqual(WSPhase.TRADE_AM,old._coordinator.phase)
+                self.assertEqual(c.us,late_event.scope)
+                self.assertEqual(before_owner.generation,late_event.generation)
+                self.assertEqual(before_owner.generation,previous_event.generation)
+                self.assertGreaterEqual(late_event.source_at,at(13,0,day=c.us.trading_date))
+                self.assertTrue(rt._protection_gate.window.allows(c.us,Lane.PB1_PROTECTION,late_event.observed_at))
+                self.assertEqual(set(("key","generation_key")),set(registry.generations.c.keys()))
+                before_row=dict(db.execute(sa.select(registry.owners).where(registry.owners.c.key==registry.key(c.us))).mappings().one())
+                self.assertTrue(before_row["active"])
+                self.assertEqual(registry.token(before_owner),before_row["token"])
+                self.assertEqual(before_owner.term,before_row["term"])
+                before_history=tuple(dict(x) for x in db.execute(sa.select(registry.generations).where(
+                    registry.generations.c.key==registry.key(c.us))).mappings())
+                self.assertIn(dict(key=registry.key(c.us),generation_key=sha256(before_owner.generation.encode()).hexdigest()),before_history)
+                self.assertNotIn("phase",late_event.__dataclass_fields__)
+                self.assertNotIn("phase",original_hold["coverage_proof"])
+                self.assertTrue(all(set(x)=={"key","generation_key"} for x in before_history))
+
 
         # Original AM execution is before PM window start; the retained
         # account cash callback may still be admitted during legal old-owner
@@ -197,7 +222,13 @@ class PMCashLineageRecovery(PMBookFixed):
                 return db.execute(sa.select(c.g.balance_poll_state.c.physical_token).where(
                     c.g.balance_poll_state.c.market=="US",c.g.balance_poll_state.c.account==c.account)).scalar_one()
         token=physical();self.assertTrue(token)
-        self.switch_clock();handoff=self.create_handoff()
+        self.switch_clock()
+        if self.LATE:
+            self.assertEqual(WSPhase.TRADE_PM,old._coordinator.phase)
+            self.assertEqual("am",rt._gate.window.owner)
+            self.assertEqual(before_owner,h.s.owner)
+            self.assertTrue(h.gate.is_current(before_owner))
+        handoff=self.create_handoff()
         self.assertEqual("PM_OLD_SELL_BOOK_DRAIN_PENDING",self._drain_pending(handoff))
         self.assertTrue(self.balance.health()["sell_book_phase_sealed"])
         self.assertTrue(self.balance.health()["sell_book_account_active"])
@@ -215,7 +246,61 @@ class PMCashLineageRecovery(PMBookFixed):
         self.assertIsNone(physical());self.assertEqual(before,cash_state())
         self.assertEqual("SELL_CASH_OWNED_PROOF_UNPROVEN",self.balance.health()["sell_cash_status"])
         self.book_clock[0]=0
-        new=self._fresh_owner(handoff,old)
+        if self.LATE:
+            # Preserve actual physical-stop proof as a test-only oracle:
+            # the real registry retire has returned with exact old token
+            # inactive; observe before a successor can overwrite it.
+            retire=registry.retire;retired=[]
+            def record_retirement(owner,*args,**kwargs):
+                result=retire(owner,*args,**kwargs)
+                if owner==before_owner:
+                    with c.engine.connect() as db:
+                        row=dict(db.execute(sa.select(registry.owners).where(registry.owners.c.key==registry.key(c.us))).mappings().one())
+                        credential=db.execute(sa.select(registry.credentials.c.token).where(
+                            registry.credentials.c.fingerprint==old._coordinator.fingerprint)).scalar_one()
+                    retired.append((result,row,credential))
+                return result
+            with patch.object(registry,"retire",side_effect=record_retirement):
+                new=self._fresh_owner(handoff,old)
+            self.assertEqual(1,len(retired))
+            result,row,credential=retired[0]
+            self.assertTrue(result);self.assertFalse(row["active"])
+            self.assertEqual((before_owner.term,registry.token(before_owner),None),(row["term"],row["token"],credential))
+            import json
+            self.assertEqual({"scope","owner_id","generation","term"},set(json.loads(row["token"])))
+            self.assertNotIn("retired_at",row);self.assertNotIn("phase",row)
+            from trader.compact_core_v4.durable_ws_owner import IsolatedWSLeaseRegistry
+            # Re-open a new registry object with no old coordinator cache.
+            reopened=IsolatedWSLeaseRegistry(c.engine)
+            current_owner=self.driver._bridge._supervisor.owner
+            self.assertEqual(WSPhase.TRADE_PM,self.driver._coordinator.phase)
+            self.assertEqual(before_owner.term+1,current_owner.term)
+            self.assertFalse(reopened.is_current(before_owner,credential_fingerprint=old._coordinator.fingerprint))
+            self.assertTrue(reopened.is_current(current_owner,credential_fingerprint=self.driver._coordinator.fingerprint))
+            with c.engine.connect() as db:
+                history=tuple(dict(x) for x in db.execute(sa.select(reopened.generations).where(
+                    reopened.generations.c.key==reopened.key(c.us))).mappings())
+                current=dict(db.execute(sa.select(reopened.owners).where(
+                    reopened.owners.c.key==reopened.key(c.us))).mappings().one())
+                columns={x["name"] for x in sa.inspect(db).get_columns(reopened.generations.name)}
+                owner_columns={x["name"] for x in sa.inspect(db).get_columns(reopened.owners.name)}
+            self.assertEqual({"key","generation_key"},columns)
+            self.assertTrue(all(set(x)==columns for x in history))
+            self.assertIn(dict(key=reopened.key(c.us),generation_key=sha256(before_owner.generation.encode()).hexdigest()),history)
+            self.assertIn(dict(key=reopened.key(c.us),generation_key=sha256(current_owner.generation.encode()).hexdigest()),history)
+            self.assertEqual(2,len(history))
+            self.assertTrue(current["active"]);self.assertEqual(reopened.token(current_owner),current["token"])
+            self.assertNotEqual(registry.token(before_owner),current["token"])
+            self.assertFalse({"phase","retired_at","acquired_at"}&owner_columns)
+            provenance=dict(load=self.load,actual_late_am_event=True,
+                local_am_owner_protection=True,transient_pm_phase_reused_old_am=True,
+                old_generation_registered=True,current_generation_registered=True,
+                old_retired_token_scope_verified_only_before_replacement=True,actual_physical_retirement=True,
+                new_owner_term=current_owner.term,registry_reopened=True,
+                generation_columns=sorted(columns),old_scope_phase_term_history_absent=True,
+                old_acquired_retired_clock_absent=True,old_phase_not_reconstructible=True,
+                current_token_replaced_old=True,old_event_retained=True)
+        else:new=self._fresh_owner(handoff,old)
         self.assertIs(new._sell_cash_source,self.cash_source);self.assertEqual(0,new.health()["sell_cash_source_callbacks"])
         self.assertEqual(before,cash_state());self.assertEqual(0,c.count(c.buy.reserved))
         # Same exact new owner startup quantity and current owned account
@@ -264,6 +349,10 @@ class PMCashLineageRecovery(PMBookFixed):
             next_book("NO_ELIGIBLE_TERMINAL_SELL")
             self.assertEqual((0,0),(new.health()["sell_book_source_callbacks"],new.health()["sell_cash_source_callbacks"]))
             self.assertEqual(before,cash_state());self.assertEqual(retained,chain())
+            if self.LATE:
+                self.assertEqual(0,c.count(c.buy.reserved));self.assertEqual(1,len(h.fake.requests))
+                print("V4_WS_OWNER_PHASE_PROVENANCE_BASELINE",dict(**provenance,cash_uncertain=True,cash_journal=0,
+                    late_auto_cash_excluded=True,new_buy0=True,duplicate=0),flush=True)
             self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
             print("V4_PM_PRIOR_CASH_CONTROL",dict(load=self.load,original_pm_lookup=False,late_pre_pm_boundary_excluded=self.LATE,fresh_pm_qty=5,old_terminal_qty=5,
                 current_native_source=1,original_book_get=0,alternate_get=0,cash_uncertain=True,journal=0,duplicate=0),flush=True)
