@@ -191,6 +191,7 @@ class IsolatedKRSessionDriver(_IsolatedOwnedProtectionDriver):
     _runtime_type=IsolatedKRSessionRuntime
     _market="KR"
     _dedicated_symbol="122630"
+    _additional_completion_health=frozenset({"CANONICAL_KR_PB1_THRESHOLD_HOLD_RECORDED"})
     _urgent_expected=frozenset({"holdings","position","native_tick_id","native_price_field",
         "max_quote_age","verified_quote_owner","verified_native_policy","order_type"})
 

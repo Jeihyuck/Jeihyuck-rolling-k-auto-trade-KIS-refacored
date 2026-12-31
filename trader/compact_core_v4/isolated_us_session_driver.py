@@ -43,6 +43,7 @@ class _IsolatedOwnedProtectionDriver:
     _runtime_type=IsolatedPreparedUSSessionRuntime
     _dedicated_symbol="TQQQ"
     _market="US"
+    _additional_completion_health=frozenset()
     _urgent_expected=frozenset({"holdings","position","evidence","max_quote_age","native_price_field"})
 
     def __init__(self, *, coordinator, bridge, recovery, evaluate, urgent_inputs,
@@ -228,7 +229,7 @@ class _IsolatedOwnedProtectionDriver:
             with self._guard:self._symbol_faults[symbol]=type(exc).__name__
             raise
         if status in ("CANONICAL_HOLD_RECORDED","EXACT_SELL_RESERVATION_LINK",
-                      "CANONICAL_DEDICATED_HOLD_RECORDED","EXACT_DEDICATED_BUY_RESERVATION_LINK"):
+                      "CANONICAL_DEDICATED_HOLD_RECORDED","EXACT_DEDICATED_BUY_RESERVATION_LINK") or status in self._additional_completion_health:
             now=monotonic()
             with self._guard:
                 record=self._coverage.setdefault(symbol,dict(count=0,last=None,max_gap_ms=None,last_status=None,sequence=-1))
