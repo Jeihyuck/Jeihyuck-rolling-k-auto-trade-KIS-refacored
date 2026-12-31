@@ -167,6 +167,10 @@ class HardRecovery(unittest.TestCase):
         self.assertEqual(result["decision"],"SELL_SIGNAL")
         self.assertEqual(result["pb1_protection"]["rows"][0]["decision"],"HARD_STOP_SIGNAL")
         self.assertFalse(result["pb1_protection"]["order_authorized"])
+        from trader.us.runner.protection_readonly_handoff import summarize_observation
+        handoff=summarize_observation(result,10)
+        self.assertTrue(handoff["all_readonly_lanes_observed"])
+        self.assertEqual(handoff["full_protection"],"NOT_ASSESSED")
         client.get_us_balance.assert_called_once_with(force_refresh=True)
         quote.assert_called_once_with([("TQQQ","NASDAQ"),("ABC","NASDAQ")],env="practice",max_age_sec=5,timeout_sec=.2)
 

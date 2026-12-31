@@ -6305,6 +6305,14 @@ def run_trade_tick(
     return {
         **latency_metrics,
         "protection_coverage": _coverage_evidence.result(),
+        # Handoff release is a current child proof, not authority inherited
+        # from the detached read-only process. If TQQQ is held, also require
+        # an actual dedicated decision with a valid quote in this child.
+        "_protection_handoff_current": bool(require_protection_coverage
+            and not _coverage_entry_fenced and not _current_coverage_fence()
+            and (not (_coverage_native_proof or {}).get("roster",{}).get("quantities",{}).get("TQQQ")
+                 or (infinite_result.get("decision") is not None
+                     and float(locals().get("_tqqq_price") or 0)>0 and not locals().get("_quote_stale",True)))),
         "_protection_balance_proof": (_coverage_evidence.reusable_native_proof(time.monotonic())
             if require_protection_coverage and not tick_context.invalidated_symbols
             and not _current_coverage_fence() else None),

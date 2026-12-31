@@ -1668,6 +1668,8 @@ def run_trade_session(
                     else None)
         _coverage_monitor = None
         _coverage_prior_balance_proof = None
+        _readonly_handoff_report = {}
+        _readonly_handoff_ack = False
         _tqqq_recovery_watch = None
         _tqqq_recovery_wake_pending = False
         if _cadence is not None:
@@ -1676,6 +1678,15 @@ def run_trade_session(
                 directory=session_state_path.parent/"protection_coverage",
                 trade_date=trade_date,scope=session_account_scope,session=session,
                 now=session_anchor_monotonic)
+            if session=="afternoon" and _verified_code_sha:
+                try:
+                    from trader.us.runner.protection_readonly_handoff import inspect_handoff
+                    _readonly_handoff_report["arrival"] = inspect_handoff(
+                        _coverage_monitor.directory,session_account_scope,trade_date,_verified_code_sha)
+                    logger.info("[US_PROTECTION_COVERAGE][PM_READONLY_HANDOFF] status=%s order_authorized=0",
+                                _readonly_handoff_report["arrival"]["status"])
+                except Exception:
+                    _readonly_handoff_report["arrival"]={"status":"READONLY_HANDOFF_UNVERIFIED"}
         def _check_coverage():
             return (_coverage_monitor.check(time_mod.monotonic())
                     if _coverage_monitor is not None else None)
@@ -2740,8 +2751,21 @@ def run_trade_session(
                         tick_result.setdefault("child_pid", process_result.child_pid)
                         tick_result.setdefault("total_tick_sec", process_result.duration_sec)
                     if _coverage_monitor is not None:
-                        _coverage_monitor.observe_tick(tick_result,time_mod.monotonic())
+                        _current_monitor = _coverage_monitor.observe_tick(tick_result,time_mod.monotonic())
                         _coverage_prior_balance_proof = tick_result.pop("_protection_balance_proof", None)
+                        _current_handoff_proof = tick_result.pop("_protection_handoff_current",False)
+                        if (session=="afternoon" and _verified_code_sha and not _readonly_handoff_ack
+                                and _current_handoff_proof is True and not _current_monitor.get("entry_blocked",True)):
+                            try:
+                                from trader.us.runner.protection_readonly_handoff import acknowledge_pm
+                                _readonly_handoff_report["takeover"]=acknowledge_pm(
+                                    _coverage_monitor.directory,session_account_scope,trade_date,_verified_code_sha,
+                                    native_current_proven=True)
+                                _readonly_handoff_ack=(_readonly_handoff_report["takeover"]["status"]=="PM_TAKEOVER_ACKNOWLEDGED")
+                                logger.info("[US_PROTECTION_COVERAGE][PM_READONLY_TAKEOVER] status=%s order_authorized=0",
+                                            _readonly_handoff_report["takeover"]["status"])
+                            except Exception:
+                                _readonly_handoff_report["takeover"]={"status":"READONLY_HANDOFF_ACK_UNVERIFIED"}
                     _idle_watch = tick_result.pop("_protective_idle_watch", [])
                     _returned_hot_wait=tick_result.pop("_hot_idle_wait",None)
                     _entry_profit_followup=tick_result.pop("_entry_profit_followup",None)
@@ -3370,8 +3394,25 @@ def run_trade_session(
             _tqqq_recovery_watch.close() if _tqqq_recovery_watch is not None
             else {"scope":"TQQQ_RECOVERY_ONLY","status":"NOT_ASSESSED","order_authorized":False}
         )
+        if (session=="am" and _coverage_monitor is not None and _verified_code_sha
+                and _scheduled_window is not None and not _unreaped_child_seen):
+            try:
+                from trader.us.runner.protection_readonly_handoff import start_am_handoff
+                # The old trading child has ended. Leave the existing order
+                # cleanup deadline untouched; the detached reader owns no
+                # order writer, claim or permission, and has its own PM cap.
+                _handoff_wait=min(20.,max(0.,(deadline-_now_ny(None)).total_seconds()-120.))
+                _readonly_handoff_report["departure"]=start_am_handoff(
+                    _coverage_monitor.directory,session_account_scope,trade_date,_verified_code_sha,
+                    wait_sec=_handoff_wait)
+                logger.info("[US_PROTECTION_COVERAGE][AM_READONLY_HANDOFF] status=%s order_authorized=0 full_protection=NOT_ASSESSED",
+                            _readonly_handoff_report["departure"]["status"])
+            except Exception:
+                _readonly_handoff_report["departure"]={"status":"READONLY_HANDOFF_START_UNVERIFIED"}
         _coverage_report = (_coverage_monitor.end(time_mod.monotonic())
                             if _coverage_monitor is not None else None)
+        if _coverage_report is not None:
+            _coverage_report["readonly_am_pm_handoff"]=_readonly_handoff_report
         _coverage_failure = bool(_coverage_report and (
             _coverage_report.get("entry_blocked")
             or _coverage_report.get("active_violations")

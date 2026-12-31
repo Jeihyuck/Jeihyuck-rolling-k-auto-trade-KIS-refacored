@@ -137,4 +137,189 @@ class TestRecoveryWatch(unittest.TestCase):
         self.assertIn("action=VERIFIED_LEGACY_SELL_RECHECK",source)
         self.assertIsNone(wake(enabled=False,allow_wake=False))
 
+
+class ReadonlyAMPMHandoff(unittest.TestCase):
+    @staticmethod
+    def result(at):
+        return {"status":"VALID_EVALUATION","strategy_owner":"TQQQ_INFINITE",
+            "decision":"HOLD","evaluated_mono":at,"order_authorized":False,
+            "native_all_venues_complete":True,"native_tqqq_held":True,
+            "native_standard_held_count":9,"native_standard_empty_and_db_empty":False,
+            "pb1_protection":{"scope":"PB1_HARD_STOP_ONLY","full_protection":"NOT_ASSESSED",
+                "status":"HARD_STOP_ONLY_EVALUATED","roster_authoritative":True,
+                "roster_symbols":[f"PB{i}" for i in range(9)],"unknown_symbols":[],
+                "order_authorized":False,
+                "rows":[{"symbol":f"PB{i}","evaluated_mono":at,"decision":"NO_HARD_STOP_SIGNAL",
+                         "order_authorized":False} for i in range(9)]}}
+
+    def test_window_and_hard_only_never_full_protection(self):
+        from datetime import time as dt_time
+        from zoneinfo import ZoneInfo
+        from trader.us.runner import protection_readonly_handoff as h
+        at=datetime(2026,12,30,12,49,20,tzinfo=ZoneInfo("America/New_York"))
+        window=h.handoff_window(at,"2026-12-30",regular_close=dt_time(16))
+        self.assertEqual(window[1].time(),dt_time(13,5))
+        self.assertIsNone(h.handoff_window(at,"2026-12-30",regular_close=dt_time(13)))
+        self.assertIsNone(h.handoff_window(at,"2026-12-29",regular_close=dt_time(16)))
+        r=h.summarize_observation(self.result(10),11)
+        self.assertTrue(r["pb1_hard_only_complete"])
+        self.assertTrue(r["tqqq_readonly_valid"])
+        self.assertEqual(r["full_protection"],"NOT_ASSESSED")
+        self.assertFalse(r["order_authorized"])
+        self.assertFalse(h.summarize_observation(self.result(10),71)["pb1_hard_only_complete"])
+        partial=self.result(10);partial["pb1_protection"]["rows"].pop()
+        self.assertFalse(h.summarize_observation(partial,11)["pb1_hard_only_complete"])
+        bad=self.result(10);bad["pb1_protection"]["rows"][0]["order_authorized"]=True
+        self.assertFalse(h.summarize_observation(bad,11)["pb1_hard_only_complete"])
+        self.assertEqual(h._readonly_env({"US_KIS_ORDER_ALLOWED":"1"})["US_KIS_ORDER_ALLOWED"],"0")
+
+    def test_exact_ack_rejects_other_scope_boot_token_and_clock(self):
+        from trader.us.runner import protection_readonly_handoff as h
+        scope={"env":"practice","account_digest":"a"*64}
+        params=dict(scope=scope,trade_date="2026-12-30",sha="f"*40,
+                    boot="boot",token="token",started=10,now=20)
+        ack={"scope":scope,"trade_date":"2026-12-30","code_sha":"f"*40,
+             "boot_id":"boot","token":"token","acknowledged_mono":19,
+             "native_pm_current_proven":True,"order_authorized":False}
+        self.assertTrue(h._exact_ack(ack,**params))
+        for key,value in (("scope",{"env":"practice","account_digest":"b"*64}),
+                          ("token","other"),("boot_id","other"),("code_sha","e"*40),
+                          ("acknowledged_mono",21),("native_pm_current_proven",False),
+                          ("order_authorized",True)):
+            self.assertFalse(h._exact_ack({**ack,key:value},**params))
+
+    def test_detached_reader_launch_scope_and_no_second_process(self):
+        from datetime import time as dt_time
+        from zoneinfo import ZoneInfo
+        import tempfile
+        from trader.us.runner import protection_readonly_handoff as h
+        scope={"env":"practice","account_digest":"a"*64}
+        sha="f"*40;day="2026-12-30"
+        at=datetime(2026,12,30,12,49,20,tzinfo=ZoneInfo("America/New_York"))
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("trader.us.market_calendar.now_ny",return_value=at), \
+             patch("trader.us.market_calendar.is_us_trading_day",return_value=True), \
+             patch("trader.us.market_calendar.regular_close_time_for_date",return_value=dt_time(16)), \
+             patch.object(h,"_pinned_head",return_value=True), \
+             patch.dict(os.environ,{"KIS_ENV":"practice","WSL_RUN_MARKET":"US",
+                                    "US_SHARED_KIS_LIMITER_ENABLED":"1","US_READONLY_HANDOFF_ENABLED":"1"}), \
+             patch.object(h,"inspect_handoff",return_value={"status":"READONLY_HANDOFF_UNVERIFIED"}) as inspect, \
+             patch.object(h.subprocess,"Popen") as spawn:
+            h.start_am_handoff(directory,scope,day,sha,wait_sec=0)
+            spawn.assert_called_once()
+            kwargs=spawn.call_args.kwargs
+            self.assertTrue(kwargs["start_new_session"])
+            for key,value in (("US_KIS_ORDER_ALLOWED","0"),("US_ORDER_ARMED","0"),("US_STAGE4_WRITER_AUTHORIZED","0"),
+                              ("US_LIVE_TRADING_ENABLED","0"),("ALLOW_REAL_ORDER","0"),("DRY_RUN","1")):
+                self.assertEqual(kwargs["env"][key],value)
+            self.assertIn("--account-digest",spawn.call_args.args[0])
+            inspect.return_value={"status":"READONLY_PARTIAL"}
+            h.start_am_handoff(directory,scope,day,sha,wait_sec=0)
+            spawn.assert_called_once()
+
+    def test_existing_lock_prevents_second_reader_and_cap_reaps(self):
+        import fcntl
+        import tempfile
+        from datetime import timedelta,time as dt_time
+        from zoneinfo import ZoneInfo
+        from trader.us.runner import protection_readonly_handoff as h
+        from trader.us.infinite import protection_runtime as rt
+        scope={"env":"practice","account_digest":"a"*64};sha="f"*40;day="2026-12-30"
+        initial=datetime(2026,12,30,12,49,20,tzinfo=ZoneInfo("America/New_York"))
+        clock=[100.0];opened=[];actual=self
+        class FakeWatch:
+            def __init__(self,**kwargs):
+                opened.append(self)
+                self.next_due=clock[0];self.child=None;self.starts=0;self.last_result=None
+                self.closed=False
+            def poll(self,*,enabled=True):
+                if clock[0]>=self.next_due:
+                    self.starts+=1;self.last_result=actual.result(clock[0]);self.next_due=clock[0]+35
+            def close(self):
+                self.closed=True;self.child=None
+                return {"max_observed_gap_sec":35,"pb1_hard_stop_recovery":{"max_observed_gap_sec":35}}
+        def now_ny():
+            return initial+timedelta(seconds=clock[0]-100)
+        def sleep(seconds):
+            clock[0]+=seconds
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("trader.us.market_calendar.now_ny",side_effect=now_ny), \
+             patch("trader.us.market_calendar.is_us_trading_day",return_value=True), \
+             patch("trader.us.market_calendar.regular_close_time_for_date",return_value=dt_time(16)), \
+             patch("trader.us.utils.session_guard._child_fence_scope",return_value=scope), \
+             patch.object(h,"_read_only_armed",return_value=True), \
+             patch.object(h,"_pinned_head",return_value=True), \
+             patch.object(rt,"TqqqRecoveryWatch",FakeWatch), \
+             patch.object(h.time,"monotonic",side_effect=lambda:clock[0]), \
+             patch.object(h.time,"sleep",side_effect=sleep):
+            path,_,lock=h._paths(directory,scope)
+            with open(lock,"a+") as fd:
+                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                self.assertEqual(h.worker(directory,scope,day,sha,"other"),0)
+                self.assertEqual(opened,[])  # No second native reader/worker.
+            self.assertEqual(h.worker(directory,scope,day,sha,"cap"),0)
+            self.assertEqual(len(opened),1)
+            self.assertTrue(opened[0].closed)
+            state=h._read(path)
+            self.assertEqual(state["state"],"STOPPED")
+            self.assertEqual(state["stop_reason"],"CAP_CLEANUP_RESERVE")
+            self.assertLess(clock[0]-100,940)  # 13:05 hard cap never extended.
+
+    def test_actual_worker_lifetime_over_virtual_730_second_am_pm_gap(self):
+        from datetime import timedelta,time as dt_time
+        from pathlib import Path
+        from zoneinfo import ZoneInfo
+        import tempfile
+        from trader.us.runner import protection_readonly_handoff as h
+        from trader.us.infinite import protection_runtime as rt
+        scope={"env":"practice","account_digest":"a"*64}
+        sha="f"*40;day="2026-12-30"
+        initial=datetime(2026,12,30,12,49,20,tzinfo=ZoneInfo("America/New_York"))
+        clock=[100.0];done=[];actual=self
+        class FakeWatch:
+            def __init__(self, **kwargs):
+                self.next_due=clock[0];self.child=None;self.last_result=None;self.starts=0
+            def poll(self,*,enabled=True):
+                if enabled and clock[0]>=self.next_due:
+                    self.starts+=1
+                    self.last_result=actual.result(clock[0])
+                    self.next_due=clock[0]+35.0
+                return self.last_result
+            def close(self):
+                self.child=None
+                return {"pb1_hard_stop_recovery":{"max_observed_gap_sec":35.0},
+                        "max_observed_gap_sec":35.0}
+        def now_ny():
+            return initial+timedelta(seconds=clock[0]-100)
+        with tempfile.TemporaryDirectory() as directory:
+            def sleep(seconds):
+                clock[0]+=seconds
+                if clock[0]>=830 and not done:
+                    # Actual PM source must be separately qualified. A PM
+                    # heartbeat/old handoff alone never stops the reader.
+                    self.assertEqual(h.acknowledge_pm(directory,scope,day,sha,
+                                     native_current_proven=False)["status"],"PM_CURRENT_PROOF_PENDING")
+                    reply=h.acknowledge_pm(directory,scope,day,sha,native_current_proven=True)
+                    self.assertEqual(reply["status"],"PM_TAKEOVER_ACKNOWLEDGED")
+                    done.append(clock[0])
+            with patch("trader.us.market_calendar.now_ny",side_effect=now_ny), \
+                 patch("trader.us.market_calendar.is_us_trading_day",return_value=True), \
+                 patch("trader.us.market_calendar.regular_close_time_for_date",return_value=dt_time(16)), \
+                 patch("trader.us.utils.session_guard._child_fence_scope",return_value=scope), \
+                 patch.object(h,"_read_only_armed",return_value=True), \
+                 patch.object(h,"_pinned_head",return_value=True), \
+                 patch.object(rt,"TqqqRecoveryWatch",FakeWatch), \
+                 patch.object(h.time,"monotonic",side_effect=lambda:clock[0]), \
+                 patch.object(h.time,"sleep",side_effect=sleep):
+                self.assertEqual(h.worker(directory,scope,day,sha,"token"),0)
+            path,_,_=h._paths(directory,scope)
+            state=h._read(path)
+            self.assertEqual(state["state"],"STOPPED")
+            self.assertEqual(state["stop_reason"],"PM_CURRENT_PROOF_ACKNOWLEDGED")
+            self.assertFalse(state["order_authorized"])
+            self.assertEqual(state["full_protection"],"NOT_ASSESSED")
+            self.assertGreaterEqual(state["read_attempts"],21)
+            self.assertLess(clock[0]-100,731)
+            self.assertEqual(state["max_pb1_hard_only_gap_sec"],35.0)
+
 if __name__=="__main__":unittest.main()

@@ -81,10 +81,12 @@ def _runtime_observe(trade_date, admitted_scope):
     client=USDataProvider(offline=False)._get_client()
     observed=time.monotonic()  # conservative age includes all-venue read
     raw=client.get_us_balance(force_refresh=True)
+    balance_received=time.monotonic()
     from trader.us.data_provider import normalize_us_balance
     from trader.us.runner.protection_balance_observation import native_quantities
     # A configured subset is NOT a full current account observation.
-    if native_quantities(normalize_us_balance(raw)) is None:
+    quantities=native_quantities(normalize_us_balance(raw))
+    if quantities is None:
         return _unknown("RECOVERY_NATIVE_ALL_VENUES_UNVERIFIED")
     balance=_one_native_balance(raw,scope)
     roster=native_standard_holdings(raw)
@@ -134,7 +136,12 @@ def _runtime_observe(trade_date, admitted_scope):
             balance_observed_mono=observed,quote=native,overlay={},
             trading_date=date.fromisoformat(str(trade_date)),
             now_mono=time.monotonic(),now_epoch=time.time())
-    return {**result,"pb1_protection":pb1}
+    return {**result,"pb1_protection":pb1,"native_all_venues_complete":True,
+            "native_balance_observed_mono":observed,"native_balance_received_mono":balance_received,
+            "native_tqqq_held":quantities.get("TQQQ",0)>0,
+            "native_standard_held_count":len(set(quantities)-{"TQQQ"}),
+            "native_standard_empty_and_db_empty":bool(not (set(quantities)-{"TQQQ"})
+                and pb1_proof is not None and not pb1_proof.get("positions"))}
 
 
 def _worker(sender, trade_date, admitted_scope):
