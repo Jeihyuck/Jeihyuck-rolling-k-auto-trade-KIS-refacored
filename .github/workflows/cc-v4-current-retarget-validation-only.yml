@@ -1,11 +1,11 @@
-name: Current approved-base exact union composition probe (validation only)
+name: Current exact union malformed-valid HOLD refusal attribution only
 on:
   push:
     branches: [validation-cc-current-base-retarget-1231]
 permissions:
   contents: read
 jobs:
-  raw-current-union:
+  exact-current-pg-scope-diagnostic:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -24,92 +24,50 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Reconstruct immutable historical union and verify exact current-base ancestry and source equivalence
-        run: |
-          set -euo pipefail
-          git config user.name 'validation only'
-          git config user.email validation@example.invalid
-          git worktree add --detach "$RUNNER_TEMP/historical" d036adfe8fb8c8f4e2631d2724860a0ef2def09d
-          python validation/cc_v4_current_base_historical_resolver.py "$RUNNER_TEMP/historical" d036adfe8fb8c8f4e2631d2724860a0ef2def09d eab06da2d17aaf0ffe98ac2a903f3052f007efa7 cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5 1bcce2e1e951df88a1cfd55839308a784cc9eeb0 bf9f434ac40adada188dac3fef325737ab837e8d 4119b7a5bb00d52453fceb4104d85722655735e4 f32080d6fd448c9f68a70124a89a7bec65b4ccab 9355b3374ec7f2849636defa56240cdb65f121de 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f 4639dd2256f3eab7c129513039969d2385c2f2df 43105ca33a8fe76a3bedc91c7ae89b3097480167 67a1a3c094711f593991592b198c383dc060df7b b58ada3c3dc29b6f689017cf06669c72080b1a62 9a86b8f01b7d74fb0526e838b75d89bd102516c6 3fb67293bed9b76592540b640f0f52feb81eba39 f33b020b858d3591581a82a446cd402a8117a198 1a567322779334c970fca28e8691455c8ce220bb 23f069b9394dca2d09f2a7a877154c0269263fd4 81c7ad88b5d905f9b11415636e287262159d3873 c9b2a1adaf44712d074f7719caebc27125c022dc dda527c3ad470cc83643f68bdc4be58b78742a9f ca7ab4654ccad77d4c353645b3ebfed1d21203a3 05e8f1a9ffad10f5addf2536d5e31e1d960f3386 01c230fb0c7c70cfb7163ce293def26abf458840 a5a03941cf6c87b892cbe333b740b14583dab6ba --report "$RUNNER_TEMP/historical.json"
-          test "$(git -C "$RUNNER_TEMP/historical" rev-parse HEAD^{tree})" = 4a70771a674eaa5448456a3326a68d5aca13a588
-          historic="$(git -C "$RUNNER_TEMP/historical" rev-parse HEAD)"
-          git worktree add --detach "$RUNNER_TEMP/current" 024862fdb3a163c448d7a8ad2bef0a1eb9453a81
-          cd "$RUNNER_TEMP/current"
-          test -z "$(git branch --show-current)"
-          for pin in "$historic" d616c92808510b22ad98763004697abef32ce31b 9c9a51493579352fae7fd695dd908cbbeec6323a e7da212a2ec041441b3c299acda124739b1811d3; do
-            set +e
-            git merge --no-ff --no-edit "$pin"
-            rc=$?
-            set -e
-            echo "CURRENT_BASE_UNION_RAW pin=$pin rc=$rc"
-            if [ "$rc" != 0 ]; then
-              git diff --name-only --diff-filter=U
-              git diff --cc
-              test "$pin" = "e7da212a2ec041441b3c299acda124739b1811d3"
-              test "$(git diff --name-only --diff-filter=U)" = tests/compact_core_v4_db/run_isolated.py
-              python - <<'PY'
-          import pathlib,re
-          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
-          body=p.read_text()
-          expected=('<<<<<<< HEAD\n'
-                    '    ("CC_V4_US_BUY_QUOTE_REPLAY","test_us_prepared_buy_quote.py"),\n'
-                    '    ("CC_V4_US_BUY_RETIRE_REPLAY","test_us_prepared_buy_retirement.py"),\n'
-                    '    ("CC_V4_READY_HOLD_REPLAY","test_us_pb1_ready_hold_batch.py"),\n'
-                    '=======\n>>>>>>> e7da212a2ec041441b3c299acda124739b1811d3\n')
-          assert body.count(expected)==1 and body.count("<<<<<<< ")==1
-          resolved=body.replace(expected,expected.split("<<<<<<< HEAD\n",1)[1].split("=======\n",1)[0],1)
-          assert "<<<<<<<" not in resolved
-          compile(resolved,str(p),"exec")
-          p.write_text(resolved)
-          PY
-              git add tests/compact_core_v4_db/run_isolated.py
-              test "$(git write-tree)" != "$(git rev-parse HEAD^{tree})"
-              git commit --no-edit
-              git diff --exit-code "$historic" HEAD -- tests/compact_core_v4_db/run_isolated.py
-              echo "CURRENT_BASE_REVIEWED_TEST_SELECTOR_ONLY raw_rc=$rc"
-            fi
-          done
-          for sha in 024862fdb3a163c448d7a8ad2bef0a1eb9453a81 d616c92808510b22ad98763004697abef32ce31b 9c9a51493579352fae7fd695dd908cbbeec6323a e7da212a2ec041441b3c299acda124739b1811d3; do git merge-base --is-ancestor "$sha" HEAD;done
-          git diff --exit-code "$historic" HEAD -- trader migrations
-          git diff --name-status "$historic" HEAD
-          git diff --exit-code "$historic" HEAD -- . ':(exclude)tests/compact_core_v4_db/test_us_stale_entry_retirement.py' ':(exclude).github/workflows/compact-core-v4-us-stale-entry.yml'
-          test "$(git rev-parse HEAD:tests/compact_core_v4_db/test_us_stale_entry_retirement.py)" = "$(git rev-parse e7da212a2ec041441b3c299acda124739b1811d3:tests/compact_core_v4_db/test_us_stale_entry_retirement.py)"
-          test "$(git rev-parse HEAD:.github/workflows/compact-core-v4-us-stale-entry.yml)" = "$(git rev-parse e7da212a2ec041441b3c299acda124739b1811d3:.github/workflows/compact-core-v4-us-stale-entry.yml)"
-          echo "CURRENT_APPROVED_COMPOSED_TREE=$(git rev-parse HEAD^{tree}) CURRENT_TEST_SELECTOR_RESOLVED PRODUCT_SOURCE_IDENTICAL"
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install isolated fixture dependencies only
+      - name: Install isolated fixture dependencies
         run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
-      - name: Actual combined #822/#837 read-only legacy and independent native BUY evidence
+      - name: Reconstruct exact failing current source and append only diagnostic test
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/historical" d036adfe8fb8c8f4e2631d2724860a0ef2def09d
+          python validation/cc_v4_current_base_historical_resolver.py "$RUNNER_TEMP/historical" d036adfe8fb8c8f4e2631d2724860a0ef2def09d eab06da2d17aaf0ffe98ac2a903f3052f007efa7 cc041ae8de26ee8fe7e30d4b0b4552eb0509a2b5 1bcce2e1e951df88a1cfd55839308a784cc9eeb0 bf9f434ac40adada188dac3fef325737ab837e8d 4119b7a5bb00d52453fceb4104d85722655735e4 f32080d6fd448c9f68a70124a89a7bec65b4ccab 9355b3374ec7f2849636defa56240cdb65f121de 7a1b7a9b6e2caa5e5869f7ee14a6da714fd86d3f 4639dd2256f3eab7c129513039969d2385c2f2df 43105ca33a8fe76a3bedc91c7ae89b3097480167 67a1a3c094711f593991592b198c383dc060df7b b58ada3c3dc29b6f689017cf06669c72080b1a62 9a86b8f01b7d74fb0526e838b75d89bd102516c6 3fb67293bed9b76592540b640f0f52feb81eba39 f33b020b858d3591581a82a446cd402a8117a198 1a567322779334c970fca28e8691455c8ce220bb 23f069b9394dca2d09f2a7a877154c0269263fd4 81c7ad88b5d905f9b11415636e287262159d3873 c9b2a1adaf44712d074f7719caebc27125c022dc dda527c3ad470cc83643f68bdc4be58b78742a9f ca7ab4654ccad77d4c353645b3ebfed1d21203a3 05e8f1a9ffad10f5addf2536d5e31e1d960f3386 01c230fb0c7c70cfb7163ce293def26abf458840 a5a03941cf6c87b892cbe333b740b14583dab6ba --report "$RUNNER_TEMP/historical.json"
+          test "$(git -C "$RUNNER_TEMP/historical" rev-parse HEAD^{tree})" = 4a70771a674eaa5448456a3326a68d5aca13a588
+          old="$(git -C "$RUNNER_TEMP/historical" rev-parse HEAD)"
+          git worktree add --detach "$RUNNER_TEMP/current" 024862fdb3a163c448d7a8ad2bef0a1eb9453a81
+          python validation/cc_v4_current_base_replay_20261231.py "$RUNNER_TEMP/current" "$old" "$RUNNER_TEMP/current.json"
+          cd "$RUNNER_TEMP/current"
+          test "$(git rev-parse HEAD^{tree})" = e0d88e3116ff9fe552751e660b3eaa384dc3d69b
+          source="$(git rev-parse HEAD)"
+          git -c user.name='validation only' -c user.email=validation@example.invalid merge --no-ff --no-edit d355f90ed0ad1304586368ad3aa010bc712c8a5c
+          git diff --exit-code "$source" HEAD -- trader migrations
+          test "$(git diff --name-only "$source" HEAD)" = tests/compact_core_v4_db/test_us_pb1_ready_hold_batch.py
+          test "$(git rev-parse HEAD:tests/compact_core_v4_db/test_us_pb1_ready_hold_batch.py)" = "$(git rev-parse d355f90ed0ad1304586368ad3aa010bc712c8a5c:tests/compact_core_v4_db/test_us_pb1_ready_hold_batch.py)"
+          echo "EXACT_CURRENT_FAILED_SOURCE_DIAGNOSTIC_ONLY $source e0d88e3116ff9fe552751e660b3eaa384dc3d69b $(git rev-parse HEAD^{tree})"
+      - name: Actual same-input exact malformed-valid native group and forced refusal controls (all retained)
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/current"
-          test "$(git rev-parse HEAD^{tree})" = b42895d31f0ed702186a4311ae7ed4dbea4a64ff
-          git show e9e931f12add929feaa7faf36deefdffa9aff306:trader/compact_core_v4/ws_owner.py > "$RUNNER_TEMP/base_buy_quote_owner.py"
-          git show 42d1b50b05adf59604f9416955b28ea8582ece24:trader/compact_core_v4/buy_preio_fence.py > "$RUNNER_TEMP/previous_c_buy_preio.py"
-          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 CC_V4_US_BUY_QUOTE_REPLAY=1 CC_V4_BASELINE_BUY_QUOTE_OWNER="$RUNNER_TEMP/base_buy_quote_owner.py" CC_V4_BASELINE_BUY_QUOTE_PREIO="$RUNNER_TEMP/previous_c_buy_preio.py" python - <<'PY'
-          import ast,pathlib,sys,unittest
-          # Install exact existing loopback-only audit guard without changing
-          # the product or the default complete discovery behavior.
-          p=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
-          code=ast.parse(p.read_text(),filename=str(p))
-          prefix=[]
-          for node in code.body:
-              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):
-                  break
-              prefix.append(node)
-          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
-          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
-          loader=unittest.defaultTestLoader
-          for name in ("test_us_legacy_v2_observation.py","test_us_prepared_buy_quote.py","test_us_prepared_protection_gate.py"):
-              suite=loader.discover("tests/compact_core_v4_db",pattern=name)
-              result=unittest.TextTestRunner(verbosity=2).run(suite)
-              assert result.wasSuccessful()
-              if name=="test_us_legacy_v2_observation.py":assert result.testsRun==3 and not result.skipped
-              elif name=="test_us_prepared_buy_quote.py":assert result.testsRun==30 and not result.skipped
-              else:assert result.testsRun>=9
-              print("CURRENT_BASE_NATIVE_V2_BUY_PROOF",name,result.testsRun,len(result.skipped),flush=True)
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true US_KIS_GLOBAL_RATE_GOVERNOR=0 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest,os
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          from test_owned_native_balance_cadence import NativeBalanceCadence
+          from test_us_pb1_ready_hold_batch import ReadyHoldBatchTests
+          names=["test_nonstring_exact_stage_scope_matches_independent_rejection"]*12+[
+              "test_actual_statement_timeout_retains_valid_group_then_exact_replay",
+              "test_final_native_read_crosses_critical_budget_rolls_back",
+              "test_budget_exceeded_no_extra_work_or_mutation"]
+          failures=[]
+          for i,name in enumerate(names):
+              reset=unittest.TestCase()
+              NativeBalanceCadence.setUp(reset)
+              suite=unittest.TestSuite([ReadyHoldBatchTests(name)])
+              r=unittest.TextTestRunner(verbosity=2).run(suite)
+              print("EXACT_CURRENT_SCOPE_REPLAY_SAMPLE",i,name,r.testsRun,len(r.skipped),r.wasSuccessful(),flush=True)
+              if not (r.wasSuccessful() and r.testsRun==1 and not r.skipped):failures.append(i)
+          print("EXACT_CURRENT_SCOPE_REPLAY_ALL",len(names),failures,flush=True)
+          assert not failures,failures
           PY
-          git diff --exit-code HEAD -- trader migrations

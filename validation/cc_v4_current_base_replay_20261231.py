@@ -1,0 +1,84 @@
+"""Validation only: approved current base + immutable reviewed historical union.
+Never merge a repository/operating branch. Incoming exact history and product
+blob parity are verified for every detached worktree.
+"""
+import argparse,json,pathlib,subprocess
+
+BASE="024862fdb3a163c448d7a8ad2bef0a1eb9453a81"
+HISTORICAL_TREE="4a70771a674eaa5448456a3326a68d5aca13a588"
+RETARGETS=("d616c92808510b22ad98763004697abef32ce31b","9c9a51493579352fae7fd695dd908cbbeec6323a","e7da212a2ec041441b3c299acda124739b1811d3")
+ADMISSION="dcfa23b7c27aef5da686a45d924b90e64894047c"
+SELECTOR="tests/compact_core_v4_db/run_isolated.py"
+STALE_TEST="tests/compact_core_v4_db/test_us_stale_entry_retirement.py"
+STALE_WORKFLOW=".github/workflows/compact-core-v4-us-stale-entry.yml"
+ADMISSION_SOURCE="trader/compact_core_v4/us_prepared_roster.py"
+ADMISSION_TEST="tests/compact_core_v4_db/test_owned_settled_us_holding.py"
+
+def git(root,*args,check=True):
+    return subprocess.run(["git","-C",str(root),*args],text=True,stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,check=check)
+
+def text(root,*args):return git(root,*args).stdout.strip()
+
+def compare(root,a,b,paths):return git(root,"diff","--exit-code",a,b,"--",*paths,check=False).returncode==0
+
+def assert_blob(root,path,pin):
+    assert text(root,"rev-parse","HEAD:"+path)==text(root,"rev-parse",pin+":"+path),path
+
+def run():
+    ap=argparse.ArgumentParser();ap.add_argument("root");ap.add_argument("historical");ap.add_argument("report")
+    args=ap.parse_args();root=pathlib.Path(args.root).resolve();historical=args.historical
+    assert text(root,"branch","--show-current")=="" and text(root,"status","--porcelain")==""
+    assert text(root,"rev-parse","HEAD")==BASE
+    assert text(root,"rev-parse",historical+"^{tree}")==HISTORICAL_TREE
+    log=[]
+    for pin in (historical,*RETARGETS):
+        r=git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid",
+            "merge","--no-ff","--no-edit",pin,check=False)
+        unresolved=text(root,"diff","--name-only","--diff-filter=U")
+        log.append({"pin":pin,"raw_rc":r.returncode,"unresolved":unresolved,"raw_log":r.stdout})
+        print("V4_CURRENT_BASE_RAW_STEP="+json.dumps(log[-1]),flush=True)
+        if r.returncode:
+            assert pin==RETARGETS[-1] and unresolved==SELECTOR
+            p=root/SELECTOR;body=p.read_text()
+            marker=('<<<<<<< HEAD\n'
+                    '    ("CC_V4_US_BUY_QUOTE_REPLAY","test_us_prepared_buy_quote.py"),\n'
+                    '    ("CC_V4_US_BUY_RETIRE_REPLAY","test_us_prepared_buy_retirement.py"),\n'
+                    '    ("CC_V4_READY_HOLD_REPLAY","test_us_pb1_ready_hold_batch.py"),\n'
+                    '=======\n>>>>>>> '+pin+'\n')
+            assert body.count(marker)==1 and body.count("<<<<<<< ")==1
+            body=body.replace(marker,marker.split("<<<<<<< HEAD\n",1)[1].split("=======\n",1)[0],1)
+            compile(body,str(p),"exec");p.write_text(body)
+            git(root,"add","--",SELECTOR)
+            git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid","commit","--no-edit")
+            assert compare(root,historical,"HEAD",[SELECTOR])
+    assert compare(root,historical,"HEAD",["trader","migrations"])
+    delta=text(root,"diff","--name-only",historical,"HEAD").splitlines()
+    assert set(delta)=={STALE_TEST,STALE_WORKFLOW},delta
+    assert_blob(root,STALE_TEST,RETARGETS[-1]);assert_blob(root,STALE_WORKFLOW,RETARGETS[-1])
+    retarget_tree=text(root,"rev-parse","HEAD^{tree}")
+    assert retarget_tree=="b42895d31f0ed702186a4311ae7ed4dbea4a64ff",retarget_tree
+    old=text(root,"rev-parse","HEAD")
+    # Old #853 remains in immutable historical parent chain. Its one exact
+    # descendant only classifies rolled-back 55P03 and adds actual tests.
+    assert text(root,"rev-parse",ADMISSION+"^1")=="c9b2a1adaf44712d074f7719caebc27125c022dc"
+    delta=text(root,"diff","--name-only",ADMISSION+"^1",ADMISSION).splitlines()
+    assert set(delta)=={ADMISSION_SOURCE,ADMISSION_TEST},delta
+    r=git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid",
+        "merge","--no-ff","--no-edit",ADMISSION,check=False)
+    log.append({"pin":ADMISSION,"raw_rc":r.returncode,"raw_log":r.stdout})
+    print("V4_CURRENT_BASE_RAW_STEP="+json.dumps(log[-1]),flush=True)
+    assert r.returncode==0 and not text(root,"diff","--name-only","--diff-filter=U")
+    assert set(text(root,"diff","--name-only",old,"HEAD").splitlines())=={ADMISSION_SOURCE,ADMISSION_TEST}
+    assert_blob(root,ADMISSION_SOURCE,ADMISSION);assert_blob(root,ADMISSION_TEST,ADMISSION)
+    for pin in (BASE,historical,*RETARGETS,ADMISSION):
+        assert git(root,"merge-base","--is-ancestor",pin,"HEAD",check=False).returncode==0
+    assert text(root,"status","--porcelain")==""
+    report={"historical_tree":HISTORICAL_TREE,"historical_head":historical,"approved_base":BASE,
+        "retargets":RETARGETS,"retarget_tree":retarget_tree,"admission":ADMISSION,
+        "current_tree":text(root,"rev-parse","HEAD^{tree}"),"current_head":text(root,"rev-parse","HEAD"),
+        "raw_steps":log,"production_delta_from_historical":[ADMISSION_SOURCE],"test_delta_from_historical":[STALE_TEST,STALE_WORKFLOW,ADMISSION_TEST]}
+    pathlib.Path(args.report).write_text(json.dumps(report,indent=2))
+    print("V4_CURRENT_BASE_UNION="+json.dumps(report),flush=True)
+
+if __name__=="__main__":run()
