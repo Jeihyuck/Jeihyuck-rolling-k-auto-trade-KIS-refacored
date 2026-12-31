@@ -633,8 +633,27 @@ def test_guard_recovery_only_latest_native_minute_reaches_real_buy_preflight(tmp
         for key,value in config.items():monkeypatch.setenv(key,value)
         monkeypatch.setattr("trader.us.budget.resolve_us_order_budget",lambda cash:{
             "effective_order_budget_usd":cash,"capital_usd_cap":max(cash,1)})
-        monkeypatch.setattr("trader.us.db.repos.has_pending_order_for_symbol_side",
-                            lambda symbol,**_:symbol==eligible[0]["symbol"])
+        # Current risk gate deliberately uses strict persistent-state APIs,
+        # not the older repository fallback. Exercise real fail-closed risk
+        # semantics on an unknown input before supplying disposable proof.
+        monkeypatch.setenv("US_BLOCK_REBUY_AFTER_SELL_SAME_DAY","1")
+        monkeypatch.setattr("trader.us.db.strict_order_state.load_today_symbols_sold_strict",
+                            lambda **_:set())
+        def unavailable(**_):
+            raise RuntimeError("fixture_database_unavailable")
+        monkeypatch.setattr("trader.us.db.strict_order_state.has_pending_order_for_symbol_side_strict",
+                            unavailable)
+        baseline_state=_state(count=5);baseline_state["now"]=clock[0]
+        blocked=BuyPreflightSession(target=1,projected_state=baseline_state,
+                    allowed_symbols={row["symbol"] for row in eligible})
+        unknown=blocked.consider(_intent(eligible[0]["symbol"],
+                    exchange=eligible[0]["exchange"],trade_date=day))
+        assert not unknown.allowed and unknown.reason=="pending_order_state_unknown"
+        def pending(symbol,side,trade_date=None,**_):
+            assert side=="BUY" and trade_date==day
+            return symbol==eligible[0]["symbol"]
+        monkeypatch.setattr("trader.us.db.strict_order_state.has_pending_order_for_symbol_side_strict",
+                            pending)
         for holdings in (5,10,15):
             projected=_state(count=holdings)
             projected["now"]=clock[0]
