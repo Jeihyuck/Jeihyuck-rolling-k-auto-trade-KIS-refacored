@@ -66,7 +66,7 @@ class USPB1HoldRuntime(unittest.TestCase):
         self.assertEqual(sym,c.item.event.symbol)
         return c,a,risk,runner
     def hold(self,c,a,risk,runner):
-        return self.rt.complete_pb1_hold(c,**a,risk_witness=risk,runner_evidence=runner)
+        return self.rt.complete_pb1_hold(c,**a,risk_witness=risk,runner_evidence=runner,custody_snapshot_id="snap")
     def hard(self,c,a,attempt):
         symbol=c.item.event.symbol
         ident=SemanticActionIdentity("practice",self.account,"US",self.s.epoch,"US_STANDARD","cycle-"+symbol,

@@ -33,8 +33,13 @@ class RecoverySourceUnavailable(RuntimeError):
     """The isolated adapter could not obtain a complete authenticated source."""
 
 
+def _utc_now():
+    """Original aware realtime clock; module-level for spawn workers."""
+    return datetime.now(timezone.utc)
+
+
 class IsolatedBoundaryRecovery:
-    def __init__(self, gateway, *, read_balance, read_original, now=lambda:datetime.now(timezone.utc)):
+    def __init__(self, gateway, *, read_balance, read_original, now=_utc_now):
         if not isinstance(gateway,IsolatedReservationGateway) or not all(callable(x) for x in (read_balance,read_original,now)):
             raise ValueError("isolated gateway and read adapters required")
         self.g=gateway

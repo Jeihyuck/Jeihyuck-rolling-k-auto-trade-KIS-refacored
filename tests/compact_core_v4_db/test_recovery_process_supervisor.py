@@ -1,7 +1,7 @@
 """Real child exit / scheduling-lease replay, no native broker or live DB."""
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass,replace
+from datetime import datetime,timezone
 from decimal import Decimal
 from statistics import mean,median
 from unittest.mock import patch
@@ -10,9 +10,11 @@ import os
 import signal
 import time
 import unittest
+from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 
+from trader.execution_state import SemanticActionIdentity
 from trader.compact_core_v4.boundary_recovery import IsolatedBoundaryRecovery
 from trader.compact_core_v4.preio_fence import IsolatedPreIOFence, FakeTransport
 from trader.compact_core_v4.recovery_budget import BoundaryRecoveryBudget
@@ -28,6 +30,7 @@ import test_settlement_inbox as fixturemod
 import test_recovery_scheduler as scheduler_fixture
 import test_recovery_cadence as cadence_fixture
 from trader.compact_core_v4.recovery_cadence import IsolatedRecoveryCadence
+from trader.compact_core_v4.us_receipt_runtime import IsolatedUSReceiptRuntime
 
 
 @dataclass(frozen=True)
@@ -341,4 +344,39 @@ class ActualCadenceProcessContract(unittest.TestCase):
                         self.g.reservations.c.filled)).all())
                 self.assertEqual(2,db.execute(sa.select(sa.func.count()).select_from(self.g.dispatch_journal)).scalar_one())
             self.assertEqual(0,self.count(self.g.cancel_proofs))
+        finally:self.cleanup_case()
+
+    def test_default_boundary_clock_spawns_real_cadence(self):
+        self.setup_case(5)
+        try:
+            # Current real NY date, independent of the frozen historical
+            # session fixture/calendar; only the boundary lane is invoked.
+            current=replace(self.s,trading_date=datetime.now(timezone.utc).astimezone(
+                ZoneInfo("America/New_York")).date())
+            symbol=self.symbols[0]
+            ident=SemanticActionIdentity("practice",self.account,"US",current.epoch,
+                "US_STANDARD","cycle-"+symbol,"SELL:HARD_STOP_FULL_EXIT",current.trading_date)
+            self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",self.g.reserve_sell(
+                scope=current,identity=ident,symbol=symbol,attempt_id="clock-old",
+                client_order_key="key-clock-old",qty=10,writer_term=1,
+                custody_snapshot_id="snap",verified_fresh_custody=True).status)
+            self.assertEqual("ACK_BOUND_NO_DISPATCH",IsolatedSettlementInbox(self.g).bind_ack(
+                identity=ident,symbol=symbol,attempt_id="clock-old",client_key="key-clock-old",
+                broker_order_no="clock-original",exchange="NASDAQ",proof_digest="clock-proof",
+                authoritative_ack=True))
+            receipt_runtime=IsolatedUSReceiptRuntime(scope=current,gateway=self.g,cash_gate=self.buy,
+                sell_outcomes=self.rt._sell.outcomes,buy_outcomes=self.rt._buy.outcomes,
+                native_events=self.rt._inbox.events)
+            worker=IsolatedBoundaryRecovery(self.g,read_balance=ReadFixture(),read_original=ReadFixture())
+            cadence=IsolatedRecoveryCadence(receipt_runtime=receipt_runtime,boundary_worker=worker,
+                owner_generation="default-clock",phase="AM_START",current_interval=5,
+                audit_interval=30,boundary_interval=60,supervise_boundary_process=True)
+            ran=cadence.run_boundary()
+            self.assertEqual("RAN",ran.status)
+            self.assertEqual(("SELECTED","NORMAL_RETURN","RECOVERY_BATCH_RECORDED",
+                ("BALANCE_SOURCE_UNPROVEN",)),(ran.result.selection,ran.result.classification,
+                ran.result.finalization,ran.result.outcomes))
+            self.assertTrue(ran.result.wait_observed and ran.result.group_empty)
+            self.assertEqual(0,self.count(self.g.cancel_proofs))
+            self.assertEqual(0,self.count(self.g.dispatch_journal))
         finally:self.cleanup_case()
