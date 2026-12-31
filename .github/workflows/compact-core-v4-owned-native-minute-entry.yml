@@ -1,0 +1,44 @@
+name: Compact Core V4 native minute ownership exact predecessor
+on:
+  push:
+    branches: [cc-v4-owned-native-minute-entry-1231]
+permissions:
+  contents: read
+jobs:
+  pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+      - name: Actual native minute predecessor owns protection but never consumes ENTRY
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/minute-old" f33b020b858d3591581a82a446cd402a8117a198
+          cp tests/compact_core_v4_db/test_owned_native_minute_entry.py "$RUNNER_TEMP/minute-old/tests/compact_core_v4_db/"
+          cd "$RUNNER_TEMP/minute-old"
+          git diff --exit-code HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_NATIVE_MINUTE_BASELINE=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_owned_native_minute_entry")
+          res=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert res.testsRun==2 and not res.skipped and res.wasSuccessful()
+          PY
