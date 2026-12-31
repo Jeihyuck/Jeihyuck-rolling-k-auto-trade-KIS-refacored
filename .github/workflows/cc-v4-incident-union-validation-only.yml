@@ -6,6 +6,7 @@ on:
     paths:
       - 'validation/cc_v4_incident_union_20261231.py'
       - 'validation/cc_v4_incident_native_replay_20261231.py'
+      - 'validation/cc_v4_tqqq_hold_phase_20261231.py'
       - '.github/workflows/cc-v4-incident-union-validation-only.yml'
 permissions:
   contents: read
@@ -270,6 +271,68 @@ jobs:
           parse_rc=$?
           if [ "$parse_rc" != 0 ]; then rc=1;fi
           echo "$rc" > "$RUNNER_TEMP/cc-results/tqqq-owned.rc"
+      - name: Attribute exact TQQQ HOLD tail to measured policy/source/SQL/GC phases
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results"
+          rc=0
+          for arm in old new; do
+            if [ "$arm" = old ]; then work="$RUNNER_TEMP/cc-tqqq-old";else work="$RUNNER_TEMP/cc-union";fi
+            cp validation/cc_v4_tqqq_hold_phase_20261231.py "$work/validation/" || rc=1
+            git -C "$work" diff --exit-code HEAD -- trader migrations || rc=1
+          done
+          if [ "$rc" != 0 ]; then echo "$rc" > "$root/tqqq-phase.rc";exit 0;fi
+          for rep in 0 1; do
+            if [ "$rep" = 0 ]; then arms="old new";else arms="new old";fi
+            for arm in $arms; do
+              if [ "$arm" = old ]; then work="$RUNNER_TEMP/cc-tqqq-old";base=1;else work="$RUNNER_TEMP/cc-union";base=0;fi
+              log="$root/tqqq-phase-$arm-$rep.log"
+              (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()") > "$log" 2>&1
+              reset_rc=$?
+              if [ "$reset_rc" != 0 ]; then rc=1;else
+                (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_TQQQ_HEALTH_BASELINE="$base" CC_V4_TQQQ_PHASE_REP="$rep" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -) >> "$log" 2>&1 <<'PY'
+          import pathlib,sys,os
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          sys.path.insert(0,"validation")
+          from cc_v4_tqqq_hold_phase_20261231 import main
+          main(int(os.environ["CC_V4_TQQQ_PHASE_REP"]))
+          PY
+                test_rc=$?
+                if [ "$test_rc" != 0 ]; then rc=1;fi
+              fi
+              cat "$log"
+            done
+          done
+          python - <<'PY'
+          import json,math,os,statistics
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])/"cc-results";marker="V4_TQQQ_PHASE_SAMPLE="
+          rows={}
+          for arm in ("old","new"):
+              selected=[]
+              for rep in (0,1):
+                  sample=[json.loads(l.split(marker,1)[1]) for l in (root/f"tqqq-phase-{arm}-{rep}.log").read_text().splitlines() if l.startswith(marker)]
+                  assert len(sample)==20 and {s["index"] for s in sample}==set(range(1,21))
+                  assert all(s["rep"]==rep and s["baseline"] is (arm=="old") and s["sql_count"]==12 and 0<s["writer_ms"]<=s["total_ms"] for s in sample)
+                  selected.extend(sample)
+              rows[arm]=selected
+          def stats(xs):
+              a=sorted(xs);return dict(n=len(a),mean=statistics.mean(a),p50=statistics.median(a),p95=a[math.ceil(.95*len(a))-1],max=a[-1])
+          keys=("total_ms","writer_ms","cpu_ms","gc_ms","gc_count","sql_ms","sql_max_ms","writer_select_ms","locked_sql_ms")
+          phases=sorted({p for v in rows.values() for r in v for p in r["phase_inclusive_ms"]})
+          summary={a:dict(total={k:stats([r[k] for r in v]) for k in keys},
+              phase_inclusive={p:stats([r["phase_inclusive_ms"].get(p,0.) for r in v]) for p in phases},
+              worst_total=sorted(v,key=lambda x:x["total_ms"],reverse=True)[:4],
+              worst_writer=sorted(v,key=lambda x:x["writer_ms"],reverse=True)[:4]) for a,v in rows.items()}
+          summary["label"]="instrumented diagnostic only: inclusive phase/SQL/GC, not additive; original strict uninstrumented timing gate unchanged"
+          print("V4_TQQQ_PHASE_ATTRIBUTION="+json.dumps(summary,sort_keys=True),flush=True)
+          (root/"tqqq-phase-report.json").write_text(json.dumps(summary,indent=2))
+          PY
+          parse_rc=$?
+          if [ "$parse_rc" != 0 ]; then rc=1;fi
+          echo "$rc" > "$root/tqqq-phase.rc"
       - name: Adapt stale-entry regression fixture to actual native protection evidence (test-only)
         run: |
           set -euo pipefail
@@ -364,7 +427,7 @@ jobs:
           result={"pg":os.environ["PG"],"model":"High requested, actual model ID unavailable",
             "label":"isolated product-path fixtures with synthetic native sources, never operating KIS; safety work differs where old contract lacked evidence",
             "prior":"pre-833 843e5701","baseline":"post-833 d036adfe","union":"explicit proposed validation-only source",
-            "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),"ready_hold_integrated_rc":rc("ready-hold-integrated"),"owned_driver_rc":rc("owned-driver"),"tqqq_owned_rc":rc("tqqq-owned"),
+            "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),"ready_hold_integrated_rc":rc("ready-hold-integrated"),"owned_driver_rc":rc("owned-driver"),"tqqq_owned_rc":rc("tqqq-owned"),"tqqq_phase_rc":rc("tqqq-phase"),
             "merge":json.loads((root/"merge.json").read_text()) if (root/"merge.json").exists() else None,
             "missing_samples":absent,"normal_economic_mismatches":mismatches,"stale_contract_failures":changed,
             "duplicate_or_excess_rows":{a:len(rows[a])-len(ix[a]) for a in arms},"cases":{}}
@@ -377,7 +440,7 @@ jobs:
           root.mkdir(exist_ok=True)
           (root/"report.json").write_text(json.dumps(result,indent=2))
           assert not any(absent.values()) and not mismatches and not changed and not any(result["duplicate_or_excess_rows"].values()),"partial or non-parity fixture execution; not integrated acceptance"
-          assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or (result["supervisor_rc"]==0 and result["ready_hold_integrated_rc"]==0 and result["owned_driver_rc"]==0 and result["tqqq_owned_rc"]==0)),"raw regression or replay failed; do not merge"
+          assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or (result["supervisor_rc"]==0 and result["ready_hold_integrated_rc"]==0 and result["owned_driver_rc"]==0 and result["tqqq_owned_rc"]==0 and result["tqqq_phase_rc"]==0)),"raw regression or replay failed; do not merge"
           assert result["merge"]["diff_check_rc"]==0,"source whitespace diagnostics remain; do not merge"
           # A proposed resolved tree is useful evidence but never says the
           # independent source heads currently merge cleanly.
