@@ -397,3 +397,17 @@ def test_strict_native_batch_old_or_partial_ipc_never_proves_native(tmp_path,mon
         assert elapsed<.2,elapsed
         print("US_NATIVE_STRICT_BATCH_INVALID="+json.dumps(dict(mode=mode,elapsed_sec=elapsed)))
     finally:thread.join(1)
+
+
+def test_legacy_batch_keeps_existing_transport_call_shape(monkeypatch):
+    from trader.marketdata import us_ws_collector as ws
+    monkeypatch.setattr(ws,"enabled",lambda:True)
+    calls=[]
+    def legacy_send(env,payload,*,timeout_sec):
+        calls.append((env,payload,timeout_sec))
+        return {"status":"OK","generation":"legacy","quotes":[{"symbol":"AAA","exchange":"NASDAQ",
+            "quote":{"last":100,"received_at":time.time(),"stale":False,"suspect":False}}]}
+    monkeypatch.setattr(ws,"_send_request",legacy_send)
+    quote=ws.get_quotes_many([("AAA","NASDAQ")],env="practice",max_age_sec=5)
+    assert quote[("AAA","NASDAQ")]["last"]==100
+    assert len(calls)==1 and "require_native_clock" not in calls[0][1]
