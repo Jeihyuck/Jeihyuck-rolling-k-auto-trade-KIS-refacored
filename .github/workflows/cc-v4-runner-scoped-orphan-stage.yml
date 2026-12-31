@@ -7,6 +7,7 @@ on:
     paths:
       - trader/compact_core_v4/us_runner_stage_ledger.py
       - tests/compact_core_v4_db/test_us_runner_scoped_orphan.py
+      - tests/compact_core_v4_db/test_us_pb1_hold_balance_proof.py
 permissions:
   contents: read
 jobs:
@@ -50,13 +51,24 @@ jobs:
           assert r.wasSuccessful() and r.testsRun==9
           PY
           done
+          cd "$RUNNER_TEMP/runner-old"
+          git diff --exit-code HEAD -- trader migrations tests/compact_core_v4_db/test_us_pb1_hold_balance_proof.py
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_us_pb1_hold_balance_proof.USHoldBalanceProof.test_expired_snapshot_qty_owner_receipt_and_uncertain_order_never_hold")
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.wasSuccessful() and result.testsRun==1 and not result.skipped
+          print("RUNNER_OLD_APPLIED_EMPTY_HOLD_REPRODUCED",flush=True)
+          PY
       - name: Unchanged native Runner and ordinary protection lifecycle
         run: |
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
           import pathlib,unittest,sys
           src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
           exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
-          suite=unittest.defaultTestLoader.loadTestsFromNames(("test_us_runner_stage_ledger","test_us_runner_quote_refresh","test_us_pb1_hold_runtime"))
+          suite=unittest.defaultTestLoader.loadTestsFromNames(("test_us_runner_stage_ledger","test_us_runner_quote_refresh","test_us_pb1_hold_runtime","test_us_pb1_hold_balance_proof.USHoldBalanceProof.test_expired_snapshot_qty_owner_receipt_and_uncertain_order_never_hold"))
           sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
           PY
       - name: Full PG isolated lifecycle
