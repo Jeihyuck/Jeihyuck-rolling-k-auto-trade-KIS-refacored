@@ -1,0 +1,69 @@
+name: US lifecycle unchanged timing exact baseline validation only
+on:
+  push:
+    branches: [validation-us-lifecycle-exact-baseline-20261231]
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'tests/us/validation_us_lifecycle_exact_baseline_20261231.py'
+      - '.github/workflows/validation-us-lifecycle-exact-baseline-20261231.yml'
+permissions:
+  contents: read
+jobs:
+  exact-base-candidate-native-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: us_lifecycle_noop
+        ports:
+          - 55440:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d us_lifecycle_noop"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt pytest 'psycopg[binary]'
+      - name: Pin both exact trees and verify unchanged test
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/lifecycle-base" 4b21e46253ae6ef0b6160c1f997172de3c5c6120
+          git worktree add --detach "$RUNNER_TEMP/lifecycle-candidate" 5988b6f9dd0447db37d5818a161248f4a8dacdf2
+          for file in tests/us/test_us_lifecycle_exact_noop_read.py trader/us/position_lifecycle_state.py trader/us/pb1/us_exit_engine.py trader/us/position_contract_provenance.py trader/us/entry_exit_contract.py; do
+            test "$(git rev-parse 4b21e46253ae6ef0b6160c1f997172de3c5c6120:$file)" = "$(git rev-parse 5988b6f9dd0447db37d5818a161248f4a8dacdf2:$file)"
+          done
+      - name: Interleaved same-input and unchanged original thresholds on each tree
+        shell: bash
+        run: |
+          set +e
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_LIFECYCLE_EXACT_NOOP_TEST_PG=1 PYTHONDONTWRITEBYTECODE=1 python tests/us/validation_us_lifecycle_exact_baseline_20261231.py --base "$RUNNER_TEMP/lifecycle-base" --candidate "$RUNNER_TEMP/lifecycle-candidate" --pairs 40
+          paired=$?
+          for ref in base candidate; do
+            cd "$RUNNER_TEMP/lifecycle-$ref"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_LIFECYCLE_EXACT_NOOP_TEST_PG=1 PYTHONDONTWRITEBYTECODE=1 python - <<'PY'
+          import sys
+          def guard(event,args):
+              if event in ("socket.connect","socket.getaddrinfo"):
+                  if not ((event=="socket.getaddrinfo" and args[0]=="127.0.0.1")
+                          or (event=="socket.connect" and args[1]==("127.0.0.1",55440))):
+                      raise RuntimeError("External socket blocked in lifecycle validation")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(["-s","-q","tests/us/test_us_lifecycle_exact_noop_read.py::test_actual_lifecycle_noop_scope_and_sell_parity_5_10_15"]))
+          PY
+            code=$?
+            if test "$ref" = base; then base=$code; else candidate=$code; fi
+          done
+          echo "US_LIFECYCLE_UNCHANGED_ORIGINAL_EXIT paired=$paired base=$base candidate=$candidate"
+          test "$paired" = 0 && test "$base" = 0 && test "$candidate" = 0
