@@ -1,0 +1,263 @@
+name: US 20261231 exact incident union validation only
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'validation/us_20261231_*'
+      - '.github/workflows/us-20261231-union-validation-only.yml'
+permissions:
+  contents: read
+concurrency:
+  group: us-20261231-validation-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: false
+jobs:
+  preflight:
+    name: Raw actual #811 merged base plus approved C and pending exact B/A
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python validation/us_20261231_prepare_union.py
+  validate:
+    needs: preflight
+    name: Exact validation ${{ matrix.kind }}
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [strategy_ws_guarded, bounded_available, bounded_unavailable, minute_native_current, components]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_ci
+        ports: [5432/tcp]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DRY_RUN: "1"
+      KIS_ENV: practice
+      STRATEGY_ENV: practice
+      DISABLE_REAL_TRADING: "1"
+      LIVE_TRADING_ENABLED: "0"
+      ALLOW_REAL_ORDER: "0"
+      US_KIS_ORDER_ALLOWED: "0"
+      KIS_APP_KEY: ""
+      KIS_APP_SECRET: ""
+      CANO: ""
+      ACNT_PRDT_CD: ""
+      PYTHONPATH: "."
+      MATRIX_KIND: ${{ matrix.kind }}
+    steps:
+      - name: Resolve allocated service port for following isolated steps
+        env:
+          ALLOCATED_PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+        shell: bash
+        run: |
+          [[ "$ALLOCATED_PG_PORT" =~ ^[0-9]+$ ]]
+          echo "PGPORT=$ALLOCATED_PG_PORT" >> "$GITHUB_ENV"
+          echo "PBCORE_TEST_POSTGRES_URL=postgresql+psycopg2://postgres:postgres@127.0.0.1:$ALLOCATED_PG_PORT/us_ci" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Create only detached exact union; conflict is failure
+        run: python validation/us_20261231_prepare_union.py
+      - name: Install exact baseline test dependencies
+        run: python -m pip install -r "$RUNNER_TEMP/u1231-base/requirements.txt" pytest psycopg[binary] psycopg2-binary
+      - name: Local fake PostgreSQL fixtures only
+        run: |
+          export PGPASSWORD=postgres
+          psql -h 127.0.0.1 -p "$PGPORT" -U postgres -d us_ci -v ON_ERROR_STOP=1 -c "CREATE ROLE fixture WITH LOGIN SUPERUSER PASSWORD 'fixture'"
+          for db in coverage_fixture us_stage4_health us_legacy_snapshot us_atomic_hwm us_claim_replay tp_http_proof tqqq_recovery us_lifecycle_noop us_stage_scope; do
+            psql -h 127.0.0.1 -p "$PGPORT" -U postgres -d us_ci -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db OWNER fixture"
+          done
+          mkdir -p "$RUNNER_TEMP/u1231-results"
+          cat > "$RUNNER_TEMP/u1231_isolate.py" <<'PY'
+          import sys
+          def guard(event,args):
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost","::1"}:
+                  raise RuntimeError("External resolution prohibited")
+              if event=="socket.connect" and isinstance(args[1],tuple) and args[1][0] not in {"127.0.0.1","localhost","::1"}:
+                  raise RuntimeError("External socket prohibited")
+          sys.addaudithook(guard)
+          if __name__ == "__main__":
+              import pytest
+              raise SystemExit(pytest.main(sys.argv[1:]))
+          PY
+      - name: Rebind test-only fixture URLs to assigned local port
+        run: python validation/us_20261231_test_port_overlay.py "$RUNNER_TEMP/u1231-base" "$RUNNER_TEMP/u1231-candidate" "$RUNNER_TEMP/u1231-prior"
+      - name: Same-input real Tick and Stage4 fake transport
+        if: matrix.kind != 'components' && matrix.kind != 'lifecycle_exact' && matrix.kind != 'hwm_original'
+        shell: bash
+        run: |
+          set +e
+          RC=0
+          if [[ "$MATRIX_KIND" = minute_native_current ]]; then
+            for rep in 0 1; do
+              for count in 5 10 15; do
+                (cd "$RUNNER_TEMP/u1231-candidate" && MINUTE_FOCUSED_EXTRA=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[strategy_ws_guarded_minute-$rep-$count]") 2>&1 | tee -a "$RUNNER_TEMP/u1231-results/minute_current.log"
+                [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+              done
+            done
+            python validation/us_20261231_current_minute_acceptance.py "$RUNNER_TEMP/u1231-results/minute_current.log" "$RC" | tee "$RUNNER_TEMP/u1231-results/current_minute_report.json"
+            [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          elif [[ "$MATRIX_KIND" = bounded_available || "$MATRIX_KIND" = bounded_unavailable ]]; then
+            unavailable=0; [[ "$MATRIX_KIND" = bounded_available ]] || unavailable=1
+            for rep in 0 1 2 3; do
+              for count in 5 10 15; do
+                if ((rep%2==0)); then arms="prior candidate"; else arms="candidate prior"; fi
+                for arm in $arms; do
+                  proposed=0; [[ "$arm" = candidate ]] && proposed=1
+                  (cd "$RUNNER_TEMP/u1231-$arm" && US_READY_GAP_PROPOSED=$proposed US_READY_GAP_SOURCE_UNAVAILABLE=$unavailable python "$RUNNER_TEMP/u1231_isolate.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[bounded_balance_probe-$rep-$count]") 2>&1 | tee -a "$RUNNER_TEMP/u1231-results/$arm.log"
+                  [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+                done
+              done
+            done
+            python validation/us_20261231_compare_bounded.py "$RUNNER_TEMP/u1231-results" "$unavailable" "$RC" | tee "$RUNNER_TEMP/u1231-results/bounded_comparison.json"
+            [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          elif [[ "$MATRIX_KIND" = readonly_probe_available || "$MATRIX_KIND" = readonly_probe_unavailable ]]; then
+            echo "HISTORICAL_GATE: exact prior union before #844; independent hard-only monitor behavior remains preserved."
+            available=0; [[ "$MATRIX_KIND" = readonly_probe_available ]] || available=1
+            for count in 5 10 15; do
+              (cd "$RUNNER_TEMP/u1231-prior" && US_READY_GAP_PROPOSED=1 US_READY_GAP_SOURCE_UNAVAILABLE=$available python "$RUNNER_TEMP/u1231_isolate.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[readonly_probe-0-$count]") 2>&1 | tee -a "$RUNNER_TEMP/u1231-results/readonly_actual_source.log"
+              [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+            done
+          elif [[ "$MATRIX_KIND" = stage4 ]]; then
+            # Actual worker fixture, not a helper-only timing. Component
+            # 75-cycle five-order repeated receipt benchmark runs separately.
+            for arm in baseline candidate; do
+              dir=base; [[ "$arm" = baseline ]] || dir=candidate
+              (cd "$RUNNER_TEMP/u1231-$dir" && python "$RUNNER_TEMP/u1231_isolate.py" -q -s validation/us_20261231_stage4_fixture.py) 2>&1 | tee "$RUNNER_TEMP/u1231-results/$arm.log"
+              [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+            done
+            python validation/us_20261231_compare_stage4.py "$RUNNER_TEMP/u1231-results/baseline.log" "$RUNNER_TEMP/u1231-results/candidate.log" | tee "$RUNNER_TEMP/u1231-results/stage4report.json"
+            [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          else
+            for rep in 0 1 2 3; do
+              for count in 5 10 15; do
+                if ((rep%2==0)); then arms="baseline candidate"; else arms="candidate baseline"; fi
+                for arm in $arms; do
+                  dir=base; [[ "$arm" = baseline ]] || dir=candidate
+                  compare_kind="$MATRIX_KIND"
+                  if [[ "$MATRIX_KIND" = starvation_ready || "$MATRIX_KIND" = starvation_writer_loss ]]; then
+                    # Retain exact previous native 65s full-coverage guard reproductions, separate from new bounded cases.
+                    [[ "$arm" = candidate ]] && dir=prior
+                  elif [[ "$MATRIX_KIND" = strategy_ws_guarded_844_pair ]]; then
+                    compare_kind=strategy_ws_guarded
+                    [[ "$arm" = baseline ]] && dir=prior
+                  fi
+                  testcase="$compare_kind-$rep-$count"
+                  (cd "$RUNNER_TEMP/u1231-$dir" && python "$RUNNER_TEMP/u1231_isolate.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[$testcase]") 2>&1 | tee -a "$RUNNER_TEMP/u1231-results/$arm.log"
+                  [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+                done
+              done
+            done
+            compare_kind="$MATRIX_KIND"; [[ "$MATRIX_KIND" = strategy_ws_guarded_844_pair ]] && compare_kind=strategy_ws_guarded
+            python validation/us_20261231_compare.py "$RUNNER_TEMP/u1231-results" "$compare_kind" "$RC" | tee "$RUNNER_TEMP/u1231-results/comparison.log"
+            [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          fi
+          exit "$RC"
+      - name: Exact merged incident component regression
+        if: matrix.kind == 'components'
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/u1231-candidate"
+          set +e
+          set -o pipefail
+          RC=0
+          python "$RUNNER_TEMP/u1231_isolate.py" -q -s \
+            tests/us/test_us_protection_coverage_20261230.py tests/us/test_us_protection_coverage_store_20261230.py \
+            tests/us/test_us_legacy_nine_active_sell_20261111.py tests/us/test_us_schedule_termination_causality_20261231.py tests/us/test_us_daily_report.py \
+            tests/us/test_us_20261231_tp_submitted_cache_bound.py \
+            tests/us/test_us_native_ws_source_clock_20261231.py tests/test_kis_ws_price.py \
+            tests/us/test_us_stage4_native_pre_http_fencing_20261023.py tests/us/test_us_stage4_worker_lifecycle_20261027.py \
+            2>&1 | tee "$RUNNER_TEMP/u1231-results/regression.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          python "$RUNNER_TEMP/u1231_isolate.py" -q -s -o log_cli=true --log-cli-level=INFO tests/us/test_us421_minute_ack_lifecycle.py tests/us/test_us_20261202_minute_to_canonical_entry.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/minute_partition.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          python "$GITHUB_WORKSPACE/validation/us_20261231_minute_partition.py" "$RUNNER_TEMP/u1231-results/minute_partition.log" | tee "$RUNNER_TEMP/u1231-results/minute_partition.json"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_pb1_recovery_hard_stop_20261230.py tests/us/test_us_tqqq_recovery_watch_20261230.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/recovery_watch_sqlite.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          US_TQQQ_RECOVERY_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_pb1_recovery_hard_stop_20261230.py tests/us/test_us_tqqq_recovery_watch_20261230.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/recovery_watch_pg.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          US_STAGE4_HEALTH_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_stage4_fresh_health_snapshot_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/authority.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          # #819 is held; no mixed-regression branch or absent test in current exact union.
+          US_COMPLETED_CLAIM_TEST_PG=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/us_claim_replay python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_stage4_completed_claim_replay_20261231.py tests/us/test_us_stage4_terminal_witness_20261231.py tests/us/test_us_stage4_native_attribution_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/claim.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          US_TP_43_SYNTHETIC_REPLAY=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_20261231_tp_submitted_cache_bound.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/route_43.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          US_TP_HTTP_PROOF_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_20261231_tp_current_proof_pg.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/current_tp_http.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          US_SCOPED_PRECLAIM_PERF=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_preclaim_scoped_worker_and_atomic_sell_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/preclaim_atomic.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_scheduled_buy_protection_boundary_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/current_buy_http.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          US_ATOMIC_HWM_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_native_exit_quote_refresh_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/native_strict_batch_pg.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          # Actual approved #830 candidate is pinned in validation only, not merged.
+          US_TP_RESERVE_PERFORMANCE=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:$PGPORT/us_ci python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_tp_stage_reserve_current_proof_20261231.py tests/us/test_us_combined_claim_proof_exclusivity_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/combined_c_d.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          # #831 actual approved base read-only preview.
+          python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_historical_ack_boundary_evidence_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/historical_readonly.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_bounded_native_balance_20261231.py tests/us/test_stage4_pending_buy_refresh.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/bounded_native_source_tests.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          exit "$RC"
+      - name: Exact base and C-only lifecycle timing; original gate unchanged
+        if: matrix.kind == 'lifecycle_exact'
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          RC=0
+          git worktree add --detach "$RUNNER_TEMP/u1231-c-only" 5988b6f9dd0447db37d5818a161248f4a8dacdf2
+          [[ "$?" = 0 ]] || exit 1
+          for path in tests/us/test_us_lifecycle_exact_noop_read.py trader/us/position_lifecycle_state.py trader/us/pb1/us_exit_engine.py trader/us/position_contract_provenance.py trader/us/entry_exit_contract.py; do
+            test "$(git rev-parse 4b21e46253ae6ef0b6160c1f997172de3c5c6120:$path)" = "$(git rev-parse 5988b6f9dd0447db37d5818a161248f4a8dacdf2:$path)" || exit 1
+          done
+          python validation/us_20261231_test_port_overlay.py "$RUNNER_TEMP/u1231-c-only"
+          US_LIFECYCLE_EXACT_NOOP_TEST_PG=1 python validation/us_20261231_lifecycle_exact.py --base "$RUNNER_TEMP/u1231-base" --candidate "$RUNNER_TEMP/u1231-c-only" --pairs 40 2>&1 | tee "$RUNNER_TEMP/u1231-results/lifecycle_exact_pairs.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          for arm in base c-only candidate; do
+            (cd "$RUNNER_TEMP/u1231-$arm" && US_LIFECYCLE_EXACT_NOOP_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_lifecycle_exact_noop_read.py::test_actual_lifecycle_noop_scope_and_sell_parity_5_10_15) 2>&1 | tee "$RUNNER_TEMP/u1231-results/lifecycle_$arm.log"
+            [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          done
+          exit "$RC"
+      - name: Original strict HWM baseline and candidate #818 controlled HWM/V3
+        if: matrix.kind == 'hwm_original'
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          RC=0
+          for arm in base candidate; do
+            (cd "$RUNNER_TEMP/u1231-$arm" && US_ATOMIC_HWM_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_atomic_hwm_noop.py::test_native_snapshot_same_read_only_hwm_same_risk_and_exit_decisions_5_10_15) 2>&1 | tee "$RUNNER_TEMP/u1231-results/hwm_$arm.log"
+            code=${PIPESTATUS[0]}
+            echo "US_20261231_ORIGINAL_HWM_EXIT arm=$arm code=$code"
+            [[ "$code" = 0 ]] || RC=1
+          done
+          (cd "$RUNNER_TEMP/u1231-candidate" && US_V3_STAGE_SCOPE_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_v3_fresh_stage_scope.py) 2>&1 | tee "$RUNNER_TEMP/u1231-results/v3_candidate.log"
+          [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          exit "$RC"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: US-20261231-validation-only-${{ matrix.kind }}
+          path: |
+            ${{ runner.temp }}/union.json
+            ${{ runner.temp }}/u1231-results
