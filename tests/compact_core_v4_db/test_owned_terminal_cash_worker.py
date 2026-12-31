@@ -5,6 +5,7 @@ from decimal import Decimal
 from threading import Event,Lock,current_thread
 from unittest.mock import patch
 import unittest
+import os
 import sqlalchemy as sa
 import test_owned_native_balance_cadence as native
 from test_owned_native_balance_cadence import us
@@ -22,7 +23,7 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
         self.cash_clock=[0.]
         self.book_entered=Event();self.book_release=Event();self.cash_entered=Event();self.cash_release=Event()
         self.addCleanup(self.book_release.set);self.addCleanup(self.cash_release.set)
-        self.book_failed=False;self.full_book=None;self.source_reads=0;self.account_reads=0;self.late_expiry=False;self.late_stop=False;self.historical_stop=False;self.late_lock=False;self.last_book_stamp=None
+        self.book_failed=False;self.full_book=None;self.source_reads=0;self.account_reads=0;self.late_expiry=False;self.late_stop=False;self.historical_stop=False;self.late_lock=False;self.last_book_stamp=None;self.late_us_stop=False;self.late_us_fee_lock=False
 
     def prepare(self,market,**kw):
         name="IsolatedKRSessionDriver" if market=="KR" else "IsolatedUSSessionDriver"
@@ -53,7 +54,7 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
             book=OriginalBook("US",self.account,self.scope.trading_date,stamp,"kis_authenticated_order_book",
                 True,"cash-worker-original-orders",2,True,True,True,True,True,rows,order_rows_digest(rows))
             fee=USBuyFeeWitness(self.account,self.scope.epoch,self.scope.trading_date,candidate.exchange,
-                candidate.broker_order_no,Decimal("0.25"),stamp,"kis_authenticated_order_fee","f"*64,True)
+                candidate.broker_order_no,Decimal("0.25"),stamp-timedelta(seconds=19.8) if self.late_us_fee_lock else stamp,"kis_authenticated_order_fee","f"*64,True)
         return OriginalTerminalBookFee(scope,stamp,book if self.book_failed else replace(book,complete=False),fee)
 
     def original_cash_account(self,scope,candidate):
@@ -94,6 +95,62 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
         self.until(lambda:self.cadence.health()["status"]=="BALANCE_READ_ACTIVE")
         self.assertEqual(before,len(self.calls));self.assertEqual((2,False,0),state())
         self.hold_wave(self.healthy[:1])
+        if self.late_us_stop or self.late_us_fee_lock:
+            from time import sleep,monotonic
+            self.assertEqual("US",self.market)
+            predecessor=os.getenv("CC_V4_US_LATE_OWNER_PREDECESSOR")=="1"
+            updated=Event();captured=Event();clock_return=Event();count=[]
+            self.addCleanup(clock_return.set);old_gate=self.rt._gate
+            def after_final_cash(conn,cursor,statement,parameters,ctx,many):
+                if (statement.lstrip().startswith("UPDATE "+buy.cash.name+" SET ")
+                        and "snapshot_id=" in statement and "spendable_micros=" in statement):
+                    if self.late_us_fee_lock:
+                        now=self.last_book_stamp+timedelta(seconds=10.1)
+                        self.assertGreaterEqual(now,self.h.c.now)
+                        self.h.c.now=self.h.now=now
+                    updated.set()
+            def second_post_sql_clock():
+                stamp=old_gate.clock()
+                if updated.is_set() and current_thread().name=="cc-v4-native_terminal_cash":
+                    count.append(1)
+                    if len(count)==2:
+                        captured.set();self.assertTrue(clock_return.wait(10))
+                return stamp
+            sa.event.listen(self.engine,"after_cursor_execute",after_final_cash)
+            try:
+                with patch.object(self.rt,"_gate",replace(old_gate,clock=second_post_sql_clock)):
+                    self.cash_release.set();self.assertTrue(captured.wait(10))
+                    if self.late_us_stop:
+                        stopped=self.driver.stop(timeout=.05)
+                        self.assertEqual("STOP_PENDING",stopped.status);self.assertIn("native_terminal_cash",stopped.pending)
+                        clock_return.set()
+                    else:
+                        with self.driver._coordinator._lock:
+                            begin=monotonic();sleep(.22);clock_return.set();sleep(.02);held=monotonic()-begin
+                        self.assertGreaterEqual(held,.2)
+                    status=("CASH_COMMITTED_OWNER_FENCED_AFTER_RETURN" if self.late_us_stop else "CASH_REFRESHED") if predecessor else "OWNED_TERMINAL_CASH_SOURCE_FENCED"
+                    self.until(lambda:self.cash_worker.health()["status"]==status)
+            finally:
+                clock_return.set();sa.event.remove(self.engine,"after_cursor_execute",after_final_cash)
+            self.assertGreaterEqual(len(count),2)
+            if predecessor:
+                self.assertEqual((2,True,1),state());self.assertEqual(1,self.cash_worker.health()["terminal_cash_commits"])
+                self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+                print("OWNED_US_FINAL_CLOCK_PREDECESSOR",dict(load=self.n,owner_stop=self.late_us_stop,
+                    individual_fee_ttl=self.late_us_fee_lock,stale_commit=1),flush=True)
+                return False
+            self.assertEqual((2,False,0),state());self.assertEqual(0,self.cash_worker.health()["terminal_cash_commits"])
+            if self.late_us_stop:
+                self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+                print("OWNED_US_FINAL_NATIVE_CLOCK_STOP",dict(load=self.n,post_sql_owner_stopped=True,stale_commit=0),flush=True)
+                return False
+            self.cash_clock[0]+=10;self.until(lambda:self.cash_worker.health()["status"]=="CASH_REFRESHED")
+            self.assertEqual((2,True,1),state());self.assertEqual((3,2),(self.source_reads,self.account_reads))
+            print("OWNED_US_INDIVIDUAL_FEE_FINAL_LOCK_EXPIRY",dict(load=self.n,remaining_fee_ms=100,
+                actual_lock_held_ms=held*1000,stale_commit=0,fresh_terminal_once=True),flush=True)
+            if self.h.c.now.microsecond:
+                self.h.c.now=self.h.now=self.h.c.now.replace(microsecond=0)+timedelta(seconds=1)
+            return True
         if self.late_lock:
             from time import sleep,monotonic
             self.assertEqual("KR",self.market)
@@ -310,7 +367,10 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
             self.assertNotIn(candidate,self.rt._workset.pb1_holdings)
             self.assertIsNone(self.cadence.snapshot_hint(candidate))
             if qty==1:self.partial_no_source()
-        self.finish_owned()
+        if not self.finish_owned():
+            self.assertNotIn(candidate,self.rt._workset.pb1_holdings)
+            self.assertEqual(["a"],transport.requests);self.assertEqual(1,c.count(self.g.dispatch_journal))
+            self.stopped_no_source();return
         self.assertNotIn(candidate,self.rt._workset.pb1_holdings) # separate exact native roster admission candidate
         self.assertEqual("APPLIED",self.rt.receipts.drain(digest))
         self.assertEqual(["a"],transport.requests);self.assertEqual([],h.fake.requests)
@@ -334,6 +394,14 @@ class OwnedTerminalCashWorker(native.NativeBalanceCadence):
     def test_kr_final_owner_snapshot_lock_consumes_original_source_ttl(self):
         self.late_lock=True
         self.test_kr_owned_terminal_cash_source_full_then_admit()
+
+    def test_us_post_sql_second_clock_stop_rolls_back(self):
+        self.late_us_stop=True
+        self.test_us_owned_terminal_cash_source_full_before_roster()
+
+    def test_us_individual_fee_expiry_during_final_owner_lock_rolls_back(self):
+        self.late_us_fee_lock=True
+        self.test_us_owned_terminal_cash_source_full_before_roster()
 
 # Keep native fixture helpers without duplicate inherited tests.
 for _name in dir(native.NativeBalanceCadence):

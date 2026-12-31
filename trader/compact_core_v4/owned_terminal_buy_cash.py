@@ -1,9 +1,9 @@
-"""Owned ordinary terminal BUY cash source (isolated adapter, no real KIS).
+"""Owned ordinary and optional dedicated terminal BUY cash (isolated only).
 
 Original order/fee read is independent of protective/receipt work. The
 complete account read uses the SAME physical account balance ownership as
 periodic custody and boundary recovery. No inferred fee, partial release,
-new strategy, or order authority. Dedicated KODEX/TQQQ unchanged.
+new strategy, or order authority. Dedicated TQQQ uses distinct original raw-ID proof; KODEX unchanged.
 """
 from dataclasses import dataclass
 from datetime import date,datetime,timedelta
@@ -21,7 +21,9 @@ from .kr_session_runtime import IsolatedKRSessionRuntime
 from .us_prepared_session import IsolatedPreparedUSSessionRuntime
 from .kr_buy_native_amount import NativeKRBuyBook,native_kr_buy_observation
 from .kr_buy_cash_source import KRBuyCashSource,KRBuyFeeWitness,kr_buy_cash_source_digest
-from .us_buy_cash_source import USBuyCashSource,USBuyFeeWitness,us_buy_cash_source_digest
+from .us_buy_cash_source import USBuyCashSource,USTQQQBuyCashSource,USBuyFeeWitness,us_buy_cash_source_digest,source_clock_current
+from .decision_payload import _dump
+from hashlib import sha256
 from .recovery_sources import OriginalBook
 from .close_review import FinalBrokerSnapshot,_proof_valid
 from .buy_cash_refresh import TerminalBuyCashProof
@@ -66,12 +68,18 @@ def _clock(v):return isinstance(v,datetime) and v.tzinfo is not None and v.utcof
 def _sha(v):return isinstance(v,str) and len(v)==64 and all(c in "0123456789abcdef" for c in v)
 
 
-def _discover(rt):
+def _discover(rt,*,dedicated_tqqq=False):
     """One bounded exact full-BUY join, plus current cash revision. No source I/O."""
     g=rt._gateway;b=rt._cash_gate;r=b.reserved;a=g.actions;t=g.attempts;k=g.ack_bindings;rr=g.receipts
     scope=rt._scope;account=rt.receipts.account;owner="PB1" if scope.market=="KR" else "US_STANDARD"
     action="BUY_ENTRY:ENTRY" if scope.market=="KR" else "ENTRY"
-    candidates=set(rt._workset.entry_candidates)-{"122630" if scope.market=="KR" else "TQQQ"}
+    if dedicated_tqqq:
+        if scope.market!="US":return ()
+        # Original same-day dedicated attempt/cycle is the settlement
+        # authority even if its initial fill is not yet in the protection roster.
+        owner="TQQQ_INFINITE";action="TQQQ_INFINITE_BUY";candidates={"TQQQ"}
+    else:
+        candidates=set(rt._workset.entry_candidates)-{"122630" if scope.market=="KR" else "TQQQ"}
     if not candidates or len(candidates)>10:return ()
     key=dict(market=scope.market,account=account)
     src=r.join(a,r.c.action_key==a.c.action_key).join(t,t.c.attempt_id==r.c.attempt_id).join(
@@ -79,14 +87,18 @@ def _discover(rt):
             rr.c.market==r.c.market,rr.c.account==r.c.account,rr.c.symbol==r.c.symbol,rr.c.state=="APPLIED",
             rr.c.body["observation"]["side"].as_string()=="BUY",
             sa.cast(rr.c.body["observation"]["cumulative_qty"].as_string(),sa.Text)==sa.cast(r.c.qty,sa.Text)))
-    q=sa.select(r.c.attempt_id,r.c.symbol,r.c.client_key,r.c.qty,r.c.filled_cost_micros,r.c.fee_micros,
-        r.c.action_key,k.c.exchange,k.c.broker_order_no,rr.c.digest,rr.c.body).select_from(src).where(
+    columns=[r.c.attempt_id,r.c.symbol,r.c.client_key,r.c.qty,r.c.filled_cost_micros,r.c.fee_micros,
+        r.c.action_key,k.c.exchange,k.c.broker_order_no,rr.c.digest,rr.c.body]
+    if dedicated_tqqq:columns.append(r.c.native_tqqq_buy_proof)
+    q=sa.select(*columns).select_from(src).where(
         g._where(r,key),r.c.epoch==scope.epoch,r.c.symbol.in_(sorted(candidates)),
-        r.c.native_kr_order_required.is_(scope.market=="KR"),r.c.infinite_trade_date.is_(None),
+        r.c.native_kr_order_required.is_(scope.market=="KR"),
+        r.c.infinite_trade_date==scope.trading_date if dedicated_tqqq else r.c.infinite_trade_date.is_(None),
         r.c.terminal.is_(False),r.c.qty==r.c.filled_qty,r.c.filled_cost_micros>0,
         a.c.env=="practice",a.c.market==scope.market,a.c.account_id==account,
         a.c.trading_epoch_id==scope.epoch,a.c.trade_date==scope.trading_date,a.c.strategy_owner==owner,
-        a.c.action==action,a.c.action_instance.is_(None),a.c.action_state=="SATISFIED",a.c.active_attempt_id.is_(None),
+        a.c.action==action,a.c.action_instance==scope.trading_date.isoformat() if dedicated_tqqq else a.c.action_instance.is_(None),
+        a.c.action_state=="SATISFIED",a.c.active_attempt_id.is_(None),
         a.c.target_qty==r.c.qty,a.c.cumulative_filled_qty==r.c.qty,a.c.remaining_target_qty==0,
         t.c.action_key==a.c.action_key,t.c.attempt_state=="FILLED",t.c.authoritative.is_(True),
         t.c.client_order_key==r.c.client_key,t.c.requested_qty==r.c.qty,t.c.cumulative_filled_qty==r.c.qty,
@@ -101,7 +113,12 @@ def _discover(rt):
         # account receipt or uncertain economic boundary. Locked kernel repeats.
         if db.execute(sa.select(rr.c.digest).where(g._where(rr,key),rr.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():return ()
         rows=db.execute(q).mappings().all()
-    if len(rows)>40:return ()
+        cycles=[]
+        if dedicated_tqqq and rows:
+            tqqq=b.tqqq_cycle_state
+            cycles=db.execute(sa.select(tqqq).where(g._where(tqqq,{**key,"epoch":scope.epoch}),
+                tqqq.c.attempt_id.in_(tuple(row["attempt_id"] for row in rows))).limit(41)).mappings().all()
+    if len(rows)>40 or len(cycles)>40:return ()
     out=[];seen={}
     for row in rows:seen[row["symbol"]]=seen.get(row["symbol"],0)+1
     for row in rows:
@@ -117,10 +134,31 @@ def _discover(rt):
                     or (obs["requested_qty"],obs["cumulative_qty"])!=(row["qty"],row["qty"])
                     or obs["evidence_type"]!="KIS_ORDER_CUMULATIVE_ACTUAL" or obs["client_order_key"]!=row["client_key"]
                     or not isinstance(row["broker_order_no"],str) or not row["broker_order_no"]):continue
+            if dedicated_tqqq:
+                from .tqqq_cycle_settlement import state_digest
+                matching=[x for x in cycles if x["attempt_id"]==row["attempt_id"]]
+                native=row["native_tqqq_buy_proof"]
+                if (identity.action_instance!=scope.trading_date.isoformat() or row["symbol"]!="TQQQ"
+                        or obs["broker_order_no"]!=row["broker_order_no"]
+                        or obs["strategy_owner"]!="TQQQ_INFINITE" or obs["position_cycle_id"]!=identity.lifecycle_id
+                        or len(matching)!=1 or type(native) is not dict or set(native)!={"kind","data","digest"}
+                        or native["kind"]!="TQQQ_NATIVE_BUY_V1" or sha256(_dump(native["data"]).encode()).hexdigest()!=native["digest"]):
+                    continue
+                p=native["data"];cycle=matching[0]
+                if (cycle["cycle"]!=identity.lifecycle_id or cycle["state_digest"]!=state_digest(cycle)
+                        or cycle["reservation_proof_digest"]!=native["digest"] or cycle["fill_complete"] is not True
+                        or p["symbol"]!="TQQQ" or type(p["qty"]) is not int or p["qty"]!=row["qty"] or type(p["holding"]) is not int
+                        or any(type(cycle[k]) is not int for k in ("filled_qty","filled_cost_micros","holding"))
+                        or (cycle["filled_qty"],cycle["filled_cost_micros"],cycle["holding"])!=(
+                            row["qty"],row["filled_cost_micros"],p["holding"]+row["qty"])
+                        or cycle["state"]["cycle_id"]!=identity.lifecycle_id or p["identity"]["lifecycle_id"]!=identity.lifecycle_id
+                        or p["identity"]["action_instance"]!=identity.action_instance):continue
+                rt.receipts._linked(side="BUY",identity=identity,symbol="TQQQ",attempt_id=row["attempt_id"],
+                    client_key=row["client_key"],_expected_qty=row["qty"])
             out.append(TerminalCashCandidate(identity,row["symbol"],row["attempt_id"],row["client_key"],
                 row["qty"],Decimal(row["filled_cost_micros"])/1_000_000,row["fee_micros"],row["exchange"],
                 row["broker_order_no"],cash.snapshot_id,cash.revision,rt._writer_term,row["digest"]))
-        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):continue
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,SettlementConflict,sa.exc.SQLAlchemyError):continue
     return tuple(out)
 
 
@@ -146,7 +184,7 @@ def _book_fee_current(native,c,scope,now):
                 or not now-_AGE<=fee.observed_at<=native.observed_at
                 or not book.verified(market="US",account_scope=c.identity.account_id,query_date=scope.trading_date,
                     started=now-_AGE,ended=native.observed_at)):return False
-        aliases=original_ack_aliases("US",c.broker_order_no)
+        aliases=(c.broker_order_no,) if c.identity.strategy_owner=="TQQQ_INFINITE" else original_ack_aliases("US",c.broker_order_no)
         rows=[r for r in book.rows if r.exchange==c.exchange and r.order_no in aliases]
         return (fee.broker_order_no in aliases and len(rows)==1 and rows[0].symbol==c.symbol and rows[0].side=="BUY"
             and (rows[0].requested,rows[0].filled,rows[0].cancelled,rows[0].open_qty)==(c.qty,c.qty,0,0)
@@ -173,6 +211,8 @@ class OwnedTerminalCashCommitContext:
             w=self.worker;c=self.candidate
             if (type(w) is not IsolatedOwnedTerminalBuyCashCadence
                     or self.owner._rt is not w._rt or type(c) is not TerminalCashCandidate
+                    or w._dedicated_tqqq!=(c.symbol=="TQQQ" and c.identity.strategy_owner=="TQQQ_INFINITE")
+                    or w._dedicated_tqqq and type(source) is not USTQQQBuyCashSource
                     or source is not self.source or proof is not self.proof
                     or identity!=c.identity or symbol!=c.symbol or attempt_id!=c.attempt_id
                     or proof.writer_term!=w._rt._writer_term or self.native.scope!=w._rt._scope
@@ -188,6 +228,7 @@ class OwnedTerminalCashCommitContext:
                 and type(source.broker) is FinalBrokerSnapshot
                 and _clock(source.broker.observed_at)
                 and now-_AGE<=self.native.observed_at<=source.broker.observed_at<=now
+                and (self.native.scope.market!="US" or source_clock_current(source,self.native.scope,now))
                 and not self.owner._stop.is_set())
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
 
@@ -195,17 +236,19 @@ class OwnedTerminalCashCommitContext:
 class IsolatedOwnedTerminalBuyCashCadence:
     """One locally started driver, one synchronous book+fee and account source.
 
-    Dedicated lanes are untouched. Source failures are paced, never infer
+    Optional dedicated TQQQ uses its own actual worker thread and source. Source failures are paced, never infer
     terminal state. Other protection/receipt lanes do not wait for this worker.
     """
-    def __init__(self,*,runtime,read_book_fee,read_cash_account,interval=10.,initial_delay=1.,clock=monotonic):
+    def __init__(self,*,runtime,read_book_fee,read_cash_account,interval=10.,initial_delay=1.,clock=monotonic,dedicated_tqqq=False):
         if (type(runtime) not in (IsolatedKRSessionRuntime,IsolatedPreparedUSSessionRuntime)
                 or runtime._gateway.engine.dialect.name!="postgresql"
+                or type(dedicated_tqqq) is not bool or dedicated_tqqq and runtime._scope.market!="US"
                 or not all(callable(f) for f in (read_book_fee,read_cash_account,clock))
                 or type(interval) not in (int,float) or not isfinite(interval) or not 5<=interval<=15
                 or type(initial_delay) not in (int,float) or not isfinite(initial_delay) or not 0<=initial_delay<=5):
             raise ValueError("exact isolated ordinary terminal cash source cadence")
         self._rt=runtime;self._book=read_book_fee;self._cash=read_cash_account;self._clock=clock
+        self._dedicated_tqqq=dedicated_tqqq
         self._interval=float(interval);self._initial_delay=float(initial_delay)
         self._owner=None;self._guard=Lock();self._busy=Lock();self._due=None;self._last=None
         self._notice=0;self._cursor="";self._retry_after=0.;self._book_calls=0;self._cash_calls=0;self._success=0;self._status="NOT_STARTED"
@@ -217,11 +260,12 @@ class IsolatedOwnedTerminalBuyCashCadence:
             return True
 
     def _owns_worker(self,owner):
-        if owner is not self._owner or owner._rt is not self._rt:return False
+        if (owner is not self._owner or owner._rt is not self._rt
+                or (owner._tqqq_terminal_cash_cadence if self._dedicated_tqqq else owner._terminal_cash_cadence) is not self):return False
         # Only the exact spawned source worker, started driver and exact
         # coordinator bridge token. No caller-supplied clock under these locks.
         with owner._guard:
-            thread=owner._threads.get("native_terminal_cash");token=owner._driver_token
+            thread=owner._threads.get("native_tqqq_terminal_cash" if self._dedicated_tqqq else "native_terminal_cash");token=owner._driver_token
             active=owner._state=="ACTIVE_THREADS" and token is not None and not owner._stop.is_set()
         if not active or thread is not current_thread():return False
         with owner._coordinator._lock:
@@ -243,7 +287,8 @@ class IsolatedOwnedTerminalBuyCashCadence:
             if not exact or not _clock(stamp) or not isfinite(elapsed) or elapsed<0:return None
             now=stamp+timedelta(seconds=elapsed)
             return now if (owner._protection_gate().window.allows(
-                self._rt._scope,Lane.PB1_PROTECTION,now) and not owner._stop.is_set()) else None
+                self._rt._scope,Lane.INFINITE_PROTECTION if self._dedicated_tqqq else Lane.PB1_PROTECTION,now)
+                and not owner._stop.is_set()) else None
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return None
 
     def _active(self,owner):return self._capture_current_time(owner) is not None
@@ -259,7 +304,7 @@ class IsolatedOwnedTerminalBuyCashCadence:
 
     def _run(self,owner):
         rt=self._rt;scope=rt._scope;now=owner._source_clock
-        rows=_discover(rt)
+        rows=_discover(rt,dedicated_tqqq=self._dedicated_tqqq)
         if not rows:return "NO_TERMINAL_BUY"
         if not self._active(owner):return "TERMINAL_CASH_OWNER_FENCED"
         poll=IsolatedBalancePoll(rt._gateway,now)
@@ -277,7 +322,7 @@ class IsolatedOwnedTerminalBuyCashCadence:
             return "TERMINAL_BOOK_FEE_UNPROVEN"
         # A local candidate or cash revision may change while its original
         # order/fee source waits. Do not spend an account GET on stale work.
-        if c not in _discover(rt):return "TERMINAL_CASH_CANDIDATE_CHANGED"
+        if c not in _discover(rt,dedicated_tqqq=self._dedicated_tqqq):return "TERMINAL_CASH_CANDIDATE_CHANGED"
         def read():
             if not self._active(owner):return None
             with self._guard:self._cash_calls+=1
@@ -296,6 +341,7 @@ class IsolatedOwnedTerminalBuyCashCadence:
                 or not check-_AGE<=native.observed_at<=broker.observed_at<=check):
             return "TERMINAL_CASH_ACCOUNT_UNPROVEN"
         source=(KRBuyCashSource(broker,native.book,native.fee) if scope.market=="KR"
+            else USTQQQBuyCashSource(broker,native.book,native.fee) if self._dedicated_tqqq
             else USBuyCashSource(broker,native.book,native.fee))
         dg=kr_buy_cash_source_digest(source) if scope.market=="KR" else us_buy_cash_source_digest(source)
         # Physical original snapshot identity, not per-order, never derived
@@ -305,7 +351,8 @@ class IsolatedOwnedTerminalBuyCashCadence:
         proof=TerminalBuyCashProof(c.previous_snapshot_id,snapshot,c.revision,c.writer_term,
             c.broker_order_no,c.exchange,broker.currency,c.debit,native.fee.fee,broker.spendable,dg,True,True)
         if not self._active(owner):return "TERMINAL_CASH_OWNER_FENCED"
-        method=rt.refresh_buy_cash if scope.market=="KR" else rt.refresh_native_buy_cash
+        method=(rt.refresh_buy_cash if scope.market=="KR" else rt.refresh_native_tqqq_buy_cash
+            if self._dedicated_tqqq else rt.refresh_native_buy_cash)
         context=OwnedTerminalCashCommitContext(self,owner,c,native,source,proof)
         result=method(identity=c.identity,symbol=c.symbol,attempt_id=c.attempt_id,client_key=c.client_key,
             proof=proof,source=source,_owned_context=context)
@@ -346,4 +393,4 @@ class IsolatedOwnedTerminalBuyCashCadence:
             return dict(status=self._status,book_callbacks=self._book_calls,cash_callbacks=self._cash_calls,
                 terminal_cash_commits=self._success,receipt_notice=self._notice,
                 next_due_monotonic=self._due if self._due is not None and isfinite(self._due) else None,
-                note="ordinary PB1 only; historical result, not current order or custody authority")
+                note=("dedicated TQQQ" if self._dedicated_tqqq else "ordinary PB1")+" only; historical result, not current order or custody authority")

@@ -44,12 +44,13 @@ class OwnedTQQQCash(native.TQQQRuntime):
         super().setUp();self.load=int(os.getenv("CC_V4_TQQQ_CASH_LOAD","5"))
         self.cash_clock=[0.];self.balance_clock=[0.];self.lock=Lock()
         self.book_entered=Event();self.book_release=Event();self.cash_entered=Event();self.cash_release=Event()
+        self.balance_entered=Event();self.balance_release=Event();self.block_balance=False
         self.book_reads=0;self.cash_reads=0;self.ordinary_reads=0;self.balance_reads=0
         self.physical=0;self.max_physical=0;self.bad_book=False;self.block_book=False;self.block_cash=False
         self.hold_results=[];self.provider={}
 
     def tearDown(self):
-        self.book_release.set();self.cash_release.set()
+        self.book_release.set();self.cash_release.set();self.balance_release.set()
         if hasattr(self,"driver"):self.driver.stop(timeout=10)
         if hasattr(self,"prep_journal"):self.prep_journal.metadata.drop_all(self.engine)
         super().tearDown()
@@ -168,6 +169,8 @@ class OwnedTQQQCash(native.TQQQRuntime):
         self.enter_physical()
         try:
             self.balance_reads+=1
+            if self.block_balance:
+                self.balance_entered.set();self.assertTrue(self.balance_release.wait(30))
             with self.lock:rows=tuple(CustodyRow(s,*q) for s,q in self.provider.items())
             return witness(scope,self.account,self.now,rows)
         finally:self.leave_physical()
@@ -267,6 +270,179 @@ class OwnedTQQQCash(native.TQQQRuntime):
     def test_initial_cycle_terminal_source_gap(self):
         if not BASELINE:self.skipTest("predecessor only")
         self.baseline(False)
+
+    def verify_terminal_owned(self,before):
+        self.until(lambda:self.dedicated.health()["status"]=="CASH_REFRESHED")
+        result=self.state()
+        self.assertEqual((self.qty,True,1,1),(result["filled"],result["terminal"],result["marker"],result["journal"]))
+        self.assertEqual(before["cycle"],result["cycle"]);self.assertFalse(result["cycle"]["custody_proven"])
+        with self.engine.connect() as db:
+            marker=db.execute(sa.select(self.buy.native_us_terminal_cash)).mappings().one()
+            journal=db.execute(sa.select(self.buy.cash_refreshes)).mappings().one()
+            custody=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+            self.assertTrue(custody["uncertain"])
+        from trader.compact_core_v4.settlement_inbox import _digest
+        self.assertEqual(("US_NATIVE_TQQQ_TERMINAL_BUY_CASH_V1",self.broker,self.digests[-1],journal["proof_digest"]),
+            (marker["proof_body"]["native_us_terminal"],marker["proof_body"]["proof"]["broker_order_no"],
+                marker["receipt_digest"],_digest(marker["proof_body"])))
+        self.assertEqual(0,self.count(self.buy.slot_claims));self.assertEqual(["tq"],self.fake.requests)
+        self.assertEqual(1,self.count(self.g.dispatch_journal));self.assertEqual(1,self.dedicated.health()["terminal_cash_commits"])
+        self.assertEqual(0,self.ordinary_reads);self.assertLessEqual(self.max_physical,1)
+        return result
+
+    def independent_custody(self):
+        with self.engine.connect() as db:
+            row=db.execute(sa.select(self.g.custody).where(self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+        q=self.original_qty+self.qty;average=Decimal("53.87" if self.held else "52.9")
+        balance=TQQQBalanceWitness(self.us,self.ident.lifecycle_id,row["snapshot_id"],"dedicated-original-custody",
+            row["revision"],q,q,average,"",True)
+        self.assertNotEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_tqqq_custody(witness=balance,writer_term=1))
+        balance=replace(balance,source_digest=balance_digest(balance))
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_tqqq_custody(witness=balance,writer_term=1))
+        self.assertTrue(self.state()["cycle"]["custody_proven"])
+        return balance
+
+    def restart_owned_cash(self):
+        old=self.dedicated;before=(self.book_reads,self.cash_reads,self.dedicated.health()["terminal_cash_commits"])
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        self.assertEqual("TERMINAL_CASH_OWNER_FENCED",old.step(self.driver))
+        self.launch_owned();self.advance(1)
+        self.until(lambda:self.dedicated.health()["status"]=="NO_TERMINAL_BUY")
+        self.assertEqual((before[0],before[1],0),(self.book_reads,self.cash_reads,self.dedicated.health()["terminal_cash_commits"]))
+        for d in self.digests:self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
+        self.assertEqual(["tq"],self.fake.requests);self.assertEqual(1,self.count(self.g.dispatch_journal))
+
+    def next_unit(self,cash_state,balance):
+        prior=self.state()["cycle"];old=prior["state"];last_term=self.s.owner.term
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        from trader.compact_core_v4.decision_events import Scope
+        from trader.us.infinite.models import InfiniteState,Status,PositionSnapshot
+        from trader.us.infinite.config import InfiniteConfig
+        from trader.compact_core_v4.tqqq_native_buy import TQQQBuyWitness,witness_digest
+        self.us=Scope("US",self.us.account,date(2026,12,24),self.us.epoch);self.now=us.at(10,15,1,day=self.us.trading_date)
+        self.work=DecisionWorkset(self.us,frozenset(self.symbols),frozenset({"TQQQ"}),frozenset({"B"}),frozenset({"B"}))
+        self.runtime=self.reopen();self.runtime._inbox.initialize_pb1_symbols(self.work,capacity_per_symbol=4,term=1)
+        for lane in (Lane.ENTRY,Lane.INFINITE_PROTECTION):self.runtime._inbox.initialize(self.us,lane,capacity=4,term=1)
+        state=InfiniteState(cycle_id="tqqq-life",cycle_start_date=date(2026,12,1),status=Status.ACTIVE,
+            core_filled_notional=float(old["core_filled_notional"]),reserve_filled_notional=float(old["reserve_filled_notional"]),
+            last_buy_date=date.fromisoformat(old["last_buy_date"]),anchor_price=old["anchor_price"],metadata=old["metadata"])
+        self.w=TQQQBuyWitness(self.us,InfiniteConfig(),state,PositionSnapshot(33,33,53.87,52,"NASDAQ"),self.w.overlay,False,False,
+            Decimal(0),Decimal(0),self.spendable,cash_state["snapshot"],balance.new_snapshot_id,self.now,"",True)
+        self.w=replace(self.w,native_source_digest=witness_digest(self.w));self.h=verify_holdings(scope=self.us,
+            broker_rows=(BrokerHolding(self.us,"TQQQ",33,33),),ledger_rows=(OwnershipWitness(self.us,"TQQQ","TQQQ_INFINITE","tqqq-life",33),),
+            broker_snapshot_complete=True,ledger_scope_verified=True)
+        self.wire_start(self.runtime,[NativeSubscription("TQQQ","NASDAQ")],term=last_term+1)
+        claim=native_health.OwnedTQQQHealth.native_claim(self,self,"52");good=self.w
+        self.w=replace(good,state=replace(good.state,metadata={**good.state.metadata,"last_buy_fill_price":60}))
+        self.w=replace(self.w,native_source_digest=witness_digest(self.w))
+        self.assertEqual("TQQQ_PREVIOUS_NATIVE_BUY_SETTLEMENT_REQUIRED",self.reserve(claim,"tq2").status)
+        self.w=good;self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",self.reserve(claim,"tq2").status)
+        with self.engine.connect() as db:r=db.execute(sa.select(self.buy.reserved).where(self.buy.reserved.c.attempt_id=="tq2")).mappings().one()
+        self.assertEqual(prior["state_digest"],r["native_tqqq_buy_proof"]["data"]["prior_state_digest"])
+        arm=self.arm_inputs("tq2")|dict(cash_snapshot_id=cash_state["snapshot"],custody_snapshot_id=balance.new_snapshot_id)
+        permit=self.runtime.arm_buy(**arm);self.assertIsNotNone(permit);fake=FakeTransport()
+        self.assertEqual("FAKE_ACK_OBSERVED",self.runtime.dispatch_buy_fake(permit,fake,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",self.runtime.dispatch_buy_fake(permit,fake,verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True))
+        self.assertEqual(["tq2"],fake.requests)
+        client="TQQQ_INF_V3:tqqq-life:2026-12-24:BUY";broker="000125";ident=arm["identity"]
+        self.assertEqual("BUY_ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,ident,"TQQQ","tq2",client,broker,"BUY"))
+        d=self.runtime.receipts.receive(identity=ident,symbol="TQQQ",attempt_id="tq2",
+            observation=us.receipt(ident,client,broker,"BUY",4,4,"51.9"),authoritative_fill=True)
+        self.assertEqual("APPLIED",self.runtime.receipts.drain(d));self.assertEqual("APPLIED",self.runtime.receipts.drain(d))
+        with self.engine.connect() as db:row=db.execute(sa.select(self.buy.tqqq_cycle_state)).mappings().one()
+        self.assertEqual(("tq2",37,1985400000),(row["attempt_id"],row["holding"],row["core_micros"]))
+        self.assertEqual(2,self.count(self.g.dispatch_journal))
+
+    def owned_lifecycle(self,held):
+        self.prepare_partial(held);self.partial_no_source();before=self.full_receipt()
+        self.assertEqual((),_discover(self.runtime));self.assertEqual(1,len(_discover(self.runtime,dedicated_tqqq=True)))
+        # Actual ordinary account callback owns the shared physical source.
+        # The dedicated cash worker must not even acquire its book yet.
+        self.block_balance=True;self.advance(10,cash=False);self.assertTrue(self.balance_entered.wait(10))
+        self.advance(10,balance=False)
+        self.until(lambda:self.dedicated.health()["status"]=="BALANCE_READ_ACTIVE")
+        self.assertEqual((0,0),(self.book_reads,self.cash_reads));self.assertEqual(before,self.state())
+        self.block_balance=False;self.balance_release.set()
+        self.until(lambda:self.balance_cadence.health()["original_observed_at"]==self.now.isoformat())
+        self.bad_book=True;self.advance(10,balance=False)
+        self.until(lambda:self.dedicated.health()["status"]=="TERMINAL_BOOK_FEE_UNPROVEN")
+        self.assertEqual((1,0),(self.book_reads,self.cash_reads));self.assertEqual(before,self.state())
+        self.bad_book=False;self.block_book=True;self.advance(10,balance=False)
+        self.assertTrue(self.book_entered.wait(10))
+        self.assertEqual("TERMINAL_CASH_OWNER_FENCED",self.dedicated.step(self.driver))
+        prior_reads=self.balance_reads;self.advance(10,cash=False)
+        self.until(lambda:self.balance_reads>prior_reads and self.balance_cadence.health()["original_observed_at"]==self.now.isoformat()
+            and self.balance_cadence.snapshot_hint(self.healthy) is not None)
+        self.hold_wave();self.assertEqual(before,self.state());self.assertEqual((2,0),(self.book_reads,self.cash_reads))
+        self.block_cash=True;self.book_release.set();self.assertTrue(self.cash_entered.wait(10))
+        reads=self.balance_reads;self.advance(10,cash=False)
+        self.until(lambda:self.balance_cadence.health()["status"]=="BALANCE_READ_ACTIVE")
+        self.assertEqual(reads,self.balance_reads);self.hold_wave();self.assertEqual(before,self.state())
+        started=monotonic();self.cash_release.set();done=self.verify_terminal_owned(before);ms=(monotonic()-started)*1000
+        self.assertEqual((2,1),(self.book_reads,self.cash_reads));self.restart_owned_cash()
+        self.assertFalse(self.state()["cycle"]["custody_proven"])
+        balance=self.independent_custody()
+        if held:self.next_unit(done,balance)
+        else:self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("OWNED_TQQQ_NATIVE_CASH",dict(load=self.load,initial=not held,native_partial_full=True,
+            raw_alias_denied=True,book_block_protection=True,ordinary_blocked_source_get0=True,physical_overlap=max(0,self.max_physical-1),
+            terminal_once=True,custody_unchanged_until_original=True,restart=True,next_unit=held,duplicates=0,
+            final_cash_ms=ms),flush=True)
+
+    def test_owned_existing_cycle_cash_then_next_native_unit(self):
+        if BASELINE:self.skipTest("candidate only")
+        self.owned_lifecycle(True)
+
+    def test_owned_initial_cycle_cash_no_inferred_custody(self):
+        if BASELINE:self.skipTest("candidate only")
+        self.owned_lifecycle(False)
+
+    def late_source(self,stop):
+        self.prepare_partial(True);self.partial_no_source();before=self.full_receipt()
+        self.block_cash=True;self.advance(10,balance=False)
+        self.assertTrue(self.cash_entered.wait(10))
+        updated=Event();captured=Event();release=Event();raw=self.driver._source_clock
+        from threading import current_thread
+        def updated_cash(conn,cursor,statement,parameters,ctx,many):
+            if (statement.lstrip().startswith("UPDATE "+self.buy.cash.name+" SET ") and "snapshot_id=" in statement
+                    and "spendable_micros=" in statement):
+                if not stop:self.now+=timedelta(seconds=29.9)
+                updated.set()
+        def late_clock():
+            stamp=raw()
+            if updated.is_set() and current_thread().name=="cc-v4-native_tqqq_terminal_cash" and not captured.is_set():
+                captured.set();self.assertTrue(release.wait(10))
+            return stamp
+        sa.event.listen(self.engine,"after_cursor_execute",updated_cash)
+        try:
+            with patch.object(self.driver,"_source_clock",side_effect=late_clock):
+                self.cash_release.set();self.assertTrue(captured.wait(10))
+                if stop:
+                    self.assertEqual("STOP_PENDING",self.driver.stop(timeout=0).status);release.set()
+                else:
+                    with self.driver._coordinator._lock:
+                        started=monotonic();release.set();sleep(.22);held=monotonic()-started
+                    self.assertGreaterEqual(held,.2)
+                self.until(lambda:self.dedicated.health()["status"]=="OWNED_TERMINAL_CASH_SOURCE_FENCED")
+        finally:release.set();sa.event.remove(self.engine,"after_cursor_execute",updated_cash)
+        self.assertEqual(before,self.state());self.assertEqual(0,self.dedicated.health()["terminal_cash_commits"])
+        if stop:
+            self.assertEqual("STOPPED",self.driver.stop(timeout=10).status);self.launch_owned()
+        self.block_cash=False
+        # Return to whole native quote seconds if needed, never reset source age.
+        if self.now.microsecond:self.now=self.now.replace(microsecond=0)+timedelta(seconds=1)
+        self.advance(10,balance=False);self.verify_terminal_owned(before)
+        self.assertEqual((2,2),(self.book_reads,self.cash_reads))
+        print("OWNED_TQQQ_NATIVE_CASH_LATE",dict(load=self.load,owner_revoked=stop,late_ttl=not stop,
+            rollback=True,fresh_retry_terminal_once=True,duplicates=0),flush=True)
+
+    def test_owned_dedicated_late_owner_revocation_rolls_back(self):
+        if BASELINE:self.skipTest("candidate only")
+        self.late_source(True)
+
+    def test_owned_dedicated_post_clock_wait_expiry_rolls_back(self):
+        if BASELINE:self.skipTest("candidate only")
+        self.late_source(False)
 
 for _n in dir(native.TQQQRuntime):
     if _n.startswith("test_"):setattr(OwnedTQQQCash,_n,None)

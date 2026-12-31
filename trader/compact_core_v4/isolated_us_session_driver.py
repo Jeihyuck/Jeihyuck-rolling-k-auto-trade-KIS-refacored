@@ -49,7 +49,7 @@ class _IsolatedOwnedProtectionDriver:
     _urgent_expected=frozenset({"holdings","position","evidence","max_quote_age","native_price_field"})
 
     def __init__(self, *, coordinator, bridge, recovery, evaluate, urgent_inputs,
-                 term, interval=.05, protection_workers=2,balance_cadence=None,terminal_cash_cadence=None):
+                 term, interval=.05, protection_workers=2,balance_cadence=None,terminal_cash_cadence=None,tqqq_terminal_cash_cadence=None):
         if (type(coordinator) is not IsolatedWSReconnectCoordinator or coordinator.bridge is not bridge
                 or type(bridge) is not IsolatedNativeQuoteRuntimeBridge or type(recovery) is not IsolatedRecoveryCadence):
             raise ValueError("exact isolated bridge and recovery cadence required")
@@ -61,7 +61,11 @@ class _IsolatedOwnedProtectionDriver:
                 or balance_cadence is not None and (type(balance_cadence) is not IsolatedOwnedNativeBalanceCadence
                     or balance_cadence._rt is not rt)
                 or terminal_cash_cadence is not None and (type(terminal_cash_cadence) is not IsolatedOwnedTerminalBuyCashCadence
-                    or terminal_cash_cadence._rt is not rt)
+                    or terminal_cash_cadence._rt is not rt or terminal_cash_cadence._dedicated_tqqq)
+                or tqqq_terminal_cash_cadence is not None and (self._market!="US"
+                    or type(tqqq_terminal_cash_cadence) is not IsolatedOwnedTerminalBuyCashCadence
+                    or tqqq_terminal_cash_cadence._rt is not rt or not tqqq_terminal_cash_cadence._dedicated_tqqq
+                    or tqqq_terminal_cash_cadence is terminal_cash_cadence)
                 or type(interval) not in (int,float) or not isfinite(interval) or not .01<=interval<=5
                 or type(protection_workers) is not int or not 1<=protection_workers<=4):
             raise ValueError("same exact session writer and bounded worker contract required")
@@ -70,9 +74,11 @@ class _IsolatedOwnedProtectionDriver:
             raise ValueError("bounded existing native subscription owner required")
         self._coordinator=coordinator;self._driver_token=None
         self._bridge=bridge;self._rt=rt;self._recovery=recovery;self._balance_cadence=balance_cadence
-        self._terminal_cash_cadence=terminal_cash_cadence
+        self._terminal_cash_cadence=terminal_cash_cadence;self._tqqq_terminal_cash_cadence=tqqq_terminal_cash_cadence
         if terminal_cash_cadence is not None and not terminal_cash_cadence._bind(self):
             raise ValueError("one terminal cash cadence per owned driver")
+        if tqqq_terminal_cash_cadence is not None and not tqqq_terminal_cash_cadence._bind(self):
+            raise ValueError("one dedicated TQQQ terminal cash cadence per owned driver")
         if balance_cadence is not None and not balance_cadence._bind(self):
             raise ValueError("one balance cadence per owned driver")
         self._evaluate=evaluate;self._urgent_inputs=urgent_inputs;self._term=term
@@ -304,6 +310,9 @@ class _IsolatedOwnedProtectionDriver:
         if (current and self._terminal_cash_cadence is not None and hasattr(detail,"attempts")
                 and any(getattr(a,"status",None)=="APPLIED" for a in detail.attempts)):
             self._terminal_cash_cadence.note_current_receipt(self)
+        if (current and self._tqqq_terminal_cash_cadence is not None and hasattr(detail,"attempts")
+                and any(getattr(a,"status",None)=="APPLIED" for a in detail.attempts)):
+            self._tqqq_terminal_cash_cadence.note_current_receipt(self)
         if hasattr(detail,"finalization"):
             return "RAN_"+str(detail.finalization or detail.selection)
         if hasattr(detail,"attempts") and any(getattr(a,"status",None)!="APPLIED" for a in detail.attempts):
@@ -344,6 +353,8 @@ class _IsolatedOwnedProtectionDriver:
                 steps["native_balance"]=lambda:self._balance_cadence.step(self)
             if self._terminal_cash_cadence is not None:
                 steps["native_terminal_cash"]=lambda:self._terminal_cash_cadence.step(self)
+            if self._tqqq_terminal_cash_cadence is not None:
+                steps["native_tqqq_terminal_cash"]=lambda:self._tqqq_terminal_cash_cadence.step(self)
             steps.update({f"dispatch:{s}":lambda s=s:self._dispatch(s) for s in self._symbols})
             steps.update({f"urgent:{s}":lambda s=s:self._urgent(s) for s in self._symbols})
             steps.update({f"pb1:{i}":lambda:self._claim(Lane.PB1_PROTECTION) for i in range(self._workers)})
