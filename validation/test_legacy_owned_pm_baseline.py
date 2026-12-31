@@ -68,7 +68,7 @@ class LegacyOwnedPMBaseline(OwnedPhaseHandoffCandidate):
 
     def original_history_books(self,scope,symbol):
         c=self.c;self.assertEqual(c.us,scope)
-        old=c.us.trading_date-timedelta(days=3);reduction=c.us.trading_date-timedelta(days=1)
+        old=c.us.trading_date-timedelta(days=5);reduction=c.us.trading_date-timedelta(days=1)
         qty,sold,number={"DHR":(8,4,"101"),"TMO":(9,3,"102")}[symbol]
         with patch.dict("os.environ",{"US_SWING_EXIT_MODE":"LEGACY_V2","US_HARD_STOP_PCT":"0.06",
                 "US_DEFAULT_ENTRY_BOOK":"SWING_BOOK","US_DEFAULT_ENTRY_HORIZON":"SWING_CARRY"}):
@@ -104,8 +104,9 @@ class LegacyOwnedPMBaseline(OwnedPhaseHandoffCandidate):
         self.addCleanup(h.boundary_release.set)
         self.balance=IsolatedOwnedNativeBalanceCadence(runtime=c.runtime,read_balance=self.account,
             initial_delay=5,clock=lambda:self.legacy_clock[0],initial_pb1_capacity_per_symbol=4)
+        self.history_source=self.history
         self.observer=IsolatedOwnedLegacyV2Observer(runtime=c.runtime,balance_cadence=self.balance,
-            read_history_books=self.history,interval=5)
+            read_history_books=self.history_source,interval=5)
         def evaluate(claim):
             symbol=claim.item.event.symbol;hint=self.balance.snapshot_hint(symbol)
             if hint is not None:h.snaps[symbol]=hint
