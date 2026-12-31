@@ -148,6 +148,27 @@ class KRBalanceGeneration(unittest.TestCase):
         self.assertIsNone(self.arm(out,snap))
         with self.engine.connect() as db:
             self.assertEqual("CREATED",db.execute(sa.select(self.g.attempts.c.attempt_state)).scalar_one())
+        self.assertEqual("LOCAL_NO_SEND_RECORDED_NO_DISPATCH",self.rt.retire_unarmed_pretrade_no_send(
+            identity=out.identity,symbol="005930",attempt_id="before-arm",client_key="client-before-arm"))
+        self.restart()
+        self.assertEqual("LOCAL_NO_SEND_ALREADY_RECORDED",self.rt.retire_unarmed_pretrade_no_send(
+            identity=out.identity,symbol="005930",attempt_id="before-arm",client_key="client-before-arm"))
+        self.now+=timedelta(seconds=5)
+        fresh=self.old()
+        self.now+=timedelta(seconds=1)
+        no_signal=self.reserve(self.claim("005930",100,seq=2),"recovered-price",custody_snapshot_id=fresh,
+            native_tick_id="native-tick-2",prior_balance_denial_attempt_id="before-arm")
+        self.assertEqual("KR_NATIVE_PROTECTION_NOT_TRIGGERED",no_signal.status)
+        self.assertEqual(1,self.count(self.g.reservations))
+        self.now+=timedelta(seconds=1)
+        retry=self.reserve(self.claim("005930",94,seq=3),"safe-retry",custody_snapshot_id=fresh,
+            native_tick_id="native-tick-3",prior_balance_denial_attempt_id="before-arm")
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",retry.status)
+        fake=FakeTransport()
+        permit=self.arm(retry,fresh)
+        self.assertEqual("FAKE_ACK_OBSERVED",self.rt.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_sell_fake(permit,fake,verified_fresh_quote=True))
+        self.assertEqual(["safe-retry"],fake.requests)
 
     def test_complete_omission_after_arm_never_transports(self):
         snap=self.old();out=self.reserve_old(snap,"omitted")
@@ -202,6 +223,9 @@ class KRBalanceGeneration(unittest.TestCase):
         self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_sell_fake(self.arm(out,snap),fake,verified_fresh_quote=True))
         self.now+=timedelta(seconds=1)
         self.refresh(self.time_out);self.restart()
+        if os.getenv("CC_V4_KR_BALANCE_EXPECT_OLD")!="1":
+            self.assertEqual("LOCAL_NO_SEND_EXTERNAL_EVIDENCE_PRESENT",self.rt.retire_unarmed_pretrade_no_send(
+                identity=out.identity,symbol="005930",attempt_id="unknown",client_key="client-unknown"))
         self.assertEqual("BALANCE_NO_SEND_JOURNAL_UNPROVEN",self.rt.retire_balance_no_send(
             identity=out.identity,symbol="005930",attempt_id="unknown",client_key="client-unknown"))
         self.assertEqual(["unknown"],fake.requests)
