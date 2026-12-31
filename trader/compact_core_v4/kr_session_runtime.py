@@ -462,6 +462,14 @@ class IsolatedKRSessionRuntime:
                                     self._sell.outcomes,self._inbox.events,runner_mode)
         except (ValueError,TypeError,ArithmeticError,KeyError,AttributeError):return unproven()
         if proposal.proof is None:
+            # A bounded exact native threshold HOLD may carry historical
+            # diagnostic evidence. The former advisory disposition and all
+            # strategy/order paths are unchanged if proof is unavailable.
+            if proposal.status=="KR_NATIVE_PROTECTION_NOT_TRIGGERED":
+                from .kr_native_hold_health import complete_native_threshold_hold
+                if complete_native_threshold_hold(self,claim,native=native,writer_term=writer_term,
+                        custody_snapshot_id=custody_snapshot_id,verified_fresh_custody=verified_fresh_custody):
+                    return out(proposal.status)
             # An exact price event produced no order; do not let an absent TP
             # state prevent the next price's hard-stop evaluation. No economic
             # order is released or completed by this advisory record.

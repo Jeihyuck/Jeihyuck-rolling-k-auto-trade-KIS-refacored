@@ -1,5 +1,4 @@
 """Historical KR native PB1 threshold-HOLD health only, no order authority."""
-from dataclasses import replace
 from datetime import timedelta
 from time import perf_counter_ns
 import os
@@ -58,7 +57,7 @@ class KRHoldHealth(unittest.TestCase):
         if BASELINE:self.skipTest("candidate only")
         h=self.h;s=h.symbols[0]
         # Soft confirmation pending is not a fully verified HOLD.
-        c,out,_=self.hold(96.5)
+        c,out,_=self.hold(96)
         self.assertEqual("KR_NATIVE_PROTECTION_NOT_TRIGGERED",out.status)
         self.assertEqual(UNVERIFIED,exact_kr_completion(h.rt,c,1))
         # Original current custody generation is still required even when
