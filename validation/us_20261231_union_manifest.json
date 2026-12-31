@@ -1,0 +1,70 @@
+{
+  "baseline": "4b21e46253ae6ef0b6160c1f997172de3c5c6120",
+  "pins": [
+    {
+      "pr": 813,
+      "sha": "6550b374ae60546df5797acc0ad18b5e3b7c264f",
+      "base": "dual-agent"
+    },
+    {
+      "pr": 818,
+      "sha": "3b30e68e2cad00cb53a06225796ab21801afb5bc",
+      "base": "dual-agent"
+    },
+    {
+      "pr": 811,
+      "sha": "e264916299ebb4452ec8348ebfe155a40df24830",
+      "base": "dual-agent"
+    },
+    {
+      "pr": 812,
+      "sha": "87bf05be6927d6790a25814e849f77b12ce9920f",
+      "base": "dual-agent"
+    },
+    {
+      "pr": 815,
+      "sha": "fe7a371a948029e95c96ff07b1a6b2e5bb34a816",
+      "base": "dual-agent"
+    },
+    {
+      "pr": 816,
+      "sha": "2c8ec85f9cd16eda7fc47bab4e92b0d52d871fe0",
+      "base": "dual-agent"
+    },
+    {
+      "pr": 819,
+      "sha": "f98789aefdb1b98bf5d183268b576889b2b59828",
+      "base": "dual-agent"
+    },
+    {
+      "pr": 820,
+      "sha": "cb082f7bfa6282fac5cce3bf86cef408c6f2778c",
+      "base": "dual-agent"
+    },
+    {
+      "pr": 821,
+      "sha": "ea7fbbbe634272dff06404458725525e1228d842",
+      "base": "fix-us-native-ws-event-clock-1231"
+    },
+    {
+      "pr": 823,
+      "sha": "0932a7cd7d9ca9e7c7cd5b1a09c4f069837b17cb",
+      "base": "dual-agent"
+    },
+    {
+      "pr": 824,
+      "sha": "3a522749a38d42a32f87241a427c8faf05bea009",
+      "base": "dual-agent"
+    }
+  ],
+  "excluded": [
+    814,
+    817,
+    822,
+    825,
+    826,
+    827
+  ],
+  "purpose": "VALIDATION_ONLY_NEVER_MERGE",
+  "actual_model": "High reasoning was selected for the independent validation task; runtime inherited model ID unavailable."
+}

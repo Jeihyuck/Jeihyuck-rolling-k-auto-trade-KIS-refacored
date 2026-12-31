@@ -1,0 +1,136 @@
+name: US 20261231 exact incident union validation only
+on:
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'validation/us_20261231_*'
+      - '.github/workflows/us-20261231-union-validation-only.yml'
+permissions:
+  contents: read
+concurrency:
+  group: us-20261231-validation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    name: Exact validation ${{ matrix.kind }}
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [buy, partial, full, outage, coverage, simultaneous, stage4, components]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_ci
+        ports: [5432:5432, 55437:5432, 55439:5432, 55440:5432, 55441:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PBCORE_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/us_ci
+      DRY_RUN: "1"
+      KIS_ENV: practice
+      STRATEGY_ENV: practice
+      DISABLE_REAL_TRADING: "1"
+      LIVE_TRADING_ENABLED: "0"
+      ALLOW_REAL_ORDER: "0"
+      US_KIS_ORDER_ALLOWED: "0"
+      KIS_APP_KEY: ""
+      KIS_APP_SECRET: ""
+      CANO: ""
+      ACNT_PRDT_CD: ""
+      PYTHONPATH: "."
+      MATRIX_KIND: ${{ matrix.kind }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Create only detached exact union; conflict is failure
+        run: python validation/us_20261231_prepare_union.py
+      - name: Install exact baseline test dependencies
+        run: python -m pip install -r "$RUNNER_TEMP/u1231-base/requirements.txt" pytest psycopg[binary] psycopg2-binary
+      - name: Local fake PostgreSQL fixtures only
+        run: |
+          export PGPASSWORD=postgres
+          psql -h 127.0.0.1 -U postgres -d us_ci -v ON_ERROR_STOP=1 -c "CREATE ROLE fixture WITH LOGIN SUPERUSER PASSWORD 'fixture'"
+          for db in coverage_fixture us_stage4_health us_legacy_snapshot us_atomic_hwm us_claim_replay; do
+            psql -h 127.0.0.1 -U postgres -d us_ci -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db OWNER fixture"
+          done
+          mkdir -p "$RUNNER_TEMP/u1231-results"
+          cat > "$RUNNER_TEMP/u1231_isolate.py" <<'PY'
+          import sys
+          def guard(event,args):
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost","::1"}:
+                  raise RuntimeError("External resolution prohibited")
+              if event=="socket.connect" and isinstance(args[1],tuple) and args[1][0] not in {"127.0.0.1","localhost","::1"}:
+                  raise RuntimeError("External socket prohibited")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(sys.argv[1:]))
+          PY
+      - name: Same-input real Tick and Stage4 fake transport
+        if: matrix.kind != 'components'
+        shell: bash
+        run: |
+          set +e
+          RC=0
+          if [[ "$MATRIX_KIND" = stage4 ]]; then
+            # Actual worker fixture, not a helper-only timing. Component
+            # 75-cycle five-order repeated receipt benchmark runs separately.
+            for arm in baseline candidate; do
+              dir=base; [[ "$arm" = baseline ]] || dir=candidate
+              (cd "$RUNNER_TEMP/u1231-$dir" && python "$RUNNER_TEMP/u1231_isolate.py" -q -s validation/us_20261231_stage4_fixture.py) 2>&1 | tee "$RUNNER_TEMP/u1231-results/$arm.log"
+              [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+            done
+            python validation/us_20261231_compare_stage4.py "$RUNNER_TEMP/u1231-results/baseline.log" "$RUNNER_TEMP/u1231-results/candidate.log" | tee "$RUNNER_TEMP/u1231-results/stage4report.json"
+            [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          else
+            for rep in 0 1 2 3; do
+              for count in 5 10 15; do
+                if ((rep%2==0)); then arms="baseline candidate"; else arms="candidate baseline"; fi
+                for arm in $arms; do
+                  dir=base; [[ "$arm" = baseline ]] || dir=candidate
+                  testcase="$MATRIX_KIND-$rep-$count"
+                  (cd "$RUNNER_TEMP/u1231-$dir" && python "$RUNNER_TEMP/u1231_isolate.py" -q -s "validation/us_20261231_native_fixture.py::test_scheduled_native_scope[$testcase]") 2>&1 | tee -a "$RUNNER_TEMP/u1231-results/$arm.log"
+                  [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+                done
+              done
+            done
+            python validation/us_20261231_compare.py "$RUNNER_TEMP/u1231-results" "$MATRIX_KIND" "$RC" | tee "$RUNNER_TEMP/u1231-results/comparison.log"
+            [[ "${PIPESTATUS[0]}" = 0 ]] || RC=1
+          fi
+          exit "$RC"
+      - name: Exact merged incident component regression
+        if: matrix.kind == 'components'
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/u1231-candidate"
+          set -o pipefail
+          python "$RUNNER_TEMP/u1231_isolate.py" -q -s \
+            tests/us/test_us_protection_coverage_20261230.py tests/us/test_us_protection_coverage_store_20261230.py \
+            tests/us/test_us_legacy_nine_active_sell_20261111.py tests/us/test_us_schedule_termination_causality_20261231.py tests/us/test_us_daily_report.py \
+            tests/us/test_us421_minute_ack_lifecycle.py tests/us/test_us_20261231_tp_submitted_cache_bound.py \
+            tests/us/test_us_native_ws_source_clock_20261231.py tests/test_kis_ws_price.py \
+            tests/us/test_us_stage4_native_pre_http_fencing_20261023.py tests/us/test_us_stage4_worker_lifecycle_20261027.py \
+            2>&1 | tee "$RUNNER_TEMP/u1231-results/regression.log"
+          US_COVERAGE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:5432/coverage_fixture python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_legacy_coverage_postgres_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/legacy_coverage.log"
+          US_ATOMIC_HWM_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_native_exit_quote_refresh_20261231.py tests/us/test_us_atomic_hwm_noop.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/native_quote.log"
+          US_STAGE4_HEALTH_TEST_PG=1 python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_stage4_fresh_health_snapshot_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/authority.log"
+          US_LEGACY_SNAPSHOT_TEST_PG=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:55440/us_legacy_snapshot python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_legacy_snapshot_lineage_batch_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/legacy_snapshot.log"
+          US_COMPLETED_CLAIM_TEST_PG=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg://fixture:fixture@127.0.0.1:55441/us_claim_replay python "$RUNNER_TEMP/u1231_isolate.py" -q -s tests/us/test_us_stage4_completed_claim_replay_20261231.py 2>&1 | tee "$RUNNER_TEMP/u1231-results/claim.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: US-20261231-validation-only-${{ matrix.kind }}
+          path: |
+            ${{ runner.temp }}/union.json
+            ${{ runner.temp }}/u1231-results

@@ -1,0 +1,49 @@
+"""DO NOT MERGE: pinned validation matrix only; no external broker or database.
+
+This driver requires checked-out validation branch plus detached worktrees.
+The candidate is created exclusively by git merge of the pinned PR heads.
+Any conflict fails validation; no automatic resolution or ref update.
+"""
+import json,os,subprocess,sys
+from pathlib import Path
+ROOT=Path.cwd()
+OUT=Path(os.environ["RUNNER_TEMP"])
+MANIFEST=json.loads((ROOT/"validation/us_20261231_union_manifest.json").read_text())
+BASE=MANIFEST["baseline"]
+def git(cwd,*args,check=True):
+    return subprocess.run(["git",*args],cwd=cwd,text=True,check=check,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+def display(proc):
+    print(proc.stdout,flush=True)
+    return proc
+def prepare():
+    a=OUT/"u1231-base"; b=OUT/"u1231-candidate"
+    for folder in (a,b):
+        display(git(ROOT,"worktree","add","--detach",str(folder),BASE))
+    merges=[]
+    for p in MANIFEST["pins"]:
+        sha=p["sha"]
+        assert len(sha)==40 and git(ROOT,"cat-file","-t",sha).stdout.strip()=="commit"
+        ancestor=git(b,"merge-base","--is-ancestor",BASE,sha,check=False)
+        if ancestor.returncode!=0:
+            raise RuntimeError("PR no longer descends from frozen operating SHA: "+str(p))
+        result=git(b,"-c","user.email=validation@example.invalid","-c","user.name=isolated validation",
+                   "merge","--no-ff","--no-edit",sha,check=False)
+        display(result)
+        if result.returncode:
+            display(git(b,"status","--short",check=False))
+            display(git(b,"diff","--name-only","--diff-filter=U",check=False))
+            print("US_UNION_CONFLICT="+json.dumps(p),flush=True)
+            raise SystemExit(2)
+        merges.append(dict(p,tree=git(b,"rev-parse","HEAD^{tree}").stdout.strip()))
+    for p in MANIFEST["pins"]:
+        assert git(b,"merge-base","--is-ancestor",p["sha"],"HEAD",check=False).returncode==0
+    st=git(b,"status","--porcelain").stdout.strip(); assert not st,st
+    data=dict(base=BASE,baseline_tree=git(a,"rev-parse","HEAD^{tree}").stdout.strip(),
+            union_commit=git(b,"rev-parse","HEAD").stdout.strip(),union_tree=git(b,"rev-parse","HEAD^{tree}").stdout.strip(),merge_steps=merges)
+    print("US_20261231_UNION="+json.dumps(data),flush=True)
+    (OUT/"union.json").write_text(json.dumps(data,indent=2))
+    for folder in (a,b):
+        dst=folder/"validation";dst.mkdir(exist_ok=True)
+        for name in ("us_20261231_native_fixture.py","us_20261231_stage4_fixture.py","us_20261231_compare.py","us_20261231_compare_stage4.py"):
+            (dst/name).write_bytes((ROOT/"validation"/name).read_bytes())
+if __name__=="__main__":prepare()
