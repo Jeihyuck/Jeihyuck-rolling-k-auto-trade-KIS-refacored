@@ -176,14 +176,14 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         print("BASELINE_AUTONOMOUS_PROTECTION_DRIVER_ABSENT",flush=True)
 
     def test_owned_native_workers_with_blocked_stage4(self):
-        if os.getenv("CC_V4_DRIVER_EXPECT_BASELINE")=="1":self.skipTest("candidate driver only")
+        if os.getenv("CC_V4_DRIVER_EXPECT_BASELINE")=="1" or os.getenv("CC_V4_ISOLATED_PG")!="1":self.skipTest("isolated PG candidate driver only")
         from trader.compact_core_v4.isolated_us_session_driver import IsolatedUSSessionDriver
         n=int(os.environ.get("CC_V4_DRIVER_LOAD","5"));self.prepare(n);c=self.c
         self.seed_old(self.symbols[0],"a-old","101",bind=True)
         self.seed_old(self.symbols[1],"b-unknown","102",bind=False)
         self.refresh()
         recovery=self.make_recovery(blocked=True)
-        self.driver=IsolatedUSSessionDriver(bridge=self.bridge,recovery=recovery,evaluate=self.evaluate,
+        self.driver=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,recovery=recovery,evaluate=self.evaluate,
             urgent_inputs=self.urgent_inputs,term=1,interval=.05,protection_workers=2)
         self.addCleanup(lambda:self.driver.stop(timeout=10))
         self.addCleanup(self.boundary_release.set)
@@ -191,6 +191,11 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         for symbol in healthy:self.push(symbol,100)
         self.assertTrue(self.driver.start())
         self.assertTrue(self.boundary_entered.wait(5))
+        self.assertEqual("DRIVER_OWNS_BRIDGE",self.coordinator.step(phase=WSPhase.TRADE_AM,subscriber_enabled=True,
+            native_network_allowed=True,verified_owner=True,now_mono=monotonic()))
+        competitor=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,recovery=recovery,
+            evaluate=self.evaluate,urgent_inputs=self.urgent_inputs,term=1)
+        self.assertFalse(competitor.start())
         self.until(lambda:all(self.driver.health()["protection"].get(s,{}).get("count",0)>=1 for s in healthy))
         # A second distinct native event confirms an actual observed wall
         # completion gap. No direct receive/dispatch/claim call by the test.
@@ -202,8 +207,12 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         self.assertTrue(before["lanes"]["boundary"]["active"])
         c.now=self.now=c.now+timedelta(seconds=2);self.refresh()
         for symbol in healthy:self.push(symbol,93)
-        self.until(lambda:c.count(applications)==n-2,seconds=20)
-        self.until(lambda:len(self.digests)==2*(n-2),seconds=10)
+        self.until(lambda:len(self.digests)==2*(n-2),seconds=20)
+        def full_settled():
+            with c.engine.connect() as db:
+                return db.execute(sa.select(sa.func.count()).select_from(applications).where(
+                    applications.c.applied_qty==10,applications.c.priced_qty==10)).scalar_one()==n-2
+        self.until(full_settled,seconds=20)
         self.assertEqual(n,len(self.fake.requests));self.assertEqual(n,len(set(self.fake.requests)))
         self.assertTrue(self.driver.health()["lanes"]["boundary"]["active"])
         self.assertEqual(0,c.count(c.g.cancel_proofs))
@@ -213,6 +222,8 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         stopped=self.driver.stop(timeout=.05)
         self.assertEqual("STOP_PENDING",stopped.status);self.assertIn("boundary",stopped.pending)
         self.assertTrue(self.s.gate.is_current(self.s.owner))
+        self.assertEqual("DRIVER_OWNS_BRIDGE",self.coordinator.step(phase=WSPhase.TRADE_AM,subscriber_enabled=True,
+            native_network_allowed=True,verified_owner=True,now_mono=monotonic()))
         self.boundary_release.set()
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         self.assertFalse(self.s.gate.is_current(self.s.owner))
@@ -224,7 +235,7 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         c.restart(hp,c.expected)
         for d in self.digests:self.assertEqual("APPLIED",c.runtime.receipts.drain(d))
         self.wire_start(c.runtime,[NativeSubscription(s,"NASDAQ") for s in self.symbols[:2]],term=2)
-        second=IsolatedUSSessionDriver(bridge=self.bridge,recovery=self.make_recovery(blocked=False),
+        second=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,recovery=self.make_recovery(blocked=False),
             evaluate=lambda claim:self.fail("no new native input after restart"),
             urgent_inputs=lambda symbol:None,term=1,interval=.05)
         self.assertTrue(second.start());self.assertEqual("STOPPED",second.stop(timeout=10).status)
@@ -238,7 +249,7 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         if os.getenv("CC_V4_DRIVER_EXPECT_BASELINE")=="1":self.skipTest("candidate driver only")
         from trader.compact_core_v4.isolated_us_session_driver import IsolatedUSSessionDriver
         self.prepare(5);c=self.c
-        bad,other=self.symbols[:2];self.driver=IsolatedUSSessionDriver(bridge=self.bridge,
+        bad,other=self.symbols[:2];self.driver=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,
             recovery=self.make_recovery(blocked=False),urgent_inputs=lambda s:None,
             evaluate=lambda claim: (_ for _ in ()).throw(RuntimeError("injected evaluation")) if claim.item.event.symbol==bad
                 else "FAKE_SUCCESS_RETURN_WITHOUT_DURABLE_OUTCOME",
@@ -252,4 +263,7 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         self.assertEqual("CLAIM_UNRESOLVED",health["symbol_faults"][other])
         self.assertEqual({},health["protection"])
         self.assertEqual(0,c.count(c.g.reservations));self.assertEqual(0,c.count(c.g.dispatch_journal))
+        self.assertEqual("DRIVER_FENCED_STOP_REQUIRED",self.coordinator.step(phase=WSPhase.PREP_SCAN,
+            subscriber_enabled=False,native_network_allowed=True,verified_owner=False,now_mono=monotonic()))
+        self.assertFalse(self.s.gate.is_current(self.s.owner))
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
