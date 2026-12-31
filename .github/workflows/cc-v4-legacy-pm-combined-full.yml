@@ -1,0 +1,63 @@
+name: V4 exact combined legacy PM phase and pre-stop full regression
+on:
+  push:
+    branches: ["validation-cc-v4-legacy-pm-combined-full-0101"]
+permissions:
+  contents: read
+jobs:
+  exact-full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [0,1]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Verify exact #868 product, immutable validated phase + seal artifacts
+        run: |
+          set -euo pipefail
+          old=937c6c8064a2d7229b9a8aa821bcca9755f887b6
+          p=trader/compact_core_v4
+          test "$(git rev-parse "$old:$p/isolated_us_session_driver.py")" = 3895faf973abf58c78efc15b93713e94986633c4
+          test "$(git rev-parse "$old:$p/owned_native_balance_cadence.py")" = 92839083a49b9ead5411e991a935bf46faf14fcb
+          test "$(git rev-parse "$old:$p/owned_legacy_v2_observer.py")" = f99401f6c265cb335eee1a07dbd84638e07cf77d
+          test "$(git hash-object validation/cc_v4_legacy_pm_candidate_patch.py)" = "$(git rev-parse b93e00618fa79a755e8556f51bd6ca131fad1e1a:validation/cc_v4_legacy_pm_candidate_patch.py)"
+          test "$(git hash-object validation/cc_v4_legacy_pm_pre_stop_drain_patch.py)" = "$(git rev-parse 239def1592a2ea80c18d7d1027e6e54c419117d6:validation/cc_v4_legacy_pm_pre_stop_drain_patch.py)"
+          git worktree add --detach "$RUNNER_TEMP/cc-full" "$old"
+          python validation/cc_v4_legacy_pm_candidate_patch.py "$RUNNER_TEMP/cc-full"
+          python validation/cc_v4_legacy_pm_pre_stop_drain_patch.py "$RUNNER_TEMP/cc-full"
+          cd "$RUNNER_TEMP/cc-full"
+          test "$(git hash-object validation/cc_v4_legacy_cadence_exact_adapter.py)" = d2a90158b110be0c9aaef75935d062514a56fb7a
+          python validation/cc_v4_legacy_cadence_exact_adapter.py
+          test "$(git diff --name-only -- tests/compact_core_v4_db)" = tests/compact_core_v4_db/test_owned_native_balance_cadence.py
+          test "$(git diff --name-only -- trader migrations)" = "$(printf '%s\n' "$p/owned_legacy_v2_observer.py" "$p/owned_us_phase_handoff.py")"
+          git diff --exit-code -- "$p/isolated_us_session_driver.py" "$p/owned_native_balance_cadence.py"
+          git diff --check
+          for file in isolated_us_session_driver owned_native_balance_cadence owned_legacy_v2_observer owned_us_phase_handoff; do
+            printf 'COMBINED_PM_SOURCE_BLOB %s %s\n' "$file" "$(git hash-object "$p/$file.py")"
+          done
+      - name: Full actual isolated native suite, all existing strict performance gates
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cc-full"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py > "$RUNNER_TEMP/legacy-pm-full.log" 2>&1 || { tail -180 "$RUNNER_TEMP/legacy-pm-full.log"; exit 1; }
+          tail -45 "$RUNNER_TEMP/legacy-pm-full.log"
