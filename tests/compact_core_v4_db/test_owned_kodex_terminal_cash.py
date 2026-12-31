@@ -54,7 +54,7 @@ class OwnedKODEXCash(unittest.TestCase):
         self.holdings(66)
         t.begin_order();part=t.apply(t.book());self.digests=[part]
         self.assertEqual((5,False),(t.unit()["filled_qty"],t.unit()["terminal"]))
-        self.assertTrue(t.s.stop());t.wire_end()
+        self.assertTrue(t.s.stop());t.wire_end();t.restart()
         self.w=owned.OwnedDriverTest("test_owned_native_workers_with_blocked_stage4")
         self.w.engine=self.engine;self.w.now=t.now
         self.w.wire_start(t.rt,[NativeSubscription(s) for s in self.symbols+("122630",)],cap=4)
