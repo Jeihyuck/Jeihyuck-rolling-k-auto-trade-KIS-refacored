@@ -165,7 +165,8 @@ class NativeUSTerminalCash(native.NativeBalanceCadence):
         # and cash together. SQLAlchemy hook changes only the fixture clock.
         tick=c.now;seen=[]
         def expire_after_cash(conn,cursor,statement,parameters,ctx,many):
-            if statement.lstrip().upper().startswith("UPDATE ") and c.buy.cash.name in statement:
+            if (statement.lstrip().startswith("UPDATE "+c.buy.cash.name+" SET ")
+                    and "snapshot_id=" in statement and "spendable_micros=" in statement):
                 c.now=tick+timedelta(seconds=31);self.h.now=c.now;seen.append(True)
         sa.event.listen(c.engine,"after_cursor_execute",expire_after_cash)
         try:
