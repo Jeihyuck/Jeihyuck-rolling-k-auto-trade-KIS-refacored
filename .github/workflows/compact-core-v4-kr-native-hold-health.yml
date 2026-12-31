@@ -6,6 +6,7 @@ on:
     branches: [cc-v4-kr-owned-session-driver-1231, compact-core]
     paths:
       - 'trader/compact_core_v4/durable_decision_inbox.py'
+      - 'trader/compact_core_v4/decision_reservation_handoff.py'
       - 'trader/compact_core_v4/kr_native_hold_health.py'
       - 'trader/compact_core_v4/kr_session_runtime.py'
       - 'trader/compact_core_v4/isolated_kr_session_driver.py'
@@ -86,6 +87,19 @@ jobs:
           src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
           exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
           suite=unittest.defaultTestLoader.loadTestsFromName("test_kr_hold_lock_contention.KRHoldLockContention.test_shared_term_read_ignores_unrelated_exclusive_lane")
+          sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
+          PY
+      - name: Exact prior shared HOLD same-event reservation exception rollback
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/cc-kr-hold-race-old" be70a59990b820fff23f186914135e630bd815b5
+          cp tests/compact_core_v4_db/test_kr_hold_lock_contention.py "$RUNNER_TEMP/cc-kr-hold-race-old/tests/compact_core_v4_db/"
+          cd "$RUNNER_TEMP/cc-kr-hold-race-old"
+          git diff --exit-code HEAD -- trader migrations
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" CC_V4_ISOLATED_PG=1 CC_V4_KR_HOLD_RACE_BASELINE=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python - <<'PY'
+          import pathlib,unittest,sys
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          suite=unittest.defaultTestLoader.loadTestsFromName("test_kr_hold_lock_contention.KRHoldLockContention.test_shared_hold_same_claim_concurrent_reservation_rollback")
           sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
           PY
       - name: Native KR owned driver at 5/10/15

@@ -15,6 +15,7 @@ from trader.compact_core_v4.isolated_kr_session_driver import exact_kr_completio
 
 BASELINE=os.getenv("CC_V4_KR_HOLD_RETRY_BASELINE")=="1"
 SHARED_BASELINE=os.getenv("CC_V4_KR_HOLD_SHARED_BASELINE")=="1"
+RACE_BASELINE=os.getenv("CC_V4_KR_HOLD_RACE_BASELINE")=="1"
 UNVERIFIED="KR_NO_ORDER_HEALTH_UNVERIFIED:KR_NATIVE_PROTECTION_NOT_TRIGGERED"
 CANONICAL="CANONICAL_KR_PB1_THRESHOLD_HOLD_RECORDED"
 
@@ -187,3 +188,79 @@ class KRHoldLockContention(unittest.TestCase):
         self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",h.evaluate(urgency.claim).status)
         self.assertEqual(dict(before),dict(h.event_row(claim)))
         self.assertEqual(1,len(h.fake.requests));self.assertEqual(1,h.count(h.g.dispatch_journal))
+
+    def test_shared_hold_same_claim_concurrent_reservation_rollback(self):
+        self.same_claim_race(False)
+
+    def test_shared_hold_malformed_same_claim_race_is_not_downgraded(self):
+        if RACE_BASELINE:self.skipTest("typed candidate only")
+        self.same_claim_race(True)
+
+    def same_claim_race(self,tamper):
+        if BASELINE or SHARED_BASELINE:self.skipTest("candidate only")
+        h=self.h;symbol=h.symbols[0];h.wave=1;claim=h.manual_native(symbol,100)
+        original=h.witnesses[symbol]
+        before_counts=(h.count(h.rt._sell.outcomes),h.count(h.g.reservations),h.count(h.g.dispatch_journal))
+        # Deliberately inconsistent strategy witness on the same exact
+        # already-claimed event. Both evaluate native policy; actual gateway
+        # must not create a reservation after HOLD won the event's CAS.
+        other=original|dict(position=original["position"]|dict(avg_buy_price=110.,stop_price_at_entry=101.,
+            entry_exit_plan_json={"exit_policy_family":"SWING_STAGED_EXIT","risk_plan":{"risk_R":9.0,"initial_stop":101.0}}),
+            native_mark=100.,native_tick_id="same-event-conflicting-stop",
+            attempt_id="hold-same-event-race"+str(tamper),client_order_key="hold-same-event-race"+str(tamper),
+            custody_snapshot_id=h.snaps[symbol])
+        entered=Event();release=Event();wait_writer=Event();tampered=[]
+        from trader.compact_core_v4 import kr_native_hold_health as health
+        real=health.read_stage_ledger
+        def held(*a,**kw):
+            entered.set();self.assertTrue(release.wait(5));return real(*a,**kw)
+        def before(conn,cursor,statement,parameters,context,executemany):
+            if h.g.writer.name in statement and "FOR UPDATE" in statement:wait_writer.set()
+            e=h.rt._inbox.events
+            if (tamper and not tampered and e.name in statement and h.rt._sell.outcomes.name in statement
+                    and "token IS NULL" in statement and "NOT (EXISTS" in statement):
+                # This SELECT is the typed post-rollback canonical check.
+                # Corrupt only the historical diagnostic in the disposable
+                # database, never the economic transaction or native clock.
+                tampered.append(h.event_row(claim)["coverage_digest"])
+                with h.engine.begin() as db:
+                    db.execute(e.update().where(e.c.identity==claim.identity).values(coverage_digest="0"*64))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with patch.object(health,"read_stage_ledger",side_effect=held):
+                pending=pool.submit(h.evaluate,claim)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    sa.event.listen(h.engine,"before_cursor_execute",before)
+                    seller=pool.submit(h.rt.reserve_pb1_protection,claim,**other)
+                    self.assertTrue(wait_writer.wait(5),"actual SELL did not reach writer lock")
+                finally:release.set()
+                try:
+                    self.assertEqual("KR_NATIVE_PROTECTION_NOT_TRIGGERED",pending.result(timeout=5).status)
+                    if RACE_BASELINE or tamper:
+                        with self.assertRaisesRegex(RuntimeError,"advisory acknowledgement lost"):
+                            seller.result(timeout=5)
+                    else:self.assertEqual("ADVISORY_CLAIM_STALE",seller.result(timeout=5).status)
+                finally:sa.event.remove(h.engine,"before_cursor_execute",before)
+        if tamper:
+            self.assertEqual(1,len(tampered))
+            e=h.rt._inbox.events
+            with h.engine.begin() as db:
+                db.execute(e.update().where(e.c.identity==claim.identity).values(coverage_digest=tampered[0]))
+        self.assertEqual(CANONICAL,exact_kr_completion(h.rt,claim,1))
+        self.assertEqual([],h.fake.requests)
+        self.assertEqual(before_counts,(h.count(h.rt._sell.outcomes),h.count(h.g.reservations),h.count(h.g.dispatch_journal)))
+        h.t.now+=timedelta(seconds=1);h.wave=84534 if tamper else 84533
+        h.push(symbol,94);h.w.t+=.1
+        self.assertEqual(1,h.w.bridge.receive_step(received_at=h.t.now,now_mono=h.w.t).queued)
+        self.assertEqual("QUEUED",h.w.bridge.dispatch_one(symbol))
+        p=h.witnesses[symbol]
+        urgent=h.w.bridge.claim_urgent_native_kr_hard_stop(symbol,term=1,
+            holdings=p["holdings"],position=p["position"],native_tick_id="fresh-after-race",
+            native_price_field="bid",max_quote_age=p["max_quote_age"],verified_quote_owner=True,
+            verified_native_policy=True,order_type="MARKET")
+        self.assertIsNotNone(urgent.claim)
+        self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",h.evaluate(urgent.claim).status)
+        self.assertEqual(1,len(h.fake.requests));self.assertEqual(before_counts[2]+1,h.count(h.g.dispatch_journal))
+        self.assertEqual(CANONICAL,exact_kr_completion(h.rt,claim,1))
+        print("KR_NATIVE_SHARED_HOLD_RESERVATION_RACE",dict(baseline=RACE_BASELINE,tamper=tamper,
+            rolled_back=True,fresh_fake_sell=1,duplicate=0),flush=True)
