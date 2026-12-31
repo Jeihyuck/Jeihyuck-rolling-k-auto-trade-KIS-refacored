@@ -115,6 +115,13 @@ def seed(engine, account, count, case_key):
                 action="BUY",trade_date=date.fromisoformat(TD))
             attempt=str(uuid.uuid5(uuid.NAMESPACE_URL,key))
             assert repos.claim_execution_action(identity,attempt_id=attempt,requested_qty=quantity,client_order_key=key,_conn=conn).acquired
+            if case_key.startswith("readonly_probe"):
+                # Seed is a synthetic original order; reproduce canonical
+                # router scope persistence, never inject missing authority
+                # into actual recovery evidence or loosen proof.
+                from trader.us.execution.recovery_identity import USRecoveryScope,persist_us_claim_scope
+                persist_us_claim_scope(conn,action_key=identity.action_key,
+                    scope=USRecoveryScope("practice",digest,EPOCH,PORTFOLIO,pos["position_cycle_id"],"US_STANDARD"))
             meta.update(execution_action_key=identity.action_key,submit_attempt_id=attempt,
                         requested_price_usd=100.,requested_notional_usd=quantity*100.)
             pos["meta"].update(meta)
@@ -341,7 +348,7 @@ def row_hits(statement):
 
 @pytest.mark.parametrize("count",(5,10,15))
 @pytest.mark.parametrize("case_rep",(0,1,2,3))
-@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy","strategy_ws","strategy_ws_guarded","starvation_ready","starvation_writer_loss"))
+@pytest.mark.parametrize("case_kind",("buy","partial","full","outage","coverage","simultaneous","strategy","strategy_ws","strategy_ws_guarded","readonly_probe","starvation_ready","starvation_writer_loss"))
 def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_rep,case_kind,caplog):
     from trader.us.db import repos
     from trader.us.runner import trade_tick_runner
@@ -459,7 +466,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             opportunities=[(x.get("symbol"),x.get("state"),x.get("reason"),x.get("verified_bars")) for x in diagnostics.get("price_opportunity",[]) if isinstance(x,dict)],
             intents=[(x.get("symbol"),x.get("qty"),x.get("side")) for x in intents]))
         return intents
-    monkeypatch.setattr(USPb1Engine,"evaluate_entries",measured_real_entry if case_kind in {"strategy","strategy_ws","strategy_ws_guarded"} else entries)
+    monkeypatch.setattr(USPb1Engine,"evaluate_entries",measured_real_entry if case_kind in {"strategy","strategy_ws","strategy_ws_guarded","readonly_probe"} else entries)
     monkeypatch.setattr(trade_tick_runner,"_get_strategy_engine",lambda **kw:USPb1Engine(**kw))
     rows=[{"symbol":s,"exchange":"NASDAQ","score":.95-i*.003,"score_final":.95-i*.003,"trend_score":.9,
            "theme_cluster":"OTHER","rank_final30":i+1,"classification_source":"locked_final30_fixture",
@@ -469,7 +476,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
       "final30_trade_ready":True,"cluster_contract_ok":True,"cap_violations":[],"trade_block_reason":"",
       "rotation_regime":"BROAD_UP","allow_new_buy":True,"allow_ai_tech_buy":True,
       "capital_scale":1.,"max_new_positions":3,"effective_max_new_positions":3}}
-    if case_kind in {"strategy","strategy_ws","strategy_ws_guarded"}:
+    if case_kind in {"strategy","strategy_ws","strategy_ws_guarded","readonly_probe"}:
         from trader.us import path_contract
         from trader.us.entry_timing import opening_observer as observer
         from trader.us.prep_contract import _compute_final30_hash
@@ -484,7 +491,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
         monkeypatch.setenv("US_WS_COLLECTOR_ENABLED","1")
         from trader.marketdata import us_ws_collector as _collector_module
         original_collector_get_quote=_collector_module.get_quote
-        if case_kind not in {"strategy_ws","strategy_ws_guarded"}:
+        if case_kind not in {"strategy_ws","strategy_ws_guarded","readonly_probe"}:
             monkeypatch.setattr("trader.marketdata.us_ws_collector.get_quote",lambda *a,**kw:None)
         monkeypatch.setattr(observer,"_US_PROJECT_ROOT",tmp_path)
         verified_scope=observer.resolve_locked_scope(env="practice")
@@ -495,7 +502,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
             row.update(strategy_owner="US_STANDARD",entry_style_selected="ENTRY_PULLBACK",
                        entry_reason="ENTRY_PULLBACK",entry_strategy="us_pb1",entry_signal_type="pullback")
             provider.quote_override[row["symbol"]]=100.0
-            if case_kind in {"strategy_ws","strategy_ws_guarded"}:
+            if case_kind in {"strategy_ws","strategy_ws_guarded","readonly_probe"}:
                 row["exchange"]="NYSE" if row["symbol"] in {"GD","RTX"} else "NASDAQ"
                 # Synthetic PREP eligibility inputs, never an injected BUY
                 # intent. Actual opportunity and entry strategy still decide.
@@ -534,7 +541,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                 for offset in range(50):
                     minute=first+timedelta(minutes=offset)
                     bars.append(dict(xymd=minute.strftime("%Y%m%d"),xhms=minute.strftime("%H%M%S"),
-                         open="100.00",high="105.00" if case_kind in {"strategy_ws","strategy_ws_guarded"} and row["symbol"]=="GD" and offset<30 else "100.25",low="99.95",last="100.00",evol="1000",eamt="100000"))
+                         open="100.00",high="105.00" if case_kind in {"strategy_ws","strategy_ws_guarded","readonly_probe"} and row["symbol"]=="GD" and offset<30 else "100.25",low="99.95",last="100.00",evol="1000",eamt="100000"))
                 assert observer.persist_bars(db,trade_date=TD,symbol=row["symbol"],owner="US_STANDARD",
                        native_rows=bars,now_et=at)==50
         finally:db.close()
@@ -633,14 +640,14 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
            locked_watchlist_cache=rows,prep_cache_source="test",watchlist_cache_source="test",
            entry_can_proceed=gates.pop("entry_can_proceed",True),exit_can_proceed=True,**gates)
     try:
-        if case_kind in {"strategy_ws","strategy_ws_guarded"}:
+        if case_kind in {"strategy_ws","strategy_ws_guarded","readonly_probe"}:
             # Actual native HDFSCNT0 parser + subscription/ACK + collector
             # _handle/_reply and Unix socket client. No KIS connection or
             # invented market evidence; only transport is simulated.
             import asyncio,socket,threading,tempfile
             from trader.marketdata import kis_ws_price,us_ws_collector
             from trader.us.data_provider import USDataProvider as _ProductionProvider
-            guarded=case_kind=="strategy_ws_guarded"
+            guarded=case_kind in {"strategy_ws_guarded","readonly_probe"}
             if guarded: provider.native_source=True
             service=kis_ws_price.KisWebSocketPriceService()
             for k,v in {"KIS_WS_PRICE_TEST_ENABLE":"1","KIS_WS_PRICE_ENABLED":"1",
@@ -700,7 +707,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                            str(last),"2","0","0",f"{last-.01:.2f}",f"{last+.01:.2f}"]
                         fields+=["0"]*(25-len(fields))
                         return "^".join(fields)
-                    async def publish(stamp,positive_occurs):
+                    async def publish(stamp,positive_occurs,hard_probe=False):
                         # Real broker subscribe ACK and raw bundled quote.
                         frames=[]
                         for symbol,exchange in venue.items():
@@ -709,6 +716,7 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                             await service._handle_message(None,json.dumps({"header":{"tr_id":service.US_TR_ID,"tr_key":key},"body":{"rt_cd":"0"}}))
                             last=(pricebar(symbol,int((stamp.astimezone(ZoneInfo("America/New_York")).replace(second=0,microsecond=0)-first).total_seconds()//60)-1)[0]
                                   if symbol in CAND and positive_occurs else 100.)
+                            if hard_probe and symbol=="AAPL": last=90.
                             provider.quote_override[symbol]=last
                             frames.append(native_frame(symbol,exchange,last,stamp))
                         await service._handle_message(None,"0|"+service.US_TR_ID+"|"+str(len(frames))+"|"+"^".join(frames))
@@ -778,6 +786,298 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                             warm,coverage=exact_guarded_tick(0)
                         print("US_P0_WS_GUARD_WARMUP="+json.dumps(coverage,sort_keys=True),flush=True)
                         assert not broker.calls,coverage
+                    if case_kind=="readonly_probe":
+                        assert has_current and coverage["qualified"]==count and coverage["authoritative"],coverage
+                        from trader.us.runner import protection_health_watch,tick_process
+                        from trader.us.infinite.protection_runtime import TqqqRecoveryWatch
+                        from trader.us.runner.protection_readonly_handoff import summarize_observation
+                        from trader.us.execution.stage4_lifecycle import wait_for_stage4_ready as exact_wait
+                        class WorkerAdapter:
+                            def poll(self):return None if process.is_alive() else process.exitcode
+                        prior_full={key[5]:(key[6],row[1]) for key,row in guard_monitor.tracker._last.items() if key in guard_monitor.tracker._active}
+                        assert len(prior_full)==count and all(x[1] is not None for x in prior_full.values()),prior_full
+                        proposed=os.getenv("US_READY_GAP_PROPOSED")=="1"
+                        unavailable=os.getenv("US_READY_GAP_SOURCE_UNAVAILABLE")=="1"
+                        # Diagnostic real native roster/journal chain. Fail
+                        # with exact proof category rather than faking scope.
+                        from trader.us.runner.recovery_pb1_hard_stop import native_standard_holdings,read_pb1_native_roster,_prove_chain
+                        actual_scope=repos._us_execution_claim_scope()
+                        proof=read_pb1_native_roster(engine,actual_scope,TD)
+                        native,unknown=native_standard_holdings(broker.get_us_balance(force_refresh=True))
+                        assert not unknown
+                        chain_errors=[]
+                        for pos in proof["positions"]:
+                            try:_prove_chain(pos,[row for row in proof["fills"] if row.get("symbol")==pos["symbol"] and row.get("position_cycle_id")==pos["position_cycle_id"]],native[pos["symbol"]],actual_scope,account)
+                            except (ValueError,TypeError,KeyError,ArithmeticError) as exc:chain_errors.append((pos["symbol"],str(exc)))
+                        print("US_READY_NATIVE_CHAIN_PROBE="+json.dumps(dict(count=count,proof_positions=len(proof["positions"]),proof_fills=len(proof["fills"]),errors=chain_errors)),flush=True)
+                        assert len(proof["positions"])==count and not chain_errors,chain_errors
+                        if proposed:
+                            # Direct real batch IPC stale-event/fresh receipt,
+                            # unknown connection and mixed generation negative
+                            # controls. Raw HDFSCNT0 clocks are not invented by
+                            # consumer. Restore valid source before main delay.
+                            pairs=[(symbol,venue[symbol]) for symbol in HOLD[:count]]
+                            origin=time.monotonic()
+                            with monkeypatch.context() as clock_control:
+                                clock_control.setattr(time,"time",lambda:NOW.timestamp()+time.monotonic()-origin)
+                                asyncio.run(publish(NOW,False))
+                                fresh=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert len(fresh)==count and all(q["native_exchange_epoch"]>0 for q in fresh.values()),fresh
+                                asyncio.run(publish(NOW-timedelta(seconds=20),False))
+                                legacy=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5)
+                                stale=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert len(legacy)==count and not stale,(legacy,stale)
+                                service._connection_generation=""
+                                asyncio.run(publish(NOW,False))
+                                unknown_generation=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert not unknown_generation
+                                service._connection_generation=ws_gen
+                                asyncio.run(publish(NOW,False))
+                                native_read=service.get_us_quote_with_status
+                                calls=[0]
+                                def mixed_read(*a,**kw):
+                                    q=native_read(*a,**kw);calls[0]+=1
+                                    if calls[0]==2:service._connection_generation="fixture-mixed-generation"
+                                    return q
+                                with monkeypatch.context() as mixed_patch:
+                                    mixed_patch.setattr(service,"get_us_quote_with_status",mixed_read)
+                                    mixed=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert calls[0]>=2 and not mixed
+                                service._connection_generation=ws_gen
+                                asyncio.run(publish(NOW,False))
+                                # Largest supported native batch: actual
+                                # 16 symbols where fixture roster permits,
+                                # both connection and collector at cap128.
+                                base_gen=gen;gen="C"*128;service._connection_generation="W"*128
+                                asyncio.run(publish(NOW,False))
+                                worst_pairs=list(venue.items())[:16]
+                                real_reply=us_ws_collector._reply
+                                lengths=[]
+                                def capture_reply(*a,**kw):
+                                    reply=real_reply(*a,**kw)
+                                    lengths.append(len(json.dumps(reply,separators=(",",":"),default=str).encode())+1)
+                                    return reply
+                                t=time.perf_counter()
+                                with monkeypatch.context() as cap:
+                                    cap.setattr(us_ws_collector,"_reply",capture_reply)
+                                    worst=us_ws_collector.get_quotes_many(worst_pairs,env="practice",max_age_sec=5,require_native_clock=True,timeout_sec=.2)
+                                worst_elapsed=time.perf_counter()-t
+                                assert len(worst)==len(worst_pairs) and len(lengths)==1 and lengths[0]<=16384 and worst_elapsed<=.2,(len(worst),lengths,worst_elapsed)
+                                service._connection_generation="W"*129
+                                asyncio.run(publish(NOW,False))
+                                over=us_ws_collector.get_quotes_many(worst_pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert not over
+                                gen=base_gen;service._connection_generation=ws_gen
+                                asyncio.run(publish(NOW,False))
+                                # Actual IPC client must reject a truncated,
+                                # slow partial and malformed response; no
+                                # connection to any non-local socket.
+                                def fragment_control(payload,linger):
+                                    with tempfile.TemporaryDirectory(prefix="usws-fragment-") as tmp:
+                                        local_path=Path(tmp)/"fragment.sock"
+                                        listener_socket=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                                        listener_socket.bind(str(local_path));listener_socket.listen(1)
+                                        def reply_fragment():
+                                            try:
+                                                with listener_socket.accept()[0] as conn:
+                                                    conn.recv(4096);conn.sendall(payload)
+                                                    if linger:time.sleep(.15)
+                                            finally:listener_socket.close()
+                                        th=threading.Thread(target=reply_fragment,daemon=True);th.start()
+                                        try:
+                                            with monkeypatch.context() as path_patch:
+                                                path_patch.setattr(us_ws_collector,"socket_path",lambda _:local_path)
+                                                begun=time.perf_counter()
+                                                got=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True,timeout_sec=.05)
+                                                elapsed=time.perf_counter()-begun
+                                            assert not got and elapsed<.2,(got,elapsed)
+                                            return elapsed
+                                        finally:th.join(1)
+                                truncated=fragment_control(b'{"status":"OK"',False)
+                                slow_partial=fragment_control(b'{"status":"OK"',True)
+                                malformed=fragment_control(b'{not-json}'+bytes([10]),False)
+                                print("US_READY_STRICT_NEGATIVES="+json.dumps(dict(count=count,valid_native=len(fresh),legacy_fresh_receipt_old_native=len(legacy),stale_native_rejected=count,unknown_generation_rejected=count,mixed_generation_rejected=count,oversize_generation_rejected=True,truncated_rejected=True,slow_partial_rejected=True,malformed_rejected=True,truncated_elapsed=truncated,slow_partial_elapsed=slow_partial,malformed_elapsed=malformed,worst_case_count=len(worst),worst_case_bytes=lengths[0],worst_case_elapsed_sec=worst_elapsed)),flush=True)
+                                from trader.us.runner.recovery_pb1_hard_stop import observe_pb1_hard_stop
+                                from trader.us.stop_policy_revision import load_approved_revisions
+                                order=[]
+                                def revised(positions):
+                                    answer=load_approved_revisions(positions,env="practice")
+                                    order.append("revision")
+                                    # Reconnect during revision, then stream
+                                    # actual new generation WIRE. Quote reader
+                                    # must acquire after this event.
+                                    service._connection_generation="reconnected-after-revision"
+                                    asyncio.run(publish(NOW+timedelta(seconds=0),False))
+                                    return answer
+                                def after_revision():
+                                    order.append("quote")
+                                    q=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                    gs={(x["collector_generation"],x["ws_connection_generation"]) for x in q.values()}
+                                    assert gs=={(gen,"reconnected-after-revision")},gs
+                                    return q,next(iter(gs))
+                                observed_mono=time.monotonic()
+                                evidence=observe_pb1_hard_stop(proof=proof,native_roster=(native,unknown),scope=actual_scope,raw_account=account,
+                                    quotes={},balance_observed_mono=observed_mono,now_mono=time.monotonic(),now_epoch=time.time(),
+                                    revision_reader=revised,monotonic=time.monotonic,epoch_clock=time.time,native_quote_reader=after_revision)
+                                assert order==["revision","quote"] and len(evidence["rows"])==count and evidence["order_authorized"] is False,evidence
+                                # At the exact same captured evaluation clock:
+                                # native event 5.1s old while local receipt newly
+                                # stamped must fail; never upgrade receipt-only.
+                                asyncio.run(publish(NOW-timedelta(seconds=6),False))
+                                stale_after=us_ws_collector.get_quotes_many(pairs,env="practice",max_age_sec=5,require_native_clock=True)
+                                assert not stale_after
+                                service._connection_generation=ws_gen;asyncio.run(publish(NOW,False))
+                                print("US_READY_REVISION_THEN_NATIVE="+json.dumps(dict(count=count,sequence=order,new_connection_proven=count,hard_only=len(evidence["rows"]),stale_rejected=count)),flush=True)
+                                import builtins
+                                from trader.us.infinite import protection_runtime as runtime
+                                real_import=builtins.__import__
+                                def missing_clock(name,*a,**kw):
+                                    if name=="trader.marketdata.us_native_trade_clock":raise ImportError("synthetic missing required module")
+                                    return real_import(name,*a,**kw)
+                                with monkeypatch.context() as dependency:
+                                    dependency.setenv("US_SHARED_KIS_LIMITER_ENABLED","1")
+                                    dependency.setattr(builtins,"__import__",missing_clock)
+                                    denied=runtime._runtime_observe(TD,guard_admitted)
+                                assert denied["reason"]=="RECOVERY_NATIVE_CLOCK_DEPENDENCY_UNAVAILABLE" and denied["order_authorized"] is False,denied
+                                print("US_READY_MISSING_CLOCK_DEPENDENCY_REJECTED="+str(count),flush=True)
+                        realclock=time.monotonic;started=realclock()
+                        def vc():return started+5.*(realclock()-started)
+                        def wall():return NOW.timestamp()+vc()-started
+                        ctx=mp.get_context("fork");began=ctx.Event();done=ctx.Event()
+                        normal=provider.get_balance;raw_balance=broker.get_us_balance
+                        def independent(**kw):
+                            if unavailable and began.is_set() and not done.is_set():
+                                return {"rt_cd":"1","balance_complete":False,"balance_authoritative":False}
+                            return raw_balance(**kw)
+                        def delayed(*a,**kw):
+                            if not began.is_set():
+                                began.set();deadline=vc()+65.
+                                while vc()<deadline:time.sleep(.05)
+                                done.set()
+                            return normal(*a,**kw)
+                        actual_tick=trade_tick_runner.run_trade_tick
+                        def main_child(**kw):
+                            engine.dispose(close=False);provider.get_balance=delayed
+                            r=actual_tick(**kw)
+                            return {**r,"_validation_native_fake_posts":copy.deepcopy(broker.calls)}
+                        # Exercise an already created default-45/20 watch,
+                        # not only the convenient new-instance branch.
+                        watch=TqqqRecoveryWatch(trade_date=TD,admitted_scope=guard_admitted,context=ctx,clock=vc)
+                        observations=[];health=[];before=None;last_pub=-float("inf")
+                        if proposed:
+                            # Exact dynamic scheduler state: simulate pre-existing
+                            # active child and a live deadline; never reset gap
+                            # counters or start a concurrent worker.
+                            class FakeChild:
+                                def __init__(self):self.alive=False
+                                def start(self):self.alive=True
+                                def is_alive(self):return self.alive
+                                def terminate(self):self.alive=False
+                                def kill(self):self.alive=False
+                                def join(self,*a):pass
+                            class Receiver:
+                                def poll(self,*a):return False
+                                def close(self):pass
+                            class FakeContext:
+                                def Pipe(self,**kw):return Receiver(),Receiver()
+                                def Process(self,**kw):return FakeChild()
+                            tm=[0.]
+                            existing=TqqqRecoveryWatch(trade_date=TD,admitted_scope=guard_admitted,context=FakeContext(),clock=lambda:tm[0])
+                            existing.poll(enabled=True)
+                            assert existing.starts==1 and existing.interval==45 and existing.timeout==20 and existing.next_due==45
+                            tm[0]=16;existing.configure_gap_mode(True)
+                            assert existing.interval==35 and existing.timeout==15 and existing.next_due==35
+                            existing.poll(enabled=True)
+                            assert existing.child is None and existing.starts==1
+                            tm[0]=34;existing.poll(enabled=True);assert existing.starts==1
+                            tm[0]=35;existing.poll(enabled=True);assert existing.starts==2 and existing.child.is_alive()
+                            existing.configure_gap_mode(False);assert existing.timeout==15
+                            existing.close();existing.configure_gap_mode(False)
+                            assert existing.interval==45 and existing.timeout==20
+                            print("US_READY_EXISTING_WATCH="+json.dumps(dict(timeout=15,interval=35,old_worker_reaped=True,second_start=35,max_simultaneous=1)),flush=True)
+                        def read_only(*,enabled,allow_wake=False,active_gap=False):
+                            nonlocal watch
+                            assert not allow_wake
+                            if proposed:watch.configure_gap_mode(active_gap)
+                            observed=watch.poll(enabled=enabled)
+                            if observed is None:return
+                            raw=watch.last_result
+                            summary=summarize_observation(raw,vc())
+                            with engine.connect() as c:
+                                orders=c.execute(text("SELECT count(*) FROM us_orders WHERE side='SELL' AND trade_date=:td"),{"td":TD}).scalar_one()
+                            observations.append(dict(hard_only=summary,main_delayed=began.is_set() and not done.is_set(),
+                                sell_orders_before=before,sell_orders_now=orders,
+                                rows=copy.deepcopy(raw.get("pb1_protection",{}).get("rows",[]))))
+                        def probe(child,**kw):
+                            current=exact_wait(child,**kw);health.append(current["worker_state"]);return current
+                        # Run actual nested parent callback with real Stage4
+                        # health and actual independent read-only subprocess;
+                        # only synthetic time/data transport is injected.
+                        fn=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_observe_running_child")
+                        factory=ast.parse("def factory():\n    _running_recovery_observer=False\n    return _observe_running_child\n")
+                        factory.body[0].body.insert(1,fn)
+                        ns={"_check_coverage":lambda:guard_monitor.check(vc()),"_verified_legacy_protection":lambda:False,
+                            "_running_health_watch":protection_health_watch.ActiveWriterReadOnlyWatch(vc),
+                            "wait_for_stage4_ready":probe,"_shadow_reconcile_child":WorkerAdapter(),
+                            "env":"practice","os":os,"logger":logging.getLogger("ready_parent"),
+                            "_poll_tqqq_recovery":read_only,"_active_watch":None}
+                        exec(compile(ast.fix_missing_locations(factory),"<exact-ready-parent>","exec"),ns)
+                        parent_cb=ns["factory"]()
+                        def poll():
+                            nonlocal last_pub
+                            current=vc()
+                            if current-last_pub>=2.:
+                                last_pub=current
+                                asyncio.run(publish(NOW+timedelta(seconds=current-started),False,hard_probe=True))
+                            parent_cb()
+                        prior=guard_monitor.check(started,force=True)
+                        ns={"_coverage_monitor":guard_monitor,"target_is_injected":False,"_coverage_at_submit":prior,
+                            "tick_kwargs":dict(entry_can_proceed=True,session_entry_allowed=True,tqqq_policy_override_allowed=False,entry_block_reason=""),
+                            "session_account_scope":guard_admitted,"_coverage_prior_balance_proof":guard_prior,
+                            "logger":logging.getLogger("ready_parent")}
+                        exec(compiled_guard,ns)
+                        with engine.connect() as c:
+                            before=c.execute(text("SELECT count(*) FROM us_orders WHERE side='SELL' AND trade_date=:td"),{"td":TD}).scalar_one()
+                        kwargs=dict(session="am",env="practice",offline=False,tick_index=1,balance_reconcile_interval=1,
+                            kis_order_allowed=True,prep_status_cache=prep,locked_watchlist_cache=rows,
+                            prep_cache_source="test",watchlist_cache_source="test",exit_can_proceed=True,
+                            session_run_id="ready-stall",session_generation=1,tick_id="ready-stall-1",**ns["tick_kwargs"])
+                        ready()
+                        with monkeypatch.context() as m:
+                            m.setattr(time,"monotonic",vc);m.setattr(time,"time",wall)
+                            m.setenv("US_SHARED_KIS_LIMITER_ENABLED","1");m.setattr(broker,"get_us_balance",independent)
+                            try:
+                                poll();t=time.perf_counter()
+                                result=tick_process.run_tick_in_process(main_child,kwargs=kwargs,timeout_sec=360,
+                                    observe_while_running=poll,observe_protection_progress=lambda e:guard_monitor.observe_progress(e,vc()),
+                                    mp_context=ctx,fence_account_scope=guard_admitted)
+                                elapsed=time.perf_counter()-t;snapshot=guard_monitor.observe_tick(result.result,vc())
+                            finally:
+                                if watch is not None:watch.close()
+                        assert began.is_set() and done.is_set(),"actual main native delay not exercised"
+                        assert health and all(x=="READY" for x in health),health
+                        valid=[x for x in observations if x["main_delayed"] and x["hard_only"]["all_readonly_lanes_observed"] and len(x["rows"])==count]
+                        gaps=[]
+                        for x in valid:
+                            assert x["sell_orders_now"]==x["sell_orders_before"],x
+                            for row in x["rows"]:
+                                assert row["order_authorized"] is False and row["lifecycle"]==prior_full[row["symbol"]][0],row
+                                gaps.append(row["evaluated_mono"]-prior_full[row["symbol"]][1])
+                        posts=result.result.get("_validation_native_fake_posts",[])
+                        assert len(set(tuple(x) for x in posts))==len(posts) and not any(x[0]=="BUY" for x in posts),posts
+                        report=dict(count=count,proposed=proposed,source_unavailable=unavailable,readonly=observations,
+                            completed_readonly=len(valid),hard_gap_sec=max(gaps) if gaps else None,
+                            main_status=result.result.get("status"),main_reason=result.result.get("reason"),
+                            full_observational_gap_sec=snapshot.get("max_gap_sec"),rows_covered=len(valid[0]["rows"]) if valid else 0,
+                            hard_only_full_strategy="NOT_ASSESSED",order_authorized=False,main_fake_posts=posts,
+                            elapsed_real_sec=elapsed,virtual_delay_sec=65,healthy_probes=len(health),read_attempts=watch.starts if watch else 0)
+                        print("US_READY_GAP_EXPERIMENT="+json.dumps(report,sort_keys=True),flush=True)
+                        if proposed and not unavailable:
+                            assert valid and max(gaps)<=60,report
+                            assert any(row["symbol"]=="AAPL" and row["decision"]=="HARD_STOP_SIGNAL" for x in valid for row in x["rows"]),report
+                        else:assert not valid,report
+                        assert report["full_observational_gap_sec"]>60,report
+                        return
                     for rep,i in enumerate((1,2,3,8)):
                         provider.decision_now=NOW+timedelta(seconds=65*i)
                         current=provider.decision_now.astimezone(ZoneInfo("America/New_York"))

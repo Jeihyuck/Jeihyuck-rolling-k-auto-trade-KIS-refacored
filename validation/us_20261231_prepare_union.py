@@ -27,6 +27,8 @@ def prepare():
         assert len(sha)==40 and git(ROOT,"cat-file","-t",sha).stdout.strip()=="commit"
         if p.get("expected_parents"):
             assert git(ROOT,"show","-s","--format=%P",sha).stdout.split()==p["expected_parents"],p
+        for required in p.get("required_ancestors",[]):
+            assert git(ROOT,"merge-base","--is-ancestor",required,sha,check=False).returncode==0,p
         ancestor=git(b,"merge-base","--is-ancestor",BASE,sha,check=False)
         if ancestor.returncode!=0:
             raise RuntimeError("PR no longer descends from frozen operating SHA: "+str(p))
