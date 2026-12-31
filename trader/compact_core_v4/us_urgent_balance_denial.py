@@ -12,6 +12,8 @@ from .decision_events import ClockSource,EventKind,Lane
 from .balance_custody_evidence import account_source_digest
 from .us_hard_stop_protection import USHardStopAdvisory
 from .us_session_gate import IsolatedUSSessionGate
+from .recovery_sources import CustodyRow,balance_rows_digest
+from .local_no_send import pretrade_no_send_conflict
 
 
 REASON="US_NATIVE_HARD_STOP_EXPIRED_BALANCE_NO_RESERVATION"
@@ -59,6 +61,21 @@ def retire_expired_urgent_advisory(c,h,claim,event,identity,attempt,client,qty,t
     # Preserve the exact current source generation (a different source failure
     # remains unverified, not an expiry-only disposition).
     poll=g.balance_poll_state
+    source=c.execute(sa.select(poll).where(g._where(poll,key))).mappings().one_or_none()
+    try:
+        roster=source["verified_roster"]
+        if (not isinstance(roster,dict) or set(roster)!={"observed","rows_sha256","rows"}
+                or roster["observed"]!=proof["observed"] or roster["rows_sha256"]!=proof["rows_sha256"]
+                or not isinstance(roster["rows"],list) or any(not isinstance(x,list) or len(x)!=3
+                    or not isinstance(x[0],str) or not x[0] or type(x[1]) is not int or type(x[2]) is not int
+                    or not 0<=x[2]<=x[1]<=2**31-1 for x in roster["rows"])):return False
+        native_rows=tuple(CustodyRow(*x) for x in roster["rows"])
+        if (len({x.symbol for x in native_rows})!=len(native_rows)
+                or balance_rows_digest(native_rows)!=roster["rows_sha256"]
+                or [(x.holding,x.orderable) for x in native_rows if x.symbol==native.symbol]!=[(row["holding"],row["orderable"])]):
+            return False
+    except (KeyError,TypeError,ValueError,AttributeError,OverflowError):return False
+    if pretrade_no_send_conflict(c,g,identity=identity,attempt_id=attempt,client_key=client):return False
     binding=g.binding
     a,t,r=g.actions,g.attempts,g.reservations
     buy=g.metadata.tables.get("cc_v4_iso_buy_cash_reservation")
@@ -82,7 +99,10 @@ def retire_expired_urgent_advisory(c,h,claim,event,identity,attempt,client,qty,t
         exists(buy,sa.or_(identifiers(buy,buy.c.client_key),sa.and_(g._where(buy,physical),buy.c.terminal.is_(False)))),
         exists(g.dispatch_journal,sa.or_(g.dispatch_journal.c.attempt_id==attempt,g.dispatch_journal.c.action_key==action)),
         exists(g.ack_bindings,sa.or_(g.ack_bindings.c.attempt_id==attempt,g.ack_bindings.c.client_key==client)),
-        exists(g.receipts,sa.or_(g.receipts.c.attempt_id==attempt,sa.and_(g._where(g.receipts,physical),g.receipts.c.state.in_(("PENDING","CONFLICT"))))),
+        exists(g.receipts,sa.or_(g.receipts.c.attempt_id==attempt,
+            sa.and_(g._where(g.receipts,key),g.receipts.c.body["observation"]["client_order_key"].as_string()==client),
+            sa.and_(g._where(g.receipts,physical),sa.or_(g.receipts.c.state.in_(("PENDING","CONFLICT")),
+                g.receipts.c.body["observation"]["client_order_key"].as_string().is_(None))))),
         exists(g.local_no_send,identifiers(g.local_no_send,g.local_no_send.c.client_key)),
         exists(g.cancel_proofs,g.cancel_proofs.c.attempt_id==attempt),
         exists(g.us_order_clocks,g.us_order_clocks.c.attempt_id==attempt),

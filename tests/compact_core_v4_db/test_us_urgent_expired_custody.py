@@ -101,3 +101,43 @@ class USUrgentExpiredCustody(unittest.TestCase):
         self.assertEqual("CUSTODY_UNPROVEN",self.reserve(stale.claim,"corrupt-never-send").status)
         self.assertEqual("CLAIMED",self.row(stale.claim)["state"]);self.no_attempt(s,"corrupt-never-send")
         self.assertEqual([],h.fake.requests)
+
+    def test_orphan_economic_application_and_receipt_client_keys_keep_advisory(self):
+        if BASELINE:self.skipTest("candidate only")
+        from trader.settlement.schema import applications,evidence
+        h=self.h;c=h.c;s=h.symbols[0];s2=h.symbols[1]
+        attempt="orphan-application-client"
+        base=dict(env="practice",market="US",account_scope=c.account,trading_epoch_id=c.us.epoch,
+            strategy_owner="US_STANDARD",position_cycle_id="prior-cycle",
+            client_order_key=attempt,broker_trade_date=c.us.trading_date,exchange="NASDAQ",side="SELL",currency="USD")
+        with c.engine.begin() as db:
+            db.execute(applications.insert().values(**base,settlement_key="fixture-orphan-economic",requested_qty=10))
+            db.execute(evidence.insert().values(**(base|{"client_order_key":"orphan-evidence-client"}),
+                evidence_id="fixture-orphan-evidence",settlement_key="orphan-key",evidence_type="NATIVE",
+                evidence_digest="d"*64,confirmed_cumulative_qty=0))
+            db.execute(c.g.receipts.insert().values(digest="e"*64,market="US",account=c.account,symbol=s2,
+                attempt_id="different-orphan-receipt",state="APPLIED",body={"observation":{"client_order_key":"orphan-receipt-client"}}))
+        c.now=h.now=c.now+timedelta(seconds=31)
+        for symbol,key in zip(h.symbols[:3],(attempt,"orphan-evidence-client","orphan-receipt-client")):
+            claim=self.urgent(symbol).claim;self.assertIsNotNone(claim)
+            self.assertEqual("CUSTODY_UNPROVEN",self.reserve(claim,key).status)
+            self.assertEqual("CLAIMED",self.row(claim)["state"]);self.no_attempt(symbol,key)
+        self.assertEqual([],h.fake.requests)
+
+    def test_retained_original_roster_changed_quantity_or_new_failure_never_disposed(self):
+        if BASELINE:self.skipTest("candidate only")
+        h=self.h;c=h.c;s=h.symbols[0];poll=c.g.balance_poll_state;t=c.g.custody
+        with c.engine.begin() as db:
+            pr=db.execute(sa.select(t.c.account_source_proof).where(t.c.symbol==s)).scalar_one()
+            db.execute(t.update().where(t.c.symbol==s).values(holding=11,orderable=10,
+                account_source_proof=pr|{"holding":11}))
+        c.now=h.now=c.now+timedelta(seconds=31)
+        claim=self.urgent(s).claim;self.assertIsNotNone(claim)
+        self.assertEqual("CUSTODY_UNPROVEN",self.reserve(claim,"roster-mismatch").status)
+        self.assertEqual("CLAIMED",self.row(claim)["state"]);self.no_attempt(s,"roster-mismatch")
+        with c.engine.begin() as db:
+            db.execute(poll.update().where(poll.c.market=="US").values(failures=1))
+        s=h.symbols[1];claim=self.urgent(s).claim;self.assertIsNotNone(claim)
+        self.assertEqual("CUSTODY_UNPROVEN",self.reserve(claim,"newer-source-failure").status)
+        self.assertEqual("CLAIMED",self.row(claim)["state"]);self.no_attempt(s,"newer-source-failure")
+        self.assertEqual([],h.fake.requests)
