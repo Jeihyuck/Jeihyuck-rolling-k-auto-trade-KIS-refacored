@@ -117,11 +117,14 @@ class IsolatedPreparedUSProtectionGate:
         clock=rt._protection_gate.clock
         now=clock()
         expected=rt.verified_workset.holding_proof
+        from .us_prepared_quantity_rebind import changed_quantities,verify_reduction
         if (not _aware(now) or type(term) is not int or term!=rt._writer_term
                 or not isinstance(holdings,HoldingProof) or holdings.scope!=scope or not holdings.account_proven or holdings.blocked
-                or expected.blocked or holdings.proven!=expected.proven
+                or expected.blocked
                 or holdings.pb1_symbols!=rt._workset.pb1_holdings):
             return None
+        changes=changed_quantities(expected,holdings)
+        if changes is None:return None
         account=dict(market="US",account=sha256(scope.account.encode()).hexdigest())
         poll=g.balance_poll_state;lane_key=inbox.key(scope,Lane.PB1_PROTECTION)
         try:
@@ -221,6 +224,9 @@ class IsolatedPreparedUSProtectionGate:
                         or now-completed>PROTECTION_AGE or not rt._native_quote_fence.current(event)):
                     return None
                 if type(row["coverage_row_id"]) is not int:return None
+                if symbol in changes:
+                    before,after=changes[symbol]
+                    if not verify_reduction(db,rt,before,after,row,body,event,completed):return None
                 events.append(event);proof_rows.append((symbol,row["coverage_row_id"]))
                 deadline=min(deadline,completed+PROTECTION_AGE)
             if len(events)!=len(holdings.pb1_symbols):return None
