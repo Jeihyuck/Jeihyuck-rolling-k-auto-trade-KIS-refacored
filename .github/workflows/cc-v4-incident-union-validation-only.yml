@@ -47,7 +47,7 @@ jobs:
   proposed-integration:
     name: Actual validation-only proposed integration PG=${{ matrix.pg }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -1359,6 +1359,159 @@ jobs:
             if [ "$?" != 0 ];then rc=1;fi
           done
           echo "$rc" > "$root/owned-stop-bookkeeping.rc"
+      - name: Actual composed immutable native AM PM handoff, old owner fencing and later exact pending admission 5/10/15
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results"
+          cd "$RUNNER_TEMP/cc-union"
+          old="$RUNNER_TEMP/cc-phase-old"
+          race="$RUNNER_TEMP/cc-phase-term-old"
+          git worktree add --detach "$old" 23f069b9394dca2d09f2a7a877154c0269263fd4 || { echo 1 > "$root/owned-phase.rc";exit 0; }
+          git worktree add --detach "$race" fae7b5f0bb25d1573f819c69993fc5330bde28a5 || { echo 1 > "$root/owned-phase.rc";exit 0; }
+          for work in "$old" "$race"; do
+            cp tests/compact_core_v4_db/test_owned_phase_handoff_baseline.py "$work/tests/compact_core_v4_db/" || { echo 1 > "$root/owned-phase.rc";exit 0; }
+            git -C "$work" diff --exit-code HEAD -- trader migrations || { echo 1 > "$root/owned-phase.rc";exit 0; }
+          done
+          cat > "$RUNNER_TEMP/phase_exact_suite.py" <<'PY'
+          import pathlib,unittest,os
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py").read_text()
+          exec(src.partition("sys.addaudithook(guard)")[0]+"sys.addaudithook(guard)")
+          names={"base":["test_owned_phase_handoff_baseline.OwnedPhaseHandoffBaseline"],
+            "race":["test_owned_phase_handoff_baseline.OwnedPhaseHandoffCandidate.test_competing_generation_between_precheck_and_coordinator_read"],
+            "current":["test_owned_phase_handoff_baseline.OwnedPhaseHandoffCandidate","test_owned_phase_handoff_baseline.OwnedPhaseZeroQuota"]}
+          arm=os.environ["CC_PHASE_ARM"];suite=unittest.defaultTestLoader.loadTestsFromNames(names[arm])
+          r=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert r.testsRun=={"base":3,"race":1,"current":12}[arm] and not r.skipped and r.wasSuccessful()
+          PY
+          rc=0
+          for n in 5 10 15; do
+            for arm in base race current;do
+              case "$arm" in base) work="$old";flag=0;;race) work="$race";flag=1;;current) work="$RUNNER_TEMP/cc-union";flag=0;;esac
+              (cd "$RUNNER_TEMP/cc-union" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()") || { rc=1;continue; }
+              (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_PHASE_TERM_BASELINE="$flag" CC_PHASE_ARM="$arm" CC_V4_PM_LOAD="$n" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/phase_exact_suite.py") > "$root/owned-phase-$n-$arm.log" 2>&1
+              if [ "$?" != 0 ];then rc=1;fi
+            done
+            N="$n" ROOT="$root" python - <<'PY'
+          import os,ast,math
+          from pathlib import Path
+          n=int(os.environ["N"]);root=Path(os.environ["ROOT"])
+          def records(arm,label,count):
+              lines=(root/f"owned-phase-{n}-{arm}.log").read_text().splitlines()
+              rows=[ast.literal_eval(l.split(label+" ",1)[1]) for l in lines if label+" {" in l]
+              assert len(rows)==count,(arm,label,len(rows))
+              return rows
+          def one(arm,label):return records(arm,label,1)[0]
+          for arm,k in (("base",3),("race",1),("current",12)):
+              s=(root/f"owned-phase-{n}-{arm}.log").read_text()
+              print(s[-24000:])
+              assert f"Ran {k} tests" in s and "OK (skipped=" not in s and "FAILED" not in s
+          gaps=[]
+          for arm in ("base","current"):
+              x=one(arm,"OWNED_PHASE_ENTRY_PREDECESSOR")
+              assert x["load"]==n and x["original_completed"]==222 and x["opening"]==30 and x["recent"]==15 and x["am_socket_reused"] and x["am_filtered"]==1 and x["old_fake_buys"]==0 and x["pm_fresh_generation"] and x["pm_fake_buys"]==1 and x["same_frozen_prep"] and x["duplicate"]==0 and x["healthy_protection"]==n and math.isfinite(x["handoff_max_actual_gap_ms"]) and x["handoff_max_actual_gap_ms"]>0
+              gaps.append(x["handoff_max_actual_gap_ms"])
+              x=one(arm,"OWNED_PHASE_NEGATIVE_POLICY")
+              assert x["early_close_pm_denied"] and x["kr_pm_entry_disabled"] and x["kr_protection_preserved"]
+              x=one(arm,"OWNED_PHASE_OLD_PERMIT_FENCE")
+              assert x["load"]==n and x["old_possible_send_retained"] and x["old_armed_permit_denied"] and x["fake_after_transition"]==0 and x["healthy_protection"]==n-2 and x["duplicate"]==0
+          for x in records("current","OWNED_PHASE_AUTO_HANDOFF",2):
+              assert x["load"]==n and x["physical_new"]==x["account_source_reads"]==1 and x["old_closed"] and x["new_acks_before_start"] and x["new_cadence"]
+          for arm,old,opens in (("race",True,1),("current",False,0)):
+              x=one(arm,"OWNED_PHASE_INTERVENING_TERM")
+              assert x["load"]==n and x["old_stale_open"] is old and x["competing_open_close"] and x["phase_socket_opens"]==opens and x["new_fake"]==0
+          x=one("current","OWNED_PHASE_PENDING_DRAIN")
+          assert x["load"]==n and x["old_protection_active"] and x["old_boundary_sealed"] and x["pending_new_reads0"] and x["pending_new_sockets0"] and x["actual_old_sell_full"] and x["current_holdings"]==n-1 and x["no_stale_sold"] and x["old_unknown_retained"] and x["new_entry_fake0"] and x["duplicate"]==0
+          rows=records("current","OWNED_PHASE_UNADMITTED_BUY",4)
+          assert {(x["full_without_cash"],x["prior_closed_cycle"]) for x in rows}=={(False,False),(False,True),(True,False),(True,True)}
+          assert all(x["load"]==n and x["actual_native_qty"]==(2 if x["full_without_cash"] else 1) and x["pm_new_holding_not_admitted"] and x["terminal_cash_unproved"] and x["healthy"]==n and x["duplicate"]==0 for x in rows)
+          rows=records("current","OWNED_PHASE_PENDING_NATIVE_ADMITTED",2)
+          assert {x["full"] for x in rows}=={False,True}
+          assert all(x["load"]==n and x["prior_closed_cycle"] and x["partial_full_before_cash_unadmitted"] and x["terminal_original_cash"] and x["fresh_owned_admission"] and x["exact_new_cycle"] and x["quota_once"]==4*(n+1) and x["native_hold"] and x["duplicates"]==0 for x in rows)
+          x=one("current","OWNED_PHASE_NEW_CLOSE_FENCE")
+          assert x["load"]==n and x["ack_expired_no_start"] and x["unclosed_exact_socket_retained"] and x["second_socket_before_close"]==0 and x["fresh_after_verified_close"] and x["new_generation"]==3 and x["duplicates"]==0
+          x=one("current","OWNED_PHASE_FINAL_PREP_TTL")
+          assert x["load"]==n and x["late_prep_source_expired"] and x["stale_driver_never_started"] and x["fresh_native_retry"] and x["duplicate"]==0
+          x=one("current","OWNED_PHASE_ZERO_QUOTA")
+          assert x["load"]==0 and x["initial_quota"]==4 and x["empty_lane_preserved"] and x["new_balance_worker"] and x["new_ordinary_terminal_worker"] and x["new_tqqq_terminal_worker"] and x["duplicates"]==0
+          print("V4_CURRENT_BASE_OWNED_PHASE_INTEGRATED",dict(load=n,manual_max_gap_ms=gaps[0],owned_max_gap_ms=gaps[1],duplicate=0,old_race_open=1,new_race_open=0,exact_pending_native_admissions=2),flush=True)
+          PY
+            if [ "$?" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/owned-phase.rc"
+
+      - name: Actual composed native KR US late CLOSE receipt and exact zero custody scope 5/10/15
+        if: matrix.pg == '1'
+        run: |
+          set +e
+          root="$RUNNER_TEMP/cc-results"
+          for pair in "baseline:f017216334a03a7163031ed82e7d74023aaa9307:a5a03941cf6c87b892cbe333b740b14583dab6ba" "foreign:af352b7760a4c4a316b002aa38dddb0dbe992eaa:172b502eb0ba25d37f787439c76b9776dc9973a9" "lineage:eb42f65744490ec9f5368f9022f6ade2c3491c4a:02c4293667307b87320fbba45c102b2bb479eca4";do
+            arm=${pair%%:*};rest=${pair#*:};pin=${rest%%:*};source=${rest#*:}
+            git worktree add --detach "$RUNNER_TEMP/cc-close-$arm" "$pin" || { echo 1 > "$root/owned-close-zero.rc";exit 0; }
+            git -C "$RUNNER_TEMP/cc-close-$arm" diff --exit-code "$source" HEAD -- trader migrations || { echo 1 > "$root/owned-close-zero.rc";exit 0; }
+          done
+          cat > "$RUNNER_TEMP/close_exact_suite.py" <<'PY'
+          import ast,os,pathlib,sys,unittest
+          src=pathlib.Path("tests/compact_core_v4_db/run_isolated.py")
+          prefix=[]
+          for node in ast.parse(src.read_text(),filename=str(src)).body:
+              if isinstance(node,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="benchmarks" for x in node.targets):break
+              prefix.append(node)
+          assert any(isinstance(n,ast.Expr) and ast.unparse(n)=="sys.addaudithook(guard)" for n in prefix)
+          exec(compile(ast.Module(body=prefix,type_ignores=[]),str(src),"exec"))
+          sys.path.insert(0,"tests/compact_core_v4_db")
+          arm=os.environ["CC_CLOSE_ARM"]
+          if arm=="baseline": suite=unittest.defaultTestLoader.discover("tests/compact_core_v4_db",pattern="test_owned_close_late_receipt_baseline.py")
+          elif arm=="foreign": suite=unittest.defaultTestLoader.loadTestsFromName("test_close_foreign_receipt_diagnostic.ForeignReceipt.test_exact_foreign_full_receipt")
+          elif arm=="lineage":
+              suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName("test_close_extra_lineage_diagnostic.ExtraReceiptLineage."+n) for n in ("test_noncanonical_env","test_incoherent_stored_evidence"))
+          else:suite=unittest.defaultTestLoader.discover("tests/compact_core_v4_db",pattern="test_owned_close_zero_custody.py")
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.wasSuccessful() and not result.skipped and result.testsRun=={"baseline":4,"foreign":1,"lineage":2,"current":12}[arm]
+          PY
+          rc=0
+          for n in 5 10 15;do
+            for arm in baseline foreign lineage current;do
+              if [ "$arm" = current ];then work="$RUNNER_TEMP/cc-union";else work="$RUNNER_TEMP/cc-close-$arm";fi
+              (cd "$RUNNER_TEMP/cc-union" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python -c "import sys;sys.path.insert(0,'validation');from cc_v4_incident_native_replay_20261231 import reset_independent_fixture;reset_independent_fixture()") || { rc=1;continue; }
+              (cd "$work" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_CLOSE_BASELINE=1 CC_V4_CLOSE_LOAD="$n" CC_CLOSE_ARM="$arm" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/close_exact_suite.py") > "$root/owned-close-zero-$n-$arm.log" 2>&1
+              tmp=$?; if [ "$tmp" != 0 ];then rc=1;fi
+              tail -70 "$root/owned-close-zero-$n-$arm.log"
+            done
+            python - "$root" "$n" <<'PY'
+          import ast,math,pathlib,re,sys
+          root=pathlib.Path(sys.argv[1]);n=int(sys.argv[2])
+          def records(arm,mark,count):
+              s=(root/f"owned-close-zero-{n}-{arm}.log").read_text()
+              out=[ast.literal_eval(line.split(mark+" ",1)[1]) for line in s.splitlines() if mark+" " in line]
+              assert len(out)==count,(arm,mark,len(out))
+              return out
+          for arm,count in (("baseline",4),("foreign",1),("lineage",2),("current",12)):
+              s=(root/f"owned-close-zero-{n}-{arm}.log").read_text()
+              assert re.search(rf"Ran {count} tests? in ",s) and not re.search(r"OK \(skipped=",s)
+          b=records("baseline","OWNED_CLOSE_BASELINE",4)
+          assert {(x["market"],x["unknown"]) for x in b}=={("KR",False),("KR",True),("US",False),("US",True)}
+          assert all(x["load"]==n and x["actual_stopped"] and x["late_pending"]==x["manual_current_applied"]==2 and x["manual_audit"] and x["manual_boundary"] and x["terminal_cash_debt"] and x["ordinary_zero_unproven"] and x["manual_exact_zero"] and x["duplicates"]==0 and x["original_balance_calls"]==x["original_book_calls"]==0 for x in b)
+          assert all(x["final"]==("REVIEW_REQUIRED" if x["unknown"] else "ISOLATED_FULL_CLOSE_COMPARISON_CLEAR") for x in b)
+          for arm,mark in (("foreign","CLOSE_FOREIGN_FULL_RECEIPT_DETACHED"),("lineage","CLOSE_NONCANONICAL_ENV_DETACHED"),("lineage","CLOSE_INCOHERENT_EVIDENCE_DETACHED")):
+              x=records(arm,mark,1)[0];assert x["zero_changed"] and x["prior_uncertain"] and x["status"]=="CUSTODY_REFRESHED_NO_ORDER_AUTHORITY"
+          rows=records("current","OWNED_CLOSE_ZERO",4)
+          assert {(x["market"],x["unknown"]) for x in rows}=={("KR",False),("KR",True),("US",False),("US",True)}
+          assert all(x["load"]==n and x["prior_uncertain"] and x["close_zero_verified"] and x["revision_once"] and x["source_account_reads"]==x["source_book_reads"]==1 and x["repeat_zero_writes"]==x["duplicates"]==0 and x["final"]==("REVIEW_REQUIRED" if x["unknown"] else "ISOLATED_FULL_CLOSE_COMPARISON_CLEAR") and math.isfinite(x["zero_elapsed_ms"]) and x["zero_elapsed_ms"]>0 for x in rows)
+          for label in ("OWNED_CLOSE_ZERO_NEGATIVES","OWNED_CLOSE_ZERO_NEWER_OWNER","OWNED_CLOSE_ZERO_OWNER_DURING_READ"):
+              rr=records("current",label,2);assert {x["market"] for x in rr}=={"KR","US"} and all(x["load"]==n for x in rr)
+              if label=="OWNED_CLOSE_ZERO_NEGATIVES":assert all(x["denied"]==17 and x["late_rollback"] and x["source_superseded"] and x["source_sql_rollback"] and x["source_expiry_rollback"] and x["source_runtime_rollback"] and x["fresh_once"] and x["duplicates"]==0 for x in rr)
+              elif label=="OWNED_CLOSE_ZERO_NEWER_OWNER":assert all(x["active0"] and x["retired_newer0"] and x["zero_unchanged"] for x in rr)
+              else:assert all(x["source_unchanged"] and x["positive_unchanged"] and x["zero_unchanged"] and x["returned_token_retired"] and x["duplicates"]==0 for x in rr)
+          x=records("current","CLOSE_FOREIGN_FULL_RECEIPT_FIXED",1)[0];assert x["load"]==n and not x["zero_changed_on_foreign"] and x["foreign_economic_id"] and x["exact_restored_once"] and x["duplicates"]==0
+          x=records("current","CLOSE_EXTRA_RECEIPT_LINEAGE_FIXED",1)[0];assert x["load"]==n and x["noncanonical_env_denied"] and x["exact_evidence_fields_denied"]==3 and x["same_action_key"] and x["exact_restored_once"] and x["duplicates"]==0
+          print("V4_CURRENT_BASE_CLOSE_ZERO_INTEGRATED",dict(load=n,baseline4=4,old_false_clear3=3,current12=12,duplicates=0,zero_elapsed_ms=[x["zero_elapsed_ms"] for x in rows]),flush=True)
+          PY
+            tmp=$?;if [ "$tmp" != 0 ];then rc=1;fi
+          done
+          echo "$rc" > "$root/owned-close-zero.rc"
+          exit 0
+
       - name: Verify already-retargeted stale-entry fixture preserves exact original tests and genuine protection proof
         run: |
           set -euo pipefail
@@ -1501,7 +1654,7 @@ jobs:
           result={"pg":os.environ["PG"],"model":"High requested, actual model ID unavailable",
             "label":"isolated product-path fixtures with synthetic native sources, never operating KIS; safety work differs where old contract lacked evidence",
             "prior":"pre-833 843e5701","baseline":"post-833 d036adfe","union":"explicit proposed validation-only source",
-            "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),"ready_hold_integrated_rc":rc("ready-hold-integrated"),"owned_driver_rc":rc("owned-driver"),"owned_kr_driver_rc":rc("owned-kr-driver"),"kr_hold_rc":rc("kr-hold"),"kr_hold_phase_diagnostic_rc":rc("kr-hold-phase-diagnostic"),"kr_hold_retry_rc":rc("kr-hold-retry"),"tqqq_owned_rc":rc("tqqq-owned"),"tqqq_phase_rc":rc("tqqq-phase"),"physical_rc":rc("physical"),"urgent_cadence_rc":rc("urgent-cadence"),"owned_minute_rc":rc("owned-minute"),"native_terminal_cash_rc":rc("native-terminal-cash"),"owned_newcomer_cash_rc":rc("owned-newcomer-cash"),"dedicated_terminal_cash_rc":rc("dedicated-terminal-cash"),"kodex_terminal_cash_rc":rc("kodex-terminal-cash"),"owned_stop_bookkeeping_rc":rc("owned-stop-bookkeeping"),"ready_hold_scope_diag_rc":rc("ready-hold-scope-diag"),"ready_admission_diagnostic_rc":rc("ready-admission-diagnostic"),
+            "raw_suite_rc":rc("raw-suite"),"paired_rc":rc("paired"),"supervisor_rc":rc("supervisor"),"ready_hold_integrated_rc":rc("ready-hold-integrated"),"owned_driver_rc":rc("owned-driver"),"owned_kr_driver_rc":rc("owned-kr-driver"),"kr_hold_rc":rc("kr-hold"),"kr_hold_phase_diagnostic_rc":rc("kr-hold-phase-diagnostic"),"kr_hold_retry_rc":rc("kr-hold-retry"),"tqqq_owned_rc":rc("tqqq-owned"),"tqqq_phase_rc":rc("tqqq-phase"),"physical_rc":rc("physical"),"urgent_cadence_rc":rc("urgent-cadence"),"owned_minute_rc":rc("owned-minute"),"native_terminal_cash_rc":rc("native-terminal-cash"),"owned_newcomer_cash_rc":rc("owned-newcomer-cash"),"dedicated_terminal_cash_rc":rc("dedicated-terminal-cash"),"kodex_terminal_cash_rc":rc("kodex-terminal-cash"),"owned_stop_bookkeeping_rc":rc("owned-stop-bookkeeping"),"owned_phase_rc":rc("owned-phase"),"owned_close_zero_rc":rc("owned-close-zero"),"ready_hold_scope_diag_rc":rc("ready-hold-scope-diag"),"ready_admission_diagnostic_rc":rc("ready-admission-diagnostic"),
             "merge":json.loads((root/"merge.json").read_text()) if (root/"merge.json").exists() else None,
             "current_approved_base_proposed_merge":json.loads((root/"current-merge.json").read_text()) if (root/"current-merge.json").exists() else None,
             "missing_samples":absent,"normal_economic_mismatches":mismatches,"stale_contract_failures":changed,
@@ -1515,10 +1668,10 @@ jobs:
           root.mkdir(exist_ok=True)
           (root/"report.json").write_text(json.dumps(result,indent=2))
           assert not any(absent.values()) and not mismatches and not changed and not any(result["duplicate_or_excess_rows"].values()),"partial or non-parity fixture execution; not integrated acceptance"
-          assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or (result["supervisor_rc"]==0 and result["ready_hold_integrated_rc"]==0 and result["owned_driver_rc"]==0 and result["owned_kr_driver_rc"]==0 and result["kr_hold_rc"]==0 and result["kr_hold_retry_rc"]==0 and result["tqqq_owned_rc"]==0 and result["tqqq_phase_rc"]==0 and result["physical_rc"]==0 and result["urgent_cadence_rc"]==0 and result["owned_minute_rc"]==0 and result["native_terminal_cash_rc"]==0 and result["owned_newcomer_cash_rc"]==0 and result["dedicated_terminal_cash_rc"]==0 and result["kodex_terminal_cash_rc"]==0 and result["owned_stop_bookkeeping_rc"]==0 and result["ready_hold_scope_diag_rc"]==0)),"raw regression or replay failed; do not merge"
+          assert result["paired_rc"]==0 and result["raw_suite_rc"]==0 and (os.environ["PG"]!="1" or (result["supervisor_rc"]==0 and result["ready_hold_integrated_rc"]==0 and result["owned_driver_rc"]==0 and result["owned_kr_driver_rc"]==0 and result["kr_hold_rc"]==0 and result["kr_hold_retry_rc"]==0 and result["tqqq_owned_rc"]==0 and result["tqqq_phase_rc"]==0 and result["physical_rc"]==0 and result["urgent_cadence_rc"]==0 and result["owned_minute_rc"]==0 and result["native_terminal_cash_rc"]==0 and result["owned_newcomer_cash_rc"]==0 and result["dedicated_terminal_cash_rc"]==0 and result["kodex_terminal_cash_rc"]==0 and result["owned_stop_bookkeeping_rc"]==0 and result["owned_phase_rc"]==0 and result["owned_close_zero_rc"]==0 and result["ready_hold_scope_diag_rc"]==0)),"raw regression or replay failed; do not merge"
           assert result["merge"]["diff_check_rc"]==0,"source whitespace diagnostics remain; do not merge"
           current=result["current_approved_base_proposed_merge"]
-          assert current and current["approved_base"]==os.environ["CURRENT_APPROVED_BASE"] and current["historical_tree"]=="4a70771a674eaa5448456a3326a68d5aca13a588" and current["retarget_tree"]=="b42895d31f0ed702186a4311ae7ed4dbea4a64ff" and current["admission"]=="dcfa23b7c27aef5da686a45d924b90e64894047c" and current["retargets"]==["d616c92808510b22ad98763004697abef32ce31b","9c9a51493579352fae7fd695dd908cbbeec6323a","e7da212a2ec041441b3c299acda124739b1811d3"] and current["prior_current_tree"]=="e0d88e3116ff9fe552751e660b3eaa384dc3d69b" and current["ci_caps"]==["2675421f7081b05cf4f4341468b228c694c569ec","48d2d14a9823072c3d21ea762fe02df6b51f5670"] and current["scope_diag"]=="d355f90ed0ad1304586368ad3aa010bc712c8a5c" and current["production_delta_from_historical"]==["trader/compact_core_v4/us_prepared_roster.py"],"exact approved-base source composition unproven"
+          assert current and current["approved_base"]==os.environ["CURRENT_APPROVED_BASE"] and current["historical_tree"]=="4a70771a674eaa5448456a3326a68d5aca13a588" and current["retarget_tree"]=="b42895d31f0ed702186a4311ae7ed4dbea4a64ff" and current["admission"]=="dcfa23b7c27aef5da686a45d924b90e64894047c" and current["retargets"]==["d616c92808510b22ad98763004697abef32ce31b","9c9a51493579352fae7fd695dd908cbbeec6323a","e7da212a2ec041441b3c299acda124739b1811d3"] and current["prior_current_tree"]=="e0d88e3116ff9fe552751e660b3eaa384dc3d69b" and current["ci_caps"]==["2675421f7081b05cf4f4341468b228c694c569ec","48d2d14a9823072c3d21ea762fe02df6b51f5670"] and current["scope_diag"]=="d355f90ed0ad1304586368ad3aa010bc712c8a5c" and current["phase"]=="ee2ab2138b0becd74c27729ac4be561d0e810455" and current["phase_base"]=="f1254f18cd0c0022dce68e581af33474551b11ce" and current["close"]=="71d47daf8ea2bf83cbbf3ed0e4381127c300e694" and current["close_base"]=="a5a03941cf6c87b892cbe333b740b14583dab6ba" and current["production_delta_from_historical"]==["trader/compact_core_v4/us_prepared_roster.py","trader/compact_core_v4/owned_us_phase_handoff.py","trader/compact_core_v4/ws_reconnect_coordinator.py","trader/compact_core_v4/balance_poll.py","trader/compact_core_v4/custody_refresh.py","trader/compact_core_v4/owned_close_zero_custody.py"],"exact approved-base source composition unproven"
           # A proposed resolved tree is useful evidence but never says the
           # independent source heads currently merge cleanly.
           PY

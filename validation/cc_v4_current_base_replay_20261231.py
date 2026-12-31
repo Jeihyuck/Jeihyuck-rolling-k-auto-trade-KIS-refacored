@@ -17,6 +17,12 @@ CI_CAPS=("2675421f7081b05cf4f4341468b228c694c569ec","48d2d14a9823072c3d21ea762fe
 CI_PATH=".github/workflows/compact-core-v4-reservation-offline.yml"
 SCOPE_DIAG="d355f90ed0ad1304586368ad3aa010bc712c8a5c"
 SCOPE_TEST="tests/compact_core_v4_db/test_us_pb1_ready_hold_batch.py"
+PHASE="ee2ab2138b0becd74c27729ac4be561d0e810455"
+PHASE_BASE="f1254f18cd0c0022dce68e581af33474551b11ce"
+PHASE_FILES=(".github/workflows/compact-core-v4-owned-phase-handoff-candidate.yml","tests/compact_core_v4_db/test_owned_phase_handoff_baseline.py","trader/compact_core_v4/owned_us_phase_handoff.py","trader/compact_core_v4/ws_reconnect_coordinator.py")
+CLOSE="71d47daf8ea2bf83cbbf3ed0e4381127c300e694"
+CLOSE_BASE="a5a03941cf6c87b892cbe333b740b14583dab6ba"
+CLOSE_FILES=(".github/workflows/cc-v4-owned-close-zero-custody.yml","tests/compact_core_v4_db/test_owned_close_late_receipt_baseline.py","tests/compact_core_v4_db/test_owned_close_zero_custody.py","trader/compact_core_v4/balance_poll.py","trader/compact_core_v4/custody_refresh.py","trader/compact_core_v4/owned_close_zero_custody.py")
 
 def git(root,*args,check=True):
     return subprocess.run(["git","-C",str(root),*args],text=True,stdout=subprocess.PIPE,
@@ -95,14 +101,41 @@ def run():
         assert set(text(root,"diff","--name-only",old,"HEAD").splitlines())==delta
         assert_blob(root,exact,pin)
         assert compare(root,old,"HEAD",["trader","migrations"])
-    for pin in (BASE,historical,*RETARGETS,ADMISSION,*CI_CAPS,SCOPE_DIAG):
+    assert text(root,"rev-parse","HEAD^{tree}")=="198bd99839f8df60a2adbb6f2972d52548449885"
+    assert text(root,"rev-parse",PHASE+"^1")==PHASE_BASE
+    assert text(root,"rev-parse",PHASE_BASE+"^{tree}")=="d3a468fc7813d926c84adb4e0905727c842865d4"
+    for parent in ("a5a03941cf6c87b892cbe333b740b14583dab6ba","23f069b9394dca2d09f2a7a877154c0269263fd4",
+                   "01c230fb0c7c70cfb7163ce293def26abf458840","c9b2a1adaf44712d074f7719caebc27125c022dc"):
+        assert git(root,"merge-base","--is-ancestor",parent,PHASE,check=False).returncode==0
+        assert git(root,"merge-base","--is-ancestor",parent,"HEAD",check=False).returncode==0
+    assert set(text(root,"diff","--name-only",PHASE+"^1",PHASE).splitlines())==set(PHASE_FILES)
+    old=text(root,"rev-parse","HEAD")
+    r=git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid",
+        "merge","--no-ff","--no-edit",PHASE,check=False)
+    log.append({"pin":PHASE,"raw_rc":r.returncode,"raw_log":r.stdout})
+    print("V4_CURRENT_BASE_RAW_STEP="+json.dumps(log[-1]),flush=True)
+    assert r.returncode==0 and not text(root,"diff","--name-only","--diff-filter=U")
+    assert set(text(root,"diff","--name-only",old,"HEAD").splitlines())==set(PHASE_FILES)
+    for path in PHASE_FILES:assert_blob(root,path,PHASE)
+    assert git(root,"merge-base","--is-ancestor",CLOSE_BASE,CLOSE,check=False).returncode==0
+    assert git(root,"merge-base","--is-ancestor",CLOSE_BASE,"HEAD",check=False).returncode==0
+    assert set(text(root,"diff","--name-only",CLOSE_BASE,CLOSE).splitlines())==set(CLOSE_FILES)
+    old=text(root,"rev-parse","HEAD")
+    r=git(root,"-c","user.name=validation only","-c","user.email=validation@example.invalid",
+        "merge","--no-ff","--no-edit",CLOSE,check=False)
+    log.append({"pin":CLOSE,"raw_rc":r.returncode,"raw_log":r.stdout})
+    print("V4_CURRENT_BASE_RAW_STEP="+json.dumps(log[-1]),flush=True)
+    assert r.returncode==0 and not text(root,"diff","--name-only","--diff-filter=U")
+    assert set(text(root,"diff","--name-only",old,"HEAD").splitlines())==set(CLOSE_FILES)
+    for path in CLOSE_FILES:assert_blob(root,path,CLOSE)
+    for pin in (BASE,historical,*RETARGETS,ADMISSION,*CI_CAPS,SCOPE_DIAG,PHASE,CLOSE):
         assert git(root,"merge-base","--is-ancestor",pin,"HEAD",check=False).returncode==0
     assert text(root,"status","--porcelain")==""
     report={"historical_tree":HISTORICAL_TREE,"historical_head":historical,"approved_base":BASE,
         "retargets":RETARGETS,"retarget_tree":retarget_tree,"admission":ADMISSION,
-        "prior_current_tree":prior_current,"ci_caps":CI_CAPS,"scope_diag":SCOPE_DIAG,
+        "prior_current_tree":prior_current,"ci_caps":CI_CAPS,"scope_diag":SCOPE_DIAG,"phase":PHASE,"phase_base":PHASE_BASE,"close":CLOSE,"close_base":CLOSE_BASE,
         "current_tree":text(root,"rev-parse","HEAD^{tree}"),"current_head":text(root,"rev-parse","HEAD"),
-        "raw_steps":log,"production_delta_from_historical":[ADMISSION_SOURCE],"test_delta_from_historical":[STALE_TEST,STALE_WORKFLOW,ADMISSION_TEST,CI_PATH,SCOPE_TEST]}
+        "raw_steps":log,"production_delta_from_historical":[ADMISSION_SOURCE,*PHASE_FILES[2:],*CLOSE_FILES[3:]],"test_delta_from_historical":[STALE_TEST,STALE_WORKFLOW,ADMISSION_TEST,CI_PATH,SCOPE_TEST,*PHASE_FILES[:2],*CLOSE_FILES[:3]]}
     pathlib.Path(args.report).write_text(json.dumps(report,indent=2))
     print("V4_CURRENT_BASE_UNION="+json.dumps(report),flush=True)
 
