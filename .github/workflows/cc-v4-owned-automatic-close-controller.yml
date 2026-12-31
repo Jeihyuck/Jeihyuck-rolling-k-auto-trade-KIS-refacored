@@ -31,6 +31,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Verify exact audited #845 dependency files
+        run: |
+          set -euo pipefail
+          git diff --exit-code 3b34b90aaae2e6a674f4abe4c1109ba1cd338229 HEAD -- trader/compact_core_v4/durable_decision_inbox.py trader/compact_core_v4/kr_native_hold_health.py trader/compact_core_v4/decision_reservation_handoff.py tests/compact_core_v4_db/test_kr_hold_lock_contention.py .github/workflows/compact-core-v4-kr-native-hold-health.yml
+          git diff --exit-code fb87670002d26f38121f577e5b42c58ed29d748e HEAD -- trader/compact_core_v4/owned_close_controller.py trader/compact_core_v4/boundary_recovery.py trader/compact_core_v4/cancel_recovery.py trader/compact_core_v4/isolated_us_session_driver.py trader/compact_core_v4/us_sell_cash_refresh.py
       - name: Install isolated fixture dependencies only
         run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
       - name: Exact unchanged #861 paired serial KR native CLOSE absence
@@ -106,6 +111,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Verify exact audited #845 dependency files
+        run: |
+          set -euo pipefail
+          git diff --exit-code 3b34b90aaae2e6a674f4abe4c1109ba1cd338229 HEAD -- trader/compact_core_v4/durable_decision_inbox.py trader/compact_core_v4/kr_native_hold_health.py trader/compact_core_v4/decision_reservation_handoff.py tests/compact_core_v4_db/test_kr_hold_lock_contention.py .github/workflows/compact-core-v4-kr-native-hold-health.yml
+          git diff --exit-code fb87670002d26f38121f577e5b42c58ed29d748e HEAD -- trader/compact_core_v4/owned_close_controller.py trader/compact_core_v4/boundary_recovery.py trader/compact_core_v4/cancel_recovery.py trader/compact_core_v4/isolated_us_session_driver.py trader/compact_core_v4/us_sell_cash_refresh.py
       - name: Install isolated fixture dependencies only
         run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
       - name: Original concurrent native baseline gate on exact current product

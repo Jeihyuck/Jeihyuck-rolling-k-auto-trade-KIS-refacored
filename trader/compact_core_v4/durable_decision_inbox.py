@@ -260,8 +260,15 @@ class IsolatedDurableDecisionInbox:
             original=db.execute(sa.select(table).where(table.c.identity==ident)).mappings().one_or_none()
             if original is not None and (original["lane_key"]!=k or original["symbol"]!=e.symbol
                 or original["state"]!="PENDING" or original["digest"]!=digest or original["payload"]!=payload):return None
-            active=db.execute(sa.select(table).where(table.c.lane_key==k,table.c.symbol==e.symbol,
-                table.c.state.in_(("PENDING","CLAIMED"))).limit(owner["symbol_capacity"]+2)).mappings().all()
+            active_query=sa.select(table).where(table.c.lane_key==k,table.c.symbol==e.symbol,
+                table.c.state.in_(("PENDING","CLAIMED"))).limit(owner["symbol_capacity"]+2)
+            # A KR threshold HOLD may now finish without the lane lock.
+            # Lock only this urgent symbol's current advisory rows before
+            # inspecting/requeueing them. HOLD does not acquire the lane
+            # while holding its exact event, so there is no reverse lock.
+            if scope.market=="KR" and db.dialect.name=="postgresql":
+                active_query=active_query.with_for_update(of=table)
+            active=db.execute(active_query).mappings().all()
             if len(active)>owner["symbol_capacity"]+1:return None
             prior_claim=None
             for row in active:
@@ -418,6 +425,15 @@ class IsolatedDurableDecisionInbox:
         fn=sa.func.pg_try_advisory_xact_lock_shared if shared else sa.func.pg_try_advisory_xact_lock
         return c.execute(sa.select(fn(sa.literal(k,type_=sa.BigInteger)))).scalar_one() is True
 
+    @staticmethod
+    def kr_pb1_term_guard(c,key,*,shared):
+        """Fence optional KR native HOLD reads against term takeover only."""
+        if c.dialect.name=="sqlite":return True
+        if c.dialect.name!="postgresql":return False
+        k=int.from_bytes(sha256(("CC_V4_KR_PB1_TERM:"+key).encode()).digest()[:8],"big",signed=True)
+        fn=sa.func.pg_try_advisory_xact_lock_shared if shared else sa.func.pg_try_advisory_xact_lock
+        return c.execute(sa.select(fn(sa.literal(k,type_=sa.BigInteger)))).scalar_one() is True
+
     def takeover(self,scope,lane,*,prior_term,new_term,isolated_owner_stopped):
         # This explicit input is *not* real process ownership proof. Production
         # takeover needs the real writer/worker authority contract separately.
@@ -425,6 +441,7 @@ class IsolatedDurableDecisionInbox:
         k=self.key(scope,lane)
         with self.engine.begin() as c:
             if scope.market=="US" and lane is Lane.PB1_PROTECTION and not self.us_pb1_term_guard(c,k,shared=False):return False
+            if scope.market=="KR" and lane is Lane.PB1_PROTECTION and not self.kr_pb1_term_guard(c,k,shared=False):return False
             row=self._lock(c,k)
             if row is None or row["term"]!=prior_term:return False
             c.execute(self.lanes.update().where(self.lanes.c.key==k).values(term=new_term))
