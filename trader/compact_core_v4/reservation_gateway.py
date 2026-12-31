@@ -96,7 +96,11 @@ class IsolatedReservationGateway:
         self.balance_poll_state = sa.Table("cc_v4_iso_balance_poll", self.metadata,
             sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
             sa.Column("failures",sa.Integer,nullable=False),sa.Column("next_ms",sa.BigInteger,nullable=False),
-            sa.Column("active_token",sa.String),sa.Column("lease_until_ms",sa.BigInteger))
+            sa.Column("active_token",sa.String),sa.Column("lease_until_ms",sa.BigInteger),
+            # Source read generation, never a quantity or order permission.
+            # Only successful complete US GETs advance it; old evidence from
+            # a same-clock earlier read cannot masquerade as the latest book.
+            sa.Column("verified_token",sa.String))
 
         self.ack_bindings = sa.Table("cc_v4_iso_ack", self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("market",sa.String,nullable=False),sa.Column("account",sa.String,nullable=False),

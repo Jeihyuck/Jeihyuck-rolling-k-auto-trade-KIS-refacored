@@ -1,11 +1,13 @@
 """Atomically complete a native US PB1 no-order observation with durable stage truth."""
 from datetime import timedelta
 from hashlib import sha256
+from types import SimpleNamespace
 
 import sqlalchemy as sa
 
 from .decision_payload import encode
-from .us_runner_stage_ledger import read_runner_stages, runner_no_other_orders
+from .us_runner_stage_ledger import read_runner_stages
+from .balance_custody_evidence import account_balance_current
 
 
 class _HoldFenceChanged(Exception):
@@ -53,39 +55,63 @@ def complete_verified_hold(runtime,claim,*,holdings,position,runner_evidence,
                 return "US_RUNNER_EVIDENCE_UNPROVEN"
             if stage.partial not in ("NOT_TRIGGERED","DONE") or stage.final!="NOT_TRIGGERED":
                 return "US_RUNNER_EVIDENCE_UNPROVEN"
-            # The completed-partial path needs independently current custody and
-            # no live/uncertain order. Ordinary pre-partial HOLD retains its
-            # original scope, with the new exact durable stage consistency check.
-            if stage.partial=="DONE":
-                custody=g._locked(db,g.custody,physical,"revision")
-                if (custody is None or custody["uncertain"] is not False
-                        or not isinstance(custody_snapshot_id,str) or not custody_snapshot_id
-                        or custody["snapshot_id"]!=custody_snapshot_id
-                        or (custody["holding"],custody["orderable"])!=(p.quantity,p.orderable)
-                        or (p.quantity,p.orderable)!=(position["qty"],position["orderable_qty"])
-                        or p.quantity<=0 or p.orderable!=p.quantity):
-                    return "US_PROTECTION_HOLD_UNPROVEN"
-                b=g.binding
-                if db.execute(sa.select(b.c.owner,b.c.lifecycle).where(
-                        g._where(b,{**physical,"epoch":claim.scope.epoch}))).all()!=[("US_STANDARD",p.cycle_id)]:
-                    return "US_PROTECTION_HOLD_UNPROVEN"
-                if not runner_no_other_orders(db,g,physical):
-                    return "US_PROTECTION_HOLD_UNPROVEN"
-                if db.execute(sa.select(g.receipts.c.digest).where(g._where(g.receipts,physical),
-                        g.receipts.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():
-                    return "US_PROTECTION_HOLD_UNPROVEN"
-                a=g.actions
-                if db.execute(sa.select(a.c.action_key).where(a.c.env=="practice",a.c.market=="US",
-                        a.c.account_id==account["account"],a.c.strategy_owner=="US_STANDARD",
-                        a.c.lifecycle_id==p.cycle_id,sa.or_(a.c.active_attempt_id.is_not(None),
-                        a.c.action_state.in_(("IN_FLIGHT","UNCERTAIN")))).limit(1)).first():
-                    return "US_PROTECTION_HOLD_UNPROVEN"
-                for table in (runtime._sell.outcomes,runtime._buy.outcomes):
-                    if db.execute(sa.select(table.c.identity).where(table.c.identity==claim.identity)).first():
-                        return "US_PROTECTION_HOLD_UNPROVEN"
-            if not current():return "US_PROTECTION_HOLD_UNPROVEN"
+            # Price and caller HoldingProof are not proof of current custody.
+            # Writer lock already serializes all economic writers. Lock and
+            # read the exact inventory and independent scoped debt predicates
+            # in one statement rather than a second wide account-query loop.
+            inv,b=g.custody,g.binding
+            sell,buy=g.reservations,runtime._cash_gate.reserved
+            rec,a,poll=g.receipts,g.actions,g.balance_poll_state
+            poll_scope=g._where(poll,account)
+            binding_scope=g._where(b,{**physical,"epoch":claim.scope.epoch})
+            guard=db.execute(sa.select(inv,
+                sa.select(sa.func.count()).select_from(b).where(binding_scope).scalar_subquery().label("hold_owner_count"),
+                sa.select(sa.func.count()).select_from(b).where(binding_scope,b.c.owner=="US_STANDARD",
+                    b.c.lifecycle==p.cycle_id).scalar_subquery().label("hold_exact_owner"),
+                sa.exists(sa.select(sell.c.attempt_id).where(g._where(sell,physical),sell.c.terminal.is_(False))).label("hold_active_sell"),
+                sa.exists(sa.select(buy.c.attempt_id).where(g._where(buy,physical),buy.c.terminal.is_(False))).label("hold_active_buy"),
+                sa.exists(sa.select(rec.c.digest).where(g._where(rec,physical),rec.c.state.in_(("PENDING","CONFLICT")))).label("hold_pending"),
+                sa.exists(sa.select(a.c.action_key).where(a.c.env=="practice",a.c.market=="US",
+                    a.c.account_id==account["account"],a.c.strategy_owner=="US_STANDARD",a.c.lifecycle_id==p.cycle_id,
+                    sa.or_(a.c.active_attempt_id.is_not(None),a.c.action_state.in_(("IN_FLIGHT","UNCERTAIN"))))).label("hold_active_claim"),
+                sa.exists(sa.select(runtime._sell.outcomes.c.identity).where(runtime._sell.outcomes.c.identity==claim.identity)).label("hold_linked_sell"),
+                sa.exists(sa.select(runtime._buy.outcomes.c.identity).where(runtime._buy.outcomes.c.identity==claim.identity)).label("hold_linked_buy"),
+                sa.exists(sa.select(poll.c.account).where(poll_scope)).label("hold_poll_seen"),
+                sa.exists(sa.select(poll.c.account).where(poll_scope,
+                    poll.c.verified_token==inv.c.account_source_proof["source_token"].as_string(),
+                    poll.c.failures==0,poll.c.active_token.is_(None))).label("hold_poll_current")
+            ).where(g._where(inv,physical)).with_for_update(of=inv)).mappings().one_or_none()
+            if (guard is None or guard["uncertain"] is not False
+                    or not isinstance(custody_snapshot_id,str) or not custody_snapshot_id
+                    or guard["snapshot_id"]!=custody_snapshot_id
+                    or (guard["holding"],guard["orderable"])!=(p.quantity,p.orderable)
+                    or (p.quantity,p.orderable)!=(position["qty"],position["orderable_qty"])
+                    or p.quantity<=0 or p.orderable!=p.quantity
+                    or guard["hold_owner_count"]!=1 or guard["hold_exact_owner"]!=1
+                    or any(guard[k] for k in ("hold_active_sell","hold_active_buy","hold_pending",
+                                            "hold_active_claim","hold_linked_sell","hold_linked_buy"))):
+                return "US_PROTECTION_HOLD_UNPROVEN"
+            custody=guard
+            identity=SimpleNamespace(strategy_owner="US_STANDARD",lifecycle_id=p.cycle_id)
+            clock=runtime._protection_gate.clock
+            proof=custody["account_source_proof"]
+            original_snapshot=custody_snapshot_id.startswith("account-balance-")
+            token=proof.get("source_token") if isinstance(proof,dict) else None
+            token_valid=(isinstance(token,str) and len(token)==32
+                         and all(x in "0123456789abcdef" for x in token))
+            if original_snapshot and (not token_valid or not guard["hold_poll_current"]
+                    or not account_balance_current(custody,claim.scope,identity,runtime._writer_term,clock)):
+                return "US_PROTECTION_HOLD_UNPROVEN"
+            if not original_snapshot and (proof is not None or guard["hold_poll_seen"] or runtime._native_quote_fence.applies(event)):
+                # Generic isolated fixture tokens are not a broker account
+                # chronology and cannot satisfy native WS HOLD proof.
+                return "US_PROTECTION_HOLD_UNPROVEN"
+            def current_proof():
+                return current() and (not original_snapshot or account_balance_current(
+                    custody,claim.scope,identity,runtime._writer_term,clock))
+            if not current_proof():return "US_PROTECTION_HOLD_UNPROVEN"
             result=db.execute(e.update().where(*exact).values(state="NO_ORDER",no_order_reason=reason,token=None,term=None))
-            if not current():raise _HoldFenceChanged()
+            if not current_proof():raise _HoldFenceChanged()
             return "US_NATIVE_PROTECTION_HOLD_RECORDED" if result.rowcount==1 else "US_ADVISORY_CLAIM_STALE"
     except (_HoldFenceChanged,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):
         return "US_PROTECTION_HOLD_UNPROVEN"
