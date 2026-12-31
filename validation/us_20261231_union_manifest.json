@@ -33,16 +33,16 @@
     },
     {
       "pr": 821,
-      "sha": "4edea8c161820f41a4ab40d693ae6357b0cafe6b",
+      "sha": "3f36212458aa2399ac03244a32df28e57f55017f",
       "base": "stacked #820 exact bf3ad1eb"
     },
     {
       "pr": 811,
-      "sha": "451cf013bca1c5676bfa16f9c02fde030e4e5146",
-      "base": "stacked #821 exact 4edea8c",
+      "sha": "e64c567c36f6a5de4e30bdf02d6ece0a42c28aeb",
+      "base": "stacked #821 exact3f362124",
       "required_ancestors": [
         "c3cda641f05463d4722510a16b3ed140ef2f0962",
-        "4edea8c161820f41a4ab40d693ae6357b0cafe6b"
+        "3f36212458aa2399ac03244a32df28e57f55017f"
       ]
     },
     {
@@ -77,7 +77,8 @@
     "87ad62eed844bdcf61e8cec5a0a9499d33f592cf",
     "46732e310aefd0d8c155994b742956b9530c0484",
     "f448b36049c79257599d2ee269d0e404640b9eb9",
-    "e711c42d02e35441a1400b9410f869be26e76895"
+    "e711c42d02e35441a1400b9410f869be26e76895",
+    "daeff1197b7227806f3f705da1bb6aa2acb7b7f5"
   ],
   "prior_validation_run_ids": [
     52873082724,
@@ -90,7 +91,8 @@
     52897736126,
     52898204930,
     52915268818,
-    52916104800
+    52916104800,
+    52920328648
   ],
   "actual_model": "High reasoning selected; inherited runtime model ID unavailable.",
   "fixture_patch": "fa60656d97182d3cb5085d62428aca27f33b7fe0",
@@ -104,7 +106,7 @@
     813
   ],
   "strategy_fixture_fix": "explicit real observer virtual market epoch; actual existing TTL expiry negative; log and return real strategy result, no synthetic signal assertion",
-  "scope": "Full actual union exact latest stacked #821/#811 consumer + retained #818 test only; no bounded pre-route prototype. Never merge.",
+  "scope": "Full current exact union after legacy transport compatibility and ancillary test workflow corrections; prior daeff 14/16 PASS, two actual full 65s gates FAIL. Bounded GET prototype remains excluded. Never merge.",
   "excluded_conflict": "Sixth raw #824+#830 merge FAILED; now explicitly pin independently reviewed two-parent validation resolution c3422d93, both standalone heads unchanged.",
   "aux_variants": {
     "core5": [
