@@ -72,7 +72,8 @@ class IsolatedBalancePoll:
 
     @staticmethod
     def _deferred(row, stamp):
-        if (row["active_token"] is not None or row["physical_token"] is not None
+        if (row["active_token"] is not None or row["lease_until_ms"] is not None
+                or row["physical_token"] is not None
                 or row["physical_process_owner"] is not None or row["physical_epoch"] is not None
                 or row["physical_term"] is not None or row["physical_kind"] is not None):
             # An expired logical deadline does not prove the physical GET

@@ -477,7 +477,8 @@ class RecoveryProcessContract(unittest.TestCase):
         self.assertEqual("BALANCE_SOURCE_VERIFIED",poll.poll(scope=self.scope,writer_term=1,
             read_balance=lambda scope:self.balance).status)
         original=self.physical_row()
-        for field,value in (("physical_epoch",self.scope.epoch),("physical_term",1),("physical_kind","BOUNDARY")):
+        for field,value in (("physical_epoch",self.scope.epoch),("physical_term",1),("physical_kind","BOUNDARY"),
+                            ("lease_until_ms",int(self.fixed.timestamp()*1000)+30_000)):
             self.set_physical(**{field:value})
             residual=self.physical_row()
             self.assertIsNone(residual["physical_token"]);self.assertIsNone(residual["physical_process_owner"])
@@ -490,7 +491,7 @@ class RecoveryProcessContract(unittest.TestCase):
             self.assertEqual(residual,self.physical_row())
             self.set_physical(**{field:None})
         self.assertEqual([],calls);self.assertEqual(original,self.physical_row());self.assertEqual(before,self.states())
-        print("V4_PROCESS_PHYSICAL_RESIDUE partial_rows=3 ordinary_GETs=0 boundary_GETs=0 "
+        print("V4_PROCESS_PHYSICAL_RESIDUE partial_rows=4 ordinary_GETs=0 boundary_GETs=0 "
               "source_state_unchanged=1",flush=True)
 
     def test_same_input_normal_5_10_15_holdings(self):
