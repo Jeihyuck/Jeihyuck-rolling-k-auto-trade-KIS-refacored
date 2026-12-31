@@ -17,6 +17,7 @@ from trader.compact_core_v4.isolated_us_session_driver import IsolatedUSSessionD
 
 class PMCashLineageRecovery(PMBookFixed):
     MIXED=False
+    LATE=False
     def setUp(self):
         if self.MIXED:
             PMBookFixed.setUp(self)
@@ -101,7 +102,7 @@ class PMCashLineageRecovery(PMBookFixed):
         h.until(lambda:self.balance.health()["sell_book_due_monotonic"] is not None)
         # Native original times remain less than 30 seconds apart over the
         # legal immutable AM→PM transition; seal, not aged book, is tested.
-        c.now=self.pm_now-timedelta(seconds=12)
+        c.now=self.pm_now-timedelta(seconds=12) if self.LATE else at(12,59,day=c.us.trading_date)
         self.legacy_clock[0]=self.balance.health()["next_due_monotonic"]
         h.until(lambda:self.balance.health()["original_observed_at"]==c.now.isoformat(),seconds=10)
         # Actual canonical pre-SELL HOLD on the same fresh dispatch snapshot.
@@ -181,6 +182,10 @@ class PMCashLineageRecovery(PMBookFixed):
             self.assertEqual(retained[3]["snapshot_id"],original_hold["coverage_proof"]["snapshot"])
             self.assertEqual((10,10),(original_hold["coverage_proof"]["holding"],original_hold["coverage_proof"]["orderable"]))
 
+        # Original AM execution is before PM window start; the retained
+        # account cash callback may still be admitted during legal old-owner
+        # protection drain immediately before actual PM transition.
+        c.now=self.pm_now-timedelta(seconds=12)
         self.book_clock[0]=5
         h.until(lambda:self.balance.health()["sell_book_status"]=="SELL_BOOK_READY",seconds=10)
         self.legacy_clock[0]=max(self.legacy_clock[0],self.balance.health()["next_due_monotonic"])
@@ -238,17 +243,18 @@ class PMCashLineageRecovery(PMBookFixed):
             row=dict(db.execute(sa.select(c.g.custody).where(c.g.custody.c.market=="US",c.g.custody.c.account==c.account,
                 c.g.custody.c.symbol==target)).mappings().one())
             self.assertEqual((5,5,False),(row["holding"],row["orderable"],row["uncertain"]))
-            self.assertEqual(fixed,verify_cash_terminal(db,pm,target))
-            self.assertEqual(fixed,_candidate(db,pm) is not None)
+            eligible=fixed and not self.LATE
+            self.assertEqual(eligible,verify_cash_terminal(db,pm,target))
+            self.assertEqual(eligible,_candidate(db,pm) is not None)
             # Independent read-only oracle only; not an input to the actual
             # PM cash worker or any order/cash mutation.
             self.assertTrue(_verify(db,pm,before_member,member,row,None,None,pm._gate.clock(),terminal_only=True))
-        if not fixed:
+        if not eligible:
             next_book("NO_ELIGIBLE_TERMINAL_SELL")
             self.assertEqual((0,0),(new.health()["sell_book_source_callbacks"],new.health()["sell_cash_source_callbacks"]))
             self.assertEqual(before,cash_state());self.assertEqual(retained,chain())
             self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
-            print("V4_PM_PRIOR_CASH_CONTROL",dict(load=self.load,original_pm_lookup=False,fresh_pm_qty=5,old_terminal_qty=5,
+            print("V4_PM_PRIOR_CASH_CONTROL",dict(load=self.load,original_pm_lookup=False,late_pre_pm_boundary_excluded=self.LATE,fresh_pm_qty=5,old_terminal_qty=5,
                 current_native_source=1,original_book_get=0,alternate_get=0,cash_uncertain=True,journal=0,duplicate=0),flush=True)
             return
         if self.MIXED:
@@ -289,6 +295,18 @@ class PMCashLineageRecovery(PMBookFixed):
                 ("reason","NO_SIGNAL")):
                 probe(field,bad(field,value))
             probe("digest",lambda:db.execute(e.update().where(e.c.id==prior["id"]).values(coverage_digest="0"*64)))
+            from trader.compact_core_v4.decision_payload import decode
+            reg=self.driver._coordinator.registry
+            old_gen=decode(sold["payload"],sold["digest"]).event.generation
+            old_key=sha256(old_gen.encode()).hexdigest()
+            gen_where=sa.and_(reg.generations.c.key==reg.key(pm._scope),reg.generations.c.generation_key==old_key)
+            self.assertIsNotNone(db.execute(sa.select(reg.generations.c.generation_key).where(gen_where)).scalar_one_or_none())
+            probe("original_generation_registration_missing",lambda:db.execute(reg.generations.delete().where(gen_where)))
+            cust=g.custody
+            cust_where=sa.and_(cust.c.market=="US",cust.c.account==c.account,cust.c.symbol==target)
+            current_proof=deepcopy(db.execute(sa.select(cust.c.account_source_proof).where(cust_where)).scalar_one())
+            current_proof["rows_sha256"]="1"*64
+            probe("current_rows_hash_mismatch",lambda:db.execute(cust.update().where(cust_where).values(account_source_proof=current_proof)))
             probe("partial",lambda:db.execute(g.reservations.update().where(g.reservations.c.attempt_id=="pm-partial").values(terminal=False)))
             rr=g.receipts;terminal=dict(db.execute(sa.select(rr).where(rr.c.attempt_id=="pm-partial",
                 rr.c.body["observation"]["cumulative_qty"].as_integer()==5)).mappings().one())
@@ -346,3 +364,7 @@ class PMCashLineageRecovery(PMBookFixed):
 
 class PMCashMixedLegacy(PMCashLineageRecovery):
     MIXED=True
+
+
+class PMCashLateSource(PMCashLineageRecovery):
+    LATE=True

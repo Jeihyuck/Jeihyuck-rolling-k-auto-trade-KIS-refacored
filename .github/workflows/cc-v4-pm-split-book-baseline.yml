@@ -68,7 +68,7 @@ jobs:
             cp "$GITHUB_WORKSPACE/validation/test_owned_pm_split_book_fixed.py" tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py
             test "$(git hash-object tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py)" = 57619563db7fa8f9b129c42acef55fbe32891f1b
             cp "$GITHUB_WORKSPACE/validation/test_pm_prior_am_cash_recovery.py" tests/compact_core_v4_db/
-            test "$(git hash-object tests/compact_core_v4_db/test_pm_prior_am_cash_recovery.py)" = 69f9d1e4fc93a3a1fc9f74d9ea527a15a6b2836c
+            test "$(git hash-object tests/compact_core_v4_db/test_pm_prior_am_cash_recovery.py)" = 1cf2cb6a004145f38d28415b8f8a17b851d14b82
           done
           python "$GITHUB_WORKSPACE/validation/cc_v4_pm_prior_am_cash_patch.py" "$RUNNER_TEMP/pm-new"
           cd "$RUNNER_TEMP/pm-new"
@@ -96,11 +96,12 @@ jobs:
           names=["test_pm_prior_am_cash_recovery.PMCashLineageRecovery.test_actual_pm_prior_am_cash"]
           if sys.argv[1]=="new":
               names+=["test_pm_prior_am_cash_recovery.PMCashMixedLegacy.test_actual_pm_prior_am_cash",
+                  "test_pm_prior_am_cash_recovery.PMCashLateSource.test_actual_pm_prior_am_cash",
                   "test_owned_intraday_sell_cash_worker.IntradaySellCashWorkerCandidate.test_dedicated_native_terminal_sell_never_ordinary_cash_trigger",
                   "test_owned_zero_cash_composed.ComposedZeroTombstone.test_both_modes_manual_full_zero_cash_boundary",
                   "test_owned_zero_cash_composed.ComposedZeroTombstone.test_both_modes_damaged_zero_claim_still_manual"]
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
-          assert r.wasSuccessful() and r.testsRun==(1 if sys.argv[1]=="old" else 5) and not r.skipped
+          assert r.wasSuccessful() and r.testsRun==(1 if sys.argv[1]=="old" else 6) and not r.skipped
           PY
           for arm in old new; do
             cd "$RUNNER_TEMP/pm-$arm"
