@@ -108,7 +108,7 @@ class Trace:
                 blocker_samples=[{k:v for k,v in m.items() if k!="sample_at"} for m in e["blocker_samples"]]) for e in self.errors]
         print("KR_HOLD_LANE_ATTRIBUTION",json.dumps(dict(original_gate_failed=failed,missing=missing,error_type=err,
             lock_refusals=len(records),sample_count=len(self.samples),waiters=[(list(k),v) for k,v in waiters.items()],
-            blockers=[(list(k),v) for k,v in owners.items()],max_completed_holds=held[:12],errors=records[:30]),flush=True)
+            blockers=[(list(k),v) for k,v in owners.items()],max_completed_holds=held[:12],errors=records[:30])),flush=True)
 
 
 class HoldLaneDiagnostic(fixture.OwnedCloseFixture):
