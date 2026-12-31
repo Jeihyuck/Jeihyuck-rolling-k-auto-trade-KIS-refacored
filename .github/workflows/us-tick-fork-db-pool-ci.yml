@@ -1,0 +1,66 @@
+name: US Tick Fork DB Pool Native TLS
+on:
+  push:
+    branches: [fix-us-tick-fork-db-pool-20261231]
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'trader/db/engine.py'
+      - 'trader/us/runner/tick_process.py'
+      - 'tests/us/test_us_tick_process_db_pool_fork_20261231.py'
+      - '.github/workflows/us-tick-fork-db-pool-ci.yml'
+permissions:
+  contents: read
+jobs:
+  native-fork-tls:
+    timeout-minutes: 12
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: us_fork
+        ports:
+          - 55438:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d us_fork"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install test dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Enable TLS on isolated local fixture PostgreSQL
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          openssl req -new -x509 -nodes -days 1 -subj /CN=localhost -out "$RUNNER_TEMP/server.crt" -keyout "$RUNNER_TEMP/server.key"
+          docker cp "$RUNNER_TEMP/server.crt" "$PG_CONTAINER:/var/lib/postgresql/data/server.crt"
+          docker cp "$RUNNER_TEMP/server.key" "$PG_CONTAINER:/var/lib/postgresql/data/server.key"
+          docker exec -u root "$PG_CONTAINER" chown postgres:postgres /var/lib/postgresql/data/server.crt /var/lib/postgresql/data/server.key
+          docker exec -u root "$PG_CONTAINER" chmod 600 /var/lib/postgresql/data/server.key
+          docker exec "$PG_CONTAINER" psql -U fixture -d us_fork -c "ALTER SYSTEM SET ssl = on"
+          docker exec "$PG_CONTAINER" psql -U fixture -d us_fork -c "SELECT pg_reload_conf()"
+          for _ in $(seq 1 10); do
+            if docker exec "$PG_CONTAINER" psql -U fixture -d us_fork -tAc 'SHOW ssl' | grep -qx on; then break; fi
+            sleep 1
+          done
+          docker exec "$PG_CONTAINER" psql -U fixture -d us_fork -tAc 'SHOW ssl' | grep -qx on
+      - name: Reproduce same TLS backend inherited on exact old operating tree
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/old" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          cp tests/us/test_us_tick_process_db_pool_fork_20261231.py "$RUNNER_TEMP/old/tests/us/"
+          cd "$RUNNER_TEMP/old"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_FORK_POOL_TEST_PG=1 US_FORK_POOL_EXPECT_UNSAFE=1 python -m pytest -q -s tests/us/test_us_tick_process_db_pool_fork_20261231.py::test_native_parent_health_probe_and_forked_tick_do_not_share_tls_connection
+      - name: Same native TLS replay with isolated child and timeout regression
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 US_FORK_POOL_TEST_PG=1 python -m pytest -q -s tests/us/test_us_tick_process_db_pool_fork_20261231.py tests/us/test_us_tick_process_fencing.py tests/us/test_us_tick_process_pipe_safety_20261013.py

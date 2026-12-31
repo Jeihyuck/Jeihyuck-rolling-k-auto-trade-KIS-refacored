@@ -42,6 +42,10 @@ def _child_entry(result_connection, cancellation, target: Callable, kwargs: dict
             os.setsid()
         os.environ["US_TICK_CHILD_PID"] = str(os.getpid())
         os.environ["US_TICK_CANCELLATION_ACTIVE"] = "1"
+        # The session parent may have an idle PostgreSQL/TLS socket and
+        # can probe Stage4 while this child is running. Never share its pool.
+        from trader.db.engine import detach_inherited_pool_for_tick_child
+        detach_inherited_pool_for_tick_child()
         take_report("US")  # Ignore samples inherited from a forking parent.
         reset_child_rows()
         if protection_progress_enabled:

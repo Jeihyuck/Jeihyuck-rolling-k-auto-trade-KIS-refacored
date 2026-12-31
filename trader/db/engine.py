@@ -491,6 +491,19 @@ def get_engine() -> sa.Engine:
     return _engine_instance
 
 
+def detach_inherited_pool_for_tick_child() -> None:
+    """A forked Tick must not read, reset or close the parent's DBAPI sockets.
+
+    Replacing the pool in the child's private address space preserves the
+    existing Engine (and sessionmaker bindings). close=False is essential:
+    disposing inherited DBAPI connections would affect the parent process.
+    No URL lookup or connection occurs when the parent never made an engine.
+    """
+    engine = _engine_instance
+    if engine is not None:
+        engine.dispose(close=False)
+
+
 # ✅ 호환성 레이어: 일부 스크립트에서 SessionLocal/get_db를 기대할 수 있음
 from sqlalchemy.orm import sessionmaker, Session
 from typing import Generator
