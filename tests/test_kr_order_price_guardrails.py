@@ -1,6 +1,16 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 from trader.pb1_engine import normalize_kr_order_price
 from trader import kis_wrapper
 import trader.config as trader_config
+
+
+KST = ZoneInfo("Asia/Seoul")
+# Ordinary, known regular-session fixture; never derive from the CI host's
+# wall clock. The actual year-end guard must remain active.
+REGULAR_ORDER_TIME = datetime(2026, 7, 7, 10, 0, tzinfo=KST)
+YEAR_END_HOLIDAY = datetime(2026, 12, 31, 10, 0, tzinfo=KST)
 
 
 def test_buy_price_181905_rounds_up_to_182000():
@@ -22,18 +32,16 @@ def test_buy_stock_limit_payload_never_sends_181905(monkeypatch):
     # in-process stub, not a network/broker call; explicitly exercise the
     # final mocked payload serialization rather than the NO_TRADE sentinel.
     monkeypatch.setenv("NO_TRADE", "0")
+    monkeypatch.setattr(kis_wrapper, "now_kst", lambda: REGULAR_ORDER_TIME)
     sent = {}
+    http_calls = []
 
     class Gate:
         allow_live_gate = True
         force_block_live = False
         reason = "ok"
         window = "day"
-        class Now:
-            @staticmethod
-            def isoformat():
-                return "2026-07-07T00:00:00+09:00"
-        now_kst = Now()
+        now_kst = REGULAR_ORDER_TIME
 
     class Resp:
         status_code = 200
@@ -57,6 +65,8 @@ def test_buy_stock_limit_payload_never_sends_181905(monkeypatch):
     monkeypatch.setattr(kis_wrapper, "append_fill", lambda **kwargs: None)
 
     def fake_safe_request(method, url, **kwargs):
+        assert method == "POST"
+        http_calls.append(method)
         body = kis_wrapper.json.loads(kwargs["data"].decode("utf-8"))
         sent.update(body)
         return Resp()
@@ -70,6 +80,17 @@ def test_buy_stock_limit_payload_never_sends_181905(monkeypatch):
     assert int(sent["ORD_UNPR"]) != 181_905
     assert isinstance(int(sent["ORD_UNPR"]), int)
     assert int(sent["ORD_UNPR"]) % 500 == 0
+
+    # Keep the real year-end practice guard (not mocked): no native request
+    # is permitted, even with the same permissive fake live gate.
+    monkeypatch.setattr(kis_wrapper, "now_kst", lambda: YEAR_END_HOLIDAY)
+    before = sent.copy()
+    blocked = client.buy_stock_limit("033780", 1, 181_905)
+    assert blocked["rt_cd"] == "1"
+    assert blocked["msg_cd"] == "ORDER_BLOCK"
+    assert blocked["msg1"] == "KRX_YEAR_END_NO_REGULAR_SESSION"
+    assert sent == before
+    assert http_calls == ["POST"]
 
 
 def test_kis_tick_size_error_is_permanent_not_temporary():
@@ -142,6 +163,7 @@ def test_kodex_infinite_etf_native_limit_reaches_final_kis_http_payload(monkeypa
     client.ACNT_PRDT_CD = "01"
     client.env = "practice"
     monkeypatch.setenv("NO_TRADE", "0")
+    monkeypatch.setattr(kis_wrapper, "now_kst", lambda: REGULAR_ORDER_TIME)
     monkeypatch.setattr(
         trader_config, "get_live_gate_status_fresh",
         lambda **kwargs: SimpleNamespace(
@@ -173,3 +195,13 @@ def test_kodex_infinite_etf_native_limit_reaches_final_kis_http_payload(monkeypa
         ("033780", "13", "55300"),  # Equity tick unchanged
         ("122630", "13", "55220"),  # Next ETF tick, never skip to 55300
     ]
+
+    # The ETF native tick rule cannot bypass a closed practice session.
+    monkeypatch.setattr(kis_wrapper, "now_kst", lambda: YEAR_END_HOLIDAY)
+    before = list(sent)
+    for code in ("122630", "033780"):
+        blocked = client.buy_stock_limit(code, 13, 55_215)
+        assert blocked["rt_cd"] == "1"
+        assert blocked["msg_cd"] == "ORDER_BLOCK"
+        assert blocked["msg1"] == "KRX_YEAR_END_NO_REGULAR_SESSION"
+    assert sent == before
