@@ -1,0 +1,221 @@
+"""Actual owned native account renewal, blocked physical source and receipts."""
+from datetime import timedelta
+from dataclasses import replace
+from time import sleep
+from decimal import Decimal
+from threading import Event,Lock
+import os
+import unittest
+import sqlalchemy as sa
+
+import test_owned_kr_session_driver as kr
+import test_owned_us_session_driver as us
+import test_balance_poll as balance
+from trader.compact_core_v4.boundary_recovery import IsolatedBoundaryRecovery
+from trader.compact_core_v4.recovery_cadence import IsolatedRecoveryCadence
+from trader.compact_core_v4.owned_native_balance_cadence import IsolatedOwnedNativeBalanceCadence
+from trader.compact_core_v4.recovery_sources import CustodyRow
+from trader.compact_core_v4.isolated_kr_session_driver import IsolatedKRSessionDriver
+from trader.compact_core_v4.isolated_us_session_driver import IsolatedUSSessionDriver
+from trader.compact_core_v4.decision_events import Lane
+
+
+class NativeBalanceCadence(unittest.TestCase):
+    def setUp(self):
+        if os.getenv("CC_V4_ISOLATED_PG")!="1":self.skipTest("actual native PG cadence")
+        self.n=int(os.getenv("CC_V4_BALANCE_CADENCE_LOAD","5"))
+
+    def prepare(self,market,*,block_balance):
+        self.market=market;self.block_balance=block_balance;self.clock=[0.];self.provider_rows={}
+        self.calls=[];self.lock=Lock();self.sells={};self.sell_attempted=set();self.source_override=None
+        self.entered=Event();self.release=Event()
+        if market=="KR":
+            h=kr.OwnedKRDriver("test_owned_kr_native_protection_parallel_buy_and_blocked_recovery")
+            h.setUp();self.addCleanup(h.doCleanups);h.prepare(self.n);h.wave=0
+            old=[h.evaluate(h.manual_native(s,94)) for s in h.symbols[:2]]
+            h.ack(old[0].identity,h.symbols[0],old[0].attempt_id,"0000000401")
+            self.rt,self.scope,self.account,self.g,self.engine=h.rt,h.scope,h.account,h.g,h.engine
+            self.bridge,self.coordinator=h.w.bridge,h.w.coordinator
+            def urgent(symbol):
+                p=h.witnesses.get(symbol)
+                if p is None:return None
+                return dict(holdings=p["holdings"],position=p["position"],native_tick_id=f"cadence-{h.wave}",
+                    native_price_field="bid",max_quote_age=p["max_quote_age"],verified_quote_owner=True,
+                    verified_native_policy=True,order_type="MARKET")
+            self.source_clock=lambda:h.t.now;driver_cls=IsolatedKRSessionDriver
+        else:
+            h=us.OwnedDriverTest("test_owned_native_workers_with_blocked_stage4")
+            self.addCleanup(h.doCleanups);h.prepare(self.n);c=h.c
+            h.seed_old(h.symbols[0],"old-a","101",bind=True);h.seed_old(h.symbols[1],"old-b","102",bind=False);h.refresh()
+            self.rt,self.scope,self.account,self.g,self.engine=c.runtime,c.us,c.account,c.g,c.engine
+            self.bridge,self.coordinator=h.bridge,h.coordinator
+            self.source_clock=lambda:c.now;driver_cls=IsolatedUSSessionDriver;urgent=h.urgent_inputs
+        self.h=h;self.healthy=h.symbols[2:]
+        self.provider_rows={s:(10,10) for s in h.symbols}
+        def native_rows():
+            with self.lock:return tuple(CustodyRow(s,*q) for s,q in self.provider_rows.items())
+        def periodic(scope):
+            with self.lock:self.calls.append(self.source_clock());override=self.source_override
+            value=balance.witness(scope,self.account,self.source_clock(),native_rows())
+            return override(value) if override is not None else value
+        def boundary_balance(**kw):
+            if block_balance:
+                self.entered.set();self.assertTrue(self.release.wait(30))
+            return balance.witness(self.scope,self.account,self.source_clock(),native_rows())
+        def originals(**kw):
+            if not block_balance:
+                self.entered.set();self.assertTrue(self.release.wait(30))
+            return None
+        self.cadence=IsolatedOwnedNativeBalanceCadence(runtime=self.rt,read_balance=periodic,interval=10,
+            initial_delay=1,clock=lambda:self.clock[0])
+        worker=IsolatedBoundaryRecovery(self.g,read_balance=boundary_balance,read_original=originals,now=self.source_clock)
+        recovery=IsolatedRecoveryCadence(receipt_runtime=self.rt.receipts,boundary_worker=worker,
+            owner_generation="native-balance-cadence-test",phase="AM_START",current_interval=.05,audit_interval=.2,boundary_interval=60)
+        def evaluate(c):
+            symbol=c.item.event.symbol
+            hint=self.cadence.snapshot_hint(symbol)
+            if hint is not None:h.snaps[symbol]=hint
+            if market=="KR":
+                out=h.evaluate(c)
+                if c.item.quote.bid<97:
+                    with self.lock:
+                        self.sell_attempted.add(symbol)
+                        if out.identity is not None:self.sells[symbol]=(out.identity,out.attempt_id)
+                return out
+            if c.item.quote.bid>=Decimal(94):
+                return h.evaluate(c)
+            attempt="cad-stop-"+symbol
+            ident=h.reserve_send(c,attempt,"200",bind=True,fill=False)
+            with self.lock:
+                self.sell_attempted.add(symbol)
+                if ident is not None:self.sells[symbol]=(ident,attempt)
+        self.driver=driver_cls(coordinator=self.coordinator,bridge=self.bridge,recovery=recovery,evaluate=evaluate,
+            urgent_inputs=urgent,term=1,interval=.05,protection_workers=2,balance_cadence=self.cadence)
+        h.driver=self.driver
+        if market=="KR":h.w.driver=self.driver
+        self.addCleanup(lambda:self.driver.stop(timeout=10));self.addCleanup(self.release.set)
+        self.assertTrue(self.driver.start());self.assertTrue(self.entered.wait(5))
+
+    def advance(self,s):
+        h=self.h
+        if self.market=="KR":h.t.now+=timedelta(seconds=s);h.wave+=1
+        else:h.c.now=h.now=h.c.now+timedelta(seconds=s)
+        self.clock[0]+=s
+
+    def until(self,fn,seconds=10):self.h.until(fn,seconds=seconds)
+
+    def source_status(self):return self.cadence.health()["status"]
+
+    def verified(self,n):
+        self.until(lambda:len(self.calls)==n and self.source_status()=="BALANCE_SOURCE_VERIFIED"
+            and all(self.cadence.snapshot_hint(s) is not None for s in self.healthy))
+
+    def hold_wave(self,symbols):
+        before={s:self.driver.health()["protection"].get(s,{}).get("count",0) for s in symbols}
+        for s in symbols:self.h.push(s,100)
+        expected="CANONICAL_KR_PB1_THRESHOLD_HOLD_RECORDED" if self.market=="KR" else "CANONICAL_HOLD_RECORDED"
+        self.until(lambda:all(self.driver.health()["protection"].get(s,{}).get("last_status")==expected
+            and self.driver.health()["protection"].get(s,{}).get("count",0)>before[s] for s in symbols))
+
+    def send(self,symbol,expected):
+        self.h.push(symbol,94 if self.market=="KR" else 93)
+        self.until(lambda:symbol in self.sell_attempted)
+        if expected:self.until(lambda:symbol in self.sells)
+        self.assertEqual(expected,symbol in self.sells)
+
+    def receipt(self,symbol,qty):
+        ident,attempt=self.sells[symbol];h=self.h
+        if self.market=="KR":
+            if qty==4:self.client=h.ack(ident,symbol,attempt,"0000000411")
+            book=h.native_book(symbol,"0000000411",10,qty,qty*94,94)
+            self.rt.receipts.receive_sell(identity=ident,symbol=symbol,attempt_id=attempt,
+                client_key=self.client,broker_order_no="0000000411",book=book)
+        else:
+            self.rt.receipts.receive(identity=ident,symbol=symbol,attempt_id=attempt,
+                observation=us.receipt(ident,attempt,"200","SELL",10,qty,"93.00"),authoritative_fill=True)
+        def settled():
+            with self.engine.connect() as db:return db.execute(sa.select(self.g.reservations.c.filled).where(
+                self.g.reservations.c.attempt_id==attempt)).scalar_one()==qty
+        self.until(settled,seconds=15)
+
+    def original_blocked_renewal(self,market):
+        self.prepare(market,block_balance=False)
+        self.advance(1);self.verified(1);self.hold_wave(self.healthy)
+        original=self.cadence.health()["original_observed_at"]
+        first={s:self.cadence.snapshot_hint(s) for s in self.healthy}
+        # One new current account read after virtual31s, not 3 missed slots.
+        self.advance(31);self.verified(2)
+        self.assertNotEqual(original,self.cadence.health()["original_observed_at"])
+        self.assertTrue(all(first[s]!=self.cadence.snapshot_hint(s) for s in self.healthy))
+        self.hold_wave(self.healthy[:1]);target=self.healthy[1];self.send(target,True)
+        self.assertEqual(3,len(self.h.fake.requests))
+        self.assertTrue(self.driver.health()["lanes"]["boundary"]["active"])
+        # Actual partial/full receipts invalidate this symbol's old
+        # candidate hint on next native read, not healthy siblings.
+        before=self.cadence.health()["receipt_notice"]
+        self.receipt(target,4)
+        self.until(lambda:self.cadence.health()["receipt_notice"]>before)
+        with self.lock:self.provider_rows[target]=(6,0)
+        self.advance(5)
+        self.until(lambda:len(self.calls)==3 and self.source_status()=="BALANCE_SOURCE_VERIFIED")
+        self.assertIsNone(self.cadence.snapshot_hint(target));self.assertIsNotNone(self.cadence.snapshot_hint(self.healthy[0]))
+        before=self.cadence.health()["receipt_notice"];self.receipt(target,10)
+        self.until(lambda:self.cadence.health()["receipt_notice"]>before)
+        with self.lock:self.provider_rows[target]=(0,0)
+        self.advance(5)
+        self.until(lambda:len(self.calls)==4 and self.source_status()=="BALANCE_SOURCE_VERIFIED")
+        self.assertIsNone(self.cadence.snapshot_hint(target));self.assertIsNotNone(self.cadence.snapshot_hint(self.healthy[0]))
+        self.assertEqual(3,len(set(self.h.fake.requests)))
+        self.release.set();self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        self.advance(30)
+        self.assertEqual("BALANCE_SESSION_FENCED",self.cadence.step(self.driver));self.assertEqual(4,len(self.calls))
+        print("OWNED_NATIVE_BALANCE_RENEWAL",dict(market=market,load=self.n,virtual_gap=31,
+            periodic_GETs=len(self.calls),partial_full=True,healthy_protection=True,old_unresolved=2,
+            new_fake_sells=1,duplicates=0,after_stop_GETs=0),flush=True)
+
+    def balance_blocked_recovery(self,market):
+        self.prepare(market,block_balance=True)
+        self.advance(1);self.until(lambda:self.source_status()=="BALANCE_READ_ACTIVE")
+        self.assertEqual([],self.calls)
+        self.advance(31)
+        self.until(lambda:self.source_status()=="BALANCE_READ_ACTIVE"
+            and self.cadence.health()["next_due_monotonic"]>self.clock[0])
+        target=self.healthy[1];self.send(target,False)
+        self.assertEqual(2,len(self.h.fake.requests));self.assertEqual([],self.calls)
+        self.release.set()
+        self.until(lambda:not self.driver.health()["lanes"]["boundary"]["active"])
+        self.advance(5);self.verified(1)
+        # Re-evaluate exact new current quote; no stale old order can be sent.
+        with self.lock:self.sell_attempted.discard(target)
+        self.send(target,True)
+        self.assertEqual(3,len(self.h.fake.requests));self.assertEqual(1,len(self.calls))
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("OWNED_NATIVE_BALANCE_TRUE_UNAVAILABLE",dict(market=market,load=self.n,blocked_expired_GETs=0,
+            stale_fake_orders=0,recovered_GETs=1,recovered_fake_sells=1,duplicates=0),flush=True)
+
+    def failed_source_backoff(self,market):
+        self.prepare(market,block_balance=False)
+        self.advance(1);self.verified(1);original=self.source_clock()
+        with self.lock:self.source_override=lambda value:replace(value,observed_at=original)
+        self.advance(10)
+        self.until(lambda:len(self.calls)==2 and self.source_status()=="BALANCE_SOURCE_UNVERIFIED")
+        self.assertTrue(all(self.cadence.snapshot_hint(s) is None for s in self.healthy))
+        self.assertIsNone(self.cadence.health()["original_observed_at"])
+        self.advance(4);sleep(.15);self.assertEqual(2,len(self.calls))
+        with self.lock:self.source_override=lambda value:replace(value,complete=False)
+        self.advance(1)
+        self.until(lambda:len(self.calls)==3 and self.source_status()=="BALANCE_SOURCE_UNVERIFIED")
+        self.advance(9);sleep(.15);self.assertEqual(3,len(self.calls))
+        with self.lock:self.source_override=None
+        self.advance(1);self.verified(4)
+        self.assertEqual(2,len(self.h.fake.requests))
+        self.release.set();self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("OWNED_NATIVE_BALANCE_CADENCE_BACKOFF",dict(market=market,load=self.n,stale_source_rejected=True,
+            incomplete_pages_rejected=True,backoff_seconds=[5,10],intermediate_GETs=0,recovered=True),flush=True)
+
+    def test_kr_native_failed_source_backoff(self):self.failed_source_backoff("KR")
+    def test_us_native_failed_source_backoff(self):self.failed_source_backoff("US")
+    def test_kr_original_book_blocked_renewal(self):self.original_blocked_renewal("KR")
+    def test_us_original_book_blocked_renewal(self):self.original_blocked_renewal("US")
+    def test_kr_balance_blocked_recovery(self):self.balance_blocked_recovery("KR")
+    def test_us_balance_blocked_recovery(self):self.balance_blocked_recovery("US")

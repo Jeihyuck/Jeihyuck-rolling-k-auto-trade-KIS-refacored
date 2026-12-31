@@ -328,6 +328,10 @@ class AccountCustodyRefreshResult:
     snapshots: tuple[tuple[str,str],...]=()
     retry_after_seconds: float=0.0
     new_holding_admissions: tuple[tuple[str,str],...]=()
+    # Actual original complete account observation; never completion-time
+    # proxy. Optional immutable diagnostic/hint provenance only.
+    source_observed_at: datetime | None = None
+    source_token: str | None = None
 
 
 def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_term,clock,read_balance,_additional_symbols=None):
@@ -391,4 +395,5 @@ def refresh_pb1_custody_from_account(*,gateway,custody_refresh,workset,writer_te
                 _balance_fence=(clock,observed,owner,row.lifecycle,result.source_token,result.balance.rows_sha256))
             if status=="CUSTODY_REFRESHED_NO_ORDER_AUTHORITY":snapshots.append((symbol,snapshot))
         outcomes.append((symbol,status))
-    return AccountCustodyRefreshResult(result.status,tuple(outcomes),tuple(snapshots))
+    return AccountCustodyRefreshResult(result.status,tuple(outcomes),tuple(snapshots),
+        source_observed_at=observed,source_token=result.source_token)
