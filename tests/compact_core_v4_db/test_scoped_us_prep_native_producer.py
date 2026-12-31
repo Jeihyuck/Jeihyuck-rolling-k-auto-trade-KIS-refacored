@@ -2,6 +2,8 @@
 from copy import deepcopy
 from datetime import datetime,time
 from hashlib import sha256
+from statistics import mean,median
+from time import perf_counter
 import json
 import os
 import unittest
@@ -162,6 +164,41 @@ class ScopedPrepNative(baseline.ScopedPrepBaseline):
         self.assertEqual(snap,restore_us_prep(snap.payload,**expected(snap,kwargs)))
         print("SCOPED_PREP_NATIVE_211",dict(original=211,eligible=21,final=21,invalid_refill=0,entry=8,restart=True),flush=True)
 
+    def test_scoped_startup_cost_same_native_inputs_and_same_valid_membership(self):
+        for n in (8,20,30,211):
+            source,syms,daily,rows=input_fixture(n)
+            if n==211:
+                for sym in syms[21:]:daily[sym][-1]["complete"]=False
+            kwargs,roster=source_documents(source,syms,daily,rows)
+            frozen_membership=None;samples={"legacy":[],"scoped":[]}
+            for i in range(10):
+                for arm in (("legacy","scoped") if i%2==0 else ("scoped","legacy")):
+                    start=perf_counter()
+                    if arm=="legacy":
+                        # Pre-existing explicit/manual V1 can be used safely
+                        # when the selection quality gate is called explicitly.
+                        # Same original rank/daily inputs, not same proof depth.
+                        from trader.compact_core_v4.us_prep_selector import bind_selected_us_prep
+                        pool,_=freeze_daily_source(source,syms,daily)
+                        native=baseline.selected(pool,rows)
+                        lock=baseline.lock_for(native)
+                        safe=bind_selected_us_prep(pool,native,lock)
+                        snap=freeze_us_prep(source,syms,daily,native.final_symbols,safe.source_lock)
+                        got=restore_us_prep(snap.payload,**baseline.commitments(snap))
+                    else:
+                        snap=freeze_scoped_us_prep(**kwargs)
+                        got=restore_us_prep(snap.payload,**expected(snap,kwargs))
+                    samples[arm].append((perf_counter()-start)*1000.)
+                    membership=(got.selection.pool.valid_symbols,got.selection.final_symbols,
+                        tuple(sorted(got.selection.entry_lock.entry_candidates)))
+                    if frozen_membership is None:frozen_membership=membership
+                    self.assertEqual(frozen_membership,membership)
+            def stats(values):
+                q=sorted(values)
+                return dict(mean=mean(q),p50=median(q),p95=q[-1],maximum=q[-1],all=values)
+            print("SCOPED_PREP_STARTUP_COST",dict(load=n,legacy=stats(samples["legacy"]),scoped=stats(samples["scoped"]),
+                same_membership=True,actual_original_source_proof_added=True,intraday_path=False),flush=True)
+
     def test_bad_daily_and_original_risk_off_preserve_observation_not_buy(self):
         source,syms,daily,rows=input_fixture(30)
         daily[syms[-1]].pop();daily[syms[-2]].append(deepcopy(daily[syms[-2]][-1]))
@@ -235,11 +272,14 @@ class ScopedPrepLifecycle(lifecycle.PreparedLifecycle):
         self.assertEqual("PREP_UNVERIFIED_OBSERVATION_EMPTY",self.runtime.prep_state)
         self.assertEqual(frozenset(self.held),self.runtime.verified_workset.prep_result.workset.pb1_holdings)
         self.assertEqual((),self.runtime.offer_bars(((self.item.bar,self.item.window),)))
+        self.prove_current_protection()
         with self.engine.begin() as db:
+            self.g._locked(db,self.g.writer,dict(market="US",account=self.account),"term")
+            self.assertIsNotNone(self.runtime._prepared_protection.current(db,self.holdings(),1))
             db.execute(self.journal.snapshots.update().values(payload=original.payload,digest=original.digest))
         self.restart(self.holdings(),self.expected)
         self.assertEqual("PREP_VERIFIED",self.runtime.prep_state)
-        print("SCOPED_PREP_MALFORMED_RESTART",dict(deep_original_denied=True,old_protected=5,restored_exact=True,entry_from_malformed=0),flush=True)
+        print("SCOPED_PREP_MALFORMED_RESTART",dict(deep_original_denied=True,actual_native_hold=5,restored_exact=True,entry_from_malformed=0),flush=True)
 
     def test_scoped_underfilled_current_runtime_never_offers_entry(self):
         self.prepare(5,candidate_count=8);self.prove_current_protection()

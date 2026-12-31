@@ -45,7 +45,7 @@ jobs:
           exec(compile(ast.Module(body=prefix,type_ignores=[]),str(p),"exec"))
           sys.path.insert(0,"tests/compact_core_v4_db")
           result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(["test_scoped_us_prep_producer.ScopedPrepBaseline","test_scoped_us_prep_native_producer.ScopedPrepNative","test_scoped_us_prep_native_producer.ScopedPrepLifecycle","test_scoped_us_prep_alias_pair.NativeStyleAliasPair"]))
-          assert result.wasSuccessful() and not result.skipped and result.testsRun==15
+          assert result.wasSuccessful() and not result.skipped and result.testsRun==16
           PY
   native-style-exact-predecessor:
     runs-on: ubuntu-latest
@@ -84,3 +84,33 @@ jobs:
             if [ "$baseline" = 1 ];then folder="$old";else folder="$PWD";fi
             (cd "$folder"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=0 CC_V4_SCOPED_PREP_ALIAS_BASELINE="$baseline" DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/original_alias_runner.py")
           done
+  broad-isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ["0","1"]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML
+      - name: Full prior native isolated lifecycle plus scoped PREP source evidence
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=${{ matrix.pg }} V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python tests/compact_core_v4_db/run_isolated.py
