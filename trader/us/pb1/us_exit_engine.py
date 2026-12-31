@@ -1461,6 +1461,19 @@ def prepare_exit_position_snapshots(
                 remaining.remove(i)
                 yield i, positions[i]
     _completed_snapshots = []
+    # The optional native WS refresh spends at most 0.5s cumulative IPC
+    # budget per full pass, not 0.5s per holding. It introduces no REST and
+    # preserves the already-obtained policy quote on any unknown proof.
+    _native_refresh_reader = getattr(provider,"refresh_native_exit_quote",None)
+    _native_refresh_requested = (
+        _pool is not None and advance_soft_confirmation
+        and callable(_native_refresh_reader)
+        and os.getenv("WSL_RUN_MARKET","").upper()=="US"
+        and os.getenv("KIS_ENV","").lower()=="practice"
+        and os.getenv("US_ORDER_ARMED","0").lower() in {"1","true","yes","on"}
+        and os.getenv("US_EXIT_NATIVE_WS_REFRESH_ENABLED","1")=="1"
+    )
+    _native_refresh_remaining = .5
     try:
         for _position_index, original_pos in _position_order():
             _snapshot_start_mono = time.monotonic()
@@ -1504,6 +1517,8 @@ def prepare_exit_position_snapshots(
                 exchange = "NASDAQ"
             _quote_started_mono = time.monotonic()
             price_data = None  # isolate each symbol's quote evidence
+            _native_coverage_required = False
+            _native_coverage_proof = None
             try:
                 if hasattr(provider, "get_current_price"):
                     price_data = (
@@ -1529,6 +1544,36 @@ def prepare_exit_position_snapshots(
                             _quote_elapsed_ms = (time.monotonic() - _quote_started_mono) * 1000.0
                             _observe_snapshot_outcome("SKIP", "quote_stale")
                             continue
+                        if (_native_refresh_requested
+                                and price_data.get("source")=="KIS_WEBSOCKET_COLLECTOR"):
+                            _native_coverage_required = True
+                            _refresh_start = time.monotonic()
+                            _budget = min(.05,_native_refresh_remaining)
+                            # Never spend refresh IPC while the original
+                            # shared prefetch cohort is still unresolved.
+                            # That could displace another holding at its
+                            # existing quote deadline. Proof-only read of
+                            # the original quote remains available.
+                            if any(not f.done() for f in _quote_futures.values()):
+                                _budget = 0.0
+                            _ctx = getattr(provider,"_tick_context",None)
+                            if callable(getattr(_ctx,"remaining_sec",None)):
+                                _budget = min(_budget,max(0.0,float(_ctx.remaining_sec())-.1))
+                            _original_quote = price_data
+                            try:
+                                price_data,_native_coverage_proof = _native_refresh_reader(
+                                    price_data,symbol,exchange,
+                                    monotonic_deadline=_refresh_start+max(0.0,_budget))
+                            except Exception:
+                                price_data,_native_coverage_proof = _original_quote,None
+                            finally:
+                                _refresh_elapsed=time.monotonic()-_refresh_start
+                                _native_refresh_remaining=max(0.0,_native_refresh_remaining-_refresh_elapsed)
+                            logger.info("[US_EXIT][NATIVE_WS_REFRESH] symbol=%s result=%s elapsed_ms=%.2f",
+                                symbol, ("REFRESHED" if price_data is not _original_quote
+                                         else "ORIGINAL_NATIVE_PROVEN" if _native_coverage_proof
+                                         else "RETAIN_EXISTING_FALLBACK"),
+                                _refresh_elapsed*1000.0)
                         current_price = float(price_data.get("last") or price_data.get("price") or 0)
                     else:
                         current_price = float(price_data or 0)
@@ -1571,6 +1616,11 @@ def prepare_exit_position_snapshots(
                 "received_at_utc": datetime.now(timezone.utc).isoformat(),
                 "quality": str(_quote_fields.get("_quote_quality") or _quote_fields.get("quality") or "UNVERIFIED"),
             }
+            if _native_coverage_required:
+                # This is diagnostic/coverage proof only. Receipt-age policy
+                # fallback must not become a native-source coverage proof.
+                pos["exit_quote_evidence"]["native_clock_required"] = True
+                pos["exit_quote_evidence"]["native_clock_proof"] = _native_coverage_proof
             if current_price <= 0:
                 logger.debug("[US_EXIT][SKIP] symbol=%s reason=price_nonpositive price=%.4f", symbol, current_price)
                 _observe_snapshot_outcome("SKIP", "price_nonpositive")
