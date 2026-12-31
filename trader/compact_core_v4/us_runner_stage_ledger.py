@@ -176,13 +176,17 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
         filters=[aa.c.market==rr.c.market,aa.c.account_id==rr.c.account,
             tt.c.client_order_key==rr.c.client_key,tt.c.requested_qty==rr.c.requested]
         if target:filters.append(g._where(rr,physical))
-        if foreign:filters.append(sa.or_(aa.c.market!="US",aa.c.account_id!=account))
+        if foreign:filters.extend((sa.or_(aa.c.market!="US",aa.c.account_id!=account),
+            aa.c.market.in_(("US","KR")),aa.c.env=="practice",aa.c.account_id!="",
+            aa.c.strategy_owner!="",rr.c.symbol!="",~rr.c.action_key.in_(keys)))
         for lhs,rhs in ((rr.c.attempt_id,attempt),(rr.c.action_key,action),(rr.c.client_key,client),
                         (aa.c.trade_date,day),(aa.c.trading_epoch_id,epoch),
                         (aa.c.lifecycle_id,life),(aa.c.strategy_owner,owner),(aa.c.env,env)):
             if rhs is not None:filters.append(lhs==rhs)
         if runner:filters.extend((aa.c.strategy_owner=="US_STANDARD",aa.c.lifecycle_id==cycle,
-                                aa.c.action.in_(ACTIONS)))
+            aa.c.action_instance==contract_sha,aa.c.action.in_(ACTIONS),
+            sa.or_(*(sa.and_(aa.c.action=="SELL:"+st,rr.c.client_key==key)
+                for st,key in zip(STAGES,clients)))))
         if stage is not None:filters.append(aa.c.action==sa.literal("SELL:")+stage)
         if receipt_identity is not None:
             b=receipt_identity
@@ -192,6 +196,12 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
                 aa.c.action==b["action"].as_string(),aa.c.action_instance.is_not_distinct_from(b["action_instance"].as_string()),
                 sa.cast(aa.c.trade_date,sa.String)==b["trade_date"].as_string()))
         return sa.exists(sa.select(sa.literal(1)).select_from(source).where(*filters).correlate(*outer))
+    def scoped_action(outer,key):
+        aa=a.alias()
+        return sa.exists(sa.select(sa.literal(1)).select_from(aa).where(
+            aa.c.action_key==key,aa.c.market=="US",aa.c.account_id==account,
+            aa.c.strategy_owner=="US_STANDARD",aa.c.lifecycle_id==cycle,aa.c.action.in_(ACTIONS)
+            ).correlate(*outer))
     def proof_scope(table,body):
         d=body["data"];ss=d["scope"]
         native=sa.and_(ss[0].as_string()=="US",ss[1].as_string()==scope.account,d["cycle"].as_string()==cycle)
@@ -204,11 +214,12 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
     flags=[
         has(p,pd,~proof_link),
         has(r,g._where(r,physical),~linked((r,),attempt=r.c.attempt_id,action=r.c.action_key,client=r.c.client_key)),
-        has(k,g._where(k,physical),k.c.side!="BUY",
-            ~linked((k,),attempt=k.c.attempt_id,client=k.c.client_key,day=k.c.trade_date)),
+        has(k,g._where(k,physical),sa.or_(k.c.side!="BUY",k.c.client_key.in_(clients)),
+            sa.or_(k.c.side!="SELL",~linked((k,),attempt=k.c.attempt_id,client=k.c.client_key,day=k.c.trade_date))),
     ]
     ident=rec.c.body["identity"];obs=rec.c.body["observation"]
-    possible_sell=sa.or_(sa.func.coalesce(obs["side"].as_string(),"")!="BUY",ident["action"].as_string().in_(ACTIONS))
+    possible_sell=sa.or_(sa.func.coalesce(obs["side"].as_string(),"")!="BUY",
+        ident["action"].as_string().in_(ACTIONS),obs["client_order_key"].as_string().in_(clients))
     receipt_scope=sa.and_(rec.c.body["attempt_id"].as_string()==rec.c.attempt_id,
         rec.c.body["symbol"].as_string()==rec.c.symbol,obs["side"].as_string()=="SELL",
         obs["market"].as_string()=="US",obs["account_scope"].as_string()==account,
@@ -220,25 +231,27 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
         sa.or_(~sa.func.coalesce(receipt_scope,False),
             ~linked((rec,),attempt=rec.c.attempt_id,client=obs["client_order_key"].as_string(),receipt_identity=ident))))
     for ledger in (applications,evidence):
-        scoped=sa.and_(ledger.c.market=="US",ledger.c.account_scope==account,ledger.c.side=="SELL",
-            sa.or_(sa.and_(ledger.c.position_cycle_id==cycle,ledger.c.strategy_owner=="US_STANDARD"),
+        scoped=sa.and_(ledger.c.market=="US",ledger.c.account_scope==account,
+            sa.or_(sa.and_(ledger.c.side=="SELL",ledger.c.position_cycle_id==cycle,ledger.c.strategy_owner=="US_STANDARD"),
                    ledger.c.client_order_key.in_(clients)))
-        flags.append(has(ledger,scoped,~linked((ledger,),client=ledger.c.client_order_key,
+        flags.append(has(ledger,scoped,sa.or_(ledger.c.side!="SELL",
+            ~linked((ledger,),client=ledger.c.client_order_key,
             day=ledger.c.broker_trade_date,epoch=ledger.c.trading_epoch_id,
-            life=ledger.c.position_cycle_id,owner=ledger.c.strategy_owner,env=ledger.c.env)))
+            life=ledger.c.position_cycle_id,owner=ledger.c.strategy_owner,env=ledger.c.env))))
     # Runner client identity is stable across trade dates. An attempt with
     # this client key and no root is attributable even if its physical row
     # vanished. Valid foreign account roots do not belong to this lifecycle.
     attributed_attempt=sa.or_(linked((t,),attempt=t.c.attempt_id,action=t.c.action_key,
             client=t.c.client_order_key,runner=True),
         linked((t,),attempt=t.c.attempt_id,action=t.c.action_key,client=t.c.client_order_key,target=False,foreign=True))
-    flags.append(has(t,t.c.client_order_key.in_(clients),~attributed_attempt))
+    flags.append(has(t,sa.or_(t.c.client_order_key.in_(clients),scoped_action((t,),t.c.action_key),
+        t.c.action_key.in_(keys)),~attributed_attempt))
     # An exact current action hash or a scoped physical reservation can
     # attribute otherwise unscoped dispatch metadata.
     rr=r.alias()
     mismatched_dispatch=sa.exists(sa.select(sa.literal(1)).select_from(rr).where(
         g._where(rr,physical),rr.c.attempt_id==j.c.attempt_id,rr.c.action_key!=j.c.action_key).correlate(j))
-    flags.append(has(j,sa.or_(mismatched_dispatch,sa.and_(j.c.action_key.in_(keys),
+    flags.append(has(j,sa.or_(mismatched_dispatch,sa.and_(sa.or_(j.c.action_key.in_(keys),scoped_action((j,),j.c.action_key)),
         ~linked((j,),attempt=j.c.attempt_id,action=j.c.action_key,runner=True)))))
     # Existing outcome table has an exact client and an original event (or
     # their absence is uncertainty). Decode only the original scoped JSON
@@ -253,7 +266,7 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
     from .durable_decision_inbox import IsolatedDurableDecisionInbox
     lane=IsolatedDurableDecisionInbox.key(scope,Lane.PB1_PROTECTION)
     event_scope=sa.and_(e.c.symbol==symbol,sa.or_(e.c.lane_key==lane,sa.and_(event_market=="US",event_account==scope.account)))
-    exact_client=sa.or_(o.c.client_key.in_(clients),o.c.action_key.in_(keys))
+    exact_client=sa.or_(o.c.client_key.in_(clients),o.c.action_key.in_(keys),scoped_action((o,e),o.c.action_key))
     exact_target=linked((o,e),attempt=o.c.attempt_id,action=o.c.action_key,client=o.c.client_key,runner=True)
     exact_foreign=linked((o,e),attempt=o.c.attempt_id,action=o.c.action_key,client=o.c.client_key,target=False,foreign=True)
     event_link=linked((o,e),attempt=o.c.attempt_id,action=o.c.action_key,client=o.c.client_key)

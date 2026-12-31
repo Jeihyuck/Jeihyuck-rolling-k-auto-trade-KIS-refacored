@@ -82,7 +82,9 @@ class NativeRunnerOrphan(runner.USRunnerStageLedger):
             if db.dialect.name=="postgresql":self.assertTrue(primary_fk)
             # Actual surviving original evidence, each isolated in its own
             # rollback savepoint. Never disable FK or mutate any live data.
-            for keep in (None,"reservation","proof","ack","dispatch","receipt","outcome","application","evidence"):
+            for case in (None,"reservation","proof","ack","dispatch","receipt","outcome","application","evidence",
+                    "ack_as_buy","receipt_as_buy","application_as_buy","evidence_as_buy"):
+                keep=case.removesuffix("_as_buy") if case is not None else None
                 tx=db.begin_nested()
                 try:
                     self.erase_root(db,p)
@@ -92,6 +94,17 @@ class NativeRunnerOrphan(runner.USRunnerStageLedger):
                     for name,(table,where) in self.witness_tables(receipt).items():
                         self.assertEqual(1 if keep is None or name==keep else 0,
                             db.execute(sa.select(sa.func.count()).select_from(table).where(where)).scalar_one(),name)
+                    if case is not None and case.endswith("_as_buy"):
+                        # A malformed BUY-shaped record cannot hide the
+                        # exact stable Runner SELL client identity.
+                        table,where=self.witness_tables(receipt)[keep]
+                        if keep=="receipt":
+                            from trader.compact_core_v4.settlement_inbox import _digest
+                            raw=db.execute(sa.select(table.c.body).where(where)).scalar_one()
+                            body=raw|{"identity":raw["identity"]|{"action":"BUY:IMPORTED"},
+                                "observation":raw["observation"]|{"side":"BUY"}}
+                            self.assertEqual(1,db.execute(table.update().where(where).values(body=body,digest=_digest(body))).rowcount)
+                        else:self.assertEqual(1,db.execute(table.update().where(where).values(side="BUY")).rowcount)
                     stage=self.expect_orphan(db)
                     # Exclusion of the deleted current action cannot erase
                     # independently retained actual outcome evidence.
@@ -102,7 +115,7 @@ class NativeRunnerOrphan(runner.USRunnerStageLedger):
                         proposal=propose_us_runner(item,**(inputs|dict(holdings=hp,stage=stage)))
                         self.assertEqual(BASELINE,proposal.proof is not None)
                         if BASELINE:self.assertEqual("PROFIT_DEFENSE_PARTIAL",proposal.proof.stage)
-                    tested.append(keep or "all_original")
+                    tested.append(case or "all_original")
                 finally:tx.rollback()
                 self.assertEqual(before,self.stage_in(db))
             self.assertEqual((5,Decimal("522.50")),(self.economic_rows(db,applications)[0]["applied_qty"],
@@ -110,6 +123,29 @@ class NativeRunnerOrphan(runner.USRunnerStageLedger):
         self.assertEqual(before,self.ledger())
         print("RUNNER_SCOPED_ORPHAN_WITNESSES",dict(baseline=BASELINE,retained=tested,primary_fk=primary_fk,
             rollback=True,actual_native_full=5,repeat_proposed=BASELINE,duplicate=0),flush=True)
+
+    def test_excluded_current_action_cannot_ignore_extra_wrong_client_attempt(self):
+        p=self.reserve_fixture()
+        before=self.ledger(exclude_action_key=p.identity.action_key)
+        self.assertEqual(("NOT_TRIGGERED","NOT_TRIGGERED"),(before.partial,before.final))
+        with self.engine.begin() as db:
+            t=self.g.attempts
+            original=dict(db.execute(sa.select(t).where(t.c.attempt_id=="runner-part")).mappings().one())
+            db.execute(t.insert().values(**(original|dict(attempt_id="extra-unlinked-runner",
+                attempt_no=original["attempt_no"]+1,client_order_key="wrong-client-extra-runner",attempt_state="CREATED",
+                cumulative_filled_qty=None,authoritative=False))))
+            self.expect_orphan(db,exclude_action_key=p.identity.action_key)
+        if not BASELINE:
+            self.assertIsNone(self.rt.arm_sell(identity=p.identity,symbol=self.sym,attempt_id="runner-part",
+                writer_term=1,custody_snapshot_id="snap",verified_fresh_quote=True))
+        with self.engine.begin() as db:
+            self.assertEqual(0,db.execute(sa.select(sa.func.count()).select_from(self.g.dispatch_journal)).scalar_one())
+            self.assertEqual(1,db.execute(sa.select(sa.func.count()).select_from(self.g.reservations)).scalar_one())
+            self.assertEqual(1,db.execute(self.g.attempts.delete().where(self.g.attempts.c.attempt_id=="extra-unlinked-runner")).rowcount)
+        self.assertEqual(before,self.ledger(exclude_action_key=p.identity.action_key))
+        self.settle(p);self.assertEqual("DONE",self.ledger().partial)
+        print("RUNNER_SCOPED_EXCLUDED_EXTRA_ATTEMPT",dict(baseline=BASELINE,extra_attempt_ignored=BASELINE,
+            fresh_original_once=True,duplicates=0),flush=True)
 
     def test_exact_foreign_history_and_truly_unattributed_dispatch_are_not_global_denials(self):
         p=self.reserve_fixture();self.settle(p)
