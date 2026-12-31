@@ -162,7 +162,7 @@ class IsolatedRecoveryScheduler:
         # exact pre-selection cursor, including multi-target batches; unlike
         # verified crash abandonment no first-slot guess is justified.
         source_deferred=any(x in ("BALANCE_READ_ACTIVE","BALANCE_RETRY_DEFERRED","BALANCE_WRITER_FENCED",
-                                  "BALANCE_PHYSICAL_RELEASE_UNPROVEN") for x in outcomes)
+                                  "BALANCE_PHYSICAL_RELEASE_UNPROVEN","BALANCE_PHYSICAL_PROCESS_UNPROVEN") for x in outcomes)
         last=batch.targets[0].attempt_id
         for target,outcome in zip(batch.targets,outcomes):
             if outcome=="NOT_ATTEMPTED_BUDGET":break

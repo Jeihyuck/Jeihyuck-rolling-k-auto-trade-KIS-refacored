@@ -33,8 +33,13 @@ class RecoverySourceUnavailable(RuntimeError):
     """The isolated adapter could not obtain a complete authenticated source."""
 
 
+def _utc_now():
+    """Original aware realtime clock; module-level for spawn workers."""
+    return datetime.now(timezone.utc)
+
+
 class IsolatedBoundaryRecovery:
-    def __init__(self, gateway, *, read_balance, read_original, now=lambda:datetime.now(timezone.utc)):
+    def __init__(self, gateway, *, read_balance, read_original, now=_utc_now):
         if not isinstance(gateway,IsolatedReservationGateway) or not all(callable(x) for x in (read_balance,read_original,now)):
             raise ValueError("isolated gateway and read adapters required")
         self.g=gateway
@@ -74,7 +79,7 @@ class IsolatedBoundaryRecovery:
         budget.require(stage+"_received")
         return value,started,self.now()
 
-    def recover(self, *, scope: Scope, targets: tuple[RecoveryTarget,...], budget: BoundaryRecoveryBudget):
+    def recover(self, *, scope: Scope, targets: tuple[RecoveryTarget,...], budget: BoundaryRecoveryBudget, _process_owner=None):
         if (not isinstance(scope,Scope) or not isinstance(budget,BoundaryRecoveryBudget)
                 or not isinstance(targets,tuple) or len(targets)>4):
             raise ValueError("isolated bounded targets required")
@@ -122,7 +127,7 @@ class IsolatedBoundaryRecovery:
             for i,_,_ in eligible:results[i]="BALANCE_WRITER_FENCED"
             return tuple(results)
         try:
-            physical,value=arbiter.run_boundary_balance(scope=scope,writer_term=term,budget=budget,
+            physical,value=arbiter.run_boundary_balance(scope=scope,writer_term=term,budget=budget,_process_owner=_process_owner,
                 read=lambda:self._read(self.read_balance,"balance",budget,market=scope.market,account_scope=account,
                                        epoch=scope.epoch,trade_date=scope.trading_date))
             if physical!="BALANCE_PHYSICAL_READ_RETURNED":

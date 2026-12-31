@@ -4,7 +4,9 @@ This is a bounded invocation adapter, not a production process supervisor:
 the caller runs each lane from its own worker. No transport, async cancellation,
 clock-based takeover or economic authority is added. A blocked synchronous
 source keeps its exact lease until it actually returns or the owner is proved
-stopped by the existing scheduler API.
+stopped by the existing scheduler API. Explicit isolated process mode binds
+the boundary lane to an owned child and actual wait result, not a live
+scheduler or an external owner lookup.
 """
 from dataclasses import dataclass
 from math import isfinite
@@ -17,6 +19,7 @@ from .us_receipt_runtime import IsolatedUSReceiptRuntime
 from .receipt_recovery_lanes import IsolatedReceiptRecoveryLanes
 from .recovery_budget import BoundaryRecoveryBudget
 from .recovery_scheduler import IsolatedRecoveryScheduler,ScheduledRecoveryResult
+from .recovery_process_supervisor import IsolatedRecoveryProcessSupervisor
 
 
 @dataclass(frozen=True)
@@ -56,20 +59,27 @@ class _Cadence:
 class IsolatedRecoveryCadence:
     def __init__(self,*,receipt_runtime,boundary_worker,owner_generation,phase,
                  current_interval,audit_interval,boundary_interval,
-                 bookkeeping_seconds=2.0,clock=monotonic):
+                 bookkeeping_seconds=2.0,clock=monotonic,supervise_boundary_process=False):
         if (type(receipt_runtime) not in (IsolatedKRReceiptRuntime,IsolatedUSReceiptRuntime)
                 or type(boundary_worker) is not IsolatedBoundaryRecovery
                 or boundary_worker.g is not receipt_runtime.g
                 or not isinstance(owner_generation,str) or not owner_generation
                 or phase not in ("AM_START","CLOSE") or not callable(clock)
                 or type(bookkeeping_seconds) not in (int,float) or not isfinite(bookkeeping_seconds)
-                or not .25<bookkeeping_seconds<=10):
+                or not .25<bookkeeping_seconds<=10
+                or type(supervise_boundary_process) is not bool
+                or (supervise_boundary_process and clock is not monotonic)):
             raise ValueError("one isolated native scope, owner and boundary budget required")
         self._scope=receipt_runtime.scope
         self._runtime=receipt_runtime;self._worker=boundary_worker
         self._owner=owner_generation;self._phase=phase;self._bookkeeping_seconds=bookkeeping_seconds
         self._clock=clock;self._lanes=IsolatedReceiptRecoveryLanes(receipt_runtime)
         self._scheduler=IsolatedRecoveryScheduler(receipt_runtime.g)
+        # Explicit isolated process mode. The child owns only boundary
+        # recovery; current receipt and audit lanes are unchanged. Never
+        # combine a virtual caller clock with a physical process deadline.
+        self._supervisor=(IsolatedRecoveryProcessSupervisor(self._scheduler,scope=self._scope,
+            phase=phase,bookkeeping_seconds=bookkeeping_seconds) if supervise_boundary_process else None)
         self._current=_Cadence(current_interval,clock)
         self._audit=_Cadence(audit_interval,clock)
         self._boundary=_Cadence(boundary_interval,clock)
@@ -93,6 +103,13 @@ class IsolatedRecoveryCadence:
     def run_boundary(self):
         self._check_scope()
         def invoke():
+            if self._supervisor is not None:
+                if self._supervisor.pending:
+                    # Retry only wait/closure or exact terminal bookkeeping,
+                    # never select a second recovery batch during ambiguity.
+                    return self._supervisor.poll_stopped()
+                return self._supervisor.run(read_balance=self._worker.read_balance,
+                    read_original=self._worker.read_original,now=self._worker.now)
             if self._pending_completion is not None:
                 pending=self._pending_completion
                 finish=self._scheduler.complete(batch=pending.batch,outcomes=pending.outcomes,
