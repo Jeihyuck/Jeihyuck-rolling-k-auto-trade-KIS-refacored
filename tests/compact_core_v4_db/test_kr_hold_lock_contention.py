@@ -249,7 +249,7 @@ class KRHoldLockContention(unittest.TestCase):
         self.assertEqual(CANONICAL,exact_kr_completion(h.rt,claim,1))
         self.assertEqual([],h.fake.requests)
         self.assertEqual(before_counts,(h.count(h.rt._sell.outcomes),h.count(h.g.reservations),h.count(h.g.dispatch_journal)))
-        h.t.now+=timedelta(seconds=1);h.wave=84534 if tamper else 84533
+        h.t.now+=timedelta(seconds=1);h.wave=84535 if RACE_BASELINE else 84534 if tamper else 84533
         h.push(symbol,94);h.w.t+=.1
         self.assertEqual(1,h.w.bridge.receive_step(received_at=h.t.now,now_mono=h.w.t).queued)
         self.assertEqual("QUEUED",h.w.bridge.dispatch_one(symbol))
