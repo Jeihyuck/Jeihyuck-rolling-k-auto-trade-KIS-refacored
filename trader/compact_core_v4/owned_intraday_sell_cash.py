@@ -71,6 +71,13 @@ def _candidate(db,rt):
     for t in (g.reservations,b.reserved):
         if db.execute(sa.select(t.c.attempt_id).where(g._where(t,key),t.c.terminal.is_(False)).limit(1)).first():return None
     r,a,t,k,rr,j=g.reservations,g.actions,g.attempts,g.ack_bindings,g.receipts,g.dispatch_journal
+    # Account-wide cash refresh cannot distinguish an earlier full-zero
+    # liquidation already included in an explicit manual journal: that
+    # journal retains a digest, not the original proof body per order.
+    # Do not let this positive-only worker indirectly automate that zero.
+    if db.execute(sa.select(a.c.action_key).where(a.c.env=="practice",a.c.market=="US",a.c.account_id==key["account"],
+            a.c.trading_epoch_id==scope.epoch,a.c.trade_date==scope.trading_date,a.c.strategy_owner=="US_STANDARD",
+            a.c.action=="SELL:HARD_STOP_FULL_EXIT",a.c.action_state=="SATISFIED").limit(1)).first():return None
     if db.execute(sa.select(rr.c.digest).where(g._where(rr,key),rr.c.state.in_(("PENDING","CONFLICT"))).limit(1)).first():return None
     if db.execute(sa.select(a.c.action_key).where(a.c.env=="practice",a.c.market=="US",a.c.account_id==key["account"],
             sa.or_(a.c.active_attempt_id.is_not(None),a.c.action_state.in_(("IN_FLIGHT","UNCERTAIN")))).limit(1)).first():return None

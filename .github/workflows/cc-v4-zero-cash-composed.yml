@@ -43,16 +43,19 @@ jobs:
           for file in balance_poll.py us_new_holding_admission.py custody_refresh.py us_prepared_protection.py; do
             test "$(git rev-parse HEAD:trader/compact_core_v4/$file)" = "$(git rev-parse "$ZERO":trader/compact_core_v4/$file)"
           done
-          test "$(git diff --name-only "$BASE" HEAD -- trader migrations | wc -l)" = 7
+          test "$(git diff --name-only "$BASE" HEAD -- trader migrations | wc -l)" = 8
           git diff --name-only "$BASE" HEAD -- trader migrations
           git worktree add --detach "$RUNNER_TEMP/z-old" "$ZERO"
           git worktree add --detach "$RUNNER_TEMP/z-new" HEAD
           git worktree add --detach "$RUNNER_TEMP/z-prior" 43db68a2f7d45caa82a3ef04c83ae2ad2f4a1e3a
+          git worktree add --detach "$RUNNER_TEMP/z-mixed" 4f9caea5215bf0946254a1f60aacdcd904b0bf7a
           cp validation/test_owned_intraday_sell_cash_baseline.py validation/test_owned_zero_paired_prior.py "$RUNNER_TEMP/z-old/tests/compact_core_v4_db/"
           cp validation/test_owned_intraday_sell_cash_baseline.py validation/test_owned_zero_cash_composed.py validation/test_owned_intraday_sell_cash_worker.py "$RUNNER_TEMP/z-new/tests/compact_core_v4_db/"
           git show ee2d1212755cdd375d1f1ab3b0601904a56531f2:trader/compact_core_v4/us_prepared_protection.py > "$RUNNER_TEMP/z-new/trader/compact_core_v4/_zero_old_gate.py"
           cp validation/test_owned_intraday_sell_cash_baseline.py validation/test_owned_zero_ready_prior.py "$RUNNER_TEMP/z-prior/tests/compact_core_v4_db/"
           git show 43db68a2f7d45caa82a3ef04c83ae2ad2f4a1e3a:validation/test_owned_zero_cash_composed.py > "$RUNNER_TEMP/z-prior/tests/compact_core_v4_db/test_owned_zero_cash_composed.py"
+          cp validation/test_owned_intraday_sell_cash_baseline.py validation/test_owned_zero_cash_composed.py "$RUNNER_TEMP/z-mixed/tests/compact_core_v4_db/"
+          git -C "$RUNNER_TEMP/z-mixed" diff --exit-code HEAD -- trader migrations
           git -C "$RUNNER_TEMP/z-prior" diff --exit-code HEAD -- trader migrations
           git -C "$RUNNER_TEMP/z-old" diff --exit-code HEAD -- trader migrations
           git -C "$RUNNER_TEMP/z-new" diff --exit-code HEAD -- trader migrations
@@ -73,19 +76,22 @@ jobs:
               names=["test_owned_zero_paired_prior.OldPairedZeroBaseline.test_old_zero_book_blocks_protection"]
           elif sys.argv[1]=="prior":
               names=["test_owned_zero_ready_prior.PriorZeroReadyBaseline.test_old_changed_ready_identity_was_not_bound"]
+          elif sys.argv[1]=="mixed":
+              names=["test_owned_zero_cash_composed.ComposedZeroTombstone.test_both_modes_manual_full_zero_cash_boundary"]
           else:
               names=["test_owned_zero_cash_composed.ComposedZeroTombstone."+n for n in
                   ("test_current_owned_explicit_zero_composed","test_zero_book_blocked_keeps_protection_receipts","test_zero_stop_after_actual_update_composed",
-                   "test_ready_exact_terminal_and_external_pair_denied")]
+                   "test_ready_exact_terminal_and_external_pair_denied","test_both_modes_manual_full_zero_cash_boundary")]
               names += ["test_owned_intraday_sell_cash_worker.IntradaySellCashWorkerCandidate."+n for n in
                   ("test_actual_owned_sell_cash","test_source_failure_and_stop_rollback","test_contradictory_terminal_cash_history",
                   "test_blocked_original_book_keeps_custody_protection_and_receipts","test_physical_account_overlap_and_original_book_expiry",
                   "test_old_book_expiry_with_fresh_account_inside_lease","test_dedicated_native_terminal_sell_never_ordinary_cash_trigger",
                   "test_durable_credential_mismatch_rolls_back_cash","test_slow_book_discovery_never_holds_physical_balance")]
           r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
-          assert r.wasSuccessful() and r.testsRun==(13 if sys.argv[1]=="new" else 1) and not r.skipped
+          assert r.wasSuccessful() and r.testsRun==(14 if sys.argv[1]=="new" else 1) and not r.skipped
           PY
-          for arm in old prior new; do
+          for arm in old prior mixed new; do
+            MIXED=0; if [ "$arm" = mixed ];then MIXED=1;fi
             cd "$RUNNER_TEMP/z-$arm"
-            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_BALANCE_CADENCE_LOAD=${{ matrix.load }} V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/z_runner.py" "$arm"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 CC_V4_OLD_MIXED_ZERO_CASH="$MIXED" CC_V4_BALANCE_CADENCE_LOAD=${{ matrix.load }} V4_DISPOSABLE_CI_SCHEMA=1 GITHUB_ACTIONS=true DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 python "$RUNNER_TEMP/z_runner.py" "$arm"
           done
