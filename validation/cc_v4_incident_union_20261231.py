@@ -48,7 +48,8 @@ def resolve_validation_only(root,path):
         expect={
             '    ("CC_V4_US_COVERAGE_REPLAY","test_us_prepared_protection_gate.py"),\n'
             '    ("CC_V4_US_BUY_QUOTE_REPLAY","test_us_prepared_buy_quote.py"),\n'
-            '    ("CC_V4_US_BUY_RETIRE_REPLAY","test_us_prepared_buy_retirement.py")) if os.getenv(flag)=="1"]\n',
+            '    ("CC_V4_US_BUY_RETIRE_REPLAY","test_us_prepared_buy_retirement.py"),\n'
+            '    ("CC_V4_READY_HOLD_REPLAY","test_us_pb1_ready_hold_batch.py")) if os.getenv(flag)=="1"]\n',
             '    ("CC_V4_US_STALE_ENTRY_REPLAY","test_us_stale_entry_retirement.py")) if os.getenv(flag)=="1"]\n',
         }
         assert {a,b}==expect,(a,b)
@@ -56,6 +57,7 @@ def resolve_validation_only(root,path):
             '    ("CC_V4_US_COVERAGE_REPLAY","test_us_prepared_protection_gate.py"),\n'
             '    ("CC_V4_US_BUY_QUOTE_REPLAY","test_us_prepared_buy_quote.py"),\n'
             '    ("CC_V4_US_BUY_RETIRE_REPLAY","test_us_prepared_buy_retirement.py"),\n'
+            '    ("CC_V4_READY_HOLD_REPLAY","test_us_pb1_ready_hold_batch.py"),\n'
             '    ("CC_V4_US_STALE_ENTRY_REPLAY","test_us_stale_entry_retirement.py")) if os.getenv(flag)=="1"]\n'
         )+body[m.end():]
     elif path=="trader/compact_core_v4/native_quote_generation_fence.py":
