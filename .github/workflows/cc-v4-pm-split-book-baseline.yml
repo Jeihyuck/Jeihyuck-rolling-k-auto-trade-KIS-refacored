@@ -65,7 +65,8 @@ jobs:
           test "$(git diff --name-only HEAD -- trader migrations | wc -l)" = 5
           git diff --name-only HEAD -- trader migrations
           git diff --check
-          cp "$GITHUB_WORKSPACE/validation/test_owned_pm_split_sell_book_fixed.py" tests/compact_core_v4_db/
+          cp "$GITHUB_WORKSPACE/validation/test_owned_pm_split_book_fixed.py" tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py
+          test "$(git hash-object tests/compact_core_v4_db/test_owned_pm_split_sell_book_fixed.py)" = a872ecc7beaaa6bf86d0a0f3547215a4ce963d7b
           python - tests/compact_core_v4_db/test_legacy_owned_pm_candidate.py <<'PY'
           import pathlib,sys
           p=pathlib.Path(sys.argv[1]);s=p.read_text()
