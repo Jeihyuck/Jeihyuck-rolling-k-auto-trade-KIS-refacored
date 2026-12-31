@@ -1,5 +1,7 @@
 name: US Stage4 Completed TP Claim Replay
 on:
+  push:
+    branches: [validation-us-c-d-claim-proof-20261231]
   pull_request:
     branches: [dual-agent]
     paths:

@@ -337,8 +337,11 @@ class DurableExecutionClaimRepo:
         cumulative_filled_qty: int | None,
         authoritative: bool,
         _conn: Any = None,
+        _native_us_tp_pre_io: dict | None = None,
         _verified_us_terminal_sell_scope: Any = None,
     ) -> ExecutionClaimSnapshot:
+        if _native_us_tp_pre_io is not None and _verified_us_terminal_sell_scope is not None:
+            raise ValueError("US_CLAIM_MUTUALLY_EXCLUSIVE_OBSERVATION_PROOFS")
         state = str(state or "").strip().upper()
         if state not in {
             "CREATED", "SUBMITTED", "ACKED", "UNRESOLVED", "PARTIALLY_FILLED",
@@ -357,6 +360,7 @@ class DurableExecutionClaimRepo:
                     identity, attempt_id=attempt_id, state=state,
                     cumulative_filled_qty=cumulative_filled_qty,
                     authoritative=authoritative, _conn=conn,
+                    _native_us_tp_pre_io=_native_us_tp_pre_io,
                     _verified_us_terminal_sell_scope=_verified_us_terminal_sell_scope,
                 )
         conn = _conn
@@ -397,8 +401,77 @@ class DurableExecutionClaimRepo:
             and state == "FILLED" and authoritative
             and observed_qty is not None
         )
+        # Exact production native US_STANDARD TP CREATED -> SUBMITTED
+        # callback only. Do not substitute a terminal receipt witness, a
+        # previously read row or an account/strategy scope inferred from key.
+        # Even if the newer attempt is still IN_FLIGHT, a stale/superseded or
+        # newly uncertain attempt cannot be relabeled SUBMITTED at this gate.
+        native_tp = bool(_native_us_tp_pre_io is not None and conn.dialect.name == "postgresql"
+            and actions.name == "us_execution_claims"
+            and os.getenv("WSL_RUN_MARKET", "").strip().upper() == "US"
+            and os.getenv("KIS_ENV") == "practice")
+        if native_tp and (
+            action_row is None or not isinstance(identity, SemanticActionIdentity)
+            or not isinstance(_native_us_tp_pre_io,dict)
+            or not isinstance(_native_us_tp_pre_io.get("client_order_key"),str)
+            or not _native_us_tp_pre_io["client_order_key"].strip()
+            or type(_native_us_tp_pre_io.get("requested_qty")) is not int
+            or _native_us_tp_pre_io["requested_qty"] < 1
+            or state != "SUBMITTED" or authoritative or observed_qty is not None
+            or str(action_row["env"]).lower() != "practice"
+            or str(action_row["market"]).upper() != "US"
+            or str(action_row["strategy_owner"]).upper() != "US_STANDARD"
+            or str(action_row["action"]).lower() not in {
+                 "tp1","tp2","tp3","take_profit_tp1","take_profit_tp2","take_profit_tp3"}
+            or any(str(action_row[k]).strip().upper() != str(getattr(identity,k)).strip().upper()
+                   for k in ("env","market","strategy_owner","action"))
+            or any(str(action_row[k]).strip() != str(getattr(identity,k)).strip()
+                   for k in ("account_id","trading_epoch_id","lifecycle_id"))
+            or str(action_row.get("action_instance") or "") != str(identity.action_instance or "")
+            or action_row.get("trade_date") != identity.trade_date
+            or str(action_row["action_state"]) != "IN_FLIGHT"
+            or str(action_row.get("active_attempt_id") or "") != str(attempt_id)
+        ):
+            raise RuntimeError("US_TP_NATIVE_SUBMIT_ACTION_FENCED")
+        native_tp_compact = native_tp and os.getenv("US_TP_SUBMITTED_HISTORY_PROJECTION", "0") == "1"
         statement = sa.select(attempts)
-        if compact_history:
+        if native_tp_compact:
+            from sqlalchemy.dialects.postgresql import array, ARRAY
+            history = attempts.alias("native_tp_attempt_history")
+            other = history.c.attempt_id != str(attempt_id)
+            prior_valid = sa.and_(
+                history.c.authoritative.is_(True),
+                history.c.requested_qty>0,
+                sa.or_(
+                    sa.and_(history.c.attempt_state=="ABANDONED_PRE_SUBMIT",
+                           sa.func.coalesce(history.c.cumulative_filled_qty,0)==0),
+                    sa.and_(history.c.attempt_state.in_(("CANCELLED_ZERO_FILL","REJECTED_EXPLICIT")),
+                           history.c.cumulative_filled_qty.is_not(None),
+                           history.c.cumulative_filled_qty==0),
+                    sa.and_(history.c.attempt_state=="CANCELLED_PARTIAL_FILL",
+                           history.c.cumulative_filled_qty.is_not(None),
+                           history.c.cumulative_filled_qty>0,
+                           history.c.cumulative_filled_qty<history.c.requested_qty),
+                )
+            )
+            # The action lock prevents another legitimate attempt writer
+            # from reordering the history. The target attempt and complete
+            # previous-attempt aggregate share an actual current snapshot.
+            native_history_projection = sa.select(sa.cast(array([
+                sa.func.max(history.c.attempt_no),
+                sa.func.count().filter(other),
+                sa.func.coalesce(sa.func.sum(
+                    sa.cast(history.c.cumulative_filled_qty, sa.Numeric)
+                ).filter(other), 0),
+                sa.func.count().filter(other,sa.not_(prior_valid)),
+                sa.func.min(history.c.attempt_no),
+            ]), ARRAY(sa.Numeric))).select_from(history).where(
+                history.c.action_key == key
+            ).scalar_subquery()
+            statement = statement.add_columns(
+                native_history_projection.label("_us_tp_submit_history"),
+            )
+        elif compact_history:
             from sqlalchemy.dialects.postgresql import array, ARRAY
             history = attempts.alias("claim_history")
             other = history.c.attempt_id != str(attempt_id)
@@ -423,6 +496,8 @@ class DurableExecutionClaimRepo:
             attempts.c.attempt_id == str(attempt_id),
         ).with_for_update()).mappings().one_or_none()
         if action_row is None or attempt_row is None:
+            if native_tp:
+                raise RuntimeError("US_TP_NATIVE_SUBMIT_ATTEMPT_FENCED")
             raise RuntimeError("execution action or submit attempt not found")
         us_history = None
         if us_terminal_replay:
@@ -432,7 +507,13 @@ class DurableExecutionClaimRepo:
                 us_history = fresh_history(
                     conn,action_key=key,scope=_verified_us_terminal_sell_scope,
                 )
-        if us_history is not None:
+        if native_tp_compact:
+            native_history = attempt_row["_us_tp_submit_history"]
+            if (not isinstance(native_history,(list,tuple)) or len(native_history)!=5
+                    or native_history[0] is None or native_history[4] is None):
+                raise RuntimeError("US_TP_NATIVE_SUBMIT_HISTORY_UNVERIFIED")
+            superseded = int(native_history[0]) != int(attempt_row["attempt_no"])
+        elif us_history is not None:
             superseded = us_history[0] != str(attempt_id)
         elif compact_history:
             history_projection = attempt_row["_kr_attempt_history"]
@@ -451,6 +532,15 @@ class DurableExecutionClaimRepo:
             superseded = str(latest_id) != str(attempt_id)
         requested = int(attempt_row["requested_qty"])
         previous = attempt_row["cumulative_filled_qty"]
+        if native_tp and (
+            superseded or int(attempt_row["attempt_no"])<1
+            or str(attempt_row["attempt_state"]) != "CREATED"
+            or attempt_row.get("authoritative") is not False
+            or previous not in (None,0)
+            or str(attempt_row.get("client_order_key") or "") != _native_us_tp_pre_io["client_order_key"]
+            or requested != _native_us_tp_pre_io["requested_qty"]
+        ):
+            raise RuntimeError("US_TP_NATIVE_SUBMIT_ATTEMPT_FENCED")
         if observed_qty is not None and observed_qty > requested:
             raise ValueError("cumulative fill quantity exceeds submitted quantity")
         if state == "REJECTED_EXPLICIT" and authoritative and observed_qty is None:
@@ -506,7 +596,37 @@ class DurableExecutionClaimRepo:
         # Every attempt is a separate broker order.  The historic
         # filled_qty_before_attempt is a snapshot, NOT a live rollup; using
         # it after a late old fill loses economic quantity.
-        if us_history is not None:
+        if native_tp_compact:
+            has_other_attempts = int(native_history[1]) != 0
+            known_other = int(native_history[2])
+            native_bad = int(native_history[3])
+            native_history_contiguous = (int(native_history[4])==1
+                    and int(native_history[1])==int(attempt_row["attempt_no"])-1)
+        elif native_tp:
+            previous_rows = conn.execute(
+                sa.select(attempts.c.attempt_no, attempts.c.attempt_state, attempts.c.authoritative,
+                          attempts.c.requested_qty, attempts.c.cumulative_filled_qty)
+                .where(attempts.c.action_key == key, attempts.c.attempt_id != str(attempt_id))
+            ).mappings().all()
+            has_other_attempts = bool(previous_rows)
+            known_other = sum(int(p["cumulative_filled_qty"]) for p in previous_rows
+                              if p["cumulative_filled_qty"] is not None)
+            def safe_prior(p):
+                if p["authoritative"] is not True or int(p["requested_qty"])<1:
+                    return False
+                qty = p["cumulative_filled_qty"]
+                kind = p["attempt_state"]
+                return (
+                    (kind == "ABANDONED_PRE_SUBMIT" and qty in (0,None))
+                    or (kind in {"CANCELLED_ZERO_FILL","REJECTED_EXPLICIT"} and qty==0)
+                    or (kind == "CANCELLED_PARTIAL_FILL" and qty is not None
+                        and 0 < int(qty) < int(p["requested_qty"]))
+                )
+            native_bad = sum(not safe_prior(p) for p in previous_rows)
+            prior_ordinals=sorted(int(p["attempt_no"]) for p in previous_rows)
+            native_history_contiguous = (len(prior_ordinals)==int(attempt_row["attempt_no"])-1
+                    and all(no==index for index,no in enumerate(prior_ordinals,1)))
+        elif us_history is not None:
             has_other_attempts, known_other = us_history[1], us_history[2]
         elif compact_history:
             has_other_attempts = int(history_projection[1]) != 0
@@ -521,6 +641,12 @@ class DurableExecutionClaimRepo:
             ).scalars().all()
             has_other_attempts = bool(previous_attempts)
             known_other = sum(int(qty) for qty in previous_attempts if qty is not None)
+        if native_tp and (
+            native_bad != 0 or not native_history_contiguous
+            or known_other != int(action_row["filled_qty_before_attempt"])
+            or int(action_row["target_qty"])-known_other != requested
+        ):
+            raise RuntimeError("US_TP_NATIVE_SUBMIT_PRIOR_HISTORY_FENCED")
         total = None if observed_qty is None else known_other + observed_qty
         target = int(action_row["target_qty"])
         overfilled = total is not None and total > target
