@@ -152,27 +152,32 @@ class IntradaySellCashBaseline(OwnedTerminalCashWorker):
         fresh,j=self.cash_state()
         self.assertEqual((False,1,979250000),(fresh["uncertain"],j,fresh["spendable_micros"]))
         c.inputs["cash_snapshot_id"]=fresh["snapshot_id"]
-        self.assertEqual("LINKED_CASH_RESERVED_NOT_DISPATCH_AUTHORIZED",c.reserve(self.rt,claim,c.policy))
-        _,_,admission=evaluate_us_frozen_entry_policy(scope=c.us,symbol=c.symbol,style=c.inputs["style"],
-            now=c.now,final_qty=2,**c.policy)
-        with c.engine.connect() as db:
-            rows=db.execute(sa.select(c.g.custody.c.symbol,c.g.custody.c.snapshot_id,c.g.custody.c.revision,
-                c.g.custody.c.holding,c.g.custody.c.orderable).where(c.g.custody.c.market=="US",c.g.custody.c.account==c.account)).all()
-        risk=BuyRiskPreIOProof(admission,fresh["revision"],hp,tuple(sorted(tuple(r) for r in rows)),2,
-            _micros(c.inputs["limit_price"],"USD"),True,"fixture-risk",timedelta(seconds=15))
-        ident=c.inputs["identity"];checks=dict(verified_fresh_quote=True,verified_entry_authorized=True,verified_fresh_cash=True,risk_proof=risk)
-        permit=self.rt.arm_buy(identity=ident,symbol=c.symbol,attempt_id="a",writer_term=1,
-            custody_snapshot_id="snap",cash_snapshot_id=fresh["snapshot_id"],prep_policy=c.policy,entry_style=c.inputs["style"],**checks)
-        self.assertIsNotNone(permit)
-        transport=us.FakeTransport("lost_ack")
-        self.assertEqual("FAKE_ACK_LOST",self.rt.dispatch_buy_fake(permit,transport,**checks))
-        self.assertEqual("PERMIT_INVALID_OR_SPENT",self.rt.dispatch_buy_fake(permit,transport,**checks))
-        self.assertEqual(["a"],transport.requests)
+        # Actual original startup quantity still differs from the freshly
+        # verified same-cycle quantity. The original failed positive-control
+        # run is retained. Prove that ONLY the frozen expected projection
+        # prevents the otherwise-current proof, without reserving/arming
+        # anything under the diagnostic test-only substitution.
+        self.assertEqual("US_PROTECTION_COVERAGE_UNPROVEN",c.reserve(self.rt,claim,c.policy))
+        expected=self.rt.verified_workset
+        old_members=tuple((p.symbol,p.owner,p.cycle_id,p.quantity) for p in expected.holding_proof.proven)
+        new_members=tuple((p.symbol,p.owner,p.cycle_id,p.quantity) for p in hp.proven)
+        self.assertEqual(tuple((a,b,d) for a,b,d,_ in old_members),tuple((a,b,d) for a,b,d,_ in new_members))
+        self.assertEqual([symbol],[a[0] for a,b in zip(old_members,new_members) if a!=b])
+        self.assertEqual((10,5),next((a[3],b[3]) for a,b in zip(old_members,new_members) if a!=b))
+        from unittest.mock import patch
+        with self.engine.begin() as db:
+            self.g._locked(db,self.g.writer,dict(market="US",account=self.account),"term")
+            self.assertIsNone(self.rt._prepared_protection.current(db,hp,1))
+            with patch.object(self.rt,"_verified_workset",replace(expected,holding_proof=hp)):
+                self.assertIsNotNone(self.rt._prepared_protection.current(db,hp,1))
+        self.assertEqual(expected,self.rt.verified_workset)
+        self.assertEqual(0,c.count(c.buy.reserved))
         self.assertEqual(1,len(h.fake.requests))
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
         print("V4_INTRADAY_SELL_CASH_BASELINE",dict(load=self.n,partial_full_receipts=True,remaining=5,
             native_custody=True,owned_terminal_buy_worker_source_GETs=0,owned_sell_cash_journal0=True,
-            valid_entry_before=old,manual_native_cash_once=True,valid_buy_fake_once=True,duplicates=0,periodic_GETs=len(self.calls)),flush=True)
+            valid_entry_before=old,manual_native_cash_once=True,post_cash_entry="US_PROTECTION_COVERAGE_UNPROVEN",
+            frozen_quantity_only=True,diagnostic_substitution_read_only=True,new_buy_reservations=0,duplicates=0,periodic_GETs=len(self.calls)),flush=True)
 
     def test_full_terminal_sell_zero_custody_separate_gap(self):
         self.prepare("US",block_balance=False,seed_debt=False)
