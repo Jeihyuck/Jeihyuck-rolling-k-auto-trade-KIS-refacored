@@ -5312,6 +5312,302 @@ def test_historical_ack_zero_fill_approval_atomic_concurrent_and_fresh_tp_pg(pg_
     assert current_state()==("CANCELLED","CANCELLED_ZERO_FILL","NOT_TRIGGERED",0,1)
 
 
+def test_historical_ack_boundary_native_readonly_pg(pg_engine, monkeypatch, request):
+    """AM/CLOSE actual scoped DB and native-normalizer path; no live client."""
+    import hashlib
+    import json
+    import time
+    import statistics
+    from collections import Counter
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import inspect, text
+    from trader import account_state
+    from trader.us.db import repos
+    from trader.us.entry_exit_contract import build_us_entry_exit_contract
+    from trader.us.execution import order_journal as journal
+    from trader.us.execution.historical_tp_resolution import digest
+    from trader.us.data_provider import USDataProvider
+
+    import requests
+    def deny_http(*args, **kwargs):
+        pytest.fail("Unexpected authenticated HTTP during read-only fake-broker fixture")
+    monkeypatch.setattr(requests.sessions.Session, "request", deny_http)
+
+    symbol = "TMO"
+    today_date=datetime.now(ZoneInfo("America/New_York")).date()
+    today=today_date.isoformat()
+    source_day=(today_date-timedelta(days=30)).isoformat()
+    buy_day=(today_date-timedelta(days=33)).isoformat()
+    from uuid import uuid4
+    epoch=str(uuid4())
+    raw_account="practice:fixture:ack-boundary"
+    account=hashlib.sha256(raw_account.encode()).hexdigest()
+    life="synthetic-original-legacy-life-ack-boundary"
+    key=f"US_PC_{source_day}_{symbol}_{life}_TAKE_PROFIT_TP1"
+    buy_key, buy_no, sell_no, aid, action = "ack-boundary-original-buy", "00000100", "00000200", "ack-boundary-attempt", "ack-boundary-claim"
+    monkeypatch.setenv("KIS_ENV","practice")
+    monkeypatch.setenv("WSL_RUN_MARKET","US")
+    monkeypatch.setenv("US_SWING_EXIT_MODE","LEGACY_V2")
+    monkeypatch.setattr(account_state,"resolve_env_name",lambda *args,**kw:"practice")
+    monkeypatch.setattr(account_state,"get_account_key",lambda **kw:raw_account)
+    # The fixture writes only a simulated original practice history. The
+    # immutable BUY chain is NOT stubbed; real legacy verifier reads it.
+    contract=build_us_entry_exit_contract({
+        "symbol":symbol,"strategy_owner":"US_STANDARD","book":"SWING_BOOK",
+        "horizon":"SWING_CARRY","entry_reason":"TEST_ORIGINAL_BUY",
+    })
+    buy_meta={"strategy_owner":"US_STANDARD","position_lifecycle_id":"ENTRY:US_STANDARD:"+symbol,
+              "entry_exit_contract":contract,"entry_exit_contract_sha256":contract["sha256"]}
+    fill_meta={**buy_meta,"fill_evidence_type":"KIS_ORDER_CUMULATIVE_ACTUAL","is_synthetic":False}
+    life_meta={"strategy_owner":"US_STANDARD","position_lifecycle_id":life,
+               "entry_exit_contract":contract,"entry_exit_contract_sha256":contract["sha256"]}
+    risk={"lifecycle":{"lifecycle_id":life,"opened_trade_date":buy_day,"is_open":True,
+                       "env":"practice","strategy_owner":"US_STANDARD","account_id":raw_account,
+                       "trading_epoch_id":epoch}}
+    sell_meta={"strategy_owner":"US_STANDARD","position_lifecycle_id":life,
+               "profit_capture_stage":"tp1","trading_epoch_id":epoch,
+               "execution_action_key":action,"submit_attempt_id":aid}
+    with pg_engine.connect() as db:
+        epoch_table_was_present = inspect(db).has_table("trading_epochs")
+    def cleanup_epoch_fixture():
+        with pg_engine.begin() as db:
+            if epoch_table_was_present:
+                db.execute(text("DELETE FROM trading_epochs WHERE env='practice' AND account_id=:account"),
+                           {"account":raw_account})
+            else:
+                db.execute(text("DROP TABLE IF EXISTS trading_epochs"))
+    request.addfinalizer(cleanup_epoch_fixture)
+    with pg_engine.begin() as db:
+        # Use the real active_trading_epoch_id + SQLAlchemy inspect path,
+        # not the older repair fixture's epoch mock.
+        db.execute(text("""
+            CREATE TABLE IF NOT EXISTS trading_epochs(
+                trading_epoch_id UUID PRIMARY KEY,env TEXT NOT NULL,account_id TEXT NOT NULL,
+                status TEXT NOT NULL,reason TEXT NOT NULL,
+                started_at TIMESTAMPTZ DEFAULT NOW(),created_at TIMESTAMPTZ DEFAULT NOW(),
+                ended_at TIMESTAMPTZ)
+        """))
+        db.execute(text("DELETE FROM trading_epochs WHERE env='practice' AND account_id=:account"),
+                   {"account":raw_account})
+        db.execute(text("""INSERT INTO trading_epochs(trading_epoch_id,env,account_id,status,reason)
+                           VALUES(:epoch,'practice',:account,'ACTIVE','ISOLATED_ACK_BOUNDARY_TEST')"""),
+                   {"epoch":epoch,"account":raw_account})
+        db.execute(text("""
+            CREATE TABLE IF NOT EXISTS us_position_risk_state(
+                trade_date DATE NOT NULL,symbol TEXT NOT NULL,
+                soft_stop_breach_count INTEGER NOT NULL DEFAULT 0,
+                first_soft_stop_seen_at TIMESTAMPTZ,last_soft_stop_seen_at TIMESTAMPTZ,
+                lowest_price_since_breach NUMERIC,last_price NUMERIC,last_pnl_pct NUMERIC,
+                state JSONB NOT NULL DEFAULT '{}'::jsonb,updated_at TIMESTAMPTZ DEFAULT NOW(),
+                trading_epoch_id TEXT NOT NULL)
+        """))
+        db.execute(text("DELETE FROM us_position_risk_state WHERE trading_epoch_id=:e"),{"e":epoch})
+        db.execute(text("DELETE FROM us_positions WHERE trading_epoch_id=:e"),{"e":epoch})
+        db.execute(text("""INSERT INTO us_position_risk_state(trade_date,symbol,trading_epoch_id,state)
+                           VALUES(:day,:s,:e,CAST(:state AS jsonb))"""),
+                   {"day":today,"s":symbol,"e":epoch,"state":json.dumps(risk)})
+        db.execute(text("""INSERT INTO us_positions(as_of,symbol,exchange,qty,avg_cost,current_px,meta,trading_epoch_id)
+                           VALUES(:day,:s,'NYSE',5,100,105,CAST(:meta AS jsonb),:e)"""),
+                   {"day":today,"s":symbol,"e":epoch,"meta":json.dumps(life_meta)})
+        for day, order_key, no, side, qty, filled, status, meta in (
+            (buy_day,buy_key,buy_no,"BUY",5,5,"FILLED",buy_meta),
+            (source_day,key,sell_no,"SELL",2,0,"OPEN",sell_meta),
+        ):
+            p={"day":day,"key":order_key,"no":no,"side":side,"qty":qty,"filled":filled,
+               "status":status,"s":symbol,"e":epoch,"price":100 if filled else None,"meta":json.dumps(meta)}
+            db.execute(text("""INSERT INTO us_order_intents(trade_date,client_order_key,symbol,exchange,side,qty,status,meta,trading_epoch_id)
+                               VALUES(:day,:key,:s,'NYSE',:side,:qty,'SENT',CAST(:meta AS jsonb),:e)"""),p)
+            db.execute(text("""INSERT INTO us_orders(trade_date,client_order_key,symbol,exchange,side,qty_requested,
+                               qty_filled,avg_price_usd,order_no,status,dry_run,env,meta,trading_epoch_id)
+                               VALUES(:day,:key,:s,'NYSE',:side,:qty,:filled,:price,:no,:status,false,'practice',
+                                      CAST(:meta AS jsonb),:e)"""),p)
+        db.execute(text("""INSERT INTO us_fills(trade_date,symbol,exchange,side,qty,price_usd,order_no,client_order_key,
+                           filled_at,meta,fill_idempotency_key,trading_epoch_id)
+                           VALUES(:day,:s,'NYSE','BUY',5,100,:no,:key,now(),CAST(:meta AS jsonb),'ack-boundary-buy-fill',:e)"""),
+                   {"day":buy_day,"s":symbol,"no":buy_no,"key":buy_key,"meta":json.dumps(fill_meta),"e":epoch})
+        db.execute(text("""INSERT INTO us_execution_claims(action_key,env,account_id,market,trading_epoch_id,
+                           strategy_owner,lifecycle_id,action,target_qty,cumulative_filled_qty,remaining_target_qty,
+                           filled_qty_before_attempt,active_attempt_id,action_state,claim_conflicts,trade_date)
+                           VALUES(:action,'practice',:account,'US',:e,'US_STANDARD',:cycle,'TP1',2,0,2,0,
+                                  :aid,'IN_FLIGHT',0,:day)"""),
+                   {"action":action,"account":account,"e":epoch,"cycle":life,"aid":aid,"day":source_day})
+        db.execute(text("""INSERT INTO us_execution_attempts(attempt_id,action_key,attempt_no,requested_qty,
+                           client_order_key,cumulative_filled_qty,attempt_state,authoritative)
+                           VALUES(:aid,:action,1,2,:key,0,'ACKED',false)"""),
+                   {"aid":aid,"action":action,"key":key})
+    assert repos._active_us_epoch(required=True)==epoch
+    repos.mark_us_profit_capture_stage(source_day,symbol,"tp1",order_key=key,qty=2,
+        position_lifecycle_id=life,broker_order_no=sell_no,status="OPEN",filled_qty=0,
+        evidence_type="KIS_ORDER_STATUS_ACTUAL")
+    for kind in ("BROKER_CLAIM_PREPARED","BROKER_SUBMIT_STARTED","BROKER_ACK_RECEIVED"):
+        from uuid import uuid4
+        event={"event_id":str(uuid4()),"trade_date":source_day,"event_type":kind,
+               "event_timestamp":datetime.now(timezone.utc).isoformat(),"session":None,
+               "session_run_id":None,"tick_id":None,"client_order_key":key,"submit_attempt_id":aid,
+               "symbol":symbol,"side":"SELL","requested_qty":2,
+               "raw_broker_order_no":sell_no if kind=="BROKER_ACK_RECEIVED" else None,
+               "canonical_broker_order_no":"200" if kind=="BROKER_ACK_RECEIVED" else None,
+               "position_lifecycle_id":life,"profit_capture_stage":"tp1","cumulative_filled_qty":0,
+               "trading_epoch_id":epoch,"idempotency_key":"ack-boundary-"+kind,
+               "payload":{"client_order_key":key,"submit_attempt_id":aid,"symbol":symbol,"side":"SELL",
+                          "exchange":"NYSE","qty":2,"position_lifecycle_id":life,"trading_epoch_id":epoch,
+                          "profit_capture_stage":"tp1","meta":sell_meta}}
+        assert repos.append_us_order_event(event)
+
+    class FakeKisClient:
+        _env = "practice"
+        _cano = "00000000"
+        _acnt_prdt_cd = "01"
+
+        def __init__(self):
+            self.mode = "OPEN"
+            self.balance_complete = True
+            self.calls = []
+            self._last_us_fills_query_evidence = None
+
+        def get_us_today_orders(self, *, trade_date):
+            self.calls.append(("SOURCE_GET", trade_date))
+            assert trade_date in {source_day,buy_day}, trade_date
+            buy = trade_date == buy_day
+            self._last_us_fills_query_evidence = {
+                "complete": True, "us_trade_date":trade_date, "query_id":"fixture-source",
+                "pages":2,"all_symbols":True,"all_sides":True,"all_statuses":True,"all_exchanges":True}
+            if not buy and self.mode == "MISSING":
+                return []
+            filled, remaining, status = {
+                "OPEN":(0,2,"OPEN"),"CANCELLED":(0,0,"CANCELLED"),
+                "PARTIAL":(1,0,"CANCELLED"),"FILLED":(2,0,"FILLED"),
+            }.get(self.mode,(0,2,"OPEN"))
+            if buy:
+                filled,remaining,status = 5,0,"FILLED"
+                # Wrong native BUY price is separately diagnosed; no altered SELL proof.
+            return [{"odno":buy_no if buy else sell_no, "pdno":symbol,
+                     "side":"BUY" if buy else "SELL","ovrs_excg_cd":"NYSE",
+                     "trade_date":trade_date,"submitted_at_utc":trade_date+"T15:00:00+00:00",
+                     "ord_qty":5 if buy else 2, "ft_ccld_qty":filled, "nccs_qty":remaining,
+                     "status":status, "avg_price":101 if buy and self.mode=="WRONG_BUY_PRICE" else 100}]
+
+        def get_us_balance(self, *, force_refresh):
+            assert force_refresh is True
+            self.calls.append(("CUSTODY_GET",today))
+            row={"ovrs_pdno":symbol,"ovrs_excg_cd":"NYSE",
+                 "ovrs_cblc_qty":"5","ord_psbl_qty":"3"}
+            books={v:{"rt_cd":"0","output1":[dict(row)] if v=="NYSE" else []}
+                   for v in ("NASD","NYSE","AMEX")}
+            return {"rt_cd":"0","balance_complete":self.balance_complete,
+                    "balance_authoritative":self.balance_complete,
+                    "failed_exchanges":{} if self.balance_complete else {"AMEX":"UNAVAILABLE"},
+                    "balance_conflicts":[],"raw_count":1,"queried_exchanges":list(books),
+                    "exchange_result_counts":{v:len(b["output1"]) for v,b in books.items()},
+                    "raw_by_exchange":books,"output1":[dict(row)]}
+
+        # The production provider receives only this synthetic object. Any
+        # accidental POST or cancel is an immediate integration test failure.
+        def place_order(self, *args, **kwargs):
+            raise AssertionError("READ_ONLY_BOUNDARY_MUST_NOT_SUBMIT")
+        def cancel_order(self, *args, **kwargs):
+            raise AssertionError("READ_ONLY_BOUNDARY_MUST_NOT_CANCEL")
+
+    client=FakeKisClient()
+    provider=USDataProvider(offline=True,env="practice")
+    provider._offline=False
+    provider._client=client
+    # Isolate the broker construction only; the actual normalizer, source
+    # account/provenance, fresh balance and journal caller execute unchanged.
+    monkeypatch.setattr(provider,"fork_for_stage",lambda **kw:provider)
+
+    def durable_state():
+        with pg_engine.connect() as conn:
+            tables=("us_orders","us_order_intents","us_execution_claims","us_order_events",
+                    "us_fills","us_profit_capture_lifecycle","us_positions","us_position_risk_state")
+            rows={name:sorted(digest(dict(r)) for r in conn.execute(text(
+                f"SELECT * FROM {name} WHERE trading_epoch_id=:epoch"),{"epoch":epoch}).mappings())
+                for name in tables}
+            rows["epoch"]=[digest(dict(r)) for r in conn.execute(text("SELECT * FROM trading_epochs WHERE env=\'practice\' AND account_id=:account"),{"account":raw_account}).mappings()]
+            rows["attempts"]=[digest(dict(r)) for r in conn.execute(text(
+                "SELECT * FROM us_execution_attempts WHERE action_key=:action"),{"action":action}).mappings()]
+            return rows
+
+    before=durable_state()
+
+    def check(phase, mode, expected):
+        client.mode=mode
+        client.calls.clear()
+        result=journal.report_historical_order_recovery(provider=provider,trade_date=today,phase=phase)
+        observations=result["historical_ack_observations"]
+        assert len(observations)==1, result
+        obs=observations[0]
+        assert obs["reason"]==expected, obs
+        proof=obs["boundary_evidence"]
+        assert result["status"]=="UNRESOLVED" and result["unresolved_count"]>0
+        assert obs["source_day_observation_only"] and not obs["unsent_proven"]
+        assert proof["current_active_order_status"]=="UNVERIFIED_ACCOUNT_WIDE_OPEN_BOOK"
+        assert not proof["retry_authorized"] and not proof["settlement_authorized"]
+        assert account not in repr(proof) and buy_key not in repr(proof) and sell_no not in repr(proof)
+        assert durable_state()==before
+        expected_calls=Counter({("SOURCE_GET",source_day):1})
+        if mode!="MISSING":
+            expected_calls.update([("SOURCE_GET",buy_day),("CUSTODY_GET",today)])
+        assert Counter(client.calls)==expected_calls, client.calls
+        return proof
+
+    for phase, mode, expected in (
+        ("AM_START","OPEN","ACK_ORDER_STILL_OPEN_OBSERVED"),
+        ("CLOSE","CANCELLED","ACK_ORDER_ZERO_FILL_TERMINAL_OBSERVED"),
+        ("CLOSE","PARTIAL","ACK_ORDER_PARTIAL_TERMINAL_OBSERVED"),
+        ("CLOSE","FILLED","ACK_ORDER_FULL_FILL_OBSERVED"),
+    ):
+        proof=check(phase,mode,expected)
+        expected_status = "READONLY_EVIDENCE_INCOMPLETE" if mode in {"PARTIAL","FILLED"} else "READONLY_ORIGINAL_AND_QUANTITY_OBSERVATIONS_SCOPE_MATCHED"
+        assert proof["status"]==expected_status,proof
+        if mode in {"PARTIAL","FILLED"}:
+            assert proof["reason"]=="SOURCE_DAY_FILL_NOT_REFLECTED_IN_ZERO_FILL_LOCAL_ACK"
+        assert proof["local_state_rechecked"] and proof["original_buy"]["reason"]=="NATIVE_ORIGINAL_BUY_VERIFIED"
+        assert proof["current_custody"]["observed_holding_qty"]==5
+    missing=check("AM_START","MISSING","ACK_ORDER_NOT_RETURNED_NOT_NONEXECUTION_PROOF")
+    assert missing["status"]=="READONLY_EVIDENCE_INCOMPLETE" and not missing["local_state_rechecked"]
+    wrong=check("AM_START","WRONG_BUY_PRICE","ACK_ORDER_STILL_OPEN_OBSERVED")
+    assert wrong["status"]=="READONLY_EVIDENCE_INCOMPLETE"
+    assert wrong["original_buy"]["reason"]=="NATIVE_ORIGINAL_BUY_LOCAL_PRICE_CONFLICT"
+    client.balance_complete=False
+    partial=check("CLOSE","OPEN","ACK_ORDER_STILL_OPEN_OBSERVED")
+    assert partial["status"]=="READONLY_EVIDENCE_INCOMPLETE"
+    assert partial["current_custody"]["reason"]=="CURRENT_CUSTODY_UNAVAILABLE"
+    client.balance_complete=True
+
+    client.calls.clear()
+    result=journal.replay_order_journal(today,provider=provider,include_active_claims=True,
+        active_claims_only=True,active_claim_date_scope="current")
+    assert not result["historical_ack_observations"] and not client.calls
+    assert durable_state()==before
+
+    # Same synthetic original ACK, actual PostgreSQL read path, same fake GET
+    # client. This measures the extra AM/CLOSE audit cost, not a tick speedup.
+    measured={False:[],True:[]}
+    client.mode="OPEN"
+    for index in range(5):
+        for enabled in (False,True) if index%2==0 else (True,False):
+            client.calls.clear()
+            started=time.perf_counter()
+            result=journal.replay_order_journal(
+                today,provider=provider,include_active_claims=True,active_claims_only=True,
+                active_claim_date_scope="historical",deadline_monotonic=time.monotonic()+10,
+                historical_ack_boundary_phase="AM_START" if enabled else None,
+            )
+            measured[enabled].append((time.perf_counter()-started)*1000)
+            obs=result["historical_ack_observations"][0]
+            assert ("boundary_evidence" in obs)==enabled and result["status"]=="UNRESOLVED"
+            assert len(client.calls)==(3 if enabled else 1)
+            assert durable_state()==before
+    print("TMO_BOUNDARY_PG_SAME_INPUT_MS",{
+        str(enabled):{"n":len(values),"mean":statistics.mean(values),
+            "p50":statistics.median(values),"p95":max(values),"max":max(values)}
+        for enabled,values in measured.items()},
+        "read_calls_old_new=1,3", "db_state_identical=1", "post_count=0")
+
+
+
+
 @pytest.mark.parametrize("symbol", ["DHR", "KO", "PG", "TMO"])
 def test_pg_verified_legacy_snapshot_runtime_handoff_without_new_cycle(pg_engine, monkeypatch, symbol):
     from trader.us.db import repos
