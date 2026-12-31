@@ -1025,12 +1025,13 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                 age_receipt=bounded.read_bounded(env="practice",admitted_scope=guard_admitted,
                                     context=age_ctx,timeout=15.,_source_reader=spawn_synthetic_native_source)
                                 provider._tick_context=age_ctx
+                                age_before=copy.deepcopy(age_ctx.balance_snapshot)
                                 try:
                                     with monkeypatch.context() as delay:
                                         delay.setattr(bounded,"_scope",scope_delay(5.10))
                                         with pytest.raises(bounded.NativeBalanceUnavailable) as expired:
                                             age_receipt.consume(provider)
-                                        assert expired.value.reaped and age_ctx.balance_snapshot is None
+                                        assert expired.value.reaped and age_ctx.balance_snapshot==age_before
                                 finally:provider._tick_context=oldctx
                                 with monkeypatch.context() as delay:
                                     delay.setattr(bounded,"_scope",scope_delay(15.10))
@@ -1055,12 +1056,13 @@ def test_scheduled_native_scope(monkeypatch,tmp_path,amgn_pg_engine,count,case_r
                                 prewarm_receipt=bounded.read_bounded(env="practice",admitted_scope=guard_admitted,
                                     context=prewarm_ctx,timeout=15.,_source_reader=spawn_synthetic_native_source)
                                 provider._tick_context=prewarm_ctx
+                                prewarm_before=copy.deepcopy(prewarm_ctx.balance_snapshot)
                                 try:
                                     with monkeypatch.context() as delay:
                                         delay.setattr(provider,"_prewarm_verified_us_holdings",lambda *a:time.sleep(5.10))
                                         with pytest.raises(bounded.NativeBalanceUnavailable) as expired:
                                             prewarm_receipt.consume(provider)
-                                        assert str(expired.value)=="NATIVE_BALANCE_RECEIPT_STALE_AFTER_PREWARM" and prewarm_ctx.balance_snapshot is None
+                                        assert str(expired.value)=="NATIVE_BALANCE_RECEIPT_STALE_AFTER_PREWARM" and prewarm_ctx.balance_snapshot==prewarm_before
                                 finally:provider._tick_context=oldctx
                                 print("US_BOUNDED_SCOPE_CLOCK="+json.dumps(dict(initial_scope_15s_denied=True,final_scope_15s_denied=True,receipt_scope_5s_denied=True,prewarm_5s_denied=True,stale_cache_install=False)),flush=True)
                                 # Spawned read-only worker ignores TERM. Hard
