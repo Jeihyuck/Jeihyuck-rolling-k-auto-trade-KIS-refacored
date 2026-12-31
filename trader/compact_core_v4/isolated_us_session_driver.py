@@ -247,7 +247,7 @@ class IsolatedUSSessionDriver:
             with self._guard:self._roster_checked=None
             raise
         with self._guard:
-            self._durable_held=held;self._roster_checked=monotonic()
+            self._durable_held=held;self._roster_checked=now  # conservative query-start age, not completion
         return "DURABLE_ROSTER_OBSERVED"
 
     def _recovery_step(self,method):
@@ -297,7 +297,7 @@ class IsolatedUSSessionDriver:
                 last_status=None,last_error=None,active=False) for name in steps}
             self._threads={name:Thread(target=self._loop,args=(name,fn),name="cc-v4-"+name,daemon=True)
                 for name,fn in steps.items()}
-            self._state="RUNNING"
+            self._state="ACTIVE_THREADS"
             try:
                 for t in self._threads.values():t.start()
             except Exception:
@@ -343,20 +343,34 @@ class IsolatedUSSessionDriver:
         runtime_missing=tuple(sorted(durable-runtime_required))
         workers=set(self._symbols);missing=tuple(sorted(required-(workers&set(expected))))
         unchanged=set(expected)==workers
+        # Gather local immutable quotes, then take one final cheap gate
+        # snapshot for ACK/event-current and post-read clock freshness. A
+        # subscription revoked or an early quote expired during a later
+        # symbol read cannot be reported as current. This is observational
+        # health only, not atomic DB/network or order authority.
+        sampled={}
+        for symbol in sorted(set(expected)&workers):
+            sampled[symbol]=gate.read(rt._scope,symbol,now=rt._gate.clock(),max_source_age=timedelta(seconds=5),
+                max_observed_age=timedelta(seconds=5),require_two_sided=True)
         with gate._lock:
             owner_current=gate._active.get(s.owner.scope)==s.owner
             acks=dict(gate._acks.get(s.owner.scope,{})) if owner_current else {}
+            current={symbol: q is not None and gate.is_event_current(s.owner,q.event) for symbol,q in sampled.items()}
+            post=rt._gate.clock()
         ack_ready=owner_current and unchanged and all(acks.get(k)==v and k in acks for k,v in expected.items())
         feed={}
         for symbol in sorted(set(expected)|required):
             if symbol not in workers or symbol not in expected:feed[symbol]="MISSING_SUBSCRIPTION_WORKER";continue
             if symbol not in acks or acks[symbol]!=expected[symbol]:feed[symbol]="ACK_PENDING";continue
-            q=gate.read(rt._scope,symbol,now=rt._gate.clock(),max_source_age=timedelta(seconds=5),
-                max_observed_age=timedelta(seconds=5),require_two_sided=True)
-            feed[symbol]=("FRESH_NATIVE_TWO_SIDED" if q is not None and q.event.clock_source is ClockSource.NATIVE_EXCHANGE
-                and gate.is_event_current(s.owner,q.event) else "FRESH_NATIVE_UNPROVEN")
+            q=sampled.get(symbol)
+            fresh=(q is not None and current.get(symbol,False) and q.event.clock_source is ClockSource.NATIVE_EXCHANGE
+                and q.event.source_at<=q.event.observed_at<=post
+                and post-q.event.source_at<=timedelta(seconds=5)
+                and post-q.event.observed_at<=timedelta(seconds=5))
+            feed[symbol]="FRESH_NATIVE_TWO_SIDED" if fresh else "FRESH_NATIVE_UNPROVEN"
         owner_current=owner_current and gate.is_current(s.owner)
         ack_ready=ack_ready and owner_current
+        durable_current=durable_current and monotonic()-checked<=2.
         roster_current=durable_current and unchanged and not missing and not runtime_missing and required<=set(expected)
         ready=owner_current and self._native_active() and ack_ready and roster_current and all(v=="FRESH_NATIVE_TWO_SIDED" for v in feed.values())
         return dict(owner_current=owner_current,subscription_ready=ack_ready,roster_current=roster_current,
@@ -373,13 +387,22 @@ class IsolatedUSSessionDriver:
                 missing_required=(),required_symbols=(),durable_roster_current=False,durable_held=(),runtime_missing=(),
                 roster_checked_age_ms=None,native_current=False,feed={})
         with self._guard:
-            state=self._state
-            if state=="RUNNING" and not feed["native_current"]:
-                state=("NATIVE_OR_SESSION_FENCED" if not feed["owner_current"] else
+            now=monotonic();state=self._state
+            if state=="ACTIVE_THREADS":
+                state="NATIVE_READY" if feed["native_current"] else ("NATIVE_OR_SESSION_FENCED" if not feed["owner_current"] else
                     "ROSTER_UNPROVEN" if not feed["durable_roster_current"] else
                     "DEGRADED_REQUIRED_ROSTER" if not feed["roster_current"] else
                     "ACK_PENDING" if not feed["subscription_ready"] else "WAIT_FRESH_NATIVE")
-            return dict(state=state,worker_state=self._state,**feed,
+            statuses={}
+            for symbol in feed["required_symbols"]:
+                record=self._coverage.get(symbol)
+                if symbol in feed["runtime_missing"]:statuses[symbol]="UNADMITTED_DURABLE_HOLDING"
+                elif symbol in feed["missing_required"]:statuses[symbol]="MISSING_SUBSCRIPTION_WORKER"
+                elif symbol in self._symbol_faults:statuses[symbol]=self._symbol_faults[symbol]
+                elif symbol in self._rt._workset.infinite_holdings and record is None:statuses[symbol]="DEDICATED_HEALTH_UNVERIFIED"
+                elif record is None:statuses[symbol]="NO_VERIFIED_COMPLETION"
+                else:statuses[symbol]="LAST_"+record["last_status"]
+            return dict(state=state,worker_state=self._state,**feed,protection_status=statuses,
                 lanes={k:dict(v) for k,v in self._lanes.items()},
                 symbol_faults=dict(self._symbol_faults),
                 protection={k:dict(v,age_ms=(now-v["last"])*1000 if v["last"] is not None else None)

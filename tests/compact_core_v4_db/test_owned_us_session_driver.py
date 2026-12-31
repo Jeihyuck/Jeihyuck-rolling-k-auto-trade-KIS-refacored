@@ -5,7 +5,7 @@ candidate is evaluated with the same existing native policy and gateway.
 """
 from datetime import timedelta
 from decimal import Decimal
-from threading import Event,Lock
+from threading import Event,Lock,current_thread
 from time import monotonic,sleep
 import os
 import unittest
@@ -300,9 +300,55 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         for symbol in self.symbols:self.push(symbol,100)
         self.until(lambda:driver.health()["native_current"])
         self.until(lambda:all(driver.health()["protection"].get(s,{}).get("count",0)>=1 for s in self.symbols))
-        self.assertEqual("RUNNING",driver.health()["state"])
+        self.assertEqual("NATIVE_READY",driver.health()["state"])
+        self.assertEqual("ACTIVE_THREADS",driver.health()["worker_state"])
+        # A slow health-only roster read cannot reset a stale timestamp at
+        # query completion or block otherwise valid native protection.
+        entered=Event();release=Event()
+        def delay(conn,cursor,statement,parameters,context,executemany):
+            if current_thread().name=="cc-v4-durable_roster_health" and "cc_v4_iso_custody" in statement and not entered.is_set():
+                entered.set();self.assertTrue(release.wait(10))
+        sa.event.listen(self.engine,"before_cursor_execute",delay)
+        try:
+            self.assertTrue(entered.wait(3))
+            self.until(lambda:not driver.health()["durable_roster_current"],seconds=4)
+            self.assertEqual("ROSTER_UNPROVEN",driver.health()["state"])
+            self.assertFalse(driver.health()["native_current"])
+            self.c.now=self.now=self.c.now+timedelta(seconds=1)
+            self.push(self.symbols[0],100)
+            self.until(lambda:driver.health()["protection"].get(self.symbols[0],{}).get("count",0)>=2)
+        finally:
+            release.set()
+        self.until(lambda:driver.health()["durable_roster_current"])
+        self.assertTrue(driver.health()["native_current"])
+        # Clock crosses freshness during the last symbol read: early quotes
+        # cannot survive the final post-read whole-snapshot health fence.
+        from unittest.mock import patch
+        prior_read=self.gate.read;crossed=Event()
+        def cross(scope,symbol,**kw):
+            q=prior_read(scope,symbol,**kw)
+            if current_thread().name=="MainThread" and symbol==sorted(self.symbols)[-1] and not crossed.is_set():
+                self.c.now=self.now=self.c.now+timedelta(seconds=6);crossed.set()
+            return q
+        with patch.object(self.gate,"read",side_effect=cross):stale=driver.health()
+        self.assertTrue(crossed.is_set());self.assertFalse(stale["native_current"])
+        self.assertEqual("WAIT_FRESH_NATIVE",stale["state"])
+        for symbol in self.symbols:self.push(symbol,100)
+        self.until(lambda:driver.health()["native_current"])
+        # Same owner, early symbol ACK revoked during later read: no false
+        # all-ACK or feed-current health despite the captured early quote.
+        revoked=Event();first=sorted(self.symbols)[0]
+        def revoke(scope,symbol,**kw):
+            q=prior_read(scope,symbol,**kw)
+            if current_thread().name=="MainThread" and symbol==sorted(self.symbols)[-1] and not revoked.is_set():
+                self.gate.revoke_subscription(self.s.owner,first);revoked.set()
+            return q
+        with patch.object(self.gate,"read",side_effect=revoke):unready=driver.health()
+        self.assertTrue(revoked.is_set());self.assertFalse(unready["native_current"])
+        self.assertFalse(unready["subscription_ready"]);self.assertEqual("ACK_PENDING",unready["feed"][first])
         self.assertEqual(5,len(self.socket.submitted))
         self.assertEqual("STOPPED",driver.stop(timeout=10).status)
+        sa.event.remove(self.engine,"before_cursor_execute",delay)
 
     def test_independent_coordinator_after_verified_disconnect_old_permit_fenced(self):
         if os.getenv("CC_V4_DRIVER_EXPECT_BASELINE")=="1" or os.getenv("CC_V4_ISOLATED_PG")!="1":
@@ -334,8 +380,30 @@ class OwnedDriverTest(BridgeFixture,unittest.TestCase):
         self.assertTrue(old.start());self.assertTrue(old_entered.wait(5))
         self.push(target,93);self.assertTrue(armed.wait(8))
         old_socket=self.socket;old_supervisor=self.s
-        with patch.object(old_socket,"receive",side_effect=OSError("actual isolated verified close")):
-            self.until(lambda:old_socket.closed and not old_supervisor.gate.is_current(old_supervisor.owner))
+        retired_entered=Event();retire_release=Event();original_retire=self.registry.retire
+        def delayed_retire(owner,*args,**kwargs):
+            if owner==old_supervisor.owner:
+                retired_entered.set();self.assertTrue(retire_release.wait(10))
+            return original_retire(owner,*args,**kwargs)
+        with patch.object(self.registry,"retire",side_effect=delayed_retire):
+            with patch.object(old_socket,"receive",side_effect=OSError("actual isolated verified close")):
+                self.assertTrue(retired_entered.wait(5))
+                self.assertTrue(old_socket.closed);self.assertFalse(old_supervisor.gate.is_current(old_supervisor.owner))
+                # Local quarantine and physical close are not the durable
+                # registry transaction. A competitor must be refused now.
+                probe_socket=FixtureNativeSocket()
+                probe=IsolatedWSReconnectCoordinator(registry=self.registry,gate=self.gate,runtime=c.runtime,
+                    subscriptions=[NativeSubscription(s,"NASDAQ") for s in self.symbols],
+                    transport_factory=lambda:probe_socket,owner_id="independent-before-durable-retire",
+                    credential_fingerprint=old_supervisor.credential_fingerprint,max_subscriptions=len(self.symbols),capacity_per_symbol=4)
+                try:
+                    self.assertEqual("OWNER_ACTIVE",probe.step(phase=WSPhase.TRADE_AM,subscriber_enabled=True,
+                        native_network_allowed=True,verified_owner=True,now_mono=0.))
+                    self.assertEqual(0,probe_socket.open_calls)
+                finally:retire_release.set()
+                self.until(lambda:not old_supervisor._claimed)
+        admission,old_term=self.registry.reconnect_admission(c.us,credential_fingerprint=old_supervisor.credential_fingerprint)
+        self.assertEqual(("RECONNECT_ELIGIBLE",1),(admission,old_term))
         self.assertFalse(old.health()["owner_current"])
         # Verified physical closure, not local driver token, permits a second
         # independent coordinator to reconnect. Old Stage4 lease persists.
