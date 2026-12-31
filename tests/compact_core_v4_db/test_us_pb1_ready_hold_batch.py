@@ -150,6 +150,22 @@ class ReadyHoldBatchTests(unittest.TestCase):
         with t.engine.begin() as db:db.execute(t.g.actions.delete().where(t.g.actions.c.action_key=="f"*64))
         self.assertEqual((RECORDED,)*4,t.runtime.complete_pb1_ready_holds(ready))
 
+    def test_nonstring_exact_stage_scope_matches_independent_rejection(self):
+        t=self.t;ready=self.ready()
+        c,a=ready[-1]
+        for field,value in (("portfolio_epoch_id",123),("position_lifecycle_id",123),("position_cycle_id",123)):
+            with self.subTest(field=field):
+                changed=a|{"position":a["position"]|{field:value},"evidence":a["evidence"]|{field:value},
+                    "runner_evidence":a["runner_evidence"]|{field:value}}
+                bad=tuple(ready[:-1])+((c,changed),)
+                self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(bad))
+                self.assertNotEqual(RECORDED,t.runtime.complete_pb1_hold(c,**changed))
+                self.assertTrue(all(r.state=="CLAIMED" for r in self.state(ready)))
+        changed=a|{"runner_evidence":a["runner_evidence"]|{"contract_sha":"bad"}}
+        self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(tuple(ready[:-1])+((c,changed),)))
+        self.assertNotEqual(RECORDED,t.runtime.complete_pb1_hold(c,**changed))
+        self.assertEqual((RECORDED,)*4,t.runtime.complete_pb1_ready_holds(ready))
+
     def test_writer_contention_no_wait_and_claim_preserved(self):
         t=self.t;ready=self.ready()
         with t.engine.begin() as locked:
@@ -232,6 +248,25 @@ class ReadyHoldBatchTests(unittest.TestCase):
         finally:
             sa.event.remove(t.engine,"after_cursor_execute",change);t.now=now
         self.assertTrue(all(r.state=="CLAIMED" and r.coverage_proof is None for r in self.state(ready)))
+
+    def test_final_native_read_crosses_critical_budget_rolls_back(self):
+        t=self.t;ready=self.ready();slow=False;slept=False
+        native=t.runtime._native_quote_fence.current
+        def after(conn,cursor,statement,params,ctx,many):
+            nonlocal slow
+            if "UPDATE cc_v4_iso_decision_event SET" in statement and "coverage_proof" in statement:slow=True
+        def check(event):
+            nonlocal slept
+            if slow and not slept:
+                slept=True;sleep(.125)
+            return native(event)
+        sa.event.listen(t.engine,"after_cursor_execute",after)
+        try:
+            with patch.object(t.runtime._native_quote_fence,"current",side_effect=check):
+                self.assertEqual((RETRY,)*4,t.runtime.complete_pb1_ready_holds(ready))
+        finally:sa.event.remove(t.engine,"after_cursor_execute",after)
+        self.assertTrue(slept)
+        self.assertTrue(all(r.state=="CLAIMED" for r in self.state(ready)))
 
     def test_budget_exceeded_no_extra_work_or_mutation(self):
         t=self.t;ready=self.ready()

@@ -6,6 +6,7 @@ on:
     paths:
       - 'trader/compact_core_v4/us_pb1_ready_hold_batch.py'
       - 'trader/compact_core_v4/us_session_runtime.py'
+      - 'trader/compact_core_v4/us_runner_stage_ledger.py'
       - 'tests/compact_core_v4_db/test_us_pb1_ready_hold_batch.py'
       - 'tests/compact_core_v4_db/run_isolated.py'
       - '.github/workflows/compact-core-v4-us-ready-hold-batch.yml'

@@ -18,7 +18,7 @@ from .decision_events import Lane,ClockSource
 from .decision_payload import encode
 from .durable_decision_inbox import DurableDecisionClaim
 from .balance_custody_evidence import account_balance_current,account_source_digest
-from .us_runner_stage_ledger import ACTIONS
+from .us_runner_stage_ledger import ACTIONS,runner_stage_scope_valid
 from .us_prepared_protection import build_hold_coverage
 
 RETRY="US_READY_HOLD_BATCH_RETRY_INDEPENDENT"
@@ -142,7 +142,10 @@ def complete_ready_batch(runtime,ready):
             if reason is None:continue
             # Historical runner stage needs existing exact terminal proof, never
             # approximate it by NO_ORDER merely for speed.
-            if not (args["runner_evidence"]["partial_stage_status"]=="NOT_TRIGGERED"
+            if not (runner_stage_scope_valid(claim.scope,sym,p[0].cycle_id,
+                        args["position"]["position_lifecycle_id"],args["position"]["portfolio_epoch_id"],
+                        args["runner_evidence"]["contract_sha"])
+                    and args["runner_evidence"]["partial_stage_status"]=="NOT_TRIGGERED"
                     and args["runner_evidence"]["final_stage_status"]=="NOT_TRIGGERED"):
                 continue
             plans.append((claim,args,p[0],reason,*encode(claim.item)))
@@ -159,9 +162,14 @@ def complete_ready_batch(runtime,ready):
         urgent=sa.exists(sa.select(e.c.id).where(e.c.lane_key==key,
             e.c.urgent_hard.is_(True),e.c.state.in_(("PENDING","CLAIMED"))))
         def current(t0):
-            return monotonic()-t0<CRITICAL_BUDGET and all(_ready_current(runtime,c,args)
-                for c,args,p,reason,payload,digest in plans)
+            return (monotonic()-t0<CRITICAL_BUDGET and all(_ready_current(runtime,c,args)
+                for c,args,p,reason,payload,digest in plans) and monotonic()-t0<CRITICAL_BUDGET)
         with inbox.engine.begin() as db:
+            # Transaction-local database protection only. NOWAIT cannot bound
+            # table locks, query execution or transport itself. A network/driver
+            # stall or commit remains outside an absolute wall-time guarantee.
+            db.execute(sa.select(sa.func.set_config("lock_timeout","10ms",True),
+                                 sa.func.set_config("statement_timeout","50ms",True)))
             # Do not hold the PB1 lane lock: the native urgent producer can
             # claim/requeue even while this ordinary candidate checks sources.
             # This nonblocking shared term guard only fences lane takeover.
@@ -197,7 +205,7 @@ def complete_ready_batch(runtime,ready):
             def final_current():
                 return current(t0) and all(account_balance_current(by_symbol[c.item.event.symbol],c.scope,
                     identities[c.identity],runtime._writer_term,runtime._protection_gate.clock)
-                    for c,args,p,why,payload,digest in plans)
+                    for c,args,p,why,payload,digest in plans) and current(t0)
             _require(final_current())
             # Late exact nonblocking row locks. If an urgent claim has
             # preempted/requeued any input or another urgent producer is
