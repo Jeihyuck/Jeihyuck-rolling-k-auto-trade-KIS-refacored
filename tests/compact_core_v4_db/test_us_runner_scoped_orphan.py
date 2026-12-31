@@ -4,6 +4,7 @@ from datetime import date,timedelta
 from decimal import Decimal
 from hashlib import sha256
 import os
+import json
 import unittest
 import sqlalchemy as sa
 
@@ -83,8 +84,8 @@ class NativeRunnerOrphan(runner.USRunnerStageLedger):
             # Actual surviving original evidence, each isolated in its own
             # rollback savepoint. Never disable FK or mutate any live data.
             for case in (None,"reservation","proof","ack","dispatch","receipt","outcome","application","evidence",
-                    "ack_as_buy","receipt_as_buy","application_as_buy","evidence_as_buy"):
-                keep=case.removesuffix("_as_buy") if case is not None else None
+                    "ack_as_buy","receipt_as_buy","application_as_buy","evidence_as_buy","receipt_buy_unknown"):
+                keep="receipt" if case=="receipt_buy_unknown" else case.removesuffix("_as_buy") if case is not None else None
                 tx=db.begin_nested()
                 try:
                     self.erase_root(db,p)
@@ -94,15 +95,16 @@ class NativeRunnerOrphan(runner.USRunnerStageLedger):
                     for name,(table,where) in self.witness_tables(receipt).items():
                         self.assertEqual(1 if keep is None or name==keep else 0,
                             db.execute(sa.select(sa.func.count()).select_from(table).where(where)).scalar_one(),name)
-                    if case is not None and case.endswith("_as_buy"):
+                    if case is not None and (case.endswith("_as_buy") or case=="receipt_buy_unknown"):
                         # A malformed BUY-shaped record cannot hide the
                         # exact stable Runner SELL client identity.
                         table,where=self.witness_tables(receipt)[keep]
                         if keep=="receipt":
                             from trader.compact_core_v4.settlement_inbox import _digest
                             raw=db.execute(sa.select(table.c.body).where(where)).scalar_one()
-                            body=raw|{"identity":raw["identity"]|{"action":"BUY:IMPORTED"},
-                                "observation":raw["observation"]|{"side":"BUY"}}
+                            body=raw|({"identity":{},"observation":{"side":"BUY"}} if case=="receipt_buy_unknown" else
+                                {"identity":raw["identity"]|{"action":"BUY:IMPORTED"},
+                                 "observation":raw["observation"]|{"side":"BUY"}})
                             self.assertEqual(1,db.execute(table.update().where(where).values(body=body,digest=_digest(body))).rowcount)
                         else:self.assertEqual(1,db.execute(table.update().where(where).values(side="BUY")).rowcount)
                     stage=self.expect_orphan(db)
@@ -169,6 +171,64 @@ class NativeRunnerOrphan(runner.USRunnerStageLedger):
             finally:tx.rollback()
         print("RUNNER_SCOPED_FOREIGN_CONTROL",dict(valid_foreign=True,current_history=True,prior_epoch=True,
             unscoped_requires_separate_audit=True,duplicate=0),flush=True)
+
+    def test_foreign_stable_client_must_have_exact_native_semantic_root(self):
+        p=self.reserve_fixture();self.settle(p)
+        foreign=replace(self.s,account="foreign-native-account")
+        self.assertEqual("NOT_TRIGGERED",self.ledger(scope=foreign).partial)
+        with self.engine.begin() as db:
+            for change in ({"action":"ENTRY"},{"action_instance":"f"*64},{"lifecycle_id":"wrong-cycle"},
+                    {"trading_epoch_id":"wrong-epoch"}):
+                tx=db.begin_nested()
+                try:
+                    self.assertEqual(1,db.execute(self.g.actions.update().where(
+                        self.g.actions.c.action_key==p.identity.action_key).values(**change)).rowcount)
+                    self.expect_orphan(db,scope=foreign)
+                finally:tx.rollback()
+                self.assertEqual("NOT_TRIGGERED",self.stage_in(db,scope=foreign).partial)
+            # Coherent shallow foreign a/r/t still must match its original
+            # cryptographic native proof and event, not just FK structure.
+            tx=db.begin_nested()
+            try:
+                pp=self.g.us_runner_proofs
+                raw=db.execute(sa.select(pp.c.payload).where(pp.c.attempt_id=="runner-part")).scalar_one()
+                db.execute(pp.update().where(pp.c.attempt_id=="runner-part").values(payload=raw|{"digest":"f"*64}))
+                self.expect_orphan(db,scope=foreign)
+            finally:tx.rollback()
+        self.assertEqual("DONE",self.ledger().partial)
+        print("RUNNER_SCOPED_FOREIGN_MALFORMED",dict(baseline=BASELINE,actual_foreign_root=True,
+            semantic_and_native_corruption_denied=not BASELINE,rollback=True,duplicate=0),flush=True)
+
+    def test_historical_outcome_original_scope_and_unrelated_invalid_json(self):
+        p=self.reserve_fixture();receipt=self.settle(p);before=self.ledger()
+        e=self.rt._inbox.events;o=self.rt._sell.outcomes
+        with self.engine.begin() as db:
+            tx=db.begin_nested()
+            try:
+                self.erase_root(db,p)
+                for name,(table,where) in self.witness_tables(receipt).items():
+                    if name!="outcome":self.assertEqual(1,db.execute(table.delete().where(where)).rowcount)
+                row=db.execute(sa.select(o).where(o.c.attempt_id=="runner-part")).mappings().one()
+                # Deliberately remove deterministic key attribution: only
+                # the original event payload/lane can attribute the orphan.
+                db.execute(o.update().where(o.c.identity==row["identity"]).values(action_key="e"*64,client_key="opaque"))
+                payload=db.execute(sa.select(e.c.payload).where(e.c.identity==row["identity"])).scalar_one()
+                tomorrow=replace(self.s,trading_date=date(2026,12,28),epoch="next")
+                self.expect_orphan(db,scope=tomorrow)
+                db.execute(e.update().where(e.c.identity==row["identity"]).values(payload=json.dumps(json.loads(payload),indent=1)))
+                self.expect_orphan(db,scope=tomorrow)
+                db.execute(e.update().where(e.c.identity==row["identity"]).values(payload="{invalid original payload"))
+                # Exact current lane still proves a contradiction; foreign
+                # same symbol but no matching key or readable scope does not.
+                self.expect_orphan(db)
+                foreign=replace(self.s,account="foreign-native-account")
+                self.assertEqual("NOT_TRIGGERED",self.stage_in(db,scope=foreign).partial)
+                self.assertEqual("NOT_TRIGGERED",self.stage_in(db,symbol=self.symbols[1],
+                    cycle="cycle-"+self.symbols[1]).partial)
+            finally:tx.rollback()
+            self.assertEqual(before,self.stage_in(db))
+        print("RUNNER_SCOPED_EVENT_ATTRIBUTION",dict(baseline=BASELINE,canonical_and_noncanonical_prior=not BASELINE,
+            malformed_current_fenced=not BASELINE,unrelated_malformed_not_global=True,rollback=True),flush=True)
 
     def test_missing_economic_schema_never_proves_empty_stage(self):
         with self.engine.begin() as db:
@@ -257,3 +317,23 @@ class NativeRunnerRefreshOrphan(unittest.TestCase):
             self.assertIsNotNone(h.arm())
         finally:h.end()
         print("RUNNER_SCOPED_ORIGINAL_REFRESH_ORPHAN",dict(baseline=BASELINE,actual_native_refresh=True,rollback=True,duplicate=0),flush=True)
+
+class NativeRunnerValidOrdinaryBuySell(unittest.TestCase):
+    def test_actual_prepared_buy_and_hard_stop_prior_history_is_not_runner_orphan(self):
+        import test_us_prepared_lifecycle as prepared
+        h=prepared.PreparedLifecycle("test_full_lifecycle_5")
+        h.setUp()
+        try:
+            h.exercise(5)
+            ident=h.inputs["identity"]
+            _,args=runner.runner_inputs(h.us,symbol=h.symbol,cycle=ident.lifecycle_id)
+            st=args["stage"]
+            with h.engine.connect() as db:
+                got=read_runner_stages(db,h.g,scope=h.us,symbol=h.symbol,cycle=st.cycle,
+                    native_lifecycle=st.native_lifecycle,portfolio_epoch=st.portfolio_epoch,contract_sha=st.contract_sha,
+                    outcomes=h.runtime._sell.outcomes,events=h.runtime._inbox.events)
+                self.assertEqual(("NOT_TRIGGERED","NOT_TRIGGERED"),(got.partial,got.final))
+                self.assertEqual(2,db.execute(sa.select(sa.func.count()).select_from(h.g.ack_bindings)).scalar_one())
+        finally:h.tearDown()
+        print("RUNNER_VALID_ORDINARY_BUY_SELL_HISTORY",dict(baseline=BASELINE,actual_native_buy=2,actual_hard_sell=2,
+            no_runner_stage=True,duplicates=0),flush=True)

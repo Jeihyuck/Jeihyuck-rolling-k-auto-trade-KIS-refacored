@@ -7,6 +7,7 @@ Unsupported retries/legacy trims remain conservative blockers.
 from datetime import date,datetime
 from decimal import Decimal
 from hashlib import sha256
+import json
 from types import SimpleNamespace
 import sqlalchemy as sa
 from trader.settlement.core import SettlementObservation,canonical_settlement_key,_evidence_id
@@ -150,7 +151,7 @@ def runner_stage_scope_valid(scope,symbol,cycle,native_lifecycle,portfolio_epoch
         and _sha(contract_sha))
 
 
-def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dialect):
+def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dialect,pg_version=()):
     """Same-snapshot contradiction guard, not an empty-history requirement.
 
     Anchor retained lineage by exact account/cycle, physical SELL symbol,
@@ -160,6 +161,8 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
     """
     a,r,t,p,k,j=g.actions,g.reservations,g.attempts,g.us_runner_proofs,g.ack_bindings,g.dispatch_journal
     o,e=outcomes,events;rec=g.receipts;refresh=g.us_runner_quote_refresh
+    buy=g.metadata.tables.get("cc_v4_iso_buy_cash_reservation")
+    if buy is None:raise ValueError("Runner BUY lineage schema unproven")
     account=sha256(scope.account.encode()).hexdigest()
     physical=dict(market="US",account=account,symbol=symbol)
     current_ids=tuple(runner_identity(scope,cycle,contract_sha,stage) for stage in STAGES)
@@ -169,16 +172,20 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
         return sa.exists(sa.select(sa.literal(1)).select_from(table).where(*where).correlate(None))
     def linked(outer,*,attempt=None,action=None,client=None,day=None,epoch=None,
                life=None,owner=None,env=None,runner=False,stage=None,target=True,foreign=False,
-               receipt_identity=None):
-        aa,rr,tt=a.alias(),r.alias(),t.alias()
+               receipt_identity=None,buy_side=False):
+        aa,rr,tt=a.alias(),(buy if buy_side else r).alias(),t.alias()
         source=rr.join(aa,aa.c.action_key==rr.c.action_key).join(tt,sa.and_(
             tt.c.attempt_id==rr.c.attempt_id,tt.c.action_key==aa.c.action_key))
         filters=[aa.c.market==rr.c.market,aa.c.account_id==rr.c.account,
-            tt.c.client_order_key==rr.c.client_key,tt.c.requested_qty==rr.c.requested]
+            tt.c.client_order_key==rr.c.client_key,tt.c.requested_qty==(rr.c.qty if buy_side else rr.c.requested),
+            aa.c.env=="practice",aa.c.market=="US",aa.c.strategy_owner=="US_STANDARD"]
+        if buy_side:filters.extend((aa.c.action=="ENTRY",aa.c.action_instance.is_(None),rr.c.epoch==aa.c.trading_epoch_id))
+        else:filters.append(aa.c.action.startswith("SELL:",autoescape=True))
         if target:filters.append(g._where(rr,physical))
-        if foreign:filters.extend((sa.or_(aa.c.market!="US",aa.c.account_id!=account),
-            aa.c.market.in_(("US","KR")),aa.c.env=="practice",aa.c.account_id!="",
-            aa.c.strategy_owner!="",rr.c.symbol!="",~rr.c.action_key.in_(keys)))
+        if foreign:filters.extend((aa.c.account_id!=account,aa.c.account_id!="",rr.c.symbol!="",
+            ~rr.c.action_key.in_(keys),aa.c.lifecycle_id==cycle,aa.c.action_instance==contract_sha,
+            aa.c.action.in_(ACTIONS),sa.or_(*(sa.and_(aa.c.action=="SELL:"+st,rr.c.client_key==key)
+                for st,key in zip(STAGES,clients)))))
         for lhs,rhs in ((rr.c.attempt_id,attempt),(rr.c.action_key,action),(rr.c.client_key,client),
                         (aa.c.trade_date,day),(aa.c.trading_epoch_id,epoch),
                         (aa.c.lifecycle_id,life),(aa.c.strategy_owner,owner),(aa.c.env,env)):
@@ -214,22 +221,25 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
     flags=[
         has(p,pd,~proof_link),
         has(r,g._where(r,physical),~linked((r,),attempt=r.c.attempt_id,action=r.c.action_key,client=r.c.client_key)),
-        has(k,g._where(k,physical),sa.or_(k.c.side!="BUY",k.c.client_key.in_(clients)),
-            sa.or_(k.c.side!="SELL",~linked((k,),attempt=k.c.attempt_id,client=k.c.client_key,day=k.c.trade_date))),
+        has(k,g._where(k,physical),~sa.or_(
+            sa.and_(k.c.side=="SELL",linked((k,),attempt=k.c.attempt_id,client=k.c.client_key,day=k.c.trade_date)),
+            sa.and_(k.c.side=="BUY",~k.c.client_key.in_(clients),
+                linked((k,),attempt=k.c.attempt_id,client=k.c.client_key,day=k.c.trade_date,buy_side=True)))),
     ]
     ident=rec.c.body["identity"];obs=rec.c.body["observation"]
-    possible_sell=sa.or_(sa.func.coalesce(obs["side"].as_string(),"")!="BUY",
-        ident["action"].as_string().in_(ACTIONS),obs["client_order_key"].as_string().in_(clients))
     receipt_scope=sa.and_(rec.c.body["attempt_id"].as_string()==rec.c.attempt_id,
-        rec.c.body["symbol"].as_string()==rec.c.symbol,obs["side"].as_string()=="SELL",
+        rec.c.body["symbol"].as_string()==rec.c.symbol,
         obs["market"].as_string()=="US",obs["account_scope"].as_string()==account,
         obs["env"].as_string()==ident["env"].as_string(),obs["trading_epoch_id"].as_string()==ident["trading_epoch_id"].as_string(),
         obs["strategy_owner"].as_string()==ident["strategy_owner"].as_string(),
         obs["position_cycle_id"].as_string()==ident["lifecycle_id"].as_string(),
         obs["broker_trade_date"].as_string()==ident["trade_date"].as_string())
-    flags.append(has(rec,g._where(rec,physical),possible_sell,
-        sa.or_(~sa.func.coalesce(receipt_scope,False),
-            ~linked((rec,),attempt=rec.c.attempt_id,client=obs["client_order_key"].as_string(),receipt_identity=ident))))
+    exact_sell_receipt=sa.and_(obs["side"].as_string()=="SELL",linked((rec,),attempt=rec.c.attempt_id,
+        client=obs["client_order_key"].as_string(),receipt_identity=ident))
+    exact_buy_receipt=sa.and_(obs["side"].as_string()=="BUY",~obs["client_order_key"].as_string().in_(clients),
+        linked((rec,),attempt=rec.c.attempt_id,client=obs["client_order_key"].as_string(),receipt_identity=ident,buy_side=True))
+    flags.append(has(rec,g._where(rec,physical),~sa.func.coalesce(sa.and_(receipt_scope,
+        sa.or_(exact_sell_receipt,exact_buy_receipt)),False)))
     for ledger in (applications,evidence):
         scoped=sa.and_(ledger.c.market=="US",ledger.c.account_scope==account,
             sa.or_(sa.and_(ledger.c.side=="SELL",ledger.c.position_cycle_id==cycle,ledger.c.strategy_owner=="US_STANDARD"),
@@ -256,16 +266,26 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
     # Existing outcome table has an exact client and an original event (or
     # their absence is uncertainty). Decode only the original scoped JSON
     # projection, never fabricate an account from a symbol.
-    if dialect=="postgresql":
-        data=sa.cast(e.c.payload,sa.JSON)
-        event_market,event_account=data["event"][0][0].as_string(),data["event"][0][1].as_string()
+    if dialect=="postgresql" and pg_version>=(16,):
+        # PG16 safe input predicate + CASE, not planner short-circuit of
+        # an invalid JSON cast on an unrelated corrupted event.
+        safe=sa.case((sa.func.pg_input_is_valid(e.c.payload,sa.literal("json")),e.c.payload),else_=None)
+        data=sa.cast(safe,sa.JSON)
+        historical_scope=sa.and_(data["event"][0][0].as_string()=="US",data["event"][0][1].as_string()==scope.account)
     elif dialect=="sqlite":
-        event_market=sa.func.json_extract(e.c.payload,"$.event[0][0]")
-        event_account=sa.func.json_extract(e.c.payload,"$.event[0][1]")
+        safe=sa.case((sa.func.json_valid(e.c.payload)==1,e.c.payload),else_=None)
+        historical_scope=sa.and_(sa.func.json_extract(safe,"$.event[0][0]")=="US",
+            sa.func.json_extract(safe,"$.event[0][1]")==scope.account)
+    elif dialect=="postgresql":
+        # Earlier PG lacks the safe input predicate. Exact canonical event
+        # serialization is only a contradiction anchor; an unscoped damaged
+        # noncanonical payload needs separate audit, never positive evidence.
+        prefix='"event":[["US",'+json.dumps(scope.account,ensure_ascii=True)+','
+        historical_scope=e.c.payload.contains(prefix,autoescape=True)
     else:raise ValueError("Runner orphan scope dialect unproven")
     from .durable_decision_inbox import IsolatedDurableDecisionInbox
     lane=IsolatedDurableDecisionInbox.key(scope,Lane.PB1_PROTECTION)
-    event_scope=sa.and_(e.c.symbol==symbol,sa.or_(e.c.lane_key==lane,sa.and_(event_market=="US",event_account==scope.account)))
+    event_scope=sa.and_(e.c.symbol==symbol,sa.or_(e.c.lane_key==lane,historical_scope))
     exact_client=sa.or_(o.c.client_key.in_(clients),o.c.action_key.in_(keys),scoped_action((o,e),o.c.action_key))
     exact_target=linked((o,e),attempt=o.c.attempt_id,action=o.c.action_key,client=o.c.client_key,runner=True)
     exact_foreign=linked((o,e),attempt=o.c.attempt_id,action=o.c.action_key,client=o.c.client_key,target=False,foreign=True)
@@ -291,6 +311,57 @@ def runner_scoped_orphan(g,*,scope,symbol,cycle,contract_sha,outcomes,events,dia
     return sa.or_(*flags)
 
 
+def _foreign_runner_projection(g,*,scope,cycle,contract_sha,outcomes,events,dialect):
+    """Bounded foreign stable-client candidates in the same MVCC statement.
+
+    SQL's coherent foreign a/r/t link is not enough: decode the immutable
+    native scope, reconstruct the semantic action hash, and verify the actual
+    native proof/outcome/event just as for a local Runner. No global foreign
+    history scan or bare action-key exemption.
+    """
+    tables=(g.actions,g.reservations,g.attempts,g.us_runner_proofs,outcomes,events)
+    aa,rr,tt,pp,oo,ee=(table.alias() for table in tables)
+    original_cols=tuple(col for table in tables for col in table.c)
+    cols=tuple(alias.c[col.name] for table,alias in zip(tables,(aa,rr,tt,pp,oo,ee)) for col in table.c)
+    source=aa.join(rr,rr.c.action_key==aa.c.action_key).join(tt,tt.c.attempt_id==rr.c.attempt_id).outerjoin(
+        pp,pp.c.attempt_id==rr.c.attempt_id).outerjoin(oo,oo.c.attempt_id==rr.c.attempt_id).outerjoin(
+        ee,ee.c.identity==oo.c.identity)
+    clients=tuple(runner_client_key(runner_identity(scope,cycle,contract_sha,st)) for st in STAGES)
+    account=sha256(scope.account.encode()).hexdigest()
+    pack=sa.func.json_build_array(*cols) if dialect=="postgresql" else sa.func.json_array(*cols)
+    rows=sa.select(pack.label("body")).select_from(source).where(
+        sa.or_(aa.c.market!="US",aa.c.account_id!=account),
+        sa.or_(tt.c.client_order_key.in_(clients),oo.c.client_key.in_(clients))).order_by(
+        aa.c.action_key,tt.c.attempt_id).limit(9).correlate(None).subquery("foreign_runner_collision")
+    aggregate=sa.func.json_agg(rows.c.body) if dialect=="postgresql" else sa.func.json_group_array(rows.c.body)
+    return sa.select(aggregate).select_from(rows).correlate(None).scalar_subquery(),original_cols
+
+
+def _foreign_runner_proven(raw,cols,g,*,scope,cycle,contract_sha,outcomes,events):
+    try:
+        records=json.loads(raw) if isinstance(raw,str) else raw
+        if records is None:records=[]
+        if not isinstance(records,list) or len(records)>8:return False
+        a,r,p=g.actions,g.reservations,g.us_runner_proofs
+        for record in records:
+            fields=json.loads(record) if isinstance(record,str) else record
+            if not isinstance(fields,list) or len(fields)!=len(cols):return False
+            row=dict(zip(cols,fields))
+            payload=row[p.c.payload]
+            if isinstance(payload,str):row[p.c.payload]=payload=json.loads(payload)
+            d=payload["data"];ss=d["scope"]
+            if (not isinstance(ss,list) or len(ss)!=4 or ss[0]!="US" or ss[1]==scope.account
+                    or not all(isinstance(v,str) and v for v in (ss[1],ss[2],ss[3],d["native_lifecycle"],d["portfolio_epoch"],row[r.c.symbol]))):
+                return False
+            foreign=Scope("US",ss[1],date.fromisoformat(ss[2]),ss[3])
+            row[a.c.trade_date]=date.fromisoformat(row[a.c.trade_date])
+            if _match_proof(row,g,scope=foreign,symbol=row[r.c.symbol],cycle=cycle,
+                    native_lifecycle=d["native_lifecycle"],portfolio_epoch=d["portfolio_epoch"],contract_sha=contract_sha,
+                    outcomes=outcomes,events=events) is None:return False
+        return True
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):return False
+
+
 def read_runner_stages(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha,outcomes,events,
                        exclude_action_key=None):
     if not runner_stage_scope_valid(scope,symbol,cycle,native_lifecycle,portfolio_epoch,contract_sha):
@@ -306,12 +377,16 @@ def read_runner_stages(conn,g,*,scope,symbol,cycle,native_lifecycle,portfolio_ep
     # A single MVCC statement returns the contradiction flag even when the
     # root action query has no rows. Never infer absence across snapshots.
     orphan=runner_scoped_orphan(g,scope=scope,symbol=symbol,cycle=cycle,contract_sha=contract_sha,
-        outcomes=o,events=e,dialect=conn.dialect.name).label("runner_scoped_orphan")
+        outcomes=o,events=e,dialect=conn.dialect.name,pg_version=conn.dialect.server_version_info or ()).label("runner_scoped_orphan")
+    foreign,foreign_cols=_foreign_runner_projection(g,scope=scope,cycle=cycle,contract_sha=contract_sha,
+        outcomes=o,events=e,dialect=conn.dialect.name)
     anchor=sa.select(sa.literal(1).label("probe")).subquery("runner_stage_anchor")
-    query=sa.select(a,r,t,p,k,j,o,e,orphan).select_from(anchor.outerjoin(source,sa.and_(*filters)))
+    query=sa.select(a,r,t,p,k,j,o,e,orphan,foreign.label("runner_foreign_witnesses")).select_from(anchor.outerjoin(source,sa.and_(*filters)))
     projected=conn.execute(query.limit(5)).mappings().all()
     if not projected:raise ValueError("Runner stage projection missing")
-    contradicted=any(row["runner_scoped_orphan"] is not False for row in projected)
+    contradicted=any(row["runner_scoped_orphan"] is not False for row in projected) or not _foreign_runner_proven(
+        projected[0]["runner_foreign_witnesses"],foreign_cols,g,scope=scope,cycle=cycle,contract_sha=contract_sha,
+        outcomes=o,events=e)
     rows=[row for row in projected if row[a.c.action_key] is not None]
     states={s:"NOT_TRIGGERED" for s in STAGES};records=[];seen=set()
     rank={"NOT_TRIGGERED":0,"DONE":1,"ACTIVE_ORDER":2,"BLOCKED":3}
