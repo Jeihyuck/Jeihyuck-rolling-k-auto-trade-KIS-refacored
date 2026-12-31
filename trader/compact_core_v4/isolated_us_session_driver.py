@@ -68,7 +68,7 @@ class _IsolatedOwnedProtectionDriver:
         names=self._subscription_symbols(bridge)
         if not 1<=len(names)<=29:
             raise ValueError("bounded existing native subscription owner required")
-        self._coordinator=coordinator;self._driver_token=None
+        self._coordinator=coordinator;self._driver_token=None;self._close_controller_owner=None
         self._bridge=bridge;self._rt=rt;self._recovery=recovery;self._balance_cadence=balance_cadence
         self._terminal_cash_cadence=terminal_cash_cadence
         if terminal_cash_cadence is not None and not terminal_cash_cadence._bind(self):
