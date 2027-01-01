@@ -44,7 +44,7 @@ for path in py:
         # Every DML in guard-referencing functions plus all ambiguous
         # execute/DML-bearing functions in runtime modules. Review source
         # manually to distinguish table aliases, local dicts and writers.
-        if not found and not direct_calls and not any("execute" in text(c) for c in calls):continue
+        # Retain every DML-shaped call, even local aliases or dict updates.
         print("CUSTODY_MUTATOR_FUNCTION",path,n.lineno,n.end_lineno,fn_name(n),"guard_attrs",",".join(sorted(found)),
             "writer_refs",sum(1 for x in ast.walk(n) if isinstance(x,ast.Attribute) and x.attr=="writer"))
         for c in sorted(calls,key=lambda x:x.lineno):

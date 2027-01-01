@@ -1,7 +1,7 @@
 name: Exact ordinary custody writer mutator inventory (validation only)
 on:
   push:
-    branches: ["validation-cc-v4-custody-writer-mutator-audit-0102"]
+    branches: ["validation-cc-v4-custody-writer-complete-audit-0102"]
 permissions:
   contents: read
 jobs:
