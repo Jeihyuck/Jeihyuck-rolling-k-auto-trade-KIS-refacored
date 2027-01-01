@@ -28,7 +28,13 @@ from test_kr_session_gate import at,window
 
 class KRBuyDrainCost(unittest.TestCase):
     setUp=KRRuntimeBuy.setUp
-    tearDown=KRRuntimeBuy.tearDown
+    def tearDown(self):
+        # Original fixture's initial inbox metadata predates the session's
+        # additional tables. Drop only this fixture runtime's owned schema
+        # objects before its existing teardown, never the public schema.
+        try:
+            if hasattr(self,"rt"):self.rt.metadata.drop_all(self.engine)
+        finally:KRRuntimeBuy.tearDown(self)
     count=KRRuntimeBuy.count
     make=KRRuntimeBuy.make
     make_ws=KRRuntimeBuy.make_ws
