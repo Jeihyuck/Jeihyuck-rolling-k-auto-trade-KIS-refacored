@@ -1,0 +1,98 @@
+name: KR opt-in retained native order clock quality (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-kr-execution-time-review-candidate-0101"]
+permissions:
+  contents: read
+jobs:
+  original-and-v4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original and approved source, disposable PG
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests | sort | tr '\n' ' ')" = "trader/compact_core_v4/kr_order_clock_review.py trader/compact_core_v4/kr_session_runtime.py "
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git -C "$RUNNER_TEMP/da" hash-object scripts/kr_buy_sell_contract_audit.py)" = c9b4b7cb6bed8ae198de94c5d5d725b37f4cfa89
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/kr/test_kr_buy_sell_integrity_20261112.py)" = 95c950053dc54b3480eb350658c8f48c0f61db7d
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_automatic_holding_admission.py)" = 94345a9cb22b5807a8278133276c2e53160d9859
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_new_holding_admission.py)" = c4c069fa8d72f1e0f62157f2335b7cb57d4b6ebd
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_infinite_protection.py)" = 348e130cc7484c633b51b314522c9e2e968a33b5
+          test "$(git hash-object trader/compact_core_v4/kr_buy_native_amount.py)" = 45c7bfc45337b31c2362f8ef4870eb2312138270
+          test "$(git hash-object trader/compact_core_v4/kr_sell_native_amount.py)" = 02d9efbdfc3b3914d12223eba3d68bac3478a8ba
+          test "$(git hash-object trader/compact_core_v4/kr_receipt_runtime.py)" = fadbf107e8a5cffeff230a01e9f10c737a34b37a
+          test "$(git hash-object trader/compact_core_v4/order_activity_review.py)" = 7f15bbbcb546576d5c6fa823bc6a4411b38e29a8
+          python -m pip install -r "$RUNNER_TEMP/da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/timestamp-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Original actual #476 order-level timestamp audit, no economic issue change
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 python -B - <<'PY'
+          import sys,os,pytest
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("NO_EXTERNAL_IO")
+          sys.addaudithook(guard)
+          raise SystemExit(pytest.main(["-q",
+              "tests/kr/test_kr_buy_sell_integrity_20261112.py::test_audit_review_selection_explains_proxy_without_new_economic_issue",
+              "tests/kr/test_kr_buy_sell_integrity_20261112.py::test_exact_native_execution_has_no_timestamp_review_reasons",
+              "--junitxml="+os.environ["HOME"]+"/kr-time-original.xml"]))
+          PY
+          python - "$RUNNER_TEMP/kr-time-original.xml" <<'PY'
+          import xml.etree.ElementTree as E,sys
+          c=E.parse(sys.argv[1]).findall(".//testcase")
+          assert len(c)==4 and all(not any(x.find(n) is not None for n in ("failure","error","skipped")) for x in c)
+          print("KR_TIME_DA_ORIGINAL",4,"BUY/SELL/BOTH ORDER_TIME_PROXY review-only; native execution timestamp control")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
+      - name: Actual current ordinary BUY→SELL partial/full and dedicated native order receipt, restart, audit-only
+        run: |
+          set -euo pipefail
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" python -B validation/cc_v4_kr_execution_time_review_candidate.py Candidate.test_ordinary Candidate.test_dedicated | tee -a "$RUNNER_TEMP/kr-time-v4.log"
+          done
+          python - "$RUNNER_TEMP/kr-time-v4.log" <<'PY'
+          import json,sys
+          def rows(m):return [json.loads(l.split(m,1)[1]) for l in open(sys.argv[1]) if l.startswith(m)]
+          o=rows("KR_TIME_V4_ORDINARY ");d=rows("KR_TIME_V4_DEDICATED ")
+          assert len(o)==len(d)==2 and {x["backend"] for x in o}=={x["backend"] for x in d}=={"sqlite","postgresql"}
+          assert all(len(x["receipt_rows"])==4 and x["buy_order_clock_retained"]==2 and x["sell_order_clock_retained"]==0 and x["close"]=="ISOLATED_FULL_CLOSE_COMPARISON_CLEAR" for x in o)
+          assert all(len(x["receipt_rows"])==2 and x["sell_order_clock_retained"]==2 for x in d)
+          assert all(x["native_execution_timestamp_count"]==0 and x["read_only_unchanged"] and x["duplicate"]==0 and x["actual_orders"]==0 and not x["authenticated_live"] for x in o+d)
+          q=rows("KR_CLOCK_OPTIONAL ")
+          assert len(q)==4 and all(x["faults"]==9 and x["foreign"]==3 and x["unchanged"] and x["default_outputs_unchanged"] and x["network"]==0 and x["actual_orders"]==0 for x in q)
+          assert all(len(x["perf"]["default"]["raw"])==len(x["perf"]["default_plus_optional"]["raw"])==20 and x["perf"]["default"]["sql"]==[1]*20 for x in q)
+          print("KR_CLOCK_OPTIONAL_ACTUAL",len(q),"original partial/full restart, 36 faults and 12 foreign; default unchanged, optional cost measured separately")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
