@@ -30,6 +30,7 @@ from .original_ack_identity import receipt_ack_matches
 
 KST=ZoneInfo("Asia/Seoul")
 _MAX_RECEIPTS=128
+_MAX_ATTEMPTS=15
 
 @dataclass(frozen=True)
 class KRClockQuality:
@@ -67,7 +68,7 @@ def _identity(body):
     return SemanticActionIdentity(**i)
 
 
-def _read(conn,g,buy,scope,attempt,account,receipt_runtime):
+def _read(conn,g,buy,scope,attempt,account,receipt_runtime,receipt_rows):
     physical=dict(market="KR",account=account)
     # Opposite-side reservations on the exact attempt are contradictory.
     sides=[]
@@ -146,13 +147,23 @@ def _read(conn,g,buy,scope,attempt,account,receipt_runtime):
     else:
         IsolatedKRReceiptRuntime._validate_sell_link(dict(o,kr_native_intent=intent,token_digest=j["token_digest"]),
             identity=ident,symbol=symbol,attempt_id=attempt,client_key=client,infinite=owner=="KR_INFINITE")
-    # Independently anchored physical and immutable receipt identity. Limit
-    # historical input; unrelated valid history is not promoted to this attempt.
-    rec=g.receipts
-    receipts=conn.execute(sa.select(rec).where(sa.or_(rec.c.attempt_id==attempt,
-        rec.c.body["attempt_id"].as_string()==attempt,
-        sa.and_(rec.c.market=="KR",rec.c.account==account,
-            rec.c.body["observation"]["client_order_key"].as_string()==client))).limit(_MAX_RECEIPTS+1)).mappings().all()
+    # Single bounded indexed report inventory, never a per-attempt JSON
+    # history scan. The exact SQL attempt anchor is global; physical account
+    # rows independently catch conflicting immutable body/client anchors.
+    receipts=[]
+    for rr in receipt_rows:
+        body=rr["body"]
+        if rr["attempt_id"]==attempt:
+            receipts.append(rr)
+            continue
+        if rr["market"]!="KR" or rr["account"]!=account:
+            continue
+        _require(isinstance(body,dict))
+        ob=body.get("observation")
+        _require(isinstance(ob,dict))
+        if (body.get("attempt_id")==attempt or ob.get("client_order_key")==client
+                or _identity(body["identity"]).action_key==action):
+            receipts.append(rr)
     _require(0<len(receipts)<=_MAX_RECEIPTS)
     ids=set();clocks=set();observations=[]
     for rr in receipts:
@@ -217,12 +228,12 @@ def inspect_kr_clock_quality(gateway,buy_gate,*,scope,attempt_ids,receipt_runtim
     """Separate bounded diagnostic call. No default call sites or write path.
 
     Scope is the supplied isolated KR day/epoch and hashed account, not a
-    claim of current broker authorization. A retained native ACK digest is
+    claim of current broker authorization. The bounded physical account and\n    exact SQL attempt inventory cannot certify arbitrary unlinked foreign\n    bodies. On contradiction/unknown in any requested attempt, no attempt is\n    qualified. A retained native ACK digest is
     historical linkage, not independently re-authenticated native transport.
     """
     if (not isinstance(gateway,IsolatedReservationGateway) or not isinstance(buy_gate,IsolatedBuyCashGate)
         or buy_gate.g is not gateway or not isinstance(scope,Scope) or scope.market!="KR"
-        or type(attempt_ids) is not tuple or len(attempt_ids)>100
+        or type(attempt_ids) is not tuple or len(attempt_ids)>_MAX_ATTEMPTS
         or any(type(i) is not str or not i for i in attempt_ids) or len(set(attempt_ids))!=len(attempt_ids)):
         raise ValueError("bounded exact isolated KR attempt manifest required")
     if not isinstance(receipt_runtime,IsolatedKRReceiptRuntime) or receipt_runtime.g is not gateway:
@@ -243,12 +254,23 @@ def inspect_kr_clock_quality(gateway,buy_gate,*,scope,attempt_ids,receipt_runtim
                     # even with sqlite3 legacy transaction control.
                     conn.exec_driver_sql("BEGIN")
                 else:return unavailable
+                rec=g.receipts
+                # Existing account/state and attempt/state indexes support
+                # these SQL anchors without global JSON
+                # searching. Include EVERY state; an unknown state can be
+                # contradictory too. No result on scope overflow.
+                receipt_rows=conn.execute(sa.select(rec).where(sa.or_(
+                    rec.c.attempt_id.in_(attempt_ids),
+                    sa.and_(rec.c.market=="KR",rec.c.account==account)
+                )).limit(_MAX_RECEIPTS+1)).mappings().all()
+                if len(receipt_rows)>_MAX_RECEIPTS:
+                    return tuple(KRClockQuality(i,reason="RECEIPT_SCOPE_CAP") for i in attempt_ids)
                 out=[]
                 for i in attempt_ids:
-                    try:out.append(_read(conn,g,buy_gate,scope,i,account,receipt_runtime))
+                    try:out.append(_read(conn,g,buy_gate,scope,i,account,receipt_runtime,receipt_rows))
                     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,
                             SettlementConflict,sa.exc.NoResultFound,sa.exc.MultipleResultsFound):
-                        out.append(KRClockQuality(i))
+                        return unavailable
                 return tuple(out)
             finally:tx.rollback()
     except sa.exc.SQLAlchemyError:return unavailable

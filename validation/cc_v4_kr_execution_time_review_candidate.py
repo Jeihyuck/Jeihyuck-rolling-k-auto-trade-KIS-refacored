@@ -125,6 +125,48 @@ class CandidateAudit:
             self.assertEqual(good,read())
         coherent_amount(int(partial["body"]["observation"]["cumulative_notional"])+1,False)
         coherent_amount(int(app["applied_notional"])+1,True)
+        # Single exact account inventory cap: genuinely retained unrelated
+        # fault rows fill the budget, not fabricated clock proof. Exactly128
+        # rows may be reviewed; 129 denies the whole manifest. Foreign body
+        # only is deliberately outside this diagnostic, direct attempt is not.
+        with self.assertRaises(ValueError):read(tuple(str(i) for i in range(16)))
+        with self.engine.connect() as c:
+            initial=c.execute(sa.select(sa.func.count()).select_from(rec).where(rec.c.market=="KR",rec.c.account==self.account)).scalar_one()
+        def unrelated(i,account=None,direct=False):
+            b=copy.deepcopy(partial["body"]);b["identity"]["lifecycle_id"]="unrelated-"+str(i)
+            b["identity"]["account_id"]=account or self.account
+            b["attempt_id"]="other-"+str(i);b["observation"]["client_order_key"]="other-"+str(i)
+            b["observation"]["position_cycle_id"]=b["identity"]["lifecycle_id"]
+            b["observation"]["account_scope"]=b["identity"]["account_id"]
+            return partial|dict(digest=_digest(b),body=b,attempt_id=target.attempt_id if direct else b["attempt_id"],
+                account=account or self.account)
+        fillers=[unrelated(i) for i in range(128-initial)]
+        extra=unrelated(1000);foreign=unrelated(1001,"foreign-account")
+        anchor=unrelated(1002,"foreign-account",True)
+        with self.engine.begin() as c:c.execute(rec.insert(),fillers+[foreign])
+        try:
+            self.assertEqual(good,read())
+            # Exact attempt ID in foreign physical scope still contradicts
+            # every supplied result even though no foreign body scan occurs.
+            with self.engine.begin() as c:
+                c.execute(rec.delete().where(rec.c.digest==fillers[-1]["digest"]))
+                c.execute(rec.insert().values(**anchor))
+            try:
+                self.assertTrue(all(not x.order_clock_available and x.reason=="RETAINED_ORIGINAL_UNPROVEN" for x in read()))
+            finally:
+                with self.engine.begin() as c:
+                    c.execute(rec.delete().where(rec.c.digest==anchor["digest"]))
+                    c.execute(rec.insert().values(**fillers[-1]))
+            with self.engine.begin() as c:c.execute(rec.insert().values(**extra))
+            try:
+                over=read()
+                self.assertEqual(attempts,tuple(x.attempt_id for x in over))
+                self.assertTrue(all(not x.order_clock_available and x.reason=="RECEIPT_SCOPE_CAP" for x in over))
+            finally:
+                with self.engine.begin() as c:c.execute(rec.delete().where(rec.c.digest==extra["digest"]))
+        finally:
+            with self.engine.begin() as c:c.execute(rec.delete().where(rec.c.digest.in_([x["digest"] for x in fillers+[foreign]])))
+        self.assertEqual(good,read())
         # Default is the exact existing method (unchanged source); compare
         # incremental optional report, not a same-function speed claim.
         samples={k:[] for k in ("default","default_plus_optional")};counts={k:[] for k in samples}
@@ -145,7 +187,7 @@ class CandidateAudit:
         def stats(xs):return dict(mean=statistics.mean(xs),p95=sorted(xs)[math.ceil(.95*len(xs))-1],max=max(xs),raw=xs)
         with self.engine.connect() as db:self.assertEqual(before,self.snap(db))
         marker("KR_CLOCK_OPTIONAL",dict(backend=self.engine.dialect.name,owner=expected_owner,
-            clocks=[asdict(x) for x in good],faults=17,foreign=3,unchanged=True,default_outputs_unchanged=True,
+            clocks=[asdict(x) for x in good],faults=17,foreign=3,total_cap=128,manifest_cap=15,foreign_direct_denied=True,unchanged=True,default_outputs_unchanged=True,
             perf={k:stats(v)|dict(sql=counts[k]) for k,v in samples.items()},network=0,actual_orders=0))
         return old
 class Ordinary(CandidateAudit,baseline.Ordinary):pass

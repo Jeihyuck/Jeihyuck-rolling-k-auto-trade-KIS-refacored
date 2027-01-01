@@ -91,7 +91,7 @@ jobs:
           assert all(len(x["receipt_rows"])==2 and x["sell_order_clock_retained"]==2 for x in d)
           assert all(x["native_execution_timestamp_count"]==0 and x["read_only_unchanged"] and x["duplicate"]==0 and x["actual_orders"]==0 and not x["authenticated_live"] for x in o+d)
           q=rows("KR_CLOCK_OPTIONAL ")
-          assert len(q)==4 and all(x["faults"]==17 and x["foreign"]==3 and x["unchanged"] and x["default_outputs_unchanged"] and x["network"]==0 and x["actual_orders"]==0 for x in q)
+          assert len(q)==4 and all(x["faults"]==17 and x["foreign"]==3 and x["total_cap"]==128 and x["manifest_cap"]==15 and x["foreign_direct_denied"] and x["unchanged"] and x["default_outputs_unchanged"] and x["network"]==0 and x["actual_orders"]==0 for x in q)
           assert all(len(x["perf"]["default"]["raw"])==len(x["perf"]["default_plus_optional"]["raw"])==20 and x["perf"]["default"]["sql"]==[1]*20 for x in q)
           print("KR_CLOCK_OPTIONAL_ACTUAL",len(q),"original partial/full restart, 68 faults and 12 foreign; default unchanged, optional cost measured separately")
           PY
