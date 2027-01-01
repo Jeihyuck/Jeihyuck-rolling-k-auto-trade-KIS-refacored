@@ -65,6 +65,13 @@ def seed_non_tp(e, holdings, *, closed=True, defect=None):
                 contract = build_us_entry_exit_contract({"symbol":sym,"strategy_owner":"US_STANDARD",
                     "position_action":"NEW_POSITION_BUY","book":"SWING_BOOK",
                     "horizon":"SWING_CARRY","exit_policy":"US_SWING_DEFAULT"})
+            if defect=="wrong_signed_symbol" and n==2:
+                from trader.us.entry_exit_contract import _sha, verify_us_entry_exit_contract
+                contract=deepcopy(contract)
+                contract["symbol"]="SYNWRONG"
+                contract.pop("sha256")
+                contract["sha256"]=_sha(contract)
+                assert verify_us_entry_exit_contract(contract)
             meta={"strategy_owner":"US_STANDARD","broker_account_hash":FP,"trading_epoch_id":EPOCH,
                   "portfolio_epoch_id":PORT,"position_cycle_id":CYCLE[sym],"position_lifecycle_id":CYCLE[sym],
                   "entry_exit_contract":contract,"entry_exit_contract_sha256":contract["sha256"],
@@ -266,7 +273,7 @@ def test_non_tp_first_partial_receipt_and_legacy_fence(pg_engine, monkeypatch, t
                    {"exit_family":"HARD_STOP"},{"exit_type":"unknown"}):
         assert classify_order({},dict(meta,**update))==""
 
-@pytest.mark.parametrize("defect,index",[("wrong_soft_instance",0),("missing_v3_source",2)])
+@pytest.mark.parametrize("defect,index",[("wrong_soft_instance",0),("missing_v3_source",2),("wrong_signed_symbol",2)])
 def test_non_tp_original_router_lineage_fences(pg_engine,monkeypatch,tmp_path,defect,index):
     prepare(pg_engine,monkeypatch,tmp_path)
     monkeypatch.setenv("US_STAGE4_TERMINAL_RECEIPT_WITNESS","1")
@@ -309,7 +316,7 @@ def test_non_tp_typed_source_alias_and_closed_clock(pg_engine,monkeypatch,tmp_pa
             INSERT INTO us_fills(trade_date,symbol,exchange,side,qty,price_usd,order_no,client_order_key,
                     filled_at,meta,fill_idempotency_key,account_id,trading_epoch_id,portfolio_epoch_id,position_cycle_id)
               SELECT trade_date,symbol,exchange,side,qty,price_usd,'000'||order_no,'SYNTH-ALIAS-CONFLICT',
-                    filled_at,meta||'{"accounting_active":false}'::jsonb,'SYNTH-ALIAS-ID',
+                    filled_at,meta||jsonb_build_object('accounting_active',false),'SYNTH-ALIAS-ID',
                     account_id,trading_epoch_id,portfolio_epoch_id,position_cycle_id
                 FROM us_fills WHERE client_order_key='SYNTH-NONTP-0'
         """))
