@@ -39,10 +39,10 @@ jobs:
           OLD=549f7044d3dd0b8ac100a77986c602b8f0b25249
           test "$(git diff --name-only "$OLD" HEAD -- trader migrations | wc -l)" = 1
           test "$(git diff --name-only "$OLD" HEAD -- trader migrations)" = trader/compact_core_v4/settlement_inbox.py
-          test "$(git rev-parse HEAD:trader/compact_core_v4/settlement_inbox.py)" = eb2ef31a7a1641e39a4bcd4a24f787ed3cf9553f
+          test "$(git rev-parse HEAD:trader/compact_core_v4/settlement_inbox.py)" = eb0fadb78d57329e92b78c18162544dc406627d4
           test "$(git rev-parse "$OLD":trader/compact_core_v4/settlement_inbox.py)" = 2d1c356b69d3db2b8f4d31677960a3a642031e8b
           test "$(git rev-parse HEAD:validation/test_native_receipt_phase_profile.py)" = 0a794e3030a9ca053fd08be22beddf147c6cab98
-          test "$(git rev-parse HEAD:validation/test_native_pending_finalize_faults.py)" = e0f4f9d572c28301ff84ab5b9938258df37369af
+          test "$(git rev-parse HEAD:validation/test_native_pending_finalize_faults.py)" = abef7146174d2a1b7d7ce33098e927a4ca228efb
           git diff --exit-code "$OLD" HEAD -- migrations tests validation/test_native_final_send_profile.py validation/validation_native_writer_blocked_transport.py
           git worktree add --detach "$RUNNER_TEMP/receipt-old" "$OLD"
           cp validation/test_native_receipt_phase_profile.py validation/test_native_pending_finalize_faults.py "$RUNNER_TEMP/receipt-old/validation/"
@@ -69,7 +69,7 @@ jobs:
                       c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
               finally:db.dispose()
           from test_native_receipt_phase_profile import ReceiptProfile
-          from test_native_pending_finalize_faults import PendingFinalizeNegative
+          from test_native_pending_finalize_faults import PendingFinalizeNegative,LegacyNormalizedKR
           mode=os.environ["CC_V4_RECEIPT_JOIN_MODE"]
           cls=PendingFinalizeNegative if mode=="fault" else ReceiptProfile
           names=("test_kr_fault","test_us_fault") if mode=="fault" else ("test_kr_receipt_profile","test_us_receipt_profile")
@@ -80,6 +80,10 @@ jobs:
               assert r.testsRun==1 and not r.skipped and r.wasSuccessful()
               total+=r.testsRun
           assert total==2
+          if mode=="fault":
+              reset_disposable()
+              r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([LegacyNormalizedKR("test_original_legacy_normalized_partial_full")]))
+              assert r.testsRun==1 and not r.skipped and r.wasSuccessful()
           PY
           run_arm () {
             ARM="$1"; MODE="$2"; DIR="$GITHUB_WORKSPACE"; EXPECT=1
@@ -92,6 +96,7 @@ jobs:
           for arm in old new;do
             run_arm "$arm" fault | tee "$RUNNER_TEMP/receipt-fault-$arm.log"
             test "$(grep -c '^NATIVE_PENDING_FINALIZE_NEGATIVE ' "$RUNNER_TEMP/receipt-fault-$arm.log")" = 2
+            test "$(grep -c '^NATIVE_PENDING_LEGACY_KR_UNCHANGED ' "$RUNNER_TEMP/receipt-fault-$arm.log")" = 1
           done
           for rep in 1 2 3 4 5;do
             if [ $(( (rep+${{ matrix.load }}/5)%2 )) = 0 ];then arms="old new";else arms="new old";fi

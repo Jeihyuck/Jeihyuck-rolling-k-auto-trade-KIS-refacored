@@ -385,7 +385,9 @@ class IsolatedSettlementInbox:
             return receipt["state"]
         locked_positive_apply=None
         ordinary=(identity.market=='KR' and identity.strategy_owner=='PB1' and physical['symbol']!='122630'
-                  or identity.market=='US' and identity.strategy_owner=='US_STANDARD' and physical['symbol']!='TQQQ')
+                  and type(obs) is ExactKRCumulativeSellObservation and receipt["native_kr_book_proof"] is not None
+                  or identity.market=='US' and identity.strategy_owner=='US_STANDARD' and physical['symbol']!='TQQQ'
+                  and type(obs) is SettlementObservation)
         def apply(conn, observation, decision):
             nonlocal locked_positive_apply
             custody=self._locked_scope(conn,physical,identity.trading_epoch_id)

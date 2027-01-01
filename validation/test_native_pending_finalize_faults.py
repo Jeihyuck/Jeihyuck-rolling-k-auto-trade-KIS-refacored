@@ -150,3 +150,13 @@ class PendingFinalizeNegative(ActualProfile):
         finally:self.wire_end();self.cleanup_case()
     def test_kr_fault(self):self.run_fault("KR")
     def test_us_fault(self):self.run_fault("US")
+
+
+from test_settlement_inbox import SettlementInboxContract
+class LegacyNormalizedKR(SettlementInboxContract):
+    def test_original_legacy_normalized_partial_full(self):
+        if hasattr(IsolatedSettlementInbox,"_recheck_final_locked_scope"):
+            with patch.object(IsolatedSettlementInbox,"_recheck_final_locked_scope",side_effect=AssertionError("legacy normalized KR entered native exact finalizer")):
+                self.test_partial_then_full_and_replay_atomic()
+        else:self.test_partial_then_full_and_replay_atomic()
+        print("NATIVE_PENDING_LEGACY_KR_UNCHANGED",dict(partial_full=True,gross=1100,joined_scope=False),flush=True)
