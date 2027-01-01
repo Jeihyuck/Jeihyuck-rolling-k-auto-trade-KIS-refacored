@@ -118,7 +118,14 @@ class Stream:
 def main():
     root=Path(os.environ["RUNNER_TEMP"])/"us-forward-store";root.mkdir(exist_ok=True)
     origin=Origin();streams=[Stream(root/"valid",code) for code in SYMBOLS]
-    with patch.object(requests,"get",side_effect=origin.transport),patch.object(requests,"post",side_effect=deny),patch.object(requests.sessions.Session,"request",side_effect=deny):
+    # Preserve and actually exercise the original offline guard before the
+    # narrowly scoped replacement used only by this guarded fake transport.
+    try:origin.read(SYMBOLS[0],body([0]),OPEN+timedelta(minutes=1))
+    except RuntimeError as exc:assert "[US_CLIENT][OFFLINE_BLOCK]" in str(exc)
+    else:raise AssertionError("original offline gate did not deny")
+    assert origin.calls==0 and origin.api._offline is True
+    origin.api._offline=False
+    with patch.object(requests,"get",side_effect=origin.transport),patch.object(requests,"post",side_effect=deny),patch.object(requests.sessions.Session,"request",side_effect=deny),patch("trader.us.execution.kis_us_client.kis_http_block_enabled",return_value=False):
         for i in range(38):
             now=OPEN+timedelta(minutes=i+1)
             for st in streams:
@@ -144,6 +151,7 @@ def main():
         st=fresh("malformed");bad=body([0]);bad["output2"][0]["xhms"]="999999"
         adverse["malformed"]=feed(st,[0],n,payload=bad);assert adverse["malformed"]=="UNPROVEN"
         st=fresh("future");adverse["future"]=feed(st,[0],OPEN);assert adverse["future"]=="UNPROVEN"
+        assert origin.calls==314
         before=origin.calls;origin.active=False
         assert origin.read("USR00",body([0]),n)==(None,None) and origin.calls==before
     output=dict(scope=dict(account=ACCOUNT,day=DAY,source=SOURCE,generation=GEN,epoch="epoch"),streams=[
