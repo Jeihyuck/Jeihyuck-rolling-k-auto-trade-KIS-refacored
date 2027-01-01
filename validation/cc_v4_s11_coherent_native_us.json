@@ -1,0 +1,139 @@
+{
+  "source_head": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+  "source_blobs": [
+    {
+      "path": "trader/us/four_family_arbitration.py",
+      "blob": "a70624588192a4dbb77a39a9941323c26a0c71db"
+    },
+    {
+      "path": "trader/us/watchlist_builder.py",
+      "blob": "a54375a1a844151238d762ac4a9c62bbc7adc11b"
+    },
+    {
+      "path": "trader/us/pb1/us_entry_engine.py",
+      "blob": "44b895ad52d1ccb94e6ee065588cec9879ee43e9"
+    },
+    {
+      "path": "trader/us/pb1/entry_identity_proof.py",
+      "blob": "46c5437fa8419371a7b2054453a03cc0017c5228"
+    },
+    {
+      "path": "trader/us/entry_timing/opportunity.py",
+      "blob": "c3ed8b699641274ab6d9c95cff1cadcd4ce4a0b2"
+    },
+    {
+      "path": "trader/us/decision_evidence_5w1h.py",
+      "blob": "3aaff374097d053f3279db7271141f7a5cbcf48f"
+    },
+    {
+      "path": "trader/us/entry_exit_contract.py",
+      "blob": "d84e58e89c664e0176ad42c8dfa7757e8afb7fd7"
+    },
+    {
+      "path": "trader/us/execution/order_router.py",
+      "blob": "05997f00292c978b0b4d6770c4ff1d068ea8f05d"
+    },
+    {
+      "path": "trader/us/db/repos.py",
+      "blob": "85217a0a20e2efb9cbf6e85817ef9e464428b490"
+    },
+    {
+      "path": "tests/us/test_us_four_family_buy_contract_chain_20261010.py",
+      "blob": "4dba379eeccf2be919b4b0ed83371c1a8321b33e"
+    },
+    {
+      "path": "tests/us/test_us_independent_signal_arbitration_20261010.py",
+      "blob": "2abc3358e3fc8eb84f9fa2b859748bd0d608ada5"
+    },
+    {
+      "path": "tests/us/test_us_price_aware_opening_entry_20261029.py",
+      "blob": "dc12958fe54a98cdb82aab97c0988bf9d79a5d97"
+    },
+    {
+      "path": "trader/us/entry_timing/opening_observer.py",
+      "blob": "2bfe8c8d33ee3e3627cf4314e3199a2b990d5137"
+    },
+    {
+      "path": "tests/us/test_us_20261203_prep_real_readback.py",
+      "blob": "f82623b1b41e3ca627098ff51c5ea715d7a9cc40"
+    },
+    {
+      "path": "tests/us/test_us_prep_contract.py",
+      "blob": "500a22ec7a3016a50283755d13629c75977dde60"
+    },
+    {
+      "path": "trader/us/path_contract.py",
+      "blob": "708df59056e865d1948d54f7819896785cc7fa35"
+    },
+    {
+      "path": "trader/us/candidate_pool_builder.py",
+      "blob": "389b615585b46dbb864d67e4826144258c816811"
+    },
+    {
+      "path": "trader/us/universe_builder.py",
+      "blob": "5323c91bce21683131aeaf46b24bd4f8b05e878c"
+    },
+    {
+      "path": "trader/us/data_provider.py",
+      "blob": "ec198436df380983a2519def9ca1f1e05a800b4c"
+    },
+    {
+      "path": "trader/us/final30_quality.py",
+      "blob": "37eb47f592769f2e9677fcbbf61927694cadfe2d"
+    },
+    {
+      "path": "trader/us/rotation.py",
+      "blob": "cc5ac422a4950fa1aa91017821a2b38916d0baa0"
+    },
+    {
+      "path": "trader/us/prep_contract.py",
+      "blob": "7a14464ec9ec0bf68e1e336015b98635596f4f17"
+    },
+    {
+      "path": "trader/us/market_state_overlay.py",
+      "blob": "89ce9b24c99506b95db712e4c04f785a87968694"
+    },
+    {
+      "path": "trader/us/runner/prep_runner.py",
+      "blob": "905ecd3edfcc62237a361d4aa5b1ec64e6aa6939"
+    },
+    {
+      "path": "trader/us/run_manifest.py",
+      "blob": "c3f589e9c7757237c70db6d419f2cac205b6b604"
+    },
+    {
+      "path": "trader/us/market_calendar.py",
+      "blob": "74e821503e22284b5533836be752ce1b910a2898"
+    },
+    {
+      "path": "trader/us/utils/session_guard.py",
+      "blob": "324a6e17726556a3a0597b505a9f5cf046fb5005"
+    },
+    {
+      "path": "trader/us/strategy/us_momentum.py",
+      "blob": "911adb3120e57e421f2f26ecc27825dd0b923390"
+    },
+    {
+      "path": "trader/db/trading_epoch.py",
+      "blob": "7a4801441e880767f90de23c6d4f13e90204c807"
+    },
+    {
+      "path": "trader/account_state.py",
+      "blob": "a0e471975294e1638ce0b41633e0e1019f995afb"
+    },
+    {
+      "path": "migrations/0038_us_agent_tables.sql",
+      "blob": "1ac9a139bc754c1de36a7500427890938778d533"
+    },
+    {
+      "path": "migrations/0039_us_prep_locked_watchlist_contract.sql",
+      "blob": "62b3a4858c74b613944f17b78bf6a88575e40879"
+    },
+    {
+      "path": "migrations/0052_unified_trading_epoch.sql",
+      "blob": "7b9e39420f35305e434db873e9184f31d9b3dcaf"
+    }
+  ],
+  "common_full_native_fixture_proven": false,
+  "operating_action": false
+}
