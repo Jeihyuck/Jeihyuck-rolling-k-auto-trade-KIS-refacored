@@ -1,0 +1,49 @@
+name: US CLOSE Native Daily Fill Notional Projection
+on:
+  push:
+    branches: [fix-us-close-native-fill-notional-20270101]
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - 'trader/us/runner/daily_report_runner.py'
+      - 'tests/us/test_us_close_native_fill_notional_20270101.py'
+      - '.github/workflows/us-close-native-fill-notional-ci.yml'
+permissions:
+  contents: read
+jobs:
+  native-close-notional:
+    timeout-minutes: 12
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: us_close_notional
+        ports:
+          - 55439:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d us_close_notional"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install project dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Exact old report replay reproduces zero aliases
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/old" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          cp tests/us/test_us_close_native_fill_notional_20270101.py "$RUNNER_TEMP/old/tests/us/"
+          cd "$RUNNER_TEMP/old"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 KIS_ENV=practice US_CLOSE_NOTIONAL_TEST_PG=1 US_CLOSE_NOTIONAL_EXPECT_OLD=1 python -m pytest -q -s tests/us/test_us_close_native_fill_notional_20270101.py::test_close_zero_phase_summary_four_native_fills_and_thirteen_journal_observations
+      - name: Same native report inputs and historical/partial/replay/empty/conflict cases
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" DRY_RUN=1 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 ALLOW_REAL_ORDER=0 KIS_ENV=practice US_CLOSE_NOTIONAL_TEST_PG=1 python -m pytest -q -s tests/us/test_us_close_native_fill_notional_20270101.py tests/us/test_us_daily_report_fill_counts.py tests/us/test_us_daily_report_superseded_count.py tests/us/test_us_regime_report_aggregation.py tests/us/test_us_close_audit_contract.py

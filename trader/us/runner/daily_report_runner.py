@@ -970,6 +970,31 @@ def _apply_regime_session_summary(report: dict, session_summary: dict | None) ->
     return report
 
 
+def _project_daily_native_fill_notional(report: dict, breakdown: dict | None) -> None:
+    """Publish CLOSE daily fill aliases from one verified ledger population.
+
+    Session/scheduler summaries and repeated journal observations are not
+    additional executions. Apply after all phase summary overlays. Net retains
+    the established BUY minus SELL convention; budget/routed/session fields
+    have their own semantics and are intentionally untouched.
+    """
+    status = (breakdown or {}).get("native_fill_notional_status")
+    values = ("daily_cumulative_buy_notional_filled", "daily_buy_notional_filled",
+              "daily_sell_notional_filled", "daily_net_notional_filled")
+    if status not in {"VERIFIED", "VERIFIED_EMPTY"}:
+        report.update({key: None for key in values})
+        report["daily_fill_notional_projection_status"] = "UNVERIFIED"
+        report["daily_fill_notional_projection_source"] = "unverified_native_fill_ledger"
+        report["warnings"].append("DAILY_NATIVE_FILL_NOTIONAL_UNVERIFIED")
+        return
+    buy = float(breakdown["real_broker_buy_notional"])
+    sell = float(breakdown["real_broker_sell_notional"])
+    report.update(dict(zip(values, (round(buy, 4), round(buy, 4),
+                                    round(sell, 4), round(buy - sell, 4)))))
+    report["daily_fill_notional_projection_status"] = status
+    report["daily_fill_notional_projection_source"] = "scoped_unique_active_native_fill_ledger"
+
+
 def _load_json_if_exists(path: str | None) -> dict:
     if not path or not os.path.exists(path):
         return {}
@@ -1470,6 +1495,7 @@ def run_daily_report(
     except Exception:
         pass
     
+    fill_breakdown = None
     if offline:
         logger.info("[US_DAILY_REPORT][OFFLINE] skipping DB queries")
     else:
@@ -2155,6 +2181,9 @@ def run_daily_report(
             or ""
         )
 
+    if session in (None, "close") and not offline:
+        _project_daily_native_fill_notional(report, fill_breakdown)
+
     if not report.get("latest_prep_attempt_status"):
         report["latest_prep_attempt_status"] = report.get("prep_status") or contract_snapshot.get("latest_contract_status")
     if not report.get("effective_contract_status_used_by_session"):
@@ -2757,6 +2786,7 @@ def load_us_fills_breakdown(trade_date: str) -> dict:
         "real_broker_buy_notional": 0.0,
         "real_broker_sell_notional": 0.0,
         "superseded_synthetic_row_count": 0,
+        "native_fill_notional_status": "UNVERIFIED",
     }
     engine = _get_engine_or_none()
     if engine is None:
@@ -2783,6 +2813,8 @@ def load_us_fills_breakdown(trade_date: str) -> dict:
             {"td": trade_date, **epoch_params},
         )
         unique_rows = {}
+        native_rows = []
+        native_identity_conflict = False
         for row in rows:
             # Physical rows are a storage diagnostic, not an accounting count:
             # retain every persisted/grouped row even when execution identity
@@ -2798,6 +2830,20 @@ def load_us_fills_breakdown(trade_date: str) -> dict:
                 # class is a duplicate.
                 identity = "|".join(str(row.get(k) or "").strip().upper() for k in ("order_no", "client_order_key", "symbol", "side"))
                 identity += "|SYNTHETIC" if is_synthetic else "|ACTUAL"
+            if not is_synthetic and row.get("accounting_active") is not False:
+                native_rows.append(row)
+            previous = unique_rows.get(identity)
+            if previous is not None:
+                # Identical repeated native evidence is one execution. If a
+                # key collides with different economics/scope/class, do not
+                # newly certify the notional even though legacy counts stay
+                # compatible.
+                compare_keys = ("side", "symbol", "order_no", "client_order_key",
+                                "account_id", "trading_epoch_id", "trade_date",
+                                "qty", "price_usd", "evidence_type",
+                                "is_synthetic", "accounting_active")
+                if any(previous.get(k) != row.get(k) for k in compare_keys):
+                    native_identity_conflict = True
             unique_rows.setdefault(identity, row)
         for row in unique_rows.values():
             side = str(row.get("side") or "").upper()
@@ -2846,6 +2892,53 @@ def load_us_fills_breakdown(trade_date: str) -> dict:
         ], trade_date)
         result["kis_actual_fill_order_count"] = len(actual_orders)
         result["accounting_confirmed_order_count"] = len(actual_orders | synthetic_orders)
+        # Certify the same population, not a second query or journal count.
+        # A known active-epoch empty read proves zero native fills; unavailable
+        # scope, missing execution identity, or malformed economics do not.
+        import math
+        import hashlib
+        from trader.account_state import get_account_key, resolve_env_name
+        from trader.us.utils.order_no import normalize_us_order_no
+        try:
+            # The same account fingerprint used by repos._us_execution_claim_scope;
+            # active epoch was already resolved above, do not re-query it.
+            account_key = str(get_account_key(env=resolve_env_name()) or "").strip()
+            expected_account = hashlib.sha256(account_key.encode("utf-8")).hexdigest() if account_key else None
+        except Exception:
+            expected_account = None
+        native_scope = population_scope(native_rows, trade_date)
+        cumulative_types = {"KIS_ORDER_CUMULATIVE_ACTUAL", "KIS_ORDER_DETAIL_ACTUAL"}
+        execution_types = {"KIS_EXECUTION_ACTUAL", "KIS_ACTUAL"}
+        native_economics_ok = all(
+            bool(str(row.get("fill_idempotency_key") or "").strip())
+            and bool(normalize_us_order_no(row.get("order_no")))
+            and bool(str(row.get("client_order_key") or "").strip())
+            and row.get("evidence_type") in cumulative_types | execution_types
+            and str(row.get("side") or "").upper() in {"BUY", "SELL"}
+            and str(row.get("trading_epoch_id") or "") == str(epoch_id)
+            and str(row.get("account_id") or "") == expected_account
+            and math.isfinite(float(row.get("qty") or 0)) and float(row.get("qty") or 0) > 0
+            and float(row.get("qty") or 0).is_integer()
+            and math.isfinite(float(row.get("price_usd") or 0)) and float(row.get("price_usd") or 0) > 0
+            for row in native_rows
+        )
+        # Never certify overlapping cumulative and execution populations
+        # for one broker order, or multiple different cumulative identities.
+        # Legacy storage counters are left untouched for investigation.
+        order_modes = {}
+        for row in native_rows:
+            mode = "CUMULATIVE" if row.get("evidence_type") in cumulative_types else "EXECUTION"
+            key = normalize_us_order_no(row.get("order_no"))
+            identities = order_modes.setdefault(key, {"CUMULATIVE": set(), "EXECUTION": set()})
+            identities[mode].add(str(row.get("fill_idempotency_key") or ""))
+        overlaps = any((m["CUMULATIVE"] and m["EXECUTION"]) or len(m["CUMULATIVE"]) > 1
+                       for m in order_modes.values())
+        finite_totals = all(math.isfinite(result[key]) for key in
+                            ("real_broker_buy_notional", "real_broker_sell_notional"))
+        if (epoch_id and expected_account and not native_identity_conflict and native_economics_ok
+                and not overlaps and finite_totals
+                and (not native_rows or native_scope.get("verified") is True)):
+            result["native_fill_notional_status"] = "VERIFIED" if native_rows else "VERIFIED_EMPTY"
     except Exception as exc:
         logger.debug("[US_FILLS][BREAKDOWN][FALLBACK] err=%s", exc)
         result["fills_count"] = load_us_fills_count(trade_date)
