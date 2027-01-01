@@ -8,12 +8,70 @@ import sqlalchemy as sa
 
 from trader.us.infinite.models import Action,Status
 from .decision_payload import encode
-from .decision_events import Lane
+from .decision_events import Lane,ClockSource
 from .tqqq_exit_ledger import first_exit
 
 
 class _NoOrderFenceChanged(Exception):
     pass
+
+
+def _risk_off_unresolved_query(runtime,claim,account,physical):
+    """Extra negative proof for the narrow active-window risk-off disposition.
+
+    No historical state is repaired. Other HOLD reasons keep their original
+    query path. A terminal row is not enough if its scoped attempt/ACK links
+    contradict it; unknown history remains fenced.
+    """
+    g=runtime._gateway;a=g.actions;t=g.attempts
+    buy=runtime._cash_gate.reserved;sell=g.reservations
+    ack=g.ack_bindings;rec=g.receipts;j=g.dispatch_journal
+    scope=sa.and_(a.c.env=="practice",a.c.market=="US",a.c.account_id==account["account"],
+                   a.c.strategy_owner=="TQQQ_INFINITE")
+    terminal_actions=("SATISFIED","SUPERSEDED")
+    terminal_attempts=("FILLED","CANCELLED_ZERO_FILL","CANCELLED_PARTIAL_FILL","REJECTED_EXPLICIT","ABANDONED_PRE_SUBMIT")
+    valid_attempt=sa.and_(a.c.action_state.in_(terminal_actions),a.c.claim_conflicts==0,a.c.active_attempt_id.is_(None),
+                          t.c.attempt_state.in_(terminal_attempts),t.c.authoritative.is_(True),
+                          t.c.client_order_key.is_not(None),t.c.client_order_key!="")
+    joined=t.join(a,t.c.action_key==a.c.action_key)
+
+    def matches(table):
+        terms=[g._where(table,physical),table.c.attempt_id==t.c.attempt_id,
+               table.c.action_key==a.c.action_key,table.c.client_key==t.c.client_order_key,table.c.terminal.is_(True)]
+        if table is buy:terms.append(buy.c.epoch==a.c.trading_epoch_id)
+        return sa.and_(*terms)
+    def terminal_reservation(table):
+        return sa.exists(sa.select(1).select_from(joined).where(scope,valid_attempt,matches(table))).correlate(table)
+    def linked(side):
+        rb=sa.exists(sa.select(1).select_from(buy).where(matches(buy))).correlate(t,a)
+        rs=sa.exists(sa.select(1).select_from(sell).where(matches(sell))).correlate(t,a)
+        return sa.or_(sa.and_(side=="BUY",rb,~rs),sa.and_(side=="SELL",rs,~rb))
+    valid_ack=sa.exists(sa.select(1).select_from(joined).where(scope,valid_attempt,
+        t.c.attempt_id==ack.c.attempt_id,t.c.client_order_key==ack.c.client_key,a.c.trade_date==ack.c.trade_date,
+        linked(ack.c.side))).correlate(ack)
+    valid_receipt=sa.exists(sa.select(1).select_from(joined.join(ack,ack.c.attempt_id==t.c.attempt_id)).where(
+        scope,valid_attempt,t.c.attempt_id==rec.c.attempt_id,t.c.client_order_key==ack.c.client_key,
+        a.c.trade_date==ack.c.trade_date,g._where(ack,physical),linked(ack.c.side))).correlate(rec)
+    valid_journal_terminal=sa.exists(sa.select(1).select_from(joined).where(scope,valid_attempt,
+        t.c.attempt_id==j.c.attempt_id,a.c.action_key==j.c.action_key)).correlate(j)
+    valid_journal_ack=sa.exists(sa.select(1).select_from(joined.join(ack,ack.c.attempt_id==t.c.attempt_id)).where(
+        scope,valid_attempt,t.c.attempt_id==j.c.attempt_id,a.c.action_key==j.c.action_key,
+        g._where(ack,physical),t.c.client_order_key==ack.c.client_key,a.c.trade_date==ack.c.trade_date,linked(ack.c.side))).correlate(j)
+    predicates=[
+        sa.exists(sa.select(1).select_from(table).where(table.c.identity==claim.identity))
+        for table in (runtime._sell.outcomes,runtime._buy.outcomes)]
+    predicates.extend((
+        sa.exists(sa.select(1).select_from(a).where(scope,sa.or_(a.c.action_state.notin_(terminal_actions),a.c.claim_conflicts!=0,
+            ~sa.exists(sa.select(1).select_from(t).where(t.c.action_key==a.c.action_key)).correlate(a)))),
+        sa.exists(sa.select(1).select_from(joined).where(scope,sa.or_(t.c.attempt_state.notin_(terminal_attempts),t.c.authoritative.is_not(True)))),
+        sa.exists(sa.select(1).select_from(sell).where(g._where(sell,physical),~terminal_reservation(sell))),
+        sa.exists(sa.select(1).select_from(buy).where(g._where(buy,physical),~terminal_reservation(buy))),
+        sa.exists(sa.select(1).select_from(ack).where(g._where(ack,physical),~valid_ack)),
+        sa.exists(sa.select(1).select_from(rec).where(g._where(rec,physical),sa.or_(rec.c.state!="APPLIED",~valid_receipt))),
+        sa.exists(sa.select(1).select_from(j.join(a,j.c.action_key==a.c.action_key)).where(scope,sa.or_(
+            ~valid_journal_terminal,sa.and_(j.c.status!="PROVEN_NO_TRANSPORT_BALANCE",~valid_journal_ack)))),
+    ))
+    return sa.select(sa.or_(*predicates))
 
 
 def complete_protection_only_hold(runtime,claim,*,native,state,position,prior,decision,
@@ -26,10 +84,16 @@ def complete_protection_only_hold(runtime,claim,*,native,state,position,prior,de
     records no decision outcome, order, reservation or economic mutation.
     """
     event=claim.item.event
+    risk_off=(decision.native_action,decision.native_reason)==(Action.BLOCK,"defense_risk_off_wait")
+    # Only the observed initial-stage active-cycle BOTH block. No generic
+    # BLOCK/WAIT, receipt-proxy health, or prior-stage expansion.
+    if risk_off and (buy_witness is None or event.clock_source is not ClockSource.NATIVE_EXCHANGE
+                     or prior.status!="TQQQ_FIRST_EXIT_ABSENT"):return False
     reason={
         (Action.WAIT,"price_above_buy_premium"):"US_TQQQ_PROTECTION_PRICE_WAIT",
         (Action.BLOCK,"tqqq_effective_regime_entry_block"):"US_TQQQ_PROTECTION_ENTRY_BLOCK",
     }.get((decision.native_action,decision.native_reason))
+    if risk_off:reason="US_TQQQ_NATIVE_RISK_OFF_BLOCK_BOTH"
     if (reason is None or decision.native_qty!=0 or decision.advisory_sell_qty!=0
             or claim.lane is not Lane.INFINITE_PROTECTION or event.symbol!="TQQQ"
             or event.source_id!="US_WS_COLLECTOR" or retry is not None
@@ -60,7 +124,9 @@ def complete_protection_only_hold(runtime,claim,*,native,state,position,prior,de
         if (not isinstance(buy_witness,TQQQBuyWitness) or not isinstance(max_cash_age,timedelta)
                 or max_cash_age<=timedelta(0)):return False
         try:
+            if risk_off and type(buy_witness) is not TQQQBuyWitness:return False
             w=deepcopy(buy_witness)
+            if risk_off:native_snapshot=deepcopy(native)
             if (w.state!=state or w.config!=native["config"] or w.position!=position
                 or w.overlay!=native["overlay"] or w.scope!=claim.scope or w.custody_snapshot_id!=custody_snapshot_id
                 or w.config.enabled is not True or w.config.real_order is not True or w.config.allow_buy is not True
@@ -79,9 +145,10 @@ def complete_protection_only_hold(runtime,claim,*,native,state,position,prior,de
             proposal=propose_tqqq_native_buy(claim.item,scope=claim.scope,now=runtime._gate.clock(),holdings=holdings,witness=w,
                 fee_buffer=Decimal(0),max_quote_age=max_quote_age,max_cash_age=max_cash_age,
                 native_price_field=native["native_price_field"],verified_quote_owner=True)
-            if (proposal.status,proposal.native_action,proposal.native_reason,proposal.native_qty,proposal.proof)!=(
-                "TQQQ_NATIVE_WAIT","WAIT","price_above_buy_premium",0,None):return False
-            reason="US_TQQQ_NATIVE_PRICE_WAIT_BOTH"
+            expected=("TQQQ_NATIVE_BLOCK","BLOCK","defense_risk_off_wait",0,None) if risk_off else (
+                "TQQQ_NATIVE_WAIT","WAIT","price_above_buy_premium",0,None)
+            if (proposal.status,proposal.native_action,proposal.native_reason,proposal.native_qty,proposal.proof)!=expected:return False
+            if not risk_off:reason="US_TQQQ_NATIVE_PRICE_WAIT_BOTH"
             # Preserve the validated immutable witness for all subsequent
             # locked checks; never read caller-mutable state again.
             state=w.state
@@ -93,6 +160,7 @@ def complete_protection_only_hold(runtime,claim,*,native,state,position,prior,de
         return (runtime._valid_claim(claim)
                 and runtime._gate.allows_buy(claim.scope,infinite=True)==active
                 and (not active or timedelta(0)<=now-w.observed_at<=max_cash_age)
+                and (not risk_off or native==native_snapshot and buy_witness==w)
                 and runtime._native_quote_fence.current(event)
                 and timedelta(0)<=now-event.source_at<=max_quote_age
                 and timedelta(0)<=now-event.observed_at<=max_quote_age)
@@ -103,6 +171,9 @@ def complete_protection_only_hold(runtime,claim,*,native,state,position,prior,de
     account=dict(market="US",account=sha256(claim.scope.account.encode()).hexdigest())
     custody_key={**account,"symbol":"TQQQ"}
     try:
+        # Pure query construction outside the account writer. Every result is
+        # still read in the fresh locked transaction; no row/evidence cache.
+        unresolved=_risk_off_unresolved_query(runtime,claim,account,custody_key) if risk_off else None
         with inbox.engine.begin() as db:
             # Match the reservation lock order: lane, account writer, custody.
             owner=inbox._lock(db,key)
@@ -166,6 +237,7 @@ def complete_protection_only_hold(runtime,claim,*,native,state,position,prior,de
                     a.c.strategy_owner=="TQQQ_INFINITE",sa.or_(a.c.active_attempt_id.is_not(None),
                     a.c.action_state.in_(("IN_FLIGHT","UNCERTAIN")))).limit(1)).first():
                 return False
+            if risk_off and db.execute(unresolved).scalar_one() is not False:return False
             if first_exit(db,g,scope=claim.scope,cycle=state.cycle_id,
                           outcomes=runtime._sell.outcomes,events=inbox.events)!=prior:return False
             e=inbox.events
