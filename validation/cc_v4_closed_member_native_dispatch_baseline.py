@@ -1,0 +1,113 @@
+"""Baseline only: exact terminal zero tombstone vs immutable startup protection routing.
+Actual composed held a18 source, no product edits or order changes.
+"""
+from datetime import timedelta
+from decimal import Decimal
+from collections import Counter
+import os,sys,unittest,sqlalchemy as sa,ipaddress
+assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("CC_V4_ISOLATED_PG")=="1" and os.getenv("V4_DISPOSABLE_CI_SCHEMA")=="1" and os.getenv("DRY_RUN")=="1" and os.getenv("KIS_ENV")=="practice" and os.getenv("ALLOW_REAL_ORDER")=="0"
+def guard(event,args):
+    if event in {"subprocess.Popen","os.system","socket.sendto","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("No external process/transport")
+    if event in {"socket.connect","socket.connect_ex"}:
+        addr=args[1]
+        if not (isinstance(addr,tuple) and addr[:2]==("127.0.0.1",5432)):raise RuntimeError("Only isolated loopback service")
+    if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost"}:raise RuntimeError("No external DNS")
+sys.addaudithook(guard)
+from test_owned_zero_cash_composed import ComposedZeroTombstone
+from trader.compact_core_v4.holding_ownership import BrokerHolding, OwnershipWitness,verify_holdings
+from trader.compact_core_v4.us_owned_zero_custody import verify_closed_member
+from trader.compact_core_v4.recovery_sources import CustodyRow
+from trader.compact_core_v4.decision_events import Lane
+from trader.settlement.schema import applications,evidence
+from time import monotonic
+
+class ClosedMemberBaseline(ComposedZeroTombstone):
+    def test_exact_closed_member_is_still_protection_required_and_routes_fresh_native(self):
+        self.configured_zero();h=self.h;c=h.c;closed=self.full_zero();sibling=h.symbols[1]
+        frozen=self.rt.verified_workset
+        self.book_due("SELL_BOOK_READY");self.advance(5)
+        self.until(lambda:len(self.calls)==2 and self.cadence.health()["zero_custody_status"]=="CUSTODY_REFRESHED_NO_ORDER_AUTHORITY")
+        self.assertEqual((0,0,False),self.position_state(closed))
+        hp=verify_holdings(scope=c.us,
+            broker_rows=tuple(BrokerHolding(c.us,s,0 if s==closed else 10,0 if s==closed else 10) for s in h.symbols),
+            ledger_rows=tuple(OwnershipWitness(c.us,s,"US_STANDARD","cycle-"+s,10) for s in h.symbols if s!=closed),
+            broker_snapshot_complete=True,ledger_scope_verified=True)
+        self.assertTrue(hp.account_proven);self.assertFalse(hp.blocked)
+        self.assertNotIn(closed,hp.pb1_symbols);self.assertIn(closed,frozen.holding_proof.pb1_symbols)
+        # Current independent broker/ledger proof supplied to existing policy.
+        # No fake current holding. The old exact lifecycle remains historical.
+        h.hp=hp
+        for held,(a,risk,runner) in h.witnesses.items():
+            a["holdings"]=hp
+            if held==closed:a["position"].update(qty=0,orderable_qty=0)
+        rt=self.rt;g=self.g;e=rt._inbox.events;account=dict(market="US",account=self.account)
+        before=next(p for p in frozen.holding_proof.proven if p.symbol==closed)
+        def exact_zero_current():
+            with self.engine.begin() as db:
+                g._locked(db,g.writer,account,"term")
+                source=db.execute(sa.select(g.balance_poll_state).where(g._where(g.balance_poll_state,account))).mappings().one()
+                native=tuple(CustodyRow(*r) for r in source["verified_roster"]["rows"])
+                return verify_closed_member(db,rt,before,source,native)
+        self.assertTrue(exact_zero_current())
+        self.until(lambda:self.driver.health()["durable_roster_current"] and closed not in self.driver.health()["durable_held"])
+        initial_health=self.driver.health()
+        self.assertIn(closed,initial_health["required_symbols"])
+        # Historical exact original order has completed; no economic mutations
+        # or uncertain order can be manufactured by an administrative report.
+        def economic():
+            ts=(g.reservations,g.dispatch_journal,g.ack_bindings,g.receipts,applications,evidence,c.buy.reserved,g.custody,c.buy.cash)
+            with self.engine.connect() as db:
+                return {t.name:tuple(sorted(repr(dict(x)) for x in db.execute(sa.select(t)).mappings())) for t in ts}
+        def events():
+            key=rt._inbox.key(c.us,Lane.PB1_PROTECTION)
+            with self.engine.connect() as db:
+                return dict(db.execute(sa.select(e.c.identity,e.c.state).where(e.c.lane_key==key,e.c.symbol==closed)).all())
+        def callbacks():
+            with h.lock:return [value for s,value in h.results if s==closed]
+        prior_events=events();prior_callbacks=len(callbacks());prior_econ=economic()
+        self.assertEqual(1,len(h.fake.requests));self.assertIsNone(self.cadence.snapshot_hint(closed))
+        sibling_before=self.driver.health()["protection"][sibling]["count"]
+        wave_results=[]
+        for idx in range(3):
+            self.advance(1)
+            prev=events()
+            h.push(closed,100)
+            # Actual receiver/dispatch inserts a new event for the closed
+            # symbol even though verified positive roster has excluded it.
+            self.until(lambda:len(events())>len(prev))
+            self.hold_wave((sibling,))
+            # Holder lane remains healthy while closed old member can become
+            # CLAIMED/unproven and later fresh events wait in PENDING.
+            wave_results.append(dict(wave=idx+1,event_count=len(events()),new_states=Counter(events()[k] for k in set(events())-set(prev)),callbacks=len(callbacks())-prior_callbacks))
+        new_events={k:v for k,v in events().items() if k not in prior_events}
+        self.assertEqual(3,len(new_events))
+        self.assertTrue(exact_zero_current())
+        self.assertEqual((0,0,False),self.position_state(closed))
+        self.assertEqual(prior_econ,economic())
+        self.assertEqual(frozen,rt.verified_workset)
+        self.assertEqual(1,len(h.fake.requests));self.assertEqual(0,c.count(c.buy.reserved))
+        final_health=self.driver.health()
+        self.assertIn(closed,final_health["required_symbols"]);self.assertNotIn(closed,final_health["durable_held"])
+        self.assertGreaterEqual(final_health["protection"][sibling]["count"]-sibling_before,3)
+        self.assertEqual("CANONICAL_HOLD_RECORDED",final_health["protection"][sibling]["last_status"])
+        self.assertTrue(self.cash_state()[0]["uncertain"]);self.assertEqual(0,self.cash_state()[1])
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("V4_CLOSED_MEMBER_DISPATCH_BASELINE",dict(load=self.n,native_terminal_zero=True,exact_current_tombstone=True,old_frozen_member=True,
+            positive_durable_roster_excludes_closed=True,protection_required_after_zero=True,closed_fresh_events=len(new_events),
+            closed_event_states=dict(Counter(new_events.values())),closed_callback_status=callbacks()[prior_callbacks:],
+            closed_health=final_health["protection_status"].get(closed),healthy_sibling_HOLDs=final_health["protection"][sibling]["count"]-sibling_before,
+            wave_results=wave_results,physical_orders=1,new_buy_orders=0,extra_sell_orders=0,duplicate=0,economic_change=False,
+            cash_unchanged_uncertain=True),flush=True)
+if __name__=="__main__":
+    # Existing exact fixture's disposable tables allowed only after a fixed
+    # local service identity and empty schema check; no external DSN.
+    engine=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+    with engine.connect() as c:
+        name,user,ip,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+        assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+        ip=ipaddress.IPv4Address(ip)
+        assert ip.is_loopback or any(ip in ipaddress.IPv4Network(net) for net in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+        assert c.execute(sa.text("select count(*) from information_schema.tables where table_schema='public'")).scalar_one()==0
+    engine.dispose()
+    result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([ClosedMemberBaseline("test_exact_closed_member_is_still_protection_required_and_routes_fresh_native")]))
+    assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
