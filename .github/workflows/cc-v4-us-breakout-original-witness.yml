@@ -64,6 +64,8 @@ jobs:
           def rows(marker):return [json.loads(x.split(marker,1)[1]) for x in open(sys.argv[1]) if x.startswith(marker)]
           captures=rows("BREAKOUT_CONTEMPORANEOUS_CAPTURE ");proofs=rows("BREAKOUT_ORIGINAL_WITNESS_READONLY ")
           assert len(captures)==len(proofs)==3
+          adverse=rows("BREAKOUT_ORIGINAL_WITNESS_DB_ADVERSE ")
+          assert len(adverse)==3 and all(x["denied"]==10 and x["restored"] and x["all_read_only"] and not x["authority"] for x in adverse)
           assert all(c["before_reservation"] and c["actual_outcome_match"] and not c["broker_authenticated"] and not c["order_authority"] for c in captures)
           assert {r["case"]:r["classification"] for r in proofs}==dict(cross="ORIGINAL_BREAKOUT_OVER_CHASE",safe="ORIGINAL_BREAKOUT_WITHIN_CHASE",pullback="ORIGINAL_NON_BREAKOUT_CLASSIFIED")
           assert all(r["missing_unavailable"] and r["invalid_denied"]==11 and r["original_archive_unchanged"] and r["exact_durable_rows_unchanged"] and r["read_only_transaction"] and not r["broker_authenticated"] and not r["new_order_authority"] and r["actual_orders"]==0 for r in proofs)

@@ -157,7 +157,7 @@ def verify_readonly(db,runtime,raw):
             or ident.action!="ENTRY" or ident.trade_date!=EXPECTED_SCOPE.trading_date):return "ORIGINAL_WITNESS_INVALID"
         o=runtime._buy.outcomes;e=runtime._inbox.events
         rows=db.execute(sa.select(o,e).select_from(o.outerjoin(e,e.c.identity==o.c.identity)).where(sa.or_(
-            o.c.attempt_id==ATTEMPT,o.c.action_key==ident.action_key,o.c.identity==c["event_id"])).limit(2)).mappings().all()
+            o.c.attempt_id==ATTEMPT,o.c.action_key==ident.action_key,o.c.identity==c["event_id"],o.c.client_key==c["client_key"])).limit(2)).mappings().all()
         if len(rows)!=1:return "ORIGINAL_DURABLE_LINK_UNPROVEN"
         r=rows[0]
         if (r[o.c.identity]!=c["event_id"] or r[o.c.digest]!=c["event_digest"] or r[o.c.native_evidence]!=c["native_evidence"]
@@ -174,12 +174,34 @@ def verify_readonly(db,runtime,raw):
         expected_action=dict(env=ident.env,market=ident.market,account_id=ident.account_id,trading_epoch_id=ident.trading_epoch_id,
             strategy_owner=ident.strategy_owner,lifecycle_id=ident.lifecycle_id,action=ident.action,action_instance=ident.action_instance,trade_date=ident.trade_date)
         if (br is None or a is None or any(a[k]!=v for k,v in expected_action.items()) or len(t)!=1 or br["market"]!="US" or br["account"]!=account or br["symbol"]!=SYMBOL or br["epoch"]!=EXPECTED_SCOPE.epoch
-            or br["action_key"]!=ident.action_key or br["client_key"]!=c["client_key"] or br["qty"]!=c["qty"] or br["price_micros"]!=r[o.c.price_micros"]
-            or br["currency"]!="USD" or br["terminal"] is not False or br["filled_qty"]!=0 or a["active_attempt_id"]!=ATTEMPT
+            or br["action_key"]!=ident.action_key or br["client_key"]!=c["client_key"] or br["qty"]!=c["qty"] or br["price_micros"]!=r[o.c.price_micros]
+            or br["currency"]!="USD" or br["terminal"] is not False or br["filled_qty"]!=0 or br["filled_cost_micros"]!=0
+            or br["writer_term"]!=1 or br["native_economics_mode"] is not None or br["native_kr_order_required"] is not False
+            or br["native_infinite_buy_proof"] is not None or br["native_tqqq_buy_proof"] is not None or br["infinite_trade_date"] is not None
+            or a["active_attempt_id"]!=ATTEMPT or a["action_state"]!="IN_FLIGHT" or a["claim_conflicts"]!=0
+            or a["target_qty"]!=c["qty"] or a["cumulative_filled_qty"]!=0 or a["remaining_target_qty"]!=c["qty"] or a["filled_qty_before_attempt"]!=0
             or t[0]["action_key"]!=ident.action_key or t[0]["attempt_id"]!=ATTEMPT or t[0]["attempt_no"]!=1 or t[0]["attempt_state"]!="CREATED"
-            or t[0]["client_order_key"]!=c["client_key"] or t[0]["requested_qty"]!=c["qty"]):return "ORIGINAL_DURABLE_LINK_UNPROVEN"
-        for tab in (g.dispatch_journal,g.receipts,g.ack_bindings):
-            if db.execute(sa.select(tab.c.attempt_id).where(tab.c.attempt_id==ATTEMPT).limit(1)).first():return "ORIGINAL_ALREADY_STARTED_UNPROVEN"
+            or t[0]["client_order_key"]!=c["client_key"] or t[0]["requested_qty"]!=c["qty"]
+            or t[0]["authoritative"] is not False or t[0]["cumulative_filled_qty"] is not None):return "ORIGINAL_DURABLE_LINK_UNPROVEN"
+        def hit(table,predicate):return db.execute(sa.select(table.c.attempt_id).where(predicate).limit(1)).first() is not None
+        def scoped_client(table):
+            return sa.and_(table.c.market=="US",table.c.account==account,table.c.client_key==c["client_key"])
+        # Exact current unarmed read-only negative anchors, not an order permit.
+        # Any same-account client alias across strategy/epoch is contradictory.
+        if db.execute(sa.select(g.attempts.c.attempt_id).select_from(g.attempts.join(g.actions,g.actions.c.action_key==g.attempts.c.action_key)).where(
+            g.attempts.c.attempt_id!=ATTEMPT,g.attempts.c.client_order_key==c["client_key"],g.actions.c.env=="practice",g.actions.c.market=="US",g.actions.c.account_id==account).limit(1)).first():return "ORIGINAL_DURABLE_LINK_UNPROVEN"
+        for tab in (g.reservations,g.local_no_send):
+            if hit(tab,sa.or_(tab.c.attempt_id==ATTEMPT,tab.c.action_key==ident.action_key,scoped_client(tab))):return "ORIGINAL_ALREADY_STARTED_UNPROVEN"
+        if hit(buy.reserved,sa.and_(buy.reserved.c.attempt_id!=ATTEMPT,sa.or_(buy.reserved.c.action_key==ident.action_key,scoped_client(buy.reserved)))):return "ORIGINAL_DURABLE_LINK_UNPROVEN"
+        j=g.dispatch_journal
+        if hit(j,sa.or_(j.c.attempt_id==ATTEMPT,j.c.action_key==ident.action_key)):return "ORIGINAL_ALREADY_STARTED_UNPROVEN"
+        if hit(g.cancel_proofs,g.cancel_proofs.c.attempt_id==ATTEMPT) or hit(g.tqqq_cancel_proofs,g.tqqq_cancel_proofs.c.attempt_id==ATTEMPT):return "ORIGINAL_ALREADY_STARTED_UNPROVEN"
+        ack=g.ack_bindings
+        if hit(ack,sa.or_(ack.c.attempt_id==ATTEMPT,scoped_client(ack))):return "ORIGINAL_ALREADY_STARTED_UNPROVEN"
+        rec=g.receipts
+        if hit(rec,sa.or_(rec.c.attempt_id==ATTEMPT,rec.c.body["attempt_id"].as_string()==ATTEMPT,
+            sa.and_(rec.c.market=="US",rec.c.account==account,rec.c.body["observation"]["client_order_key"].as_string()==c["client_key"]),
+            sa.and_(rec.c.body["identity"]["market"].as_string()=="US",rec.c.body["identity"]["account_id"].as_string()==account,rec.c.body["observation"]["client_order_key"].as_string()==c["client_key"]))):return "ORIGINAL_ALREADY_STARTED_UNPROVEN"
         other=runtime._sell.outcomes
         if db.execute(sa.select(other.c.attempt_id).where(sa.or_(other.c.attempt_id==ATTEMPT,other.c.action_key==ident.action_key,other.c.identity==c["event_id"])).limit(1)).first():return "ORIGINAL_DURABLE_LINK_UNPROVEN"
         for tab in (applications,evidence):
@@ -218,12 +240,12 @@ def consume():
         work=DecisionWorkset(EXPECTED_SCOPE,frozenset(),frozenset(),frozenset({SYMBOL}),frozenset({SYMBOL}))
         runtime=IsolatedUSSessionRuntime(gateway=g,cash_gate=buy,window=plan(EXPECTED_SCOPE),workset=work,clock=lambda:NOW+timedelta(seconds=1),writer_term=1)
         tables=(g.actions,g.attempts,buy.reserved,g.dispatch_journal,g.receipts,g.ack_bindings,g.custody,buy.cash,
-            runtime._inbox.events,runtime._buy.outcomes,runtime._sell.outcomes,applications,evidence)
+            runtime._inbox.events,runtime._buy.outcomes,runtime._sell.outcomes,applications,evidence,g.reservations,g.local_no_send,g.cancel_proofs,g.tqqq_cancel_proofs)
         def snapshot(db):return [list(map(dict,db.execute(sa.select(t).order_by(*list(t.primary_key.columns))).mappings())) for t in tables]
         with engine.connect() as db:
             tx=db.begin()
             try:
-                db.execute(sa.text("SET TRANSACTION READ ONLY"));assert db.execute(sa.text("SHOW transaction_read_only")).scalar_one()=="on"
+                db.execute(sa.text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"));assert db.execute(sa.text("SHOW transaction_read_only")).scalar_one()=="on" and db.execute(sa.text("SHOW transaction_isolation")).scalar_one()=="repeatable read"
                 before=snapshot(db)
                 assert verify_readonly(db,runtime,None)=="ORIGINAL_WITNESS_MISSING"
                 assert verify_readonly(db,runtime,"{")=="ORIGINAL_WITNESS_INVALID"
@@ -243,6 +265,67 @@ def consume():
                     invalid_denied=1+len(negatives),original_archive_unchanged=digest(PATH.read_text())==PATH.with_suffix(".sha256").read_text(),
                     exact_durable_rows_unchanged=True,read_only_transaction=True,captured_synthetic_origin=True,broker_authenticated=False,new_order_authority=False,actual_orders=0)),flush=True)
             finally:tx.rollback()
+        # Adversarial rows are injected only in the disposable test schema,
+        # then restored byte-for-value. Every verifier invocation remains a
+        # separate genuine repeatable-read/read-only transaction.
+        c=json.loads(raw);account=hashlib.sha256(EXPECTED_SCOPE.account.encode()).hexdigest()
+        with engine.connect() as db:
+            pristine=snapshot(db)
+            action=dict(db.execute(sa.select(g.actions).where(g.actions.c.action_key==c["action_key"])).mappings().one())
+            attempt=dict(db.execute(sa.select(g.attempts).where(g.attempts.c.attempt_id==ATTEMPT)).mappings().one())
+        denied=0
+        def fault(put,restore):
+            nonlocal denied
+            with engine.begin() as db:put(db)
+            try:
+                with engine.connect() as db:
+                    tx=db.begin()
+                    try:
+                        db.execute(sa.text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                        modified=snapshot(db)
+                        assert verify_readonly(db,runtime,raw) in ("ORIGINAL_DURABLE_LINK_UNPROVEN","ORIGINAL_ALREADY_STARTED_UNPROVEN")
+                        assert verify_readonly(db,runtime,raw)==verify_readonly(db,runtime,raw)
+                        assert modified==snapshot(db)
+                        denied+=1
+                    finally:tx.rollback()
+            finally:
+                with engine.begin() as db:restore(db)
+            with engine.connect() as db:assert pristine==snapshot(db)
+        def edit(tab,keycol,key,old,delta):
+            fault(lambda db:db.execute(tab.update().where(keycol==key).values(**delta)),
+                  lambda db:db.execute(tab.update().where(keycol==key).values(**{k:old[k] for k in delta})))
+        edit(g.actions,g.actions.c.action_key,c["action_key"],action,dict(action_state="UNCERTAIN"))
+        edit(g.actions,g.actions.c.action_key,c["action_key"],action,dict(claim_conflicts=1))
+        edit(g.attempts,g.attempts.c.attempt_id,ATTEMPT,attempt,dict(authoritative=True,cumulative_filled_qty=1))
+        def extra(tab,pk,values):
+            key=values[pk.name];fault(lambda db:db.execute(tab.insert().values(**values)),lambda db:db.execute(tab.delete().where(pk==key)))
+        extra(g.reservations,g.reservations.c.attempt_id,dict(attempt_id="wrong-sell",market="US",account=account,symbol=SYMBOL,
+            action_key=c["action_key"],writer_term=1,client_key=c["client_key"],requested=2,filled=0,terminal=False))
+        extra(g.local_no_send,g.local_no_send.c.attempt_id,dict(attempt_id="wrong-nosend",market="US",account=account,symbol=SYMBOL,
+            epoch="foreign-epoch",lifecycle="foreign",action_key="b"*64,client_key=c["client_key"],trade_date=EXPECTED_SCOPE.trading_date,
+            writer_term=1,requested=2,reason="FIXTURE_CONTRADICTION",broker_submit=False,order_http_attempted=False))
+        extra(g.cancel_proofs,g.cancel_proofs.c.attempt_id,dict(attempt_id=ATTEMPT,market="US",account=account,
+            trade_date=EXPECTED_SCOPE.trading_date,exchange="NASD",cancel_order_no="999",proof_digest="c"*64,filled=0,cancelled=2))
+        extra(g.dispatch_journal,g.dispatch_journal.c.attempt_id,dict(attempt_id="wrong-dispatch",action_key=c["action_key"],
+            writer_term=1,snapshot_id="contradiction",token_digest="d"*64,status="POSSIBLE_SEND"))
+        extra(g.ack_bindings,g.ack_bindings.c.attempt_id,dict(attempt_id="wrong-ack",market="US",account=account,symbol=SYMBOL,
+            side="SELL",trade_date=EXPECTED_SCOPE.trading_date,exchange="NASD",broker_order_no="77",client_key=c["client_key"],proof_digest="e"*64))
+        extra(g.receipts,g.receipts.c.digest,dict(digest="f"*64,market="US",account=account,symbol="FOREIGN",attempt_id="wrong-receipt",
+            body=dict(attempt_id="wrong-receipt",observation=dict(client_order_key=c["client_key"])),state="APPLIED"))
+        # Same-account cross-epoch client alias, independent real schema row
+        # (not a genuine native order or new authority).
+        foreign_action=action|dict(action_key="1"*64,trading_epoch_id="foreign-epoch",lifecycle_id="foreign",active_attempt_id="wrong-alias")
+        foreign_attempt=attempt|dict(action_key="1"*64,attempt_id="wrong-alias")
+        fault(lambda db:(db.execute(g.actions.insert().values(**foreign_action)),db.execute(g.attempts.insert().values(**foreign_attempt))),
+              lambda db:(db.execute(g.attempts.delete().where(g.attempts.c.attempt_id=="wrong-alias")),db.execute(g.actions.delete().where(g.actions.c.action_key=="1"*64))))
+        assert denied==10
+        with engine.connect() as db:
+            tx=db.begin()
+            try:
+                db.execute(sa.text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                assert verify_readonly(db,runtime,raw)==expected and snapshot(db)==pristine
+            finally:tx.rollback()
+        print("BREAKOUT_ORIGINAL_WITNESS_DB_ADVERSE "+canonical(dict(case=CASE,denied=denied,restored=True,all_read_only=True,authority=False)),flush=True)
     finally:
         # Only original disposable schema cleanup, never operating data or
         # a repair of pending evidence.
