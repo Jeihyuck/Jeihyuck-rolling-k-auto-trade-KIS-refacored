@@ -78,29 +78,37 @@ def terminal_full_sell_refresh_symbols(*, positions, trade_date, env, admitted_s
         from sqlalchemy import text
         from trader.account_state import get_account_key, resolve_env_name
         from trader.us.utils.session_guard import _child_fence_scope
-        from trader.us.db.repos import _active_us_epoch, _get_engine_or_none
+        from trader.us.db.repos import _get_engine_or_none
         from trader.us.strategy_ownership import owner_for_symbol, STANDARD_OWNER
+        raw_account=get_account_key(env=env)
         if (resolve_env_name() != "practice" or _child_fence_scope(env) != admitted_scope
-                or hashlib.sha256(get_account_key(env=env).encode()).hexdigest() != account):
+                or hashlib.sha256(raw_account.encode()).hexdigest() != account):
             return ()
         engine = _get_engine_or_none()
         if engine is None or engine.dialect.name != "postgresql":
             return ()
         with engine.connect() as conn:
-            epoch = str(_active_us_epoch(conn, required=True) or "")
-            matching = {s:v for s,v in candidates.items()
-                        if v[0] == epoch and owner_for_symbol(s) == STANDARD_OWNER}
-            if not epoch or not matching:
+            matching = {s:v for s,v in candidates.items() if owner_for_symbol(s) == STANDARD_OWNER}
+            if not matching:
                 return ()
+            # The normal no-proof skip needs exactly one DB statement.
+            # Join the unique live epoch in the SAME PostgreSQL snapshot as
+            # order/claim/fill/outbox, rather than a prior cached epoch.
             rows = conn.execute(text("""
-                SELECT o.symbol, o.portfolio_epoch_id, o.position_cycle_id
+                WITH active_epoch AS (
+                    SELECT trading_epoch_id FROM trading_epochs
+                    WHERE env='practice' AND account_id=:raw_account AND status='ACTIVE' LIMIT 2
+                )
+                SELECT o.symbol,o.trading_epoch_id,o.portfolio_epoch_id,o.position_cycle_id
                 FROM us_orders o
                 JOIN us_execution_claims c ON c.action_key=o.meta->>'execution_action_key'
                 JOIN us_execution_attempts a ON a.action_key=c.action_key
                     AND a.attempt_id=o.meta->>'submit_attempt_id'
                     AND a.client_order_key=o.client_order_key
                 WHERE o.trade_date=CAST(:td AS date) AND o.env='practice'
-                  AND o.trading_epoch_id=:epoch AND o.account_id=:account
+                  AND (SELECT count(*) FROM active_epoch)=1
+                  AND o.trading_epoch_id=(SELECT trading_epoch_id FROM active_epoch LIMIT 1)
+                  AND o.account_id=:account
                   AND o.symbol=ANY(CAST(:symbols AS text[]))
                   AND o.side='SELL' AND o.status='FILLED' AND o.dry_run IS FALSE
                   AND o.qty_requested>0 AND o.qty_filled=o.qty_requested
@@ -172,14 +180,23 @@ def terminal_full_sell_refresh_symbols(*, positions, trade_date, env, admitted_s
                       AND later.symbol=o.symbol AND later.env=o.env AND later.trading_epoch_id=o.trading_epoch_id
                       AND later.account_id=o.account_id AND later.id<>o.id AND later.created_at>=o.created_at)
                 LIMIT 31
-            """),{"td":str(trade_date),"account":account,"epoch":epoch,"symbols":list(matching)}).mappings().all()
+            """),{"td":str(trade_date),"account":account,"raw_account":raw_account,"symbols":list(matching)}).mappings().all()
             if len(rows) > _MAX_CANDIDATES:
                 return ()
-            proved = {}
+            proved = {};epochs=set()
             for row in rows:
                 sym = str(row["symbol"])
-                if matching.get(sym) == (epoch, row["portfolio_epoch_id"], row["position_cycle_id"]):
+                if matching.get(sym) == (row["trading_epoch_id"], row["portfolio_epoch_id"], row["position_cycle_id"]):
                     proved[sym] = proved.get(sym, 0) + 1
+                    epochs.add(row["trading_epoch_id"])
+            # The uncommon positive wake needs fresh post-proof active
+            # epoch confirmation. A concurrent rollover/multiple ACTIVE
+            # generation may not prune even an old exact terminal order.
+            if proved:
+                current=conn.execute(text("""SELECT trading_epoch_id FROM trading_epochs
+                    WHERE env='practice' AND account_id=:raw_account AND status='ACTIVE' LIMIT 2"""),
+                    {"raw_account":raw_account}).scalars().all()
+                if len(current)!=1 or epochs!={current[0]}:return ()
         # Recheck actual config, never trust a stale caller account.
         return tuple(sorted(s for s,n in proved.items() if n == 1)) if _child_fence_scope(env)==admitted_scope else ()
     except Exception as exc:

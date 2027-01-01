@@ -289,3 +289,59 @@ def test_unproven_zero_never_skips_protection(case,variant):
         assert ns["_terminal_zero_closed"]==()
         assert LS in {p["symbol"] for p in ns["_protection_positions"]}
     assert f.db_qty()==7
+
+
+@requires_pg
+def test_epoch_rollover_after_exact_proof_statement_never_wakes_or_excludes(case):
+    if BASE:pytest.skip("candidate only")
+    f=case()
+    from trader.us.runner.terminal_sell_balance_refresh import terminal_full_sell_refresh_symbols
+    positions=repos.load_positions(DAY,include_epoch_mismatches=True)
+    assert terminal_full_sell_refresh_symbols(positions=positions,trade_date=DAY,
+        env="practice",admitted_scope=SCOPE)==(LS,)
+    changed=[]
+    def rollover(conn,cursor,statement,parameters,context,executemany):
+        if "WITH active_epoch AS" not in statement or changed:return
+        changed.append(True)
+        with f.e.begin() as db:
+            db.exec_driver_sql("UPDATE trading_epochs SET status='ENDED'")
+            db.execute(sa.text("""INSERT INTO trading_epochs(trading_epoch_id,env,account_id,status)
+              VALUES ('new-epoch','practice',:account,'ACTIVE')"""),{"account":RAW})
+    sa.event.listen(f.e,"after_cursor_execute",rollover)
+    try:
+        result=terminal_full_sell_refresh_symbols(positions=positions,trade_date=DAY,
+            env="practice",admitted_scope=SCOPE)
+        assert changed and result==()
+    finally:sa.event.remove(f.e,"after_cursor_execute",rollover)
+    assert f.calls==0 and f.db_qty()==7
+
+
+@requires_pg
+def test_ordinary_no_terminal_hint_uses_one_statement_and_multiple_epoch_fails_closed(case):
+    if BASE:pytest.skip("candidate only")
+    f=case()
+    from trader.us.runner.terminal_sell_balance_refresh import terminal_full_sell_refresh_symbols
+    positions=repos.load_positions(DAY,include_epoch_mismatches=True)
+    calls=[]
+    def count(conn,cursor,statement,parameters,context,executemany):
+        calls.append(statement)
+    sa.event.listen(f.e,"before_cursor_execute",count)
+    try:
+        result=terminal_full_sell_refresh_symbols(positions=positions,trade_date=DAY,env="practice",admitted_scope=SCOPE)
+        assert result==(LS,) and len(calls)==2
+        with f.e.begin() as db:
+            db.execute(sa.text("""INSERT INTO trading_epochs(trading_epoch_id,env,account_id,status)
+               VALUES ('another','practice',:account,'ACTIVE')"""),{"account":RAW})
+        calls.clear()
+        assert terminal_full_sell_refresh_symbols(positions=positions,trade_date=DAY,
+            env="practice",admitted_scope=SCOPE)==()
+        assert len(calls)==1
+        with f.e.begin() as db:
+            db.exec_driver_sql("DELETE FROM trading_epochs WHERE trading_epoch_id='another'")
+            db.exec_driver_sql("DELETE FROM us_order_events WHERE submit_attempt_id='attempt3'")
+        calls.clear()
+        assert terminal_full_sell_refresh_symbols(positions=positions,trade_date=DAY,
+            env="practice",admitted_scope=SCOPE)==()
+        assert len(calls)==1
+    finally:sa.event.remove(f.e,"before_cursor_execute",count)
+    assert f.calls==0 and f.db_qty()==7
