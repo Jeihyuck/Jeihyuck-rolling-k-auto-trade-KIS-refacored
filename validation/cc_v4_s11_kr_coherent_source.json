@@ -1,0 +1,123 @@
+{
+  "source_pins": [
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "trader/minervini/compute.py",
+      "blob": "c5a32b7b135e4bbc3c96af0dbe03c5e16e333cf0"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "trader/factors/rs_rank.py",
+      "blob": "07e0ddfb8500b3ca1622aada5a3ccb2eb92b86c6"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "trader/watchlist_builder.py",
+      "blob": "3cc6547cf5b4305e637b96f59a46363fe118b55e"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "trader/db/repos.py",
+      "blob": "4194fc7b59eba19894773162fafbbb13c371c3e7"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "trader/db/schema.py",
+      "blob": "08387225f10ce49d543b48c66ffa171ec2264d4b"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "trader/kr_four_family_candidate_admission.py",
+      "blob": "f4455f315f3466280e1f65232973e39e9c5db1eb"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "trader/kr/artifacts.py",
+      "blob": "3cfd2e3052bc3edce0a1243344aba96cbbf7a23d"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "trader/contracts/final30_contract.py",
+      "blob": "8d4525b06725a60c271ec57254ec129cf161c0fd"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "trader/kr/entry_priority_queue.py",
+      "blob": "c62b95eba9b28cd2cee91ea818e94b483823f3b5"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "trader/kr/opening_bar_contract.py",
+      "blob": "2552bb70dec99c203e52a7469bc4f2287254c447"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "trader/kr/entry_opportunity_v2.py",
+      "blob": "7e24b67885b08769cfb70c6af5eb3fef3da1810e"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "trader/pb1_engine.py",
+      "blob": "fee878c4333fa162957da17343cb6cde6bfc9a7c"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "trader/time_utils.py",
+      "blob": "ca2e360557c39be638d9512e199a789f7d1792d1"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "config/krx_holidays.json",
+      "blob": "b2eb51b63bb7560ac66637f64be51f20cf196724"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "scripts/wsl/kr-entry-timing-activation.sh",
+      "blob": "27c1d264533ab6a74720f4a611eb9a0eec8e55e3"
+    },
+    {
+      "ref": "d232515e7375610fc4e94e9bcbdd788dbb818827",
+      "path": "trader/compact_core_v4/kr_entry_advisory.py",
+      "blob": "ab4dbb35204facf746061d99afeff3ad8271e055"
+    },
+    {
+      "ref": "d232515e7375610fc4e94e9bcbdd788dbb818827",
+      "path": "trader/compact_core_v4/native_bar_adapter.py",
+      "blob": "93701878f353221d1e130efe897bbe4a8c0a916d"
+    },
+    {
+      "ref": "d232515e7375610fc4e94e9bcbdd788dbb818827",
+      "path": "trader/compact_core_v4/native_quote_adapter.py",
+      "blob": "df8949c1cc0c2d082e5c012ac58fac103460e826"
+    },
+    {
+      "ref": "d232515e7375610fc4e94e9bcbdd788dbb818827",
+      "path": "trader/compact_core_v4/completed_bars.py",
+      "blob": "24151aeab4d9db7a9727de079fca877c6113d127"
+    },
+    {
+      "ref": "d232515e7375610fc4e94e9bcbdd788dbb818827",
+      "path": "trader/compact_core_v4/decision_inputs.py",
+      "blob": "bfcc6703e6aa8912ea28927e426d22e36557e48f"
+    },
+    {
+      "ref": "d232515e7375610fc4e94e9bcbdd788dbb818827",
+      "path": "trader/kr/opening_bar_contract.py",
+      "blob": "c5f5b3447cdca1372a9100c14aec4c1efe0e1df9"
+    },
+    {
+      "ref": "d232515e7375610fc4e94e9bcbdd788dbb818827",
+      "path": "trader/kr/entry_opportunity_v2.py",
+      "blob": "7e24b67885b08769cfb70c6af5eb3fef3da1810e"
+    }
+  ],
+  "synthetic": true,
+  "operating_authority": false,
+  "unproven": [
+    "actual candidate_pool universe broker eligibility",
+    "external native source",
+    "current account/risk/sizing",
+    "final original intent/contract/submit",
+    "active V2 parity"
+  ]
+}
