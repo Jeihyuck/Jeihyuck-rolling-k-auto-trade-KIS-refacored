@@ -1,6 +1,9 @@
 """Held driver-only candidate: exact Stage A marker retries a current claim."""
 import os, unittest, sqlalchemy as sa
 from threading import Event,Lock
+from decimal import Decimal
+from hashlib import sha256
+from trader.settlement.schema import applications,evidence
 from datetime import timedelta
 from uuid import uuid4
 import inspect
@@ -22,6 +25,7 @@ class Modes:
     def test_stop_retry(self):self.mode="stop";self.test_actual_deferral_retry()
     def test_urgent_winner(self):self.mode="winner";self.test_actual_deferral_retry()
     def test_multi_retry(self):self.mode="multi";self.test_actual_deferral_retry()
+    def test_long_retry_cap(self):self.mode="long";self.test_actual_deferral_retry()
 
 class US(Modes,OwnedDriverTest):
     def test_actual_deferral_retry(self):
@@ -70,8 +74,38 @@ class US(Modes,OwnedDriverTest):
         self.addCleanup(lambda:self.driver.stop(timeout=10))
         self.target_urgent=lambda s:self.urgent_inputs(s) if s==target else None
         if getattr(self,'mode','normal')=='urgent':self.driver._urgent_inputs=self.target_urgent
-        if multi:self.check_multi(rt,self.c.g,permit,(target,second),sibling,calls,lambda s,m:self.push(s,m))
+        if getattr(self,"mode","normal")=="long":self.check_long(rt,self.c.g,target,sibling,calls,lambda s,m:self.push(s,m))
+        elif multi:self.check_multi(rt,self.c.g,permit,(target,second),sibling,calls,lambda s,m:self.push(s,m))
         else:self.check_retry(rt,self.c.g,permit,target,sibling,calls,seen,lambda s,m:self.push(s,m))
+    def check_long(self,rt,g,target,sibling,calls,push):
+        # Independent actual PG writer holder, not a claim that a physical
+        # callback survives >5s (the existing FakeTransport gate has 5s cap).
+        account=sha256(rt._scope.account.encode()).hexdigest()
+        e=rt._inbox.events
+        with g.engine.begin() as db:
+            db.execute(sa.select(g.writer).where(g._where(g.writer,dict(market=rt._scope.market,account=account))).with_for_update()).one()
+            self.assertTrue(self.driver.start());push(target,93)
+            self.until(lambda:len(calls)>=1)
+            first=monotonic()
+            with g.engine.connect() as read:
+                before=dict(read.execute(sa.select(e).where(e.c.identity==calls[0][0].identity)).mappings().one())
+            sleep(5.5)
+            self.assertGreaterEqual(monotonic()-first,5.5)
+            self.assertGreaterEqual(len(calls),2);self.assertLessEqual(len(calls),13)
+            self.assertTrue(all(x[1].status=="DEFERRED_WRITER_CONTENTION" and x[0]==calls[0][0] for x in calls))
+            self.assertTrue(all(b[2]-a[2]>=.24 for a,b in zip(calls,calls[1:])))
+            self.assertNotIn(target,self.driver._writer_deferred);self.assertNotIn(target,self.driver._writer_retry_inflight)
+            count=len(calls)
+        push(sibling,100)
+        self.until(lambda:self.driver.health()["protection"].get(sibling,{}).get("count",0)>=1)
+        sleep(.6)
+        self.assertEqual(count,len(calls));self.assertEqual([],self.fake.requests)
+        self.assertIn(self.driver.health()["symbol_faults"].get(target),("WRITER_DEFER_EXPIRED_RETAINED","WRITER_DEFER_RETRY_UNPROVEN_RETAINED"))
+        with g.engine.connect() as db:
+            self.assertEqual(before,dict(db.execute(sa.select(e).where(e.c.identity==calls[0][0].identity)).mappings().one()))
+            self.assertEqual(0,db.execute(sa.select(sa.func.count()).select_from(g.reservations).where(g.reservations.c.symbol==target)).scalar_one())
+        print("OWNED_STAGE_A_LONG_CAP",dict(market=rt._scope.market,n=len(self.symbols),held_ms=(monotonic()-first)*1000,
+            callbacks=count,max_allowed=13,retained=True,post_release_callback=0,new_orders=0,duplicate=0),flush=True)
     def check_multi(self,rt,g,permit,targets,sibling,calls,push):
         enter=Event();release=Event();original=FakeTransport("lost_ack",entered=enter,release=release)
         started=monotonic()
@@ -102,7 +136,34 @@ class US(Modes,OwnedDriverTest):
             with g.engine.connect() as db:
                 rows=db.execute(sa.select(g.reservations.c.filled).where(g.reservations.c.symbol.in_(targets))).scalars().all()
                 return sorted(rows)==[10,10]
-        self.until(fully_settled,seconds=15);sleep(.35)
+        self.until(fully_settled,seconds=15)
+        scope=rt._scope;account=sha256(scope.account.encode()).hexdigest()
+        clients=["deferred","deferred2"] if scope.market=="US" else ["client-deferred","client-deferred2"]
+        def scoped(table):
+            return (table.c.env=="practice",table.c.market==scope.market,table.c.account_scope==account,
+                table.c.trading_epoch_id==scope.epoch,table.c.strategy_owner==("US_STANDARD" if scope.market=="US" else "PB1"),
+                table.c.broker_trade_date==scope.trading_date,table.c.side=="SELL",table.c.client_order_key.in_(clients))
+        def applied():
+            with g.engine.connect() as db:
+                return db.execute(sa.select(sa.func.count()).select_from(g.receipts).where(
+                    g.receipts.c.attempt_id.in_(("deferred","deferred2")),g.receipts.c.state=="APPLIED")).scalar_one()==4
+        self.until(applied,seconds=15);sleep(.35)
+        with g.engine.connect() as db:
+            apps=db.execute(sa.select(applications).where(*scoped(applications))).mappings().all()
+            ev=db.execute(sa.select(evidence).where(*scoped(evidence))).mappings().all()
+            self.assertEqual((2,4),(len(apps),len(ev)))
+            for symbol,client in zip(targets,clients):
+                app=next(a for a in apps if a["client_order_key"]==client)
+                rows=[x for x in ev if x["client_order_key"]==client]
+                self.assertEqual(("cycle-"+symbol,10,Decimal("930"),10,"CONFIRMED"),(
+                    app["position_cycle_id"],app["applied_qty"],app["applied_notional"],app["priced_qty"],app["price_status"]))
+                self.assertCountEqual([4,10],[x["confirmed_cumulative_qty"] for x in rows])
+                self.assertTrue(all(x["settlement_key"]==app["settlement_key"] and x["position_cycle_id"]=="cycle-"+symbol for x in rows))
+                self.assertEqual(app["last_evidence_id"],next(x["evidence_id"] for x in rows if x["confirmed_cumulative_qty"]==10))
+            self.assertCountEqual([("deferred","APPLIED")]*2+[("deferred2","APPLIED")]*2,
+                db.execute(sa.select(g.receipts.c.attempt_id,g.receipts.c.state).where(g.receipts.c.attempt_id.in_(("deferred","deferred2")))).all())
+            self.assertCountEqual([(s,0,0) for s in targets],db.execute(sa.select(g.custody.c.symbol,g.custody.c.holding,g.custody.c.orderable).where(
+                g.custody.c.market==scope.market,g.custody.c.account==account,g.custody.c.symbol.in_(targets))).all())
         after=grouped()
         for rows in after.values():
             self.assertEqual(1,sum(x[1].status=="LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED" for x in rows))
@@ -114,7 +175,7 @@ class US(Modes,OwnedDriverTest):
         self.assertTrue(all(len(rows)<=12 for rows in after.values()))
         print("OWNED_STAGE_A_MULTI",dict(market=rt._scope.market,n=len(self.symbols),concurrent_deferred=2,
             calls={s:len(rows) for s,rows in after.items()},min_interval_ms=min((b[2]-a[2])*1000 for rows in after.values() for a,b in zip(rows,rows[1:])),
-            elapsed_ms=(monotonic()-started)*1000,sibling_hold=True,settled_qty=20,orders=3,duplicate=0),flush=True)
+            elapsed_ms=(monotonic()-started)*1000,sibling_hold=True,settled_qty=20,settled_gross=1860,applications=2,evidence=4,applied_receipts=4,custody_zero=2,orders=3,duplicate=0),flush=True)
     def check_retry(self,rt,g,permit,target,sibling,calls,seen,push):
         enter=Event();release=Event();fake=FakeTransport("lost_ack",entered=enter,release=release)
         e=rt._inbox.events
@@ -270,6 +331,7 @@ class US(Modes,OwnedDriverTest):
 class KR(Modes,OwnedKRDriver):
     check_retry=US.check_retry
     check_multi=US.check_multi
+    check_long=US.check_long
     def test_actual_deferral_retry(self):
         self.prepare(int(os.environ["CC_V4_DRIVER_LOAD"]))
         old,target,sibling=self.symbols[:3];rt=self.rt
@@ -307,5 +369,6 @@ class KR(Modes,OwnedKRDriver):
         urgent=self.driver._urgent_inputs
         self.target_urgent=lambda s:urgent(s) if s==target else None
         self.driver._urgent_inputs=self.target_urgent if getattr(self,'mode','normal')=='urgent' else lambda s:None
-        if multi:self.check_multi(rt,self.g,permit,(target,second),sibling,calls,lambda s,m:self.push(s,m))
+        if getattr(self,"mode","normal")=="long":self.check_long(rt,self.g,target,sibling,calls,lambda s,m:self.push(s,m))
+        elif multi:self.check_multi(rt,self.g,permit,(target,second),sibling,calls,lambda s,m:self.push(s,m))
         else:self.check_retry(rt,self.g,permit,target,sibling,calls,seen,lambda s,m:self.push(s,m))
