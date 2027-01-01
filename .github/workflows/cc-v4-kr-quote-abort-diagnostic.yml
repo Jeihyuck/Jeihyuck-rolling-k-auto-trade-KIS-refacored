@@ -58,14 +58,14 @@ jobs:
         run: |
           set -euo pipefail
           root="$PWD"
-          git worktree add --detach "$RUNNER_TEMP/previous-quote" 0d98f9f4dcf5ba7a47b109978b99023a1aac67bc
-          test "$(git -C "$RUNNER_TEMP/previous-quote" hash-object trader/compact_core_v4/quote_preio_abort_evidence.py)" = a02405aec23b024f1fc7e2deaad336653bafcc26
+          git worktree add --detach "$RUNNER_TEMP/previous-quote" 40bb042a2df03d77a7345befd43255487d851b4e
+          test "$(git -C "$RUNNER_TEMP/previous-quote" hash-object trader/compact_core_v4/quote_preio_abort_evidence.py)" = 170a0782329faedb746218f60b7ad96b95a272bc
           cd "$RUNNER_TEMP/previous-quote"
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$root/validation" MPLCONFIGDIR="$RUNNER_TEMP/abort-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 QUOTE_ABORT_LOAD=5 QUOTE_ABORT_PREVIOUS_SCOPE_HOLD=1 python -B "$root/validation/cc_v4_quote_abort_diagnostic_candidate.py" Candidate.test_previous_exact_scope_holes | tee "$RUNNER_TEMP/previous-proof.log"
           python - "$RUNNER_TEMP/previous-proof.log" <<'PY'
           import json,sys
           rows=[json.loads(l.split("QUOTE_ABORT_DIAGNOSTIC_ADVERSE ",1)[1]) for l in open(sys.argv[1]) if l.startswith("QUOTE_ABORT_DIAGNOSTIC_ADVERSE ")]
-          assert {x["case"] for x in rows}=={"moved_event_lane","receipt_semantic_alias","journal_token_alias","foreign_receipt"} and all(x["proof_rows"]==1 and x["fake"]==0 for x in rows)
+          assert {x["case"] for x in rows}=={"event_no_order_reason","receipt_date_alias","receipt_case_alias","receipt_other_lifecycle"} and all(x["proof_rows"]==1 and x["fake"]==0 for x in rows)
           print("QUOTE_ABORT_PREVIOUS_SCOPE_FALSE_MARKERS",3,"isolated previous diagnostic only, foreign control1, no authority")
           PY
       - name: Exact diagnostic marker vs unknown, original pending and healthy sibling
@@ -76,9 +76,9 @@ jobs:
           import json,sys
           def rows(m):return [json.loads(l.split(m,1)[1]) for l in open(sys.argv[1]) if l.startswith(m)]
           b=rows("QUOTE_ABORT_DIAGNOSTIC_BOUNDARY ");n=rows("V4_QUOTE_PREIO_ABORT_BASELINE ");a=rows("QUOTE_ABORT_DIAGNOSTIC_ADVERSE ");c=rows("QUOTE_ABORT_DIAGNOSTIC_COST ")
-          assert len(b)==8 and len(n)==12 and len(a)==21 and len(c)==12
+          assert len(b)==8 and len(n)==12 and len(a)==25 and len(c)==12
           assert all(x["proof_rows"]==int(x["enabled"] and x["case"]=="expiry") and x["original_rows_unchanged"] and not x["authority"] for x in b)
-          assert all(x["proof_rows"]==int(x["case"] in ("foreign_account","foreign_receipt")) and x["original_rows_unchanged"] and x["fake"]==0 and not x["authority"] for x in a)
+          assert all(x["proof_rows"]==int(x["case"] in ("foreign_account","foreign_receipt","receipt_other_lifecycle")) and x["original_rows_unchanged"] and x["fake"]==0 and not x["authority"] for x in a)
           assert all(x["duplicate"]==0 and x["sibling_fake"]==1 and x["target_exact_rows_unchanged"] for x in n)
           assert all(x["fake"]==1 for x in c) and len(rows("QUOTE_ABORT_DIAGNOSTIC_COST_RESULT "))==1
           print("QUOTE_ABORT_DIAGNOSTIC_RESULTS",len(b),len(n),len(a),len(c),"local certificate only, no retirement/rearm/order authority")

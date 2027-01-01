@@ -12,6 +12,7 @@ from .decision_payload import encode,event_identity,_dump
 from .decision_events import ClockSource,Lane
 from .kr_pb1_native_proposal import kr_proof_digest
 from .durable_decision_inbox import IsolatedDurableDecisionInbox
+from trader.execution_state import SemanticActionIdentity
 
 KST=ZoneInfo("Asia/Seoul")
 def _digest(v):return sha256(_dump(v).encode()).hexdigest()
@@ -53,7 +54,7 @@ def _event_row(conn,fence,permit,item,eid,payload,ed):
     row=conn.execute(sa.select(ev).where(ev.c.identity==eid)).mappings().one_or_none()
     return (item.lane is Lane.PB1_PROTECTION and row is not None
         and row["identity"]==eid and row["lane_key"]==IsolatedDurableDecisionInbox.key(permit.scope,Lane.PB1_PROTECTION)
-        and row["symbol"]==permit.symbol and row["state"]=="DONE" and row["token"] is None and row["term"] is None
+        and row["symbol"]==permit.symbol and row["state"]=="DONE" and row["token"] is None and row["term"] is None and row["no_order_reason"] is None
         and row["payload"]==payload and row["digest"]==ed)
 
 def capture_arm(conn,fence,permit,t,linked,native_intent,now):
@@ -144,12 +145,23 @@ def record_expired(conn,fence,permit,t,custody,j,now):
             exists(g.tqqq_cancel_proofs,g.tqqq_cancel_proofs.c.attempt_id==attempt),
             exists(g.local_no_send,sa.or_(g.local_no_send.c.attempt_id==attempt,g.local_no_send.c.action_key==key,client_scope(g.local_no_send)))]
         rec=g.receipts;si=rec.c.body["identity"]
-        exact_body_identity=sa.and_(*(si[k].as_string()==v for k,v in {
-            "env":ident.env,"market":ident.market,"account_id":account,"trading_epoch_id":scope.epoch,
-            "strategy_owner":ident.strategy_owner,"lifecycle_id":ident.lifecycle_id,"action":ident.action,
-            "trade_date":scope.trading_date.isoformat()}.items()),
-            si["action_instance"].as_string().is_(None) if ident.action_instance is None else si["action_instance"].as_string()==ident.action_instance)
-        conflicts.append(exists(rec,sa.or_(rec.c.attempt_id==attempt,rec.c.body["attempt_id"].as_string()==attempt,exact_body_identity,
+        # Contradiction-only prefilter: canonical .strip() equality necessarily
+        # contains the exact normalized account/epoch/lifecycle substring.
+        # Do not approximate Python enum normalization in SQL, nor filter by
+        # trade_date: the actual SemanticActionIdentity key omits it.
+        # Overcap or malformed same-root body cannot prove absence.
+        possible=conn.execute(sa.select(rec.c.body).where(
+            si["account_id"].as_string().contains(account.strip(),autoescape=True),
+            si["trading_epoch_id"].as_string().contains(scope.epoch.strip(),autoescape=True),
+            si["lifecycle_id"].as_string().contains(ident.lifecycle_id.strip(),autoescape=True)).limit(129)).scalars().all()
+        if len(possible)>128:return False
+        for raw in possible:
+            body_identity=raw["identity"]
+            body_key=SemanticActionIdentity(**{k:body_identity[k] for k in (
+                "env","market","account_id","trading_epoch_id","strategy_owner","lifecycle_id","action")},
+                action_instance=body_identity.get("action_instance")).action_key
+            if body_key==key:return False
+        conflicts.append(exists(rec,sa.or_(rec.c.attempt_id==attempt,rec.c.body["attempt_id"].as_string()==attempt,
             sa.and_(rec.c.market=="KR",rec.c.account==account,rec.c.body["observation"]["client_order_key"].as_string()==client),
             sa.and_(rec.c.body["identity"]["market"].as_string()=="KR",rec.c.body["identity"]["account_id"].as_string()==account,rec.c.body["observation"]["client_order_key"].as_string()==client))))
         buy=g.metadata.tables.get("cc_v4_iso_buy_cash_reservation")

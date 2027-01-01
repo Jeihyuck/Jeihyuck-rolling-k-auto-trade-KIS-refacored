@@ -98,6 +98,9 @@ class KR(base.KR):
                 from trader.compact_core_v4.decision_events import Lane
                 undo=change(evt,evt.c.identity==c.identity,dict(lane_key=IsolatedDurableDecisionInbox.key(self.scope,Lane.ENTRY)))
                 expected=PREVIOUS
+            elif mode=="event_no_order_reason":
+                undo=change(evt,evt.c.identity==c.identity,dict(no_order_reason="KR_NATIVE_PROTECTION_NOT_TRIGGERED"))
+                expected=PREVIOUS
             elif mode=="changed_native_proof":
                 pred=o.c.attempt_id==attempt
                 with self.engine.connect() as db:row=dict(db.execute(sa.select(o).where(pred)).mappings().one())
@@ -125,11 +128,22 @@ class KR(base.KR):
             elif mode=="receipt_body":
                 undo=add(g.receipts,g.receipts.c.digest,dict(digest="b"*64,market="KR",account=self.account,symbol="OTHER",attempt_id="wrong-receipt",
                     body={"attempt_id":attempt},state="APPLIED"))
-            elif mode in ("receipt_semantic_alias","foreign_receipt"):
+            elif mode in ("receipt_semantic_alias","receipt_date_alias","receipt_case_alias","receipt_other_lifecycle","foreign_receipt"):
                 from dataclasses import asdict
                 si=asdict(ident);si["trade_date"]=ident.trade_date.isoformat()
                 account=self.account
                 expected=PREVIOUS
+                if mode=="receipt_date_alias":si["trade_date"]=(ident.trade_date-timedelta(days=1)).isoformat()
+                if mode=="receipt_case_alias":
+                    si.update(env=" Practice ",market=" kr ",strategy_owner=" pb1 ",action=ident.action.lower(),
+                        account_id="\t"+ident.account_id+"\n",trading_epoch_id=" "+ident.trading_epoch_id+" ",
+                        lifecycle_id="\u00a0"+ident.lifecycle_id+"\u00a0")
+                    if ident.action_instance is not None:si["action_instance"]=" "+str(ident.action_instance)+" "
+                from trader.execution_state import SemanticActionIdentity
+                check=dict(si);check["trade_date"]=None
+                assert SemanticActionIdentity(**check).action_key==ident.action_key
+                if mode=="receipt_other_lifecycle":
+                    si["lifecycle_id"]="other-independent-cycle";expected=True
                 if mode=="foreign_receipt":
                     si["account_id"]="9"*64;account="9"*64;expected=True
                 undo=add(g.receipts,g.receipts.c.digest,dict(digest="9"*64,market="KR",account=account,symbol=target,attempt_id="foreign-attempt",
@@ -234,12 +248,12 @@ class Candidate(unittest.TestCase):
             # Original mode suite itself checks exact unchanged state; no US
             # diagnostic fence flag or consumer is introduced.
     def test_adversary(self):
-        for case in ("changed_link","moved_event_lane","changed_native_proof","claim_conflict","same_account_alias","foreign_account","ack_alias",
-            "receipt_body","receipt_semantic_alias","foreign_receipt","cancel","no_send_alias","opposite_buy","economic_application","economic_evidence","journal_alias","journal_token_alias","clock_regression","rollback_insert","preexisting_marker","new_quote_before_arm"):
+        for case in ("changed_link","moved_event_lane","event_no_order_reason","changed_native_proof","claim_conflict","same_account_alias","foreign_account","ack_alias",
+            "receipt_body","receipt_semantic_alias","receipt_date_alias","receipt_case_alias","receipt_other_lifecycle","foreign_receipt","cancel","no_send_alias","opposite_buy","economic_application","economic_evidence","journal_alias","journal_token_alias","clock_regression","rollback_insert","preexisting_marker","new_quote_before_arm"):
             with self.subTest(case=case):KR().adversary(case)
     def test_previous_exact_scope_holes(self):
         assert PREVIOUS
-        for case in ("moved_event_lane","receipt_semantic_alias","journal_token_alias","foreign_receipt"):
+        for case in ("event_no_order_reason","receipt_date_alias","receipt_case_alias","receipt_other_lifecycle"):
             with self.subTest(case=case):KR().adversary(case)
     def test_normal_cost(self):
         results={False:[],True:[]}
