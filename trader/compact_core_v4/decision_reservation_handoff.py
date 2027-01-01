@@ -297,6 +297,8 @@ class IsolatedDecisionReservationHandoff:
                 return blocked("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED")
         except WriterAcquisitionDeferred:
             # engine.begin already rolled back; no economic result.
+            from .owned_writer_defer import note
+            note(self,claim,identity,attempt_id,client_order_key,writer_term,native_deadline)
             return blocked("DEFERRED_WRITER_CONTENTION")
         except _KRCanonicalHoldCASLost:
             # The economic transaction is already rolled back. A lane-free

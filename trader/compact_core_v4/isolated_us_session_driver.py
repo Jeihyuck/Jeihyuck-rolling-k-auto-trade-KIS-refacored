@@ -26,6 +26,7 @@ from .owned_terminal_buy_cash import IsolatedOwnedTerminalBuyCashCadence
 from .us_prepared_session import IsolatedPreparedUSSessionRuntime
 from .ws_reconnect_coordinator import IsolatedWSReconnectCoordinator
 from .us_prepared_protection import _digest
+from . import owned_writer_defer as writer_defer
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,7 @@ class _IsolatedOwnedProtectionDriver:
         self._state="NEW";self._lanes={};self._coverage={};self._symbol_faults={};self._urgent_schedule={}
         self._stop_bookkeeping_thread=None;self._stop_bookkeeping_status="NOT_REQUESTED"
         self._roster_checked=None;self._roster_due=0.;self._durable_held=()
+        self._writer_deferred={};self._writer_retry_inflight=set();self._writer_retry_turn=True
         self._wake={lane:Event() for lane in (Lane.PB1_PROTECTION,Lane.INFINITE_PROTECTION)}
         if minute_entry is not None:self._wake[Lane.ENTRY]=Event()
         self._versions={lane:0 for lane in self._wake}
@@ -165,8 +167,63 @@ class _IsolatedOwnedProtectionDriver:
             self._wake_lane(lane)
         return status
 
+    def _writer_worker(self):
+        with self._guard:
+            return any(current_thread() is t for name,t in self._threads.items()
+                if name.startswith(('pb1:','urgent:')))
+
+    def _schedule_writer_retry(self,marker,previous):
+        if marker is None or not self._writer_worker() or not writer_defer.retained(self,marker):return False
+        now=writer_defer.fresh(self,marker)
+        if now is None:return False
+        stamp=monotonic();expiry=stamp+min(5.,(marker.deadline-now).total_seconds());count=0
+        if previous is not None:
+            old,_,prior_expiry,prior_count=previous
+            if marker!=old:return False
+            expiry=min(expiry,prior_expiry);count=prior_count+1
+        due=stamp+max(.25,self._interval)
+        if count>=12 or due>=expiry:return False
+        symbol=marker.claim.item.event.symbol
+        with self._guard:
+            if self._stop.is_set() or self._state!='ACTIVE_THREADS':return False
+            other=self._writer_deferred.get(symbol)
+            if other is not None and other[0].claim.token!=marker.claim.token:
+                if other[0].claim.item.event.sequence>=marker.claim.item.event.sequence:return False
+            self._writer_deferred[symbol]=(marker,due,expiry,count)
+        return True
+
+    def _take_writer_retry(self):
+        if not self._writer_worker():return None
+        stamp=monotonic()
+        with self._guard:
+            if not self._writer_retry_turn and self._wake[Lane.PB1_PROTECTION].is_set():
+                self._writer_retry_turn=True;return None
+            for symbol,hint in tuple(self._writer_deferred.items()):
+                if hint[2]<=stamp:
+                    self._writer_deferred.pop(symbol,None)
+            due=[(v[1],s,v) for s,v in self._writer_deferred.items() if v[1]<=stamp and s not in self._writer_retry_inflight]
+            if not due:return None
+            _,symbol,hint=min(due,key=lambda row:(row[0],row[1]))
+            self._writer_deferred.pop(symbol);self._writer_retry_inflight.add(symbol)
+            self._writer_retry_turn=False
+            return hint
+
+    def _run_writer_retry(self,hint):
+        marker=hint[0];symbol=marker.claim.item.event.symbol
+        try:
+            if monotonic()>=hint[2] or not writer_defer.retained(self,marker) or monotonic()>=hint[2]:
+                return 'WRITER_DEFER_RETRY_UNPROVEN_RETAINED'
+            if not self._owned_balance_active() or writer_defer.fresh(self,marker) is None or monotonic()>=hint[2]:
+                return 'WRITER_DEFER_RETRY_UNPROVEN_RETAINED'
+            return self._execute(marker.claim,writer_retry=hint)
+        finally:
+            with self._guard:self._writer_retry_inflight.discard(symbol)
+
     def _claim(self,lane):
         if not self._native_active():return "NATIVE_OR_SESSION_FENCED"
+        if lane is Lane.PB1_PROTECTION:
+            hint=self._take_writer_retry()
+            if hint is not None:return self._run_writer_retry(hint)
         with self._guard:
             version=self._versions[lane]
             if not self._wake[lane].is_set():return "WAIT_NATIVE_INPUT"
@@ -292,15 +349,23 @@ class _IsolatedOwnedProtectionDriver:
                     else "DONE_WITHOUT_EXACT_SELL_LINK")
         return "CLAIM_UNRESOLVED"
 
-    def _execute(self,claim):
+    def _execute(self,claim,*,writer_retry=None):
         symbol=claim.item.event.symbol
         # Existing decision executor owns all policy, reservation, final
         # freshness and fake-transport fences. The driver never calls a
         # transport, invents an identity, or uses a callback's string as proof.
         if not self._native_active():return "CLAIM_RETAINED_SESSION_OR_NATIVE_FENCED"
         try:
-            self._evaluate(claim)
+            capture,token=(writer_defer.begin(self._rt._sell,claim)
+                if claim.lane is Lane.PB1_PROTECTION and self._writer_worker() and self._owned_balance_active()
+                else (None,None))
+            try:self._evaluate(claim)
+            finally:writer_defer.end(token)
             status=self._exact_completion(claim)
+            if status=='CLAIM_UNRESOLVED' and capture is not None and capture.count==1 and capture.marker is not None:
+                if self._schedule_writer_retry(capture.marker,writer_retry):
+                    status='WRITER_DEFER_RETRY_SCHEDULED'
+                else:status='WRITER_DEFER_RETRY_UNPROVEN_RETAINED'
         except Exception as exc:
             with self._guard:self._symbol_faults[symbol]=type(exc).__name__
             raise
@@ -426,7 +491,7 @@ class _IsolatedOwnedProtectionDriver:
             try:
                 for t in self._threads.values():t.start()
             except Exception:
-                self._stop.set();self._state="STOP_PENDING"
+                self._stop.set();self._state="STOP_PENDING";self._writer_deferred.clear()
                 return False
         return True
 
@@ -441,7 +506,7 @@ class _IsolatedOwnedProtectionDriver:
         with self._guard:
             if self._state=="NEW":return DriverStop("NOT_STARTED")
             if self._state=="STOPPED":return DriverStop("STOPPED")
-            self._stop.set();self._state="STOP_PENDING"
+            self._stop.set();self._state="STOP_PENDING";self._writer_deferred.clear()
             if not self._recovery.request_stop(self):
                 return DriverStop("STOP_PENDING",("boundary_stop_owner_unproven",))
             threads=tuple(self._threads.items())
