@@ -185,11 +185,12 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/pm-new"
-          for f in test_legacy_owned_pm_baseline.py test_legacy_owned_pm_candidate.py test_legacy_pm_pre_stop_drain.py test_legacy_owned_observer_baseline.py test_legacy_owned_observer_candidate.py test_owned_pm_split_sell_book_baseline.py test_owned_pm_split_book_fixed.py test_pm_prior_am_cash_recovery.py test_ws_generation_lifecycle.py ws_legacy_registry_fixture.py; do
+          for f in test_legacy_owned_pm_baseline.py test_legacy_owned_pm_candidate.py test_legacy_pm_pre_stop_drain.py test_legacy_owned_observer_baseline.py test_legacy_owned_observer_candidate.py test_owned_pm_split_sell_book_baseline.py test_owned_pm_split_sell_book_fixed.py test_pm_prior_am_cash_recovery.py test_ws_generation_lifecycle.py ws_legacy_registry_fixture.py; do
             file=tests/compact_core_v4_db/$f
-            test -f "$file"
-            test -z "$(git ls-files "$file")"
+            test -f "$file" || { echo "Exact fixture missing: $file"; exit 1; }
+            test -z "$(git ls-files "$file")" || { echo "Exact fixture unexpectedly tracked: $file"; exit 1; }
             rm "$file"
+            echo "Removed exact copied fixture $file"
           done
           test "$(git hash-object validation/cc_v4_legacy_cadence_exact_adapter.py)" = d2a90158b110be0c9aaef75935d062514a56fb7a
           python validation/cc_v4_legacy_cadence_exact_adapter.py
