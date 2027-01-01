@@ -263,6 +263,7 @@ FROM snapshot
 
 
 def _read(conn, items, *, include_rows=True):
+    from trader.us.execution.stage4_non_tp_fill_witness import NonTpTerminalScope
     from trader.account_state import get_account_key, resolve_env_name
     env = resolve_env_name()
     account_key = get_account_key(env=env)
