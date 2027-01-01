@@ -127,7 +127,7 @@ class KRBuyDrainCost(unittest.TestCase):
         return dict(mean=mean(times),p50=median(times),p95=times[ceil(.95*len(times))-1],max=times[-1],
             sql=sum(x["sql"] for x in values),writes=sum(x["writes"] for x in values),locked=sum(x["locked"] for x in values),
             select_count=sum(x["select_count"] for x in values),wrapper_sql=sum(x["wrapper_sql"] for x in values),
-            samples=len(values),samples_ms=times
+            samples=len(values),samples_ms=times)
 
     def test_native_buy_pending_and_repeated_receipt_load(self):
         n=int(os.getenv("CC_V4_KR_BUY_DRAIN_LOAD","5"));self.assertIn(n,(5,10,15))
