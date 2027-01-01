@@ -186,12 +186,21 @@ class _IsolatedOwnedProtectionDriver:
         symbol=marker.claim.item.event.symbol
         with self._guard:
             if self._stop.is_set() or self._state!='ACTIVE_THREADS':return False
+            if self._coverage.get(symbol,{}).get('sequence',-1)>=marker.claim.item.event.sequence:return False
             other=self._writer_deferred.get(symbol)
             if other is not None and other[0].claim.token!=marker.claim.token:
                 if other[0].claim.item.event.sequence>=marker.claim.item.event.sequence:return False
             self._writer_deferred[symbol]=(marker,due,expiry,count)
             self._writer_hint_identity[symbol]=(marker.claim.token,marker.claim.item.event.sequence)
+            self._symbol_faults[symbol]='WRITER_DEFER_RETRY_SCHEDULED'
         return True
+
+    def _writer_status_locked(self,marker,status):
+        symbol=marker.claim.item.event.symbol;seq=marker.claim.item.event.sequence
+        other=self._writer_hint_identity.get(symbol)
+        if self._coverage.get(symbol,{}).get('sequence',-1)>=seq:return
+        if other is not None and other!=(marker.claim.token,seq) and other[1]>=seq:return
+        if status!='WRITER_DEFER_RETRY_SCHEDULED':self._symbol_faults[symbol]=status
 
     def _writer_debt_locked(self,marker,status):
         symbol=marker.claim.item.event.symbol;seq=marker.claim.item.event.sequence
@@ -367,6 +376,7 @@ class _IsolatedOwnedProtectionDriver:
         # freshness and fake-transport fences. The driver never calls a
         # transport, invents an identity, or uses a callback's string as proof.
         if not self._native_active():return ("WRITER_DEFER_RETRY_UNPROVEN_RETAINED" if writer_retry is not None else "CLAIM_RETAINED_SESSION_OR_NATIVE_FENCED")
+        writer_marker=writer_retry[0] if writer_retry is not None else None
         try:
             capture,token=(writer_defer.begin(self._rt._sell,claim)
                 if claim.lane is Lane.PB1_PROTECTION and self._writer_worker() and self._owned_balance_active()
@@ -379,11 +389,14 @@ class _IsolatedOwnedProtectionDriver:
             finally:writer_defer.end(token)
             status=self._exact_completion(claim)
             if status=='CLAIM_UNRESOLVED' and capture is not None and capture.count==1 and capture.marker is not None:
+                writer_marker=capture.marker
                 if self._schedule_writer_retry(capture.marker,writer_retry):
                     status='WRITER_DEFER_RETRY_SCHEDULED'
                 else:status='WRITER_DEFER_RETRY_UNPROVEN_RETAINED'
         except Exception as exc:
-            with self._guard:self._symbol_faults[symbol]=type(exc).__name__
+            with self._guard:
+                if writer_marker is None:self._symbol_faults[symbol]=type(exc).__name__
+                else:self._writer_status_locked(writer_marker,'WRITER_DEFER_RETRY_EVALUATOR_ERROR_RETAINED')
             raise
         if status in ("CANONICAL_HOLD_RECORDED","EXACT_SELL_RESERVATION_LINK",
                       "CANONICAL_DEDICATED_HOLD_RECORDED","EXACT_DEDICATED_BUY_RESERVATION_LINK") or status in self._additional_completion_health:
@@ -400,7 +413,9 @@ class _IsolatedOwnedProtectionDriver:
                     record.update(count=record["count"]+1,last=now,last_status=status,sequence=claim.item.event.sequence)
                     self._symbol_faults.pop(symbol,None)
         else:
-            with self._guard:self._symbol_faults[symbol]=status
+            with self._guard:
+                if writer_marker is None:self._symbol_faults[symbol]=status
+                else:self._writer_status_locked(writer_marker,status)
         return status
 
     def _monitor_roster(self):

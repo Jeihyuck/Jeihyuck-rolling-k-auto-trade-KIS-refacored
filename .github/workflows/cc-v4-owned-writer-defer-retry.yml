@@ -43,8 +43,8 @@ jobs:
           done
           test "$(git rev-parse HEAD:trader/compact_core_v4/decision_reservation_handoff.py)" = 72f2700428ba291886e440b04a1c392a33b3eead
           test "$(git rev-parse HEAD:trader/compact_core_v4/reservation_gateway.py)" = fecc54efc6586686be45357936e44c0ff7a78619
-          test "$(git rev-parse HEAD:validation/test_owned_writer_defer_retry.py)" = d7e3b531120f282e0925b9304d1543b22e28d9e9
-          test "$(git rev-parse HEAD:trader/compact_core_v4/isolated_us_session_driver.py)" = f9689e7c134a133f6b978dbf82df6fbb08275cf8
+          test "$(git rev-parse HEAD:validation/test_owned_writer_defer_retry.py)" = 1c119cdec4533d89a41c603b80e302b3257d514d
+          test "$(git rev-parse HEAD:trader/compact_core_v4/isolated_us_session_driver.py)" = 733b7e73039faab112396a8298754410488b61c7
           test "$(git rev-parse HEAD:trader/compact_core_v4/owned_writer_defer.py)" = f879863af53376e4486e87d365986c459707d23e
       - name: Actual owned driver retries exact fresh claim after real writer conflict
         run: |
@@ -64,10 +64,28 @@ jobs:
               assert c.execute(sa.text("select count(*) from information_schema.tables where table_schema='public'")).scalar_one()==0
           engine.dispose()
           from test_owned_writer_defer_retry import US,KR
-          names=("test_actual_deferral_retry","test_urgent_retry","test_expired_retry","test_newer_retry","test_token_retry","test_exception_retry","test_stop_retry")
-          r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls(name) for cls in (US,KR) for name in names]))
-          assert r.testsRun==14 and not r.skipped and r.wasSuccessful()
+          names=("test_actual_deferral_retry","test_urgent_retry","test_expired_retry","test_newer_retry","test_token_retry","test_exception_retry","test_stop_retry","test_urgent_winner")
+          def reset_disposable():
+              assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          total=0;passed=0
+          for cls in (US,KR):
+              for name in names:
+                  if total:reset_disposable()
+                  r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls(name)]))
+                  total+=r.testsRun;passed+=int(r.testsRun==1 and not r.skipped and r.wasSuccessful())
+          assert total==passed==16
           PY
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_DRIVER_LOAD="${{ matrix.load }}" python -B "$RUNNER_TEMP/owned-defer-run.py" | tee "$RUNNER_TEMP/owned-defer.log"
           test "$(grep -c '^OWNED_STAGE_A_RETRY ' "$RUNNER_TEMP/owned-defer.log")" = 4
           test "$(grep -c '^OWNED_STAGE_A_RETRY_NEGATIVE ' "$RUNNER_TEMP/owned-defer.log")" = 10
+          test "$(grep -c '^OWNED_STAGE_A_NEWER_URGENT_WINNER ' "$RUNNER_TEMP/owned-defer.log")" = 2
