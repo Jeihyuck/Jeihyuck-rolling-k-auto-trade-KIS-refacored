@@ -1,0 +1,211 @@
+name: Current settlement application insert conflict native baseline (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-application-conflict-baseline-0102"]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved #527 risk proof and native lifecycle fixture
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts
+          test "$(git hash-object validation/test_application_conflict_baseline_0102.py)" = 2c5136272e359ab873d55f36a11f1c127a91cc71
+          test "$(git hash-object trader/compact_core_v4/buy_risk_preio.py)" = c73759e5a96ae3839468cab3839ff439c3a4619b
+          test "$(git hash-object trader/compact_core_v4/buy_preio_fence.py)" = 937696dbf38d22ba01d6dea87c733e49b762bcec
+          test "$(git hash-object trader/compact_core_v4/buy_cash_gate.py)" = f1a7b53a0889cb5e9564c8fee24b0cc92a613deb
+          test "$(git hash-object trader/compact_core_v4/us_prepared_protection.py)" = 091b343f927d75e74cdbc83b97722a5d7a26f4b1
+          test "$(git hash-object tests/compact_core_v4_db/test_buy_risk_preio.py)" = 8f27bd124e13a516e03668377eaddb165a31a3db
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object tests/compact_core_v4_db/test_us_verified_entry_policy.py)" = 1ce20f6dfe9814ac727ec515f16082d0c0a25e0e
+          test "$(git hash-object trader/settlement/core.py)" = e449e1ae08296477b1c0a35c272ff0adf507a302
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          test "$(git hash-object validation/test_us_current_receipt_oversize.py)" = 71fc4ce45149d6acc21597b45ad744c328a2313a
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Actual managed BUY arm/final risk phases with native receipts
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_application_conflict_baseline_0102 import NativeApplicationProfile,PreparedApplicationProfile,OversizeApplicationProfile
+          def run(cls,name,mode,slot,recovery="configured"):
+              os.environ["CC_V4_APPLICATION_MODE"]=mode;os.environ["CC_V4_APPLICATION_SLOT"]=str(slot)
+              os.environ["CC_V4_APPLICATION_RECOVERY"]=recovery;os.environ["CC_V4_FINAL_SEND_PROFILE"]="0"
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls(name)]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          for name in ("test_kr_profile","test_us_profile"):
+              for slot in range(3):run(NativeApplicationProfile,name,"plain",slot)
+              run(NativeApplicationProfile,name,"profile",0)
+              if os.environ["CC_V4_SEND_BLOCK_LOAD"]=="5":
+                  run(NativeApplicationProfile,name,"crash",0);run(NativeApplicationProfile,name,"lock",0)
+          for slot in range(3):run(PreparedApplicationProfile,"test_prepared_application_path","plain",slot)
+          run(PreparedApplicationProfile,"test_prepared_application_path","profile",0)
+          for recovery in ("default","configured"):
+              for mode in ("plain","profile"):run(OversizeApplicationProfile,"test_oversize_application_path",mode,0,recovery)
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" python -B "$RUNNER_TEMP/mutation-run.py" | tee "$RUNNER_TEMP/risk.log"
+          python - "$RUNNER_TEMP/risk.log" "${{ matrix.load }}" <<'PY'
+          import json,statistics,sys
+          lines=open(sys.argv[1]).readlines();n=int(sys.argv[2])
+          groups={k:[json.loads(x.split("APPLICATION_"+k+"_BASELINE ",1)[1]) for x in lines if "APPLICATION_"+k+"_BASELINE {" in x] for k in ("NATIVE","PREPARED","OVERSIZE")}
+          assert len(groups["NATIVE"])==(12 if n==5 else 8) and len(groups["PREPARED"])==4 and len(groups["OVERSIZE"])==4
+          assert all(r["n"]==n and r["duplicate"]==0 and not r["auth"] for rows in groups.values() for r in rows)
+          def dist(a):
+              a=list(a);return dict(mean=statistics.mean(a),p95=max(a),raw=a)
+          def trace(r):
+              tr=r["trace"];assert tr is not None
+              rows=[x for x in tr["attempts"] if x["commit_event"]]
+              def by(kind):
+                  a=[q["ms"] for x in rows for q in x["sql"] if q["label"]=="app_insert" and q["rowcount"]==kind]
+                  return dict(count=len(a),sum=sum(a),mean=statistics.mean(a),p95=max(a))
+              def label(name):
+                  a=[q["ms"] for x in rows for q in x["sql"] if q["label"]==name]
+                  return dict(count=len(a),sum=sum(a),mean=statistics.mean(a),p95=max(a))
+              return dict(commits=tr["commits"],aborted=tr["aborted"],new_insert=by(1),noop_insert=by(0),
+                  app_locked=label("app_locked"),app_update=label("app_update"),txn_work=dist(x["ms"] for x in rows),
+                  total_sql=sum(x["total_sql"] for x in rows),lock_sql=sum(x["lock_sql"] for x in rows),dml=sum(x["dml"] for x in rows))
+          result={}
+          for market in ("KR","US"):
+              g=[r for r in groups["NATIVE"] if r["market"]==market]
+              plain=[r for r in g if r["mode"]=="plain"];profile=[r for r in g if r["mode"]=="profile"];assert len(plain)==3 and len(profile)==1
+              result[market]=dict(plain=dist(r["lifecycle_wall"] for r in plain),profile=trace(profile[0]),profile_wall=profile[0]["lifecycle_wall"])
+              if n==5:
+                  crash=next(r for r in g if r["mode"]=="crash");lock=next(r for r in g if r["mode"]=="lock")
+                  assert crash["trace"]["aborted"]==1 and lock["controlled_lock"]["edge"]
+                  result[market].update(crash=trace(crash),lock=lock["controlled_lock"])
+          g=groups["PREPARED"];profile=next(r for r in g if r["mode"]=="profile")
+          result["prepared"]=dict(plain=dist(r["lifecycle_wall"] for r in g if r["mode"]=="plain"),profile=trace(profile),profile_wall=profile["lifecycle_wall"])
+          for mode in ("default","configured"):
+              g=[r for r in groups["OVERSIZE"] if r["recovery"]==mode];assert len(g)==2
+              p=next(r for r in g if r["mode"]=="profile")
+              result["long_"+mode]=dict(plain=next(r["lifecycle_wall"] for r in g if r["mode"]=="plain"),profile=trace(p),profile_wall=p["lifecycle_wall"])
+          print("APPLICATION_CONFLICT_BASELINE_SUMMARY "+json.dumps(dict(n=n,result=result)),flush=True)
+          PY
+  current-shared-pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Original current shared PG concurrency and rollback tests
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts
+          test "$(git hash-object tests/test_shared_settlement_postgres.py)" = 894cd4a5a62f8f391307e4a678a32d50174564c9
+          python -m pip install pytest==8.4.2 SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone();assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated python -m pytest -q tests/test_shared_settlement_postgres.py -k 'concurrent_broker_observations or crash_between or delayed_execution_price' | tee "$RUNNER_TEMP/core.log"
+          grep -E '4 passed' "$RUNNER_TEMP/core.log"
+  original-da-controlled:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original DA controlled writer path (not operational activation)
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          cd "$RUNNER_TEMP/da"
+          test "$(git hash-object trader/settlement/core.py)" = f79ea26943a42fe22899817d70d425022428ade0
+          test "$(git hash-object trader/reconcile_kis.py)" = b43816a03812e76fc25d9e3e4b5ec2109c8c3958
+          test "$(git hash-object trader/us/db/repos.py)" = 85217a0a20e2efb9cbf6e85817ef9e464428b490
+          test "$(git hash-object tests/kr/test_kr_atomic_settlement_cutover.py)" = 10f9227c240194759c59fe1c586a29b0d728f877
+          test "$(git hash-object tests/us/test_us_atomic_settlement_cutover.py)" = 191bf3edf9c3b62a5f5392433e2cbb76a53d2fa4
+          python -m pip install -r requirements.txt
+          python -m pip install pytest==8.4.2 SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone();assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 KIS_HTTP_BLOCK=1 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated python -m pytest -q             tests/kr/test_kr_atomic_settlement_cutover.py::test_blocked_release_uses_legacy_only             tests/kr/test_kr_atomic_settlement_cutover.py::test_ready_release_uses_atomic_only_and_same_connection_transaction             tests/kr/test_kr_atomic_settlement_cutover.py::test_runtime_release_env_flag_alone_cannot_activate             tests/us/test_us_atomic_settlement_cutover.py::test_blocked_release_uses_legacy_only             tests/us/test_us_atomic_settlement_cutover.py::test_ready_release_uses_atomic_only             tests/us/test_us_atomic_settlement_cutover.py::test_partial_then_late_price_does_not_reapply_quantity             tests/us/test_us_atomic_settlement_cutover.py::test_runtime_release_env_flag_alone_cannot_activate             tests/test_shared_settlement_postgres.py::test_concurrent_broker_observations_apply_only_once             tests/test_shared_settlement_postgres.py::test_crash_between_economic_update_and_watermark_rolls_back             tests/test_shared_settlement_postgres.py::test_delayed_execution_price_replay_never_decrements_quantity | tee "$RUNNER_TEMP/da.log"
+          grep -E '11 passed' "$RUNNER_TEMP/da.log"
