@@ -1,0 +1,84 @@
+name: DA original native pair conflict correction (validation only)
+on:
+  push:
+    branches: ["validation-da-us-native-pair-conflict-candidate-0102"]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact source and original/native controls
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only 206e2604104f1d5dd9d1e824fb200cf9ad9238f2 HEAD -- trader migrations tests scripts)" = trader/marketdata/kis_ws_price.py
+          test "$(git hash-object trader/marketdata/kis_ws_price.py)" = fc4ec831eb1d685ca43bb664aaef1709f4a06a3e
+          test "$(git hash-object trader/marketdata/us_ws_collector.py)" = c1cc484a67336080b6899a3d3300a9f5f41c09d6
+          test "$(git hash-object tests/us/test_us_20261229_ws_pair_miss_evidence.py)" = 2a0f1c9ff8c940c6cc2e1fbcbbcb4b1df324daf1
+          test "$(git hash-object tests/us/test_us_native_ws_source_clock_20261231.py)" = 2a5c3c70f281f0d0a7336ec93452c82e352852c9
+          test "$(git hash-object tests/test_kis_ws_price.py)" = a6eb001e77c74f457b1aa6f274330bc8c923cd29
+          git worktree add --detach "$RUNNER_TEMP/old" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$RUNNER_TEMP/old/trader/marketdata/kis_ws_price.py")" = e838ccc72c158ba8cddf2b35cd01c91ed795d8c6
+          python -m pip install -r requirements.txt
+          python -m pip install pytest SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          candidate="$PWD"
+          for arm in old candidate; do
+            root="$candidate"; if [ "$arm" = old ]; then root="$RUNNER_TEMP/old"; fi
+            (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/us" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 PYTHON_DOTENV_DISABLED=1 python -B "$candidate/validation/test_da_us_pair_conflict_candidate_0102.py" "$arm")
+          done | tee "$RUNNER_TEMP/focused.jsonl"
+          test "$(grep -c '^DA695_PAIR_CANDIDATE ' "$RUNNER_TEMP/focused.jsonl")" = 18
+          test "$(grep -c '^DA695_PAIR_DUAL ' "$RUNNER_TEMP/focused.jsonl")" = 4
+          test "$(grep -c '^DA695_PAIR_NONCANONICAL ' "$RUNNER_TEMP/focused.jsonl")" = 6
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/us" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 PYTHON_DOTENV_DISABLED=1 python -m pytest -q tests/us/test_us_20261229_ws_pair_miss_evidence.py tests/us/test_us_native_ws_source_clock_20261231.py tests/test_kis_ws_price.py
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5,10,15]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact old and candidate normal native collector replay
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only 206e2604104f1d5dd9d1e824fb200cf9ad9238f2 HEAD -- trader migrations tests scripts)" = trader/marketdata/kis_ws_price.py
+          test "$(git hash-object trader/marketdata/kis_ws_price.py)" = fc4ec831eb1d685ca43bb664aaef1709f4a06a3e
+          git worktree add --detach "$RUNNER_TEMP/old" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$RUNNER_TEMP/old/trader/marketdata/kis_ws_price.py")" = e838ccc72c158ba8cddf2b35cd01c91ed795d8c6
+          python -m pip install -r requirements.txt
+          python -m pip install pytest SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          candidate="$PWD"
+          for slot in 0 1 2 3 4; do
+            order="old candidate"; if [ $((slot % 2)) = 1 ]; then order="candidate old"; fi
+            for arm in $order; do
+              root="$candidate"; if [ "$arm" = old ]; then root="$RUNNER_TEMP/old"; fi
+              (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/us" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 PYTHON_DOTENV_DISABLED=1 python -B "$candidate/validation/bench_da_us_pair_conflict_candidate_0102.py" ${{ matrix.n }} "$arm" "$slot")
+            done
+          done | tee "$RUNNER_TEMP/paired.jsonl"
+          python - "$RUNNER_TEMP/paired.jsonl" <<'PY'
+          import json,statistics,sys
+          rows=[json.loads(l.split(" ",1)[1]) for l in open(sys.argv[1]) if l.startswith("DA695_PAIR_COST ")]
+          assert len(rows)==10
+          groups={a:[r for r in rows if r["arm"]==a] for a in ("old","candidate")}
+          assert all({r["slot"] for r in v}==set(range(5)) for v in groups.values())
+          assert all(tuple(r[k] for k in ("n","ipc","rows","result_sha","auth","orders"))==tuple(rows[0][k] for k in ("n","ipc","rows","result_sha","auth","orders")) for r in rows)
+          result={a:{k:dict(mean=statistics.mean(r[k] for r in v),p95=max(r[k] for r in v),raw=[r[k] for r in v]) for k in ("wall_ms","cpu_ms")} for a,v in groups.items()}
+          checks={k:all(result["candidate"][k][s]<=result["old"][k][s] for s in ("mean","p95")) for k in ("wall_ms","cpu_ms")}
+          print("DA695_PAIR_PAIRED "+json.dumps(dict(n=rows[0]["n"],result=result,checks=checks)),flush=True)
+          assert all(checks.values()),checks
+          PY
