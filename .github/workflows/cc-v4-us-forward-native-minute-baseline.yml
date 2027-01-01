@@ -1,0 +1,86 @@
+name: US forward completed native minute source baseline (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-us-forward-native-minute-baseline-0102"]
+permissions:
+  contents: read
+jobs:
+  isolated-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original current and held source pins, isolated PG
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests)"
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          git worktree add --detach "$RUNNER_TEMP/held" 23f069b9394dca2d09f2a7a877154c0269263fd4
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/us/execution/kis_us_client.py)" = eb5e015fbeb40570a34afa7f9152f97280985a76
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/us/entry_timing/opening_observer.py)" = 2bfe8c8d33ee3e3627cf4314e3199a2b990d5137
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/us/entry_timing/opportunity.py)" = c3ed8b699641274ab6d9c95cff1cadcd4ce4a0b2
+          test "$(git hash-object trader/us/entry_timing/opportunity.py)" = c3ed8b699641274ab6d9c95cff1cadcd4ce4a0b2
+          test "$(git hash-object trader/compact_core_v4/native_bar_adapter.py)" = 93701878f353221d1e130efe897bbe4a8c0a916d
+          test "$(git hash-object tests/compact_core_v4_db/test_us_session_runtime.py)" = 1e9716676e209411e87070ef104f9b47e42f7691
+          test "$(git -C "$RUNNER_TEMP/held" hash-object trader/compact_core_v4/owned_native_minute_entry.py)" = 446c54e9e907a6e7219865e9eb1a795901a5a8cc
+          python -m pip install -r "$RUNNER_TEMP/da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/us-forward-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/us-forward-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Actual original client and store forward-only synthetic stream
+        run: |
+          set -euo pipefail
+          SCRIPT="$PWD/validation/cc_v4_us_forward_native_capture.py"
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/us-forward-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 US_FORWARD_FILE="$RUNNER_TEMP/us-forward.json" python -B "$SCRIPT" | tee "$RUNNER_TEMP/us-forward.log"
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
+      - name: Exact held pure adapter verification, no worker
+        run: |
+          set -euo pipefail
+          SCRIPT="$PWD/validation/cc_v4_us_forward_native_verify.py"
+          cd "$RUNNER_TEMP/held"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 US_FORWARD_FILE="$RUNNER_TEMP/us-forward.json" US_FORWARD_HELD="$RUNNER_TEMP/us-forward-held.json" python -B "$SCRIPT" held | tee -a "$RUNNER_TEMP/us-forward.log"
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
+      - name: Approved actual current advisory admission and independent native protection
+        run: |
+          set -euo pipefail
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" US_FORWARD_FILE="$RUNNER_TEMP/us-forward.json" US_FORWARD_HELD="$RUNNER_TEMP/us-forward-held.json" python -B validation/cc_v4_us_forward_native_verify.py current | tee -a "$RUNNER_TEMP/us-forward.log"
+          done
+          python - "$RUNNER_TEMP/us-forward.log" <<'PY'
+          import json,sys
+          def rows(m):return [json.loads(l.split(m,1)[1]) for l in open(sys.argv[1]) if l.startswith(m)]
+          c=rows("US_FORWARD_CAPTURE ");h=rows("US_FORWARD_HELD ");v=rows("US_FORWARD_CURRENT ")
+          assert len(c)==len(h)==1 and len(v)==2 and {x["backend"] for x in v}=={"sqlite","postgresql"}
+          assert c[0]["positive"]==304 and h[0]["rows"]==304 and h[0]["pure_only"] and not h[0]["authority"]
+          assert all(x["rows"]==304 and x["advisory"]==8 and x["claimed"]==1 and x["pending"]==7 and x["entry_orders"]==0 and x["protection_fake"]==1 and x["protection_qty"]==10 and x["duplicate"]==x["network"]==0 and x["source_sha256"]==h[0]["sha"] and not x["authority_from_minute"] for x in v)
+          print("US_FORWARD_ACTUAL",len(v),"304 synthetic first admissions, held pure comparison and approved direct advisory/protection")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
