@@ -9,6 +9,7 @@ from decimal import Decimal
 from unittest.mock import patch
 import sqlalchemy as sa
 from trader.compact_core_v4 import buy_decision_handoff as actual
+from trader.compact_core_v4.us_entry_policy import evaluate_us_frozen_entry_policy
 from trader.compact_core_v4.us_entry_immutable_wait import wait_table,_qualify_actual_wait,_retire_qualified_wait,WAIT_RETIRED,WAIT_UNPROVEN,WAIT_REASON
 from trader.compact_core_v4.us_entry_expiry import EXPIRED,REASON as EXPIRED_REASON
 from trader.compact_core_v4.native_ws_ingress import NativeSubscription
@@ -70,9 +71,9 @@ class ComposedWait(FreshEntryWait):
         policy=self.policies[s] if policy is None else policy
         pfn=actual.evaluate_us_frozen_entry_policy;tfn=actual.evaluate_us_entry_advisory;seenp=[];seent=[]
         def pcall(**kw):
-            out=pfn(**kw);seenp.append((copy.deepcopy(kw),out));return out
+            out=pfn(**kw);seenp.append(({k:copy.deepcopy(v) if type(v) in (dict,list) else v for k,v in kw},out));return out
         def tcall(item,**kw):
-            out=tfn(item,**kw);self.assertEqual(claim.item,item);seent.append((copy.deepcopy(kw),copy.deepcopy(out)));return out
+            out=tfn(item,**kw);self.assertEqual(claim.item,item);seent.append(({k:copy.deepcopy(v) if type(v) in (dict,list) else v for k,v in kw},copy.deepcopy(out)));return out
         with patch.object(actual,"evaluate_us_frozen_entry_policy",side_effect=pcall),patch.object(actual,"evaluate_us_entry_advisory",side_effect=tcall):
             result=self.runtime.reserve_verified_entry(claim,policy=policy,**args)
         if result.status!="US_NATIVE_ENTRY_NOT_READY" or len(seent)!=1 or seent[0][1].get("reason")!="reversal_not_confirmed":
@@ -149,20 +150,53 @@ class ComposedWait(FreshEntryWait):
             try:self.assertEqual(WAIT_UNPROVEN,_retire_qualified_wait(proof))
             finally:sa.event.remove(self.engine,"after_cursor_execute",after)
             self.assertEqual(1,len(seen))
-        elif mode=="correction":
+        elif mode in ("correction","correction-visible"):
             item=head.item;b=item.bar;new=replace(b,close=b.close+Decimal(".01"))
             w=replace(item.window,recent_bars=item.window.recent_bars[:-1]+(new,))
             changed=replace(item,bar=new,window=w)
             self.assertEqual(("IDENTITY_CONFLICT",),self.runtime.offer_bars(((new,w),)))
             self.assertEqual(prior,self.lane_rows())
-            # Known producer conflict is not silently treated as the old
-            # immutable source. Separate controlled durable corruption proves CAS.
+            if mode=="correction-visible":
+                observed=_retire_qualified_wait(proof)
+                self.assertIn(observed,(WAIT_RETIRED,WAIT_UNPROVEN))
+                if observed==WAIT_RETIRED:self.expected_retired(head)
+                else:self.assertEqual(prior,self.lane_rows());self.assertEqual([],self.wait_rows())
+                self.assertEqual(before,self.econ_snapshot())
+                print("US_IMMUTABLE_WAIT_FAULT "+json.dumps(dict(mode=mode,actual=observed,old_durable_row_unchanged_before=True,
+                    correction_unobserved=(observed==WAIT_RETIRED),retirements=int(observed==WAIT_RETIRED),fake=0,sibling=0,
+                    order_authority=False)),flush=True);return
+            # Separate controlled durable corruption tests CAS, not whether
+            # the original producer conflict itself becomes visible.
             e=self.runtime._inbox.events;row=next(x for x in prior if x["identity"]==head.identity)
             p,d=encode(changed)
             with self.engine.begin() as db:db.execute(e.update().where(e.c.identity==head.identity).values(payload=p,digest=d))
             bad=self.lane_rows();self.assertEqual(WAIT_UNPROVEN,_retire_qualified_wait(proof))
             self.assertEqual(bad,self.lane_rows())
             with self.engine.begin() as db:db.execute(e.update().where(e.c.identity==head.identity).values(payload=row["payload"],digest=row["digest"]))
+        elif mode in ("target-sell-orphan","unrelated-sell-orphan"):
+            s=self.symbol if mode=="target-sell-orphan" else self.peer
+            ident=SemanticActionIdentity("practice",self.account,"US",self.us.epoch,"US_STANDARD","new"+s,
+                "SELL:HARD_STOP_FULL_EXIT",self.us.trading_date)
+            with self.engine.begin() as db:
+                self.g._locked(db,self.g.writer,dict(market="US",account=self.account),"term")
+                orphan=self.g.claims.acquire(ident,attempt_id="orphan-sell-"+s,client_order_key="orphan-sell-"+s,
+                    requested_qty=1,fresh_validation=True,_conn=db)
+                self.assertTrue(orphan.acquired)
+            debt=self.econ_snapshot()
+            self.assertEqual(before.keys(),debt.keys())
+            for name in before:
+                if name not in (self.g.actions.name,self.g.attempts.name):self.assertEqual(before[name],debt[name])
+            self.assertEqual(len(before[self.g.actions.name])+1,len(debt[self.g.actions.name]))
+            self.assertEqual(len(before[self.g.attempts.name])+1,len(debt[self.g.attempts.name]))
+            self.assertEqual(prior,self.lane_rows())
+            observed=_retire_qualified_wait(proof)
+            self.assertIn(observed,(WAIT_RETIRED,WAIT_UNPROVEN))
+            if observed==WAIT_RETIRED:self.expected_retired(head)
+            else:self.assertEqual(prior,self.lane_rows());self.assertEqual([],self.wait_rows())
+            self.assertEqual(debt,self.econ_snapshot())
+            print("US_IMMUTABLE_WAIT_FAULT "+json.dumps(dict(mode=mode,actual=observed,
+                physical_target_orphan_unobserved=(mode=="target-sell-orphan" and observed==WAIT_RETIRED),
+                retirements=int(observed==WAIT_RETIRED),fake=0,sibling=0,order_authority=False)),flush=True);return
         elif mode=="writer-busy":
             codes=[]
             def error(ctx):
