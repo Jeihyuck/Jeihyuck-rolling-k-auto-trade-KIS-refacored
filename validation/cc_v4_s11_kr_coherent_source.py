@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 assert os.environ["GITHUB_ACTIONS"]=="true" and os.environ["DRY_RUN"]=="1" and os.environ["ALLOW_REAL_ORDER"]=="0" and os.environ["KIS_ENV"]=="practice"
 MODE=sys.argv[1]; OUT=Path(sys.argv[2]); ROOT=Path(os.environ["RUNNER_TEMP"]).resolve()
+COHORT=os.environ["KR_S11_SYNTHETIC_COHORT"]; assert COHORT in {"A","B"}
 assert OUT.resolve().is_relative_to(ROOT)
 KST=ZoneInfo("Asia/Seoul"); DAY=date(2026,11,24); ASOF=date(2026,11,23)
 NOW=datetime(2026,11,24,9,46,5,tzinfo=KST); OPEN=NOW.replace(hour=9,minute=0,second=0); CLOSE=OPEN.replace(hour=15,minute=30)
@@ -37,13 +38,20 @@ def frame_native(code,base):
         # Same relative local rebound for every selected symbol; no strategy-specific
         # favorable path selection. The actual engine may return WAIT/UNKNOWN.
         c=base+(step*(i-42) if i>=43 else 0)
-        hi=base+max(6*step,int(base*.012/step)*step) if i<30 else base+max(4*step,int(base*.008/step)*step)
+        # Predeclared B raw microstructure cases, independent of the selected
+        # family or setup result: even/odd code has wide/narrow reference;
+        # odd B final two closes equal. All locked vectors are retained.
+        bwide=COHORT=="B" and int(code)%2==0
+        bhold=COHORT=="B" and int(code)%2==1
+        if bhold and i==45:c=base+2*step
+        width=.024 if bwide else (.020 if bhold else .012)
+        hi=base+max(6*step,int(base*width/step)*step) if i<30 else base+max(4*step,int(base*.008/step)*step)
         lo=base-step if i<42 else base
         vol=10000 if i<30 else (800 if i>=44 else 1000)
         bars.append(dict(date=t.strftime("%Y%m%d"),time=t.strftime("%H%M%S"),timestamp=t.isoformat(),open=c,high=max(hi,c),low=min(lo,c),close=c,volume=vol,
                          _kis_http_observation_id=hashlib.sha256((code+":"+str(i)).encode()).hexdigest()[:32]))
         meta.append(dict(sequence=i+1,observed_at=(t+timedelta(minutes=1,seconds=1)).isoformat()))
-    ask=base+3*step
+    ask=base+(2 if COHORT=="B" and int(code)%2==1 else 3)*step
     quote=dict(market="KR",symbol=code,requested_symbol=code,source="KIS_WEBSOCKET",source_identity="KIS_WS_PARSED_SYMBOL",shared_generation="synthetic-kr-ws",
                stck_bsop_date=NOW.strftime("%Y%m%d"),stck_cntg_hour=(NOW-timedelta(seconds=1)).strftime("%H%M%S"),
                received_at=NOW.timestamp(),last=ask,bid=ask-step,ask=ask)
@@ -91,12 +99,22 @@ def da():
             daily=10000+n*15
             # Distinct, positive, cap-clean raw price paths across peers.
             p=daily*(1+(0.0030+0.000012*n)*i)+(90+2*n)*math.sin(i*.29+n*.17)
-            if n and n%3==0 and i>=250:p*=1-.006*(i-249)
-            if n and n%3==1 and i==259:p*=1.04
+            if COHORT=="A":
+                if n and n%3==0 and i>=250:p*=1-.006*(i-249)
+                if n and n%3==1 and i==259:p*=1.04
+            else:
+                # New independent raw paths only, fixed before execution.
+                # Group0: earlier recent uptrend + short late drawdown;
+                # group1: original breakout shock; group2: accelerating trend.
+                # No score, proof, style, rank, winner or threshold assignment.
+                if n and n%3==0 and i>=200:p*=1+.0065*(min(i,254)-199)
+                if n and n%3==0 and i>=255:p*=1-.008*(i-254)
+                if n and n%3==1 and i==259:p*=1.04
+                if n and n%3==2 and i>=200:p*=1+.007*(i-199)
             if not n:p=10000*(1+.0006*i)
             px=int(round(p/10))*10
             v=800000+1700*n+(i%13)*2000
-            if n and n%3==0 and i>=250:v=int(v*.55)
+            if n and n%3==0 and i>=(250 if COHORT=="A" else 255):v=int(v*.55)
             if n and n%3==1 and i==259:v=int(v*2.2)
             hi=px+max(40,int(px*.008/10)*10);lo=px-max(40,int(px*.008/10)*10)
             return dict(market="KOSPI",code=code,date=days[i],open=px,high=hi,low=lo,close=px,volume=v,value=px*v,source="SYNTHETIC_S11_OFFLINE")
@@ -116,7 +134,7 @@ def da():
         repo=WatchlistRepo(engine)
         builder=WatchlistBuilder(ohlcv_provider=provider,minervini_config={},env="practice",repo=repo)
         rows=builder.build(members=members,as_of=ASOF)
-        print("KR_S11_PREP_COUNTS",dict(derived=n,pool=len(builder.last_bundle["pool120"]),top=len(builder.last_bundle["top50"]),final=len(rows),contract_failures=builder.last_bundle.get("contract_failures")))
+        print("KR_S11_PREP_COUNTS",dict(cohort=COHORT,derived=n,pool=len(builder.last_bundle["pool120"]),top=len(builder.last_bundle["top50"]),final=len(rows),contract_failures=builder.last_bundle.get("contract_failures")))
         assert len(builder.last_bundle["pool120"])==120 and len(builder.last_bundle["top50"])==50 and len(rows)==30
         assert not builder.last_bundle.get("contract_failures")
         # The original producer assigns ranks and canonical hashes; no scores/styles patched.
@@ -173,7 +191,7 @@ def da():
         p._fetch_daily=fetch_daily;p._get_price_snapshot_cached=quote_snapshot;p.kis=SimpleNamespace()
         candidates=p._compute_candidates_from_codes(locked_codes)
         assert len(candidates)==10 and [c.code for c in candidates]==locked_codes
-        print("KR_S11_ACTUAL_CANDIDATE_PRODUCER",canonical(dict(daily_source_calls=daily_source_calls,quote_source_calls=quote_source_calls,actual_setup_count=sum(c.setup_ok for c in candidates),setup_reasons=[(c.code,c.reasons) for c in candidates])))
+        print("KR_S11_ACTUAL_CANDIDATE_PRODUCER",canonical(dict(cohort=COHORT,daily_source_calls=daily_source_calls,quote_source_calls=quote_source_calls,actual_setup_count=sum(c.setup_ok for c in candidates),setup_reasons=[(c.code,c.reasons) for c in candidates])))
         vectors=[]
         for candidate in candidates:
             code=candidate.code
@@ -212,9 +230,9 @@ def da():
         assert pq.locked_new_entry_reason(date=str(DAY),account_scope=SCOPE,code=cold,now=NOW)=="KR_PREP_LOCK_OUTSIDE_HOT_WARM"
         assert pq.locked_new_entry_reason(date=str(DAY),account_scope=SCOPE,code=pub["hot"][0],now=OPEN.replace(minute=29))=="KR_PREP_LOCK_OPENING_30MIN"
         assert pq.load_prep_collection(date=str(DAY),account_scope=SCOPE,now=NOW+timedelta(minutes=1))["universe_hash"]==lock["universe_hash"]
-        payload=to_jsonable(dict(day=str(DAY),asof=str(ASOF),now=NOW.isoformat(),scope=SCOPE,epoch=EPOCH,derived=120,final=30,locked=10,source_contract_hash=info["contract_hash"],actual_candidate_producer=True,daily_source_calls=daily_source_calls,quote_source_calls=quote_source_calls,vectors=vectors,synthetic=True,operating_authority=False))
+        payload=to_jsonable(dict(cohort=COHORT,day=str(DAY),asof=str(ASOF),now=NOW.isoformat(),scope=SCOPE,epoch=EPOCH,derived=120,final=30,locked=10,source_contract_hash=info["contract_hash"],actual_candidate_producer=True,daily_source_calls=daily_source_calls,quote_source_calls=quote_source_calls,vectors=vectors,synthetic=True,operating_authority=False))
         OUT.write_text(canonical(payload))
-        print("KR_S11_DA_ORIGINAL",canonical(dict(hash=sha(payload),styles=dict(Counter(x["style"] for x in vectors)),setup=sum(x["setup"] for x in vectors),setup_reasons=[(x["code"],x["setup_reasons"]) for x in vectors],states=[(x["style"],x["timing_style"],x["setup"],x["legacy"]["state"],x["active"]["state"],x["active"].get("entry_policy"),x["legacy"].get("reason"),x["active"].get("reason"),x["active_v2"]["state"],x["active_v2"].get("reason")) for x in vectors],no_orders=True)))
+        print("KR_S11_DA_ORIGINAL",canonical(dict(cohort=COHORT,hash=sha(payload),active_v3_geometry_count=sum(x["active"].get("entry_engine_revision")=="V3" for x in vectors),active_ready_count=sum(x["active"]["state"]=="READY_SHADOW" for x in vectors),styles=dict(Counter(x["style"] for x in vectors)),setup=sum(x["setup"] for x in vectors),setup_reasons=[(x["code"],x["setup_reasons"]) for x in vectors],states=[(x["style"],x["timing_style"],x["setup"],x["legacy"]["state"],x["active"]["state"],x["active"].get("entry_policy"),x["legacy"].get("reason"),x["active"].get("reason"),x["active_v2"]["state"],x["active_v2"].get("reason")) for x in vectors],no_orders=True)))
     finally:
         no_orders();engine.dispose()
 
@@ -225,7 +243,7 @@ def v4():
     from trader.compact_core_v4.native_bar_adapter import adapt_verified_bar
     from trader.compact_core_v4.native_quote_adapter import adapt_native_quote
     from trader.compact_core_v4.kr_entry_advisory import evaluate_kr_entry_advisory
-    p=json.loads(OUT.read_text());assert p["synthetic"] and not p["operating_authority"] and len(p["vectors"])==10
+    p=json.loads(OUT.read_text());assert p["cohort"]==COHORT and p["synthetic"] and not p["operating_authority"] and len(p["vectors"])==10
     scope=Scope("KR",SCOPE,DAY,EPOCH);source="KIS_FHKST03010200"
     results=[]
     for x in p["vectors"]:
@@ -239,8 +257,8 @@ def v4():
         item=BoundDecisionInput(Lane.ENTRY,b.event,bar=b,window=win.snapshot())
         d=evaluate_kr_entry_advisory(item,quote=q,now=NOW,style=x["timing_style"],vwap=None,vwap_verified=False,pivot=x["pivot"],trigger_ok=False,setup_ok=x["setup"],order_price=float(q.ask),native_price_field="ask")
         assert d==x["legacy"],(code,d,x["legacy"])
-        results.append(dict(code=code,style=x["style"],timing_style=x["timing_style"],setup=x["setup"],common_v1_equal=True,legacy_state=d["state"],legacy_reason=d.get("reason"),active_state=x["active"]["state"],active_reason=x["active"].get("reason"),active_policy=x["active"].get("entry_policy"),active_v2_rollback_state=x["active_v2"]["state"],active_v2_rollback_reason=x["active_v2"].get("reason"),native_live_quote_state=(x["live"] or {}).get("state"),authoritative_order=False))
-    print("KR_S11_V4_COMPARISON",canonical(dict(input_hash=sha(p),vectors=results,common_v1_equal=len(results),active_policy_equivalence_claim=False,account_sizing_submit_unproven=True,order_authority=False)))
+        results.append(dict(code=code,style=x["style"],timing_style=x["timing_style"],setup=x["setup"],common_v1_equal=True,legacy_state=d["state"],legacy_reason=d.get("reason"),active_state=x["active"]["state"],active_reason=x["active"].get("reason"),active_policy=x["active"].get("entry_policy"),active_revision=x["active"].get("entry_engine_revision"),active_signal_variant=x["active"].get("signal_variant"),active_v2_rollback_state=x["active_v2"]["state"],active_v2_rollback_reason=x["active_v2"].get("reason"),native_live_quote_state=(x["live"] or {}).get("state"),authoritative_order=False))
+    print("KR_S11_V4_COMPARISON",canonical(dict(cohort=COHORT,input_hash=sha(p),vectors=results,common_v1_equal=len(results),active_policy_equivalence_claim=False,account_sizing_submit_unproven=True,order_authority=False)))
 
 if MODE=="da":da()
 elif MODE=="v4":v4()

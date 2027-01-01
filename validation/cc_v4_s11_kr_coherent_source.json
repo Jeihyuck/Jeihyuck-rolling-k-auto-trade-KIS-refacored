@@ -124,5 +124,9 @@
     "current account/risk/sizing",
     "final original intent/contract/submit",
     "active V2+V3 launcher-default parity"
-  ]
+  ],
+  "cohorts": {
+    "A": "Exact initial raw daily/complete minute series from 4a86090, all locked outcomes retained",
+    "B": "Independent predeclared native-shaped raw daily price trajectories with late drawdown, breakout shock, accelerating trend; fixed even/odd intraday wide/hold geometry chosen before selection, all selected members compared"
+  }
 }
