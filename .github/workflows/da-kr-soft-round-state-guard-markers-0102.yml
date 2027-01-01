@@ -1,0 +1,69 @@
+name: DA exact independent soft-stop round persistence corrected isolation (validation)
+on:
+  push:
+    branches: ["validation-da-kr-soft-round-state-guard-markers-0102"]
+permissions:
+  contents: read
+jobs:
+  original-da:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original persistence and fake order lineage
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations)"
+          v4="$PWD"; da="$RUNNER_TEMP/da"
+          git worktree add --detach "$da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$da/trader/kr/paper_stop36_policy.py")" = 3d39710867235ff51a806d7d78c338e0ac044c77
+          test "$(git hash-object "$da/trader/pb1_engine.py")" = fee878c4333fa162957da17343cb6cde6bfc9a7c
+          test "$(git hash-object "$da/trader/reconcile_kis.py")" = b43816a03812e76fc25d9e3e4b5ec2109c8c3958
+          test "$(git hash-object "$da/tests/kr/test_kr257_paper_stop36_e2e.py")" = 5551ab99ec78024ace69daa691170d1d4e5f4f1f
+          test "$(git hash-object "$da/tests/kr/test_pr144_pb1_ambiguous_order_paths.py")" = d0ae97f8da868799d02e9da843048939716b9275
+          test "$(git hash-object validation/test_da_kr_soft_round_state_0102.py)" = 6596c7982b6b03e6c5f6e476d558f84328842f8d
+          python -m pip install -r "$da/requirements.txt"
+          python -m pip install pytest SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          # Keep pytest collection entirely inside the detached original root.
+          cp "$v4/validation/test_da_kr_soft_round_state_0102.py" "$da/tests/kr/test_da_kr_soft_round_state_0102.py"
+          test "$(git hash-object "$da/tests/kr/test_da_kr_soft_round_state_0102.py")" = 6596c7982b6b03e6c5f6e476d558f84328842f8d
+          cat > "$RUNNER_TEMP/pytest_guard.py" <<'PY'
+          import sys
+          from pathlib import Path
+          font_only=True; font_calls=[]
+          def guard(event,args):
+              if event in ("socket.connect","socket.getaddrinfo","os.system"):
+                  raise RuntimeError("isolated fixture forbids network and shell")
+              if event=="subprocess.Popen":
+                  executable,argv,_,_=args
+                  if (font_only and executable=="fc-list" and isinstance(argv,(tuple,list)) and
+                          len(argv)==2 and argv[0]=="fc-list" and (argv[1]=="--help" or argv[1].startswith("--format="))):
+                      font_calls.append(tuple(argv));return
+                  raise RuntimeError("isolated fixture forbids non-font process launch")
+          sys.addaudithook(guard)
+          # Original pykrx imports matplotlib; initialize local font cache only.
+          import matplotlib.font_manager
+          font_only=False
+          import pytest
+          import trader.pb1_engine as engine
+          import trader.kr.paper_stop36_policy as policy
+          import trader.reconcile_kis as reconcile
+          import tests.kr.test_pr144_pb1_ambiguous_order_paths as original
+          root=Path.cwd().resolve()
+          for module in (engine,policy,reconcile,original):
+              assert Path(module.__file__).resolve().is_relative_to(root),module.__file__
+          assert root.name=="da"
+          print("DA_KR_SOFT_DETACHED_ROOT_OK",len(font_calls),flush=True)
+          raise SystemExit(pytest.main(sys.argv[1:]))
+          PY
+          (cd "$da"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$da:$da/tests/kr" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 PYTHON_DOTENV_DISABLED=1 python -B "$RUNNER_TEMP/pytest_guard.py" -q -s tests/kr/test_kr257_paper_stop36_e2e.py tests/kr/test_da_kr_soft_round_state_0102.py) 2>&1 | tee "$RUNNER_TEMP/da.log"
+          test "$(grep -c 'DA_KR_SOFT_OBS {' "$RUNNER_TEMP/da.log")" = 4
+          test "$(grep -c 'DA_KR_SOFT_STATE {' "$RUNNER_TEMP/da.log")" = 1
+          grep -E '^DA_KR_SOFT_DETACHED_ROOT_OK [0-9]+$' "$RUNNER_TEMP/da.log"
+          grep -E '8 passed' "$RUNNER_TEMP/da.log"
