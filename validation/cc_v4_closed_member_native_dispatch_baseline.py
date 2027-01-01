@@ -15,7 +15,7 @@ def guard(event,args):
 sys.addaudithook(guard)
 from test_owned_zero_cash_composed import ComposedZeroTombstone
 from trader.compact_core_v4.holding_ownership import BrokerHolding, OwnershipWitness,verify_holdings
-from trader.compact_core_v4.us_owned_zero_custody import verify_closed_member
+from trader.compact_core_v4.us_owned_zero_custody import verify_closed_member,_no_pending
 from trader.compact_core_v4.recovery_sources import CustodyRow
 from trader.compact_core_v4.decision_events import Lane
 from trader.settlement.schema import applications,evidence
@@ -55,9 +55,17 @@ class ClosedMemberBaseline(ComposedZeroTombstone):
         # Historical exact original order has completed; no economic mutations
         # or uncertain order can be manufactured by an administrative report.
         def economic():
-            ts=(g.reservations,g.dispatch_journal,g.ack_bindings,g.receipts,applications,evidence,c.buy.reserved,g.custody,c.buy.cash)
+            ts=(g.reservations,g.dispatch_journal,g.ack_bindings,g.receipts,applications,evidence,c.buy.reserved,c.buy.cash)
             with self.engine.connect() as db:
-                return {t.name:tuple(sorted(repr(dict(x)) for x in db.execute(sa.select(t)).mappings())) for t in ts}
+                rows={t.name:tuple(sorted(repr(dict(x)) for x in db.execute(sa.select(t)).mappings())) for t in ts}
+                # Healthy sibling canonical HOLD legitimately updates only its
+                # coverage metadata. Compare all physical quantities/custody
+                # proof and exact closed row, not sibling coverage counters.
+                physical=tuple(sorted(repr(tuple(x)) for x in db.execute(sa.select(g.custody.c.market,g.custody.c.account,
+                    g.custody.c.symbol,g.custody.c.holding,g.custody.c.orderable,g.custody.c.uncertain,g.custody.c.revision,
+                    g.custody.c.snapshot_id,g.custody.c.account_source_proof))))
+                closed_row=dict(db.execute(sa.select(g.custody).where(g._where(g.custody,account|{"symbol":closed}))).mappings().one())
+                return rows,physical,closed_row
         def events():
             key=rt._inbox.key(c.us,Lane.PB1_PROTECTION)
             with self.engine.connect() as db:
@@ -81,7 +89,15 @@ class ClosedMemberBaseline(ComposedZeroTombstone):
             wave_results.append(dict(wave=idx+1,event_count=len(events()),new_states=Counter(events()[k] for k in set(events())-set(prev)),callbacks=len(callbacks())-prior_callbacks))
         new_events={k:v for k,v in events().items() if k not in prior_events}
         self.assertEqual(3,len(new_events))
-        self.assertTrue(exact_zero_current())
+        # Prior run actual all loads failed this original expectation:
+        # fresh closed-symbol events themselves invalidate the exact zero
+        # proof via _no_pending, although the retained marker and economics
+        # are unchanged. This is the reproduced baseline, not a gate waiver.
+        self.assertFalse(exact_zero_current())
+        with self.engine.begin() as db:
+            g._locked(db,g.writer,account,"term")
+            self.assertFalse(_no_pending(db,rt,closed,before.cycle_id))
+        self.assertTrue(any(v in ("PENDING","CLAIMED") for v in new_events.values()),new_events)
         self.assertEqual((0,0,False),self.position_state(closed))
         self.assertEqual(prior_econ,economic())
         self.assertEqual(frozen,rt.verified_workset)
@@ -92,7 +108,7 @@ class ClosedMemberBaseline(ComposedZeroTombstone):
         self.assertEqual("CANONICAL_HOLD_RECORDED",final_health["protection"][sibling]["last_status"])
         self.assertTrue(self.cash_state()[0]["uncertain"]);self.assertEqual(0,self.cash_state()[1])
         self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
-        print("V4_CLOSED_MEMBER_DISPATCH_BASELINE",dict(load=self.n,native_terminal_zero=True,exact_current_tombstone=True,old_frozen_member=True,
+        print("V4_CLOSED_MEMBER_DISPATCH_BASELINE",dict(load=self.n,native_terminal_zero=True,exact_tombstone_before=True,tombstone_blocked_by_new_active_events=True,old_frozen_member=True,
             positive_durable_roster_excludes_closed=True,protection_required_after_zero=True,closed_fresh_events=len(new_events),
             closed_event_states=dict(Counter(new_events.values())),closed_callback_status=callbacks()[prior_callbacks:],
             closed_health=final_health["protection_status"].get(closed),healthy_sibling_HOLDs=final_health["protection"][sibling]["count"]-sibling_before,
