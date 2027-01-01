@@ -46,7 +46,8 @@ class CurrentReceiptRecovery(_ReceiptLane):
         """Revalidate and apply only current-date/epoch receipt candidates."""
         return self._run(lambda cursor: drain_pending_receipts(
             self._runtime, cursor=cursor, attempt_limit=attempt_limit,
-            receipt_limit=receipt_limit, max_drains=max_drains, current_only=True))
+            receipt_limit=receipt_limit, max_drains=max_drains, current_only=True,
+            _fair_large_current=self._scope.market=="US" and (attempt_limit,receipt_limit,max_drains)==(4,32,8)))
 
 
 class ReceiptDebtAudit(_ReceiptLane):

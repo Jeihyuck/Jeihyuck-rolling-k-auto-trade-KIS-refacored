@@ -221,9 +221,88 @@ class ReceiptDrainPage:
     limit_reached: bool
 
 
+def _refresh_large_current_receipt_page(runtime, page):
+    """One rare bounded reread for selected oversized current US attempts.
+
+    The original selected ID witnessed current scope. Read *all* current
+    physical pending/conflicting rows for that attempt, including old/mixed
+    bodies. The existing review remains a candidate proof, never authority.
+    """
+    selected=[a.attempt_id for a in page.attempts if a.status=="REVIEW_RECEIPT_LIMIT"]
+    if not selected:return page
+    if len(selected)>4 or len(set(selected))!=len(selected):
+        raise ValueError("bounded selected oversize attempts required")
+    g=runtime.g;scope=runtime.scope;r=g.receipts
+    account=sha256(scope.account.encode()).hexdigest()
+    predicate=(r.c.market==scope.market,r.c.account==account,r.c.state.in_(("PENDING","CONFLICT")))
+    grouped={a:[] for a in selected}
+    parts=[sa.select(sa.select(r).where(*predicate,r.c.attempt_id==a).order_by(r.c.digest).limit(129).subquery())
+           for a in selected]
+    with g.engine.connect() as c:
+        for row in c.execute(parts[0] if len(parts)==1 else sa.union_all(*parts)).mappings():
+            grouped[row["attempt_id"]].append(row)
+    revised={}
+    for a,raw in grouped.items():
+        if len(raw)>128:revised[a]=ReceiptRecoveryAttempt(a,"REVIEW_RECEIPT_LIMIT_MAX128")
+        elif raw:revised[a]=_review(a,sorted(raw,key=lambda r:r["digest"]),scope,account)
+        else:revised[a]=ReceiptRecoveryAttempt(a,"RECHECK_CONCURRENT_CHANGE")
+    return ReceiptRecoveryPage(tuple(revised.get(a.attempt_id,a) for a in page.attempts),page.next_cursor)
+
+
+def _drain_fair_large_current_page(runtime, page, max_drains, lock_timeout_ms):
+    """Ordinary small chains first, then at most two consecutive per visit.
+
+    No extra total drain budget; existing locked drain is the sole economic
+    boundary. A partial attempt remains durable PENDING; the current cursor
+    visits the next selected page and wraps/restarts, rather than starving
+    every later attempt behind one long chain. Historical audit is unchanged.
+    """
+    from trader.settlement.core import SettlementConflict
+    if len({a.attempt_id for a in page.attempts})!=len(page.attempts):
+        raise ValueError("duplicate receipt attempt")
+    ready=[a for a in page.attempts if a.status=="READY_FOR_REVALIDATION"]
+    # Stable short-chain priority; within each class retain selected order.
+    ready.sort(key=lambda a:len(a.receipts)>2)
+    state={a.attempt_id: [a.status, [], 0] for a in page.attempts}
+    used=0
+    for a in ready:
+        if not a.receipts:state[a.attempt_id][0]="REVIEW_INVALID_RECEIPT"
+    while used<max_drains:
+        active=[a for a in ready if state[a.attempt_id][0]=="READY_FOR_REVALIDATION"]
+        if not active:break
+        for a in active:
+            record=state[a.attempt_id]
+            for _ in range(2):
+                if used>=max_drains or record[0]!="READY_FOR_REVALIDATION":break
+                candidate=a.receipts[record[2]]
+                used+=1
+                try:
+                    result=runtime.drain(candidate.digest,lock_timeout_ms=lock_timeout_ms)
+                except SettlementConflict:
+                    result="REVIEW_SETTLEMENT_CONFLICT"
+                except sa.exc.DBAPIError as exc:
+                    if (exc.connection_invalidated or
+                            (getattr(exc.orig,"sqlstate",None) or getattr(exc.orig,"pgcode",None))!="55P03"):
+                        raise
+                    result="DEFERRED_LOCK_CONTENTION"
+                record[1].append((candidate.digest,result));record[2]+=1
+                if result!="APPLIED":
+                    record[0]=(result if result in ("REVIEW_SETTLEMENT_CONFLICT","DEFERRED_LOCK_CONTENTION")
+                               else "REVIEW_RECEIPT_STATE")
+                elif record[2]==len(a.receipts):record[0]="APPLIED"
+            if used>=max_drains:break
+    limit=False;attempts=[]
+    for a in page.attempts:
+        status,results,_=state[a.attempt_id]
+        if status=="READY_FOR_REVALIDATION":
+            status="DEFERRED_RECEIPT_LIMIT";limit=True
+        attempts.append(ReceiptDrainAttempt(a.attempt_id,status,tuple(results)))
+    return ReceiptDrainPage(tuple(attempts),page.next_cursor,limit)
+
+
 def drain_pending_receipts(runtime, *, cursor=None, attempt_limit=4,
                            receipt_limit=32, max_drains=8, current_only=False,
-                           lock_timeout_ms=1000):
+                           lock_timeout_ms=1000,_fair_large_current=False):
     """Run one bounded isolated receipt-worker page, independent of order work.
 
     Only existing market-specific drain methods may apply a candidate. No
@@ -253,6 +332,11 @@ def drain_pending_receipts(runtime, *, cursor=None, attempt_limit=4,
         raise ValueError("bounded receipt worker lock wait required")
     page = runtime.discover_pending(cursor=cursor, attempt_limit=attempt_limit,
                                     receipt_limit=receipt_limit, current_only=current_only)
+    if (_fair_large_current is True and type(runtime) is IsolatedUSReceiptRuntime and current_only is True
+            and (attempt_limit,receipt_limit,max_drains)==(4,32,8)
+            and any(a.status=="REVIEW_RECEIPT_LIMIT" or
+                    a.status=="READY_FOR_REVALIDATION" and len(a.receipts)>2 for a in page.attempts)):
+        return _drain_fair_large_current_page(runtime,_refresh_large_current_receipt_page(runtime,page),max_drains,lock_timeout_ms)
     attempts, used, resume = [], 0, cursor
     for attempt in page.attempts:
         if attempt.status != "READY_FOR_REVALIDATION":

@@ -1,0 +1,233 @@
+name: Isolated US default current oversized attempt fair progress (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-us-current-receipt-fair-oversize-0102"]
+permissions:
+  contents: read
+jobs:
+  actual-focused:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5, 10, 15]
+        group: [core, adverse, ordinary-lock]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact current source and isolated DB identity
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | wc -l)" = 2
+          test "$(git hash-object trader/compact_core_v4/receipt_recovery.py)" = b2bbf69944f6d8feed9d5e2c01e990c9fa982f93
+          test "$(git hash-object trader/compact_core_v4/receipt_recovery_lanes.py)" = e41b885a1fb3f532557174937accbef196135ced
+          test "$(git hash-object tests/compact_core_v4_db/test_native_quote_runtime_bridge.py)" = b3a2b73ec6f75c365a0a174db07d923b5cd7999b
+          test "$(git hash-object tests/compact_core_v4_db/test_receipt_recovery_lanes.py)" = baaac9242c2546f9dac13330926f899fbe4f0136
+          test "$(git hash-object tests/compact_core_v4_db/test_us_session_runtime.py)" = 1e9716676e209411e87070ef104f9b47e42f7691
+          mkdir -p "$RUNNER_TEMP/fixtures"
+          git show f55284a3460be8f6c9e8d217e78013de52022490:validation/test_native_final_send_profile.py > "$RUNNER_TEMP/fixtures/test_native_final_send_profile.py"
+          git show f55284a3460be8f6c9e8d217e78013de52022490:validation/validation_native_writer_blocked_transport.py > "$RUNNER_TEMP/fixtures/validation_native_writer_blocked_transport.py"
+          test "$(git hash-object "$RUNNER_TEMP/fixtures/test_native_final_send_profile.py")" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object "$RUNNER_TEMP/fixtures/validation_native_writer_blocked_transport.py")" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          git show 87da43e8650ecff16600f0d2d12646e711b09852:validation/test_us_current_receipt_oversize.py > "$RUNNER_TEMP/fixtures/test_us_current_receipt_oversize.py"
+          test "$(git hash-object "$RUNNER_TEMP/fixtures/test_us_current_receipt_oversize.py")" = 71fc4ce45149d6acc21597b45ad744c328a2313a
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Exact current default and explicit controls, native cumulative receipts
+        run: |
+          set -euo pipefail
+          case "${{ matrix.group }}" in
+            core) modes="large configured late" ;;
+            adverse) modes="ambiguous mixed max130" ;;
+            ordinary-lock) modes="small3 small4 target-lock" ;;
+            *) exit 1 ;;
+          esac
+          for mode in $modes; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$RUNNER_TEMP/fixtures:$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python -B validation/test_us_current_receipt_fair_oversize.py ${{ matrix.n }} "$mode" candidate | tee -a "$RUNNER_TEMP/focused.log"
+          done
+          python - "$RUNNER_TEMP/focused.log" "$modes" <<'PY'
+          import json,sys
+          rows=[json.loads(l.split("US_FAIR_RECEIPT_CANDIDATE ",1)[1]) for l in open(sys.argv[1]) if l.startswith("US_FAIR_RECEIPT_CANDIDATE ")]
+          assert {x["mode"] for x in rows}==set(sys.argv[2].split()) and len(rows)==len(sys.argv[2].split())
+          assert all(x["duplicate"]==0 and x["history_unchanged"]==6 and x["fake"]==x["n"] for x in rows)
+          print("US_FAIR_RECEIPT_ACTUAL",len(rows))
+          PY
+  normal-and-protection:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5, 10, 15]
+        mode: [normal, overlap]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact current source and isolated DB identity
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | wc -l)" = 2
+          test "$(git hash-object trader/compact_core_v4/receipt_recovery.py)" = b2bbf69944f6d8feed9d5e2c01e990c9fa982f93
+          test "$(git hash-object trader/compact_core_v4/receipt_recovery_lanes.py)" = e41b885a1fb3f532557174937accbef196135ced
+          test "$(git hash-object tests/compact_core_v4_db/test_native_quote_runtime_bridge.py)" = b3a2b73ec6f75c365a0a174db07d923b5cd7999b
+          test "$(git hash-object tests/compact_core_v4_db/test_receipt_recovery_lanes.py)" = baaac9242c2546f9dac13330926f899fbe4f0136
+          test "$(git hash-object tests/compact_core_v4_db/test_us_session_runtime.py)" = 1e9716676e209411e87070ef104f9b47e42f7691
+          mkdir -p "$RUNNER_TEMP/fixtures"
+          git show f55284a3460be8f6c9e8d217e78013de52022490:validation/test_native_final_send_profile.py > "$RUNNER_TEMP/fixtures/test_native_final_send_profile.py"
+          git show f55284a3460be8f6c9e8d217e78013de52022490:validation/validation_native_writer_blocked_transport.py > "$RUNNER_TEMP/fixtures/validation_native_writer_blocked_transport.py"
+          test "$(git hash-object "$RUNNER_TEMP/fixtures/test_native_final_send_profile.py")" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object "$RUNNER_TEMP/fixtures/validation_native_writer_blocked_transport.py")" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          git show 87da43e8650ecff16600f0d2d12646e711b09852:validation/test_us_current_receipt_oversize.py > "$RUNNER_TEMP/fixtures/test_us_current_receipt_oversize.py"
+          test "$(git hash-object "$RUNNER_TEMP/fixtures/test_us_current_receipt_oversize.py")" = 71fc4ce45149d6acc21597b45ad744c328a2313a
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Same native source paired normal receipt and controlled protection overlap
+        run: |
+          set -euo pipefail
+          SCRIPT="$PWD/validation/test_us_current_receipt_fair_oversize.py"
+          git worktree add --detach "$RUNNER_TEMP/base" d232515e7375610fc4e94e9bcbdd788dbb818827
+          current="$PWD"
+          if test "${{ matrix.mode }}" = normal; then max=5; else max=2; fi
+          for i in $(seq 0 "$max"); do
+            if (( i % 2 == 0 )); then arms="base candidate"; else arms="candidate base"; fi
+            for arm in $arms; do
+              if test "$arm" = base; then root="$RUNNER_TEMP/base"; else root="$current"; fi
+              echo "FAIR_RECEIPT_PAIR $i $arm" | tee -a "$RUNNER_TEMP/pairs.log"
+              (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$RUNNER_TEMP/fixtures:$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python -B "$SCRIPT" ${{ matrix.n }} ${{ matrix.mode }} "$arm") | tee -a "$RUNNER_TEMP/pairs.log"
+            done
+          done
+          python - "$RUNNER_TEMP/pairs.log" "${{ matrix.mode }}" <<'PY'
+          import json,sys,statistics,math
+          rows={};key=None;mode=sys.argv[2]
+          for l in open(sys.argv[1]):
+              if l.startswith("FAIR_RECEIPT_PAIR "):
+                  _,i,a=l.split();key=(int(i),a)
+              elif l.startswith("US_FAIR_RECEIPT_CANDIDATE "):
+                  assert key not in rows;rows[key]=json.loads(l.split("US_FAIR_RECEIPT_CANDIDATE ",1)[1])
+          count=6 if mode=="normal" else 3
+          assert len(rows)==2*count
+          for i in range(count):
+              a,b=rows[(i,"base")],rows[(i,"candidate")]
+              for k in ("n","requested","final","history_unchanged","fake","duplicate"):assert a[k]==b[k],(i,k)
+              if mode=="normal":
+                  assert a["sql"]==b["sql"]
+                  assert [{k:v for k,v in x.items() if k!="elapsed_ms"} for x in a["pages"]]==[{k:v for k,v in x.items() if k!="elapsed_ms"} for x in b["pages"]]
+              else:
+                  assert not a["pg_blocker"] and b["pg_blocker"] and b["protection_writer_edge"]
+          ids=range(1,count) if mode=="normal" else range(count)
+          metric="elapsed_ms" if mode=="normal" else "protection_ms"
+          def stat(arm):
+              vals=[rows[(i,arm)][metric] for i in ids]
+              return dict(raw=vals,mean=statistics.mean(vals),p50=statistics.median(vals),p95=sorted(vals)[math.ceil(.95*len(vals))-1],max=max(vals))
+          a,b=stat("base"),stat("candidate")
+          print("US_FAIR_RECEIPT_COST",json.dumps(dict(mode=mode,base=a,candidate=b,strict_mean=b["mean"]<=a["mean"],strict_p95=b["p95"]<=a["p95"])))
+          assert b["mean"]<=a["mean"] and b["p95"]<=a["p95"],"HOLD: same-input latency regression"
+          PY
+  full-stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact current source and isolated DB identity
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | wc -l)" = 2
+          test "$(git hash-object trader/compact_core_v4/receipt_recovery.py)" = b2bbf69944f6d8feed9d5e2c01e990c9fa982f93
+          test "$(git hash-object trader/compact_core_v4/receipt_recovery_lanes.py)" = e41b885a1fb3f532557174937accbef196135ced
+          test "$(git hash-object tests/compact_core_v4_db/test_native_quote_runtime_bridge.py)" = b3a2b73ec6f75c365a0a174db07d923b5cd7999b
+          test "$(git hash-object tests/compact_core_v4_db/test_receipt_recovery_lanes.py)" = baaac9242c2546f9dac13330926f899fbe4f0136
+          test "$(git hash-object tests/compact_core_v4_db/test_us_session_runtime.py)" = 1e9716676e209411e87070ef104f9b47e42f7691
+          mkdir -p "$RUNNER_TEMP/fixtures"
+          git show f55284a3460be8f6c9e8d217e78013de52022490:validation/test_native_final_send_profile.py > "$RUNNER_TEMP/fixtures/test_native_final_send_profile.py"
+          git show f55284a3460be8f6c9e8d217e78013de52022490:validation/validation_native_writer_blocked_transport.py > "$RUNNER_TEMP/fixtures/validation_native_writer_blocked_transport.py"
+          test "$(git hash-object "$RUNNER_TEMP/fixtures/test_native_final_send_profile.py")" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object "$RUNNER_TEMP/fixtures/validation_native_writer_blocked_transport.py")" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          git show 87da43e8650ecff16600f0d2d12646e711b09852:validation/test_us_current_receipt_oversize.py > "$RUNNER_TEMP/fixtures/test_us_current_receipt_oversize.py"
+          test "$(git hash-object "$RUNNER_TEMP/fixtures/test_us_current_receipt_oversize.py")" = 71fc4ce45149d6acc21597b45ad744c328a2313a
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Unchanged original full regression, historical KR and explicit controls
+        run: |
+          set -euo pipefail
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" python tests/compact_core_v4_db/run_isolated.py 2>&1 | tee "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^Ran 758 tests' "$RUNNER_TEMP/stock-$pg.log"
+          done
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_ws_wire/run_wire_isolated.py
