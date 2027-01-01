@@ -1,7 +1,7 @@
 name: Current TQQQ positive TP2 invocation-local first witness (validation)
 on:
   push:
-    branches: ["validation-cc-v4-tqqq-tp1-local-witness-candidate-0102"]
+    branches: ["validation-cc-v4-tqqq-tp1-local-witness-root-scope-0102"]
 permissions:
   contents: read
 jobs:
@@ -36,10 +36,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations | sort)" = "$(printf '%s\n' 'trader/compact_core_v4/tqqq_exit_ledger.py' 'trader/compact_core_v4/preio_fence.py' | sort)"
-          test "$(git hash-object trader/compact_core_v4/tqqq_exit_ledger.py)" = dd7090fce6ad336399e085e086a100964bbb1787
+          test "$(git hash-object trader/compact_core_v4/tqqq_exit_ledger.py)" = 7bcfbeb8d49ed8617303edea65b9710087e289c5
           test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = 9afb4b864eb6b04f9f0786b299cde23ed875cf5f
           test "$(git hash-object validation/test_cc_v4_tqqq_native_lineage_scaling_0102.py)" = 1e37da46cb8e8c5acd72e6322f60227bbdf9561c
-          test "$(git hash-object validation/test_tqqq_tp1_local_witness_safety_0102.py)" = d6ecc5baae62cb2d590192962f49f672444baacd
+          test "$(git hash-object validation/test_tqqq_tp1_local_witness_safety_0102.py)" = a2607653e0baadf2423dbfc842beb2d8976b667b
           old="$RUNNER_TEMP/old"
           fixed="$PWD"
           git worktree add --detach "$old" d232515e7375610fc4e94e9bcbdd788dbb818827
@@ -203,10 +203,13 @@ jobs:
               result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test]))
               assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
 
-          from test_tqqq_tp1_local_witness_safety_0102 import WitnessSafety
+          from test_tqqq_tp1_local_witness_safety_0102 import WitnessSafety,IneligibleRoot
           for case in ("before","writer","after"):
               os.environ["TQQQ_FAULT"]=case
               run(WitnessSafety("test_fault"))
+          for case in ("zero-retry","partial-cancel"):
+              os.environ["TQQQ_ROOT_MODE"]=case
+              run(IneligibleRoot("test_ineligible_root"))
           from test_tqqq_native_exit_runtime import NativeTQQQExit
           from test_tqqq_native_buy_runtime import TQQQRuntime
           from test_tqqq_posttp1_projection import TQQQPostTP1Projection
@@ -221,5 +224,38 @@ jobs:
             (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/compact_core_v4_db:$fixed/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 python -B "$RUNNER_TEMP/run.py") 2>&1 | tee "$RUNNER_TEMP/$arm.log"
             test "$(grep -c 'TQQQ_WITNESS_FAULT_DONE ' "$RUNNER_TEMP/$arm.log")" = 3
             test "$(grep -c 'TQQQ_WITNESS_FAULT {' "$RUNNER_TEMP/$arm.log")" = 5
+            test "$(grep -c 'TQQQ_WITNESS_INELIGIBLE_ROOT {' "$RUNNER_TEMP/$arm.log")" = 2
             grep -E '^TQQQ_WITNESS_ORIGINAL_CONTROLS 15$' "$RUNNER_TEMP/$arm.log"
           done
+  sqlite-original:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact SQLite fallback original dedicated controls, no external IO
+        run: |
+          set -euo pipefail
+          test "$(git hash-object trader/compact_core_v4/tqqq_exit_ledger.py)" = 7bcfbeb8d49ed8617303edea65b9710087e289c5
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+          cat > "$RUNNER_TEMP/run.py" <<'PY'
+          import os,sys,unittest
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          assert os.environ["CC_V4_ISOLATED_PG"]=="0"
+          from test_tqqq_native_exit_runtime import NativeTQQQExit
+          from test_tqqq_native_buy_runtime import TQQQRuntime
+          from test_tqqq_posttp1_projection import TQQQPostTP1Projection
+          suite=unittest.defaultTestLoader.loadTestsFromTestCase(NativeTQQQExit)
+          suite.addTest(TQQQRuntime("test_post_tp1_native_balance_refresh_preserves_buy_cost_and_stage"))
+          suite.addTest(TQQQPostTP1Projection("test_full_buy_after_tp1_two_reads_without_cash_wait"))
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.wasSuccessful() and result.testsRun==15
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true CC_V4_ISOLATED_PG=0 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 python -B "$RUNNER_TEMP/run.py"

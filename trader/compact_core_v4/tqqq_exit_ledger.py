@@ -89,8 +89,9 @@ class _WriterTP1Read:
         if self.root is None:
             # The first read occurs at the original proof point, after the
             # earlier exact parent checks. Never reuse a failed/older root.
-            root=first_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events)
-            if root.status=="TQQQ_FIRST_EXIT_VERIFIED" and root.day==scope.trading_date:
+            eligible=[]
+            root=first_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,_root_eligibility=eligible)
+            if root.status=="TQQQ_FIRST_EXIT_VERIFIED" and eligible==[True]:
                 self.root=root
             else:
                 self.disable()
@@ -98,7 +99,7 @@ class _WriterTP1Read:
         return self.root
 
 
-def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None,attempt_id=None,_tp1_read=None):
+def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None,attempt_id=None,_tp1_read=None,_root_eligibility=None):
     fail=lambda reason:FirstExit(reason)
     account=sha256(scope.account.encode()).hexdigest()
     ident=SemanticActionIdentity("practice",account,"US",scope.epoch,"TQQQ_INFINITE",cycle,ACTION,scope.trading_date,action_instance=group)
@@ -195,12 +196,20 @@ def _stage_exit(conn,g,*,scope,cycle,outcomes,events,group,prior_digest=None,att
             digest_parts.append(c[nc.c.digest])
         digest=sha256(_dump(digest_parts).encode()).hexdigest()
         status="TQQQ_FIRST_EXIT_VERIFIED" if group=="TP1" else "TQQQ_FINAL_PARTIAL_CANCEL_VERIFIED" if partial else "TQQQ_TERMINAL_EXIT_VERIFIED"
+        if _root_eligibility is not None:
+            # Record eligibility from these exact already-verified row values,
+            # not a second query or an assertion supplied by the caller. The
+            # optimization is only for a full initial current-day TP1 root.
+            _root_eligibility.append(group=="TP1" and full and day==scope.trading_date
+                and type(x[t.c.attempt_no]) is int and x[t.c.attempt_no]==1
+                and p.get("retry_parent") is None and p.get("retry_digest") is None
+                and p.get("partial_parent") is None and p.get("partial_digest") is None)
         return FirstExit(status,p["stage"],residual,digest,qty,day,attempt,x[k.c.broker_order_no],linked_event.event.observed_at,p.get("post_tp1_state_digest"),target)
     except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,RecursionError):return fail("TQQQ_FIRST_EXIT_EVIDENCE_UNPROVEN")
 
 
-def first_exit(conn,g,*,scope,cycle,outcomes,events):
-    return _stage_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,group="TP1")
+def first_exit(conn,g,*,scope,cycle,outcomes,events,_root_eligibility=None):
+    return _stage_exit(conn,g,scope=scope,cycle=cycle,outcomes=outcomes,events=events,group="TP1",_root_eligibility=_root_eligibility)
 
 
 def verified_post_tp1_holding(conn,g,*,scope,cycle,prior,holding):

@@ -97,3 +97,72 @@ class WitnessSafety(NativeLineage):
             with self.assertRaises(ExpectedFinalFence):self.exercise_lineage(5,4,False)
         else:self.exercise_lineage(5,4,False)
         print("TQQQ_WITNESS_FAULT_DONE "+mode,flush=True)
+
+# Exact original dedicated root zero-retry or partial-cancel TP1 followed by
+# actual positive TP2 continuation. New optimization must not reuse root.
+from dataclasses import replace
+from decimal import Decimal
+from hashlib import sha256
+from datetime import timedelta
+from trader.us.infinite.models import Status
+from trader.compact_core_v4.cancel_recovery import TerminalCancellationEvidence,CancellationCustodyWitness,tqqq_cancel_digest
+from trader.compact_core_v4 import tqqq_exit_ledger as ledger
+from unittest.mock import patch
+import test_tqqq_native_exit_runtime as original
+import test_us_session_runtime as us
+class IneligibleRoot(original.NativeTQQQExit):
+    def current(self):
+        with self.engine.connect() as db:return db.execute(sa.select(self.g.custody).where(
+            self.g.custody.c.market=="US",self.g.custody.c.symbol=="TQQQ")).mappings().one()
+    def refresh(self,q,snapshot):
+        c=self.current()
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",self.runtime.refresh_custody(symbol="TQQQ",
+            expected_revision=c["revision"],previous_snapshot_id=c["snapshot_id"],new_snapshot_id=snapshot,
+            broker_holding=q,broker_orderable=q,verified_fresh_custody=True))
+    def close_cancel(self,out,client,broker,filled,holding,px):
+        c=self.current();remaining=out.qty-filled
+        proof=TerminalCancellationEvidence(broker,"cancel-"+broker,client,self.us.trading_date,"NASD",
+            out.qty,filled,remaining,0,"",True,CancellationCustodyWitness(1,c["revision"],c["snapshot_id"],
+                holding-filled,Decimal(px)*filled,"original-"+broker))
+        proof=replace(proof,proof_digest=tqqq_cancel_digest(out.identity,out.attempt_id,proof))
+        self.assertEqual("CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED",self.runtime.recover_tqqq_sell_cancel(
+            identity=out.identity,attempt_id=out.attempt_id,client_key=client,proof=proof))
+    def test_ineligible_root(self):
+        self.init();mode=os.environ["TQQQ_ROOT_MODE"];self.assertIn(mode,("zero-retry","partial-cancel"))
+        first=self.reserve(self.quote("53.245"),"root",29,"53.245");self.assertEqual(20,first.qty)
+        self.dispatch(first)
+        client="TQQQ_INF_V3:tqqq-life:2026-12-23:TP1_DEFENSE";broker="000601"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,first.identity,"TQQQ","root",client,broker,"SELL"))
+        if mode=="zero-retry":
+            self.close_cancel(first,client,broker,0,29,"53.24");self.refresh(29,"zero")
+            self.now+=timedelta(seconds=1)
+            retry=self.reserve(self.quote("53.245"),"root-retry",29,"53.245","zero");self.assertEqual(20,retry.qty)
+            self.dispatch(retry,"zero")
+            c2=client+":R:"+sha256(b"root").hexdigest()[:16];b2="000602"
+            self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,retry.identity,"TQQQ","root-retry",c2,b2,"SELL"))
+            self.fill(retry,c2,b2,20,"53.24");holding=9
+        else:
+            self.fill(first,client,broker,10,"53.24");self.close_cancel(first,client,broker,10,29,"53.24");holding=19
+        self.refresh(holding,"root-terminal")
+        self.now+=timedelta(seconds=1)
+        tp2=self.reserve(self.quote("56"),"tp2-part",holding,"56","root-terminal")
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED","TP2",holding),(tp2.status,tp2.identity.action_instance,tp2.qty))
+        self.dispatch(tp2,"root-terminal");c3="TQQQ_INF_V3:tqqq-life:2026-12-23:TP2";b3="000603"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,tp2.identity,"TQQQ","tp2-part",c3,b3,"SELL"))
+        self.fill(tp2,c3,b3,1,"55.99");self.close_cancel(tp2,c3,b3,1,holding,"55.99")
+        self.refresh(holding-1,"tp2-cancel")
+        self.now+=timedelta(seconds=1)
+        state=replace(self.state,status=Status.EXIT_PENDING,metadata={**self.state.metadata,"profit_stage":"TP2_FILLED"})
+        final=self.reserve(self.quote("56"),"tp2-final",holding-1,"56","tp2-cancel",state=state)
+        self.assertEqual(("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",holding-1),(final.status,final.qty))
+        # Count exact original root reads across actual arm + final callback;
+        # a root with zero-retry or partial TP1 must remain on old path.
+        root_fn=ledger.first_exit
+        with patch.object(ledger,"first_exit",side_effect=root_fn) as calls:
+            self.dispatch(final,"tp2-cancel")
+            self.assertEqual(4,calls.call_count)
+        client4=c3+":P:"+sha256(b"tp2-part").hexdigest()[:16];b4="000604"
+        self.assertEqual("ACK_BOUND_NO_DISPATCH",us.ack(self.runtime,final.identity,"TQQQ","tp2-final",client4,b4,"SELL"))
+        self.fill(final,client4,b4,holding-1,"55.99")
+        self.assertEqual(("TQQQ_TERMINAL_EXIT_VERIFIED",0,holding-1),(self.terminal().status,self.terminal().residual,self.terminal().qty))
+        print("TQQQ_WITNESS_INELIGIBLE_ROOT "+json.dumps(dict(mode=mode,first_exit_calls=4,terminal=0,optimized=False)),flush=True)
