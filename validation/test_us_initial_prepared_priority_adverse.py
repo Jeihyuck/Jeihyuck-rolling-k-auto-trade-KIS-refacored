@@ -140,13 +140,13 @@ def run(name):
             if name=="backward":c.now-=timedelta(seconds=1)
             if name=="owner-lost":gate.quarantine(owner)
             return result
-        def apply(rt,s,b):
+        def apply(rt,s,b,**kw):
             if name=="pinned":
                 key=s.send_step(now_mono=0.)
                 assert key==NativeSubscription(symbols[0],"NASDAQ").key("US")
                 s.transport.incoming.append(wire.ack(key))
                 assert b.receive_step(received_at=c.now,now_mono=.1).ingress_status=="ACK"
-            return original_apply(rt,s,b)
+            return original_apply(rt,s,b,**kw)
         def fail_stmt(conn,cursor,sql,params,context,many):
             if name=="db-fault" and "set_config('statement_timeout'" in sql:raise RuntimeError("isolated optional source unavailable")
         with ExitStack() as stack:

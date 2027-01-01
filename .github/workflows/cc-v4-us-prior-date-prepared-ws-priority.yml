@@ -1,0 +1,282 @@
+name: US committed prior-date prepared holding priority (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-us-prior-date-prepared-ws-priority-0102"]
+permissions:
+  contents: read
+jobs:
+  actual-source-negative:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [source, physical, race]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact current source and isolated DB identity
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' trader/compact_core_v4/durable_ws_owner.py trader/compact_core_v4/initial_prepared_ws_priority.py trader/compact_core_v4/isolated_ws_supervisor.py trader/compact_core_v4/ws_reconnect_coordinator.py)"
+          test "$(git hash-object trader/compact_core_v4/initial_prepared_ws_priority.py)" = abf6dc81a684bfe95eba5d658e4ff85f0f0cd854
+          test "$(git hash-object trader/compact_core_v4/durable_ws_owner.py)" = 13338041bd2ceffda26efece08c1c33782d161bf
+          test "$(git hash-object trader/compact_core_v4/native_quote_runtime_bridge.py)" = 9ca7209f31a518cf94dd58cb7b9de155ece0d383
+          test "$(git hash-object trader/compact_core_v4/ws_owner.py)" = 34f93f10f7c820aec91a3a50b32fcd90ca64c097
+          test "$(git hash-object trader/compact_core_v4/us_prepared_protection.py)" = 091b343f927d75e74cdbc83b97722a5d7a26f4b1
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object trader/compact_core_v4/ws_retry.py)" = e91fc35c58af762b70e0dd3c145fe1d5fd14be5c
+          test "$(git hash-object trader/compact_core_v4/isolated_ws_supervisor.py)" = 37d2e98b36505fedee9d69fde2075b12ee597d63
+          test "$(git hash-object trader/compact_core_v4/ws_reconnect_coordinator.py)" = db73e86b558b5588595a9ad4739a631c61ac3128
+          test "$(git hash-object trader/compact_core_v4/us_prepared_session.py)" = 7f8f51f504a706193bf73b9348e32f430b485d86
+          test "$(git hash-object trader/compact_core_v4/holding_ownership.py)" = fc9b547b965a52d40567ba980c8d91f25e5b1b76
+          test "$(git hash-object tests/compact_core_v4_db/test_ws_verified_holding_priority.py)" = 3efb762d8b35e3466b5c1adb163824bb31706545
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Actual initial source owner/clock and no-send negatives
+        run: |
+          set -euo pipefail
+          case "${{ matrix.group }}" in
+            source) modes="valid no-source failed expired active malformed foreign-source raw-cap lease-residual"; expected=9;;
+            physical) modes="duplicate custody writer foreign-rows legacy dedicated dedicated-unknown unrostered custody-sha custody-bool-revision custody-bool-term"; expected=11;;
+            race) modes="replacement expiry-post backward final-expiry owner-lost pinned db-fault db-lock already reconnect owner-lock-pre credential-lock-pre owner-lock-post credential-lock-post"; expected=14;;
+          esac
+          for mode in $modes; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python -B validation/test_us_initial_prepared_priority_adverse.py "$mode" | tee -a "$RUNNER_TEMP/focus.log"
+          done
+          test "$(grep -c '^US704_INITIAL_ADVERSE ' "$RUNNER_TEMP/focus.log")" = "$expected"
+  actual-prior-date:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [source, lineage, optional-failure]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact current source and isolated DB identity
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' trader/compact_core_v4/durable_ws_owner.py trader/compact_core_v4/initial_prepared_ws_priority.py trader/compact_core_v4/isolated_ws_supervisor.py trader/compact_core_v4/ws_reconnect_coordinator.py)"
+          test "$(git hash-object trader/compact_core_v4/initial_prepared_ws_priority.py)" = abf6dc81a684bfe95eba5d658e4ff85f0f0cd854
+          test "$(git hash-object trader/compact_core_v4/durable_ws_owner.py)" = 13338041bd2ceffda26efece08c1c33782d161bf
+          test "$(git hash-object trader/compact_core_v4/native_quote_runtime_bridge.py)" = 9ca7209f31a518cf94dd58cb7b9de155ece0d383
+          test "$(git hash-object trader/compact_core_v4/ws_owner.py)" = 34f93f10f7c820aec91a3a50b32fcd90ca64c097
+          test "$(git hash-object trader/compact_core_v4/us_prepared_protection.py)" = 091b343f927d75e74cdbc83b97722a5d7a26f4b1
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object trader/compact_core_v4/ws_retry.py)" = e91fc35c58af762b70e0dd3c145fe1d5fd14be5c
+          test "$(git hash-object trader/compact_core_v4/isolated_ws_supervisor.py)" = 37d2e98b36505fedee9d69fde2075b12ee597d63
+          test "$(git hash-object trader/compact_core_v4/ws_reconnect_coordinator.py)" = db73e86b558b5588595a9ad4739a631c61ac3128
+          test "$(git hash-object trader/compact_core_v4/us_prepared_session.py)" = 7f8f51f504a706193bf73b9348e32f430b485d86
+          test "$(git hash-object trader/compact_core_v4/holding_ownership.py)" = fc9b547b965a52d40567ba980c8d91f25e5b1b76
+          test "$(git hash-object tests/compact_core_v4_db/test_ws_verified_holding_priority.py)" = 3efb762d8b35e3466b5c1adb163824bb31706545
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Actual committed prior-date predecessor and source/failure controls
+        run: |
+          set -euo pipefail
+          case "${{ matrix.group }}" in
+            source) modes="valid same race cross-epoch no-fresh expired clock-date post-source-replacement"; expected=8;;
+            lineage) modes="malformed foreign fingerprint missing-generation"; expected=4;;
+            optional-failure) modes="sql-fault sql-timeout tight-timeout commit-fail uncertain-commit failed-open unknown-open bridge-fail"; expected=8;;
+          esac
+          for mode in $modes; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python -B validation/test_us_prior_date_prepared_priority_adverse.py "$mode" | tee -a "$RUNNER_TEMP/prior.log"
+          done
+          test "$(grep -c '^US704_PRIOR_DATE_ADVERSE ' "$RUNNER_TEMP/prior.log")" = "$expected"
+  full-lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5, 10, 15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact current source and isolated DB identity
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' trader/compact_core_v4/durable_ws_owner.py trader/compact_core_v4/initial_prepared_ws_priority.py trader/compact_core_v4/isolated_ws_supervisor.py trader/compact_core_v4/ws_reconnect_coordinator.py)"
+          test "$(git hash-object trader/compact_core_v4/initial_prepared_ws_priority.py)" = abf6dc81a684bfe95eba5d658e4ff85f0f0cd854
+          test "$(git hash-object trader/compact_core_v4/durable_ws_owner.py)" = 13338041bd2ceffda26efece08c1c33782d161bf
+          test "$(git hash-object trader/compact_core_v4/native_quote_runtime_bridge.py)" = 9ca7209f31a518cf94dd58cb7b9de155ece0d383
+          test "$(git hash-object trader/compact_core_v4/ws_owner.py)" = 34f93f10f7c820aec91a3a50b32fcd90ca64c097
+          test "$(git hash-object trader/compact_core_v4/us_prepared_protection.py)" = 091b343f927d75e74cdbc83b97722a5d7a26f4b1
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object trader/compact_core_v4/ws_retry.py)" = e91fc35c58af762b70e0dd3c145fe1d5fd14be5c
+          test "$(git hash-object trader/compact_core_v4/isolated_ws_supervisor.py)" = 37d2e98b36505fedee9d69fde2075b12ee597d63
+          test "$(git hash-object trader/compact_core_v4/ws_reconnect_coordinator.py)" = db73e86b558b5588595a9ad4739a631c61ac3128
+          test "$(git hash-object trader/compact_core_v4/us_prepared_session.py)" = 7f8f51f504a706193bf73b9348e32f430b485d86
+          test "$(git hash-object trader/compact_core_v4/holding_ownership.py)" = fc9b547b965a52d40567ba980c8d91f25e5b1b76
+          test "$(git hash-object tests/compact_core_v4_db/test_ws_verified_holding_priority.py)" = 3efb762d8b35e3466b5c1adb163824bb31706545
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Same old/current actual full native-shaped BUY and SELL lifecycle
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          git worktree add --detach "$RUNNER_TEMP/old" d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git -C "$RUNNER_TEMP/old" hash-object trader/compact_core_v4/ws_reconnect_coordinator.py)" = d87f814609ed83ca1a5f653fa590ff8339201992
+          for pair in 0 1 2 3 4; do
+            if [ "$((pair%2))" = 0 ]; then arms="old candidate"; else arms="candidate old"; fi
+            for arm in $arms; do
+              if [ "$arm" = old ]; then selected="$RUNNER_TEMP/old"; else selected="$root"; fi
+              (cd "$selected"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python -B "$root/validation/test_us_prior_date_prepared_priority_full.py" ${{ matrix.n }} full "$arm") | tee -a "$RUNNER_TEMP/full.log"
+            done
+          done
+          python - "$RUNNER_TEMP/full.log" <<'PY'
+          import json,statistics,sys
+          rows=[json.loads(l.split("US704_PRIOR_DATE_FULL ",1)[1]) for l in open(sys.argv[1]) if l.startswith("US704_PRIOR_DATE_FULL ")]
+          assert len(rows)==10 and all(x["owner_term"]==2 and x["source_calls"]==1 and x["actual_candidates"]==8 and x["healthy_qty"]==10 and x["healthy_gross"]=="930" and x["buy_qty"]==2 and x["fake"]==2 and x["duplicate"]==0 and x["cash_uncertain"] and not x["auth"] for x in rows)
+          assert len({x["buy_gross"] for x in rows})==1 and len({x["dml"] for x in rows})==1
+          assert len({x["cap"] for x in rows})==1 and len({x["authorized"] for x in rows})==1
+          groups={x:[r for r in rows if r["arm"]==x] for x in ("old","candidate")}
+          assert all(len(g)==5 for g in groups.values())
+          metrics=("startup_ms","first_quote_ms","last_quote_ms","first_hold_ms","last_hold_ms","whole_ms","healthy_quote_to_fake_ms","buy_reserve_to_fake_ms","startup_sql","total_sql")
+          stats={k:{m:dict(raw=[r[m] for r in g],mean=statistics.mean(r[m] for r in g),p95=max(r[m] for r in g)) for m in metrics} for k,g in groups.items()}
+          protection=("first_quote_ms","last_quote_ms","first_hold_ms","last_hold_ms")
+          strict_priority=all(stats["candidate"][m][q]<stats["old"][m][q] for m in protection for q in ("mean","p95"))
+          strict_whole=all(stats["candidate"]["whole_ms"][q]<=stats["old"]["whole_ms"][q] for q in ("mean","p95"))
+          print("US704_PRIOR_DATE_FULL_COST "+json.dumps(dict(stats=stats,n=rows[0]["n"],strict_priority=strict_priority,strict_whole=strict_whole),sort_keys=True))
+          assert strict_priority and strict_whole,"HOLD: priority or whole same-load nonregression not proven"
+          PY
+          test -z "$(git -C "$RUNNER_TEMP/old" diff HEAD -- trader migrations tests scripts)"
+  full-stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact current source and isolated DB identity
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' trader/compact_core_v4/durable_ws_owner.py trader/compact_core_v4/initial_prepared_ws_priority.py trader/compact_core_v4/isolated_ws_supervisor.py trader/compact_core_v4/ws_reconnect_coordinator.py)"
+          test "$(git hash-object trader/compact_core_v4/initial_prepared_ws_priority.py)" = abf6dc81a684bfe95eba5d658e4ff85f0f0cd854
+          test "$(git hash-object trader/compact_core_v4/durable_ws_owner.py)" = 13338041bd2ceffda26efece08c1c33782d161bf
+          test "$(git hash-object trader/compact_core_v4/native_quote_runtime_bridge.py)" = 9ca7209f31a518cf94dd58cb7b9de155ece0d383
+          test "$(git hash-object trader/compact_core_v4/ws_owner.py)" = 34f93f10f7c820aec91a3a50b32fcd90ca64c097
+          test "$(git hash-object trader/compact_core_v4/us_prepared_protection.py)" = 091b343f927d75e74cdbc83b97722a5d7a26f4b1
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object trader/compact_core_v4/ws_retry.py)" = e91fc35c58af762b70e0dd3c145fe1d5fd14be5c
+          test "$(git hash-object trader/compact_core_v4/isolated_ws_supervisor.py)" = 37d2e98b36505fedee9d69fde2075b12ee597d63
+          test "$(git hash-object trader/compact_core_v4/ws_reconnect_coordinator.py)" = db73e86b558b5588595a9ad4739a631c61ac3128
+          test "$(git hash-object trader/compact_core_v4/us_prepared_session.py)" = 7f8f51f504a706193bf73b9348e32f430b485d86
+          test "$(git hash-object trader/compact_core_v4/holding_ownership.py)" = fc9b547b965a52d40567ba980c8d91f25e5b1b76
+          test "$(git hash-object tests/compact_core_v4_db/test_ws_verified_holding_priority.py)" = 3efb762d8b35e3466b5c1adb163824bb31706545
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Original stock PG SQLite and wire
+        run: |
+          set -euo pipefail
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" python tests/compact_core_v4_db/run_isolated.py 2>&1 | tee "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^Ran 758 tests' "$RUNNER_TEMP/stock-$pg.log"
+            grep -E '^OK \(skipped=' "$RUNNER_TEMP/stock-$pg.log"
+          done
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_ws_wire/run_wire_isolated.py

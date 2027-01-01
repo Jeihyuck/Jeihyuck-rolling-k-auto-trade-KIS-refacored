@@ -9,6 +9,7 @@ from datetime import datetime,timedelta
 from time import monotonic
 from hashlib import sha256
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 
@@ -17,6 +18,10 @@ from .recovery_sources import CustodyRow,balance_rows_digest
 from .balance_custody_evidence import account_source_digest,account_balance_current
 from .us_prepared_protection import BALANCE_AGE
 from .ws_retry import HoldingSubscriptionPriority
+from .durable_ws_owner import _CommittedPriorityPredecessor
+from .decision_events import Lane
+
+NY=ZoneInfo('America/New_York')
 
 MAX_HELD=40
 MAX_ROWS=128
@@ -66,7 +71,7 @@ def _read_current(runtime,supervisor):
         account=sha256(scope.account.encode()).hexdigest()
         w,p,c,b=g.writer,g.balance_poll_state,g.custody,g.binding
         registry=supervisor.registry;owner=supervisor.owner
-        if owner.scope!=scope or owner.term!=1 or registry.engine is not g.engine:return None
+        if owner.scope!=scope or registry.engine is not g.engine:return None
         fp=registry._fingerprint(supervisor.credential_fingerprint)
         owner_token=registry.token(owner);own,cred=registry.owners,registry.credentials
         same=lambda x,y:sa.and_(x.c.market==y.c.market,x.c.account==y.c.account)
@@ -84,7 +89,7 @@ def _read_current(runtime,supervisor):
             c.c.symbol,c.c.snapshot_id,c.c.holding,c.c.orderable,c.c.uncertain,c.c.revision,c.c.account_source_proof,
             b.c.owner,b.c.lifecycle).select_from(base).where(w.c.market=="US",w.c.account==account).limit(MAX_HELD+1)
         started=clock();start_mono=monotonic()
-        if not _aware(started):return None
+        if not _aware(started) or started.astimezone(NY).date()!=scope.trading_date:return None
         with g.engine.connect() as db:
             # Optional startup read must not wait indefinitely on a SQL
             # statement/DDL; no account writer lock, never change global policy.
@@ -92,7 +97,8 @@ def _read_current(runtime,supervisor):
             db.exec_driver_sql("SELECT set_config('statement_timeout','75ms',true),set_config('lock_timeout','25ms',true)")
             rows=db.execute(stmt).mappings().all()
         now=clock();end_mono=monotonic()
-        if (end_mono<start_mono or not _aware(now) or now<started or _holding_proof(runtime)!=expected
+        if (end_mono<start_mono or not _aware(now) or now<started or now.astimezone(NY).date()!=scope.trading_date
+                or not runtime._protection_gate.window.allows(scope,Lane.PB1_PROTECTION,now) or _holding_proof(runtime)!=expected
                 or len(rows)!=len(expected.proven) or len(rows)>MAX_HELD):
             return None
         source=rows[0]
@@ -103,7 +109,7 @@ def _read_current(runtime,supervisor):
         roster=source["verified_roster"]
         if set(roster)!={"observed","rows_sha256","rows"}:return None
         at=datetime.fromisoformat(roster["observed"])
-        if not _aware(at) or not at<=started<=now<at+BALANCE_AGE or started+timedelta(seconds=end_mono-start_mono)>=at+BALANCE_AGE:return None
+        if not _aware(at) or at.astimezone(NY).date()!=scope.trading_date or not at<=started<=now<at+BALANCE_AGE or started+timedelta(seconds=end_mono-start_mono)>=at+BALANCE_AGE:return None
         token=source["verified_token"];digest=source["verified_source_digest"]
         if account_source_digest(scope,term,token,roster["observed"],roster["rows_sha256"])!=digest:return None
         raw=roster["rows"]
@@ -149,8 +155,21 @@ def _empty_initial(supervisor):
     return (supervisor._running and supervisor._claimed and not supervisor._terminated
             and _untouched(supervisor.pump))
 
-def apply_first_prepared_priority(runtime,supervisor,bridge):
-    """Existing #704 hint only for exact first owner, before any sent slot.
+def _valid_predecessor(supervisor,witness):
+    owner=supervisor.owner
+    if owner.term==1:return witness is None
+    if type(witness) is not _CommittedPriorityPredecessor:return False
+    prior=witness.prior;registry=supervisor.registry
+    return (witness.current==owner and witness.credential_fingerprint==supervisor.credential_fingerprint
+            and witness.current_token==registry.token(owner) and witness.prior_token==registry.token(prior)
+            and witness.prior_generation_hash==sha256(prior.generation.encode()).hexdigest()
+            and prior.generation!=owner.generation and prior.term+1==owner.term
+            and (prior.scope.market,prior.scope.account,prior.scope.epoch)==
+                (owner.scope.market,owner.scope.account,owner.scope.epoch)
+            and prior.scope.trading_date<owner.scope.trading_date)
+
+def apply_first_prepared_priority(runtime,supervisor,bridge,*,predecessor=None):
+    """Existing #704 hint before any sent slot: first owner or committed prior-date predecessor.
 
     The two current read-only snapshots are not economic authority and do not
     claim atomicity after the final snapshot and before a later send. Local
@@ -159,7 +178,7 @@ def apply_first_prepared_priority(runtime,supervisor,bridge):
     """
     unavailable=lambda:HoldingSubscriptionPriority("HOLDINGS_SOURCE_UNPROVEN")
     try:
-        if (supervisor.owner.term!=1 or supervisor.owner.scope!=runtime._scope
+        if (not _valid_predecessor(supervisor,predecessor) or supervisor.owner.scope!=runtime._scope
                 or supervisor.registry.engine is not runtime._gateway.engine
                 or bridge._supervisor is not supervisor or bridge._runtime is not runtime
                 or runtime._gateway.engine.dialect.name!="postgresql"):
@@ -189,6 +208,8 @@ def apply_first_prepared_priority(runtime,supervisor,bridge):
                 end=clock();end_mono=monotonic()
                 if (post==first and current and _empty_initial(supervisor) and _aware(end)
                         and first.observed<=start<=end<first.observed+BALANCE_AGE
+                        and end.astimezone(NY).date()==runtime._scope.trading_date
+                        and runtime._protection_gate.window.allows(runtime._scope,Lane.PB1_PROTECTION,end)
                         and end_mono>=start_mono
                         and start+timedelta(seconds=end_mono-start_mono)<first.observed+BALANCE_AGE):
                     return result

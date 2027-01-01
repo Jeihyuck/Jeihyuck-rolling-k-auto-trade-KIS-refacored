@@ -6,6 +6,9 @@ Verified stop is required before replacement. No expiry-based takeover, PID
 guess, environment inheritance, broker connection, or production DB access.
 """
 from hashlib import sha256
+from dataclasses import dataclass
+from datetime import date
+import json
 from math import isfinite
 from pathlib import Path
 import re
@@ -16,6 +19,17 @@ from sqlalchemy.dialects import sqlite, postgresql
 from .decision_events import Scope
 from .decision_payload import _dump, _scope
 from .ws_owner import WSOwner, WSPhase
+
+
+@dataclass(frozen=True)
+class _CommittedPriorityPredecessor:
+    """In-transaction immediate registry lineage, hint only (not physical auth)."""
+    prior:WSOwner
+    current:WSOwner
+    credential_fingerprint:str
+    prior_token:str
+    current_token:str
+    prior_generation_hash:str
 
 
 class IsolatedWSLeaseRegistry:
@@ -66,7 +80,7 @@ class IsolatedWSLeaseRegistry:
         return value
 
     def acquire(self, owner, *, phase, subscriber_enabled, native_network_allowed,
-                verified_owner, _allow_same_owner=True, _credential_fingerprint=None):
+                verified_owner, _allow_same_owner=True, _credential_fingerprint=None, _priority_capture=None):
         token = self.token(owner)
         if not isinstance(phase, WSPhase) or any(type(v) is not bool for v in
                 (subscriber_enabled, native_network_allowed, verified_owner)):
@@ -102,6 +116,10 @@ class IsolatedWSLeaseRegistry:
                         .on_conflict_do_nothing(index_elements=["key","generation_key"]))
             if claimed.rowcount != 1:
                 return False
+            if _priority_capture is not None:
+                predecessor=self._optional_priority_predecessor(c,owner,row,
+                    credential_fingerprint=_credential_fingerprint)
+                if predecessor is not None:_priority_capture.append(predecessor)
             c.execute(self.owners.update().where(self.owners.c.key==key)
                       .values(term=owner.term,active=True,token=token,credential_fingerprint=_credential_fingerprint))
             if _credential_fingerprint is not None:
@@ -115,6 +133,66 @@ class IsolatedWSLeaseRegistry:
         return self.acquire(owner,phase=phase,subscriber_enabled=subscriber_enabled,
                             native_network_allowed=native_network_allowed,verified_owner=verified_owner,
                             _allow_same_owner=False,_credential_fingerprint=credential_fingerprint)
+
+    def _optional_priority_predecessor(self,c,owner,row,*,credential_fingerprint):
+        """Inspect the actual inactive row under existing acquisition locks.
+
+        No additional authority; uncertainty makes only this optional witness
+        absent. Use an always-rolled-back savepoint for the optional indexed
+        prior generation check, restoring any existing transaction settings.
+        """
+        try:
+            if (c.dialect.name!="postgresql" or owner.scope.market!="US"
+                    or not owner.scope.account.startswith("practice:")
+                    or credential_fingerprint is None or row["active"] is not False
+                    or type(row["term"]) is not int or row["term"]<1
+                    or owner.term!=row["term"]+1
+                    or row["credential_fingerprint"]!=credential_fingerprint
+                    or not isinstance(row["token"],str) or not row["token"] or len(row["token"])>4096):
+                return None
+            body=json.loads(row["token"])
+            if (type(body) is not dict or set(body)!={"scope","owner_id","generation","term"}
+                    or type(body["scope"]) is not list or len(body["scope"])!=4
+                    or any(not isinstance(v,str) or not v for v in body["scope"])
+                    or type(body["term"]) is not int or body["term"]!=row["term"]
+                    or any(not isinstance(body[k],str) or not body[k] for k in ("owner_id","generation"))):
+                return None
+            market,account,d,epoch=body["scope"]
+            day=date.fromisoformat(d)
+            if (day.isoformat()!=d or (market,account,epoch)!=(owner.scope.market,owner.scope.account,owner.scope.epoch)
+                    or day>=owner.scope.trading_date):
+                return None
+            prior=WSOwner(Scope(market,account,day,epoch),body["owner_id"],body["generation"],body["term"])
+            if self.token(prior)!=row["token"] or prior.generation==owner.generation:return None
+            gen=sha256(prior.generation.encode()).hexdigest()
+            # No extra lock order. The original successful current-generation
+            # insert has already opened this table; plain indexed read only.
+            # Local budgets cannot relax tighter existing statement/lock caps.
+            with c.begin_nested() as optional:
+                c.exec_driver_sql("""SELECT
+                    set_config('statement_timeout', (SELECT
+                        CASE WHEN setting::int>0 THEN LEAST(setting::int,75) ELSE 75 END
+                        FROM pg_settings WHERE name='statement_timeout')::text || 'ms', true),
+                    set_config('lock_timeout', (SELECT
+                        CASE WHEN setting::int>0 THEN LEAST(setting::int,25) ELSE 25 END
+                        FROM pg_settings WHERE name='lock_timeout')::text || 'ms', true)""")
+                retained=c.execute(sa.select(self.generations.c.generation_key).where(
+                    self.generations.c.key==self.key(owner.scope),self.generations.c.generation_key==gen)).scalar_one_or_none()==gen
+                optional.rollback()
+            if not retained:return None
+            return _CommittedPriorityPredecessor(prior,owner,credential_fingerprint,row["token"],self.token(owner),gen)
+        except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError,OSError,RuntimeError,sa.exc.SQLAlchemyError):
+            return None
+
+    def _acquire_fresh_with_priority_predecessor(self,owner,*,phase,subscriber_enabled,native_network_allowed,
+                                                verified_owner,credential_fingerprint):
+        """Actual existing acquire, plus optional immediate predecessor after commit."""
+        self._fingerprint(credential_fingerprint)
+        capture=[]
+        ok=self.acquire(owner,phase=phase,subscriber_enabled=subscriber_enabled,
+            native_network_allowed=native_network_allowed,verified_owner=verified_owner,
+            _allow_same_owner=False,_credential_fingerprint=credential_fingerprint,_priority_capture=capture)
+        return ok,capture[0] if ok and len(capture)==1 else None
 
     def is_current(self, owner, *, credential_fingerprint=None):
         """Read-only exact token check for supervisor lifecycle boundaries."""

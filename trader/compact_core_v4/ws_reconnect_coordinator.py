@@ -99,7 +99,10 @@ class IsolatedWSReconnectCoordinator:
             max_subscriptions=self.max_subscriptions,credential_fingerprint=self.fingerprint)
         self.supervisor=supervisor
         self.initial_holding_priority=None
-        try:started=supervisor.start(phase=phase,subscriber_enabled=True,native_network_allowed=True,verified_owner=True)
+        prepared_priority=(type(self.runtime) is IsolatedPreparedUSSessionRuntime and self.registry.engine.dialect.name=="postgresql")
+        try:
+            started=supervisor.start(phase=phase,subscriber_enabled=True,native_network_allowed=True,verified_owner=True,
+                **({"_capture_priority_predecessor":True} if term>0 and prepared_priority else {}))
         except (sa.exc.SQLAlchemyError,OSError,RuntimeError):started=False
         if not started:
             return self._backoff(now_mono,"OWNER_ACQUIRE_OR_SOCKET_UNPROVEN")
@@ -108,8 +111,11 @@ class IsolatedWSReconnectCoordinator:
         except (ValueError,TypeError):
             self._stop(supervisor)
             return self._backoff(now_mono,"RUNTIME_GENERATION_BIND_UNPROVEN")
-        if term==0 and type(self.runtime) is IsolatedPreparedUSSessionRuntime:
-            from .initial_prepared_ws_priority import apply_first_prepared_priority
-            self.initial_holding_priority=apply_first_prepared_priority(self.runtime,supervisor,self.bridge)
+        if prepared_priority:
+            predecessor=supervisor._take_first_priority_predecessor()
+            if term==0 or predecessor is not None:
+                from .initial_prepared_ws_priority import apply_first_prepared_priority
+                self.initial_holding_priority=apply_first_prepared_priority(self.runtime,supervisor,self.bridge,
+                    predecessor=predecessor)
         self.phase=phase;self._started_mono=now_mono;self._retired_handled=False;self.retry_at=now_mono
         return "RECONNECTED" if term else "STARTED"

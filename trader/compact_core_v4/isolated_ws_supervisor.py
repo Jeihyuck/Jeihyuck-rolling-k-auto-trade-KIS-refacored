@@ -78,14 +78,22 @@ class IsolatedNativeSocketSupervisor:
         self._running=False
         self._terminated=False
         self._pending_contention=False
+        self._priority_predecessor=None
 
-    def start(self,*,phase,subscriber_enabled,native_network_allowed,verified_owner):
+    def start(self,*,phase,subscriber_enabled,native_network_allowed,verified_owner,_capture_priority_predecessor=False):
         flags=dict(phase=phase,subscriber_enabled=subscriber_enabled,native_network_allowed=native_network_allowed,verified_owner=verified_owner)
         with self._guard:
             if self._terminated or self._claimed:
                 return False
-            if not self.registry.acquire_fresh(self.owner,credential_fingerprint=self.credential_fingerprint,**flags):
-                return False
+            self._priority_predecessor=None
+            if type(_capture_priority_predecessor) is not bool:raise ValueError("explicit optional predecessor selection")
+            predecessor=None
+            if _capture_priority_predecessor:
+                acquired,predecessor=self.registry._acquire_fresh_with_priority_predecessor(
+                    self.owner,credential_fingerprint=self.credential_fingerprint,**flags)
+            else:
+                acquired=self.registry.acquire_fresh(self.owner,credential_fingerprint=self.credential_fingerprint,**flags)
+            if not acquired:return False
             self._claimed=True
             if not self.gate.acquire(self.owner,**flags):
                 self.registry.retire(self.owner,verified_disconnect=True,credential_fingerprint=self.credential_fingerprint) # no transport opened
@@ -105,7 +113,15 @@ class IsolatedNativeSocketSupervisor:
                 self._terminated=True
                 return False
             self._running=True
+            self._priority_predecessor=predecessor
             return True
+
+    def _take_first_priority_predecessor(self):
+        """Single local handoff after actual physical open and bound bridge."""
+        with self._guard:
+            proof=self._priority_predecessor
+            self._priority_predecessor=None
+            return proof if self._running and self._claimed else None
 
     def transition(self,phase):
         with self._guard:
@@ -175,6 +191,7 @@ class IsolatedNativeSocketSupervisor:
 
     def stop(self):
         with self._guard:
+            self._priority_predecessor=None
             if not self._claimed:
                 return False
             self._running=False
