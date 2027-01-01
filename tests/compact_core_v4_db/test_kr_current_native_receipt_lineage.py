@@ -177,58 +177,109 @@ class KRCurrentNativeContinuation(unittest.TestCase):
     def test_exact_prior_positive_cancel_and_native_retry(self):
         from trader.compact_core_v4.cancel_recovery import IsolatedCancelRecovery,TerminalCancellationEvidence
         from trader.compact_core_v4.custody_refresh import IsolatedCustodyRefresh
-        from trader.compact_core_v4.kr_sell_native_amount import NativeKRSellBook,raw_rows_digest,receive_native_kr_sell
-        from trader.compact_core_v4.settlement_inbox import IsolatedSettlementInbox
         self.ready();g=self.g
-        p=self.receive(72,1800010);self.assertEqual("APPLIED",self.inbox.drain(p));self.assertEqual(p,self.receive(72,1800010))
-        cancel=TerminalCancellationEvidence(self.odno,"cancel-native","key-a",self.scope.trading_date,"KRX",80,72,8,0,"native-cancel",True)
-        self.assertEqual("CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED",IsolatedCancelRecovery(g).apply(
-            identity=self.ident,symbol="000001",attempt_id="a",proof=cancel))
-        self.assertEqual(p,self.receive(72,1800010));self.assertEqual("APPLIED",self.inbox.drain(p))
-        with self.engine.connect() as db:
-            h=db.execute(sa.select(g.custody).where(g.custody.c.market=="KR",g.custody.c.symbol=="000001")).mappings().one()
-        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",IsolatedCustodyRefresh(g).refresh(scope=self.scope,
-            symbol="000001",writer_term=1,expected_revision=h["revision"],previous_snapshot_id=h["snapshot_id"],
-            new_snapshot_id="native-continuation",broker_holding=8,broker_orderable=8,verified_fresh_custody=True))
-        self.assertEqual("RESERVED_NOT_DISPATCH_AUTHORIZED",g.reserve_sell(scope=self.scope,identity=self.ident,
-            symbol="000001",attempt_id="retry",client_order_key="retry-key",qty=8,writer_term=1,
-            custody_snapshot_id="native-continuation",verified_fresh_custody=True).status)
-        self.assertEqual(p,self.receive(72,1800010));self.assertEqual("APPLIED",self.inbox.drain(p))
-        odno="0000000099"
-        self.assertEqual("ACK_BOUND_NO_DISPATCH",self.inbox.bind_ack(identity=self.ident,symbol="000001",attempt_id="retry",
-            client_key="retry-key",broker_order_no=odno,exchange="KRX",proof_digest="retry-native-ack",authoritative_ack=True))
-        def recv(qty,gross):
-            row=dict(pdno="000001",sll_buy_dvsn_cd="01",ord_qty="8",tot_ccld_qty=str(qty),tot_ccld_amt=str(gross),
-                avg_prvs=str(round(Decimal(gross)/qty)),odno=odno,ord_dt=self.scope.trading_date.strftime("%Y%m%d"),
-                ord_tmd="100000",market="J",cncl_yn="N")
-            book=NativeKRSellBook(self.account,self.scope.epoch,self.scope.trading_date,"kis_authenticated_order_book",
-                True,True,"retry-native",1,(row,),raw_rows_digest((row,)))
-            return receive_native_kr_sell(self.inbox,identity=self.ident,symbol="000001",attempt_id="retry",
-                client_key="retry-key",broker_order_no=odno,requested_qty=8,book=book)
-        r=recv(3,75001);self.assertEqual("APPLIED",self.inbox.drain(r));self.assertEqual(r,recv(3,75001))
-        d=recv(8,200020);self.assertEqual("APPLIED",self.inbox.drain(d));self.assertEqual(d,recv(8,200020))
-        self.assertEqual(p,self.receive(72,1800010));self.assertEqual("APPLIED",self.inbox.drain(p))
-        with self.engine.connect() as db:
-            rows=db.execute(sa.select(g.attempts).where(g.attempts.c.action_key==self.ident.action_key)
-                .order_by(g.attempts.c.attempt_no)).mappings().all()
-            self.assertEqual([(1,"CANCELLED_PARTIAL_FILL",72),(2,"FILLED",8)],
-                [(x["attempt_no"],x["attempt_state"],x["cumulative_filled_qty"]) for x in rows])
-            action=db.execute(sa.select(g.actions).where(g.actions.c.action_key==self.ident.action_key)).mappings().one()
-            self.assertEqual((80,0,72,"SATISFIED"),(action["cumulative_filled_qty"],action["remaining_target_qty"],
-                action["filled_qty_before_attempt"],action["action_state"]))
-            amounts=db.execute(sa.select(applications.c.applied_qty,applications.c.applied_notional)
-                .where(applications.c.client_order_key.in_(("key-a","retry-key")))).all()
-            self.assertCountEqual([(72,Decimal(1800010)),(8,Decimal(200020))],amounts)
-        with self.engine.begin() as db:
-            row=db.execute(sa.select(g.receipts).where(g.receipts.c.digest==p)).mappings().one()
-            db.execute(g.receipts.update().where(g.receipts.c.digest==p).values(native_kr_book_proof={}))
+        p=self.receive(72,1800010);self.assertEqual("APPLIED",self.inbox.drain(p))
+        c=TerminalCancellationEvidence(self.odno,"cancel-native","key-a",self.scope.trading_date,"KRX",80,72,8,0,"native-cancel",True)
+        self.assertEqual("CANCEL_PROVEN_RESERVATION_TERMINAL_REFRESH_REQUIRED",IsolatedCancelRecovery(g).apply(identity=self.ident,symbol="000001",attempt_id="a",proof=c))
+        self.assertEqual(p,self.receive(72,1800010))
+        with self.engine.begin() as db:db.execute(g.cancel_proofs.update().where(g.cancel_proofs.c.attempt_id=="a").values(filled=71))
         try:
-            with self.assertRaisesRegex(SettlementConflict,"KR_CURRENT_NATIVE_RECEIVE_CLAIM_UNPROVEN"):recv(8,200020)
+            with self.assertRaisesRegex(SettlementConflict,"KR_CURRENT_NATIVE_RECEIVE_CLAIM_UNPROVEN"):self.receive(72,1800010)
+            self.assertEqual("APPLIED",self.inbox.drain(p))
         finally:
-            with self.engine.begin() as db:db.execute(g.receipts.update().where(g.receipts.c.digest==p).values(native_kr_book_proof=row["native_kr_book_proof"]))
-        self.inbox=IsolatedSettlementInbox(g);self.assertEqual(d,recv(8,200020))
-        print("V4_KR_CURRENT_NATIVE_CONTINUATION",dict(prior_cancel_partial=72,retry_partial=3,retry_full=8,
-            cumulative=80,raw_gross="2000030",old_historical=True,prior_raw_missing_denied=True,duplicate=0),flush=True)
+            with self.engine.begin() as db:db.execute(g.cancel_proofs.update().where(g.cancel_proofs.c.attempt_id=="a").values(filled=72))
+        self.assertEqual(p,self.receive(72,1800010))
+        with self.engine.connect() as db:h=db.execute(sa.select(g.custody).where(g.custody.c.market=="KR",g.custody.c.symbol=="000001")).mappings().one()
+        self.assertEqual("CUSTODY_REFRESHED_NO_ORDER_AUTHORITY",IsolatedCustodyRefresh(g).refresh(scope=self.scope,symbol="000001",
+            writer_term=1,expected_revision=h["revision"],previous_snapshot_id=h["snapshot_id"],new_snapshot_id="native-continuation",
+            broker_holding=8,broker_orderable=8,verified_fresh_custody=True))
+        before=self.snapshot()
+        self.assertEqual("SEMANTIC_CLAIM_BLOCKED",g.reserve_sell(scope=self.scope,identity=self.ident,symbol="000001",
+            attempt_id="retry",client_order_key="retry-key",qty=8,writer_term=1,custody_snapshot_id="native-continuation",verified_fresh_custody=True).status)
+        self.assertEqual(before,self.snapshot());self.assertEqual(1,self.count(g.attempts));self.assertEqual("APPLIED",self.inbox.drain(p))
+        print("V4_KR_CURRENT_NATIVE_CONTINUATION",dict(actual_prior_partial=72,original_gross="1800010",corrupt_cancel_denied=True,
+            existing_positive_retry_blocked=True,historical_applied=True,same_economics=True,duplicate=0),flush=True)
+
+import test_kr_unarmed_tp_rearm as retry_fixture
+class KRCurrentNativeNoSendRetry(unittest.TestCase):
+    setUp=retry_fixture.KRUnarmedTP.setUp
+    tearDown=retry_fixture.KRUnarmedTP.tearDown
+    count=retry_fixture.KRUnarmedTP.count
+    connect=retry_fixture.KRUnarmedTP.connect
+    restart=retry_fixture.KRUnarmedTP.restart
+    position=retry_fixture.KRUnarmedTP.position
+    contract=retry_fixture.KRUnarmedTP.contract
+    claim=retry_fixture.KRUnarmedTP.claim
+    reserve=retry_fixture.KRUnarmedTP.reserve
+    rows=retry_fixture.KRUnarmedTP.rows
+    full=retry_fixture.KRUnarmedTP.full
+    refresh=retry_fixture.KRUnarmedTP.refresh
+    old=retry_fixture.KRUnarmedTP.old
+    time_out=retry_fixture.KRUnarmedTP.time_out
+    original_fill=retry_fixture.KRUnarmedTP.original_fill
+    prior=retry_fixture.KRUnarmedTP.prior
+    retry=retry_fixture.KRUnarmedTP.retry
+    arm=retry_fixture.KRUnarmedTP.arm
+    symbol="005930"
+    def test_real_no_send_retry_and_prior_contradictions(self):
+        from trader.compact_core_v4.kr_sell_native_amount import NativeKRSellBook,raw_rows_digest
+        prior_baseline=os.getenv("CC_V4_KR_PRIOR_CONFLICT_BASELINE")=="1"
+        old,fresh=self.prior();retry=self.retry(fresh);self.assertEqual("LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",retry.status)
+        self.original_fill(retry,2,fresh);g=self.g;odno="0000000002";qty=retry.qty
+        raw=dict(pdno=self.symbol,sll_buy_dvsn_cd="01",ord_dvsn_cd="01",ord_qty=str(qty),tot_ccld_qty=str(qty),
+            tot_ccld_amt=str(108*qty),avg_prvs="108",odno=odno,ord_dt=self.scope.trading_date.strftime("%Y%m%d"),
+            ord_tmd=self.now.strftime("%H%M%S"),market="J",rmn_qty="0",cncl_cfrm_qty="0",rjct_qty="0")
+        book=NativeKRSellBook(self.account,self.scope.epoch,self.scope.trading_date,"kis_authenticated_order_book",True,True,"fixture-book",1,(raw,),raw_rows_digest((raw,)))
+        def receive():return self.rt.receipts.receive_sell(identity=retry.identity,symbol=self.symbol,attempt_id="tp2",client_key="client-tp2",broker_order_no=odno,book=book)
+        d=receive();self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+        with self.engine.connect() as db:
+            rr=dict(db.execute(sa.select(g.receipts).where(g.receipts.c.digest==d)).mappings().one())
+            app=dict(db.execute(sa.select(applications).where(applications.c.client_order_key=="client-tp2")).mappings().one())
+            ev=dict(db.execute(sa.select(evidence).where(evidence.c.evidence_id==app["last_evidence_id"])).mappings().one())
+            act=dict(db.execute(sa.select(g.actions).where(g.actions.c.action_key==retry.identity.action_key)).mappings().one())
+            at=dict(db.execute(sa.select(g.attempts).where(g.attempts.c.attempt_id=="tp1")).mappings().one())
+        cases=[
+            (g.receipts,dict(rr,attempt_id="tp1",digest="f"*64),g.receipts.c.digest=="f"*64),
+            (g.cancel_proofs,dict(attempt_id="tp1",market="KR",account=self.account,trade_date=self.scope.trading_date,exchange="KRX",
+              cancel_order_no="old-cancel",proof_digest="old-proof",filled=0,cancelled=qty),g.cancel_proofs.c.attempt_id=="tp1"),
+            (applications,dict(app,settlement_key="adverse-old-app",client_order_key="client-tp1",trading_epoch_id="other-epoch",
+              applied_qty=1,applied_notional=Decimal(1),priced_qty=1,last_evidence_id=None),applications.c.settlement_key=="adverse-old-app"),
+            (evidence,dict(ev,evidence_id="adverse-old-evidence",settlement_key="adverse-old-evidence-key",client_order_key="client-tp1",
+              confirmed_cumulative_qty=1),evidence.c.evidence_id=="adverse-old-evidence"),
+            (g.ack_bindings,dict(attempt_id="orphan-client-ack",market="KR",account=self.account,symbol=self.symbol,side="SELL",
+              trade_date=self.scope.trading_date,exchange="KRX",broker_order_no="0000000801",client_key="client-tp1",proof_digest="cross-client"),g.ack_bindings.c.attempt_id=="orphan-client-ack")]
+        def deny():
+            if prior_baseline:self.assertEqual(d,receive())
+            else:
+                with self.assertRaisesRegex(SettlementConflict,"KR_CURRENT_NATIVE_RECEIVE_CLAIM_UNPROVEN"):receive()
+            self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d))
+        for table,values,key in cases:
+            with self.engine.begin() as db:db.execute(table.insert().values(**values))
+            try:deny()
+            finally:
+                with self.engine.begin() as db:db.execute(table.delete().where(key))
+            self.assertEqual(d,receive())
+        with self.engine.begin() as db:
+            db.execute(g.actions.insert().values(**dict(act,action_key="e"*64,lifecycle_id="other-cycle",active_attempt_id=None)))
+            db.execute(g.attempts.insert().values(**dict(at,attempt_id="other-client-attempt",action_key="e"*64)))
+        try:deny()
+        finally:
+            with self.engine.begin() as db:
+                db.execute(g.attempts.delete().where(g.attempts.c.attempt_id=="other-client-attempt"))
+                db.execute(g.actions.delete().where(g.actions.c.action_key=="e"*64))
+        if not prior_baseline:
+            with self.engine.begin() as db:
+                db.execute(g.attempts.update().where(g.attempts.c.attempt_id=="tp1").values(attempt_state="CANCELLED_PARTIAL_FILL",cumulative_filled_qty=1))
+                db.execute(g.reservations.update().where(g.reservations.c.attempt_id=="tp1").values(filled=1))
+            try:deny()
+            finally:
+                with self.engine.begin() as db:
+                    db.execute(g.attempts.update().where(g.attempts.c.attempt_id=="tp1").values(attempt_state=at["attempt_state"],cumulative_filled_qty=at["cumulative_filled_qty"]))
+                    db.execute(g.reservations.update().where(g.reservations.c.attempt_id=="tp1").values(filled=0))
+        self.restart();self.assertEqual(d,receive());self.assertEqual("APPLIED",self.rt.receipts.drain_sell(d));self.assertEqual(1,self.count(self.g.dispatch_journal))
+        print("V4_KR_CURRENT_NATIVE_NO_SEND",dict(prior_false_certificates=prior_baseline,actual_retry=True,prior_conflicts=6,
+            positive_prior_unproven=not prior_baseline,historical_applied=True,restored=True,duplicate=0),flush=True)
+
 
 import test_kr_pb1_full_protection_scaling as scaling
 class KRCurrentNativeReceiveCost(unittest.TestCase):

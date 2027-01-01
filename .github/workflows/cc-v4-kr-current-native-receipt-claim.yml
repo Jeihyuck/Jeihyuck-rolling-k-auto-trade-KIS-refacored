@@ -46,6 +46,9 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/kr-claim-old" "$BASE"
           cp tests/compact_core_v4_db/test_kr_current_native_receipt_lineage.py "$RUNNER_TEMP/kr-claim-old/tests/compact_core_v4_db/"
           git -C "$RUNNER_TEMP/kr-claim-old" diff --exit-code HEAD -- trader migrations
+          git worktree add --detach "$RUNNER_TEMP/kr-claim-prior" af6f1da746be9df6cf1066ed51cb727a35ca17e9
+          cp tests/compact_core_v4_db/test_kr_current_native_receipt_lineage.py "$RUNNER_TEMP/kr-claim-prior/tests/compact_core_v4_db/"
+          git -C "$RUNNER_TEMP/kr-claim-prior" diff --exit-code HEAD -- trader migrations
       - name: Actual same-input native current partial/full and exact causal history
         run: |
           set -euo pipefail
@@ -65,14 +68,17 @@ jobs:
                   assert c.execute(sa.text("select count(*) from information_schema.tables where table_schema='public'")).scalar_one()==0
               engine.dispose()
           import test_kr_current_native_receipt_lineage as t
-          if os.environ.get("CC_V4_KR_CURRENT_RECEIVE_COST")=="1":
+          if os.environ.get("CC_V4_KR_PRIOR_CONFLICT_BASELINE")=="1":
+              names=[t.KRCurrentNativeNoSendRetry("test_real_no_send_retry_and_prior_contradictions")]
+          elif os.environ.get("CC_V4_KR_CURRENT_RECEIVE_COST")=="1":
               names=[t.KRCurrentNativeReceiveCost("test_actual_native_full_current_replay_cost")]
           else:
               names=[t.KRCurrentReceiveLineage("test_current_full_raw_kr_orphan"),
                      t.KRCurrentReceiveLineage("test_current_partial_raw_kr_orphan")]
               if os.environ.get("CC_V4_KR_CURRENT_RECEIVE_BASELINE")!="1":
                   names += [t.KRCurrentReceiveLineage("test_current_partial_and_full_semantic_corruption"),
-                            t.KRCurrentNativeContinuation("test_exact_prior_positive_cancel_and_native_retry")]
+                            t.KRCurrentNativeContinuation("test_exact_prior_positive_cancel_and_native_retry"),
+                            t.KRCurrentNativeNoSendRetry("test_real_no_send_retry_and_prior_contradictions")]
           result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(names))
           assert result.testsRun==len(names) and not result.skipped and result.wasSuccessful()
           PY
@@ -85,6 +91,10 @@ jobs:
             )
           }
           run_arm 1 0
+          (
+            cd "$RUNNER_TEMP/kr-claim-prior"
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_KR_PRIOR_CONFLICT_BASELINE=1 python -B "$RUNNER_TEMP/kr-claim-run.py"
+          )
           run_arm 0 0
           if [ "${{ matrix.pg }}" = 1 ];then
             if [ "${{ matrix.load }}" = 10 ];then ARMS="0 1";else ARMS="1 0";fi
