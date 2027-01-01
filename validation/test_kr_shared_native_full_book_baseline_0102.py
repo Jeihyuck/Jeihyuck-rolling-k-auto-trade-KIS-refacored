@@ -33,7 +33,7 @@ def past_rows(day,count):
     return tuple(dict(pdno=str(300000+i%1000),sll_buy_dvsn_cd="02" if i%2 else "01",
         ord_dvsn_cd="00" if i%2 else "01",ord_unpr="100",ord_qty="3",tot_ccld_qty="3",
         tot_ccld_amt="300",avg_prvs="100",odno=f"{10000+i:010d}",ord_dt=day,
-        ord_tmd="100000",market="J",rmn_qty="0",cncl_cfrm_qty="0",rjct_qty="0")
+        ord_tmd="091000",market="J",rmn_qty="0",cncl_cfrm_qty="0",rjct_qty="0")
         for i in range(count))
 
 class Trace:
@@ -103,8 +103,9 @@ class SellBook(ActualProfile):
                 ack=RetainedKRAck("ORIGINAL_SUBMIT_RECEIPT",True,j["kr_native_intent"],j["token_digest"],
                     self.now+timedelta(milliseconds=500),{"rt_cd":"0","output":{"ODNO":broker}})
                 assert trace.run("ack",self.rt.receipts.bind_sell_ack,identity=ident,symbol=symbol,attempt_id=attempt,client_key=client,receipt=ack)=="ACK_BOUND_NO_DISPATCH"
-                links.append((dict(identity=ident,symbol=symbol,attempt_id=attempt,client_key=client,broker_order_no=broker),
-                    datetime.fromisoformat(j["kr_native_intent"]["submitted_at"]).astimezone(ZoneInfo("Asia/Seoul")).strftime("%H%M%S")))
+                stamp=datetime.fromisoformat(j["kr_native_intent"]["submitted_at"]).astimezone(ZoneInfo("Asia/Seoul")).strftime("%H%M%S")
+                assert all(r["ord_tmd"]<stamp for r in history)
+                links.append((dict(identity=ident,symbol=symbol,attempt_id=attempt,client_key=client,broker_order_no=broker),stamp))
             def native_row(link,stamp,qty):
                 return dict(pdno=link["symbol"],sll_buy_dvsn_cd="01",ord_dvsn_cd="01",ord_qty="10",
                     tot_ccld_qty=str(qty),tot_ccld_amt=str(qty*94),avg_prvs="94",odno=link["broker_order_no"],
@@ -119,12 +120,13 @@ class SellBook(ActualProfile):
             trace.book_ids={id(x.rows) for x in books.values()}
             first=links[0][0];raw=books[4].rows[-n]
             # original whole-book guard and row uniqueness, keep all existing state unchanged.
-            faults=(replace(books[4],rows_sha256="0"*64),
-                    book(books[4].rows+(dict(raw,odno=str(int(raw["odno"]))),),"duplicate"),
-                    book(books[4].rows+(dict(raw,odno="bad"),),"malformed"),
-                    replace(books[4],complete=False),replace(books[4],account_scope="foreign"),
-                    book(tuple(dict(x,tot_ccld_amt="0") if x is raw else x for x in books[4].rows),"economic"))
+            faults=()
             if instrumented:
+                faults=(replace(books[4],rows_sha256="0"*64),
+                        book(books[4].rows+(dict(raw,odno=str(int(raw["odno"]))),),"duplicate"),
+                        book(books[4].rows+(dict(raw,odno="bad"),),"malformed"),
+                        replace(books[4],complete=False),replace(books[4],account_scope="foreign"),
+                        book(tuple(dict(x,tot_ccld_amt="0") if x is raw else x for x in books[4].rows),"economic"))
                 for b in faults:
                     with self.assertRaises(SettlementConflict):self.rt.receipts.receive_sell(**first,book=b)
             with self.engine.connect() as c:
@@ -193,6 +195,7 @@ class BuyBook(KRRuntimeBuy):
                  tot_ccld_qty="1",tot_ccld_amt="24",avg_prvs="24",odno="0000000123",
                  ord_tmd=self.now.astimezone(ZoneInfo("Asia/Seoul")).strftime("%H%M%S"),
                  market="J",ord_dvsn_cd="00",ord_unpr="25",rmn_qty="1",cncl_cfrm_qty="0",rjct_qty="0")
+            assert all(r["ord_tmd"]<row["ord_tmd"] for r in history)
             def book(r,tag):
                 rows=history+(r,)
                 return NativeKRBuyBook(self.account,self.scope.epoch,self.scope.trading_date,
