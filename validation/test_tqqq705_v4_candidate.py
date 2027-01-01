@@ -253,6 +253,27 @@ class RiskOff705Candidate(source.BridgeFixture,unittest.TestCase):
         with self.engine.begin() as db:
             db.execute(g.actions.update().where(g.actions.c.action_key==ident.action_key).values(action_state="SATISFIED",active_attempt_id=None,cumulative_filled_qty=1,remaining_target_qty=0))
             db.execute(g.attempts.update().where(g.attempts.c.attempt_id=="bad-journal").values(attempt_state="FILLED",authoritative=True,cumulative_filled_qty=1))
+        # Before any physical reservation/receipt/ACK/journal/economics:
+        # a coherent terminal enum and quantity do not prove native history.
+        if os.getenv("TQQQ705_REVERSE_BEFORE")=="1":
+            self.assertEqual("TQQQ_NATIVE_JOINT_HOLD_RECORDED",self.run_native(c,n,w).status)
+            self.assert_no_order(c)
+            for table in (g.reservations,self.buy.reserved,g.receipts,g.ack_bindings,g.dispatch_journal,applications,evidence):
+                self.assertEqual(0,self.count(table))
+            print("TQQQ705_PRIOR_FALSE_REVERSE "+canonical(dict(orphan_filled=True,physical_links=0,false_no_order=True)))
+            return
+        self.assertNotEqual("TQQQ_NATIVE_JOINT_HOLD_RECORDED",self.run_native(c,n,w).status)
+        self.assert_retained(c,old)
+        # Unproved terminal zero/cancel/no-send states are not reinterpreted
+        # as a positive or independently verified no-pending certificate.
+        with self.engine.begin() as db:
+            db.execute(g.actions.update().where(g.actions.c.action_key==ident.action_key).values(action_state="SUPERSEDED",cumulative_filled_qty=0,remaining_target_qty=1))
+            db.execute(g.attempts.update().where(g.attempts.c.attempt_id=="bad-journal").values(attempt_state="ABANDONED_PRE_SUBMIT",cumulative_filled_qty=0))
+        self.assertNotEqual("TQQQ_NATIVE_JOINT_HOLD_RECORDED",self.run_native(c,n,w).status)
+        self.assert_retained(c,old)
+        with self.engine.begin() as db:
+            db.execute(g.actions.update().where(g.actions.c.action_key==ident.action_key).values(action_state="SATISFIED",cumulative_filled_qty=1,remaining_target_qty=0))
+            db.execute(g.attempts.update().where(g.attempts.c.attempt_id=="bad-journal").values(attempt_state="FILLED",cumulative_filled_qty=1))
             db.execute(g.dispatch_journal.insert().values(attempt_id="bad-journal",token_digest="c"*64,action_key=ident.action_key,writer_term=1,snapshot_id="snap",status="POSSIBLE_SEND"))
         self.assertNotEqual("TQQQ_NATIVE_JOINT_HOLD_RECORDED",self.run_native(c,n,w).status)
         self.assert_retained(c,old)

@@ -28,8 +28,11 @@ def _risk_off_unresolved_query(runtime,claim,account,physical):
     ack=g.ack_bindings;rec=g.receipts;j=g.dispatch_journal
     scope=sa.and_(a.c.env=="practice",a.c.market=="US",a.c.account_id==account["account"],
                    a.c.strategy_owner=="TQQQ_INFINITE")
-    terminal_actions=("SATISFIED","SUPERSEDED")
-    terminal_attempts=("FILLED","CANCELLED_ZERO_FILL","CANCELLED_PARTIAL_FILL","REJECTED_EXPLICIT","ABANDONED_PRE_SUBMIT")
+    # This new disposition only understands fully settled positive history.
+    # Prior zero/cancel/no-send/retry history without an independent exact
+    # completed-history proof remains CLAIMED, not inferred from an enum.
+    terminal_actions=("SATISFIED",)
+    terminal_attempts=("FILLED",)
     valid_attempt=sa.and_(a.c.action_state.in_(terminal_actions),a.c.claim_conflicts==0,a.c.active_attempt_id.is_(None),
                           t.c.attempt_state.in_(terminal_attempts),t.c.authoritative.is_(True),
                           t.c.client_order_key.is_not(None),t.c.client_order_key!="")
@@ -65,7 +68,11 @@ def _risk_off_unresolved_query(runtime,claim,account,physical):
     predicates.extend((
         sa.exists(sa.select(1).select_from(a).where(scope,sa.or_(a.c.action_state.notin_(terminal_actions),a.c.claim_conflicts!=0,
             ~sa.exists(sa.select(1).select_from(t).where(t.c.action_key==a.c.action_key)).correlate(a)))),
-        sa.exists(sa.select(1).select_from(joined).where(scope,sa.or_(t.c.attempt_state.notin_(terminal_attempts),t.c.authoritative.is_not(True)))),
+        # Reverse anchor: an authoritative FILLED flag cannot be its own
+        # proof of transport or economics. Every associated attempt must
+        # have a physical APPLIED receipt, independently verified below.
+        sa.exists(sa.select(1).select_from(joined).where(scope,sa.or_(~valid_attempt,
+            t.c.cumulative_filled_qty<=0,~has_receipt(t)))),
         sa.exists(sa.select(1).select_from(sell).where(g._where(sell,physical),sa.or_(~terminal_reservation(sell),sa.and_(sell.c.filled>0,~has_receipt(sell))))),
         sa.exists(sa.select(1).select_from(buy).where(g._where(buy,physical),sa.or_(~terminal_reservation(buy),sa.and_(buy.c.filled_qty>0,~has_receipt(buy))))),
         sa.exists(sa.select(1).select_from(ack).where(g._where(ack,physical),~valid_ack)),
