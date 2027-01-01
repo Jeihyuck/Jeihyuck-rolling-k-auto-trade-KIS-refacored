@@ -60,7 +60,7 @@ def da():
     from trader.marketdata.kis_ws_price import KisWebSocketPriceService
     from trader.kr.entry_opportunity_v2 import validate_live_quote
     from trader.kr.executable_quote import valid_book_supplement,complete_book
-    results=[];seen=set()
+    results=[];seen=set();supersession=None
     for name,code,env,bid,ask,raw,delay,budget,expected,n in CASES:
         ws=KisWebSocketPriceService();ws._connection_generation="fixture-local-da-generation"
         ws._ensure_started=lambda:None # no transport thread; actual original parser/lookup retained
@@ -109,7 +109,8 @@ def da():
             order_price=80350 if name=="above-cap" else 80200
             before=validate_live_quote(code=code,timing=timing,quote=price,now=NOW,order_price=order_price)
             q=api.get_kr_entry_executable_quote(code)
-            after=validate_live_quote(code=code,timing=timing,quote=q,now=current[0],order_price=order_price)
+            decision_at=current[0]
+            after=validate_live_quote(code=code,timing=timing,quote=q,now=decision_at,order_price=order_price)
             assert after["state"]==expected,(name,after,q)
             assert len(actual)==len(lower)==n,(name,len(actual),len(lower))
             assert q["received_at"]==price["received_at"] and q["last"]==price["last"] and q["acml_vol"]==price["acml_vol"] and q["stck_cntg_hour"]==price["stck_cntg_hour"]
@@ -130,11 +131,24 @@ def da():
                 expired=validate_live_quote(code=code,timing=timing,quote=q,now=NOW+timedelta(seconds=6),order_price=80200)
                 assert not valid_book_supplement(q,code,now=(NOW+timedelta(seconds=6)).timestamp()) and expired["state"]=="UNKNOWN"
                 assert validate_live_quote(code=code,timing=timing,quote=q,now=current[0],order_price=80000)["state"]=="WAIT"
+                if name=="valid-both-missing":
+                    newer_native=native.replace("^80100^2^","^80050^2^",1)
+                    assert newer_native!=native
+                    current[0]+=timedelta(seconds=.1)
+                    asyncio.run(ws._handle_message(None,newer_native))
+                    newer=api.get_price_snapshot(code)
+                    assert newer["last"]==80050 and newer["received_at"]>price["received_at"] and newer["stck_cntg_hour"]==price["stck_cntg_hour"]
+                    cached=api.get_kr_entry_executable_quote(code)
+                    assert cached==q and cached["last"]==80100 and valid_book_supplement(cached,code,now=current[0].timestamp()) and len(actual)==1
+                    supersession=dict(newer_last=newer["last"],cached_last=cached["last"],old_price_received=cached["received_at"],new_price_received=newer["received_at"],book_received=cached["book_received_at"],additional_gets=0,valid_original_ttl=True)
+
             elif name!="complete-native":
                 assert "book_source" not in q and not complete_book(q)
             else:assert before["state"]=="READY" and "book_source" not in q
             if name.startswith("valid-"):assert before["state"]=="UNKNOWN"
-            results.append(dict(name=name,code=code,env=env,frame=native,frame_sha=digest(native),price=price,quote=q,decision_now=current[0].isoformat(),before=before["state"],after=after["state"],reason=after["reason"],fake_gets=n,original_response_id=response_id,book_payload_sha=digest(raw) if raw is not None else None))
+            results.append(dict(name=name,code=code,env=env,frame=native,frame_sha=digest(native),price=price,quote=q,decision_now=decision_at.isoformat(),before=before["state"],after=after["state"],reason=after["reason"],fake_gets=n,original_response_id=response_id,book_payload_sha=digest(raw) if raw is not None else None))
+    assert supersession is not None
+    print("KR401_DA_CACHE_SUPERSESSION "+canon(supersession))
     OUT.write_text(canon(results),encoding="utf8")
     print("KR401_DA "+canon(dict(cases=len(results),fake_gets=sum(x["fake_gets"] for x in results),ready=sum(x["after"]=="READY" for x in results),source="actual original DA parsed WS/selected book GET",synthetic=True,order_authority=False,rows=[(x["name"],x["before"],x["after"],x["fake_gets"],x["reason"]) for x in results])))
 
@@ -145,7 +159,7 @@ def v4():
     from trader.compact_core_v4.durable_decision_inbox import DurableDecisionClaim
     from trader.compact_core_v4.native_ws_ingress import NativeWSIngress,NativeSubscription
     from trader.compact_core_v4.ws_owner import WSOwner,WSPhase,ScopedWSOwner
-    from trader.compact_core_v4.kr_ws_volume import read_existing_kr_trade
+    from trader.compact_core_v4.kr_ws_volume import read_existing_kr_trade,native_volume_proof
     from trader.compact_core_v4.buy_decision_handoff import IsolatedBuyDecisionHandoff
     rows=json.loads(OUT.read_text());assert len(rows)==len(CASES)
     compared=[];fence_count=0
@@ -172,23 +186,28 @@ def v4():
         read=gate.read(scope,code,**args,require_two_sided=True)
         volume=read_existing_kr_trade(gate,scope,code,now=now,max_age=timedelta(seconds=5),require_vwap=True)
         if name=="complete-native":assert read==q==volume and q.has_two_sided_quote
-        else:
-            assert read is None and not q.has_two_sided_quote
-            # Actual current entry guard, typed synthetic non-durable claim
-            # only. No constructor/DB/reservation/authority can be reached.
-            barstart=NOW.replace(second=0)-timedelta(minutes=3)
-            e=DecisionEvent(scope,code,EventKind.MINUTE_COMPLETED,"synthetic-bar","fixture-bar",1,barstart+timedelta(minutes=1),barstart+timedelta(minutes=1,seconds=1))
-            bar=CompletedBar(e,barstart,Decimal("80100"),Decimal("80200"),Decimal("80000"),Decimal("80100"),100)
-            window=BarWindow((),(bar,),1,100,None,False,False)
-            claim=DurableDecisionClaim(scope,Lane.ENTRY,1,"synthetic-advisory-id","synthetic-token",BoundDecisionInput(Lane.ENTRY,e,bar=bar,window=window))
-            out=IsolatedBuyDecisionHandoff.reserve_kr_ws_verified_advisory(SimpleNamespace(_reserve_kr_native_advisory=deny),
-                claim,gate=gate,bars=[],now=now,style="ENTRY_PULLBACK",max_quote_age=timedelta(seconds=5),daily_source="synthetic-daily",verified_daily_source=True,
-                pivot=None,trigger_ok=True,setup_ok=True,policy_witness="fixture-no-authority",attempt_id="none")
-            assert out.status=="KR_WS_NATIVE_PROOF_UNPROVEN",(name,out)
+        else:assert read is None and not q.has_two_sided_quote
+        # Actual source proof independently distinguishes old/stale from
+        # available last/native VWAP (no independent daily volume supplied).
+        vq,proof=native_volume_proof(gate,scope,code,now=now,max_age=timedelta(seconds=5),bars=[],entry_style="ENTRY_PULLBACK",daily_source="synthetic-daily",trigger_ok=True)
+        assert vq==volume and proof["confirmation_state"]=="UNKNOWN"
+        assert (vq is None)==(name=="expired-price-during-book")
+        # Actual current entry guard, typed synthetic non-durable claim
+        # only. No constructor/DB/reservation/authority can be reached.
+        barstart=NOW.replace(second=0)-timedelta(minutes=3)
+        e=DecisionEvent(scope,code,EventKind.MINUTE_COMPLETED,"synthetic-bar","fixture-bar",1,barstart+timedelta(minutes=1),barstart+timedelta(minutes=1,seconds=1))
+        bar=CompletedBar(e,barstart,Decimal("80100"),Decimal("80200"),Decimal("80000"),Decimal("80100"),100)
+        window=BarWindow((),(bar,),1,100,None,False,False)
+        claim=DurableDecisionClaim(scope,Lane.ENTRY,1,"synthetic-advisory-id","synthetic-token",BoundDecisionInput(Lane.ENTRY,e,bar=bar,window=window))
+        out=IsolatedBuyDecisionHandoff.reserve_kr_ws_verified_advisory(SimpleNamespace(_reserve_kr_native_advisory=deny),
+            claim,gate=gate,bars=[],now=now,style="ENTRY_PULLBACK",max_quote_age=timedelta(seconds=5),daily_source="synthetic-daily",verified_daily_source=True,
+            pivot=None,trigger_ok=True,setup_ok=True,policy_witness="fixture-no-authority",attempt_id="none")
+        expected_guard="KR_WS_VOLUME_PROOF_NOT_VERIFIED" if name=="complete-native" else "KR_WS_NATIVE_PROOF_UNPROVEN"
+        assert out.status==expected_guard,(name,out,proof)
         assert gate.retire(owner,verified_disconnect=True)
         assert gate.read(scope,code,**args,require_two_sided=False) is None
         assert not i.ingest(owner,r["frame"],received_at=NOW).quotes;fence_count+=1
-        compared.append(dict(case=name,source=q.event.source_at.isoformat(),observed=q.event.observed_at.isoformat(),da_readiness=r["after"],v4_two_sided=read is not None,v4_trade_available=volume is not None,actual_guard="not-called-complete" if read else "KR_WS_NATIVE_PROOF_UNPROVEN"))
+        compared.append(dict(case=name,source=q.event.source_at.isoformat(),observed=q.event.observed_at.isoformat(),da_readiness=r["after"],v4_two_sided=read is not None,v4_trade_available=volume is not None,actual_guard=out.status,volume_confirmation=proof["confirmation_state"],volume_reason=proof["failure_reason"]))
     assert sum(x["da_readiness"]=="READY" and not x["v4_two_sided"] for x in compared)==3
     assert sum(x["v4_two_sided"] for x in compared)==1
     print("KR401_V4 "+canon(dict(compared=len(compared),old_owner_fences=fence_count,availability_gap=3,current_two_sided=1,no_scope_bypass=True,no_fabricated_bid_ask=True,rows=compared,synthetic=True,order_authority=False,db=False)))
