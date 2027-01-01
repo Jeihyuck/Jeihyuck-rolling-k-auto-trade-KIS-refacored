@@ -1,0 +1,123 @@
+name: V4 native quote pre-I/O abort boundary baseline (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-native-quote-preio-abort-0101"]
+permissions:
+  contents: read
+jobs:
+  original-da-certified-abort:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_ci
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original DA certified abort source on disposable PG only
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          cd "$RUNNER_TEMP/da"
+          test "$(git hash-object tests/us/test_us_postgres_integration_real.py)" = 4ef20c6a80378e4b883e2089a9655c2099d45f42
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 pytest
+          mkdir -p "$RUNNER_TEMP/abort-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/abort-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="us_ci")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="us_ci" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/abort-font" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/us_ci python -B - <<'PY'
+          import sys,pytest,os
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("NO_EXTERNAL_IO")
+          sys.addaudithook(guard)
+          raise SystemExit(pytest.main(["-q","tests/us/test_us_postgres_integration_real.py::test_v3_atomic_pre_http_tp_stage_and_intent_under_same_pg_commit","--junitxml="+os.environ["HOME"]+"/da-abort.xml"]))
+          PY
+          python - "$RUNNER_TEMP/da-abort.xml" <<'PY'
+          import xml.etree.ElementTree as E,sys
+          c=E.parse(sys.argv[1]).findall(".//testcase")
+          assert len(c)==1 and all(not list(x) for x in c)
+          print("DA_ORIGINAL_CERTIFIED_ABORT",1,"original seeded durable abort and rollback/foreign/unknown controls; no native transport")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests)"
+  current-v4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        holdings: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Current exact approved V4 isolated fixtures
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests)"
+          test "$(git hash-object tests/compact_core_v4_db/test_us_runner_quote_refresh.py)" = 6a3b76ac8a9947379ddebfbb75a231db1ef1d1e5
+          test "$(git hash-object tests/compact_core_v4_db/test_native_quote_runtime_bridge.py)" = b3a2b73ec6f75c365a0a174db07d923b5cd7999b
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_pb1_full_protection_scaling.py)" = f3d276436e73bd5e02f038ff92e2555f5ced492d
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_receipt_runtime.py)" = 9756f22e31da8c2b2d64cb025ecdd2b732f85bde
+          python -m pip install -r requirements.txt
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/abort-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/abort-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Exact target arm, expired/retired or ambiguous transport; sibling native SELL plus receipts
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/abort-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 QUOTE_ABORT_LOAD="${{ matrix.holdings }}" python -B validation/cc_v4_native_quote_preio_abort_baseline.py Baseline.test_native | tee "$RUNNER_TEMP/v4-abort.log"
+          python - "$RUNNER_TEMP/v4-abort.log" <<'PY'
+          import json,sys
+          rows=[json.loads(l.split("V4_QUOTE_PREIO_ABORT_BASELINE ",1)[1]) for l in open(sys.argv[1]) if l.startswith("V4_QUOTE_PREIO_ABORT_BASELINE ")]
+          assert len(rows)==8 and {(x["market"],x["case"]) for x in rows}=={(m,c) for m in ("KR","US") for c in ("expiry","generation","lost_permit","after_send")}
+          assert all(x["stored"]=="POSSIBLE_SEND" and x["target_exact_rows_unchanged"] and x["new_runtime_owner"]==2 and x["sibling_fake"]==1 and x["sibling_qty"]==10 and x["duplicate"]==0 and x["target_fake"]==(x["case"]=="after_send") for x in rows)
+          print("V4_NATIVE_QUOTE_PREIO_BASELINE",len(rows),"target local zero transport not durable certificate; actual ambiguous transport preserves same debt; sibling independently settles")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests)"
