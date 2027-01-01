@@ -1,0 +1,65 @@
+name: US exact current cumulative receipt oversized attempt liveness baseline (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-us-current-receipt-oversize-0102"]
+permissions:
+  contents: read
+jobs:
+  isolated-oversize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5, 10, 15]
+        mode: [default, configured]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact current source and isolated DB identity
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts)"
+          test "$(git hash-object trader/compact_core_v4/receipt_recovery.py)" = e3b67f1c69923948403493d350c21e75b6954f20
+          test "$(git hash-object trader/compact_core_v4/receipt_recovery_lanes.py)" = 0f4f8a64043e678a22c736601aecec172435972d
+          test "$(git hash-object tests/compact_core_v4_db/test_native_quote_runtime_bridge.py)" = b3a2b73ec6f75c365a0a174db07d923b5cd7999b
+          test "$(git hash-object tests/compact_core_v4_db/test_receipt_recovery_lanes.py)" = baaac9242c2546f9dac13330926f899fbe4f0136
+          test "$(git hash-object tests/compact_core_v4_db/test_us_session_runtime.py)" = 1e9716676e209411e87070ef104f9b47e42f7691
+          mkdir -p "$RUNNER_TEMP/fixtures"
+          git show f55284a3460be8f6c9e8d217e78013de52022490:validation/test_native_final_send_profile.py > "$RUNNER_TEMP/fixtures/test_native_final_send_profile.py"
+          git show f55284a3460be8f6c9e8d217e78013de52022490:validation/validation_native_writer_blocked_transport.py > "$RUNNER_TEMP/fixtures/validation_native_writer_blocked_transport.py"
+          test "$(git hash-object "$RUNNER_TEMP/fixtures/test_native_final_send_profile.py")" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object "$RUNNER_TEMP/fixtures/validation_native_writer_blocked_transport.py")" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Actual original current receipt cap and explicit configured cap (not scheduler)
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$RUNNER_TEMP/fixtures:$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python -B validation/test_us_current_receipt_oversize.py ${{ matrix.n }} ${{ matrix.mode }} | tee "$RUNNER_TEMP/oversize.log"
+          test "$(grep -c '^US_RECEIPT_OVERSIZE ' "$RUNNER_TEMP/oversize.log")" = 1
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
