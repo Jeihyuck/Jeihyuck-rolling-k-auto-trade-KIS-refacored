@@ -7,7 +7,7 @@ permissions:
 jobs:
   native-baseline:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
@@ -114,3 +114,89 @@ jobs:
             grep '^TQQQ705_VALID_HISTORY ' "$RUNNER_TEMP/tqqq705-candidate-$arm.log"
           done
           test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Strict paired old and candidate native loads; disclose functional delta
+        run: |
+          set -euo pipefail
+          for n in 5 10 15; do
+            for pair in 0 1 2 3 4 5; do
+              arms="old candidate"
+              if [ "$((pair % 2))" = 1 ]; then arms="candidate old"; fi
+              for side in $arms; do
+                cd "$GITHUB_WORKSPACE"
+                if [ "$side" = old ]; then cd "$RUNNER_TEMP/tqqq705-v4"; fi
+                env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/tqqq705-candidate-runtime" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 CC_V4_ISOLATED_PG=1 TQQQ_SCOPE_VECTOR_PATH="$RUNNER_TEMP/tqqq705-original.json" TQQQ_LOAD="$n" TQQQ_PAIR="$pair" TQQQ_ARM="$side" python -B "$GITHUB_WORKSPACE/validation/cc_v4_tqqq705_native_load.py" | tee -a "$RUNNER_TEMP/tqqq705-load.log"
+              done
+            done
+          done
+          python - "$RUNNER_TEMP/tqqq705-load.log" <<'PY'
+          import json,sys,statistics,math
+          rows=[json.loads(x.split(" ",1)[1]) for x in open(sys.argv[1]) if x.startswith("TQQQ705_LOAD ")]
+          assert len(rows)==72
+          def stats(xs):
+              assert len(xs)==5 and all(type(x) in (float,int) and math.isfinite(x) and x>=0 for x in xs)
+              return [statistics.mean(xs),statistics.median(xs),max(xs),max(xs)]
+          strict=[]
+          for n in (5,10,15):
+              for kind in ("block","common"):
+                  old=[r for r in rows if r["holdings"]==n and r["kind"]==kind and r["arm"]=="old"]
+                  new=[r for r in rows if r["holdings"]==n and r["kind"]==kind and r["arm"]=="candidate"]
+                  assert len(old)==len(new)==6 and {r["pair"] for r in old}=={r["pair"] for r in new}==set(range(6))
+                  assert all(r["duplicate"]==0 for r in old+new)
+                  assert all(r["fake"]==1 and r["gross"]=="1064.80" for r in new)
+                  assert all(r["fake"]==(1 if kind=="common" else 0) and r["gross"]==("1064.80" if kind=="common" else "0") for r in old)
+                  keys=["dedicated_ms","siblings_ms","wave_ms","whole_ms"]+(["tp_ms"] if kind=="common" else [])
+                  result={}
+                  for k in keys:
+                      a=stats([r[k] for r in old if r["pair"]]);b=stats([r[k] for r in new if r["pair"]])
+                      result[k]=[a,b]
+                      if kind=="common":strict.append(b[0]<=a[0] and b[2]<=a[2])
+                  if kind=="block":
+                      result["new_tp_ms"]=stats([r["tp_ms"] for r in new if r["pair"]])
+                  for k in ("dedicated_sql","siblings_sql","wave_sql","tp_sql"):
+                      a=[r[k] for r in old if r["pair"]];b=[r[k] for r in new if r["pair"]]
+                      result[k]=[a,b]
+                      if kind=="common":assert a==b,(n,k,a,b)
+                  print("TQQQ705_LOAD_SUMMARY",json.dumps(dict(holdings=n,kind=kind,stats_mean_p50_p95_max=result,same_function=kind=="common",current_new_tp=kind=="block"),sort_keys=True),flush=True)
+          print("TQQQ705_COMMON_STRICT",sum(strict),len(strict),flush=True)
+          assert all(strict),"common unchanged path strict performance gate failed"
+          PY
+  full-stock-pg-sqlite-wire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated DB test dependencies
+        run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+      - name: Verify exact focused product blobs before full stock suite
+        run: |
+          test -z "$(git diff HEAD -- trader migrations tests)"
+          test "$(git hash-object trader/compact_core_v4/tqqq_hold_completion.py)" = "a22ecc2130b8a02a77dab868dad673bb66cce643"
+          test "$(git hash-object validation/test_tqqq705_v4_candidate.py)" = "58aaae017d062f5846bb6c0897252e0409064147"
+          test "$(git hash-object trader/compact_core_v4/tqqq_risk_off_history.py)" = "c6ecc5082d4d2d7c83e7cbb708039c833d91098b"
+      - name: Test temporary SQLite and dedicated loopback PostgreSQL
+        run: |
+          rm -f .env .env.local .env.price_limit
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 python tests/compact_core_v4_db/run_isolated.py
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" US_KIS_GLOBAL_RATE_GOVERNOR=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python tests/compact_core_v4_db/run_isolated.py
+
+      - name: Test exact isolated WebSocket loopback wire
+        run: env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" python tests/compact_core_v4_ws_wire/run_wire_isolated.py
