@@ -210,7 +210,9 @@ class BalanceGeneration(PreparedCoverage):
                 d=rt.receipts.receive(identity=ident,symbol=sym,attempt_id="a",
                     observation=receipt(ident,"a","92" if qty==1 else "000092","BUY",2,qty,str(price)),authoritative_fill=True)
                 assert rt.receipts.drain(d)==rt.receipts.drain(d)=="APPLIED";buy_ds.append(d)
-        else:self.deny(entry)
+        else:
+            assert self.reserve(entry)=="CASH_UNPROVEN"
+            assert c.count(c.buy.reserved)==0
         with c.engine.connect() as db:
             apps=db.execute(sa.select(applications)).mappings().all()
             expected=[("SELL",10,Decimal(930),10)]
@@ -236,7 +238,7 @@ class BalanceGeneration(PreparedCoverage):
             source_return_to_last_ms=methods[-1]["returned_ms"]-timings["source_return_ms"],
             first_to_last_ms=methods[-1]["returned_ms"]-methods[0]["returned_ms"],buy_fake=len(buy_ds)//2,sell_fake=1,
             ack_count=len(expected),receipts=len(buy_ds+sell_ds),duplicate=0,economics_verified=True,real_auth=False,
-            whole_ms=ms(pre)),flush=True)
+            whole_ms=ms(pre))),flush=True)
     def account_rows(self,c):
         with c.engine.connect() as db:
             p=db.execute(sa.select(c.g.balance_poll_state).where(c.g.balance_poll_state.c.market=="US",c.g.balance_poll_state.c.account==c.account)).mappings().one()
