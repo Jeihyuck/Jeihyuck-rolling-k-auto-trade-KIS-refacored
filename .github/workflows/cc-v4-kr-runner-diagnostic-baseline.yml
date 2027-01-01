@@ -1,0 +1,85 @@
+name: KR original runner diagnostic and native stage policy parity (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-kr-runner-diagnostic-baseline-0102"]
+permissions:
+  contents: read
+jobs:
+  original-and-v4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original and approved source, disposable PG
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests)"
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/kr/test_kr_runner_policy_evidence_20261229.py)" = bf33fc8f857de8c1b401a651e95cf62ed5e3fff5
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/kr/us_v3_runner_active.py)" = 9281bc07d50839f38e27603cfd22818045136a11
+          test "$(git hash-object trader/kr/us_v3_runner_active.py)" = 30ce1626a565ed311ddf1b3cf06e39c65183ec44
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_tp_stage_ledger.py)" = 8343e8721781fa79773e034f7b6274d31e125d0c
+          test "$(git hash-object trader/compact_core_v4/kr_tp_stage_ledger.py)" = d66e613d3c8f4e3961ac252a39ba8dc912a3dfc2
+          test "$(git hash-object trader/compact_core_v4/kr_pb1_native_proposal.py)" = e87c2fa32152c468227b8c15dca6fad8d1e4dd28
+          python -m pip install -r "$RUNNER_TEMP/da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/timestamp-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Actual original four DA diagnostic and strategy fixtures, immutable inputs
+        run: |
+          set -euo pipefail
+          export SCRIPT="$PWD/validation/cc_v4_kr_runner_diagnostic_baseline.py"
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 KR712_DA_FILE="$RUNNER_TEMP/kr712-da.json" python -B "$SCRIPT" da_original | tee "$RUNNER_TEMP/kr712.log"
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
+      - name: Current same original input policy and actual native runner stage lifecycle
+        run: |
+          set -euo pipefail
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" KR712_DA_FILE="$RUNNER_TEMP/kr712-da.json" KR712_V4_FILE="$RUNNER_TEMP/kr712-v4-$pg.json" python -B validation/cc_v4_kr_runner_diagnostic_baseline.py v4 | tee -a "$RUNNER_TEMP/kr712.log"
+          done
+      - name: Original DA evaluator on exact current native stage inputs
+        run: |
+          set -euo pipefail
+          export SCRIPT="$PWD/validation/cc_v4_kr_runner_diagnostic_baseline.py"
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 KR712_V4_PREFIX="$RUNNER_TEMP/kr712-v4-" python -B "$SCRIPT" da_replay | tee -a "$RUNNER_TEMP/kr712.log"
+          python - "$RUNNER_TEMP/kr712.log" <<'PY'
+          import json,sys
+          def rows(m):return [json.loads(l.split(m,1)[1]) for l in open(sys.argv[1]) if l.startswith(m)]
+          v=rows("KR712_V4_ACTUAL ");d=rows("KR712_DA_REPLAY ")
+          assert len(v)==len(d)==2 and {x["backend"] for x in v}=={x["backend"] for x in d}=={"0","1"}
+          for x in v:
+              y=next(z for z in d if z["backend"]==x["backend"])
+              assert x["da_same_inputs"]==17 and x["native_vectors"]==y["exact_inputs"]==y["diagnostics"] and x["runtime_vectors"]==y["runtime_vectors"] and x["native_sha256"]==y["input_source"]
+              assert x["policy_diagnostic_count"]==0 and x["negative_stage_tests"]==2 and x["actual_orders"]==y["actual_orders"]==x["network"]==y["network"]==0 and x["no_authority"] and y["no_authority"]
+          print("KR712_ACTUAL",len(v),"identical policy inputs/outcomes, diagnostic availability distinct from stage authority")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
