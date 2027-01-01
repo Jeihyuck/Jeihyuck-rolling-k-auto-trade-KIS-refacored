@@ -1,0 +1,93 @@
+name: Validation only - HWM exact base versus PR875
+on:
+  push:
+    branches: [validation-us-hwm-paired-875-20270101]
+permissions:
+  contents: read
+concurrency:
+  group: hwm-paired-875-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  exact-controlled-hwm-paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TRADING_REGION: "US"
+      KIS_ENV: practice
+      US_PAPER_TRADING_ENABLED: "1"
+      DRY_RUN: "1"
+      ALLOW_REAL_ORDER: "0"
+      PYTHONPATH: "."
+      PBCORE_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@localhost:5432/us_ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Exact immutable heads and matching CI dependencies
+        run: |
+          set -euo pipefail
+          git cat-file -e '206e2604104f1d5dd9d1e824fb200cf9ad9238f2^{commit}'
+          git cat-file -e '1a9f7685c17fdae8e46199f0babc954e0746d94e^{commit}'
+          git worktree add --detach "$RUNNER_TEMP/base" '206e2604104f1d5dd9d1e824fb200cf9ad9238f2'
+          git worktree add --detach "$RUNNER_TEMP/candidate" '1a9f7685c17fdae8e46199f0babc954e0746d94e'
+          for path in tests/us/test_us_atomic_hwm_noop.py trader/us/pb1/us_exit_engine.py trader/us/atomic_hwm_noop.py trader/us/entry_exit_contract.py requirements.txt; do
+            a="$(git -C "$RUNNER_TEMP/base" rev-parse "HEAD:$path")"
+            b="$(git -C "$RUNNER_TEMP/candidate" rev-parse "HEAD:$path")"
+            test "$a" = "$b"
+            printf 'IDENTICAL_BLOB %s %s\n' "$path" "$a"
+          done
+          python -m pip install -r "$RUNNER_TEMP/base/requirements.txt"
+          python -m pip install psycopg2-binary
+          python - <<'PY'
+          import ast, os
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])
+          def functions(which):
+              p=root/which/"trader/us/db/repos.py"
+              t=ast.parse(p.read_text())
+              return {n.name:ast.dump(n,include_attributes=False) for n in t.body
+                      if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))}
+          a,b=functions("base"),functions("candidate")
+          changed=sorted(k for k in a.keys()|b.keys() if a.get(k)!=b.get(k))
+          print("CHANGED_REPOSITORY_FUNCTIONS", changed)
+          assert changed==["mark_order_filled_by_reconcile"]
+          PY
+      - name: Predeclared paired HWM diagnostic, all results retained
+        run: |
+          set -uo pipefail
+          # Both source heads run the SAME original strict test; every
+          # result (including failures) is retained. No retries/outlier trim.
+          total_fail=0
+          n=0
+          for arm in base candidate candidate base; do
+            n=$((n+1))
+            echo "HWM_DIAGNOSTIC_ARM=$arm sequence=$n"
+            (
+              cd "$RUNNER_TEMP/$arm" || exit 99
+              git rev-parse HEAD
+              env -u GITHUB_EVENT_NAME -u GITHUB_WORKFLOW python -m pytest -q -s \
+                tests/us/test_us_atomic_hwm_noop.py::test_native_snapshot_same_read_only_hwm_same_risk_and_exit_decisions_5_10_15
+            )
+            code=$?
+            echo "HWM_DIAGNOSTIC_RESULT arm=$arm sequence=$n exit=$code"
+            if [ "$code" != 0 ]; then total_fail=$((total_fail+1)); fi
+          done
+          echo "HWM_DIAGNOSTIC_FAILURES=$total_fail"
+          test "$total_fail" = 0
