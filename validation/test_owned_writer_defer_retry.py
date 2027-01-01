@@ -1,6 +1,9 @@
 """Held driver-only candidate: exact Stage A marker retries a current claim."""
 import os, unittest, sqlalchemy as sa
 from threading import Event,Lock
+from datetime import timedelta
+from uuid import uuid4
+import inspect
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic,sleep
 from trader.compact_core_v4.preio_fence import FakeTransport
@@ -10,7 +13,15 @@ from test_owned_us_session_driver import OwnedDriverTest
 from test_us_session_runtime import ack,receipt
 from test_owned_kr_session_driver import OwnedKRDriver
 
-class US(OwnedDriverTest):
+class Modes:
+    def test_urgent_retry(self):self.mode="urgent";self.test_actual_deferral_retry()
+    def test_expired_retry(self):self.mode="expiry";self.test_actual_deferral_retry()
+    def test_newer_retry(self):self.mode="newer";self.test_actual_deferral_retry()
+    def test_token_retry(self):self.mode="token";self.test_actual_deferral_retry()
+    def test_exception_retry(self):self.mode="exception";self.test_actual_deferral_retry()
+    def test_stop_retry(self):self.mode="stop";self.test_actual_deferral_retry()
+
+class US(Modes,OwnedDriverTest):
     def test_actual_deferral_retry(self):
         self.prepare(int(os.environ["CC_V4_DRIVER_LOAD"]))
         rt=self.c.runtime;old,target,sibling=self.symbols[:3]
@@ -35,6 +46,7 @@ class US(OwnedDriverTest):
             if symbol!=target:return self.evaluate(c)
             out,ident=reserve(c,"deferred")
             calls.append((c,out));seen.set()
+            if getattr(self,"mode","normal")=="exception" and out.status=="DEFERRED_WRITER_CONTENTION":raise RuntimeError("actual evaluator fails after defer")
             if out.status=="LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED":
                 p=rt.arm_sell(identity=ident,symbol=target,attempt_id="deferred",writer_term=1,
                     custody_snapshot_id=self.snaps[target],verified_fresh_quote=True)
@@ -49,6 +61,7 @@ class US(OwnedDriverTest):
         self.driver=IsolatedUSSessionDriver(coordinator=self.coordinator,bridge=self.bridge,recovery=recovery,
             evaluate=evaluate,urgent_inputs=lambda s:None,term=1,interval=.05,protection_workers=2)
         self.addCleanup(lambda:self.driver.stop(timeout=10))
+        if getattr(self,'mode','normal')=='urgent':self.driver._urgent_inputs=lambda s:self.urgent_inputs(s) if s==target else None
         self.check_retry(rt,self.c.g,permit,target,sibling,calls,seen,lambda s,m:self.push(s,m))
     def check_retry(self,rt,g,permit,target,sibling,calls,seen,push):
         enter=Event();release=Event();fake=FakeTransport("lost_ack",entered=enter,release=release)
@@ -56,7 +69,25 @@ class US(OwnedDriverTest):
         def row():
             with g.engine.connect() as db:
                 return db.execute(sa.select(e).where(e.c.identity==calls[0][0].identity)).mappings().one()
-        with ThreadPoolExecutor(max_workers=1) as ex:
+        mode=getattr(self,"mode","normal")
+        paused=Event();resume=Event()
+        if mode=="urgent":
+            original_claim=self.driver._claim
+            self.driver._claim=lambda lane:("TEST_ONLY_URGENT_FIRST" if lane is Lane.PB1_PROTECTION and not seen.is_set() else original_claim(lane))
+        if mode in ("expiry","newer","token"):
+            actual=self.driver._run_writer_retry
+            def pause_due(hint):
+                paused.set();self.assertTrue(resume.wait(4));return actual(hint)
+            self.driver._run_writer_retry=pause_due
+        if mode=="stop":
+            actual=self.driver._native_active
+            def pause_native():
+                ok=actual();f=inspect.currentframe().f_back
+                if f.f_code.co_name=="_execute" and f.f_locals.get("writer_retry") is not None:
+                    paused.set();self.assertTrue(resume.wait(4))
+                return ok
+            self.driver._native_active=pause_native
+        with ThreadPoolExecutor(max_workers=2) as ex:
             active=ex.submit(rt.dispatch_sell_fake,permit,fake,verified_fresh_quote=True)
             try:
                 self.assertTrue(enter.wait(3));self.assertTrue(self.driver.start())
@@ -67,10 +98,52 @@ class US(OwnedDriverTest):
                 self.assertEqual(("CLAIMED",calls[0][0].token,calls[0][0].term),
                     (before["state"],before["token"],before["term"]))
                 self.assertFalse(active.done())
-                self.until(lambda:target in self.driver._writer_deferred)
-                push(sibling,100)
+                if mode=="urgent":self.assertIs(before["urgent_hard"],True)
+                if mode=="exception":
+                    self.until(lambda:self.driver.health()["symbol_faults"].get(target)=="RuntimeError")
+                    self.assertNotIn(target,self.driver._writer_deferred)
+                else:self.until(lambda:target in self.driver._writer_deferred or paused.is_set())
+                if mode in ("normal","urgent","exception"):push(sibling,100)
             finally:release.set()
             self.assertEqual("FAKE_ACK_LOST",active.result(timeout=3))
+            try:
+                if mode in ("expiry","newer","token","stop"):
+                    self.assertTrue(paused.wait(3))
+                    if mode=="expiry":
+                        if rt._scope.market=="KR":self.t.now+=timedelta(seconds=6)
+                        else:self.c.now+=timedelta(seconds=6)
+                    elif mode=="newer":
+                        push(target,100)
+                        def newer():
+                            q=self.driver._bridge._supervisor.gate.read(rt._scope,target,now=self.driver._source_clock(),
+                                max_source_age=timedelta(seconds=5),max_observed_age=timedelta(seconds=5),require_two_sided=False)
+                            return q is not None and q.event.sequence>calls[0][0].item.event.sequence
+                        self.until(newer)
+                    elif mode=="token":
+                        altered=uuid4().hex
+                        with g.engine.begin() as db:
+                            self.assertEqual(1,db.execute(e.update().where(e.c.identity==calls[0][0].identity,e.c.token==before["token"]).values(token=altered)).rowcount)
+                        before["token"]=altered
+                    else:
+                        stopping=ex.submit(self.driver.stop,timeout=10)
+                        self.until(lambda:self.driver._stop.is_set())
+                        resume.set()
+                        self.assertEqual("STOPPED",stopping.result(timeout=12).status)
+            finally:resume.set()
+        if mode not in ("normal","urgent"):
+            if mode=="exception":self.until(lambda:self.driver.health()["protection"].get(sibling,{}).get("count",0)>=1)
+            if mode in ("expiry","newer","token"):
+                self.until(lambda:self.driver.health()["symbol_faults"].get(target)=="WRITER_DEFER_RETRY_UNPROVEN_RETAINED")
+            sleep(.4)
+            self.assertEqual(1,len(calls));self.assertEqual(before,dict(row()))
+            self.assertEqual([],self.fake.requests)
+            self.assertNotIn(target,self.driver._writer_deferred)
+            with g.engine.connect() as db:
+                self.assertEqual(0,db.execute(sa.select(sa.func.count()).select_from(g.reservations).where(
+                    g.reservations.c.symbol==target)).scalar_one())
+            print("OWNED_STAGE_A_RETRY_NEGATIVE",dict(market=rt._scope.market,n=len(self.symbols),mode=mode,
+                retained=True,callback_calls=1,new_orders=0,duplicate=0),flush=True)
+            return
         self.until(lambda:self.driver.health()["worker_state"]=="ACTIVE_THREADS")
         self.until(lambda:self.driver.health()["protection"].get(sibling,{}).get("count",0)>=1)
         self.until(lambda:len(calls)>=2 and len(self.fake.requests)==1)
@@ -91,9 +164,9 @@ class US(OwnedDriverTest):
         self.assertEqual(["original"],fake.requests)
         self.assertEqual(["deferred"],self.fake.requests)
         print("OWNED_STAGE_A_RETRY",dict(market=rt._scope.market,n=len(self.symbols),typed_defer=True,
-            exact_same_claim=True,callback_calls=len(calls),writer_released=True,owned_active=True,fake_orders=2,duplicate=0),flush=True)
+            exact_same_claim=True,mode=mode,callback_calls=len(calls),writer_released=True,owned_active=True,fake_orders=2,duplicate=0),flush=True)
 
-class KR(OwnedKRDriver):
+class KR(Modes,OwnedKRDriver):
     check_retry=US.check_retry
     def test_actual_deferral_retry(self):
         self.prepare(int(os.environ["CC_V4_DRIVER_LOAD"]))
@@ -112,6 +185,7 @@ class KR(OwnedKRDriver):
         def evaluate(c):
             if c.item.event.symbol!=target:return self.evaluate(c)
             out=reserve(c,"deferred");calls.append((c,out));seen.set()
+            if getattr(self,"mode","normal")=="exception" and out.status=="DEFERRED_WRITER_CONTENTION":raise RuntimeError("actual evaluator fails after defer")
             if out.status=="LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED":
                 p=rt.arm_sell(identity=out.identity,symbol=target,attempt_id="deferred",writer_term=1,
                     custody_snapshot_id=self.snaps[target],verified_fresh_quote=True)
@@ -123,5 +197,6 @@ class KR(OwnedKRDriver):
                     rt.receipts.receive_sell(identity=out.identity,symbol=target,attempt_id="deferred",client_key=client,broker_order_no="0000000201",book=book)
             return None
         self.create_driver(evaluate,blocked=False)
-        self.driver._urgent_inputs=lambda s:None
+        urgent=self.driver._urgent_inputs
+        self.driver._urgent_inputs=lambda s:urgent(s) if getattr(self,'mode','normal')=='urgent' and s==target else None
         self.check_retry(rt,self.g,permit,target,sibling,calls,seen,lambda s,m:self.push(s,m))
