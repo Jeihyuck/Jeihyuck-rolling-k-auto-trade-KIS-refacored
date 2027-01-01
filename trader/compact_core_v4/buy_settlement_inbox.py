@@ -29,6 +29,7 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
         super().__init__(cash_gate)
         self._tqqq_stage_tables=tqqq_stage_tables
         self._kr_stage_tables=kr_stage_tables
+        self._closed_pb1_replay_query=None
 
     def _check(self,c,identity,symbol,attempt_id,obs,*,receiving=False,native_proof=None):
         physical,r,custody,cash=self._lock(c,identity,symbol,attempt_id)
@@ -80,6 +81,64 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
             raise SettlementConflict("BUY_FILL_EXCEEDS_LIMIT")
         return physical,r,custody,cash,total
 
+    _CLOSED_PB1_SCOPE=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
+        "client_order_key","broker_trade_date","exchange","side","currency")
+
+    def _build_exact_closed_pb1_replay_query(self):
+        """Immutable SQL expression only; no retained result, source or scope."""
+        g=self.g;r,k,w,c,rr,j,a,t=(self.buy.reserved,g.ack_bindings,g.writer,g.custody,g.receipts,
+            g.dispatch_journal,g.actions,g.attempts)
+        cash=self.buy.cash;refresh=self.buy.cash_refreshes
+        def bind(name,column):return sa.bindparam(name,type_=column.type)
+        account=dict(market="KR",account=bind("account_id",rr.c.account))
+        physical=dict(account,symbol=bind("symbol",rr.c.symbol))
+        digest=bind("digest",rr.c.digest);attempt_id=bind("attempt_id",r.c.attempt_id)
+        epoch=bind("epoch",r.c.epoch);action=bind("action_key",r.c.action_key)
+        client=bind("client",r.c.client_key);qty=bind("qty",r.c.qty)
+        total=bind("total",r.c.filled_cost_micros);day=bind("trade_date",k.c.trade_date)
+        exchange=bind("exchange",k.c.exchange);broker=bind("broker_no",k.c.broker_order_no)
+        econ=bind("settlement_key",applications.c.settlement_key);eid=bind("evidence_id",evidence.c.evidence_id)
+        notional=bind("notional",applications.c.applied_notional);evidence_digest=bind("evidence_digest",evidence.c.evidence_digest)
+        scope=self._CLOSED_PB1_SCOPE
+        src=(rr.join(r,r.c.attempt_id==rr.c.attempt_id).join(k,k.c.attempt_id==r.c.attempt_id)
+            .join(j,j.c.attempt_id==r.c.attempt_id).join(a,a.c.action_key==r.c.action_key)
+            .join(t,t.c.attempt_id==r.c.attempt_id).join(refresh,refresh.c.attempt_id==r.c.attempt_id)
+            .join(w,sa.and_(w.c.market==r.c.market,w.c.account==r.c.account))
+            .join(cash,sa.and_(cash.c.market==r.c.market,cash.c.account==r.c.account))
+            .join(c,sa.and_(c.c.market==r.c.market,c.c.account==r.c.account,c.c.symbol==r.c.symbol))
+            .join(applications,applications.c.settlement_key==econ)
+            .join(evidence,evidence.c.evidence_id==applications.c.last_evidence_id))
+        peers=rr.alias("unresolved_replays")
+        where=[rr.c.digest==digest,rr.c.state=="APPLIED",rr.c.attempt_id==attempt_id,g._where(rr,physical),
+            g._where(r,physical),r.c.epoch==epoch,r.c.action_key==action,
+            r.c.client_key==client,r.c.qty==qty,r.c.filled_qty==qty,
+            r.c.filled_cost_micros==total,
+            r.c.price_micros*qty>=r.c.filled_cost_micros,r.c.terminal.is_(True),
+            r.c.native_economics_mode=="KR_EXACT_CUMULATIVE_V1",r.c.native_kr_order_required.is_(True),
+            g._where(k,physical),k.c.side=="BUY",k.c.client_key==client,
+            k.c.trade_date==day,k.c.exchange==exchange,k.c.broker_order_no==broker,
+            k.c.native_receipt_digest.is_not(None),k.c.proof_digest!="",
+            j.c.action_key==action,j.c.writer_term==r.c.writer_term,
+            j.c.status.in_(("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")),
+            g._where(w,account),w.c.epoch==epoch,g._where(cash,account),
+            cash.c.epoch==epoch,g._where(refresh,account),refresh.c.proof_digest!="",
+            a.c.action_state=="SATISFIED",a.c.active_attempt_id.is_(None),
+            a.c.target_qty==qty,a.c.cumulative_filled_qty==qty,a.c.remaining_target_qty==0,
+            t.c.action_key==action,t.c.client_order_key==client,
+            t.c.requested_qty==qty,t.c.cumulative_filled_qty==qty,
+            t.c.attempt_state=="FILLED",t.c.authoritative.is_(True),
+            ~sa.exists(sa.select(g.cancel_proofs.c.attempt_id).where(g.cancel_proofs.c.attempt_id==attempt_id)),
+            ~sa.exists(sa.select(peers.c.digest).where(peers.c.attempt_id==attempt_id,peers.c.state.in_(("PENDING","CONFLICT")))),
+            applications.c.requested_qty==qty,applications.c.applied_qty==qty,
+            applications.c.priced_qty==qty,applications.c.applied_notional==notional,
+            applications.c.price_status=="CONFIRMED",applications.c.settlement_status=="SETTLED",
+            evidence.c.evidence_id==eid,evidence.c.settlement_key==econ,evidence.c.broker_order_no==broker,
+            evidence.c.confirmed_cumulative_qty==qty,evidence.c.evidence_type=="KIS_ORDER_CUMULATIVE_ACTUAL",
+            evidence.c.evidence_digest==evidence_digest,
+            *(applications.c[f]==bind('app_'+f,applications.c[f]) for f in scope),*(evidence.c[f]==bind('ev_'+f,evidence.c[f]) for f in scope)]
+        return sa.select(rr.c.body,rr.c.native_kr_book_proof,j.c.kr_native_intent,
+            k.c.native_receipt_digest,k.c.native_received_at,k.c.broker_order_no).select_from(src).where(*where)
+
     def _exact_closed_pb1_replay(self,identity,symbol,attempt_id,obs,body,digest,incoming_proof):
         """Read-only fast path for a fully priced/released native PB1 BUY.
 
@@ -98,54 +157,23 @@ class IsolatedBuySettlementInbox(IsolatedBuyAckInbox):
                 or obs.position_cycle_id!=identity.lifecycle_id or obs.broker_trade_date!=identity.trade_date
                 or obs.side!="BUY" or obs.exchange!="KRX" or obs.currency!="KRW"):
             return False
-        g=self.g;r,k,w,c,rr,j,a,t=(self.buy.reserved,g.ack_bindings,g.writer,g.custody,g.receipts,
-            g.dispatch_journal,g.actions,g.attempts)
-        cash=self.buy.cash;refresh=self.buy.cash_refreshes
-        account=dict(market="KR",account=identity.account_id);physical=dict(account,symbol=symbol)
         try: total=_micros(obs.cumulative_notional,"KRW")
         except ValueError:return False  # original validation owns invalid amount handling
-        econ=canonical_settlement_key(obs);eid=_evidence_id(obs)
-        scope=("env","market","account_scope","trading_epoch_id","strategy_owner","position_cycle_id",
-               "client_order_key","broker_trade_date","exchange","side","currency")
-        src=(rr.join(r,r.c.attempt_id==rr.c.attempt_id).join(k,k.c.attempt_id==r.c.attempt_id)
-            .join(j,j.c.attempt_id==r.c.attempt_id).join(a,a.c.action_key==r.c.action_key)
-            .join(t,t.c.attempt_id==r.c.attempt_id).join(refresh,refresh.c.attempt_id==r.c.attempt_id)
-            .join(w,sa.and_(w.c.market==r.c.market,w.c.account==r.c.account))
-            .join(cash,sa.and_(cash.c.market==r.c.market,cash.c.account==r.c.account))
-            .join(c,sa.and_(c.c.market==r.c.market,c.c.account==r.c.account,c.c.symbol==r.c.symbol))
-            .join(applications,applications.c.settlement_key==econ)
-            .join(evidence,evidence.c.evidence_id==applications.c.last_evidence_id))
-        peers=rr.alias("unresolved_replays")
-        where=[rr.c.digest==digest,rr.c.state=="APPLIED",rr.c.attempt_id==attempt_id,g._where(rr,physical),
-            g._where(r,physical),r.c.epoch==identity.trading_epoch_id,r.c.action_key==identity.action_key,
-            r.c.client_key==obs.client_order_key,r.c.qty==obs.requested_qty,r.c.filled_qty==obs.requested_qty,
-            r.c.filled_cost_micros==total,
-            r.c.price_micros*obs.cumulative_qty>=r.c.filled_cost_micros,r.c.terminal.is_(True),
-            r.c.native_economics_mode=="KR_EXACT_CUMULATIVE_V1",r.c.native_kr_order_required.is_(True),
-            g._where(k,physical),k.c.side=="BUY",k.c.client_key==obs.client_order_key,
-            k.c.trade_date==identity.trade_date,k.c.exchange==obs.exchange,k.c.broker_order_no==obs.broker_order_no,
-            k.c.native_receipt_digest.is_not(None),k.c.proof_digest!="",
-            j.c.action_key==identity.action_key,j.c.writer_term==r.c.writer_term,
-            j.c.status.in_(("POSSIBLE_SEND","FAKE_ACK_LOST","FAKE_ACK_OBSERVED")),
-            g._where(w,account),w.c.epoch==identity.trading_epoch_id,g._where(cash,account),
-            cash.c.epoch==identity.trading_epoch_id,g._where(refresh,account),refresh.c.proof_digest!="",
-            a.c.action_state=="SATISFIED",a.c.active_attempt_id.is_(None),
-            a.c.target_qty==obs.requested_qty,a.c.cumulative_filled_qty==obs.requested_qty,a.c.remaining_target_qty==0,
-            t.c.action_key==identity.action_key,t.c.client_order_key==obs.client_order_key,
-            t.c.requested_qty==obs.requested_qty,t.c.cumulative_filled_qty==obs.requested_qty,
-            t.c.attempt_state=="FILLED",t.c.authoritative.is_(True),
-            ~sa.exists(sa.select(g.cancel_proofs.c.attempt_id).where(g.cancel_proofs.c.attempt_id==attempt_id)),
-            ~sa.exists(sa.select(peers.c.digest).where(peers.c.attempt_id==attempt_id,peers.c.state.in_(("PENDING","CONFLICT")))),
-            applications.c.requested_qty==obs.requested_qty,applications.c.applied_qty==obs.requested_qty,
-            applications.c.priced_qty==obs.requested_qty,applications.c.applied_notional==obs.cumulative_notional,
-            applications.c.price_status=="CONFIRMED",applications.c.settlement_status=="SETTLED",
-            evidence.c.evidence_id==eid,evidence.c.settlement_key==econ,evidence.c.broker_order_no==obs.broker_order_no,
-            evidence.c.confirmed_cumulative_qty==obs.requested_qty,evidence.c.evidence_type=="KIS_ORDER_CUMULATIVE_ACTUAL",
-            evidence.c.evidence_digest==obs.evidence_digest,
-            *(applications.c[f]==getattr(obs,f) for f in scope),*(evidence.c[f]==getattr(obs,f) for f in scope)]
+        params=dict(account_id=identity.account_id,symbol=symbol,digest=digest,attempt_id=attempt_id,
+            epoch=identity.trading_epoch_id,action_key=identity.action_key,client=obs.client_order_key,
+            qty=obs.requested_qty,total=total,trade_date=identity.trade_date,exchange=obs.exchange,
+            broker_no=obs.broker_order_no,settlement_key=canonical_settlement_key(obs),evidence_id=_evidence_id(obs),
+            notional=obs.cumulative_notional,evidence_digest=obs.evidence_digest)
+        params.update({"app_"+f:getattr(obs,f) for f in self._CLOSED_PB1_SCOPE})
+        params.update({"ev_"+f:getattr(obs,f) for f in self._CLOSED_PB1_SCOPE})
+        # Lazily retain only the immutable expression for this inbox. Each
+        # call uses new typed values and a fresh DB statement/snapshot.
+        stmt=self._closed_pb1_replay_query
+        if stmt is None:
+            stmt=self._build_exact_closed_pb1_replay_query()
+            self._closed_pb1_replay_query=stmt
         with self.engine.connect() as conn:
-            row=conn.execute(sa.select(rr.c.body,rr.c.native_kr_book_proof,j.c.kr_native_intent,
-                k.c.native_receipt_digest,k.c.native_received_at,k.c.broker_order_no).select_from(src).where(*where)).mappings().one_or_none()
+            row=conn.execute(stmt,params).mappings().one_or_none()
         if row is None:return False
         if row["body"]!=body:raise SettlementConflict("BUY_RECEIPT_DIGEST_CONFLICT")
         args=dict(identity=identity,symbol=symbol,obs=obs,ack=row,intent=row["kr_native_intent"])
