@@ -78,13 +78,16 @@ class ClosedMemberCandidate(ComposedZeroTombstone):
         wave_results=[]
         from collections import defaultdict
         from trader.compact_core_v4.us_closed_member_native_route import symbol_guard
-        phase=["normal"];writer_active={};writer_ms=defaultdict(list);delay_calls=[0]
+        phase=["normal"];writer_active={};route_connections=set();writer_ms=defaultdict(list);delay_calls=[0]
         def writer_done(conn):
+            route_connections.discard(id(conn))
             start=writer_active.pop(id(conn),None)
             if start is not None:writer_ms[start[1]].append((monotonic()-start[0])*1000)
         def trace_after(conn,cur,sql,p,context,many):
             normalized=sql.upper()
-            if "CC_V4_ISO_WRITER" in normalized and "FOR UPDATE NOWAIT" in normalized:
+            if "SET_CONFIG('STATEMENT_TIMEOUT'" in normalized and "PG_SETTINGS" in normalized:
+                route_connections.add(id(conn))
+            elif id(conn) in route_connections and "CC_V4_ISO_WRITER" in normalized and "FOR UPDATE NOWAIT" in normalized:
                 writer_active[id(conn)]=(monotonic(),phase[0])
             elif normalized.startswith("ROLLBACK TO SAVEPOINT"):writer_done(conn)
         def trace_before(conn,cur,sql,p,context,many):
@@ -210,6 +213,129 @@ class ClosedMemberCandidate(ComposedZeroTombstone):
             closed_health=final_health["protection_status"].get(closed),healthy_sibling_HOLDs=final_health["protection"][sibling]["count"]-sibling_before,
             wave_results=wave_results,physical_orders=1,new_buy_orders=0,extra_sell_orders=0,duplicate=0,economic_change=False,
             cash_unchanged_uncertain=True),flush=True)
+
+    def setup_exact_zero(self):
+        self.configured_zero();h=self.h;c=h.c;closed=self.full_zero()
+        frozen=self.rt.verified_workset
+        self.book_due("SELL_BOOK_READY");self.advance(5)
+        self.until(lambda:len(self.calls)==2 and self.cadence.health()["zero_custody_status"]=="CUSTODY_REFRESHED_NO_ORDER_AUTHORITY")
+        self.assertEqual((0,0,False),self.position_state(closed))
+        hp=verify_holdings(scope=c.us,
+            broker_rows=tuple(BrokerHolding(c.us,s,0 if s==closed else 10,0 if s==closed else 10) for s in h.symbols),
+            ledger_rows=tuple(OwnershipWitness(c.us,s,"US_STANDARD","cycle-"+s,10) for s in h.symbols if s!=closed),
+            broker_snapshot_complete=True,ledger_scope_verified=True)
+        self.assertTrue(hp.account_proven);self.assertFalse(hp.blocked)
+        h.hp=hp
+        for held,(a,risk,runner) in h.witnesses.items():
+            a["holdings"]=hp
+            if held==closed:a["position"].update(qty=0,orderable_qty=0)
+        return h,c,closed,frozen
+
+    def test_other_symbol_urgent_receipt_while_closed_route_guard_held(self):
+        from unittest.mock import patch
+        from trader.compact_core_v4.us_closed_member_native_route import symbol_guard
+        from test_us_session_runtime import receipt
+        h,c,closed,frozen=self.setup_exact_zero();sibling=h.symbols[1];rt=self.rt;g=self.g;e=rt._inbox.events
+        lane=rt._inbox.key(c.us,Lane.PB1_PROTECTION)
+        def events():
+            with self.engine.connect() as db:return db.execute(sa.select(sa.func.count()).select_from(e).where(
+                e.c.lane_key==lane,e.c.symbol==closed)).scalar_one()
+        original_events=events();self.assertEqual(1,len(h.fake.requests))
+        send=h.reserve_send
+        def unique(claim,attempt,broker,**kw):
+            return send(claim,attempt,"201" if claim.item.event.symbol==sibling else broker,**kw)
+        self.advance(1)
+        with patch.object(h,"reserve_send",unique),patch.object(self.driver,"_claim",return_value="FIXTURE_PAUSED_ORDINARY"),self.engine.begin() as lock:
+            self.assertTrue(symbol_guard(lock,c.us,closed))
+            h.push(closed,100)
+            self.until(lambda:self.bridge.health().get(closed,{}).get("blocked")=="CLOSED_MEMBER_ROUTE_DEFERRED")
+            self.assertEqual(original_events,events())
+            self.send(sibling,True)
+            ident,attempt=self.sells[sibling]
+            with self.engine.connect() as db:
+                ack=db.execute(sa.select(g.ack_bindings).where(g.ack_bindings.c.attempt_id==attempt)).mappings().one()
+                self.assertEqual(("201",sibling,"SELL"),(ack["broker_order_no"],ack["symbol"],ack["side"]))
+                self.assertTrue(db.execute(sa.select(e.c.id).where(
+                    e.c.lane_key==lane,e.c.symbol==sibling,e.c.urgent_hard.is_(True),e.c.state=="DONE")).first())
+            for qty in (4,10):
+                d=rt.receipts.receive(identity=ident,symbol=sibling,attempt_id=attempt,
+                    observation=receipt(ident,attempt,"201","SELL",10,qty,"93.00"),authoritative_fill=True)
+                def applied():
+                    with self.engine.connect() as db:return db.execute(sa.select(g.reservations.c.filled).where(
+                        g.reservations.c.attempt_id==attempt)).scalar_one()==qty
+                self.until(applied)
+                self.assertEqual("APPLIED",rt.receipts.drain(d))
+            self.assertEqual(original_events,events())
+            self.assertEqual(2,len(h.fake.requests));self.assertEqual(0,c.count(c.buy.reserved))
+            self.assertEqual(0,self.position_state(sibling)[0])
+            self.assertTrue(self.cash_state()[0]["uncertain"])
+        self.assertEqual(frozen,rt.verified_workset)
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        print("V4_CLOSED_ROUTE_INDEPENDENT_HARD_STOP",dict(load=self.n,closed_native_head_retained=True,
+            sibling_hard_sell_once=True,actual_urgent_claim=True,partial_full_receipt=True,closed_events_unchanged=True,
+            physical_orders=2,new_buy_orders=0,duplicate=0,original_membership_unchanged=True),flush=True)
+
+    def test_restart_current_zero_unknown_original_and_new_cycle_normal_route(self):
+        from test_balance_poll import witness
+        from trader.compact_core_v4.native_ws_ingress import NativeSubscription
+        h,c,closed,frozen=self.setup_exact_zero();scope=c.us
+        self.assertEqual("STOPPED",self.driver.stop(timeout=10).status)
+        old_generation=h.s.owner.generation
+        c.restart(frozen.holding_proof,c.expected);rt=c.runtime;self.g=c.g;g=c.g
+        subs=[NativeSubscription(s,"NASDAQ") for s in h.symbols+(c.symbol,)]
+        self.advance(1);h.wire_start(rt,subs,term=2)
+        self.assertNotEqual(old_generation,h.s.owner.generation)
+        def native_rows(omit=False):
+            return tuple(CustodyRow(s,0 if s==closed else 10,0 if s==closed else 10) for s in h.symbols if not(omit and s==closed))
+        def current(omit=False):
+            return rt.refresh_pb1_balance_source(read_balance=lambda s:witness(s,c.account,c.now,native_rows(omit)))
+        self.assertEqual("BALANCE_SOURCE_VERIFIED",current().source_status)
+        def dispatch(expect):
+            self.assertEqual(1,h.receive(h.packet(closed,100)).queued)
+            def step():
+                status=h.bridge.dispatch_one(closed)
+                if status=="CLOSED_MEMBER_ROUTE_DEFERRED":return False
+                self.assertEqual(expect,status);return True
+            h.until(step)
+        dispatch("EXACT_CLOSED_MEMBER_NOT_ROUTED")
+        self.assertEqual(1,h.bridge.health()[closed]["closed_member_not_routed"])
+        old_e=rt._inbox.events;key=rt._inbox.key(scope,Lane.PB1_PROTECTION)
+        # Actual complete provider refresh omits the explicit zero. Existing
+        # historical marker remains; no current zero may be inferred.
+        self.advance(1);self.assertEqual("BALANCE_SOURCE_VERIFIED",current(omit=True).source_status)
+        dispatch("QUEUED")
+        claim=h.bridge.claim_protection(Lane.PB1_PROTECTION,term=1).claim
+        self.assertIsNotNone(claim);self.assertEqual(closed,claim.item.event.symbol)
+        self.assertEqual(h.s.owner.generation,claim.item.event.generation)
+        self.assertTrue(h.s.stop())
+        # Deliberate isolated adversarial new physical lifecycle, not a
+        # claimed actual new BUY or cash release. Keep old historical marker
+        # and old started advisory; a positive replacement must not be
+        # suppressed or authorize a purchase by mere symbol identity.
+        newcycle="synthetic-new-cycle";physical=dict(market="US",account=c.account,symbol=closed)
+        with self.engine.begin() as db:
+            g._locked(db,g.writer,dict(market="US",account=c.account),"term")
+            db.execute(g.custody.update().where(g._where(g.custody,physical)).values(holding=2,orderable=2,uncertain=True))
+            db.execute(g.binding.insert().values(**physical,epoch=scope.epoch,owner="US_STANDARD",lifecycle=newcycle))
+        new_hp=verify_holdings(scope=scope,
+            broker_rows=tuple(BrokerHolding(scope,s,2 if s==closed else 10,2 if s==closed else 10) for s in h.symbols),
+            ledger_rows=tuple(OwnershipWitness(scope,s,"US_STANDARD",newcycle if s==closed else "cycle-"+s,2 if s==closed else 10) for s in h.symbols),
+            broker_snapshot_complete=True,ledger_scope_verified=True)
+        self.assertTrue(new_hp.account_proven);self.assertFalse(new_hp.blocked)
+        c.restart(new_hp,c.expected);rt=c.runtime
+        self.advance(1);h.wire_start(rt,subs,term=3)
+        dispatch("QUEUED");self.assertEqual(0,h.bridge.health()[closed]["closed_member_not_routed"])
+        with self.engine.connect() as db:
+            prior=db.execute(sa.select(old_e).where(old_e.c.identity==claim.identity)).mappings().one()
+            self.assertEqual(("CLAIMED",claim.token,claim.term),(prior["state"],prior["token"],prior["term"]))
+            self.assertTrue(db.execute(sa.select(old_e.c.id).where(old_e.c.lane_key==key,
+                old_e.c.symbol==closed,old_e.c.state=="PENDING")).first())
+        self.assertEqual(1,len(h.fake.requests));self.assertEqual(0,c.count(c.buy.reserved))
+        self.assertTrue(h.s.stop())
+        print("V4_CLOSED_ROUTE_RESTART_NEGATIVES",dict(load=self.n,physical_retired_new_generation=True,
+            exact_explicit_zero_after_restart=True,actual_native_omitted_zero_routes=True,
+            synthetic_positive_new_cycle_routes=True,prior_started_claim_token_unchanged=True,
+            physical_orders=1,new_buy_orders=0,duplicate=0),flush=True)
 if __name__=="__main__":
     # Existing exact fixture's disposable tables allowed only after a fixed
     # local service identity and empty schema check; no external DSN.
@@ -221,5 +347,8 @@ if __name__=="__main__":
         assert ip.is_loopback or any(ip in ipaddress.IPv4Network(net) for net in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
         assert c.execute(sa.text("select count(*) from information_schema.tables where table_schema='public'")).scalar_one()==0
     engine.dispose()
-    result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([ClosedMemberCandidate("test_exact_closed_member_native_route_and_unproven_fallback")]))
-    assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+    result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([
+        ClosedMemberCandidate("test_exact_closed_member_native_route_and_unproven_fallback"),
+        ClosedMemberCandidate("test_other_symbol_urgent_receipt_while_closed_route_guard_held"),
+        ClosedMemberCandidate("test_restart_current_zero_unknown_original_and_new_cycle_normal_route")]))
+    assert result.testsRun==3 and not result.skipped and result.wasSuccessful()
