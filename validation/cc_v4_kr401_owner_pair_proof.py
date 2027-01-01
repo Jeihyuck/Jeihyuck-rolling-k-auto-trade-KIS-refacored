@@ -69,8 +69,13 @@ class Pair:
     request_body: str
     book_raw_body: str
     book_body_sha256: str
+    host_started_utc: datetime
+    host_started_monotonic_ns: int
     host_receipt_utc: datetime
     host_monotonic_ns: int
+    host_returned_utc: datetime
+    host_returned_monotonic_ns: int
+    host_clock_domain: str
     book_started: datetime
     book_received: datetime
     book_native: datetime
@@ -84,7 +89,7 @@ class Pair:
 
 class World:
     def __init__(self,*,code=CODE,bid=0,ask=0,env="practice",scope="synthetic-practice-scope",raw=None,http=200,delay=.2,budget=7.,cutoff=None):
-        self.code=code;self.env=env;self.clock=Clock();self.raw=body() if raw is None else raw;self.http=http;self.delay=delay;self.budget=budget
+        self.code=code;self.bound_code=code;self.env=env;self.clock=Clock();self.raw=body() if raw is None else raw;self.http=http;self.delay=delay;self.budget=budget
         self.cutoff=cutoff or NOW.replace(hour=15,minute=5,second=0)
         self.gate=ScopedWSOwner();self.scope=Scope("KR",scope,DAY,"fixture-epoch")
         self.owner=WSOwner(self.scope,"fixture-actual-local-owner","fixture-g1",1)
@@ -95,8 +100,8 @@ class World:
         self.q,=self.ingress.ingest(self.owner,frame(code,bid,ask),received_at=NOW).quotes
         self.native_frame=frame(code,bid,ask);self.live=True;self.thread=get_ident();self.slot=Lock()
         self.calls=[];self.auth_attempts=0;self.reset_attempts=0;self.header_attempts=0
-        self.receipts=[];self.seen_ids=set();self.pending=None;self.fixed_wire=None
-        self.on_headers=lambda:None;self.on_return=lambda:None;self.after_validator=lambda:None;self.before_final_guard=lambda:None
+        self.receipts=[];self.seen_ids=set();self.pending=None;self.fixed_wire=None;self.last_host=None;self.last_host_mono=None
+        self.on_headers=lambda:None;self.on_return=lambda:None;self.on_capture=lambda:None;self.after_validator=lambda:None;self.before_final_guard=lambda:None
         self.api=object.__new__(kw.KisAPI);a=self.api;a.env=env;a.CANO="fixture";a.ACNT_PRDT_CD="fixture"
         a._safe_attempts=1;a._safe_max_seconds=18.;a._safe_backoff_base=1.;a._safe_backoff_cap=1.
         a._limiter=SimpleNamespace(wait=lambda *a,**k:None)
@@ -123,7 +128,7 @@ class World:
     def current_locked(self,code,now):
         if (not self.live or self.api is not self.client or self.api.env!="practice" or self.env!="practice" or get_ident()!=self.thread
             or self.owner is not self.bound_owner or self.scope is not self.bound_scope or (self.api.CANO,self.api.ACNT_PRDT_CD)!=self.bound_account
-            or self.owner.scope is not self.scope or not self.gate.is_current(self.owner) or code!=self.code or code==KODEX or now.date()!=DAY or not NOW-timedelta(seconds=10)<=now<self.cutoff):return None
+            or self.owner.scope is not self.scope or not self.gate.is_current(self.owner) or code!=self.code or code!=self.bound_code or code==KODEX or now.date()!=DAY or not NOW-timedelta(seconds=10)<=now<self.cutoff):return None
         return self.gate.read(self.scope,code,now=now,max_source_age=timedelta(seconds=5),max_observed_age=timedelta(seconds=5),require_two_sided=False,require_exchange_clock=True)
     def latest(self,code,now):
         with self.gate._lock:return self.current_locked(code,now)
@@ -145,20 +150,24 @@ class World:
         fresh=all(resp is not x for x in self.receipts);self.receipts.append(resp)
         self.calls.append((method,PATH,TR,dict(params),timeout))
         self.clock.advance(self.delay)
-        at=self.clock.sample();host=datetime.now(timezone.utc);mono=time.monotonic_ns()
-        self.pending.update(response=resp,raw=copy.deepcopy(resp.body),receipt=at,host=host,mono=mono,fresh=fresh,raw_status=resp.status_code)
+        # Physical fake callback (including an actual blocked source) must
+        # unwind before the immutable receipt clocks are sampled.
         self.on_return()
+        at=self.clock.sample();host=datetime.now(timezone.utc);mono=time.monotonic_ns()
+        self.pending.update(response=resp,raw=copy.deepcopy(resp.body),receipt=at,host=host,mono=mono,fresh=fresh,raw_status=resp.status_code,
+                            clock_domain="CI_HOST_UTC_MONOTONIC",request=(method,PATH,TR,dict(params),timeout))
+        self.on_capture() # hostile fixture mutation only; no normal work after capture
         return resp
     def read(self,*,symbol=None,order_price=80200):
         code=symbol or self.code
         if not self.slot.acquire(False):return "SOURCE_SLOT_BUSY",None
         try:
             start=self.clock.sample();wall_start=time.monotonic()
-            if self.budget<2.5:return "BUDGET_UNAVAILABLE",None
-            if len(self.receipts)>=64:return "FIXTURE_RECEIPT_CAP",None
             q=self.latest(code,start)
             if q is None:return "SOURCE_UNAVAILABLE",None
             if q.has_two_sided_quote:return "NATIVE_COMPLETE",q
+            if self.budget<2.5:return "BUDGET_UNAVAILABLE",None
+            if len(self.receipts)>=64:return "FIXTURE_RECEIPT_CAP",None
             if q.native_cumulative_volume is None or q.native_weighted_average is None:return "PRICE_UNPROVEN",None
             if q.bid is not None and q.ask is not None:return "NATIVE_BOOK_CONTRADICTORY",None
             if q.event.scope!=self.scope or q.event.generation!=self.owner.generation or q.event.source_id!=self.owner.source_id or q.event.symbol!=code:return "SOURCE_UNAVAILABLE",None
@@ -172,14 +181,23 @@ class World:
             started=self.clock.sample()
             if h!={"tr_id":TR} or self.latest(code,started)!=q or started<start or self.budget-(time.monotonic()-wall_start)<2.5:return "SOURCE_UNAVAILABLE_BEFORE_GET",None
             self.pending={"q":q};self.api._kr_stage_deadline=wall_start+self.budget
+            host_started=datetime.now(timezone.utc);mono_started=time.monotonic_ns()
             try:
                 response=self.api._safe_request("GET",kw.normalize_base_url(kw.API_BASE_URL)+PATH,headers=h,params={"fid_cond_mrkt_div_code":"J","fid_input_iscd":code},
                     timeout=(.8,1.2),endpoint="inquire-asking-price-exp-ccn",kr_read_attempt_cap=1)
             except (RuntimeError,kw.KisTemporaryError,kw.KisPermanentError,kw.KisAuthError,requests.RequestException):
                 return "NATIVE_READ_UNAVAILABLE",None
-            returned=self.clock.sample();p=self.pending
+            returned=self.clock.sample();p=self.pending;host_returned=datetime.now(timezone.utc);mono_returned=time.monotonic_ns()
             if (not p.get("fresh") or p.get("response") is not response or type(response.status_code) is not int or response.status_code!=200 or p.get("raw_status")!=200 or response.body!=p.get("raw")):
                 return "RECEIPT_IDENTITY_UNPROVEN",None
+            expected_request=("GET",PATH,TR,{"fid_cond_mrkt_div_code":"J","fid_input_iscd":code},(.8,1.2))
+            if p.get("request")!=expected_request:return "REQUEST_SCOPE_UNPROVEN",None
+            ph=p.get("host");pm=p.get("mono")
+            if (p.get("clock_domain")!="CI_HOST_UTC_MONOTONIC" or type(ph) is not datetime or ph.tzinfo is not timezone.utc or type(pm) is not int
+                or not host_started<=ph<=host_returned or not 0<mono_started<=pm<=mono_returned or mono_returned-mono_started>2_500_000_000
+                or (self.last_host is not None and ph<self.last_host) or (self.last_host_mono is not None and pm<=self.last_host_mono)):
+                return "HOST_RECEIPT_UNPROVEN",None
+            self.last_host=ph;self.last_host_mono=pm
             rid=getattr(response,"_nullim_http_request_id",None)
             if not uuid4_hex(rid) or rid in self.seen_ids:return "RECEIPT_IDENTITY_UNPROVEN",None
             self.seen_ids.add(rid)
@@ -194,7 +212,7 @@ class World:
             self.after_validator()
             # All variable validation/body hashing outside the gate. Original
             # independent clocks become immutable separate fields, never a q.
-            raw_text=canon(raw);book_sha=sha(raw_text);request_text=canon({"fid_cond_mrkt_div_code":"J","fid_input_iscd":code})
+            raw_text=canon(raw);book_sha=sha(raw_text);request_text=canon(expected_request[3])
             book_native=datetime.fromtimestamp(value["book_native_timestamp"],KST)
             bid=Decimal(str(value["bid"]));ask=Decimal(str(value["ask"]))
             # Recheck unchanged raw actual response, original policy under
@@ -210,6 +228,7 @@ class World:
                 observed=self.clock.sample()
                 if self.current_locked(code,observed)!=q:return "FINAL_SOURCE_UNAVAILABLE",None
                 if response.body!=raw or response.status_code!=200 or getattr(response,"_nullim_http_request_id",None)!=rid:return "RECEIPT_IDENTITY_UNPROVEN",None
+                if p.get("request")!=expected_request or p.get("host")!=ph or p.get("mono")!=pm or p.get("clock_domain")!="CI_HOST_UTC_MONOTONIC":return "RECEIPT_IDENTITY_UNPROVEN",None
                 effective=self.clock.sample()
                 if not validated_at<=observed<=effective<self.cutoff or time.monotonic()-wall_start>self.budget:return "FINAL_CLOCK_UNPROVEN",None
                 if not (timedelta(0)<=effective-q.event.source_at<=timedelta(seconds=5) and timedelta(0)<=effective-q.event.observed_at<=timedelta(seconds=5)
@@ -217,7 +236,7 @@ class World:
                      and timedelta(0)<=effective-(NOW-timedelta(seconds=142))<=timedelta(seconds=180)):return "FINAL_CLOCK_UNPROVEN",None
                 if final_assessment["state"]=="UNKNOWN" or assessment["state"]!=final_assessment["state"] or assessment["reason"]!=final_assessment["reason"]:return "ORIGINAL_POLICY_UNPROVEN",None
                 # No cache and no mutation of original SharedQuoteStore.
-                return "PAIR_READ_ONLY",Pair(q,self.owner,code,PATH,TR,rid,request_text,raw_text,book_sha,p["host"],p["mono"],started,receipt,book_native,bid,ask,final_assessment["state"],final_assessment["reason"])
+                return "PAIR_READ_ONLY",Pair(q,self.owner,code,PATH,TR,rid,request_text,raw_text,book_sha,host_started,mono_started,ph,pm,host_returned,mono_returned,"CI_HOST_UTC_MONOTONIC",started,receipt,book_native,bid,ask,final_assessment["state"],final_assessment["reason"])
         finally:
             self.pending=None;self.slot.release()
 
@@ -234,6 +253,7 @@ def run(name,world,expected,*,gets=1,auth=0,order_price=80200,post=None,expected
             assert proof.owner is world.owner and proof.synthetic and not proof.order_authority and not proof.broker_authenticated
             assert proof.book_symbol==world.code and proof.book_bid>0 and proof.book_ask>=proof.book_bid
             assert proof.book_body_sha256==sha(proof.book_raw_body) and uuid4_hex(proof.request_id)
+            assert proof.host_clock_domain=="CI_HOST_UTC_MONOTONIC" and proof.host_started_utc<=proof.host_receipt_utc<=proof.host_returned_utc and 0<proof.host_started_monotonic_ns<=proof.host_monotonic_ns<=proof.host_returned_monotonic_ns
             assert proof.book_received>proof.original_quote.event.observed_at and proof.book_native!=proof.original_quote.event.source_at
             assert proof.original_quote_policy_state==expected_state
             assert world.gate.read(world.scope,world.code,now=world.clock.sample(),max_source_age=timedelta(seconds=5),max_observed_age=timedelta(seconds=5),require_two_sided=True) is None
@@ -248,6 +268,8 @@ for n,bid,ask in [("valid-both-missing",0,0),("valid-ask-missing",80100,0),("val
     r=next(x for x in BASELINE if x["name"]==n);assert r["after"]=="READY"
     run(n,World(bid=bid,ask=ask),"PAIR_READ_ONLY",expected_state="READY",baseline=r)
 run("native-complete",World(bid=80100,ask=80200),"NATIVE_COMPLETE",gets=0)
+run("native-complete-zero-book-budget",World(bid=80100,ask=80200,budget=0),"NATIVE_COMPLETE",gets=0)
+w=World(bid=80100,ask=80200);w.receipts=[object() for _ in range(64)];run("native-complete-synthetic-receipt-cap",w,"NATIVE_COMPLETE",gets=0)
 for n,raw in [("crossed",body(bidp1="80300")),("nonfinite",body(askp1="NaN")),("missing-clock",body(aspr_acpt_hour=None)),("old-clock",body(aspr_acpt_hour="104200")),("future-clock",body(aspr_acpt_hour="104230")),("foreign-symbol",body(pdno="012750")),("foreign-day",body(stck_bsop_date="20261125")),("missing-symbol",body(stck_shrn_iscd="")),("native-reject",dict(rt_cd="1",output1=body()["output1"],output2=body()["output2"])),("non-string-clock",body(aspr_acpt_hour=104222))]:
     expected="ORIGINAL_BOOK_UNPROVEN" if n in {"crossed","nonfinite","old-clock","future-clock"} else "RAW_BOOK_UNPROVEN"
     run(n,World(raw=raw),expected)
@@ -264,6 +286,7 @@ for status in (401,403):
 run("http-302",World(http=302),"RECEIPT_IDENTITY_UNPROVEN")
 w=World();w.stop();run("retired-before-read",w,"SOURCE_UNAVAILABLE",gets=0)
 w=World();w.on_headers=w.stop;run("retired-before-fake-get",w,"SOURCE_UNAVAILABLE_BEFORE_GET",gets=0)
+w=World();bare=frame().replace("^79900^79900^","^0^79900^",1);q,=w.ingress.ingest(w.owner,bare,received_at=NOW).quotes;assert q.native_weighted_average is None;run("missing-native-vwap",w,"PRICE_UNPROVEN",gets=0)
 w=World();w.on_return=w.stop;run("retired-during-read",w,"SOURCE_OR_CLOCK_CHANGED_AFTER_GET")
 w=World()
 def successor():
@@ -276,17 +299,39 @@ def successor():
 w.on_return=successor;run("generation-replaced-during-read",w,"SOURCE_OR_CLOCK_CHANGED_AFTER_GET")
 w=World();w.owner=WSOwner(Scope("KR","foreign-scope",DAY,"fixture-epoch"),"foreign-owner","foreign-gen",2);run("foreign-owner-before-read",w,"SOURCE_UNAVAILABLE",gets=0)
 w=World();w.client=object();run("wrong-client-before-read",w,"SOURCE_UNAVAILABLE",gets=0)
+w=World();sibling=w.push(code=SIB);assert sibling.event.symbol==SIB;w.code=SIB;run("wrong-selected-symbol-before-read",w,"SOURCE_UNAVAILABLE",gets=0)
 w=World();w.on_return=lambda:setattr(w.api,"CANO","foreign-fixture");run("source-account-changed-during-read",w,"SOURCE_OR_CLOCK_CHANGED_AFTER_GET")
 w=World();w.on_return=lambda:w.push(last=80050);run("newer-mark-during-read",w,"SOURCE_OR_CLOCK_CHANGED_AFTER_GET")
 w=World();w.on_return=lambda:w.push(received=NOW);run("newer-same-mark-and-clocks-during-read",w,"SOURCE_OR_CLOCK_CHANGED_AFTER_GET")
 w=World();w.on_return=lambda:w.gate.revoke_subscription(w.owner,w.code);run("ack-revoked-during-read",w,"SOURCE_OR_CLOCK_CHANGED_AFTER_GET")
 w=World();w.on_return=lambda:w.clock.advance(-3);run("clock-regressed-during-read",w,"SOURCE_OR_CLOCK_CHANGED_AFTER_GET")
-w=World();w.on_return=lambda:setattr(w.pending["response"],"body",body(bidp1="80000"));run("mutated-response-after-capture",w,"RECEIPT_IDENTITY_UNPROVEN")
+w=World();w.on_capture=lambda:w.pending.update(host=datetime.now(timezone.utc)-timedelta(seconds=1));run("host-clock-regressed",w,"HOST_RECEIPT_UNPROVEN")
+w=World();w.on_capture=lambda:w.pending.update(mono="invalid");run("host-monotonic-malformed",w,"HOST_RECEIPT_UNPROVEN")
+w=World();w.on_capture=lambda:w.pending.update(mono=1);run("host-monotonic-outside-bracket",w,"HOST_RECEIPT_UNPROVEN")
+w=World();w.on_capture=lambda:w.pending.update(request=("GET",PATH,TR,{"fid_cond_mrkt_div_code":"J","fid_input_iscd":SIB},(.8,1.2)));run("request-receipt-foreign-symbol",w,"REQUEST_SCOPE_UNPROVEN")
+w=World();w.on_capture=lambda:setattr(w.pending["response"],"body",body(bidp1="80000"));run("mutated-response-after-capture",w,"RECEIPT_IDENTITY_UNPROVEN")
 w=World();w.after_validator=lambda:w.push(received=NOW);run("newer-same-mark-and-clocks-during-validator",w,"FINAL_SOURCE_UNAVAILABLE")
 w=World();w.before_final_guard=lambda:w.clock.advance(4.1);run("late-final-guard",w,"FINAL_SOURCE_UNAVAILABLE")
 w=World();w.before_final_guard=lambda:setattr(w.pending["response"],"body",body(bidp1="80000"));run("response-changed-final",w,"RECEIPT_IDENTITY_UNPROVEN")
 w=World(cutoff=NOW+timedelta(seconds=.4));w.before_final_guard=lambda:w.clock.advance(.4);run("cutoff-final-guard",w,"FINAL_SOURCE_UNAVAILABLE")
 w=World();w.before_final_guard=lambda:w.clock.advance(-.05);run("regressed-final-clock",w,"FINAL_CLOCK_UNPROVEN")
+# Real elapsed time after a true original final validator and while waiting
+# for the actual local publisher lock, near the exact native age boundary.
+w=World(delay=.01);w.clock.advance(3.85);validator=ep.validate_live_quote;two=[0]
+def slow_final(**kwargs):
+    result=validator(**kwargs);two[0]+=1
+    if two[0]==2:time.sleep(.21)
+    return result
+with patch.object(ep,"validate_live_quote",slow_final):
+    run("real-final-validator-near-native-ttl",w,"FINAL_SOURCE_UNAVAILABLE")
+assert two[0]==2
+w=World(delay=.01);w.clock.advance(3.85);held=Event();workers=[]
+def guard_wait():
+    def hold():
+        with w.gate._lock:held.set();time.sleep(.21)
+    worker=Thread(target=hold);workers.append(worker);worker.start();assert held.wait(2)
+w.before_final_guard=guard_wait;run("real-final-guard-near-native-ttl",w,"FINAL_SOURCE_UNAVAILABLE")
+for worker in workers:worker.join(2);assert not worker.is_alive()
 # One actual response object cannot be requalified if the original wrapper
 # attaches a new UUID on second GET in the no-cache read-only prototype.
 w=World();w.fixed_wire=Wire(w.raw)
@@ -299,7 +344,7 @@ results[-1]["fake_gets"]=2
 ready=Event();release=Event();finished=Event();box={}
 def worker():
     w=World();box["world"]=w
-    def block():ready.set();assert release.wait(5)
+    def block():box["blocked_at"]=time.monotonic_ns();ready.set();assert release.wait(5)
     w.on_return=block
     try:
         with w.context():box["result"]=w.read()
@@ -313,9 +358,10 @@ try:
     assert w.gate.read(w.scope,SIB,now=w.clock.sample(),max_source_age=timedelta(seconds=5),max_observed_age=timedelta(seconds=5),require_two_sided=True) is sibling
     assert w.read()==("SOURCE_SLOT_BUSY",None) and len(w.calls)==1 and not finished.is_set()
 finally:
-    release.set();t.join(6)
+    time.sleep(.16);box["released_at"]=time.monotonic_ns();release.set();t.join(6)
 assert not t.is_alive()
 if "error" in box:raise box["error"]
 assert box["result"][0]=="PAIR_READ_ONLY" and box["result"][1].original_quote is w.q and len(w.calls)==1
+assert box["result"][1].host_monotonic_ns>=box["released_at"] and box["released_at"]-box["blocked_at"]>=150_000_000
 results.append(dict(name="blocked-book-independent-native-sibling",status="PAIR_READ_ONLY",fake_gets=1,auth_attempted=0,sibling_native_progress=True,competing_GETs=0))
 print("KR401_OWNER_PAIR "+canon(dict(cases=len(results),fake_gets=sum(x["fake_gets"] for x in results),auth_attempted=sum(x["auth_attempted"] for x in results),synthetic=True,broker_authenticated=False,order_authority=False,db=False,cache=False,store_publication=False,results=results)))
