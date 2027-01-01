@@ -1,0 +1,92 @@
+name: Isolated actual forward KR minute fake-origin producer proof
+on:
+  push:
+    branches: ["validation-cc-v4-kr-native-forward-producer-proof-0101"]
+permissions:
+  contents: read
+jobs:
+  coherent-source:
+    strategy:
+      fail-fast: false
+      matrix:
+        cohort: [A,B]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original source trees, validation-only branch
+        run: |
+          set -euo pipefail
+          DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          V4=d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git diff --name-only "$V4" HEAD -- trader migrations tests)" = ""
+          test "$(git hash-object validation/cc_v4_s11_kr_coherent_source.py)" = "8967ad1f8c43845ca92051cf29e97f600b2f2740"
+          test "$(git rev-parse 87cb341d7a55d0e3b0ba3613738779615705f497:validation/cc_v4_s11_kr_coherent_source.py)" = "8967ad1f8c43845ca92051cf29e97f600b2f2740"
+          git worktree add --detach "$RUNNER_TEMP/kr-coherent-da" "$DA"
+          git worktree add --detach "$RUNNER_TEMP/kr-coherent-v4" "$V4"
+          python - "$GITHUB_WORKSPACE/validation/cc_v4_s11_kr_coherent_source.json" "$RUNNER_TEMP" <<'PY'
+          import json,sys,subprocess
+          from pathlib import Path
+          m=json.load(open(sys.argv[1]));p=Path(sys.argv[2])
+          for row in m["source_pins"]:
+              d=p/("kr-coherent-da" if row["ref"]=="206e2604104f1d5dd9d1e824fb200cf9ad9238f2" else "kr-coherent-v4")
+              assert subprocess.check_output(["git","rev-parse","HEAD"],cwd=d,text=True).strip()==row["ref"]
+              assert subprocess.check_output(["git","hash-object",row["path"]],cwd=d,text=True).strip()==row["blob"],row
+          assert len(m["source_pins"])==23 and m["synthetic"] and not m["operating_authority"]
+          PY
+          test "$(git hash-object "$RUNNER_TEMP/kr-coherent-da/trader/kis_wrapper.py")" = "fbfe63b2456f7a2f247a36d0921ed003fd65f42a"
+          test "$(git hash-object validation/cc_v4_kr_adaptive_native_policy_proof.py)" = "2e98abb7f52af55b1749fb036e37cd7bec6da5d2"
+          test "$(git rev-parse bd29b5ec0184b9ae47db9f72787c69e0b4159e61:validation/cc_v4_kr_adaptive_native_policy_proof.py)" = "2e98abb7f52af55b1749fb036e37cd7bec6da5d2"
+          test "$(git rev-parse 23f069b9394dca2d09f2a7a877154c0269263fd4:trader/compact_core_v4/owned_native_minute_entry.py)" = "446c54e9e907a6e7219865e9eb1a795901a5a8cc"
+          python -m pip install -r "$RUNNER_TEMP/kr-coherent-da/requirements.txt"
+          mkdir -p "$RUNNER_TEMP/kr-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/kr-font" python -c 'import matplotlib.font_manager'
+      - name: Actual original DA scoring, exact native source fixture and V4 common geometry
+        run: |
+          set -euo pipefail
+          SIG="$RUNNER_TEMP/kr-coherent-native.json"
+          SCRIPT="$GITHUB_WORKSPACE/validation/cc_v4_s11_kr_coherent_source.py"
+          ADAPTER="$GITHUB_WORKSPACE/validation/cc_v4_kr_adaptive_native_policy_proof.py"
+          PROOF="$RUNNER_TEMP/kr-adaptive-envelope.json"
+          FORWARD="$RUNNER_TEMP/kr-forward-native.json"
+          ORIGIN="$RUNNER_TEMP/kr-forward-origin.json"
+          PRODUCER="$GITHUB_WORKSPACE/validation/cc_v4_kr_forward_native_producer.py"
+          cd "$RUNNER_TEMP/kr-coherent-da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" KR_S11_SYNTHETIC_COHORT="${{ matrix.cohort }}" TRADER_RUNTIME_DIR="$RUNNER_TEMP/kr-native-runtime" MPLCONFIGDIR="$RUNNER_TEMP/kr-font" PYTHONPATH="$PWD" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 PB1_KR_FOUR_FAMILY_CANDIDATE_ENABLED=1 PB1_WATCHLIST_ALLOW_DEGRADE=0 KR_LOCKED_PREP_UNIVERSE_ENABLED=1 KR_PREP_COLLECTION_PRIORITY_ENABLED=1 KR_PB1_ENTRY_OPPORTUNITY_POLICY=US_ALIGNED_V2 KR_PB1_ADAPTIVE_ENTRY_V3_ENABLED=1 KR_PB1_ENTRY_TIMING_MODE=ENFORCE KR_PB1_ENTRY_TIMING_APPROVED=1 python -B "$SCRIPT" da "$SIG" | tee "$RUNNER_TEMP/kr-da.log"
+          grep '^KR_S11_DA_ORIGINAL ' "$RUNNER_TEMP/kr-da.log"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" KR_S11_SYNTHETIC_COHORT="${{ matrix.cohort }}" TRADER_RUNTIME_DIR="$RUNNER_TEMP/kr-forward-runtime" MPLCONFIGDIR="$RUNNER_TEMP/kr-font" PYTHONPATH="$PWD" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 PB1_KR_FOUR_FAMILY_CANDIDATE_ENABLED=1 PB1_WATCHLIST_ALLOW_DEGRADE=0 KR_LOCKED_PREP_UNIVERSE_ENABLED=1 KR_PREP_COLLECTION_PRIORITY_ENABLED=1 KR_PB1_ENTRY_OPPORTUNITY_POLICY=US_ALIGNED_V2 KR_PB1_ADAPTIVE_ENTRY_V3_ENABLED=1 KR_PB1_ENTRY_TIMING_MODE=ENFORCE KR_PB1_ENTRY_TIMING_APPROVED=1 python -B "$PRODUCER" capture "$SIG" "$FORWARD" "$ORIGIN" | tee "$RUNNER_TEMP/kr-forward-capture.log"
+          grep '^KR_FORWARD_ORIGINAL_CAPTURE ' "$RUNNER_TEMP/kr-forward-capture.log"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" KR_S11_SYNTHETIC_COHORT="${{ matrix.cohort }}" TRADER_RUNTIME_DIR="$RUNNER_TEMP/kr-forward-runtime" MPLCONFIGDIR="$RUNNER_TEMP/kr-font" PYTHONPATH="$PWD" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 PB1_KR_FOUR_FAMILY_CANDIDATE_ENABLED=1 PB1_WATCHLIST_ALLOW_DEGRADE=0 KR_LOCKED_PREP_UNIVERSE_ENABLED=1 KR_PREP_COLLECTION_PRIORITY_ENABLED=1 KR_PB1_ENTRY_OPPORTUNITY_POLICY=US_ALIGNED_V2 KR_PB1_ADAPTIVE_ENTRY_V3_ENABLED=1 KR_PB1_ENTRY_TIMING_MODE=ENFORCE KR_PB1_ENTRY_TIMING_APPROVED=1 python -B "$ADAPTER" produce "$FORWARD" "$PROOF" | tee "$RUNNER_TEMP/kr-proof-producer.log"
+          grep '^KR_ADAPTIVE_ORIGINAL_ENVELOPES ' "$RUNNER_TEMP/kr-proof-producer.log"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          cd "$RUNNER_TEMP/kr-coherent-v4"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" KR_S11_SYNTHETIC_COHORT="${{ matrix.cohort }}" MPLCONFIGDIR="$RUNNER_TEMP/kr-font" PYTHONPATH="$PWD" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 python -B "$SCRIPT" v4 "$SIG" | tee "$RUNNER_TEMP/kr-v4.log"
+          grep '^KR_S11_V4_COMPARISON ' "$RUNNER_TEMP/kr-v4.log"
+          MODULE="trader/compact_core_v4/owned_native_minute_entry.py"
+          test ! -e "$MODULE"
+          git show 23f069b9394dca2d09f2a7a877154c0269263fd4:"$MODULE" > "$MODULE"
+          test "$(git hash-object "$MODULE")" = "446c54e9e907a6e7219865e9eb1a795901a5a8cc"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" KR_S11_SYNTHETIC_COHORT="${{ matrix.cohort }}" MPLCONFIGDIR="$RUNNER_TEMP/kr-font" PYTHONPATH="$PWD" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 python -B "$PRODUCER" verify "$SIG" "$FORWARD" "$ORIGIN" "$PROOF" | tee "$RUNNER_TEMP/kr-forward-verify.log"
+          grep '^KR_FORWARD_V4_SOURCE_PURE ' "$RUNNER_TEMP/kr-forward-verify.log"
+          rm "$MODULE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" KR_S11_SYNTHETIC_COHORT="${{ matrix.cohort }}" MPLCONFIGDIR="$RUNNER_TEMP/kr-font" PYTHONPATH="$PWD" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 python -B "$ADAPTER" validate "$FORWARD" "$PROOF" | tee "$RUNNER_TEMP/kr-proof-verifier.log"
+          grep '^KR_ADAPTIVE_PROOF_RESULTS ' "$RUNNER_TEMP/kr-proof-verifier.log"
+          test -z "$(git status --porcelain --untracked-files=no)"
