@@ -175,13 +175,16 @@ class IsolatedPreIOFence:
                 linked=runner_link if runner_link is not None else self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=identity,attempt_id=attempt_id,symbol=symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return None
             from .us_latest_roster_quantity import _REQUESTED,verified_latest_quantity_lower
-            if (_REQUESTED in custody and linked is not None and linked[0].event.source_id=="US_WS_COLLECTOR"
-                    and self._native.applies(linked[0].event)):
+            native_latest=(_REQUESTED in custody and linked is not None and linked[0].event.source_id=="US_WS_COLLECTOR"
+                    and self._native.applies(linked[0].event))
+            if native_latest:
                 if custody[_REQUESTED]!=t["requested_qty"] or verified_latest_quantity_lower(
                         custody,scope,writer_term,custody[_REQUESTED],self._session.clock):return None
             from .balance_custody_evidence import account_balance_current
             if not account_balance_current(custody,scope,identity,writer_term,self._session.clock if self._session is not None else None,conn=conn,gateway=self.g):
                 return None
+            if native_latest and (not self._session.allows(scope,entry=False)
+                    or not self._native.linked_current(linked,self._session.clock())):return None
             # Durable UNKNOWN before any transport, so crash never releases a
             # potentially sent order as a fresh native CREATED claim.
             self.g.claims.record_observation(identity,attempt_id=attempt_id,state="UNRESOLVED",cumulative_filled_qty=None,authoritative=False,_conn=conn)
@@ -237,8 +240,9 @@ class IsolatedPreIOFence:
                 linked=runner_link if runner_link is not None else self._native.linked_item(conn,self._native_outcomes,self._native_events,identity=permit.identity,attempt_id=permit.attempt_id,symbol=permit.symbol)
                 if not self._native.linked_current(linked,self._session.clock()):return "FINAL_NATIVE_QUOTE_FENCED"
             from .us_latest_roster_quantity import _REQUESTED,verified_latest_quantity_lower
-            if (_REQUESTED in custody and linked is not None and linked[0].event.source_id=="US_WS_COLLECTOR"
-                    and self._native.applies(linked[0].event)):
+            native_latest=(_REQUESTED in custody and linked is not None and linked[0].event.source_id=="US_WS_COLLECTOR"
+                    and self._native.applies(linked[0].event))
+            if native_latest:
                 if custody[_REQUESTED]!=t["requested_qty"]:return "FINAL_PREIO_FENCED"
                 if verified_latest_quantity_lower(custody,permit.scope,permit.writer_term,custody[_REQUESTED],clock):
                     # Exact old consumed permit stays uncertain. This new
@@ -246,6 +250,9 @@ class IsolatedPreIOFence:
                     return "FINAL_US_LATEST_ROSTER_INSUFFICIENT_QTY"
             if not account_balance_current(custody,permit.scope,permit.identity,permit.writer_term,clock,conn=conn,gateway=self.g):
                 return self._record_balance_no_transport(conn,permit,t,custody)
+            if native_latest:
+                if not self._session.allows(permit.scope,entry=False):return session_fence_status(self._session,"FINAL")
+                if not self._native.linked_current(linked,self._session.clock()):return "FINAL_NATIVE_QUOTE_FENCED"
             result=transport._send(permit.attempt_id)
             conn.execute(self.g.dispatch_journal.update().where(self.g.dispatch_journal.c.attempt_id==permit.attempt_id).values(status=result))
         return result

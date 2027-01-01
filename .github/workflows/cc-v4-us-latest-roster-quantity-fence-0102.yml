@@ -1,7 +1,7 @@
 name: US latest complete roster explicit quantity fence (validation only)
 on:
   push:
-    branches: ["validation-cc-v4-us-latest-roster-quantity-fence-0102"]
+    branches: ["validation-cc-v4-us-latest-roster-final-boundary-0102"]
 permissions:
   contents: read
 jobs:
@@ -39,8 +39,8 @@ jobs:
           test "$(git hash-object trader/compact_core_v4/us_latest_roster_quantity.py)" = 0952237ffcd897460798096f0ab6df5a6fa4f631
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = 29556680f6475ad7f9233c5f8631f3a40a015567
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = 99334b75dec1a33fdee14731262a81ac2949da30
-          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = db33d6e3bc79e986975038625453af1b20fd7fde
-          test "$(git hash-object validation/test_us_latest_complete_roster_fence_0102.py)" = beab2b8f4f660ff3e8b34f01196e1af71305eb33
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = af352aa914835a8ee9e240deb3e801c65c0af9ab
+          test "$(git hash-object validation/test_us_latest_complete_roster_fence_0102.py)" = c1b32f207522b7f2fc01e5f7113598f9781c581a
           test "$(git hash-object validation/test_account_custody_generation_handoff_0102.py)" = f5ee8b63061a74b6b821bc5fe354bb18ce3bb24d
           test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
           test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
@@ -68,7 +68,7 @@ jobs:
                       assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
                       c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
               finally:db.dispose()
-          from test_us_latest_complete_roster_fence_0102 import USLatestRosterFence,USLatestRosterFaults,USLatestRosterCost
+          from test_us_latest_complete_roster_fence_0102 import USLatestRosterFence,USLatestRosterFaults,USLatestRosterCost,USLatestRosterFinalBoundary
           kind=os.environ["US_LATEST_ROSTER_TEST"]
           def case(cls,name):
               reset_disposable()
@@ -85,6 +85,12 @@ jobs:
                   case(USLatestRosterFaults,"test_retained_source_states")
               case(USLatestRosterFaults,"test_writer_race")
           elif kind=="cost":case(USLatestRosterCost,"test_cost")
+          elif kind=="boundary":
+              for phase in ("arm","send"):
+                  for mode in ("same","omitted"):
+                      for fault in ("time","owner","session"):
+                          os.environ.update(US_LATEST_ROSTER_PHASE=phase,US_LATEST_ROSTER_MODE=mode,US_LATEST_ROSTER_FAULT=fault)
+                          case(USLatestRosterFinalBoundary,"test_after_roster_proof")
           else:raise AssertionError(kind)
           PY
           candidate="$PWD"
@@ -135,8 +141,8 @@ jobs:
           test "$(git hash-object trader/compact_core_v4/us_latest_roster_quantity.py)" = 0952237ffcd897460798096f0ab6df5a6fa4f631
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = 29556680f6475ad7f9233c5f8631f3a40a015567
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = 99334b75dec1a33fdee14731262a81ac2949da30
-          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = db33d6e3bc79e986975038625453af1b20fd7fde
-          test "$(git hash-object validation/test_us_latest_complete_roster_fence_0102.py)" = beab2b8f4f660ff3e8b34f01196e1af71305eb33
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = af352aa914835a8ee9e240deb3e801c65c0af9ab
+          test "$(git hash-object validation/test_us_latest_complete_roster_fence_0102.py)" = c1b32f207522b7f2fc01e5f7113598f9781c581a
           test "$(git hash-object validation/test_account_custody_generation_handoff_0102.py)" = f5ee8b63061a74b6b821bc5fe354bb18ce3bb24d
           test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
           test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
@@ -164,7 +170,7 @@ jobs:
                       assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
                       c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
               finally:db.dispose()
-          from test_us_latest_complete_roster_fence_0102 import USLatestRosterFence,USLatestRosterFaults,USLatestRosterCost
+          from test_us_latest_complete_roster_fence_0102 import USLatestRosterFence,USLatestRosterFaults,USLatestRosterCost,USLatestRosterFinalBoundary
           kind=os.environ["US_LATEST_ROSTER_TEST"]
           def case(cls,name):
               reset_disposable()
@@ -181,6 +187,12 @@ jobs:
                   case(USLatestRosterFaults,"test_retained_source_states")
               case(USLatestRosterFaults,"test_writer_race")
           elif kind=="cost":case(USLatestRosterCost,"test_cost")
+          elif kind=="boundary":
+              for phase in ("arm","send"):
+                  for mode in ("same","omitted"):
+                      for fault in ("time","owner","session"):
+                          os.environ.update(US_LATEST_ROSTER_PHASE=phase,US_LATEST_ROSTER_MODE=mode,US_LATEST_ROSTER_FAULT=fault)
+                          case(USLatestRosterFinalBoundary,"test_after_roster_proof")
           else:raise AssertionError(kind)
           PY
           candidate="$PWD"
@@ -230,8 +242,8 @@ jobs:
           test "$(git hash-object trader/compact_core_v4/us_latest_roster_quantity.py)" = 0952237ffcd897460798096f0ab6df5a6fa4f631
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = 29556680f6475ad7f9233c5f8631f3a40a015567
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = 99334b75dec1a33fdee14731262a81ac2949da30
-          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = db33d6e3bc79e986975038625453af1b20fd7fde
-          test "$(git hash-object validation/test_us_latest_complete_roster_fence_0102.py)" = beab2b8f4f660ff3e8b34f01196e1af71305eb33
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = af352aa914835a8ee9e240deb3e801c65c0af9ab
+          test "$(git hash-object validation/test_us_latest_complete_roster_fence_0102.py)" = c1b32f207522b7f2fc01e5f7113598f9781c581a
           test "$(git hash-object validation/test_account_custody_generation_handoff_0102.py)" = f5ee8b63061a74b6b821bc5fe354bb18ce3bb24d
           test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
           test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
@@ -259,7 +271,7 @@ jobs:
                       assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
                       c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
               finally:db.dispose()
-          from test_us_latest_complete_roster_fence_0102 import USLatestRosterFence,USLatestRosterFaults,USLatestRosterCost
+          from test_us_latest_complete_roster_fence_0102 import USLatestRosterFence,USLatestRosterFaults,USLatestRosterCost,USLatestRosterFinalBoundary
           kind=os.environ["US_LATEST_ROSTER_TEST"]
           def case(cls,name):
               reset_disposable()
@@ -276,6 +288,12 @@ jobs:
                   case(USLatestRosterFaults,"test_retained_source_states")
               case(USLatestRosterFaults,"test_writer_race")
           elif kind=="cost":case(USLatestRosterCost,"test_cost")
+          elif kind=="boundary":
+              for phase in ("arm","send"):
+                  for mode in ("same","omitted"):
+                      for fault in ("time","owner","session"):
+                          os.environ.update(US_LATEST_ROSTER_PHASE=phase,US_LATEST_ROSTER_MODE=mode,US_LATEST_ROSTER_FAULT=fault)
+                          case(USLatestRosterFinalBoundary,"test_after_roster_proof")
           else:raise AssertionError(kind)
           PY
           candidate="$PWD"
@@ -320,6 +338,109 @@ jobs:
           print("US_LATEST_ROSTER_COST_SUMMARY "+json.dumps(dict(n=n,result=result,checks=checks)),flush=True)
           assert all(checks.values()),checks
           PY
+  boundary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact isolated product diff and fixture dependencies
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | sort)" = "$(printf '%s\n' trader/compact_core_v4/decision_reservation_handoff.py trader/compact_core_v4/preio_fence.py trader/compact_core_v4/reservation_gateway.py trader/compact_core_v4/us_latest_roster_quantity.py)"
+          test "$(git hash-object trader/compact_core_v4/us_latest_roster_quantity.py)" = 0952237ffcd897460798096f0ab6df5a6fa4f631
+          test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = 29556680f6475ad7f9233c5f8631f3a40a015567
+          test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = 99334b75dec1a33fdee14731262a81ac2949da30
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = af352aa914835a8ee9e240deb3e801c65c0af9ab
+          test "$(git hash-object validation/test_us_latest_complete_roster_fence_0102.py)" = c1b32f207522b7f2fc01e5f7113598f9781c581a
+          test "$(git hash-object validation/test_account_custody_generation_handoff_0102.py)" = f5ee8b63061a74b6b821bc5fe354bb18ce3bb24d
+          test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
+          test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact approved detached baseline and isolated native fake
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/old" f0605bb5fd01502305f20a3771f3e43171abd4dd
+          test "$(git rev-parse HEAD)" != "$(git -C "$RUNNER_TEMP/old" rev-parse HEAD)"
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_us_latest_complete_roster_fence_0102 import USLatestRosterFence,USLatestRosterFaults,USLatestRosterCost,USLatestRosterFinalBoundary
+          kind=os.environ["US_LATEST_ROSTER_TEST"]
+          def case(cls,name):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([cls(name)]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          if kind=="actual":
+              for mode in ("same","orderable-lower","holding-lower","zero","omitted","unrelated-lower","within-bound"):
+                  os.environ["US_LATEST_ROSTER_MODE"]=mode
+                  case(USLatestRosterFence,"test_original_complete_roster")
+          elif kind=="states":
+              for mode in ("failed-lower","active-lower","restored","omitted-replacement","bad-digest","foreign-digest","future-clock","older-clock",
+                  "duplicate-row","bool-qty","same-token-conflict","missing-poll","alias-omitted","within-six"):
+                  os.environ["US_LATEST_ROSTER_MODE"]=mode
+                  case(USLatestRosterFaults,"test_retained_source_states")
+              case(USLatestRosterFaults,"test_writer_race")
+          elif kind=="cost":case(USLatestRosterCost,"test_cost")
+          elif kind=="boundary":
+              for phase in ("arm","send"):
+                  for mode in ("same","omitted"):
+                      for fault in ("time","owner","session"):
+                          os.environ.update(US_LATEST_ROSTER_PHASE=phase,US_LATEST_ROSTER_MODE=mode,US_LATEST_ROSTER_FAULT=fault)
+                          case(USLatestRosterFinalBoundary,"test_after_roster_proof")
+          else:raise AssertionError(kind)
+          PY
+          candidate="$PWD"
+          for arm in prior candidate; do
+            root="$candidate"; if [ "$arm" = prior ]; then root="$RUNNER_TEMP/old"; fi
+            (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 PYTHONPATH="$root:$root/tests/compact_core_v4_db:$candidate/validation" CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" US_LATEST_ROSTER_ARM="$arm" US_LATEST_ROSTER_TEST=boundary python -B "$RUNNER_TEMP/mutation-run.py")
+          done | tee "$RUNNER_TEMP/boundary.log"
+          python - "$RUNNER_TEMP/boundary.log" "${{ matrix.load }}" <<'PY'
+          import sys,json
+          rows=[json.loads(x.split("US_LATEST_ROSTER_FINAL_BOUNDARY ",1)[1]) for x in open(sys.argv[1]) if "US_LATEST_ROSTER_FINAL_BOUNDARY {" in x]
+          n=int(sys.argv[2]);assert len(rows)==24 and {r["test_arm"] for r in rows}=={"prior","candidate"}
+          assert all(r["n"]==n and r["ack"]==r["receipt"]==r["econ"]==0 and not r["auth"] for r in rows)
+          for arm in ("prior","candidate"):
+              r=[x for x in rows if x["test_arm"]==arm]
+              assert len({(x["phase"],x["fault"],x["source"]) for x in r})==12
+              assert sum(x["fake"] for x in r)==(6 if arm=="prior" else 0)
+          print("US_LATEST_ROSTER_FINAL_BOUNDARY_SUMMARY "+json.dumps(dict(n=n,rows=rows)),flush=True)
+          PY
   stock:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -349,8 +470,8 @@ jobs:
           test "$(git hash-object trader/compact_core_v4/us_latest_roster_quantity.py)" = 0952237ffcd897460798096f0ab6df5a6fa4f631
           test "$(git hash-object trader/compact_core_v4/reservation_gateway.py)" = 29556680f6475ad7f9233c5f8631f3a40a015567
           test "$(git hash-object trader/compact_core_v4/decision_reservation_handoff.py)" = 99334b75dec1a33fdee14731262a81ac2949da30
-          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = db33d6e3bc79e986975038625453af1b20fd7fde
-          test "$(git hash-object validation/test_us_latest_complete_roster_fence_0102.py)" = beab2b8f4f660ff3e8b34f01196e1af71305eb33
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = af352aa914835a8ee9e240deb3e801c65c0af9ab
+          test "$(git hash-object validation/test_us_latest_complete_roster_fence_0102.py)" = c1b32f207522b7f2fc01e5f7113598f9781c581a
           test "$(git hash-object validation/test_account_custody_generation_handoff_0102.py)" = f5ee8b63061a74b6b821bc5fe354bb18ce3bb24d
           test "$(git hash-object validation/test_native_final_send_profile.py)" = 90aa7331a578ca20dbea62876c0f1ec60f3ffc3f
           test "$(git hash-object validation/validation_native_writer_blocked_transport.py)" = 021a0b8e5e41aa085eea0c52ef83d91765f04f87

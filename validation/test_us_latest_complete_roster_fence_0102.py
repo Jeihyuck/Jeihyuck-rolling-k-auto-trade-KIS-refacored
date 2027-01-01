@@ -473,3 +473,82 @@ class USLatestRosterCost(BalanceGeneration):
         assert [r["status"] for r in samples["dispatch_sell_fake"]]==["FAKE_ACK_LOST","PERMIT_INVALID_OR_SPENT"]
         print("US_LATEST_ROSTER_COST "+json.dumps(dict(n=int(os.environ["CC_V4_SEND_BLOCK_LOAD"]),mode=os.environ["KRUS_BALANCE_HANDOFF_MODE"],
             slot=int(os.environ["KRUS_BALANCE_HANDOFF_SLOT"]),arm=os.environ["US_LATEST_ROSTER_ARM"],samples=samples,sql=dict(self.cost_sql))),flush=True)
+
+class USLatestRosterFinalBoundary(USLatestRosterFence):
+    def test_after_roster_proof(self):
+        from trader.compact_core_v4 import us_latest_roster_quantity as mod
+        from trader.compact_core_v4.ws_owner import WSOwner,WSPhase
+        n=int(os.environ["CC_V4_SEND_BLOCK_LOAD"]);phase=os.environ["US_LATEST_ROSTER_PHASE"]
+        source_mode=os.environ["US_LATEST_ROSTER_MODE"];fault=os.environ["US_LATEST_ROSTER_FAULT"]
+        fixed=os.environ["US_LATEST_ROSTER_ARM"]=="candidate"
+        assert phase in ("arm","send") and source_mode in ("same","omitted") and fault in ("time","owner","session")
+        c=self.start(n);rt=c.runtime;last=c.held[-1]
+        if fault=="session":c.now=rt._protection_gate.window.hard_end-timedelta(seconds=18)
+        assert rt._protection_gate.allows(c.us,entry=False)
+        rows=tuple(CustodyRow(s,10,10) for s in c.held)
+        original=rt.refresh_pb1_balance_source(read_balance=lambda scope:witness(scope,c.account,c.now,rows))
+        assert original.source_status=="BALANCE_SOURCE_VERIFIED";c.protection_snaps=dict(original.snapshots)
+        old_poll,_=self.current_rows(c)
+        _,args=hard_fixture(c.us,93,symbol=last,cycle="cycle-"+last)
+        quote=c.native_quote(last,93);args.pop("now");args["holdings"]=c.holdings()
+        assert args["max_quote_age"]==timedelta(seconds=5)
+        assert rt.offer_quote(quote)==("QUEUED",)
+        claim=rt.claim_next(Lane.PB1_PROTECTION,term=1).claim;assert claim.item.event.symbol==last
+        ident=SemanticActionIdentity("practice",c.account,"US",c.us.epoch,"US_STANDARD","cycle-"+last,"SELL:HARD_STOP_FULL_EXIT",c.us.trading_date)
+        assert rt.reserve_hard_stop(claim,**args,identity=ident,attempt_id="boundary",client_order_key="boundary",writer_term=1,
+            custody_snapshot_id=c.protection_snaps[last],verified_fresh_custody=True).status=="LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED"
+        kw=dict(identity=ident,symbol=last,attempt_id="boundary",writer_term=1,custody_snapshot_id=c.protection_snaps[last],verified_fresh_quote=True)
+        permit=rt.arm_sell(**kw) if phase=="send" else None
+        if phase=="send":assert permit is not None
+        selected=tuple(r for r in rows if source_mode=="same" or r.symbol!=last)
+        assert rt.poll_balance_source(read_balance=lambda scope:witness(scope,c.account,c.now,selected)).status=="BALANCE_SOURCE_VERIFIED"
+        new_poll,inv=self.current_rows(c);assert new_poll["verified_token"]!=old_poll["verified_token"]
+        assert inv[last]["account_source_proof"]["source_token"]==old_poll["verified_token"]
+        cash=self.cash(c);econ=self.economic(c);assert not any(econ.values())
+        calls=[];before=c.now;old_owner=c.proof_owner
+        original_helper=mod.verified_latest_quantity_lower
+        def delayed(custody,scope,term,requested,clock):
+            result=original_helper(custody,scope,term,requested,clock)
+            assert result is False and requested==10
+            calls.append(fault)
+            if fault=="time":
+                c.now+=timedelta(seconds=6)
+                assert c.now-quote.event.observed_at>args["max_quote_age"] and rt._protection_gate.allows(c.us,entry=False)
+            elif fault=="session":
+                c.now+=timedelta(seconds=4)
+                assert c.now-quote.event.observed_at<=args["max_quote_age"] and not rt._protection_gate.allows(c.us,entry=False)
+            else:
+                assert c.proof_gate.quarantine(old_owner)
+                new=WSOwner(c.us,old_owner.source_id,old_owner.generation+"-successor",old_owner.term+1)
+                assert c.proof_gate.acquire(new,phase=WSPhase.TRADE_AM,subscriber_enabled=True,native_network_allowed=True,verified_owner=True)
+                assert rt._native_quote_fence.bind(c.proof_gate,new)
+                assert not rt._native_quote_fence.current(quote.event)
+            assert c.now-before<timedelta(seconds=30)
+            return result
+        fake=FakeTransport("lost_ack")
+        with patch.object(mod,"verified_latest_quantity_lower",delayed):
+            if phase=="arm":
+                p=rt.arm_sell(**kw);assert (p is None)==fixed
+                status="NOT_ARMED" if p is None else "STALE_ARMED"
+            else:
+                status=rt.dispatch_sell_fake(permit,fake,verified_fresh_quote=True)
+                expected=("FINAL_US_SESSION_FENCED" if fault=="session" else "FINAL_NATIVE_QUOTE_FENCED") if fixed else "FAKE_ACK_LOST"
+                assert status==expected,(fault,status,expected)
+                assert rt.dispatch_sell_fake(permit,fake,verified_fresh_quote=True)=="PERMIT_INVALID_OR_SPENT"
+        assert calls==[fault] and fake.requests==([] if fixed or phase=="arm" else ["boundary"])
+        with c.engine.connect() as db:
+            a=db.execute(sa.select(c.g.actions).where(c.g.actions.c.action_key==ident.action_key)).mappings().one()
+            t=db.execute(sa.select(c.g.attempts).where(c.g.attempts.c.attempt_id=="boundary")).mappings().one()
+            j=db.execute(sa.select(c.g.dispatch_journal).where(c.g.dispatch_journal.c.attempt_id=="boundary")).mappings().one_or_none()
+            if fixed and phase=="arm":
+                assert j is None and t["attempt_state"]=="CREATED" and a["action_state"]=="IN_FLIGHT" and a["active_attempt_id"]=="boundary"
+            else:
+                assert t["attempt_state"]=="UNRESOLVED" and t["cumulative_filled_qty"] is None
+                assert a["action_state"]=="UNCERTAIN" and a["cumulative_filled_qty"] is None and a["remaining_target_qty"] is None
+                assert j["status"]==("FAKE_ACK_LOST" if not fixed and phase=="send" else "POSSIBLE_SEND")
+            r=db.execute(sa.select(c.g.reservations).where(c.g.reservations.c.attempt_id=="boundary")).mappings().one()
+            assert (r["requested"],r["filled"],r["terminal"])==(10,0,False)
+        assert self.cash(c)==cash and self.economic(c)==econ
+        print("US_LATEST_ROSTER_FINAL_BOUNDARY "+json.dumps(dict(n=n,phase=phase,fault=fault,source=source_mode,
+            test_arm=os.environ["US_LATEST_ROSTER_ARM"],status=status,fake=len(fake.requests),
+            ack=0,receipt=0,econ=0,auth=False)),flush=True)
