@@ -5,7 +5,7 @@
 * 10 job164806042070 **SUCCESS**, original6 total, 5 actual PASS +1 expected baseline-only skip. Healthy8 during blocked original boundary, 16 completed HOLD, fake native-shaped SELL10, actual partial/full and duplicate0, old unresolved2 retained, clean stop/restart, 1s fixture exchange vs local receipt. Max completed gap540.372ms; signal→fake max555.915ms; controlled blocked Stage4 test whole wall2813.308ms (setup, waits and cleanup included). Actual independent coordinator old armed permit fenced and settled BUY missing subscription DEGRADED without suppressing healthy existing sibling.
 * 15 job164806041986 **SUCCESS**, 5 active PASS+1 expected baseline-only skip. Healthy13/HOLD26, fake SELL15, duplicate0, unresolved2, clean stop/restart. Max completed gap864.052ms, signal→fake734.369ms, controlled test whole3073.155ms. Same independent old permit and current BUY degrade controls.
 * 5 job164806042009 exact focused step **SUCCESS**; full isolated PG regression in progress; actual detailed metrics pending job logs.
-* SQLite full regression job164806041727 in progress at this snapshot.
+* SQLite full regression job164806041727 **SUCCESS**: Ran764 in159.823s; 731 active PASS +33 guarded skips.
 No actual market Tick speed/uninterrupted operating SLA, no strict same-input comparison against absent autonomous driver, no real KIS/source authentication/current production integration. These are controlled native-shaped isolated fixtures with existing original code and actual disposable PG.
 
 ## Remaining exact go-live blockers
