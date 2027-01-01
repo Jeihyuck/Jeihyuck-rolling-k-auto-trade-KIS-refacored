@@ -63,6 +63,27 @@ class IsolatedPreIOFence:
         self._native=native_quote_fence;self._native_outcomes=native_outcomes;self._native_events=native_events
         self._issued={}
         self._lock=Lock()
+        # Per-gateway immutable SQL syntax only. Every call still executes
+        # fresh reads under the original writer/custody/reservation locks.
+        self._ordinary_reservation_queries,self._ordinary_attempt_query=self._build_ordinary_checks()
+
+    def _build_ordinary_checks(self):
+        g=self.g;r,receipt=g.reservations,g.receipts
+        physical={k:sa.bindparam("preio_"+k,type_=r.c[k].type) for k in ("market","account","symbol")}
+        attempt=sa.bindparam("preio_attempt",type_=r.c.attempt_id.type)
+        pending=sa.exists(sa.select(receipt.c.digest).where(g._where(receipt,physical),
+            receipt.c.state.in_(("PENDING","CONFLICT"))))
+        base=sa.select(r).where(r.c.attempt_id==attempt,~pending)
+        other=r.alias("other_native_sell")
+        kr=base.where(~sa.exists(sa.select(other.c.attempt_id).where(
+            g._where(other,physical),other.c.attempt_id!=attempt,other.c.terminal.is_(False))))
+        actions,attempts=g.actions,g.attempts
+        action=sa.bindparam("preio_action",type_=actions.c.action_key.type)
+        active=sa.select(attempts).select_from(actions.join(attempts,
+            actions.c.action_key==attempts.c.action_key)).where(
+            actions.c.action_key==action,actions.c.active_attempt_id==attempt,
+            attempts.c.attempt_id==attempt).with_for_update(of=(actions,attempts))
+        return (base.with_for_update(),kr.with_for_update()),active
 
     def _check(self,conn,scope,identity,symbol,attempt,term,snapshot,kr_expected_custody=None,kr_infinite_stage=None):
         physical=dict(market=scope.market,account=sha256(scope.account.encode()).hexdigest(),symbol=symbol)
@@ -81,24 +102,36 @@ class IsolatedPreIOFence:
         # The writer and custody locks serialize receipt ingestion and
         # reservation changes for this scope. Keep the reservation lock while
         # proving absence of pending/conflicting receipts in the same query.
-        pending=sa.exists(sa.select(self.g.receipts.c.digest).where(
-            self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))))
-        r_query=sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id==attempt,~pending)
-        if kr_expected_custody is not None:
-            other=self.g.reservations.alias("other_native_sell")
-            r_query=r_query.where(~sa.exists(sa.select(other.c.attempt_id).where(
-                self.g._where(other,physical),other.c.attempt_id!=attempt,other.c.terminal.is_(False))))
-        r=conn.execute(r_query.with_for_update()).mappings().one_or_none()
+        ordinary=(scope.market=="KR" and identity.strategy_owner=="PB1" and symbol!="122630"
+                  or scope.market=="US" and identity.strategy_owner=="US_STANDARD" and symbol!="TQQQ")
+        if ordinary:
+            params={"preio_"+k:v for k,v in physical.items()}
+            params["preio_attempt"]=attempt
+            query=self._ordinary_reservation_queries[kr_expected_custody is not None]
+            r=conn.execute(query,params).mappings().one_or_none()
+        else:
+            pending=sa.exists(sa.select(self.g.receipts.c.digest).where(
+                self.g._where(self.g.receipts,physical),self.g.receipts.c.state.in_(("PENDING","CONFLICT"))))
+            r_query=sa.select(self.g.reservations).where(self.g.reservations.c.attempt_id==attempt,~pending)
+            if kr_expected_custody is not None:
+                other=self.g.reservations.alias("other_native_sell")
+                r_query=r_query.where(~sa.exists(sa.select(other.c.attempt_id).where(
+                    self.g._where(other,physical),other.c.attempt_id!=attempt,other.c.terminal.is_(False))))
+            r=conn.execute(r_query.with_for_update()).mappings().one_or_none()
         if (r is None or r["action_key"]!=identity.action_key or r["terminal"] or r["filled"]!=0 or r["writer_term"]!=term
                 or any(r[k]!=v for k,v in physical.items())):return None
         # Both native claim rows remain locked. The join proves the exact
         # active attempt in one round trip, after the reservation lock. A
         # missing or conflicting claim is still denied rather than repaired.
-        actions,attempts=self.g.actions,self.g.attempts
-        t=conn.execute(sa.select(attempts).select_from(actions.join(attempts,
-            actions.c.action_key==attempts.c.action_key)).where(
-            actions.c.action_key==identity.action_key,actions.c.active_attempt_id==attempt,
-            attempts.c.attempt_id==attempt).with_for_update(of=(actions,attempts))).mappings().one_or_none()
+        if ordinary:
+            t=conn.execute(self._ordinary_attempt_query,dict(preio_action=identity.action_key,
+                preio_attempt=attempt)).mappings().one_or_none()
+        else:
+            actions,attempts=self.g.actions,self.g.attempts
+            t=conn.execute(sa.select(attempts).select_from(actions.join(attempts,
+                actions.c.action_key==attempts.c.action_key)).where(
+                actions.c.action_key==identity.action_key,actions.c.active_attempt_id==attempt,
+                attempts.c.attempt_id==attempt).with_for_update(of=(actions,attempts))).mappings().one_or_none()
         if t is None:return None
         if identity.strategy_owner=="KR_INFINITE" and identity.action=="SELL:KR_INFINITE:FINAL_EXIT":
             if kr_infinite_stage is None:return None
