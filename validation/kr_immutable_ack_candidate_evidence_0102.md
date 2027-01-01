@@ -2002,3 +2002,6 @@ Actual strict cost all6 paired jobs FAILED, all120 samples functional with exact
   }
 ]
 ```
+
+## Final stock gate
+Exact same 3a51f48 Actions53182802186 job164690160002 completed SUCCESS: SQLite758 (730 pass + 28 stock guarded skips), 293.940s; PostgreSQL758 (739 pass + 19 stock guarded skips), 445.634s; native wire5 PASS 0.751s. Duplicate log echo lines count only once. Full functional regression passed, all six strict performance jobs remain FAILED, final HOLD unchanged, no registration/operations.
