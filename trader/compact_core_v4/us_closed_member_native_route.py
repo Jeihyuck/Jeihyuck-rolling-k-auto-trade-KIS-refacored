@@ -19,6 +19,8 @@ CLOSED="EXACT_CLOSED_MEMBER_NOT_ROUTED"
 DEFERRED="CLOSED_MEMBER_ROUTE_DEFERRED"
 NORMAL="NORMAL_ADVISORY"
 
+class _ClosedProofBudget(RuntimeError):pass
+
 
 def symbol_guard(db,scope,symbol):
     # PostgreSQL shared lock namespace is separate from the existing lane
@@ -86,69 +88,87 @@ class ClosedMemberNativeRoute:
         # Keep ordinary replay/conflict semantics on exact existing identity.
         if db.execute(sa.select(inbox.events.c.identity).where(
                 inbox.events.c.identity==event_identity(item))).first():return NORMAL
+        if monotonic()-begin>.075:return DEFERRED
         try:
             with db.begin_nested() as sp:
-                def normal(status=NORMAL):
-                    sp.rollback()
-                    return status
-                # Never wait behind another account operation. On physical or
-                # SQL contention leave the exact FIFO head available for retry.
-                # Timeout is local to this savepoint and never widens an
-                # already stricter statement budget. Normal fallback rolls
-                # back the inner proof locks BEFORE the global lane lock.
+                # Never wait behind another account operation. Limit each
+                # optional SQL statement; the local elapsed check between
+                # statements also stops a many-query proof from consuming an
+                # unbounded active writer budget. This is NOT a wall SLA if
+                # the Python thread, socket or DB driver itself stalls.
                 db.execute(sa.text("SELECT set_config('statement_timeout', "
-                    "(SELECT CASE WHEN setting::int=0 THEN 50 ELSE least(setting::int,50) END::text "
+                    "(SELECT CASE WHEN setting::int=0 THEN 25 ELSE least(setting::int,25) END::text "
                     " FROM pg_settings WHERE name='statement_timeout'), true)"))
-                writer=db.execute(sa.select(g.writer).where(g._where(g.writer,account)).with_for_update(nowait=True)).mappings().one_or_none()
-                if writer is None or writer["epoch"]!=e.scope.epoch or writer["term"]!=rt._writer_term:return normal()
-                lane_key=inbox.key(e.scope,Lane.PB1_PROTECTION)
-                if not inbox.us_pb1_term_guard(db,lane_key,shared=True):return normal(DEFERRED)
-                term=db.execute(sa.select(inbox.lanes.c.term).where(inbox.lanes.c.key==lane_key)).scalar_one_or_none()
-                if type(term) is not int or term!=rt._writer_term:return normal()
-                source=db.execute(sa.select(g.balance_poll_state).where(g._where(g.balance_poll_state,account))).mappings().one_or_none()
-                # Physical read in progress: do not create new debt against a
-                # previously exact zero solely because refresh is in flight.
-                if source is not None and any(source[k] is not None for k in ("active_token","lease_until_ms",
-                    "physical_token","physical_epoch","physical_term","physical_kind","physical_process_owner")):
-                    return normal(DEFERRED)
-                if not _idle(source):return normal()
-                roster=source["verified_roster"]
-                if not isinstance(roster,dict) or set(roster)!={"observed","rows_sha256","rows"}:return normal()
-                at=datetime.fromisoformat(roster["observed"])
-                if (not isinstance(sample,datetime) or sample.utcoffset() is None or at.utcoffset() is None
-                        or not at<=sample<at+BALANCE_AGE
-                        or account_source_digest(e.scope,rt._writer_term,source["verified_token"],roster["observed"],
-                            roster["rows_sha256"])!=source["verified_source_digest"] or not isinstance(roster["rows"],list)
-                        or any(not isinstance(x,list) or len(x)!=3 or not isinstance(x[0],str) or not x[0]
-                            or type(x[1]) is not int or type(x[2]) is not int or not 0<=x[2]<=x[1]<=2**31-1
-                            for x in roster["rows"])):
-                    return normal()
-                native=tuple(CustodyRow(*x) for x in roster["rows"])
-                if len({x.symbol for x in native})!=len(native) or balance_rows_digest(native)!=roster["rows_sha256"]:
-                    return normal()
-                if not verify_closed_member(db,rt,before,source,native):
-                    # The legacy verifier folds SQL errors into False. An
-                    # aborted PG savepoint must be deferred, not mistaken
-                    # for a definitive malformed proof and inserted.
-                    db.execute(sa.select(sa.literal(1)))
-                    return normal()
-                # The immutable actual native publisher binding is checked
-                # after all SQL. No external clock under the publisher lock.
-                exact=(self._supervisor is supervisor and rt._native_quote_fence.current(e)
-                    and supervisor.owner.generation==e.generation and supervisor.owner.scope==e.scope)
-                if not exact:return normal()
-                # Existing credential→owner NOWAIT guard, after local source
-                # check; no subsequent caller clock or publisher lock.
-                if not supervisor.registry.locked_current(db,supervisor.owner,
-                        credential_fingerprint=supervisor.credential_fingerprint):return normal()
-                elapsed=monotonic()-begin
-                if elapsed>.100:return normal(DEFERRED)
-                end=sample+timedelta(seconds=max(0.,elapsed))
-                if (not exact or not at<=end<at+BALANCE_AGE or not e.source_at<=e.observed_at<=end
-                        or end-e.source_at>timedelta(seconds=5) or end-e.observed_at>timedelta(seconds=5)
-                        or not rt._protection_gate.window.allows(e.scope,Lane.PB1_PROTECTION,end)):
-                    return normal()
-                return CLOSED
+                budget_start=monotonic()
+                def remaining(conn,cursor,statement,parameters,context,executemany):
+                    if monotonic()-budget_start>.075:raise _ClosedProofBudget()
+                def prove():
+                    writer=db.execute(sa.select(g.writer).where(g._where(g.writer,account)).with_for_update(nowait=True)).mappings().one_or_none()
+                    if writer is None or writer["epoch"]!=e.scope.epoch or writer["term"]!=rt._writer_term:return NORMAL
+                    lane_key=inbox.key(e.scope,Lane.PB1_PROTECTION)
+                    if not inbox.us_pb1_term_guard(db,lane_key,shared=True):return DEFERRED
+                    lane=db.execute(sa.select(inbox.lanes.c.term,inbox.lanes.c.symbol_capacity,
+                        sa.exists(sa.select(inbox.symbols.c.symbol).where(inbox.symbols.c.lane_key==lane_key,
+                            inbox.symbols.c.symbol==e.symbol)).label("member")).where(inbox.lanes.c.key==lane_key)).one_or_none()
+                    if (lane is None or type(lane.term) is not int or lane.term!=rt._writer_term
+                            or type(lane.symbol_capacity) is not int or lane.symbol_capacity<1 or lane.member is not True):return NORMAL
+                    source=db.execute(sa.select(g.balance_poll_state).where(g._where(g.balance_poll_state,account))).mappings().one_or_none()
+                    # Physical read in progress: do not create new debt against a
+                    # previously exact zero solely because refresh is in flight.
+                    if source is not None and any(source[k] is not None for k in ("active_token","lease_until_ms",
+                        "physical_token","physical_epoch","physical_term","physical_kind","physical_process_owner")):
+                        return DEFERRED
+                    if not _idle(source):return NORMAL
+                    roster=source["verified_roster"]
+                    if not isinstance(roster,dict) or set(roster)!={"observed","rows_sha256","rows"}:return NORMAL
+                    at=datetime.fromisoformat(roster["observed"])
+                    if (not isinstance(sample,datetime) or sample.utcoffset() is None or at.utcoffset() is None
+                            or not at<=sample<at+BALANCE_AGE
+                            or account_source_digest(e.scope,rt._writer_term,source["verified_token"],roster["observed"],
+                                roster["rows_sha256"])!=source["verified_source_digest"] or not isinstance(roster["rows"],list)
+                            or any(not isinstance(x,list) or len(x)!=3 or not isinstance(x[0],str) or not x[0]
+                                or type(x[1]) is not int or type(x[2]) is not int or not 0<=x[2]<=x[1]<=2**31-1
+                                for x in roster["rows"])):
+                        return NORMAL
+                    native=tuple(CustodyRow(*x) for x in roster["rows"])
+                    if len({x.symbol for x in native})!=len(native) or balance_rows_digest(native)!=roster["rows_sha256"]:
+                        return NORMAL
+                    if not verify_closed_member(db,rt,before,source,native):
+                        # The legacy verifier folds SQL errors into False. An
+                        # aborted PG savepoint must be deferred, not mistaken
+                        # for a definitive malformed proof and inserted.
+                        db.execute(sa.select(sa.literal(1)))
+                        return NORMAL
+                    if db.execute(sa.select(inbox.events.c.identity).where(
+                            inbox.events.c.identity==event_identity(item))).first():return NORMAL
+                    # The immutable actual native publisher binding is checked
+                    # after all SQL. No external clock under the publisher lock.
+                    exact=(self._supervisor is supervisor and rt._native_quote_fence.current(e)
+                        and supervisor.owner.generation==e.generation and supervisor.owner.scope==e.scope)
+                    if not exact:return NORMAL
+                    # Existing credential→owner NOWAIT guard, after local source
+                    # check; no subsequent caller clock or publisher lock.
+                    if not supervisor.registry.locked_current(db,supervisor.owner,
+                            credential_fingerprint=supervisor.credential_fingerprint):return NORMAL
+                    elapsed=monotonic()-begin
+                    if elapsed>.100:return DEFERRED
+                    end=sample+timedelta(seconds=max(0.,elapsed))
+                    if (not exact or not at<=end<at+BALANCE_AGE or not e.source_at<=e.observed_at<=end
+                            or end-e.source_at>timedelta(seconds=5) or end-e.observed_at>timedelta(seconds=5)
+                            or not rt._protection_gate.window.allows(e.scope,Lane.PB1_PROTECTION,end)):
+                        return NORMAL
+                    return CLOSED
+                sa.event.listen(db,"before_cursor_execute",remaining)
+                try:
+                    result=prove()
+                finally:
+                    # Remove before savepoint release/rollback; cleanup
+                    # must never be blocked by an expired diagnostic budget.
+                    sa.event.remove(db,"before_cursor_execute",remaining)
+                if result!=CLOSED:sp.rollback()
+                return result
+        except _ClosedProofBudget:
+            return DEFERRED
         except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
             return NORMAL
         except sa.exc.SQLAlchemyError:
