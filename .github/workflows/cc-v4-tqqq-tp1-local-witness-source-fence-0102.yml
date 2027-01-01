@@ -1,0 +1,83 @@
+name: Current TQQQ source quarantine during TP1 witness (validation)
+on:
+  push:
+    branches: ["validation-cc-v4-tqqq-tp1-local-witness-source-fence-0102"]
+permissions:
+  contents: read
+jobs:
+  source-fence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Exact old and candidate native source quarantine during root read
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations | sort)" = "$(printf '%s\n' 'trader/compact_core_v4/tqqq_exit_ledger.py' 'trader/compact_core_v4/preio_fence.py' | sort)"
+          test "$(git hash-object trader/compact_core_v4/tqqq_exit_ledger.py)" = dd7090fce6ad336399e085e086a100964bbb1787
+          test "$(git hash-object trader/compact_core_v4/preio_fence.py)" = 9afb4b864eb6b04f9f0786b299cde23ed875cf5f
+          test "$(git hash-object validation/test_cc_v4_tqqq_native_lineage_scaling_0102.py)" = 1e37da46cb8e8c5acd72e6322f60227bbdf9561c
+          test "$(git hash-object validation/test_tqqq_tp1_local_witness_safety_0102.py)" = d6ecc5baae62cb2d590192962f49f672444baacd
+          test "$(git hash-object validation/test_tqqq_tp1_local_witness_source_fence_0102.py)" = e8d5f81a38b42815417c0f5e286f9871101b3617
+          old="$RUNNER_TEMP/old"
+          fixed="$PWD"
+          git worktree add --detach "$old" d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git hash-object "$old/trader/compact_core_v4/tqqq_exit_ledger.py")" = 42c4dbb33acc77e8f7f51c1a5249f34dbfc6176d
+          test "$(git hash-object "$old/trader/compact_core_v4/preio_fence.py")" = c3e823a3049132eea54d71b46b63138cefff76b1
+          for root in "$old" "$fixed"; do
+            test "$(git hash-object "$root/tests/compact_core_v4_db/test_tqqq_native_exit_runtime.py")" = b5ea51a4e8efffa0493fd12a230186201d3a6726
+            test "$(git hash-object "$root/tests/compact_core_v4_db/test_us_prepared_lifecycle.py")" = a61a5f48010c98e1485a021ae50fd119c27a7543
+            test "$(git hash-object "$root/tests/compact_core_v4_db/test_us_prepared_protection_gate.py")" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+            test "$(git hash-object "$root/tests/compact_core_v4_db/test_tqqq_native_buy_runtime.py")" = 40c875af36a9b504847a17704f717f17427df357
+            test "$(git hash-object "$root/tests/compact_core_v4_db/test_tqqq_posttp1_projection.py")" = e77d5fbae993574cb8b3afbe4d9a363d1c68e001
+          done
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+
+          cat > "$RUNNER_TEMP/run.py" <<'PY'
+          import os,sys,unittest,ipaddress,json,io,contextlib
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,host,port=c.execute(sa.text("select current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.ip_interface(host).ip;assert ip.version==4 and (ip.is_private or ip.is_loopback)
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          def run(test):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+
+          from test_tqqq_tp1_local_witness_source_fence_0102 import SourceFence
+          run(SourceFence("test_source_fence"))
+          PY
+          for arm in old fixed; do
+            root="${!arm}"
+            (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/compact_core_v4_db:$fixed/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 python -B "$RUNNER_TEMP/run.py") 2>&1 | tee "$RUNNER_TEMP/$arm.log"
+            test "$(grep -c 'TQQQ_WITNESS_SOURCE_FENCE {' "$RUNNER_TEMP/$arm.log")" = 1
+          done
