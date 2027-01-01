@@ -1,0 +1,109 @@
+name: TQQQ705 genuine native multiday history baseline
+on:
+  push:
+    branches: ["validation-cc-v4-tqqq705-native-multiday-0101"]
+permissions:
+  contents: read
+jobs:
+  actual-multiday:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: us_tqqq_idle_ci
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d us_tqqq_idle_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved and original DA source; disposable databases
+        run: |
+          set -euo pipefail
+          DA=206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          V4=d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git diff --name-only "$V4" HEAD -- trader migrations tests)" = "$(printf '%s\n' trader/compact_core_v4/tqqq_hold_completion.py trader/compact_core_v4/tqqq_risk_off_history.py)"
+          git worktree add --detach "$RUNNER_TEMP/tqqq705-da" "$DA"
+          git worktree add --detach "$RUNNER_TEMP/tqqq705-v4" "$V4"
+          python - "$GITHUB_WORKSPACE/validation/cc_v4_tqqq705_risk_off_baseline.json" "$RUNNER_TEMP" <<'PY'
+          import json,sys,subprocess
+          from pathlib import Path
+          m=json.load(open(sys.argv[1]));root=Path(sys.argv[2])
+          assert m["synthetic"] and not m["order_authority"] and len(m["source_pins"])==21
+          for p in m["source_pins"]:
+              d=root/("tqqq705-"+p["tree"])
+              assert subprocess.check_output(["git","rev-parse","HEAD"],cwd=d,text=True).strip()==m[p["tree"]]
+              assert subprocess.check_output(["git","hash-object",p["path"]],cwd=d,text=True).strip()==p["blob"],p
+          PY
+          test "$(git hash-object validation/test_tqqq705_v4_baseline.py)" = "$(git rev-parse 47e42e2244a32195a8239b2e215de22687a7c296:validation/test_tqqq705_v4_baseline.py)"
+          test "$(git hash-object validation/test_tqqq705_da_baseline.py)" = "$(git rev-parse 47e42e2244a32195a8239b2e215de22687a7c296:validation/test_tqqq705_da_baseline.py)"
+          python -m pip install -r "$RUNNER_TEMP/tqqq705-da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          mkdir -p "$RUNNER_TEMP/tqqq705-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import os,ipaddress,psycopg2
+          assert os.environ["GITHUB_ACTIONS"]=="true"
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="us_tqqq_idle_ci")
+          c.autocommit=True
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="us_tqqq_idle_ci" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT datname FROM pg_database WHERE datname='cc_v4_isolated'");assert cur.fetchone() is None
+              cur.execute("CREATE DATABASE cc_v4_isolated")
+          c.close()
+          PY
+      - name: Actual original DA repository and native decision inputs
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/tqqq705-da"
+          cp "$GITHUB_WORKSPACE/validation/test_tqqq705_da_baseline.py" "$RUNNER_TEMP/test_tqqq705_da_baseline.py"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/tqqq705-da-runtime" PYTHONPATH="$PWD:$PWD/tests/us" GITHUB_ACTIONS=true GITHUB_SHA="206e2604104f1d5dd9d1e824fb200cf9ad9238f2" PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 PBCORE_TEST_POSTGRES_URL="postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/us_tqqq_idle_ci" TQQQ_SCOPE_VECTOR_PATH="$RUNNER_TEMP/tqqq705-original.json" python -B -m pytest -q -s "$RUNNER_TEMP/test_tqqq705_da_baseline.py" tests/us/test_us_tqqq_idle_io_20261229.py::test_298_exact_idle_ticks_save_and_pending_sum_eliminated tests/us/test_us_tqqq_idle_io_20261229.py::test_price_trigger_still_sends_protected_tp_and_version_cas --junitxml="$RUNNER_TEMP/tqqq705-da.xml" | tee "$RUNNER_TEMP/tqqq705-da.log"
+          python - "$RUNNER_TEMP/tqqq705-da.xml" <<'PY'
+          import sys,xml.etree.ElementTree as ET
+          root=ET.parse(sys.argv[1]);tests=root.findall(".//testcase")
+          assert len(tests)==3 and not root.findall(".//skipped") and not root.findall(".//failure") and not root.findall(".//error")
+          PY
+          grep '^TQQQ705_DA ' "$RUNNER_TEMP/tqqq705-da.log"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Exact native multi-day baseline, no product change
+        run: |
+          set -euo pipefail
+          CHECKED=256c94473beab14a796a72239b77a4ce05f2ca31
+          test -z "$(git diff --name-only "$CHECKED" HEAD -- trader migrations tests validation/test_tqqq705_v4_candidate.py)"
+          test "$(git hash-object trader/compact_core_v4/tqqq_hold_completion.py)" = "a22ecc2130b8a02a77dab868dad673bb66cce643"
+          test "$(git hash-object validation/test_tqqq705_v4_candidate.py)" = "bddad37e7f798ab464fb384dc6e705aff937ce85"
+          failures=0
+          for groups in 1 2 4; do
+            if env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/tqqq705-font" TRADER_RUNTIME_DIR="$RUNNER_TEMP/tqqq705-candidate-runtime" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true PYTHON_DOTENV_DISABLED=1 KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 NO_TRADE=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 OFFLINE_MODE=1 CC_V4_ISOLATED_PG=1 TQQQ_SCOPE_VECTOR_PATH="$RUNNER_TEMP/tqqq705-original.json" TQQQ705_HISTORY_GROUPS="$groups" python -B validation/cc_v4_tqqq705_native_multiday.py 2>&1 | tee "$RUNNER_TEMP/tqqq705-multi-$groups.log"; then
+              grep '^TQQQ705_MULTI_HISTORY ' "$RUNNER_TEMP/tqqq705-multi-$groups.log"
+            else
+              failures=$((failures+1))
+              echo "TQQQ705_MULTI_FAILED groups=$groups"
+            fi
+          done
+          test "$failures" = 0
+          python - "$RUNNER_TEMP" <<'PY'
+          import sys,json,math
+          from pathlib import Path
+          for n in (1,2,4):
+              lines=(Path(sys.argv[1])/f"tqqq705-multi-{n}.log").read_text().splitlines()
+              rr=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("TQQQ705_MULTI_NATIVE_DECISION ")]
+              final=[json.loads(x.split(" ",1)[1]) for x in lines if x.startswith("TQQQ705_MULTI_HISTORY ")]
+              assert len(rr)==n and len(final)==1
+              assert all(r["native_action"]=="BUY" and r["native_reason"]=="FAST_DIP_ADD_BUY" and r["qty"]>1 for r in rr)
+              f=final[0];assert f["groups"]==n and f["actual_receipts"]==2*n and f["duplicate"]==0 and f["new_orders"]==0 and f["full_economics_unchanged"]
+              assert f["status"]=="TQQQ_NATIVE_JOINT_HOLD_RECORDED" and all(math.isfinite(x) and x>=0 for x in (f["elapsed_ms"],f["writer_held_to_commit_event_ms"]))
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests)"
