@@ -1,0 +1,103 @@
+name: KR DAY_TRADE final source producer and current native BUY birth prerequisite (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-kr-day-final-producer-baseline-0102"]
+permissions:
+  contents: read
+jobs:
+  original-and-v4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact original and approved source, disposable PG
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests)"
+          git worktree add --detach "$RUNNER_TEMP/da" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/test_pb1_entry_plan.py)" = 5689592e0465f983c32df68b21acdb6d3059f775
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/kr/test_kr_frozen_horizon_contract_20261027.py)" = ca9433e6c2039390cace3dc6b729aca9cb10668a
+          test "$(git -C "$RUNNER_TEMP/da" hash-object tests/kr/test_kr_entry_identity_proof_20261027.py)" = 4ddba594d781b901078ba907c5de4c0b5cd6d6db
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/kr/day_trade_v2.py)" = 2170cd59651e2a131f1f92d673ba0e8c050d7510
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/kr/final_entry_contract_proof.py)" = 00bbd9e990c691c0fbbde458df2d6add77c61fdb
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/kr/entry_identity_proof.py)" = c9a754da0b3371699128e0e3b710ab78e736320d
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/trade_plan.py)" = 2aade2a65dd3d840971a2e0e31de2a15c84c03d3
+          test "$(git -C "$RUNNER_TEMP/da" hash-object trader/pb1_engine.py)" = fee878c4333fa162957da17343cb6cde6bfc9a7c
+          test "$(git hash-object trader/kr/day_trade_v2.py)" = 2170cd59651e2a131f1f92d673ba0e8c050d7510
+          test "$(git hash-object trader/kr/final_entry_contract_proof.py)" = 00bbd9e990c691c0fbbde458df2d6add77c61fdb
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_session_runtime.py)" = ced375c19d2ada18d7898e1290f3a80227f64230
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_native_buy_handoff.py)" = f4a8f6853ce30fed306e5169656f10b2f5134cd7
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_session_gate.py)" = ecb38f66524b8c538e3df803945b70aade2f516d
+          test "$(git hash-object trader/compact_core_v4/kr_session_gate.py)" = 852ba0114e910ed35c330be6ab5d714b7ac5d33d
+          test "$(git hash-object trader/compact_core_v4/kr_ack_evidence.py)" = 4762ab61ddd064639785b76fc1c7ca8fa716f19d
+          test "$(git hash-object trader/compact_core_v4/buy_decision_handoff.py)" = df9bac1888c3470d413657f44f86a1fbdf30c546
+          test "$(git hash-object trader/compact_core_v4/kr_session_runtime.py)" = 81f8ed2c253e72f057ab21d22463d9765d004d4a
+          test "$(git hash-object trader/compact_core_v4/kr_receipt_runtime.py)" = fadbf107e8a5cffeff230a01e9f10c737a34b37a
+          python -m pip install -r "$RUNNER_TEMP/da/requirements.txt"
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          mkdir -p "$RUNNER_TEMP/timestamp-font"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" python -c 'import matplotlib.font_manager'
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Original final source producer from exact DA fixture
+        run: |
+          set -euo pipefail
+          SCRIPT="$PWD/validation/cc_v4_kr_day_final_producer_baseline.py"
+          cd "$RUNNER_TEMP/da"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 python -B - <<'PY'
+          import sys,os,pytest
+          def guard(e,a):
+              if e in {"socket.connect","socket.connect_ex","socket.getaddrinfo","socket.sendto","subprocess.Popen","os.system","os.exec","os.spawn","os.posix_spawn"}:raise RuntimeError("NO_EXTERNAL_IO")
+          sys.addaudithook(guard)
+          raise SystemExit(pytest.main(["-q","tests/test_pb1_entry_plan.py","tests/kr/test_kr_frozen_horizon_contract_20261027.py",
+              "tests/kr/test_kr_entry_identity_proof_20261027.py","--junitxml="+os.environ["HOME"]+"/kr422-producer.xml"]))
+          PY
+          python - "$RUNNER_TEMP/kr422-producer.xml" <<'PY'
+          import xml.etree.ElementTree as E,sys
+          c=E.parse(sys.argv[1]).findall(".//testcase")
+          assert len(c)==32 and all(not any(x.find(n) is not None for n in ("failure","error","skipped")) for x in c)
+          print("KR422_ORIGINAL_PRODUCER_FIXTURES",len(c),"original source tests, no real KIS")
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 python -B "$SCRIPT" da "$RUNNER_TEMP/day-producer.json" | tee "$RUNNER_TEMP/producer.log"
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
+      - name: Current actual original native-shaped BUY birth read-only and official clock controls
+        run: |
+          set -euo pipefail
+          for pg in 0 1; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" MPLCONFIGDIR="$RUNNER_TEMP/timestamp-font" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG="$pg" python -B validation/cc_v4_kr_day_final_producer_baseline.py v4 "$RUNNER_TEMP/day-producer.json" | tee -a "$RUNNER_TEMP/producer.log"
+          done
+          python - "$RUNNER_TEMP/producer.log" <<'PY'
+          import json,sys
+          da=[json.loads(l.split("KR422_PRODUCER_DA ",1)[1]) for l in open(sys.argv[1]) if l.startswith("KR422_PRODUCER_DA ")]
+          rows=[json.loads(l.split("KR422_PRODUCER_V4 ",1)[1]) for l in open(sys.argv[1]) if l.startswith("KR422_PRODUCER_V4 ")]
+          assert len(da)==1 and da[0]["count"]==6 and da[0]["day"]==4 and da[0]["swing"]==2 and da[0]["proofs"]==6 and da[0]["malformed"]==24 and da[0]["clock_cases"]==9 and not da[0]["authenticated"]
+          assert len(rows)==2 and {x["backend"] for x in rows}=={"sqlite","postgresql"} and all(x["archive_sha"]==da[0]["sha256"] for x in rows)
+          assert all(x["style"]=="ENTRY_PULLBACK" and x["app_qty"]==2 and x["app_gross"]=="49" and x["receipts"]==x["evidence"]==2 and x["clock_controls"]==10 and not any(x[k] for k in ("current_source_authenticated","common_final_candidate","day_proof_injected","actual_order_authority")) for x in rows)
+          print("KR422_SOURCE_PREREQUISITE",6,2,"actual original final producer and distinct current BUY proof gap, no authenticated source or authority")
+          PY
+          test -z "$(git diff HEAD -- trader migrations tests scripts)"
