@@ -156,6 +156,9 @@ def da():
             mapped,*_=p._map_precomputed_candidate_row(code)
             mapped["current_price"]=quote["ask"] # exact same synthetic quote, not final qualification
             style=str(mapped["entry_style_selected"]).upper()
+            # Exact original PB1 pre-submit timing normalization. Keep raw
+            # selected style for setup evaluation and never invent a winner.
+            timing_style="ENTRY_"+style if style in {"PULLBACK","MOMENTUM","BREAKOUT"} else style
             setup,reasons,setup_meta=p._evaluate_final30_entry_setup(code,mapped,market=str(cell["market"]))
             proof=ob.save_opening_proof(env="practice",account_scope=SCOPE,code=code,now=NOW,raw_bars=raw,vwap=None,vwap_source="UNKNOWN")
             stored=ob.load_opening_proof(env="practice",account_scope=SCOPE,code=code,now=NOW)
@@ -163,21 +166,23 @@ def da():
             # No authenticated intraday trigger is invented; source geometry
             # cannot establish the original final BUY/management contract.
             pivot=mapped.get("pivot") or mapped.get("breakout_pivot_price")
-            args=dict(style=style,rows=stored["bars"],now=NOW,vwap=None,vwap_verified=False,pivot=pivot,trigger_ok=False,setup_ok=bool(setup),order_price=float(quote["ask"]))
+            args=dict(style=timing_style,rows=stored["bars"],now=NOW,vwap=None,vwap_verified=False,pivot=pivot,trigger_ok=False,setup_ok=bool(setup),order_price=float(quote["ask"]))
             legacy=ob.evaluate_price_aware_entry(**args)
             assert ob.active_entry_policy("practice")=="US_ALIGNED_V2"
-            active=ob.evaluate_proof_for_candidate(env="practice",account_scope=SCOPE,code=code,now=NOW,style=style,setup_ok=bool(setup),trigger_ok=False,pivot=pivot,order_price=float(quote["ask"]))
+            active=ob.evaluate_proof_for_candidate(env="practice",account_scope=SCOPE,code=code,now=NOW,style=timing_style,setup_ok=bool(setup),trigger_ok=False,pivot=pivot,order_price=float(quote["ask"]))
             live=None
             if active.get("entry_policy")=="US_ALIGNED_V2" and active.get("state")=="READY_SHADOW":
                 live=validate_live_quote(code=code,timing=active,quote=quote,now=NOW,order_price=float(quote["ask"]))
-            vectors.append(dict(code=code,tier="HOT" if code in pub["hot"] else "WARM",style=style,setup=bool(setup),setup_reasons=reasons,raw=raw,fixture_metadata=meta,stored=stored["bars"],quote=quote,pivot=pivot,legacy=legacy,active=active,live=live))
+            if timing_style in ob.STYLES:
+                assert legacy["state"]!="NOT_APPLICABLE" and active["state"]!="NOT_APPLICABLE"
+            vectors.append(dict(code=code,tier="HOT" if code in pub["hot"] else "WARM",style=style,timing_style=timing_style,setup=bool(setup),setup_reasons=reasons,raw=raw,fixture_metadata=meta,stored=stored["bars"],quote=quote,pivot=pivot,legacy=legacy,active=active,live=live))
         cold=next(x for x in bycode if x not in pub["hot"]+pub["warm"])
         assert pq.locked_new_entry_reason(date=str(DAY),account_scope=SCOPE,code=cold,now=NOW)=="KR_PREP_LOCK_OUTSIDE_HOT_WARM"
         assert pq.locked_new_entry_reason(date=str(DAY),account_scope=SCOPE,code=pub["hot"][0],now=OPEN.replace(minute=29))=="KR_PREP_LOCK_OPENING_30MIN"
         assert pq.load_prep_collection(date=str(DAY),account_scope=SCOPE,now=NOW+timedelta(minutes=1))["universe_hash"]==lock["universe_hash"]
         payload=to_jsonable(dict(day=str(DAY),asof=str(ASOF),now=NOW.isoformat(),scope=SCOPE,epoch=EPOCH,derived=120,final=30,locked=10,source_contract_hash=info["contract_hash"],vectors=vectors,synthetic=True,operating_authority=False))
         OUT.write_text(canonical(payload))
-        print("KR_S11_DA_ORIGINAL",canonical(dict(hash=sha(payload),styles=dict(Counter(x["style"] for x in vectors)),setup=sum(x["setup"] for x in vectors),states=[(x["style"],x["setup"],x["legacy"]["state"],x["active"]["state"],x["active"].get("entry_policy"),x["legacy"].get("reason"),x["active"].get("reason")) for x in vectors],no_orders=True)))
+        print("KR_S11_DA_ORIGINAL",canonical(dict(hash=sha(payload),styles=dict(Counter(x["style"] for x in vectors)),setup=sum(x["setup"] for x in vectors),setup_reasons=[(x["code"],x["setup_reasons"]) for x in vectors],states=[(x["style"],x["timing_style"],x["setup"],x["legacy"]["state"],x["active"]["state"],x["active"].get("entry_policy"),x["legacy"].get("reason"),x["active"].get("reason")) for x in vectors],no_orders=True)))
     finally:
         no_orders();engine.dispose()
 
@@ -200,9 +205,9 @@ def v4():
         q=adapt_native_quote(x["quote"],scope=scope,symbol=code,expected_generation="synthetic-kr-ws",local_sequence=1)
         assert q is not None
         item=BoundDecisionInput(Lane.ENTRY,b.event,bar=b,window=win.snapshot())
-        d=evaluate_kr_entry_advisory(item,quote=q,now=NOW,style=x["style"],vwap=None,vwap_verified=False,pivot=x["pivot"],trigger_ok=False,setup_ok=x["setup"],order_price=float(q.ask),native_price_field="ask")
+        d=evaluate_kr_entry_advisory(item,quote=q,now=NOW,style=x["timing_style"],vwap=None,vwap_verified=False,pivot=x["pivot"],trigger_ok=False,setup_ok=x["setup"],order_price=float(q.ask),native_price_field="ask")
         assert d==x["legacy"],(code,d,x["legacy"])
-        results.append(dict(code=code,style=x["style"],setup=x["setup"],common_v1_equal=True,legacy_state=d["state"],legacy_reason=d.get("reason"),active_state=x["active"]["state"],active_reason=x["active"].get("reason"),active_policy=x["active"].get("entry_policy"),native_live_quote_state=(x["live"] or {}).get("state"),authoritative_order=False))
+        results.append(dict(code=code,style=x["style"],timing_style=x["timing_style"],setup=x["setup"],common_v1_equal=True,legacy_state=d["state"],legacy_reason=d.get("reason"),active_state=x["active"]["state"],active_reason=x["active"].get("reason"),active_policy=x["active"].get("entry_policy"),native_live_quote_state=(x["live"] or {}).get("state"),authoritative_order=False))
     print("KR_S11_V4_COMPARISON",canonical(dict(input_hash=sha(p),vectors=results,common_v1_equal=len(results),active_policy_equivalence_claim=False,account_sizing_submit_unproven=True,order_authority=False)))
 
 if MODE=="da":da()
