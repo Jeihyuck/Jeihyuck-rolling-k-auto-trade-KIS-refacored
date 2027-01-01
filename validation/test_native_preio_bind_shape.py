@@ -44,7 +44,28 @@ class NativeNegative(ActualProfile):
         old_journals.append(b[1]);self.assertEqual([],fake.requests)
         # Denied prior to arm, then restored exact source, same reservation
         # can be armed once. No old result survives.
-        d=link(2);block_receipt(d[3])
+        d=link(2)
+        # Genuine schema adverse rows, not real orders. Other account same
+        # symbol must not inhibit; KR same physical second active must inhibit.
+        foreign=sha256(b"synthetic-foreign-account").hexdigest()
+        foreign_attempt="synthetic-foreign-active-"+d[3]
+        foreign_digest=sha256(("synthetic-foreign-pending:"+d[3]).encode()).hexdigest()
+        foreign_values=dict(attempt_id=foreign_attempt,market=self.scope.market,account=foreign,symbol=d[3],
+            action_key=sha256(("foreign-action:"+d[3]).encode()).hexdigest(),writer_term=1,client_key=foreign_attempt,
+            requested=1,filled=0,terminal=False)
+        with self.engine.begin() as c:
+            c.execute(g.reservations.insert().values(**foreign_values))
+            c.execute(g.receipts.insert().values(market=self.scope.market,account=foreign,symbol=d[3],
+                attempt_id=foreign_attempt,digest=foreign_digest,body={},state="PENDING"))
+        if self.scope.market=="KR":
+            same="synthetic-same-physical-active-"+d[3]
+            with self.engine.begin() as c:c.execute(g.reservations.insert().values(**(foreign_values|dict(
+                attempt_id=same,account=self.account,client_key=same,action_key=sha256(same.encode()).hexdigest()))))
+            self.assertIsNone(self.rt.arm_sell(identity=d[0],symbol=d[3],attempt_id=d[1],writer_term=1,
+                custody_snapshot_id=self.snapshots[d[3]],verified_fresh_quote=True))
+            with self.engine.begin() as c:self.assertEqual(1,c.execute(g.reservations.delete().where(
+                g.reservations.c.attempt_id==same)).rowcount)
+        block_receipt(d[3])
         self.assertIsNone(self.rt.arm_sell(identity=d[0],symbol=d[3],attempt_id=d[1],writer_term=1,
             custody_snapshot_id=self.snapshots[d[3]],verified_fresh_quote=True))
         with self.engine.connect() as c:
@@ -52,6 +73,10 @@ class NativeNegative(ActualProfile):
         restore_receipt(d[3]);p=self.arm(d)
         self.assertEqual("FAKE_ACK_OBSERVED",self.rt.dispatch_sell_fake(p,fake,verified_fresh_quote=True))
         self.settle(d,3)
+        with self.engine.connect() as c:
+            row=c.execute(sa.select(g.reservations).where(g.reservations.c.attempt_id==foreign_attempt)).mappings().one()
+            self.assertTrue(all(row[k]==v for k,v in foreign_values.items()))
+            self.assertEqual("PENDING",c.execute(sa.select(g.receipts.c.state).where(g.receipts.c.digest==foreign_digest)).scalar_one())
         # Original locks must be real and remain held throughout the
         # original synchronous fake callback; no early release or authority.
         x=link(3);p=self.arm(x);entered=Event();release=Event()
@@ -97,7 +122,7 @@ class NativeNegative(ActualProfile):
             self.assertEqual([(10,Decimal(940 if self.scope.market=="KR" else 930))]*len(healthy),
                 c.execute(sa.select(applications.c.applied_qty,applications.c.applied_notional)).all())
         print("NATIVE_FINAL_SEND_NEGATIVE",dict(market=self.scope.market,n=n,fresh_pending=True,
-            active_attempt_changed=True,prearm_restored=True,source_revoked=True,actual_pg_locks=5,
+            active_attempt_changed=True,prearm_restored=True,source_revoked=True,actual_pg_locks=5,foreign_scope_untouched=True,kr_second_active_denied=self.scope.market=='KR',
             retained_journals=3,healthy_orders=len(healthy),duplicate=0),flush=True)
     def case(self,market):
         n=int(os.environ["CC_V4_SEND_BLOCK_LOAD"])
