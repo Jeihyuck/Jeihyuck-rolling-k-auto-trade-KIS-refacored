@@ -35,6 +35,7 @@ THRESHOLDS=dict(min_opening_bars=30,min_rr=1.5,max_stop_distance=.025,max_spread
 PREP=dict(breakout_pivot_price=100.2,timing_target_reference=110)
 class NativeRebuildBaseline(unittest.TestCase):
     setUp=fixture.BuyCashGateTest.setUp
+    count=fixture.BuyCashGateTest.count
     def tearDown(self):
         if hasattr(self,"rt"):self.rt.metadata.drop_all(self.engine)
         fixture.BuyCashGateTest.tearDown(self)
