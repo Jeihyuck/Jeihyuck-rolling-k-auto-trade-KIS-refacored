@@ -102,7 +102,7 @@ def da():
             return dict(market="KOSPI",code=code,date=days[i],open=px,high=hi,low=lo,close=px,volume=v,value=px*v,source="SYNTHETIC_S11_OFFLINE")
         with engine.begin() as c:
             for code in codes+benchmarks:c.execute(schema.price_daily.insert(),[shape(code,i) for i in range(260)])
-            c.execute(schema.trading_epochs.insert().values(trading_epoch_id=EPOCH,env="practice",account_id=SCOPE,status="ACTIVE",reason="S11 synthetic offline only"))
+            c.execute(schema.trading_epochs.insert().values(trading_epoch_id=EPOCH,env="practice",account_id=SCOPE,status="ACTIVE",reason="S11 synthetic offline only",started_at=OPEN.replace(hour=7,minute=30),created_at=OPEN.replace(hour=7,minute=30)))
         n=mc.compute_and_store_derived_minervini(engine=engine,symbols=codes,env="practice",as_of=ASOF,lookback_days=520,symbol_markets={x:"KOSPI" for x in codes})
         assert n==120,n
         derived=DerivedMinerviniRepo(engine).load_derived(env="practice",as_of=ASOF,allow_fallback=False)
@@ -132,6 +132,13 @@ def da():
             assert abs(float(r["score_final"])-float(original["score_final"]))<1e-6
         tmp=ROOT/"kr-s11-synthetic"
         tmp.mkdir(exist_ok=True);art.ROOT=tmp;pq.repo_root=lambda:tmp
+        # Explicit synthetic publication clock, not host Jan wall time.
+        class FixturePublicationClock(datetime):
+            @classmethod
+            def now(cls,tz=None):
+                t=OPEN.replace(hour=8,minute=0)
+                return t.astimezone(tz) if tz else t.replace(tzinfo=None)
+        art.datetime=FixturePublicationClock
         # External broker account authentication absent. Exact local fixture
         # provenance is checked, not represented as operating eligibility.
         pq._current_sha=lambda:DA
@@ -165,24 +172,30 @@ def da():
             assert stored and len(stored["bars"])==46 and not stored["source_conflicts"]
             # No authenticated intraday trigger is invented; source geometry
             # cannot establish the original final BUY/management contract.
-            pivot=mapped.get("pivot") or mapped.get("breakout_pivot_price")
+            pivot=mapped.get("pivot") # same exact original pre-submit input
             args=dict(style=timing_style,rows=stored["bars"],now=NOW,vwap=None,vwap_verified=False,pivot=pivot,trigger_ok=False,setup_ok=bool(setup),order_price=float(quote["ask"]))
             legacy=ob.evaluate_price_aware_entry(**args)
             assert ob.active_entry_policy("practice")=="US_ALIGNED_V2"
-            active=ob.evaluate_proof_for_candidate(env="practice",account_scope=SCOPE,code=code,now=NOW,style=timing_style,setup_ok=bool(setup),trigger_ok=False,pivot=pivot,order_price=float(quote["ask"]))
+            assert os.getenv("KR_PB1_ADAPTIVE_ENTRY_V3_ENABLED")=="1"
+            proof_args=dict(env="practice",account_scope=SCOPE,code=code,now=NOW,style=timing_style,setup_ok=bool(setup),trigger_ok=False,pivot=pivot,order_price=float(quote["ask"]))
+            active=ob.evaluate_proof_for_candidate(**proof_args)
+            # Actual explicit rollback mode, not a renamed launcher default.
+            os.environ["KR_PB1_ADAPTIVE_ENTRY_V3_ENABLED"]="0"
+            try:active_v2=ob.evaluate_proof_for_candidate(**proof_args)
+            finally:os.environ["KR_PB1_ADAPTIVE_ENTRY_V3_ENABLED"]="1"
             live=None
             if active.get("entry_policy")=="US_ALIGNED_V2" and active.get("state")=="READY_SHADOW":
                 live=validate_live_quote(code=code,timing=active,quote=quote,now=NOW,order_price=float(quote["ask"]))
             if timing_style in ob.STYLES:
                 assert legacy["state"]!="NOT_APPLICABLE" and active["state"]!="NOT_APPLICABLE"
-            vectors.append(dict(code=code,tier="HOT" if code in pub["hot"] else "WARM",style=style,timing_style=timing_style,setup=bool(setup),setup_reasons=reasons,raw=raw,fixture_metadata=meta,stored=stored["bars"],quote=quote,pivot=pivot,legacy=legacy,active=active,live=live))
+            vectors.append(dict(code=code,tier="HOT" if code in pub["hot"] else "WARM",style=style,timing_style=timing_style,setup=bool(setup),setup_reasons=reasons,raw=raw,fixture_metadata=meta,stored=stored["bars"],quote=quote,pivot=pivot,legacy=legacy,active=active,active_v2=active_v2,live=live))
         cold=next(x for x in bycode if x not in pub["hot"]+pub["warm"])
         assert pq.locked_new_entry_reason(date=str(DAY),account_scope=SCOPE,code=cold,now=NOW)=="KR_PREP_LOCK_OUTSIDE_HOT_WARM"
         assert pq.locked_new_entry_reason(date=str(DAY),account_scope=SCOPE,code=pub["hot"][0],now=OPEN.replace(minute=29))=="KR_PREP_LOCK_OPENING_30MIN"
         assert pq.load_prep_collection(date=str(DAY),account_scope=SCOPE,now=NOW+timedelta(minutes=1))["universe_hash"]==lock["universe_hash"]
         payload=to_jsonable(dict(day=str(DAY),asof=str(ASOF),now=NOW.isoformat(),scope=SCOPE,epoch=EPOCH,derived=120,final=30,locked=10,source_contract_hash=info["contract_hash"],vectors=vectors,synthetic=True,operating_authority=False))
         OUT.write_text(canonical(payload))
-        print("KR_S11_DA_ORIGINAL",canonical(dict(hash=sha(payload),styles=dict(Counter(x["style"] for x in vectors)),setup=sum(x["setup"] for x in vectors),setup_reasons=[(x["code"],x["setup_reasons"]) for x in vectors],states=[(x["style"],x["timing_style"],x["setup"],x["legacy"]["state"],x["active"]["state"],x["active"].get("entry_policy"),x["legacy"].get("reason"),x["active"].get("reason")) for x in vectors],no_orders=True)))
+        print("KR_S11_DA_ORIGINAL",canonical(dict(hash=sha(payload),styles=dict(Counter(x["style"] for x in vectors)),setup=sum(x["setup"] for x in vectors),setup_reasons=[(x["code"],x["setup_reasons"]) for x in vectors],states=[(x["style"],x["timing_style"],x["setup"],x["legacy"]["state"],x["active"]["state"],x["active"].get("entry_policy"),x["legacy"].get("reason"),x["active"].get("reason"),x["active_v2"]["state"],x["active_v2"].get("reason")) for x in vectors],no_orders=True)))
     finally:
         no_orders();engine.dispose()
 
@@ -207,7 +220,7 @@ def v4():
         item=BoundDecisionInput(Lane.ENTRY,b.event,bar=b,window=win.snapshot())
         d=evaluate_kr_entry_advisory(item,quote=q,now=NOW,style=x["timing_style"],vwap=None,vwap_verified=False,pivot=x["pivot"],trigger_ok=False,setup_ok=x["setup"],order_price=float(q.ask),native_price_field="ask")
         assert d==x["legacy"],(code,d,x["legacy"])
-        results.append(dict(code=code,style=x["style"],timing_style=x["timing_style"],setup=x["setup"],common_v1_equal=True,legacy_state=d["state"],legacy_reason=d.get("reason"),active_state=x["active"]["state"],active_reason=x["active"].get("reason"),active_policy=x["active"].get("entry_policy"),native_live_quote_state=(x["live"] or {}).get("state"),authoritative_order=False))
+        results.append(dict(code=code,style=x["style"],timing_style=x["timing_style"],setup=x["setup"],common_v1_equal=True,legacy_state=d["state"],legacy_reason=d.get("reason"),active_state=x["active"]["state"],active_reason=x["active"].get("reason"),active_policy=x["active"].get("entry_policy"),active_v2_rollback_state=x["active_v2"]["state"],active_v2_rollback_reason=x["active_v2"].get("reason"),native_live_quote_state=(x["live"] or {}).get("state"),authoritative_order=False))
     print("KR_S11_V4_COMPARISON",canonical(dict(input_hash=sha(p),vectors=results,common_v1_equal=len(results),active_policy_equivalence_claim=False,account_sizing_submit_unproven=True,order_authority=False)))
 
 if MODE=="da":da()

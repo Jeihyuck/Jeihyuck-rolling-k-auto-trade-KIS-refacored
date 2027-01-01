@@ -109,6 +109,11 @@
       "ref": "d232515e7375610fc4e94e9bcbdd788dbb818827",
       "path": "trader/kr/entry_opportunity_v2.py",
       "blob": "7e24b67885b08769cfb70c6af5eb3fef3da1810e"
+    },
+    {
+      "ref": "206e2604104f1d5dd9d1e824fb200cf9ad9238f2",
+      "path": "trader/kr/entry_opportunity_v3.py",
+      "blob": "e23329e16037db9bf0d9509720e6340931d1716c"
     }
   ],
   "synthetic": true,
@@ -118,6 +123,6 @@
     "external native source",
     "current account/risk/sizing",
     "final original intent/contract/submit",
-    "active V2 parity"
+    "active V2+V3 launcher-default parity"
   ]
 }
