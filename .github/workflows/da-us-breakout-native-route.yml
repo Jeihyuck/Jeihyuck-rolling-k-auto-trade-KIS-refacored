@@ -99,8 +99,8 @@ jobs:
               r=ET.parse(p/f"chase-da-{arm}.xml")
               assert len(r.findall(".//testcase"))==6 and not r.findall(".//error") and not r.findall(".//failure") and not r.findall(".//skipped")
           a,b=[read(x,"DA_CHASE_NATIVE_ROUTE ") for x in ("old","fixed")]
-          assert [c["posts"] for c in a["cases"]]==[1,1,1,0]
-          assert [c["posts"] for c in b["cases"]]==[0,1,1,0]
+          assert [c["posts"] for c in a["cases"]]==[1,1,1,1,1,0]
+          assert [c["posts"] for c in b["cases"]]==[0,0,1,1,1,0]
           for prefix in ("DA_CHASE_PENDING_REOPEN ","DA_CHASE_ACK_REOPEN ","DA_CHASE_STYLE_RELABEL "):
               for arm in ("old","fixed"):print(prefix+json.dumps(read(arm,prefix),sort_keys=True))
           a,b=[read(x,"DA_CHASE_ROUTE_PERF ") for x in ("old","fixed")]

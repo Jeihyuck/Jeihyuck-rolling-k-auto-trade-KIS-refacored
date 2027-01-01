@@ -50,6 +50,11 @@ def make(kind,module,*,suffix=""):
     family,d,price=decision(module,kind)
     intent=fixture.intent_for(("AMGN","NASDAQ",2,price),suffix)
     intent["entry_style_selected"]=family;intent["entry_reason"]=family
+    # The actual producer signs only its exact ENTRY family placeholder;
+    # the actual router must bind the canonical final cycle in the PG txn.
+    intent["position_lifecycle_id"]="ENTRY:US_STANDARD:AMGN"
+    intent["meta"]["position_lifecycle_id"]="ENTRY:US_STANDARD:AMGN"
+    intent.pop("position_cycle_id",None);intent["meta"].pop("position_cycle_id",None)
     intent["meta"]["entry_style_selected"]=family
     # Original actual producer signing API; only original synthetic raw
     # evidence and exact router-scope fixture fields are supplied.
@@ -129,6 +134,7 @@ def check_result(engine,result,posts,state,*,allow):
     if allow:
         assert status=="ACK",result
         assert len(posts)==1 and state["ws"]==1,(posts,state,result)
+        assert posts[0]["OVRS_ORD_UNPR"]==f"{result['intent']['limit_price']:.2f}"
         assert len(rows(engine,"us_orders"))==1
         order=rows(engine,"us_orders")[0]
         assert order["symbol"]=="AMGN" and int(order["qty_requested"])==2
@@ -151,11 +157,14 @@ def test_exact_native_route_boundary(amgn_pg_engine,monkeypatch,tmp_path):
     # and fresh same-function within-chase permit and old unrelated family.
     for name,kind,producer,stale,allow in (
         ("original_cross","cross",old,False,ARM=="old"),
+        ("new_cross_moved","cross",op,False,ARM=="old"),
+        ("new_cross_cent","cross",op,False,True),
         ("fresh_safe","safe",op,False,True),
         ("fresh_pullback","pullback",op,False,True),
         ("stale_safe","safe",op,True,False),
     ):
         reset(name);state["quote"]=fresh(kind,stale=stale)
+        if name=="new_cross_cent":state["quote"]=dict(last=96.26,bid=96.21,ask=96.26,received_at=NOW.timestamp()-1)
         intent=make(kind,producer,suffix=name)
         original_proof=copy.deepcopy(intent["meta"]["us_entry_opportunity_v1"])
         result,ms=route(intent);status=check_result(engine,result,posts,state,allow=allow)
@@ -198,7 +207,8 @@ def test_exact_native_restart_pending_and_ack(amgn_pg_engine,monkeypatch,tmp_pat
     monkeypatch.setattr(repos,"release_execution_action_before_submit",restarted.release_before_submit)
     for k in ("_SENT_ORDER_KEYS","_BLOCKED_INTENT_KEYS","_CASH_EXHAUSTED_TICKS","_CASH_UNAVAILABLE_TICKS"):monkeypatch.setattr(router,k,set())
     replay=copy.deepcopy(intent);replay["meta"]=copy.deepcopy(stored["meta"])
-    replay["submit_attempt_id"]=stored["meta"]["submit_attempt_id"]
+    for key in ("env","broker_account_hash","trading_epoch_id","portfolio_epoch_id","position_cycle_id","position_lifecycle_id","submit_attempt_id"):
+        replay[key]=stored["meta"][key]
     replay["limit_price"]=saved_limit
     result,ms=route(replay)
     assert result["status"]!="ACK" and not posts and not rows(engine,"us_orders") and not rows(engine,"us_fills"),result
