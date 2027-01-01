@@ -166,7 +166,8 @@ def snapshot(e):
         """)).all()
         events=c.execute(sa.text("""
             SELECT client_order_key,event_type,cumulative_filled_qty,payload->>'settlement_atomic'
-            FROM us_order_events ORDER BY client_order_key,event_type
+            FROM us_order_events ORDER BY client_order_key,event_type,
+                cumulative_filled_qty NULLS FIRST,(payload->>'settlement_atomic') NULLS FIRST
         """)).all()
         balances=c.execute(sa.text("SELECT symbol,qty,avg_cost,current_px FROM us_positions ORDER BY symbol")).all()
         return claims,attempts,orders,fills,stages,events,balances
