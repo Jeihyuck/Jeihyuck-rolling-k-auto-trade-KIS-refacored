@@ -177,9 +177,9 @@ def benchmark():
     # Fixed warmups and balanced pseudorandom paired block order.
     for arms in (("old","fixed"),("fixed","old")):
         for a in arms:run(a)
-    order=[("old","fixed")]*15+[("fixed","old")]*15
-    random.Random(20270102+n).shuffle(order)
-    for idx,arms in enumerate(order):
+    schedule=[("old","fixed")]*15+[("fixed","old")]*15
+    random.Random(20270102+n).shuffle(schedule)
+    for idx,arms in enumerate(schedule):
         pair=[run(a) for a in arms]
         assert pair[0]["digest"]==pair[1]["digest"] and pair[0]["fake_gets"]==pair[1]["fake_gets"]
         for x in pair:rows.append(dict(n=n,slot=idx,**x))

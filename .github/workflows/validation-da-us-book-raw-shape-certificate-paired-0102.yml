@@ -1,0 +1,91 @@
+name: "DA complete original book raw shape certificate (validation only)"
+on:
+  push:
+    branches: ["validation-da-us-book-raw-shape-certificate-paired-0102"]
+permissions:
+  contents: read
+jobs:
+  paired-source:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5, 10, 15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: "Thirty balanced same-source real-client fake HTTP pairs, strict"
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations)" = ""
+          test "$(git hash-object validation/test_da_us_book_raw_shape_candidate_0102.py)" = 09e2a1af40fdab026111a5dc5d0ba56aff637d55
+          test "$(git hash-object validation/source/da_us_book_shape_kis_us_client_0102.py)" = 46acf5b1aee42e4157b2c345399bfe1a414b7f89
+          old="$RUNNER_TEMP/old"; fixed="$RUNNER_TEMP/fixed"; current="$PWD"
+          git worktree add --detach "$old" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          git worktree add --detach "$fixed" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          test "$(git hash-object "$old/trader/us/execution/kis_us_client.py")" = eb5e015fbeb40570a34afa7f9152f97280985a76
+          test "$(git hash-object "$fixed/trader/us/execution/kis_us_client.py")" = eb5e015fbeb40570a34afa7f9152f97280985a76
+          test "$(git hash-object "$old/trader/us/data_provider.py")" = ec198436df380983a2519def9ca1f1e05a800b4c
+          test "$(git hash-object "$fixed/trader/us/data_provider.py")" = ec198436df380983a2519def9ca1f1e05a800b4c
+          test "$(git hash-object "$old/trader/us/execution/historical_tp_resolution.py")" = 3c12e2c102ce65f3dd2cf2c2313defa10f8bfcb9
+          test "$(git hash-object "$fixed/trader/us/execution/historical_tp_resolution.py")" = 3c12e2c102ce65f3dd2cf2c2313defa10f8bfcb9
+          test "$(git hash-object "$old/tests/us/test_trading_epoch_broker_pagination.py")" = 5c49e4003325f36cfb697a3e2afc229232559b05
+          test "$(git hash-object "$fixed/tests/us/test_trading_epoch_broker_pagination.py")" = 5c49e4003325f36cfb697a3e2afc229232559b05
+          test "$(git hash-object "$old/tests/us/test_us_historical_tp_completion_20261119.py")" = c88ca420c139b87bc4414892f4c53c68be6a94c4
+          test "$(git hash-object "$fixed/tests/us/test_us_historical_tp_completion_20261119.py")" = c88ca420c139b87bc4414892f4c53c68be6a94c4
+          test "$(git hash-object "$old/tests/us/test_us_provider_order_status.py")" = bf44a5dace12bd7947fc2a8e43a1e78e58249611
+          test "$(git hash-object "$fixed/tests/us/test_us_provider_order_status.py")" = bf44a5dace12bd7947fc2a8e43a1e78e58249611
+          cp validation/source/da_us_book_shape_kis_us_client_0102.py "$fixed/trader/us/execution/kis_us_client.py"
+          test "$(git hash-object "$fixed/trader/us/execution/kis_us_client.py")" = 46acf5b1aee42e4157b2c345399bfe1a414b7f89
+          test "$(git -C "$fixed" diff --name-only)" = "trader/us/execution/kis_us_client.py"
+          for root in "$old" "$fixed"; do
+            cp validation/test_da_us_book_raw_shape_candidate_0102.py "$root/tests/us/"
+            test "$(git hash-object "$root/tests/us/test_da_us_book_raw_shape_candidate_0102.py")" = 09e2a1af40fdab026111a5dc5d0ba56aff637d55
+          done
+          python -m pip install -r "$old/requirements.txt" SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 pytest
+          cat > "$RUNNER_TEMP/guard.py" <<'PY'
+          import sys,os
+          def guard(event,args):
+              if event.startswith("socket."):raise AssertionError("network denied")
+              if event=="subprocess.Popen":
+                  argv=args[1]
+                  if isinstance(argv,(list,tuple)) and argv and str(argv[0]).split("/")[-1]=="fc-list" and len(argv)>1 and (argv[1]=="--help" or str(argv[1]).startswith("--format")):
+                      return
+                  raise AssertionError("process denied")
+              if event in ("os.system","os.posix_spawn","os.exec","os.fork","os.forkpty"):raise AssertionError("process denied")
+          sys.addaudithook(guard)
+          from pathlib import Path
+          import pytest
+          assert all(os.environ.get(k)==v for k,v in dict(KIS_ENV="practice",KIS_HTTP_BLOCK="1",DRY_RUN="1",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0",PYTHON_DOTENV_DISABLED="1").items())
+          from trader.us.execution import kis_us_client,historical_tp_resolution
+          from trader.us import data_provider
+          from tests.us import test_da_us_book_raw_shape_candidate_0102 as fixture
+          for mod in (kis_us_client,historical_tp_resolution,data_provider,fixture):
+              assert Path(mod.__file__).resolve().is_relative_to(Path.cwd())
+          def after_import(event,args):
+              if event=="subprocess.Popen":raise AssertionError("post-import subprocess denied")
+          sys.addaudithook(after_import)
+          mode=os.environ["MODE"]
+          if mode=="bench":
+              fixture.benchmark()
+          elif mode=="shape":
+              raise SystemExit(pytest.main(["-q","-s","tests/us/test_da_us_book_raw_shape_candidate_0102.py"]))
+          else:
+              from unittest.mock import patch
+              with patch.object(kis_us_client,"kis_http_block_enabled",return_value=False):
+                  raise SystemExit(pytest.main(["-q","-s","tests/us/test_trading_epoch_broker_pagination.py",
+                    "tests/us/test_us_provider_order_status.py",
+                    "tests/us/test_us_historical_tp_completion_20261119.py::test_original_day_positive_witness_and_no_target_sell_proves_no_accepted_order",
+                    "tests/us/test_us_historical_tp_completion_20261119.py::test_missing_or_incomplete_history_never_releases_a_fence",
+                    "tests/us/test_us_historical_tp_completion_20261119.py::test_target_sell_cannot_be_adopted_by_symbol_and_quantity_alone",
+                    "tests/us/test_us_historical_tp_completion_20261119.py::test_provider_requires_fresh_query_evidence_not_previous_success"]))
+          PY
+          (cd "$old"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" KIS_ENV=practice KIS_HTTP_BLOCK=1 DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH="$old" SHAPE_ARM=old MODE=bench BOOK_LOAD=${{ matrix.n }} CANDIDATE_FILE="$fixed/trader/us/execution/kis_us_client.py" python -B "$RUNNER_TEMP/guard.py") 2>&1 | tee "$RUNNER_TEMP/bench.log"
+          test "$(grep -c '^US_BOOK_SHAPE_BENCH_ROW {' "$RUNNER_TEMP/bench.log")" = 60
+          test "$(grep -c '^US_BOOK_SHAPE_BENCH {' "$RUNNER_TEMP/bench.log")" = 1
