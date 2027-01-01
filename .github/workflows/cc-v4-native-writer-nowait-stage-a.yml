@@ -1,0 +1,125 @@
+name: V4 ordinary initial hard-stop writer NOWAIT Stage A
+on:
+  push:
+    branches: ["validation-cc-v4-native-writer-nowait-stage-a-0101"]
+permissions:
+  contents: read
+jobs:
+  native-kr-buy-drain:
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [0,1]
+        load: [5,10,15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+
+      - name: Exact approved predecessor, unchanged physical ownership and economic source
+        run: |
+          set -euo pipefail
+          BASE=d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git diff --name-only "$BASE" HEAD -- trader migrations | wc -l)" = 2
+          for f in trader/compact_core_v4/preio_fence.py trader/compact_core_v4/buy_preio_fence.py trader/compact_core_v4/durable_decision_inbox.py trader/compact_core_v4/kr_session_runtime.py trader/compact_core_v4/us_session_runtime.py tests/compact_core_v4_db/run_isolated.py; do
+            test "$(git rev-parse HEAD:"$f")" = "$(git rev-parse "$BASE":"$f")"
+          done
+          test "$(git rev-parse HEAD:tests/compact_core_v4_db/validation_native_writer_blocked_transport.py)" = "$(git rev-parse 9fe0d5b81cc683e76be8ad8a37f2d208d29795f3:tests/compact_core_v4_db/test_native_writer_blocked_transport.py)"
+          git worktree add --detach "$RUNNER_TEMP/writer-stage-a-old" "$BASE"
+          cp tests/compact_core_v4_db/{validation_native_writer_blocked_transport,test_native_writer_nowait_stage_a}.py "$RUNNER_TEMP/writer-stage-a-old/tests/compact_core_v4_db/"
+          git -C "$RUNNER_TEMP/writer-stage-a-old" diff --exit-code HEAD -- trader migrations
+      - name: Same original blocked callback and exact deferred claim/owner/expiry
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/kr-buy-drain-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          if os.environ["CC_V4_ISOLATED_PG"]=="1":
+              import sqlalchemy as sa
+              engine=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              with engine.connect() as c:
+                  name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                  assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                  ip=ipaddress.IPv4Address(addr)
+                  assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                  assert c.execute(sa.text("select count(*) from information_schema.tables where table_schema='public'")).scalar_one()==0
+              engine.dispose()
+          import validation_native_writer_blocked_transport as baseline
+          import test_native_writer_nowait_stage_a as candidate
+          mode=os.environ["CC_V4_WRITER_STAGE_A_MODE"];n=int(os.environ["CC_V4_SEND_BLOCK_LOAD"])
+          if mode=="baseline":
+              tests=[baseline.NativeWriterContention("test_kr_native_blocked_transport_account_writer"),
+                     baseline.NativeWriterContention("test_us_native_blocked_transport_account_writer")]
+          elif mode=="candidate":
+              tests=[candidate.StageA(x) for x in ("test_kr_block","test_us_block","test_kr_other_lock","test_us_other_lock")]
+              if n==5:tests.extend(candidate.StageANativeOwner(x) for x in ("test_kr_expired_native","test_us_expired_native","test_kr_native_takeover","test_us_native_takeover"))
+          else:tests=[candidate.StageA("test_kr_normal"),candidate.StageA("test_us_normal")]
+          r=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(tests))
+          assert r.testsRun==len(tests) and not r.skipped and r.wasSuccessful()
+          PY
+          run_arm () {
+            ARM=$1; MODE=$2; DIRECTORY="$GITHUB_WORKSPACE"
+            if [ "$ARM" = old ];then DIRECTORY="$RUNNER_TEMP/writer-stage-a-old";fi
+            (
+              cd "$DIRECTORY"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" CC_V4_WRITER_STAGE_A_MODE="$MODE" python -B "$RUNNER_TEMP/kr-buy-drain-run.py"
+            )
+          }
+          if [ "${{ matrix.pg }}" = 1 ];then
+            run_arm old baseline | tee "$RUNNER_TEMP/stage-a-block-old.log"
+            run_arm new candidate | tee "$RUNNER_TEMP/stage-a-block-new.log"
+          fi
+          for rep in 1 2 3;do
+            if [ $(( (rep+${{ matrix.load }} / 5) % 2 )) = 0 ]; then ARMS="old new"; else ARMS="new old";fi
+            for arm in $ARMS;do run_arm "$arm" normal | tee "$RUNNER_TEMP/stage-a-$arm-$rep.log";done
+          done
+          python - "$RUNNER_TEMP" "${{ matrix.load }}" "${{ matrix.pg }}" <<'PY'
+          import ast,sys,math,statistics
+          from pathlib import Path
+          root=Path(sys.argv[1]);n=int(sys.argv[2]);pg=int(sys.argv[3])
+          def read(arm,rep):
+              rows=[ast.literal_eval(x.split("V4_NATIVE_STAGE_A_NORMAL ",1)[1]) for x in (root/f"stage-a-{arm}-{rep}.log").read_text().splitlines() if x.startswith("V4_NATIVE_STAGE_A_NORMAL ")]
+              assert len(rows)==2 and all(r["n"]==r["orders"]==n and r["duplicate"]==0 for r in rows)
+              return {r["market"]:r for r in rows}
+          old=[read("old",r) for r in (1,2,3)];new=[read("new",r) for r in (1,2,3)]
+          for market in ("KR","US"):
+              a=[r[market] for r in old];b=[r[market] for r in new]
+              assert all(x["sql"]==y["sql"] for x,y in zip(a,b))
+              def stats(rs):
+                  xs=sorted(x for r in rs for x in r["samples"])
+                  assert len(xs)==3*n and all(math.isfinite(x) and x>0 for x in xs)
+                  return dict(mean=statistics.mean(xs),p50=statistics.median(xs),p95=xs[math.ceil(.95*len(xs))-1],max=xs[-1],
+                      elapsed=statistics.mean(r["elapsed"] for r in rs),sql=sum(r["sql"] for r in rs))
+              x,y=stats(a),stats(b)
+              print("V4_NATIVE_STAGE_A_NORMAL_PAIRED",dict(n=n,pg=pg,market=market,old=x,new=y,
+                    mean_change_pct=(y["mean"]/x["mean"]-1)*100,p95_change_pct=(y["p95"]/x["p95"]-1)*100,
+                    full_elapsed_change_pct=(y["elapsed"]/x["elapsed"]-1)*100))
+          PY
+      - name: Full existing isolated regression (unchanged gates)
+        if: matrix.load == 5
+        run: |
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/stage-a-full.log"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 python tests/compact_core_v4_db/run_isolated.py > "$LOG" 2>&1 || { tail -180 "$LOG"; exit 1; }
+          tail -45 "$LOG"
