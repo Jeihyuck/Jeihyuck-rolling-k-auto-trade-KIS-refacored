@@ -1,0 +1,13 @@
+# Actual reliability result: strict full-workload HOLD
+
+Exact462ab6fef9e9ddce68ce27c5eaf070fde4b7df80 [run53167255372](https://github.com/Jeihyuck/Jeihyuck-rolling-k-auto-trade-KIS-refacored/actions/runs/53167255372). Independent High static benchmark PASS. Actual all96 fixtures per load (32 blocks ×3, first2 predeclared warmups), every original full economics/SQL outcome equality in all arms, fixed randomized balanced permutations. Unchanged a9bbb product and d232 exact identical A/B source trees. This is new predeclared 30-block reliability protocol, not a rerun/waiver of initial 5 strict failure. Exact jobs164641015891/164641016108/164641016120.
+
+|Ordinary holdings +8 candidates|SQL A/B/candidate|Whole mean ms A/B/candidate|Whole P95 ms A/B/candidate|Old A/B relative mean/P95 discrepancy|Result|
+|---:|---:|---:|---:|---:|---|
+|5|452|523.687 / 515.038 / 513.202|581.508 / 546.534 / 548.564|1.665% / 6.201%|HOLD: strict P95 > lower control by2.030ms|
+|10|537|613.260 / 607.189 / 646.280|892.763 / 795.715 / 1105.446|0.995% / 11.495%|INCONCLUSIVE: old P95 discrepancy >10%; candidate also tail worse|
+|15|622|558.240 / 561.175 / 553.274|626.911 / 617.204 / 603.705|0.524% / 1.561%|PASS both|
+
+Predeclared old-only instability control >5% mean or >10% P95 flags inconclusive. Candidate mean/P95 must be <=both controls. Overall no full-workload non-regression proof. At n5 BUY reserve/arm/dispatch means A/B/candidate 36.943/35.721/35.983,30.220/29.634/28.969,18.496/17.772/17.273ms respectively; affected local phase earlier profiling mean improves, no claim exact overall tail mechanism. n10 large tails are also in initial native HOLD and receipt application phases (not product changes); measurement instability remains real, cannot use that to waive a gate. Actual whole excludes fixture preparation/cleanup but includes original source, independent holds, eight actual timing/frozen policy evaluations, one BUY and one urgent SELL fake, exact partial/full receipts and economic readback. No real KIS/live market/auth or formal acceptance. All raw per-block whole/phase samples and order retained in actual job logs. No further blind rerun/micro-optimization.
+
+Final current disposition a9: actual safety gap reproduced old, candidate 36/36 focused plus6/6 boundary actual cases, full stock758 PG/SQLite+wire5 pass, independent High source PASS. First strict 5 whole gate failed, second higher-reliability result still HOLD5 and INCONCLUSIVE10; no product PR/operating adoption/merge. Separate source and test branches retained. Exact known overflow deny safety merits independent future prioritization, no claim every unassessed quote or externally authenticated owner proof.
