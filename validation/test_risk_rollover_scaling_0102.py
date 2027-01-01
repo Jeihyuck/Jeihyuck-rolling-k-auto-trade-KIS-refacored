@@ -176,6 +176,9 @@ class RiskRolloverScaling(RiskRefreshTests):
             if instrument:
                 sa.event.remove(self.engine,"before_cursor_execute",listener);sa.event.remove(self.engine,"after_cursor_execute",after);sa.event.remove(self.engine,"commit",commit)
         assert not err,err
+        # Exact replay before any sibling economics; existing journal check
+        # precedes unrelated outstanding reservation once cash is still current.
+        assert rol.refresh(p)=="RISK_REFRESH_ALREADY_APPLIED" and self.count(b.risk_refreshes)==1
         if not special:assert durable()==before
         else:
             assert pid==[True] and sellstatus==["RESERVED_NOT_DISPATCH_AUTHORIZED"]
@@ -200,7 +203,9 @@ class RiskRolloverScaling(RiskRefreshTests):
             with self.engine.connect() as db:
                 app=db.execute(sa.select(applications).where(applications.c.side=="SELL")).mappings().one()
                 assert (app["applied_qty"],app["applied_notional"],app["priced_qty"])==(10,Decimal(930),10)
-        assert rol.refresh(p)=="RISK_REFRESH_ALREADY_APPLIED" and self.count(b.risk_refreshes)==1
+        if special:
+            assert cash()["uncertain"]
+            assert rol.refresh(p)=="RISK_REFRESH_WRITER_OR_CASH_STALE" and self.count(b.risk_refreshes)==1
         with self.engine.connect() as db:
             assert db.execute(sa.select(b.slot_budget.c.digest).where(g._where(b.slot_budget,key))).scalar_one()==b2.digest
         if instrument:

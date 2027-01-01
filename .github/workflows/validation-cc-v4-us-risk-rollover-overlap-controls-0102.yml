@@ -1,0 +1,87 @@
+name: US exact lower risk rollover terminal scaling baseline (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-us-risk-rollover-overlap-controls-0102"]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved #527 risk proof and native lifecycle fixture
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts
+          test "$(git hash-object validation/test_risk_rollover_scaling_0102.py)" = 405ff1bc7b3f0790a234bc2d5aa657777d7941e2
+          test "$(git hash-object trader/compact_core_v4/buy_risk_preio.py)" = c73759e5a96ae3839468cab3839ff439c3a4619b
+          test "$(git hash-object trader/compact_core_v4/buy_preio_fence.py)" = 937696dbf38d22ba01d6dea87c733e49b762bcec
+          test "$(git hash-object trader/compact_core_v4/buy_cash_gate.py)" = f1a7b53a0889cb5e9564c8fee24b0cc92a613deb
+          test "$(git hash-object trader/compact_core_v4/us_prepared_protection.py)" = 091b343f927d75e74cdbc83b97722a5d7a26f4b1
+          test "$(git hash-object tests/compact_core_v4_db/test_buy_risk_preio.py)" = 8f27bd124e13a516e03668377eaddb165a31a3db
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object tests/compact_core_v4_db/test_us_verified_entry_policy.py)" = 1ce20f6dfe9814ac727ec515f16082d0c0a25e0e
+          test "$(git hash-object trader/compact_core_v4/entry_risk_refresh.py)" = dd6deea5b273870baf2db5abf6beb5eea12ed1c2
+          test "$(git hash-object tests/compact_core_v4_db/test_entry_risk_refresh.py)" = 7e7960f0007b6f82dedfc60948e2252608b68e46
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Actual managed BUY arm/final risk phases with native receipts
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_risk_rollover_scaling_0102 import RiskRolloverScaling
+          def run(mode,k,slot):
+              os.environ["CC_V4_RISK_ROLL_MODE"]=mode;os.environ["CC_V4_RISK_ROLL_ORDERS"]=str(k);os.environ["CC_V4_RISK_ROLL_SLOT"]=str(slot)
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([RiskRolloverScaling("test_actual_terminal_groups")]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          run("overlap",8,0);run("corrupt",8,0)
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_SEND_BLOCK_LOAD="${{ matrix.load }}" python -B "$RUNNER_TEMP/mutation-run.py" | tee "$RUNNER_TEMP/risk.log"
+          python - "$RUNNER_TEMP/risk.log" "${{ matrix.load }}" <<'PY'
+          import json,sys
+          rows=[json.loads(x.split("RISK_ROLLOVER_BASELINE ",1)[1]) for x in open(sys.argv[1]) if "RISK_ROLLOVER_BASELINE {" in x]
+          n=int(sys.argv[2]);assert len(rows)==2 and all(r["n"]==n and r["ordered_holdings"]==n+8 and r["buy_fake"]==8 and not r["auth"] for r in rows)
+          o,c=rows;assert o["mode"]=="overlap" and o["actual_writer_edge"] and o["sibling_fake"]==1 and o["receipt_count"]==18
+          assert c["mode"]=="corrupt" and not c["actual_writer_edge"] and c["sibling_fake"]==0 and c["receipt_count"]==16
+          print("RISK_ROLLOVER_OVERLAP_CONTROLS "+json.dumps(dict(n=n,overlap=o,corrupt=c)),flush=True)
+          PY
