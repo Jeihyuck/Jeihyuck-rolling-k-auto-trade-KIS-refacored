@@ -1,0 +1,130 @@
+name: Optional native minute forward capture paired isolated proof
+on:
+  push:
+    branches: ["validation-cc-v4-native-minute-capture-optional-0101"]
+permissions:
+  contents: read
+jobs:
+  capture-source:
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [5,10,15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt psycopg2-binary==2.9.10
+      - name: Exact approved predecessor and isolated capture-only delta
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests | paste -sd,)" = trader/kis_wrapper.py,trader/native_minute_capture.py,trader/us/execution/kis_us_client.py
+          git worktree add --detach "$RUNNER_TEMP/old" d232515e7375610fc4e94e9bcbdd788dbb818827
+          test "$(git -C "$RUNNER_TEMP/old" rev-parse HEAD)" = d232515e7375610fc4e94e9bcbdd788dbb818827
+          git -C "$RUNNER_TEMP/old" diff --exit-code -- trader migrations tests
+      - name: Original fake native methods default and opt-in, exact output and bounded capture controls
+        run: |
+          set -euo pipefail
+          root="$PWD";mkdir -p "$RUNNER_TEMP/mpl-cache"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/mpl-cache" python -c 'import matplotlib.font_manager'
+          cat > "$RUNNER_TEMP/guarded.py" <<'PY'
+          import sys,os,runpy
+          from pathlib import Path
+          ns={};exec(compile(Path(os.environ["GUARD_PATH"]).read_text().split("sys.addaudithook(guard)")[0],"<existing-guard>","exec"),ns)
+          def deny(event,args):
+              if event=="sqlite3.connect":raise RuntimeError("No DB permitted for source replay")
+              ns["guard"](event,args)
+          sys.addaudithook(deny)
+          assert os.environ["CC_V4_ISOLATED_PG"]=="0"
+          assert os.environ["DRY_RUN"]=="1" and os.environ["ALLOW_REAL_ORDER"]=="0" and os.environ["LIVE_TRADING_ENABLED"]=="0"
+          runpy.run_path(os.environ["CAPTURE_SCRIPT"],run_name="__main__")
+          PY
+          for rep in 1 2 3;do
+            case "$rep" in
+              1) order="old default opt";;
+              2) order="opt default old";;
+              3) order="default old opt";;
+            esac
+            for arm in $order;do
+              dir="$root";if [ "$arm" = old ];then dir="$RUNNER_TEMP/old";fi
+              (cd "$dir" && env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" MPLCONFIGDIR="$RUNNER_TEMP/mpl-cache" PYTHONPATH="$dir" TRADER_RUNTIME_DIR="$RUNNER_TEMP/capture-runtime-$arm" CAPTURE_TREE="$dir" CAPTURE_ARM="$arm" PRODUCT_ARM="$arm" CC_V4_MINUTE_LOAD="${{ matrix.load }}" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=0 GUARD_PATH="$root/tests/compact_core_v4_db/run_isolated.py" CAPTURE_SCRIPT="$root/validation/test_native_minute_capture_optional.py" python -B "$RUNNER_TEMP/guarded.py") | tee "$RUNNER_TEMP/capture-$rep-$arm.log"
+            done
+          done
+          git diff --exit-code -- trader tests
+          git -C "$RUNNER_TEMP/old" diff --exit-code -- trader tests
+          python - "$RUNNER_TEMP" "${{ matrix.load }}" <<'PY'
+          from pathlib import Path
+          import ast,sys,statistics,math
+          p=Path(sys.argv[1]);n=int(sys.argv[2]);arms={};fails=[]
+          for a in ("old","default","opt"):
+              rows=[]
+              for rep in (1,2,3):
+                  x=[ast.literal_eval(s.split("NATIVE_FORWARD_CAPTURE_PRODUCT ",1)[1]) for s in (p/f"capture-{rep}-{a}.log").read_text().splitlines() if s.startswith("NATIVE_FORWARD_CAPTURE_PRODUCT ")]
+                  assert len(x)==2 and {r["market"] for r in x}=={"KR","US"}
+                  assert all(r["arm"]==a and r["n"]==n and r["base"]["actual_fake_gets"]==2*n+9
+                      and r["base"]["shape_only_receipts"]==2*n and r["performance"]["calls"]==5*n
+                      and len(r["timing"])==5*n and not r["order_authority"] and not r["current_source_authority"] and r["extra_gets"]==0
+                      and r["actual_total_fake_gets"]==7*n+9+(14 if a=="opt" else 0) for r in x)
+                  rows.extend(x)
+              arms[a]=rows
+          def stats(xs):
+              xs=sorted(xs);assert all(math.isfinite(x) and x>=0 for x in xs)
+              return dict(mean=statistics.mean(xs),p95=xs[math.ceil(.95*len(xs))-1],max=xs[-1],n=len(xs))
+          for market in ("KR","US"):
+              old,default,opt=([r for r in arms[a] if r["market"]==market] for a in ("old","default","opt"))
+              assert len(old)==len(default)==len(opt)==3
+              for x,y,z in zip(old,default,opt):
+                  assert x["base"]==y["base"]==z["base"] and x["performance"]==y["performance"]==z["performance"]
+                  assert not x["product_controls"] and not y["product_controls"] and len(z["product_controls"])==23
+              groups={}
+              for label,idx in (("wall_ms",0),("cpu_ms",1)):
+                  v=[stats([q[idx] for row in arr for q in row["timing"]]) for arr in (old,default,opt)]
+                  groups[label]=v
+                  if v[1]["mean"]>v[0]["mean"] or v[1]["p95"]>v[0]["p95"]:fails.append((market,label))
+              print("NATIVE_FORWARD_CAPTURE_COST",dict(market=market,n=n,rows_per_page=old[0]["performance"]["rows_per_page"],
+                  order=["old","default","opt"],groups=groups,controls=opt[0]["product_controls"],no_extra_gets=True))
+          print("NATIVE_FORWARD_CAPTURE_DEFAULT_STRICT",dict(n=n,failures=fails))
+          # No performance claim for opt-in diagnostic. Disabled path must
+          # retain strict measured parity as well as zero added clock/I/O.
+          if fails:raise SystemExit(9)
+          PY
+  full-regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [0,1]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Full original isolated regression
+        run: |
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/native-capture-full.log"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 python tests/compact_core_v4_db/run_isolated.py > "$LOG" 2>&1 || { tail -180 "$LOG"; exit 1; }
+          tail -50 "$LOG"
