@@ -70,12 +70,16 @@ job 164597759198 success, independent High review PASS:
    custody and cash/fee/tax/cash-event proof appropriate to the signed
    accounting mode (never substitute fee-less trading PnL for signed NET).
    Actual fresh native executable bid, source/receipt time and across-roster
-   skew, exact current owner and verified scope. Legacy missing portfolio
-   linkage fails closed; do not assign invented cycle/epoch to old records.
+   skew, exact current owner and verified scope. Unproven legacy or unsigned legacy accounting scope fails closed; preserve
+   the original separately signed `LEGACY_ACCOUNTING_SCOPE` and matching
+   verified-accounting/original-ledger path if ever independently qualified.
+   Do not assign invented cycle/epoch to old records.
 3. **Signed episode state and atomic arbitration** require separate exact
    state machine keyed scope/policy/episode. Bind frozen exposure, original
-   lot reference prices, native confirmed reductions including ordinary
-   protective fills, immutable HWM and authorized stage, exact pending and
+   lot reference prices and baseline provenance (first verified post-effective,
+   never backdated unknown HWM), native confirmed reductions including ordinary
+   protective fills, monotonic HWM max(prior,pnl) under exact policy/scope lock,
+   and authorized stage that never decreases on rebound, exact pending and
    uncertain action handling and receipt reconciliation. Market price
    decline is not a SELL fill; no forced release, duplicate stage, hidden
    full liquidation or recovery via ordinary TP. Native quote, account,
