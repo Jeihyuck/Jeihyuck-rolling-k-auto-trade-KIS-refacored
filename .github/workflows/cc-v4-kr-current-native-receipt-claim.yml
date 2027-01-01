@@ -1,0 +1,114 @@
+name: V4 KR current native receipt claim integrity
+on:
+  push:
+    branches: ["cc-v4-kr-current-native-receipt-claim-0101"]
+permissions:
+  contents: read
+jobs:
+  native-kr-claim:
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [0,1]
+        load: [5,10,15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+
+      - name: Exact predecessor and current candidate native fixture
+        run: |
+          set -euo pipefail
+          BASE=d232515e7375610fc4e94e9bcbdd788dbb818827
+          git merge-base --is-ancestor "$BASE" HEAD
+          for f in trader/compact_core_v4/kr_receipt_runtime.py tests/compact_core_v4_db/test_kr_receipt_runtime.py tests/compact_core_v4_db/test_kr_native_stale_partial.py tests/compact_core_v4_db/test_kr_pb1_full_protection_scaling.py tests/compact_core_v4_db/run_isolated.py; do
+            test "$(git rev-parse HEAD:"$f")" = "$(git rev-parse "$BASE":"$f")"
+          done
+          git worktree add --detach "$RUNNER_TEMP/kr-claim-old" "$BASE"
+          cp tests/compact_core_v4_db/test_kr_current_native_receipt_lineage.py "$RUNNER_TEMP/kr-claim-old/tests/compact_core_v4_db/"
+          git -C "$RUNNER_TEMP/kr-claim-old" diff --exit-code HEAD -- trader migrations
+      - name: Actual same-input native current partial/full and exact causal history
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/kr-claim-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          if os.environ["CC_V4_ISOLATED_PG"]=="1":
+              import sqlalchemy as sa
+              engine=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              with engine.connect() as c:
+                  name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                  assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                  ip=ipaddress.IPv4Address(addr)
+                  assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                  assert c.execute(sa.text("select count(*) from information_schema.tables where table_schema='public'")).scalar_one()==0
+              engine.dispose()
+          import test_kr_current_native_receipt_lineage as t
+          if os.environ.get("CC_V4_KR_CURRENT_RECEIVE_COST")=="1":
+              names=[t.KRCurrentNativeReceiveCost("test_actual_native_full_current_replay_cost")]
+          else:
+              names=[t.KRCurrentReceiveLineage("test_current_full_raw_kr_orphan"),
+                     t.KRCurrentReceiveLineage("test_current_partial_raw_kr_orphan")]
+              if os.environ.get("CC_V4_KR_CURRENT_RECEIVE_BASELINE")!="1":
+                  names += [t.KRCurrentReceiveLineage("test_current_partial_and_full_semantic_corruption"),
+                            t.KRCurrentNativeContinuation("test_exact_prior_positive_cancel_and_native_retry")]
+          result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(names))
+          assert result.testsRun==len(names) and not result.skipped and result.wasSuccessful()
+          PY
+          run_arm () {
+            ARM=$1; COST=$2; DIRECTORY="$GITHUB_WORKSPACE"
+            if [ "$ARM" = 1 ];then DIRECTORY="$RUNNER_TEMP/kr-claim-old";fi
+            (
+              cd "$DIRECTORY"
+              env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_KR_CURRENT_RECEIVE_BASELINE="$ARM" CC_V4_KR_CURRENT_RECEIVE_COST="$COST" CC_V4_KR_CURRENT_RECEIVE_LOAD="${{ matrix.load }}" python -B "$RUNNER_TEMP/kr-claim-run.py"
+            )
+          }
+          run_arm 1 0
+          run_arm 0 0
+          if [ "${{ matrix.pg }}" = 1 ];then
+            if [ "${{ matrix.load }}" = 10 ];then ARMS="0 1";else ARMS="1 0";fi
+            for arm in $ARMS;do run_arm "$arm" 1 | tee "$RUNNER_TEMP/kr-replay-$arm.log";done
+            python - "$RUNNER_TEMP/kr-replay-1.log" "$RUNNER_TEMP/kr-replay-0.log" "${{ matrix.load }}" <<'PY'
+          import ast,sys,math
+          def read(path):
+              rows=[ast.literal_eval(x.split("V4_KR_CURRENT_RAW_REPLAY_COST ",1)[1]) for x in open(path) if "V4_KR_CURRENT_RAW_REPLAY_COST " in x]
+              assert len(rows)==1
+              return rows[0]
+          old,new=read(sys.argv[1]),read(sys.argv[2]);n=int(sys.argv[3])
+          assert old["baseline"] is True and new["baseline"] is False
+          assert old["n"]==new["n"]==old["actual_fake_orders"]==new["actual_fake_orders"]==n
+          assert old["writes"]==new["writes"]==old["duplicate"]==new["duplicate"]==0
+          assert old["sql"]==new["sql"]
+          for r in (old,new):
+              assert all(math.isfinite(r[k]) and r[k]>0 for k in ("mean","p50","p95","max"))
+          print("V4_KR_CURRENT_RAW_REPLAY_PAIRED",dict(old=old,new=new,mean_change_pct=(new["mean"]/old["mean"]-1)*100,p95_change_pct=(new["p95"]/old["p95"]-1)*100))
+          PY
+          fi
+      - name: Full original native regression, same gates
+        if: matrix.load == 5
+        run: |
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/kr-current-claim-full.log"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG="${{ matrix.pg }}" V4_DISPOSABLE_CI_SCHEMA=1 python tests/compact_core_v4_db/run_isolated.py > "$LOG" 2>&1 || { tail -180 "$LOG"; exit 1; }
+          tail -45 "$LOG"
