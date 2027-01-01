@@ -1,7 +1,7 @@
 name: US latest complete roster lower or omitted current-source baseline (validation only)
 on:
   push:
-    branches: ["validation-cc-v4-us-latest-complete-roster-adverse-0102"]
+    branches: ["validation-cc-v4-us-latest-roster-adverse-fixture-0102"]
 permissions:
   contents: read
 jobs:
@@ -36,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts
-          test "$(git hash-object validation/test_us_latest_complete_roster_adverse_0102.py)" = 7b569ab1fb0c4ccfa26b8a38fefc0d0397cc0a75
+          test "$(git hash-object validation/test_us_latest_complete_roster_adverse_0102.py)" = 6ac970309cd5209795e53ff4deedefc08768ae47
           test "$(git hash-object trader/compact_core_v4/balance_poll.py)" = 5cdc29b2ba2c5efd1d5b04f010524c174c2e5138
           test "$(git hash-object trader/compact_core_v4/balance_custody_evidence.py)" = e80df891861a8736694d08839093ad9cbed59114
           test "$(git hash-object trader/compact_core_v4/custody_refresh.py)" = 49d976af35ea03e782f0eb2c49931e8597cf859f

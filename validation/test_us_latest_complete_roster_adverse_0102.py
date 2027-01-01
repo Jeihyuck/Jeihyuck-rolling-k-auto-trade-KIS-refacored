@@ -96,7 +96,7 @@ class USLatestRosterBaseline(PreparedCoverage):
             assert rt.dispatch_sell_fake(permit,fake,verified_fresh_quote=True)=="PERMIT_INVALID_OR_SPENT"
             assert arm(p) is None
             return result
-        target=None;permit=None;rs=ars=ds=None
+        target=None;permit=None;rs=ars=ds=None;new_snapshot_denial=None
         if phase in ("arm","send"):
             target=proposal(last,"target",old[last]);rs=reserve(target);assert rs=="LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED"
             if phase=="send":
@@ -120,7 +120,7 @@ class USLatestRosterBaseline(PreparedCoverage):
             assert poll["verified_source_digest"]==account_source_digest(c.us,1,new,roster["observed"],roster["rows_sha256"])
             return new,inv
         def exercise(available):
-            nonlocal target,permit,rs,ars,ds
+            nonlocal target,permit,rs,ars,ds,new_snapshot_denial
             new,inventory=source_snapshot()
             assert inventory[first]["account_source_proof"]["source_token"]==new
             if phase!="after-handoff":
@@ -143,6 +143,11 @@ class USLatestRosterBaseline(PreparedCoverage):
             if denied:
                 assert rs=="CUSTODY_UNPROVEN",rs
                 assert arm(target) is None;ars="NOT_ARMED";ds="NO_TRANSPORT"
+                if mode=="orderable-lower":
+                    exact=dict(target,snapshot=available[last])
+                    new_snapshot_denial=reserve(exact)
+                    assert new_snapshot_denial=="INSUFFICIENT_UNRESERVED_CUSTODY",new_snapshot_denial
+                    assert arm(exact) is None
             else:
                 assert rs=="LINKED_RESERVED_NOT_DISPATCH_AUTHORIZED",rs
                 if permit is None:permit=arm(target)
@@ -195,7 +200,8 @@ class USLatestRosterBaseline(PreparedCoverage):
                 assert t["attempt_state"]=="UNRESOLVED" and not t["authoritative"] and t["cumulative_filled_qty"] is None
                 assert j["status"]=="FAKE_ACK_LOST" and j["action_key"]==r["action_key"]==t["action_key"]
                 a=db.execute(sa.select(c.g.actions).where(c.g.actions.c.action_key==r["action_key"])).mappings().one()
-                assert a["active_attempt_id"]==p and a["cumulative_filled_qty"]==0 and a["remaining_target_qty"]==10
+                assert a["action_state"]=="UNCERTAIN" and a["active_attempt_id"]==p and a["target_qty"]==10
+                assert a["cumulative_filled_qty"] is None and a["remaining_target_qty"] is None
         assert c.count(c.g.ack_bindings)==c.count(c.g.receipts)==0
         c.restart(c.holdings(),c.expected);rt=c.runtime
         assert self.durable(c)==retained and self.cash(c)==base_cash and self.economic(c)==base_economic
@@ -207,7 +213,7 @@ class USLatestRosterBaseline(PreparedCoverage):
             dispatched_local=[at_dispatch[last]["holding"],at_dispatch[last]["orderable"]],
             target_confirmed_quantity_contradiction=mode in ("orderable-lower","holding-lower"),
             target_old_source=at_dispatch[last]["account_source_proof"]["source_token"]==old_token,
-            reserve=rs,arm=ars,dispatch=ds,target_fake=int(not denied),healthy_fake=1,duplicate=0,ack=0,receipt=0,economic_applied=0,
+            reserve=rs,arm=ars,dispatch=ds,after_new_snapshot_denial=new_snapshot_denial,target_fake=int(not denied),healthy_fake=1,duplicate=0,ack=0,receipt=0,economic_applied=0,
             source_handoff=outcomes[last],final_local=[final_inv[last]["holding"],final_inv[last]["orderable"]],
             final_uncertain=final_inv[last]["uncertain"],cash_unchanged=True,reopen_exact=True,auth=False,elapsed_ms=ms())),flush=True)
     def current_rows(self,c):
