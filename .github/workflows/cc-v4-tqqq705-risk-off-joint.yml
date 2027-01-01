@@ -128,7 +128,7 @@ jobs:
           done
           python - "$RUNNER_TEMP/tqqq705-history-load.log" <<'PY'
           import json,sys,math,statistics
-          rows=[json.loads(x.split(" ",1)[1]) for x in open(sys.argv[1]) if x.startswith("TQQQ705_HISTORY_LOAD ")]
+          rows=[json.loads(x.split("TQQQ705_HISTORY_LOAD ",1)[1]) for x in open(sys.argv[1]) if "TQQQ705_HISTORY_LOAD " in x]
           assert len(rows)==12
           summaries={}
           for arm in ("old","candidate"):
