@@ -207,6 +207,12 @@ class _OwnedZeroProof:
                 terminal_attempt=self.pair.ready.candidate.attempt,terminal_broker=self.pair.ready.candidate.broker_order_no,
                 terminal_exchange=self.pair.ready.candidate.exchange,terminal_qty=self.pair.ready.candidate.qty,
                 terminal_notional=str(self.pair.ready.candidate.notional),book=_book_body(book))
+            from .us_closed_member_native_route import symbol_guard
+            # Existing writer is already held. A simultaneous native offer
+            # either wins the shared per-symbol try-lock and installs first
+            # (zero proof then remains unproven), or defers its exact FIFO
+            # head until the zero transaction is committed.
+            if not symbol_guard(db,scope,before.symbol):return None
             if not _lineage(db,rt,row,before,marker,book) or not self.current():return None
             return marker
         except (_Unproven,SettlementConflict,ValueError,TypeError,KeyError,AttributeError,ArithmeticError,sa.exc.SQLAlchemyError):return None

@@ -111,6 +111,8 @@ class IsolatedDurableDecisionInbox:
     def offer(self,item):
         if not isinstance(item,BoundDecisionInput):raise ValueError("bound input required")
         k=self.key(item.event.scope,item.lane);identity=event_identity(item);p,digest=encode(item)
+        route=getattr(self,"_closed_member_native_route",None)
+        sampled=route.sample(item) if route is not None else None
         with self.engine.begin() as c:
             row=self._lock(c,k)
             if row is None:return "LANE_UNPROVEN"
@@ -144,6 +146,11 @@ class IsolatedDurableDecisionInbox:
                 if old is not None:return "DUPLICATE" if old.digest==digest and old.payload==p and old.symbol==item.event.symbol else "IDENTITY_CONFLICT"
                 count=c.execute(pending).scalar_one()
             if count>=row["capacity"]:return "BACKPRESSURE"
+            if route is not None:
+                from .us_closed_member_native_route import ClosedMemberNativeRoute,NORMAL
+                if type(route) is not ClosedMemberNativeRoute:raise ValueError("exact closed route required")
+                result=route.check(c,self,item,row,sampled)
+                if result!=NORMAL:return result
             c.execute(self.events.insert().values(lane_key=k,identity=identity,symbol=item.event.symbol,payload=p,digest=digest,state="PENDING"))
             return "QUEUED"
     def offer_completed_entries(self,items):
@@ -261,6 +268,8 @@ class IsolatedDurableDecisionInbox:
     def _claim_verified_urgent_hard(self,item,*,term,outcomes,eligible):
         scope=item.event.scope;e=item.event;k=self.key(scope,item.lane);ident=event_identity(item);payload,digest=encode(item)
         if not eligible():return None
+        route=getattr(self,"_closed_member_native_route",None) if scope.market=="US" else None
+        sampled=route.sample(item) if route is not None else None
         with self.engine.begin() as db:
             owner=self._lock(db,k)
             if (owner is None or owner["term"]!=term or owner["symbol_capacity"] is None
@@ -271,6 +280,10 @@ class IsolatedDurableDecisionInbox:
             original=db.execute(sa.select(table).where(table.c.identity==ident)).mappings().one_or_none()
             if original is not None and (original["lane_key"]!=k or original["symbol"]!=e.symbol
                 or original["state"]!="PENDING" or original["digest"]!=digest or original["payload"]!=payload):return None
+            if route is not None and original is None:
+                from .us_closed_member_native_route import ClosedMemberNativeRoute,NORMAL
+                if type(route) is not ClosedMemberNativeRoute:raise ValueError("exact closed route required")
+                if route.check(db,self,item,owner,sampled)!=NORMAL:return None
             active_query=sa.select(table).where(table.c.lane_key==k,table.c.symbol==e.symbol,
                 table.c.state.in_(("PENDING","CLAIMED"))).limit(owner["symbol_capacity"]+2)
             # A KR threshold HOLD may now finish without the lane lock.

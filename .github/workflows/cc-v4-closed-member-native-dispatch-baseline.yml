@@ -1,7 +1,7 @@
-name: V4 verified closed-member dispatch baseline only
+name: V4 exact closed-member native route isolated validation
 on:
   push:
-    branches: ["validation-cc-v4-closed-member-native-dispatch-baseline-0101"]
+    branches: ["validation-cc-v4-closed-member-native-route-0101"]
 permissions:
   contents: read
 jobs:
@@ -55,5 +55,22 @@ jobs:
           LOG="$RUNNER_TEMP/native-activity-baseline.log"
           env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_BALANCE_CADENCE_LOAD="${{ matrix.load }}" python -B "$GITHUB_WORKSPACE/validation/cc_v4_closed_member_native_dispatch_baseline.py" | tee "$LOG"
           test "$(grep -c '^V4_CLOSED_MEMBER_DISPATCH_BASELINE' "$LOG")" = 1
+          git diff --exit-code HEAD -- trader migrations
+          test -z "$(git status --porcelain --untracked-files=no)"
+
+      - name: Exact candidate source and actual identical native lifecycle
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          git merge-base --is-ancestor "47baa2c3214bd2660e306e21eaaa527a97917e38" HEAD
+          python - <<'PY'
+          import subprocess
+          base="47baa2c3214bd2660e306e21eaaa527a97917e38"
+          paths=set(subprocess.check_output(["git","diff","--name-only",base,"HEAD","--","trader","migrations"],text=True).splitlines())
+          assert paths=={"trader/compact_core_v4/durable_decision_inbox.py","trader/compact_core_v4/us_prepared_session.py","trader/compact_core_v4/us_owned_zero_custody.py","trader/compact_core_v4/us_closed_member_native_route.py","trader/compact_core_v4/native_quote_runtime_bridge.py"},paths
+          PY
+          LOG="$RUNNER_TEMP/native-activity-candidate.log"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 LIVE_TRADING_ENABLED=0 DISABLE_REAL_TRADING=1 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_BALANCE_CADENCE_LOAD="${{ matrix.load }}" python -B validation/cc_v4_closed_member_native_route_candidate.py | tee "$LOG"
+          test "$(grep -c '^V4_CLOSED_MEMBER_DISPATCH_CANDIDATE' "$LOG")" = 1
           git diff --exit-code HEAD -- trader migrations
           test -z "$(git status --porcelain --untracked-files=no)"

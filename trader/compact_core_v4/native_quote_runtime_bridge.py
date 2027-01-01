@@ -44,12 +44,15 @@ class IsolatedNativeQuoteRuntimeBridge:
             raise ValueError("active native source binding required")
         self._supervisor=supervisor
         self._runtime=runtime
+        route=getattr(runtime._inbox,"_closed_member_native_route",None)
+        if route is not None:route.bind(supervisor)  # unqualified source preserves old path
         self._capacity=capacity_per_symbol
         self._queues={}
         self._inflight=set()
         self._overflow={}
         self._fenced={}
         self._blocked={}
+        self._closed_member_not_routed={}
         self._lock=RLock()
         # Single receiver lock preserves arrival order without covering DB work.
         self._receiver=RLock()
@@ -90,16 +93,19 @@ class IsolatedNativeQuoteRuntimeBridge:
             self._inflight.add(symbol)
         try:
             result=self._runtime.offer_quote(q)
-            if result not in (("QUEUED",),("DUPLICATE",)):
+            if result not in (("QUEUED",),("DUPLICATE",),("EXACT_CLOSED_MEMBER_NOT_ROUTED",)):
                 status=result[0] if len(result)==1 else "RUNTIME_REJECTED"
                 with self._lock:self._blocked[symbol]=status
                 return status
             with self._lock:
                 self._queues[symbol].popleft()
                 self._blocked.pop(symbol,None)
+                if result==("EXACT_CLOSED_MEMBER_NOT_ROUTED",):
+                    self._closed_member_not_routed[symbol]=self._closed_member_not_routed.get(symbol,0)+1
             # A disconnect may have happened during I/O. Claim guard below
             # independently fences any just-journaled old generation.
-            return result[0] if self._current(q.event) else "JOURNALED_BUT_FENCED"
+            return result[0] if self._current(q.event) else ("CLOSED_MEMBER_SOURCE_FENCED"
+                if result==("EXACT_CLOSED_MEMBER_NOT_ROUTED",) else "JOURNALED_BUT_FENCED")
         except Exception:
             with self._lock:self._blocked[symbol]="DB_OFFER_UNCERTAIN"
             return "DB_OFFER_UNCERTAIN"
@@ -192,5 +198,6 @@ class IsolatedNativeQuoteRuntimeBridge:
             symbols=set(self._queues)|set(self._overflow)|set(self._fenced)|set(self._blocked)
             return {s:dict(pending=len(self._queues.get(s,())),overflow=self._overflow.get(s,0),
                            fenced=self._fenced.get(s,0),blocked=self._blocked.get(s),
+                           closed_member_not_routed=self._closed_member_not_routed.get(s,0),
                            degraded=bool(self._overflow.get(s) or self._blocked.get(s)))
                     for s in sorted(symbols)}

@@ -52,6 +52,8 @@ class IsolatedPreparedUSSessionRuntime(IsolatedUSSessionRuntime):
             protection_window=protection_window)
         from .us_prepared_protection import IsolatedPreparedUSProtectionGate
         self._prepared_protection=IsolatedPreparedUSProtectionGate(self)
+        from .us_closed_member_native_route import ClosedMemberNativeRoute
+        self._inbox._closed_member_native_route=ClosedMemberNativeRoute(self)
         self._buy._prepared_protection=self._prepared_protection
         self._buy_fence._prepared_protection=self._prepared_protection
         from .us_prepared_buy_quote import IsolatedPreparedUSBuyQuoteGate
