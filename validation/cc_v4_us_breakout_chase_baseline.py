@@ -103,12 +103,12 @@ if ARM=="v4":
                 observed_at=at+timedelta(minutes=1),session_open=start,session_close=end,verified_native_scope=True)
             assert bar is not None and w.add(bar)=="ADDED"
         receipt=NOW-timedelta(seconds=1);kst=receipt.astimezone(KST)
-        clock=native_us_trade_clock(exchange="NASD",local_day=receipt.strftime("%Y%m%d"),local_time=receipt.strftime("%H%M%S"),
+        clock=native_us_trade_clock(exchange="NASDAQ",local_day=receipt.strftime("%Y%m%d"),local_time=receipt.strftime("%H%M%S"),
             kst_day=kst.strftime("%Y%m%d"),kst_time=kst.strftime("%H%M%S"))
         assert clock is not None
         raw=dict(market="US",symbol=symbol,requested_symbol=symbol,source_identity="KIS_WS_PARSED_SYMBOL",source="KIS_WEBSOCKET_COLLECTOR",
-            exchange="NASD",collector_generation="fixture-q",received_at=receipt.timestamp(),last=str(quote["last"]),bid=str(quote["bid"]),ask=str(quote["ask"]),us_native_clock=clock)
-        nq=adapt_native_quote(raw,scope=scope,symbol=symbol,expected_generation="fixture-q",local_sequence=1,expected_exchange="NASD")
+            exchange="NASDAQ",collector_generation="fixture-q",received_at=receipt.timestamp(),last=str(quote["last"]),bid=str(quote["bid"]),ask=str(quote["ask"]),us_native_clock=clock)
+        nq=adapt_native_quote(raw,scope=scope,symbol=symbol,expected_generation="fixture-q",local_sequence=1,expected_exchange="NASDAQ")
         assert nq is not None and nq.event.clock_source is ClockSource.NATIVE_EXCHANGE
         assert nq.event.observed_at==receipt and nq.event.source_at==receipt
         work=DecisionWorkset(scope,frozenset(),frozenset(),frozenset({symbol}),frozenset({symbol}))
