@@ -1,0 +1,58 @@
+name: US Terminal Full SELL Fresh Custody Protection
+on:
+  push:
+    branches: [fix-us-terminal-sell-stale-protection-roster-20270101]
+  pull_request:
+    branches: [dual-agent]
+    paths:
+      - trader/us/runner/terminal_sell_balance_refresh.py
+      - trader/us/runner/trade_tick_runner.py
+      - tests/us/test_us_terminal_sell_stale_roster_20270101.py
+      - tests/us/test_stage4_pending_buy_refresh.py
+      - .github/workflows/us-terminal-sell-stale-roster.yml
+permissions:
+  contents: read
+jobs:
+  actual-old-and-new-pg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: us_sell_refresh
+        ports: [55440:5432]
+        options: >-
+          --health-cmd "pg_isready -U fixture -d us_sell_refresh"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt pytest psycopg2-binary
+      - name: Exact unchanged baseline, skipped and failed fresh snapshot
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/protected_test.py" <<'PY'
+          import sys
+          def guard(event,args):
+              if event=="socket.getaddrinfo" and args[0] not in {"127.0.0.1","localhost","::1"}:raise RuntimeError("External resolution prohibited")
+              if event=="socket.connect" and isinstance(args[1],tuple) and args[1][0] not in {"127.0.0.1","localhost","::1"}:raise RuntimeError("External socket prohibited")
+          sys.addaudithook(guard)
+          import pytest
+          raise SystemExit(pytest.main(sys.argv[1:]))
+          PY
+          git worktree add --detach "$RUNNER_TEMP/old" 206e2604104f1d5dd9d1e824fb200cf9ad9238f2
+          cp tests/us/test_us_terminal_sell_stale_roster_20270101.py "$RUNNER_TEMP/old/tests/us/"
+          cd "$RUNNER_TEMP/old"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 US_TERMINAL_SELL_TEST_PG=1 US_TERMINAL_SELL_EXPECT_OLD=1 python "$RUNNER_TEMP/protected_test.py" -q -s tests/us/test_us_terminal_sell_stale_roster_20270101.py::test_exact_skip_and_fresh_complete_zero_after_real_rollback
+      - name: Same input actual PG plus negative cases, prior pending BUY and native coverage
+        run: |
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" PYTHONPATH="$PWD" KIS_ENV=practice STRATEGY_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 US_TERMINAL_SELL_TEST_PG=1 PBCORE_TEST_POSTGRES_URL=postgresql+psycopg2://fixture:fixture@127.0.0.1:55440/us_sell_refresh python "$RUNNER_TEMP/protected_test.py" -q -s tests/us/test_us_terminal_sell_stale_roster_20270101.py tests/us/test_stage4_pending_buy_refresh.py tests/us/test_us_protection_coverage_20261230.py

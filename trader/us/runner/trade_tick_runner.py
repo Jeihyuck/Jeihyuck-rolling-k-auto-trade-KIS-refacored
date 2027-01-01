@@ -1873,6 +1873,15 @@ def route_exit_orders_immediately(
     decisions: list[dict] = []
     for intent in sell_intents:
         try:
+            # Denial-only final protection filter also covers other normal
+            # overlays. The original native clock never gets extended.
+            _symbol=str(intent.get("symbol") or "").upper()
+            if (_symbol in (getattr(context,"_native_zero_terminal_closed_symbols",()) or ())
+                    and time.monotonic() <= getattr(context,"_native_zero_terminal_observed_until",0.0)):
+                decisions.append({"symbol":_symbol,"side":"SELL","qty":0,
+                    "action":"SKIPPED","reason":intent.get("reason"),
+                    "skip_reason":"NATIVE_TERMINAL_ZERO_CUSTODY_OBSERVED"})
+                continue
             _candidate = intent
             _fresh = _refresh_selected_native_tp(intent, tp_revalidate)
             if _fresh is None:
@@ -2359,6 +2368,7 @@ def run_trade_tick(
     )
     logger.info("[US_RECONCILE][START] session=%s tick_index=%s should_reconcile_balance=%d interval=%s", session, tick_index, int(should_reconcile_balance), balance_reconcile_interval)
     _position_reconcile_started = time.monotonic()
+    _terminal_sell_refresh = ()
     try:
         if should_reconcile_balance:
             from trader.us.execution.reconcile import reconcile_positions
@@ -2378,7 +2388,12 @@ def run_trade_tick(
                 _pending_buy_refresh = stage4_pending_buy_refresh_symbols(
                     positions=_positions, trade_date=trade_date, env=env,
                 )
-            if _pending_buy_refresh:
+                if require_protection_coverage and protection_account_scope:
+                    from trader.us.runner.terminal_sell_balance_refresh import terminal_full_sell_refresh_symbols
+                    _terminal_sell_refresh = terminal_full_sell_refresh_symbols(
+                        positions=_positions,trade_date=trade_date,env=env,
+                        admitted_scope=protection_account_scope)
+            if _pending_buy_refresh or _terminal_sell_refresh:
                 # Stage4 may finish the immutable BUY commit just after a
                 # previously authoritative balance snapshot fenced its
                 # lifecycle. The next skipped tick must not wait for another
@@ -2386,11 +2401,18 @@ def run_trade_tick(
                 # reconciliation and its original-proof writes; the cached
                 # position is only a wake hint and cannot authorize a SELL.
                 should_reconcile_balance = True
-                logger.info(
-                    "[US_RECONCILE][PENDING_ORIGINAL_BUY_REFRESH] symbols=%s "
-                    "action=ONE_FRESH_BALANCE_BEFORE_PROTECTION authority_from_hint=0",
-                    ",".join(_pending_buy_refresh),
-                )
+                if _pending_buy_refresh:
+                    logger.info(
+                        "[US_RECONCILE][PENDING_ORIGINAL_BUY_REFRESH] symbols=%s "
+                        "action=ONE_FRESH_BALANCE_BEFORE_PROTECTION authority_from_hint=0",
+                        ",".join(_pending_buy_refresh),
+                    )
+                if _terminal_sell_refresh:
+                    logger.info(
+                        "[US_RECONCILE][TERMINAL_FULL_SELL_REFRESH] symbols=%s "
+                        "action=ONE_FRESH_BALANCE_BEFORE_PROTECTION authority_from_hint=0",
+                        ",".join(_terminal_sell_refresh),
+                    )
                 from trader.us.execution.reconcile import reconcile_positions
                 recon = reconcile_positions(provider=provider, trade_date=trade_date)
             else:
@@ -2993,11 +3015,38 @@ def run_trade_tick(
             )
         except Exception:
             current_positions = []
+    # A failed durable snapshot remains failed. Only an exact current-lot
+    # terminal native SELL plus an original fresh all-venue zero observation
+    # may remove the stale positive *from protection inputs*. No DB closure,
+    # claim release, full-coverage assertion or BUY capacity from this hint.
+    _terminal_zero_closed = ()
+    if (require_protection_coverage and protection_account_scope
+            and env=="practice" and not offline and _stage4_mode
+            and str(recon.get("status") or "")=="POSITION_PERSIST_ERROR"):
+        from trader.us.runner.terminal_sell_balance_refresh import fresh_closed_symbols_for_failed_snapshot
+        _terminal_zero_closed = fresh_closed_symbols_for_failed_snapshot(
+            positions=current_positions,recon=recon,native_balance=_coverage_native_balance,
+            started=_position_reconcile_started,received=_coverage_native_received,
+            trade_date=trade_date,env=env,admitted_scope=protection_account_scope)
+        if _terminal_zero_closed:
+            # Do not let an overlay/independent entry policy treat the
+            # failed snapshot or fewer evaluated holdings as buying power.
+            entry_can_proceed=False
+            tqqq_policy_override_allowed=False
+            logger.warning("[US_POSITION][TERMINAL_NATIVE_ZERO_EXCLUDED] symbols=%s "
+                "action=PROTECTION_INPUT_ONLY preserve_db=1 order_authority=0",
+                ",".join(_terminal_zero_closed))
+    tick_context._native_zero_terminal_closed_symbols=frozenset(_terminal_zero_closed)
+    tick_context._native_zero_terminal_observed_until=(
+        _position_reconcile_started+60.0 if _terminal_zero_closed else 0.0)
+    def _protection_subset(rows):
+        return [p for p in rows if str(p.get("symbol") or "").upper() not in _terminal_zero_closed]
+    _protection_positions=_protection_subset(current_positions)
     try:
         from trader.us.position_lifecycle_state import reconcile_us_position_lifecycles
         from trader.us.strategy_ownership import owner_for_symbol, STANDARD_OWNER
         _standard_lifecycle_positions = [
-            p for p in current_positions
+            p for p in _protection_positions
             if owner_for_symbol(p.get("symbol")) == STANDARD_OWNER
             and str(p.get("strategy_owner") or (p.get("meta") or {}).get("strategy_owner") or STANDARD_OWNER).upper() == STANDARD_OWNER
         ]
@@ -3009,7 +3058,7 @@ def run_trade_tick(
         lifecycle_map = reconcile_us_position_lifecycles(
             # Pass full broker holdings for zero-closure proof. The function
             # scopes mutation by owner, but must see held foreign/unknown rows.
-            positions=current_positions,
+            positions=_protection_positions,
             trade_date=trade_date,
             now=now,
             env=env,
@@ -3158,7 +3207,7 @@ def run_trade_tick(
     try:
         from trader.us.pb1.us_exit_position_resolver import enrich_us_positions_for_exit
         from trader.us.strategy_ownership import exclude_non_standard
-        _standard_exit_positions = exclude_non_standard(current_positions)
+        _standard_exit_positions = exclude_non_standard(_protection_positions)
         _enriched_standard, exit_position_meta = enrich_us_positions_for_exit(
             _standard_exit_positions,
             trade_date=_exit_trade_date,
@@ -3189,6 +3238,7 @@ def run_trade_tick(
         logger.info("[US_EXIT][RESOLVER_LATENCY] positions=%d elapsed_ms=%.2f",
                     len(current_positions or []), _exit_resolver_ms)
 
+    _protection_positions=_protection_subset(current_positions)
     from trader.us.runner.protection_coverage import ProtectionCoverageEvidence
     _coverage_native_proof = None
     _coverage_reused = False
@@ -3406,7 +3456,7 @@ def run_trade_tick(
         if not is_default_pb1_engine:
             try:
                 trend_positions, trend_state_counts, locked_watchlist_cache, watchlist_cache_source = _update_position_trends_for_tick(
-                    positions=exclude_non_standard(current_positions),
+                    positions=exclude_non_standard(_protection_positions),
                     provider=provider,
                     trade_date=_exit_trade_date,
                     now=now,
@@ -3415,7 +3465,7 @@ def run_trade_tick(
                 )
             except Exception as _trend_exc:
                 logger.warning("[US_POSITION][TREND_STATE][TICK_WARN] err=%s", _trend_exc)
-                trend_positions = exclude_non_standard(current_positions)
+                trend_positions = exclude_non_standard(_protection_positions)
             exit_intents = engine.evaluate_exits(positions=trend_positions, provider=provider, now=now)
         else:
             from trader.us.pb1.us_exit_engine import prepare_exit_position_snapshots, generate_exit_intents as _gen_exit_from_snapshots
@@ -3437,7 +3487,7 @@ def run_trade_tick(
                     kwargs["on_protection_evaluated"] = _observe_protection
                 return _gen_exit_from_snapshots([], provider=None, now=evaluation_now or now, **kwargs)
 
-            _pb1_positions = exclude_non_standard(current_positions)
+            _pb1_positions = exclude_non_standard(_protection_positions)
             _pb1_symbol_counts: dict[str, int] = {}
             for _pos in _pb1_positions:
                 _key = str(_pos.get("symbol") or "").upper()
@@ -3846,7 +3896,7 @@ def run_trade_tick(
                 finally:
                     _tp_refresh_budget -= time.monotonic() - started
         profit_capture_intents = build_profit_capture_intents(
-            current_positions, market_state_overlay, existing_sell_symbols,
+            _protection_positions, market_state_overlay, existing_sell_symbols,
             quote_refresh=tp_quote_refresh,
             now=now, trade_date=trade_date,
             defer_pending_until_claim=(real_order_mode and not offline),
@@ -3933,7 +3983,7 @@ def run_trade_tick(
             from trader.us.market_state_overlay import build_defense_trim_intents
             existing_sell_symbols = {str(i.get("symbol") or "").upper().strip() for i in exit_intents if str(i.get("side") or "").upper() == "SELL"}
             defense_trim_intents = build_defense_trim_intents(
-                current_positions, market_state_overlay, existing_sell_symbols,
+                _protection_positions, market_state_overlay, existing_sell_symbols,
                 trade_date=trade_date, context=tick_context,
             )
             if defense_trim_intents:
