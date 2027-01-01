@@ -134,6 +134,10 @@ def _economic_conflicts(c, handoff, claim, account, reservation):
 
 
 def retire_expired_entry(handoff,scope,*,term,writer_term,claim=None,reservation=None):
+    return _retire_unlinked_entry(handoff,scope,term=term,writer_term=writer_term,claim=claim,reservation=reservation)
+
+
+def _retire_unlinked_entry(handoff,scope,*,term,writer_term,claim=None,reservation=None,_fresh=None):
     """Return None if not expired, or explicit terminal/unproven classification.
 
     The existing lane claim query supplies exact current active identity even
@@ -142,6 +146,18 @@ def retire_expired_entry(handoff,scope,*,term,writer_term,claim=None,reservation
     old intent, or change an economic claim, reservation, ACK, journal, holding,
     or order state.
     """
+    # Exact held #834 transaction shared by the detached diagnostic only.
+    # Default expiry selector, guard, witness and return remain unchanged.
+    if _fresh is not None:
+        from .us_entry_immutable_wait import _FreshReversalWitness,WAIT_REASON,WAIT_RETIRED,WAIT_UNPROVEN
+        if (type(_fresh) is not _FreshReversalWitness or _fresh.runtime._buy is not handoff
+                or _fresh.claim!=claim or _fresh.reservation!=reservation):
+            return None
+    unproven=UNPROVEN if _fresh is None else WAIT_UNPROVEN
+    reason=REASON if _fresh is None else WAIT_REASON
+    success=EXPIRED if _fresh is None else WAIT_RETIRED
+    def qualifies(item,at):
+        return native_entry_expired(item,at) if _fresh is None else _fresh.current(item,at)
     gate=handoff._session
     if (not isinstance(gate,IsolatedUSSessionGate) or scope!=gate.window.scope
             or type(term) is not int or type(writer_term) is not int):
@@ -151,7 +167,7 @@ def retire_expired_entry(handoff,scope,*,term,writer_term,claim=None,reservation
     initial=gate.clock()
     if (not isinstance(claim,DurableDecisionClaim)
             or claim.scope!=scope or claim.lane is not Lane.ENTRY or claim.term!=term
-            or not native_entry_expired(claim.item,initial)):
+            or not qualifies(claim.item,initial)):
         return None
     class Changed(RuntimeError):pass
     try:
@@ -162,16 +178,16 @@ def retire_expired_entry(handoff,scope,*,term,writer_term,claim=None,reservation
                 owner=c.execute(sa.select(inbox.lanes).where(inbox.lanes.c.key==k).with_for_update(nowait=True)).mappings().one_or_none()
             else:
                 owner=inbox._lock(c,k)
-            if owner is None or owner["term"]!=term:return UNPROVEN
+            if owner is None or owner["term"]!=term:return unproven
             row=c.execute(sa.select(e).where(e.c.lane_key==k,e.c.state=="CLAIMED",
                 e.c.identity==claim.identity)).mappings().one_or_none()
-            if row is None:return UNPROVEN
+            if row is None:return unproven
             item=inbox._verified_row(row,scope,Lane.ENTRY)
             payload,digest=encode(claim.item)
             if (event_identity(item)!=claim.identity or row["payload"]!=payload
                     or row["digest"]!=digest or row["term"]!=term
                     or not isinstance(claim.token,str) or not claim.token or row["token"]!=claim.token):
-                return UNPROVEN
+                return unproven
             def current():
                 at=gate.clock()
                 return (at if isinstance(at,datetime) and at.tzinfo is not None
@@ -179,31 +195,35 @@ def retire_expired_entry(handoff,scope,*,term,writer_term,claim=None,reservation
                         and gate.window.allows(scope,Lane.ENTRY,at)
                         and gate.window.allows(scope,Lane.ENTRY,item.event.observed_at)
                         and gate.window.start<=item.event.source_at
-                        and native_entry_expired(item,at) else None)
-            if current() is None:return UNPROVEN
+                        and qualifies(item,at) else None)
+            if current() is None:return unproven
             account=sha256(scope.account.encode()).hexdigest()
             key=dict(market="US",account=account)
             if c.dialect.name=="postgresql":
                 writer=c.execute(sa.select(g.writer).where(g._where(g.writer,key)).with_for_update(nowait=True)).mappings().one_or_none()
             else:
                 writer=g._locked(c,g.writer,key,"term")
-            if writer is None or writer["epoch"]!=scope.epoch or writer["term"]!=writer_term:return UNPROVEN
-            if _economic_conflicts(c,handoff,claim,account,reservation):return UNPROVEN
+            if writer is None or writer["epoch"]!=scope.epoch or writer["term"]!=writer_term:return unproven
+            if _economic_conflicts(c,handoff,claim,account,reservation):return unproven
+            if _fresh is not None and _fresh.extra_conflicts(c,account):return unproven
             now=current()
-            if now is None:return UNPROVEN
+            if now is None:return unproven
             proof=dict(identity=claim.identity,event_digest=digest,lane_key=k,
                 symbol=item.event.symbol,source_at=item.event.source_at.isoformat(),
                 observed_at=item.event.observed_at.isoformat(),retired_at=now.isoformat(),
                 lane_term=term,writer_term=writer_term,token_digest=sha256(claim.token.encode()).hexdigest())
-            proof["proof_digest"]=sha256(_dump(["US_EXPIRED_UNLINKED_ADVISORY_V1",proof]).encode()).hexdigest()
+            if _fresh is None:
+                proof["proof_digest"]=sha256(_dump(["US_EXPIRED_UNLINKED_ADVISORY_V1",proof]).encode()).hexdigest()
+            else:proof=_fresh.proof(proof)
             result=c.execute(e.update().where(e.c.id==row["id"],e.c.state=="CLAIMED",
                 e.c.token==claim.token,e.c.term==term,e.c.identity==claim.identity,
                 e.c.payload==payload,e.c.digest==digest).values(
-                state="NO_ORDER",token=None,term=None,no_order_reason=REASON))
+                state="NO_ORDER",token=None,term=None,no_order_reason=reason))
             if result.rowcount!=1:raise Changed()
-            c.execute(handoff.expiries.insert().values(**proof))
+            table=handoff.expiries if _fresh is None else _fresh.table
+            c.execute(table.insert().values(**proof))
             after=current()
             if after is None or after<now:raise Changed()
-            return EXPIRED
+            return success
     except (Changed,sa.exc.SQLAlchemyError,ValueError,TypeError,KeyError,AttributeError,ArithmeticError):
-        return UNPROVEN
+        return unproven

@@ -1,0 +1,268 @@
+name: Detached #834 exact fresh immutable US ENTRY WAIT composition (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-us-immutable-wait-composed-0102"]
+permissions:
+  contents: read
+jobs:
+  paired:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5, 10, 15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Detached exact #834 source and fresh immutable WAIT
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only 42f58bcfd65f8c5131b9700e57825d79c53a863a HEAD -- trader tests scripts migrations | sort)" = "$(printf '%s\n' 'trader/compact_core_v4/us_entry_expiry.py' 'trader/compact_core_v4/us_entry_immutable_wait.py' | sort)"
+          test "$(git hash-object trader/compact_core_v4/us_entry_expiry.py)" = a198153748ab33289e9ff84a85c742461306625b
+          test "$(git hash-object trader/compact_core_v4/us_entry_immutable_wait.py)" = 8ab2a58bab5a7101622f7da41a457576b912b054
+          test "$(git hash-object validation/test_us_fresh_entry_head_wait_0102.py)" = ee0b78e4c5fdfac410b41c51002c0541ef90b81a
+          test "$(git hash-object validation/test_us_immutable_wait_composed_0102.py)" = 1affba79829e603ccae7fbfb93cf63e69eae093d
+          old="$RUNNER_TEMP/old"; fixed="$PWD"
+          git worktree add --detach "$old" 42f58bcfd65f8c5131b9700e57825d79c53a863a
+          test "$(git hash-object "$old/trader/compact_core_v4/us_entry_expiry.py")" = b6b03788d952b24c2eb34076cbbccb44acd4a749
+          for root in "$old" "$fixed"; do
+            test "$(git hash-object "$root/tests/compact_core_v4_db/test_us_stale_entry_retirement.py")" = 24ccafcc6705e87b209c351324e3b1faf3b21ef1
+            test "$(git hash-object "$root/trader/compact_core_v4/buy_decision_handoff.py")" = fabd257767cca9c660f06887b2b2c8b48da25b5c
+            test "$(git hash-object "$root/trader/compact_core_v4/us_session_runtime.py")" = 866a43ea50e303638652b1ea7c4f9ee8f3d14df1
+            test "$(git hash-object "$root/trader/compact_core_v4/us_prepared_session.py")" = 7f8f51f504a706193bf73b9348e32f430b485d86
+          done
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+
+          cat > "$RUNNER_TEMP/run.py" <<'PY'
+          import os,sys,unittest,ipaddress,json,io,contextlib
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,host,port=c.execute(sa.text("select current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.ip_interface(host).ip;assert ip.version==4 and (ip.is_private or ip.is_loopback)
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          def run(test):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+
+          arm=os.environ["WAIT_ARM"];mode=os.environ["ENTRY_MODE"]
+          out=io.StringIO()
+          with contextlib.redirect_stdout(out):
+              if arm=="old":
+                  from test_us_fresh_entry_head_wait_0102 import FreshEntryWait
+                  run(FreshEntryWait("test_baseline"))
+              else:
+                  from test_us_immutable_wait_composed_0102 import ComposedWait
+                  run(ComposedWait("test_composed"))
+          marker="US_IMMUTABLE_WAIT_ARM " if arm=="candidate" and mode in ("known","all-known") else "US_FRESH_ENTRY_HEAD_BASELINE "
+          a=[json.loads(l.split(marker,1)[1]) for l in out.getvalue().splitlines() if marker+"{" in l]
+          assert len(a)==1
+          print("US_WAIT_COMPOSED_PAIRED "+json.dumps(a[0]|dict(arm=arm,slot=int(os.environ["SLOT"]))),flush=True)
+          PY
+          invoke() {
+            arm="$1";mode="$2";slot="$3";root="$fixed";if [ "$arm" = old ]; then root="$old";fi
+            (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/compact_core_v4_db:$fixed/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 ENTRY_LOAD=${{ matrix.n }} ENTRY_MODE="$mode" WAIT_ARM="$arm" SLOT="$slot" python -B "$RUNNER_TEMP/run.py")
+          }
+          for mode in peer-first transient unknown risk; do
+            for slot in 0 1 2; do
+              arms="old candidate";if [ $((slot%2)) = 1 ];then arms="candidate old";fi
+              for arm in $arms;do invoke "$arm" "$mode" "$slot";done
+            done
+          done 2>&1 | tee "$RUNNER_TEMP/paired.log"
+          invoke old known 0 2>&1 | tee "$RUNNER_TEMP/known-old.log"
+          invoke candidate known 0 2>&1 | tee "$RUNNER_TEMP/known-new.log"
+          invoke candidate all-known 0 2>&1 | tee "$RUNNER_TEMP/all-known.log"
+          python - "$RUNNER_TEMP/paired.log" "$RUNNER_TEMP/known-old.log" "$RUNNER_TEMP/known-new.log" "$RUNNER_TEMP/all-known.log" <<'PY'
+          import json,statistics,math,sys
+          marker="US_WAIT_COMPOSED_PAIRED "
+          read=lambda p:[json.loads(l.split(marker,1)[1]) for l in open(p) if marker+"{" in l]
+          a,old,new,allknown=map(read,sys.argv[1:])
+          assert len(a)==24 and len(old)==len(new)==len(allknown)==1
+          assert old[0]["buy_fake"]==0 and new[0]["buy_fake"]==1 and new[0]["retirements"]==1 and allknown[0]["retirements"]==8
+          assert all(x["sell_fake"]==1 and not x["order_authority"] for x in old+new+allknown)
+          gates=[]
+          for mode in ("peer-first","transient","unknown","risk"):
+              rows={arm:[x for x in a if x["mode"]==mode and x["arm"]==arm] for arm in ("old","candidate")}
+              assert all({x["slot"] for x in rs}=={0,1,2} for rs in rows.values())
+              for k in ("states","next_claim","buy_fake","sell_fake","initial","later"):
+                  assert [x[k] for x in rows["old"]]==[x[k] for x in rows["candidate"]],k
+              stats={arm:{name:dict(mean=statistics.mean(x[name] for x in rs),p95=max(x[name] for x in rs),max=max(x[name] for x in rs),raw=[x[name] for x in rs]) for name in ("whole_ms","sibling_ms")} for arm,rs in rows.items()}
+              checks={k:all(stats["candidate"][k][s]<=stats["old"][k][s] for s in ("mean","p95","max")) for k in ("whole_ms","sibling_ms")}
+              gates.extend(checks.values())
+              print("US_IMMUTABLE_WAIT_COST_GATES "+json.dumps(dict(mode=mode,n=rows["old"][0]["n"],stats=stats,checks=checks)),flush=True)
+          print("US_IMMUTABLE_WAIT_LIVENESS "+json.dumps(dict(old=old[0],candidate=new[0],allknown=allknown[0])),flush=True)
+          assert all(gates),gates
+          PY
+  safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Exact source rollback, economic debt, writer NOWAIT and old expiry
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only 42f58bcfd65f8c5131b9700e57825d79c53a863a HEAD -- trader tests scripts migrations | sort)" = "$(printf '%s\n' 'trader/compact_core_v4/us_entry_expiry.py' 'trader/compact_core_v4/us_entry_immutable_wait.py' | sort)"
+          test "$(git hash-object trader/compact_core_v4/us_entry_expiry.py)" = a198153748ab33289e9ff84a85c742461306625b
+          test "$(git hash-object trader/compact_core_v4/us_entry_immutable_wait.py)" = 8ab2a58bab5a7101622f7da41a457576b912b054
+          test "$(git hash-object validation/test_us_fresh_entry_head_wait_0102.py)" = ee0b78e4c5fdfac410b41c51002c0541ef90b81a
+          test "$(git hash-object validation/test_us_immutable_wait_composed_0102.py)" = 1affba79829e603ccae7fbfb93cf63e69eae093d
+          old="$RUNNER_TEMP/old"; fixed="$PWD"
+          git worktree add --detach "$old" 42f58bcfd65f8c5131b9700e57825d79c53a863a
+          test "$(git hash-object "$old/trader/compact_core_v4/us_entry_expiry.py")" = b6b03788d952b24c2eb34076cbbccb44acd4a749
+          for root in "$old" "$fixed"; do
+            test "$(git hash-object "$root/tests/compact_core_v4_db/test_us_stale_entry_retirement.py")" = 24ccafcc6705e87b209c351324e3b1faf3b21ef1
+            test "$(git hash-object "$root/trader/compact_core_v4/buy_decision_handoff.py")" = fabd257767cca9c660f06887b2b2c8b48da25b5c
+            test "$(git hash-object "$root/trader/compact_core_v4/us_session_runtime.py")" = 866a43ea50e303638652b1ea7c4f9ee8f3d14df1
+            test "$(git hash-object "$root/trader/compact_core_v4/us_prepared_session.py")" = 7f8f51f504a706193bf73b9348e32f430b485d86
+          done
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+
+          cat > "$RUNNER_TEMP/run.py" <<'PY'
+          import os,sys,unittest,ipaddress,json,io,contextlib
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,host,port=c.execute(sa.text("select current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.ip_interface(host).ip;assert ip.version==4 and (ip.is_private or ip.is_loopback)
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          def run(test):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+
+          from test_us_immutable_wait_composed_0102 import ComposedWait
+          run(ComposedWait("test_fault"))
+          PY
+          for fault in replace-writer replace-after-cas correction writer-busy economic expiry; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$fixed:$fixed/tests/compact_core_v4_db:$fixed/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 ENTRY_LOAD=5 WAIT_FAULT="$fault" python -B "$RUNNER_TEMP/run.py"
+          done 2>&1 | tee "$RUNNER_TEMP/fault.log"
+          test "$(grep -c 'US_IMMUTABLE_WAIT_FAULT {' "$RUNNER_TEMP/fault.log")" = 6
+  original-expiry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Original held #834 unchanged functional expiry controls old and composed
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only 42f58bcfd65f8c5131b9700e57825d79c53a863a HEAD -- trader tests scripts migrations | sort)" = "$(printf '%s\n' 'trader/compact_core_v4/us_entry_expiry.py' 'trader/compact_core_v4/us_entry_immutable_wait.py' | sort)"
+          test "$(git hash-object trader/compact_core_v4/us_entry_expiry.py)" = a198153748ab33289e9ff84a85c742461306625b
+          test "$(git hash-object trader/compact_core_v4/us_entry_immutable_wait.py)" = 8ab2a58bab5a7101622f7da41a457576b912b054
+          test "$(git hash-object validation/test_us_fresh_entry_head_wait_0102.py)" = ee0b78e4c5fdfac410b41c51002c0541ef90b81a
+          test "$(git hash-object validation/test_us_immutable_wait_composed_0102.py)" = 1affba79829e603ccae7fbfb93cf63e69eae093d
+          old="$RUNNER_TEMP/old"; fixed="$PWD"
+          git worktree add --detach "$old" 42f58bcfd65f8c5131b9700e57825d79c53a863a
+          test "$(git hash-object "$old/trader/compact_core_v4/us_entry_expiry.py")" = b6b03788d952b24c2eb34076cbbccb44acd4a749
+          for root in "$old" "$fixed"; do
+            test "$(git hash-object "$root/tests/compact_core_v4_db/test_us_stale_entry_retirement.py")" = 24ccafcc6705e87b209c351324e3b1faf3b21ef1
+            test "$(git hash-object "$root/trader/compact_core_v4/buy_decision_handoff.py")" = fabd257767cca9c660f06887b2b2c8b48da25b5c
+            test "$(git hash-object "$root/trader/compact_core_v4/us_session_runtime.py")" = 866a43ea50e303638652b1ea7c4f9ee8f3d14df1
+            test "$(git hash-object "$root/trader/compact_core_v4/us_prepared_session.py")" = 7f8f51f504a706193bf73b9348e32f430b485d86
+          done
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+
+          cat > "$RUNNER_TEMP/run.py" <<'PY'
+          import os,sys,unittest,ipaddress,json,io,contextlib
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,host,port=c.execute(sa.text("select current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.ip_interface(host).ip;assert ip.version==4 and (ip.is_private or ip.is_loopback)
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          def run(test):
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([test]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+
+          from test_us_stale_entry_retirement import StaleEntryRecovery
+          names=[x for x in unittest.defaultTestLoader.getTestCaseNames(StaleEntryRecovery) if x!="test_paired_healthy_and_recovery_timing"];assert len(names)==11
+          for name in names:run(StaleEntryRecovery(name))
+          print("US_IMMUTABLE_WAIT_ORIGINAL_EXPIRY 11",flush=True)
+          PY
+          for arm in old fixed; do
+            root="${!arm}"
+            (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$root:$root/tests/compact_core_v4_db:$fixed/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 python -B "$RUNNER_TEMP/run.py") 2>&1 | tee "$RUNNER_TEMP/$arm.log"
+            grep -E '^US_IMMUTABLE_WAIT_ORIGINAL_EXPIRY 11$' "$RUNNER_TEMP/$arm.log"
+          done
