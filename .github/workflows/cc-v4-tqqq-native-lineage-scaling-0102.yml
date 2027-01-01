@@ -1,0 +1,151 @@
+name: Current native TQQQ recursive positive cancellation lineage (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-tqqq-native-lineage-scaling-0102"]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5,10,15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Exact original prepared and dedicated native paths
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations
+          test "$(git hash-object trader/compact_core_v4/tqqq_exit_ledger.py)" = 42c4dbb33acc77e8f7f51c1a5249f34dbfc6176d
+          test "$(git hash-object tests/compact_core_v4_db/test_tqqq_native_exit_runtime.py)" = b5ea51a4e8efffa0493fd12a230186201d3a6726
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_native_quote_runtime_bridge.py)" = b3a2b73ec6f75c365a0a174db07d923b5cd7999b
+          test "$(git hash-object tests/compact_core_v4_db/test_us_session_runtime.py)" = 1e9716676e209411e87070ef104f9b47e42f7691
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+
+          cat > "$RUNNER_TEMP/run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,host,port=c.execute(sa.text("select current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.ip_interface(host).ip;assert ip.version==4 and (ip.is_private or ip.is_loopback)
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+
+          from test_cc_v4_tqqq_native_lineage_scaling_0102 import NativeLineage
+          for depth in (1,2,4,8):
+              for mode in ("plain","plain","plain","overlap"):
+                  os.environ["TQQQ_DEPTH"]=str(depth);os.environ["TQQQ_MODE"]=mode
+                  reset_disposable()
+                  result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([NativeLineage("test_depth")]))
+                  assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 TQQQ_LOAD=${{ matrix.n }} python -B "$RUNNER_TEMP/run.py" 2>&1 | tee "$RUNNER_TEMP/raw.log"
+          python - "$RUNNER_TEMP/raw.log" <<'PY'
+          import json,statistics,sys
+          rows=[json.loads(l.split("TQQQ_LINEAGE_BASELINE ",1)[1]) for l in open(sys.argv[1]) if l.startswith("TQQQ_LINEAGE_BASELINE ")]
+          assert len(rows)==16
+          for d in (1,2,4,8):
+              p=[r for r in rows if r["depth"]==d and not r["overlap"]];o=[r for r in rows if r["depth"]==d and r["overlap"]]
+              assert len(p)==3 and len(o)==1 and o[0]["actual_writer_edge"] and all(r["receipts"]==d+7 and r["apps"]==d+4 and r["fake"]==d+4 for r in p+o)
+              def phase(r,n):return next(x for x in r["phases"] if x["name"]==n)
+              def stats(vals):return dict(mean=statistics.mean(vals),p95=max(vals),raw=vals)
+              result={n:dict(sql=stats([phase(r,n)["sql"] for r in p]),wall=stats([phase(r,n)["wall_ms"] for r in p]),
+                  retries=stats([phase(r,n)["calls"].get("verify_exit_retry_lineage",0) for r in p]),
+                  writer_upper=stats([max(phase(r,n)["writer_to_return_ms"],default=0) for r in p])) for n in ("final_reserve","final_arm","final_dispatch","final_fill","terminal_read")}
+              print("TQQQ_LINEAGE_RESULT "+json.dumps(dict(n=p[0]["n"],depth=d,phases=result,whole=stats([r["lineage_ms"] for r in p]),
+                  sibling=stats([r["sibling_quote_to_fake_ms"] for r in p]),overlap_sibling=o[0]["sibling_quote_to_fake_ms"],controlled=o[0]["controlled_hold_ms"],edge=True)),flush=True)
+          PY
+  original-controls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: All original dedicated native exit controls
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader tests scripts migrations
+          test "$(git hash-object trader/compact_core_v4/tqqq_exit_ledger.py)" = 42c4dbb33acc77e8f7f51c1a5249f34dbfc6176d
+          test "$(git hash-object tests/compact_core_v4_db/test_tqqq_native_exit_runtime.py)" = b5ea51a4e8efffa0493fd12a230186201d3a6726
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_lifecycle.py)" = a61a5f48010c98e1485a021ae50fd119c27a7543
+          test "$(git hash-object tests/compact_core_v4_db/test_us_prepared_protection_gate.py)" = 8e2f149358faeae720c2d72eed10f246d5f9df76
+          test "$(git hash-object tests/compact_core_v4_db/test_native_quote_runtime_bridge.py)" = b3a2b73ec6f75c365a0a174db07d923b5cd7999b
+          test "$(git hash-object tests/compact_core_v4_db/test_us_session_runtime.py)" = 1e9716676e209411e87070ef104f9b47e42f7691
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+
+          cat > "$RUNNER_TEMP/run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,host,port=c.execute(sa.text("select current_database(),current_user,inet_server_addr()::text,inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.ip_interface(host).ip;assert ip.version==4 and (ip.is_private or ip.is_loopback)
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+
+          from test_tqqq_native_exit_runtime import NativeTQQQExit
+          names=list(unittest.defaultTestLoader.getTestCaseNames(NativeTQQQExit));assert len(names)==13
+          for name in names:
+              reset_disposable()
+              result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([NativeTQQQExit(name)]))
+              assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+              print("TQQQ_ORIGINAL_CONTROL "+name,flush=True)
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true V4_DISPOSABLE_CI_SCHEMA=1 CC_V4_ISOLATED_PG=1 DRY_RUN=1 KIS_ENV=practice LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 python -B "$RUNNER_TEMP/run.py" 2>&1 | tee "$RUNNER_TEMP/control.log"
+          test "$(grep -c '^TQQQ_ORIGINAL_CONTROL ' "$RUNNER_TEMP/control.log")" = 13
