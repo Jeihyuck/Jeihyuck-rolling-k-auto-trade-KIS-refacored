@@ -1,0 +1,111 @@
+name: Prepared native full workload reliability gate with duplicate exact baseline controls
+on:
+  push:
+    branches: ["validation-cc-v4-prepared-bridge-overflow-reliable-whole-0102"]
+permissions:
+  contents: read
+jobs:
+  three-arm-incomplete-until-gates:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5, 10, 15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact validated scope and disposable DB
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | wc -l)" = 4
+          test "$(git hash-object trader/compact_core_v4/ws_owner.py)" = 8a8f8272b722540fe81885b3cefcee9aff14c5ce
+          test "$(git hash-object trader/compact_core_v4/native_quote_runtime_bridge.py)" = 912f9e576d74a12e846740636a6b36b466855e8c
+          test "$(git hash-object trader/compact_core_v4/native_quote_generation_fence.py)" = 0477759570e09473a4ac1d6a10d46c8a96055e8c
+          test "$(git hash-object trader/compact_core_v4/us_prepared_protection.py)" = 76303e68f3ccd08cecce1504913de197ee6f0a44
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Predeclared randomized balanced native full lifecycle (30 retained blocks, two exact baseline controls)
+        run: |
+          set -euo pipefail
+          SCRIPT="$PWD/validation/test_us_prepared_bridge_overflow_full_benchmark.py"
+          git worktree add --detach "$RUNNER_TEMP/base" d232515e7375610fc4e94e9bcbdd788dbb818827
+          current="$PWD"
+          python - "${{ matrix.n }}" > "$RUNNER_TEMP/order.txt" <<'PY'
+          from itertools import permutations
+          import random,sys
+          rng=random.Random(2027010201+int(sys.argv[1]))
+          order=list(permutations(("baseA","baseB","candidate")))*5
+          rng.shuffle(order)
+          warmup=[("baseA","candidate","baseB"),("baseB","candidate","baseA")];rng.shuffle(warmup)
+          for i,slot in enumerate(warmup+order):print(i,*slot)
+          PY
+          while read -r i first second third; do
+            for arm in "$first" "$second" "$third"; do
+              if test "$arm" = candidate; then root="$current"; else root="$RUNNER_TEMP/base"; fi
+              echo "OVERFLOW_WHOLE_BLOCK $i $arm" | tee -a "$RUNNER_TEMP/whole.log"
+              (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python -B "$SCRIPT" ${{ matrix.n }} clean) | tee -a "$RUNNER_TEMP/whole.log"
+            done
+          done < "$RUNNER_TEMP/order.txt"
+          python - "$RUNNER_TEMP/whole.log" <<'PY'
+          import json,math,statistics as st,sys
+          rows={};order={};key=None
+          for l in open(sys.argv[1]):
+              if l.startswith("OVERFLOW_WHOLE_BLOCK "):
+                  _,i,a=l.split();key=(int(i),a);order.setdefault(int(i),[]).append(a)
+              elif l.startswith("US_BRIDGE_OVERFLOW_CANDIDATE "):
+                  assert key not in rows
+                  rows[key]=json.loads(l.split("US_BRIDGE_OVERFLOW_CANDIDATE ",1)[1])
+          assert len(rows)==96 and len(order)==32
+          from collections import Counter
+          assert sorted(Counter(tuple(order[i]) for i in range(2,32)).values())==[5]*6
+          phases=set(next(iter(rows.values()))["phase_ms"])
+          assert len(phases)==15
+          for i in range(32):
+              a,b,c=[rows[(i,k)] for k in ("baseA","baseB","candidate")]
+              for k in a:
+                  if k not in ("elapsed_ms","phase_ms"):assert a[k]==b[k]==c[k],(i,k,a[k],b[k],c[k])
+              assert set(a["phase_ms"])==set(b["phase_ms"])==set(c["phase_ms"])==phases
+          def stats(vals):
+              return dict(raw=vals,mean=st.mean(vals),p50=st.median(vals),p95=sorted(vals)[math.ceil(.95*len(vals))-1],max=max(vals))
+          arms=("baseA","baseB","candidate")
+          whole={k:stats([rows[(i,k)]["elapsed_ms"] for i in range(2,32)]) for k in arms}
+          phase={name:{k:stats([rows[(i,k)]["phase_ms"][name] for i in range(2,32)]) for k in arms} for name in sorted(phases)}
+          a,b,c=[whole[k] for k in arms]
+          # Symmetric relative discrepancy of two exactly identical source
+          # baseline controls is a reliability check, never a speed waiver.
+          noise={k:abs(a[k]-b[k])/((a[k]+b[k])/2) for k in ("mean","p95")}
+          stable=noise["mean"]<=.05 and noise["p95"]<=.10
+          gate={k:c[k]<=a[k] and c[k]<=b[k] for k in ("mean","p95")}
+          result="PASS" if stable and all(gate.values()) else "INCONCLUSIVE_BASELINE_CONTROL_VARIANCE" if not stable else "HOLD_WHOLE_LATENCY_REGRESSION"
+          print("US_BRIDGE_RELIABLE_WHOLE",json.dumps(dict(blocks=30,warmups=2,order=order,whole=whole,
+            phase=phase,base_noise_relative=noise,stable=stable,strict=gate,result=result,
+            paired_delta_to_two_control_mean=[rows[(i,"candidate")]["elapsed_ms"]-st.mean([rows[(i,k)]["elapsed_ms"] for k in ("baseA","baseB")]) for i in range(2,32)],
+            sql=rows[(2,"candidate")]["sql"])))
+          assert result=="PASS",result
+          PY
