@@ -1,0 +1,95 @@
+name: KR exact original retained ACK existing controls (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-kr-mutable-original-ack-stock-controls-0102"]
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        path: [original-controls]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact approved retained original ACK source and current runtime fixture
+        run: |
+          set -euo pipefail
+          git diff --exit-code d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts
+          test "$(git hash-object trader/compact_core_v4/kr_receipt_runtime.py)" = fadbf107e8a5cffeff230a01e9f10c737a34b37a
+          test "$(git hash-object trader/compact_core_v4/kr_ack_evidence.py)" = 4762ab61ddd064639785b76fc1c7ca8fa716f19d
+          test "$(git hash-object trader/compact_core_v4/kr_sell_native_amount.py)" = 02d9efbdfc3b3914d12223eba3d68bac3478a8ba
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_retained_ack.py)" = 44e6305626e29c3d716fd103d1fcfc4cb2414315
+          test "$(git hash-object tests/compact_core_v4_db/test_kr_receipt_runtime.py)" = 9756f22e31da8c2b2d64cb025ecdd2b732f85bde
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1 PyYAML==6.0.5
+      - name: Exact current lost ACK and original retained source digest boundaries
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/mutation-run.py" <<'PY'
+          import os,sys,unittest,ipaddress
+          from pathlib import Path
+          ns={};exec(compile(Path("tests/compact_core_v4_db/run_isolated.py").read_text().split("sys.addaudithook(guard)")[0],"<exact-existing-guard>","exec"),ns)
+          sys.addaudithook(ns["guard"])
+          import sqlalchemy as sa
+          assert all(os.environ.get(k)==v for k,v in dict(GITHUB_ACTIONS="true",V4_DISPOSABLE_CI_SCHEMA="1",CC_V4_ISOLATED_PG="1",DRY_RUN="1",KIS_ENV="practice",LIVE_TRADING_ENABLED="0",ALLOW_REAL_ORDER="0").items())
+          def reset_disposable():
+              db=sa.create_engine("postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/cc_v4_isolated")
+              try:
+                  u=db.url;assert (u.get_backend_name(),u.host,u.port,u.database,u.username)==("postgresql","127.0.0.1",5432,"cc_v4_isolated","postgres")
+                  with db.begin() as c:
+                      name,user,addr,port=c.execute(sa.text("select current_database(),current_user,host(inet_server_addr()),inet_server_port()")).one()
+                      assert (name,user,port)==("cc_v4_isolated","postgres",5432)
+                      ip=ipaddress.IPv4Address(addr)
+                      assert ip.is_loopback or any(ip in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"))
+                      c.exec_driver_sql("DROP SCHEMA public CASCADE");c.exec_driver_sql("CREATE SCHEMA public")
+              finally:db.dispose()
+          from test_kr_mutable_original_historical_ack_0102 import MutableAckBaseline
+          path=os.environ["KR_ACK_PATH"]
+          if path=="original-controls":
+              from test_kr_retained_ack import RetainedKRAckContract
+              names=unittest.defaultTestLoader.getTestCaseNames(RetainedKRAckContract)
+              assert len(names)==9
+              for name in names:
+                  reset_disposable()
+                  result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([RetainedKRAckContract(name)]))
+                  assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+              print("KR_ORIGINAL_ACK_CONTROLS",len(names))
+          else:
+              modes=("direct-normal","direct-pre-status","direct-response-number","direct-response-status") if path=="direct" else (
+                  "historical-full","partial-control","partial-before-sha","partial-after-sha","amend-control","amend-before-sha","amend-after-sha","historical-response-number","historical-response-status")
+              for mode in modes:
+                  os.environ["KR_ACK_MUTATION_MODE"]=mode;reset_disposable()
+                  result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([MutableAckBaseline("test_raw_source")]))
+                  assert result.testsRun==1 and not result.skipped and result.wasSuccessful()
+          PY
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db:$PWD/validation" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 LIVE_TRADING_ENABLED=0 ALLOW_REAL_ORDER=0 PYTHON_DOTENV_DISABLED=1 US_KIS_GLOBAL_RATE_GOVERNOR=0 CC_V4_ISOLATED_PG=1 V4_DISPOSABLE_CI_SCHEMA=1 KR_ACK_PATH="${{ matrix.path }}" python -B "$RUNNER_TEMP/mutation-run.py" | tee "$RUNNER_TEMP/mutation.log"
+          if [ "${{ matrix.path }}" = original-controls ]; then grep -E '^KR_ORIGINAL_ACK_CONTROLS 9$' "$RUNNER_TEMP/mutation.log"; exit 0; fi
+          python - "$RUNNER_TEMP/mutation.log" "${{ matrix.path }}" <<'PY'
+          import json,sys
+          rows=[json.loads(x.split("KR_MUTABLE_ACK_BASELINE ",1)[1]) for x in open(sys.argv[1]) if "KR_MUTABLE_ACK_BASELINE {" in x]
+          assert len(rows)==(4 if sys.argv[2]=="direct" else 9)
+          assert all(r["auth"] is False and r["economics_unchanged"] and r["additional_fake"]==0 and r["fake"]==1 for r in rows)
+          for r in rows:
+              print("KR_MUTABLE_ACK_SUMMARY",dict(mode=r["mode"],accepted=r["accepted"],status=r["status"],deny=r["deny"],mutation_boundary=r["mutation_boundary"],
+                  book_match=r["source_original_book"]==r["source_current_book"],amendment_match=r["source_original_amendment"]==r["source_current_amendment"],
+                  response_match=r["source_original_receipt"]==r["source_current_receipt"],original_bound=r["ack"]["broker_no"] if r["ack"] else None,economics_unchanged=True))
+          PY
