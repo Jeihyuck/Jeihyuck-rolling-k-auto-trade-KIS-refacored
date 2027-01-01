@@ -159,10 +159,13 @@ class IsolatedBuyCashGate:
           sa.Column("market",sa.String,primary_key=True),sa.Column("account",sa.String,primary_key=True),
           sa.Column("previous_digest",sa.String(64),primary_key=True),sa.Column("new_digest",sa.String(64),nullable=False),
           sa.Column("proof_digest",sa.String(64),nullable=False),
+          # Canonical original transition proof + prior budget for a strict
+          # post-local-retirement rollover chain. Existing replay identity stays.
+          sa.Column("transition_payload",sa.Text),sa.Column("transition_digest",sa.String(64)),
           sa.UniqueConstraint("market","account","new_digest"))
     def reserve_initial_buy(self,*,scope,identity,symbol,attempt_id,client_order_key,qty,limit_price,
                             fee_buffer,currency,writer_term,cash_snapshot_id,custody_snapshot_id,
-                            verified_fresh_cash,verified_entry_authorized,_conn=None,_slot_admission=None,_kr_infinite_add=None,_tqqq_buy=None,_tqqq_close_tables=None,_kr_close_tables=None):
+                            verified_fresh_cash,verified_entry_authorized,_conn=None,_slot_admission=None,_kr_infinite_add=None,_tqqq_buy=None,_tqqq_close_tables=None,_kr_close_tables=None,_prepared_us_retry=None):
         blocked=lambda reason:ReservationResult(reason,attempt_id)
         if (not isinstance(scope,Scope) or not isinstance(identity,SemanticActionIdentity)
                 or identity.env!="practice" or identity.market!=scope.market
@@ -339,7 +342,7 @@ class IsolatedBuyCashGate:
                 elif _tqqq_buy.prior_state_digest is not None:return blocked("TQQQ_PREVIOUS_NATIVE_BUY_SETTLEMENT_REQUIRED")
             if c.execute(sa.select(self.reserved.c.attempt_id).where(self.g._where(self.reserved,physical),self.reserved.c.terminal.is_(False)).limit(1)).first() is not None:return blocked("SYMBOL_BUY_PENDING")
             # All outstanding account reservations, even older epochs, remain
-            # charged until exact terminal proof. No release in this PR.
+            # charged until exact terminal or independently proven local never-armed recovery.
             reserved=c.execute(sa.select(sa.func.coalesce(sa.func.sum(self.reserved.c.reserved_micros),0)).where(self.g._where(self.reserved,key),self.reserved.c.terminal.is_(False))).scalar_one()
             if required>cash["spendable_micros"]-reserved:return blocked("INSUFFICIENT_UNRESERVED_CASH")
             if _slot_admission is not None:
@@ -360,7 +363,17 @@ class IsolatedBuyCashGate:
                     reason=exposure.block_reason({cluster:int(amount) for cluster,_,amount,_ in rows},qty*price)
                     if reason:return blocked(reason)
                 if used>=_slot_admission.capacity:return blocked("US_NEW_POSITION_SLOTS_RESERVED")
-            result=self.g.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=False,allow_partial_retry=False,_conn=c)
+            fresh_retry=False
+            if _prepared_us_retry is not None:
+                from .us_prepared_buy_retirement import authorize_prepared_retry
+                if (_conn is None or _slot_admission is None or _kr_infinite_add is not None or _tqqq_buy is not None
+                        or not authorize_prepared_retry(c,self,_prepared_us_retry,scope=scope,identity=identity,
+                            symbol=symbol,attempt_id=attempt_id,client_key=client_order_key,qty=qty,
+                            price_micros=price,fee_micros=fee,currency=currency,writer_term=writer_term,
+                            cash_snapshot_id=cash_snapshot_id,custody_snapshot_id=custody_snapshot_id,admission=_slot_admission)):
+                    return blocked("US_PREPARED_BUY_NO_SEND_RETRY_UNPROVEN")
+                fresh_retry=True
+            result=self.g.claims.acquire(identity,attempt_id=attempt_id,requested_qty=qty,client_order_key=client_order_key,fresh_validation=fresh_retry,allow_partial_retry=False,_conn=c)
             if not result.acquired:return blocked("SEMANTIC_CLAIM_BLOCKED")
             if successor is not None:
                 c.execute(self.tqqq_cycle_successor.insert().values(**successor))

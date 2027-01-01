@@ -149,7 +149,9 @@ class IsolatedReservationGateway:
             sa.Column("action_key",sa.String(64),nullable=False),sa.Column("client_key",sa.String,nullable=False),
             sa.Column("trade_date",sa.Date,nullable=False),sa.Column("writer_term",sa.Integer,nullable=False),
             sa.Column("requested",sa.Integer,nullable=False),sa.Column("reason",sa.String,nullable=False),
-            sa.Column("broker_submit",sa.Boolean,nullable=False),sa.Column("order_http_attempted",sa.Boolean,nullable=False))
+            sa.Column("broker_submit",sa.Boolean,nullable=False),sa.Column("order_http_attempted",sa.Boolean,nullable=False),
+            # Exact isolated prepared US never-armed BUY/slot proof; not a broker cancellation.
+            sa.Column("us_buy_no_send_proof",sa.JSON),sa.Column("us_buy_no_send_digest",sa.String(64)))
 
         self.tqqq_cancel_proofs=sa.Table("cc_v4_iso_tqqq_native_cancel_proof",self.metadata,
             sa.Column("attempt_id",sa.String,primary_key=True),sa.Column("digest",sa.String(64),nullable=False),

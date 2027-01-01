@@ -3,7 +3,8 @@
 No implicit time-based reset. A complete independently verified new portfolio
 projection and exact local cash/custody/terminal evidence are required. This
 first slice does not roll the budget with outstanding BUY or SELL reservations,
-nor across trading epochs. Old slot claims stay immutable for audit.
+nor across trading epochs. Real terminal-order slots stay immutable for audit;
+only the separate exact local never-armed BUY proof can release an unused slot.
 """
 from dataclasses import dataclass
 from datetime import datetime,timezone
@@ -69,10 +70,11 @@ class IsolatedEntryRiskRefresh:
         try:
             new_time=_time(a.snapshot_at)
             if risk_holdings_digest(proof.holdings)!=a.holdings_digest:return "RISK_REFRESH_HOLDING_PROOF_MISMATCH"
-            digest=sha256(_dump(["RISK_REFRESH_V1",_scope(a.scope),proof.previous_digest,
+            proof_payload=_dump(["RISK_REFRESH_V1",_scope(a.scope),proof.previous_digest,
                 a.digest,a.capacity,a.exposure.digest,a.snapshot_at,a.holdings_digest,proof.writer_term,
                 proof.cash_snapshot_id,proof.cash_revision,proof.custody_revisions,proof.settled_attempt_ids,
-                proof.source_witness]).encode()).hexdigest()
+                proof.source_witness])
+            digest=sha256(proof_payload.encode()).hexdigest()
         except (ValueError,TypeError,ArithmeticError):return "RISK_REFRESH_UNPROVEN"
         key=dict(market="US",account=sha256(a.scope.account.encode()).hexdigest())
         g,b=self.g,self.buy
@@ -95,6 +97,27 @@ class IsolatedEntryRiskRefresh:
             try:
                 if new_time<=_time(budget["snapshot_at"]):return "RISK_REFRESH_SNAPSHOT_TIME_STALE"
             except (ValueError,TypeError):return "RISK_REFRESH_PREVIOUS_SNAPSHOT_UNPROVEN"
+            # A newly verified projection must be observed strictly after
+            # any exact local never-armed release whose unused slot belonged
+            # to this prior digest. Otherwise rolling once could permanently
+            # strand the later validated retry chain.
+            from .us_prepared_buy_retirement import REASON
+            no_send=g.local_no_send
+            for local in c.execute(sa.select(no_send).where(g._where(no_send,{**key,"epoch":a.scope.epoch}),
+                no_send.c.reason==REASON,sa.or_(
+                    no_send.c.us_buy_no_send_proof["slot"]["digest"].as_string()==proof.previous_digest,
+                    no_send.c.us_buy_no_send_proof["budget"]["digest"].as_string()==proof.previous_digest))).mappings():
+                body=local["us_buy_no_send_proof"]
+                try:
+                    if not isinstance(body,dict) or sha256(_dump(body).encode()).hexdigest()!=local["us_buy_no_send_digest"]:
+                        return "RISK_REFRESH_LOCAL_NO_SEND_UNPROVEN"
+                    if body["slot"]["digest"]!=proof.previous_digest:continue
+                    retired=datetime.fromisoformat(body["checked_at"])
+                    if (retired.tzinfo is None or retired.utcoffset() is None or local["writer_term"]!=proof.writer_term
+                            or body["budget"]!=dict(budget)):
+                        return "RISK_REFRESH_LOCAL_NO_SEND_UNPROVEN"
+                    if new_time<=retired:return "RISK_REFRESH_POST_RETIREMENT_SNAPSHOT_REQUIRED"
+                except (KeyError,TypeError,ValueError,AttributeError):return "RISK_REFRESH_LOCAL_NO_SEND_UNPROVEN"
             if c.execute(sa.select(j.c.new_digest).where(g._where(j,key),sa.or_(j.c.new_digest==a.digest,j.c.previous_digest==a.digest))).first():
                 return "RISK_REFRESH_SNAPSHOT_REUSED"
             for table in (b.reserved,g.reservations):
@@ -141,7 +164,9 @@ class IsolatedEntryRiskRefresh:
                             cancel["filled"]!=r["filled_qty"] or cancel["cancelled"]!=r["qty"]-r["filled_qty"] or
                             (t["attempt_state"]=="CANCELLED_ZERO_FILL")!=(r["filled_qty"]==0)):
                         return "RISK_REFRESH_TERMINAL_UNPROVEN"
-            c.execute(j.insert().values(**key,previous_digest=proof.previous_digest,new_digest=a.digest,proof_digest=digest))
+            transition=_dump(["RISK_REFRESH_TRANSITION_V1",dict(budget),proof_payload])
+            c.execute(j.insert().values(**key,previous_digest=proof.previous_digest,new_digest=a.digest,proof_digest=digest,
+                transition_payload=transition,transition_digest=sha256(transition.encode()).hexdigest()))
             changed=c.execute(b.slot_budget.update().where(g._where(b.slot_budget,{**key,"digest":proof.previous_digest})).values(
                 digest=a.digest,capacity=a.capacity,exposure_digest=a.exposure.digest,snapshot_at=a.snapshot_at,holdings_digest=a.holdings_digest))
             if changed.rowcount!=1:raise RuntimeError("risk budget changed; rollback")
