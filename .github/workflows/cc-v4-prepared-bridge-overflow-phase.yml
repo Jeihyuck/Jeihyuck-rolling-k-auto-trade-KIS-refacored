@@ -1,0 +1,168 @@
+name: Native bridge known loss exact marker race and bounded phase attribution (validation only)
+on:
+  push:
+    branches: ["validation-cc-v4-prepared-bridge-overflow-phase-0102"]
+permissions:
+  contents: read
+jobs:
+  actual-marker-boundary:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5, 10, 15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact validated scope and disposable DB
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | wc -l)" = 4
+          test "$(git hash-object trader/compact_core_v4/ws_owner.py)" = 8a8f8272b722540fe81885b3cefcee9aff14c5ce
+          test "$(git hash-object trader/compact_core_v4/native_quote_runtime_bridge.py)" = 912f9e576d74a12e846740636a6b36b466855e8c
+          test "$(git hash-object trader/compact_core_v4/native_quote_generation_fence.py)" = 0477759570e09473a4ac1d6a10d46c8a96055e8c
+          test "$(git hash-object trader/compact_core_v4/us_prepared_protection.py)" = 76303e68f3ccd08cecce1504913de197ee6f0a44
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Current exact mark-boundary actual revoke-reACK vs clean control
+        run: |
+          set -euo pipefail
+          for mode in marker-race reack-clean; do
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python -B validation/test_us_prepared_bridge_overflow_fence.py ${{ matrix.n }} "$mode" | tee -a "$RUNNER_TEMP/race.log"
+          done
+          python - "$RUNNER_TEMP/race.log" <<'PY'
+          import sys,json
+          rows={x["mode"]:x for x in (json.loads(l.split("US_BRIDGE_OVERFLOW_CANDIDATE ",1)[1]) for l in open(sys.argv[1]) if l.startswith("US_BRIDGE_OVERFLOW_CANDIDATE "))}
+          assert set(rows)=={"marker-race","reack-clean"}
+          a,b=rows["marker-race"],rows["reack-clean"]
+          assert a["marker_interleavings"]==1 and a["known_denied"] and a["buy_fake"]==0 and a["receipts"]==2 and a["dropped_hard_qty"]==10
+          assert b["marker_interleavings"]==0 and not b["known_denied"] and b["buy_fake"]==1 and b["receipts"]==4
+          assert all(x["cash_uncertain"] and x["urgent_sell_fake"]==1 and x["sell_qty"]==10 and not x["duplicate"] for x in rows.values())
+          print("US_BRIDGE_MARK_BOUNDARY_ACTUAL",2)
+          PY
+  paired-phase:
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [5, 10, 15]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: cc_v4_isolated
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cc_v4_isolated"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact validated scope and disposable DB
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only d232515e7375610fc4e94e9bcbdd788dbb818827 HEAD -- trader migrations tests scripts | wc -l)" = 4
+          test "$(git hash-object trader/compact_core_v4/ws_owner.py)" = 8a8f8272b722540fe81885b3cefcee9aff14c5ce
+          test "$(git hash-object trader/compact_core_v4/native_quote_runtime_bridge.py)" = 912f9e576d74a12e846740636a6b36b466855e8c
+          test "$(git hash-object trader/compact_core_v4/native_quote_generation_fence.py)" = 0477759570e09473a4ac1d6a10d46c8a96055e8c
+          test "$(git hash-object trader/compact_core_v4/us_prepared_protection.py)" = 76303e68f3ccd08cecce1504913de197ee6f0a44
+          python -m pip install SQLAlchemy==2.0.44 psycopg2-binary==2.9.11 websockets==15.0.1
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP" GITHUB_ACTIONS=true python - <<'PY'
+          import psycopg2,ipaddress
+          c=psycopg2.connect(host="127.0.0.1",port=5432,user="postgres",password="postgres",dbname="cc_v4_isolated")
+          with c.cursor() as cur:
+              cur.execute("SELECT current_database(),current_user,inet_server_addr()::text,inet_server_port()")
+              db,user,host,port=cur.fetchone()
+              assert db=="cc_v4_isolated" and user=="postgres" and port==5432 and ipaddress.ip_interface(host).ip.version==4 and ipaddress.ip_interface(host).ip.is_private
+              cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'");assert cur.fetchall()==[]
+          c.close()
+          PY
+      - name: Fresh exact current DB coverage and bounded local live predicate (phase-only, not speed waiver)
+        run: |
+          set -euo pipefail
+          SCRIPT="$PWD/validation/test_us_prepared_bridge_overflow_fence.py"
+          git worktree add --detach "$RUNNER_TEMP/base" d232515e7375610fc4e94e9bcbdd788dbb818827
+          current="$PWD"
+          python - "${{ matrix.n }}" > "$RUNNER_TEMP/order.txt" <<'PY'
+          import random,sys
+          rng=random.Random(20270102+int(sys.argv[1]))
+          order=[("base","candidate")]*5+[("candidate","base")]*5
+          rng.shuffle(order)
+          warmup=[("base","candidate"),("candidate","base")];rng.shuffle(warmup)
+          for i,slot in enumerate(warmup+order):print(i,*slot)
+          PY
+          while read -r i first second; do
+            for arm in "$first" "$second"; do
+              if test "$arm" = base; then root="$RUNNER_TEMP/base"; else root="$current"; fi
+              echo "OVERFLOW_PHASE_PAIR $i $arm" | tee -a "$RUNNER_TEMP/phase.log"
+              (cd "$root"; env -i PATH="$PATH" HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" PYTHONPATH="$PWD:$PWD/tests/compact_core_v4_db" GITHUB_ACTIONS=true KIS_ENV=practice DRY_RUN=1 ALLOW_REAL_ORDER=0 DISABLE_REAL_TRADING=1 KIS_HTTP_BLOCK=1 KIS_HTTP_ENABLED=0 NO_TRADE=1 OFFLINE_MODE=1 PYTHON_DOTENV_DISABLED=1 CC_V4_ISOLATED_PG=1 python -B "$SCRIPT" ${{ matrix.n }} profile) | tee -a "$RUNNER_TEMP/phase.log"
+            done
+          done < "$RUNNER_TEMP/order.txt"
+          python - "$RUNNER_TEMP/phase.log" <<'PY'
+          import json,statistics as st,sys,math
+          data={};economic={};key=None
+          for l in open(sys.argv[1]):
+              if l.startswith("OVERFLOW_PHASE_PAIR "):
+                  _,i,arm=l.split();key=(int(i),arm)
+              elif l.startswith("US_BRIDGE_OVERFLOW_PHASE "):
+                  assert key not in data;data[key]=json.loads(l.split("US_BRIDGE_OVERFLOW_PHASE ",1)[1])
+              elif l.startswith("US_BRIDGE_OVERFLOW_CANDIDATE "):
+                  assert key not in economic;economic[key]=json.loads(l.split("US_BRIDGE_OVERFLOW_CANDIDATE ",1)[1])
+          assert len(data)==len(economic)==24
+          for i in range(12):
+              x,y=economic[(i,"base")],economic[(i,"candidate")]
+              for k in x:
+                  if k!="elapsed_ms":assert x[k]==y[k],(i,k,x[k],y[k])
+          for k,x in data.items():
+              assert len(x["db_wall_ns"])==len(x["db_cpu_ns"])==len(x["local_wall_ns"])==len(x["local_cpu_ns"])==10
+              assert all(len(g)==100 for key in ("local_wall_ns","local_cpu_ns") for g in x[key])
+              assert all(v>0 for key in ("db_wall_ns","db_cpu_ns") for v in x[key])
+              assert all(v>0 for key in ("local_wall_ns","local_cpu_ns") for g in x[key] for v in g)
+          def means(arm,metric):
+              vals=[]
+              for i in range(2,12):
+                  x=data[(i,arm)][metric]
+                  vals.append(st.mean([v for g in x for v in g] if metric.startswith("local") else x))
+              return vals
+          def summarize(vals):
+              return dict(raw_fixture_mean_ns=vals,mean=st.mean(vals),p50=st.median(vals),p95=sorted(vals)[math.ceil(.95*len(vals))-1],max=max(vals))
+          stats={}
+          for metric in ("local_wall_ns","local_cpu_ns","db_wall_ns","db_cpu_ns"):
+              a,b=means("base",metric),means("candidate",metric)
+              stats[metric]=dict(base=summarize(a),candidate=summarize(b),paired_deltas=[y-x for x,y in zip(a,b)],paired_wins=sum(y<=x for x,y in zip(a,b)))
+          print("US_BRIDGE_PHASE_ACTUAL",json.dumps(dict(pairs=10,warmup_pairs=2,profiled_calls_per_fixture=1000,fresh_db_reads=10,metrics=stats,diagnostic_only=True)))
+          PY

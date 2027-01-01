@@ -2,11 +2,11 @@
 Isolated synthetic native source only, no policy changes or real broker.
 """
 from datetime import timedelta
-from time import perf_counter
+from time import perf_counter,perf_counter_ns,thread_time_ns
 from unittest.mock import patch
 from decimal import Decimal
 from hashlib import sha256
-import json,os,sys
+import json,os,sys,statistics
 import sqlalchemy as sa
 from trader.compact_core_v4.decision_events import ClockSource,Lane
 from trader.compact_core_v4.durable_ws_owner import IsolatedWSLeaseRegistry
@@ -168,9 +168,44 @@ def scenario(n,mode):
             evaluated=evaluate_us_hard_stop(item,now=c.now,**args)
             latest=evaluated.sell_qty
             assert latest==(0 if mode=="benign" else 10)
-        assert gate.is_event_current(coord.supervisor.owner,old[target])
+        marker_interleavings=0
+        if mode in ("marker-race","reack-clean"):
+            same_owner=coord.supervisor.owner;subkey=NativeSubscription(target,"NASDAQ").key("US")
+            def actual_reack():
+                nonlocal tick
+                tick+=1;coord.supervisor.transport.incoming.append(wire.ack(subkey,"1","fixture subscription rejected"))
+                assert coord.bridge.receive_step(received_at=c.now,now_mono=tick).ingress_status=="SUBSCRIPTION_REJECTED"
+                tick+=2;assert coord.supervisor.send_step(now_mono=tick)==subkey
+                coord.supervisor.transport.incoming.append(wire.ack(subkey))
+                assert coord.bridge.receive_step(received_at=c.now,now_mono=tick+.1).ingress_status=="ACK"
+                assert coord.supervisor.owner==same_owner
+            if mode=="marker-race":
+                for _ in range(2):assert feed(target).queued==1
+                original_mark=gate._mark_us_pb1_delivery_loss
+                def interleave(owner,event):
+                    nonlocal marker_interleavings,dropped,latest
+                    assert owner==same_owner
+                    dropped=read(target);assert dropped.event==event and dropped.bid==Decimal(93)
+                    args,_,_=native(target,93)
+                    latest=evaluate_us_hard_stop(bind_quote(dropped,rt._workset)[0],now=c.now,**args).sell_qty
+                    assert latest==10
+                    actual_reack()
+                    assert not gate.is_event_current(owner,event)
+                    marker_interleavings+=1
+                    # Exact accepted original event, same owner, now revoked
+                    # range/ACK. Marker must not disappear in this interleave.
+                    result=original_mark(owner,event);assert result
+                    return result
+                with patch.object(gate,"_mark_us_pb1_delivery_loss",side_effect=interleave):
+                    assert feed(target,93).overflow==1
+                assert marker_interleavings==1
+                for _ in range(2):assert coord.bridge.dispatch_one(target)=="GENERATION_OR_SUBSCRIPTION_FENCED"
+            else:actual_reack()
+            assert not gate.is_event_current(same_owner,old[target])
+            newer=hold(target);assert gate.is_event_current(same_owner,newer)
+        else:assert gate.is_event_current(coord.supervisor.owner,old[target])
         before_health=dict(coord.bridge.health()[target])
-        assert before_health["degraded"]==(mode in ("hard","benign","restart","sticky","replacement"))
+        assert before_health["degraded"]==(mode in ("hard","benign","restart","sticky","replacement","marker-race"))
         before_rows=len(durable_target())
         dedicated_loss=0
         if mode=="dedicated":
@@ -242,8 +277,31 @@ def scenario(n,mode):
             assert restart_denial=="US_PROTECTION_COVERAGE_UNPROVEN" and c.count(c.buy.reserved)==0
             for s in c.held:hold(s)
             assert coord.bridge.health()[target]["overflow"]==0
+        profile=None
+        if mode=="profile":
+            # Actual fresh current DB proof under the original writer. Local
+            # repeated live() reads are diagnostic only, not cached authority
+            # or new dispatch criteria. Same synthetic current owner/clock.
+            db_wall=[];db_cpu=[];local_wall=[];local_cpu=[]
+            with c.engine.begin() as db:
+                w=c.g._locked(db,c.g.writer,dict(market="US",account=c.account),"term")
+                assert w["term"]==1
+                for _ in range(10):
+                    wall=perf_counter_ns();cpu=thread_time_ns()
+                    proof=rt._prepared_protection.current(db,c.holdings(),1)
+                    db_wall.append(perf_counter_ns()-wall);db_cpu.append(thread_time_ns()-cpu)
+                    assert proof is not None and len(proof.events)==n
+                    group_wall=[];group_cpu=[]
+                    for j in range(100):
+                        wall=perf_counter_ns();cpu=thread_time_ns()
+                        got=proof.live(rt)
+                        group_wall.append(perf_counter_ns()-wall);group_cpu.append(thread_time_ns()-cpu)
+                        assert got is True
+                    local_wall.append(group_wall);local_cpu.append(group_cpu)
+            profile=dict(n=n,db_wall_ns=db_wall,db_cpu_ns=db_cpu,local_wall_ns=local_wall,local_cpu_ns=local_cpu)
+            print("US_BRIDGE_OVERFLOW_PHASE "+json.dumps(profile,sort_keys=True),flush=True)
         status=p.reserve(entry)
-        denied_at_reserve=mode in ("hard","benign","sticky","replacement")
+        denied_at_reserve=mode in ("hard","benign","sticky","replacement","marker-race")
         bp=None;bf=FakeTransport("lost_ack");buy_ident=c.inputs["identity"];price=c.inputs["limit_price"]
         reserve_copy=None
         if denied_at_reserve:
@@ -318,6 +376,7 @@ def scenario(n,mode):
             r=db.execute(sa.select(sa.func.count()).select_from(c.g.receipts).where(c.g.receipts.c.digest.in_(digests),c.g.receipts.c.state=="APPLIED")).scalar_one()
             assert r==2+2*buy_fake and db.execute(sa.select(sa.func.count()).select_from(evidence)).scalar_one()==r
             cash=db.execute(sa.select(c.buy.cash).where(c.buy.cash.c.market=="US")).mappings().one()
+            assert cash["uncertain"]
             bu=db.execute(sa.select(c.g.custody).where(c.g.custody.c.market=="US",c.g.custody.c.symbol==c.symbol)).mappings().one()
             se=db.execute(sa.select(c.g.custody).where(c.g.custody.c.market=="US",c.g.custody.c.symbol==target)).mappings().one()
             assert (bu["holding"],bu["orderable"],se["holding"],se["orderable"])==(2*buy_fake,0,0,0)
@@ -333,7 +392,7 @@ def scenario(n,mode):
             replacement_denied=replacement_denied,late_status=late_status,final_sql_injection=proof_checks,
             buy_fake=buy_fake,urgent_sell_fake=1,buy_qty=buy_fake*2,buy_gross=str(price*2*buy_fake),
             sell_qty=10,sell_gross="930",receipts=r,healthy_hold=1,duplicate=0,cash_uncertain=bool(cash["uncertain"]),
-            dedicated_loss=dedicated_loss,elapsed_ms=(perf_counter()-started)*1000,sql=len(sql))
+            dedicated_loss=dedicated_loss,marker_interleavings=marker_interleavings,elapsed_ms=(perf_counter()-started)*1000,sql=len(sql))
         print("US_BRIDGE_OVERFLOW_CANDIDATE "+json.dumps(result,sort_keys=True),flush=True)
         return result
     finally:
