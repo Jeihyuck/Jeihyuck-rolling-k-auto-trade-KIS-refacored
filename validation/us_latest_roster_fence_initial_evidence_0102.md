@@ -3387,3 +3387,6 @@ Actual state summary (including real PG source-writer serialization race):
   }
 ]
 ```
+
+## Exact final stock
+Job164700275212 run53186000098 SUCCESS. SQLite758 (730+28 guarded skips)270.967s, PG758 (739+19)398.090s, wire5 .535s. Same three strict perf failures and first source HOLD remain; no product promotion. Exact current138c candidate separately validated.
