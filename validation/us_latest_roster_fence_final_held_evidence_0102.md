@@ -4348,3 +4348,6 @@ Exact current state controls:
   }
 ]
 ```
+
+## Exact final stock
+Latest138c run53186432771 job164701647542 SUCCESS SQLite758 (730+28 guarded skips)176.135s, PG758 (739+19)324.283s, wire5 .572s. Earlier f060 stock164700275212 SUCCESS SQLite758 270.967s, PG758 398.090s, wire5 .535s, exact prior no-trigger8e3b809be5315ae1826a32c2b7111be5b12033e6. Both strict 3/3 paired failures remain HOLD, no product registration/operation.
