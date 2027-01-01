@@ -67,10 +67,15 @@ class IsolatedNativeQuoteRuntimeBridge:
                     if not self._current(q.event):
                         self._fenced[symbol]=self._fenced.get(symbol,0)+1;fenced+=1
                         continue
-                    if not route_event(q.event,self._runtime._workset):
+                    routes=route_event(q.event,self._runtime._workset)
+                    if not routes:
                         unrouted+=1;continue
                     buf=self._queues.setdefault(symbol,deque())
                     if len(buf)>=self._capacity:
+                        if q.event.scope.market=="US" and any(r.lane is Lane.PB1_PROTECTION for r in routes):
+                            # A later HOLD, ACK or new bridge on the same owner
+                            # cannot reclassify a distinct dropped observation.
+                            self._supervisor.gate._mark_us_pb1_delivery_loss(self._supervisor.owner,q.event)
                         self._overflow[symbol]=self._overflow.get(symbol,0)+1;overflow+=1
                         continue
                     buf.append(q);queued+=1

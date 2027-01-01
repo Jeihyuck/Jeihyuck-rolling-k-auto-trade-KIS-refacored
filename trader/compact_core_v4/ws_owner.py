@@ -56,6 +56,9 @@ class ScopedWSOwner:
         self._awaiting_trade = {}
         self._sequence_floor = {}
         self._sequence_ceiling = {}
+        # Known dropped routed US PB1 native observations, sticky for the
+        # exact active generation. Never a positive coverage/source proof.
+        self._us_pb1_delivery_loss = {}
         self._quotes = SharedQuoteStore()
 
     def acquire(self, owner: WSOwner, *, phase: WSPhase, subscriber_enabled: bool,
@@ -82,6 +85,7 @@ class ScopedWSOwner:
             self._awaiting_trade[scope] = set()
             self._sequence_floor[scope] = {}
             self._sequence_ceiling[scope] = {}
+            if scope.market=="US":self._us_pb1_delivery_loss[scope] = set()
             return True
 
     def is_current(self, owner: WSOwner) -> bool:
@@ -145,6 +149,31 @@ class ScopedWSOwner:
             return (floor is not None and floor<=event.sequence<=self._sequence_ceiling[owner.scope][event.symbol] and event.symbol in self._acks[owner.scope]
                     and event.symbol not in self._awaiting_trade[owner.scope])
 
+    def _mark_us_pb1_delivery_loss(self, owner: WSOwner, event: DecisionEvent) -> bool:
+        """Only a known dropped routed event; do not retire or assess it."""
+        if (not isinstance(owner,WSOwner) or not isinstance(event,DecisionEvent)
+                or owner.scope.market!="US" or event.symbol=="TQQQ"):
+            return False
+        with self._lock:
+            # The bridge already received and checked this exact accepted
+            # packet. A same-owner subscription revoke/re-ACK between that
+            # check and marking cannot erase known loss. A new owner can
+            # never inherit it.
+            if (self._active.get(owner.scope)!=owner or event.scope!=owner.scope
+                    or event.source_id!=owner.source_id or event.generation!=owner.generation
+                    or event.kind is not EventKind.QUOTE):return False
+            self._us_pb1_delivery_loss[owner.scope].add(event.symbol)
+            return True
+
+    def _us_pb1_coverage_events_current(self, owner: WSOwner, events: tuple) -> bool:
+        """One local snapshot: all original coverage events current, no known loss."""
+        if (not isinstance(owner,WSOwner) or owner.scope.market!="US" or type(events) is not tuple):return False
+        with self._lock:
+            if self._active.get(owner.scope)!=owner:return False
+            loss=self._us_pb1_delivery_loss.get(owner.scope)
+            return loss is not None and all(isinstance(event,DecisionEvent) and event.symbol!="TQQQ"
+                and event.symbol not in loss and self.is_event_current(owner,event) for event in events)
+
     def read(self, scope: Scope, symbol: str, **freshness):
         with self._lock:
             current = self._active.get(scope)
@@ -169,6 +198,7 @@ class ScopedWSOwner:
             del self._awaiting_trade[owner.scope]
             del self._sequence_floor[owner.scope]
             del self._sequence_ceiling[owner.scope]
+            self._us_pb1_delivery_loss.pop(owner.scope,None)
             # Quotes are inaccessible immediately; next generation invalidates
             # them at activation. No read can race retirement inside this gate.
             return True

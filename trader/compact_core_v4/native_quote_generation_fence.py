@@ -44,6 +44,15 @@ class NativeQuoteGenerationFence:
             gate,owner=self._bound
             return event.scope==self.scope and gate.is_event_current(owner,event)
 
+    def prepared_us_pb1_coverage_current(self, events):
+        """Existing prepared coverage only; exact local generation and known loss."""
+        if self.scope.market!="US" or type(events) is not tuple:return False
+        if not events:return True # existing verified empty ordinary roster
+        with self._guard:
+            if self._bound is None:return False
+            gate,owner=self._bound
+            return gate._us_pb1_coverage_events_current(owner,events)
+
     def read_bound_observation(self,gate,owner,symbol,**freshness):
         """Read exact current native source for an independent observer.
 

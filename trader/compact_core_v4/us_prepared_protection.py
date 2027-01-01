@@ -77,7 +77,7 @@ class _CoverageCurrent:
     def live(self,runtime,db=None):
         now=runtime._protection_gate.clock()
         if not (_aware(now) and self.checked_at<=now<self.balance_deadline and now<=self.protection_deadline
-                and all(runtime._native_quote_fence.current(e) for e in self.events)):
+                and runtime._native_quote_fence.prepared_us_pb1_coverage_current(self.events)):
             return False
         if db is not None and self.events:
             # A later evaluation may start independently while the writer
